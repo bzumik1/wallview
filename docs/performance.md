@@ -33,7 +33,7 @@ Build both with the Buildroot cross compiler, e.g. `host/bin/aarch64-none-linux-
 ## Hardware and OS facts (verified)
 
 - CPU 4× Cortex-A35, 256 KB L2, DRAM random latency 230–290 ns, memcpy about 0.9 GB/s; CoreMark 3255/s at 1.296 GHz, 3792/s at 1.512 GHz.
-- CPU 1.416 GHz is the highest stable point on the development unit (1.512 GHz: CoreMark CRC errors in 2 of 24 runs), performance governor. DDR 664 MHz (vendor maximum). GPU Mali-G31 at 480 MHz only (lower OPPs rejected by the regulator). Temperatures about 50 °C under load.
+- CPU 1.416 GHz is the highest stable point on the development unit (1.512 GHz: CoreMark CRC errors in 2 of 24 runs), performance governor. DRAM 332 MHz from the loader (the CRU shows the DPLL at 664 MHz, twice the DRAM clock for the Inno DDR PHY); 666 MHz since kernel patch `0005` (see below). GPU Mali-G31 at 480 MHz only (lower OPPs rejected by the regulator). Temperatures about 50 °C under load.
 - JSC JIT is active (DFG/FTL, concurrent JIT): a JS loop takes 0.7 s with JIT, 23 s without.
 - Free RAM does not help: the work is single-thread CPU bound, the rest of the RAM is page cache.
 
@@ -135,3 +135,17 @@ Measured on the panel with real touch drags (expert analysis, Cog/libwpe): the d
 2. Expert analysis of the JSC and RenderLayer hot spots (flags, patches, build options).
 3. Measurement of what reaches the display (DRM page flips) and touch replay through uinput (kernel option needed).
 4. If Chromium stays clearly better: it needs a larger root file system than the 256 MiB slot, i.e. repartitioning the eMMC (owner's decision).
+
+## DRAM at 666 MHz (2026-11-27)
+
+The stock firmware ran the DRAM at up to 666 MHz (vendor DT: `system-status-freq` normal 666 MHz, `auto-min-freq` 328 MHz), WallView at the loader's 332 MHz. Switched at runtime through the vendor BL31 (firmware DRAM version 0x105, see [WallView OS](wallview-os.md#dram-rate)); 4 threads, 32 MB buffers (`membw`):
+
+| | 332 MHz | 666 MHz |
+|---|---|---|
+| read | 2.09 GB/s | 4.91 GB/s |
+| write | 2.32 GB/s | 4.51 GB/s |
+
+A 200 MB hash test and 2 minutes of copy plus SHA-256 on all four cores were clean at 666 MHz.
+
+Touch scroll frames did not change (missed vblanks from 100 ms after touch down to 150 ms after release, 8 swipes per value, 4 rounds alternating 332 and 666 MHz in one browser session on the PR #9 image): climate 4.1 → 4.6 %, settings 10.7 → 14.6 %, lights 4.2 → 2.0 %; single rounds ranged 0.7–18.7 %. The late frames are therefore not limited by memory bandwidth. 666 MHz stays nevertheless (Jakub, 2026-11-27): everything that waits for memory (page loads, layout, image decoding, the GPU) gets twice the bandwidth, as on the stock firmware.
+
