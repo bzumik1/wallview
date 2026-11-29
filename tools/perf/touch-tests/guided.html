@@ -1,0 +1,448 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Řízený test</title>
+<link rel="stylesheet" href="common.css">
+<style>
+html, body { height: 100%; overflow: hidden; }
+#head { position: fixed; top: 40px; left: 0; right: 0; height: 58px; padding: 6px 10px; background: var(--card); border-bottom: 1px solid #2c313b; }
+#head b { display: block; font-size: 14px; }
+#head span { display: block; color: var(--muted); font-size: 12px; line-height: 1.25; }
+#stage { position: fixed; top: 98px; left: 0; right: 0; bottom: 52px; overflow: hidden; touch-action: none; }
+#foot { position: fixed; left: 0; right: 0; bottom: 0; height: 52px; display: flex; gap: 6px; align-items: center; padding: 6px; background: var(--card); border-top: 1px solid #2c313b; }
+#foot button { flex: 1; height: 40px; border-radius: 10px; border: 1px solid #3a404c; background: var(--card2); color: var(--text); font: 600 14px system-ui, sans-serif; touch-action: manipulation; }
+#foot button.go { background: #2f6f3f; }
+#foot .info { flex: 2; color: var(--muted); font-size: 12px; line-height: 1.2; }
+canvas.full { position: absolute; inset: 0; width: 100%; height: 100%; }
+#list { position: absolute; inset: 0; overflow-y: auto; touch-action: pan-y; }
+.row { height: 44px; margin: 0 8px 4px; padding: 0 12px; border-radius: 10px; background: var(--card2); display: flex; align-items: center; font-variant-numeric: tabular-nums; }
+.row:nth-child(5n) { background: #343a46; }
+#tt-stats { display: none; }
+</style>
+</head>
+<body>
+<div id="head"><b id="title"></b><span id="text"></span></div>
+<div id="stage"></div>
+<div id="foot"></div>
+<script src="common.js"></script>
+<script>
+const stage = document.getElementById("stage");
+const foot = document.getElementById("foot");
+const results = { started: new Date().toISOString(), userAgent: navigator.userAgent, screen: [innerWidth, innerHeight, devicePixelRatio], steps: [] };
+window.__guided = results;
+let current = null;
+const steps = [
+	{ id: "still", title: "1/7 Klidný prst", text: "Polož prst na tečku a drž ho úplně v klidu, dokud tečka nezezelená (3 s).", kind: "still", repeats: 2 },
+	{ id: "nudge", title: "2/7 Posun o kousek", text: "Velmi pomalu posuň modrou tečku doprava na čárku (10 px) a chvíli drž. Pak pusť.", kind: "nudge", repeats: 4 },
+	{ id: "slider", title: "3/7 Posuvník po dílku", text: "Posuň posuvník o jeden dílek (5 %) a pusť. Opakuj, ukazatel ti řekne kolikrát.", kind: "slider", repeats: 6 },
+	{ id: "circle", title: "4/7 Malý kroužek", text: "Obtáhni pomalu šedý kroužek prstem, třikrát dokola, bez puštění.", kind: "circle", repeats: 1 },
+	{ id: "scroll", title: "5/7 Jemný scroll", text: "Posuň seznam o jeden řádek nahoru a pusť (bez švihu). Opakuj.", kind: "scroll", repeats: 5 },
+	{ id: "drag", title: "6/7 Normální tah", text: "Táhni tečku normální rychlostí z levé strany na pravou a pusť.", kind: "drag", repeats: 3 },
+	{ id: "taps", title: "7/7 Malé terče", text: "Ťukni postupně do každého terče, který se rozsvítí.", kind: "taps", repeats: 8 },
+];
+let stepIndex = 0;
+function setFoot(html) {
+	foot.innerHTML = html;
+}
+function stamp() {
+	return { wall: Date.now(), perf: performance.now() };
+}
+function canvasStage() {
+	stage.innerHTML = '<canvas class="full"></canvas>';
+	const c = stage.firstElementChild;
+	const r = stage.getBoundingClientRect();
+	c.width = Math.round(r.width * devicePixelRatio);
+	c.height = Math.round(r.height * devicePixelRatio);
+	const g = c.getContext("2d");
+	g.scale(devicePixelRatio, devicePixelRatio);
+	return { c, g, w: r.width, h: r.height, r };
+}
+function record(el, onEvent) {
+	const ev = [];
+	const push = (e) => {
+		const r = stage.getBoundingClientRect();
+		const list = e.type === "pointermove" && e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+		for (const p of list.length ? list : [e]) {
+			const item = { type: e.type, id: e.pointerId, x: +(p.clientX - r.left).toFixed(2), y: +(p.clientY - r.top).toFixed(2), t: +p.timeStamp.toFixed(2) };
+			ev.push(item);
+			onEvent(item);
+		}
+	};
+	for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+		el.addEventListener(type, push);
+	}
+	el.addEventListener("pointerdown", (e) => el.setPointerCapture && el.setPointerCapture(e.pointerId));
+	return ev;
+}
+function dot(g, x, y, r, color) {
+	g.fillStyle = color;
+	g.beginPath();
+	g.arc(x, y, r, 0, Math.PI * 2);
+	g.fill();
+}
+function trace(g, ev, color) {
+	g.strokeStyle = color;
+	g.lineWidth = 1;
+	g.beginPath();
+	let first = true;
+	for (const e of ev) {
+		if (e.type === "pointerdown") {
+			first = true;
+		}
+		if (first) {
+			g.moveTo(e.x, e.y);
+		} else {
+			g.lineTo(e.x, e.y);
+		}
+		first = e.type === "pointerup" || e.type === "pointercancel";
+	}
+	g.stroke();
+}
+function moveStats(ev, axis) {
+	const pts = ev.filter((e) => e.type !== "pointerup" && e.type !== "pointercancel");
+	let back = 0;
+	let maxBack = 0;
+	let maxStep = 0;
+	let stall = 0;
+	let dir = 0;
+	for (let i = 1; i < pts.length; i++) {
+		const d = axis ? pts[i][axis] - pts[i - 1][axis] : Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+		maxStep = Math.max(maxStep, Math.abs(d));
+		if (axis && d !== 0) {
+			if (dir && Math.sign(d) !== dir) {
+				back++;
+				maxBack = Math.max(maxBack, Math.abs(d));
+			} else {
+				dir = Math.sign(d);
+			}
+		}
+		if (pts[i].t - pts[i - 1].t > 80) {
+			stall++;
+		}
+	}
+	return { events: pts.length, backSteps: back, maxBackPx: +maxBack.toFixed(1), maxStepPx: +maxStep.toFixed(1), gapsOver80ms: stall };
+}
+const kinds = {
+	still(step, done) {
+		const s = canvasStage();
+		const cx = s.w / 2;
+		const cy = s.h / 2;
+		let downAt = 0;
+		let finished = false;
+		const ev = record(s.c, (e) => {
+			if (e.type === "pointerdown" && !downAt) {
+				downAt = e.t;
+				setTimeout(finish, 3000);
+			}
+			if ((e.type === "pointerup" || e.type === "pointercancel") && !finished) {
+				finish();
+			}
+			draw();
+		});
+		function draw() {
+			s.g.clearRect(0, 0, s.w, s.h);
+			dot(s.g, cx, cy, 16, finished ? "#4caf50" : "#4aa3ff");
+			trace(s.g, ev, "#ffc94d");
+		}
+		function finish() {
+			if (finished) {
+				return;
+			}
+			finished = true;
+			draw();
+			const pts = ev.filter((e) => e.type === "pointermove" || e.type === "pointerdown");
+			const xs = pts.map((p) => p.x);
+			const ys = pts.map((p) => p.y);
+			const mx = xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
+			const my = ys.reduce((a, b) => a + b, 0) / (ys.length || 1);
+			const spread = Math.max(0, ...pts.map((p) => Math.hypot(p.x - mx, p.y - my)));
+			done(ev, { heldMs: Math.round(Math.min(3000, performance.now() - downAt)), moves: pts.length - 1, spreadPx: +spread.toFixed(1) });
+		}
+		draw();
+	},
+	nudge(step, done) {
+		const s = canvasStage();
+		const x0 = s.w / 2 - 40;
+		const y0 = s.h / 2;
+		let hx = x0;
+		let grabbed = false;
+		const ev = record(s.c, (e) => {
+			if (e.type === "pointerdown") {
+				grabbed = true;
+			}
+			if (grabbed) {
+				hx = x0 + (e.x - ev[0].x);
+			}
+			if (e.type === "pointerup" || e.type === "pointercancel") {
+				grabbed = false;
+				draw();
+				const st = moveStats(ev, "x");
+				const last = ev[ev.length - 1];
+				const before = [...ev].reverse().find((p) => last.t - p.t >= 60) || ev[0];
+				done(ev, Object.assign(st, { movedPx: +(last.x - ev[0].x).toFixed(1), releaseTwitchPx: +(last.x - before.x).toFixed(1), durationMs: Math.round(last.t - ev[0].t) }));
+				return;
+			}
+			draw();
+		});
+		function draw() {
+			s.g.clearRect(0, 0, s.w, s.h);
+			s.g.fillStyle = "#333844";
+			s.g.fillRect(x0 - 20, y0 - 1, 80, 2);
+			s.g.fillStyle = "#e6e8ec";
+			s.g.fillRect(x0 + 10 - 1, y0 - 18, 2, 36);
+			dot(s.g, hx, y0, 7, "#4aa3ff");
+		}
+		draw();
+	},
+	slider(step, done, n) {
+		const s = canvasStage();
+		const left = 20;
+		const width = s.w - 40;
+		const y = s.h / 2;
+		let value = 50;
+		if (step.value !== undefined) {
+			value = step.value;
+		}
+		let start = value;
+		let grab = 0;
+		const ev = record(s.c, (e) => {
+			if (e.type === "pointerdown") {
+				start = value;
+				grab = e.x;
+			}
+			value = Math.max(0, Math.min(100, start + (e.x - grab) / width * 100));
+			draw();
+			if (e.type === "pointerup" || e.type === "pointercancel") {
+				step.value = value;
+				const last = ev[ev.length - 1];
+				const before = [...ev].reverse().find((p) => last.t - p.t >= 60) || ev[0];
+				done(ev, Object.assign(moveStats(ev, "x"), { deltaPercent: +(value - start).toFixed(1), releaseTwitchPercent: +((last.x - before.x) / width * 100).toFixed(1) }));
+			}
+		});
+		function draw() {
+			s.g.clearRect(0, 0, s.w, s.h);
+			s.g.fillStyle = "#262a33";
+			s.g.fillRect(left, y - 20, width, 40);
+			s.g.fillStyle = "#ffc94d";
+			s.g.fillRect(left, y - 20, width * value / 100, 40);
+			s.g.fillStyle = "#9aa0aa";
+			for (let i = 0; i <= 20; i++) {
+				s.g.fillRect(left + width * i / 20, y + 24, 1, i % 2 ? 4 : 8);
+			}
+			s.g.fillStyle = "#e6e8ec";
+			s.g.font = "600 16px system-ui";
+			s.g.textAlign = "center";
+			s.g.fillText(`${value.toFixed(1)} %  (${n + 1}/${step.repeats})`, s.w / 2, y - 32);
+		}
+		draw();
+	},
+	circle(step, done) {
+		const s = canvasStage();
+		const cx = s.w / 2;
+		const cy = s.h / 2;
+		const R = 22;
+		const ev = record(s.c, (e) => {
+			draw();
+			if (e.type === "pointerup" || e.type === "pointercancel") {
+				const pts = ev.filter((p) => p.type === "pointermove");
+				const rs = pts.map((p) => Math.hypot(p.x - cx, p.y - cy));
+				const mean = rs.reduce((a, b) => a + b, 0) / (rs.length || 1);
+				const sd = Math.sqrt(rs.reduce((a, b) => a + (b - mean) ** 2, 0) / (rs.length || 1));
+				let turn = 0;
+				let backAngle = 0;
+				let dirA = 0;
+				for (let i = 1; i < pts.length; i++) {
+					let d = Math.atan2(pts[i].y - cy, pts[i].x - cx) - Math.atan2(pts[i - 1].y - cy, pts[i - 1].x - cx);
+					d = (d + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
+					turn += d;
+					if (d && dirA && Math.sign(d) !== dirA) {
+						backAngle++;
+					} else if (d) {
+						dirA = Math.sign(d);
+					}
+				}
+				done(ev, Object.assign(moveStats(ev), { meanRadiusPx: +mean.toFixed(1), radiusSdPx: +sd.toFixed(1), turns: +(Math.abs(turn) / 2 / Math.PI).toFixed(2), angleBackSteps: backAngle }));
+			}
+		});
+		function draw() {
+			s.g.clearRect(0, 0, s.w, s.h);
+			s.g.strokeStyle = "#444a56";
+			s.g.lineWidth = 10;
+			s.g.beginPath();
+			s.g.arc(cx, cy, R, 0, Math.PI * 2);
+			s.g.stroke();
+			trace(s.g, ev, "#ffc94d");
+		}
+		draw();
+	},
+	scroll(step, done) {
+		stage.innerHTML = '<div id="list"></div>';
+		const list = stage.firstElementChild;
+		list.innerHTML = Array.from({ length: 200 }, (_, i) => `<div class="row">Řádek ${i + 1}</div>`).join("");
+		list.scrollTop = step.top || 0;
+		const scrolls = [];
+		let tracking = true;
+		const onScroll = () => tracking && scrolls.push({ t: +performance.now().toFixed(2), top: list.scrollTop });
+		list.addEventListener("scroll", onScroll, { passive: true });
+		const ev = [];
+		const touch = (e) => {
+			const r = stage.getBoundingClientRect();
+			const p = e.changedTouches[0];
+			const item = { type: e.type, x: +(p.clientX - r.left).toFixed(2), y: +(p.clientY - r.top).toFixed(2), t: +e.timeStamp.toFixed(2) };
+			ev.push(item);
+			if (e.type === "touchend" || e.type === "touchcancel") {
+				finishScroll();
+			}
+		};
+		for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
+			list.addEventListener(type, touch, { passive: true });
+		}
+		let ended = false;
+		function finishScroll() {
+			if (!ended) {
+				ended = true;
+				setTimeout(() => {
+					tracking = false;
+					step.top = list.scrollTop;
+					const down = ev[0];
+					const moved = ev.find((p) => Math.abs(p.y - down.y) >= 2);
+					const after = scrolls.filter((x) => x.t >= down.t);
+					const firstScroll = after[0];
+					let firstJump = 0;
+					if (firstScroll) {
+						firstJump = Math.abs(firstScroll.top - (step.prevTop || 0));
+					}
+					const fingerPx = (ev.filter((p) => p.type === "touchmove").slice(-1)[0] || down).y - down.y;
+					const result = { fingerPx: +fingerPx.toFixed(1), scrolledPx: +(list.scrollTop - (step.prevTop || 0)).toFixed(1), scrollEvents: after.length, firstScrollJumpPx: +firstJump.toFixed(1), scrollStartAfterMoveMs: moved && firstScroll ? Math.round(firstScroll.t - moved.t) : null, scrolls: after.slice(0, 200) };
+					step.prevTop = list.scrollTop;
+					done(ev, result);
+				}, 700);
+			}
+		}
+		step.prevTop = list.scrollTop;
+	},
+	drag(step, done) {
+		const s = canvasStage();
+		const ev = record(s.c, (e) => {
+			draw();
+			if (e.type === "pointerup" || e.type === "pointercancel") {
+				const last = ev[ev.length - 1];
+				done(ev, Object.assign(moveStats(ev, "x"), { movedPx: +(last.x - ev[0].x).toFixed(1), durationMs: Math.round(last.t - ev[0].t) }));
+			}
+		});
+		function draw() {
+			s.g.clearRect(0, 0, s.w, s.h);
+			s.g.fillStyle = "#333844";
+			s.g.fillRect(20, s.h / 2 - 1, s.w - 40, 2);
+			const last = ev[ev.length - 1];
+			dot(s.g, last ? last.x : 30, last ? last.y : s.h / 2, 10, "#4aa3ff");
+			trace(s.g, ev, "#ffc94d");
+		}
+		draw();
+	},
+	taps(step, done, n) {
+		const s = canvasStage();
+		const spots = [[0.15, 0.2], [0.85, 0.2], [0.5, 0.5], [0.15, 0.8], [0.85, 0.8], [0.5, 0.15], [0.3, 0.55], [0.7, 0.55]];
+		const [fx, fy] = spots[n % spots.length];
+		const tx = 14 + fx * (s.w - 28);
+		const ty = 14 + fy * (s.h - 28);
+		s.g.strokeStyle = "#ffc94d";
+		s.g.lineWidth = 2;
+		s.g.beginPath();
+		s.g.arc(tx, ty, 12, 0, Math.PI * 2);
+		s.g.stroke();
+		dot(s.g, tx, ty, 2, "#ffc94d");
+		const ev = record(s.c, (e) => {
+			if (e.type === "pointerup" || e.type === "pointercancel") {
+				const d = ev[0];
+				done(ev, { downErrorPx: +Math.hypot(d.x - tx, d.y - ty).toFixed(1), upShiftPx: +Math.hypot(e.x - d.x, e.y - d.y).toFixed(1), holdMs: Math.round(e.t - d.t), downs: ev.filter((p) => p.type === "pointerdown").length });
+			}
+		});
+	},
+};
+function runStep() {
+	const step = steps[stepIndex];
+	document.getElementById("title").textContent = step.title;
+	document.getElementById("text").textContent = step.text;
+	current = { id: step.id, started: stamp(), attempts: [], rating: null };
+	let n = 0;
+	setFoot('<span class="info">Až budeš hotový se všemi opakováními, objeví se hodnocení.</span><button id="redo">Znovu</button>');
+	document.getElementById("redo").onclick = () => runStep();
+	const next = () => {
+		kinds[step.kind](step, (ev, metrics) => {
+			current.attempts.push({ metrics, at: stamp(), events: ev });
+			n++;
+			if (n < step.repeats) {
+				setTimeout(next, step.kind === "taps" ? 150 : 400);
+			} else {
+				ask();
+			}
+		}, n);
+	};
+	next();
+}
+function ask() {
+	current.ended = stamp();
+	setFoot('<span class="info">Jak přesné to bylo? 1 hrozné, 5 jako iPhone</span>' + [1, 2, 3, 4, 5].map((i) => `<button data-r="${i}">${i}</button>`).join("") + '<button id="redo">↺</button>');
+	for (const b of foot.querySelectorAll("button[data-r]")) {
+		b.onclick = () => {
+			current.rating = +b.dataset.r;
+			results.steps.push(current);
+			stepIndex++;
+			save();
+			if (stepIndex < steps.length) {
+				runStep();
+			} else {
+				finish();
+			}
+		};
+	}
+	document.getElementById("redo").onclick = () => runStep();
+}
+function summary() {
+	return results.steps.map((s) => {
+		const keys = {};
+		for (const a of s.attempts) {
+			for (const [k, v] of Object.entries(a.metrics)) {
+				if (typeof v === "number") {
+					(keys[k] = keys[k] || []).push(v);
+				}
+			}
+		}
+		const med = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+		return { id: s.id, rating: s.rating, median: Object.fromEntries(Object.entries(keys).map(([k, v]) => [k, med(v)])) };
+	});
+}
+function save() {
+	results.summary = summary();
+	try {
+		localStorage.setItem("wallview-guided-last", JSON.stringify(results));
+	} catch (e) {
+	}
+}
+async function finish() {
+	results.finished = new Date().toISOString();
+	save();
+	stage.innerHTML = '<div style="padding:12px;font-size:13px;line-height:1.4;overflow:auto;height:100%"></div>';
+	const box = stage.firstElementChild;
+	box.textContent = results.summary.map((s) => `${s.id}: ${s.rating}/5`).join("  ·  ");
+	document.getElementById("title").textContent = "Hotovo";
+	let note = "Výsledek je uložený v prohlížeči.";
+	if (location.protocol.startsWith("http")) {
+		try {
+			const r = await fetch("result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(results) });
+			note = r.ok ? `Odesláno: ${await r.text()}` : `Odeslání selhalo (${r.status}), výsledek je v prohlížeči.`;
+		} catch (e) {
+			note = "Odeslání selhalo, výsledek je v prohlížeči.";
+		}
+	}
+	document.getElementById("text").textContent = note;
+	setFoot('<button id="again">Znovu celý test</button>');
+	document.getElementById("again").onclick = () => location.reload();
+}
+runStep();
+</script>
+</body>
+</html>
