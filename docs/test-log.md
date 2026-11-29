@@ -133,3 +133,34 @@ While the Buildroot WebKit build was still running (it needs about 3 GB per comp
 
 - Panel assembled and powered from mains: autoboot into WallView (primary slot) without any button. Reboot to SSH takes 34 s: about 19 s vendor U-Boot plus loader, 15 s WallView kernel (Wi-Fi associated at 10.9 s). The loader stage is the main target for boot time optimisation.
 - Touch works with the mainline `hynitron_cstxxx` driver and our CST226SE patch: 2135 interrupts and 56 touch-downs in 30 s, multi-touch events on `event0`. Corner taps: top left X≈8 Y≈36, bottom right X≈469 Y≈472, so no axis swap or inversion is needed. *Correction (same evening, commit 36525e1): these two diagonal corners cannot reveal a swap; top right 9,455 and bottom left 472,37 showed X and Y swapped, so the device tree now has `touchscreen-swapped-x-y`. Nothing else in the input path (wallview-touch, WPE, libinput) swaps again.* (Earlier "no touch" results were simply captures while nobody touched the screen.)
+
+## 2026-11-27 – panel 2: touch controller configuration experiments (report rate)
+
+Tooling: `tools/touchfw/panel-cstfw.sh` (`cstfw` flash runner), images built with `tools/touchfw/cstimg.py`, one field per image, each change approved by Jakub and reviewed beforehand (Fable 5.2). Measurement: `tools/perf/panel-touchprobe.sh` (driver unbound, INT edges and `0xD000` reads) while Jakub circled a finger; metric = median interval between INT falling edges, i.e. between *reports*.
+
+| Time (UTC) | Image | Flash | Measured | Capture |
+|---|---|---|---|---|
+| ~14:15 | vendor, no-op re-flash ×2 | rc 0 ×2 | – | – |
+| ~14:30 | `cfg[0x66]` 20 → 10 | rc 0 | median 19.4 ms (226 edges) vs 14.8 ms in a vendor capture earlier that day | `local/touchprobe/try166a-circle10.txt`, `base166a-circle.txt` |
+| ~14:36 | vendor revert | rc 0 | – | – |
+| ~15:09 | `cfg[0xb4]` 339 → 170 | rc 0 | median 26.4 ms (675 edges) vs 17.8 ms vendor | `b4-try.txt`, `b4-vendor.txt` |
+| ~15:12 | vendor revert | refused rc 3 (`0xD204` read `01 00 00 00`), then `recover` rc 0 | – | – |
+| 16:31 | `cfg[0xb4]` 339 → 420 | rc 0 (run by Jakub in his terminal) | three captures empty (they missed the finger: message lag); `/proc/interrupts` while circling: about 38–40/s | `b4-420-try*.txt` (empty) |
+| ~20:17 | vendor revert | rc 0, `boot-checksum` `0x99630e41` | – | – |
+
+Conclusion recorded then: every change made the controller slower.
+
+**Weaknesses found later (2026-11-28/29), why these results are not reliable:** the metric counts reports, not scans, and the report rate depends strongly on how the finger moves (2026-11-28 frame counter: one resting finger about 38 frames/s, slow circles 48–53, no finger 83). The vendor baselines were separate captures with different finger motion, not interleaved with the try images; the `cfg[0x66]` try capture is short; the 420 result is an estimate from an interrupt counter. A change of a few milliseconds per frame is within that spread. They should be repeated with the frame counter (`0xD040`) with **no finger** (scan length alone, independent of finger motion), plus a scripted finger run, vendor and try image measured in the same session.
+
+## 2026-11-28 – panel 2: frame counter, I²C, `0xD106`, CPU frequency
+
+- Frame counter at `0xD040` (`touchprobe … counter<ms>`): no touch 83.3–83.5 frames/s steady; resting finger about 38; slow circles 48–53. Reading and acknowledging `0xD000` every 12 ms with no finger leaves it at 83.5, so the host's I²C read does not slow the scan.
+- `0xD1 0x06` (the vendor driver's probe command), no touch: no speed-up; the idle rate drifted from 84 to about 67 frames/s within a minute, rebinding the driver restored it.
+- CPU: 1416 MHz clean in two runs (1380 CoreMark runs, 60 memory-stress rounds, up to 81 °C); 1512 MHz reset the board silently after about 6 minutes, twice (details in `wallview-os.md`).
+- Crash safety net (PR #26): ramoops at `0x110000`, lockup panics; verified with `sysrq-c` and with a watchdog reset.
+
+## 2026-11-29 – panel 2: touch lab and the controller's movement dead band
+
+- Touch A/B by hand: kernel patch 0006 + `wallview-touch` 0ce6512 better than the installed stack; without prediction best for small moves; vblank-locked output not clearly different; Chromium on the same pages showed the same small-move problem, so it is below the browser.
+- Guided blind touch lab (`tools/perf/touch-lab/`, raw events recorded with `tools/perf/rawtee`): ratings 2 (stock `wallview-touch`), 3 (three settings of the new one); the round without `wallview-touch` was unusable. The raw log showed the controller holding its reported position for up to 1.4 s during slow drags.
+- Dead band `cfg[0xae]` 64 → 32 → 16 → 0, one flash each with Jakub's approval (writes 11–13 on this chip), measured with the touch lab: see `touch-controller.md`, "Movement dead band". Left at 0.
