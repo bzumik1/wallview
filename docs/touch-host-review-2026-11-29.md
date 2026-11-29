@@ -106,3 +106,33 @@ wallview-touch:
 7. **`velocity()` over a 45-50 ms window** instead of three samples (reasoned, not measured; replay first).
 8. **A/B `WALLVIEW_TOUCH_LATENCY_MS` 16 against 10** (speculation on feel; about 6 ms less lag, prediction active on roughly a third of ticks as at 44 Hz).
 9. **Captures still missing for H**: taps and double taps (does a light tap drop out, how soon does a real re-touch come), flicks (dropout length at speed), and a run where the finger stays down across the rest-to-circles change (the 485-685 ms loss in 10 of 10 runs). The 200-500 ms tail and the fixed locations are a firmware question (touch threshold or hysteresis); the host cannot remove them without making every drag release 300 ms late.
+
+## 6. Addendum: taps that misfire (drift during a tap)
+
+Input: `raw-taps.bin` (H, evdev of the Hynitron device): 36 contacts, 31 taps (91-188 ms, p50 138 ms) and 5 drags. Checked also against the drags in that file and the non-tap contacts of `touch-lab-2026-11-29/*/raw-events.txt.gz` (script `x2/slop.py`). The circle captures are raw `D` lines without `ABS_MT_TOUCH_MAJOR` and hold only long contacts, so they say nothing about a contact's first 200 ms.
+
+**Tap drift** (largest distance from the landing point): p50 4, p90 16, max 21 units. Over 8 units: 8 taps; over 10: 6; over 13 (the daemon's tap radius): 5; over 16: 3; over 20: 1; over 24: 0. The drift is monotonic over the whole tap (a rolling fingertip), not only at the end: 0, 3, 9, 12, 15, 17, 21 units at 0, 17, 34, 66, 86, 93, 120 ms in the worst one.
+
+**Freezing on low touch major is not the fix.** Freezing at the first frame with major 2 or less (after a peak of 4 or more) removes at most 4 units; taps over 13 units go from 5 to 3 and the three over 16 stay. And it would hurt: in the light drags of the same capture 42 % of all frames have major 2 or less (14 % have 1), and one drag runs at 1-3 for its whole length.
+
+**Speed does not separate them either.** The drags in the capture pass 13 units after 42-119 ms and 24 units after 83-139 ms; the worst taps pass 13 units after about 70-90 ms. A tap is only known when it lifts.
+
+**Rule: a time-limited touch slop in the daemon.**
+
+- From the landing, emit the landing position only, while the contact is younger than `SLOP_MS` = 200 and has stayed within `SLOP_PX` = 24 units of the landing point.
+- A lift inside the slop goes out at the landing position, with no motion ever sent: the browser sees a clean tap whatever its own tap threshold is.
+- When the contact passes 24 units, or reaches 200 ms, the slop ends for good for that contact and the output catches up through the existing blend offset (no step). After that the daemon behaves as today.
+- Not for a second finger, and not for a contact that lands within about 300 ms and 60 units of a held or just-released moving contact (a leaked false lift must not freeze a drag for 200 ms; with the fixes of section 5 these get rarer).
+
+Check of the values:
+
+| | result |
+|---|---|
+| 31 H taps | 31 of 31 stay inside 24 units and 200 ms (today 5 leave the 13-unit radius, 8 move more than 8 units) |
+| drags in `raw-taps.bin` | start 41 ms later (p50; max 43 ms) than with a 13-unit threshold |
+| touch-lab non-tap contacts (273 over 5 sessions) | start p50 0-18 ms, p90 33-48 ms, max 88 ms later |
+| small precise drags (contacts that never pass 24 units: 92, 6, 11, 8 per session) | released by the 200 ms limit, so at most 200 ms after landing; their motion is not lost, only blended in |
+
+24 units leaves 3 units of margin over the worst tap, and 200 ms 12 ms over the longest; 20 units would still let 1 tap of 31 through, 16 units 3. If the start delay of fast drags is felt, 20 units / 180 ms is the fallback. Open: one person, 31 taps; the browser's own tap threshold was not read from source, which this rule makes irrelevant for taps but not for the moment a drag starts scrolling.
+
+Rank: between 2 and 3 of section 5 (it fixes a wrong action, not a visual flaw).
