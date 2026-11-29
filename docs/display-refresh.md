@@ -70,6 +70,16 @@ Every step on the panel needs Jakub's OK in his own thread, the panel lock and `
 4. Way back if the panel stays dark or hangs: `reboot -f`; if still up after 60 s, `echo b > /proc/sysrq-trigger`; else kill the watchdog daemon by its PID and let the hardware watchdog reset it (tested: back in 67 s).
 5. Only if the picture is good: measure the dashboard with `tools/perf/touchtest.py` at 60 Hz and at the new rate. A permanent change is a second mode in the panel driver (chosen by a kernel parameter), reviewed like any kernel change, after the soak test; the way back is the 60 Hz kernel in the other slot.
 
+## Read-back on the development panel (2026-11-30, read only)
+
+- Mode in the DRM state: `"480x480": 60 16000 480 492 502 517 480 492 500 515`, as in the driver; DSI-1 on `card0` (rockchip), Panfrost is `card1` and `renderD128`.
+- `dclk_vopb` = 16 MHz from `dclk_vopb_src` on CPLL at 96 MHz (divider 6). CPLL has no other consumer: eMMC, SDIO (Wi-Fi), the GPU and the buses run from GPLL (1200 MHz), DDR from DPLL, the CPU from APLL. NPLL (1188 MHz) feeds only the unused `dclk_vopl`.
+- So 24 MHz (90 Hz) is CPLL / 4, exact, without touching any PLL. 20 MHz (75 Hz) is not an integer divider of 96 MHz: the clock framework would either re-rate CPLL (harmless, the VOP is its only consumer) or round; the read-back after the commit decides. 19.2 MHz (96 / 5, 72.1 Hz) is the exact alternative.
+- The shared-PLL risk to the network is therefore ruled out for this board.
+- `kernel.sysrq` = 1, `kernel.panic_on_oops` = 1 and `kernel.panic` = 5 already; the busybox `watchdog -T 30 -t 5` runs.
+- No DSI, D-PHY or VOP errors in `dmesg` since boot.
+- At the time the kiosk ran Chromium under cage (a trial, issue #7), with seatd, cage and two Chromium processes holding `/dev/dri`; the test waits until the regular kiosk is back and stops that service.
+
 ## Visual checklist
 
 Each at 60 Hz first as reference, then 75, then 90; dim room, backlight fixed.
