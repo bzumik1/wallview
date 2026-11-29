@@ -360,7 +360,7 @@ The 64-32-16 rounds ran `wallview-touch` 0ce6512 without prediction (`WALLVIEW_T
 
 State after the test: the development panel's controller runs `cfg[0xae] = 0` (`try-16b2-0.bin`, checksum `0x99230e41`, 13 writes so far on this chip). Way back: `panel-cstfw.sh flash <vendor image> 0x99230e41 --erase-and-program` (on rc 3 `recover`). Making it permanent needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
 
-### Scan rate: configuration study (2026-11-29, series 1-5)
+### Scan rate: configuration study (2026-11-29, series 1-6)
 
 Goal: a higher frame rate while a finger touches (idle is 83 frames/s, a touched frame takes 12.5 ms plus a ROM loop). One image per setting, built by `tools/touchfw/sweep.sh` from the vendor image with the dead band off (`cfg[0xae]` = 0) plus the named fields, flashed after Jakub's approval ("ano flash"), then:
 
@@ -391,6 +391,17 @@ Interpretation (medium-low): `cfg[0x01]` is set by flash `0x0e94` and read by th
 Other fields: `cfg[0x66]` has no measurable effect on the rate; `cfg[0x98]` (raw smoothing: 0 off, 1 median of three, 2 vendor) changes the rate by a few frames/s within the run-to-run spread; any change of `cfg[0xb4]` (drive frequency) slows the scan sharply, as on 2026-11-27.
 
 Result: B is about 50 % faster than A while moving (median 70.7 against 46.9 frames/s), but its snaps rule it out. Series 4 then ran 40 and 32 (with median) three times each: no snap, but only the first run of each was fast (64.0, 55.0); the other two were within the A spread. So the speed-up and the snaps start together between 40 and 48, which fits both coming from the same skipped rows, and `cfg[0x01]` gives no safe speed-up. The panel runs A (`0x99230e41`). Series 5 (no finger only, reviewed by Fable 5.2 beforehand) changed the remaining front-end fields of the table in "Report rate", one image each: `cfg[0x64]` 6 → 3 / 12, `cfg[0x65]` 4 → 2 / 8, `cfg[0x67]` 10 → 5 / 15, `cfg[0x68]` 12 → 6 / 18 all left the idle scan at 82.5 frames/s with no interrupts; the reviewer advised 15 and 18 instead of doubling the last two. `cfg[0x9c]` 0 → 1 (which also switches `0x40001082` from `0x102` to `0x122`) gave 24 interrupts in 10 s with no finger, so the series stopped there, returned to A and did not try 4. **Correction (expert review the same evening, [touch-config-review-2026-11-29.md](touch-config-review-2026-11-29.md)):** the idle 83 frames/s is a 12 ms timer tick, not the scan length, so a no-finger capture cannot see any scan shorter than 12 ms. Series 5 therefore does not show that these four fields have no effect, and the 2026-11-28 I²C result has the same limit. With a finger, frames of 6.8-9.2 ms occur at `cfg[0x01]` ≥ 48. The review also names a field never varied, `cfg[0xb2]` (`0x16b6`, s16, vendor −12), the second row-marking threshold, and gives ranked tests. Raw captures, flash logs and a manifest: `tools/perf/captures/touchfw-sweep-2026-11-29/`.
+
+**Series 6: `cfg[0xb2]`** (s16 at `0x16b6`, vendor −12), the second row-marking threshold found by the review, with the dead band off, reviewed beforehand (Fable 5.2: GO), guided finger captures:
+
+| `cfg[0xb2]` | checksum | runs | moving frames/s | resting frames/s | INT period p50 | rest spread p50 | snaps |
+|---|---|---|---|---|---|---|---|
+| −12 (A) | `0x99230e41` | 3 | 55.0, 55.0, 53.7 | 47.6, 50.0, 48.7 | 17.9-18.5 ms | 2-4 | 0 |
+| −24 (E) | `0x99170e41` | 1 | 56.9 | 53.7 | 16.3 ms | 2 | 0 |
+| −40 (F) | `0x99070e41` | 3 | 66.6, 62.6, 61.5 | 63.1, 58.7, 55.0 | 14.8-15.6 ms | 2-3 | 0 |
+| −128 (G) | `0x98af0e41` | 1 | 66.4 | 56.3 | 14.8 ms | 5 | 0 |
+
+Order E, F, G, A, then F, A, F, A. Every F run was faster than every A run of the same session: moving 63.6 against 54.6 frames/s (+16 %), resting 58.9 against 48.8 (+21 %), with no snaps and the same rest jitter and single unpressed reads. G is no faster than F and jitters more at rest. This is the first safe speed-up: fewer re-scans of rows away from the finger, as the review predicted, without the side effects of `cfg[0x01]`. Not yet tested: light touch, edges, wet finger, palm, two fingers, and `cfg[0xb2]` = −40 together with `cfg[0x01]` = 32.
 
 ### Sister-chip documents
 

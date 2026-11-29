@@ -8,7 +8,7 @@ d1fc dc 5f ca ca
 d200 02 03 00 00
 d204 01 4b a8 00
 d208 01 00 00 03
-d20c 42 0e 23 99
+d20c 41 0e 07 99
 attempt 1
 page  1/15 written
 page  2/15 written
@@ -42,8 +42,8 @@ agent paused: no
 flash run: rc 0
 driver bound
 wallview-touch not running (resampling off?)
-[14822.189947] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input186
-[14857.833517] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input187
-[14877.057252] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input188
-[14883.685199] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input189
-[14913.624768] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input190
+[18438.288228] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input217
+[18445.016134] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input218
+[18480.651631] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input219
+[18550.983052] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input220
+[18578.718734] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input221
