@@ -1,0 +1,646 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/signalfd.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
+#include <drm_fourcc.h>
+#include <xf86drm.h>
+#include <xf86drmMode.h>
+
+#define MIN_CLOCK_KHZ 16000
+#define MAX_CLOCK_KHZ 24000
+#define MAX_SECONDS 60
+#define PATTERN_SECONDS 5
+#define RATE_TOLERANCE 0.02
+#define RATE_CHECK_FLIPS 60
+
+enum pattern {
+    CHECKER_1X2,
+    CHECKER_1X1,
+    STRIPES_VERTICAL_1PX,
+    STRIPES_HORIZONTAL_2PX,
+    GREY_25,
+    GREY_50,
+    GREY_75,
+    RAMPS,
+    CROSSTALK,
+    LINE_PAIRS,
+    MOVING_BARS,
+    PATTERN_COUNT
+};
+
+static const char *pattern_names[PATTERN_COUNT] = {
+    "checker 1x2 grey/black", "checker 1x1 grey/black", "vertical 1px stripes", "horizontal 2px stripes",
+    "grey 25%", "grey 50%", "grey 75%", "grey and RGB ramps", "crosstalk boxes on grey", "1px line pairs",
+    "moving bars",
+};
+
+struct buffer {
+    uint32_t handle, pitch, fb;
+    uint64_t size;
+    uint8_t *map;
+};
+
+struct output {
+    int fd;
+    uint32_t connector, crtc, plane;
+    drmModeModeInfo original, requested;
+    uint32_t original_blob, requested_blob;
+    struct buffer buffers[2];
+    int front;
+    uint32_t width, height;
+};
+
+static double started;
+
+static double
+now(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void
+say(const char *fmt, ...)
+{
+    va_list ap;
+
+    printf("[%7.3f] ", now() - started);
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    putchar('\n');
+    fflush(stdout);
+}
+
+static long
+read_long(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    long value = -1;
+
+    if (f) {
+        if (fscanf(f, "%ld", &value) != 1)
+            value = -1;
+        fclose(f);
+    }
+    return value;
+}
+
+static void
+log_clocks(const char *when)
+{
+    say("clocks %s: dclk_vopb=%ld dclk_vopb_src=%ld pll_cpll=%ld pll_gpll=%ld", when,
+        read_long("/sys/kernel/debug/clk/dclk_vopb/clk_rate"),
+        read_long("/sys/kernel/debug/clk/dclk_vopb_src/clk_rate"),
+        read_long("/sys/kernel/debug/clk/pll_cpll/clk_rate"),
+        read_long("/sys/kernel/debug/clk/pll_gpll/clk_rate"));
+}
+
+static void
+log_wifi(const char *when)
+{
+    FILE *f = fopen("/proc/net/wireless", "r");
+    char line[256];
+
+    while (f && fgets(line, sizeof line, f)) {
+        char name[32];
+        float link, level;
+
+        if (sscanf(line, " %31[^:]: %*s %f %f", name, &link, &level) == 3) {
+            say("wifi %s: %s link=%.0f level=%.0f", when, name, link, level);
+        }
+    }
+    if (f)
+        fclose(f);
+}
+
+static uint32_t
+property_id(int fd, uint32_t object, uint32_t type, const char *name)
+{
+    drmModeObjectPropertiesPtr props = drmModeObjectGetProperties(fd, object, type);
+    uint32_t id = 0;
+
+    for (uint32_t i = 0; props && i < props->count_props && !id; i++) {
+        drmModePropertyPtr prop = drmModeGetProperty(fd, props->props[i]);
+        if (prop && !strcmp(prop->name, name))
+            id = prop->prop_id;
+        drmModeFreeProperty(prop);
+    }
+    drmModeFreeObjectProperties(props);
+    return id;
+}
+
+static uint64_t
+property_value(int fd, uint32_t object, uint32_t type, const char *name, int *found)
+{
+    drmModeObjectPropertiesPtr props = drmModeObjectGetProperties(fd, object, type);
+    uint64_t value = 0;
+
+    *found = 0;
+    for (uint32_t i = 0; props && i < props->count_props && !*found; i++) {
+        drmModePropertyPtr prop = drmModeGetProperty(fd, props->props[i]);
+        if (prop && !strcmp(prop->name, name)) {
+            value = props->prop_values[i];
+            *found = 1;
+        }
+        drmModeFreeProperty(prop);
+    }
+    drmModeFreeObjectProperties(props);
+    return value;
+}
+
+static int
+open_kms_card(void)
+{
+    for (int i = 0; i < 8; i++) {
+        char path[32];
+        int fd;
+        drmModeResPtr res;
+
+        snprintf(path, sizeof path, "/dev/dri/card%d", i);
+        fd = open(path, O_RDWR | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        res = drmModeGetResources(fd);
+        if (res && res->count_connectors > 0 && res->count_crtcs > 0) {
+            drmModeFreeResources(res);
+            say("kms device %s", path);
+            return fd;
+        }
+        drmModeFreeResources(res);
+        close(fd);
+    }
+    return -1;
+}
+
+static int
+find_output(struct output *out)
+{
+    drmModeResPtr res = drmModeGetResources(out->fd);
+    drmModePlaneResPtr planes;
+    int ok = 0;
+
+    for (int i = 0; res && i < res->count_connectors && !ok; i++) {
+        drmModeConnectorPtr conn = drmModeGetConnector(out->fd, res->connectors[i]);
+        if (conn && conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0) {
+            int found;
+            uint64_t crtc = property_value(out->fd, conn->connector_id, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", &found);
+            drmModeCrtcPtr c;
+
+            out->connector = conn->connector_id;
+            if (!found || !crtc) {
+                drmModeEncoderPtr enc = drmModeGetEncoder(out->fd, conn->encoder_id);
+                crtc = enc ? enc->crtc_id : 0;
+                drmModeFreeEncoder(enc);
+            }
+            if (!crtc && res->count_crtcs > 0)
+                crtc = res->crtcs[0];
+            out->crtc = (uint32_t)crtc;
+            c = drmModeGetCrtc(out->fd, out->crtc);
+            if (c && c->mode_valid)
+                out->original = c->mode;
+            else
+                out->original = conn->modes[0];
+            for (int m = 0; m < conn->count_modes && !(c && c->mode_valid); m++)
+                if (conn->modes[m].type & DRM_MODE_TYPE_PREFERRED)
+                    out->original = conn->modes[m];
+            drmModeFreeCrtc(c);
+            ok = 1;
+        }
+        drmModeFreeConnector(conn);
+    }
+    planes = drmModeGetPlaneResources(out->fd);
+    for (uint32_t i = 0; ok && planes && i < planes->count_planes && !out->plane; i++) {
+        drmModePlanePtr p = drmModeGetPlane(out->fd, planes->planes[i]);
+        int found;
+        uint64_t type = property_value(out->fd, planes->planes[i], DRM_MODE_OBJECT_PLANE, "type", &found);
+        int crtc_index = -1;
+
+        for (int k = 0; res && k < res->count_crtcs; k++)
+            if (res->crtcs[k] == out->crtc)
+                crtc_index = k;
+        if (p && found && type == DRM_PLANE_TYPE_PRIMARY && crtc_index >= 0 && (p->possible_crtcs & (1u << crtc_index)))
+            out->plane = p->plane_id;
+        drmModeFreePlane(p);
+    }
+    drmModeFreePlaneResources(planes);
+    drmModeFreeResources(res);
+    return ok && out->crtc && out->plane;
+}
+
+static int
+create_buffer(struct output *out, struct buffer *b)
+{
+    struct drm_mode_create_dumb create = { .width = out->width, .height = out->height, .bpp = 32 };
+    struct drm_mode_map_dumb map = { 0 };
+    uint32_t handles[4] = { 0 }, pitches[4] = { 0 }, offsets[4] = { 0 };
+
+    if (drmIoctl(out->fd, DRM_IOCTL_MODE_CREATE_DUMB, &create))
+        return -1;
+    b->handle = create.handle;
+    b->pitch = create.pitch;
+    b->size = create.size;
+    handles[0] = b->handle;
+    pitches[0] = b->pitch;
+    if (drmModeAddFB2(out->fd, out->width, out->height, DRM_FORMAT_XRGB8888, handles, pitches, offsets, &b->fb, 0))
+        return -1;
+    map.handle = b->handle;
+    if (drmIoctl(out->fd, DRM_IOCTL_MODE_MAP_DUMB, &map))
+        return -1;
+    b->map = mmap(NULL, b->size, PROT_READ | PROT_WRITE, MAP_SHARED, out->fd, map.offset);
+    return b->map == MAP_FAILED ? -1 : 0;
+}
+
+static uint32_t
+grey(unsigned level)
+{
+    return 0xff000000u | level << 16 | level << 8 | level;
+}
+
+static uint32_t
+pixel(enum pattern p, uint32_t x, uint32_t y, uint32_t w, uint32_t h, unsigned frame)
+{
+    switch (p) {
+    case CHECKER_1X2:
+        return ((x + y / 2) & 1) ? grey(128) : grey(0);
+    case CHECKER_1X1:
+        return ((x + y) & 1) ? grey(128) : grey(0);
+    case STRIPES_VERTICAL_1PX:
+        return (x & 1) ? grey(255) : grey(0);
+    case STRIPES_HORIZONTAL_2PX:
+        return ((y / 2) & 1) ? grey(255) : grey(0);
+    case GREY_25:
+        return grey(64);
+    case GREY_50:
+        return grey(128);
+    case GREY_75:
+        return grey(192);
+    case RAMPS: {
+        unsigned step = x * 16 / w * 17;
+        if (y < h / 4)
+            return grey(step);
+        if (y < h / 2)
+            return 0xff000000u | step << 16;
+        if (y < h * 3 / 4)
+            return 0xff000000u | step << 8;
+        return 0xff000000u | step;
+    }
+    case CROSSTALK:
+        if (y >= h / 3 && y < h * 2 / 3 && x >= w / 12 && x < w / 12 + w / 3)
+            return grey(0);
+        if (y >= h / 3 && y < h * 2 / 3 && x >= w * 7 / 12 && x < w * 7 / 12 + w / 3)
+            return grey(255);
+        return grey(128);
+    case LINE_PAIRS:
+        if (y < h / 2)
+            return (x & 1) ? grey(255) : grey(0);
+        return (y & 1) ? grey(255) : grey(0);
+    case MOVING_BARS: {
+        unsigned shift = frame * 4;
+        if (y < h / 2)
+            return ((x + shift) / 40) & 1 ? grey(255) : grey(0);
+        return ((y - h / 2 + shift) / 40) & 1 ? grey(255) : grey(32);
+    }
+    default:
+        return grey(0);
+    }
+}
+
+static void
+draw(struct output *out, struct buffer *b, enum pattern p, unsigned frame)
+{
+    for (uint32_t y = 0; y < out->height; y++) {
+        uint32_t *row = (uint32_t *)(b->map + (size_t)y * b->pitch);
+        for (uint32_t x = 0; x < out->width; x++)
+            row[x] = pixel(p, x, y, out->width, out->height, frame);
+    }
+}
+
+static int
+add(drmModeAtomicReqPtr req, int fd, uint32_t object, uint32_t type, const char *name, uint64_t value)
+{
+    uint32_t id = property_id(fd, object, type, name);
+
+    if (!id) {
+        say("missing property %s", name);
+        return -1;
+    }
+    return drmModeAtomicAddProperty(req, object, id, value) < 0 ? -1 : 0;
+}
+
+static int
+commit_mode(struct output *out, uint32_t blob, uint32_t fb, uint32_t flags)
+{
+    drmModeAtomicReqPtr req = drmModeAtomicAlloc();
+    int ret = 0;
+
+    ret |= add(req, out->fd, out->connector, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", out->crtc);
+    ret |= add(req, out->fd, out->crtc, DRM_MODE_OBJECT_CRTC, "MODE_ID", blob);
+    ret |= add(req, out->fd, out->crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE", 1);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "FB_ID", fb);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "CRTC_ID", out->crtc);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "SRC_X", 0);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "SRC_Y", 0);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "SRC_W", (uint64_t)out->width << 16);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "SRC_H", (uint64_t)out->height << 16);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "CRTC_X", 0);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "CRTC_Y", 0);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "CRTC_W", out->width);
+    ret |= add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "CRTC_H", out->height);
+    if (!ret)
+        ret = drmModeAtomicCommit(out->fd, req, flags | DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
+    drmModeAtomicFree(req);
+    return ret;
+}
+
+static int
+commit_flip(struct output *out, uint32_t fb)
+{
+    drmModeAtomicReqPtr req = drmModeAtomicAlloc();
+    int ret = add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "FB_ID", fb);
+
+    if (!ret)
+        ret = drmModeAtomicCommit(out->fd, req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, out);
+    drmModeAtomicFree(req);
+    return ret;
+}
+
+static void
+log_mode(const char *what, const drmModeModeInfo *m)
+{
+    say("%s: \"%s\" clock=%u kHz h=%u/%u/%u/%u v=%u/%u/%u/%u vrefresh=%u (%.3f Hz)", what, m->name, m->clock,
+        m->hdisplay, m->hsync_start, m->hsync_end, m->htotal, m->vdisplay, m->vsync_start, m->vsync_end, m->vtotal,
+        m->vrefresh, m->clock * 1000.0 / ((double)m->htotal * m->vtotal));
+}
+
+static void
+log_crtc(struct output *out, const char *when)
+{
+    drmModeCrtcPtr c = drmModeGetCrtc(out->fd, out->crtc);
+
+    if (c && c->mode_valid)
+        log_mode(when, &c->mode);
+    else
+        say("%s: crtc has no mode", when);
+    drmModeFreeCrtc(c);
+}
+
+struct flip_stats {
+    double last, first, min, max, sum;
+    unsigned count;
+    int pending;
+};
+
+static struct flip_stats stats;
+
+static void
+on_flip(int fd, unsigned sequence, unsigned sec, unsigned usec, void *data)
+{
+    double t = sec + usec / 1e6;
+
+    (void)fd;
+    (void)sequence;
+    (void)data;
+    stats.pending = 0;
+    if (stats.count == 0)
+        stats.first = t;
+    if (stats.count > 0) {
+        double gap = t - stats.last;
+        stats.sum += gap;
+        if (stats.count == 1 || gap < stats.min)
+            stats.min = gap;
+        if (gap > stats.max)
+            stats.max = gap;
+    }
+    stats.last = t;
+    stats.count++;
+}
+
+static void
+usage(const char *argv0)
+{
+    fprintf(stderr, "usage: %s <clock-kHz %d..%d> <seconds 1..%d>\n", argv0, MIN_CLOCK_KHZ, MAX_CLOCK_KHZ, MAX_SECONDS);
+}
+
+int
+main(int argc, char **argv)
+{
+    struct output out = { 0 };
+    long clock_khz, seconds;
+    sigset_t mask;
+    int sfd, tfd, failed = 0, reverted = 0, current_pattern = -1;
+    struct itimerspec deadline = { 0 };
+    drmEventContext events = { .version = 2, .page_flip_handler = on_flip };
+    double expected_hz, measured_hz = 0;
+    unsigned frame = 0;
+    char *end;
+
+    started = now();
+    if (argc != 3) {
+        usage(argv[0]);
+        return 2;
+    }
+    clock_khz = strtol(argv[1], &end, 10);
+    if (*end || clock_khz < MIN_CLOCK_KHZ || clock_khz > MAX_CLOCK_KHZ) {
+        usage(argv[0]);
+        return 2;
+    }
+    seconds = strtol(argv[2], &end, 10);
+    if (*end || seconds < 1 || seconds > MAX_SECONDS) {
+        usage(argv[0]);
+        return 2;
+    }
+
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGINT);
+    sigaddset(&mask, SIGTERM);
+    sigaddset(&mask, SIGHUP);
+    sigaddset(&mask, SIGQUIT);
+    sigaddset(&mask, SIGPIPE);
+    if (sigprocmask(SIG_BLOCK, &mask, NULL) || (sfd = signalfd(-1, &mask, SFD_CLOEXEC)) < 0) {
+        perror("signalfd");
+        return 1;
+    }
+    tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    if (tfd < 0) {
+        perror("timerfd");
+        return 1;
+    }
+
+    out.fd = open_kms_card();
+    if (out.fd < 0) {
+        say("no kms device");
+        return 1;
+    }
+    if (drmSetClientCap(out.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) || drmSetClientCap(out.fd, DRM_CLIENT_CAP_ATOMIC, 1)) {
+        say("atomic not supported");
+        return 1;
+    }
+    if (drmSetMaster(out.fd)) {
+        say("drm master refused (%s): another process holds the display", strerror(errno));
+        return 1;
+    }
+    if (!find_output(&out)) {
+        say("no connected output with a primary plane");
+        return 1;
+    }
+    out.width = out.original.hdisplay;
+    out.height = out.original.vdisplay;
+    out.requested = out.original;
+    out.requested.clock = (uint32_t)clock_khz;
+    out.requested.vrefresh = (uint32_t)lround(clock_khz * 1000.0 / ((double)out.requested.htotal * out.requested.vtotal));
+    out.requested.type &= ~DRM_MODE_TYPE_PREFERRED;
+    snprintf(out.requested.name, sizeof out.requested.name, "%ux%u@%u", out.width, out.height, out.requested.vrefresh);
+    expected_hz = clock_khz * 1000.0 / ((double)out.requested.htotal * out.requested.vtotal);
+    log_mode("original mode", &out.original);
+    log_mode("requested mode", &out.requested);
+    log_clocks("before");
+    log_wifi("before");
+
+    if (drmModeCreatePropertyBlob(out.fd, &out.original, sizeof out.original, &out.original_blob) ||
+        drmModeCreatePropertyBlob(out.fd, &out.requested, sizeof out.requested, &out.requested_blob)) {
+        say("mode blob failed");
+        return 1;
+    }
+    if (create_buffer(&out, &out.buffers[0]) || create_buffer(&out, &out.buffers[1])) {
+        say("buffer allocation failed");
+        return 1;
+    }
+    draw(&out, &out.buffers[0], CHECKER_1X2, 0);
+    draw(&out, &out.buffers[1], CHECKER_1X2, 0);
+
+    if (commit_mode(&out, out.requested_blob, out.buffers[0].fb, DRM_MODE_ATOMIC_TEST_ONLY)) {
+        say("test-only commit of the requested mode refused: %s", strerror(errno));
+        return 1;
+    }
+    if (commit_mode(&out, out.original_blob, out.buffers[0].fb, DRM_MODE_ATOMIC_TEST_ONLY)) {
+        say("test-only commit of the original mode refused: %s", strerror(errno));
+        return 1;
+    }
+    say("test-only commits passed");
+
+    deadline.it_value.tv_sec = seconds;
+    if (timerfd_settime(tfd, 0, &deadline, NULL)) {
+        perror("timerfd_settime");
+        return 1;
+    }
+
+    if (commit_mode(&out, out.requested_blob, out.buffers[0].fb, 0)) {
+        say("commit of the requested mode failed: %s", strerror(errno));
+        failed = 1;
+    } else {
+        say("requested mode committed");
+        log_crtc(&out, "read-back mode");
+        log_clocks("during");
+        out.front = 0;
+        if (commit_flip(&out, out.buffers[1].fb)) {
+            say("first flip failed: %s", strerror(errno));
+            failed = 1;
+        } else {
+            stats.pending = 1;
+            out.front = 1;
+        }
+    }
+
+    while (!failed) {
+        struct pollfd fds[3] = {
+            { .fd = out.fd, .events = POLLIN },
+            { .fd = tfd, .events = POLLIN },
+            { .fd = sfd, .events = POLLIN },
+        };
+        int pattern = (int)((now() - started) / PATTERN_SECONDS) % PATTERN_COUNT;
+        int r = poll(fds, 3, 1000);
+
+        if (r < 0 && errno != EINTR) {
+            say("poll failed: %s", strerror(errno));
+            failed = 1;
+            break;
+        }
+        if (fds[2].revents & POLLIN) {
+            struct signalfd_siginfo si;
+            if (read(sfd, &si, sizeof si) > 0)
+                say("signal %u, reverting", si.ssi_signo);
+            break;
+        }
+        if (fds[1].revents & POLLIN) {
+            say("time is up, reverting");
+            break;
+        }
+        if (r == 0) {
+            say("no flip completed within 1 s, reverting");
+            failed = 1;
+            break;
+        }
+        if (fds[0].revents & POLLIN) {
+            drmHandleEvent(out.fd, &events);
+            if (stats.count == RATE_CHECK_FLIPS) {
+                measured_hz = (stats.count - 1) / (stats.last - stats.first);
+                say("measured %.3f Hz over %u flips, expected %.3f Hz", measured_hz, stats.count, expected_hz);
+                log_wifi("during");
+                if (fabs(measured_hz - expected_hz) / expected_hz > RATE_TOLERANCE) {
+                    say("measured rate off by more than %.0f %%, reverting", RATE_TOLERANCE * 100);
+                    failed = 1;
+                    break;
+                }
+            }
+            if (!stats.pending) {
+                struct buffer *back = &out.buffers[out.front ^ 1];
+                if (pattern != current_pattern) {
+                    say("pattern %d: %s", pattern + 1, pattern_names[pattern]);
+                    current_pattern = pattern;
+                    draw(&out, &out.buffers[0], (enum pattern)pattern, frame);
+                    draw(&out, &out.buffers[1], (enum pattern)pattern, frame);
+                } else if (pattern == MOVING_BARS) {
+                    draw(&out, back, MOVING_BARS, frame);
+                }
+                frame++;
+                if (commit_flip(&out, back->fb)) {
+                    say("flip failed: %s", strerror(errno));
+                    failed = 1;
+                    break;
+                }
+                stats.pending = 1;
+                out.front ^= 1;
+            }
+        }
+    }
+
+    while (stats.pending) {
+        struct pollfd pfd = { .fd = out.fd, .events = POLLIN };
+        if (poll(&pfd, 1, 500) <= 0)
+            break;
+        drmHandleEvent(out.fd, &events);
+    }
+    if (commit_mode(&out, out.original_blob, out.buffers[out.front].fb, 0)) {
+        say("revert commit failed: %s; closing the device so the console restores the preferred mode", strerror(errno));
+    } else {
+        reverted = 1;
+        say("original mode restored");
+    }
+    log_crtc(&out, "read-back mode after revert");
+    log_clocks("after");
+    if (stats.count > 1)
+        measured_hz = (stats.count - 1) / (stats.last - stats.first);
+    printf("{\"requestedClockKHz\":%ld,\"expectedHz\":%.3f,\"measuredHz\":%.3f,\"flips\":%u,\"minGapMs\":%.3f,"
+           "\"maxGapMs\":%.3f,\"meanGapMs\":%.3f,\"reverted\":%s,\"failed\":%s}\n",
+           clock_khz, expected_hz, measured_hz, stats.count, stats.min * 1000, stats.max * 1000,
+           stats.count > 1 ? stats.sum / (stats.count - 1) * 1000 : 0, reverted ? "true" : "false",
+           failed ? "true" : "false");
+    fflush(stdout);
+    drmDropMaster(out.fd);
+    close(out.fd);
+    return failed || !reverted;
+}
