@@ -672,7 +672,7 @@ The functional kiosk stands after phase 2, everything else builds on it. Solid l
 | 5 · Camera and intercom (extension) | substream, MJPEG, popup on ring | |
 | 6 · OTA and operation | RAUC A/B, signed images, watchdog, security → **M6 a few weeks in the wall** | |
 | 7 · Zigbee and Thread | MG21 as Zigbee coordinator (bridge), router or OpenThread RCP + otbr-agent, switched from HA | days to a few weeks |
-| 8 · Voice assistant (extension) | linux-voice-assistant, PipeWire, display feedback | |
+| 8 · Voice assistant (extension) | Assist satellite in `wallview-agent` over the ESPHome API, wake word in HA then on the panel, echo cancellation, display feedback ([study](../voice-assistant.md), #28) | |
 | 9 · Installer | HA add-on, WebUSB, mandatory backup, restore → **M7 public release** | weeks |
 
 In parallel: upstream (after M4 device tree + panel → Linux, then CST226 touch and STK sensor → Linux, U-Boot board defconfig; after release Buildroot defconfig; plan B own patches on top of LTS). Review takes months and runs in parallel with phases 2–9.
