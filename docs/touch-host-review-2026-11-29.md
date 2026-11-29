@@ -136,3 +136,144 @@ Check of the values:
 24 units leaves 3 units of margin over the worst tap, and 200 ms 12 ms over the longest; 20 units would still let 1 tap of 31 through, 16 units 3. If the start delay of fast drags is felt, 20 units / 180 ms is the fallback. Open: one person, 31 taps; the browser's own tap threshold was not read from source, which this rule makes irrelevant for taps but not for the moment a drag starts scrolling.
 
 Rank: between 2 and 3 of section 5 (it fixes a wrong action, not a visual flaw).
+
+## Second host review: config P and commit 279104b
+
+The tap capture (raw-taps) was recorded with controller config H.
+
+
+Read-only work, 2026-11-29. Nothing was run on the panel, nothing flashed, nothing pushed.
+
+## Method and limits
+
+- The real daemon code was replayed, not a Python model. `wallview-touch-replay.c` from the worktree was built twice (including `wallview-touch.c` of 279104b and of 0ce6512) with one addition: a dump of every output down, up and position. Built and run in a temporary directory of the local Lima VM (removed afterwards). Both unit-test binaries pass (`ok`).
+- Kernel 0006 is the harness's own model (`REPLAY_KEEP_UNPRESSED=1`: a read that still lists the finger with status 0 is kept, the count-0 read releases). "0006 off" is the mainline driver.
+- Captures: P = `sweep-try-F-noneighbour-finger-{230646,231349,232103}`, F = `sweep-016b6-65496-u16-finger-{230202,230958,231701,232414}` (series P, same guide, interleaved) and the four F runs of series 7. Taps: `raw-taps-final.D.txt` (82 taps, 5 drags; already behind 0006; I could not establish which controller config it was recorded with).
+- Ground truth is inferred as in the earlier review: a dropout under 200 ms is false, a longer one is a real lift unless it is 200-500 ms, mid-phase and lands within 80 px.
+- One person's finger, guided slow motion. There are almost no fast strokes in the P/F captures, so everything about flings below is from a synthetic stroke and is marked as such.
+- Scripts and dumps: `` (`an.py`, `an2.py`, `sweep.txt`, `dumps/`, `sw/`, `syn/`).
+
+## 1. Replay results
+
+### False lifts, real-lift delay, steps (defaults of each version)
+
+| capture set | version | 0006 | false dropouts | reach userspace (per run) | real lifts merged | real-lift delay after a drag, p50 / max | largest output step per run | steps over 20 px |
+|---|---|---|---|---|---|---|---|---|
+| P (3 runs) | 0ce6512 | on | 24 | 9 (4, 0, 5) | 0 of 15 | 18 / 172 ms | 45, 46, 39 px | 6 |
+| P | 279104b | on | 24 | **1** (1, 0, 0) | 0 | **172** / 239 ms | 45, 24, 23 px | 5 |
+| P | 0ce6512 | off | 24 | 17 (8, 2, 7) | 0 | 0 / 87 ms | 12, 16, 14 px | 0 |
+| P | 279104b | off | 24 | 4 (3, 0, 1) | 0 | 154 / 156 ms | 32, 25, 23 px | 6 |
+| F series P (4 runs) | 0ce6512 | on | 24 | 5 (0, 2, 3, 0) | 0 of 21 | 18 / 120 ms | 39, 30, 23, 37 px | 12 |
+| F series P | 279104b | on | 24 | 3 (0, 1, 2, 0) | 0 | 170 / 195 ms | 29, 21, 18, 16 px | 3 |
+| F series 7 (4 runs) | 0ce6512 | on | 22 + 5 long | 7 + 5 | 0 of 15 | 18 / 102 ms | 76, 17, 19, 6 px | 4 |
+| F series 7 | 279104b | on | 22 + 5 long | 1 + 5 | 0 | 172 / 176 ms | 34, 10, 9, 6 px | 3 |
+
+Delay is measured from the first unpressed read. "5 long" are the 200-500 ms dropouts that no version bridges.
+
+Reading:
+- The fix does what it was built for: 9 to 1 leaks on P, 12 to 6 on F series 7, and no real lift merged anywhere (also none in the tap capture or the 2026-11-27 vendor capture).
+- The price is that **every lift after a drag now comes about 170 ms after the finger left** (18 ms kernel wait for the count-0 read + 150 ms + one tick), where it was 18 ms for a slow drag and about 100 ms for a fast one.
+- All four remaining leaks of 279104b with 0006 on are **rejoin rejections, not hold refusals**: the finger comes back 74, 97, 111 and 138 px away. Three of them are in the edge phase, where the controller reports a staircase along the edge: the position sticks, an unpressed read follows, and the position reappears one node pitch (56-74 px, up to 111 px in a faster stroke) further on. The fitted speed at that moment is about 0, so the limit is the bare 60 px.
+- The 45 px step that remains in P (run 230646) is a dropout bridged by 0006: last sample, one kept read, new sample 67 px ahead 29 ms later. 29 ms is just under `GAP_BLEND_MIN_MS` 30, so it is not blended. At P's 12.4 ms period a single lost read gives a gap of 25-31 ms, i.e. it sits exactly on the new threshold.
+
+### Taps (82 taps, raw drift p50 3, p90 16, max 21 px; 11 drift 13 px or more)
+
+| version | one down and one up per tap | output travel during the tap p50 / p90 / max | taps with travel over 10 px | up delayed by a hold | delay of those |
+|---|---|---|---|---|---|
+| 0ce6512 | 82 of 82 | 3 / 19 / 57 px | 14 | 21 | 80-87 ms |
+| 279104b | 82 of 82 | 3 / 19 / **82** px | 14 | 21 | 82-87 ms (10 taps under 13 px), **111-158 ms (the 11 that drift 13 px or more)** |
+| 279104b, `SLOP=1` | 82 of 82 | 0 / 0 / 0 px | 0 | 0 | 0 |
+
+The 11 drifting taps are the ones that already misfire. In 279104b they pass `reach >= PREDICT_TRAVEL_PX`, so they are held by the path rule for 150 ms instead of 80, and 7 of them coast for the whole hold: output travel 28-57 px before, 36-82 px now. That is a regression for exactly the taps the owner complained about. With the slop on none of them moves at all and none is delayed.
+
+### Release in motion (synthetic: constant speed, 12.4 ms reports, unpressed read, count-0 read 18 ms later; 0006 on)
+
+| finger speed at lift | 0ce6512: up after / output speed in the last 33 ms / distance past the last sample | 279104b |
+|---|---|---|
+| 100 px/s | 105 ms / 0 / 1 px | 171 ms / 0 / 1 px |
+| 300 px/s | 105 ms / 200 px/s (0.67) / 23 px | 171 ms / 160 px/s (0.53) / 35 px |
+| 450 px/s | 105 ms / 320 (0.71) / 35 px | 171 ms / 240 (0.53) / 54 px |
+| 600 px/s | 105 ms / 480 (0.80) / 49 px | 171 ms / 360 (0.60) / 74 px |
+| 800 px/s | 104 ms / 600 (0.75) / 64 px | 112 ms / 600 (0.75) / 72 px |
+| 1000 px/s and more | same in both (the 80 px coast limit ends it first) | |
+
+Between about 200 and 700 px/s the longer hold lets the coast decay further: the touch ends with roughly 0.55 of the finger's speed instead of 0.7-0.8, and 50 % further past the point where the finger left. Expected effect (speculation, not measured in WebKit): shorter flings for medium-speed swipes, and more overshoot when a slider is released while moving.
+
+## 2. Code review of 279104b
+
+Correctness of what is there: the trail ring, `recent_path()`, the option plumbing, the `tap_hold` default (taps keep 80 ms whatever `LIFT_MS` is) and the slop state machine are consistent, and I found no crash, overflow or stuck-contact path. Two fingers and palms are unchanged: `multi` and "another contact is down" still disable the hold, a second finger cancels the slop with a blend. Findings, most important first:
+
+1. **The path sum does not tell a resting finger from a moving one with the dead band off.** In the rest phase of the P captures the summed path over the last 500 ms is p50 10, p90 15, p99 20, max 22 px (F: p50 7, p90 14), because 1 px jitter is added 80 times a second. `HOLD_PATH_PX` 12 is exceeded 39 % of the time on P (19 % on F). So after any contact that once moved 13 px, a lift at rest is held 150 ms at random, and the statement "drag, rest, lift is immediate" (unit test with a perfectly still finger) does not hold on the panel. Measures that do separate (rest max against false-lift minimum, P): path counted only in steps of 4 px or more from an anchor point: 9 against 17 px; bounding-box extent: 7 against 14 px. Change `add_sample()` to add to `path` only when the position is 4 px or more from the last counted point. Until then `WALLVIEW_TOUCH_HOLD_PATH_PX=24` is a stopgap (no change in leaks on P or F series P; F series 7 has false lifts down to 18 px of path, so not for F).
+2. **Drifting taps are held longer and coast further** (table above). Either enable the slop, or do not coast a contact younger than about 250 ms, and give contacts younger than that the tap hold.
+3. **The hold also lengthens the coast** (synthetic table above). Split it: 150 ms when the contact is not coasting (fitted speed under `COAST_PX_PER_S`, output frozen, costs only the late up), about 100 ms when it coasts. In the debug traces of all 11 P and F runs, 7 held lifts with a fitted speed of 150 px/s or more rejoined, after 27, 27, 30, 49, 55, 78 and 89 ms; the 16 slower ones after 22-138 ms. So the split would cost nothing on this data (small n).
+4. **`GAP_BLEND_MIN_MS` 30 sits on the gap of a single lost read at P's rate** (25-31 ms). Lower it to 20; the deviation test of 12 px already keeps normal reports out. Replay: largest step on P 45 to 31 px with 0006 on, nothing else changes.
+5. **Rejoin limit against the staircase.** `REJOIN_PX` 60 plus slack from a fitted speed that is about 0 rejects jumps of 74-138 px. `REJOIN_PX=100`: leaks P 1 to 0, F series P 3 to 1, no merge in the tap capture, the vendor capture or any real lift here. The cleaner fix is the second half of the earlier recommendation: slack from the speed over the path window, not from the stalled three-sample fit.
+6. **`REJOIN_BEHIND_PX` has no effect when the fit is 0**, which is the usual case at a dropout: `along` is then 0 and the contact may come back 60 px in any direction, backwards included. Use `dir_x/dir_y` as the direction when the speed is 0 and the contact is not a tap. Low risk today (no re-touch under 232 ms in any capture).
+7. **Leaks cascade.** After a leaked lift the new contact starts with `reach` 0, so the next dropout in the same staircase is judged by the old speed rule and leaks too (P run 230646 with 0006 off: three in a row at 59.5-59.8 s). A contact that lands within `SLOP_NEAR_MS`/`SLOP_NEAR_PX` of a moving lift could inherit `moved`/`reach`.
+8. **`HOLD_RECENT_MS` 100 now includes 0006's 18-28 ms.** Four lifts with a path of 32-93 px were refused because the last coordinate change was 104-126 ms old. None of them is among the leaks counted above, so no change is needed now; it becomes the limit if the controller stalls longer before a dropout.
+9. **Gap blend extrapolates over `min(gap, interval)`**, not the gap. A fast real drag that loses one report (1000 px/s, 35 ms gap, 22 px deviation) is blended too, which adds a short lag (the offset decays by 0.7 per tick, about 50 ms). Harmless visually; use the full gap if fling velocity is found to suffer.
+10. Slop (off by default): a short quick flick that stays within 24 px and 200 ms is emitted as a tap at the landing point, with no motion; 24 px is 5 % of the screen. If the slop expires between two ticks and the lift arrives in that window, `release()` emits the last position, a step of up to 24 px in the lift frame (window of one tick, rare). Unit tests cover the main paths.
+11. Behaviour changes that the unit test had to follow: a second touch within 150 ms and 60 px of a moving lift is now the same contact (test moved from 55 to 80 px); every drag release 150 ms instead of 80 ms.
+12. Deployment trap: `S35wallview-touch` sets `WALLVIEW_TOUCH_LIFT_MS` from `/data/wallview/touch-lift-ms` and sources `/data/wallview/touch.env`. A value left there (80) silently undoes the new default. Check both files on the panel before judging the fix (not checked, read-only).
+13. Repository rule: the commit mixes the daemon change with `guided.html`, `serve.py` and `controls.html` (one problem per PR).
+
+Timer and resampling at 80 Hz input: nothing breaks. `HISTORY` 4 spans about 37 ms, enough for a 16 ms latency; the output stays pure interpolation with `LATENCY_MS` 16 (prediction is capped at one input interval). The three-sample velocity fit now spans 25 ms and is noisy; after this commit it only decides coast, rejoin slack and the tap rule.
+
+## 3. Parameters at ~80 Hz (P: read interval p50 12.4, p90 16.7, p99 27.2 ms; F in the same series: p50 15.6 ms)
+
+Replay of 279104b on P, 0006 on (`an2.py`); "error" is the distance of the output from the raw path at each tick, mostly lag:
+
+| setting | leaks | largest step | error p50 / p95 | jerks | stalls |
+|---|---|---|---|---|---|
+| defaults | 1 | 45 px | 1.73 / 9.3 px | 51 | 53 |
+| `GAP_BLEND_MIN_MS=20` | 1 | 31 | 1.73 / 9.3 | 51 | 49 |
+| `REJOIN_PX=100` | 0 | 45 | 1.73 / 9.3 | 53 | 53 |
+| `LIFT_MS=110` / 200 / 250 | 2 / 1 / 1 | 45 | same | same | same |
+| `LATENCY_MS=12` | 1 | 53 | 1.33 / 7.1 | 50 | 69 |
+| `LATENCY_MS=10` | 1 | 58 | 1.17 / 5.9 | 62 | 75 |
+| `LATENCY_MS=8` | 1 | 62 | 1.00 / 4.8 | 79 | 87 |
+| `LATENCY_MS=6` | 1 | 65 | 0.87 / 3.8 | 106 | 122 |
+| `GAP_BLEND_MIN_MS=20 REJOIN_PX=100 LATENCY_MS=10` | 0 | 31 | 1.20 / 5.9 | 63 | 71 |
+
+Recommendations:
+- **Now, by environment:** `WALLVIEW_TOUCH_GAP_BLEND_MIN_MS=20`, `WALLVIEW_TOUCH_REJOIN_PX=100`. Data-backed on these captures.
+- **`LIFT_MS` stays 150.** 110 leaks one more on P and on F, 200 and 250 buy nothing on P and 250 merged one real lift on F.
+- **`LATENCY_MS` 16 to 11-12 as an A/B arm, not as a default yet.** About 4-5 ms less lag and a quarter less path error; jerks unchanged at 12 and +20 % at 10, stalls +30-40 %. Below 10 the jerk count climbs fast. With F's slower rate the same change costs much more (jerks 96 to 159 at 10), so it is tied to P. Whether 4 ms is felt is speculation.
+- **Prediction:** leave `PREDICTION_MS` 30. It is nearly inactive at latency 16 and becomes active on part of the ticks at 11; no separate tuning is justified by this data.
+- **Cadence:** leave `RATE` 120. Vblank mode is the better comparison for 80 Hz input on a 60 Hz display but cannot be judged by replay (speculation).
+- **Code changes, in order:** hysteresis path (finding 1), no coast and tap hold for young contacts or slop on (2), split hold (3), windowed rejoin slack (5).
+
+### Kernel 0006
+
+With the fixed daemon 0006 is no longer what bridges dropouts. What it still does:
+- adds 18-28 ms to the effective hold. That is the whole difference in the table (P: 1 leak with it, 4 without; with `REJOIN_PX=100`: 0 and 1; the one left without it is a 155 ms dropout that expires at 150 ms). `LIFT_MS=170` without 0006 should give the same result (inferred, not replayed);
+- delays every tap and every lift at rest by the same 18-28 ms, where the daemon alone would release at once;
+- hides single-read dropouts from the daemon, which then sees only a stale gap and cannot hold, coast or reliably blend it (the 45 px step).
+
+Recommendation: do not widen it and do not change it for the blind test (a kernel change is in the risky class and cannot be switched per round). Drop it at the next kernel rebuild together with `LIFT_MS=170`, if nobody needs the panel usable with `touch-resampling` off; if that fallback matters, keep 0006 as it is. Low priority: the gain is about 20 ms on taps and a simpler stack.
+
+## 4. Blind A/B protocol with `tools/perf/touch-lab/`
+
+Controller stays on P, kernel unchanged. The lab starts the daemons itself on the tee device, so `/data/wallview/touch.env` and `touch-lift-ms` do not apply inside it.
+
+Preparation (needs the panel lock and the Start/Done comments in issue #7): copy `wt-fix` to `/tmp/lab/wt-new`, and add three cases to `preset()` in `lab-panel.sh`:
+
+| preset | command |
+|---|---|
+| `stock` | `/usr/bin/wallview-touch` (0ce6512), exists |
+| `new` | `wt-new` with defaults (279104b), exists |
+| `new-tuned` | `WALLVIEW_TOUCH_GAP_BLEND_MIN_MS=20 WALLVIEW_TOUCH_REJOIN_PX=100` |
+| `new-tuned-slop` | `new-tuned` plus `WALLVIEW_TOUCH_SLOP=1` |
+| `new-tuned-lat11` | `new-tuned` plus `WALLVIEW_TOUCH_LATENCY_MS=11` |
+
+Sessions: `LAB_PRESETS="stock stock new new-tuned new-tuned-slop new-tuned-lat11"`, six rounds, order shuffled by `server.py`, labels A-F. `stock` is in twice so the difference between its two ratings shows the noise of the rating itself. Run three sessions on the same day with at least five minutes between them (about 3 minutes per round, an hour in total); the owner must not see the server terminal or `*-order.json`.
+
+Tasks per round: the existing five (`still` 3 s, `small` 4 times, `circles` 6 s, `slider` to 37 and 62 %, `fling` 5 times) and one rating. Two things the versions differ in are not covered, so add two tasks to `lab.js` before the test (their logic exists in `touch-tests/guided.html` and `taps.html`):
+- `taps`: 16 targets of 44 px, 6 of them at the edges, counted as hit, miss, moved (pointermove over 10 px) and extra down;
+- `edge`: one slow drag along each of the four edges about 10 px from the border, without lifting, counted by downs per stroke.
+
+Ask for a second rating for taps only, since slop can only help there and could only hurt in the other tasks.
+
+Evaluation per round, from `raw.bin`, the markers and the page events with `analyze.py`: downs per intended stroke in `circles`, `small` and `edge`; largest pointer step; delay from the raw up to `pointerup` in `slider`; tap counts; fling distance per swipe (the split-hold question); then the ratings. A preset is adopted if its mean rating over three sessions is higher than both `stock` rounds by more than the two `stock` rounds differ from each other, and no count is worse than `stock`. With one rating per round and three sessions this detects only clear differences; treat a tie as "no preference" and decide by the counts.
+
+Order of adoption suggested by the replay: `new-tuned` should beat `stock` on downs per stroke; `new-tuned-slop` should beat it on taps; `new-tuned-lat11` is the open question; fling distance in `new` against `stock` tells whether the split hold (finding 3) is needed before the fix ships.
