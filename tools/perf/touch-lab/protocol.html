@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protocol</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #111318; color: #e6e8ec; font: 16px system-ui, sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
+#stage { position: fixed; left: 0; top: 0; width: 480px; height: 480px; }
+#rails { position: absolute; inset: 0; pointer-events: none; }
+#target { position: absolute; left: 0; top: 0; width: 0; height: 0; display: none; will-change: transform; }
+#ring { position: absolute; left: -55px; top: -55px; width: 104px; height: 104px; border: 3px solid #4aa3ff; border-radius: 50%; box-sizing: content-box; }
+#ring.tap { background: rgba(74, 163, 255, 0.35); }
+#ring.hold { border-color: #ffc94d; }
+#hx { position: absolute; left: -135px; top: -1px; width: 270px; height: 2px; background: rgba(74, 163, 255, 0.55); }
+#hy { position: absolute; left: -1px; top: -135px; width: 2px; height: 270px; background: rgba(74, 163, 255, 0.55); }
+#dot { position: absolute; left: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; background: #4aa3ff; }
+#cue { position: fixed; left: 0; right: 0; top: 10px; text-align: center; font-size: 22px; font-weight: 600; pointer-events: none; }
+#progress { position: fixed; right: 10px; bottom: 8px; font-size: 13px; color: #8a909c; font-variant-numeric: tabular-nums; pointer-events: none; }
+#label { position: fixed; left: 10px; bottom: 8px; font-size: 13px; color: #ffc94d; pointer-events: none; }
+#border { position: fixed; inset: 0; border: 6px solid #ffb020; display: none; pointer-events: none; }
+#menu { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; text-align: center; }
+#big { font-size: 22px; font-weight: 600; line-height: 1.3; }
+button { font: 600 18px system-ui, sans-serif; color: #111318; background: #ffc94d; border: 0; border-radius: 12px; padding: 14px 28px; }
+#trail { position: absolute; inset: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="rails" width="480" height="480"></canvas><canvas id="trail" width="480" height="480"></canvas><div id="target"><div id="hx"></div><div id="hy"></div><div id="ring"></div><div id="dot"></div></div></div>
+<div id="cue"></div><div id="border"></div><div id="label"></div><div id="progress"></div>
+<div id="menu"><div id="big">Čekám na další pokus…</div><div id="act"></div></div>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+const RATE = Math.max(0.1, Number(params.get("rate") || 1));
+const PRACTICE = params.get("practice") === "1";
+const SWAP = params.get("swap") !== "0";
+const ROUND = params.get("round") || "M";
+const $ = (id) => document.getElementById(id);
+const target = $("target"), ring = $("ring"), cue = $("cue"), progress = $("progress"), border = $("border");
+const menu = $("menu"), big = $("big"), act = $("act"), label = $("label");
+const rails = $("rails").getContext("2d"), trail = $("trail").getContext("2d");
+const post = (p, body) => fetch(p, { method: "POST", body: JSON.stringify(body || {}), headers: { "Content-Type": "application/json" } }).then((r) => r.json());
+const wait = (ms) => new Promise((r) => setTimeout(r, ms / RATE));
+
+const XB = [60, 120, 180, 240, 300, 360, 420];
+const P = { P1: [210, 240], P2: [240, 240], P3: [210, 258], P4: [240, 258] };
+const LANE = { top: 92, middle: 240, bottom: 388, rowb: 258 };
+
+function screen(x, y) {
+	return SWAP ? [y, x] : [x, y];
+}
+
+function passes(lane, speed, count, length, from) {
+	const run = 420 / speed;
+	const dwell = 0.5;
+	const settle = Math.max(0, length - count * run - (count - 1) * dwell);
+	const y = LANE[lane];
+	const legs = [];
+	let x = from;
+	for (let i = 0; i < count; i++) {
+		const to = x === 30 ? 450 : 30;
+		legs.push({ x0: x, x1: to, y, run });
+		x = to;
+	}
+	return { kind: "pass", lane, y, speed, count, settle, dwell, legs, end: x, crossings: 7 * count };
+}
+
+function planM() {
+	const s = [];
+	let t = 0;
+	const add = (len, step) => { s.push(Object.assign({ start: t, length: len }, step)); t += len; };
+	add(4, { kind: "idle", text: "Nedotýkej se." });
+	add(9.5, { kind: "rest", at: "P1", text: "Polož prst do kroužku a drž." });
+	add(2, { kind: "lift", next: P.P2, text: "Zvedni prst." });
+	add(8, { kind: "rest", at: "P2", text: "Polož prst do kroužku a drž." });
+	add(3, { kind: "lift", next: [30, 240], text: "Zvedni prst." });
+	let b = passes("middle", 30, 1, 15, 30);
+	add(15, Object.assign(b, { text: "Veď prst s kroužkem." }));
+	add(2.5, { kind: "lift", next: [b.end, 240], text: "Zvedni prst." });
+	b = passes("middle", 60, 3, 23, b.end);
+	add(23, Object.assign(b, { text: "Veď prst s kroužkem." }));
+	add(2.5, { kind: "lift", next: [b.end, 240], text: "Zvedni prst." });
+	b = passes("middle", 120, 4, 16.5, b.end);
+	add(16.5, Object.assign(b, { text: "Veď prst s kroužkem." }));
+	add(2.5, { kind: "lift", next: [b.end, 240], text: "Zvedni prst." });
+	b = passes("middle", 240, 4, 9.5, b.end);
+	add(9.5, Object.assign(b, { text: "Veď prst s kroužkem, rychle." }));
+	add(2, { kind: "lift", next: P.P1, text: "Zvedni prst." });
+	add(9, { kind: "taps", taps: ["P1", "P2", "P4", "P1", "P2", "P4"], every: 1.5, text: "Ťukni, když se kroužek rozsvítí." });
+	add(6, { kind: "idle", text: "Nedotýkej se." });
+	return { round: "M", version: 1, swap: SWAP, steps: s, length: t };
+}
+
+const PLANS = { M: planM };
+
+function place(x, y) {
+	const [sx, sy] = screen(x, y);
+	target.style.transform = `translate(${sx}px, ${sy}px)`;
+	cue.style.top = sy < 140 ? "auto" : "10px";
+	cue.style.bottom = sy < 140 ? "34px" : "auto";
+}
+
+function drawRails(step) {
+	rails.clearRect(0, 0, 480, 480);
+	if (!step || step.kind !== "pass") return;
+	rails.strokeStyle = "rgba(255,255,255,0.12)";
+	rails.lineWidth = 1;
+	for (const off of [-28, 28]) {
+		const [ax, ay] = screen(30, step.y + off);
+		const [bx, by] = screen(450, step.y + off);
+		rails.beginPath();
+		rails.moveTo(ax + 0.5, ay + 0.5);
+		rails.lineTo(bx + 0.5, by + 0.5);
+		rails.stroke();
+	}
+	if (PRACTICE) {
+		rails.strokeStyle = "rgba(255,201,77,0.18)";
+		for (const x of XB) {
+			const [ax, ay] = screen(x, step.y - 40);
+			const [bx, by] = screen(x, step.y + 40);
+			rails.beginPath();
+			rails.moveTo(ax + 0.5, ay + 0.5);
+			rails.lineTo(bx + 0.5, by + 0.5);
+			rails.stroke();
+		}
+	}
+}
+
+function passPosition(step, t) {
+	let left = t - step.settle;
+	if (left < 0) return [step.legs[0].x0, step.y, "settle"];
+	for (let i = 0; i < step.legs.length; i++) {
+		const leg = step.legs[i];
+		if (left <= leg.run) {
+			const f = left / leg.run;
+			return [leg.x0 + (leg.x1 - leg.x0) * f, step.y, "move"];
+		}
+		left -= leg.run;
+		if (i < step.legs.length - 1) {
+			if (left <= step.dwell) return [leg.x1, step.y, "dwell"];
+			left -= step.dwell;
+		}
+	}
+	const last = step.legs[step.legs.length - 1];
+	return [last.x1, step.y, "end"];
+}
+
+const log = { frames: [], steps: [], pointer: [], taps: [] };
+let t0 = 0;
+
+function now() {
+	return (performance.now() - t0) * RATE / 1000;
+}
+
+function pointer(e) {
+	log.pointer.push([performance.now(), e.type, Math.round(e.clientX), Math.round(e.clientY), e.pointerId, e.pressure]);
+	if (PRACTICE && e.type !== "pointerup") {
+		trail.fillStyle = "rgba(255,201,77,0.8)";
+		trail.fillRect(e.clientX - 1, e.clientY - 1, 3, 3);
+	}
+}
+for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"])
+	window.addEventListener(type, pointer, { passive: true });
+
+function playStep(step, index, total) {
+	return new Promise((resolve) => {
+		const begin = performance.now();
+		log.steps.push({ index, kind: step.kind, start: step.start, length: step.length, perf: begin, date: Date.now() });
+		cue.textContent = step.text || "";
+		border.style.display = step.kind === "lift" ? "block" : "none";
+		drawRails(step);
+		ring.className = "";
+		target.style.display = step.kind === "idle" ? "none" : "block";
+		let tapIndex = -1;
+		const frame = () => {
+			const t = (performance.now() - begin) * RATE / 1000;
+			log.frames.push(Math.round(performance.now() * 10) / 10);
+			const remaining = Math.max(0, step.length - t);
+			progress.textContent = `${PLAN.round} · krok ${index + 1}/${total} · ${Math.ceil(remaining)} s`;
+			if (step.kind === "rest") {
+				place(...P[step.at]);
+			} else if (step.kind === "lift") {
+				place(...step.next);
+				const shrink = Math.min(1, Math.max(0, (step.length - t) / 1.5));
+				ring.style.transform = `scale(${0.6 + 0.4 * shrink})`;
+			} else if (step.kind === "pass") {
+				ring.style.transform = "";
+				const [x, y, phase] = passPosition(step, t);
+				ring.className = phase === "settle" || phase === "dwell" ? "hold" : "";
+				place(x, y);
+			} else if (step.kind === "taps") {
+				ring.style.transform = "";
+				const k = Math.min(step.taps.length - 1, Math.floor(t / step.every));
+				place(...P[step.taps[k]]);
+				const within = t - k * step.every;
+				const lit = within >= 0.5 && within < 0.9;
+				ring.className = lit ? "tap" : "";
+				if (lit && tapIndex !== k) {
+					tapIndex = k;
+					log.taps.push({ index: k, at: step.taps[k], perf: performance.now() });
+				}
+			}
+			if (t >= step.length) {
+				ring.style.transform = "";
+				resolve();
+			} else {
+				requestAnimationFrame(frame);
+			}
+		};
+		requestAnimationFrame(frame);
+	});
+}
+
+let PLAN = null;
+
+async function run() {
+	menu.style.display = "none";
+	if (!PRACTICE) {
+		const r = await post("/api/sweep/start").catch(() => ({ ok: false }));
+		if (!r.ok) {
+			menu.style.display = "flex";
+			big.textContent = "Start se nepovedl, zkus to znovu.";
+			return;
+		}
+	}
+	PLAN = (PLANS[ROUND] || planM)();
+	trail.clearRect(0, 0, 480, 480);
+	log.frames.length = log.steps.length = log.pointer.length = log.taps.length = 0;
+	t0 = performance.now();
+	const startDate = Date.now();
+	for (let i = 0; i < PLAN.steps.length; i++)
+		await playStep(PLAN.steps[i], i, PLAN.steps.length);
+	target.style.display = "none";
+	border.style.display = "none";
+	drawRails(null);
+	cue.textContent = "";
+	progress.textContent = "";
+	menu.style.display = "flex";
+	act.innerHTML = "";
+	big.textContent = "Ukládám…";
+	const played = { plan: PLAN, rate: RATE, practice: PRACTICE, perf0: t0, date0: startDate, screen: [innerWidth, innerHeight], log };
+	window.lastPlayed = played;
+	if (!PRACTICE)
+		await post("/api/proto/plan", played).catch(() => null);
+	big.textContent = PRACTICE ? "Cvičné kolo hotové." : "Hotovo, díky. Čekám na další pokus…";
+	if (PRACTICE) showStart();
+}
+
+function showStart() {
+	act.innerHTML = "";
+	const b = document.createElement("button");
+	b.textContent = PRACTICE ? "Cvičné kolo" : "Start";
+	b.addEventListener("click", run);
+	act.appendChild(b);
+}
+
+async function loop() {
+	for (;;) {
+		if (menu.style.display !== "none") {
+			const s = await post("/api/sweep/state").catch(() => ({}));
+			label.textContent = s.label || "";
+			if (s.ready && !act.querySelector("button") && !s.busy) {
+				big.textContent = "Připraveno.";
+				showStart();
+			} else if (s.done && !s.busy) {
+				act.innerHTML = "";
+				big.textContent = "Hotovo, díky. Čekám na další pokus…";
+			}
+		}
+		await wait(2000 * RATE);
+	}
+}
+
+window.protocolPlans = PLANS;
+if (PRACTICE) {
+	big.textContent = "Cvičné kolo, nic se neměří.";
+	showStart();
+} else {
+	loop();
+}
+</script>
+</body>
+</html>
