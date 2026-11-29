@@ -418,6 +418,19 @@ H was then flashed as the default and run three more times with the same guide: 
 
 **Second controller review** ([touch-controller-review2-2026-11-29.md](touch-controller-review2-2026-11-29.md)): the dropouts sit where four sensor nodes meet (72-100 % of them, in A, F and H alike); the same image A lost 2 of 113 corner visits before about 20:20 and 20 of 41 after 21:20 local time, a shift much larger than F against H, cause unknown; H's extra dropouts are 1.5-3x and come with frames in which no row was marked; counted as delivered reports H gains 23 % at rest but only about 10 % while circling over F. The review recommends F as the default and lists further tests.
 
+**Series P: code patch without neighbour-row marking.** On top of F, two branches in the row-mark callback were made unconditional so that only the touched row itself is marked for re-scan (`0x0f70` `09 d0` → `09 e0`, `0x0f8a` `0b d2` → `0b e0`; image built by `tools/perf/captures/touchfw-sweep-2026-11-29/series/mkpatch.py`, checksum `0xa7071e41`), reviewed beforehand (Fable 5.2: GO; `boot-check` before the first flash, 60 s no-finger check after each P flash), order F, P, F, P, F, P, F with a 105 s guide that adds slow horizontal drags (screen horizontal is the raw Y, i.e. across the 13 rows). Measured with `tools/perf/touchmetrics.py` (delivered pressed reports per second, bootstrap 95 % CI over runs):
+
+| | F (4 runs) | P (3 runs) | P − F |
+|---|---|---|---|
+| delivered, all | 56.7 | 74.6 | +32 % [+27, +36] |
+| delivered, moving | 58.3 | 77.0 | +32 % |
+| delivered, rest | 51.8 | 67.1 | +30 % |
+| dropouts per node-corner crossing | 0.091 | 0.100 | n.s. |
+| rest jitter RMS (units) | 0.83 | 1.02 | +0.19 [+0.08, +0.30] |
+| snaps | 0 | 0 | – |
+
+No row-pitch ripple: during the horizontal drags the Y residual against a local linear fit, folded on the 36.9-unit row pitch, varies by 0.3-0.7 units peak to peak for P and 0.5-0.9 for F. No counter resets or read errors in any P capture; edge reach unchanged. Unlike H, P does not raise the false lift-off rate. P is the fastest clean configuration so far.
+
 **State after 2026-11-29:** Jakub rated H as clearly better than anything before ("this is usable now") and asked to remember that. Because of the higher false lift-off rate the panel was then switched to F (`cfg[0xae]` = 0, `cfg[0xb2]` = −40; checksum `0x99070e41`, write 73) for comparison in use. Jakub found F fine too and kept it as the default, following the reviews; H (`cfg[0x01]` = 32 on top, `0x99072241`) is the candidate once `wallview-touch` holds contacts across dropouts. Way back: `panel-cstfw.sh flash <image> 0x99070e41 --erase-and-program` with H (`0x99072241`), A (`0x99230e41`) or the vendor image (`0x99630e41`); on rc 3 `recover` with the vendor image. Rebuild H with `cstimg.py set <vendor> <out> 0x16b2=0:u16 0x16b6=65496:u16 0x1605=32`. Making it the default for every panel still needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
 
 ### Sister-chip documents

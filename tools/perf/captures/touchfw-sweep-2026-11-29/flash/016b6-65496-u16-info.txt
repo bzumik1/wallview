@@ -9,9 +9,9 @@ d208 01 00 00 03
 d20c 41 0e 07 99
 driver bound
 wallview-touch not running (resampling off?)
-[19893.969519] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input246
-[19929.614487] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input247
-[20030.144249] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input248
-[20058.595932] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input249
-[20066.063963] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input250
+[24576.324977] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input294
+[24662.396098] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input295
+[24782.390906] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input296
+[24805.838510] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input297
+[24812.598621] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input298
 panel lock released

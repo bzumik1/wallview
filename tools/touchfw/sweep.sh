@@ -6,6 +6,7 @@ VALUE=${3:-}
 SECONDS_RUN=${4:-20}
 usage() {
 	echo "usage: $0 root@<panel> <file offset, e.g. 0x166a> <value[:u16]|vendor> [seconds 1-120]" >&2
+	echo "       $0 root@<panel> file <prepared image> [seconds 1-120]" >&2
 	echo "  flashes the vendor image with one field changed (cfg[0xae] kept at 0 unless the field itself is 0x16b2)," >&2
 	echo "  from the checksum the chip reports now, then records <seconds> of frame counter and INT data" >&2
 	exit 2
@@ -25,6 +26,9 @@ current=$($SSH "$PANEL" 'cat /data/wallview/cstfw-current 2>/dev/null' || true)
 if [ "$VALUE" = vendor ]; then
 	image=$VENDOR
 	name=vendor
+elif [ "$OFFSET" = file ]; then
+	image=$VALUE
+	name=$(basename "$VALUE" .bin)
 else
 	name="$(echo "$OFFSET" | tr -d x)-$(echo "$VALUE" | tr ':' '-')"
 	set -- "$OFFSET=$VALUE"
@@ -53,9 +57,9 @@ fi
 "$HERE/panel-cstfw.sh" "$PANEL" info > "$OUT/$name-info.txt" 2>&1 || { echo "info failed, see $OUT/$name-info.txt" >&2; exit 5; }
 grep -q "d20c" "$OUT/$name-info.txt" && grep "d20c" "$OUT/$name-info.txt"
 
-idle=$($SSH "$PANEL" 'n() { grep "Hynitron Touch Int" /proc/interrupts | awk "{ s = 0; for (i = 2; i <= 5; i++) s += \$i; print s }"; }; a=$(n); sleep 10; b=$(n); [ -n "$a" ] && [ -n "$b" ] && echo $((b - a)) || echo none')
+idle=$($SSH "$PANEL" 'n() { grep "Hynitron Touch Int" /proc/interrupts | awk "{ s = 0; for (i = 2; i <= 5; i++) s += \$i; print s }"; }; a=$(n); sleep '"${IDLE_SECONDS:-10}"'; b=$(n); [ -n "$a" ] && [ -n "$b" ] && echo $((b - a)) || echo none')
 [ "$idle" != none ] || { echo "touch interrupt line not found in /proc/interrupts" >&2; exit 4; }
-echo "idle interrupts in 10 s: $idle"
+echo "idle interrupts in ${IDLE_SECONDS:-10} s: $idle"
 [ "$idle" -le 2 ] || { echo "reports without a finger: stop, go back to the vendor image" >&2; exit 4; }
 
 capture=sweep-$name-$(date +%H%M%S)
