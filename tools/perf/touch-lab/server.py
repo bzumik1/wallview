@@ -5,6 +5,7 @@ import random
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 
@@ -17,6 +18,36 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "Us
        "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=8", PANEL]
 
 session = {"id": time.strftime("%Y%m%d-%H%M%S"), "order": []}
+REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+SWEEP = os.path.join(REPO, "local", "touchfw-sweep")
+sweep = {"busy": False, "result": ""}
+
+
+def sweep_next():
+    try:
+        with open(os.path.join(SWEEP, "next.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def sweep_capture(name):
+    capture = "sweep-%s-finger-%s" % (name, time.strftime("%H%M%S"))
+    env = dict(os.environ, WALLVIEW_AGENT="claude.ai touch thread")
+    subprocess.run([os.path.join(REPO, "tools", "perf", "panel-touchprobe.sh"), PANEL, "60", capture, "counter200"],
+                   capture_output=True, text=True, env=env)
+    out = subprocess.run([os.path.join(REPO, "tools", "touchfw", "sweep-summary.py"),
+                          os.path.join(REPO, "local", "touchprobe", capture + ".txt"), name + " finger"],
+                         capture_output=True, text=True)
+    line = (out.stdout or out.stderr).strip()
+    with open(os.path.join(SWEEP, "results.txt"), "a") as f:
+        f.write(line + "\n")
+    nxt = sweep_next()
+    nxt["done"] = True
+    with open(os.path.join(SWEEP, "next.json"), "w") as f:
+        json.dump(nxt, f)
+    sweep["result"] = line
+    sweep["busy"] = False
 
 
 def panel(*args):
@@ -77,6 +108,18 @@ class Handler(SimpleHTTPRequestHandler):
             with open(os.path.join(OUT, "debug-%s-%s.json" % (data.get("task"), time.strftime("%H%M%S"))), "w") as f:
                 json.dump(data, f)
             self.reply({"ok": True})
+        elif self.path == "/api/sweep/state":
+            nxt = sweep_next()
+            self.reply({"ready": bool(nxt.get("name")) and not nxt.get("done") and not sweep["busy"], "busy": sweep["busy"],
+                        "label": nxt.get("label", ""), "done": bool(nxt.get("done"))})
+        elif self.path == "/api/sweep/start":
+            nxt = sweep_next()
+            if sweep["busy"] or not nxt.get("name") or nxt.get("done"):
+                self.reply({"ok": False})
+            else:
+                sweep["busy"] = True
+                threading.Thread(target=sweep_capture, args=(nxt["name"],), daemon=True).start()
+                self.reply({"ok": True})
         elif self.path == "/api/finish":
             self.reply({"status": panel("finish")})
         else:

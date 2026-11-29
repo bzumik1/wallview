@@ -27,6 +27,24 @@ for s in range(seconds):
     ys = [r[4] for r in touched]
     spread = (max(xs) - min(xs)) + (max(ys) - min(ys))
     classes["resting" if spread <= 6 else "moving"].append((fps, spread))
+rest_spread = []
+jumps = 0
+steps = []
+for s in range(seconds):
+    a, b = t0 + s * 10**9, t0 + (s + 1) * 10**9
+    touched = [r for r in reads if a <= r[0] < b and r[1] > 0 and r[2] == 3]
+    if len(touched) < 2:
+        continue
+    xs = [r[3] for r in touched]
+    ys = [r[4] for r in touched]
+    spread = (max(xs) - min(xs)) + (max(ys) - min(ys))
+    if spread <= 6:
+        rest_spread.append(spread)
+    for p, q in zip(touched, touched[1:]):
+        d = abs(q[3] - p[3]) + abs(q[4] - p[4])
+        steps.append(d)
+        if d > 40:
+            jumps += 1
 parts = []
 for label, values in classes.items():
     if values:
@@ -35,5 +53,15 @@ false_lifts = 0
 for i in range(1, len(reads) - 1):
     if reads[i][1] > 0 and reads[i][2] != 3 and reads[i - 1][2] == 3 and reads[i + 1][1] > 0 and reads[i + 1][2] == 3:
         false_lifts += 1
+snaps = 0
+held = None
+for r in reads:
+    if r[1] > 0 and r[2] == 3:
+        if held and held[1] > 0 and held[2] == 3 and abs(r[3] - held[3]) + abs(r[4] - held[4]) > 150:
+            snaps += 1
+        held = r
+    else:
+        held = None
 gaps = [(b - a) / 1e6 for a, b in zip(rises, rises[1:]) if (b - a) < 2e8]
-print(f"{name}: " + " | ".join(parts) + f" | single unpressed reads {false_lifts} | INT period p50 {statistics.median(gaps) if gaps else float('nan'):.2f} ms")
+quality = f" | rest spread p50 {statistics.median(rest_spread) if rest_spread else float('nan')} | step p95 {sorted(steps)[int(len(steps) * .95)] if steps else 0} | jumps>40 {jumps}"
+print(f"{name}: " + " | ".join(parts) + quality + f" | snaps without lift {snaps} | single unpressed reads {false_lifts} | INT period p50 {statistics.median(gaps) if gaps else float('nan'):.2f} ms")

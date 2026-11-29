@@ -1,0 +1,17 @@
+panel lock acquired
+removing the finished run directory (rc 0, log kept in /data/wallview/cstfw-last.log)
+d1f4 0d 00 08 00
+d1f8 e0 01 e0 01
+d1fc dc 5f ca ca
+d200 02 03 00 00
+d204 01 4b a8 00
+d208 01 00 00 03
+d20c 41 16 23 99
+driver bound
+wallview-touch not running (resampling off?)
+[ 7844.943888] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input69
+[ 7880.559638] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input70
+[ 8016.782181] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input71
+[ 8040.337846] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input72
+[ 8047.261748] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input73
+panel lock released

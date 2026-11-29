@@ -27,8 +27,12 @@ if [ "$VALUE" = vendor ]; then
 	name=vendor
 else
 	name="$(echo "$OFFSET" | tr -d x)-$(echo "$VALUE" | tr ':' '-')"
-	image=$FW/sweep-$name.bin
 	set -- "$OFFSET=$VALUE"
+	for extra in ${EXTRA:-}; do
+		set -- "$@" "$extra"
+		name="${name}_$(echo "$extra" | tr -d x | tr '=:' '--')"
+	done
+	image=$FW/sweep-$name.bin
 	[ "$OFFSET" = 0x16b2 ] || set -- "$@" 0x16b2=0:u16
 	[ -s "$image" ] || python3 "$HERE/cstimg.py" set "$VENDOR" "$image" "$@" > /dev/null
 fi
@@ -46,6 +50,8 @@ if [ "$target" != "$current" ]; then
 	$SSH "$PANEL" "echo $target > /data/wallview/cstfw-current"
 	echo "$(date -u +%FT%TZ) $name $target rc 0" >> "$OUT/flashes.txt"
 fi
+"$HERE/panel-cstfw.sh" "$PANEL" info > "$OUT/$name-info.txt" 2>&1 || { echo "info failed, see $OUT/$name-info.txt" >&2; exit 5; }
+grep -q "d20c" "$OUT/$name-info.txt" && grep "d20c" "$OUT/$name-info.txt"
 
 idle=$($SSH "$PANEL" 'n() { grep "Hynitron Touch Int" /proc/interrupts | awk "{ s = 0; for (i = 2; i <= 5; i++) s += \$i; print s }"; }; a=$(n); sleep 10; b=$(n); [ -n "$a" ] && [ -n "$b" ] && echo $((b - a)) || echo none')
 [ "$idle" != none ] || { echo "touch interrupt line not found in /proc/interrupts" >&2; exit 4; }
@@ -54,4 +60,5 @@ echo "idle interrupts in 10 s: $idle"
 
 capture=sweep-$name-$(date +%H%M%S)
 "$REPO/tools/perf/panel-touchprobe.sh" "$PANEL" "$SECONDS_RUN" "$capture" counter200 > "$OUT/$capture.summary" 2>&1 || true
+printf '{"name": "%s", "label": "%s"}\n' "$name" "${LABEL:-$name}" > "$OUT/next.json"
 python3 "$HERE/sweep-summary.py" "$REPO/local/touchprobe/$capture.txt" "$name" | tee -a "$OUT/results.txt"

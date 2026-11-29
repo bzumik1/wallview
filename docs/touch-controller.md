@@ -360,6 +360,36 @@ The 64-32-16 rounds ran `wallview-touch` 0ce6512 without prediction (`WALLVIEW_T
 
 State after the test: the development panel's controller runs `cfg[0xae] = 0` (`try-16b2-0.bin`, checksum `0x99230e41`, 13 writes so far on this chip). Way back: `panel-cstfw.sh flash <vendor image> 0x99230e41 --erase-and-program` (on rc 3 `recover`). Making it permanent needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
 
+### Scan rate: configuration study (2026-11-29, series 1-3)
+
+Goal: a higher frame rate while a finger touches (idle is 83 frames/s, a touched frame takes 12.5 ms plus a ROM loop). One image per setting, built by `tools/touchfw/sweep.sh` from the vendor image with the dead band off (`cfg[0xae]` = 0) plus the named fields, flashed after Jakub's approval ("ano flash"), then:
+
+- 10 s with no finger: touch interrupts must stay at 0 (no setting failed this);
+- 20 s no-finger frame counter (`0xD040`): 82.5 frames/s for every image, so none of these fields changes the idle scan;
+- 60 s guided finger capture on the panel (`tools/perf/touch-lab/sweep.html`: 5 s nothing, 20 s finger resting in a ring, 20 s slow circles, 15 s nothing), frame counter every 200 ms plus every `0xD000` read, summarised by `tools/touchfw/sweep-summary.py` per second as resting (position spread ≤ 6 units) or moving.
+
+Series 3 interleaved the most promising image (B) with the dead-band-0 image (A) three times each, because two A runs earlier the same day differed by 10 frames/s (finger motion is never the same).
+
+| Image (vendor + `cfg[0xae]` = 0 and) | checksum | runs | moving frames/s | INT period p50 | snaps without lift per run |
+|---|---|---|---|---|---|
+| nothing else (A) | `0x99230e41` | 5 | 51.2, 41.3, 43.5, 43.1, 46.9 | 19.3-22.5 ms | 0 |
+| `cfg[0x66]` 20 → 10 / 15 / 30 | see manifest | 1 each | 40.9 / 45.8 / 47.5 | 19.4-20.9 ms | 0 |
+| `cfg[0x98]` 2 → 0 / 1 | `0x99230e3f` / `0x99230e40` | 1 each | 50.0 / 50.6 | 18.5 / 17.9 ms | 0 |
+| `cfg[0xb4]` 339 → 320 / 360 | `0x99230e2e` / `0x99230e56` | 1 each | 10.0 / 15.0 | 104 / 62 ms | 0 |
+| `cfg[0x01]` 12 → 16 / 20 / 24 / 32 | `0x99231241` / `…1641` / `…1a41` / `…2241` | 1 each | 41.2 / 43.8 / 47.1 / 55.0 | 22.4 / 21.8 / 20.9 / 17.2 ms | 0 |
+| `cfg[0x01]` 12 → 48 | `0x99233241` | 1 | 67.5 | 17.0 ms | 1 |
+| `cfg[0x01]` 48, `cfg[0x98]` 1 (B) | `0x99233240` | 4 | 66.3, 71.2, 70.1, 75.2 | 12.5-15.3 ms | 1, 6, 5, 0 |
+| `cfg[0x01]` 64, `cfg[0x98]` 1 | `0x99234240` | 1 | 67.0 | 12.6 ms | 3 |
+| `cfg[0x01]` 127 | `0x99238141` | 2 | 88.9, 75.7 | 9.7 / 12.4 ms | 139, 219 |
+
+**Snaps without lift.** With `cfg[0x01]` ≥ 48 a resting or moving finger is reported, in one frame and without a lift, at about 0.59 × its X and Y (for example (362, 238) → (213, 138)); the next reports converge back over about 100 ms (263, 172 → 284, 185 → … → 360, 235), which is the smoothing restarting from the wrong point. At 127 there are also 0.39 × snaps, so many that positions are unusable. `sweep-summary.py` counts a pressed-to-pressed step of more than 150 units with no unpressed read in between as a snap; a lift and new touch elsewhere is not counted. In the UI one snap is a phantom swipe over a third of the screen and back. No snap appeared in any A run or in any image with `cfg[0x01]` ≤ 32 (one run each for 16-32).
+
+Interpretation (medium-low): `cfg[0x01]` is set by flash `0x0e94` and read by the ROM; a higher value lets the ROM skip more rows it considers unchanged, which shortens the touched frame. If the centroid is then computed over a five-row window of which only three (or two) rows were scanned fresh, the result is 3/5 (2/5) of the true position, which matches the 0.59 and 0.39 ratios. Rest jitter also grows: at 64 and 127 almost no second of the resting phase stayed within 6 units.
+
+Other fields: `cfg[0x66]` has no measurable effect on the rate; `cfg[0x98]` (raw smoothing: 0 off, 1 median of three, 2 vendor) changes the rate by a few frames/s within the run-to-run spread; any change of `cfg[0xb4]` (drive frequency) slows the scan sharply, as on 2026-11-27.
+
+Result: B is about 60 % faster than A while moving (median 70.7 against 43.5 frames/s), but its snaps rule it out. The panel runs A again (`0x99230e41`). Next step proposed: `cfg[0x01]` 32 and 40 with `cfg[0x98]` 1, three runs each interleaved with A, to find the highest value with no snap. Raw captures, flash logs and a manifest: `tools/perf/captures/touchfw-sweep-2026-11-29/`.
+
 ### Sister-chip documents
 
 - CST3240 Application Manual: same protocol (`0xD000` 7-byte reads, `0xD000 0xAB` acknowledge, status `0x06` pressed and `0x00` released, `0xD101` info mode, `0xD109` normal mode, info rows `0xD1F4–0xD20C`, same boot loader sequence). The chip has "noise listening" and "frequency hopping". Nothing on report rate, front-end parameters or debug data modes.
