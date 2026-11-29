@@ -1,0 +1,192 @@
+--- a/buildroot/board/wallview/touch/wallview-touch.c	2026-11-30 00:00:50
++++ b/buildroot/board/wallview/touch/wallview-touch.c	2026-11-30 00:01:32
+@@ -25,6 +25,13 @@
+ #define TRAIL 64
+ #define NSEC_PER_MSEC 1000000LL
+ #define NSEC_PER_SEC 1000000000LL
++#define SNAP_SCALE_MIN 0.30
++#define SNAP_SCALE_MAX 0.75
++#define SNAP_SIDE 10
++#define SNAP_TRAVEL_FACTOR 3
++#define SNAP_TRAVEL_MARGIN 20
++#define SNAP_SPEED_MIN 150
++#define SNAP_SPEED_MAX 400
+ 
+ struct sample {
+     int64_t time;
+@@ -80,6 +87,9 @@
+     double path;
+     int64_t down_at;
+     int slop;
++    int snapped;
++    int64_t snap_at;
++    double snap_speed;
+ };
+ 
+ struct options {
+@@ -115,6 +125,9 @@
+     int64_t slop_near_time;
+     int slop_near_px;
+     int predict_travel;
++    int snap;
++    int snap_return;
++    int64_t snap_hold;
+     int debug;
+     int vblank;
+     const char *drm_path;
+@@ -731,6 +744,53 @@
+                         ms(now - contacts[slot].lift_at));
+             release(slot);
+         }
++}
++
++static int
++snapped(struct contact *c, int64_t time)
++{
++    if (opts->snap <= 0 || !c->samples)
++        return 0;
++
++    const struct sample *good = &c->history[c->samples - 1];
++    double gx = good->x - min_x, gy = good->y - min_y;
++    double x = c->x - min_x, y = c->y - min_y;
++
++    if (c->snapped) {
++        double elapsed = (double)(time - c->snap_at) / NSEC_PER_SEC;
++        double away = hypot(x - gx, y - gy);
++
++        if (time - c->snap_at < opts->snap_hold && away > opts->snap_return + c->snap_speed * elapsed)
++            return 1;
++        if (opts->debug)
++            fprintf(stderr, "wallview-touch: snap over after %.0f ms, %.0f px from the held point\n",
++                    ms(time - c->snap_at), away);
++        c->snapped = 0;
++        c->blend = 1;
++        return 0;
++    }
++
++    double reach = hypot(gx, gy);
++
++    if (reach <= 0)
++        return 0;
++
++    double scale = (x * gx + y * gy) / (reach * reach);
++    double side = fabs(x * gy - y * gx) / reach;
++    double jump = reach * (1 - scale);
++    double vx, vy;
++    double speed = velocity(c, &vx, &vy);
++    double travel = speed * (double)(time - good->time) / NSEC_PER_SEC;
++
++    if (jump < opts->snap || jump < SNAP_TRAVEL_FACTOR * travel + SNAP_TRAVEL_MARGIN || scale < SNAP_SCALE_MIN ||
++        scale > SNAP_SCALE_MAX || side > SNAP_SIDE)
++        return 0;
++    if (opts->debug)
++        fprintf(stderr, "wallview-touch: snap %d,%d -> %d,%d scale %.2f\n", good->x, good->y, c->x, c->y, scale);
++    c->snapped = 1;
++    c->snap_at = time;
++    c->snap_speed = speed < SNAP_SPEED_MIN ? SNAP_SPEED_MIN : speed > SNAP_SPEED_MAX ? SNAP_SPEED_MAX : speed;
++    return 1;
+ }
+ 
+ static void resample(const struct options *options, int64_t now);
+@@ -750,6 +810,7 @@
+             continue;
+         wake = 1;
+         c->ended = 0;
++        c->snapped = 0;
+         int64_t hold = c->reach < opts->predict_travel ? opts->tap_hold : opts->lift_hold;
+ 
+         if (c->slop && !in_slop(c, time))
+@@ -808,6 +869,7 @@
+             c->origin_x = c->x;
+             c->origin_y = c->y;
+             c->down_at = time;
++            c->snapped = 0;
+             c->slop = slop_allowed(slot, time);
+             add_sample(c, time);
+             queue(EV_ABS, ABS_MT_SLOT, slot);
+@@ -821,6 +883,8 @@
+             c->multi = 0;
+             emit_position(slot, c->x, c->y);
+             c->dirty = 0;
++        } else if (c->dirty && snapped(c, time)) {
++            c->dirty = 0;
+         } else if (c->dirty) {
+             int64_t gap = c->samples ? time - c->history[c->samples - 1].time : 0;
+             int last_x = c->samples ? c->history[c->samples - 1].x : c->x;
+@@ -969,6 +1033,11 @@
+ 
+         if (!c->active || !c->samples)
+             continue;
++        if (c->snapped && now - c->snap_at >= options->snap_hold) {
++            c->snapped = 0;
++            c->blend = 1;
++            add_sample(c, now);
++        }
+ 
+         struct sample *last = &c->history[c->samples - 1];
+         int x = last->x;
+@@ -1043,7 +1112,7 @@
+         emit_position(slot, clamp(x, min_x, max_x), clamp(y, min_y, max_y));
+         if (spent)
+             release(slot);
+-        else if (c->releasing || blending || c->slop || target - last->time <= prediction_life())
++        else if (c->releasing || blending || c->slop || c->snapped || target - last->time <= prediction_life())
+             busy = 1;
+     }
+     flush();
+@@ -1311,6 +1380,9 @@
+         .slop_near_time = env_ms("WALLVIEW_TOUCH_SLOP_NEAR_MS", 300),
+         .slop_near_px = (int)env_number("WALLVIEW_TOUCH_SLOP_NEAR_PX", 60),
+         .predict_travel = (int)env_number("WALLVIEW_TOUCH_PREDICT_TRAVEL_PX", 13),
++        .snap = (int)env_number("WALLVIEW_TOUCH_SNAP_PX", 0),
++        .snap_return = (int)env_number("WALLVIEW_TOUCH_SNAP_RETURN_PX", 16),
++        .snap_hold = env_ms("WALLVIEW_TOUCH_SNAP_HOLD_MS", 200),
+         .debug = (int)env_number("WALLVIEW_TOUCH_DEBUG", 0),
+         .vblank = (int)env_number("WALLVIEW_TOUCH_VBLANK", 0),
+         .drm_path = getenv("WALLVIEW_TOUCH_DRM") && *getenv("WALLVIEW_TOUCH_DRM") ? getenv("WALLVIEW_TOUCH_DRM") : "/dev/dri/card0",
+--- a/buildroot/board/wallview/touch/wallview-touch-test.c	2026-11-30 00:00:50
++++ b/buildroot/board/wallview/touch/wallview-touch-test.c	2026-11-30 00:01:57
+@@ -83,7 +83,7 @@
+ 	setenv("WALLVIEW_TOUCH_LIFT_MS", "", 1);
+ 	o = (struct options){ .period = NSEC_PER_SEC / 120, .latency = env_ms("WALLVIEW_TOUCH_LATENCY_MS", 16), .max_prediction = 30 * MS, .max_sample_gap = 150 * MS,
+ 		.lift_hold = env_ms("WALLVIEW_TOUCH_LIFT_MS", 150), .tap_hold = 80 * MS, .rejoin_min = 60, .rejoin_slack = 0.75, .hold_travel = 5, .start_travel = 5, .hold_speed = 60, .start_speed = 150,
+-		.hold_recent = 100 * MS, .coast = 250 * MS, .coast_after = 85 * MS, .coast_max = 80, .coast_speed = 150, .blend = 0.7, .ease_min = 100 * MS, .gap_blend = 280 * MS, .gap_blend_min = 30 * MS, .gap_blend_px = 12, .rejoin_behind = 30, .hold_path = 12, .hold_path_window = 500 * MS, .slop_time = 200 * MS, .slop_px = 24, .slop_near_time = 300 * MS, .slop_near_px = 60, .predict_travel = 13, .debug = getenv("DBG") != NULL };
++		.hold_recent = 100 * MS, .coast = 250 * MS, .coast_after = 85 * MS, .coast_max = 80, .coast_speed = 150, .blend = 0.7, .ease_min = 100 * MS, .gap_blend = 280 * MS, .gap_blend_min = 30 * MS, .gap_blend_px = 12, .rejoin_behind = 30, .hold_path = 12, .hold_path_window = 500 * MS, .slop_time = 200 * MS, .slop_px = 24, .slop_near_time = 300 * MS, .slop_near_px = 60, .predict_travel = 13, .snap_return = 16, .snap_hold = 200 * MS, .debug = getenv("DBG") != NULL };
+ }
+ static int64_t drag(int64_t t, int sl, double *x, double *y, double vx, double vy, int n, int64_t dt) {
+ 	for (int i = 0; i < n; i++) { t += dt; run_until(t); *x += vx * dt / NSEC_PER_SEC; *y += vy * dt / NSEC_PER_SEC; move(t, sl, (int)*x, (int)*y); drain(t); }
+@@ -97,7 +97,7 @@
+ 	  assert(d.period == o.period && d.latency == o.latency && d.max_prediction == o.max_prediction && d.max_sample_gap == o.max_sample_gap && d.lift_hold == o.lift_hold && d.tap_hold == o.tap_hold &&
+ 	         d.rejoin_min == o.rejoin_min && d.rejoin_slack == o.rejoin_slack && d.hold_travel == o.hold_travel && d.start_travel == o.start_travel && d.hold_speed == o.hold_speed &&
+ 	         d.start_speed == o.start_speed && d.hold_recent == o.hold_recent && d.coast == o.coast && d.coast_after == o.coast_after && d.coast_max == o.coast_max &&
+-	         d.coast_speed == o.coast_speed && d.blend == o.blend && d.ease_min == o.ease_min && d.gap_blend == o.gap_blend && d.gap_blend_min == o.gap_blend_min && d.predict_travel == o.predict_travel && d.gap_blend_px == o.gap_blend_px && d.hold_path == o.hold_path && d.hold_path_window == o.hold_path_window && d.slop == o.slop && d.slop_time == o.slop_time && d.slop_px == o.slop_px && d.slop_near_time == o.slop_near_time && d.slop_near_px == o.slop_near_px && d.rejoin_behind == o.rejoin_behind); }
++	         d.coast_speed == o.coast_speed && d.blend == o.blend && d.ease_min == o.ease_min && d.gap_blend == o.gap_blend && d.gap_blend_min == o.gap_blend_min && d.predict_travel == o.predict_travel && d.gap_blend_px == o.gap_blend_px && d.hold_path == o.hold_path && d.hold_path_window == o.hold_path_window && d.slop == o.slop && d.slop_time == o.slop_time && d.slop_px == o.slop_px && d.slop_near_time == o.slop_near_time && d.slop_near_px == o.slop_near_px && d.rejoin_behind == o.rejoin_behind && d.snap == o.snap && d.snap_return == o.snap_return && d.snap_hold == o.snap_hold); }
+ 	int64_t t = 1000 * MS; clock_t0 = t; double x, y;
+ 
+ 	reset(); x = 50; y = 240; down(t, 0, 1, 50, 240); drain(t);
+@@ -477,6 +477,25 @@
+ 	assert(maxstep < 20);
+ 	up(t, 0); run_until(t + 300 * MS); t += 300 * MS;
+ 
++	{ static const int snap[][2] = { { 213, 138 }, { 84, 53 }, { 140, 89 }, { 220, 139 }, { 294, 188 }, { 333, 216 }, { 351, 230 }, { 359, 233 }, { 362, 235 }, { 361, 236 } };
++	  for (int on = 0; on < 2; on++) {
++	    o.snap = on ? 40 : 0; reset(); t += 600 * MS; run_until(t); down(t, 0, 90 + on, 360, 236); drain(t); t += 300 * MS; run_until(t);
++	    for (size_t i = 0; i < sizeof snap / sizeof snap[0]; i++) { t += 9 * MS; run_until(t); move(t, 0, snap[i][0], snap[i][1]); drain(t); }
++	    run_until(t + 300 * MS); t += 300 * MS;
++	    printf("controller snap toward the corner with SNAP_PX=%d: largest step %.1f px, ends at %d,%d\n", o.snap, maxstep, outx[0], outy[0]);
++	    assert(on ? maxstep <= 6 : maxstep > 100); assert(outx[0] == 361 && outy[0] == 236 && !contacts[0].snapped);
++	    up(t, 0); run_until(t + 300 * MS); t += 300 * MS; }
++	  reset(); t += 600 * MS; run_until(t); x = 400; y = 300; down(t, 0, 92, 400, 300); drain(t);
++	  int held = 0;
++	  for (int i = 0; i < 11; i++) { t = drag(t, 0, &x, &y, -3200, -2400, 1, 10 * MS); held |= contacts[0].snapped; }
++	  printf("4000 px/s flick toward the corner with SNAP_PX=40: held %d, finger ends at %d,%d\n", held, (int)x, (int)y);
++	  assert(!held); up(t + 10 * MS, 0); run_until(t + 600 * MS); t += 600 * MS;
++	  reset(); t += 600 * MS; run_until(t); down(t, 0, 93, 360, 236); drain(t); t += 300 * MS; run_until(t);
++	  move(t, 0, 213, 138); drain(t); run_until(t + 150 * MS); int before = outx[0]; run_until(t + 400 * MS); t += 400 * MS;
++	  printf("jump toward the corner that stays: shown x %d after 150 ms, %d,%d after the hold ran out\n", before, outx[0], outy[0]);
++	  assert(before == 360 && outx[0] == 213 && outy[0] == 138 && !contacts[0].snapped);
++	  up(t + 300 * MS, 0); run_until(t + 600 * MS); t += 600 * MS; o.snap = 0; }
++
+ 	printf("frames that change a contact together with another slot: %d\n", mixed_frames); assert(mixed_frames == 0);
+ 
+ 	setenv("WALLVIEW_TOUCH_X", "1e13", 1); assert(env_number("WALLVIEW_TOUCH_X", 5) == 5);
