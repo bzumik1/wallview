@@ -15,7 +15,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BINARY=${REFRESHTEST_BINARY:-$HERE/refreshtest}
 [ -x "$BINARY" ] || { echo "build tools/perf/refreshtest first (or set REFRESHTEST_BINARY)" >&2; exit 2; }
 SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
-SCP="scp -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10"
+SCP="scp -O -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10"
 
 LOCK=$("$HERE/../panel-lock.sh" "$PANEL" status)
 case "$LOCK" in

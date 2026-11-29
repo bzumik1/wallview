@@ -61,7 +61,7 @@ echo "display users before: ${USERS:-none}"
 echo "$USERS" | while read -r pid comm; do
 	[ -z "$pid" ] && continue
 	case "$comm" in
-	wallview-browse | cog) ;;
+	wallview-browse | WPEWebProcess | cog) ;;
 	*) touch "$DIR/foreign" ;;
 	esac
 done
