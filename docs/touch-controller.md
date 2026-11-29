@@ -358,7 +358,7 @@ One image per value, flashed with `panel-cstfw.sh` after Jakub's explicit approv
 
 The 64-32-16 rounds ran `wallview-touch` 0ce6512 without prediction (`WALLVIEW_TOUCH_PREDICTION_MS=0`), the 0 round with its defaults; the worse scrolling at 16 most likely came from the missing prediction, not from the controller. With the band off, a resting finger moves the reported point within 6 × 3 units (about 1 × 0.5 mm, 34 changes in 5 s); no reports without a finger at any value (0 interrupts in 10 s after each flash). Slow drags and sliders felt much better from 16 down; at 0 Jakub rated it the best. The page-level drag metrics of the lab were not usable in these sessions (WPE delivered almost no `pointermove` events for the lab page's drags), so the comparison rests on the raw controller data and the ratings.
 
-State after the test: the development panel's controller runs `cfg[0xae] = 0` (`try-16b2-0.bin`, checksum `0x99230e41`, 13 writes so far on this chip). Way back: `panel-cstfw.sh flash <vendor image> 0x99230e41 --erase-and-program` (on rc 3 `recover`). Making it permanent needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
+State after that test (superseded by H, see "Scan rate: configuration study"): the development panel's controller ran `cfg[0xae] = 0` (`try-16b2-0.bin`, checksum `0x99230e41`, 13 writes so far on this chip). Way back: `panel-cstfw.sh flash <vendor image> 0x99230e41 --erase-and-program` (on rc 3 `recover`). Making it permanent needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
 
 ### Scan rate: configuration study (2026-11-29, series 1-7)
 
@@ -411,6 +411,10 @@ Order E, F, G, A, then F, A, F, A. Every F run was faster than every A run of th
 | H | 3 | 75.0, 71.9, 70.7 | 73.3, 71.3, 68.9 | 13.2-13.4 ms | 3-5 | 0 |
 
 H is about 10 % faster than F while moving and 23 % at rest, with no snaps, also during light touch and at the edges (positions down to 7 and up to 470). Every pressed-to-pressed step above 40 units in the H runs had an unpressed read before it (a finger that bounced or lifted while moving); none happened with the finger down. Rest jitter is slightly higher than F (median 3-5 against 2-4 units, below 1 mm). Against the vendor image of the morning (about 44 moving, 38 resting) H is about 65 % faster while moving. All from one person's finger.
+
+H was then flashed as the default and run three more times with the same guide: moving 75.6, 76.9, 76.3, resting 72.5, 75.1, 71.5 frames/s, no snaps, rest spread 4-6. Over all six H runs: moving 74.4, resting 72.1 frames/s on average.
+
+**State after 2026-11-29:** the development panel's controller runs H (`cfg[0xae]` = 0, `cfg[0xb2]` = −40, `cfg[0x01]` = 32; checksum `0x99072241`). Way back: `panel-cstfw.sh flash <image> 0x99072241 --erase-and-program` with F (`0x99070e41`), A (`0x99230e41`) or the vendor image (`0x99630e41`); on rc 3 `recover` with the vendor image. Rebuild H with `cstimg.py set <vendor> <out> 0x16b2=0:u16 0x16b6=65496:u16 0x1605=32`. Making it the default for every panel still needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
 
 ### Sister-chip documents
 
