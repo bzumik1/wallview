@@ -487,3 +487,200 @@ Files: <session folder, tool commit>
    question) and one tap/double-tap capture on F.
 6. Decide on the gantry: if a printer is at hand, print the bracket and run G1 with its motors energised
    before any other use.
+
+## Metric definitions (tools/perf/touchmetrics.py)
+
+
+One definition per metric, used for every capture. Input: `touchprobe` capture files (`.txt` or `.txt.gz`,
+format in `tools/perf/captures/README.md`). Only `D` lines (reads of `0xD000`) and valid `C` lines (frame
+counter, `ok` = 1) are used; `F`/`R` edges are not needed for these metrics.
+
+Usage:
+
+```
+touchmetrics.py [--jsonl runs.jsonl] [--mm-per-unit 0.16] FILE...
+touchmetrics.py --a FILE... --b FILE... [--labels A B] [--json-out cmp.json] [--resamples 10000] [--seed 1]
+```
+
+The first form prints a compact table, one row per capture, and writes one JSON object per capture
+(`--jsonl`) with every field below plus `dropout_list` and `snap_list`. The second form analyses two groups
+of captures, prints the table of both and the comparison.
+
+## Reads and grid
+
+- **Pressed read**: a `D` line with points > 0 and status 3. Every other read is **unpressed** (in the data:
+  "1 point, status 0" or "0 points").
+- **Time** of a read: its read start time.
+- **Grid**: X is the RX axis, 8 columns of 60 units, column boundaries at x = 60, 120 ... 420. Y is the TX
+  axis, 13 rows of 480 / 13 = 36.92 units, row boundaries at y = 36.92 n, n = 1 ... 12.
+- **Four-node corner zone**: |x - column boundary| <= 15 and |y - row boundary| <= 9 (the zone of the second
+  controller review). **Near column**: |x - column boundary| <= 15.
+- **mm**: units x `--mm-per-unit` (default 0.16, provisional until `k` is measured with a caliper).
+
+## Contacts, dropouts, lifts
+
+Consecutive pressed reads are joined into one **contact** when
+
+- one or more unpressed reads lie between them and their time difference is < 400 ms: this is a
+  **dropout** (false lift-off); or
+- no read lies between them and their time difference is < 1.5 s (a silent gap; it stays in the contact).
+
+Otherwise a **lift** ends the contact. A lift whose pressed-to-pressed gap is < 1.5 s is also listed in
+`ambiguous_lifts` (ms): such gaps (for example the 450-1460 ms gap at the rest-to-circles change of every
+guided capture) cannot be told from a long false lift without pass markers.
+
+With these rules the dropout counts of the reviews are reproduced exactly: F 18, 2, 4, 0 (series 7) and H 25,
+16, 18, 12, 11, 15.
+
+Per dropout (`dropout_list`):
+
+- `reads`: number of unpressed reads; `pattern`: `status0` (only "1 point, status 0" reads) or
+  `status0+count0` (includes a 0-point release report).
+- `ms`: duration = first unpressed read to the next pressed read. `span_ms`: last pressed to next pressed.
+- `before`, `after`: last pressed position before and first after; `jump`: their distance (re-landing jump).
+- position = midpoint of `before` and `after`; `corner` / `near_column` classify that midpoint.
+- `phase`: phase of the last pressed read before the dropout.
+
+Run fields: `dropouts`, `dropouts_corner`, `dropouts_near_column`, `dropouts_rest`, `dropouts_one_read`
+(pattern `status0`), duration `dropout_ms_p50/p90/max`, `dropouts_over_110ms/150ms/200ms`,
+`dropout_reads_max`, `relanding_jump_p50`.
+
+## Phases (rest / moving)
+
+Every pressed read of a contact gets a phase; nothing is discarded. For a read at time t: the median position
+of the contact's pressed reads in [t - 250 ms, t] and in [t, t + 250 ms]; speed = distance between the two
+medians / difference of the mean times of the two windows. Speed < 10 units/s (1.6 mm/s) is **rest**,
+otherwise **moving**. Reads within 250 ms of a contact edge, where a window has fewer than two reads, take
+the phase of the nearest classified read. Rest runs shorter than 500 ms are relabelled moving (a pause in a
+circle is not rest). The phase does not depend on the spread of a second, so jittery rest stays rest.
+
+## Rates
+
+- **Delivered report rate** `rate`: number of pressed-to-pressed intervals inside contacts / their summed
+  duration (= 1 / mean interval). Dropout time is inside the contacts, so it lowers the rate. `rate_rest`,
+  `rate_moving`: the same, each interval assigned to the phase of its first read. `contact_s`, `rest_s`,
+  `moving_s`: the summed durations.
+- **Frame counter rate** (diagnostic) `counter_rest`, `counter_moving`, `counter_idle`: for each pair of
+  consecutive valid `C` lines (< 1 s apart), counter delta (mod 2^32) / time. The pair is assigned to the
+  phase of the last pressed read before its midpoint if the midpoint lies inside a contact, otherwise to
+  `idle`. Per class: summed delta / summed time. `rate_moving / counter_moving` is the delivery ratio.
+
+## Rest jitter
+
+Rest runs of each contact, trimmed by 150 ms at both ends; runs shorter than 1 s after trimming are skipped.
+Each run is cut into consecutive 1 s windows (windows with fewer than 10 reads skipped); for each read the
+radius = distance to the mean position of its window. All radii of a capture are pooled: `jitter_rms`
+(root mean square) and `jitter_p95` (95th percentile), units. `jitter_rest_s` is the time used. The 1 s window
+keeps slow creep of a resting finger out of the jitter; no window is rejected for its spread.
+
+## Path and exposure
+
+- `path_moving_mm`: summed distance between consecutive pressed reads of a contact whose first read is in the
+  moving phase (steps across a dropout included, rest jitter excluded).
+- **Corner crossings** `corner_crossings`: the pressed path of each contact, linearly interpolated between
+  consecutive pressed reads in steps of at most 1 unit (across dropouts too), counts one crossing each time
+  it enters a corner zone that is not the current one. The current corner is cleared once the path is more
+  than 30 units in x or 18 units in y from it, so jitter on a zone border counts once.
+  `corner_crossings_moving`: the same over moving-phase stretches only.
+- `dropouts_per_crossing` = dropouts / corner crossings; `corner_dropouts_per_crossing` = corner dropouts /
+  corner crossings (lost-crossing proportion, D2-like); `dropouts_per_100mm` = dropouts x 100 /
+  `path_moving_mm`.
+
+## Snaps and large steps
+
+Steps between consecutive pressed reads of a contact:
+
+- **Snap** (`snaps`, with `snaps_ratio` and `snaps_jump`; `snap_list`): a step with no unpressed read in
+  between where either both coordinates of the previous read are > 20 and x and y are both scaled by
+  0.59 +- 0.03 or by 0.39 +- 0.03 (ratio test), or the Euclidean distance is > 150 units (jump test).
+- `steps_over_40_after_unpressed`: Euclidean steps > 40 units across a dropout;
+  `steps_over_40_without_unpressed`: steps > 40 units between directly consecutive pressed reads.
+
+## Edge reach
+
+`x_min`, `x_max`, `y_min`, `y_max`: extreme coordinates of all pressed reads.
+
+## Comparison
+
+`--a` and `--b` are two groups of runs. For each main metric the group value is
+
+- for rates, jitter, counts per run and `dropout_ms_p50`: the mean of the per-run values;
+- for `dropouts_per_crossing`, `corner_dropouts_per_crossing`, `dropouts_per_100mm` and `corner_share`
+  (corner dropouts / dropouts): the pooled ratio (sum of numerators / sum of denominators).
+
+The output gives both group values, the difference B - A, its 95 % bootstrap interval (runs resampled with
+replacement inside each group, `--resamples` times, percentile interval, fixed `--seed`), the difference as
+% of A and the per-run values. The run is the unit of resampling; with three or four runs per group the
+bootstrap interval is too narrow (it cannot reflect variance it has not seen), so for n < 6 per group read the
+interval as a lower bound on the uncertainty. Runs are treated as independent: the bootstrap ignores the
+interleaving order and the drift of the session baseline.
+
+## Differences to the earlier scripts
+
+- `sweep-summary.py` "single unpressed reads" counted only pressed / one unpressed / pressed; dropouts here
+  count any number of unpressed reads within 400 ms.
+- `sweep-summary.py` classified seconds by x + y spread <= 6 and took "rest spread" only over those seconds;
+  here the phase is a velocity of window medians and rest jitter is taken over all rest time.
+- `sweep-summary.py` reported the frame counter as "fps"; here the delivered rate is the primary rate and
+  the counter is reported next to it.
+- `analyze.py` `raw_round` counted re-landings within 150 ms on slot 0 of evdev; not covered here (evdev input
+  is a later step).
+
+## Variant without a 3D printer
+
+## Variant without a 3D printer
+
+For section 2 of `docs/touch-measurement-protocol.md` when no printer is available. It replaces the S7 slug,
+the frame and the rail insert with hardware-store parts; it keeps the principles of section 0 (stimulus down
+for a whole pass, 2 s lifts between passes, exposure from the known path).
+
+### Artificial finger
+
+- **Contact face**: a brass washer or a coin of 7-10 mm diameter (most coins are 18-25 mm and too large; an
+  M4 brass washer, 9 mm outer diameter, or a 10 mm brass disc are right). Flat and clean; one layer of
+  polyimide (Kapton) tape on the face if the glass must be protected, then always.
+- **Stick**: a wooden dowel, pencil or chopstick about 15 cm long, glued to the back of the washer at right
+  angles (epoxy or hot glue), so the face rests flat when the stick is held loosely upright. A loose fit
+  (washer on a short screw through the dowel end) lets the face settle flat by itself.
+- **Ground lead**: 30 cm of thin flexible stranded wire soldered to the washer (or clamped under the screw
+  head), run up the stick and taped to it, ending in a small crocodile clip to **panel GND** on the
+  low-voltage connector or the USB shell. Never inside the supply; the panel carries mains.
+- **Weight**: a nut or two taped above the face (about 20-50 g) so the face stays down with the stick held
+  only by two fingertips at the top. The hand must not touch the washer or the wire: the coupling then comes
+  from the ground lead, not from the operator.
+- Gate tests as in 2.1: lead open (floating) for 60 s, then grounded at a node centre for 60 s with no
+  dropout. Note the washer diameter in `session.json` as the stimulus; results from different washers are
+  not compared.
+
+### Path guide
+
+- A **steel or aluminium ruler** taped to the bezel with masking tape (never on the active glass), its edge
+  parallel to the Y axis at the offset that puts the washer centre on the rake line (column boundary x = 360,
+  or the control line x = 330). Find the offset once with the panel showing a cross-hair at the target x, then
+  mark it on the bezel tape with a pen so it repeats between sessions.
+- The stick is slid along the ruler edge with the washer face flat on the glass; tape a stop at each end of
+  the travel so every pass has the same length (at least 10 row boundaries).
+- Pace with a metronome (60 bpm) and pen marks every 10 mm on the masking tape: one mark per beat = 10 mm/s.
+  Speed is measured from the data afterwards and passes are binned as in 2.2 point 5.
+- A second ruler at 90 degrees gives the row rake (Y on a row boundary, travel along X); a square or a
+  set-square gives the diagonals.
+- Rest positions: the ruler with a taped stop at the target point; hold the stick against both for 30 s.
+
+### Optional: slow circle on a stepper turntable
+
+- A **28BYJ-48 stepper with a ULN2003 board** and any microcontroller (ESP32, Arduino) drives an arm of
+  stiff card, wood or plastic strip with the washer-stick in a hole at r = 15-25 mm; the stick slides
+  vertically in the hole so the washer rests on the glass by its own weight. The stepper sits on a small
+  stand beside or above the panel, never touching the glass; its centre is placed so the circle passes four
+  corners (centre about x = 390, y = 240) or, second position, none.
+- At 0.1-0.2 rev/s the washer moves 10-30 mm/s at constant speed, unattended; each revolution gives four
+  corner crossings, so a 5 min run gives about 120-240 crossings with no operator variance.
+- The ground lead needs slack for the rotation (one turn of loose wire, or reverse direction every few
+  revolutions). Power the stepper from its own USB supply; run G1 (no stimulus, motor energised) for 60 s
+  first, because the stepper is a noise source of its own.
+
+### What this variant cannot do
+
+No taps by Z (use the switched slug of 2.3 with the washer as the face), no speeds above about 50 mm/s that
+repeat, and position accuracy of about 1 mm instead of 0.2 mm. P1 and P7 (absolute accuracy, edge reach in
+mm) need the printed frame or the gantry; R1, P4, D1-D3 and the corner rake work as specified.
