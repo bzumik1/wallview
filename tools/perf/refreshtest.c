@@ -23,6 +23,8 @@
 #define PATTERN_SECONDS 5
 #define RATE_TOLERANCE 0.02
 #define RATE_CHECK_FLIPS 60
+#define CPLL_KHZ 96000
+#define MIN_MODE_SECONDS 2.0
 
 enum pattern {
     CHECKER_1X2,
@@ -54,7 +56,8 @@ struct buffer {
 struct output {
     int fd;
     uint32_t connector, crtc, plane;
-    drmModeModeInfo original, requested;
+    drmModeModeInfo original, requested, preferred;
+    int has_preferred;
     uint32_t original_blob, requested_blob;
     struct buffer buffers[2];
     int front;
@@ -100,12 +103,31 @@ read_long(const char *path)
 }
 
 static void
+read_word(const char *path, char *out, size_t size)
+{
+    FILE *f = fopen(path, "r");
+
+    snprintf(out, size, "?");
+    if (f) {
+        if (fscanf(f, "%63s", out) != 1)
+            snprintf(out, size, "?");
+        fclose(f);
+    }
+}
+
+static void
 log_clocks(const char *when)
 {
-    say("clocks %s: dclk_vopb=%ld dclk_vopb_src=%ld pll_cpll=%ld pll_gpll=%ld", when,
+    char src_parent[64], mux_parent[64];
+
+    read_word("/sys/kernel/debug/clk/dclk_vopb_src/clk_parent", src_parent, sizeof src_parent);
+    read_word("/sys/kernel/debug/clk/dclk_vopb_mux/clk_parent", mux_parent, sizeof mux_parent);
+    say("clocks %s: dclk_vopb=%ld dclk_vopb_src=%ld (parent %s) dclk_vopb_mux parent %s pll_cpll=%ld pll_npll=%ld pll_gpll=%ld",
+        when,
         read_long("/sys/kernel/debug/clk/dclk_vopb/clk_rate"),
-        read_long("/sys/kernel/debug/clk/dclk_vopb_src/clk_rate"),
+        read_long("/sys/kernel/debug/clk/dclk_vopb_src/clk_rate"), src_parent, mux_parent,
         read_long("/sys/kernel/debug/clk/pll_cpll/clk_rate"),
+        read_long("/sys/kernel/debug/clk/pll_npll/clk_rate"),
         read_long("/sys/kernel/debug/clk/pll_gpll/clk_rate"));
 }
 
@@ -214,9 +236,13 @@ find_output(struct output *out)
                 out->original = c->mode;
             else
                 out->original = conn->modes[0];
-            for (int m = 0; m < conn->count_modes && !(c && c->mode_valid); m++)
-                if (conn->modes[m].type & DRM_MODE_TYPE_PREFERRED)
-                    out->original = conn->modes[m];
+            for (int m = 0; m < conn->count_modes; m++)
+                if (conn->modes[m].type & DRM_MODE_TYPE_PREFERRED) {
+                    out->preferred = conn->modes[m];
+                    out->has_preferred = 1;
+                    if (!(c && c->mode_valid))
+                        out->original = conn->modes[m];
+                }
             drmModeFreeCrtc(c);
             ok = 1;
         }
@@ -347,6 +373,9 @@ commit_mode(struct output *out, uint32_t blob, uint32_t fb, uint32_t flags)
     drmModeAtomicReqPtr req = drmModeAtomicAlloc();
     int ret = 0;
 
+    if (!req)
+        return -1;
+
     ret |= add(req, out->fd, out->connector, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", out->crtc);
     ret |= add(req, out->fd, out->crtc, DRM_MODE_OBJECT_CRTC, "MODE_ID", blob);
     ret |= add(req, out->fd, out->crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE", 1);
@@ -370,7 +399,11 @@ static int
 commit_flip(struct output *out, uint32_t fb)
 {
     drmModeAtomicReqPtr req = drmModeAtomicAlloc();
-    int ret = add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "FB_ID", fb);
+    int ret;
+
+    if (!req)
+        return -1;
+    ret = add(req, out->fd, out->plane, DRM_MODE_OBJECT_PLANE, "FB_ID", fb);
 
     if (!ret)
         ret = drmModeAtomicCommit(out->fd, req, DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, out);
@@ -400,7 +433,7 @@ log_crtc(struct output *out, const char *when)
 
 struct flip_stats {
     double last, first, min, max, sum;
-    unsigned count;
+    unsigned count, sequence_first, sequence_last;
     int pending;
 };
 
@@ -412,11 +445,13 @@ on_flip(int fd, unsigned sequence, unsigned sec, unsigned usec, void *data)
     double t = sec + usec / 1e6;
 
     (void)fd;
-    (void)sequence;
     (void)data;
     stats.pending = 0;
-    if (stats.count == 0)
+    if (stats.count == 0) {
         stats.first = t;
+        stats.sequence_first = sequence;
+    }
+    stats.sequence_last = sequence;
     if (stats.count > 0) {
         double gap = t - stats.last;
         stats.sum += gap;
@@ -427,6 +462,32 @@ on_flip(int fd, unsigned sequence, unsigned sec, unsigned usec, void *data)
     }
     stats.last = t;
     stats.count++;
+}
+
+static double
+vblank_rate(void)
+{
+    if (stats.count < 2 || stats.last <= stats.first)
+        return 0;
+    return (stats.sequence_last - stats.sequence_first) / (stats.last - stats.first);
+}
+
+static unsigned
+missed_vblanks(void)
+{
+    unsigned vblanks = stats.sequence_last - stats.sequence_first;
+
+    return stats.count > 1 && vblanks > stats.count - 1 ? vblanks - (stats.count - 1) : 0;
+}
+
+static void
+hold_mode_at_least(double since)
+{
+    while (now() - since < MIN_MODE_SECONDS) {
+        double left = MIN_MODE_SECONDS - (now() - since);
+        struct timespec ts = { .tv_sec = (time_t)left, .tv_nsec = (long)((left - (time_t)left) * 1e9) };
+        nanosleep(&ts, NULL);
+    }
 }
 
 static void
@@ -441,7 +502,9 @@ main(int argc, char **argv)
     struct output out = { 0 };
     long clock_khz, seconds;
     sigset_t mask;
-    int sfd, tfd, failed = 0, reverted = 0, current_pattern = -1;
+    int sfd, tfd, failed = 0, reverted = 0, current_pattern = CHECKER_1X2;
+    double committed = 0;
+    long restored_rate;
     struct itimerspec deadline = { 0 };
     drmEventContext events = { .version = 2, .page_flip_handler = on_flip };
     double expected_hz, measured_hz = 0;
@@ -456,6 +519,10 @@ main(int argc, char **argv)
     clock_khz = strtol(argv[1], &end, 10);
     if (*end || clock_khz < MIN_CLOCK_KHZ || clock_khz > MAX_CLOCK_KHZ) {
         usage(argv[0]);
+        return 2;
+    }
+    if (CPLL_KHZ % clock_khz && !getenv("REFRESHTEST_ANY_CLOCK")) {
+        fprintf(stderr, "%ld kHz is not 96000 kHz divided by an integer; set REFRESHTEST_ANY_CLOCK=1 to try it anyway\n", clock_khz);
         return 2;
     }
     seconds = strtol(argv[2], &end, 10);
@@ -495,6 +562,12 @@ main(int argc, char **argv)
     }
     if (!find_output(&out)) {
         say("no connected output with a primary plane");
+        return 1;
+    }
+    if (!out.has_preferred || out.original.clock != out.preferred.clock || out.original.htotal != out.preferred.htotal ||
+        out.original.vtotal != out.preferred.vtotal) {
+        log_mode("current mode", &out.original);
+        say("the current mode is not the panel's preferred mode, refusing");
         return 1;
     }
     out.width = out.original.hdisplay;
@@ -538,6 +611,7 @@ main(int argc, char **argv)
         return 1;
     }
 
+    committed = now();
     if (commit_mode(&out, out.requested_blob, out.buffers[0].fb, 0)) {
         say("commit of the requested mode failed: %s", strerror(errno));
         failed = 1;
@@ -587,8 +661,9 @@ main(int argc, char **argv)
         if (fds[0].revents & POLLIN) {
             drmHandleEvent(out.fd, &events);
             if (stats.count == RATE_CHECK_FLIPS) {
-                measured_hz = (stats.count - 1) / (stats.last - stats.first);
-                say("measured %.3f Hz over %u flips, expected %.3f Hz", measured_hz, stats.count, expected_hz);
+                measured_hz = vblank_rate();
+                say("measured %.3f Hz over %u flips (%u missed vblanks), expected %.3f Hz", measured_hz, stats.count,
+                    missed_vblanks(), expected_hz);
                 log_wifi("during");
                 if (fabs(measured_hz - expected_hz) / expected_hz > RATE_TOLERANCE) {
                     say("measured rate off by more than %.0f %%, reverting", RATE_TOLERANCE * 100);
@@ -624,6 +699,7 @@ main(int argc, char **argv)
             break;
         drmHandleEvent(out.fd, &events);
     }
+    hold_mode_at_least(committed);
     if (commit_mode(&out, out.original_blob, out.buffers[out.front].fb, 0)) {
         say("revert commit failed: %s; closing the device so the console restores the preferred mode", strerror(errno));
     } else {
@@ -632,11 +708,16 @@ main(int argc, char **argv)
     }
     log_crtc(&out, "read-back mode after revert");
     log_clocks("after");
+    restored_rate = read_long("/sys/kernel/debug/clk/dclk_vopb/clk_rate");
+    if (restored_rate != (long)out.original.clock * 1000) {
+        say("dclk_vopb after revert is %ld Hz, expected %ld Hz", restored_rate, (long)out.original.clock * 1000);
+        failed = 1;
+    }
     if (stats.count > 1)
-        measured_hz = (stats.count - 1) / (stats.last - stats.first);
-    printf("{\"requestedClockKHz\":%ld,\"expectedHz\":%.3f,\"measuredHz\":%.3f,\"flips\":%u,\"minGapMs\":%.3f,"
+        measured_hz = vblank_rate();
+    printf("{\"requestedClockKHz\":%ld,\"expectedHz\":%.3f,\"measuredHz\":%.3f,\"flips\":%u,\"missedVblanks\":%u,\"minGapMs\":%.3f,"
            "\"maxGapMs\":%.3f,\"meanGapMs\":%.3f,\"reverted\":%s,\"failed\":%s}\n",
-           clock_khz, expected_hz, measured_hz, stats.count, stats.min * 1000, stats.max * 1000,
+           clock_khz, expected_hz, measured_hz, stats.count, missed_vblanks(), stats.min * 1000, stats.max * 1000,
            stats.count > 1 ? stats.sum / (stats.count - 1) * 1000 : 0, reverted ? "true" : "false",
            failed ? "true" : "false");
     fflush(stdout);

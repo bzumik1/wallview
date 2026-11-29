@@ -3,16 +3,32 @@ set -u
 DIR=/tmp/refreshtest
 CLOCK=$1
 DURATION=$2
-LOG=$DIR/run-$CLOCK.log
+LOG=$DIR/run.log
 KIOSK=/etc/init.d/S99wallview-kiosk
-rm -f "$DIR/done" "$DIR/failed"
-exec >>"$LOG" 2>&1
+GUARD_SECONDS=$((DURATION + 30))
+rm -rf "$DIR/done" "$DIR/failed" "$DIR/kiosk-started" "$DIR/foreign" "$DIR/tool.pid"
+echo $$ > "$DIR/run.pid"
+exec >"$LOG" 2>&1
 echo "=== start $(date '+%Y-%m-%dT%H:%M:%S%z') clock=$CLOCK seconds=$DURATION"
+MARK="refreshtest $CLOCK $$ $(date +%s)"
+
+finish() {
+	touch "$DIR/done"
+	rm -f "$DIR/run.pid"
+}
 
 fail() {
 	echo "abort: $*"
-	touch "$DIR/failed" "$DIR/done"
+	touch "$DIR/failed"
+	finish
 	exit 1
+}
+
+start_kiosk() {
+	if mkdir "$DIR/kiosk-started" 2>/dev/null; then
+		"$KIOSK" start
+		echo "kiosk started"
+	fi
 }
 
 kms_card() {
@@ -25,7 +41,7 @@ kms_card() {
 
 card_users() {
 	for p in /proc/[0-9]*; do
-		ls -l "$p/fd" 2>/dev/null | grep -q "/dev/dri/$1\$" && echo "$(basename "$p") $(cat "$p/comm")"
+		ls -l "$p/fd" 2>/dev/null | grep -q "/dev/dri/$1\$" && echo "$(basename "$p") $(cat "$p/comm" 2>/dev/null)"
 	done
 }
 
@@ -48,18 +64,37 @@ echo "$USERS" | while read -r pid comm; do
 	*) touch "$DIR/foreign" ;;
 	esac
 done
-[ -e "$DIR/foreign" ] && { rm -f "$DIR/foreign"; fail "the display is held by something other than the WallView kiosk"; }
-
-dmesg | wc -l > "$DIR/dmesg-lines"
+[ -e "$DIR/foreign" ] && fail "the display is held by something other than the WallView kiosk"
 
 LOOPS=""
 for p in /proc/[0-9]*; do
-	cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+	cmd=$(cat "$p/cmdline" 2>/dev/null | tr '\0' ' ')
 	case "$cmd" in
 	*S99wallview-kiosk\ start*) LOOPS="$LOOPS $(basename "$p")" ;;
 	esac
 done
 echo "kiosk loop pids:${LOOPS:- none}"
+[ -z "$LOOPS" ] && [ -n "$USERS" ] && fail "a browser holds the display but no kiosk loop was found"
+
+echo "$MARK" > /dev/kmsg
+
+(
+	sleep "$GUARD_SECONDS"
+	if [ ! -e "$DIR/done" ]; then
+		echo "guard: run not finished after $GUARD_SECONDS s"
+		TOOL=$(cat "$DIR/tool.pid" 2>/dev/null)
+		[ -n "$TOOL" ] && kill -TERM "$TOOL" 2>/dev/null
+		sleep 5
+		[ -n "$TOOL" ] && kill -KILL "$TOOL" 2>/dev/null
+		sleep 2
+		start_kiosk
+		touch "$DIR/failed"
+		finish
+	fi
+) </dev/null &
+GUARD=$!
+echo "guard pid $GUARD, fires after $GUARD_SECONDS s"
+
 for pid in $LOOPS; do
 	kill -TERM "$pid" 2>/dev/null
 done
@@ -69,30 +104,15 @@ while pidof wallview-browser cog >/dev/null && [ $i -lt 20 ]; do
 	sleep 0.5
 	i=$((i + 1))
 done
+sleep 3
 USERS=$(card_users "$CARD")
 if [ -n "$USERS" ]; then
 	echo "display still held: $USERS"
-	"$KIOSK" start
+	start_kiosk
+	kill "$GUARD" 2>/dev/null
 	fail "the display was not released"
 fi
 echo "kiosk stopped"
-
-(
-	sleep $((DURATION + 25))
-	if [ ! -e "$DIR/done" ]; then
-		echo "guard: tool still running after $((DURATION + 25)) s"
-		TOOL=$(cat "$DIR/tool.pid" 2>/dev/null)
-		[ -n "$TOOL" ] && kill -TERM "$TOOL" 2>/dev/null
-		sleep 5
-		[ -n "$TOOL" ] && kill -KILL "$TOOL" 2>/dev/null
-		sleep 2
-		"$KIOSK" start
-		echo "guard: kiosk started"
-		touch "$DIR/failed" "$DIR/done"
-	fi
-) </dev/null &
-GUARD=$!
-echo "guard pid $GUARD"
 
 "$DIR/refreshtest" "$CLOCK" "$DURATION" &
 TOOL=$!
@@ -103,11 +123,12 @@ echo "tool exit $STATUS"
 [ "$STATUS" = 0 ] || touch "$DIR/failed"
 
 sleep 2
-"$KIOSK" start
-echo "kiosk started"
+start_kiosk
 kill "$GUARD" 2>/dev/null
 
 echo "new kernel messages:"
-dmesg | tail -n +"$(($(cat "$DIR/dmesg-lines") + 1))"
+dmesg | sed -n "/$MARK/,\$p"
+sleep 5
+echo "display users after: $(card_users "$CARD" | tr '\n' ' ')"
 echo "=== end $(date '+%Y-%m-%dT%H:%M:%S%z')"
-touch "$DIR/done"
+finish
