@@ -414,6 +414,8 @@ H is about 10 % faster than F while moving and 23 % at rest, with no snaps, also
 
 H was then flashed as the default and run three more times with the same guide: moving 75.6, 76.9, 76.3, resting 72.5, 75.1, 71.5 frames/s, no snaps, rest spread 4-6. Over all six H runs: moving 74.4, resting 72.1 frames/s on average.
 
+**False lift-offs with H.** Jakub kept the finger down through the last H run, yet every run has short dropouts: one or two reads with status 0 (30-180 ms) between pressed reads, mostly while circling with a firm finger. Counted per run with the 90 s guide: F 18, 2, 4, 0; H 25, 16, 18, 12, 11, 15 (series 6, 60 s guide: A and F 3-9). Kernel patch 0006 bridges up to two unpressed frames within 110 ms; longer dropouts reach the application as a real lift. Those were 5, 0, 0, 0 per run for F and 8, 5, 7, 3, 1, 4 for H. So `cfg[0x01]` = 32 raises the false lift-off rate about two- to threefold; the steps above 40 units in H runs that came after an unpressed read are these dropouts, not a bouncing finger. Options: keep H and judge in use, go back to F, or widen the bridge in 0006 (for example three frames, 150 ms) at the cost of a later real lift.
+
 **State after 2026-11-29:** the development panel's controller runs H (`cfg[0xae]` = 0, `cfg[0xb2]` = −40, `cfg[0x01]` = 32; checksum `0x99072241`). Way back: `panel-cstfw.sh flash <image> 0x99072241 --erase-and-program` with F (`0x99070e41`), A (`0x99230e41`) or the vendor image (`0x99630e41`); on rc 3 `recover` with the vendor image. Rebuild H with `cstimg.py set <vendor> <out> 0x16b2=0:u16 0x16b6=65496:u16 0x1605=32`. Making it the default for every panel still needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
 
 ### Sister-chip documents
