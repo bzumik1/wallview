@@ -5,11 +5,12 @@ CLOCK=$1
 DURATION=$2
 LOG=$DIR/run.log
 KIOSK=/etc/init.d/S99wallview-kiosk
-GUARD_SECONDS=$((DURATION + 30))
+GUARD_SECONDS=$((DURATION + 45))
 rm -rf "$DIR/done" "$DIR/failed" "$DIR/kiosk-started" "$DIR/foreign" "$DIR/tool.pid"
 echo $$ > "$DIR/run.pid"
 exec >"$LOG" 2>&1
 echo "=== start $(date '+%Y-%m-%dT%H:%M:%S%z') clock=$CLOCK seconds=$DURATION"
+RUN=$$
 MARK="refreshtest $CLOCK $$ $(date +%s)"
 
 finish() {
@@ -80,7 +81,7 @@ echo "$MARK" > /dev/kmsg
 
 (
 	sleep "$GUARD_SECONDS"
-	if [ ! -e "$DIR/done" ]; then
+	if [ ! -e "$DIR/done" ] && [ "$(cat "$DIR/run.pid" 2>/dev/null)" = "$RUN" ]; then
 		echo "guard: run not finished after $GUARD_SECONDS s"
 		TOOL=$(cat "$DIR/tool.pid" 2>/dev/null)
 		[ -n "$TOOL" ] && kill -TERM "$TOOL" 2>/dev/null
@@ -127,7 +128,8 @@ start_kiosk
 kill "$GUARD" 2>/dev/null
 
 echo "new kernel messages:"
-dmesg | sed -n "/$MARK/,\$p"
+NEW=$(dmesg | sed -n "/$MARK/,\$p")
+[ -n "$NEW" ] && echo "$NEW" || echo "warning: start marker not found in dmesg (ring buffer overrun?)"
 sleep 5
 echo "display users after: $(card_users "$CARD" | tr '\n' ' ')"
 echo "=== end $(date '+%Y-%m-%dT%H:%M:%S%z')"

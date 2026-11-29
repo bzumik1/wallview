@@ -604,6 +604,7 @@ main(int argc, char **argv)
         return 1;
     }
     say("test-only commits passed");
+    say("pattern 1: %s", pattern_names[CHECKER_1X2]);
 
     deadline.it_value.tv_sec = seconds;
     if (timerfd_settime(tfd, 0, &deadline, NULL)) {
@@ -611,11 +612,12 @@ main(int argc, char **argv)
         return 1;
     }
 
-    committed = now();
     if (commit_mode(&out, out.requested_blob, out.buffers[0].fb, 0)) {
+        committed = now();
         say("commit of the requested mode failed: %s", strerror(errno));
         failed = 1;
     } else {
+        committed = now();
         say("requested mode committed");
         log_crtc(&out, "read-back mode");
         log_clocks("during");

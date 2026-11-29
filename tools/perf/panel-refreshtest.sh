@@ -28,7 +28,7 @@ $SCP "$HERE/refreshtest-run.sh" "$PANEL:/tmp/refreshtest/run.sh"
 $SSH "$PANEL" "chmod 755 /tmp/refreshtest/refreshtest /tmp/refreshtest/run.sh && setsid sh /tmp/refreshtest/run.sh $CLOCK $DURATION </dev/null >/dev/null 2>&1 &"
 echo "started on the panel; waiting for the run to finish"
 i=0
-while [ $i -lt $((DURATION + 60)) ]; do
+while [ $i -lt $((DURATION + 90)) ]; do
 	sleep 2
 	i=$((i + 2))
 	if $SSH "$PANEL" "test -e /tmp/refreshtest/done" 2>/dev/null; then
