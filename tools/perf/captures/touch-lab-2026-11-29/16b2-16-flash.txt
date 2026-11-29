@@ -1,0 +1,50 @@
+panel lock acquired
+removing the finished run directory (rc 0, log kept in /data/wallview/cstfw-last.log)
+runner: driver bound=1, earlier failure=0
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99330e41 (MODIFIED image)
+chip before:
+d1f4 0d 00 08 00
+d1f8 e0 01 e0 01
+d1fc dc 5f ca ca
+d200 02 03 00 00
+d204 01 4b a8 00
+d208 01 00 00 03
+d20c 41 0e 43 99
+attempt 1
+page  1/15 written
+page  2/15 written
+page  3/15 written
+page  4/15 written
+page  5/15 written
+page  6/15 written
+page  7/15 written
+page  8/15 written
+page  9/15 written
+page 10/15 written
+page 11/15 written
+page 12/15 written
+page 13/15 written
+page 14/15 written
+page 15/15 written
+programmed and verified by the boot loader; chip after:
+d1f4 0d 00 08 00
+d1f8 e0 01 e0 01
+d1fc dc 5f ca ca
+d200 02 03 00 00
+d204 01 4b a8 00
+d208 01 00 00 03
+d20c 41 0e 33 99
+cstfw: done and verified, checksum 0x99330e41
+flash done and verified
+failed-flash marker: none
+panel lock: free
+touch driver: bound
+agent paused: no
+flash run: rc 0
+driver bound
+wallview-touch running
+[ 2693.618961] input: Hynitron tee as /devices/virtual/input/input17
+[ 2693.851105] input: WallView touchscreen as /devices/virtual/input/input18
+[ 3535.880698] input: WallView touchscreen as /devices/virtual/input/input19
+[ 3550.784674] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input20
+[ 3551.942728] input: WallView touchscreen as /devices/virtual/input/input21

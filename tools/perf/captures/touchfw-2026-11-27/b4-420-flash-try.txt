@@ -1,0 +1,35 @@
+runner: driver bound=1, earlier failure=0
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99630e92 (MODIFIED image)
+chip before:
+d1f4 0d 00 08 00
+d1f8 e0 01 e0 01
+d1fc dc 5f ca ca
+d200 02 03 00 00
+d204 01 4b a8 00
+d208 01 00 00 03
+d20c 41 0e 63 99
+attempt 1
+page  1/15 written
+page  2/15 written
+page  3/15 written
+page  4/15 written
+page  5/15 written
+page  6/15 written
+page  7/15 written
+page  8/15 written
+page  9/15 written
+page 10/15 written
+page 11/15 written
+page 12/15 written
+page 13/15 written
+page 14/15 written
+page 15/15 written
+programmed and verified by the boot loader; chip after:
+d1f4 0d 00 08 00
+d1f8 e0 01 e0 01
+d1fc dc 5f ca ca
+d200 02 03 00 00
+d204 01 4b a8 00
+d208 01 00 00 03
+d20c 92 0e 63 99
+cstfw: done and verified, checksum 0x99630e92
