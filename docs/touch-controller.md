@@ -360,7 +360,7 @@ The 64-32-16 rounds ran `wallview-touch` 0ce6512 without prediction (`WALLVIEW_T
 
 State after the test: the development panel's controller runs `cfg[0xae] = 0` (`try-16b2-0.bin`, checksum `0x99230e41`, 13 writes so far on this chip). Way back: `panel-cstfw.sh flash <vendor image> 0x99230e41 --erase-and-program` (on rc 3 `recover`). Making it permanent needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
 
-### Scan rate: configuration study (2026-11-29, series 1-6)
+### Scan rate: configuration study (2026-11-29, series 1-7)
 
 Goal: a higher frame rate while a finger touches (idle is 83 frames/s, a touched frame takes 12.5 ms plus a ROM loop). One image per setting, built by `tools/touchfw/sweep.sh` from the vendor image with the dead band off (`cfg[0xae]` = 0) plus the named fields, flashed after Jakub's approval ("ano flash"), then:
 
@@ -401,7 +401,16 @@ Result: B is about 50 % faster than A while moving (median 70.7 against 46.9 fra
 | −40 (F) | `0x99070e41` | 3 | 66.6, 62.6, 61.5 | 63.1, 58.7, 55.0 | 14.8-15.6 ms | 2-3 | 0 |
 | −128 (G) | `0x98af0e41` | 1 | 66.4 | 56.3 | 14.8 ms | 5 | 0 |
 
-Order E, F, G, A, then F, A, F, A. Every F run was faster than every A run of the same session: moving 63.6 against 54.6 frames/s (+16 %), resting 58.9 against 48.8 (+21 %), with no snaps and the same rest jitter and single unpressed reads. G is no faster than F and jitters more at rest. This is the first safe speed-up: fewer re-scans of rows away from the finger, as the review predicted, without the side effects of `cfg[0x01]`. Not yet tested: light touch, edges, wet finger, palm, two fingers, and `cfg[0xb2]` = −40 together with `cfg[0x01]` = 32.
+Order E, F, G, A, then F, A, F, A. Every F run was faster than every A run of the same session: moving 63.6 against 54.6 frames/s (+16 %), resting 58.9 against 48.8 (+21 %), with no snaps and the same rest jitter and single unpressed reads. G is no faster than F and jitters more at rest. This is the first safe speed-up: fewer re-scans of rows away from the finger, as the review predicted, without the side effects of `cfg[0x01]`. Not yet tested: wet finger, palm, two fingers.
+
+**Series 7: F against H** (H = F + `cfg[0x01]` = 32, checksum `0x99072241`), reviewed beforehand (Fable 5.2: GO), order F, H, F, H, F, H, F, with a longer guide (90 s: rest, circles, light drags, light laps along the edges and into the corners). `sweep-summary.py` now also counts a snap when both coordinates scale by 0.59 or 0.39 (± 0.03), which catches small snaps near the top-left corner; recounting all earlier captures changed nothing material.
+
+| Image | runs | moving frames/s | resting frames/s | INT period p50 | rest spread p50 | snaps |
+|---|---|---|---|---|---|---|
+| F | 4 | 66.3, 66.7, 64.0, 66.9 | 56.3, 55.0, 57.5, 62.3 | 14.7-15.5 ms | 2-4 | 0 |
+| H | 3 | 75.0, 71.9, 70.7 | 73.3, 71.3, 68.9 | 13.2-13.4 ms | 3-5 | 0 |
+
+H is about 10 % faster than F while moving and 23 % at rest, with no snaps, also during light touch and at the edges (positions down to 7 and up to 470). Every pressed-to-pressed step above 40 units in the H runs had an unpressed read before it (a finger that bounced or lifted while moving); none happened with the finger down. Rest jitter is slightly higher than F (median 3-5 against 2-4 units, below 1 mm). Against the vendor image of the morning (about 44 moving, 38 resting) H is about 65 % faster while moving. All from one person's finger.
 
 ### Sister-chip documents
 

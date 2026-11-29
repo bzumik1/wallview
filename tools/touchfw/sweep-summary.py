@@ -55,13 +55,18 @@ for i in range(1, len(reads) - 1):
         false_lifts += 1
 snaps = 0
 held = None
+lifted = False
 for r in reads:
     if r[1] > 0 and r[2] == 3:
-        if held and held[1] > 0 and held[2] == 3 and abs(r[3] - held[3]) + abs(r[4] - held[4]) > 150:
-            snaps += 1
+        if held and held[3] > 20 and held[4] > 20:
+            rx, ry = r[3] / held[3], r[4] / held[4]
+            scaled = any(abs(rx - k) <= 0.03 and abs(ry - k) <= 0.03 for k in (0.59, 0.39))
+            if scaled or (not lifted and abs(r[3] - held[3]) + abs(r[4] - held[4]) > 150):
+                snaps += 1
         held = r
+        lifted = False
     else:
-        held = None
+        lifted = True
 gaps = [(b - a) / 1e6 for a, b in zip(rises, rises[1:]) if (b - a) < 2e8]
 quality = f" | rest spread p50 {statistics.median(rest_spread) if rest_spread else float('nan')} | step p95 {sorted(steps)[int(len(steps) * .95)] if steps else 0} | jumps>40 {jumps}"
 print(f"{name}: " + " | ".join(parts) + quality + f" | snaps without lift {snaps} | single unpressed reads {false_lifts} | INT period p50 {statistics.median(gaps) if gaps else float('nan'):.2f} ms")

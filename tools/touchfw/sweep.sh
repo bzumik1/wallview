@@ -60,5 +60,9 @@ echo "idle interrupts in 10 s: $idle"
 
 capture=sweep-$name-$(date +%H%M%S)
 "$REPO/tools/perf/panel-touchprobe.sh" "$PANEL" "$SECONDS_RUN" "$capture" counter200 > "$OUT/$capture.summary" 2>&1 || true
-printf '{"name": "%s", "label": "%s"}\n' "$name" "${LABEL:-$name}" > "$OUT/next.json"
+if [ -n "${MODE:-}" ]; then
+	printf '{"name": "%s", "label": "%s", "mode": "%s", "seconds": %d}\n' "$name" "${LABEL:-$name}" "$MODE" "${FINGER_SECONDS:-90}" > "$OUT/next.json"
+else
+	printf '{"name": "%s", "label": "%s"}\n' "$name" "${LABEL:-$name}" > "$OUT/next.json"
+fi
 python3 "$HERE/sweep-summary.py" "$REPO/local/touchprobe/$capture.txt" "$name" | tee -a "$OUT/results.txt"

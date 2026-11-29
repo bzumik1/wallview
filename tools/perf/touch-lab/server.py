@@ -31,10 +31,10 @@ def sweep_next():
         return {}
 
 
-def sweep_capture(name):
+def sweep_capture(name, seconds):
     capture = "sweep-%s-finger-%s" % (name, time.strftime("%H%M%S"))
     env = dict(os.environ, WALLVIEW_AGENT="claude.ai touch thread")
-    subprocess.run([os.path.join(REPO, "tools", "perf", "panel-touchprobe.sh"), PANEL, "60", capture, "counter200"],
+    subprocess.run([os.path.join(REPO, "tools", "perf", "panel-touchprobe.sh"), PANEL, str(seconds), capture, "counter200"],
                    capture_output=True, text=True, env=env)
     out = subprocess.run([os.path.join(REPO, "tools", "touchfw", "sweep-summary.py"),
                           os.path.join(REPO, "local", "touchprobe", capture + ".txt"), name + " finger"],
@@ -111,14 +111,14 @@ class Handler(SimpleHTTPRequestHandler):
         elif self.path == "/api/sweep/state":
             nxt = sweep_next()
             self.reply({"ready": bool(nxt.get("name")) and not nxt.get("done") and not sweep["busy"], "busy": sweep["busy"],
-                        "label": nxt.get("label", ""), "done": bool(nxt.get("done"))})
+                        "label": nxt.get("label", ""), "mode": nxt.get("mode", ""), "done": bool(nxt.get("done"))})
         elif self.path == "/api/sweep/start":
             nxt = sweep_next()
             if sweep["busy"] or not nxt.get("name") or nxt.get("done"):
                 self.reply({"ok": False})
             else:
                 sweep["busy"] = True
-                threading.Thread(target=sweep_capture, args=(nxt["name"],), daemon=True).start()
+                threading.Thread(target=sweep_capture, args=(nxt["name"], int(nxt.get("seconds", 60))), daemon=True).start()
                 self.reply({"ok": True})
         elif self.path == "/api/finish":
             self.reply({"status": panel("finish")})
