@@ -1,6 +1,6 @@
 # Display refresh rate above 60 Hz
 
-Question (Jakub, 2026-11-29): can the display run at 90 Hz instead of 60 Hz? This file records what limits the refresh rate, what a higher rate would cost and how it could be tried without risk. Nothing has been changed on a panel yet.
+Question (Jakub, 2026-11-29): can the display run at 90 Hz instead of 60 Hz? This file records what limits the refresh rate, what a higher rate would cost and how it could be tried safely. Nothing has been changed on a panel yet. The plan below was reviewed by two independent reviewers (embedded Linux and DRM; LCD modules) on 2026-11-29, both "safe with required changes"; their requirements are in it.
 
 ## Current mode
 
@@ -19,12 +19,19 @@ Pixel clock 16 MHz: 16 000 000 / (517 × 515) = 60.09 Hz. The blanking is alread
 |---|---|---|---|---|
 | Display controller | PX30 VOP-B (`rockchip,px30-vop-big`) | 1920 × 1080 at 60 Hz, about 148.5 MHz pixel clock | 16 MHz | 24 MHz |
 | DSI host + D-PHY | Synopsys DW MIPI DSI with the PX30 Innosilicon D-PHY, 2 lanes, RGB888, burst video mode, non-continuous clock | D-PHY up to 1 Gbps per lane | 240 Mbps per lane | 360 Mbps per lane |
-| Panel driver IC | Sitronix ST7701S (datasheet V1.4) | 2 data lanes at most 550 Mbps per lane; the RGB interface's DOTCLK at least 33 ns (about 30 MHz) | well inside | inside |
+| Panel driver IC | Sitronix ST7701S (datasheet V1.4) | 2 data lanes at most 550 Mbps per lane | well inside | inside |
 | LCD glass | 480 × 480 IPS module, maker unknown, GIP gate timing set by the vendor init sequence (`E0h`–`EDh`) | no datasheet; the module is specified only at 60 Hz (the ST7701S datasheet's typical values are all "frame rate = 60 Hz") | – | unknown |
 
 The lane rate comes from `dw_mipi_dsi_get_lane_mbps()` in `dw-mipi-dsi-rockchip.c`: pixel clock in MHz (rounded up) × 24 bpp / 2 lanes × 10 / 8, so it follows the mode by itself; no DSI or D-PHY setting needs to change.
 
-The ST7701S also drives 480 × 864 panels at 60 Hz, about 52 000 lines per second. 90 Hz here is 515 × 90 = 46 000 lines per second, so the driver IC works inside what it is made for. Its `C2h` register (`RTNI`, minimum pixel clocks per line, 512 + 16 × RTNI) is set to RTNI = 8 (640) by the vendor sequence although the line is 517 pixel clocks long, which works today; it seems to matter only when the chip times lines itself, but this is not proven and is the first thing to look at if the picture breaks.
+The ST7701S also drives 480 × 864 panels at 60 Hz, about 52 000 lines per second. 90 Hz here is 515 × 90 = 46 000 lines per second, so the driver IC works inside what it is made for. This comparison holds for the IC only, not for this glass or this init sequence.
+
+Vendor registers that matter here (decoded from datasheet V1.4):
+
+- `C0h` = `3B 00`: 480 lines.
+- `C1h` = `0D 02`: VBP 13, VFP 2 lines. The host sends other porches (23 and 12 lines) and the picture is right, so these are not to be "fixed"; counted in lines nothing changes with the clock.
+- `C2h` = `21 08`: 2-dot inversion (NLINV = 1) and RTNI = 8, a minimum of 640 "pclk" per line although the line is 517 pixel clocks long. The datasheet does not say what pclk means in DSI video mode; one reading that fits is the clock derived from the lane rate (240 Mbps × 2 / 24 = 20 MHz × 32.3 µs = 646), a ratio that stays the same at 75 and 90 Hz because the lane rate follows the pixel clock. Not proven.
+- Bank 1: VCOM `B1h` = `30`, source output bias `B7h` = `85` (minimum), AVDD/AVCL `B8h` = `21` (6.6 / −4.6 V), source pre-drive `C1h`/`C2h` = `78` (4.8 µs per line, absolute time).
 
 Possible rates (pixel clock for the current porches; the lane rate as the driver computes it):
 
@@ -33,23 +40,53 @@ Possible rates (pixel clock for the current porches; the lane rate as the driver
 | 60 Hz | 16.0 MHz | 240 Mbps | today |
 | 75 Hz | 20.0 MHz | 300 Mbps | |
 | 90 Hz | 24.0 MHz | 360 Mbps | |
-| 120 Hz | 32.0 MHz | 480 Mbps | close to the ST7701S's 550 Mbps and above its RGB DOTCLK limit; not worth trying |
+| 120 Hz | 32.0 MHz | 480 Mbps | close to the ST7701S's 550 Mbps; not worth trying |
 
 ## What can go wrong
 
-- Panel damage: not expected. The clock stays within the ST7701S and DSI limits, the supplies and the init sequence do not change. The usual failure of an LCD driven too fast is a wrong picture, not a broken one.
-- The glass may not keep up: each line gets 21.6 µs instead of 32.3 µs to charge, so colours may wash out, the image may flicker (column inversion with the vendor's VCOM setting tuned at 60 Hz) or show ghosting. The liquid crystal's response time of a cheap IPS module is typically 15–25 ms, so a 11.1 ms frame shows motion blur either way; 90 Hz then looks smoother mostly through shorter waits, not sharper motion.
-- Black or garbled screen: the kernel and the network keep running, so the mode is put back over SSH (or by a reboot, since the test changes nothing that persists).
+- Panel damage in a short test (tens of seconds, up to 15 minutes warm): not expected. The supplies, the init sequence and every count in lines or pixel clocks stay the same; the absolute maximum ratings are voltages only. Gate, source and pump load rise by about 25 % (75 Hz) or 50 % (90 Hz), a few mW.
+- Long-term use is a different question: if the glass charges the two polarities unequally, a residual DC builds up and shows as flicker drift and image sticking over hours or weeks, invisible in a 30 s look. Permanent use needs the soak test below.
+- The glass may not keep up: after the 4.8 µs pre-drive, the usable charge time per line goes from 27.5 µs to 21.0 µs (75 Hz) and 16.7 µs (90 Hz), −39 % at 90 Hz with the source bias at minimum. Expect undercharge first on high-contrast horizontal transitions and at the far end of the gate lines: washed-out colours, horizontal crosstalk, flicker with the 2-dot inversion and a VCOM tuned at 60 Hz. Motion blur from sample and hold falls by a third at 90 Hz.
+- The DSI link can fake a glass failure: in burst mode with a non-continuous clock the low-power gap per line shrinks from about 6.5 µs to 5.2 µs (75 Hz) and 4.3 µs (90 Hz). Sparkle, torn or shifted lines or a rolling picture point at the link or RTNI; check `dmesg` for DSI errors first.
+- Shared PLL: `dclk_vopb_src` takes its clock from CPLL or NPLL and may re-rate its parent PLL if no exact divider exists. Every other consumer of that PLL then changes rate too; if SDIO (Wi-Fi), eMMC, GPU or a bus clock hangs off it, the network can die. This is the one credible threat to SSH, and step 1 below rules it out before anything is changed.
+- A modeset is a full panel power cycle: the clock change forces disable and enable (sleep in, reset, `vcc3v3_lcd` off and on, the whole init sequence again), twice per test. The VOP and DSI waits are bounded, so the worst realistic outcome is a dark panel with a live kernel; nothing persists, a reboot is a full recovery.
+- Wi-Fi: DSI clock harmonics move (150 / 180 MHz instead of 120 MHz); RSSI is logged during the test.
 - Frame pacing in WebKit: the compositor and the display link follow vblank. The dashboard does not hold 60 fps yet (40–57 fps during swipes, `docs/performance.md`); at 90 Hz the frame budget drops from 16.7 to 11.1 ms, so the same content would show more missed vblanks and less even frame times, and the engine would spend more CPU and GPU on frames for animations such as `ha-spinner` (issue #10). Content that keeps up (compositor-only animations, the boot logo) would look smoother.
 - Touch: the controller delivers about 58–77 points per second while moving (config F and P), below 90, so at 90 Hz some frames would have no new touch point; issue #25 (one sample per display frame, timed from vblank) and #4 (120 Hz report rate) are affected.
 - Latency: the average wait for the next vblank drops from 8.3 to 5.6 ms and scanning a frame out takes 11.1 instead of 16.7 ms (the middle of the screen is reached 2.8 ms sooner); about 5 ms less from touch to light at best.
 
 ## How it can be tried
 
-1. Read only, no lock: `cat /sys/kernel/debug/clk/clk_summary | grep -i vop` and the mode in `/sys/kernel/debug/dri/0/state` on the panel, to see whether `dclk_vopb` hits 16 MHz exactly and can make 20 and 24 MHz.
-2. A test without a new kernel: a small libdrm tool like `tools/perf/flipmon.c` that, with the kiosk stopped, commits a copy of the panel's mode with a higher clock (DRM accepts a user mode; VOP and the DSI host recompute their clocks on every modeset), shows a test pattern with moving bars, measures the vblank interval and puts the 60 Hz mode back after a fixed time by itself. Needs the panel lock, `Start`/`Done` in issue #7 and Jakub's OK; Jakub judges flicker, colours and ghosting by eye.
-3. Only if the picture is good: measure the dashboard with `tools/perf/touchtest.py` at 60 and at the new rate (fps, missed vblanks, first frame). A permanent change is a second mode in the panel driver (the preferred one chosen by a kernel parameter), reviewed like any kernel change; the way back is the 60 Hz kernel in the other slot.
+Every step on the panel needs Jakub's OK in his own thread, the panel lock and `Start`/`Done` in issue #7; Jakub is at the panel for steps 2 and 3.
+
+1. Read only, no lock: the whole `/sys/kernel/debug/clk/clk_summary` (parent PLL of `dclk_vopb`, its rate and every enabled consumer) and the mode in `/sys/kernel/debug/dri/*/state` of the KMS device (Panfrost may hold index 0). Go on only if the PLL rate divides exactly by 16, 20 and 24 MHz (integer divider up to 256) or the VOP is its only consumer; otherwise choose a clock that divides exactly, or stop. Also check that `/proc/sys/kernel/sysrq` allows `b` and the watchdog daemon runs.
+2. Test tool (new, in `tools/perf/`, reviewed before it runs):
+   - finds the KMS card by its resources, takes DRM master and fails if refused; nothing else may hold `/dev/dri/card*` (listed first; other agents' processes are not killed, Jakub is asked);
+   - changes only `clock` in a copy of the kernel's mode (16–24 MHz only), runs `TEST_ONLY` for the new and the original mode before any real commit, uses its own dumb framebuffer kept until after the revert;
+   - reverts on a `timerfd` timer (at most 60 s, no option to stay), on SIGINT, SIGTERM, SIGHUP and on any error, and exits by closing the fd, so the fbdev emulation restores the preferred 60 Hz mode even after SIGKILL;
+   - runs under `setsid` with its log in `/tmp`, so an SSH drop changes nothing; logs timestamps, requested and read-back mode, `dclk_vopb` and PLL rates before, during and after, vblank interval statistics, RSSI and each commit's result; reverts if the measured rate is more than 2 % off;
+   - one rate per run, at least 2 s between modesets, `dmesg` checked after each.
+3. Run order: stop the kiosk service `S99wallview-kiosk` (not only the browser, which it respawns) and verify no browser remains; start a detached watchdog first (`sleep N; kill -TERM; sleep 5; kill -KILL; start the kiosk`); set `kernel.panic_on_oops=1` (volatile) so an oops takes the proven panic-to-reboot path. First 75 Hz for 10–15 s, then the visual checklist at 75 Hz; 90 Hz only after a clean 75 Hz run, revert and `dmesg`. Restart the kiosk service at the end (its modeset is itself a way back).
+4. Way back if the panel stays dark or hangs: `reboot -f`; if still up after 60 s, `echo b > /proc/sysrq-trigger`; else kill the watchdog daemon by its PID and let the hardware watchdog reset it (tested: back in 67 s).
+5. Only if the picture is good: measure the dashboard with `tools/perf/touchtest.py` at 60 Hz and at the new rate. A permanent change is a second mode in the panel driver (chosen by a kernel parameter), reviewed like any kernel change, after the soak test; the way back is the 60 Hz kernel in the other slot.
+
+## Visual checklist
+
+Each at 60 Hz first as reference, then 75, then 90; dim room, backlight fixed.
+
+1. Flicker for 2-dot inversion: checkerboard of cells 1 px wide × 2 px high, 50 % grey against black, plus a 1 × 1 checker, 1 px vertical stripes and 2 px horizontal stripes. Look with peripheral vision; none may flicker more than at 60 Hz.
+2. Full-screen greys at 25, 50 and 75 %: uniform, no horizontal banding, no brightness shift against 60 Hz.
+3. Grey ramp 0–255 in at least 16 steps and R, G, B ramps: all steps distinct, no tint.
+4. Crosstalk: a black and a white box (a third of the screen) on 50 % grey, no shadow bands beside or above and below them.
+5. 1 px black and white line pairs and small text: no smeared or coloured edges.
+6. Moving bars and scrolling text: ghost trails and overshoot against 60 Hz.
+7. Items 1, 2 and 4 again after 10 minutes warm.
+8. Before permanent use: 1 h static coarse checkerboard at the new rate, then 50 % grey; any image still visible after 1 minute fails. Flicker check again cold.
+
+Avoid fine stripes moving in step with the frame polarity (a 2 px period at 1 px per frame) for more than a minute, and a static fine pattern for hours before the flicker check passes: both put a net DC on the pixels.
+
+Abort at once on a rolling, torn or shifted picture, missing or doubled lines, strong flicker or slow brightness breathing, a picture fading to white or grey or gate-line garbage, any pattern still visible after the return to 60 Hz, DSI errors in `dmesg`, or a noticeably warm driver area. After an abort, return to 60 Hz with a full panel re-init and show a moving or full-white image for a few minutes.
 
 ## Assessment
 
-90 Hz is within every documented limit of the SoC, the DSI link and the ST7701S; the unknown is the glass, which is only specified at 60 Hz and can be judged only by looking at it. Since the dashboard does not reach 60 fps yet, 90 Hz would mostly add missed frames there until the engine work in `docs/performance.md` is done; 75 Hz is the gentler step if the glass is marginal.
+90 Hz is within every documented limit of the SoC, the DSI link and the ST7701S; the unknown is the glass, which is only specified at 60 Hz and is marginal at 90 Hz with the vendor's minimum source bias. 75 Hz is the realistic permanent candidate and the first step of any test. Since the dashboard does not reach 60 fps yet, a higher rate would mostly add missed frames there until the engine work in `docs/performance.md` is done.
