@@ -1,0 +1,92 @@
+== 19:29:14 Série 5: cfg[0x64] = 3
+warning: 0x16b2 is not one of the suspected front-end fields
+image 01668-3 checksum 0x99230e3e, chip now 0x99230e41
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99230e3e (MODIFIED image)
+cstfw: done and verified, checksum 0x99230e3e
+flash done and verified
+d20c 3e 0e 23 99
+idle interrupts in 10 s: 0
+01668-3: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:30:17 Série 5: cfg[0x64] = 12
+warning: 0x16b2 is not one of the suspected front-end fields
+image 01668-12 checksum 0x99230e47, chip now 0x99230e3e
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99230e47 (MODIFIED image)
+cstfw: done and verified, checksum 0x99230e47
+flash done and verified
+d20c 47 0e 23 99
+idle interrupts in 10 s: 0
+01668-12: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:31:18 Série 5: cfg[0x65] = 2
+warning: 0x16b2 is not one of the suspected front-end fields
+image 01669-2 checksum 0x99230c41, chip now 0x99230e47
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99230c41 (MODIFIED image)
+cstfw: done and verified, checksum 0x99230c41
+flash done and verified
+d20c 41 0c 23 99
+idle interrupts in 10 s: 0
+01669-2: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:32:20 Série 5: cfg[0x65] = 8
+warning: 0x16b2 is not one of the suspected front-end fields
+image 01669-8 checksum 0x99231241, chip now 0x99230c41
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99231241 (MODIFIED image)
+cstfw: done and verified, checksum 0x99231241
+flash done and verified
+d20c 41 12 23 99
+idle interrupts in 10 s: 0
+01669-8: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:33:22 Série 5: cfg[0x67] = 5
+warning: 0x16b2 is not one of the suspected front-end fields
+image 0166b-5 checksum 0x94230e41, chip now 0x99231241
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x94230e41 (MODIFIED image)
+cstfw: done and verified, checksum 0x94230e41
+flash done and verified
+d20c 41 0e 23 94
+idle interrupts in 10 s: 0
+0166b-5: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:34:23 Série 5: cfg[0x67] = 15
+warning: 0x16b2 is not one of the suspected front-end fields
+image 0166b-15 checksum 0x9e230e41, chip now 0x94230e41
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x9e230e41 (MODIFIED image)
+cstfw: done and verified, checksum 0x9e230e41
+flash done and verified
+d20c 41 0e 23 9e
+idle interrupts in 10 s: 0
+0166b-15: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:35:25 Série 5: cfg[0x68] = 6
+warning: 0x16b2 is not one of the suspected front-end fields
+image 0166c-6 checksum 0x99230e3b, chip now 0x9e230e41
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99230e3b (MODIFIED image)
+cstfw: done and verified, checksum 0x99230e3b
+flash done and verified
+d20c 3b 0e 23 99
+idle interrupts in 10 s: 0
+0166c-6: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:36:27 Série 5: cfg[0x68] = 18
+warning: 0x16b2 is not one of the suspected front-end fields
+image 0166c-18 checksum 0x99230e47, chip now 0x99230e3b
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99230e47 (MODIFIED image)
+cstfw: done and verified, checksum 0x99230e47
+flash done and verified
+d20c 47 0e 23 99
+idle interrupts in 10 s: 0
+0166c-18: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+== 19:37:28 Série 5: cfg[0x9c] = 1
+warning: 0x16b2 is not one of the suspected front-end fields
+image 016a0-1 checksum 0x99230e42, chip now 0x99230e47
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99230e42 (MODIFIED image)
+cstfw: done and verified, checksum 0x99230e42
+flash done and verified
+d20c 42 0e 23 99
+idle interrupts in 10 s: 24
+reports without a finger: stop, go back to the vendor image
+STOPPED at Série 5: cfg[0x9c] = 1 rc 4
+== 19:38:05 back to A after: Série 5: cfg[0x9c] = 1
+image 016b2-0-u16 checksum 0x99230e41, chip now 0x99230e42
+image /tmp/cstfw.run/image.bin: version 0x03000001, checksum 0x99230e41 (MODIFIED image)
+cstfw: done and verified, checksum 0x99230e41
+flash done and verified
+d20c 41 0e 23 99
+idle interrupts in 10 s: 0
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+
+[exited with code 1]

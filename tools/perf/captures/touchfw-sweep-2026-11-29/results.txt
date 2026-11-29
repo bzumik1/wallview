@@ -63,3 +63,12 @@
 01605-32_0169c-1 finger: no finger 82.5 fps (18 s) | resting 49.5 fps (20 s) | moving 47.6 fps (21 s) | rest spread p50 5.0 | step p95 3 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 19.25 ms
 016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
 016b2-0-u16 finger: no finger 82.5 fps (18 s) | resting 48.9 fps (20 s) | moving 50.0 fps (21 s) | rest spread p50 3 | step p95 4 | jumps>40 1 | snaps without lift 0 | single unpressed reads 0 | INT period p50 18.69 ms
+01668-3: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01668-12: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01669-2: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01669-8: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166b-5: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166b-15: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166c-6: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166c-18: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
