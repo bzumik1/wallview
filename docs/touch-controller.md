@@ -340,24 +340,6 @@ Experiment 2, 2026-11-27, `cfg[0xb4]` (0x16b8, u16) 339 → 170, checksum 0x9963
 
 `cfg[0xb4]` = 170 makes the front end far less sensitive (likely gain, integration or a threshold, not the scan period); unusable. The try image answered `info` with a different chip identification (0xD204 read `01 00 00 00`), so the normal revert `flash` refused with rc 3 and wrote nothing; `recover` with the vendor image then succeeded on the first attempt (verified 0x99630e41), which is the first live run of `recover`. End state: seven vendor `info` rows, `boot-checksum` 0x99630e41, no marker. Pausing the kiosk with SIGSTOP of the S99 loop and the browser processes (resumed with SIGCONT) keeps the Home Assistant session; terminating the browser can bring up a sign-in screen.
 
-Experiments 3–5, 2026-11-29, coordinate dead zone `cfg[0xae]` (flash 0x16b2, u8):
-
-The hand trial of 2026-11-29 showed small moves were poor in every browser, and a raw capture showed why: during a slow move the reported position stayed frozen for up to 1.4 s, then jumped about 20 points (about 3 mm; 480 points span about 72 mm, and the 13 × 8 electrode grid gives about 37 × 60 points per electrode). Static analysis found the cause in the flash part of the firmware, not in ROM: each frame a function compares the new position with the last reported one and keeps the old one when `|dx| + |dy|` is below `cfg[0xae] / 4`. The vendor value is 64, a 16-point dead zone. Below it a ROM smoothing step (called with a fixed parameter 9, not from the configuration) still holds some positions; it can only be changed by patching code. The vendor Android driver sends only `D1 06`, `D1 09` and `D1 05` and no filter settings, so Android had the same dead zone.
-
-Each image differs from the vendor one only in that byte and the checksum word; each was flashed with Jakub's "ano flash", verified by checksum, and reported no touches without a finger. One touch-lab round per image with Jakub, raw chip reads recorded at the same time:
-
-| `cfg[0xae]` (dead zone) | 64 (16 pt, vendor) | 32 (8 pt) | 16 (4 pt) | 0 (off) |
-|---|---|---|---|---|
-| checksum | 0x99630e41 | 0x99430e41 | 0x99330e41 | 0x99230e41 |
-| position stalls > 300 ms per 100 moves | 8.8 | 1.6 | 0.6 | 0.5 |
-| gap between position changes, median | 50 ms | 33 ms | 28 ms | 22 ms |
-| gap between position changes, p90 | 260 ms | 125 ms | 86 ms | 65 ms |
-| typical step | 4 pt | 2 pt | 2 pt | 1 pt |
-| dropped frames per list flick | 0.77 | 0.50 | 0.84 | 0.14 |
-| Jakub's rating (1–5) | 3 | 4 | 3 | 4 |
-
-The 16 and 0 rounds differ in `wallview-touch` too: 64, 32 and 16 ran without prediction (the best setting of the earlier trial), 0 with the default prediction. The worse scrolling at 16 came from the missing prediction with many small steps, not from the chip. Cost of 0: a resting finger moves within about 6 × 3 points (about 1 × 0.5 mm, 34 changes in 5 s), seen on the page as jitter up to 2 px; harmless for buttons and sliders, and `wallview-touch` can damp it if needed. Result: `cfg[0xae]` = 0 with the default `wallview-touch` is the best combination so far. The value lives in the controller's flash, so it survives reboots; the mainline driver never rewrites it. Way back: flash the vendor image (checksum 0x99630e41) the same way.
-
 Measuring with a person at the panel works best as one capture with a fixed script read out beforehand (for example 40 s: 0–10 s no touch, 10–20 s finger still, 20–40 s circling), started by the person and split by time afterwards. Step-by-step prompts over chat arrive late and mix up the captures.
 
 Risks, highest first:
