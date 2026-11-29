@@ -80,6 +80,22 @@ Every step on the panel needs Jakub's OK in his own thread, the panel lock and `
 - No DSI, D-PHY or VOP errors in `dmesg` since boot.
 - At the time the kiosk ran Chromium under cage (a trial, issue #7), with seatd, cage and two Chromium processes holding `/dev/dri`; the test waits until the regular kiosk is back and stops that service.
 
+## Test on the development panel (2026-11-30)
+
+Run with `panel-refreshtest.sh` under the panel lock, Jakub at the panel, the WallView kiosk stopped and restarted around each run. Same porches in every run; every revert returned to 16 000 kHz (60.093 Hz) with the PLLs unchanged (CPLL 96 MHz, NPLL 1188 MHz, GPLL 1200 MHz); no DSI, VOP or IOMMU message in the kernel log; the kiosk held the display again after each run. The modeset itself (a full panel power cycle) took about 0.6 s.
+
+| Run | Clock | Seconds | Measured | Flips | Missed vblanks | Frame gaps | Jakub |
+|---|---|---|---|---|---|---|---|
+| 1 | 16 000 kHz (CPLL / 6) | 55 | 60.092 Hz | 3305 | 0 | 16.52–16.78 ms | reference |
+| 2 | 19 200 kHz (CPLL / 5) | 15 | 72.111 Hz | 1040 | 0 | 13.75–13.99 ms | "looked OK" |
+| 3 | 19 200 kHz | 55 | 72.111 Hz | 3925 | 0 | 13.73–14.00 ms | "probably OK" |
+| 4 | 24 000 kHz (CPLL / 4) | 15 | 90.138 Hz | 1301 | 0 | 10.97–11.22 ms | "probably OK too, nothing major" |
+| 5 | 24 000 kHz | 55 | 90.138 Hz | 4907 | 0 | 10.92–11.25 ms | |
+
+So the SoC, the DSI link and the ST7701S run 72 and 90 Hz cleanly, and the glass showed nothing obvious in a short look. Open before any permanent change: the 10-minute warm check and the 1 h soak (Visual checklist 7 and 8), and dashboard measurements at the new rate.
+
+Notes from the run: the panel has no `sftp-server`, so the wrapper uses `scp -O`; the runner had to accept the kiosk's `WPEWebProcess`, which holds the KMS card too; `/proc/net/wireless` gave no lines, so RSSI was not logged.
+
 ## Visual checklist
 
 Each at 60 Hz first as reference, then 75, then 90; dim room, backlight fixed.
