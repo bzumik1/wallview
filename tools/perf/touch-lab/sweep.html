@@ -34,6 +34,14 @@ async function run() {
 	const r = await post("/api/sweep/start");
 	if (!r.ok) return;
 	await phase("Za chvíli začneme, nedotýkej se.", 5);
+	if (mode === "rest") {
+		act.innerHTML = '<div class="ring"></div>';
+		await phase(label.textContent.includes("minc") ? "Polož minci doprostřed kroužku, drž ji jedním prstem shora a nehýbej." : "Polož prst doprostřed kroužku a drž ho v klidu.", 30);
+		act.innerHTML = "";
+		await phase("Pusť a nedotýkej se.", 5);
+		big.textContent = "Vyhodnocuji…";
+		return;
+	}
 	act.innerHTML = '<div class="ring"></div>';
 	await phase("Polož prst doprostřed a drž ho v klidu.", 20);
 	await phase("Teď pomalu kresli kroužky.", 20);
@@ -44,6 +52,7 @@ async function run() {
 		await phase("Jen lehce, skoro bez tlaku, pomalu objížděj okraje po čárkované čáře, i v rozích.", 15);
 		edge.style.display = "none";
 		if (mode === "extended-y") await phase("Pomalu táhni prstem vodorovně zleva doprava a zpět, postupně odshora dolů.", 15);
+		if (mode === "extended-y") await phase("Levý horní roh: ťukni, pak tam prst podrž, pak do rohu rychle švihni. Nakonec jeden prst v rohu a druhý uprostřed.", 15);
 	}
 	await phase("Pusť prst a nedotýkej se.", 15);
 	big.textContent = "Vyhodnocuji…";

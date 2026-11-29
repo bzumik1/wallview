@@ -1,4 +1,4 @@
-# Dropping the (0,0) candidate behind the 0.59x snaps (prepared 2026-11-29, not flashed)
+# Dropping the (0,0) candidate behind the 0.59x snaps (2026-11-29)
 
 With `cfg[0x01]` ≥ 48 the controller sometimes reports a resting or moving point at about 0.59 × its position, then 0.39 ×, then converges back over about 100 ms (see `touch-controller.md`, "Snaps without lift"). Over 145 snaps from stable positions the ROM tracker blends the slot with a candidate inside the first 32 units of both axes, with the same weight whatever the rule result. Two fixes were prepared; nothing was flashed or installed.
 
@@ -29,3 +29,13 @@ Replay through the real daemon: at `cfg[0x01]` 48 and 64 all 16 snaps held, larg
 ## Recommendation
 
 Both: B first as the safety net, then A as a one-flash experiment (step 2 above). Removing snaps does not by itself make a high `cfg[0x01]` good: bare frames and false lift-offs must be measured separately.
+
+## Series S: option A on the panel (2026-11-30, 00:18-00:40 local)
+
+Reviewed beforehand (Fable 5.2: GO; `boot-check` passed), approved by Jakub. Order P, S, P, S, S127, P (S = P + hook, `0x42098f28`; S127 = S + `cfg[0x01]` = 127, `0x420a0228`), 120 s guide with a top-left corner phase (tap, hold, flick into the corner, two fingers; the corner phase only reached the panel from round 4), 60 s no-finger check after each patched flash: 0 interrupts each time. Measured with `tools/perf/touchmetrics.py` (`tools/perf/captures/touchfw-sweep-2026-11-29/metrics/compare-P-vs-S-seriesS.txt`, `S127-vs-127.txt`).
+
+S against P at `cfg[0x01]` = 12 (2 against 3 runs): delivered +4 % [+1, +7] (moving 81.6 against 78.0), rest jitter unchanged within noise, snaps 0 / 0, and **dropouts 5 against 13.7 per run, per corner crossing 0.066 against 0.181** (−64 %, CI excludes 0). Corner tap and hold in round 4 were reported at the corner (about 10, 30), not held at the old position.
+
+S127 against the two unpatched 127 runs: snaps 27 in 120 s (about 14 per minute) against 100 and 157 in 60 s, so about ten times fewer; delivered 98.7 reports/s (rest 106); positions cover the whole screen again (4-474; unpatched 127 reached only about 300 on one axis); but 37 dropouts, so 127 is still not usable. The remaining snaps are still about 0.6x, mostly from positions near the right or bottom edge (x ≈ 470), which the hook's condition does not catch.
+
+Conclusion: the mechanism is confirmed in part, and at the normal `cfg[0x01]` the hook also removes about two thirds of the false lift-offs. Panel left on P (`0xa7071e41`).
