@@ -63,7 +63,7 @@ def small_metrics(task):
                     "first_step": round(math.hypot(first[2] - down[2], first[3] - down[3]), 2) if first else None,
                     "max_step": round(max((s[1] for s in st), default=0), 2), "back_steps": back,
                     "downs": sum(1 for e in ev if e[0] == "down")})
-    agg = lambda key: round(statistics.mean(o[key] for o in out if o[key] is not None), 2) if out else None
+    agg = lambda key: round(statistics.mean([o[key] for o in out if o[key] is not None]), 2) if any(o[key] is not None for o in out) else None
     return {"tries": out, "error_mean": agg("error"), "first_move_ms_mean": agg("first_move_ms"),
             "back_steps_sum": sum(o["back_steps"] for o in out), "extra_downs": sum(o["downs"] - 1 for o in out)}
 

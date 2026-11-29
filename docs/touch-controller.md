@@ -341,6 +341,25 @@ A code patch would be needed to change the row correction (`cmp r1, #60` at `0x0
 
 Experiment 1 above, run with no finger on the glass: `touchprobe` reading `0xD000` (28 bytes, 3.8 ms per read at 100 kHz) and acknowledging every 12 ms gave 83.5 frames/s, the same as the control run with only the frame counter (83.5) and the earlier idle run (83.3); 1 s windows 83–84 in all three. The host's read does not slow the scan, so a faster I²C bus or shorter reads would not raise the frame rate. The extra 8–14 ms of a touched frame are work inside the ROM (scan, tracking or report building) in frames with a touch. Captures: `tools/perf/captures/touch-counter-poll12-2026-11-28.txt`, `touch-counter-idle-2026-11-28.txt`.
 
+### Movement dead band (`cfg[0xae]`), measured 2026-11-29
+
+Small, slow finger movements felt imprecise in every browser and with every `wallview-touch` setting. The raw events (`tools/perf/rawtee`, which grabs the touchscreen, forwards it through a uinput clone and logs every event, used inside the guided touch lab in `tools/perf/touch-lab/`) showed why: during a slow 1 cm drag the controller kept reporting the same position for up to 1.4 s while `ABS_MT_TOUCH_MAJOR` changed every frame, then jumped by about 20 units.
+
+Flash function `0x1086`, called by the tracker `0x12e0` once per frame for every tracked point, saves the old X/Y, calls ROM `0x95a4(slot, 9)` (probably the position smoothing), computes `d = |dx| + |dy|` and puts the old X/Y back when `cfg[0xae] >> 2 > d`. `cfg[0xae]` is a little-endian u16 at file offset `0x16b2` (vendor 64, i.e. a 16-unit dead band on the 0-480 scale); nothing else in the flash code reads it. Values 0-3 switch the band off. The remaining holds come from the ROM smoothing, whose strength (the `9`) is an instruction operand, not configuration.
+
+One image per value, flashed with `panel-cstfw.sh` after Jakub's explicit approval and an independent review (Fable 5.2: GO), each followed by one round of the touch lab with Jakub; raw values from `rawtee`, ratings 1-5 by Jakub:
+
+| `cfg[0xae]` (band) | checksum | held > 300 ms per 100 moves | gap between position updates, median / p90 | typical step | missed scroll frames per flick | rating |
+|---|---|---|---|---|---|---|
+| 64 (16, vendor) | `0x99630e41` | 8.8 | 50 / 260 ms | 4 | 0.77 | 3 |
+| 32 (8) | `0x99430e41` | 1.6 | 33 / 125 ms | 2 | 0.50 | 4 |
+| 16 (4) | `0x99330e41` | 0.6 | 28 / 86 ms | 2 | 0.84 | 3 |
+| 0 (off) | `0x99230e41` | 0.5 | 22 / 65 ms | 1 | 0.14 | 4 |
+
+The 64-32-16 rounds ran `wallview-touch` 0ce6512 without prediction (`WALLVIEW_TOUCH_PREDICTION_MS=0`), the 0 round with its defaults; the worse scrolling at 16 most likely came from the missing prediction, not from the controller. With the band off, a resting finger moves the reported point within 6 × 3 units (about 1 × 0.5 mm, 34 changes in 5 s); no reports without a finger at any value (0 interrupts in 10 s after each flash). Slow drags and sliders felt much better from 16 down; at 0 Jakub rated it the best. The page-level drag metrics of the lab were not usable in these sessions (WPE delivered almost no `pointermove` events for the lab page's drags), so the comparison rests on the raw controller data and the ratings.
+
+State after the test: the development panel's controller runs `cfg[0xae] = 0` (`try-16b2-0.bin`, checksum `0x99230e41`, 13 writes so far on this chip). Way back: `panel-cstfw.sh flash <vendor image> 0x99230e41 --erase-and-program` (on rc 3 `recover`). Making it permanent needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
+
 ### Sister-chip documents
 
 - CST3240 Application Manual: same protocol (`0xD000` 7-byte reads, `0xD000 0xAB` acknowledge, status `0x06` pressed and `0x00` released, `0xD101` info mode, `0xD109` normal mode, info rows `0xD1F4–0xD20C`, same boot loader sequence). The chip has "noise listening" and "frequency hopping". Nothing on report rate, front-end parameters or debug data modes.
