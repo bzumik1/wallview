@@ -1,0 +1,76 @@
+diff --git a/drivers/gpu/drm/panel/panel-itead-nspanel-pro.c b/drivers/gpu/drm/panel/panel-itead-nspanel-pro.c
+--- a/drivers/gpu/drm/panel/panel-itead-nspanel-pro.c
++++ b/drivers/gpu/drm/panel/panel-itead-nspanel-pro.c
+@@ -63,6 +63,10 @@
+ 	NSPANEL_PRO_COMMAND(120, MIPI_DCS_SET_DISPLAY_ON),
+ };
+ 
++static unsigned int refresh_hz = 60;
++module_param(refresh_hz, uint, 0444);
++MODULE_PARM_DESC(refresh_hz, "Preferred refresh rate: 60 (default) or 90");
++
+ static const struct drm_display_mode nspanel_pro_mode = {
+ 	.clock = 16000,
+ 	.hdisplay = 480,
+@@ -79,6 +83,22 @@
+ 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+ };
+ 
++static const struct drm_display_mode nspanel_pro_mode_90 = {
++	.clock = 32000,
++	.hdisplay = 480,
++	.hsync_start = 480 + 184,
++	.hsync_end = 480 + 184 + 10,
++	.htotal = 480 + 184 + 10 + 15,
++	.vdisplay = 480,
++	.vsync_start = 480 + 12,
++	.vsync_end = 480 + 12 + 8,
++	.vtotal = 480 + 12 + 8 + 15,
++	.width_mm = 72,
++	.height_mm = 70,
++	.flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
++	.type = DRM_MODE_TYPE_DRIVER,
++};
++
+ struct nspanel_pro {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
+@@ -147,10 +167,37 @@
+ 	return 0;
+ }
+ 
++static int nspanel_pro_add_mode(struct drm_connector *connector,
++				const struct drm_display_mode *source, bool preferred)
++{
++	struct drm_display_mode *mode;
++
++	mode = drm_mode_duplicate(connector->dev, source);
++	if (!mode)
++		return 0;
++
++	mode->type = DRM_MODE_TYPE_DRIVER;
++	if (preferred)
++		mode->type |= DRM_MODE_TYPE_PREFERRED;
++	drm_mode_set_name(mode);
++	drm_mode_probed_add(connector, mode);
++
++	return 1;
++}
++
+ static int nspanel_pro_get_modes(struct drm_panel *panel,
+ 				 struct drm_connector *connector)
+ {
+-	return drm_connector_helper_get_modes_fixed(connector, &nspanel_pro_mode);
++	bool fast = refresh_hz == 90;
++	int count;
++
++	count = nspanel_pro_add_mode(connector, &nspanel_pro_mode, !fast);
++	count += nspanel_pro_add_mode(connector, &nspanel_pro_mode_90, fast);
++
++	connector->display_info.width_mm = nspanel_pro_mode.width_mm;
++	connector->display_info.height_mm = nspanel_pro_mode.height_mm;
++
++	return count;
+ }
+ 
+ static const struct drm_panel_funcs nspanel_pro_funcs = {

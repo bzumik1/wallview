@@ -10,8 +10,13 @@ CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff16000
 
 mkdir -p "$OUT"
 
-for patch in "$WALLVIEW"/kernel/patches/*.patch; do
-	git -C "$LINUX" apply --reverse --check "$patch" 2>/dev/null && continue
+PATCHES=("$WALLVIEW"/kernel/patches/*.patch)
+for ((i = ${#PATCHES[@]} - 1; i >= 0; i--)); do
+	if git -C "$LINUX" apply --reverse --check "${PATCHES[i]}" 2>/dev/null; then
+		git -C "$LINUX" apply --reverse "${PATCHES[i]}"
+	fi
+done
+for patch in "${PATCHES[@]}"; do
 	git -C "$LINUX" apply "$patch"
 done
 

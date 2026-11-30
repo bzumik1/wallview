@@ -43,6 +43,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 - [Incident 2026-11-11](docs/incident-2026-11-11-recovery-boot.md): panel stuck booting the first test image, recovery plan
 - [WallView OS](docs/wallview-os.md): eMMC layout, boot flow, root file system, data partition, kiosk
 - [Home Assistant integration](docs/home-assistant.md): MQTT agent, entities, configuration
+- [Display refresh rate](docs/display-refresh.md): limits of the display chain, whether 75 or 90 Hz is possible and how to try it
 - [Voice assistant](docs/voice-assistant.md): audio hardware, Home Assistant Assist satellite design and plan
 - [Development environment](docs/dev-environment.md): macOS test station, Lima build VM, tools
 - [Design](docs/design/README.md): WallView OS design kit, logo, colour tokens, typography
