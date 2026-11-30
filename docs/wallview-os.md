@@ -84,6 +84,7 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 | `/data/wallview/language` | locale for WebKit and the start screen, e.g. `cs_CZ.UTF-8` (default `en_US.UTF-8`) |
 | `/data/wallview/wpa_supplicant.conf` | Wi-Fi network written by Improv (SSID in hex, PSK as hash) |
 | `/data/wallview/bluetooth-proxy` | `on` when the ESPHome Bluetooth proxy is on, see [Home Assistant integration](home-assistant.md#bluetooth-proxy) |
+| `/data/wallview/presence` | `sensitivity=<1–100>` of the Presence binary sensor, see [Home Assistant integration](home-assistant.md#presence) |
 | `/data/wallview/api.key` | ESPHome API encryption key provisioned by Home Assistant |
 | `/data/wallview/network.log` | Wi-Fi start log (configuration used, missing `wlan0` with the interfaces present) |
 | `/data/wallview/ssh/authorized_keys` | SSH keys when the image has none built in (development only) |
@@ -93,6 +94,22 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 A slot update never writes beyond 320 MiB, so `/data` survives updates.
 
 From the Mac, `tools/panel-config.sh <panel-ip> show|url|language|cog-args|mqtt …` writes these files and restarts the kiosk or the agent. The MQTT password is read from a local file so it does not appear on the command line.
+
+## DRAM rate
+
+The rkbin loader (`px30_ddr_333MHz`) trains the DRAM at 332 MHz and mainline Linux has no DRAM frequency scaling for the PX30, so the DRAM used to stay there. Stock Android ran it at up to 666 MHz through the vendor trusted firmware (BL31, which our boot keeps). Kernel patch `0005` adds `px30_dram_rate`, which uses the same firmware calls as the vendor `rockchip_dmc` driver: before the first switch it hands the timing and de-skew table of the vendor device tree (`ddr_timing`) to the firmware (`DRAM_INIT`, once per boot), then switches with `ROUND_RATE` and `SET_RATE` and checks the result with `GET_RATE`. Only the vendor rates 194, 328, 450, 528 and 666 MHz are accepted; 786 MHz is disabled in the vendor table. `vdd_log` is at 1.1 V or more in our device tree, above the 1.05 V the vendor table asks for at 666 MHz. Any failure blocks further switches until the next boot.
+
+The kernel switches once at boot, in a `subsys_initcall`, when the command line has `px30_dram_rate.boot_mhz=666` (set in `tools/build-recovery.sh`, so every slot built from this tree has it). At that point the display driver and the SDIO Wi-Fi have not started yet; both are reset and initialized after the switch (VOP reset at bind, panel reset GPIO, `dw_mmc` probe). A switch from user space after `/data` was mounted broke both on the first try (shifted image, Wi-Fi never came up) because the firmware is called without display synchronization (`lcdc_type` 0), while the vendor driver times the switch to the VOP. If the DRAM already runs at the requested rate (after `kexec` from a kernel that switched), the kernel only logs `px30-dram-rate: already at 666 MHz`. Each switch is logged in `dmesg` (`px30-dram-rate: 332 MHz -> 666 MHz`). The rate is never lowered again: there is no load-based scaling.
+
+Tested on the development panel (2026-11-28): two boots through the loader (after the slot install and a plain `reboot` from 666 MHz) switched at 0.21 s, with Wi-Fi, display, GPU and kiosk up; a `kexec` from 666 MHz logs `already at 666 MHz`. The `vdd_log` rail is already in its 1.1–1.35 V range when the switch runs (no `vdd_log: Bringing …` line in `dmesg`), because the loader stage applies the vendor DT minimum of 1.1 V.
+
+`/sys/module/px30_dram_rate/parameters/rate_mhz` still switches at runtime for tests; that switch is not synchronized to the display either.
+
+Way back:
+
+- The golden slot (built without this driver) never switches; after two failed boots the loader picks it.
+- `kexec` with a command line without `px30_dram_rate.boot_mhz` (or with `=0`) stays at the loader's 332 MHz.
+- A reset or reboot always returns to 332 MHz: the loader trains the DRAM again.
 
 ## Building and installing a full slot
 

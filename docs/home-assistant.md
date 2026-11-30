@@ -20,8 +20,11 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 
 | Entity | Type | Source / action |
 |---|---|---|
-| Display | light (brightness) | `/sys/class/backlight/backlight` |
-| Presence | binary sensor (occupancy) | proximity sensor above a threshold (hand in front of the panel) |
+| Display | light (brightness) | `/sys/class/backlight/backlight`; setting a brightness turns Auto brightness off, effect `Auto` turns it on |
+| Auto brightness | switch | `/data/wallview/brightness`: off (default) or on, see [Display brightness](#display-brightness) |
+| Auto brightness minimum, maximum | numbers, %, config | the range Auto brightness stays in (default 5 % and 100 %) |
+| Presence | binary sensor (occupancy) | proximity sensor rises above its baseline (hand or person in front of the panel), see [Presence](#presence) |
+| Presence sensitivity | number, %, config | `/data/wallview/presence`: 1–100, default 50 |
 | Illuminance | sensor, lx | light sensor (`stk3310`, raw × scale) |
 | Proximity | sensor, diagnostic | raw proximity value |
 | CPU temperature | sensor, °C, diagnostic | `thermal_zone0` |
@@ -39,6 +42,30 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
+
+## Display brightness
+
+Manual: the Display light's brightness is the backlight's `brightness` of `max_brightness`. Choosing a brightness in Home Assistant (or over MQTT) switches Auto brightness off, so the value stays where it was set. Turning the light on or off does not change the mode. Transitions (`transition:`) are not applied yet; the brightness changes at once.
+
+Auto: the Auto brightness switch, or the Display light's effect `Auto` (effect `None` is manual). The effect lets a scene keep the mode: a scene saved while auto was on restores auto and ignores its stored brightness, one saved in manual mode restores that brightness. Any other command with a brightness (an automation with `brightness_pct`, a light profile, Adaptive Lighting) switches auto off. With auto on, the agent reads the light sensor every 0.5 s and sets the backlight from it:
+- the illuminance is mapped logarithmically from 1 lx (dark, the minimum) to 300 lx (bright, the maximum), and smoothed (exponential average, about 4 s);
+- the target moves only when it differs by more than 3 % of perceived brightness, so a passing shadow or a flickering lamp does not make the display pulse; a new minimum or maximum applies at once;
+- the backlight follows in small steps every 50 ms (the whole range in about 2.5 s) and never goes below a `brightness` of 1;
+- Home Assistant gets the Display brightness when a ramp ends, not every step.
+
+The steps look even to the eye on either kind of backlight: when the kernel reports `scale` as `non-linear` (mainline `pwm-backlight` without `brightness-levels` builds a CIE 1931 table), `brightness` is already perceptual and is used as it is; with a `linear` scale the agent applies a square law.
+
+The minimum and maximum are percent of `max_brightness`, as the Display light's brightness. Raising the minimum above the maximum raises the maximum with it, and the other way round. The settings are stored in `/data/wallview/brightness` (`auto=on|off`, `minimum=`, `maximum=`) and survive a reboot. The lux readings of the `stk3310` are uncalibrated (raw × 0.1, see `test-log.md` 2026-11-25); 1 lx and 300 lx are constants in `agent/src/brightness.rs`.
+
+Over MQTT only the manual brightness is available; the light's state follows the auto ramps.
+
+## Presence
+
+The agent samples the proximity channel of the `stk3310` every 100 ms. The raw value is compared with a baseline, not with a fixed number, because the reflection off the cover glass differs from panel to panel and drifts with temperature: the baseline follows a lower reading at once and a higher one slowly (about 10 s time constant) while nobody is near, and stays put while Presence is on.
+
+- Presence turns on when the reading rises above the baseline by the rise that **Presence sensitivity** sets: 1000 counts at 1 %, 2 counts at 100 %, on a logarithmic scale (about 46 at the default 50 %; before, presence was a fixed raw value of 100 with a baseline of about 3).
+- It turns off once the reading has been below half of that rise for 1 s, so a quick wave is still seen by Home Assistant (the API loop sends states every 500 ms) and the state does not flicker at the edge.
+- To calibrate, watch the diagnostic **Proximity** sensor (raw value) with nothing in front and at the distance that should count; a slow drift is absorbed into the baseline, a person in front of the panel is not for the first 10 minutes; after 10 minutes of continuous presence the baseline starts to follow again, so an object left in front of the panel releases Presence. Longer delays (turn the screen off after a minute without presence) belong in a Home Assistant automation.
 
 ## Zigbee and Thread
 
