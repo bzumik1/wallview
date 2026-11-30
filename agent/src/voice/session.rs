@@ -187,7 +187,9 @@ impl Worker {
             if self.device.voice.listen_requests() != self.listen_requests {
                 self.listen_requests = self.device.voice.listen_requests();
                 let started = self.pipeline.listen(now, mode);
-                if !started.iter().any(|action| matches!(action, Action::Start { .. })) {
+                if started.iter().any(|action| matches!(action, Action::Start { .. })) {
+                    self.chime_held = false;
+                } else {
                     eprintln!("wallview-agent: voice: Listen ignored while {}", if mode == Mode::Off { "off" } else { "busy" });
                 }
                 actions.extend(started);
@@ -258,7 +260,7 @@ impl Worker {
             self.play_sound(audio::chime(), true);
             self.playback_chime = self.playback.is_some();
             self.chime_held = self.playback_chime;
-        } else if std::mem::take(&mut self.cue_after_chime) {
+        } else if std::mem::take(&mut self.cue_after_chime) && self.pipeline.streaming() {
             self.play_sound(audio::cue(), true);
         }
         actions

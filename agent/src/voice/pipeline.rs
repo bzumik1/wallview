@@ -61,6 +61,7 @@ pub struct Pipeline {
     playing: bool,
     answer_expected: Option<Instant>,
     run_failed: bool,
+    wake_word_ended: bool,
     failures: u32,
     unanswered: u32,
     failed_runs: u32,
@@ -77,6 +78,7 @@ impl Pipeline {
             playing: false,
             answer_expected: None,
             run_failed: false,
+            wake_word_ended: false,
             failures: 0,
             unanswered: 0,
             failed_runs: 0,
@@ -179,10 +181,15 @@ impl Pipeline {
                 self.phase = Phase::Waiting { since: now };
                 vec![Action::EndAudio]
             }
-            Phase::Waiting { since } if now.duration_since(since) >= RESULT_TIMEOUT && self.run_failed => {
-                self.failed_runs = self.failed_runs.saturating_add(1);
+            Phase::Waiting { since } if now.duration_since(since) >= RESULT_TIMEOUT && self.wake_word_ended => {
                 self.continue_conversation = false;
-                self.fail(now);
+                if self.run_failed {
+                    self.failed_runs = self.failed_runs.saturating_add(1);
+                    self.fail(now);
+                } else {
+                    self.phase = Phase::Idle;
+                    self.next_start = now + NEXT_RUN;
+                }
                 vec![Action::Stop]
             }
             Phase::Waiting { since } if now.duration_since(since) >= RESULT_TIMEOUT => self.abort(now, Stage::Speech),
@@ -245,6 +252,7 @@ impl Pipeline {
                 if waiting_for_wake_word && !harmless {
                     self.run_failed = true;
                 }
+                self.wake_word_ended = waiting_for_wake_word;
                 let in_speech = matches!(self.phase, Phase::Streaming { stage: Stage::Speech, .. } | Phase::Waiting { .. });
                 self.continue_conversation = false;
                 let mut actions = self.stop_streaming(now);
@@ -339,6 +347,7 @@ impl Pipeline {
     fn start(&mut self, now: Instant, stage: Stage) -> Vec<Action> {
         self.phase = Phase::Starting { stage, since: now };
         self.run_failed = false;
+        self.wake_word_ended = false;
         let flags = if stage == Stage::WakeWord { FLAG_USE_WAKE_WORD } else { 0 };
         let conversation_id = if stage == Stage::Speech { self.conversation_id.clone() } else { String::new() };
         vec![Action::Start { flags, conversation_id }]
@@ -501,6 +510,17 @@ mod tests {
         pipeline.event(later, Event::Other);
         assert!(pipeline.tick(now + RESULT_TIMEOUT, Mode::Button).is_empty());
         assert_eq!(pipeline.tick(later + RESULT_TIMEOUT, Mode::Button), vec![Action::Stop, Action::ErrorTone]);
+    }
+
+    #[test]
+    fn a_wake_word_run_whose_end_is_lost_restarts_silently() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.tick(now, Mode::WakeWord);
+        started(&mut pipeline, now);
+        pipeline.event(now, Event::Error { code: "wake_word_detection_aborted".into() });
+        assert_eq!(pipeline.tick(now + RESULT_TIMEOUT, Mode::WakeWord), vec![Action::Stop]);
+        assert_eq!(pipeline.backoff(), NEXT_RUN);
     }
 
     #[test]
