@@ -26,5 +26,5 @@ The panel's EFR32MG21 needs a different application for each Radio mode: ITEAD's
 - All three carry the classic bootloader entry (0xF00F0202 at 0x20000000, then system reset) that Gecko Bootloader v1.12 expects, and the same application properties as ITEAD's image. HFXO setup and CTUNE source are identical to ITEAD's.
 - Coordinator NCP: GO, flash first. ITEAD to this NCP reuses the tokens in place; going back to 8.0.2 is a downgrade, so restore from a ZHA backup.
 - Router: only after the NCP has proven bootloader re-entry on the panel. Its stack asserts on DEVINFO SWCAPA1.RFMCUEN, unproven on this chip. `router_nvram_reset` wipes the coordinator's network on first boot.
-- RCP: rebuilt at 115200 with 32 KiB NVM3 after the review.
+- RCP: rebuilt at 115200 with 32 KiB NVM3 after the review. Emulated again: USART0 on PD1/PD0 with CTS PC3 and RTS PC4, CLKDIV 0x14B0 as in the ITEAD image and the NCP (the first build wrote 0x470, 460800 baud), NVM3 base 0xB6000. Still untested on the panel.
 - Gecko Bootloader v1.12 only checks the reset vector before starting an application: after an interrupted upload, retry from the bootloader menu at once and never reset or power-cycle with a partial image.
