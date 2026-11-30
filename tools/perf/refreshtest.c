@@ -18,13 +18,23 @@
 #include <xf86drmMode.h>
 
 #define MIN_CLOCK_KHZ 16000
-#define MAX_CLOCK_KHZ 24000
+#define MAX_CLOCK_KHZ 32000
 #define MAX_SECONDS 60
 #define PATTERN_SECONDS 5
 #define RATE_TOLERANCE 0.02
 #define RATE_CHECK_FLIPS 60
 #define CPLL_KHZ 96000
 #define MIN_MODE_SECONDS 2.0
+#define MIN_HFP 12
+#define MAX_HFP 400
+#define MIN_HBP 15
+#define MAX_HBP 37
+#define MIN_VFP 2
+#define MAX_VFP 12
+#define MAX_HTOTAL 800
+#define MIN_LINE_NS 21500
+#define MIN_REFRESH_HZ 50.0
+#define MAX_REFRESH_HZ 90.2
 
 enum pattern {
     CHECKER_1X2,
@@ -38,14 +48,17 @@ enum pattern {
     CROSSTALK,
     LINE_PAIRS,
     MOVING_BARS,
+    EDGE_MARKERS,
     PATTERN_COUNT
 };
 
 static const char *pattern_names[PATTERN_COUNT] = {
     "checker 1x2 grey/black", "checker 1x1 grey/black", "vertical 1px stripes", "horizontal 2px stripes",
     "grey 25%", "grey 50%", "grey 75%", "grey and RGB ramps", "crosstalk boxes on grey", "1px line pairs",
-    "moving bars",
+    "moving bars", "edge markers",
 };
+
+#define CYCLED_PATTERNS EDGE_MARKERS
 
 struct buffer {
     uint32_t handle, pitch, fb;
@@ -334,6 +347,25 @@ pixel(enum pattern p, uint32_t x, uint32_t y, uint32_t w, uint32_t h, unsigned f
         if (y < h / 2)
             return (x & 1) ? grey(255) : grey(0);
         return (y & 1) ? grey(255) : grey(0);
+    case EDGE_MARKERS: {
+        static const uint32_t left[8] = { 0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu,
+                                          0xffff0000u, 0xff000000u, 0xff00ff00u, 0xff000000u };
+        static const uint32_t right[8] = { 0xff000000u, 0xff00ffffu, 0xff000000u, 0xffff00ffu,
+                                           0xffffffffu, 0xff00ffffu, 0xffff00ffu, 0xffffff00u };
+        uint32_t background = y < h / 2 ? grey(0) : grey(128);
+        if (x == 0 || y == 0 || x == w - 1 || y == h - 1)
+            return grey(255);
+        if ((y < 6 || y >= h - 6) && x % 8 == 0)
+            return grey(255);
+        if (x < 8)
+            return left[x];
+        if (x >= w - 8) {
+            if (((y / 8) & 1) && x >= w - 4)
+                return 0xffffff00u;
+            return right[x - (w - 8)];
+        }
+        return background;
+    }
     case MOVING_BARS: {
         unsigned shift = frame * 4;
         if (y < h / 2)
@@ -493,18 +525,22 @@ hold_mode_at_least(double since)
 static void
 usage(const char *argv0)
 {
-    fprintf(stderr, "usage: %s <clock-kHz %d..%d> <seconds 1..%d>\n", argv0, MIN_CLOCK_KHZ, MAX_CLOCK_KHZ, MAX_SECONDS);
+    fprintf(stderr,
+            "usage: %s <clock-kHz %d..%d> <seconds 1..%d> [<hfp %d..%d> <hsa> <hbp %d..%d> <vfp %d..%d> [<pattern 1..%d>]]\n"
+            "hsa, vsa and vbp must stay as in the panel's mode; without a pattern the patterns cycle every %d s\n",
+            argv0, MIN_CLOCK_KHZ, MAX_CLOCK_KHZ, MAX_SECONDS, MIN_HFP, MAX_HFP, MIN_HBP, MAX_HBP, MIN_VFP, MAX_VFP,
+            PATTERN_COUNT, PATTERN_SECONDS);
 }
 
 int
 main(int argc, char **argv)
 {
     struct output out = { 0 };
-    long clock_khz, seconds;
+    long clock_khz, seconds, hfp = -1, hsa = -1, hbp = -1, vfp = -1, pinned = -1;
     sigset_t mask;
     int sfd, tfd, failed = 0, reverted = 0, current_pattern = CHECKER_1X2;
     double committed = 0;
-    long restored_rate;
+    long restored_rate, cpll_before, gpll_before;
     struct itimerspec deadline = { 0 };
     drmEventContext events = { .version = 2, .page_flip_handler = on_flip };
     double expected_hz, measured_hz = 0;
@@ -512,7 +548,7 @@ main(int argc, char **argv)
     char *end;
 
     started = now();
-    if (argc != 3) {
+    if (argc != 3 && argc != 7 && argc != 8) {
         usage(argv[0]);
         return 2;
     }
@@ -521,7 +557,7 @@ main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
-    if (CPLL_KHZ % clock_khz && !getenv("REFRESHTEST_ANY_CLOCK")) {
+    if ((CPLL_KHZ % clock_khz || clock_khz < MIN_CLOCK_KHZ) && !getenv("REFRESHTEST_ANY_CLOCK")) {
         fprintf(stderr, "%ld kHz is not 96000 kHz divided by an integer; set REFRESHTEST_ANY_CLOCK=1 to try it anyway\n", clock_khz);
         return 2;
     }
@@ -529,6 +565,28 @@ main(int argc, char **argv)
     if (*end || seconds < 1 || seconds > MAX_SECONDS) {
         usage(argv[0]);
         return 2;
+    }
+    if (argc >= 7) {
+        long *fields[4] = { &hfp, &hsa, &hbp, &vfp };
+        for (int i = 0; i < 4; i++) {
+            *fields[i] = strtol(argv[3 + i], &end, 10);
+            if (*end || *fields[i] < 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        }
+        if (hfp < MIN_HFP || hfp > MAX_HFP || hbp < MIN_HBP || hbp > MAX_HBP || vfp < MIN_VFP || vfp > MAX_VFP) {
+            usage(argv[0]);
+            return 2;
+        }
+    }
+    if (argc == 8) {
+        pinned = strtol(argv[7], &end, 10);
+        if (*end || pinned < 1 || pinned > PATTERN_COUNT) {
+            usage(argv[0]);
+            return 2;
+        }
+        pinned--;
     }
 
     sigemptyset(&mask);
@@ -574,6 +632,34 @@ main(int argc, char **argv)
     out.height = out.original.vdisplay;
     out.requested = out.original;
     out.requested.clock = (uint32_t)clock_khz;
+    if (hfp >= 0) {
+        uint16_t vsa = out.original.vsync_end - out.original.vsync_start;
+        uint16_t vbp = out.original.vtotal - out.original.vsync_end;
+        if (hsa != out.original.hsync_end - out.original.hsync_start) {
+            say("hsa %ld differs from the panel's %d, refusing", hsa, out.original.hsync_end - out.original.hsync_start);
+            return 2;
+        }
+        out.requested.hsync_start = out.requested.hdisplay + hfp;
+        out.requested.hsync_end = out.requested.hsync_start + hsa;
+        out.requested.htotal = out.requested.hsync_end + hbp;
+        out.requested.vsync_start = out.requested.vdisplay + vfp;
+        out.requested.vsync_end = out.requested.vsync_start + vsa;
+        out.requested.vtotal = out.requested.vsync_end + vbp;
+    }
+    if (out.requested.htotal > MAX_HTOTAL ||
+        (double)out.requested.htotal * 1e6 / out.requested.clock < MIN_LINE_NS - 0.5) {
+        log_mode("rejected mode", &out.requested);
+        say("line too long or shorter than %d ns, refusing", MIN_LINE_NS);
+        return 2;
+    }
+    {
+        double hz = out.requested.clock * 1000.0 / ((double)out.requested.htotal * out.requested.vtotal);
+        if (hz < MIN_REFRESH_HZ || hz > MAX_REFRESH_HZ) {
+            log_mode("rejected mode", &out.requested);
+            say("refresh %.3f Hz outside %.0f..%.1f Hz, refusing", hz, MIN_REFRESH_HZ, MAX_REFRESH_HZ);
+            return 2;
+        }
+    }
     out.requested.vrefresh = (uint32_t)lround(clock_khz * 1000.0 / ((double)out.requested.htotal * out.requested.vtotal));
     out.requested.type &= ~DRM_MODE_TYPE_PREFERRED;
     snprintf(out.requested.name, sizeof out.requested.name, "%ux%u@%u", out.width, out.height, out.requested.vrefresh);
@@ -581,6 +667,8 @@ main(int argc, char **argv)
     log_mode("original mode", &out.original);
     log_mode("requested mode", &out.requested);
     log_clocks("before");
+    cpll_before = read_long("/sys/kernel/debug/clk/pll_cpll/clk_rate");
+    gpll_before = read_long("/sys/kernel/debug/clk/pll_gpll/clk_rate");
     log_wifi("before");
 
     if (drmModeCreatePropertyBlob(out.fd, &out.original, sizeof out.original, &out.original_blob) ||
@@ -592,8 +680,10 @@ main(int argc, char **argv)
         say("buffer allocation failed");
         return 1;
     }
-    draw(&out, &out.buffers[0], CHECKER_1X2, 0);
-    draw(&out, &out.buffers[1], CHECKER_1X2, 0);
+    if (pinned >= 0)
+        current_pattern = (int)pinned;
+    draw(&out, &out.buffers[0], (enum pattern)current_pattern, 0);
+    draw(&out, &out.buffers[1], (enum pattern)current_pattern, 0);
 
     if (commit_mode(&out, out.requested_blob, out.buffers[0].fb, DRM_MODE_ATOMIC_TEST_ONLY)) {
         say("test-only commit of the requested mode refused: %s", strerror(errno));
@@ -604,7 +694,7 @@ main(int argc, char **argv)
         return 1;
     }
     say("test-only commits passed");
-    say("pattern 1: %s", pattern_names[CHECKER_1X2]);
+    say("pattern %d: %s%s", current_pattern + 1, pattern_names[current_pattern], pinned >= 0 ? " (pinned)" : "");
 
     deadline.it_value.tv_sec = seconds;
     if (timerfd_settime(tfd, 0, &deadline, NULL)) {
@@ -621,13 +711,21 @@ main(int argc, char **argv)
         say("requested mode committed");
         log_crtc(&out, "read-back mode");
         log_clocks("during");
-        out.front = 0;
-        if (commit_flip(&out, out.buffers[1].fb)) {
-            say("first flip failed: %s", strerror(errno));
+        if (read_long("/sys/kernel/debug/clk/dclk_vopb/clk_rate") != clock_khz * 1000 ||
+            read_long("/sys/kernel/debug/clk/pll_cpll/clk_rate") != cpll_before ||
+            read_long("/sys/kernel/debug/clk/pll_gpll/clk_rate") != gpll_before) {
+            say("dclk_vopb is not the requested clock or a PLL changed, reverting");
             failed = 1;
-        } else {
-            stats.pending = 1;
-            out.front = 1;
+        }
+        out.front = 0;
+        if (!failed) {
+            if (commit_flip(&out, out.buffers[1].fb)) {
+                say("first flip failed: %s", strerror(errno));
+                failed = 1;
+            } else {
+                stats.pending = 1;
+                out.front = 1;
+            }
         }
     }
 
@@ -637,7 +735,7 @@ main(int argc, char **argv)
             { .fd = tfd, .events = POLLIN },
             { .fd = sfd, .events = POLLIN },
         };
-        int pattern = (int)((now() - started) / PATTERN_SECONDS) % PATTERN_COUNT;
+        int pattern = pinned >= 0 ? (int)pinned : (int)((now() - started) / PATTERN_SECONDS) % CYCLED_PATTERNS;
         int r = poll(fds, 3, 1000);
 
         if (r < 0 && errno != EINTR) {

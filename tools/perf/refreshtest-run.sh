@@ -3,13 +3,15 @@ set -u
 DIR=/tmp/refreshtest
 CLOCK=$1
 DURATION=$2
+shift 2
+TIMING="$*"
 LOG=$DIR/run.log
 KIOSK=/etc/init.d/S99wallview-kiosk
 GUARD_SECONDS=$((DURATION + 45))
 rm -rf "$DIR/done" "$DIR/failed" "$DIR/kiosk-started" "$DIR/foreign" "$DIR/tool.pid"
 echo $$ > "$DIR/run.pid"
 exec >"$LOG" 2>&1
-echo "=== start $(date '+%Y-%m-%dT%H:%M:%S%z') clock=$CLOCK seconds=$DURATION"
+echo "=== start $(date '+%Y-%m-%dT%H:%M:%S%z') clock=$CLOCK seconds=$DURATION timing=${TIMING:-panel}"
 RUN=$$
 MARK="refreshtest $CLOCK $$ $(date +%s)"
 
@@ -115,7 +117,7 @@ if [ -n "$USERS" ]; then
 fi
 echo "kiosk stopped"
 
-"$DIR/refreshtest" "$CLOCK" "$DURATION" &
+"$DIR/refreshtest" "$CLOCK" "$DURATION" $TIMING &
 TOOL=$!
 echo "$TOOL" > "$DIR/tool.pid"
 wait "$TOOL"

@@ -126,7 +126,18 @@ Test plan to tell (a), (b) and (c) apart, 15 s each with a pinned pattern and an
 5. 32 MHz, H 689 × 515 = 90.2 Hz (the failing 21.5 µs line, but a window of about 8.6 µs): clean means (c) and 90 Hz is feasible with a 32 MHz mode; a wrap means (a).
 6. The candidate mode for 55 s with the full checklist, warm.
 
-The test tool needs: porch arguments with limits (HFP ≥ 12, HSA 10, HBP 15–37, VFP 2–12, VSA 8 and VBP 15 fixed, line ≥ 21.5 µs, refresh ≤ 90.2 Hz), 32 MHz allowed, a check right after the commit that `dclk_vopb` equals the request and the PLLs are unchanged, a pinned pattern and the edge-marker pattern.
+The tool takes the timing as `panel-refreshtest.sh root@PANEL <kHz> <s> "<owner>" <hfp> <hsa> <hbp> <vfp> [<pattern>]` (HFP 12–400, HSA must stay 10, HBP 15–37, VFP 2–12; VSA 8 and VBP 15 are kept; htotal at most 800, line at least 21.5 µs, refresh 50–90.2 Hz; clocks 96 MHz divided by an integer from 16 to 32 MHz). It checks right after the commit that `dclk_vopb` is the requested clock and CPLL and GPLL did not change, else it reverts. Pattern 8 is the ramps, pattern 12 the edge markers: a 1 px white frame, ticks every 8 px at the top and bottom, columns 0–7 red, green, blue, white, red, black, green, black and columns 472–479 black, cyan, black, magenta, white, cyan, magenta, yellow, with columns 476–479 yellow on every other 8-row band, over black in the upper half and 50 % grey in the lower half.
+
+| Step | Arguments after the owner | Mode | Purpose |
+|---|---|---|---|
+| 1 | `24000 15` + `12 10 15 12 12` | 517 × 515, 90.14 Hz | reproduce, photo of the shift |
+| 2 | `24000 15` + `271 10 15 12 12` | 776 × 515, 60.05 Hz | 60 Hz line at the 90 Hz lane rate |
+| 3 | `24000 15` + `23 10 15 12 12`, `35 10 15 12 12`, `55 10 15 12 12`, `95 10 15 12 12` | 528 / 540 / 560 / 600 × 515 | threshold |
+| 4 | `24000 15` + `12 10 26 12 12` | 528 × 515, extra in the back porch | (b) |
+| 5 | `32000 15` + `184 10 15 12 12` | 689 × 515, 90.2 Hz | (c) |
+| 6 | the candidate, 55 s, cycling patterns, then warm | | checklist |
+
+Each step with pattern 12 and, where the shift shows, again with 8.
 
 72 Hz runs with a small host/PHY mismatch (the host computes 300 Mbps from 19.2 MHz rounded up, the PHY runs 288) and showed nothing, but its margin under (a) is unknown; the edge-marker photos and steps 3–4 measure it before it is made permanent.
 
