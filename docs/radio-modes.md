@@ -1,0 +1,20 @@
+# Radio modes: Zigbee router and Thread
+
+The panel's EFR32MG21 needs a different application for each Radio mode: ITEAD's EmberZNet NCP for Zigbee coordinator (`zigbee-radio-firmware.md`), a Zigbee router, and an OpenThread RCP for Thread. ITEAD only ships the NCP, so the router and RCP are built from Nabu Casa's open-source [silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) (the firmware of the Home Assistant Connect ZBT-1, also an EFR32MG21), with manifests for this board in `radio-firmware/manifests/`.
+
+## Board manifests
+
+- Device `EFR32MG21A020F768IM32`: ITEAD's application keeps NVM3 at 0xB6000, which is the end of a 768 KiB part.
+- USART0 on TX PD1, RX PD0, CTS PC3, RTS PC4 with hardware flow control, as read from ITEAD's image.
+- PA3 is driven high, as ITEAD's image does; its purpose is unknown, so a `simple_led` instance with active-low polarity keeps it high while "off".
+- Router at 115200 baud (its CLI can restart into the Gecko bootloader); RCP at 460800 baud for `otbr-agent` on the panel. The bootloader stays at 115200.
+
+## Build
+
+`.github/workflows/radio-firmware.yml` builds both images on GitHub Actions from a pinned builder commit whenever `radio-firmware/` changes. The GBL files are kept as workflow artifacts for 30 days and are never committed.
+
+## Before any flash
+
+- Independent review of the manifests and of the built images (pins in the disassembly, NVM3 location, application start 0x4000 for the 16 KiB Gecko Bootloader v1.12.00).
+- Each image must prove that it can return to the bootloader over the UART (router: CLI `bootloader reboot`; RCP: Spinel reset to bootloader) before the agent relies on it.
+- Switching modes rewrites the application and its NVM3 data: the Zigbee network on the coordinator is lost unless ZHA has a backup to restore. Going back to coordinator mode means flashing ITEAD's NCP again.
