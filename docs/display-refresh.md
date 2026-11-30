@@ -90,9 +90,11 @@ Run with `panel-refreshtest.sh` under the panel lock, Jakub at the panel, the Wa
 | 2 | 19 200 kHz (CPLL / 5) | 15 | 72.111 Hz | 1040 | 0 | 13.75–13.99 ms | "looked OK" |
 | 3 | 19 200 kHz | 55 | 72.111 Hz | 3925 | 0 | 13.73–14.00 ms | "probably OK" |
 | 4 | 24 000 kHz (CPLL / 4) | 15 | 90.138 Hz | 1301 | 0 | 10.97–11.22 ms | "probably OK too, nothing major" |
-| 5 | 24 000 kHz | 55 | 90.138 Hz | 4907 | 0 | 10.92–11.25 ms | |
+| 5 | 24 000 kHz | 55 | 90.138 Hz | 4907 | 0 | 10.92–11.25 ms | a narrow stripe at the left edge on the ramps |
 
-So the SoC, the DSI link and the ST7701S run 72 and 90 Hz cleanly, and the glass showed nothing obvious in a short look. Open before any permanent change: the 10-minute warm check and the 1 h soak (Visual checklist 7 and 8), and dashboard measurements at the new rate.
+At 90 Hz Jakub saw, on the ramps pattern (photo in the thread), a stripe a few pixels wide at the left edge that carries the colours of the right edge: each line is shifted right and its end wraps to the start. The flips and the clocks were exact, so this is the panel's line timing, not the host: either the shorter low-power gap per line in burst mode with a non-continuous clock (about 4.3 µs at 90 Hz) or `RTNI` (640 clocks per line, about 21.3 µs if the IC counts at the lane-derived 30 MHz, against a 21.5 µs line at 90 Hz). It is a timing symptom, not damage, and it disappeared with the return to 60 Hz. 72 Hz showed nothing to Jakub.
+
+So 72 Hz runs cleanly on the SoC, the DSI link, the ST7701S and, in a short look, the glass; 90 Hz needs a different line timing (a longer horizontal blanking, a lower `RTNI`, or both) before it can be judged. Open before any permanent change: the 10-minute warm check and the 1 h soak (Visual checklist 7 and 8), and dashboard measurements at the new rate.
 
 Notes from the run: the panel has no `sftp-server`, so the wrapper uses `scp -O`; the runner had to accept the kiosk's `WPEWebProcess`, which holds the KMS card too; `/proc/net/wireless` gave no lines, so RSSI was not logged.
 
