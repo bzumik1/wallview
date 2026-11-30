@@ -16,16 +16,20 @@ use prost::Message;
 
 use crate::api::{
     BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, HelloResponse, HomeassistantActionRequest, ListEntitiesDoneResponse,
-    NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingResponse,
+    NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished,
+    VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
 use crate::device::Device;
+use crate::voice;
 
-use frame::{Connection, Sender};
+use frame::Connection;
+pub use frame::Sender;
 
 const PORT: u16 = 6053;
 const ESPHOME_VERSION: &str = "2025.9.0";
 const SENSOR_INTERVAL: Duration = Duration::from_secs(15);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const ADVERTISEMENT_INTERVAL: Duration = Duration::from_millis(100);
 const ADVERTISEMENT_BATCH: usize = 16;
@@ -75,6 +79,16 @@ pub mod message_type {
     pub const LIST_ENTITIES_TEXT: u16 = 97;
     pub const TEXT_STATE: u16 = 98;
     pub const TEXT_COMMAND_REQUEST: u16 = 99;
+    pub const SUBSCRIBE_VOICE_ASSISTANT_REQUEST: u16 = 89;
+    pub const VOICE_ASSISTANT_REQUEST: u16 = 90;
+    pub const VOICE_ASSISTANT_RESPONSE: u16 = 91;
+    pub const VOICE_ASSISTANT_EVENT_RESPONSE: u16 = 92;
+    pub const VOICE_ASSISTANT_AUDIO: u16 = 106;
+    pub const VOICE_ASSISTANT_TIMER_EVENT_RESPONSE: u16 = 115;
+    pub const VOICE_ASSISTANT_ANNOUNCE_REQUEST: u16 = 119;
+    pub const VOICE_ASSISTANT_ANNOUNCE_FINISHED: u16 = 120;
+    pub const VOICE_ASSISTANT_CONFIGURATION_REQUEST: u16 = 121;
+    pub const VOICE_ASSISTANT_CONFIGURATION_RESPONSE: u16 = 122;
     pub const NOISE_ENCRYPTION_SET_KEY_REQUEST: u16 = 124;
     pub const NOISE_ENCRYPTION_SET_KEY_RESPONSE: u16 = 125;
 }
@@ -141,6 +155,7 @@ struct Subscriptions {
     states: bool,
     actions: bool,
     advertisements: Option<Subscription>,
+    voice: Option<voice::Session>,
 }
 
 enum Incoming {
@@ -155,8 +170,21 @@ fn handle_client(
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
-    let mut connection = Connection::accept(stream, keys.current(), &device.node_name(), &device.id)?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let connection = Connection::accept(stream, keys.current(), &device.node_name(), &device.id)?;
     let sender = connection.sender();
+    let result = serve_client(connection, &sender, device, keys, advertisement);
+    sender.close();
+    result
+}
+
+fn serve_client(
+    mut connection: Connection,
+    sender: &Sender,
+    device: &Device,
+    keys: &KeyStore,
+    advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
+) -> io::Result<()> {
 
     let (incoming, messages) = mpsc::channel();
     thread::spawn(move || loop {
@@ -182,6 +210,7 @@ fn handle_client(
     let mut bluetooth_changes = device.bluetooth.changes();
     let mut brightness_changes = device.brightness_control.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
+    let mut voice_changes = device.voice.changes();
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
     loop {
@@ -192,7 +221,7 @@ fn handle_client(
         let interval = if subscriptions.advertisements.is_some() { ADVERTISEMENT_INTERVAL } else { POLL_INTERVAL };
         match messages.recv_timeout(interval) {
             Ok(Incoming::Message(message_type, data)) => {
-                if !handle_message(&sender, device, keys, advertisement, message_type, &data, &mut subscriptions)? {
+                if !handle_message(sender, device, keys, advertisement, message_type, &data, &mut subscriptions)? {
                     return Ok(());
                 }
             }
@@ -206,7 +235,7 @@ fn handle_client(
             sign_in_requests = device.sign_in_requests();
             if subscriptions.actions {
                 send_message(
-                    &sender,
+                    sender,
                     message_type::HOMEASSISTANT_ACTION_REQUEST,
                     HomeassistantActionRequest {
                         service: SIGN_IN_REQUESTED_EVENT.into(),
@@ -217,7 +246,7 @@ fn handle_client(
             }
         }
         if let Some(advertisements) = &subscriptions.advertisements {
-            send_advertisements(&sender, advertisements)?;
+            send_advertisements(sender, advertisements)?;
         }
         if device.brightness_control.changes() != brightness_changes {
             brightness_changes = device.brightness_control.changes();
@@ -236,6 +265,14 @@ fn handle_client(
             if device.bluetooth.proxy_enabled() != proxy_at_connect {
                 sender.close();
                 return Ok(());
+            }
+        }
+        if device.voice.changes() != voice_changes {
+            voice_changes = device.voice.changes();
+            if subscriptions.states {
+                for (message_type, data) in entities::voice_states(device) {
+                    sender.send(message_type, &data)?;
+                }
             }
         }
         if !subscriptions.states || last_states.elapsed() < POLL_INTERVAL {
@@ -342,6 +379,7 @@ fn handle_message(
                 api_encryption_provisionable: keys.current().is_none(),
                 bluetooth_proxy_feature_flags: proxy_feature_flags(device.bluetooth.proxy_enabled()),
                 bluetooth_mac_address: device.bluetooth.address().unwrap_or_default(),
+                voice_assistant_feature_flags: voice::FEATURES,
                 ..Default::default()
             },
         )?,
@@ -382,6 +420,25 @@ fn handle_message(
         }
         UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST => subscriptions.advertisements = None,
         BUTTON_COMMAND_REQUEST => entities::handle_button(device, data),
+        SUBSCRIBE_VOICE_ASSISTANT_REQUEST => {
+            subscriptions.voice = None;
+            if SubscribeVoiceAssistantRequest::decode(data).is_ok_and(|request| request.subscribe) {
+                subscriptions.voice = voice::Session::start(sender.clone(), device.clone());
+            }
+        }
+        VOICE_ASSISTANT_RESPONSE | VOICE_ASSISTANT_EVENT_RESPONSE | VOICE_ASSISTANT_AUDIO | VOICE_ASSISTANT_TIMER_EVENT_RESPONSE => {
+            if let Some(session) = &subscriptions.voice {
+                session.deliver(message_type, data);
+            }
+        }
+        VOICE_ASSISTANT_CONFIGURATION_REQUEST => send_message(
+            sender,
+            VOICE_ASSISTANT_CONFIGURATION_RESPONSE,
+            VoiceAssistantConfigurationResponse { max_active_wake_words: 0, ..Default::default() },
+        )?,
+        VOICE_ASSISTANT_ANNOUNCE_REQUEST => {
+            send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?
+        }
         EXECUTE_SERVICE_REQUEST => entities::handle_service(device, data),
         TEXT_COMMAND_REQUEST => {
             if let Some((state_type, state)) = entities::handle_text(device, data) {

@@ -490,10 +490,14 @@ Goal: the panel as an HA voice satellite in every room where it hangs. Assemblin
 
 ### Tasks
 
-- [ ] Audio from the kernel: RK809 codec + PDM microphone (mainline)
-- [ ] PipeWire or PulseAudio with echo and noise cancellation
-- [ ] [linux-voice-assistant](https://github.com/OHF-Voice/linux-voice-assistant) (ESPHome protocol, Python 3.11+, aarch64, 512 MB RAM)
-- [ ] Visual feedback: the display turns on and shows it is listening; answers also visually, timers on the display
+Study and step-by-step plan: [voice-assistant.md](../voice-assistant.md).
+
+- [x] Audio from the kernel: RK809 codec, analog microphone, speaker (mainline, 2026-11-25)
+- [ ] Acoustic microphone check (speech at 1 m and 3 m, gain)
+- [x] Voice satellite in `wallview-agent` over the ESPHome API (same protocol as [linux-voice-assistant](https://github.com/OHF-Voice/linux-voice-assistant), but no second device and no Python), wake word in HA first
+- [ ] Timers (done), announcements; visual feedback: the display turns on (done) and shows it is listening
+- [ ] Wake word on the panel (microWakeWord through TensorFlow Lite)
+- [ ] Echo and noise cancellation (`webrtc-audio-processing`) for barge-in
 
 **Expectations:** one microphone in the wall without hardware audio processing. Reliable in a quiet room up to a few metres, much worse across a room with the TV on. The 1 W speaker is for answers and the doorbell, not for music.
 
@@ -668,7 +672,7 @@ The functional kiosk stands after phase 2, everything else builds on it. Solid l
 | 5 · Camera and intercom (extension) | substream, MJPEG, popup on ring | |
 | 6 · OTA and operation | RAUC A/B, signed images, watchdog, security → **M6 a few weeks in the wall** | |
 | 7 · Zigbee and Thread | MG21 as Zigbee coordinator (bridge), router or OpenThread RCP + otbr-agent, switched from HA | days to a few weeks |
-| 8 · Voice assistant (extension) | linux-voice-assistant, PipeWire, display feedback | |
+| 8 · Voice assistant (extension) | Assist satellite in `wallview-agent` over the ESPHome API, wake word in HA then on the panel, echo cancellation, display feedback ([study](../voice-assistant.md), #28) | |
 | 9 · Installer | HA add-on, WebUSB, mandatory backup, restore → **M7 public release** | weeks |
 
 In parallel: upstream (after M4 device tree + panel → Linux, then CST226 touch and STK sensor → Linux, U-Boot board defconfig; after release Buildroot defconfig; plan B own patches on top of LTS). Review takes months and runs in parallel with phases 2–9.

@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+import os
+import sys
+import time
+
+out = os.environ["SIM_OUT"]
+open(out + "/aplay.args", "a").write(" ".join(sys.argv[1:]) + "\n")
+with open(f"{out}/played-{time.time_ns()}.raw", "wb") as played:
+    while chunk := sys.stdin.buffer.read(1024):
+        played.write(chunk)
+        played.flush()
+        time.sleep(len(chunk) / 32000)

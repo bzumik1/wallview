@@ -40,6 +40,11 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Radio mode | select, config | `/data/wallview/radio-mode`: Off (default) or Zigbee coordinator, see [Zigbee and Thread](#zigbee-and-thread) |
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
+| Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; the panel is always an Assist satellite, Off keeps the microphone closed, see [Voice assistant](voice-assistant.md) |
+| Listen | button | starts a voice command without a wake word (ignored while Off, while a command is already running and while an answer plays) |
+| Speaker volume | number (%) | speaker volume of answers and chimes, in `/data/wallview/voice` |
+| Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
+| Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
 
@@ -75,6 +80,7 @@ The onboard EFR32MG21 (SM-044, UART5, `/dev/ttyS5`) runs one mode at a time, cho
 |---|---|---|---|
 | Off | unchanged | UART closed | – |
 | Zigbee coordinator | factory EZSP NCP (115200, software flow control) | raw TCP bridge on port 6638, mDNS `_zigbee-coordinator._tcp` | ZHA offers "WallView xxxx" automatically (`socket://<panel>:6638`, radio type EZSP); Zigbee2MQTT: `port: tcp://<panel>:6638`, `adapter: ember` (check the EZSP version first; ember rejects old firmware) |
+| Zigbee coordinator, upgraded | ITEAD EmberZNet 8.0.2 NCP (115200, hardware flow control) | same bridge with `/data/wallview/radio-flow-control` set to `hardware`, see [zigbee-radio-firmware.md](zigbee-radio-firmware.md) | ZHA as above; Zigbee2MQTT `adapter: ember` |
 | Zigbee router, Thread border router | planned: open-source router or OpenThread RCP image, flashed by the agent | planned: `otbr-agent` for Thread | planned |
 
 The bridge serves one host at a time and refuses further connections while it is connected, like ser2net. A second host taking over could make the radio leave its Zigbee network (Zigbee2MQTT's ember adapter forms a new network when its configuration does not match), and a port scan would cut ZHA off. A host that disappears without closing the connection is detected by TCP keepalive within about 25 s. The UART runs without flow control; the radio's XON/XOFF bytes are passed to the host, which ignores them, so a lost XON cannot stall the bridge. The TCP port is not encrypted or authenticated, like ser2net or other network Zigbee coordinators; keep the panel on a trusted network. Switching the mode to Off closes the port and stops the advertisement; the network stays on the radio and ZHA reconnects when the mode is switched back.
