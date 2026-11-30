@@ -40,7 +40,7 @@ diff --git a/drivers/gpu/drm/panel/panel-itead-nspanel-pro.c b/drivers/gpu/drm/p
  }
  
 +static int nspanel_pro_add_mode(struct drm_connector *connector,
-+			       const struct drm_display_mode *source, bool preferred)
++				const struct drm_display_mode *source, bool preferred)
 +{
 +	struct drm_display_mode *mode;
 +

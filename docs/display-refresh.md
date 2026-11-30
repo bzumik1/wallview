@@ -180,15 +180,15 @@ Before a mode is made permanent (a change of the panel driver's mode, so a kerne
 
 `kernel/patches/0008-drm-panel-itead-nspanel-pro-add-90-hz-mode.patch` gives the panel driver a second mode, 32 MHz 689 × 515 = 90.18 Hz (the clean step 5 above), and the parameter `panel_itead_nspanel_pro.refresh_hz`. Without the parameter, or with any value but 90, the 60 Hz mode stays the preferred one and nothing changes on screen; with `refresh_hz=90` the 90 Hz mode is the preferred one, so the console, fbdev and the kiosk start at 90 Hz. Both modes are always listed, so a test tool can switch between them at run time.
 
-The trial needs no change to the eMMC: the kernel built from this branch is started with kexec and the parameter on its command line, and any reboot returns to the installed kernel at 60 Hz.
+The trial leaves the installed kernel and the slots alone: the kernel built from this branch is started with kexec and the parameter on its command line, and any reboot returns to the installed kernel at 60 Hz. As in every kexec trial, the initramfs still writes its log sectors to `misc` and, with `wallview.slot=primary`, resets the tries counter after 60 s. Because `tools/build-recovery.sh` now takes all patches back in reverse order before applying them again, a tree that already has 0001 applied builds with 0008 too.
 
 1. Build `Image` from this branch in the Lima VM as for any kernel trial (`docs/dev-environment.md`).
-2. Under the panel lock, with `Start` in issue #7: `EXTRA_CMDLINE=panel_itead_nspanel_pro.refresh_hz=90 tools/kexec-panel.sh <panel>`.
-3. Read back: `cat /sys/module/panel_itead_nspanel_pro/parameters/refresh_hz` is 90, the CRTC mode in `/sys/kernel/debug/dri/*/state` is 689 × 515 at 32000 kHz, `dclk_vopb` is 32 MHz from `cpll`, no DSI or VOP messages in `dmesg`.
-4. Jakub looks at the dashboard and the edges; then an hour at 90 Hz with `dmesg` and the SoC temperature read every 10 minutes, and the warm checks of the visual checklist.
+2. Under the panel lock, with `Start` in issue #7 and Jakub at the panel for the first minutes (a kernel that boots but brings up no Wi-Fi in the root file system is only recovered by a power cycle, as with every kexec trial): `SLOT=primary EXTRA_CMDLINE=panel_itead_nspanel_pro.refresh_hz=90 tools/kexec-panel.sh <panel>`. Without `SLOT=primary` the kernel stays in the initramfs (console at 90 Hz, SSH, no kiosk), which can be a first, console-only stage.
+3. Read back: `uname -v` and `/proc/cmdline` name the new build and the parameter, `cat /sys/module/panel_itead_nspanel_pro/parameters/refresh_hz` is 90 (a missing file means a stale `Image`), the CRTC mode in `/sys/kernel/debug/dri/*/state` is 689 × 515 at 32000 kHz, `dclk_vopb` is 32 MHz from `cpll`, no DSI or VOP messages in `dmesg`.
+4. Jakub looks at the dashboard and the edges; then an hour at 90 Hz with `dmesg`, the SoC temperature and the DSI host status `INT_ST0`/`INT_ST1` (offsets 0xbc and 0xc0, read only with `devmem`, 0 and 0x80 at 60 Hz) read every 10 minutes, and the warm checks of the visual checklist. The abort list of the visual checklist is the stop criterion. `refreshtest` under a 90 Hz boot takes the 32 MHz mode as the original one; its timing ranges were written around the 60 Hz mode.
 5. Way back: `reboot`; if the panel does not answer, `reboot -f`, then `echo b > /proc/sysrq-trigger`, then the hardware watchdog as in "How it can be tried".
 
-Making it permanent is then only the parameter on the installed kernel command line, a separate change.
+Making it permanent is then only the parameter on the installed kernel command line, a separate change, after item 8 of the visual checklist (static checkerboard, then grey) has passed at 90 Hz.
 
 ## Visual checklist
 
