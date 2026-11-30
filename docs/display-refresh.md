@@ -188,6 +188,19 @@ The trial leaves the installed kernel and the slots alone: the kernel built from
 4. Jakub looks at the dashboard and the edges; then an hour at 90 Hz with `dmesg`, the SoC temperature and the DSI host status `INT_ST0`/`INT_ST1` (offsets 0xbc and 0xc0, read only with `devmem`, 0 and 0x80 at 60 Hz) read every 10 minutes, and the warm checks of the visual checklist. The abort list of the visual checklist is the stop criterion. `refreshtest` under a 90 Hz boot takes the 32 MHz mode as the original one; its timing ranges were written around the 60 Hz mode.
 5. Way back: `reboot`; if the panel does not answer, `reboot -f`, then `echo b > /proc/sysrq-trigger`, then the hardware watchdog as in "How it can be tried".
 
+### Trial on the development panel (2026-11-30, 22:25–23:15)
+
+Kernel 6.18.63 built from this branch (the installed configuration plus 0008), started with kexec, `refresh_hz=90`; Jakub chose to run it although the reboots cancelled T3's armed 1416 MHz overnight test.
+
+- Read-back: parameter 90, CRTC 689 × 515 at 32000 kHz, `dclk_vopb` 32 MHz from `cpll`, `INT_ST0`/`INT_ST1` 0 (0x80 once at boot), no DSI or VOP messages.
+- The boot logo held the display for 120 s: the initramfs comes from main with the boot-logo animator, and the installed root file system does not yet tell it the browser is ready. Not related to 90 Hz. Home Assistant then paired the panel again and Jakub signed in by touch.
+- Jakub: no faults on the dashboard and the touch test pages, edges clean, touch works; the visible difference to 60 Hz is small.
+- Frames reaching the screen on the touch test pages, 66 s with scrolling: 5423 (about 84 per second), 5051 of them on the next vblank. On the real dashboard the browser is slower, so it gains little until the engine work in `docs/performance.md`. Touch firmware S reports a moving finger 78–81 times per second, below the 90 Hz frame rate.
+- 47 minutes, sample every 10 minutes (SoC temperature, DSI status, dmesg): 47, 68, 66, 78, 58, 53 °C; DSI status 0 and dmesg clean in every sample. The peak of 77.7 °C at 22:59 is close to the first throttling trip at 80 °C; WPE took about 36 % of a core on an idle dashboard at 90 Hz.
+- Back on the installed kernel at 60 Hz after the reboot.
+
+Conclusion: the 90 Hz mode works on this panel, but it is not made the default. The browser cannot use it on the dashboard yet, it costs CPU and heat, and item 8 of the visual checklist (image retention) has not run. 72 Hz (19.2 MHz, clean on 2026-11-30) is the milder alternative.
+
 Making it permanent is then only the parameter on the installed kernel command line, a separate change, after item 8 of the visual checklist (static checkerboard, then grey) has passed at 90 Hz.
 
 ## Visual checklist
