@@ -142,3 +142,13 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 - Flash: `launchStandaloneBootloader` SUCCESS, Gecko Bootloader v1.12.00, XMODEM upload 100 %, `Serial upload complete`, run; about 60 s. Only note: the image has no metadata tag.
 - After: **EmberZNet 8.0.2.0 build 397, EZSP 14**, no network, same EUI64, answers at 115200 without host flow control. Modem lines RTS, CTS and DTR asserted while the bridge was open.
 - Restored: Radio mode Off, mode file removed, same agent PID. Hardware flow control (`radio-flow-control`) still to be tested once PR #19 is installed.
+
+## 2026-11-30 – panel 2: TSADC freeze, thermal protection (issue #31)
+
+- The CPU temperature stayed constant after every direct boot (Home Assistant history since 2026-11-27). Root cause found with an instrumented `rockchip_thermal` installed in the primary slot (a `kexec` never reproduced it): the loader leaves TSADC channel 1 in its fast sampling mode, and the slot's probe stopped the auto mode during a conversion, so `adc_status` latched. See [Thermal protection](wallview-os.md#thermal-protection).
+- Kernel with only the liveness check (`0007`): 5 of 5 direct boots froze, each was detected and restarted at 2.2 s. With `0006`: 10 reboots, 5 watchdog resets and 5 slot-to-slot `kexec` without a freeze.
+- TSADC clock gated while running (stuck injection): detected within 1 s, temperature reads fail with `EIO`, CPU limited to 816 MHz, zones disabled after about 4 min, everything restored after the clock was enabled again. The first run found a second signature (`auto_status` clear, stale data) that the check missed; fixed and re-run.
+- `power_allocator`, 4 cores at full load for 25 min in the wall box: at most 83.1 °C, 79.9 °C mean over the last 15 min, 1008–1296 MHz. The previous step_wise policy crept to 95 °C. 816 MHz at full load: at most 68.5 °C, 63 °C steady.
+- Critical trip through `kexec` device trees with `ramoops`: at 72 °C on a running system an orderly reboot in 2.9 s; at 62 °C during boot the orderly reboot hung and the kernel forced a restart after 10 s.
+- Hardware tshut at 70 °C through a `kexec` device tree: the SoC reset at 69.2 °C (last `ramoops` line), then the panel stayed off until its power was cut. With `CRU_GLB_RST_CON` bit 0 set (first global reset for the TSADC) it came back by itself within a minute, twice, the second time with the bit set only by the new initramfs.
+- `schedutil` vs `performance`, tap to first new frame on the sign-in screen: median about 31 ms for both.

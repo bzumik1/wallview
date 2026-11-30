@@ -16,7 +16,12 @@ MARKER=WALLVIEW-RBTEST
 LOG_SLOT_SECTORS=2048
 REBOOT_MODE_REG=0xff010200
 BOOT_RECOVERY=0x5242C303
+CRU_GLB_RST_CON=0xff2b00c0
+TSADC_FIRST_GLOBAL_RESET=0x1
 gadget=/sys/kernel/config/usb_gadget/wallview
+
+rst_con=$(devmem $CRU_GLB_RST_CON 32) && [ -n "$rst_con" ] &&
+	devmem $CRU_GLB_RST_CON 32 $((rst_con | TSADC_FIRST_GLOBAL_RESET))
 
 find_partition() {
 	for uevent in /sys/class/block/*/uevent; do
