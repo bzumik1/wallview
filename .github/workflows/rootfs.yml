@@ -57,7 +57,7 @@ jobs:
 
       - name: Compute Buildroot output cache key
         id: key
-        run: echo "output=br-output-v1-$BUILDROOT_VERSION-${{ hashFiles('buildroot/configs/**', 'buildroot/board/wallview/busybox.fragment', 'buildroot/patches/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}" >> "$GITHUB_OUTPUT"
+        run: echo "output=br-output-v2-$BUILDROOT_VERSION-${{ hashFiles('buildroot/configs/**', 'buildroot/board/wallview/busybox.fragment', 'buildroot/patches/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Buildroot output
         id: output
@@ -85,6 +85,7 @@ jobs:
 
       - name: Build
         run: |
+          set -o pipefail
           make -s -C "$HOME/buildroot" O="$HOME/br" BR2_EXTERNAL="$GITHUB_WORKSPACE/buildroot" wallview_defconfig
           timeout 315m make -C "$HOME/buildroot" O="$HOME/br" BR2_EXTERNAL="$GITHUB_WORKSPACE/buildroot" BR2_JLEVEL=4 2>&1 | tee build.log | grep --line-buffered '^>>>' || {
             status=$?

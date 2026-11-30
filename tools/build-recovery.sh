@@ -6,12 +6,17 @@ LINUX=${LINUX:-$HOME/src/linux}
 OUT=${OUT:-$WALLVIEW/out}
 DTS_NAME=px30-itead-nspanel-pro
 ROCKCHIP_DTS=$LINUX/arch/arm64/boot/dts/rockchip
-CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff160000 rdinit=/init loglevel=7 ignore_loglevel panic=5 watchdog.open_timeout=180 cpufreq.default_governor=performance fbcon=logo-count:1 fbcon=logo-pos:center vt.global_cursor_default=0 px30_dram_rate.boot_mhz=666 ${WALLVIEW_EXTRA_CMDLINE:-}"
+CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff160000 rdinit=/init loglevel=7 ignore_loglevel panic=5 watchdog.open_timeout=180 fbcon=logo-count:1 fbcon=logo-pos:center vt.global_cursor_default=0 px30_dram_rate.boot_mhz=666 ${WALLVIEW_EXTRA_CMDLINE:-}"
 
 mkdir -p "$OUT"
 
-for patch in "$WALLVIEW"/kernel/patches/*.patch; do
-	git -C "$LINUX" apply --reverse --check "$patch" 2>/dev/null && continue
+PATCHES=("$WALLVIEW"/kernel/patches/*.patch)
+for ((i = ${#PATCHES[@]} - 1; i >= 0; i--)); do
+	if git -C "$LINUX" apply --reverse --check "${PATCHES[i]}" 2>/dev/null; then
+		git -C "$LINUX" apply --reverse "${PATCHES[i]}"
+	fi
+done
+for patch in "${PATCHES[@]}"; do
 	git -C "$LINUX" apply "$patch"
 done
 
@@ -37,6 +42,7 @@ cp /bin/busybox "$rootfs/bin/busybox"
 install -m 0755 "$WALLVIEW/initramfs/init" "$rootfs/init"
 install -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$rootfs/bin/wallview-boot"
 install -D -m 0644 "$OUT/$DTS_NAME.dtb" "$rootfs/boot/wallview.dtb"
+cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-splash" "$WALLVIEW/initramfs/splash/wallview-splash.c" -lm
 
 copy_with_libs() {
 	install -D -m 0755 "$1" "$rootfs$1"

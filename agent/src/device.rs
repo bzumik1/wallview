@@ -178,12 +178,24 @@ impl Device {
         Some(read_number(sensor.join("in_illuminance_raw"))? * read_number(sensor.join("in_illuminance_scale"))?)
     }
 
+    pub fn set_light_sensor(&self, attribute: &str, value: &str) -> bool {
+        self.light_sensor.as_ref().is_some_and(|sensor| fs::write(sensor.join(attribute), value).is_ok())
+    }
+
     pub fn proximity(&self) -> Option<f64> {
         read_number(self.light_sensor.as_ref()?.join("in_proximity_raw"))
     }
 
     pub fn cpu_temperature(&self) -> Option<f64> {
         Some(read_number("/sys/class/thermal/thermal_zone0/temp")? / 1000.0)
+    }
+
+    pub fn cpu_frequency(&self) -> Option<f64> {
+        Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")? / 1000.0)
+    }
+
+    pub fn cpu_frequency_limit(&self) -> Option<f64> {
+        Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")? / 1000.0)
     }
 
     pub fn url(&self) -> String {

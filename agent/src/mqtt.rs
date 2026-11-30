@@ -96,8 +96,14 @@ fn publish_sensors(client: &Client, device: &Device, topics: &Topics) {
     if let Some(proximity) = device.proximity() {
         state.insert("proximity".into(), json!(proximity));
     }
-    if let Some(temperature) = device.cpu_temperature() {
-        state.insert("cpu_temperature".into(), json!((temperature * 10.0).round() / 10.0));
+    let temperature = device.cpu_temperature();
+    state.insert("cpu_temperature".into(), json!(temperature.map(|value| (value * 10.0).round() / 10.0)));
+    state.insert("temperature_sensor".into(), json!(temperature.is_none()));
+    if let Some(frequency) = device.cpu_frequency() {
+        state.insert("cpu_frequency".into(), json!(frequency.round()));
+    }
+    if let Some(limit) = device.cpu_frequency_limit() {
+        state.insert("cpu_frequency_limit".into(), json!(limit.round()));
     }
     publish(client, &topics.sensors_state, Value::Object(state).to_string(), false);
 }

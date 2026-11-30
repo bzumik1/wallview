@@ -33,7 +33,7 @@ Build both with the Buildroot cross compiler, e.g. `host/bin/aarch64-none-linux-
 ## Hardware and OS facts (verified)
 
 - CPU 4× Cortex-A35, 256 KB L2, DRAM random latency 230–290 ns, memcpy about 0.9 GB/s; CoreMark 3255/s at 1.296 GHz, 3792/s at 1.512 GHz.
-- CPU 1.416 GHz is the highest stable point on the development unit (1.512 GHz: CoreMark CRC errors in 2 of 24 runs), performance governor. DRAM 332 MHz from the loader (the CRU shows the DPLL at 664 MHz, twice the DRAM clock for the Inno DDR PHY); 666 MHz since kernel patch `0005` (see below). GPU Mali-G31 at 480 MHz only (lower OPPs rejected by the regulator). Temperatures about 50 °C under load.
+- CPU 1.416 GHz is the highest stable point on the development unit (1.512 GHz: CoreMark CRC errors in 2 of 24 runs); since issue #31 it is a turbo operating point that is off by default, and the governor is `schedutil` instead of `performance`. DRAM 332 MHz from the loader (the CRU shows the DPLL at 664 MHz, twice the DRAM clock for the Inno DDR PHY); 666 MHz since kernel patch `0005` (see below). GPU Mali-G31 at 480 MHz only (lower OPPs rejected by the regulator). Temperatures about 50 °C under load.
 - JSC JIT is active (DFG/FTL, concurrent JIT): a JS loop takes 0.7 s with JIT, 23 s without.
 - Free RAM does not help: the work is single-thread CPU bound, the rest of the RAM is page cache.
 
