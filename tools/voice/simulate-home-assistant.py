@@ -171,7 +171,6 @@ async def main():
     cli.send_voice_assistant_timer_event(T.VOICE_ASSISTANT_TIMER_FINISHED, "t1", "pizza", 60, 0, False)
     check("timer finished rings", await wait_for(lambda: len(played()) == before + 1))
     check("microphone sends silence while the speaker plays", await wait_for(lambda: audio[-1] == bytes(1024), 2))
-    await asyncio.sleep(3.5)
 
     cfg = await cli.get_voice_assistant_configuration(5)
     check("configuration answered", cfg.max_active_wake_words == 0 and not cfg.available_wake_words)

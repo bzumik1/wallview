@@ -130,6 +130,8 @@ struct Worker {
     playback_finishing: bool,
     pending_chime: bool,
     playback_chime: bool,
+    chime_held: bool,
+    cue_after_chime: bool,
     last_answer_audio: Instant,
     generation: u64,
     listen_requests: u64,
@@ -157,6 +159,8 @@ impl Worker {
             playback_finishing: false,
             pending_chime: false,
             playback_chime: false,
+            chime_held: false,
+            cue_after_chime: false,
             last_answer_audio: now,
             generation: 0,
             listen_requests,
@@ -247,11 +251,15 @@ impl Worker {
     fn playback_ended(&mut self, now: Instant) -> Vec<Action> {
         self.playback = None;
         self.playback_chime = false;
+        self.chime_held = false;
         let answer = std::mem::take(&mut self.playback_answer);
         let actions = self.pipeline.playback_finished(now, answer);
         if std::mem::take(&mut self.pending_chime) {
             self.play_sound(audio::chime(), true);
             self.playback_chime = self.playback.is_some();
+            self.chime_held = self.playback_chime;
+        } else if std::mem::take(&mut self.cue_after_chime) {
+            self.play_sound(audio::cue(), true);
         }
         actions
     }
@@ -276,7 +284,7 @@ impl Worker {
                 self.capture_ready = true;
                 self.microphone_failed = false;
                 if std::mem::take(&mut self.pending_cue) {
-                    self.play_sound(audio::cue(), !self.playback_chime);
+                    self.cue();
                 }
                 if self.pipeline.streaming() {
                     if self.playback.is_some() {
@@ -335,6 +343,14 @@ impl Worker {
         }
     }
 
+    fn cue(&mut self) {
+        if self.chime_held {
+            self.cue_after_chime = true;
+        } else {
+            self.play_sound(audio::cue(), true);
+        }
+    }
+
     fn ring(&mut self) {
         self.device.set_backlight(true);
         if self.playback_answer {
@@ -351,6 +367,7 @@ impl Worker {
         }
         self.playback = None;
         self.playback_chime = false;
+        self.chime_held = false;
         if let Some(mut playback) = self.start_playback() {
             self.playing_until = Instant::now() + audio::duration(sound.len());
             playback.write(sound);
@@ -380,10 +397,12 @@ impl Worker {
         match action {
             Action::Start { flags, conversation_id } => {
                 self.pending_cue = false;
+                self.cue_after_chime = false;
                 self.request(true, flags, conversation_id)
             }
             Action::Stop => {
                 self.pending_cue = false;
+                self.cue_after_chime = false;
                 self.request(false, 0, String::new())
             }
             Action::EndAudio => {
@@ -394,6 +413,7 @@ impl Worker {
                 if std::mem::take(&mut self.playback_chime) {
                     self.pending_chime = true;
                 }
+                self.chime_held = false;
                 self.playback = None;
                 self.last_answer_audio = Instant::now();
                 self.playback = self.start_playback();
@@ -409,7 +429,7 @@ impl Worker {
             Action::Cue => {
                 if self.device.voice.wake_sound() {
                     if self.capture_ready {
-                        self.play_sound(audio::cue(), !self.playback_chime);
+                        self.cue();
                     } else {
                         self.pending_cue = true;
                     }

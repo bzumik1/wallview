@@ -6,13 +6,13 @@ pub const FLAG_USE_WAKE_WORD: u32 = 1 << 1;
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const SPEECH_LIMIT: Duration = Duration::from_secs(30);
-const RESULT_TIMEOUT: Duration = Duration::from_secs(60);
+const RESULT_TIMEOUT: Duration = Duration::from_secs(120);
 const NEXT_RUN: Duration = Duration::from_millis(200);
 const LONGEST_BACKOFF: Duration = Duration::from_secs(300);
 const UNAVAILABLE_AFTER: u32 = 2;
 const HEALTHY_STREAM: Duration = Duration::from_secs(30);
-const HARMLESS_WAKE_WORD_ERRORS: [&str; 1] = ["duplicate_wake_up_detected"];
-const SILENT_ERRORS: [&str; 2] = ["no_wake_word", "duplicate_wake_up_detected"];
+const HARMLESS_WAKE_WORD_ERRORS: [&str; 2] = ["duplicate_wake_up_detected", "wake_word_detection_aborted"];
+const SILENT_ERRORS: [&str; 3] = ["no_wake_word", "duplicate_wake_up_detected", "wake_word_detection_aborted"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -169,13 +169,21 @@ impl Pipeline {
                 self.failed_runs = 0;
                 Vec::new()
             }
-            Phase::Streaming { stage: Stage::WakeWord, .. } if mode != Mode::WakeWord => {
+            Phase::Starting { stage: Stage::WakeWord, .. } | Phase::Confirming { stage: Stage::WakeWord, .. } | Phase::Streaming { stage: Stage::WakeWord, .. }
+                if mode != Mode::WakeWord =>
+            {
                 self.phase = Phase::Idle;
                 vec![Action::Stop]
             }
             Phase::Streaming { stage: Stage::Speech, since } if now.duration_since(since) >= SPEECH_LIMIT => {
                 self.phase = Phase::Waiting { since: now };
                 vec![Action::EndAudio]
+            }
+            Phase::Waiting { since } if now.duration_since(since) >= RESULT_TIMEOUT && self.run_failed => {
+                self.failed_runs = self.failed_runs.saturating_add(1);
+                self.continue_conversation = false;
+                self.fail(now);
+                vec![Action::Stop]
             }
             Phase::Waiting { since } if now.duration_since(since) >= RESULT_TIMEOUT => self.abort(now, Stage::Speech),
             _ => Vec::new(),
@@ -225,6 +233,9 @@ impl Pipeline {
                 Event::TtsStreamEnd => vec![Action::EndPlayback],
                 _ => Vec::new(),
             };
+        }
+        if let Phase::Waiting { .. } = self.phase {
+            self.phase = Phase::Waiting { since: now };
         }
         match event {
             Event::RunStart => Vec::new(),
@@ -463,6 +474,42 @@ mod tests {
         pipeline.tick(now + NEXT_RUN, Mode::WakeWord);
         started(&mut pipeline, now);
         assert!(!pipeline.event(now, Event::Error { code: "duplicate_wake_up_detected".into() }).contains(&Action::ErrorTone));
+    }
+
+    #[test]
+    fn editing_the_pipeline_restarts_the_wake_word_without_a_failure() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        for _ in 0..3 {
+            pipeline.tick(now, Mode::WakeWord);
+            started(&mut pipeline, now);
+            pipeline.event(now, Event::Error { code: "wake_word_detection_aborted".into() });
+            pipeline.event(now, Event::RunEnd);
+            assert_eq!(pipeline.backoff(), NEXT_RUN);
+        }
+        assert!(!pipeline.wake_word_unavailable());
+    }
+
+    #[test]
+    fn an_event_while_waiting_for_the_result_keeps_the_run_alive() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.listen(now, Mode::Button);
+        started(&mut pipeline, now);
+        pipeline.event(now, Event::SpeechEnd);
+        let later = now + RESULT_TIMEOUT - Duration::from_secs(1);
+        pipeline.event(later, Event::Other);
+        assert!(pipeline.tick(now + RESULT_TIMEOUT, Mode::Button).is_empty());
+        assert_eq!(pipeline.tick(later + RESULT_TIMEOUT, Mode::Button), vec![Action::Stop, Action::ErrorTone]);
+    }
+
+    #[test]
+    fn a_wake_word_start_is_stopped_when_the_mode_changes() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.tick(now, Mode::WakeWord);
+        assert_eq!(pipeline.tick(now, Mode::Button), vec![Action::Stop]);
+        assert!(!pipeline.wants_microphone());
     }
 
     #[test]
