@@ -44,7 +44,7 @@ Read-only checks first:
 ## Way back
 
 - **Image rejected:** a bootloader that does not accept the GBL header or tag rejects it in the first XMODEM block, before anything is erased; `run` then returns to 6.10.1.
-- **Upload interrupted:** the application area may be partly written. The Gecko bootloader then stays in its menu after every reset or power-on, because it finds no valid application, so step 4 can be repeated over the bridge.
+- **Upload interrupted:** the application area may be partly written, and Gecko Bootloader v1.12 only checks the reset vector before starting an application, so it may start a partial image. Retry the upload from the bootloader menu at once; never reset or power-cycle the panel with a partial image.
 - **New application runs but does not answer:** while the file says `hardware`, writes block when CTS is not asserted, so first remove `/data/wallview/radio-flow-control` and retry, then retry with it set. If EZSP still does not answer, the bootloader cannot be entered from software and the radio needs a confirmed reset/bootloader GPIO or SWD (panel opened). This is the residual risk of the upgrade, and its worst case needs the panel opened.
 - **No way back to 6.10.1:** the factory application cannot be read out without SWD, and EmberZNet does not support downgrades of its NVM3 data. The upgrade is one-way. Only ITEAD images built for this board are safe: a generic Silicon Labs image uses other UART pins and would lock the radio out until SWD.
 - Network state lives in the radio's NVM3 tokens and migrates forward. Back up first in every case: `bellows backup`, manufacturing tokens and the `probe` output.
