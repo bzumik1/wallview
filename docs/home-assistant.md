@@ -20,7 +20,9 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 
 | Entity | Type | Source / action |
 |---|---|---|
-| Display | light (brightness) | `/sys/class/backlight/backlight` |
+| Display | light (brightness) | `/sys/class/backlight/backlight`; setting a brightness turns Auto brightness off, effect `Auto` turns it on |
+| Auto brightness | switch | `/data/wallview/brightness`: off (default) or on, see [Display brightness](#display-brightness) |
+| Auto brightness minimum, maximum | numbers, %, config | the range Auto brightness stays in (default 5 % and 100 %) |
 | Presence | binary sensor (occupancy) | proximity sensor rises above its baseline (hand or person in front of the panel), see [Presence](#presence) |
 | Presence sensitivity | number, %, config | `/data/wallview/presence`: 1–100, default 50 |
 | Illuminance | sensor, lx | light sensor (`stk3310`, raw × scale) |
@@ -46,6 +48,22 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
 
+## Display brightness
+
+Manual: the Display light's brightness is the backlight's `brightness` of `max_brightness`. Choosing a brightness in Home Assistant (or over MQTT) switches Auto brightness off, so the value stays where it was set. Turning the light on or off does not change the mode. Transitions (`transition:`) are not applied yet; the brightness changes at once.
+
+Auto: the Auto brightness switch, or the Display light's effect `Auto` (effect `None` is manual). The effect lets a scene keep the mode: a scene saved while auto was on restores auto and ignores its stored brightness, one saved in manual mode restores that brightness. Any other command with a brightness (an automation with `brightness_pct`, a light profile, Adaptive Lighting) switches auto off. With auto on, the agent reads the light sensor every 0.5 s and sets the backlight from it:
+- the illuminance is mapped logarithmically from 1 lx (dark, the minimum) to 300 lx (bright, the maximum), and smoothed (exponential average, about 4 s);
+- the target moves only when it differs by more than 3 % of perceived brightness, so a passing shadow or a flickering lamp does not make the display pulse; a new minimum or maximum applies at once;
+- the backlight follows in small steps every 50 ms (the whole range in about 2.5 s) and never goes below a `brightness` of 1;
+- Home Assistant gets the Display brightness when a ramp ends, not every step.
+
+The steps look even to the eye on either kind of backlight: when the kernel reports `scale` as `non-linear` (mainline `pwm-backlight` without `brightness-levels` builds a CIE 1931 table), `brightness` is already perceptual and is used as it is; with a `linear` scale the agent applies a square law.
+
+The minimum and maximum are percent of `max_brightness`, as the Display light's brightness. Raising the minimum above the maximum raises the maximum with it, and the other way round. The settings are stored in `/data/wallview/brightness` (`auto=on|off`, `minimum=`, `maximum=`) and survive a reboot. The lux readings of the `stk3310` are uncalibrated (raw × 0.1, see `test-log.md` 2026-11-25); 1 lx and 300 lx are constants in `agent/src/brightness.rs`.
+
+Over MQTT only the manual brightness is available; the light's state follows the auto ramps.
+
 ## Presence
 
 The agent samples the proximity channel of the `stk3310` every 100 ms. The raw value is compared with a baseline, not with a fixed number, because the reflection off the cover glass differs from panel to panel and drifts with temperature: the baseline follows a lower reading at once and a higher one slowly (about 10 s time constant) while nobody is near, and stays put while Presence is on.
@@ -62,6 +80,7 @@ The onboard EFR32MG21 (SM-044, UART5, `/dev/ttyS5`) runs one mode at a time, cho
 |---|---|---|---|
 | Off | unchanged | UART closed | – |
 | Zigbee coordinator | factory EZSP NCP (115200, software flow control) | raw TCP bridge on port 6638, mDNS `_zigbee-coordinator._tcp` | ZHA offers "WallView xxxx" automatically (`socket://<panel>:6638`, radio type EZSP); Zigbee2MQTT: `port: tcp://<panel>:6638`, `adapter: ember` (check the EZSP version first; ember rejects old firmware) |
+| Zigbee coordinator, upgraded | ITEAD EmberZNet 8.0.2 NCP (115200, hardware flow control) | same bridge with `/data/wallview/radio-flow-control` set to `hardware`, see [zigbee-radio-firmware.md](zigbee-radio-firmware.md) | ZHA as above; Zigbee2MQTT `adapter: ember` |
 | Zigbee router, Thread border router | planned: open-source router or OpenThread RCP image, flashed by the agent | planned: `otbr-agent` for Thread | planned |
 
 The bridge serves one host at a time and refuses further connections while it is connected, like ser2net. A second host taking over could make the radio leave its Zigbee network (Zigbee2MQTT's ember adapter forms a new network when its configuration does not match), and a port scan would cut ZHA off. A host that disappears without closing the connection is detected by TCP keepalive within about 25 s. The UART runs without flow control; the radio's XON/XOFF bytes are passed to the host, which ignores them, so a lost XON cannot stall the bridge. The TCP port is not encrypted or authenticated, like ser2net or other network Zigbee coordinators; keep the panel on a trusted network. Switching the mode to Off closes the port and stops the advertisement; the network stays on the radio and ZHA reconnects when the mode is switched back.

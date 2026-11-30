@@ -208,6 +208,7 @@ fn serve_client(
     let mut radio_changes = device.radio.changes();
     let mut presence_changes = device.presence.changes();
     let mut bluetooth_changes = device.bluetooth.changes();
+    let mut brightness_changes = device.brightness_control.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
     let mut voice_changes = device.voice.changes();
     let mut last_sensors = Instant::now();
@@ -246,6 +247,14 @@ fn serve_client(
         }
         if let Some(advertisements) = &subscriptions.advertisements {
             send_advertisements(sender, advertisements)?;
+        }
+        if device.brightness_control.changes() != brightness_changes {
+            brightness_changes = device.brightness_control.changes();
+            if subscriptions.states {
+                for (message_type, data) in entities::brightness_states(device) {
+                    sender.send(message_type, &data)?;
+                }
+            }
         }
         if device.bluetooth.changes() != bluetooth_changes {
             bluetooth_changes = device.bluetooth.changes();
