@@ -1,5 +1,5 @@
 diff --git a/drivers/thermal/rockchip_thermal.c b/drivers/thermal/rockchip_thermal.c
-index 0d3d3b364..987d6f740 100644
+index 0d3d3b364..b8364fcee 100644
 --- a/drivers/thermal/rockchip_thermal.c
 +++ b/drivers/thermal/rockchip_thermal.c
 @@ -5,18 +5,22 @@
@@ -63,15 +63,16 @@ index 0d3d3b364..987d6f740 100644
  /*
   * TSADC Sensor Register description:
   *
-@@ -211,6 +230,7 @@ struct rockchip_thermal_data {
+@@ -211,6 +230,8 @@ struct rockchip_thermal_data {
  #define TSADCV3_AUTO_PERIOD			0x154
  #define TSADCV3_AUTO_PERIOD_HT			0x158
  
 +#define TSADCV2_USER_ADC_STATUS			BIT(12)
++#define TSADCV2_AUTO_STATUS			BIT(16)
  #define TSADCV2_AUTO_EN				BIT(0)
  #define TSADCV2_AUTO_EN_MASK			BIT(16)
  #define TSADCV2_AUTO_SRC_EN(chn)		BIT(4 + (chn))
-@@ -276,6 +296,9 @@ struct rockchip_thermal_data {
+@@ -276,6 +297,9 @@ struct rockchip_thermal_data {
  
  
  #define RK_MAX_TEMP				(180000)
@@ -81,7 +82,7 @@ index 0d3d3b364..987d6f740 100644
  
  /**
   * struct tsadc_table - code to temperature conversion table
-@@ -1105,6 +1128,7 @@ static const struct rockchip_tsadc_chip px30_tsadc_data = {
+@@ -1105,6 +1129,7 @@ static const struct rockchip_tsadc_chip px30_tsadc_data = {
  	.grf_required = true,
  	.tshut_mode = TSHUT_MODE_CRU, /* default TSHUT via CRU */
  	.tshut_temp = 95000,
@@ -89,7 +90,7 @@ index 0d3d3b364..987d6f740 100644
  	.initialize = rk_tsadcv4_initialize,
  	.irq_ack = rk_tsadcv3_irq_ack,
  	.control = rk_tsadcv3_control,
-@@ -1432,11 +1456,20 @@ static int rockchip_thermal_set_trips(struct thermal_zone_device *tz, int low, i
+@@ -1432,11 +1457,20 @@ static int rockchip_thermal_set_trips(struct thermal_zone_device *tz, int low, i
  	struct rockchip_thermal_data *thermal = sensor->thermal;
  	const struct rockchip_tsadc_chip *tsadc = thermal->chip;
  
@@ -112,7 +113,7 @@ index 0d3d3b364..987d6f740 100644
  }
  
  static int rockchip_thermal_get_temp(struct thermal_zone_device *tz, int *out_temp)
-@@ -1446,11 +1479,18 @@ static int rockchip_thermal_get_temp(struct thermal_zone_device *tz, int *out_te
+@@ -1446,11 +1480,18 @@ static int rockchip_thermal_get_temp(struct thermal_zone_device *tz, int *out_te
  	const struct rockchip_tsadc_chip *tsadc = sensor->thermal->chip;
  	int retval;
  
@@ -134,20 +135,27 @@ index 0d3d3b364..987d6f740 100644
  }
  
  static const struct thermal_zone_device_ops rockchip_of_thermal_ops = {
-@@ -1688,6 +1728,116 @@ static void rockchip_thermal_reset_controller(struct reset_control *reset)
+@@ -1688,6 +1729,123 @@ static void rockchip_thermal_reset_controller(struct reset_control *reset)
  	reset_control_deassert(reset);
  }
  
 +static bool rockchip_thermal_adc_stuck(struct rockchip_thermal_data *thermal)
 +{
++	bool busy = true;
++	bool idle = true;
++	u32 auto_con;
 +	int i;
 +
-+	if (!(readl_relaxed(thermal->regs + TSADCV2_AUTO_CON) & TSADCV2_AUTO_EN))
-+		return true;
-+
 +	for (i = 0; i < RK_STUCK_READS; i++) {
++		auto_con = readl_relaxed(thermal->regs + TSADCV2_AUTO_CON);
++		if (!(auto_con & TSADCV2_AUTO_EN))
++			return true;
++		if (auto_con & TSADCV2_AUTO_STATUS)
++			idle = false;
 +		if (!(readl_relaxed(thermal->regs + TSADCV2_USER_CON) &
 +		      TSADCV2_USER_ADC_STATUS))
++			busy = false;
++		if (!busy && !idle)
 +			return false;
 +		usleep_range(1000, 3000);
 +	}
@@ -251,7 +259,7 @@ index 0d3d3b364..987d6f740 100644
  static int rockchip_thermal_probe(struct platform_device *pdev)
  {
  	struct device_node *np = pdev->dev.of_node;
-@@ -1708,6 +1858,8 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
+@@ -1708,6 +1866,8 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
  		return -ENOMEM;
  
  	thermal->pdev = pdev;
@@ -260,7 +268,7 @@ index 0d3d3b364..987d6f740 100644
  
  	thermal->chip = device_get_match_data(&pdev->dev);
  	if (!thermal->chip)
-@@ -1791,6 +1943,10 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
+@@ -1791,6 +1951,10 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
  
  	platform_set_drvdata(pdev, thermal);
  
@@ -271,7 +279,7 @@ index 0d3d3b364..987d6f740 100644
  	return 0;
  }
  
-@@ -1799,6 +1955,10 @@ static void rockchip_thermal_remove(struct platform_device *pdev)
+@@ -1799,6 +1963,10 @@ static void rockchip_thermal_remove(struct platform_device *pdev)
  	struct rockchip_thermal_data *thermal = platform_get_drvdata(pdev);
  	int i;
  
@@ -282,7 +290,7 @@ index 0d3d3b364..987d6f740 100644
  	for (i = 0; i < thermal->chip->chn_num; i++) {
  		struct rockchip_thermal_sensor *sensor = &thermal->sensors[i];
  
-@@ -1814,6 +1974,8 @@ static int __maybe_unused rockchip_thermal_suspend(struct device *dev)
+@@ -1814,6 +1982,8 @@ static int __maybe_unused rockchip_thermal_suspend(struct device *dev)
  	struct rockchip_thermal_data *thermal = dev_get_drvdata(dev);
  	int i;
  
@@ -291,7 +299,7 @@ index 0d3d3b364..987d6f740 100644
  	for (i = 0; i < thermal->chip->chn_num; i++)
  		rockchip_thermal_toggle_sensor(&thermal->sensors[i], false);
  
-@@ -1874,6 +2036,10 @@ static int __maybe_unused rockchip_thermal_resume(struct device *dev)
+@@ -1874,6 +2044,10 @@ static int __maybe_unused rockchip_thermal_resume(struct device *dev)
  
  	pinctrl_pm_select_default_state(dev);
  

@@ -93,10 +93,10 @@ TSADC freeze after a direct boot (issue #31): until patch `0006`, the ADC stoppe
 
 Patch `0007` makes a frozen ADC visible and safe instead of silent:
 
-- Every second the driver checks the controller: auto mode enabled, and `adc_status` not set on 8 reads 1–3 ms apart (a live ADC is busy in about 1 % of samples).
+- Every second the driver checks the controller: auto mode enabled, and within 8 reads 1–3 ms apart at least one with `adc_status` (`USER_CON` bit 12) clear and one with `auto_status` (`AUTO_CON` bit 16) set. A live ADC is busy in about 1 % of samples and its auto status is always set; a frozen one stays busy, one whose clock stopped stays idle.
 - A stuck controller is restarted (auto mode off, reset, initialize, tshut and alarm thresholds again, auto mode on). After a restart the CPU stays limited to `rockchip_thermal.safe_khz` (816 MHz) for 60 s.
 - If the restart does not help, reads of the temperature fail with `-EIO` (Home Assistant shows the CPU temperature as unknown and the "Temperature sensor" problem sensor turns on) and the CPU stays limited until the ADC works again; the zones are then re-enabled.
-- Limits: an ADC that is idle but not converting with auto mode on is not detected; unbinding the driver lifts the limit.
+- Limit: unbinding the driver lifts the CPU limit.
 
 `S01wallview-thermal` also limits the CPU to 816 MHz when the temperature cannot be read at boot.
 
