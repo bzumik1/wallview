@@ -1,5 +1,6 @@
 mod api;
 mod bluetooth;
+mod brightness;
 mod config;
 mod device;
 mod discovery;
@@ -50,6 +51,8 @@ fn main() {
 
     let bluetooth = device.bluetooth.clone();
     thread::spawn(move || bluetooth::run(bluetooth));
+    let brightness_device = device.clone();
+    thread::spawn(move || brightness::run(brightness_device));
     let presence_device = device.clone();
     thread::spawn(move || presence::run(presence_device));
     start_improv_when_needed(device.clone());
