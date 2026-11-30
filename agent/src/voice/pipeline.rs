@@ -10,6 +10,7 @@ const RESULT_TIMEOUT: Duration = Duration::from_secs(60);
 const NEXT_RUN: Duration = Duration::from_millis(200);
 const LONGEST_BACKOFF: Duration = Duration::from_secs(300);
 const UNAVAILABLE_AFTER: u32 = 2;
+const HEALTHY_STREAM: Duration = Duration::from_secs(30);
 const HARMLESS_WAKE_WORD_ERRORS: [&str; 2] = ["no_wake_word", "duplicate_wake_up_detected"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +61,7 @@ pub struct Pipeline {
     answer_expected: Option<Instant>,
     run_failed: bool,
     failures: u32,
+    unanswered: u32,
     next_start: Instant,
     conversation_id: String,
     continue_conversation: bool,
@@ -74,6 +76,7 @@ impl Pipeline {
             answer_expected: None,
             run_failed: false,
             failures: 0,
+            unanswered: 0,
             next_start: now,
             conversation_id: String::new(),
             continue_conversation: false,
@@ -106,7 +109,7 @@ impl Pipeline {
     }
 
     pub fn wake_word_unavailable(&self) -> bool {
-        self.failures >= UNAVAILABLE_AFTER
+        self.unanswered >= UNAVAILABLE_AFTER
     }
 
     fn answering(&self) -> bool {
@@ -127,7 +130,10 @@ impl Pipeline {
         if self.mode != Some(mode) {
             self.mode = Some(mode);
             self.failures = 0;
+            self.unanswered = 0;
             self.next_start = now;
+            self.continue_conversation = false;
+            self.conversation_id.clear();
         }
     }
 
@@ -148,7 +154,16 @@ impl Pipeline {
             }
             Phase::Idle if mode == Mode::WakeWord && now >= self.next_start => self.start(now, Stage::WakeWord),
             Phase::Idle => Vec::new(),
-            Phase::Starting { since, .. } | Phase::Confirming { since, .. } if now.duration_since(since) >= START_TIMEOUT => self.abort(now),
+            Phase::Starting { stage, since } | Phase::Confirming { stage, since } if now.duration_since(since) >= START_TIMEOUT => {
+                if stage == Stage::WakeWord {
+                    self.unanswered = self.unanswered.saturating_add(1);
+                }
+                self.abort(now, stage)
+            }
+            Phase::Streaming { stage: Stage::WakeWord, since } if self.failures > 0 && now.duration_since(since) >= HEALTHY_STREAM => {
+                self.failures = 0;
+                Vec::new()
+            }
             Phase::Streaming { stage: Stage::WakeWord, .. } if mode != Mode::WakeWord => {
                 self.phase = Phase::Idle;
                 vec![Action::Stop]
@@ -157,13 +172,14 @@ impl Pipeline {
                 self.phase = Phase::Waiting { since: now };
                 vec![Action::EndAudio]
             }
-            Phase::Waiting { since } if now.duration_since(since) >= RESULT_TIMEOUT => self.abort(now),
+            Phase::Waiting { since } if now.duration_since(since) >= RESULT_TIMEOUT => self.abort(now, Stage::Speech),
             _ => Vec::new(),
         });
         actions
     }
 
     pub fn listen(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
+        self.follow_mode(now, mode);
         if mode == Mode::Off {
             return Vec::new();
         }
@@ -292,8 +308,10 @@ impl Pipeline {
             return Vec::new();
         };
         self.phase = Phase::Streaming { stage, since: now };
+        if stage == Stage::WakeWord {
+            self.unanswered = 0;
+        }
         if stage == Stage::Speech {
-            self.failures = 0;
             vec![Action::WakeDisplay, Action::Cue]
         } else {
             Vec::new()
@@ -318,9 +336,25 @@ impl Pipeline {
         }
     }
 
-    fn abort(&mut self, now: Instant) -> Vec<Action> {
+    pub fn microphone_failed(&mut self) -> Vec<Action> {
+        match self.phase {
+            Phase::Starting { stage: Stage::Speech, .. } | Phase::Confirming { stage: Stage::Speech, .. } | Phase::Streaming { stage: Stage::Speech, .. } => {
+                self.phase = Phase::Idle;
+                self.continue_conversation = false;
+                vec![Action::Stop, Action::ErrorTone]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn abort(&mut self, now: Instant, stage: Stage) -> Vec<Action> {
         self.continue_conversation = false;
-        self.fail(now);
+        if stage == Stage::WakeWord {
+            self.fail(now);
+        } else {
+            self.phase = Phase::Idle;
+            self.next_start = now + NEXT_RUN;
+        }
         vec![Action::Stop]
     }
 
@@ -420,6 +454,63 @@ mod tests {
         pipeline.tick(now + NEXT_RUN, Mode::WakeWord);
         started(&mut pipeline, now);
         assert!(!pipeline.event(now, Event::Error { code: "no_wake_word".into() }).contains(&Action::ErrorTone));
+    }
+
+    #[test]
+    fn a_follow_up_question_is_forgotten_when_the_mode_changes() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.tick(now, Mode::Button);
+        pipeline.listen(now, Mode::Button);
+        started(&mut pipeline, now);
+        pipeline.event(now, Event::SpeechEnd);
+        pipeline.event(now, Event::IntentEnd { conversation_id: "c1".into(), continue_conversation: true });
+        pipeline.event(now, Event::RunEnd);
+        assert!(pipeline.tick(now, Mode::Off).is_empty());
+        assert!(pipeline.tick(now + NEXT_RUN, Mode::Button).is_empty());
+    }
+
+    #[test]
+    fn a_slow_listen_run_does_not_count_against_the_wake_word() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.tick(now, Mode::Button);
+        pipeline.listen(now, Mode::Button);
+        assert_eq!(pipeline.tick(now + START_TIMEOUT, Mode::Button), vec![Action::Stop]);
+        pipeline.listen(now + START_TIMEOUT, Mode::Button);
+        started(&mut pipeline, now + START_TIMEOUT);
+        pipeline.event(now, Event::SpeechEnd);
+        assert_eq!(pipeline.tick(now + START_TIMEOUT + RESULT_TIMEOUT, Mode::Button), vec![Action::Stop]);
+        assert_eq!(pipeline.backoff(), NEXT_RUN);
+        assert!(!pipeline.wake_word_unavailable());
+    }
+
+    #[test]
+    fn a_wake_word_run_start_clears_the_unavailable_status_and_a_long_stream_the_backoff() {
+        let mut now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        for _ in 0..2 {
+            pipeline.tick(now, Mode::WakeWord);
+            now += START_TIMEOUT;
+            pipeline.tick(now, Mode::WakeWord);
+            now += pipeline.backoff();
+        }
+        assert!(pipeline.wake_word_unavailable());
+        assert_eq!(pipeline.tick(now, Mode::WakeWord), vec![wake_word_start()]);
+        started(&mut pipeline, now);
+        assert!(!pipeline.wake_word_unavailable());
+        assert!(pipeline.backoff() > NEXT_RUN);
+        pipeline.tick(now + HEALTHY_STREAM, Mode::WakeWord);
+        assert_eq!(pipeline.backoff(), NEXT_RUN);
+    }
+
+    #[test]
+    fn a_microphone_that_cannot_open_ends_a_listen_run_with_the_error_tone() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.listen(now, Mode::Button);
+        assert_eq!(pipeline.microphone_failed(), vec![Action::Stop, Action::ErrorTone]);
+        assert!(pipeline.microphone_failed().is_empty());
     }
 
     #[test]

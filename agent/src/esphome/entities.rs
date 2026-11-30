@@ -463,7 +463,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         RESTART_PANEL => device.reboot(),
         RESTART_KIOSK => device.restart_kiosk(),
         SIGN_IN_AGAIN => device.request_sign_in(),
-        LISTEN if device.voice.mode() != voice::Mode::Off => device.voice.request_listen(),
+        LISTEN => device.voice.request_listen(),
         _ => {}
     }
 }

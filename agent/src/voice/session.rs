@@ -125,9 +125,9 @@ struct Worker {
     pending_cue: bool,
     playback: Option<Playback>,
     playback_answer: bool,
-    playback_started: Instant,
-    playback_bytes: usize,
+    playing_until: Instant,
     playback_finishing: bool,
+    pending_chime: bool,
     last_answer_audio: Instant,
     generation: u64,
     listen_requests: u64,
@@ -150,9 +150,9 @@ impl Worker {
             pending_cue: false,
             playback: None,
             playback_answer: false,
-            playback_started: now,
-            playback_bytes: 0,
+            playing_until: now,
             playback_finishing: false,
+            pending_chime: false,
             last_answer_audio: now,
             generation: 0,
             listen_requests,
@@ -187,7 +187,11 @@ impl Worker {
                 failed = true;
                 break;
             }
-            self.manage_microphone(now, mode);
+            let actions = self.manage_microphone(now, mode);
+            if actions.into_iter().any(|action| self.apply(action).is_err()) {
+                failed = true;
+                break;
+            }
             self.device.voice.set_status(self.status(mode));
         }
         if !failed && self.pipeline.wants_microphone() {
@@ -224,14 +228,22 @@ impl Worker {
             playback.finish();
             self.playback_finishing = true;
         }
-        let expected_end = self.playback_started + audio::duration(self.playback_bytes);
-        let deadline = if self.playback_finishing { expected_end } else { expected_end.max(self.last_answer_audio + SILENT_ANSWER) };
+        let deadline = if self.playback_finishing { self.playing_until } else { self.playing_until.max(self.last_answer_audio + SILENT_ANSWER) };
         if now < deadline + PLAYBACK_GRACE {
             return Vec::new();
         }
         eprintln!("wallview-agent: voice: the speaker does not finish, stopping it");
+        self.playback_ended(now)
+    }
+
+    fn playback_ended(&mut self, now: Instant) -> Vec<Action> {
         self.playback = None;
-        self.pipeline.playback_finished(now, std::mem::take(&mut self.playback_answer))
+        let answer = std::mem::take(&mut self.playback_answer);
+        let actions = self.pipeline.playback_finished(now, answer);
+        if std::mem::take(&mut self.pending_chime) {
+            self.play_sound(audio::chime(), true);
+        }
+        actions
     }
 
     fn receive(&mut self, now: Instant, message: Inbound) -> Vec<Action> {
@@ -243,6 +255,7 @@ impl Worker {
                     self.microphone_failed = true;
                     self.capture_retry = now + MICROPHONE_RETRY;
                     eprintln!("wallview-agent: voice: the microphone stopped");
+                    return self.pipeline.microphone_failed();
                 }
                 Vec::new()
             }
@@ -270,8 +283,7 @@ impl Worker {
                 if generation != self.generation || self.playback.is_none() {
                     return Vec::new();
                 }
-                self.playback = None;
-                self.pipeline.playback_finished(now, std::mem::take(&mut self.playback_answer))
+                self.playback_ended(now)
             }
             Inbound::Stop => Vec::new(),
         }
@@ -297,7 +309,7 @@ impl Worker {
                 if let (Ok(audio), Some(playback), true) = (VoiceAssistantAudio::decode(data), &self.playback, self.playback_answer) {
                     if !audio.data.is_empty() {
                         self.last_answer_audio = now;
-                        self.playback_bytes += audio.data.len();
+                        self.playing_until = self.playing_until.max(now) + audio::duration(audio.data.len());
                         playback.write(audio.data);
                     }
                 }
@@ -315,7 +327,11 @@ impl Worker {
 
     fn ring(&mut self) {
         self.device.set_backlight(true);
-        self.play_sound(audio::chime(), true);
+        if self.playback_answer {
+            self.pending_chime = true;
+        } else {
+            self.play_sound(audio::chime(), true);
+        }
     }
 
     fn play_sound(&mut self, sound: Vec<u8>, replace: bool) {
@@ -324,7 +340,7 @@ impl Worker {
         }
         self.playback = None;
         if let Some(mut playback) = self.start_playback() {
-            self.playback_bytes = sound.len();
+            self.playing_until = Instant::now() + audio::duration(sound.len());
             playback.write(sound);
             playback.finish();
             self.playback = Some(playback);
@@ -337,8 +353,7 @@ impl Worker {
         self.generation += 1;
         let generation = self.generation;
         let inbox = self.inbox.clone();
-        self.playback_started = Instant::now();
-        self.playback_bytes = 0;
+        self.playing_until = Instant::now();
         self.playback_finishing = false;
         match Playback::start(move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
             Ok(playback) => Some(playback),
@@ -418,15 +433,17 @@ impl Worker {
         self.sender.send(message_type::VOICE_ASSISTANT_REQUEST, &request.encode_to_vec())
     }
 
-    fn manage_microphone(&mut self, now: Instant, mode: Mode) {
+    fn manage_microphone(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
         let wanted = mode == Mode::WakeWord || self.pipeline.wants_microphone();
         if !wanted {
             self.capture = None;
-            self.microphone_failed = false;
-            return;
+            return Vec::new();
         }
-        if self.capture.is_some() || now < self.capture_retry {
-            return;
+        if self.capture.is_some() {
+            return Vec::new();
+        }
+        if now < self.capture_retry {
+            return if self.microphone_failed { self.pipeline.microphone_failed() } else { Vec::new() };
         }
         self.capture_generation += 1;
         self.capture_ready = false;
@@ -437,11 +454,15 @@ impl Worker {
         let deliver = move |chunk: Vec<u8>| !matches!(chunks.try_send(Inbound::Microphone(generation, chunk)), Err(mpsc::TrySendError::Disconnected(_)));
         let ended = move |stopping: &AtomicBool| post(&ends, Inbound::MicrophoneEnded(generation), stopping);
         match Capture::open(move || voice.gain(), deliver, ended) {
-            Ok(capture) => self.capture = Some(capture),
+            Ok(capture) => {
+                self.capture = Some(capture);
+                Vec::new()
+            }
             Err(error) => {
                 eprintln!("wallview-agent: voice: cannot open the microphone: {error}");
                 self.microphone_failed = true;
                 self.capture_retry = now + MICROPHONE_RETRY;
+                self.pipeline.microphone_failed()
             }
         }
     }

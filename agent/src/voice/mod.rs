@@ -23,7 +23,7 @@ pub const STATUS_DISCONNECTED: &str = "Not used by Home Assistant";
 pub const STATUS_OFF: &str = "Off";
 pub const STATUS_MICROPHONE: &str = "Microphone unavailable";
 pub const STATUS_CONVERSATION: &str = "In conversation";
-pub const STATUS_NO_WAKE_WORD: &str = "No wake word run from Home Assistant";
+pub const STATUS_NO_WAKE_WORD: &str = "Wake word not working in Home Assistant";
 pub const STATUS_WAKE_WORD: &str = "Listening for the wake word";
 pub const STATUS_BUTTON: &str = "Waiting for the Listen button";
 
