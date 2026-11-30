@@ -22,6 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         manifest:
+          - nspanel_pro_zigbee_ncp
           - nspanel_pro_zigbee_router
           - nspanel_pro_openthread_rcp
     steps:
