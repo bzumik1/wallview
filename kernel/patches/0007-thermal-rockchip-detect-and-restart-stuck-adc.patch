@@ -1,0 +1,304 @@
+diff --git a/drivers/thermal/rockchip_thermal.c b/drivers/thermal/rockchip_thermal.c
+index 0d3d3b364..987d6f740 100644
+--- a/drivers/thermal/rockchip_thermal.c
++++ b/drivers/thermal/rockchip_thermal.c
+@@ -5,18 +5,22 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/cpufreq.h>
+ #include <linux/delay.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/of_irq.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_qos.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/thermal.h>
++#include <linux/workqueue.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/pinctrl/consumer.h>
+ 
+@@ -118,6 +122,8 @@ struct rockchip_tsadc_chip {
+ 	int (*get_trim_code)(const struct chip_tsadc_table *table,
+ 			     int code, int trim_base, int trim_base_frac);
+ 
++	bool has_adc_status;
++
+ 	/* Per-table methods */
+ 	struct chip_tsadc_table table;
+ };
+@@ -136,6 +142,8 @@ struct rockchip_thermal_sensor {
+ 	struct device_node *of_node;
+ 	int id;
+ 	int trim_temp;
++	int alarm_temp;
++	bool alarm_set;
+ };
+ 
+ /**
+@@ -177,8 +185,19 @@ struct rockchip_thermal_data {
+ 	int trim_temp;
+ 	enum tshut_mode tshut_mode;
+ 	enum tshut_polarity tshut_polarity;
++
++	struct mutex lock;
++	struct delayed_work health_work;
++	struct freq_qos_request cap;
++	bool cap_added;
++	bool stuck;
++	unsigned long restarted_at;
+ };
+ 
++static unsigned int safe_khz = 816000;
++module_param(safe_khz, uint, 0444);
++MODULE_PARM_DESC(safe_khz, "CPU frequency limit while the ADC is stuck");
++
+ /*
+  * TSADC Sensor Register description:
+  *
+@@ -211,6 +230,7 @@ struct rockchip_thermal_data {
+ #define TSADCV3_AUTO_PERIOD			0x154
+ #define TSADCV3_AUTO_PERIOD_HT			0x158
+ 
++#define TSADCV2_USER_ADC_STATUS			BIT(12)
+ #define TSADCV2_AUTO_EN				BIT(0)
+ #define TSADCV2_AUTO_EN_MASK			BIT(16)
+ #define TSADCV2_AUTO_SRC_EN(chn)		BIT(4 + (chn))
+@@ -276,6 +296,9 @@ struct rockchip_thermal_data {
+ 
+ 
+ #define RK_MAX_TEMP				(180000)
++#define RK_HEALTH_PERIOD_MS			1000
++#define RK_HEALTH_HOLD_MS			60000
++#define RK_STUCK_READS				8
+ 
+ /**
+  * struct tsadc_table - code to temperature conversion table
+@@ -1105,6 +1128,7 @@ static const struct rockchip_tsadc_chip px30_tsadc_data = {
+ 	.grf_required = true,
+ 	.tshut_mode = TSHUT_MODE_CRU, /* default TSHUT via CRU */
+ 	.tshut_temp = 95000,
++	.has_adc_status = true,
+ 	.initialize = rk_tsadcv4_initialize,
+ 	.irq_ack = rk_tsadcv3_irq_ack,
+ 	.control = rk_tsadcv3_control,
+@@ -1432,11 +1456,20 @@ static int rockchip_thermal_set_trips(struct thermal_zone_device *tz, int low, i
+ 	struct rockchip_thermal_data *thermal = sensor->thermal;
+ 	const struct rockchip_tsadc_chip *tsadc = thermal->chip;
+ 
++	int error;
+ 	dev_dbg(&thermal->pdev->dev, "%s: sensor %d: low: %d, high %d\n",
+ 		__func__, sensor->id, low, high);
+ 
+-	return tsadc->set_alarm_temp(&tsadc->table,
+-				     sensor->id, thermal->regs, high + sensor->trim_temp);
++	mutex_lock(&thermal->lock);
++	error = tsadc->set_alarm_temp(&tsadc->table,
++				      sensor->id, thermal->regs, high + sensor->trim_temp);
++	if (!error) {
++		sensor->alarm_temp = high + sensor->trim_temp;
++		sensor->alarm_set = true;
++	}
++	mutex_unlock(&thermal->lock);
++
++	return error;
+ }
+ 
+ static int rockchip_thermal_get_temp(struct thermal_zone_device *tz, int *out_temp)
+@@ -1446,11 +1479,18 @@ static int rockchip_thermal_get_temp(struct thermal_zone_device *tz, int *out_te
+ 	const struct rockchip_tsadc_chip *tsadc = sensor->thermal->chip;
+ 	int retval;
+ 
+-	retval = tsadc->get_temp(&tsadc->table,
+-				 sensor->id, thermal->regs, out_temp);
++	mutex_lock(&thermal->lock);
++	if (thermal->stuck)
++		retval = -EIO;
++	else
++		retval = tsadc->get_temp(&tsadc->table,
++					 sensor->id, thermal->regs, out_temp);
++	mutex_unlock(&thermal->lock);
++	if (retval)
++		return retval;
+ 	*out_temp -= sensor->trim_temp;
+ 
+-	return retval;
++	return 0;
+ }
+ 
+ static const struct thermal_zone_device_ops rockchip_of_thermal_ops = {
+@@ -1688,6 +1728,116 @@ static void rockchip_thermal_reset_controller(struct reset_control *reset)
+ 	reset_control_deassert(reset);
+ }
+ 
++static bool rockchip_thermal_adc_stuck(struct rockchip_thermal_data *thermal)
++{
++	int i;
++
++	if (!(readl_relaxed(thermal->regs + TSADCV2_AUTO_CON) & TSADCV2_AUTO_EN))
++		return true;
++
++	for (i = 0; i < RK_STUCK_READS; i++) {
++		if (!(readl_relaxed(thermal->regs + TSADCV2_USER_CON) &
++		      TSADCV2_USER_ADC_STATUS))
++			return false;
++		usleep_range(1000, 3000);
++	}
++
++	return true;
++}
++
++static void rockchip_thermal_restart_controller(struct rockchip_thermal_data *thermal)
++{
++	const struct rockchip_tsadc_chip *tsadc = thermal->chip;
++	int i;
++
++	tsadc->control(thermal->regs, false);
++	rockchip_thermal_reset_controller(thermal->reset);
++	tsadc->initialize(thermal->grf, thermal->regs, thermal->tshut_polarity);
++
++	for (i = 0; i < tsadc->chn_num; i++) {
++		struct rockchip_thermal_sensor *sensor = &thermal->sensors[i];
++		int tshut_temp = min(thermal->tshut_temp + sensor->trim_temp,
++				     RK_MAX_TEMP);
++
++		tsadc->set_tshut_mode(sensor->id, thermal->regs,
++				      thermal->tshut_mode);
++		if (tsadc->set_tshut_temp(&tsadc->table, sensor->id,
++					  thermal->regs, tshut_temp))
++			dev_err(&thermal->pdev->dev, "invalid tshut=%d\n",
++				tshut_temp);
++		if (sensor->alarm_set)
++			tsadc->set_alarm_temp(&tsadc->table, sensor->id,
++					      thermal->regs, sensor->alarm_temp);
++	}
++
++	tsadc->control(thermal->regs, true);
++}
++
++static void rockchip_thermal_update_cap(struct rockchip_thermal_data *thermal)
++{
++	bool hold = thermal->restarted_at &&
++		    time_before(jiffies, thermal->restarted_at +
++				msecs_to_jiffies(RK_HEALTH_HOLD_MS));
++	s32 limit = thermal->stuck || hold ? safe_khz : FREQ_QOS_MAX_DEFAULT_VALUE;
++	struct cpufreq_policy *policy;
++
++	if (thermal->cap_added) {
++		freq_qos_update_request(&thermal->cap, limit);
++		return;
++	}
++
++	policy = cpufreq_cpu_get(0);
++	if (!policy)
++		return;
++	if (freq_qos_add_request(&policy->constraints, &thermal->cap,
++				 FREQ_QOS_MAX, limit) >= 0)
++		thermal->cap_added = true;
++	cpufreq_cpu_put(policy);
++}
++
++static void rockchip_thermal_health_work(struct work_struct *work)
++{
++	struct rockchip_thermal_data *thermal =
++		container_of(to_delayed_work(work), struct rockchip_thermal_data,
++			     health_work);
++	struct device *dev = &thermal->pdev->dev;
++	bool restarted = false;
++	bool was_stuck;
++	int i;
++
++	mutex_lock(&thermal->lock);
++	was_stuck = thermal->stuck;
++	if (rockchip_thermal_adc_stuck(thermal)) {
++		rockchip_thermal_restart_controller(thermal);
++		thermal->restarted_at = jiffies ? jiffies : 1;
++		restarted = true;
++		msleep(20);
++		thermal->stuck = rockchip_thermal_adc_stuck(thermal);
++	} else {
++		thermal->stuck = false;
++	}
++	mutex_unlock(&thermal->lock);
++
++	if (thermal->stuck && !was_stuck)
++		dev_err(dev, "ADC stuck and restart failed, CPU limited to %u kHz\n",
++			safe_khz);
++	else if (restarted && !thermal->stuck)
++		dev_warn_ratelimited(dev, "ADC was stuck, controller restarted\n");
++
++	rockchip_thermal_update_cap(thermal);
++
++	if (was_stuck && !thermal->stuck) {
++		for (i = 0; i < thermal->chip->chn_num; i++) {
++			thermal_zone_device_enable(thermal->sensors[i].tzd);
++			thermal_zone_device_update(thermal->sensors[i].tzd,
++						   THERMAL_EVENT_UNSPECIFIED);
++		}
++	}
++
++	schedule_delayed_work(&thermal->health_work,
++			      msecs_to_jiffies(RK_HEALTH_PERIOD_MS));
++}
++
+ static int rockchip_thermal_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *np = pdev->dev.of_node;
+@@ -1708,6 +1858,8 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	thermal->pdev = pdev;
++	mutex_init(&thermal->lock);
++	INIT_DELAYED_WORK(&thermal->health_work, rockchip_thermal_health_work);
+ 
+ 	thermal->chip = device_get_match_data(&pdev->dev);
+ 	if (!thermal->chip)
+@@ -1791,6 +1943,10 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, thermal);
+ 
++	if (thermal->chip->has_adc_status)
++		schedule_delayed_work(&thermal->health_work,
++				      msecs_to_jiffies(RK_HEALTH_PERIOD_MS));
++
+ 	return 0;
+ }
+ 
+@@ -1799,6 +1955,10 @@ static void rockchip_thermal_remove(struct platform_device *pdev)
+ 	struct rockchip_thermal_data *thermal = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	cancel_delayed_work_sync(&thermal->health_work);
++	if (thermal->cap_added)
++		freq_qos_remove_request(&thermal->cap);
++
+ 	for (i = 0; i < thermal->chip->chn_num; i++) {
+ 		struct rockchip_thermal_sensor *sensor = &thermal->sensors[i];
+ 
+@@ -1814,6 +1974,8 @@ static int __maybe_unused rockchip_thermal_suspend(struct device *dev)
+ 	struct rockchip_thermal_data *thermal = dev_get_drvdata(dev);
+ 	int i;
+ 
++	cancel_delayed_work_sync(&thermal->health_work);
++
+ 	for (i = 0; i < thermal->chip->chn_num; i++)
+ 		rockchip_thermal_toggle_sensor(&thermal->sensors[i], false);
+ 
+@@ -1874,6 +2036,10 @@ static int __maybe_unused rockchip_thermal_resume(struct device *dev)
+ 
+ 	pinctrl_pm_select_default_state(dev);
+ 
++	if (thermal->chip->has_adc_status)
++		schedule_delayed_work(&thermal->health_work,
++				      msecs_to_jiffies(RK_HEALTH_PERIOD_MS));
++
+ 	return 0;
+ }
+ 
