@@ -21,6 +21,7 @@ use config::Config;
 use device::Device;
 
 const MQTT_CONFIG: &str = "/data/wallview/mqtt.conf";
+const DATA_MOUNT: &str = "/data";
 const API_KEY: &str = "/data/wallview/api.key";
 const IMPROV_GRACE: Duration = Duration::from_secs(120);
 
@@ -61,5 +62,5 @@ fn main() {
     let radio = device.radio.clone();
     let (node_name, friendly_name, serial_number) = (device.node_name(), device.name.clone(), device.id.clone());
     thread::spawn(move || radio::run(radio, node_name, friendly_name, serial_number));
-    esphome::serve(device, esphome::KeyStore::load(API_KEY));
+    esphome::serve(device, esphome::KeyStore::wait(API_KEY, DATA_MOUNT));
 }

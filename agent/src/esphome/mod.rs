@@ -3,8 +3,9 @@ mod frame;
 mod mdns;
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,8 @@ const ADVERTISEMENT_INTERVAL: Duration = Duration::from_millis(100);
 const ADVERTISEMENT_BATCH: usize = 16;
 const PROXY_PASSIVE_SCAN: u32 = 1;
 const PROXY_RAW_ADVERTISEMENTS: u32 = 1 << 5;
+const MOUNT_TABLE: &str = "/proc/self/mountinfo";
+const STORAGE_RETRY: Duration = Duration::from_secs(5);
 const SIGN_IN_REQUESTED_EVENT: &str = "esphome.wallview_sign_in_requested";
 
 pub mod message_type {
@@ -87,11 +90,26 @@ pub struct KeyStore {
 }
 
 impl KeyStore {
-    pub fn load(path: &str) -> Self {
-        let key = fs::read_to_string(path).ok().and_then(|text| {
-            base64::engine::general_purpose::STANDARD.decode(text.trim()).ok()?.try_into().ok()
-        });
-        KeyStore { path: path.to_string(), key: Arc::new(Mutex::new(key)), generation: Arc::new(AtomicU64::new(0)) }
+    pub fn wait(path: &str, storage: &str) -> Self {
+        let mut reported = None;
+        loop {
+            let state = fs::read_to_string(MOUNT_TABLE).map(|table| storage_state(&table, storage)).unwrap_or(Storage::Missing);
+            match read_key(path, storage, state) {
+                Ok(key) => {
+                    if reported.is_some() {
+                        eprintln!("wallview-agent: api key storage available, serving the API");
+                    }
+                    return KeyStore { path: path.to_string(), key: Arc::new(Mutex::new(key)), generation: Arc::new(AtomicU64::new(0)) };
+                }
+                Err(reason) => {
+                    if reported.as_ref() != Some(&reason) {
+                        eprintln!("wallview-agent: not serving the API: {reason}");
+                        reported = Some(reason);
+                    }
+                    thread::sleep(STORAGE_RETRY);
+                }
+            }
+        }
     }
 
     pub fn current(&self) -> Option<[u8; 32]> {
@@ -101,8 +119,13 @@ impl KeyStore {
     fn store(&self, key: [u8; 32]) -> io::Result<()> {
         let encoded = base64::engine::general_purpose::STANDARD.encode(key);
         let temporary = format!("{}.new", self.path);
-        fs::write(&temporary, format!("{encoded}\n"))?;
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(format!("{encoded}\n").as_bytes())?;
+        file.sync_all()?;
         fs::rename(&temporary, &self.path)?;
+        if let Some(directory) = Path::new(&self.path).parent() {
+            fs::File::open(directory)?.sync_all()?;
+        }
         *self.key.lock().unwrap() = Some(key);
         self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -111,6 +134,45 @@ impl KeyStore {
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Storage {
+    Missing,
+    ReadOnly,
+    Writable,
+}
+
+fn storage_state(mount_table: &str, mount_point: &str) -> Storage {
+    let Some(line) = mount_table.lines().rev().find(|line| line.split(' ').nth(4) == Some(mount_point)) else {
+        return Storage::Missing;
+    };
+    let fields: Vec<&str> = line.split(' ').collect();
+    let read_only = |options: Option<&&str>| options.is_some_and(|options| options.split(',').any(|option| option == "ro"));
+    let super_options = fields.iter().position(|field| *field == "-").and_then(|separator| fields.get(separator + 3));
+    if read_only(fields.get(5)) || read_only(super_options) {
+        Storage::ReadOnly
+    } else {
+        Storage::Writable
+    }
+}
+
+fn read_key(path: &str, storage: &str, state: Storage) -> Result<Option<[u8; 32]>, String> {
+    if state == Storage::Missing {
+        return Err(format!("{storage} is not mounted"));
+    }
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && state == Storage::Writable => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(format!("{storage} is read-only and holds no key")),
+        Err(error) => return Err(format!("cannot read {path}: {error}")),
+    };
+    base64::engine::general_purpose::STANDARD
+        .decode(text.trim())
+        .ok()
+        .and_then(|key| <[u8; 32]>::try_from(key.as_slice()).ok())
+        .map(Some)
+        .ok_or_else(|| format!("{path} does not hold a 32-byte base64 key"))
 }
 
 pub fn serve(device: Device, keys: KeyStore) {
@@ -421,6 +483,86 @@ mod tests {
         assert_eq!(batches[0].advertisements[0].address, 0x1122_3344_5566);
         assert_eq!(batches[0].advertisements[0].address_type, 1);
         assert!(raw_advertisements(Vec::new()).is_empty());
+    }
+
+    const MOUNTS: &str = "22 1 179:2 / / ro,relatime - erofs /dev/root ro\n\
+        31 22 7:0 / /data rw,noatime - ext4 /dev/loop0 rw\n\
+        32 22 0:25 / /data/extra rw - tmpfs tmpfs rw\n";
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!("wallview-keystore-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn finds_only_the_exact_mount_point_and_its_access() {
+        assert_eq!(storage_state(MOUNTS, "/data"), Storage::Writable);
+        assert_eq!(storage_state(MOUNTS, "/"), Storage::ReadOnly);
+        assert_eq!(storage_state(MOUNTS, "/dat"), Storage::Missing);
+        assert_eq!(storage_state("22 1 179:2 / / ro - erofs /dev/root ro\n", "/data"), Storage::Missing);
+        assert_eq!(storage_state("", "/data"), Storage::Missing);
+        assert_eq!(storage_state("31 22 7:0 / /data rw,noatime - ext4 /dev/loop0 ro,errors=remount-ro\n", "/data"), Storage::ReadOnly);
+        assert_eq!(storage_state("31 22 7:0 / /data rw shared:1 - ext4 /dev/loop0 rw\n", "/data"), Storage::Writable);
+        assert_eq!(storage_state(&format!("{MOUNTS}40 22 7:1 / /data ro - ext4 /dev/loop1 ro\n"), "/data"), Storage::ReadOnly);
+    }
+
+    #[test]
+    fn refuses_to_provision_when_storage_is_not_mounted() {
+        let directory = scratch("unmounted");
+        let path = directory.join("api.key");
+        assert!(read_key(path.to_str().unwrap(), "/data", Storage::Missing).is_err());
+    }
+
+    #[test]
+    fn provisions_only_on_a_mounted_storage_without_a_key() {
+        let directory = scratch("first-boot");
+        let path = directory.join("api.key");
+        assert_eq!(read_key(path.to_str().unwrap(), "/data", Storage::Writable), Ok(None));
+    }
+
+    #[test]
+    fn refuses_to_provision_on_a_read_only_storage_but_serves_its_key() {
+        let directory = scratch("read-only");
+        let path = directory.join("api.key");
+        assert!(read_key(path.to_str().unwrap(), "/data", Storage::ReadOnly).is_err());
+        fs::write(&path, format!("{}\n", base64::engine::general_purpose::STANDARD.encode([5u8; 32]))).unwrap();
+        assert_eq!(read_key(path.to_str().unwrap(), "/data", Storage::ReadOnly), Ok(Some([5u8; 32])));
+    }
+
+    #[test]
+    fn loads_a_stored_key() {
+        let directory = scratch("stored");
+        let path = directory.join("api.key");
+        let key = [7u8; 32];
+        fs::write(&path, format!("{}\n", base64::engine::general_purpose::STANDARD.encode(key))).unwrap();
+        assert_eq!(read_key(path.to_str().unwrap(), "/data", Storage::Writable), Ok(Some(key)));
+    }
+
+    #[test]
+    fn refuses_to_provision_over_a_damaged_or_unreadable_key() {
+        let directory = scratch("damaged");
+        let path = directory.join("api.key");
+        fs::write(&path, "").unwrap();
+        assert!(read_key(path.to_str().unwrap(), "/data", Storage::Writable).is_err());
+        fs::write(&path, "bm90IGEga2V5\n").unwrap();
+        assert!(read_key(path.to_str().unwrap(), "/data", Storage::Writable).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(read_key(path.to_str().unwrap(), "/data", Storage::Writable).is_err());
+    }
+
+    #[test]
+    fn stores_a_key_durably_and_reloads_it() {
+        let directory = scratch("store");
+        let path = directory.join("api.key");
+        let keys = KeyStore { path: path.to_str().unwrap().to_string(), key: Arc::new(Mutex::new(None)), generation: Arc::new(AtomicU64::new(0)) };
+        keys.store([9u8; 32]).unwrap();
+        assert_eq!(keys.current(), Some([9u8; 32]));
+        assert_eq!(keys.generation(), 1);
+        assert!(!directory.join("api.key.new").exists());
+        assert_eq!(read_key(path.to_str().unwrap(), "/data", Storage::Writable), Ok(Some([9u8; 32])));
     }
 
     #[test]
