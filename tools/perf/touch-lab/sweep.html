@@ -34,6 +34,17 @@ async function run() {
 	const r = await post("/api/sweep/start");
 	if (!r.ok) return;
 	await phase("Za chvíli začneme, nedotýkej se.", 5);
+	if (mode === "stylus") {
+		const tool = label.textContent.includes("stylus") ? "stylus" : "prst";
+		act.innerHTML = '<div class="ring"></div>';
+		await phase(tool === "stylus" ? "Polož stylus doprostřed kroužku a drž ho úplně v klidu." : "Polož prst doprostřed kroužku a drž ho úplně v klidu.", 30);
+		act.innerHTML = "";
+		await phase("Zvedni a přilož pravítko vodorovně přes střed displeje.", 5);
+		await phase(tool === "stylus" ? "Veď stylus pomalu podél pravítka zleva doprava a zpět, pořád stejně." : "Veď prst pomalu podél pravítka zleva doprava a zpět, pořád stejně.", 20);
+		await phase("Pusť a nedotýkej se.", 8);
+		big.textContent = "Vyhodnocuji…";
+		return;
+	}
 	if (mode === "rest") {
 		act.innerHTML = '<div class="ring"></div>';
 		await phase(label.textContent.includes("minc") ? "Polož minci doprostřed kroužku, drž ji jedním prstem shora a nehýbej." : "Polož prst doprostřed kroužku a drž ho v klidu.", 30);
