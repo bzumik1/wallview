@@ -155,6 +155,8 @@ Run with commit 5a9448d on the development panel, Jakub at the panel, each run 1
 | 5 | 32 MHz | 689 × 515 (184 / 15 / 12) | 90.182 Hz | 0 | clean |
 | 6a | 24 MHz | 528 × 505 (23 / 15 / 2) | 90.008 Hz | 0 | clean |
 | 6 | 32 MHz | 689 × 515, 55 s, 11 cycling patterns | 90.182 Hz | 9 (longest gap 33.2 ms) | Jakub: all fine |
+| 7 | 32 MHz | 689 × 515, 55 s, 11 cycling patterns, repeat | 90.182 Hz | 9 (longest gap 33.3 ms) | |
+| 8 | 24 MHz | 528 × 505, 55 s, 11 cycling patterns | 90.008 Hz | 10 (longest gap 33.5 ms) | |
 
 Steps 3b–3d were skipped once 3a was clean. Steps 3a and 4 have the same line length and differ only in where the extra 11 pixels go: a longer front porch fixes the wrap, a longer back porch does not. Step 5 has the same 21.5 µs line as step 1 and is clean. So the cause is (c): the low-power window between the end of the burst and the next line is too short when the clock lane stops every line. It is not (a), the IC's minimum line time, nor (b), the time from sync to the first pixel. The lane rate alone is harmless (step 2).
 
@@ -169,7 +171,7 @@ DSI host registers read with `devmem` (read only) at offsets 0x48 / 0x4c / 0x50 
 HSA, HBP and HLINE in lane byte clocks are the same at 16 and 24 MHz, because the lane rate scales with the pixel clock; only the PHY timers change. `INT_ST1` reads 0x80 at 60 Hz too, so it is not caused by the faster modes.
 
 Candidates for 90 Hz:
-- 32 MHz, 689 × 515 = 90.18 Hz (or 704 × 505 = 90.01 Hz): a front porch of 184 pixels, about fifteen times the threshold; 480 Mbps per lane against the 550 Mbps limit, the 500 Mbps host and PHY timing buckets. Its 55 s run missed 9 vblanks where the 24 MHz 55 s run of the night before missed none; this is unexplained and needs a repeat of the 55 s run at 32 MHz and one at 24 MHz 528 × 505 before any permanent use.
+- 32 MHz, 689 × 515 = 90.18 Hz (or 704 × 505 = 90.01 Hz): a front porch of 184 pixels, about fifteen times the threshold; 480 Mbps per lane against the 550 Mbps limit, the 500 Mbps host and PHY timing buckets. Its 55 s runs missed 9 vblanks twice, and the 24 MHz 528 × 505 candidate missed 10, so the misses do not depend on the mode. A 55 s run switches the pattern 10 times, and at each switch the tool redraws both full buffers pixel by pixel on the CPU before the next flip; every gap is at most 33 ms, one frame late. So the misses are most likely the tool's own redraw, not the link; the tool does not log the time of each miss, which would prove it. The 55 s run of the night before (24 MHz, 517 × 515) missed none, with an older build of the tool.
 - 24 MHz, 528 × 505 = 90.01 Hz: the lane rate of the first 90 Hz run, but only 11 pixels of front porch above the wrap, and the vertical front porch at its minimum of 2 lines.
 
 Before a mode is made permanent (a change of the panel driver's mode, so a kernel change with a Fable review and a way back): the repeat runs above, the 10-minute warm check and the 1 h soak of the visual checklist.
