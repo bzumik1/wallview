@@ -26,7 +26,7 @@
 #define CPLL_KHZ 96000
 #define MIN_MODE_SECONDS 2.0
 #define MIN_HFP 12
-#define MAX_HFP 400
+#define MAX_HFP 295
 #define MIN_HBP 15
 #define MAX_HBP 37
 #define MIN_VFP 2
@@ -353,7 +353,7 @@ pixel(enum pattern p, uint32_t x, uint32_t y, uint32_t w, uint32_t h, unsigned f
         static const uint32_t right[8] = { 0xff000000u, 0xff00ffffu, 0xff000000u, 0xffff00ffu,
                                            0xffffffffu, 0xff00ffffu, 0xffff00ffu, 0xffffff00u };
         uint32_t background = y < h / 2 ? grey(0) : grey(128);
-        if (x == 0 || y == 0 || x == w - 1 || y == h - 1)
+        if (y == 0 || y == h - 1)
             return grey(255);
         if ((y < 6 || y >= h - 6) && x % 8 == 0)
             return grey(255);
@@ -522,6 +522,18 @@ hold_mode_at_least(double since)
     }
 }
 
+static long
+max_hbp_for(long clock_khz)
+{
+    if (clock_khz < 19200)
+        return 28;
+    if (clock_khz < 24000)
+        return 31;
+    if (clock_khz < 32000)
+        return 36;
+    return MAX_HBP;
+}
+
 static void
 usage(const char *argv0)
 {
@@ -540,7 +552,8 @@ main(int argc, char **argv)
     sigset_t mask;
     int sfd, tfd, failed = 0, reverted = 0, current_pattern = CHECKER_1X2;
     double committed = 0;
-    long restored_rate, cpll_before, gpll_before;
+    long restored_rate, cpll_before, gpll_before, npll_before;
+    char src_parent_before[64], mux_parent_before[64], src_parent_during[64], mux_parent_during[64];
     struct itimerspec deadline = { 0 };
     drmEventContext events = { .version = 2, .page_flip_handler = on_flip };
     double expected_hz, measured_hz = 0;
@@ -557,7 +570,7 @@ main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
-    if ((CPLL_KHZ % clock_khz || clock_khz < MIN_CLOCK_KHZ) && !getenv("REFRESHTEST_ANY_CLOCK")) {
+    if (CPLL_KHZ % clock_khz && !getenv("REFRESHTEST_ANY_CLOCK")) {
         fprintf(stderr, "%ld kHz is not 96000 kHz divided by an integer; set REFRESHTEST_ANY_CLOCK=1 to try it anyway\n", clock_khz);
         return 2;
     }
@@ -577,6 +590,15 @@ main(int argc, char **argv)
         }
         if (hfp < MIN_HFP || hfp > MAX_HFP || hbp < MIN_HBP || hbp > MAX_HBP || vfp < MIN_VFP || vfp > MAX_VFP) {
             usage(argv[0]);
+            return 2;
+        }
+        if (getenv("REFRESHTEST_ANY_CLOCK")) {
+            fprintf(stderr, "timing arguments are refused with REFRESHTEST_ANY_CLOCK\n");
+            return 2;
+        }
+        if (hbp > max_hbp_for(clock_khz)) {
+            fprintf(stderr, "hbp %ld is above %ld at %ld kHz, where the DSI host has no time for low power in the back porch\n",
+                    hbp, max_hbp_for(clock_khz), clock_khz);
             return 2;
         }
     }
@@ -623,7 +645,9 @@ main(int argc, char **argv)
         return 1;
     }
     if (!out.has_preferred || out.original.clock != out.preferred.clock || out.original.htotal != out.preferred.htotal ||
-        out.original.vtotal != out.preferred.vtotal) {
+        out.original.vtotal != out.preferred.vtotal || out.original.hsync_start != out.preferred.hsync_start ||
+        out.original.hsync_end != out.preferred.hsync_end || out.original.vsync_start != out.preferred.vsync_start ||
+        out.original.vsync_end != out.preferred.vsync_end) {
         log_mode("current mode", &out.original);
         say("the current mode is not the panel's preferred mode, refusing");
         return 1;
@@ -669,6 +693,13 @@ main(int argc, char **argv)
     log_clocks("before");
     cpll_before = read_long("/sys/kernel/debug/clk/pll_cpll/clk_rate");
     gpll_before = read_long("/sys/kernel/debug/clk/pll_gpll/clk_rate");
+    npll_before = read_long("/sys/kernel/debug/clk/pll_npll/clk_rate");
+    read_word("/sys/kernel/debug/clk/dclk_vopb_src/clk_parent", src_parent_before, sizeof src_parent_before);
+    read_word("/sys/kernel/debug/clk/dclk_vopb_mux/clk_parent", mux_parent_before, sizeof mux_parent_before);
+    if (strcmp(src_parent_before, "cpll")) {
+        say("dclk_vopb_src parent is %s, not cpll, refusing", src_parent_before);
+        return 1;
+    }
     log_wifi("before");
 
     if (drmModeCreatePropertyBlob(out.fd, &out.original, sizeof out.original, &out.original_blob) ||
@@ -711,10 +742,14 @@ main(int argc, char **argv)
         say("requested mode committed");
         log_crtc(&out, "read-back mode");
         log_clocks("during");
+        read_word("/sys/kernel/debug/clk/dclk_vopb_src/clk_parent", src_parent_during, sizeof src_parent_during);
+        read_word("/sys/kernel/debug/clk/dclk_vopb_mux/clk_parent", mux_parent_during, sizeof mux_parent_during);
         if (read_long("/sys/kernel/debug/clk/dclk_vopb/clk_rate") != clock_khz * 1000 ||
             read_long("/sys/kernel/debug/clk/pll_cpll/clk_rate") != cpll_before ||
-            read_long("/sys/kernel/debug/clk/pll_gpll/clk_rate") != gpll_before) {
-            say("dclk_vopb is not the requested clock or a PLL changed, reverting");
+            read_long("/sys/kernel/debug/clk/pll_gpll/clk_rate") != gpll_before ||
+            read_long("/sys/kernel/debug/clk/pll_npll/clk_rate") != npll_before ||
+            strcmp(src_parent_during, src_parent_before) || strcmp(mux_parent_during, mux_parent_before)) {
+            say("dclk_vopb is not the requested clock, a PLL changed or a clock parent changed, reverting");
             failed = 1;
         }
         out.front = 0;

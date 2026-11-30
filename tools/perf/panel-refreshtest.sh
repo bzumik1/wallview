@@ -13,10 +13,30 @@ case $# in
 0 | 4 | 5) ;;
 *) echo "timing needs hfp hsa hbp vfp and an optional pattern" >&2; exit 2 ;;
 esac
+for a in "$CLOCK" "$DURATION" "$@"; do
+	case "$a" in
+	'' | *[!0-9]*) echo "clock, seconds and timing must be numbers" >&2; exit 2 ;;
+	esac
+done
+in_range() {
+	[ "$1" -ge "$2" ] && [ "$1" -le "$3" ] || { echo "$4 $1 is outside $2..$3" >&2; exit 2; }
+}
+in_range "$CLOCK" 16000 32000 clock
+in_range "$DURATION" 1 60 seconds
+if [ $# -ge 4 ]; then
+	in_range "$1" 12 295 hfp
+	in_range "$2" 10 10 hsa
+	MAX_HBP=37
+	[ "$CLOCK" -lt 32000 ] && MAX_HBP=36
+	[ "$CLOCK" -lt 24000 ] && MAX_HBP=31
+	[ "$CLOCK" -lt 19200 ] && MAX_HBP=28
+	in_range "$3" 15 "$MAX_HBP" hbp
+	in_range "$4" 2 12 vfp
+fi
+if [ $# -eq 5 ]; then
+	in_range "$5" 1 12 pattern
+fi
 TIMING="$*"
-case "$CLOCK$DURATION$(printf '%s' "$TIMING" | tr -d ' ')" in
-*[!0-9]*) echo "clock, seconds and timing must be numbers" >&2; exit 2 ;;
-esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 BINARY=${REFRESHTEST_BINARY:-$HERE/refreshtest}
 [ -x "$BINARY" ] || { echo "build tools/perf/refreshtest first (or set REFRESHTEST_BINARY)" >&2; exit 2; }
