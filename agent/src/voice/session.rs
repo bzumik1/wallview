@@ -1,0 +1,545 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use prost::Message;
+
+use crate::api::{
+    VoiceAssistantAnnounceFinished, VoiceAssistantAudio, VoiceAssistantAudioSettings, VoiceAssistantEventResponse, VoiceAssistantRequest, VoiceAssistantResponse,
+    VoiceAssistantTimerEventResponse,
+};
+use crate::device::Device;
+use crate::esphome::message_type;
+use crate::esphome::Sender;
+
+use super::audio::{self, Capture, Playback};
+use super::pipeline::{Action, Event, Pipeline};
+use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
+
+const TICK: Duration = Duration::from_millis(50);
+const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
+const INBOX: usize = 64;
+const SILENT_ANSWER: Duration = Duration::from_secs(60);
+const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
+const POST_RETRY: Duration = Duration::from_millis(10);
+const EVENT_ERROR: i32 = 0;
+const EVENT_RUN_START: i32 = 1;
+const EVENT_RUN_END: i32 = 2;
+const EVENT_STT_END: i32 = 4;
+const EVENT_INTENT_END: i32 = 6;
+const EVENT_TTS_END: i32 = 8;
+const EVENT_WAKE_WORD_END: i32 = 10;
+const EVENT_STT_VAD_END: i32 = 12;
+const EVENT_TTS_STREAM_START: i32 = 98;
+const EVENT_TTS_STREAM_END: i32 = 99;
+const TIMER_FINISHED: i32 = 3;
+
+enum Inbound {
+    Api(u16, Vec<u8>),
+    Microphone(u64, Vec<u8>),
+    MicrophoneEnded(u64),
+    PlaybackFinished(u64),
+    Stop,
+}
+
+pub struct Session {
+    inbox: mpsc::SyncSender<Inbound>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    pub fn start(sender: Sender, device: Device) -> Option<Self> {
+        let (inbox, messages) = mpsc::sync_channel(INBOX);
+        let worker_inbox = inbox.clone();
+        let worker = thread::Builder::new()
+            .name("voice".into())
+            .spawn(move || Worker::new(sender, device, worker_inbox).run(messages));
+        match worker {
+            Ok(worker) => Some(Session { inbox, worker: Some(worker) }),
+            Err(error) => {
+                eprintln!("wallview-agent: voice: cannot start: {error}");
+                None
+            }
+        }
+    }
+
+    pub fn deliver(&self, message_type: u16, data: &[u8]) {
+        let _ = self.inbox.send(Inbound::Api(message_type, data.to_vec()));
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.inbox.send(Inbound::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn post(inbox: &mpsc::SyncSender<Inbound>, mut message: Inbound, stopping: &AtomicBool) {
+    loop {
+        match inbox.try_send(message) {
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
+            Err(mpsc::TrySendError::Full(returned)) => {
+                if stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                message = returned;
+                thread::sleep(POST_RETRY);
+            }
+        }
+    }
+}
+
+pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
+    let value = |name: &str| response.data.iter().find(|data| data.name == name).map(|data| data.value.clone()).unwrap_or_default();
+    match response.event_type {
+        EVENT_ERROR => Event::Error { code: value("code") },
+        EVENT_RUN_START => Event::RunStart,
+        EVENT_RUN_END => Event::RunEnd,
+        EVENT_TTS_END => Event::TtsEnd { has_audio: !value("url").is_empty() },
+        EVENT_WAKE_WORD_END => Event::WakeWordEnd,
+        EVENT_STT_VAD_END | EVENT_STT_END => Event::SpeechEnd,
+        EVENT_INTENT_END => Event::IntentEnd {
+            conversation_id: value("conversation_id"),
+            continue_conversation: value("continue_conversation") == "1",
+        },
+        EVENT_TTS_STREAM_START => Event::TtsStreamStart,
+        EVENT_TTS_STREAM_END => Event::TtsStreamEnd,
+        _ => Event::Other,
+    }
+}
+
+struct Worker {
+    sender: Sender,
+    device: Device,
+    inbox: mpsc::SyncSender<Inbound>,
+    pipeline: Pipeline,
+    capture: Option<Capture>,
+    capture_generation: u64,
+    capture_ready: bool,
+    capture_retry: Instant,
+    microphone_failed: bool,
+    mode: Option<Mode>,
+    pending_cue: bool,
+    playback: Option<Playback>,
+    playback_answer: bool,
+    playing_until: Instant,
+    playback_finishing: bool,
+    pending_chime: bool,
+    playback_chime: bool,
+    chime_held: bool,
+    cue_after_chime: bool,
+    last_answer_audio: Instant,
+    generation: u64,
+    listen_requests: u64,
+}
+
+impl Worker {
+    fn new(sender: Sender, device: Device, inbox: mpsc::SyncSender<Inbound>) -> Self {
+        let now = Instant::now();
+        let listen_requests = device.voice.listen_requests();
+        Worker {
+            sender,
+            device,
+            inbox,
+            pipeline: Pipeline::new(now),
+            capture: None,
+            capture_generation: 0,
+            capture_ready: false,
+            capture_retry: now,
+            microphone_failed: false,
+            mode: None,
+            pending_cue: false,
+            playback: None,
+            playback_answer: false,
+            playing_until: now,
+            playback_finishing: false,
+            pending_chime: false,
+            playback_chime: false,
+            chime_held: false,
+            cue_after_chime: false,
+            last_answer_audio: now,
+            generation: 0,
+            listen_requests,
+        }
+    }
+
+    fn run(mut self, messages: mpsc::Receiver<Inbound>) {
+        let mut failed = false;
+        loop {
+            let message = match messages.recv_timeout(TICK) {
+                Ok(Inbound::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+            };
+            let now = Instant::now();
+            let mut actions = match message {
+                Some(message) => self.receive(now, message),
+                None => Vec::new(),
+            };
+            let mode = self.device.voice.mode();
+            if self.mode.replace(mode) != Some(mode) {
+                self.microphone_failed = false;
+            }
+            if self.device.voice.listen_requests() != self.listen_requests {
+                self.listen_requests = self.device.voice.listen_requests();
+                let started = self.pipeline.listen(now, mode);
+                if started.iter().any(|action| matches!(action, Action::Start { .. })) {
+                    self.chime_held = false;
+                } else {
+                    eprintln!("wallview-agent: voice: Listen ignored while {}", if mode == Mode::Off { "off" } else { "busy" });
+                }
+                actions.extend(started);
+            }
+            actions.extend(self.pipeline.tick(now, mode));
+            actions.extend(self.watch_playback(now));
+            if actions.into_iter().any(|action| self.apply(action).is_err()) {
+                failed = true;
+                break;
+            }
+            let actions = self.manage_microphone(now, mode);
+            if actions.into_iter().any(|action| self.apply(action).is_err()) {
+                failed = true;
+                break;
+            }
+            self.device.voice.set_status(self.status(mode));
+        }
+        if !failed && self.pipeline.wants_microphone() {
+            failed = self.request(false, 0, String::new()).is_err();
+        }
+        if failed {
+            eprintln!("wallview-agent: voice: cannot reach Home Assistant, closing the connection");
+            self.sender.close();
+        }
+        self.device.voice.set_status(STATUS_DISCONNECTED);
+    }
+
+    fn status(&self, mode: Mode) -> &'static str {
+        if mode == Mode::Off {
+            STATUS_OFF
+        } else if self.microphone_failed {
+            STATUS_MICROPHONE
+        } else if self.pipeline.in_conversation() {
+            STATUS_CONVERSATION
+        } else if mode == Mode::Button {
+            STATUS_BUTTON
+        } else if self.pipeline.wake_word_unavailable() {
+            STATUS_NO_WAKE_WORD
+        } else {
+            STATUS_WAKE_WORD
+        }
+    }
+
+    fn watch_playback(&mut self, now: Instant) -> Vec<Action> {
+        let Some(playback) = &mut self.playback else {
+            return Vec::new();
+        };
+        if self.playback_answer && !self.playback_finishing && now.duration_since(self.last_answer_audio) >= SILENT_ANSWER {
+            playback.finish();
+            self.playback_finishing = true;
+            self.playing_until = self.playing_until.max(now);
+        }
+        let deadline = if self.playback_finishing { self.playing_until } else { self.playing_until.max(self.last_answer_audio + SILENT_ANSWER) };
+        if now < deadline + PLAYBACK_GRACE {
+            return Vec::new();
+        }
+        eprintln!("wallview-agent: voice: the speaker does not finish, stopping it");
+        self.playback_ended(now)
+    }
+
+    fn playback_ended(&mut self, now: Instant) -> Vec<Action> {
+        self.playback = None;
+        self.playback_chime = false;
+        self.chime_held = false;
+        let answer = std::mem::take(&mut self.playback_answer);
+        let actions = self.pipeline.playback_finished(now, answer);
+        if std::mem::take(&mut self.pending_chime) {
+            self.play_sound(audio::chime(), true);
+            self.playback_chime = self.playback.is_some();
+            self.chime_held = self.playback_chime;
+        } else if std::mem::take(&mut self.cue_after_chime) && self.pipeline.streaming() {
+            self.play_sound(audio::cue(), true);
+        }
+        actions
+    }
+
+    fn receive(&mut self, now: Instant, message: Inbound) -> Vec<Action> {
+        match message {
+            Inbound::Api(message_type, data) => self.receive_api(now, message_type, &data),
+            Inbound::MicrophoneEnded(generation) => {
+                if generation == self.capture_generation && self.capture.is_some() {
+                    self.capture = None;
+                    self.microphone_failed = true;
+                    self.capture_retry = now + MICROPHONE_RETRY;
+                    eprintln!("wallview-agent: voice: the microphone stopped");
+                    return self.pipeline.microphone_failed(now);
+                }
+                Vec::new()
+            }
+            Inbound::Microphone(generation, mut chunk) => {
+                if generation != self.capture_generation || self.capture.is_none() {
+                    return Vec::new();
+                }
+                self.capture_ready = true;
+                self.microphone_failed = false;
+                if std::mem::take(&mut self.pending_cue) {
+                    self.cue();
+                }
+                if self.pipeline.streaming() {
+                    if self.playback.is_some() {
+                        chunk.fill(0);
+                    }
+                    let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
+                    if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
+                        return vec![Action::Stop];
+                    }
+                }
+                Vec::new()
+            }
+            Inbound::PlaybackFinished(generation) => {
+                if generation != self.generation || self.playback.is_none() {
+                    return Vec::new();
+                }
+                self.playback_ended(now)
+            }
+            Inbound::Stop => Vec::new(),
+        }
+    }
+
+    fn receive_api(&mut self, now: Instant, message_type: u16, data: &[u8]) -> Vec<Action> {
+        match message_type {
+            message_type::VOICE_ASSISTANT_RESPONSE => match VoiceAssistantResponse::decode(data) {
+                Ok(response) => self.pipeline.response(now, response.error),
+                Err(_) => Vec::new(),
+            },
+            message_type::VOICE_ASSISTANT_EVENT_RESPONSE => match VoiceAssistantEventResponse::decode(data) {
+                Ok(response) => {
+                    let event = event_from(&response);
+                    if let Event::Error { code } = &event {
+                        eprintln!("wallview-agent: voice: Home Assistant reports {code}");
+                    }
+                    self.pipeline.event(now, event)
+                }
+                Err(_) => Vec::new(),
+            },
+            message_type::VOICE_ASSISTANT_AUDIO => {
+                if let (Ok(audio), Some(playback), true) = (VoiceAssistantAudio::decode(data), &self.playback, self.playback_answer) {
+                    if !audio.data.is_empty() {
+                        self.last_answer_audio = now;
+                        self.playing_until = self.playing_until.max(now) + audio::duration(audio.data.len());
+                        playback.write(audio.data);
+                    }
+                }
+                Vec::new()
+            }
+            message_type::VOICE_ASSISTANT_TIMER_EVENT_RESPONSE => {
+                if VoiceAssistantTimerEventResponse::decode(data).is_ok_and(|timer| timer.event_type == TIMER_FINISHED) {
+                    self.ring();
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn cue(&mut self) {
+        if self.chime_held {
+            self.cue_after_chime = true;
+        } else {
+            self.play_sound(audio::cue(), true);
+        }
+    }
+
+    fn ring(&mut self) {
+        self.device.set_backlight(true);
+        if self.playback_answer {
+            self.pending_chime = true;
+        } else {
+            self.play_sound(audio::chime(), true);
+            self.playback_chime = self.playback.is_some();
+        }
+    }
+
+    fn play_sound(&mut self, sound: Vec<u8>, replace: bool) {
+        if self.playback.is_some() && (self.playback_answer || !replace) {
+            return;
+        }
+        self.playback = None;
+        self.playback_chime = false;
+        self.chime_held = false;
+        if let Some(mut playback) = self.start_playback() {
+            self.playing_until = Instant::now() + audio::duration(sound.len());
+            playback.write(sound);
+            playback.finish();
+            self.playback = Some(playback);
+            self.playback_answer = false;
+            self.playback_finishing = true;
+        }
+    }
+
+    fn start_playback(&mut self) -> Option<Playback> {
+        self.generation += 1;
+        let generation = self.generation;
+        let inbox = self.inbox.clone();
+        self.playing_until = Instant::now();
+        self.playback_finishing = false;
+        match Playback::start(move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
+            Ok(playback) => Some(playback),
+            Err(error) => {
+                eprintln!("wallview-agent: voice: cannot start the speaker: {error}");
+                None
+            }
+        }
+    }
+
+    fn apply(&mut self, action: Action) -> std::io::Result<()> {
+        match action {
+            Action::Start { flags, conversation_id } => {
+                self.pending_cue = false;
+                self.cue_after_chime = false;
+                self.request(true, flags, conversation_id)
+            }
+            Action::Stop => {
+                self.pending_cue = false;
+                self.cue_after_chime = false;
+                self.request(false, 0, String::new())
+            }
+            Action::EndAudio => {
+                let audio = VoiceAssistantAudio { end: true, ..Default::default() };
+                self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec())
+            }
+            Action::StartPlayback => {
+                if std::mem::take(&mut self.playback_chime) {
+                    self.pending_chime = true;
+                }
+                self.chime_held = false;
+                self.playback = None;
+                self.last_answer_audio = Instant::now();
+                self.playback = self.start_playback();
+                self.playback_answer = self.playback.is_some();
+                if self.playback.is_none() {
+                    self.pending_chime = false;
+                    for action in self.pipeline.playback_finished(Instant::now(), true) {
+                        self.apply(action)?;
+                    }
+                }
+                Ok(())
+            }
+            Action::Cue => {
+                if self.device.voice.wake_sound() {
+                    if self.capture_ready {
+                        self.cue();
+                    } else {
+                        self.pending_cue = true;
+                    }
+                } else if self.playback_chime && !self.chime_held {
+                    self.playback = None;
+                    self.playback_chime = false;
+                }
+                Ok(())
+            }
+            Action::ErrorTone => {
+                self.play_sound(audio::error_tone(), false);
+                Ok(())
+            }
+            Action::AnswerFinished => {
+                let finished = VoiceAssistantAnnounceFinished { success: true };
+                self.sender.send(message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED, &finished.encode_to_vec())
+            }
+            Action::EndPlayback => {
+                if let Some(playback) = &mut self.playback {
+                    playback.finish();
+                    self.playback_finishing = true;
+                }
+                Ok(())
+            }
+            Action::WakeDisplay => {
+                self.device.set_backlight(true);
+                Ok(())
+            }
+        }
+    }
+
+    fn request(&self, start: bool, flags: u32, conversation_id: String) -> std::io::Result<()> {
+        let request = VoiceAssistantRequest {
+            start,
+            conversation_id,
+            flags,
+            audio_settings: start.then_some(VoiceAssistantAudioSettings { noise_suppression_level: 0, auto_gain: 0, volume_multiplier: 1.0 }),
+            ..Default::default()
+        };
+        self.sender.send(message_type::VOICE_ASSISTANT_REQUEST, &request.encode_to_vec())
+    }
+
+    fn manage_microphone(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
+        let wanted = mode == Mode::WakeWord || self.pipeline.wants_microphone();
+        if !wanted {
+            self.capture = None;
+            return Vec::new();
+        }
+        if self.capture.is_some() {
+            return Vec::new();
+        }
+        if now < self.capture_retry && mode == Mode::WakeWord {
+            return if self.microphone_failed { self.pipeline.microphone_failed(now) } else { Vec::new() };
+        }
+        self.capture_generation += 1;
+        self.capture_ready = false;
+        let generation = self.capture_generation;
+        let voice = self.device.voice.clone();
+        let chunks = self.inbox.clone();
+        let ends = self.inbox.clone();
+        let deliver = move |chunk: Vec<u8>| !matches!(chunks.try_send(Inbound::Microphone(generation, chunk)), Err(mpsc::TrySendError::Disconnected(_)));
+        let ended = move |stopping: &AtomicBool| post(&ends, Inbound::MicrophoneEnded(generation), stopping);
+        match Capture::open(move || voice.gain(), deliver, ended) {
+            Ok(capture) => {
+                self.capture = Some(capture);
+                Vec::new()
+            }
+            Err(error) => {
+                eprintln!("wallview-agent: voice: cannot open the microphone: {error}");
+                self.microphone_failed = true;
+                self.capture_retry = now + MICROPHONE_RETRY;
+                self.pipeline.microphone_failed(now)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::VoiceAssistantEventData;
+
+    fn response(event_type: i32, data: &[(&str, &str)]) -> VoiceAssistantEventResponse {
+        VoiceAssistantEventResponse {
+            event_type,
+            data: data.iter().map(|(name, value)| VoiceAssistantEventData { name: (*name).into(), value: (*value).into() }).collect(),
+        }
+    }
+
+    #[test]
+    fn maps_home_assistant_events() {
+        assert_eq!(event_from(&response(0, &[("code", "no_wake_word"), ("message", "x")])), Event::Error { code: "no_wake_word".into() });
+        assert_eq!(event_from(&response(1, &[])), Event::RunStart);
+        assert_eq!(event_from(&response(2, &[])), Event::RunEnd);
+        assert_eq!(event_from(&response(8, &[("url", "http://x")])), Event::TtsEnd { has_audio: true });
+        assert_eq!(event_from(&response(10, &[])), Event::WakeWordEnd);
+        assert_eq!(event_from(&response(12, &[])), Event::SpeechEnd);
+        assert_eq!(event_from(&response(4, &[("text", "hi")])), Event::SpeechEnd);
+        assert_eq!(
+            event_from(&response(6, &[("conversation_id", "abc"), ("continue_conversation", "1")])),
+            Event::IntentEnd { conversation_id: "abc".into(), continue_conversation: true }
+        );
+        assert_eq!(
+            event_from(&response(6, &[("conversation_id", "abc"), ("continue_conversation", "0")])),
+            Event::IntentEnd { conversation_id: "abc".into(), continue_conversation: false }
+        );
+        assert_eq!(event_from(&response(98, &[])), Event::TtsStreamStart);
+        assert_eq!(event_from(&response(99, &[])), Event::TtsStreamEnd);
+        assert_eq!(event_from(&response(3, &[])), Event::Other);
+    }
+}

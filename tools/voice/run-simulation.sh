@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+agent=${1:-$here/../../agent/target/debug/wallview-agent}
+python=${PYTHON:-python3}
+SIM_OUT=$(mktemp -d)
+export SIM_OUT
+mkdir -p /data/wallview
+printf 'mode=wake-word\ngain=0\n' > /data/wallview/voice
+PATH="$here/fake-bin:$PATH" "$agent" > "$SIM_OUT/agent.log" 2>&1 &
+agent_pid=$!
+trap 'kill "$agent_pid" 2>/dev/null || true' EXIT
+sleep 2
+"$python" "$here/simulate-home-assistant.py"

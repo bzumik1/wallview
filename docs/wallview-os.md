@@ -40,7 +40,7 @@ Storage and scale: `/data` has only 64 MiB. WebKit's HTTP cache and Mesa's shade
 
 Performance (Home Assistant frontend on the PX30, measured 2026-11-26/27 with the WebKit remote inspector):
 
-- CPU: 1.416 GHz is the highest stable operating point (`cpu0_opp_table` in the DTS adds 1416 MHz at 1.35 V like the vendor table; 1512 MHz produced CoreMark CRC errors in 2 of 24 runs on the development unit, 1416 and 1296 MHz none in 32). All four cores share one clock and supply, so per-core settings are not possible. The kernel starts with `cpufreq.default_governor=performance` (mains powered, avoids frequency ramp-up delays). DDR runs at 664 MHz, the vendor maximum.
+- CPU: 600–1296 MHz with the `schedutil` governor. 1416 MHz at 1.35 V (the vendor table) is a `turbo-mode` operating point, off by default (`echo 1 > /sys/devices/system/cpu/cpufreq/boost` enables it): it runs at the same voltage as 1296 MHz and was only validated with CoreMark on one cool unit (1512 MHz produced CRC errors in 2 of 24 runs, 1416 and 1296 MHz none in 32). All four cores share one clock and supply, so per-core settings are not possible. See [Thermal protection](#thermal-protection). DDR runs at 664 MHz, the vendor maximum.
 - Home Assistant sends every entity change as its own websocket message (about 7/s with 1888 entities on the test installation) and the frontend re-renders its cards for each one. A web-process extension that batched and merged these messages (and made `ha-spinner` rotate only) raised the overview from 6 to 52 idle fps, but it changes how the page behaves, so it was removed: the kiosk shows Home Assistant exactly as served, and performance has to come from the engine, the OS and the hardware.
 - Remaining limits found by profiling: WPE's legacy input path (libwpe, used by Cog) sends each touch to the page's main thread before a click or scroll starts and has no kinetic scrolling; WebKit compares the 644 custom properties Home Assistant defines on `:root` repeatedly when they change.
 
@@ -94,6 +94,28 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 A slot update never writes beyond 320 MiB, so `/data` survives updates.
 
 From the Mac, `tools/panel-config.sh <panel-ip> show|url|language|cog-args|mqtt …` writes these files and restarts the kiosk or the agent. The MQTT password is read from a local file so it does not appear on the command line.
+
+## Thermal protection
+
+The PX30 has one temperature ADC (TSADC) with two channels (`soc-thermal`, `gpu-thermal`). Everything that protects the SoC reads it: the passive throttling of the thermal zones, the critical trip and the hardware shutdown (tshut, a comparator in the TSADC that resets the SoC through the CRU). There is no independent sensor; the RK809's own thermal shutdown only protects the PMIC.
+
+TSADC freeze after a direct boot (issue #31): until patch `0006`, the ADC stopped converting on every boot through the loader. The loader runs our kernel with the vendor device tree, whose `gpu-thermal` zone has no trips, so it leaves channel 1 with a comparator value of 0 and the controller in its fast "high temperature" sampling mode. The slot kernel's probe then reset the controller (`SRST_TSADC` does not clear the register file) and `initialize()` cleared the auto mode while a conversion was in flight; about 0.5 ms later `USER_CON` bit 12 (`adc_status`) latched and stayed set, the data registers froze at the boot temperature and throttling, the critical trip and tshut were all dead. A `kexec` from a running slot did not reproduce it; an instrumented driver installed in the primary slot did, on every direct boot. Stopping the auto mode before the reset, as the Rockchip BSP driver does, prevents it (`0006`).
+
+Patch `0007` makes a frozen ADC visible and safe instead of silent:
+
+- Every second the driver checks the controller: auto mode enabled, and within 8 reads 1–3 ms apart at least one with `adc_status` (`USER_CON` bit 12) clear and one with `auto_status` (`AUTO_CON` bit 16) set. A live ADC is busy in about 1 % of samples and its auto status is always set; a frozen one stays busy, one whose clock stopped stays idle.
+- A stuck controller is restarted (auto mode off, reset, initialize, tshut and alarm thresholds again, auto mode on). After a restart the CPU stays limited to `rockchip_thermal.safe_khz` (816 MHz) for 60 s.
+- If the restart does not help, reads of the temperature fail with `-EIO` (Home Assistant shows the CPU temperature as unknown and the "Temperature sensor" problem sensor turns on) and the CPU stays limited until the ADC works again; the zones are then re-enabled.
+- Limit: unbinding the driver lifts the CPU limit.
+
+`S01wallview-thermal` also limits the CPU to 816 MHz when the temperature cannot be read at boot.
+
+Policy (device tree and `kernel/config/wallview.config`):
+
+- Both zones use `power_allocator` (IPA) with the CPU energy model (`dynamic-power-coefficient` 90): switch-on at 70 °C, control temperature 80 °C, `sustainable-power` 500 mW. The CPU is the only power actor: the GPU has a single usable operating point (480 MHz), so `gpu-thermal` also throttles the CPU. `S01wallview-thermal` sets `integral_cutoff` to 5000 (5 K) and halves the default `k_i`, so the integral term can unwind below the control temperature. The tunables are lost when the driver is rebound.
+- Critical trip 105 °C with `critical-action = "reboot"`; if the orderly reboot hangs, the kernel restarts after 10 s (`CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS`). A power-off would leave a panel in the wall dark until the breaker is switched.
+- Hardware tshut at 115 °C (CRU reset), lowered from 120 °C so that it stays above the critical trip with some margin. The vendor BL31 leaves `CRU_GLB_RST_CON` at 0, so a tshut triggers the second global reset. That reset does not reset the TSADC (nor `CRU_GLB_RST_CON` itself), and the panel stayed off until its power was cut (tested with a 70 °C tshut through a `kexec` device tree). The initramfs therefore sets bit 0 (TSADC triggers the first global reset) at every boot; the same test then came back on its own within a minute. The watchdog keeps the second global reset, which recovers. Mainline TF-A sets the same bit for the TSADC and the watchdog. A normal reboot clears the bit, so the loader (whose image is not updated with the slots) runs its few seconds with the second global reset and its 120 °C tshut, and the golden slot keeps the old behaviour until it is updated.
+- The sensor uses Rockchip's generic code table without per-chip trim, as the vendor Android did.
 
 ## DRAM rate
 
