@@ -39,8 +39,10 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
 | Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; the panel is always an Assist satellite, Off keeps the microphone closed, see [Voice assistant](voice-assistant.md) |
-| Listen | button | starts a voice command without a wake word (ignored while Off) |
-| Wake sound, Speaker volume, Microphone gain | switch, number (%), number (dB); config | voice settings in `/data/wallview/voice` |
+| Listen | button | starts a voice command without a wake word (ignored while Off or while an answer plays) |
+| Speaker volume | number (%) | speaker volume of answers and chimes, in `/data/wallview/voice` |
+| Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
+| Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "No wake word run from Home Assistant" when the pipeline has no wake word engine |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
 

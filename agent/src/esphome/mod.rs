@@ -171,8 +171,20 @@ fn handle_client(
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    let mut connection = Connection::accept(stream, keys.current(), &device.node_name(), &device.id)?;
+    let connection = Connection::accept(stream, keys.current(), &device.node_name(), &device.id)?;
     let sender = connection.sender();
+    let result = serve_client(connection, &sender, device, keys, advertisement);
+    sender.close();
+    result
+}
+
+fn serve_client(
+    mut connection: Connection,
+    sender: &Sender,
+    device: &Device,
+    keys: &KeyStore,
+    advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
+) -> io::Result<()> {
 
     let (incoming, messages) = mpsc::channel();
     thread::spawn(move || loop {
@@ -208,7 +220,7 @@ fn handle_client(
         let interval = if subscriptions.advertisements.is_some() { ADVERTISEMENT_INTERVAL } else { POLL_INTERVAL };
         match messages.recv_timeout(interval) {
             Ok(Incoming::Message(message_type, data)) => {
-                if !handle_message(&sender, device, keys, advertisement, message_type, &data, &mut subscriptions)? {
+                if !handle_message(sender, device, keys, advertisement, message_type, &data, &mut subscriptions)? {
                     return Ok(());
                 }
             }
@@ -222,7 +234,7 @@ fn handle_client(
             sign_in_requests = device.sign_in_requests();
             if subscriptions.actions {
                 send_message(
-                    &sender,
+                    sender,
                     message_type::HOMEASSISTANT_ACTION_REQUEST,
                     HomeassistantActionRequest {
                         service: SIGN_IN_REQUESTED_EVENT.into(),
@@ -233,7 +245,7 @@ fn handle_client(
             }
         }
         if let Some(advertisements) = &subscriptions.advertisements {
-            send_advertisements(&sender, advertisements)?;
+            send_advertisements(sender, advertisements)?;
         }
         if device.bluetooth.changes() != bluetooth_changes {
             bluetooth_changes = device.bluetooth.changes();

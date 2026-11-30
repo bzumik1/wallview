@@ -4,16 +4,23 @@ import math
 import os
 import struct
 import sys
+import time
 
 from aioesphomeapi import APIClient, VoiceAssistantEventType as E, VoiceAssistantTimerEventType as T
 
 OUT = os.environ["SIM_OUT"]
 CUE_BYTES = 2 * 16000 * 160 // 1000
+ERROR_TONE_BYTES = 2 * 16000 * 320 // 1000
 starts = asyncio.Queue()
 audio = []
 stops = []
 finished = []
 failed = []
+states = {}
+
+
+def handle_state(state):
+    states[state.key] = state
 
 
 async def handle_start(conversation_id, flags, audio_settings, wake_word_phrase):
@@ -81,20 +88,23 @@ async def next_start(cli, timeout=5):
 
 
 async def main():
-    check("volume applied at start", mixer_calls()[:1] == ["-q -c 0 sset Master playback 86%"])
+    check("volume applied at start", mixer_calls()[:1] == ["-q -c 0 sset Master playback 220"])
     cli = APIClient("127.0.0.1", 6053, None)
     await cli.connect(login=True)
     info = await cli.device_info()
     check("feature flags 15", info.voice_assistant_feature_flags == 15)
     entities, _ = await cli.list_entities_services()
     names = {e.object_id: e for e in entities}
-    check("voice entities listed", {"voice_assistant", "microphone_gain", "listen", "wake_sound", "speaker_volume"} <= names.keys())
+    check("voice entities listed", {"voice_assistant", "microphone_gain", "listen", "wake_sound", "speaker_volume", "voice_status"} <= names.keys())
+    cli.subscribe_states(handle_state)
+    status = lambda: getattr(states.get(names["voice_status"].key), "state", None)
     cli.subscribe_voice_assistant(
         handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio, handle_announcement_finished=handle_announcement_finished
     )
 
     conv, flags = await next_start(cli)
     check("wake word run starts with USE_WAKE_WORD", flags == 2 and conv == "")
+    check("status listening for the wake word", await wait_for(lambda: status() == "Listening for the wake word"))
     check("audio streams", await wait_for(lambda: len(audio) >= 10))
     check("chunks are 1024 bytes", all(len(a) == 1024 for a in audio))
     samples = struct.unpack("<512h", audio[-1])
@@ -138,10 +148,13 @@ async def main():
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_START, {})
     before = len(audio)
     check("a late run end of the aborted run does not end the new one", await wait_for(lambda: len(audio) >= before + 10) and stops[-1] is True)
+    before = len(played())
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "x"})
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
     conv, flags = await asyncio.wait_for(starts.get(), 5)
     check("back to wake word after an error", flags == 2)
+    check("an error plays the error tone", await wait_for(lambda: len(played()) > before and os.path.getsize(played()[-1]) == ERROR_TONE_BYTES))
+    check("a run without an answer is reported finished", finished == [True, True])
     stopped = len(stops)
     check("a run Home Assistant never starts is stopped after 5 s", await wait_for(lambda: len(stops) > stopped and stops[-1] is True, 7))
     conv, flags = await next_start(cli, 5)
@@ -161,7 +174,7 @@ async def main():
     await asyncio.sleep(0.3)
     stored = open("/data/wallview/voice").read()
     check("settings stored", "gain=6" in stored and "volume=40" in stored and "wake-sound=off" in stored)
-    check("volume applied", mixer_calls()[-1] == "-q -c 0 sset Master playback 40%")
+    check("volume applied", mixer_calls()[-1] == "-q -c 0 sset Master playback 96")
 
     cli.select_command(names["voice_assistant"].key, "Off")
     stopped = len(stops)
@@ -172,12 +185,27 @@ async def main():
     cli.button_command(names["listen"].key)
     await asyncio.sleep(0.5)
     check("off ignores the button", starts.empty())
+    check("status off", await wait_for(lambda: status() == "Off"))
     cli.select_command(names["voice_assistant"].key, "Button only")
     await asyncio.sleep(0.5)
     check("button only keeps the microphone closed while idle", starts.empty() and not recorders())
+    check("status waiting for the button", await wait_for(lambda: status() == "Waiting for the Listen button"))
+    cli.switch_command(names["wake_sound"].key, True)
+    await asyncio.sleep(0.2)
+    cli.button_command(names["listen"].key)
+    before = len(played())
+    conv, flags = await next_start(cli)
+    started = time.monotonic()
+    check("button only starts at speech", flags == 0 and await wait_for(lambda: bool(recorders())))
+    cue_played = await wait_for(lambda: len(played()) > before)
+    check("the cue waits until the microphone has settled", cue_played and time.monotonic() - started >= 0.45)
+    cli.send_voice_assistant_event(E.VOICE_ASSISTANT_STT_VAD_END, {})
+    check("the microphone closes after speech in button only", await wait_for(lambda: not recorders()))
+    cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
+    await asyncio.sleep(0.3)
     cli.button_command(names["listen"].key)
     conv, flags = await next_start(cli)
-    check("button only starts at speech", flags == 0 and await wait_for(lambda: bool(recorders())))
+    check("the microphone opens again at once", flags == 0 and await wait_for(lambda: bool(recorders()), 1))
     await cli.disconnect()
     check("disconnect closes the microphone", await wait_for(lambda: not recorders()))
     print("failed:", ", ".join(failed) if failed else "none")

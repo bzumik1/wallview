@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -57,10 +58,15 @@ impl Conditioner {
 pub struct Capture {
     child: Child,
     reader: Option<JoinHandle<()>>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Capture {
-    pub fn open(gain: impl Fn() -> i32 + Send + 'static, deliver: impl Fn(Vec<u8>) -> bool + Send + 'static) -> io::Result<Self> {
+    pub fn open(
+        gain: impl Fn() -> i32 + Send + 'static,
+        deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
+        ended: impl FnOnce(&AtomicBool) + Send + 'static,
+    ) -> io::Result<Self> {
         let mut child = Command::new("arecord")
             .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", &CAPTURE_CHANNELS.to_string()])
             .stdin(Stdio::null())
@@ -71,6 +77,8 @@ impl Capture {
             stop(&mut child);
             return Err(io::Error::other("arecord has no output"));
         };
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stopped = stopping.clone();
         let reader = thread::Builder::new().name("voice-capture".into()).spawn(move || {
             let mut conditioner = Conditioner::new();
             let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * 2];
@@ -86,10 +94,12 @@ impl Capture {
                     }
                 }
             }
-            deliver(Vec::new());
+            if !stopped.load(Ordering::SeqCst) {
+                ended(&stopped);
+            }
         });
         match reader {
-            Ok(reader) => Ok(Capture { child, reader: Some(reader) }),
+            Ok(reader) => Ok(Capture { child, reader: Some(reader), stopping }),
             Err(error) => {
                 stop(&mut child);
                 Err(error)
@@ -105,6 +115,7 @@ fn stop(child: &mut Child) {
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
         stop(&mut self.child);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
@@ -115,11 +126,12 @@ impl Drop for Capture {
 pub struct Playback {
     samples: Option<Sender<Vec<u8>>>,
     writer: Option<JoinHandle<()>>,
-    child: std::sync::Arc<std::sync::Mutex<Option<Child>>>,
+    child: Arc<Mutex<Option<Child>>>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Playback {
-    pub fn start(finished: impl FnOnce() + Send + 'static) -> io::Result<Self> {
+    pub fn start(finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
         let mut child = Command::new("aplay")
             .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
             .stdin(Stdio::piped())
@@ -133,13 +145,17 @@ impl Playback {
         let child = Arc::new(Mutex::new(Some(child)));
         let (samples, received) = mpsc::channel();
         let waiting = child.clone();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stopped = stopping.clone();
         let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
             write_all(stdin, received);
             reap(&waiting);
-            finished();
+            if !stopped.load(Ordering::SeqCst) {
+                finished(&stopped);
+            }
         });
         match writer {
-            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child }),
+            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping }),
             Err(error) => {
                 if let Some(mut child) = child.lock().unwrap().take() {
                     stop(&mut child);
@@ -186,6 +202,7 @@ fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>) {
 
 impl Drop for Playback {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
         self.samples = None;
         if let Some(child) = self.child.lock().unwrap().as_mut() {
             let _ = child.kill();
@@ -217,6 +234,14 @@ pub fn chime() -> Vec<u8> {
 
 pub fn cue() -> Vec<u8> {
     tones(&[(660.0, 70), (990.0, 90)])
+}
+
+pub fn error_tone() -> Vec<u8> {
+    tones(&[(440.0, 120), (330.0, 200)])
+}
+
+pub fn duration(sound_bytes: usize) -> Duration {
+    Duration::from_secs_f64(sound_bytes as f64 / 2.0 / SAMPLE_RATE as f64)
 }
 
 #[cfg(test)]
@@ -281,6 +306,11 @@ mod tests {
     fn the_listening_cue_is_under_a_fifth_of_a_second() {
         let seconds = cue().len() as f32 / 2.0 / SAMPLE_RATE as f32;
         assert!((0.1..0.2).contains(&seconds), "{seconds}");
+    }
+
+    #[test]
+    fn the_error_tone_is_lower_than_the_cue_and_short() {
+        assert!((0.2..0.5).contains(&duration(error_tone().len()).as_secs_f32()));
     }
 
     #[test]

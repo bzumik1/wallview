@@ -39,6 +39,7 @@ pub const MICROPHONE_GAIN: u32 = 24;
 pub const LISTEN: u32 = 25;
 pub const WAKE_SOUND: u32 = 26;
 pub const SPEAKER_VOLUME: u32 = 27;
+pub const VOICE_STATUS: u32 = 28;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -266,7 +267,6 @@ fn voice_entities() -> Vec<Encoded> {
                 step: 1.0,
                 unit_of_measurement: "%".into(),
                 mode: NumberMode::Slider as i32,
-                entity_category: EntityCategory::Config as i32,
                 ..Default::default()
             },
         ),
@@ -283,6 +283,17 @@ fn voice_entities() -> Vec<Encoded> {
                 unit_of_measurement: "dB".into(),
                 mode: NumberMode::Slider as i32,
                 entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: "voice_status".into(),
+                key: VOICE_STATUS,
+                name: "Voice status".into(),
+                icon: "mdi:account-voice".into(),
+                entity_category: EntityCategory::Diagnostic as i32,
                 ..Default::default()
             },
         ),
@@ -303,6 +314,10 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
         encode(
             message_type::NUMBER_STATE,
             NumberStateResponse { key: MICROPHONE_GAIN, state: device.voice.gain() as f32, missing_state: false, ..Default::default() },
+        ),
+        encode(
+            message_type::TEXT_SENSOR_STATE,
+            TextSensorStateResponse { key: VOICE_STATUS, state: device.voice.status().into(), missing_state: false, ..Default::default() },
         ),
     ]
 }
