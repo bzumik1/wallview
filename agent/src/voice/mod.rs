@@ -4,6 +4,7 @@ mod session;
 
 use std::fs::{self, File};
 use std::io::Write;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,11 +14,14 @@ const SETTINGS_FILE: &str = "/data/wallview/voice";
 pub const MINIMUM_GAIN: i32 = 0;
 pub const MAXIMUM_GAIN: i32 = 30;
 pub const DEFAULT_GAIN: i32 = 0;
+pub const MAXIMUM_VOLUME: u32 = 100;
+pub const DEFAULT_VOLUME: u32 = 86;
 
-pub const FEATURE_VOICE_ASSISTANT: u32 = 1;
-pub const FEATURE_SPEAKER: u32 = 1 << 1;
-pub const FEATURE_API_AUDIO: u32 = 1 << 2;
-pub const FEATURE_TIMERS: u32 = 1 << 3;
+const FEATURE_VOICE_ASSISTANT: u32 = 1;
+const FEATURE_SPEAKER: u32 = 1 << 1;
+const FEATURE_API_AUDIO: u32 = 1 << 2;
+const FEATURE_TIMERS: u32 = 1 << 3;
+pub const FEATURES: u32 = FEATURE_VOICE_ASSISTANT | FEATURE_SPEAKER | FEATURE_API_AUDIO | FEATURE_TIMERS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -54,22 +58,17 @@ impl Mode {
     }
 }
 
-pub fn feature_flags(mode: Mode) -> u32 {
-    match mode {
-        Mode::Off => 0,
-        Mode::WakeWord | Mode::Button => FEATURE_VOICE_ASSISTANT | FEATURE_SPEAKER | FEATURE_API_AUDIO | FEATURE_TIMERS,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Settings {
     mode: Mode,
     gain: i32,
+    wake_sound: bool,
+    volume: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::Off, gain: DEFAULT_GAIN }
+        Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: DEFAULT_VOLUME }
     }
 }
 
@@ -79,6 +78,8 @@ fn parse_settings(text: &str) -> Settings {
         match name.trim() {
             "mode" => settings.mode = Mode::from_key(value.trim()).unwrap_or(Mode::Off),
             "gain" => settings.gain = value.trim().parse::<i32>().unwrap_or(DEFAULT_GAIN).clamp(MINIMUM_GAIN, MAXIMUM_GAIN),
+            "wake-sound" => settings.wake_sound = value.trim() != "off",
+            "volume" => settings.volume = value.trim().parse::<u32>().unwrap_or(DEFAULT_VOLUME).min(MAXIMUM_VOLUME),
             _ => {}
         }
     }
@@ -86,7 +87,13 @@ fn parse_settings(text: &str) -> Settings {
 }
 
 fn format_settings(settings: Settings) -> String {
-    format!("mode={}\ngain={}\n", settings.mode.key(), settings.gain)
+    format!(
+        "mode={}\ngain={}\nwake-sound={}\nvolume={}\n",
+        settings.mode.key(),
+        settings.gain,
+        if settings.wake_sound { "on" } else { "off" },
+        settings.volume
+    )
 }
 
 struct Shared {
@@ -120,6 +127,32 @@ impl Voice {
 
     pub fn gain(&self) -> i32 {
         self.shared.settings.lock().unwrap().gain
+    }
+
+    pub fn wake_sound(&self) -> bool {
+        self.shared.settings.lock().unwrap().wake_sound
+    }
+
+    pub fn volume(&self) -> u32 {
+        self.shared.settings.lock().unwrap().volume
+    }
+
+    pub fn set_wake_sound(&self, on: bool) {
+        self.update(|settings| settings.wake_sound = on);
+    }
+
+    pub fn set_volume(&self, volume: u32) {
+        self.update(|settings| settings.volume = volume.min(MAXIMUM_VOLUME));
+        self.apply_volume();
+    }
+
+    pub fn apply_volume(&self) {
+        let level = format!("{}%", self.volume());
+        match Command::new("amixer").args(["-q", "-c", "0", "sset", "Master", "playback", &level]).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("wallview-agent: voice: amixer failed: {status}"),
+            Err(error) => eprintln!("wallview-agent: voice: cannot run amixer: {error}"),
+        }
     }
 
     pub fn changes(&self) -> u64 {
@@ -173,16 +206,17 @@ mod tests {
 
     #[test]
     fn settings_default_to_off_and_clamp_the_gain() {
-        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: 0 });
-        assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12 });
-        assert_eq!(parse_settings("mode=button\ngain=99\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN });
-        assert_eq!(parse_settings("mode=loud\ngain=x\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN });
+        let defaults = Settings::default();
+        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: 0, wake_sound: true, volume: 86 });
+        assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, ..defaults });
+        assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults });
+        assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults });
     }
 
     #[test]
     fn settings_round_trip() {
         for mode in Mode::ALL {
-            let settings = Settings { mode, gain: 7 };
+            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40 };
             assert_eq!(parse_settings(&format_settings(settings)), settings);
         }
     }
@@ -196,9 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn announces_the_satellite_only_when_on() {
-        assert_eq!(feature_flags(Mode::Off), 0);
-        assert_eq!(feature_flags(Mode::WakeWord), 0b1111);
-        assert_eq!(feature_flags(Mode::Button), 0b1111);
+    fn announces_voice_speaker_api_audio_and_timers() {
+        assert_eq!(FEATURES, 0b1111);
     }
 }

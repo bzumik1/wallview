@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use prost::Message;
 
 use crate::api::{
-    VoiceAssistantAudio, VoiceAssistantAudioSettings, VoiceAssistantEventResponse, VoiceAssistantRequest, VoiceAssistantResponse,
+    VoiceAssistantAnnounceFinished, VoiceAssistantAudio, VoiceAssistantAudioSettings, VoiceAssistantEventResponse, VoiceAssistantRequest, VoiceAssistantResponse,
     VoiceAssistantTimerEventResponse,
 };
 use crate::device::Device;
@@ -18,10 +18,14 @@ use super::Mode;
 
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
+const INBOX: usize = 64;
+const SILENT_ANSWER: Duration = Duration::from_secs(30);
 const EVENT_ERROR: i32 = 0;
+const EVENT_RUN_START: i32 = 1;
 const EVENT_RUN_END: i32 = 2;
 const EVENT_STT_END: i32 = 4;
 const EVENT_INTENT_END: i32 = 6;
+const EVENT_TTS_END: i32 = 8;
 const EVENT_WAKE_WORD_END: i32 = 10;
 const EVENT_STT_VAD_END: i32 = 12;
 const EVENT_TTS_STREAM_START: i32 = 98;
@@ -36,16 +40,24 @@ enum Inbound {
 }
 
 pub struct Session {
-    inbox: mpsc::Sender<Inbound>,
+    inbox: mpsc::SyncSender<Inbound>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Session {
-    pub fn start(sender: Sender, device: Device) -> Self {
-        let (inbox, messages) = mpsc::channel();
+    pub fn start(sender: Sender, device: Device) -> Option<Self> {
+        let (inbox, messages) = mpsc::sync_channel(INBOX);
         let worker_inbox = inbox.clone();
-        let worker = thread::spawn(move || Worker::new(sender, device, worker_inbox).run(messages));
-        Session { inbox, worker: Some(worker) }
+        let worker = thread::Builder::new()
+            .name("voice".into())
+            .spawn(move || Worker::new(sender, device, worker_inbox).run(messages));
+        match worker {
+            Ok(worker) => Some(Session { inbox, worker: Some(worker) }),
+            Err(error) => {
+                eprintln!("wallview-agent: voice: cannot start: {error}");
+                None
+            }
+        }
     }
 
     pub fn deliver(&self, message_type: u16, data: &[u8]) {
@@ -66,7 +78,9 @@ pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
     let value = |name: &str| response.data.iter().find(|data| data.name == name).map(|data| data.value.clone()).unwrap_or_default();
     match response.event_type {
         EVENT_ERROR => Event::Error { code: value("code") },
+        EVENT_RUN_START => Event::RunStart,
         EVENT_RUN_END => Event::RunEnd,
+        EVENT_TTS_END => Event::TtsEnd,
         EVENT_WAKE_WORD_END => Event::WakeWordEnd,
         EVENT_STT_VAD_END | EVENT_STT_END => Event::SpeechEnd,
         EVENT_INTENT_END => Event::IntentEnd {
@@ -82,17 +96,19 @@ pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
 struct Worker {
     sender: Sender,
     device: Device,
-    inbox: mpsc::Sender<Inbound>,
+    inbox: mpsc::SyncSender<Inbound>,
     pipeline: Pipeline,
     capture: Option<Capture>,
     capture_retry: Instant,
     playback: Option<Playback>,
+    playback_answer: bool,
+    last_answer_audio: Instant,
     generation: u64,
     listen_requests: u64,
 }
 
 impl Worker {
-    fn new(sender: Sender, device: Device, inbox: mpsc::Sender<Inbound>) -> Self {
+    fn new(sender: Sender, device: Device, inbox: mpsc::SyncSender<Inbound>) -> Self {
         let now = Instant::now();
         let listen_requests = device.voice.listen_requests();
         Worker {
@@ -103,6 +119,8 @@ impl Worker {
             capture: None,
             capture_retry: now,
             playback: None,
+            playback_answer: false,
+            last_answer_audio: now,
             generation: 0,
             listen_requests,
         }
@@ -123,9 +141,14 @@ impl Worker {
             let mode = self.device.voice.mode();
             if self.device.voice.listen_requests() != self.listen_requests {
                 self.listen_requests = self.device.voice.listen_requests();
-                actions.extend(self.pipeline.listen(now));
+                actions.extend(self.pipeline.listen(now, mode));
             }
             actions.extend(self.pipeline.tick(now, mode));
+            if self.playback_answer && now.duration_since(self.last_answer_audio) >= SILENT_ANSWER {
+                if let Some(playback) = &mut self.playback {
+                    playback.finish();
+                }
+            }
             if actions.into_iter().any(|action| self.apply(action).is_err()) {
                 break;
             }
@@ -145,8 +168,11 @@ impl Worker {
                 eprintln!("wallview-agent: voice: the microphone stopped");
                 Vec::new()
             }
-            Inbound::Microphone(chunk) => {
+            Inbound::Microphone(mut chunk) => {
                 if self.pipeline.streaming() {
+                    if self.playback.is_some() {
+                        chunk.fill(0);
+                    }
                     let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
                     if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
                         return vec![Action::Stop];
@@ -155,11 +181,11 @@ impl Worker {
                 Vec::new()
             }
             Inbound::PlaybackFinished(generation) => {
-                if generation == self.generation {
-                    self.playback = None;
-                    self.pipeline.playback_finished(now);
+                if generation != self.generation {
+                    return Vec::new();
                 }
-                Vec::new()
+                self.playback = None;
+                self.pipeline.playback_finished(now, std::mem::take(&mut self.playback_answer))
             }
             Inbound::Stop => Vec::new(),
         }
@@ -182,8 +208,9 @@ impl Worker {
                 Err(_) => Vec::new(),
             },
             message_type::VOICE_ASSISTANT_AUDIO => {
-                if let (Ok(audio), Some(playback)) = (VoiceAssistantAudio::decode(data), &self.playback) {
+                if let (Ok(audio), Some(playback), true) = (VoiceAssistantAudio::decode(data), &self.playback, self.playback_answer) {
                     if !audio.data.is_empty() {
+                        self.last_answer_audio = now;
                         playback.write(audio.data);
                     }
                 }
@@ -191,7 +218,7 @@ impl Worker {
             }
             message_type::VOICE_ASSISTANT_TIMER_EVENT_RESPONSE => {
                 if VoiceAssistantTimerEventResponse::decode(data).is_ok_and(|timer| timer.event_type == TIMER_FINISHED) {
-                    self.ring(now);
+                    self.ring();
                 }
                 Vec::new()
             }
@@ -199,19 +226,24 @@ impl Worker {
         }
     }
 
-    fn ring(&mut self, now: Instant) {
+    fn ring(&mut self) {
         self.device.set_backlight(true);
+        self.play_sound(audio::chime());
+    }
+
+    fn play_sound(&mut self, sound: Vec<u8>) {
         if self.playback.is_some() {
             return;
         }
-        if let Some(mut playback) = self.start_playback(now) {
-            playback.write(audio::chime());
+        if let Some(mut playback) = self.start_playback() {
+            playback.write(sound);
             playback.finish();
             self.playback = Some(playback);
+            self.playback_answer = false;
         }
     }
 
-    fn start_playback(&mut self, now: Instant) -> Option<Playback> {
+    fn start_playback(&mut self) -> Option<Playback> {
         self.generation += 1;
         let generation = self.generation;
         let inbox = self.inbox.clone();
@@ -221,7 +253,6 @@ impl Worker {
             Ok(playback) => Some(playback),
             Err(error) => {
                 eprintln!("wallview-agent: voice: cannot start the speaker: {error}");
-                self.pipeline.playback_finished(now);
                 None
             }
         }
@@ -237,8 +268,25 @@ impl Worker {
             }
             Action::StartPlayback => {
                 self.playback = None;
-                self.playback = self.start_playback(Instant::now());
+                self.last_answer_audio = Instant::now();
+                self.playback = self.start_playback();
+                self.playback_answer = self.playback.is_some();
+                if self.playback.is_none() {
+                    for action in self.pipeline.playback_finished(Instant::now(), true) {
+                        self.apply(action)?;
+                    }
+                }
                 Ok(())
+            }
+            Action::Cue => {
+                if self.device.voice.wake_sound() {
+                    self.play_sound(audio::cue());
+                }
+                Ok(())
+            }
+            Action::AnswerFinished => {
+                let finished = VoiceAssistantAnnounceFinished { success: true };
+                self.sender.send(message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED, &finished.encode_to_vec())
             }
             Action::EndPlayback => {
                 if let Some(playback) = &mut self.playback {
@@ -275,7 +323,13 @@ impl Worker {
         }
         let voice = self.device.voice.clone();
         let inbox = self.inbox.clone();
-        match Capture::open(move || voice.gain(), move |chunk| inbox.send(Inbound::Microphone(chunk)).is_ok()) {
+        let deliver = move |chunk: Vec<u8>| {
+            if chunk.is_empty() {
+                return inbox.send(Inbound::Microphone(chunk)).is_ok();
+            }
+            !matches!(inbox.try_send(Inbound::Microphone(chunk)), Err(mpsc::TrySendError::Disconnected(_)))
+        };
+        match Capture::open(move || voice.gain(), deliver) {
             Ok(capture) => self.capture = Some(capture),
             Err(error) => {
                 eprintln!("wallview-agent: voice: cannot open the microphone: {error}");
@@ -300,7 +354,9 @@ mod tests {
     #[test]
     fn maps_home_assistant_events() {
         assert_eq!(event_from(&response(0, &[("code", "no_wake_word"), ("message", "x")])), Event::Error { code: "no_wake_word".into() });
+        assert_eq!(event_from(&response(1, &[])), Event::RunStart);
         assert_eq!(event_from(&response(2, &[])), Event::RunEnd);
+        assert_eq!(event_from(&response(8, &[("url", "http://x")])), Event::TtsEnd);
         assert_eq!(event_from(&response(10, &[])), Event::WakeWordEnd);
         assert_eq!(event_from(&response(12, &[])), Event::SpeechEnd);
         assert_eq!(event_from(&response(4, &[("text", "hi")])), Event::SpeechEnd);
@@ -314,6 +370,6 @@ mod tests {
         );
         assert_eq!(event_from(&response(98, &[])), Event::TtsStreamStart);
         assert_eq!(event_from(&response(99, &[])), Event::TtsStreamEnd);
-        assert_eq!(event_from(&response(1, &[])), Event::Other);
+        assert_eq!(event_from(&response(3, &[])), Event::Other);
     }
 }

@@ -38,6 +38,7 @@ fn start_improv_when_needed(device: Device) {
 
 fn main() {
     let device = Device::detect();
+    device.voice.apply_volume();
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {

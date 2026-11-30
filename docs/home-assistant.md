@@ -38,8 +38,9 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Radio mode | select, config | `/data/wallview/radio-mode`: Off (default) or Zigbee coordinator, see [Zigbee and Thread](#zigbee-and-thread) |
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
-| Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; on adds an Assist satellite, see [Voice assistant](voice-assistant.md) |
-| Microphone gain, Listen | number (dB, config), button | only while Voice assistant is on |
+| Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; the panel is always an Assist satellite, Off keeps the microphone closed, see [Voice assistant](voice-assistant.md) |
+| Listen | button | starts a voice command without a wake word (ignored while Off) |
+| Wake sound, Speaker volume, Microphone gain | switch, number (%), number (dB); config | voice settings in `/data/wallview/voice` |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
 

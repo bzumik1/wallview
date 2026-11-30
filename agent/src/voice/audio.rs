@@ -1,6 +1,8 @@
 use std::io::{self, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use std::thread::{self, JoinHandle};
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -10,6 +12,7 @@ const MICROPHONE_CHANNEL: usize = 0;
 const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 2;
 const DC_POLE: f32 = 0.995;
 const PCM_DEVICE: &str = "plughw:0,0";
+const REAP_POLL: Duration = Duration::from_millis(20);
 
 pub struct Conditioner {
     settle: usize,
@@ -64,13 +67,16 @@ impl Capture {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()?;
-        let mut stdout = child.stdout.take().ok_or_else(|| io::Error::other("arecord has no output"))?;
-        let reader = thread::spawn(move || {
+        let Some(mut stdout) = child.stdout.take() else {
+            stop(&mut child);
+            return Err(io::Error::other("arecord has no output"));
+        };
+        let reader = thread::Builder::new().name("voice-capture".into()).spawn(move || {
             let mut conditioner = Conditioner::new();
             let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * 2];
             loop {
                 match stdout.read(&mut buffer) {
-                    Ok(0) | Err(_) => return,
+                    Ok(0) | Err(_) => break,
                     Ok(length) => {
                         for chunk in conditioner.push(&buffer[..length], gain()) {
                             if !deliver(chunk) {
@@ -80,15 +86,26 @@ impl Capture {
                     }
                 }
             }
+            deliver(Vec::new());
         });
-        Ok(Capture { child, reader: Some(reader) })
+        match reader {
+            Ok(reader) => Ok(Capture { child, reader: Some(reader) }),
+            Err(error) => {
+                stop(&mut child);
+                Err(error)
+            }
+        }
     }
+}
+
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop(&mut self.child);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -109,19 +126,27 @@ impl Playback {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| io::Error::other("aplay has no input"))?;
-        let child = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+        let Some(stdin) = child.stdin.take() else {
+            stop(&mut child);
+            return Err(io::Error::other("aplay has no input"));
+        };
+        let child = Arc::new(Mutex::new(Some(child)));
         let (samples, received) = mpsc::channel();
         let waiting = child.clone();
-        let writer = thread::spawn(move || {
+        let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
             write_all(stdin, received);
-            let child = waiting.lock().unwrap().take();
-            if let Some(mut child) = child {
-                let _ = child.wait();
-            }
+            reap(&waiting);
             finished();
         });
-        Ok(Playback { samples: Some(samples), writer: Some(writer), child })
+        match writer {
+            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child }),
+            Err(error) => {
+                if let Some(mut child) = child.lock().unwrap().take() {
+                    stop(&mut child);
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn write(&self, data: Vec<u8>) {
@@ -135,6 +160,22 @@ impl Playback {
     }
 }
 
+fn reap(child: &Mutex<Option<Child>>) {
+    loop {
+        {
+            let mut guard = child.lock().unwrap();
+            let Some(running) = guard.as_mut() else {
+                return;
+            };
+            if !matches!(running.try_wait(), Ok(None)) {
+                *guard = None;
+                return;
+            }
+        }
+        thread::sleep(REAP_POLL);
+    }
+}
+
 fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>) {
     for data in received {
         if stdin.write_all(&data).is_err() {
@@ -145,12 +186,9 @@ fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>) {
 
 impl Drop for Playback {
     fn drop(&mut self) {
-        let finished = self.samples.is_none();
         self.samples = None;
-        if !finished {
-            if let Some(child) = self.child.lock().unwrap().as_mut() {
-                let _ = child.kill();
-            }
+        if let Some(child) = self.child.lock().unwrap().as_mut() {
+            let _ = child.kill();
         }
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
@@ -158,21 +196,27 @@ impl Drop for Playback {
     }
 }
 
-pub fn chime() -> Vec<u8> {
+fn tones(notes: &[(f32, u32)]) -> Vec<u8> {
     let mut samples = Vec::new();
-    for _ in 0..3 {
-        for (frequency, milliseconds) in [(880.0f32, 140u32), (660.0, 140), (0.0, 80), (880.0, 220), (0.0, 450)] {
-            let count = (SAMPLE_RATE * milliseconds / 1000) as usize;
-            let fade = (SAMPLE_RATE / 200) as usize;
-            for index in 0..count {
-                let envelope = (index.min(count - index) as f32 / fade as f32).min(1.0);
-                let phase = 2.0 * std::f32::consts::PI * frequency * index as f32 / SAMPLE_RATE as f32;
-                let value = if frequency == 0.0 { 0.0 } else { phase.sin() * envelope * 0.25 * i16::MAX as f32 };
-                samples.extend_from_slice(&(value as i16).to_le_bytes());
-            }
+    for &(frequency, milliseconds) in notes {
+        let count = (SAMPLE_RATE * milliseconds / 1000) as usize;
+        let fade = (SAMPLE_RATE / 200) as usize;
+        for index in 0..count {
+            let envelope = (index.min(count - index) as f32 / fade as f32).min(1.0);
+            let phase = 2.0 * std::f32::consts::PI * frequency * index as f32 / SAMPLE_RATE as f32;
+            let value = if frequency == 0.0 { 0.0 } else { phase.sin() * envelope * 0.25 * i16::MAX as f32 };
+            samples.extend_from_slice(&(value as i16).to_le_bytes());
         }
     }
     samples
+}
+
+pub fn chime() -> Vec<u8> {
+    tones(&[(880.0, 140), (660.0, 140), (0.0, 80), (880.0, 220), (0.0, 450)]).repeat(3)
+}
+
+pub fn cue() -> Vec<u8> {
+    tones(&[(660.0, 70), (990.0, 90)])
 }
 
 #[cfg(test)]
@@ -231,6 +275,12 @@ mod tests {
         let mut conditioner = Conditioner::new();
         let chunks = conditioner.push(&stereo(&loud), 30);
         assert_eq!(mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max(), Some(32768));
+    }
+
+    #[test]
+    fn the_listening_cue_is_under_a_fifth_of_a_second() {
+        let seconds = cue().len() as f32 / 2.0 / SAMPLE_RATE as f32;
+        assert!((0.1..0.2).contains(&seconds), "{seconds}");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::api::{
 use crate::device::Device;
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
-use crate::voice::{self, MAXIMUM_GAIN, MINIMUM_GAIN};
+use crate::voice::{self, MAXIMUM_GAIN, MAXIMUM_VOLUME, MINIMUM_GAIN};
 
 use super::message_type;
 
@@ -37,6 +37,8 @@ pub const PRESENCE_SENSITIVITY: u32 = 22;
 pub const VOICE_ASSISTANT: u32 = 23;
 pub const MICROPHONE_GAIN: u32 = 24;
 pub const LISTEN: u32 = 25;
+pub const WAKE_SOUND: u32 = 26;
+pub const SPEAKER_VOLUME: u32 = 27;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -72,7 +74,7 @@ fn category(diagnostic: bool) -> i32 {
     }
 }
 
-pub fn list(device: &Device) -> Vec<Encoded> {
+pub fn list() -> Vec<Encoded> {
     let mut messages = vec![encode(
         message_type::LIST_ENTITIES_LIGHT,
         ListEntitiesLightResponse {
@@ -145,7 +147,7 @@ pub fn list(device: &Device) -> Vec<Encoded> {
             ..Default::default()
         },
     ));
-    messages.extend(voice_entities(device.voice.mode()));
+    messages.extend(voice_entities());
     for sensor in &SENSORS {
         messages.push(encode(
             message_type::LIST_ENTITIES_SENSOR,
@@ -223,57 +225,86 @@ pub fn list(device: &Device) -> Vec<Encoded> {
     messages
 }
 
-fn voice_entities(mode: voice::Mode) -> Vec<Encoded> {
-    let mut messages = vec![encode(
-        message_type::LIST_ENTITIES_SELECT,
-        ListEntitiesSelectResponse {
-            object_id: "voice_assistant".into(),
-            key: VOICE_ASSISTANT,
-            name: "Voice assistant".into(),
-            icon: "mdi:account-voice".into(),
-            options: voice::Mode::ALL.iter().map(|mode| mode.label().to_string()).collect(),
-            entity_category: EntityCategory::Config as i32,
-            ..Default::default()
-        },
-    )];
-    if mode == voice::Mode::Off {
-        return messages;
-    }
-    messages.push(encode(
-        message_type::LIST_ENTITIES_NUMBER,
-        ListEntitiesNumberResponse {
-            object_id: "microphone_gain".into(),
-            key: MICROPHONE_GAIN,
-            name: "Microphone gain".into(),
-            icon: "mdi:microphone-plus".into(),
-            min_value: MINIMUM_GAIN as f32,
-            max_value: MAXIMUM_GAIN as f32,
-            step: 1.0,
-            unit_of_measurement: "dB".into(),
-            mode: NumberMode::Slider as i32,
-            entity_category: EntityCategory::Config as i32,
-            ..Default::default()
-        },
-    ));
-    messages.push(encode(
-        message_type::LIST_ENTITIES_BUTTON,
-        ListEntitiesButtonResponse { object_id: "listen".into(), key: LISTEN, name: "Listen".into(), icon: "mdi:microphone-message".into(), ..Default::default() },
-    ));
-    messages
+fn voice_entities() -> Vec<Encoded> {
+    vec![
+        encode(
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
+                object_id: "voice_assistant".into(),
+                key: VOICE_ASSISTANT,
+                name: "Voice assistant".into(),
+                icon: "mdi:account-voice".into(),
+                options: voice::Mode::ALL.iter().map(|mode| mode.label().to_string()).collect(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_BUTTON,
+            ListEntitiesButtonResponse { object_id: "listen".into(), key: LISTEN, name: "Listen".into(), icon: "mdi:microphone-message".into(), ..Default::default() },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "wake_sound".into(),
+                key: WAKE_SOUND,
+                name: "Wake sound".into(),
+                icon: "mdi:bullhorn".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_NUMBER,
+            ListEntitiesNumberResponse {
+                object_id: "speaker_volume".into(),
+                key: SPEAKER_VOLUME,
+                name: "Speaker volume".into(),
+                icon: "mdi:volume-high".into(),
+                min_value: 0.0,
+                max_value: MAXIMUM_VOLUME as f32,
+                step: 1.0,
+                unit_of_measurement: "%".into(),
+                mode: NumberMode::Slider as i32,
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_NUMBER,
+            ListEntitiesNumberResponse {
+                object_id: "microphone_gain".into(),
+                key: MICROPHONE_GAIN,
+                name: "Microphone gain".into(),
+                icon: "mdi:microphone-plus".into(),
+                min_value: MINIMUM_GAIN as f32,
+                max_value: MAXIMUM_GAIN as f32,
+                step: 1.0,
+                unit_of_measurement: "dB".into(),
+                mode: NumberMode::Slider as i32,
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+    ]
 }
 
 pub fn voice_states(device: &Device) -> Vec<Encoded> {
-    let mut states = vec![encode(
-        message_type::SELECT_STATE,
-        SelectStateResponse { key: VOICE_ASSISTANT, state: device.voice.mode().label().into(), missing_state: false, ..Default::default() },
-    )];
-    if device.voice.mode() != voice::Mode::Off {
-        states.push(encode(
+    vec![
+        encode(
+            message_type::SELECT_STATE,
+            SelectStateResponse { key: VOICE_ASSISTANT, state: device.voice.mode().label().into(), missing_state: false, ..Default::default() },
+        ),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_SOUND, state: device.voice.wake_sound(), ..Default::default() }),
+        encode(
+            message_type::NUMBER_STATE,
+            NumberStateResponse { key: SPEAKER_VOLUME, state: device.voice.volume() as f32, missing_state: false, ..Default::default() },
+        ),
+        encode(
             message_type::NUMBER_STATE,
             NumberStateResponse { key: MICROPHONE_GAIN, state: device.voice.gain() as f32, missing_state: false, ..Default::default() },
-        ));
-    }
-    states
+        ),
+    ]
 }
 
 pub fn display_state(device: &Device) -> Encoded {
@@ -442,8 +473,10 @@ pub fn handle_switch(device: &Device, data: &[u8]) {
     let Ok(command) = SwitchCommandRequest::decode(data) else {
         return;
     };
-    if command.key == BLUETOOTH_PROXY {
-        device.bluetooth.set_proxy(command.state);
+    match command.key {
+        BLUETOOTH_PROXY => device.bluetooth.set_proxy(command.state),
+        WAKE_SOUND => device.voice.set_wake_sound(command.state),
+        _ => {}
     }
 }
 
@@ -452,9 +485,16 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
     if !command.state.is_finite() {
         return None;
     }
-    if command.key == MICROPHONE_GAIN {
-        device.voice.set_gain(command.state.round() as i32);
-        return None;
+    match command.key {
+        MICROPHONE_GAIN => {
+            device.voice.set_gain(command.state.round() as i32);
+            return None;
+        }
+        SPEAKER_VOLUME => {
+            device.voice.set_volume(command.state.round().clamp(0.0, MAXIMUM_VOLUME as f32) as u32);
+            return None;
+        }
+        _ => {}
     }
     if command.key != PRESENCE_SENSITIVITY {
         return None;
