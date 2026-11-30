@@ -178,6 +178,10 @@ impl Device {
         Some(read_number(sensor.join("in_illuminance_raw"))? * read_number(sensor.join("in_illuminance_scale"))?)
     }
 
+    pub fn set_light_sensor(&self, attribute: &str, value: &str) -> bool {
+        self.light_sensor.as_ref().is_some_and(|sensor| fs::write(sensor.join(attribute), value).is_ok())
+    }
+
     pub fn proximity(&self) -> Option<f64> {
         read_number(self.light_sensor.as_ref()?.join("in_proximity_raw"))
     }
