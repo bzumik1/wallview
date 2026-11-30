@@ -277,3 +277,161 @@ Ask for a second rating for taps only, since slop can only help there and could 
 Evaluation per round, from `raw.bin`, the markers and the page events with `analyze.py`: downs per intended stroke in `circles`, `small` and `edge`; largest pointer step; delay from the raw up to `pointerup` in `slider`; tap counts; fling distance per swipe (the split-hold question); then the ratings. A preset is adopted if its mean rating over three sessions is higher than both `stock` rounds by more than the two `stock` rounds differ from each other, and no count is worse than `stock`. With one rating per round and three sessions this detects only clear differences; treat a tie as "no preference" and decide by the counts.
 
 Order of adoption suggested by the replay: `new-tuned` should beat `stock` on downs per stroke; `new-tuned-slop` should beat it on taps; `new-tuned-lat11` is the open question; fling distance in `new` against `stock` tells whether the split hold (finding 3) is needed before the fix ships.
+
+## Third host review (2026-11-30): config S and Chromium
+
+
+Read-only work, 2026-11-30. Nothing was run on the panel, nothing flashed, nothing pushed, no repository file changed.
+
+## Method and limits
+
+- The real daemon code was replayed (not a model): `wallview-touch-replay.c` built against `wallview-touch.c` of 0ce6512, of 279104b and of 279104b + `tools/touchfw/snapfix/wallview-touch-snap.patch`, with the dump of every output down, up and position from review 3. Built and run in a temporary directory of the Lima VM (`/tmp/expert4-work`, removed afterwards).
+- Kernel 0006 is the harness's model (`REPLAY_KEEP_UNPRESSED=1`); "mainline" is without it.
+- Captures (series S, same guide, interleaved, 120 s `extended-y`): S = `sweep-snap-P-finger-{002247,003043}` (82 and 81 s of touch, read interval p50 11.7, p90 16.5, p99 25 ms), P = `sweep-try-F-noneighbour-finger-{001832,002620,003826}` (p50 12.4 ms), S127 = `sweep-snap-P-01-127-finger-003451` (diagnostic only). Taps: `T-taps` from review 3 (82 taps, recorded with config H, behind 0006). Flings: the synthetic constant-speed strokes of review 3.
+- Ground truth is inferred as before: a dropout under 200 ms is false, a longer one is a real lift (no 200-500 ms episode exists in S or P of this series).
+- One person's finger, slow guided motion (speed before a false lift p50 150, p90 590 px/s). Two S runs. Review 4 of the controller already notes that S against P is not significant with 2 against 3 runs; nothing below depends on that difference.
+- Chromium: facts marked **[source]** were read today in the Chromium main branch (`features.cc`, `ui_base_features.cc`, `linear_resampling.cc`, `scroll_predictor.cc`, `velocity_tracker.cc`, `gesture_configuration*.cc`, `event_switches.cc`, `wayland_touch.cc`). The panel runs Debian's Chromium 156; its binary was not inspected and no flag was tried on the panel. Everything about what Chromium then does with the events is a model built on those sources and is marked **[model]**; **[speculation]** is neither.
+- Scripts, dumps and outputs: `` (`an4.py` leaks and steps, `an5.py` dropouts and kernel bridge, `an7.py` taps, `an8.py` 60 Hz frame model, `an9.py` fling velocity, `sweep.txt`, `sw/`).
+
+## 1. Replay of the S captures
+
+### Dropouts in the raw data
+
+| | S (2 runs, 163 s of touch) | P (3 runs, 248 s) |
+|---|---|---|
+| false dropouts (per run) | 10 (7, 3) | 40 (15, 14, 11) |
+| length p10 / p50 / p90 / max | 21 / 43 / 95 / 95 ms | 21 / 44 / 111 / 132 ms |
+| landing distance p50 / p90 / max | 32 / 72 / 72 px | 36 / 60 / 73 px |
+| with a count-0 read (pass 0006) | 3 | 19 |
+| real lifts, nearest re-touch | 13, 493 ms / 92 px | 22, 272 ms / 201 px |
+
+Same shape as in P, only fewer. S did not make them shorter or closer.
+
+### False lifts reaching userspace, real-lift delay, steps
+
+| stack | S: leaks of 10 (per run) | P: leaks of 40 (per run) | real lifts merged | real-lift delay after a drag p50 / max | largest step per run S / P | steps over 20 px S / P |
+|---|---|---|---|---|---|---|
+| mainline kernel, no daemon | 10 (7, 3) | 40 | - | 0 | - | - |
+| 0006, no daemon | 3 (2, 1) | 19 (5, 11, 3) | - | 18 ms | - | - |
+| 0006 + 0ce6512 (installed) | 1 (0, 1) | 10 (2, 6, 2) | 0 | 18 / 106 ms | 30, 30 / 33, 24, 24 | 4 / 12 |
+| 0006 + 279104b defaults | **0** | 1 (0, 1, 0) | 0 | **173** / 176 ms | 15, 22 / 24, 14, 24 | 2 / 5 |
+| 0006 + 279104b tuned (`GAP_BLEND_MIN_MS=20 REJOIN_PX=100`) | 0 | **0** | 0 | 173 / 176 ms | 15, 22 / 24, 22, 24 | 2 / 6 |
+| mainline + 0ce6512 | 6 (4, 2) | 21 (6, 10, 5) | 0 | 0 / 87 ms | 11, 22 / 21, 10, 24 | 2 / 3 |
+| mainline + 279104b tuned | 0 | 0 | 0 | 153 / 157 ms | 16, 22 / 24, 21, 24 | 2 / 6 |
+
+- Path error against the raw path is the same for both versions (p50 1.6, p95 7.5 px); `LATENCY_MS=11` gives 1.2 / 5.2 px with no more jerks on S (18 against 19) and fewer stalls (19 against 32).
+- Lifts at rest are not delayed by either version (18 ms, the kernel's wait).
+- On S the tuning changes nothing (there is no leak left to fix); on P it removes the last one. `HOLD_PATH_PX=24` changes nothing on either.
+- Snap filter (`SNAP_PX=40`): byte-identical results on S and P (there are no snaps to catch, and it catches nothing by mistake). On S127: steps over 20 px 134 to 73, but the largest step (222 px) stays and stalls rise 59 to 143. It is harmless at the normal `cfg[0x01]` and not needed there.
+- S127 (diagnostic): 32 false + 2 long dropouts; 13 leak with 0ce6512, 5 (+2) with 279104b.
+
+### Taps (82 taps, config H capture)
+
+| version | one down and one up | output travel p50 / p90 / max | taps moving over 15 px | up delayed by a hold |
+|---|---|---|---|---|
+| 0ce6512 | 82 / 82 | 3 / 19 / 57 px | 10 | 21 taps, up to 87 ms |
+| 279104b, also tuned | 82 / 82 | 3 / 19 / 82 px | 10 | 21 taps, up to 158 ms |
+| 279104b + `SLOP=1` | 82 / 82 | 0 / 0 / 0 px | 0 | 0 |
+
+Unchanged from review 3. The 15 px line is new and matters for Chromium, see 2.
+
+## 2. Chromium as the engine
+
+### What Chromium does with touch [source]
+
+- Scroll resampling is on by default on every platform (`ResamplingScrollEvents`, enabled; predictor `linear_resampling`; touchscreen scrolls only). It takes the last two events and evaluates the position at frame time minus 5 ms, extrapolating at most min(8 ms, half the event interval).
+- The resample latency is a feature parameter: `ResampleScrollEventsLatency` (off by default), `mode` `fixed_ms`, `value` -5.
+- Pointer and touch move events for page scripts are not resampled; they are coalesced to the frame (rAF-aligned queue). Sliders and cards driven by `pointermove` therefore see the latest event of each frame.
+- Fling velocity comes from the browser-side velocity tracker over the last 100 ms of touch moves. It is cleared when no move arrived for 40 ms, and **when the up comes 80 ms or more after the last move**.
+- Tap slop is 15 px (DIP; device scale factor is 1 here because the 150 % is page zoom). `--touch-slop-distance=<px>` overrides it on Linux. Double tap is not recognised on Linux, so taps are not delayed.
+- Wayland touch events carry the compositor's millisecond time stamp, which Chromium uses.
+
+### The daemon's hold against Chromium's fling [model]
+
+The up of a real lift after a drag arrives 173 ms after the finger left. If the output is frozen during the hold, Chromium sees a gap of more than 80 ms and starts no fling at all. Only the coast keeps moves flowing, and its decay becomes the fling velocity. Velocity that Chromium would compute, as a fraction of the finger's speed (linear fit / quadratic end fit; synthetic strokes, 0006 on):
+
+| config | 100 px/s | 200 | 300 | 450 | 600 | 800 | 1000 and more |
+|---|---|---|---|---|---|---|---|
+| no daemon | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| 0ce6512 | 0 | 0.87 / 0.70 | 0.84 / 0.61 | 0.85 / 0.69 | 0.88 / 0.73 | 0.89 / 0.70 | 0.88 / 0.70 |
+| 279104b, also tuned | 0 | 0.71 / 0.56 | 0.63 / 0.55 | 0.67 / 0.53 | 0.68 / 0.53 | 0.86 / 0.68 | 0.88 / 0.70 |
+| tuned + `COAST_MS=0` | 0 | **0** | **0** | **0** | **0** | **0** | **0** |
+| `cr`: tuned + `HOLD_MAX_PX_PER_S=700 LIFT_MS=120 COAST_MS=400` | 0 | 0.86 / 0.72 | 0.80 / 0.80 | 0.83 / 0.74 | 0.85 / 0.76 | 1.00 | 1.00 |
+
+Consequences:
+- A "bridge only, no prediction, no coast" mode is the worst choice with Chromium: every fling dies. The same holds for any kernel-level hold of 80 ms or more.
+- 279104b as committed shortens flings of 200-700 px/s to about 0.55-0.7 of their speed, more than 0ce6512 does. With WPE this was a suspicion (review 3, finding 3); with Chromium's 80 ms rule it follows from the source.
+- `cr` leaks nothing on S and on P with 0006 on (replayed; P with the mainline kernel leaks 3 of 40), delays lifts by 142 instead of 173 ms, and gives fast swipes their true velocity because contacts faster than 700 px/s are not held. `HOLD_MAX_PX_PER_S=500` leaks 3 on P, 300 leaks 5; `LIFT_MS=100` leaks 2 on P.
+- Release overshoot of a slider let go in motion (distance past the last raw sample, 300 px/s): no daemon 0, 0ce6512 23 px, 279104b 35 px, `cr` 32 px. The price of any hold with a coast.
+
+### Double resampling: latency against smoothness [model]
+
+Sixty-hertz frames laid over the S captures (moving frames only, four frame phases); lag is the delay that best aligns the frame positions with the raw path:
+
+| event stream | script-driven (latest event per frame): lag, frame-to-frame acceleration rms, frozen frames | native scroll (Chromium's resampler): lag, acceleration rms |
+|---|---|---|
+| kernel direct (0006) | 6 ms, 3.4 px, 5.4 % | 6 ms, 2.5 px |
+| kernel direct, resample latency -8 / -12 / -16 ms | - | 8 ms, 2.2 / 12 ms, 1.9 / 16 ms, 1.75 px |
+| 279104b tuned or `cr` (120 Hz, latency 16) | 20 ms, 1.8 px, 3.3 % | 22 ms, 1.8 px |
+| same with `LATENCY_MS=11` | 16 ms, 1.8 px, 3.5 % | 16 ms, 1.85 px |
+| bridge only at 120 Hz (`LATENCY_MS=0 PREDICTION_MS=0`) | 11 ms, 3.1 px, 5.3 % | 10 ms, 2.75 px |
+| bridge only at 500 Hz (`RATE=500` too) | 8 ms, 3.2 px, 5.4 % | 7 ms, 2.3 px |
+
+- The daemon's resampling is not wasted under Chromium: it costs 14-16 ms and buys about 30 % less frame-to-frame roughness for native scrolling and about 45 % for script-driven sliders, which Chromium does not resample at all. Chromium's resampler on top of the daemon's output adds about 2 ms and changes nothing else, so there is no harmful stacking.
+- Chromium's own resampler reaches the daemon's scroll smoothness when its latency is raised from 5 to 12 ms, at 12 instead of 22 ms lag. Five milliseconds was chosen for 120 Hz and faster touch; at this controller's 12 ms interval it extrapolates most frames.
+- A bridge-only daemon must not quantise to 120 Hz ticks: that is worse than the raw stream for Chromium's resampler. Only a pass-through (or 500 Hz ticks) keeps the raw timing.
+- Limits: the finger is slow here, so 1 px quantisation dominates and all differences are 1-2 px per frame. At swipe speed the beat between 81 reports/s and 60 frames/s should weigh more [speculation].
+
+### Taps [model]
+
+10 of the 82 recorded taps travel more than 15 px (raw drift up to 21 px, more when the daemon coasts them). In Chromium such a tap becomes a scroll or a pointer cancel and no click. Either the daemon's `SLOP=1` (output travel 0) or, without the daemon, `--touch-slop-distance=24` (covers all 82 raw taps) removes this. Whether Home Assistant's cards then accept every tap is not verified [speculation].
+
+### Which stack
+
+1. **Recommended: Chromium on wallview-touch 279104b with a Chromium-aware release**, i.e. `cr` plus slop. It is the only stack with no false lift on these captures, the smoother input for sliders, and near-true flings. `/data/wallview/touch.env`:
+   ```
+   WALLVIEW_TOUCH_GAP_BLEND_MIN_MS=20
+   WALLVIEW_TOUCH_REJOIN_PX=100
+   WALLVIEW_TOUCH_HOLD_MAX_PX_PER_S=700
+   WALLVIEW_TOUCH_LIFT_MS=120
+   WALLVIEW_TOUCH_COAST_MS=400
+   WALLVIEW_TOUCH_SLOP=1
+   ```
+   `/data/wallview/touch-lift-ms` must be absent or 120, since it overrides `LIFT_MS`. Optional arm: `WALLVIEW_TOUCH_LATENCY_MS=11` (4-6 ms less lag, same roughness on S).
+2. **Minimal mode (bridge only)**: the same six lines plus `WALLVIEW_TOUCH_RATE=500`, `WALLVIEW_TOUCH_LATENCY_MS=0`, `WALLVIEW_TOUCH_PREDICTION_MS=0`, and in `/data/wallview/chromium-args` `--enable-features=ResampleScrollEventsLatency:mode/fixed_ms/value/-12`. Lag 7-8 ms instead of 20-22, no false lifts, the same flings and taps; scrolling as smooth as today if the flag works on 156, sliders rougher. The 500 Hz timer runs only while a finger is down; its CPU cost on the PX30 is not measured [speculation]. A real pass-through (emit on the input report, timer only for hold, coast and blend) is the proper form and a small code change.
+3. **Chromium directly on the kernel device with 0006**: `--touch-slop-distance=24 --enable-features=ResampleScrollEventsLatency:mode/fixed_ms/value/-12`. Lowest lag, true flings, no overshoot, simplest stack, but 3 false lifts in 163 s on S (19 in 248 s on P), each ending a scroll or committing a slider value mid-drag. Worth one blind round: with S it may be good enough.
+4. **A better kernel-level bridge: not now.** A plain hold of T ms from the first unpressed read needs T = 100 ms for S and 150 ms for P to leak nothing (rejoin within 100 px; no real lift merged up to 200 ms). Without synthesised motion that is over Chromium's 80 ms limit, so it would kill flings; with a coast or a speed gate it is the daemon's still-moving rule set inside a risky-class kernel change. Keep 0006 as it is: it supplies 18-28 ms of the hold and the fallback when the daemon is off.
+
+Flags for `/data/wallview/chromium-args` (one line; the launcher splices it unquoted into `sh -c`, so no quotes or semicolons; put all features into one `--enable-features`):
+
+| flag | effect | status |
+|---|---|---|
+| `--touch-slop-distance=24` | tap slop 15 to 24 px | [source], not tried on the panel |
+| `--enable-features=ResampleScrollEventsLatency:mode/fixed_ms/value/-12` | scroll resampling 12 ms behind the frame instead of 5 | [source] for main; may not exist in 156; effect [model] |
+| `--disable-features=ResamplingScrollEvents` | Chromium's scroll resampler off | [source]; expected to save about 2 ms behind the daemon and to make direct-kernel scrolling rougher [model] |
+| `--enable-features=ResamplingScrollEvents:predictor/kalman` (or `lsq`) | another predictor | [source] names; effect [speculation], low priority |
+| `--enable-features=FilteringScrollPrediction` | one-euro filter on the prediction (off on desktop) | [source]; effect [speculation] |
+| `--disable-pinch`, `--overscroll-history-navigation=0` | no pinch zoom from a ghost second contact (S127 had 216 two-point reads), no back swipe | kiosk hygiene [speculation] |
+| `--touch-events=enabled` | forces the TouchEvent API | should already be on with a Wayland touch device; check `'ontouchstart' in window` [speculation] |
+
+No environment variable of Chromium, cage or libinput is involved: cage takes every touch device from udev, and the daemon grabs the kernel device, so the stack is switched by `/data/wallview/touch-resampling` and `touch.env` only.
+
+## 3. Blind A/B plan in the touch lab
+
+Controller stays on S, kernel unchanged, engine Chromium. Panel lock and Start/Done in issue #7 as usual. Way back: stop the lab (`lab-panel.sh finish`), remove `/data/wallview/chromium-args` and `/data/wallview/touch.env`, restart the kiosk.
+
+Preparation:
+- `wt-new` (279104b) in `/tmp/lab`, and presets in `lab-panel.sh`: `cr` (the five lines without slop), `cr-slop`, `pass-slop` (`cr-slop` + `RATE=500 LATENCY_MS=0 PREDICTION_MS=0`); `raw` and `stock` exist.
+- Lab tasks to add: `taps` (16 targets of 44 px, 6 at the edges: hit, miss, pointer cancel), `slowscroll` (drag the list slowly for 6 s without lifting: `scrollTop` per frame, `touchstart` count), and a release-in-motion pass in `slider`. `fling` and its native list exist.
+- Check first, not blind: the command line in `chrome://version`; with `--touch-slop-distance=24` the list must start to scroll after 24 instead of 15 px of finger travel (`slowscroll` shows it); with the latency flag the lag of `scrollTop` behind the raw log must grow by about 7 ms. A flag that fails this check is dropped from the plan.
+
+Session A, daemon arms, default Chromium flags, no restart between rounds. `LAB_PRESETS="stock stock raw cr cr-slop pass-slop"`, three sessions on one day. Expected order [model]: `cr-slop`, `pass-slop`, `cr`, `stock`, `raw`.
+
+Session B, Chromium flags. Every round rewrites `chromium-args` and restarts the kiosk, also when the arm repeats, so the restart tells nothing; `--disable-pinch --overscroll-history-navigation=0` in all arms. Ranked:
+1. `raw` + `--touch-slop-distance=24` + latency -12 (stack 3) against the winner of A: decides whether the daemon stays at all.
+2. `pass-slop` + latency -12 (stack 2) against `cr-slop` with default flags: lag against slider smoothness.
+3. `raw` with default flags, twice: the noise reference.
+4. Winner of A + `--disable-features=ResamplingScrollEvents`: the double-resampling question; expect no visible difference.
+5. `cr-slop` + `LATENCY_MS=11`: only if time remains.
+
+Measures per round, from `raw.bin`, the markers and the page: `touchstart` per intended stroke (`circles`, `slowscroll`, `slider`); fling distance against the raw speed at lift (the hold and coast question); slider value at release against the raw position; tap hits and cancels; delay from the raw up to `pointerup`; per-frame roughness of `scrollTop`; then the rating, with a separate rating for taps. Adoption rule as in review 3: better than both reference rounds by more than they differ from each other, and no count worse. Three sessions detect only clear differences; on a tie the counts and the lower lag decide.
