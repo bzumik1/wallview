@@ -20,7 +20,7 @@ use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATU
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
 const INBOX: usize = 64;
-const SILENT_ANSWER: Duration = Duration::from_secs(30);
+const SILENT_ANSWER: Duration = Duration::from_secs(60);
 const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
 const POST_RETRY: Duration = Duration::from_millis(10);
 const EVENT_ERROR: i32 = 0;
@@ -122,12 +122,14 @@ struct Worker {
     capture_ready: bool,
     capture_retry: Instant,
     microphone_failed: bool,
+    mode: Option<Mode>,
     pending_cue: bool,
     playback: Option<Playback>,
     playback_answer: bool,
     playing_until: Instant,
     playback_finishing: bool,
     pending_chime: bool,
+    playback_chime: bool,
     last_answer_audio: Instant,
     generation: u64,
     listen_requests: u64,
@@ -147,12 +149,14 @@ impl Worker {
             capture_ready: false,
             capture_retry: now,
             microphone_failed: false,
+            mode: None,
             pending_cue: false,
             playback: None,
             playback_answer: false,
             playing_until: now,
             playback_finishing: false,
             pending_chime: false,
+            playback_chime: false,
             last_answer_audio: now,
             generation: 0,
             listen_requests,
@@ -173,6 +177,9 @@ impl Worker {
                 None => Vec::new(),
             };
             let mode = self.device.voice.mode();
+            if self.mode.replace(mode) != Some(mode) {
+                self.microphone_failed = false;
+            }
             if self.device.voice.listen_requests() != self.listen_requests {
                 self.listen_requests = self.device.voice.listen_requests();
                 let started = self.pipeline.listen(now, mode);
@@ -227,6 +234,7 @@ impl Worker {
         if self.playback_answer && !self.playback_finishing && now.duration_since(self.last_answer_audio) >= SILENT_ANSWER {
             playback.finish();
             self.playback_finishing = true;
+            self.playing_until = self.playing_until.max(now);
         }
         let deadline = if self.playback_finishing { self.playing_until } else { self.playing_until.max(self.last_answer_audio + SILENT_ANSWER) };
         if now < deadline + PLAYBACK_GRACE {
@@ -238,10 +246,12 @@ impl Worker {
 
     fn playback_ended(&mut self, now: Instant) -> Vec<Action> {
         self.playback = None;
+        self.playback_chime = false;
         let answer = std::mem::take(&mut self.playback_answer);
         let actions = self.pipeline.playback_finished(now, answer);
         if std::mem::take(&mut self.pending_chime) {
             self.play_sound(audio::chime(), true);
+            self.playback_chime = self.playback.is_some();
         }
         actions
     }
@@ -255,7 +265,7 @@ impl Worker {
                     self.microphone_failed = true;
                     self.capture_retry = now + MICROPHONE_RETRY;
                     eprintln!("wallview-agent: voice: the microphone stopped");
-                    return self.pipeline.microphone_failed();
+                    return self.pipeline.microphone_failed(now);
                 }
                 Vec::new()
             }
@@ -266,7 +276,7 @@ impl Worker {
                 self.capture_ready = true;
                 self.microphone_failed = false;
                 if std::mem::take(&mut self.pending_cue) {
-                    self.play_sound(audio::cue(), true);
+                    self.play_sound(audio::cue(), !self.playback_chime);
                 }
                 if self.pipeline.streaming() {
                     if self.playback.is_some() {
@@ -331,6 +341,7 @@ impl Worker {
             self.pending_chime = true;
         } else {
             self.play_sound(audio::chime(), true);
+            self.playback_chime = self.playback.is_some();
         }
     }
 
@@ -339,6 +350,7 @@ impl Worker {
             return;
         }
         self.playback = None;
+        self.playback_chime = false;
         if let Some(mut playback) = self.start_playback() {
             self.playing_until = Instant::now() + audio::duration(sound.len());
             playback.write(sound);
@@ -379,11 +391,15 @@ impl Worker {
                 self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec())
             }
             Action::StartPlayback => {
+                if std::mem::take(&mut self.playback_chime) {
+                    self.pending_chime = true;
+                }
                 self.playback = None;
                 self.last_answer_audio = Instant::now();
                 self.playback = self.start_playback();
                 self.playback_answer = self.playback.is_some();
                 if self.playback.is_none() {
+                    self.pending_chime = false;
                     for action in self.pipeline.playback_finished(Instant::now(), true) {
                         self.apply(action)?;
                     }
@@ -393,7 +409,7 @@ impl Worker {
             Action::Cue => {
                 if self.device.voice.wake_sound() {
                     if self.capture_ready {
-                        self.play_sound(audio::cue(), true);
+                        self.play_sound(audio::cue(), !self.playback_chime);
                     } else {
                         self.pending_cue = true;
                     }
@@ -442,8 +458,8 @@ impl Worker {
         if self.capture.is_some() {
             return Vec::new();
         }
-        if now < self.capture_retry {
-            return if self.microphone_failed { self.pipeline.microphone_failed() } else { Vec::new() };
+        if now < self.capture_retry && mode == Mode::WakeWord {
+            return if self.microphone_failed { self.pipeline.microphone_failed(now) } else { Vec::new() };
         }
         self.capture_generation += 1;
         self.capture_ready = false;
@@ -462,7 +478,7 @@ impl Worker {
                 eprintln!("wallview-agent: voice: cannot open the microphone: {error}");
                 self.microphone_failed = true;
                 self.capture_retry = now + MICROPHONE_RETRY;
-                self.pipeline.microphone_failed()
+                self.pipeline.microphone_failed(now)
             }
         }
     }

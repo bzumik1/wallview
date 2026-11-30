@@ -159,11 +159,19 @@ async def main():
     check("a run Home Assistant never starts is stopped after 5 s", await wait_for(lambda: len(stops) > stopped and stops[-1] is True, 7))
     conv, flags = await next_start(cli, 5)
     check("and retried after the backoff", flags == 2)
+    for _ in range(2):
+        cli.send_voice_assistant_event(E.VOICE_ASSISTANT_ERROR, {"code": "no_wake_word", "message": "x"})
+        cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
+        asked = time.monotonic()
+        conv, flags = await next_start(cli, 12)
+    check("a wake word engine that stops at once backs off", time.monotonic() - asked >= 3)
+    check("and the status says the wake word is not working", await wait_for(lambda: status() == "Wake word not working in Home Assistant", 1))
 
     before = len(played())
     cli.send_voice_assistant_timer_event(T.VOICE_ASSISTANT_TIMER_FINISHED, "t1", "pizza", 60, 0, False)
     check("timer finished rings", await wait_for(lambda: len(played()) == before + 1))
     check("microphone sends silence while the speaker plays", await wait_for(lambda: audio[-1] == bytes(1024), 2))
+    await asyncio.sleep(3.5)
 
     cfg = await cli.get_voice_assistant_configuration(5)
     check("configuration answered", cfg.max_active_wake_words == 0 and not cfg.available_wake_words)
