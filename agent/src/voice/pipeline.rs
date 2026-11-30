@@ -252,8 +252,8 @@ impl Pipeline {
                 if waiting_for_wake_word && !harmless {
                     self.run_failed = true;
                 }
-                self.wake_word_ended = waiting_for_wake_word;
-                let in_speech = matches!(self.phase, Phase::Streaming { stage: Stage::Speech, .. } | Phase::Waiting { .. });
+                self.wake_word_ended |= waiting_for_wake_word;
+                let in_speech = !self.wake_word_ended && matches!(self.phase, Phase::Streaming { stage: Stage::Speech, .. } | Phase::Waiting { .. });
                 self.continue_conversation = false;
                 let mut actions = self.stop_streaming(now);
                 if in_speech && !SILENT_ERRORS.contains(&code.as_str()) {

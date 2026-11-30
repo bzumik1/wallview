@@ -435,6 +435,9 @@ impl Worker {
                     } else {
                         self.pending_cue = true;
                     }
+                } else if self.playback_chime && !self.chime_held {
+                    self.playback = None;
+                    self.playback_chime = false;
                 }
                 Ok(())
             }
