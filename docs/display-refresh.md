@@ -103,6 +103,33 @@ So 72 Hz runs cleanly on the SoC, the DSI link, the ST7701S and, in a short look
 
 Notes from the run: the panel has no `sftp-server`, so the wrapper uses `scp -O`; the runner had to accept the kiosk's `WPEWebProcess`, which holds the KMS card too; `/proc/net/wireless` gave no lines, so RSSI was not logged.
 
+## Second opinion on the 90 Hz wrap (2026-11-30)
+
+Two further independent reviews (LCD and embedded Linux) agree on these points:
+
+- At 16 and 24 MHz every count on the host and the link is identical: the lane byte clock is a fixed multiple of the pixel clock, so HSA, HBP and HLINE are the same 19, 29 and 970 byte clocks, and a lane-derived RTNI count is 646 in both. No count-based cause separates clean 60 Hz from striped 90 Hz; only absolute times differ: line 32.3 / 26.9 / 21.5 µs, sync start to first pixel 1.56 / 1.30 / 1.04 µs, low-power window after the burst about 6.6 / 6.3 / 4.4 µs at 60 / 72 / 90 Hz.
+- "No DSI errors in dmesg" proves nothing about the link: mainline `dw-mipi-dsi` has no interrupt handler and never reads the panel's error counters, and vblank counts prove only the VOP.
+- The vendor firmware drives the panel with a continuous clock at 213 Mbps; the per-line clock stop is a mainline workaround the module was not designed around, and the host's LP↔HS allowance (a table written for the Synopsys PHY) leaves about 2.3 µs slack at 60 Hz but about 0.8 µs at 90 Hz.
+- Three causes remain: (a) a minimum line time inside the IC (RTNI × its internal oscillator), (b) too little time from the line start to the first pixel, (c) too short a low-power window with the clock lane stopping each line. They need different fixes:
+  - (a) only a lower `RTNI` (`C2h` `21 0x`; mainline's ST7701 driver uses (htotal − 512) / 16, so 0 or 1 here) cures it; without that about 80–83 Hz is the ceiling.
+  - (b) 24 MHz with H 480/12/10/26 = 528 and V 480/2/8/15 = 505 (90.01 Hz), or H 526 and V 507 with VFP 4 (89.99 Hz).
+  - (c) a faster pixel clock with a long front porch and the same 22.0 µs line: 32 MHz (CPLL / 3, exact) with H 704 × V 505 = 90.01 Hz at 480 Mbps (under the IC's 550), window about 9 µs; or 27 MHz (NPLL / 44) with H 594 × V 505 at 405 Mbps, window about 7 µs. A faster clock gives no more line time, only a longer window.
+- A 15 s run never reaches the ramps pattern (it shows at 35–40 s), so run 4 proved nothing visually.
+- Keep VSA + VBP = 23 and never touch VCOM, the bank-1 B registers or E0–ED.
+
+Test plan to tell (a), (b) and (c) apart, 15 s each with a pinned pattern and an edge-marker pattern (distinct colours on columns 0–7 and 472–479, a 1 px frame), macro photos of both edges:
+
+1. 24 MHz, 517 × 515: reproduce and read the shift in pixels; read-only register dump of the DSI host (HSA/HBP/HLINE, PHY timers, error status) and the D-PHY PLL.
+2. 24 MHz, H 776 (front porch 271) × 515 = 60.05 Hz: the 60 Hz line time at the 90 Hz lane rate. A wrap here means lane rate or PHY (kernel work).
+3. 24 MHz, htotal 528 / 540 / 560 / 600 by the front porch (88.3 / 86.3 / 83.2 / 77.7 Hz): the threshold.
+4. 24 MHz, 528 with the extra in the back porch: clean means (b).
+5. 32 MHz, H 689 × 515 = 90.2 Hz (the failing 21.5 µs line, but a window of about 8.6 µs): clean means (c) and 90 Hz is feasible with a 32 MHz mode; a wrap means (a).
+6. The candidate mode for 55 s with the full checklist, warm.
+
+The test tool needs: porch arguments with limits (HFP ≥ 12, HSA 10, HBP 15–37, VFP 2–12, VSA 8 and VBP 15 fixed, line ≥ 21.5 µs, refresh ≤ 90.2 Hz), 32 MHz allowed, a check right after the commit that `dclk_vopb` equals the request and the PLLs are unchanged, a pinned pattern and the edge-marker pattern.
+
+72 Hz runs with a small host/PHY mismatch (the host computes 300 Mbps from 19.2 MHz rounded up, the PHY runs 288) and showed nothing, but its margin under (a) is unknown; the edge-marker photos and steps 3–4 measure it before it is made permanent.
+
 ## Visual checklist
 
 Each at 60 Hz first as reference, then 75, then 90; dim room, backlight fixed.
