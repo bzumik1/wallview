@@ -8,6 +8,7 @@ use crate::bluetooth::Bluetooth;
 use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
+use crate::voice::Voice;
 
 const BACKLIGHT: &str = "/sys/class/backlight/backlight";
 const URL_FILE: &str = "/data/wallview/url";
@@ -29,6 +30,7 @@ pub struct Device {
     pub bluetooth: Bluetooth,
     pub brightness_control: Brightness,
     pub presence: Presence,
+    pub voice: Voice,
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -62,6 +64,7 @@ impl Device {
             bluetooth: Bluetooth::load(),
             brightness_control: Brightness::load(),
             presence: Presence::load(),
+            voice: Voice::load(),
         }
     }
 
