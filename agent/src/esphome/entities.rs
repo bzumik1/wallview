@@ -9,6 +9,7 @@ use crate::api::{
     TextStateResponse,
 };
 use crate::device::Device;
+use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
 
 use super::message_type;
@@ -37,6 +38,7 @@ pub const AUTO_BRIGHTNESS_MAXIMUM: u32 = 21;
 
 const NO_EFFECT: &str = "None";
 const AUTO_EFFECT: &str = "Auto";
+pub const PRESENCE_SENSITIVITY: u32 = 22;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -161,6 +163,22 @@ pub fn list() -> Vec<Encoded> {
             },
         ));
     }
+    messages.push(encode(
+        message_type::LIST_ENTITIES_NUMBER,
+        ListEntitiesNumberResponse {
+            object_id: "presence_sensitivity".into(),
+            key: PRESENCE_SENSITIVITY,
+            name: "Presence sensitivity".into(),
+            icon: "mdi:motion-sensor".into(),
+            min_value: MINIMUM_SENSITIVITY as f32,
+            max_value: MAXIMUM_SENSITIVITY as f32,
+            step: 1.0,
+            unit_of_measurement: "%".into(),
+            mode: NumberMode::Slider as i32,
+            entity_category: EntityCategory::Config as i32,
+            ..Default::default()
+        },
+    ));
     for sensor in &SENSORS {
         messages.push(encode(
             message_type::LIST_ENTITIES_SENSOR,
@@ -254,7 +272,7 @@ pub fn display_state(device: &Device) -> Encoded {
 }
 
 pub fn presence_state(device: &Device) -> Option<(bool, Encoded)> {
-    let near = device.proximity_near()?;
+    let near = device.presence.near()?;
     Some((
         near,
         encode(
@@ -262,6 +280,13 @@ pub fn presence_state(device: &Device) -> Option<(bool, Encoded)> {
             BinarySensorStateResponse { key: PRESENCE, state: near, missing_state: false, ..Default::default() },
         ),
     ))
+}
+
+pub fn presence_sensitivity_state(device: &Device) -> Encoded {
+    encode(
+        message_type::NUMBER_STATE,
+        NumberStateResponse { key: PRESENCE_SENSITIVITY, state: device.presence.sensitivity() as f32, missing_state: false, ..Default::default() },
+    )
 }
 
 pub fn url_state(device: &Device) -> Encoded {
@@ -356,6 +381,7 @@ pub fn brightness_states(device: &Device) -> Vec<Encoded> {
 pub fn all_states(device: &Device) -> Vec<Encoded> {
     let mut states = brightness_states(device);
     states.extend([url_state(device), bluetooth_proxy_state(device)]);
+    states.push(presence_sensitivity_state(device));
     states.extend(radio_states(device));
     if let Some((_, presence)) = presence_state(device) {
         states.push(presence);
@@ -420,18 +446,26 @@ pub fn handle_switch(device: &Device, data: &[u8]) {
     }
 }
 
-pub fn handle_number(device: &Device, data: &[u8]) {
-    let Ok(command) = NumberCommandRequest::decode(data) else {
-        return;
-    };
+pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
+    let command = NumberCommandRequest::decode(data).ok()?;
     if !command.state.is_finite() {
-        return;
+        return None;
     }
-    let value = command.state.round().clamp(1.0, 100.0) as u32;
     match command.key {
-        AUTO_BRIGHTNESS_MINIMUM => device.brightness_control.set_minimum(value),
-        AUTO_BRIGHTNESS_MAXIMUM => device.brightness_control.set_maximum(value),
-        _ => {}
+        PRESENCE_SENSITIVITY => {
+            let value = command.state.round().clamp(MINIMUM_SENSITIVITY as f32, MAXIMUM_SENSITIVITY as f32) as u32;
+            device.presence.set_sensitivity(value);
+            Some(presence_sensitivity_state(device))
+        }
+        AUTO_BRIGHTNESS_MINIMUM => {
+            device.brightness_control.set_minimum(command.state.round().clamp(1.0, 100.0) as u32);
+            None
+        }
+        AUTO_BRIGHTNESS_MAXIMUM => {
+            device.brightness_control.set_maximum(command.state.round().clamp(1.0, 100.0) as u32);
+            None
+        }
+        _ => None,
     }
 }
 

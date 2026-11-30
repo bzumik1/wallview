@@ -9,6 +9,7 @@ mod improv;
 mod mdns;
 mod mqtt;
 mod mqtt_discovery;
+mod presence;
 mod radio;
 mod wifi;
 
@@ -52,6 +53,8 @@ fn main() {
     thread::spawn(move || bluetooth::run(bluetooth));
     let brightness_device = device.clone();
     thread::spawn(move || brightness::run(brightness_device));
+    let presence_device = device.clone();
+    thread::spawn(move || presence::run(presence_device));
     start_improv_when_needed(device.clone());
     let discovery_device = device.clone();
     thread::spawn(move || discovery::run(discovery_device));
