@@ -46,6 +46,9 @@ pub const LISTEN: u32 = 25;
 pub const WAKE_SOUND: u32 = 26;
 pub const SPEAKER_VOLUME: u32 = 27;
 pub const VOICE_STATUS: u32 = 28;
+pub const CPU_FREQUENCY: u32 = 29;
+pub const CPU_FREQUENCY_LIMIT: u32 = 30;
+pub const TEMPERATURE_SENSOR_FAULT: u32 = 31;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -64,10 +67,12 @@ struct Sensor {
     icon: &'static str,
 }
 
-const SENSORS: [Sensor; 6] = [
+const SENSORS: [Sensor; 8] = [
     Sensor { key: ILLUMINANCE, object_id: "illuminance", name: "Illuminance", unit: "lx", device_class: "illuminance", decimals: 1, diagnostic: false, icon: "" },
     Sensor { key: PROXIMITY_RAW, object_id: "proximity", name: "Proximity", unit: "", device_class: "", decimals: 0, diagnostic: true, icon: "mdi:hand-wave" },
     Sensor { key: CPU_TEMPERATURE, object_id: "cpu_temperature", name: "CPU temperature", unit: "°C", device_class: "temperature", decimals: 1, diagnostic: true, icon: "" },
+    Sensor { key: CPU_FREQUENCY, object_id: "cpu_frequency", name: "CPU frequency", unit: "MHz", device_class: "frequency", decimals: 0, diagnostic: true, icon: "" },
+    Sensor { key: CPU_FREQUENCY_LIMIT, object_id: "cpu_frequency_limit", name: "CPU frequency limit", unit: "MHz", device_class: "frequency", decimals: 0, diagnostic: true, icon: "" },
     Sensor { key: FREE_MEMORY, object_id: "free_memory", name: "Free memory", unit: "MB", device_class: "", decimals: 0, diagnostic: true, icon: "mdi:memory" },
     Sensor { key: UPTIME, object_id: "uptime", name: "Uptime", unit: "s", device_class: "duration", decimals: 0, diagnostic: true, icon: "" },
     Sensor { key: WIFI_SIGNAL, object_id: "wifi_signal", name: "Wi-Fi signal", unit: "dBm", device_class: "signal_strength", decimals: 0, diagnostic: true, icon: "" },
@@ -101,6 +106,17 @@ pub fn list() -> Vec<Encoded> {
             key: PRESENCE,
             name: "Presence".into(),
             device_class: "occupancy".into(),
+            ..Default::default()
+        },
+    ));
+    messages.push(encode(
+        message_type::LIST_ENTITIES_BINARY_SENSOR,
+        ListEntitiesBinarySensorResponse {
+            object_id: "temperature_sensor".into(),
+            key: TEMPERATURE_SENSOR_FAULT,
+            name: "Temperature sensor".into(),
+            device_class: "problem".into(),
+            entity_category: EntityCategory::Diagnostic as i32,
             ..Default::default()
         },
     ));
@@ -405,6 +421,8 @@ fn sensor_value(device: &Device, key: u32) -> Option<f64> {
         ILLUMINANCE => device.illuminance(),
         PROXIMITY_RAW => device.proximity(),
         CPU_TEMPERATURE => device.cpu_temperature(),
+        CPU_FREQUENCY => device.cpu_frequency(),
+        CPU_FREQUENCY_LIMIT => device.cpu_frequency_limit(),
         FREE_MEMORY => device.free_memory_mb(),
         UPTIME => device.uptime_s(),
         WIFI_SIGNAL => device.wifi_signal_dbm(),
@@ -413,10 +431,20 @@ fn sensor_value(device: &Device, key: u32) -> Option<f64> {
 }
 
 pub fn sensor_states(device: &Device) -> Vec<Encoded> {
+    let temperature = device.cpu_temperature();
+    let fault = encode(
+        message_type::BINARY_SENSOR_STATE,
+        BinarySensorStateResponse {
+            key: TEMPERATURE_SENSOR_FAULT,
+            state: temperature.is_none(),
+            missing_state: false,
+            ..Default::default()
+        },
+    );
     SENSORS
         .iter()
         .map(|sensor| {
-            let value = sensor_value(device, sensor.key);
+            let value = if sensor.key == CPU_TEMPERATURE { temperature } else { sensor_value(device, sensor.key) };
             encode(
                 message_type::SENSOR_STATE,
                 SensorStateResponse {
@@ -427,6 +455,7 @@ pub fn sensor_states(device: &Device) -> Vec<Encoded> {
                 },
             )
         })
+        .chain(std::iter::once(fault))
         .collect()
 }
 
