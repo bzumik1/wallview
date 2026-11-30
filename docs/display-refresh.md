@@ -141,6 +141,39 @@ Each step with pattern 12 and, where the shift shows, again with 8.
 
 72 Hz runs with a small host/PHY mismatch (the host computes 300 Mbps from 19.2 MHz rounded up, the PHY runs 288) and showed nothing, but its margin under (a) is unknown; the edge-marker photos and steps 3–4 measure it before it is made permanent.
 
+## Result of the 90 Hz diagnosis (2026-11-30 evening)
+
+Run with commit 5a9448d on the development panel, Jakub at the panel, each run 15 s with the edge-marker pattern 12 unless noted. Every run reverted cleanly, no kernel messages, `failed` false.
+
+| Step | Clock | Mode (HFP / HBP / VFP) | Measured | Missed vblanks | Picture |
+|---|---|---|---|---|---|
+| 0 | 16 MHz | 517 × 515 (12 / 15 / 12), the panel's own mode | 60.092 Hz | 0 | clean, reference |
+| 1 | 24 MHz | 517 × 515 (12 / 15 / 12) | 90.137 Hz | 0 | wraps: columns 476–479 appear at the left edge, picture shifted right by about 8 px |
+| 2 | 24 MHz | 776 × 515 (271 / 15 / 12) | 60.053 Hz | 0 | clean |
+| 3a | 24 MHz | 528 × 515 (23 / 15 / 12) | 88.261 Hz | 0 | clean |
+| 4 | 24 MHz | 528 × 515 (12 / 26 / 12) | 88.260 Hz | 0 | wraps |
+| 5 | 32 MHz | 689 × 515 (184 / 15 / 12) | 90.182 Hz | 0 | clean |
+| 6a | 24 MHz | 528 × 505 (23 / 15 / 2) | 90.008 Hz | 0 | clean |
+| 6 | 32 MHz | 689 × 515, 55 s, 11 cycling patterns | 90.182 Hz | 9 (longest gap 33.2 ms) | Jakub: all fine |
+
+Steps 3b–3d were skipped once 3a was clean. Steps 3a and 4 have the same line length and differ only in where the extra 11 pixels go: a longer front porch fixes the wrap, a longer back porch does not. Step 5 has the same 21.5 µs line as step 1 and is clean. So the cause is (c): the low-power window between the end of the burst and the next line is too short when the clock lane stops every line. It is not (a), the IC's minimum line time, nor (b), the time from sync to the first pixel. The lane rate alone is harmless (step 2).
+
+DSI host registers read with `devmem` (read only) at offsets 0x48 / 0x4c / 0x50 / 0x98 / 0x9c / 0xb0 / 0xbc / 0xc0:
+
+| Mode | Values |
+|---|---|
+| 60 Hz, 16 MHz | 0x13 / 0x1D / 0x3CA / 0x00180030 / 0x11262710 / 0x1529 / 0 / 0x80 |
+| 90 Hz, 24 MHz | 0x13 / 0x1D / 0x3CA / 0x001E003D / 0x14322710 / 0x1529 / 0 / 0x80 |
+| 90 Hz, 32 MHz | 0x13 / 0x1D / 0x50C / 0x001F0049 / 0x163B2710 / 0x15BD / 0 / 0x80 |
+
+HSA, HBP and HLINE in lane byte clocks are the same at 16 and 24 MHz, because the lane rate scales with the pixel clock; only the PHY timers change. `INT_ST1` reads 0x80 at 60 Hz too, so it is not caused by the faster modes.
+
+Candidates for 90 Hz:
+- 32 MHz, 689 × 515 = 90.18 Hz (or 704 × 505 = 90.01 Hz): a front porch of 184 pixels, about fifteen times the threshold; 480 Mbps per lane against the 550 Mbps limit, the 500 Mbps host and PHY timing buckets. Its 55 s run missed 9 vblanks where the 24 MHz 55 s run of the night before missed none; this is unexplained and needs a repeat of the 55 s run at 32 MHz and one at 24 MHz 528 × 505 before any permanent use.
+- 24 MHz, 528 × 505 = 90.01 Hz: the lane rate of the first 90 Hz run, but only 11 pixels of front porch above the wrap, and the vertical front porch at its minimum of 2 lines.
+
+Before a mode is made permanent (a change of the panel driver's mode, so a kernel change with a Fable review and a way back): the repeat runs above, the 10-minute warm check and the 1 h soak of the visual checklist.
+
 ## Visual checklist
 
 Each at 60 Hz first as reference, then 75, then 90; dim room, backlight fixed.
