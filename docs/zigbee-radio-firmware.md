@@ -8,6 +8,20 @@ The development panel's EFR32MG21 runs the factory EmberZNet 6.10.1 NCP (EZSP 8)
 - 2026-11-30, development panel: upgraded to **EmberZNet 8.0.2.0 build 397, EZSP protocol 14** with the procedure below in one run (about 60 s, `Serial upload complete`, no rejection). The new application answered at once at 115200, still without flow control on the host side (RTS raised by the kernel); EUI64 unchanged, no network. UART5 pinmux showed TX, RX, CTS and RTS owned by the serial device. Manufacturing board name and manufacturer tokens are empty on this radio.
 - The vendor host also drives sysfs gpio58 (GPIO1_D2). On the mainline device tree that pin is the debug console TX (`uart2m0`), so it is not used as a reset line until its function is confirmed read-only.
 
+## Radio pins
+
+Read from ITEAD's 8.0.2 application by emulating its start-up and logging the writes to the GPIO routing registers (2026-11-30, offline):
+
+| Signal | EFR32MG21 pin | Mode |
+| --- | --- | --- |
+| USART0 TX | PD1 | push-pull |
+| USART0 RX | PD0 | input, pull-up |
+| USART0 CTS | PC3 | input, pull-down |
+| USART0 RTS | PC4 | push-pull |
+| (unknown) | PA3 | push-pull, driven high |
+
+Packet trace (PTI) and antenna diversity routes stay disabled. Any router or OpenThread RCP image for this board must use exactly these UART pins and keep PA3 high until its purpose is known; an image with other pins locks the radio out of software recovery.
+
 ## Flow control
 
 The 8.0.2 image expects RTS/CTS. The agent reads `/data/wallview/radio-flow-control` when the bridge opens `ttyS5`: `hardware` sets CRTSCTS, anything else (or no file) runs without flow control. In both cases the agent raises RTS, so a hardware flow control image can transmit before the file is written. The Gecko bootloader uses no flow control, so the file must be absent while flashing. `px30.dtsi` muxes UART5 TX, RX, CTS and RTS.
