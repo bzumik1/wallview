@@ -142,3 +142,12 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 - Flash: `launchStandaloneBootloader` SUCCESS, Gecko Bootloader v1.12.00, XMODEM upload 100 %, `Serial upload complete`, run; about 60 s. Only note: the image has no metadata tag.
 - After: **EmberZNet 8.0.2.0 build 397, EZSP 14**, no network, same EUI64, answers at 115200 without host flow control. Modem lines RTS, CTS and DTR asserted while the bridge was open.
 - Restored: Radio mode Off, mode file removed, same agent PID. Hardware flow control (`radio-flow-control`) still to be tested once PR #19 is installed.
+
+## 2026-11-30 – panel 2: Zigbee radio on the Nabu Casa-built EmberZNet 9.1.1.2 NCP
+
+- Image: `radio-firmware/manifests/nspanel_pro_zigbee_ncp.yaml`, built in GitHub Actions, reviewed offline (emulated pins, NVM3 layout, bootloader entry) before the flash.
+- Before: EmberZNet 8.0.2.0 build 397, EZSP 14, NO_NETWORK.
+- Flash: `universal-silabs-flasher` 1.3.0 over the agent's TCP bridge, one run, upload 48 s, "Serial upload complete". The new application answered at 115200 without host flow control.
+- After: EmberZNet 9.1.1.2, EZSP 19, board name "WallView", manufacturer "NSPanel Pro 86", EUI64 unchanged, NO_NETWORK.
+- Bootloader re-entry from the new application: `launchStandaloneBootloader` → Gecko Bootloader v1.12.00 menu → run → 9.1.1.2 again.
+- Radio mode back to Off. Host flow control (`radio-flow-control`) waits for an agent built from main.
