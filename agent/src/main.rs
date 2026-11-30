@@ -10,6 +10,7 @@ mod mqtt;
 mod mqtt_discovery;
 mod presence;
 mod radio;
+mod voice;
 mod wifi;
 
 use std::path::Path;

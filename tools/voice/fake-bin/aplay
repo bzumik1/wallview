@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "$*" >> "$SIM_OUT/aplay.args"
+exec cat > "$SIM_OUT/played-$(date +%s%N).raw"

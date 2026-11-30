@@ -16,12 +16,15 @@ use prost::Message;
 
 use crate::api::{
     BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, HelloResponse, HomeassistantActionRequest, ListEntitiesDoneResponse,
-    NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingResponse,
+    NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished,
+    VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
 use crate::device::Device;
+use crate::voice;
 
-use frame::{Connection, Sender};
+use frame::Connection;
+pub use frame::Sender;
 
 const PORT: u16 = 6053;
 const ESPHOME_VERSION: &str = "2025.9.0";
@@ -75,6 +78,16 @@ pub mod message_type {
     pub const LIST_ENTITIES_TEXT: u16 = 97;
     pub const TEXT_STATE: u16 = 98;
     pub const TEXT_COMMAND_REQUEST: u16 = 99;
+    pub const SUBSCRIBE_VOICE_ASSISTANT_REQUEST: u16 = 89;
+    pub const VOICE_ASSISTANT_REQUEST: u16 = 90;
+    pub const VOICE_ASSISTANT_RESPONSE: u16 = 91;
+    pub const VOICE_ASSISTANT_EVENT_RESPONSE: u16 = 92;
+    pub const VOICE_ASSISTANT_AUDIO: u16 = 106;
+    pub const VOICE_ASSISTANT_TIMER_EVENT_RESPONSE: u16 = 115;
+    pub const VOICE_ASSISTANT_ANNOUNCE_REQUEST: u16 = 119;
+    pub const VOICE_ASSISTANT_ANNOUNCE_FINISHED: u16 = 120;
+    pub const VOICE_ASSISTANT_CONFIGURATION_REQUEST: u16 = 121;
+    pub const VOICE_ASSISTANT_CONFIGURATION_RESPONSE: u16 = 122;
     pub const NOISE_ENCRYPTION_SET_KEY_REQUEST: u16 = 124;
     pub const NOISE_ENCRYPTION_SET_KEY_RESPONSE: u16 = 125;
 }
@@ -141,6 +154,7 @@ struct Subscriptions {
     states: bool,
     actions: bool,
     advertisements: Option<Subscription>,
+    voice: Option<voice::Session>,
 }
 
 enum Incoming {
@@ -181,6 +195,8 @@ fn handle_client(
     let mut presence_changes = device.presence.changes();
     let mut bluetooth_changes = device.bluetooth.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
+    let mut voice_changes = device.voice.changes();
+    let voice_flags_at_connect = voice::feature_flags(device.voice.mode());
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
     loop {
@@ -227,6 +243,18 @@ fn handle_client(
             if device.bluetooth.proxy_enabled() != proxy_at_connect {
                 sender.close();
                 return Ok(());
+            }
+        }
+        if device.voice.changes() != voice_changes {
+            voice_changes = device.voice.changes();
+            if voice::feature_flags(device.voice.mode()) != voice_flags_at_connect {
+                sender.close();
+                return Ok(());
+            }
+            if subscriptions.states {
+                for (message_type, data) in entities::voice_states(device) {
+                    sender.send(message_type, &data)?;
+                }
             }
         }
         if !subscriptions.states || last_states.elapsed() < POLL_INTERVAL {
@@ -291,6 +319,10 @@ fn proxy_feature_flags(enabled: bool) -> u32 {
     }
 }
 
+fn voice_session_allowed(mode: voice::Mode, request: &SubscribeVoiceAssistantRequest) -> bool {
+    request.subscribe && mode != voice::Mode::Off
+}
+
 fn send_message(sender: &Sender, message_type: u16, message: impl Message) -> io::Result<()> {
     sender.send(message_type, &message.encode_to_vec())
 }
@@ -333,11 +365,12 @@ fn handle_message(
                 api_encryption_provisionable: keys.current().is_none(),
                 bluetooth_proxy_feature_flags: proxy_feature_flags(device.bluetooth.proxy_enabled()),
                 bluetooth_mac_address: device.bluetooth.address().unwrap_or_default(),
+                voice_assistant_feature_flags: voice::feature_flags(device.voice.mode()),
                 ..Default::default()
             },
         )?,
         LIST_ENTITIES_REQUEST => {
-            for (entity_type, entity) in entities::list() {
+            for (entity_type, entity) in entities::list(device) {
                 sender.send(entity_type, &entity)?;
             }
             send_message(sender, LIST_ENTITIES_DONE, ListEntitiesDoneResponse::default())?;
@@ -373,6 +406,26 @@ fn handle_message(
         }
         UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST => subscriptions.advertisements = None,
         BUTTON_COMMAND_REQUEST => entities::handle_button(device, data),
+        SUBSCRIBE_VOICE_ASSISTANT_REQUEST => {
+            subscriptions.voice = None;
+            let request = SubscribeVoiceAssistantRequest::decode(data).unwrap_or_default();
+            if voice_session_allowed(device.voice.mode(), &request) {
+                subscriptions.voice = Some(voice::Session::start(sender.clone(), device.clone()));
+            }
+        }
+        VOICE_ASSISTANT_RESPONSE | VOICE_ASSISTANT_EVENT_RESPONSE | VOICE_ASSISTANT_AUDIO | VOICE_ASSISTANT_TIMER_EVENT_RESPONSE => {
+            if let Some(session) = &subscriptions.voice {
+                session.deliver(message_type, data);
+            }
+        }
+        VOICE_ASSISTANT_CONFIGURATION_REQUEST => send_message(
+            sender,
+            VOICE_ASSISTANT_CONFIGURATION_RESPONSE,
+            VoiceAssistantConfigurationResponse { max_active_wake_words: 0, ..Default::default() },
+        )?,
+        VOICE_ASSISTANT_ANNOUNCE_REQUEST => {
+            send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?
+        }
         EXECUTE_SERVICE_REQUEST => entities::handle_service(device, data),
         TEXT_COMMAND_REQUEST => {
             if let Some((state_type, state)) = entities::handle_text(device, data) {
@@ -412,6 +465,16 @@ mod tests {
         assert_eq!(batches[0].advertisements[0].address, 0x1122_3344_5566);
         assert_eq!(batches[0].advertisements[0].address_type, 1);
         assert!(raw_advertisements(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn starts_a_voice_session_only_when_on() {
+        let request = |subscribe, flags| SubscribeVoiceAssistantRequest { subscribe, flags };
+        assert!(voice_session_allowed(voice::Mode::WakeWord, &request(true, 1)));
+        assert!(voice_session_allowed(voice::Mode::Button, &request(true, 1)));
+        assert!(!voice_session_allowed(voice::Mode::Off, &request(true, 1)));
+        assert!(!voice_session_allowed(voice::Mode::WakeWord, &request(false, 4)));
+        assert!(voice_session_allowed(voice::Mode::WakeWord, &request(true, 4)));
     }
 
     #[test]

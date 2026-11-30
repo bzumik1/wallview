@@ -1,0 +1,243 @@
+use std::io::{self, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
+
+pub const SAMPLE_RATE: u32 = 16_000;
+pub const CHUNK_SAMPLES: usize = 512;
+const CAPTURE_CHANNELS: usize = 2;
+const MICROPHONE_CHANNEL: usize = 0;
+const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 2;
+const DC_POLE: f32 = 0.995;
+const PCM_DEVICE: &str = "plughw:0,0";
+
+pub struct Conditioner {
+    settle: usize,
+    previous_input: f32,
+    previous_output: f32,
+    pending: Vec<u8>,
+    partial: Vec<u8>,
+}
+
+impl Conditioner {
+    pub fn new() -> Self {
+        Conditioner { settle: SETTLE_SAMPLES, previous_input: 0.0, previous_output: 0.0, pending: Vec::new(), partial: Vec::new() }
+    }
+
+    pub fn push(&mut self, interleaved: &[u8], gain_db: i32) -> Vec<Vec<u8>> {
+        let factor = 10f32.powf(gain_db as f32 / 20.0);
+        let frame_bytes = CAPTURE_CHANNELS * 2;
+        self.partial.extend_from_slice(interleaved);
+        let whole = self.partial.len() / frame_bytes * frame_bytes;
+        let frames: Vec<u8> = self.partial.drain(..whole).collect();
+        for frame in frames.chunks_exact(frame_bytes) {
+            let offset = MICROPHONE_CHANNEL * 2;
+            let input = i16::from_le_bytes([frame[offset], frame[offset + 1]]) as f32;
+            let output = input - self.previous_input + DC_POLE * self.previous_output;
+            self.previous_input = input;
+            self.previous_output = output;
+            if self.settle > 0 {
+                self.settle -= 1;
+                continue;
+            }
+            let sample = (output * factor).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            self.pending.extend_from_slice(&sample.to_le_bytes());
+        }
+        let mut chunks = Vec::new();
+        while self.pending.len() >= CHUNK_SAMPLES * 2 {
+            chunks.push(self.pending.drain(..CHUNK_SAMPLES * 2).collect());
+        }
+        chunks
+    }
+}
+
+pub struct Capture {
+    child: Child,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Capture {
+    pub fn open(gain: impl Fn() -> i32 + Send + 'static, deliver: impl Fn(Vec<u8>) -> bool + Send + 'static) -> io::Result<Self> {
+        let mut child = Command::new("arecord")
+            .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", &CAPTURE_CHANNELS.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let mut stdout = child.stdout.take().ok_or_else(|| io::Error::other("arecord has no output"))?;
+        let reader = thread::spawn(move || {
+            let mut conditioner = Conditioner::new();
+            let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * 2];
+            loop {
+                match stdout.read(&mut buffer) {
+                    Ok(0) | Err(_) => return,
+                    Ok(length) => {
+                        for chunk in conditioner.push(&buffer[..length], gain()) {
+                            if !deliver(chunk) {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Capture { child, reader: Some(reader) })
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+pub struct Playback {
+    samples: Option<Sender<Vec<u8>>>,
+    writer: Option<JoinHandle<()>>,
+    child: std::sync::Arc<std::sync::Mutex<Option<Child>>>,
+}
+
+impl Playback {
+    pub fn start(finished: impl FnOnce() + Send + 'static) -> io::Result<Self> {
+        let mut child = Command::new("aplay")
+            .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let stdin = child.stdin.take().ok_or_else(|| io::Error::other("aplay has no input"))?;
+        let child = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+        let (samples, received) = mpsc::channel();
+        let waiting = child.clone();
+        let writer = thread::spawn(move || {
+            write_all(stdin, received);
+            let child = waiting.lock().unwrap().take();
+            if let Some(mut child) = child {
+                let _ = child.wait();
+            }
+            finished();
+        });
+        Ok(Playback { samples: Some(samples), writer: Some(writer), child })
+    }
+
+    pub fn write(&self, data: Vec<u8>) {
+        if let Some(samples) = &self.samples {
+            let _ = samples.send(data);
+        }
+    }
+
+    pub fn finish(&mut self) {
+        self.samples = None;
+    }
+}
+
+fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>) {
+    for data in received {
+        if stdin.write_all(&data).is_err() {
+            return;
+        }
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        let finished = self.samples.is_none();
+        self.samples = None;
+        if !finished {
+            if let Some(child) = self.child.lock().unwrap().as_mut() {
+                let _ = child.kill();
+            }
+        }
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+pub fn chime() -> Vec<u8> {
+    let mut samples = Vec::new();
+    for _ in 0..3 {
+        for (frequency, milliseconds) in [(880.0f32, 140u32), (660.0, 140), (0.0, 80), (880.0, 220), (0.0, 450)] {
+            let count = (SAMPLE_RATE * milliseconds / 1000) as usize;
+            let fade = (SAMPLE_RATE / 200) as usize;
+            for index in 0..count {
+                let envelope = (index.min(count - index) as f32 / fade as f32).min(1.0);
+                let phase = 2.0 * std::f32::consts::PI * frequency * index as f32 / SAMPLE_RATE as f32;
+                let value = if frequency == 0.0 { 0.0 } else { phase.sin() * envelope * 0.25 * i16::MAX as f32 };
+                samples.extend_from_slice(&(value as i16).to_le_bytes());
+            }
+        }
+    }
+    samples
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stereo(frames: &[(i16, i16)]) -> Vec<u8> {
+        frames.iter().flat_map(|(left, right)| [left.to_le_bytes(), right.to_le_bytes()].concat()).collect()
+    }
+
+    fn mono(chunk: &[u8]) -> Vec<i16> {
+        chunk.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect()
+    }
+
+    #[test]
+    fn drops_the_settling_half_second_and_delivers_512_sample_chunks() {
+        let mut conditioner = Conditioner::new();
+        let second = stereo(&vec![(0, 0); SAMPLE_RATE as usize]);
+        let chunks = conditioner.push(&second, 0);
+        assert_eq!(chunks.len(), (SAMPLE_RATE as usize - SETTLE_SAMPLES) / CHUNK_SAMPLES);
+        assert!(chunks.iter().all(|chunk| chunk.len() == CHUNK_SAMPLES * 2));
+    }
+
+    #[test]
+    fn keeps_partial_frames_between_reads() {
+        let mut conditioner = Conditioner::new();
+        let data = stereo(&vec![(0, 0); SETTLE_SAMPLES + CHUNK_SAMPLES]);
+        let (first, second) = data.split_at(3);
+        assert!(conditioner.push(first, 0).is_empty());
+        assert_eq!(conditioner.push(second, 0).len(), 1);
+    }
+
+    #[test]
+    fn removes_the_microphone_offset_and_ignores_the_other_channel() {
+        let mut conditioner = Conditioner::new();
+        let data = stereo(&vec![(2075, 9000); SAMPLE_RATE as usize * 2]);
+        let chunks = conditioner.push(&data, 0);
+        let last = mono(chunks.last().unwrap());
+        assert!(last.iter().all(|sample| sample.abs() <= 1), "{:?}", &last[..8]);
+    }
+
+    #[test]
+    fn applies_the_gain_and_clips() {
+        let tone: Vec<(i16, i16)> = (0..SAMPLE_RATE as usize * 2)
+            .map(|index| (((index as f32 * 2.0 * std::f32::consts::PI * 1000.0 / SAMPLE_RATE as f32).sin() * 1000.0) as i16, 0))
+            .collect();
+        let peak = |gain| {
+            let mut conditioner = Conditioner::new();
+            let chunks = conditioner.push(&stereo(&tone), gain);
+            mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max().unwrap()
+        };
+        let plain = peak(0) as f32;
+        let louder = peak(20) as f32;
+        assert!((louder / plain - 10.0).abs() < 0.2, "{plain} {louder}");
+        let loud: Vec<(i16, i16)> = tone.iter().map(|(sample, other)| (sample.saturating_mul(30), *other)).collect();
+        let mut conditioner = Conditioner::new();
+        let chunks = conditioner.push(&stereo(&loud), 30);
+        assert_eq!(mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max(), Some(32768));
+    }
+
+    #[test]
+    fn the_chime_is_short_and_not_clipped() {
+        let chime = chime();
+        let seconds = chime.len() as f32 / 2.0 / SAMPLE_RATE as f32;
+        assert!((2.5..4.0).contains(&seconds), "{seconds}");
+        assert!(mono(&chime).into_iter().all(|sample| sample.unsigned_abs() < 9000));
+    }
+}

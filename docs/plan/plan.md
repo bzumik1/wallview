@@ -494,8 +494,8 @@ Study and step-by-step plan: [voice-assistant.md](../voice-assistant.md).
 
 - [x] Audio from the kernel: RK809 codec, analog microphone, speaker (mainline, 2026-11-25)
 - [ ] Acoustic microphone check (speech at 1 m and 3 m, gain)
-- [ ] Voice satellite in `wallview-agent` over the ESPHome API (same protocol as [linux-voice-assistant](https://github.com/OHF-Voice/linux-voice-assistant), but no second device and no Python), wake word in HA first
-- [ ] Timers, announcements; visual feedback: the display turns on and shows it is listening
+- [x] Voice satellite in `wallview-agent` over the ESPHome API (same protocol as [linux-voice-assistant](https://github.com/OHF-Voice/linux-voice-assistant), but no second device and no Python), wake word in HA first
+- [ ] Timers (done), announcements; visual feedback: the display turns on (done) and shows it is listening
 - [ ] Wake word on the panel (microWakeWord through TensorFlow Lite)
 - [ ] Echo and noise cancellation (`webrtc-audio-processing`) for barge-in
 

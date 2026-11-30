@@ -1,6 +1,6 @@
 # Voice assistant (Home Assistant Assist)
 
-Study of 2026-11-29: can the panel be a voice satellite of Home Assistant Assist, and how. Short answer: yes. The audio hardware already works on mainline (see [test log, 2026-11-25](test-log.md)), and the agent already speaks the ESPHome native API, which is how Home Assistant talks to its own voice satellites. What is missing is the voice part of the agent and an acoustic check of the microphone.
+Study of 2026-11-29: can the panel be a voice satellite of Home Assistant Assist, and how. Short answer: yes. The audio hardware already works on mainline (see [test log, 2026-11-25](test-log.md)), and the agent already speaks the ESPHome native API, which is how Home Assistant talks to its own voice satellites. The voice part of the agent is implemented (below); what is still missing is a test on the panel, starting with an acoustic check of the microphone.
 
 ## Hardware
 
@@ -49,25 +49,60 @@ Speech-to-text, intents and text-to-speech run in Home Assistant (locally with W
 
 **Recommendation: A.** The agent already has the API server, encryption, mDNS and entity handling, so the voice satellite is one more module (`agent/src/voice/`), not a new stack. linux-voice-assistant remains the reference implementation of the same protocol: we follow its message flow and feature flags, and it can be run once by hand from `/tmp` on the panel to compare (it would appear as a second device for that test only).
 
-## Design of option A
+## Implementation (agent 0.5.0)
 
-- **Audio I/O:** ALSA directly from the agent (`hw:0`), 16 kHz, 16-bit; capture stereo and keep channel 0 (the codec delivers two channels; check whether MICL lands on 0 or 1 in the acoustic test). No PulseAudio or PipeWire: the agent is the only audio user. If the kiosk ever plays sound, an ALSA `dmix`/`dsnoop` configuration goes into `/etc/asound.conf`.
-- **Pipeline:** feature flags voice assistant + speaker + API audio (+ timers + announce in step 3). Audio goes over the existing encrypted API connection, so no extra ports.
-- **Half duplex first:** while TTS plays, capture is ignored. Without echo cancellation the speaker would trigger the wake word and VAD. Barge-in needs AEC (step 4).
-- **Playback:** TTS audio arrives as PCM over the API (speaker feature); announcements arrive as a media URL, which HA can serve as WAV or FLAC when the device declares those formats (`MediaPlayerSupportedFormat`), so the panel needs no MP3 decoder.
-- **Display:** on a wake word or a run start the agent wakes the backlight (same path as the Display light) and the dashboard can show the satellite's state (`listening`, `processing`, `responding`) from the `assist_satellite` entity, without injecting anything into the page.
-- **Mute:** a "Microphone" switch in HA stops capture entirely; the capture device is closed, not just ignored.
-- **Privacy:** audio leaves the panel only to the paired Home Assistant over the encrypted API, and only during a run or, in step 2, while the wake word runs in HA.
+Option A is implemented in `agent/src/voice/` (steps 2 and the timer part of step 3 of the plan below). It has been tested against a simulated Home Assistant (`tools/voice/`), not yet on the panel.
+
+### In Home Assistant
+
+| Entity | Type | What it does |
+|---|---|---|
+| Voice assistant | select, config | `/data/wallview/voice`: **Off** (default), **Wake word in Home Assistant**, **Button only** |
+| Microphone gain | number, dB, config, only when on | digital gain 0–30 dB on the microphone signal (default 0 until the acoustic test says better) |
+| Listen | button, only when on | starts a run at speech-to-text without a wake word, also in wake word mode |
+| Assist satellite, Assist in progress, pipeline and "Finished speaking detection" selects | created by the ESPHome integration | from the feature flags |
+
+- Switching between Off and on changes the device's feature flags, so the agent closes the API connection and Home Assistant reconnects at once, reads the new flags and adds or removes the satellite (the same way as the Bluetooth proxy switch). Switching between the two on modes needs no reconnect.
+- Home Assistant creates the pipeline and "Finished speaking detection" selects only when it first sets up the device's select platform. If the device was added while Voice assistant was Off, reload the ESPHome device once (Settings, Devices, the panel, Reload) after switching it on; until then the satellite uses the preferred pipeline.
+- **Wake word in Home Assistant** needs a wake word engine in the chosen pipeline (openWakeWord add-on or another Wyoming wake word service); the wake word is set in the pipeline, not on the panel. Without one every run fails with a pipeline error and the panel retries after 2, 4, 8 … up to 60 s; the **Listen** button still works.
+- **Button only** keeps the microphone closed except during a run. The button can be put on a dashboard or called from an automation (`button.press`).
+- Timers set by voice ("set a timer for 5 minutes") ring on the panel: the display turns on and a chime plays three times.
+
+### Feature flags and message flow
+
+The panel announces `VOICE_ASSISTANT | SPEAKER | API_AUDIO | TIMERS` (15) in `DeviceInfoResponse.voice_assistant_feature_flags` (API 1.10, as the agent reports; from 1.15 Home Assistant would read `DeviceCapabilitiesResponse`). One run:
+
+1. The panel sends `VoiceAssistantRequest` with `start` and, in wake word mode, `USE_WAKE_WORD`; Home Assistant answers `VoiceAssistantResponse` (port 0: audio over the API). An error answer or no answer within 5 s counts as a failed start.
+2. The panel streams `VoiceAssistantAudio`: 512 samples (32 ms, 1024 bytes) of 16 kHz 16-bit mono per message over the existing encrypted connection, 32 KB/s.
+3. `WAKE_WORD_END` turns the display on; `STT_VAD_END` or `STT_END` (or 30 s of speech) stops the stream with an audio message with `end` set. Speech end detection runs in Home Assistant.
+4. The answer comes as `TTS_STREAM_START`, raw PCM in `VoiceAssistantAudio` (Home Assistant asks the TTS engine for 16 kHz mono WAV because of the speaker flag and paces it at 0.9 × real time) and `TTS_STREAM_END`; the panel plays it through `aplay`.
+5. After `RUN_END` and the end of playback the next wake word run starts 200 ms later. If `INTENT_END` said `continue_conversation`, the next run starts at speech-to-text with the same `conversation_id` instead, in both modes.
+6. A run whose result does not come within 60 s after the stream ended is aborted (`VoiceAssistantRequest` without `start`).
+
+`VoiceAssistantConfigurationRequest` is answered with no wake words (they run in Home Assistant), and an `VoiceAssistantAnnounceRequest` (not announced, so not expected) is answered at once with `success: false` so Home Assistant does not wait five minutes. `aioesphomeapi` 46.31 sends `SubscribeVoiceAssistantRequest.flags` = 4 for API audio, while `api.proto` defines `VOICE_ASSISTANT_SUBSCRIBE_API_AUDIO` = 1; the agent therefore ignores the flags and always uses API audio, which is what Home Assistant chooses for a device with the `API_AUDIO` feature.
+
+### Audio on the panel
+
+- Capture: `arecord -D plughw:0,0`, 16 kHz, 2 channels, channel 0 kept (the microphone in the 2026-11-25 test). The first 0.5 s after opening are dropped (ADC settling), a one-pole high-pass at about 13 Hz removes the DC offset (about 2075 counts), then the gain is applied with clipping.
+- In wake word mode the microphone stays open as long as the satellite is on, so a run starts without settling; in button mode it is opened per run. While the answer plays nothing is sent (half duplex: no echo cancellation yet, step 5).
+- Playback: `aplay -D plughw:0,0`, 16 kHz mono; the codec output stays as `S20wallview-devices` sets it (SPK, `Master` 220).
+- The agent is the only audio user, so no sound server and no `asound.conf`. `alsa-utils` (`aplay`, `arecord`) is already in the rootfs.
+- `VoiceAssistantAudioSettings` is sent with no noise suppression, no auto gain and multiplier 1. Home Assistant 2026.2 does not use these values; its pipeline applies its own audio processing.
+- Privacy: audio goes only to the paired Home Assistant over the encrypted API; in wake word mode it goes there continuously while the satellite is on, which ends with step 4.
+
+### Testing without a panel
+
+`tools/voice/run-simulation.sh [agent binary]` starts the agent on a Linux machine with fake `arecord` (a 440 Hz tone with the panel's DC offset) and `aplay` (writes to a file) and runs `simulate-home-assistant.py`, an `aioesphomeapi` client that plays Home Assistant's side: feature flags and entities, a wake word run with VAD end, a streamed answer, the next run only after playback, the Listen button, an error, a finished timer, the configuration request, the gain and switching off (reconnect, flags 0, microphone closed). It needs `aioesphomeapi` 46.31 and writes `/data/wallview/voice`, so run it as root in a VM or container. Last run: all checks passed (2026-11-30).
 
 ## Plan
 
 1. **Acoustic microphone check (panel, under the lock, Jakub speaks):** record 10 s with `arecord -D hw:0 -r 16000 -c 2 -f S16_LE` while speaking at 1 m and 3 m and in silence; compute RMS and SNR per channel; sweep `Mic Capture Gain`. Then a tone with `Playback Mux` = HP (speaker off) to tell the internal loopback from the acoustic path. Nothing is installed; way back: `S20wallview-devices` restores the mixer. Result goes into the test log.
-2. **Push-to-talk and wake word in HA:** agent module with the messages above, feature flags voice assistant + speaker + API audio. Wake word stage in Home Assistant (openWakeWord add-on), so the panel streams 32 KB/s to HA while idle; good enough to judge recognition quality. A "Start listening" button entity for tests without a wake word.
-3. **Timers, announcements, display feedback:** timer events with a chime and backlight on, `announce` / `start_conversation`, WAV/FLAC playback from a URL.
+2. **Done (not yet on the panel):** voice in the agent, wake word in Home Assistant, Listen button, Voice assistant select.
+3. **Timers: done. Announcements:** `announce` / `start_conversation` need playback of a media URL; Home Assistant converts to WAV or FLAC when the device has a media player that declares those formats, so this comes with a media player entity.
 4. **Wake word on the panel:** microWakeWord models (streaming TFLite, the ones HA's voice devices use, e.g. "Okay Nabu", "Hey Jarvis") through TensorFlow Lite (Buildroot `tensorflow-lite`) linked into the agent, offered through `VoiceAssistantConfigurationResponse`; measure its CPU next to the dashboard. Then no audio leaves the panel until the wake word.
-5. **Echo cancellation and noise suppression:** `webrtc-audio-processing` (in Buildroot) with the agent's own playback as the far-end reference, for barge-in and wake word during playback; tune gain and noise suppression with the `VoiceAssistantAudioSettings` HA sends.
+5. **Echo cancellation and noise suppression:** `webrtc-audio-processing` (in Buildroot) with the agent's own playback as the far-end reference, for barge-in and wake word during playback.
 
-Steps 2–5 touch only the agent and the rootfs (no kernel, firmware or boot change), so a bad build is undone by reinstalling the previous slot image.
+Steps 2–5 touch only the agent and the rootfs (no kernel, firmware or boot change), so a bad build is undone by reinstalling the previous slot image, and switching Voice assistant to Off closes the microphone and removes the satellite.
 
 ## Open questions
 

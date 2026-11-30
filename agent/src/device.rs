@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::bluetooth::Bluetooth;
 use crate::presence::Presence;
 use crate::radio::Radio;
+use crate::voice::Voice;
 
 const BACKLIGHT: &str = "/sys/class/backlight/backlight";
 const URL_FILE: &str = "/data/wallview/url";
@@ -27,6 +28,7 @@ pub struct Device {
     pub radio: Radio,
     pub bluetooth: Bluetooth,
     pub presence: Presence,
+    pub voice: Voice,
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -59,6 +61,7 @@ impl Device {
             radio: Radio::load(),
             bluetooth: Bluetooth::load(),
             presence: Presence::load(),
+            voice: Voice::load(),
         }
     }
 
