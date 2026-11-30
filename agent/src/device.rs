@@ -186,6 +186,14 @@ impl Device {
         Some(read_number("/sys/class/thermal/thermal_zone0/temp")? / 1000.0)
     }
 
+    pub fn cpu_frequency(&self) -> Option<f64> {
+        Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")? / 1000.0)
+    }
+
+    pub fn cpu_frequency_limit(&self) -> Option<f64> {
+        Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")? / 1000.0)
+    }
+
     pub fn url(&self) -> String {
         read(URL_FILE).filter(|url| !url.is_empty()).unwrap_or_else(|| DEFAULT_URL.to_string())
     }

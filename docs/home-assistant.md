@@ -28,6 +28,8 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Illuminance | sensor, lx | light sensor (`stk3310`, raw × scale) |
 | Proximity | sensor, diagnostic | raw proximity value |
 | CPU temperature | sensor, °C, diagnostic | `thermal_zone0` |
+| CPU frequency, CPU frequency limit | sensors, MHz, diagnostic | `scaling_cur_freq`, `scaling_max_freq` of the CPU (the limit drops when the thermal governor throttles) |
+| Temperature sensor | binary sensor (problem), diagnostic | on when the temperature cannot be read (stuck ADC, see [Thermal protection](wallview-os.md#thermal-protection)) |
 | Free memory | sensor, MB, diagnostic | `MemAvailable` |
 | Uptime | sensor, s, diagnostic | `/proc/uptime` |
 | Wi-Fi signal | sensor, dBm, diagnostic | `iw dev wlan0 link` |
