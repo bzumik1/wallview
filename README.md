@@ -19,7 +19,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | Wi-Fi RTL8723DS | `rtw88_8723ds` | works |
 | Bluetooth RTL8723DS | `hci_uart` H5 + `btrtl` | works (vendor firmware) |
 | Light/proximity sensor | `stk3310` | works |
-| Speaker, microphone (RK809 codec) | `rk817` codec | works |
+| Speaker, microphone (RK809 codec) | `rk817` codec | works (playback and capture; microphone not yet tested with speech) |
 | Zigbee/Thread module EFR32MG21 | UART5 | Zigbee coordinator over the network (EZSP bridge in the agent); Thread planned |
 | Hardware watchdog | `dw_wdt` | works |
 
@@ -28,9 +28,10 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | 0 · Preparation | done |
 | 1 · Bootloader and kernel | nearly done; vendor U-Boot kept, own bootloader later |
 | 2 · System and kiosk | in progress: Buildroot root file system with WPE WebKit/Cog building, boot flow, start screen |
-| 3 · Home Assistant integration | in progress: `wallview-agent` speaks the ESPHome native API (mDNS, Noise, key provisioning, 15 entities), tested with aioesphomeapi |
+| 3 · Home Assistant integration | in progress: `wallview-agent` speaks the ESPHome native API (mDNS, Noise, key provisioning, 24 entities), tested with aioesphomeapi |
 | 4 · User experience | started: boot logo, start/offline screen |
-| 5–9 | not started |
+| 5–7, 9 | not started (7: Zigbee coordinator already works, see the table above) |
+| 8 · Voice assistant | in progress: Assist satellite in `wallview-agent` (wake word in Home Assistant, Listen button, timers), not yet tested on the panel; [docs/voice-assistant.md](docs/voice-assistant.md), #28 |
 
 ## Documentation
 
@@ -43,6 +44,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 - [WallView OS](docs/wallview-os.md): eMMC layout, boot flow, root file system, data partition, kiosk
 - [Home Assistant integration](docs/home-assistant.md): MQTT agent, entities, configuration
 - [Display refresh rate](docs/display-refresh.md): limits of the display chain, whether 75 or 90 Hz is possible and how to try it
+- [Voice assistant](docs/voice-assistant.md): audio hardware, Home Assistant Assist satellite design and plan
 - [Development environment](docs/dev-environment.md): macOS test station, Lima build VM, tools
 - [Design](docs/design/README.md): WallView OS design kit, logo, colour tokens, typography
 

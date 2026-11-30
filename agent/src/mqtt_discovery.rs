@@ -76,7 +76,33 @@ pub fn configs(device: &Device, topics: &Topics) -> Vec<(String, Value)> {
         sensor(
             "cpu_temperature",
             "CPU temperature",
-            json!({"device_class": "temperature", "unit_of_measurement": "°C", "entity_category": "diagnostic"}),
+            json!({
+                "device_class": "temperature",
+                "unit_of_measurement": "°C",
+                "entity_category": "diagnostic",
+                "value_template": "{{ value_json.cpu_temperature | default(none) }}",
+            }),
+        ),
+        sensor(
+            "cpu_frequency",
+            "CPU frequency",
+            json!({"device_class": "frequency", "unit_of_measurement": "MHz", "entity_category": "diagnostic"}),
+        ),
+        sensor(
+            "cpu_frequency_limit",
+            "CPU frequency limit",
+            json!({"device_class": "frequency", "unit_of_measurement": "MHz", "entity_category": "diagnostic"}),
+        ),
+        entity(
+            "binary_sensor",
+            "temperature_sensor",
+            json!({
+                "name": "Temperature sensor",
+                "device_class": "problem",
+                "state_topic": topics.sensors_state,
+                "value_template": "{{ 'ON' if value_json.temperature_sensor else 'OFF' }}",
+                "entity_category": "diagnostic",
+            }),
         ),
         entity(
             "button",

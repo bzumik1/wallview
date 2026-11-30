@@ -134,6 +134,7 @@
 		opp-hz = /bits/ 64 <1416000000>;
 		opp-microvolt = <1350000 1350000 1350000>;
 		clock-latency-ns = <40000>;
+		turbo-mode;
 	};
 };
 
@@ -347,6 +348,26 @@
 	status = "okay";
 };
 
+&gpu_crit {
+	temperature = <105000>;
+};
+
+&gpu_target {
+	temperature = <80000>;
+};
+
+&gpu_thermal {
+	sustainable-power = <500>;
+	critical-action = "reboot";
+
+	cooling-maps {
+		map1 {
+			trip = <&gpu_target>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
 &i2c1 {
 	status = "okay";
 
@@ -436,7 +457,22 @@
 	status = "okay";
 };
 
+&soc_crit {
+	temperature = <105000>;
+};
+
+&soc_thermal {
+	polling-delay-passive = <100>;
+	sustainable-power = <500>;
+	critical-action = "reboot";
+};
+
+&target {
+	temperature = <80000>;
+};
+
 &tsadc {
+	rockchip,hw-tshut-temp = <115000>;
 	status = "okay";
 };
 

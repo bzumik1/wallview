@@ -1,5 +1,6 @@
 mod api;
 mod bluetooth;
+mod brightness;
 mod config;
 mod device;
 mod discovery;
@@ -10,6 +11,7 @@ mod mqtt;
 mod mqtt_discovery;
 mod presence;
 mod radio;
+mod voice;
 mod wifi;
 
 use std::path::Path;
@@ -37,6 +39,7 @@ fn start_improv_when_needed(device: Device) {
 
 fn main() {
     let device = Device::detect();
+    device.voice.apply_volume();
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
@@ -50,6 +53,8 @@ fn main() {
 
     let bluetooth = device.bluetooth.clone();
     thread::spawn(move || bluetooth::run(bluetooth));
+    let brightness_device = device.clone();
+    thread::spawn(move || brightness::run(brightness_device));
     let presence_device = device.clone();
     thread::spawn(move || presence::run(presence_device));
     start_improv_when_needed(device.clone());

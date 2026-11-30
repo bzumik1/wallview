@@ -16,6 +16,13 @@ const BASELINE_FOLLOW: f64 = 0.01;
 pub const HOLD: Duration = Duration::from_secs(1);
 pub const STUCK: Duration = Duration::from_secs(600);
 const FAILURES_BEFORE_RESET: u32 = 10;
+const PROXIMITY_SCALE: &str = "0.1";
+pub const INTEGRATION_TIMES: [&str; 7] = ["0.011840", "0.005920", "0.002960", "0.001480", "0.000741", "0.000370", "0.000185"];
+pub const BASELINE_CEILING: f64 = 1600.0;
+const NOISE_MARGIN: f64 = 2.0;
+const SETTLE: Duration = Duration::from_millis(400);
+const CALIBRATION_SAMPLES: usize = 10;
+const MINIMUM_CALIBRATION_SAMPLES: usize = 5;
 pub const MINIMUM_SENSITIVITY: u32 = 1;
 pub const MAXIMUM_SENSITIVITY: u32 = 100;
 pub const DEFAULT_SENSITIVITY: u32 = 50;
@@ -24,6 +31,69 @@ pub fn rise_for(sensitivity: u32) -> f64 {
     let sensitivity = sensitivity.clamp(MINIMUM_SENSITIVITY, MAXIMUM_SENSITIVITY);
     let fraction = (MAXIMUM_SENSITIVITY - sensitivity) as f64 / (MAXIMUM_SENSITIVITY - MINIMUM_SENSITIVITY) as f64;
     MOST_SENSITIVE_RISE * (LEAST_SENSITIVE_RISE / MOST_SENSITIVE_RISE).powf(fraction)
+}
+
+pub fn rise_with_noise(sensitivity: u32, noise: f64) -> f64 {
+    rise_for(sensitivity) + NOISE_MARGIN * noise.clamp(0.0, rise_for(DEFAULT_SENSITIVITY))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Calibration {
+    pub integration_time: &'static str,
+    pub baseline: f64,
+    pub noise: f64,
+}
+
+pub fn calibrate(mut measure: impl FnMut(&'static str) -> Option<Vec<f64>>) -> Option<Calibration> {
+    let mut fallback = None;
+    for integration_time in INTEGRATION_TIMES {
+        let Some(samples) = measure(integration_time).filter(|samples| samples.len() >= MINIMUM_CALIBRATION_SAMPLES) else {
+            continue;
+        };
+        let highest = samples.iter().cloned().fold(f64::MIN, f64::max);
+        let lowest = samples.iter().cloned().fold(f64::MAX, f64::min);
+        let calibration = Calibration { integration_time, baseline: highest, noise: highest - lowest };
+        if highest <= BASELINE_CEILING {
+            return Some(calibration);
+        }
+        fallback = Some(calibration);
+    }
+    fallback
+}
+
+fn calibrate_sensor(device: &Device) -> f64 {
+    if !device.set_light_sensor("in_proximity_scale", PROXIMITY_SCALE) {
+        eprintln!("wallview-agent: presence: cannot set the proximity gain, keeping the driver's settings");
+        return 0.0;
+    }
+    let calibration = calibrate(|integration_time| {
+        if !device.set_light_sensor("in_proximity_integration_time", integration_time) {
+            return None;
+        }
+        thread::sleep(SETTLE);
+        let mut samples = Vec::with_capacity(CALIBRATION_SAMPLES);
+        for _ in 0..CALIBRATION_SAMPLES {
+            if let Some(raw) = device.proximity() {
+                samples.push(raw);
+            }
+            thread::sleep(TICK);
+        }
+        Some(samples)
+    });
+    match calibration {
+        Some(calibration) => {
+            device.set_light_sensor("in_proximity_integration_time", calibration.integration_time);
+            eprintln!(
+                "wallview-agent: presence: proximity gain scale {PROXIMITY_SCALE}, integration time {} s, baseline {}, noise {}",
+                calibration.integration_time, calibration.baseline, calibration.noise
+            );
+            calibration.noise
+        }
+        None => {
+            eprintln!("wallview-agent: presence: proximity calibration failed, keeping the driver's integration time");
+            0.0
+        }
+    }
 }
 
 fn parse_sensitivity(text: &str) -> u32 {
@@ -133,13 +203,14 @@ impl Presence {
 
 pub fn run(device: Device) {
     let presence = device.presence.clone();
+    let noise = calibrate_sensor(&device);
     let mut detector = Detector::default();
     let mut failures = 0;
     loop {
         match device.proximity() {
             Some(raw) => {
                 failures = 0;
-                presence.set_near(Some(detector.update(raw, rise_for(presence.sensitivity()), Instant::now())));
+                presence.set_near(Some(detector.update(raw, rise_with_noise(presence.sensitivity(), noise), Instant::now())));
             }
             None if failures + 1 >= FAILURES_BEFORE_RESET => {
                 failures = FAILURES_BEFORE_RESET;
@@ -168,6 +239,43 @@ mod tests {
         assert!(rise_for(60) < rise_for(40));
         assert_eq!(rise_for(0), rise_for(MINIMUM_SENSITIVITY));
         assert_eq!(rise_for(500), rise_for(MAXIMUM_SENSITIVITY));
+    }
+
+    #[test]
+    fn calibration_takes_the_longest_time_whose_baseline_stays_below_the_ceiling() {
+        let mut tried = Vec::new();
+        let calibration = calibrate(|time| {
+            tried.push(time);
+            let baseline = match time {
+                "0.011840" => 6000.0,
+                "0.005920" => 3000.0,
+                _ => 1500.0,
+            };
+            Some(vec![baseline, baseline + 4.0, baseline + 1.0, baseline, baseline + 2.0])
+        });
+        assert_eq!(calibration, Some(Calibration { integration_time: "0.002960", baseline: 1504.0, noise: 4.0 }));
+        assert_eq!(tried, ["0.011840", "0.005920", "0.002960"]);
+    }
+
+    #[test]
+    fn calibration_falls_back_to_the_shortest_time_that_answered() {
+        let calibration = calibrate(|time| if time == "0.000185" { None } else { Some(vec![60000.0; MINIMUM_CALIBRATION_SAMPLES]) });
+        assert_eq!(calibration.map(|calibration| calibration.integration_time), Some("0.000370"));
+    }
+
+    #[test]
+    fn calibration_without_readings_gives_up() {
+        assert_eq!(calibrate(|_| Some(Vec::new())), None);
+        assert_eq!(calibrate(|_| Some(vec![3.0; MINIMUM_CALIBRATION_SAMPLES - 1])), None);
+        assert_eq!(calibrate(|_| None), None);
+    }
+
+    #[test]
+    fn noise_raises_the_rise() {
+        assert_eq!(rise_with_noise(DEFAULT_SENSITIVITY, 0.0), rise_for(DEFAULT_SENSITIVITY));
+        assert_eq!(rise_with_noise(DEFAULT_SENSITIVITY, 10.0), rise_for(DEFAULT_SENSITIVITY) + 20.0);
+        assert_eq!(rise_with_noise(DEFAULT_SENSITIVITY, -5.0), rise_for(DEFAULT_SENSITIVITY));
+        assert_eq!(rise_with_noise(DEFAULT_SENSITIVITY, 5000.0), 3.0 * rise_for(DEFAULT_SENSITIVITY));
     }
 
     #[test]
