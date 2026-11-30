@@ -1,0 +1,136 @@
+0166a-15: no finger 83.7 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+0166a-15 finger: no finger 82.5 fps (22 s) | resting 46.3 fps (19 s) | moving 45.8 fps (18 s) | single unpressed reads 0 | INT period p50 19.36 ms
+0166a-10: no finger 82.5 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+0166a-10 finger: no finger 80.0 fps (19 s) | resting 45.1 fps (20 s) | moving 40.9 fps (20 s) | single unpressed reads 0 | INT period p50 20.89 ms
+0166a-30: no finger 82.5 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+0166a-30 finger: no finger 82.5 fps (18 s) | resting 45.6 fps (20 s) | moving 47.5 fps (21 s) | single unpressed reads 0 | INT period p50 19.39 ms
+0169c-0: no finger 82.5 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+0169c-0 finger: no finger 82.5 fps (19 s) | resting 50.2 fps (13 s) | moving 50.0 fps (27 s) | single unpressed reads 1 | INT period p50 18.49 ms
+0169c-1: no finger 82.5 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+0169c-1 finger: no finger 82.5 fps (18 s) | resting 53.7 fps (21 s) | moving 50.6 fps (20 s) | single unpressed reads 0 | INT period p50 17.87 ms
+01605-127: no finger 82.5 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+01605-127 finger: no finger 82.5 fps (18 s) | resting 110.0 fps (1 s) | moving 88.9 fps (40 s) | single unpressed reads 0 | INT period p50 9.71 ms
+016b8-320-u16: no finger 28.7 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+016b8-320-u16 finger: no finger 25.6 fps (36 s) | resting 8.9 fps (14 s) | moving 10.0 fps (9 s) | single unpressed reads 0 | INT period p50 103.91 ms
+016b8-360-u16: no finger 36.3 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+016b8-360-u16 finger: no finger 28.1 fps (18 s) | resting 15.0 fps (22 s) | moving 15.0 fps (19 s) | single unpressed reads 0 | INT period p50 61.57 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 83.7 fps (18 s) | resting 43.8 fps (21 s) | moving 51.2 fps (20 s) | single unpressed reads 1 | INT period p50 19.39 ms
+01605-16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-16 finger: no finger 80.0 fps (18 s) | resting 38.1 fps (20 s) | moving 41.2 fps (21 s) | rest spread p50 3.0 | step p95 4 | jumps>40 1 | single unpressed reads 0 | INT period p50 22.41 ms
+01605-20: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-20 finger: no finger 81.3 fps (18 s) | resting 36.7 fps (21 s) | moving 43.8 fps (20 s) | rest spread p50 4 | step p95 4 | jumps>40 0 | single unpressed reads 0 | INT period p50 21.78 ms
+01605-24: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-24 finger: no finger 82.5 fps (18 s) | resting 38.3 fps (19 s) | moving 47.1 fps (22 s) | rest spread p50 5.0 | step p95 4 | jumps>40 1 | single unpressed reads 0 | INT period p50 20.87 ms
+01605-32: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-32 finger: no finger 82.5 fps (18 s) | resting 50.6 fps (10 s) | moving 55.0 fps (31 s) | rest spread p50 5.0 | step p95 4 | jumps>40 0 | single unpressed reads 0 | INT period p50 17.17 ms
+01605-48: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-48 finger: no finger 82.5 fps (18 s) | resting 45.7 fps (22 s) | moving 67.5 fps (19 s) | rest spread p50 4.0 | step p95 3 | jumps>40 2 | single unpressed reads 0 | INT period p50 17.04 ms
+01605-48_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-48_0169c-1 finger: no finger 82.5 fps (20 s) | resting 56.3 fps (18 s) | moving 66.3 fps (21 s) | rest spread p50 4 | step p95 4 | jumps>40 2 | single unpressed reads 0 | INT period p50 15.33 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (19 s) | resting 33.8 fps (18 s) | moving 41.3 fps (22 s) | rest spread p50 5.0 | step p95 5 | jumps>40 0 | single unpressed reads 0 | INT period p50 22.50 ms
+01605-127: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-127 finger: no finger 82.5 fps (18 s) | resting 81.3 fps (1 s) | moving 75.7 fps (40 s) | rest spread p50 nan | step p95 206 | jumps>40 645 | single unpressed reads 1 | INT period p50 12.36 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-64_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-64_0169c-1 finger: no finger 82.5 fps (18 s) | resting 110.0 fps (1 s) | moving 67.0 fps (40 s) | rest spread p50 nan | step p95 3 | jumps>40 10 | single unpressed reads 0 | INT period p50 12.62 ms
+01605-48_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-48_0169c-1 finger: no finger 82.5 fps (19 s) | resting 75.0 fps (11 s) | moving 71.2 fps (29 s) | rest spread p50 6 | step p95 3 | jumps>40 17 | single unpressed reads 0 | INT period p50 13.18 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (18 s) | resting 43.8 fps (21 s) | moving 43.5 fps (20 s) | rest spread p50 2 | step p95 3 | jumps>40 1 | single unpressed reads 0 | INT period p50 20.86 ms
+01605-48_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-48_0169c-1 finger: no finger 82.5 fps (18 s) | resting 68.8 fps (3 s) | moving 70.1 fps (38 s) | rest spread p50 5.0 | step p95 3 | jumps>40 16 | single unpressed reads 0 | INT period p50 13.17 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 80.0 fps (18 s) | resting 40.0 fps (21 s) | moving 43.1 fps (20 s) | rest spread p50 3.0 | step p95 4 | jumps>40 1 | single unpressed reads 1 | INT period p50 21.73 ms
+01605-48_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-48_0169c-1 finger: no finger 82.5 fps (19 s) | resting 77.3 fps (13 s) | moving 75.2 fps (27 s) | rest spread p50 4 | step p95 3 | jumps>40 1 | single unpressed reads 1 | INT period p50 12.50 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (19 s) | resting 46.3 fps (20 s) | moving 46.9 fps (20 s) | rest spread p50 3.0 | step p95 3 | jumps>40 1 | single unpressed reads 0 | INT period p50 19.34 ms
+01605-40_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-40_0169c-1 finger: no finger 82.5 fps (19 s) | resting 60.0 fps (17 s) | moving 64.0 fps (23 s) | rest spread p50 5.0 | step p95 3 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 15.34 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (18 s) | resting 45.1 fps (16 s) | moving 48.8 fps (25 s) | rest spread p50 5.0 | step p95 3 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 19.35 ms
+01605-32_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-32_0169c-1 finger: no finger 82.5 fps (19 s) | resting 57.5 fps (19 s) | moving 55.0 fps (21 s) | rest spread p50 4 | step p95 3 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 16.95 ms
+01605-40_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-40_0169c-1 finger: no finger 81.3 fps (19 s) | resting 48.2 fps (17 s) | moving 46.3 fps (23 s) | rest spread p50 5 | step p95 4 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 19.34 ms
+01605-32_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-32_0169c-1 finger: no finger 57.2 fps (19 s) | resting 50.6 fps (20 s) | moving 41.3 fps (20 s) | rest spread p50 3.5 | step p95 4 | jumps>40 3 | snaps without lift 0 | single unpressed reads 2 | INT period p50 20.10 ms
+01605-40_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-40_0169c-1 finger: no finger 81.3 fps (19 s) | resting 48.7 fps (19 s) | moving 47.5 fps (21 s) | rest spread p50 3 | step p95 3 | jumps>40 1 | snaps without lift 0 | single unpressed reads 0 | INT period p50 19.39 ms
+01605-32_0169c-1: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01605-32_0169c-1 finger: no finger 82.5 fps (18 s) | resting 49.5 fps (20 s) | moving 47.6 fps (21 s) | rest spread p50 5.0 | step p95 3 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 19.25 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (18 s) | resting 48.9 fps (20 s) | moving 50.0 fps (21 s) | rest spread p50 3 | step p95 4 | jumps>40 1 | snaps without lift 0 | single unpressed reads 0 | INT period p50 18.69 ms
+01668-3: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01668-12: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01669-2: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+01669-8: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166b-5: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166b-15: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166c-6: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+0166c-18: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65512-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65512-u16 finger: no finger 82.5 fps (19 s) | resting 53.7 fps (20 s) | moving 56.9 fps (20 s) | rest spread p50 2.0 | step p95 3 | jumps>40 1 | snaps without lift 0 | single unpressed reads 2 | INT period p50 16.33 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 82.5 fps (19 s) | resting 63.1 fps (19 s) | moving 66.6 fps (21 s) | rest spread p50 2 | step p95 3 | jumps>40 2 | snaps without lift 0 | single unpressed reads 2 | INT period p50 14.78 ms
+016b6-65408-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65408-u16 finger: no finger 82.5 fps (18 s) | resting 56.3 fps (20 s) | moving 66.4 fps (21 s) | rest spread p50 5.0 | step p95 3 | jumps>40 1 | snaps without lift 0 | single unpressed reads 0 | INT period p50 14.82 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (19 s) | resting 47.6 fps (19 s) | moving 55.0 fps (21 s) | rest spread p50 3 | step p95 3 | jumps>40 5 | snaps without lift 0 | single unpressed reads 4 | INT period p50 17.90 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 82.5 fps (18 s) | resting 58.7 fps (21 s) | moving 62.6 fps (20 s) | rest spread p50 2 | step p95 2 | jumps>40 1 | snaps without lift 0 | single unpressed reads 3 | INT period p50 14.90 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (19 s) | resting 50.0 fps (17 s) | moving 55.0 fps (23 s) | rest spread p50 4 | step p95 2 | jumps>40 2 | snaps without lift 0 | single unpressed reads 4 | INT period p50 17.90 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 82.5 fps (18 s) | resting 55.0 fps (20 s) | moving 61.5 fps (21 s) | rest spread p50 3.0 | step p95 2 | jumps>40 1 | snaps without lift 0 | single unpressed reads 3 | INT period p50 15.59 ms
+016b2-0-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b2-0-u16 finger: no finger 82.5 fps (18 s) | resting 48.7 fps (20 s) | moving 53.7 fps (21 s) | rest spread p50 2.0 | step p95 2 | jumps>40 1 | snaps without lift 0 | single unpressed reads 1 | INT period p50 18.53 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 82.5 fps (22 s) | resting 56.3 fps (19 s) | moving 66.3 fps (48 s) | rest spread p50 2 | step p95 9 | jumps>40 10 | snaps without lift 0 | single unpressed reads 7 | INT period p50 14.84 ms
+016b6-65496-u16_01605-32: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16_01605-32 finger: no finger 82.5 fps (19 s) | resting 73.3 fps (19 s) | moving 75.0 fps (51 s) | rest spread p50 4 | step p95 5 | jumps>40 14 | snaps without lift 0 | single unpressed reads 7 | INT period p50 13.19 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 82.5 fps (19 s) | resting 55.0 fps (20 s) | moving 66.7 fps (50 s) | rest spread p50 4.0 | step p95 6 | jumps>40 1 | snaps without lift 0 | single unpressed reads 1 | INT period p50 14.71 ms
+016b6-65496-u16_01605-32: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16_01605-32 finger: no finger 82.5 fps (18 s) | resting 71.3 fps (20 s) | moving 71.9 fps (51 s) | rest spread p50 3.0 | step p95 4 | jumps>40 6 | snaps without lift 0 | single unpressed reads 3 | INT period p50 13.26 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 83.7 fps (42 s) | resting 57.5 fps (21 s) | moving 64.0 fps (26 s) | rest spread p50 3 | step p95 5 | jumps>40 1 | snaps without lift 0 | single unpressed reads 3 | INT period p50 15.50 ms
+016b6-65496-u16_01605-32: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16_01605-32 finger: no finger 82.5 fps (19 s) | resting 68.9 fps (18 s) | moving 70.7 fps (52 s) | rest spread p50 5 | step p95 5 | jumps>40 6 | snaps without lift 0 | single unpressed reads 4 | INT period p50 13.35 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 82.5 fps (19 s) | resting 62.3 fps (18 s) | moving 66.9 fps (52 s) | rest spread p50 3.0 | step p95 5 | jumps>40 1 | snaps without lift 0 | single unpressed reads 0 | INT period p50 14.69 ms
+016b6-65496-u16_01605-32: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16_01605-32 finger: no finger 82.5 fps (21 s) | resting 72.5 fps (18 s) | moving 75.6 fps (50 s) | rest spread p50 4.0 | step p95 5 | jumps>40 5 | snaps without lift 0 | single unpressed reads 5 | INT period p50 13.17 ms
+016b6-65496-u16_01605-32: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16_01605-32 finger: no finger 82.5 fps (18 s) | resting 75.1 fps (15 s) | moving 76.9 fps (56 s) | rest spread p50 6 | step p95 5 | jumps>40 2 | snaps without lift 0 | single unpressed reads 4 | INT period p50 13.10 ms
+016b6-65496-u16_01605-32: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16_01605-32 finger: no finger 82.5 fps (18 s) | resting 71.5 fps (21 s) | moving 76.3 fps (50 s) | rest spread p50 4 | step p95 5 | jumps>40 3 | snaps without lift 0 | single unpressed reads 5 | INT period p50 13.19 ms
+016b6-65496-u16: no finger 83.0 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 83.2 fps (20 s) | resting 51.3 fps (21 s) | moving 60.0 fps (63 s) | rest spread p50 5.0 | step p95 10 | jumps>40 8 | snaps without lift 0 | single unpressed reads 6 | INT period p50 15.63 ms
+try-F-noneighbour: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+try-F-noneighbour finger: no finger 83.7 fps (23 s) | resting 70.0 fps (18 s) | moving 80.0 fps (63 s) | rest spread p50 4.0 | step p95 9 | jumps>40 6 | snaps without lift 0 | single unpressed reads 8 | INT period p50 12.38 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 83.7 fps (23 s) | resting 50.6 fps (20 s) | moving 59.0 fps (61 s) | rest spread p50 4.0 | step p95 14 | jumps>40 9 | snaps without lift 0 | single unpressed reads 5 | INT period p50 16.16 ms
+try-F-noneighbour: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+try-F-noneighbour finger: no finger 83.7 fps (21 s) | resting 65.2 fps (16 s) | moving 83.3 fps (67 s) | rest spread p50 5.0 | step p95 8 | jumps>40 2 | snaps without lift 0 | single unpressed reads 2 | INT period p50 11.81 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 83.8 fps (22 s) | resting 53.3 fps (19 s) | moving 61.3 fps (63 s) | rest spread p50 4 | step p95 10 | jumps>40 3 | snaps without lift 0 | single unpressed reads 4 | INT period p50 15.51 ms
+try-F-noneighbour: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+try-F-noneighbour finger: no finger 83.8 fps (18 s) | resting 68.1 fps (21 s) | moving 75.0 fps (65 s) | rest spread p50 4 | step p95 7 | jumps>40 4 | snaps without lift 0 | single unpressed reads 3 | INT period p50 12.56 ms
+016b6-65496-u16: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+016b6-65496-u16 finger: no finger 82.5 fps (18 s) | resting 52.1 fps (21 s) | moving 61.6 fps (65 s) | rest spread p50 3 | step p95 8 | jumps>40 4 | snaps without lift 0 | single unpressed reads 4 | INT period p50 15.52 ms
+try-F-noneighbour: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+try-F-noneighbour finger: no finger 82.5 fps (34 s) | resting 67.5 fps (19 s) | moving 79.1 fps (66 s) | rest spread p50 5 | step p95 8 | jumps>40 13 | snaps without lift 0 | single unpressed reads 10 | INT period p50 12.38 ms
+snap-P: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+snap-P finger: no finger 82.5 fps (33 s) | resting 67.5 fps (18 s) | moving 82.2 fps (68 s) | rest spread p50 5.0 | step p95 6 | jumps>40 5 | snaps without lift 0 | single unpressed reads 5 | INT period p50 11.71 ms
+try-F-noneighbour: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+try-F-noneighbour finger: no finger 82.5 fps (33 s) | resting 70.0 fps (19 s) | moving 79.0 fps (67 s) | rest spread p50 5 | step p95 6 | jumps>40 6 | snaps without lift 0 | single unpressed reads 3 | INT period p50 12.42 ms
+snap-P: no finger 83.7 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+snap-P finger: no finger 82.5 fps (31 s) | resting 73.3 fps (15 s) | moving 83.7 fps (73 s) | rest spread p50 5 | step p95 7 | jumps>40 1 | snaps without lift 0 | single unpressed reads 2 | INT period p50 11.70 ms
+snap-P-01-127: no finger 83.0 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+snap-P-01-127 finger: no finger 82.5 fps (23 s) | resting 110.0 fps (13 s) | moving 110.0 fps (83 s) | rest spread p50 5 | step p95 7 | jumps>40 107 | snaps without lift 31 | single unpressed reads 17 | INT period p50 9.08 ms
+try-F-noneighbour: no finger 82.5 fps (19 s) | rest spread p50 nan | step p95 0 | jumps>40 0 | snaps without lift 0 | single unpressed reads 0 | INT period p50 nan ms
+try-F-noneighbour finger: no finger 83.7 fps (22 s) | resting 70.0 fps (17 s) | moving 84.6 fps (80 s) | rest spread p50 5 | step p95 7 | jumps>40 10 | snaps without lift 0 | single unpressed reads 8 | INT period p50 11.71 ms

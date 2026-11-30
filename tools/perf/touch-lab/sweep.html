@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sweep</title>
+<style>
+html, body { margin: 0; height: 100%; background: #111318; color: #e6e8ec; font: 16px system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+#box { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; text-align: center; }
+#label { font-weight: 600; color: #ffc94d; }
+#big { font-size: 22px; font-weight: 600; line-height: 1.3; }
+#count { font-size: 44px; font-variant-numeric: tabular-nums; }
+button { font: 600 18px system-ui, sans-serif; color: #111318; background: #ffc94d; border: 0; border-radius: 12px; padding: 14px 28px; }
+.ring { width: 60px; height: 60px; border: 3px solid #4aa3ff; border-radius: 50%; }
+#edge { position: fixed; inset: 6px; border: 3px dashed #4aa3ff; border-radius: 6px; pointer-events: none; display: none; }
+</style>
+</head>
+<body>
+<div id="edge"></div><div id="box"><div id="label"></div><div id="big">Čekám na další pokus…</div><div id="count"></div><div id="act"></div></div>
+<script>
+"use strict";
+const label = document.getElementById("label"), big = document.getElementById("big"), count = document.getElementById("count"), act = document.getElementById("act");
+const post = (p) => fetch(p, { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } }).then((r) => r.json());
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function phase(text, seconds) {
+	big.textContent = text;
+	for (let s = seconds; s > 0; s--) { count.textContent = s; await wait(1000); }
+	count.textContent = "";
+}
+let mode = "";
+async function run() {
+	act.innerHTML = "";
+	const edge = document.getElementById("edge");
+	const r = await post("/api/sweep/start");
+	if (!r.ok) return;
+	await phase("Za chvíli začneme, nedotýkej se.", 5);
+	if (mode === "rest") {
+		act.innerHTML = '<div class="ring"></div>';
+		await phase(label.textContent.includes("minc") ? "Polož minci doprostřed kroužku, drž ji jedním prstem shora a nehýbej." : "Polož prst doprostřed kroužku a drž ho v klidu.", 30);
+		act.innerHTML = "";
+		await phase("Pusť a nedotýkej se.", 5);
+		big.textContent = "Vyhodnocuji…";
+		return;
+	}
+	act.innerHTML = '<div class="ring"></div>';
+	await phase("Polož prst doprostřed a drž ho v klidu.", 20);
+	await phase("Teď pomalu kresli kroužky.", 20);
+	act.innerHTML = "";
+	if (mode === "extended" || mode === "extended-y") {
+		await phase("Jen lehce, skoro bez tlaku, pomalu táhni prstem sem a tam.", 15);
+		edge.style.display = "block";
+		await phase("Jen lehce, skoro bez tlaku, pomalu objížděj okraje po čárkované čáře, i v rozích.", 15);
+		edge.style.display = "none";
+		if (mode === "extended-y") await phase("Pomalu táhni prstem vodorovně zleva doprava a zpět, postupně odshora dolů.", 15);
+		if (mode === "extended-y") await phase("Levý horní roh: ťukni, pak tam prst podrž, pak do rohu rychle švihni. Nakonec jeden prst v rohu a druhý uprostřed.", 15);
+	}
+	await phase("Pusť prst a nedotýkej se.", 15);
+	big.textContent = "Vyhodnocuji…";
+}
+async function loop() {
+	for (;;) {
+		const s = await post("/api/sweep/state").catch(() => ({}));
+		label.textContent = s.label || "";
+		mode = s.mode || "";
+		if (s.ready && !act.querySelector("button") && !s.busy) {
+			big.textContent = "Připraveno.";
+			count.textContent = "";
+			act.innerHTML = "";
+			const b = document.createElement("button");
+			b.textContent = "Start";
+			b.addEventListener("click", run);
+			act.appendChild(b);
+		} else if (s.done && !s.busy) {
+			act.innerHTML = "";
+			big.textContent = "Hotovo, díky. Čekám na další pokus…";
+		}
+		await wait(2000);
+	}
+}
+loop();
+</script>
+</body>
+</html>

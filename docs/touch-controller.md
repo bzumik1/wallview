@@ -196,7 +196,7 @@ Measured (`docs/performance.md`): new coordinates every 13–20 ms with gaps to 
 
 What the firmware shows:
 
-- No timer in the flash code sets a frame period. The loop waits for a tick only at the end of a frame, and intervals are not multiples of anything, so the loop is free-running and the period is scan time plus processing. The irregular long gaps fit the noise logic in `0x068a`/`0x09fc` (counters at `0x20000002`, `0x20000005`, threshold `0x20000008` switching between 1000 and 6000, a ROM delay call with argument 5000 when a noise condition is met) and whatever re-scanning the ROM does.
+- No timer in the flash code sets a frame period. The loop waits for a tick only at the end of a frame, and intervals are not multiples of anything, so the loop is free-running and the period is scan time plus processing. The noise logic in `0x068a` (a ROM delay call with argument 5000 when a noise condition is met) was first suspected for the irregular long gaps; the detailed reading in "Noise logic and the cost of a touched frame" below shows it costs too little and too rarely, and that `0x20000008` is a statistic, not a threshold.
 - The scan itself is ROM code driven by the configuration table. The flash code copies these fields into the analog front-end registers at `0x40001080` (function `0x0180`):
 
 | Config offset (file offset) | Value | Goes to |
@@ -208,11 +208,240 @@ What the firmware shows:
 | `0xb4` (`0x16b8`) | `0x0153` (339) | `0x40001086` |
 | `0x67`, `0x68` (`0x166b`, `0x166c`) | `0x0a`, `0x0c` | `0x4000106e` |
 
-These are the prime suspects for drive pulse count, integration time and clock divider per TX line (13 lines; 14 ms per scan is about 1.1 ms per line). Which is which is **not known**; there is no public register description for this front end, and the Hynitron datasheets that might help (CST328, CST340, CST3240 on buydisplay.com) could not be fetched (HTTP 403). The rest of the table is consumed by the ROM.
+These are the prime suspects for drive pulse count, integration time and clock divider per TX line (13 lines; 14 ms per scan is about 1.1 ms per line). Which is which is **not known**; there is no public register description for this front end, and the sister-chip documents read on 2026-11-27 (see "Findings of 2026-11-27") do not describe the front end either. The rest of the table is consumed by the ROM.
 
 - No runtime switch: the vendor driver, mainline and the flash code contain no "report rate", "game mode" or "high rate" command. If one exists it is one of the undocumented `0xD100–0xD120` commands inside the ROM.
 
 What 120 Hz would take and cost: the frame has to drop from about 14–18 ms to 8.3 ms, so the scan must be roughly halved. In any mutual-capacitance front end that means fewer drive pulses or shorter integration per line, and signal-to-noise falls roughly with the square root of the integration time (halving it costs about 3 dB), on a panel whose firmware already spends effort on noise handling. Expected side effects: jitter at rest, false or lost touches near the mains-powered relay board, worse behaviour with a charger-like noise source. Thresholds in the same table would probably need retuning, with no documentation.
+
+## Findings of 2026-11-27
+
+### Configuration experiments on the development panel
+
+Each try image changed one value, was flashed with `panel-cstfw.sh flash` and reverted to the vendor image afterwards (all flashes rc 0 on attempt 1, except one revert that was refused with rc 3 and done with `recover`). INT falling-edge interval while circling, median:
+
+| Image | Median interval | Rate |
+|---|---|---|
+| vendor | 16–18 ms | 55–60 Hz |
+| `cfg[0x66]` 20 → 10 | 19.4 ms | 52 Hz |
+| `cfg[0xb4]` 339 → 170 | 26.4 ms | 38 Hz |
+| `cfg[0xb4]` 339 → 420 | about 25 ms (from `/proc/interrupts`, about 38–40 interrupts/s; no clean capture) | about 40 Hz |
+
+Every change made the controller slower. `cfg[0xb4]` slows it in both directions, which fits a drive frequency tuned to this sensor rather than a scan length. `cfg[0x66]` was only tried downwards. The `0xD204` row stayed `01 4b a8 00` on the 420 image, as on the vendor image.
+
+### Frame counter (`0xD040`)
+
+`0xD040` returns 6 bytes: a big-endian 32-bit counter that the flash main loop increments once per frame (`0x2f2`) and a check value, `b0 + b1 + b2 + b3 + 0xA5 == b4 << 8 | b5`. It is readable in normal mode without any command; `tools/perf/touchprobe` reads it with the `counter<ms>` option (`panel-touchprobe.sh ... counter200`). Measured on the vendor image (`tools/perf/captures/touch-counter-*.txt`):
+
+| State | Frames/s | Reports (INT)/s |
+|---|---|---|
+| no touch | 83 (12 ms), steady | 0 |
+| one finger resting | about 38 (26 ms) | about 38 |
+| slow circles | 48–53 | 42–44 |
+
+The scan without a finger is fast. A frame with a finger takes about twice as long, and the controller reports on almost every touched frame. The report rate is therefore limited by the work done in touched frames, not by the scan length that the front-end fields set. The flash noise logic does not explain it (next section); the extra time lies in ROM work of frames that report, or in the host's I²C read overlapping the next scan.
+
+### False lift-offs
+
+The controller itself reports lifts that did not happen while a finger moves: about 0.7 per second, median 57 ms, maximum 121 ms, no ghost touches at rest. In a raw capture almost every false lift is a single read with point count 1 and status 0, with the finger pressed again in the next read; a real lift comes one read (about 20 ms) after such a read.
+
+### Vendor Android driver
+
+Static reading of `cst2xx_ts_worker` and the rest of the vendor driver in the Android kernel:
+
+- A lift is reported on the first frame with no pressed point: no debounce, no timer, no count of empty frames. A point is pressed when `(b0 >> 1) & 7 == 3`.
+- The interrupt is requested rising-edge and oneshot. The ESD work runs every 1.0 s (300 jiffies at the vendor kernel's `CONFIG_HZ=300`): `0xD109`, then up to five reads of `0xD040` 4 ms apart, reset when the check fails. While it holds the shared busy flag the worker skips a frame without reading or acknowledging it.
+- There is no factory test, raw-data or diff path: no sysfs, proc, ioctl or misc node. Commands sent: `0xD106` at probe and resume, `0xD105` at suspend, `0xD109` in the ESD work. `0xD101` and `0xD102` are never sent.
+
+### Flash I²C handler and debug modes
+
+- `0xD000–0xD050` read an 81-byte RAM buffer in any mode; other `0xD0xx` addresses return `0xA5`. A 13 × 8 node map (208 bytes) does not fit, so the flash code cannot return raw or difference data. What `0xD101`, `0xD102` and the other `0xD1xx` commands do is in ROM.
+- `0xD1F0–0xD213` and `0xD220–0xD240` are served from the flash trailer in any mode; no info-mode command is needed to read them.
+- Data bytes written after `0xD0xx` go to RAM (how `0xD000 0xAB` acknowledges), after `0xD1xx` to RAM byte `0x200000E1`, but after `0xD1F0` or `0xD220` to a flash address. Never write data to those two.
+
+### Noise logic and the cost of a touched frame (static analysis, 2026-11-28)
+
+Static reading of the vendor image `0x03000001` (checksum `0x99630e41`), Thumb disassembly checked against the binary. ROM code is not available, so whatever happens inside ROM calls is inferred from timing only. Confidence: **high** = read directly from the code, **medium** = code plus a plausible interpretation, **low** = guess.
+
+#### Where the time goes in a frame
+
+Order inside one main loop iteration (`0x02d8`): ROM `0xdfb8`, frame counter `0x2000000c` += 1 (`0x2f2`, read at `0xD040`), ROM `0xdfb0`, ROM `0xdfa8`, `0x025c`, (ROM `0xdfa0` only if `cfg[0x21]` ≠ 0; vendor 0), ROM `0xdf98`, ROM `0xdf90`, `0x04f2`, ROM `0xdf88`, `0x068a`, **INT high** (`0x368`), `0x09fc`, ROM `0xdf80`, `0xdf68`, `0xdf60` (argument: the address of `0x068a`), `0xdf58`, `0x12e0`, `0x096c`, `0x0568` report (**INT low**), `0x0470` wait. (high)
+
+So the INT line splits a frame in two: INT high → INT low covers the processing and the report, INT low → INT high covers the wait, the next scan and the noise statistics.
+
+Measured in `tools/perf/captures/touch-counter-finger-2026-11-27.txt`: INT high → low median 0.69 ms (p10 0.54, p90 0.92), INT low → high median 18.8 ms (p10 13.4, p90 35). A linear fit over the 200 ms counter windows while circling gives about 20.5 ms for a frame that ends in a report and 13.5 ms for a frame without one (idle frames: 12 ms). The extra time therefore sits between INT low and INT high (wait, ROM scan `0xdfb8…0xdf88`, `0x025c`, `0x04f2`, `0x068a`), and it goes with frames that report, not with the finger as such. (fit: medium)
+
+The flash code in that window is a few hundred µs at most (104-node loops of about 10–30 cycles per node) and does not depend on a touch, except for the optional delay in `0x068a` below. **The 10–14 ms extra are spent in ROM calls or in the host's I²C read overlapping the next scan, not in the flash noise logic.** (medium-high)
+
+#### Code that runs only with a touch
+
+- `0x0568`, report path (`0x05f8`), taken when ROM state says a point is present (`0x20000a23` ≠ 0, or `0x20000a66` ≥ `cfg[0x28]` and bit 7 of `0x20000a60`) and the gesture flag `0x20000a71` is 0. It marks `0x20000064` = `0x55` (a report was sent, so a release report follows later), then (high):
+  - while the palm hold-off `0x20000002` is non-zero: no report at all, except at the values 59 and 1, where it writes an empty report (`0xD000` = `0xAB`, bytes 1–5 = 0, `0xD006` = `0xAB`, point count 0) and pulses INT low with ROM `0xd516(100)`;
+  - otherwise it waits for the host's acknowledge of the previous report (`0x20000010`, i.e. `0xD000`, reads `0xAB`) in a loop of at most 37500 passes (`0x064c`, constant in the literal pool at `0x0888`), then ROM `0xdf40` builds the report and INT goes low.
+- The acknowledge wait is about 10 cycles per pass on a Cortex-M0, so at most about 375 000 cycles: 18.8 ms at 20 MHz, 15.6 ms at 24 MHz, 11.7 ms at 32 MHz. It lies between INT high and INT low, which is measured at 0.7 ms, so with `touchprobe` (acknowledge about 3.8 ms after INT low) and the driver it does not run. Without an acknowledge it would cost the whole timeout on every touched frame. (code: high; cycle count: medium, depends on flash wait states)
+- `0x05b0`/`0x05c4`, no-point path: if `0x20000065` = `0x55`, or `0x20000064` = `0x55` and `0x20000a1d` = 6, it writes a release report (`0xD000` = 0, point count 0, `0xD006` = `0xAB`) and pulls INT low. Otherwise there is no report and no INT (the idle case). (high)
+
+ROM delay `0xd516` is called with 100 (palm empty-report INT pulse), 40 (INT pulse in `0x09fc`) and 5000 (noise case below). Its unit is not visible. INT pulse widths of 40 and 100 and the watchdog counter being cleared right before the 5000 call fit microseconds, so 5000 is probably 5 ms (medium-low). If it were a plain busy loop counting cycles or loop passes it would be 0.2–1 ms at 20–32 MHz; milliseconds (5 s) do not fit any measurement.
+
+#### Noise statistics
+
+`0x025c` (every frame): for each of the 13 rows, the spread (max − min) of `8 × 0x20000884[row] − 0x200007d0[row][k]` over its 8 nodes; `0x20000001` = sum over rows of (row spread − smallest row spread). What the two arrays hold is not known (ROM fills them). This byte selects the noisy branch below. (code: high; meaning: low)
+
+`0x04f2` (every frame after frame 10): looks at the byte map `0x2000044c` (13 × 8). If any node is 255 or any row maximum lies in 11…59, and the palm hold-off is 0, `0x20000005` += 1 (stops at 100); if no such node, `0x20000005` = 0. So `0x20000005` counts consecutive frames with a moderately raised second map. (code: high; meaning of the map: low)
+
+`0x068a` (every frame, and its address is passed to ROM `0xdf60`, which may call it again): over the signed 16-bit difference map at `0x20000668` (13 × 8):
+
+- `neg` = sum of nodes below −40, `pos` = sum of nodes above 40, `n30` = number of nodes above 30. Positive is touch. (high)
+- Noisy branch (`0x20000001` > 25): if `neg` < −500 and |`neg`| > `pos`: set bit 0 of `0x20000ab0` (re-baseline request, see below), clear the watchdog counter `0x40000204`, **ROM `0xd516(5000)`**, `0x20000008` = 6000, return early (no row correction this frame). Else if `neg` < −200 and |`neg`| > `0x20000008`: `0x20000008` = |`neg`|. (high)
+- Quiet branch (`0x20000001` ≤ 25): if |`neg`| > `pos` and `neg` < −400: `0x20000008` = 6000; else the same peak update as above. No delay, no re-baseline. (high)
+- Drift: if `0x20000005` > 20, palm hold-off 0, `0x20000003` = 0 and `pos` < 600: re-baseline request, `0x20000008` = 6000, `0x20000005` = 0, return early. (high)
+- Palm hold-off `0x20000002`: set to 60 when `n30` > 30 (more than 30 of 104 nodes above 30), the chip is not in its low-power wait (bit 3 of `0x20000ab0`), more than 100 frames since start and the hold-off is below 10; re-armed to 60 when `n30` > 10 while it is 1…9; decremented by one per call. One finger covers far fewer than 30 nodes, so this is palm or large-object rejection. Effect in `0x0568`: an empty report on the first frame, about 58 frames without any report, another empty report at the end. (code: high; "palm": medium)
+- Row common-mode correction (every frame unless returned early): for each row, `avg` = row sum / 8. If `avg` > 0: nodes ≥ `avg` and below 60 lose `avg/2` (all of `avg` if `0x20000003` ≠ 0, which the flash code never sets), nodes ≥ 60 stay, positive nodes below `avg` become 1. If `avg` ≤ 0: nodes ≤ `avg` lose `avg`, negative nodes above `avg` become −1. Any row with a node above 60 clears `0x20000a1d`. (high)
+
+`0x20000008` is initialised to 1000 (`0x0218`) and only ever written: peak |`neg`|, or 6000 as an event mark. No flash code compares anything against it to make a decision; it is copied to `0x200008a6` in a statistics block at `0x20000890` that is outside the 81-byte I²C buffer. It is a dead statistic for the host, and the ROM is not given its address. (flash: high; ROM not using it: medium)
+
+`0x20000001`–`0x20000008` lie below the I²C buffer (`0x20000010` = `0xD000`), so the host can neither read nor write them. (high)
+
+Re-baseline request: bit 0 of `0x20000ab0` is also set at main loop entry. After ROM `0xdfb0`, if the bit is still set, the loop sets `0x20000065` = `0x55`, which makes the next no-point frame send a release report. Since idle frames send nothing, the ROM must clear the bit after acting on it. (medium)
+
+`0x09fc`: a proximity-like state (counts nodes ≥ 10 among the first 34 of the map, 26 if `cfg[0x07]` ≠ 0, 20-frame hold, INT pulse with `0xd516(40)` on change). It returns at once unless `0xD04B` (`0x2000005b`) is non-zero; the init clears it and no driver writes it. Off in normal use. (high)
+
+#### Noise path and the false lift-offs
+
+Both reports the flash code writes by itself, the release in `0x05c4` and the palm empty report, have point count 0. The false lift-offs in the captures are point count 1 with status 0 (12 of 1818 reads in the finger capture, plus 3 with count 0), and that report is built by ROM `0xdf40`: the ROM's own tracking dropped the point for one frame. So the noise path does not write the false lifts directly. (high for the byte values, medium for the conclusion)
+
+It can contribute indirectly through the row correction: nodes between the row average and 60 lose half the average every frame. A light or fast-moving finger whose peak is below 60 loses about a quarter of its peak (for example peak 58, row average 22 → 47), which can push it under the ROM's touch threshold for one frame. This fits lifts that happen mid-drag and never at rest with a firm finger, but the ROM threshold is unknown. (low-medium)
+
+#### Configuration bytes
+
+None of the noise thresholds or delays come from the configuration table. ±40, 30, −200, −400, −500, 25, 20, 600, 60, 10, 100, 1000 are instruction immediates; 5000 (`0x08a0`), 6000 (`0x08a4`) and 37500 (`0x0888`) are code literal-pool words. (high)
+
+Configuration bytes read on these paths (file offset = `0x1604` + offset):
+
+| Byte | File offset | Vendor value | Use |
+|---|---|---|---|
+| `cfg[0x07]` | `0x160b` | 0 | `0x09fc` node count (34, or 26 when non-zero) |
+| `cfg[0x0b]` | `0x160f` | 6 | `0x096c` loop count (gesture path) |
+| `cfg[0x21]` | `0x1625` | 0 | bit field: low part enables ROM `0xdfa0`; high nibble ≠ 0 makes frames whose `0x20000a1e` ≠ `cfg[0x6b]` skip processing and only report |
+| `cfg[0x26]` | `0x162a` | 2 | INT GPIO bit |
+| `cfg[0x28]` | `0x162c` | 6 | report gate in `0x0568`, compared with `0x20000a66` |
+| `cfg[0x6a]` | `0x166e` | 12 | copied to `0x20000a1e` in the gesture path |
+| `cfg[0x6b]` | `0x166f` | 9 | compared with `0x20000a1e` (only when `cfg[0x21]` high nibble ≠ 0) |
+
+#### Experiments
+
+No configuration byte changes the noise path, and nothing in it explains the 10–14 ms, so the next steps measure instead of flash. Both use existing `touchprobe` options under the panel lock, with no firmware change:
+
+1. No finger, `touchprobe ... poll12 ack counter200`, 20 s: the host reads `0xD000` and acknowledges every 12 ms although nothing is touched. If the frame rate stays at 83/s, the extra time is ROM work in reporting frames. If it drops toward 40–50/s, the host's 3.7 ms I²C read slows down the scan (for example a scan that is restarted or extended when the I²C slave interrupt fires). In that case the next step is host-side: `clock-frequency = <400000>` on `&i2c1` (the touch controller is its only device) and/or reading 7 bytes per single-point frame instead of 28.
+2. Finger resting, `touchprobe ... level noack counter200`: the acknowledge wait at `0x064c` should then run to its timeout in every touched frame. Expected: INT high → low grows from 0.7 ms to 375 000 cycles / f_CPU (12–19 ms) and frames/s drop from about 38 to about 23. The increase gives the CPU clock, which also fixes the unit of `0xd516`. If INT high → low stays short, the ROM report builder or the I²C handler acknowledges by itself and the reading of `0x064c` is wrong.
+
+A code patch would be needed to change the row correction (`cmp r1, #60` at `0x08ac`, and the −40/40 limits at `0x069c`/`0x06b8`). Do not try it before experiment 1, and only through the review rule for risky changes: weaker noise suppression gives jitter and ghost touches near mains wiring, which a short bench test does not show.
+
+### Does the host's I²C read slow the scan? (measured 2026-11-28)
+
+Experiment 1 above, run with no finger on the glass: `touchprobe` reading `0xD000` (28 bytes, 3.8 ms per read at 100 kHz) and acknowledging every 12 ms gave 83.5 frames/s, the same as the control run with only the frame counter (83.5) and the earlier idle run (83.3); 1 s windows 83–84 in all three. The host's read does not slow the scan, so a faster I²C bus or shorter reads would not raise the frame rate. The extra 8–14 ms of a touched frame are work inside the ROM (scan, tracking or report building) in frames with a touch. Captures: `tools/perf/captures/touch-counter-poll12-2026-11-28.txt`, `touch-counter-idle-2026-11-28.txt`.
+
+### Movement dead band (`cfg[0xae]`), measured 2026-11-29
+
+Small, slow finger movements felt imprecise in every browser and with every `wallview-touch` setting. The raw events (`tools/perf/rawtee`, which grabs the touchscreen, forwards it through a uinput clone and logs every event, used inside the guided touch lab in `tools/perf/touch-lab/`) showed why: during a slow 1 cm drag the controller kept reporting the same position for up to 1.4 s while `ABS_MT_TOUCH_MAJOR` changed every frame, then jumped by about 20 units.
+
+Flash function `0x1086`, called by the tracker `0x12e0` once per frame for every tracked point, saves the old X/Y, calls ROM `0x95a4(slot, 9)` (probably the position smoothing), computes `d = |dx| + |dy|` and puts the old X/Y back when `cfg[0xae] >> 2 > d`. `cfg[0xae]` is a little-endian u16 at file offset `0x16b2` (vendor 64, i.e. a 16-unit dead band on the 0-480 scale); nothing else in the flash code reads it. Values 0-3 switch the band off. The remaining holds come from the ROM smoothing, whose strength (the `9`) is an instruction operand, not configuration.
+
+One image per value, flashed with `panel-cstfw.sh` after Jakub's explicit approval and an independent review (Fable 5.2: GO), each followed by one round of the touch lab with Jakub; raw values from `rawtee`, ratings 1-5 by Jakub:
+
+| `cfg[0xae]` (band) | checksum | held > 300 ms per 100 moves | gap between position updates, median / p90 | typical step | missed scroll frames per flick | rating |
+|---|---|---|---|---|---|---|
+| 64 (16, vendor) | `0x99630e41` | 8.8 | 50 / 260 ms | 4 | 0.77 | 3 |
+| 32 (8) | `0x99430e41` | 1.6 | 33 / 125 ms | 2 | 0.50 | 4 |
+| 16 (4) | `0x99330e41` | 0.6 | 28 / 86 ms | 2 | 0.84 | 3 |
+| 0 (off) | `0x99230e41` | 0.5 | 22 / 65 ms | 1 | 0.14 | 4 |
+
+The 64-32-16 rounds ran `wallview-touch` 0ce6512 without prediction (`WALLVIEW_TOUCH_PREDICTION_MS=0`), the 0 round with its defaults; the worse scrolling at 16 most likely came from the missing prediction, not from the controller. With the band off, a resting finger moves the reported point within 6 × 3 units (about 1 × 0.5 mm, 34 changes in 5 s); no reports without a finger at any value (0 interrupts in 10 s after each flash). Slow drags and sliders felt much better from 16 down; at 0 Jakub rated it the best. The page-level drag metrics of the lab were not usable in these sessions (WPE delivered almost no `pointermove` events for the lab page's drags), so the comparison rests on the raw controller data and the ratings.
+
+State after that test (superseded by H, see "Scan rate: configuration study"): the development panel's controller ran `cfg[0xae] = 0` (`try-16b2-0.bin`, checksum `0x99230e41`, 13 writes so far on this chip). Way back: `panel-cstfw.sh flash <vendor image> 0x99230e41 --erase-and-program` (on rc 3 `recover`). Making it permanent needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
+
+### Scan rate: configuration study (2026-11-29, series 1-7)
+
+Goal: a higher frame rate while a finger touches (idle is 83 frames/s, a touched frame takes 12.5 ms plus a ROM loop). One image per setting, built by `tools/touchfw/sweep.sh` from the vendor image with the dead band off (`cfg[0xae]` = 0) plus the named fields, flashed after Jakub's approval ("ano flash"), then:
+
+- 10 s with no finger: touch interrupts must stay at 0 (no setting failed this);
+- 20 s no-finger frame counter (`0xD040`): 82.5 frames/s for every image, so none of these fields changes the idle scan;
+- 60 s guided finger capture on the panel (`tools/perf/touch-lab/sweep.html`: 5 s nothing, 20 s finger resting in a ring, 20 s slow circles, 15 s nothing), frame counter every 200 ms plus every `0xD000` read, summarised by `tools/touchfw/sweep-summary.py` per second as resting (position spread ≤ 6 units) or moving.
+
+Series 3 interleaved the most promising image (B) with the dead-band-0 image (A) three times each, because two A runs earlier the same day differed by 10 frames/s (finger motion is never the same).
+
+| Image (vendor + `cfg[0xae]` = 0 and) | checksum | runs | moving frames/s | INT period p50 | snaps without lift per run |
+|---|---|---|---|---|---|
+| nothing else (A) | `0x99230e41` | 7 | 51.2, 41.3, 43.5, 43.1, 46.9, 48.8, 50.0 | 18.7-22.5 ms | 0 |
+| `cfg[0x66]` 20 → 10 / 15 / 30 | see manifest | 1 each | 40.9 / 45.8 / 47.5 | 19.4-20.9 ms | 0 |
+| `cfg[0x98]` 2 → 0 / 1 | `0x99230e3f` / `0x99230e40` | 1 each | 50.0 / 50.6 | 18.5 / 17.9 ms | 0 |
+| `cfg[0xb4]` 339 → 320 / 360 | `0x99230e2e` / `0x99230e56` | 1 each | 10.0 / 15.0 | 104 / 62 ms | 0 |
+| `cfg[0x01]` 12 → 16 / 20 / 24 / 32 | `0x99231241` / `…1641` / `…1a41` / `…2241` | 1 each | 41.2 / 43.8 / 47.1 / 55.0 | 22.4 / 21.8 / 20.9 / 17.2 ms | 0 |
+| `cfg[0x01]` 32, `cfg[0x98]` 1 (D) | `0x99232240` | 3 | 55.0, 41.3, 47.6 | 17.0-20.1 ms | 0 |
+| `cfg[0x01]` 40, `cfg[0x98]` 1 (C) | `0x99232a40` | 3 | 64.0, 46.3, 47.5 | 15.3-19.4 ms | 0 |
+| `cfg[0x01]` 12 → 48 | `0x99233241` | 1 | 67.5 | 17.0 ms | 1 |
+| `cfg[0x01]` 48, `cfg[0x98]` 1 (B) | `0x99233240` | 4 | 66.3, 71.2, 70.1, 75.2 | 12.5-15.3 ms | 1, 6, 5, 0 |
+| `cfg[0x01]` 64, `cfg[0x98]` 1 | `0x99234240` | 1 | 67.0 | 12.6 ms | 3 |
+| `cfg[0x01]` 127 | `0x99238141` | 2 | 88.9, 75.7 | 9.7 / 12.4 ms | 139, 219 |
+
+**Snaps without lift.** With `cfg[0x01]` ≥ 48 a resting or moving finger is reported, in one frame and without a lift, at about 0.59 × its X and Y (for example (362, 238) → (213, 138)); the next reports converge back over about 100 ms (263, 172 → 284, 185 → … → 360, 235), which is the smoothing restarting from the wrong point. At 127 there are also 0.39 × snaps, so many that positions are unusable. `sweep-summary.py` counts a pressed-to-pressed step of more than 150 units with no unpressed read in between as a snap; a lift and new touch elsewhere is not counted. In the UI one snap is a phantom swipe over a third of the screen and back. No snap appeared in any A run or in any image with `cfg[0x01]` ≤ 40 (one run each for 16-24 and for 32 without median, three each for 32 and 40 with median).
+
+Interpretation (medium-low): `cfg[0x01]` is set by flash `0x0e94` and read by the ROM; a higher value lets the ROM skip more rows it considers unchanged, which shortens the touched frame. If the centroid is then computed over a five-row window of which only three (or two) rows were scanned fresh, the result is 3/5 (2/5) of the true position, which matches the 0.59 and 0.39 ratios. Rest jitter also grows: at 64 and 127 almost no second of the resting phase stayed within 6 units.
+
+Other fields: `cfg[0x66]` has no measurable effect on the rate; `cfg[0x98]` (raw smoothing: 0 off, 1 median of three, 2 vendor) changes the rate by a few frames/s within the run-to-run spread; any change of `cfg[0xb4]` (drive frequency) slows the scan sharply, as on 2026-11-27.
+
+Result: B is about 50 % faster than A while moving (median 70.7 against 46.9 frames/s), but its snaps rule it out. Series 4 then ran 40 and 32 (with median) three times each: no snap, but only the first run of each was fast (64.0, 55.0); the other two were within the A spread. So the speed-up and the snaps start together between 40 and 48, which fits both coming from the same skipped rows, and `cfg[0x01]` gives no safe speed-up. The panel runs A (`0x99230e41`). Series 5 (no finger only, reviewed by Fable 5.2 beforehand) changed the remaining front-end fields of the table in "Report rate", one image each: `cfg[0x64]` 6 → 3 / 12, `cfg[0x65]` 4 → 2 / 8, `cfg[0x67]` 10 → 5 / 15, `cfg[0x68]` 12 → 6 / 18 all left the idle scan at 82.5 frames/s with no interrupts; the reviewer advised 15 and 18 instead of doubling the last two. `cfg[0x9c]` 0 → 1 (which also switches `0x40001082` from `0x102` to `0x122`) gave 24 interrupts in 10 s with no finger, so the series stopped there, returned to A and did not try 4. **Correction (expert review the same evening, [touch-config-review-2026-11-29.md](touch-config-review-2026-11-29.md)):** the idle 83 frames/s is a 12 ms timer tick, not the scan length, so a no-finger capture cannot see any scan shorter than 12 ms. Series 5 therefore does not show that these four fields have no effect, and the 2026-11-28 I²C result has the same limit. With a finger, frames of 6.8-9.2 ms occur at `cfg[0x01]` ≥ 48. The review also names a field never varied, `cfg[0xb2]` (`0x16b6`, s16, vendor −12), the second row-marking threshold, and gives ranked tests. Raw captures, flash logs and a manifest: `tools/perf/captures/touchfw-sweep-2026-11-29/`.
+
+**Series 6: `cfg[0xb2]`** (s16 at `0x16b6`, vendor −12), the second row-marking threshold found by the review, with the dead band off, reviewed beforehand (Fable 5.2: GO), guided finger captures:
+
+| `cfg[0xb2]` | checksum | runs | moving frames/s | resting frames/s | INT period p50 | rest spread p50 | snaps |
+|---|---|---|---|---|---|---|---|
+| −12 (A) | `0x99230e41` | 3 | 55.0, 55.0, 53.7 | 47.6, 50.0, 48.7 | 17.9-18.5 ms | 2-4 | 0 |
+| −24 (E) | `0x99170e41` | 1 | 56.9 | 53.7 | 16.3 ms | 2 | 0 |
+| −40 (F) | `0x99070e41` | 3 | 66.6, 62.6, 61.5 | 63.1, 58.7, 55.0 | 14.8-15.6 ms | 2-3 | 0 |
+| −128 (G) | `0x98af0e41` | 1 | 66.4 | 56.3 | 14.8 ms | 5 | 0 |
+
+Order E, F, G, A, then F, A, F, A. Every F run was faster than every A run of the same session: moving 63.6 against 54.6 frames/s (+16 %), resting 58.9 against 48.8 (+21 %), with no snaps and the same rest jitter and single unpressed reads. G is no faster than F and jitters more at rest. This is the first safe speed-up: fewer re-scans of rows away from the finger, as the review predicted, without the side effects of `cfg[0x01]`. Not yet tested: wet finger, palm, two fingers.
+
+**Series 7: F against H** (H = F + `cfg[0x01]` = 32, checksum `0x99072241`), reviewed beforehand (Fable 5.2: GO), order F, H, F, H, F, H, F, with a longer guide (90 s: rest, circles, light drags, light laps along the edges and into the corners). `sweep-summary.py` now also counts a snap when both coordinates scale by 0.59 or 0.39 (± 0.03), which catches small snaps near the top-left corner; recounting all earlier captures changed nothing material.
+
+| Image | runs | moving frames/s | resting frames/s | INT period p50 | rest spread p50 | snaps |
+|---|---|---|---|---|---|---|
+| F | 4 | 66.3, 66.7, 64.0, 66.9 | 56.3, 55.0, 57.5, 62.3 | 14.7-15.5 ms | 2-4 | 0 |
+| H | 3 | 75.0, 71.9, 70.7 | 73.3, 71.3, 68.9 | 13.2-13.4 ms | 3-5 | 0 |
+
+H is about 10 % faster than F while moving and 23 % at rest, with no snaps, also during light touch and at the edges (positions down to 7 and up to 470). Every pressed-to-pressed step above 40 units in the H runs had an unpressed read before it (a finger that bounced or lifted while moving); none happened with the finger down. Rest jitter is slightly higher than F (median 3-5 against 2-4 units, below 1 mm). Against the vendor image of the morning (about 44 moving, 38 resting) H is about 65 % faster while moving. All from one person's finger.
+
+H was then flashed as the default and run three more times with the same guide: moving 75.6, 76.9, 76.3, resting 72.5, 75.1, 71.5 frames/s, no snaps, rest spread 4-6. Over all six H runs: moving 74.4, resting 72.1 frames/s on average.
+
+**False lift-offs with H.** Jakub kept the finger down through the last H run, yet every run has short dropouts: one or two reads with status 0 (30-180 ms) between pressed reads, mostly while circling with a firm finger. Counted per run with the 90 s guide: F 18, 2, 4, 0; H 25, 16, 18, 12, 11, 15 (series 6, 60 s guide: A and F 3-9). Those counts assumed that kernel patch 0006 bridges any dropout of up to two unpressed frames within 110 ms. **Correction (host-stack review the same evening):** it does not. The driver registers its slots with `INPUT_MT_DROP_UNUSED`, and the controller's count-0 release report, which follows the unpressed read after about 18 ms with F and H (46 ms with the vendor configuration), drops the kept slot before the finger is reported again. Modelled from the source over the six H runs: 0006 bridges 28 of 123 dropouts; of 98 false or probably false lifts, 72 pass 0006 and 51 still reach the screen after `wallview-touch` (about 8.5 per run; F 12 in 4 runs), mostly because the daemon's hold refuses when the position stalls before the dropout. The review's proposed rule lives in `wallview-touch` (hold a moved contact 150 ms whatever its speed, rejoin within about 60 px), modelled at 13 leaks for H and 6 for F with no real lift merged. So `cfg[0x01]` = 32 raises the false lift-off rate about two- to threefold; the steps above 40 units in H runs that came after an unpressed read are these dropouts, not a bouncing finger. Options: keep H and judge in use, go back to F, or widen the bridge in 0006 (for example three frames, 150 ms) at the cost of a later real lift.
+
+**Second controller review** ([touch-controller-review2-2026-11-29.md](touch-controller-review2-2026-11-29.md)): the dropouts sit where four sensor nodes meet (72-100 % of them, in A, F and H alike); the same image A lost 2 of 113 corner visits before about 20:20 and 20 of 41 after 21:20 local time, a shift much larger than F against H, cause unknown; H's extra dropouts are 1.5-3x and come with frames in which no row was marked; counted as delivered reports H gains 23 % at rest but only about 10 % while circling over F. The review recommends F as the default and lists further tests.
+
+**Series P: code patch without neighbour-row marking.** On top of F, two branches in the row-mark callback were made unconditional so that only the touched row itself is marked for re-scan (`0x0f70` `09 d0` → `09 e0`, `0x0f8a` `0b d2` → `0b e0`; image built by `tools/perf/captures/touchfw-sweep-2026-11-29/series/mkpatch.py`, checksum `0xa7071e41`), reviewed beforehand (Fable 5.2: GO; `boot-check` before the first flash, 60 s no-finger check after each P flash), order F, P, F, P, F, P, F with a 105 s guide that adds slow horizontal drags (screen horizontal is the raw Y, i.e. across the 13 rows). Measured with `tools/perf/touchmetrics.py` (delivered pressed reports per second, bootstrap 95 % CI over runs):
+
+| | F (4 runs) | P (3 runs) | P − F |
+|---|---|---|---|
+| delivered, all | 56.7 | 74.6 | +32 % [+27, +36] |
+| delivered, moving | 58.3 | 77.0 | +32 % |
+| delivered, rest | 51.8 | 67.1 | +30 % |
+| dropouts per node-corner crossing | 0.091 | 0.100 | n.s. |
+| rest jitter RMS (units) | 0.83 | 1.02 | +0.19 [+0.08, +0.30] |
+| snaps | 0 | 0 | – |
+
+No row-pitch ripple: during the horizontal drags the Y residual against a local linear fit, folded on the 36.9-unit row pitch, varies by 0.3-0.7 units peak to peak for P and 0.5-0.9 for F. No counter resets or read errors in any P capture; edge reach unchanged. Unlike H, P does not raise the false lift-off rate. P is the fastest clean configuration so far.
+
+**Third controller review** ([touch-controller-review3-2026-11-29.md](touch-controller-review3-2026-11-29.md)): confirms +29-33 % delivered in every phase and no row ripple; the rest jitter rise is in Y only. "No extra dropouts" holds for the total only: slow circles P 9 in 55 corner visits against F 3 in 57, edge row 12 seven against two, fast strokes fewer (none significant with 3 against 4 runs). Clean ceiling estimated at 85-92 frames/s (the chip free-runs at 110/s right after a lift); next: validate P (soak, two fingers, slow corner and edge, taps), then P + `cfg[0x01]` = 10 or P + `cfg[0x98]` = 1.
+
+**The extra scan pass is locked to mains** ([touch-extra-pass-2026-11-29.md](touch-extra-pass-2026-11-29.md)): in 13-20 % of touched frames the ROM repeats a conversion; at rest its probability swings between about 0.03 and 0.3 over the 10 ms half-period of the 50 Hz mains, in every F, H and P run, and the fitted frequency follows mains (99.94-100.04 Hz), not a panel clock. Host read timing, position and image make no difference. Inferred: mains-synchronous noise coupled through the touching body makes the ROM re-convert. Next, without flashing: touch panel ground with the other hand, or run the panel from a battery with the Mac cable off, and compare (`tools/perf/mainslock.py`).
+
+**State after 2026-11-30 00:45 local:** the development panel's controller runs S = P plus the (0,0) hook (`touch-snap-fix-2026-11-29.md`; checksum `0x42098f28`, write 86, 0 interrupts in 30 s without a finger after the flash), flashed after Jakub's approval. Order of the day: vendor → A (dead band off) → F (`cfg[0xb2]` −40) → H (`cfg[0x01]` 32, liked but more false lifts) → F → P (neighbour patch, +32 %) → S (fewer false lifts). Way back: `panel-cstfw.sh flash <image> 0x42098f28 --erase-and-program` with P (`0xa7071e41`), F (`0x99070e41`), A (`0x99230e41`) or the vendor image (`0x99630e41`); on rc 3 `recover` with the vendor image. Rebuild: F with `cstimg.py set <vendor> <out> 0x16b2=0:u16 0x16b6=65496:u16`, P with `series/mkpatch.py`, S with `tools/touchfw/snapfix/mkpatch-snap.py`. The dashboard runs in T3's Chromium kiosk (PR #18) with the trial `wallview-touch` 0ce6512. Making this the default for every panel still needs a decision on how a modified image is shipped and checked (the mainline driver never flashes).
+
+### Sister-chip documents
+
+- CST3240 Application Manual: same protocol (`0xD000` 7-byte reads, `0xD000 0xAB` acknowledge, status `0x06` pressed and `0x00` released, `0xD101` info mode, `0xD109` normal mode, info rows `0xD1F4–0xD20C`, same boot loader sequence). The chip has "noise listening" and "frequency hopping". Nothing on report rate, front-end parameters or debug data modes.
+- CST340 datasheet V2.3: typical refresh rate 100 Hz; dynamic mode while touched, a slower monitor mode after a timeout without touch; TX drive up to 350 kHz and about 10 V. Its register map (`0x814E…`) is a different protocol from ours. Nothing on how to change the rate.
+- CST226SE datasheet V1.01 exists (Chinese, on Scribd) but only its title page is public. A third-party Hynitron driver guide lists `0xD1` commands `01` debug info, `02` factory test, `03` gesture, `09` normal, `0A` sleep, `0B` software reset (unverified).
 
 ## Live chip read
 

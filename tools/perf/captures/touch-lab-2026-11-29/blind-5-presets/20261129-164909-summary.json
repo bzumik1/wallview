@@ -1,0 +1,390 @@
+[
+ {
+  "label": "A",
+  "preset": "stock",
+  "score": 2,
+  "still": {
+   "jitter_rms": 0.75,
+   "jitter_max": 1.33,
+   "moves": 4,
+   "downs": 1
+  },
+  "small": {
+   "tries": [
+    {
+     "error": 39,
+     "drift_y": 0,
+     "first_move_ms": 26,
+     "first_step": 1.0,
+     "max_step": 1.0,
+     "back_steps": 1,
+     "downs": 1
+    },
+    {
+     "error": 39,
+     "drift_y": 0,
+     "first_move_ms": 26,
+     "first_step": 1.0,
+     "max_step": 1.0,
+     "back_steps": 1,
+     "downs": 2
+    },
+    {
+     "error": 40,
+     "drift_y": 0,
+     "first_move_ms": null,
+     "first_step": null,
+     "max_step": 0.0,
+     "back_steps": 0,
+     "downs": 1
+    },
+    {
+     "error": 40,
+     "drift_y": 0,
+     "first_move_ms": null,
+     "first_step": null,
+     "max_step": 0.0,
+     "back_steps": 0,
+     "downs": 2
+    }
+   ],
+   "error_mean": 39.5,
+   "first_move_ms_mean": 26,
+   "back_steps_sum": 2,
+   "extra_downs": 2
+  },
+  "circles": {
+   "downs": 4,
+   "step_p50": 1.0,
+   "step_p95": 1.0,
+   "step_max": 1.0,
+   "big_steps": 0,
+   "gap_p50_ms": 1542,
+   "gap_p95_ms": 1542,
+   "stalls_40ms": 1
+  },
+  "slider": {
+   "tries": [
+    {
+     "error": 0,
+     "ms": 17934,
+     "reversals": 16,
+     "touches": 7
+    },
+    {
+     "error": 1,
+     "ms": 7165,
+     "reversals": 5,
+     "touches": 1
+    }
+   ],
+   "error_mean": 0.5,
+   "ms_mean": 12550
+  },
+  "fling": {
+   "downs": 12,
+   "down_within_150ms_of_up": 1,
+   "scroll_gap_p50_ms": 17,
+   "scroll_gap_p95_ms": 31,
+   "scroll_gaps_over_34ms": 10
+  },
+  "raw": {
+   "frames": 808,
+   "frame_gap_p50_ms": 26.8,
+   "frame_gap_p95_ms": 117.2,
+   "lifts": 28,
+   "relanded_within_150ms": 1
+  }
+ },
+ {
+  "label": "B",
+  "preset": "new",
+  "score": 3,
+  "still": {
+   "jitter_rms": 0.0,
+   "jitter_max": 0.0,
+   "moves": 1,
+   "downs": 1
+  },
+  "small": {
+   "tries": [
+    {
+     "error": 21,
+     "drift_y": 6,
+     "first_move_ms": 1437,
+     "first_step": 14.04,
+     "max_step": 14.04,
+     "back_steps": 0,
+     "downs": 1
+    },
+    {
+     "error": 40,
+     "drift_y": 0,
+     "first_move_ms": null,
+     "first_step": null,
+     "max_step": 0.0,
+     "back_steps": 0,
+     "downs": 1
+    },
+    {
+     "error": 37,
+     "drift_y": 1,
+     "first_move_ms": 631,
+     "first_step": 3.61,
+     "max_step": 3.61,
+     "back_steps": 0,
+     "downs": 1
+    },
+    {
+     "error": 37,
+     "drift_y": 1,
+     "first_move_ms": 631,
+     "first_step": 3.61,
+     "max_step": 3.61,
+     "back_steps": 0,
+     "downs": 2
+    }
+   ],
+   "error_mean": 33.75,
+   "first_move_ms_mean": 899.67,
+   "back_steps_sum": 0,
+   "extra_downs": 1
+  },
+  "circles": {
+   "downs": 13,
+   "step_p50": 1.0,
+   "step_p95": 25.24,
+   "step_max": 28.6,
+   "big_steps": 2,
+   "gap_p50_ms": 109,
+   "gap_p95_ms": 956,
+   "stalls_40ms": 9
+  },
+  "slider": {
+   "tries": [
+    {
+     "error": 0,
+     "ms": 31574,
+     "reversals": 47,
+     "touches": 5
+    },
+    {
+     "error": 0,
+     "ms": 9733,
+     "reversals": 14,
+     "touches": 1
+    }
+   ],
+   "error_mean": 0,
+   "ms_mean": 20654
+  },
+  "fling": {
+   "downs": 12,
+   "down_within_150ms_of_up": 1,
+   "scroll_gap_p50_ms": 17,
+   "scroll_gap_p95_ms": 18,
+   "scroll_gaps_over_34ms": 6
+  },
+  "raw": {
+   "frames": 1251,
+   "frame_gap_p50_ms": 23.9,
+   "frame_gap_p95_ms": 111.3,
+   "lifts": 31,
+   "relanded_within_150ms": 5
+  }
+ },
+ {
+  "label": "C",
+  "preset": "new-p0-lat8",
+  "score": 3,
+  "still": {
+   "jitter_rms": 0.43,
+   "jitter_max": 0.75,
+   "moves": 2,
+   "downs": 1
+  },
+  "small": {
+   "tries": [
+    {
+     "error": 41,
+     "drift_y": 0,
+     "first_move_ms": 34,
+     "first_step": 1.0,
+     "max_step": 1.0,
+     "back_steps": 1,
+     "downs": 1
+    },
+    {
+     "error": 41,
+     "drift_y": 0,
+     "first_move_ms": 34,
+     "first_step": 1.0,
+     "max_step": 1.0,
+     "back_steps": 1,
+     "downs": 2
+    },
+    {
+     "error": 40,
+     "drift_y": 0,
+     "first_move_ms": null,
+     "first_step": null,
+     "max_step": 0.0,
+     "back_steps": 0,
+     "downs": 1
+    },
+    {
+     "error": 40,
+     "drift_y": 0,
+     "first_move_ms": null,
+     "first_step": null,
+     "max_step": 0.0,
+     "back_steps": 0,
+     "downs": 1
+    }
+   ],
+   "error_mean": 40.5,
+   "first_move_ms_mean": 34,
+   "back_steps_sum": 2,
+   "extra_downs": 1
+  },
+  "circles": {
+   "downs": 15,
+   "step_p50": 0.0,
+   "step_p95": 3.61,
+   "step_max": 32.45,
+   "big_steps": 0,
+   "gap_p50_ms": 117,
+   "gap_p95_ms": 634,
+   "stalls_40ms": 14
+  },
+  "slider": {
+   "tries": [
+    {
+     "error": 0,
+     "ms": 10499,
+     "reversals": 17,
+     "touches": 1
+    },
+    {
+     "error": 0,
+     "ms": 16764,
+     "reversals": 7,
+     "touches": 4
+    }
+   ],
+   "error_mean": 0,
+   "ms_mean": 13632
+  },
+  "fling": {
+   "downs": 31,
+   "down_within_150ms_of_up": 0,
+   "scroll_gap_p50_ms": 17,
+   "scroll_gap_p95_ms": 33,
+   "scroll_gaps_over_34ms": 32
+  },
+  "raw": {
+   "frames": 1167,
+   "frame_gap_p50_ms": 23.4,
+   "frame_gap_p95_ms": 97.2,
+   "lifts": 51,
+   "relanded_within_150ms": 5
+  }
+ },
+ {
+  "label": "D",
+  "preset": "new-p0",
+  "score": 3,
+  "still": {
+   "jitter_rms": 0.0,
+   "jitter_max": 0.0,
+   "moves": 1,
+   "downs": 1
+  },
+  "small": {
+   "tries": [
+    {
+     "error": 41,
+     "drift_y": 0,
+     "first_move_ms": 33,
+     "first_step": 1.0,
+     "max_step": 1.0,
+     "back_steps": 1,
+     "downs": 1
+    },
+    {
+     "error": 41,
+     "drift_y": 0,
+     "first_move_ms": 33,
+     "first_step": 1.0,
+     "max_step": 1.0,
+     "back_steps": 1,
+     "downs": 2
+    },
+    {
+     "error": 40,
+     "drift_y": 0,
+     "first_move_ms": null,
+     "first_step": null,
+     "max_step": 0.0,
+     "back_steps": 0,
+     "downs": 1
+    },
+    {
+     "error": 40,
+     "drift_y": 0,
+     "first_move_ms": null,
+     "first_step": null,
+     "max_step": 0.0,
+     "back_steps": 0,
+     "downs": 2
+    }
+   ],
+   "error_mean": 40.5,
+   "first_move_ms_mean": 33,
+   "back_steps_sum": 2,
+   "extra_downs": 2
+  },
+  "circles": {
+   "downs": 13,
+   "step_p50": 0.0,
+   "step_p95": 1.41,
+   "step_max": 1.41,
+   "big_steps": 0,
+   "gap_p50_ms": 33,
+   "gap_p95_ms": 842,
+   "stalls_40ms": 6
+  },
+  "slider": {
+   "tries": [
+    {
+     "error": 0,
+     "ms": 11226,
+     "reversals": 4,
+     "touches": 1
+    },
+    {
+     "error": 0,
+     "ms": 10825,
+     "reversals": 8,
+     "touches": 1
+    }
+   ],
+   "error_mean": 0,
+   "ms_mean": 11026
+  },
+  "fling": {
+   "downs": 31,
+   "down_within_150ms_of_up": 2,
+   "scroll_gap_p50_ms": 17,
+   "scroll_gap_p95_ms": 65,
+   "scroll_gaps_over_34ms": 24
+  },
+  "raw": {
+   "frames": 759,
+   "frame_gap_p50_ms": 25.8,
+   "frame_gap_p95_ms": 114.6,
+   "lifts": 41,
+   "relanded_within_150ms": 1
+  }
+ }
+]

@@ -1,0 +1,16 @@
+panel lock acquired
+d1f4 0d 00 08 00
+d1f8 e0 01 e0 01
+d1fc dc 5f ca ca
+d200 02 03 00 00
+d204 01 4b a8 00
+d208 01 00 00 03
+d20c 41 22 07 99
+driver bound
+wallview-touch not running (resampling off?)
+[21025.063532] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input256
+[21037.371434] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input257
+[21073.055103] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input258
+[21172.974097] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input259
+[21183.350014] input: Hynitron cst3xx Touchscreen as /devices/platform/ff190000.i2c/i2c-1/1-005a/input/input260
+panel lock released
