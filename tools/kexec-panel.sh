@@ -7,6 +7,7 @@ OUT=${OUT:-$WALLVIEW/out}
 DTB=${DTB:-$OUT/px30-itead-nspanel-pro.dtb}
 CMDLINE=$(dd if="$OUT/recovery-wallview.img" bs=1 skip=64 count=512 2>/dev/null | tr -d '\0')
 [ -n "${SLOT:-}" ] && CMDLINE="$CMDLINE wallview.slot=$SLOT"
+[ -n "${EXTRA_CMDLINE:-}" ] && CMDLINE="$CMDLINE $EXTRA_CMDLINE"
 SSH_OPTIONS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
 
 panel() {

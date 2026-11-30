@@ -176,6 +176,20 @@ Candidates for 90 Hz:
 
 Before a mode is made permanent (a change of the panel driver's mode, so a kernel change with a Fable review and a way back): the repeat runs above, the 10-minute warm check and the 1 h soak of the visual checklist.
 
+## Trial of the 90 Hz mode (prepared 2026-11-30)
+
+`kernel/patches/0008-drm-panel-itead-nspanel-pro-add-90-hz-mode.patch` gives the panel driver a second mode, 32 MHz 689 × 515 = 90.18 Hz (the clean step 5 above), and the parameter `panel_itead_nspanel_pro.refresh_hz`. Without the parameter, or with any value but 90, the 60 Hz mode stays the preferred one and nothing changes on screen; with `refresh_hz=90` the 90 Hz mode is the preferred one, so the console, fbdev and the kiosk start at 90 Hz. Both modes are always listed, so a test tool can switch between them at run time.
+
+The trial needs no change to the eMMC: the kernel built from this branch is started with kexec and the parameter on its command line, and any reboot returns to the installed kernel at 60 Hz.
+
+1. Build `Image` from this branch in the Lima VM as for any kernel trial (`docs/dev-environment.md`).
+2. Under the panel lock, with `Start` in issue #7: `EXTRA_CMDLINE=panel_itead_nspanel_pro.refresh_hz=90 tools/kexec-panel.sh <panel>`.
+3. Read back: `cat /sys/module/panel_itead_nspanel_pro/parameters/refresh_hz` is 90, the CRTC mode in `/sys/kernel/debug/dri/*/state` is 689 × 515 at 32000 kHz, `dclk_vopb` is 32 MHz from `cpll`, no DSI or VOP messages in `dmesg`.
+4. Jakub looks at the dashboard and the edges; then an hour at 90 Hz with `dmesg` and the SoC temperature read every 10 minutes, and the warm checks of the visual checklist.
+5. Way back: `reboot`; if the panel does not answer, `reboot -f`, then `echo b > /proc/sysrq-trigger`, then the hardware watchdog as in "How it can be tried".
+
+Making it permanent is then only the parameter on the installed kernel command line, a separate change.
+
 ## Visual checklist
 
 Each at 60 Hz first as reference, then 75, then 90; dim room, backlight fixed.
