@@ -42,10 +42,9 @@ fn start_improv_when_needed(device: Device) {
 fn main() {
     let device = Device::detect();
     device.voice.apply_volume();
-    thread::spawn(|| {
-        storage::wait_until_ready("cleanup");
+    if storage::ready() {
         storage::remove_leftovers();
-    });
+    }
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {

@@ -58,9 +58,15 @@ new_layout() {
 	: > "$WORK/kmsg"
 }
 
-old_layout() {
+one_group_layout() {
 	truncate -s 64M "$WORK/area.img"
-	mke2fs -q -F -t ext4 -L wallview-data "$WORK/area.img"
+	mke2fs -q -F -t ext4 -b 4096 -L wallview-data "$WORK/area.img"
+}
+
+legacy_layout() {
+	truncate -s 64M "$WORK/area.img"
+	mke2fs -q -F -t ext4 -b 1024 -L wallview-data "$WORK/area.img"
+	: > "$WORK/kmsg"
 }
 
 fill() {
@@ -153,6 +159,47 @@ garbage_bytes 4096 4096
 start || fail "start failed: $(cat "$WORK/out")"
 ready || fail "not ready"
 intact
+grep -q "e2fsck -p with the backup superblock" "$WORK/run/storage-repaired" 2>/dev/null || fail "backup route not recorded"
+grep -q "e2fsck -y" "$WORK/kmsg" && fail "e2fsck -y ran"
+teardown
+
+setup "legacy 1 KiB layout: zeroed primary is repaired from its backup"
+legacy_layout
+fill
+zero_bytes 1024 1024
+start || fail "start failed: $(cat "$WORK/out")"
+ready || fail "not ready"
+intact
+grep -q "8193:1024" "$WORK/run/storage-repaired" 2>/dev/null || fail "legacy backup not used"
+teardown
+
+setup "legacy 1 KiB layout: garbage group descriptors repaired from a backup, files kept"
+legacy_layout
+fill
+garbage_bytes 2048 1024
+start || fail "start failed: $(cat "$WORK/out")"
+ready || fail "not ready"
+intact
+grep -q "e2fsck -y" "$WORK/kmsg" && fail "e2fsck -y ran"
+teardown
+
+setup "unreplayed journal with a garbage primary is repaired from a backup"
+new_layout
+start || fail "could not mount"
+mkdir -p "$WORK/mnt/wallview"
+echo key > "$WORK/mnt/wallview/api.key"
+head -c 3000000 /dev/urandom > "$WORK/mnt/wallview/blob"
+sha256sum "$WORK/mnt/wallview/blob" | cut -d' ' -f1 > "$WORK/blob.sha"
+sync
+cp "$WORK/area.img" "$WORK/crashed.img"
+stop
+mv "$WORK/crashed.img" "$WORK/area.img"
+dumpe2fs -h "$WORK/area.img" 2>/dev/null | grep -q needs_recovery || fail "no journal to replay in the copy"
+garbage_bytes 1024 1024
+: > "$WORK/kmsg"
+start || fail "start failed: $(cat "$WORK/out")"
+ready || fail "not ready"
+intact
 teardown
 
 setup "half-finished mke2fs (primary zapped, backups intact) takes the backup path"
@@ -174,8 +221,8 @@ ready || fail "not ready"
 grep -q "no file system found" "$WORK/kmsg" || fail "not treated as blank"
 teardown
 
-setup "old one-group layout with a broken superblock checksum is reset after two attempts"
-old_layout
+setup "one-group layout with a broken superblock checksum is reset after two attempts"
+one_group_layout
 mkdir -p "$WORK/mnt"
 mount -o loop "$WORK/area.img" "$WORK/mnt" && echo key > "$WORK/mnt/old" && umount "$WORK/mnt"
 garbage_bytes 1068 4
@@ -208,7 +255,7 @@ failed_with fsck || fail "expected storage-failed fsck, got '$(cat "$WORK/run/st
 [ "$(image_hash)" = "$before" ] || fail "image written"
 teardown
 
-setup "mount failing after a clean e2fsck fails without formatting"
+setup "mount failing even after a backup repair fails without formatting"
 new_layout
 fill
 before=$(image_hash)
@@ -222,7 +269,9 @@ setup "second start does not attach or check again"
 new_layout
 fill
 start || fail "first start failed"
+: > "$WORK/kmsg"
 start || fail "second start failed"
+grep -q "e2fsck" "$WORK/kmsg" && fail "checked again"
 [ "$(loops | wc -l)" = 1 ] || fail "more than one loop device"
 ready || fail "not ready"
 intact

@@ -64,10 +64,12 @@ pub fn write_durably(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> 
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    match path.parent() {
-        Some(directory) => File::open(directory)?.sync_all(),
-        None => Ok(()),
+    if let Some(directory) = path.parent() {
+        if let Err(error) = File::open(directory).and_then(|directory| directory.sync_all()) {
+            eprintln!("wallview-agent: cannot sync {}: {error}", directory.display());
+        }
     }
+    Ok(())
 }
 
 pub fn remove_leftovers() {
