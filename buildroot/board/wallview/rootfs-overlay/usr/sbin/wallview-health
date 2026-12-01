@@ -12,6 +12,8 @@ PERSISTENT_OFF=$RUNDIR/health-off-persistent
 NO_REBOOT=$RUNDIR/no-reboot
 HEARTBEAT=$RUNDIR/browser.alive
 BOOT_COMPLETE=$RUNDIR/boot-complete
+STORAGE_READY=$RUNDIR/storage-ready
+STORAGE_FAILED=$RUNDIR/storage-failed
 NETWORK_STARTED=$RUNDIR/network-started
 KIOSK_PIDFILE=$ROOT/run/wallview-kiosk-loop.pid
 AGENT_PIDFILE=$ROOT/run/wallview-agent-loop.pid
@@ -40,6 +42,7 @@ RX_STALL=300
 VALIDATE_SECONDS=60
 PROVEN_UPTIME=600
 BOOT_STALL=600
+STORAGE_STALL=600
 NETWORK_GRACE=300
 STALE_HEARTBEAT=60
 FIRST_HEARTBEAT=120
@@ -669,6 +672,18 @@ check_hung() {
 	fi
 }
 
+check_storage() {
+	local reason
+	[ "$NOW" -ge "$STORAGE_STALL" ] || return
+	if [ -e "$STORAGE_FAILED" ]; then
+		reason=
+		read -r reason < "$STORAGE_FAILED"
+		DISPLAY_REASON="storage failed (${reason:-unknown})"
+	elif [ ! -e "$STORAGE_READY" ]; then
+		DISPLAY_REASON="storage not ready"
+	fi
+}
+
 check_display() {
 	DISPLAY_REASON=
 	DISPLAY_PENDING=
@@ -677,6 +692,7 @@ check_display() {
 	DRM_STUCK=no
 	HUNG=no
 	[ ! -e "$BOOT_COMPLETE" ] && [ "$NOW" -ge "$BOOT_STALL" ] && DISPLAY_REASON="boot stalled before the kiosk started"
+	check_storage
 	check_killed
 	check_browser
 	check_drm

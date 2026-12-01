@@ -40,7 +40,7 @@ setup() {
 	echo 0 > proc/sys/kernel/hung_task_detect_count
 	echo 1000 > sys/class/net/wlan0/statistics/rx_packets
 	echo "network={}" > etc/wpa_supplicant.conf
-	touch run/wallview/network-started run/wallview/boot-complete
+	touch run/wallview/network-started run/wallview/boot-complete run/wallview/storage-ready
 	: > calls
 	stub ip <<EOF
 #!/bin/sh
@@ -412,6 +412,30 @@ at 700
 at 930
 settle
 expect_no_call "wallview-boot reboot" 930
+teardown
+
+setup "failed storage is a display reboot reason from 10 min"
+wifi_ok
+rm "$ROOT/run/wallview/storage-ready"
+echo read > "$ROOT/run/wallview/storage-failed"
+at 100
+at 599
+grep -q "storage failed" "$ROOT/run/wallview/health.log" && fail "storage reason before 10 min"
+at 600
+at 899
+expect_no_call "wallview-boot reboot" 899
+at 900
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries storage failed (read)" 900
+teardown
+
+setup "storage that never became ready is a display reboot reason"
+rm "$ROOT/run/wallview/storage-ready"
+rm "$ROOT/etc/wpa_supplicant.conf"
+at 600
+at 900
+settle
+expect_call "wallview-boot reboot --health 1 storage not ready" 900
 teardown
 
 setup "three stale kills within 30 min: the deferred display reboot is kept"
