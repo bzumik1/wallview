@@ -116,11 +116,11 @@ datasheet): the flash AFE loader `0x0180` writes `cfg[0xb4]=339`→`0x1086`, `(c
 fallback `b4d8` writes `0x202/0x222`→`0x1082` and runs **only if callback `0x20000ac4` is null**; init
 sets it to the flash loader, which `b3d0` calls — so **the two loaders are not equivalent** (first-draft
 error). `b6e6` writes `cfg[0x69]|0x2b` to **`0x4000106c`** (not `0x108c`); `cfe4` re-arms with **`0x102`**
-(not `0x103`; `0x103` appears only in `cb88`); per-line, `0x108c` is written from the table at
+(the first draft's `0x103` here was wrong); per-line, `0x108c` is written from the table at
 `0x20000884`. **`cfg[0x66]` is overwritten before line scans**: `b660(2,line)` puts `cfg[0x6f+line]`
 (all 20 here) into the high byte of `0x1088` — so `cfg[0x66]` is not a usable "idle pulse count" lever.
 **TX and RX are the opposite of the first draft**: the 13-entry table at flash `0x16cc` (regs
-`0x40001011/15/19/25/29`) is **TX select**; the 8-entry table at `0x172c` and `0x40001040–58`/`0x1064`
+`0x40001011/15/19/1d/21/25/29…`) is **TX select**; the 8-entry table at `0x172c` and `0x40001040–58`/`0x1064`
 are the **8 RX channels** (`b81a` reads raw results at `+2`). **[C]**
 
 ## 6. Touch pipeline **[C] except where noted**
@@ -156,11 +156,10 @@ are the **8 RX channels** (`b81a` reads raw results at `+2`). **[C]**
    `+1 X[11:4]`, `+2 Y[11:4]`, `+3 (X[3:0]<<4)|Y[3:0]`, `+4 pressure`; then count at `+5` and `0xAB` at
    `+6`, further points after. **Publish `0x0568`** manages the INT and the ack handshake; on the normal
    path it first **busy-waits (up to ~37,500 iterations) for the host to acknowledge the previous report**
-   (`report[0]==0xAB`) before building the next — this is part of the effective report rate. (Which
-   routine assembles the multi-point list — `0x894c` vs a flash helper — is where reviewers disagreed;
-   `0x894c` is the best-supported builder, `0x0c32`/`0x096c` are disputed/likely gesture or dead code.)
-   **[C]** for the layout and the ack wait; **[U]** for the exact builder split. A `cfg[0x20+7]` flag can
-   swap X↔Y.
+   (`report[0]==0xAB`) before building the next — this is part of the effective report rate. The
+   multi-point list is assembled by ROM **`0x894c`** (confirmed: it is called on the live path from
+   `0x0568`; the flash routine `0x0c32` is a dead, un-called clone and `0x096c` is the gesture handler).
+   **[C]** for the layout, the host-ack wait and the builder. A `cfg[0x20+7]` flag can swap X↔Y.
 
 ## 7. I²C interface and command dispatcher **[C]**
 
@@ -239,5 +238,5 @@ coordinate scaling; "no `D1xx` command writes flash"; "boot loader absent from t
 faithful and complete for referenced code. **Inferred / not provable statically:** the physical meanings of
 the AFE registers (no datasheet); the exact frame-time numbers and whether `cfg[0x6b]` is the binding limit
 in practice (needs on-panel measurement); the boot ROM's location/size and whether it calls this library;
-whether the unclassified `0x40000000` block can touch flash; the exact report-list builder. The report-rate
+whether the unclassified `0x40000000` block can touch flash. The report-rate
 section defers to the on-panel captures, which overrule the static guesses.
