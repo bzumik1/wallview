@@ -183,16 +183,17 @@ View type `custom:wallview-view`: a page of up to four (or six) cards in the gri
 ## Prototype first
 
 Before the cards are written, a static prototype (five snap pages and one overlay using the mockups' CSS, no Home Assistant, served over HTTP from the Mac) is measured on the panel in Chromium and WebKit, under the panel lock. It answers:
-- whether the pager scrolls without raster on every frame (Chromium layer tree and trace: the scroll node has no main-thread repaint reasons, no raster tasks during a swipe), with and without `--enable-prefer-compositing-to-lcd-text`;
-- swipe frames against the budget below, and whether one fling stops at the next page;
+- whether the pager scrolls without raster on every frame: the pager has its own scrolling-contents layer in the layer tree, and the `RasterTask` count per swipe stays near zero in a trace, against `?nowillchange`, with and without `--enable-prefer-compositing-to-lcd-text` (a scroller that is not composited re-rasters without a repaint, so the repaint list alone cannot show it);
+- swipe frames against the budget below, idle and with `?busy=40,150` (a 40 ms main-thread task every 150 ms, as Home Assistant's message handling loads it), and whether one fling stops at the next page;
 - the pressed-look delay against a swipe that starts on a tile;
-- the dimmer drag: the dial on its own layer with `contain: strict`, the value arc as a fixed path with `stroke-dashoffset`, the knob moved with `transform` on its own layer, halo and track static, the value in a fixed-width box with `contain: layout paint`;
-- the blinds window drag (slats moved by `transform` inside the rounded window against a plain repaint) and the volume drag;
+- the dimmer drag: the dial with `contain: strict`, halo and track static, the value arc with the gradient stroke as a fixed path with `stroke-dashoffset`, the knob moved with `transform` on its own layer, the value in a fixed-width box with `contain: layout paint`; with `?diallayer` the changing parts (arc and value) get their own layer, measured against the default;
+- the blinds window drag (slats moved by `transform` inside the rounded window against a plain repaint with `?repaint`) and the volume drag (fill by `scaleX`, knob by `transform`);
+- the overlay open with and without a 150 ms transition (`?transition`), from the `wallview-tap` and `wallview-open` marks to the next frame;
 - whether, with `contextmenu` prevented, Chromium's own long-press gesture cancels the pointer before the 600 ms long press;
 - whether the static gradients band (the reason for a dithered picture);
 - in WebKit, whether scroll snapping runs on its scrolling thread. If it does not, WebKit pages by a `transform` on the page strip driven by pointer events, with its own lower budget; Chromium keeps native scrolling.
 
-The prototype is [`design/ha-dashboard/prototype.html`](design/ha-dashboard/prototype.html) (switches: `?nowillchange`, `?repaint` for the window, `?bg=picture`, `?pressdelay=`, `?open=`; counters in `window.proto`). Tools it needs, in their own PRs: `touchplay` with tap coordinates and hold times and horizontal, vertical and arc swipes on a fixed schedule, and `touchtest.py` counting until the last flip after release and flagging late flips (PR #72); a Chromium trace tool (`cdptrace.mjs`) and a layer tree tool (`cdplayers.mjs`, including which layers repainted during a gesture), used with a development start of the kiosk that has `--remote-debugging-port`.
+The prototype is [`design/ha-dashboard/prototype.html`](design/ha-dashboard/prototype.html), served with the repository root over HTTP so it finds the bundled Inter (it shows a red line if the font does not load). Switches: `?nowillchange`, `?diallayer`, `?repaint` (window), `?transition`, `?busy=<ms>,<period>`, `?bg=picture` (a dithered picture rendered once into a canvas instead of CSS gradients), `?pressdelay=`, `?open=<overlay>`; counters in `window.proto`, marks `wallview-tap` and `wallview-open`. Tools it needs, in their own PRs: `touchplay` with tap coordinates and hold times and horizontal, vertical and arc swipes on a fixed schedule, and `touchtest.py` counting until the last flip after release and flagging late flips (PR #72); a Chromium trace tool (`cdptrace.mjs`) and a layer tree tool (`cdplayers.mjs`, including which layers repainted during a gesture), used with a development start of the kiosk that has `--remote-debugging-port`.
 
 ## Performance budget
 

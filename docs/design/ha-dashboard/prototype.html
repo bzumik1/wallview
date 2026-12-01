@@ -7,7 +7,7 @@
 <style>
 @font-face {
 	font-family: "WallView Inter";
-	src: url("InterVariable.woff2") format("woff2"), local("Inter");
+	src: url("../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2") format("woff2");
 	font-weight: 100 900;
 }
 :root {
@@ -26,7 +26,9 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--surface); color: var(--text); font-family: "WallView Inter", "Inter", system-ui, sans-serif; font-size: 16px; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 img { -webkit-user-drag: none; }
 .bg { position: fixed; inset: 0; background: radial-gradient(260px 200px at 8% 108%, rgba(10, 132, 255, 0.30), rgba(10, 132, 255, 0) 70%), radial-gradient(240px 170px at 100% 96%, rgba(0, 61, 255, 0.22), rgba(0, 61, 255, 0) 70%), radial-gradient(220px 160px at 96% -8%, rgba(34, 211, 238, 0.10), rgba(34, 211, 238, 0) 70%), linear-gradient(180deg, #0D1526, #0F172A 60%, #0E1830); }
-.bg.picture { background: url("background.png") 0 0 / 100% 100%; }
+.bg.picture { background: none; }
+.bg canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.error { position: fixed; left: 0; right: 0; top: 0; padding: 4px 8px; background: #B91C1C; color: #fff; font: 600 13px system-ui, sans-serif; z-index: 9; }
 .pager { position: fixed; inset: 0; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: none; touch-action: pan-x; will-change: transform; }
 .pager::-webkit-scrollbar { display: none; }
 .nowc .pager, .nowc .list { will-change: auto; }
@@ -59,6 +61,8 @@ img { -webkit-user-drag: none; }
 .scene { border-radius: 16px; background: var(--card); border: 1px solid var(--card-line); display: grid; place-items: center; font-size: 13px; font-weight: 500; }
 .overlay { position: fixed; inset: 0; display: none; background: var(--surface); }
 .overlay.open { display: block; }
+.transition .overlay.open { animation: rise 150ms ease-out; }
+@keyframes rise { from { opacity: 0; transform: translateY(16px); } }
 .overlay .bg { position: absolute; }
 .overlay .head { position: absolute; left: 0; right: 0; top: 0; height: 52px; display: flex; align-items: center; padding: 0 12px; font-size: 18px; font-weight: 600; gap: 12px; }
 .overlay .back { width: 44px; height: 44px; border-radius: 22px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.12); }
@@ -66,10 +70,15 @@ img { -webkit-user-drag: none; }
 .list .r { height: 60px; display: flex; align-items: center; padding: 0 14px; gap: 12px; border-top: 1px solid rgba(46, 58, 77, 0.6); font-size: 16px; font-weight: 500; }
 .list .r i { width: 36px; height: 36px; border-radius: 18px; background: rgba(148, 163, 184, 0.14); }
 .list .r.on i { background: rgba(251, 191, 36, 0.24); }
-.dial { position: absolute; left: 50px; top: 52px; width: 220px; height: 200px; contain: strict; touch-action: none; }
+.dial { position: absolute; left: 50px; top: 48px; width: 220px; height: 216px; contain: strict; touch-action: none; }
 .dial svg { position: absolute; inset: 0; }
-.knob { position: absolute; left: 94px; top: 88px; width: 32px; height: 32px; border-radius: 16px; background: #fff; will-change: transform; }
-.value { position: absolute; left: 0; right: 0; top: 150px; height: 50px; text-align: center; font-size: 44px; font-weight: 600; contain: layout paint; }
+.diallayer .dial .live { will-change: transform; }
+.knob { position: absolute; left: 94px; top: 96px; width: 32px; height: 32px; border-radius: 16px; background: #fff; will-change: transform; }
+.value { position: absolute; left: 0; right: 0; top: 88px; height: 50px; text-align: center; font-size: 44px; font-weight: 600; contain: layout paint; }
+.vol { position: absolute; left: 16px; right: 16px; top: 264px; height: 48px; touch-action: none; }
+.vol .track { position: absolute; left: 0; right: 0; top: 21px; height: 6px; border-radius: 3px; background: rgba(148, 163, 184, 0.25); overflow: hidden; }
+.vol .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: linear-gradient(90deg, var(--primary), var(--primary-light)); transform-origin: 0 0; will-change: transform; }
+.vol .vknob { position: absolute; left: -14px; top: 10px; width: 28px; height: 28px; border-radius: 14px; background: #fff; will-change: transform; }
 .win { position: absolute; left: 16px; top: 60px; width: 128px; height: 240px; border-radius: 16px; overflow: hidden; background: linear-gradient(180deg, #1E3A5F, #2563EB 140%); touch-action: none; }
 .slats { position: absolute; left: 0; right: 0; top: -240px; height: 240px; background: repeating-linear-gradient(180deg, #CBD5E1 0 7px, #94A3B8 7px 9px); will-change: transform; }
 .repaint .slats { will-change: auto; }
@@ -82,18 +91,56 @@ img { -webkit-user-drag: none; }
 <div class="overlay" id="list"><div class="bg"></div><div class="head"><div class="back" data-close>‹</div>Další světla</div><div class="list" id="rows"></div></div>
 <div class="overlay" id="dimmer"><div class="bg"></div><div class="head"><div class="back" data-close>‹</div>Strop</div>
 	<div class="dial" id="dial">
-		<svg viewBox="0 0 220 200"><path d="M 44.9 169.1 A 92 92 0 1 1 175.1 169.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/></svg>
-		<svg viewBox="0 0 220 200"><path id="arc" d="M 44.9 169.1 A 92 92 0 1 1 175.1 169.1" fill="none" stroke="#0A84FF" stroke-width="20" stroke-linecap="round" pathLength="100" stroke-dasharray="100 100"/></svg>
+		<svg viewBox="0 0 220 216"><defs><radialGradient id="halo"><stop offset="0" stop-color="rgba(251,191,36,0.20)"/><stop offset="1" stop-color="rgba(251,191,36,0)"/></radialGradient></defs><circle cx="110" cy="112" r="70" fill="url(#halo)"/><path d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/></svg>
+		<svg class="live" viewBox="0 0 220 216"><defs><linearGradient id="grad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#003DFF"/><stop offset="0.5" stop-color="#0A84FF"/><stop offset="1" stop-color="#5AC8FF"/></linearGradient></defs><path id="arc" d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="url(#grad)" stroke-width="20" stroke-linecap="round" pathLength="100" stroke-dasharray="100 100"/></svg>
 		<div class="knob" id="knob"></div>
-		<div class="value" id="value">60 %</div>
+		<div class="value live" id="value">60 %</div>
 	</div>
+	<div class="vol" id="vol"><div class="track"><div class="fill" id="vfill"></div></div><div class="vknob" id="vknob"></div></div>
 </div>
 <div class="overlay" id="blinds"><div class="bg"></div><div class="head"><div class="back" data-close>‹</div>Žaluzie</div><div class="win" id="win"><div class="slats" id="slats"></div></div></div>
 <script>
 const params = new URLSearchParams(location.search);
 if (params.has("nowillchange")) document.documentElement.classList.add("nowc");
 if (params.has("repaint")) document.documentElement.classList.add("repaint");
-if (params.get("bg") === "picture") document.querySelectorAll(".bg").forEach((b) => b.classList.add("picture"));
+if (params.has("diallayer")) document.documentElement.classList.add("diallayer");
+if (params.has("transition")) document.documentElement.classList.add("transition");
+if (params.get("bg") === "picture") paintBackground();
+function paintBackground() {
+	const size = 480;
+	const canvas = document.createElement("canvas");
+	canvas.width = canvas.height = size;
+	const ctx = canvas.getContext("2d");
+	const image = ctx.createImageData(size, size);
+	const glows = [[0.08, 1.08, 0.8125, 0.625, [10, 132, 255], 0.30], [1.0, 0.96, 0.75, 0.53125, [0, 61, 255], 0.22], [0.96, -0.08, 0.6875, 0.5, [34, 211, 238], 0.10]];
+	let seed = 1;
+	const noise = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) - 0.5;
+	for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+		const v = y / size, u = x / size;
+		const top = [13, 21, 38], mid = [15, 23, 42], bottom = [14, 24, 48];
+		const t = v < 0.6 ? v / 0.6 : (v - 0.6) / 0.4;
+		const from = v < 0.6 ? top : mid, to = v < 0.6 ? mid : bottom;
+		let c = from.map((f, i) => f + (to[i] - f) * t);
+		for (const [cx, cy, rx, ry, color, alpha] of glows) {
+			const d = Math.hypot((u - cx) / (rx * 0.7), (v - cy) / (ry * 0.7));
+			const a = alpha * Math.max(0, 1 - d);
+			c = c.map((ch, i) => ch + (color[i] - ch) * a);
+		}
+		const o = (y * size + x) * 4;
+		for (let i = 0; i < 3; i++) image.data[o + i] = Math.max(0, Math.min(255, Math.round(c[i] + noise())));
+		image.data[o + 3] = 255;
+	}
+	ctx.putImageData(image, 0, 0);
+	document.querySelectorAll(".bg").forEach((b) => { b.classList.add("picture"); b.appendChild(b === document.getElementById("bg") ? canvas : canvas.cloneNode()); });
+	document.querySelectorAll(".bg canvas").forEach((c) => { if (c !== canvas) c.getContext("2d").drawImage(canvas, 0, 0); });
+}
+const busy = params.get("busy");
+if (busy) {
+	const [ms, period] = busy.split(",").map(Number);
+	setInterval(() => { const end = performance.now() + ms; while (performance.now() < end); }, period);
+}
+document.fonts.load('16px "WallView Inter"').then((faces) => { if (!faces.length) fail("Inter did not load: serve the repository root over HTTP"); });
+function fail(text) { const e = document.createElement("div"); e.className = "error"; e.textContent = text; document.body.appendChild(e); }
 const PRESS_DELAY = Number(params.get("pressdelay") ?? 60);
 const LONG_PRESS = 600;
 const SLOP = 10;
@@ -150,6 +197,7 @@ document.addEventListener("pointerup", (e) => {
 	press = null;
 	if (long) return;
 	proto.taps++;
+	performance.mark("wallview-tap");
 	target.classList.add("pressed");
 	setTimeout(() => target.classList.remove("pressed"), 80);
 	if (target.dataset.open) return open(target.dataset.open);
@@ -162,16 +210,15 @@ function clear() {
 	clearTimeout(press.longTimer);
 	press.target.classList.remove("pressed");
 }
-function open(id) { proto.opens++; document.getElementById(id).classList.add("open"); }
+function open(id) { proto.opens++; performance.mark("wallview-open"); document.getElementById(id).classList.add("open"); }
 
 const dial = document.getElementById("dial");
 const arc = document.getElementById("arc");
 const knob = document.getElementById("knob");
 const value = document.getElementById("value");
 let level = 60, drag = null, frame = 0;
-function angleOf(e) {
-	const r = dial.getBoundingClientRect();
-	const a = Math.atan2(e.clientY - (r.top + r.height * 104 / 200), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+function angleOf(e, r) {
+	const a = Math.atan2(e.clientY - (r.top + r.height * 112 / 216), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
 	return (a - 135 + 360) % 360;
 }
 function draw() {
@@ -180,10 +227,10 @@ function draw() {
 	knob.style.transform = `rotate(${135 + level * 2.7}deg) translateX(92px)`;
 	value.textContent = `${Math.round(level)} %`;
 }
-dial.addEventListener("pointerdown", (e) => { dial.setPointerCapture(e.pointerId); drag = { start: angleOf(e), level }; proto.drags++; });
+dial.addEventListener("pointerdown", (e) => { dial.setPointerCapture(e.pointerId); const rect = dial.getBoundingClientRect(); drag = { rect, start: angleOf(e, rect), level }; proto.drags++; });
 dial.addEventListener("pointermove", (e) => {
 	if (!drag) return;
-	let delta = angleOf(e) - drag.start;
+	let delta = angleOf(e, drag.rect) - drag.start;
 	if (delta > 180) delta -= 360;
 	if (delta < -180) delta += 360;
 	level = Math.max(1, Math.min(100, drag.level + delta / 2.7));
@@ -191,6 +238,23 @@ dial.addEventListener("pointermove", (e) => {
 });
 dial.addEventListener("pointerup", () => { drag = null; });
 draw();
+
+const vol = document.getElementById("vol");
+const vfill = document.getElementById("vfill");
+const vknob = document.getElementById("vknob");
+let volume = 0.55, vdrag = null;
+function drawVolume() {
+	vfill.style.transform = `scaleX(${volume})`;
+	vknob.style.transform = `translateX(${volume * 288}px)`;
+}
+vol.addEventListener("pointerdown", (e) => { vol.setPointerCapture(e.pointerId); vdrag = { x: e.clientX, volume }; proto.drags++; });
+vol.addEventListener("pointermove", (e) => {
+	if (!vdrag) return;
+	volume = Math.max(0, Math.min(1, vdrag.volume + (e.clientX - vdrag.x) / 288));
+	if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawVolume(); });
+});
+vol.addEventListener("pointerup", () => { vdrag = null; });
+drawVolume();
 
 const win = document.getElementById("win");
 const slats = document.getElementById("slats");
