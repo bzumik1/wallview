@@ -93,7 +93,7 @@ While not ok: `S40wallview-network restart` after 3 min and then every 30 min; `
 
 ### Pausing it
 
-- While the panel lock (`/tmp/wallview-panel.lock`) is held, `/run/wallview/health-off` contains an uptime in seconds that has not been reached yet, or the kernel command line has `wallview.health=off`, nothing is restarted, killed or reset, and the only reboot left is after 2 h without Wi-Fi. For `kexec` tests on the primary partition use `SLOT=primary EXTRA_CMDLINE=wallview.health=off tools/kexec-panel.sh`: with this flag the supervisor also writes neither the proven marker nor the counter reset, so a test kernel cannot prove a slot whose own kernel is bad.
+- While the panel lock (`/tmp/wallview-panel.lock`) is held, `/run/wallview/health-off` contains an uptime in seconds that has not been reached yet, or the kernel command line has `wallview.test=1` (the test flag of the OTA design, PR #55), nothing is restarted, killed or reset, and the only reboot left is after 2 h without Wi-Fi. For `kexec` tests on the primary partition use `SLOT=primary EXTRA_CMDLINE=wallview.test=1 tools/kexec-panel.sh`: with this flag the supervisor also writes neither the proven marker nor the counter reset, so a test kernel cannot prove a slot whose own kernel is bad.
 - `/data/wallview/health-off` switches the supervisor to logging only, across reboots.
 
 ### `wallview-boot reboot`

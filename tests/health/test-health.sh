@@ -311,9 +311,9 @@ settle
 expect_call "wallview-boot reboot --health 1 display stuck" 1060
 teardown
 
-setup "wallview.health=off: no proven marker, no counter reset"
+setup "wallview.test=1: no proven marker, no counter reset"
 wifi_ok
-echo "wallview.slot=primary wallview.health=off" > "$ROOT/proc/cmdline"
+echo "wallview.slot=primary wallview.test=1" > "$ROOT/proc/cmdline"
 at 100
 at 200
 at 700

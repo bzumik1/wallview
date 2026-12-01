@@ -972,7 +972,7 @@ deadman() {
 prepare() {
 	mkdir -p "$STATE/probe"
 	HEALTH_OFF=no
-	grep -qw "wallview.health=off" "$ROOT/proc/cmdline" 2>/dev/null && HEALTH_OFF=yes
+	grep -qw "wallview.test=1" "$ROOT/proc/cmdline" 2>/dev/null && HEALTH_OFF=yes
 	MISC=
 	PRIMARY=
 	N=0
