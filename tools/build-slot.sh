@@ -41,8 +41,11 @@ add_dev_files() {
 
 [ "${DEV_FILES:-0}" = 1 ] && add_dev_files
 
+DUMP_EROFS=$(erofs_tool dump.erofs || true)
+[ -n "$DUMP_EROFS" ] || { echo "dump.erofs not found (needed to check the root file system)" >&2; exit 1; }
+
 rootfs_has_file() {
-	"$(erofs_tool dump.erofs)" --path="$1" "$ROOTFS" 2>/dev/null | grep -q "regular file"
+	"$DUMP_EROFS" --path="$1" "$ROOTFS" 2>/dev/null | grep -q "regular file"
 }
 
 missing=()
