@@ -1,26 +1,40 @@
 diff --git a/drivers/watchdog/dw_wdt.c b/drivers/watchdog/dw_wdt.c
 --- a/drivers/watchdog/dw_wdt.c
 +++ b/drivers/watchdog/dw_wdt.c
-@@ -68,6 +68,11 @@
+@@ -67,6 +67,11 @@
+ module_param(nowayout, bool, 0);
  MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started "
  		 "(default=" __MODULE_STRING(WATCHDOG_NOWAYOUT) ")");
- 
++
 +static bool start_at_boot;
-+module_param(start_at_boot, bool, 0);
++module_param(start_at_boot, bool, 0444);
 +MODULE_PARM_DESC(start_at_boot, "Start the watchdog at probe if it is not running yet "
 +		 "(default=0)");
-+
+ 
  enum dw_wdt_rmod {
  	DW_WDT_RMOD_RESET = 1,
- 	DW_WDT_RMOD_IRQ = 2
-@@ -646,6 +651,10 @@
+@@ -646,6 +651,11 @@
  		watchdog_init_timeout(wdd, 0, dev);
  		/* Limit timeout value to hardware constraints. */
  		dw_wdt_set_timeout(wdd, wdd->timeout);
 +		if (start_at_boot) {
 +			dw_wdt_start(wdd);
 +			set_bit(WDOG_HW_RUNNING, &wdd->status);
++			dev_info(dev, "started at boot\n");
 +		}
  	}
  
  	platform_set_drvdata(pdev, dw_wdt);
+@@ -654,8 +664,11 @@
+ 	watchdog_stop_on_reboot(wdd);
+ 
+ 	ret = watchdog_register_device(wdd);
+-	if (ret)
++	if (ret) {
++		if (test_bit(WDOG_HW_RUNNING, &wdd->status))
++			dev_err(dev, "registration failed with the watchdog running: %d\n", ret);
+ 		goto out_assert_rst;
++	}
+ 
+ 	dw_wdt_dbgfs_init(dw_wdt);
+ 
