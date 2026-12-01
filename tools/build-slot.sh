@@ -41,6 +41,22 @@ add_dev_files() {
 
 [ "${DEV_FILES:-0}" = 1 ] && add_dev_files
 
+rootfs_has_file() {
+	"$(erofs_tool dump.erofs)" --path="$1" "$ROOTFS" 2>/dev/null | grep -q "regular file"
+}
+
+missing=()
+rootfs_has_file /etc/wpa_supplicant.conf || missing+=(/etc/wpa_supplicant.conf)
+rootfs_has_file /root/.ssh/authorized_keys || missing+=(/root/.ssh/authorized_keys)
+if [ ${#missing[@]} -gt 0 ]; then
+	if [ "${NO_DEV_FILES:-0}" = 1 ]; then
+		echo "warning: the root file system has no ${missing[*]} (NO_DEV_FILES=1)" >&2
+	else
+		echo "the root file system has no ${missing[*]}, so the panel would have no Wi-Fi or SSH; use DEV_FILES=1 with local/wifi and local/ssh, or NO_DEV_FILES=1 to build it anyway" >&2
+		exit 1
+	fi
+fi
+
 boot_size=$(stat -c %s "$OUT/recovery-wallview.img")
 rootfs_size=$(stat -c %s "$ROOTFS")
 [ "$boot_size" -le "$BOOT_AREA" ] || { echo "boot image larger than 64 MiB" >&2; exit 1; }
