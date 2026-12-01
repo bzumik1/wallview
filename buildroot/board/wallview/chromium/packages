@@ -1,0 +1,9 @@
+chromium
+libgl1-mesa-dri
+libegl1
+libegl-mesa0
+libgles2
+libgbm1
+fonts-dejavu-core
+fonts-noto-color-emoji
+ca-certificates
