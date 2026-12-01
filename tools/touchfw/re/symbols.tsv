@@ -247,7 +247,7 @@ address	region	name	role	confidence	doc
 0x20000068	ram	frame_counter2	second frame counter, +1 per frame end in 0x0470; copied little endian to 0xD047-0xD04A	[C]	touch-firmware-reference.md
 0x2000006c	ram	halt_flag	set by the 0xD10E path of 0x0d58 (with a 1-unit timer period and tick = 24); 0x0470 halts in wfi; the watchdog resets the chip 1.3-2.5 ms after the command (measured 2026-12-01, PR #45)	[C] code, [C] measured	touch-firmware-reference.md
 0x20000070	ram	stack	main stack, initial SP 0x2000036c (vector 0); nothing else references this range	[C] SP, [I] size	touch-firmware-reference.md
-0x200000e1	ram	d1xx_data_sink	one data byte written after a 0xD1xx register lands here (index 0xd1 on base 0x20000010), and a read right after the command returns it	[C]	touch-firmware.md
+0x200000e1	ram	d1xx_data_sink	one data byte written after a 0xD1xx register lands here (index 0xd1 on base 0x20000010), then the index is the sentinel; a read after the bare 2-byte command returns this byte once, then 0xA5	[C]	touch-firmware.md
 0x2000036c	ram	stack_top	initial SP from the vector table	[C]	touch-firmware.md
 0x20000370	ram	listen_mean	u8[8] (max+min)/2 of the noise listen per column	[C]	touch-firmware-algorithms.md
 0x2000037a	ram	listen_noise	u8[8] smoothed listen peak-to-peak per column	[C]	touch-firmware-algorithms.md

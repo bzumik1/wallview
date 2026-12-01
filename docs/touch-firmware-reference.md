@@ -519,14 +519,16 @@ mode (`D101` is not needed for the trailer rows) **[C]**.
 | `0xD220-0xD240` | R | `0x1dc0 + (reg - 0xD220)` | zero `0xD220-0xD233`, markers `0xD234-0xD240` **[C]** |
 | anything else | R | — | `0xA5` (index set to the sentinel `0xffff`) **[C]** |
 
-Rules **[C]** (`0x0d58`, per event in touch-firmware.md 8.2, checked by `check_i2c.py`): the register address is
-the first two bytes of a write, high byte first, and every write starts back on the base `0x20000010`; one
-transaction transfers at most `0x51 - index` bytes from the base, after which reads return `0xA5` and writes are
-dropped; the index persists between transactions (an address match resets only the byte count), so a read without
-a new address continues where the last one stopped, and a write of a single address byte leaves the index at that
-byte; data bytes after `0xD1xx` land at `0x200000e1` (one byte) and a read right after a command returns that byte;
-data bytes after `0xD1F0`/`0xD220` are stored to flash addresses (effect G-I2C-6 **[U]**); the byte count is 8 bit,
-so the 257th byte of one write is taken as a new register address.
+Rules **[C]** at event level (`0x0d58`, per event in touch-firmware.md 8.2, checked by `check_i2c.py`): the
+register address is the first two bytes of a write, high byte first, and every write starts back on the base
+`0x20000010`; one transaction transfers at most `0x51 - index` bytes from the base, after which reads return `0xA5`
+and writes are dropped; the index persists between transactions (an address match resets only the byte count), and
+a write of a single address byte leaves the index at that byte; one data byte after `0xD1xx` lands at `0x200000e1`,
+after which the index is the sentinel (a read after `D1 xx dd` returns `0xA5`; a read after the bare command
+returns one byte from `0x200000e1`, then `0xA5`); data bytes after `0xD1F0`/`0xD220` are stored to flash addresses
+(effect G-I2C-6 **[U]**); the byte count is 8 bit, so the 257th byte of one write (the 255th data byte) is taken as
+a new register high byte. On the bus **[I]** (G-I2C-9): a read without a new address continues where the last read
+stopped if the peripheral raises no byte-request event for a byte the master does not take.
 
 Mode-dependent polled protocols (no register address, the firmware polls the peripheral): modes 1/4/5 expect the
 two bytes `0x80 0x01`, mode 6 expects `0x12 0x14` / `0x12 0x15` / `0x12 0x16`, then one read of the whole frame
