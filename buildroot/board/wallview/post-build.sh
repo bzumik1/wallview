@@ -48,6 +48,10 @@ fi
 	-o "$TARGET/usr/bin/wallview-touch" \
 	"$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/touch/wallview-touch.c"
 
+"$HOST_DIR/bin/$CROSS-gcc" -O2 -s -static -Wall -Wextra -Werror \
+	-o "$TARGET/usr/sbin/wallview-state" \
+	"$WALLVIEW/initramfs/state/wallview-state.c"
+
 CARGO=$HOME/.cargo/bin/cargo
 env -i HOME="$HOME" PATH=/usr/bin:/bin CARGO_TARGET_DIR="$HOME/build/agent-target" \
 	"$CARGO" build --release --locked --manifest-path "$WALLVIEW/agent/Cargo.toml"
