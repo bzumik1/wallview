@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-WALLVIEW=/Users/jakub/WallView
+WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 LINUX=${LINUX:-$HOME/src/linux}
+RTW88_FIRMWARE=${RTW88_FIRMWARE:-$HOME/src/firmware/rtw88/rtw8723d_fw.bin}
 OUT=${OUT:-$WALLVIEW/out}
 DTS_NAME=px30-itead-nspanel-pro
 ROCKCHIP_DTS=$LINUX/arch/arm64/boot/dts/rockchip
@@ -62,10 +63,12 @@ if [ -d "$WALLVIEW/local/firmware" ]; then
 	mkdir -p "$rootfs/lib/firmware"
 	cp -r "$WALLVIEW/local/firmware/." "$rootfs/lib/firmware/"
 fi
+if [ -f "$RTW88_FIRMWARE" ]; then
+	install -D -m 0644 "$RTW88_FIRMWARE" "$rootfs/lib/firmware/rtw88/rtw8723d_fw.bin"
+fi
 
 WIFI_DIR=$WALLVIEW/local/wifi
 if [ -d "$WIFI_DIR" ]; then
-	install -D -m 0644 "$HOME/src/firmware/rtw88/rtw8723d_fw.bin" "$rootfs/lib/firmware/rtw88/rtw8723d_fw.bin"
 	for binary in /usr/sbin/wpa_supplicant /usr/sbin/wpa_cli /usr/sbin/dropbear /usr/sbin/kexec; do
 		copy_with_libs "$binary"
 	done
@@ -89,5 +92,6 @@ python3 -I "$WALLVIEW/tools/mkbootimg.py" \
 	--dtb "$OUT/vendor.dtb" \
 	--cmdline "$CMDLINE" \
 	--output "$OUT/recovery-wallview.img"
+printf '%s' "$CMDLINE" > "$OUT/cmdline"
 
 ls -lh "$OUT"

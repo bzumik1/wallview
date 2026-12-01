@@ -1,0 +1,83 @@
+name: WallView boot image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "kernel/**"
+      - "initramfs/**"
+      - "reference/vendor/**"
+      - "tools/build-recovery.sh"
+      - "tools/mkbootimg.py"
+      - "tools/test-loader-abi.sh"
+      - ".github/workflows/boot-image.yml"
+  pull_request:
+    paths:
+      - "kernel/**"
+      - "initramfs/**"
+      - "reference/vendor/**"
+      - "tools/build-recovery.sh"
+      - "tools/mkbootimg.py"
+      - "tools/test-loader-abi.sh"
+      - ".github/workflows/boot-image.yml"
+
+env:
+  LINUX_VERSION: 6.18.63
+  LINUX_SHA256: 81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71
+  LINUX_FIRMWARE_TAG: "20251111"
+  RTW8723D_FW_SHA256: 9c64e079815a333a3f7b731be7cc0be65206ebc883891659dc8ff5ed36a5e2f5
+
+jobs:
+  boot-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev device-tree-compiler cpio python3 busybox-static alsa-utils
+
+      - name: Restore downloads
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/dl
+          key: boot-sources-${{ env.LINUX_VERSION }}-${{ env.LINUX_FIRMWARE_TAG }}
+
+      - name: Fetch and verify sources
+        run: |
+          set -o pipefail
+          mkdir -p "$HOME/dl"
+          cd "$HOME/dl"
+          [ -f "linux-$LINUX_VERSION.tar.xz" ] || curl -sSfLO "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$LINUX_VERSION.tar.xz"
+          echo "$LINUX_SHA256  linux-$LINUX_VERSION.tar.xz" | sha256sum -c -
+          [ -f rtw8723d_fw.bin ] || curl -sSfL -o rtw8723d_fw.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8723d_fw.bin?h=$LINUX_FIRMWARE_TAG"
+          echo "$RTW8723D_FW_SHA256  rtw8723d_fw.bin" | sha256sum -c -
+          tar -xf "linux-$LINUX_VERSION.tar.xz" -C "$HOME"
+
+      - name: Build
+        run: |
+          export LINUX="$HOME/linux-$LINUX_VERSION" OUT="$HOME/out" RTW88_FIRMWARE="$HOME/dl/rtw8723d_fw.bin"
+          export KBUILD_BUILD_USER=wallview KBUILD_BUILD_HOST=github KBUILD_BUILD_TIMESTAMP="$(git log -1 --format=%cd --date=rfc2822)"
+          bash tools/build-recovery.sh
+          cp "$LINUX/.config" "$OUT/kernel.config"
+
+      - name: Check the boot image with the installed loader
+        run: bash tools/test-loader-abi.sh "$HOME/out/recovery-wallview.img" "$HOME/out/px30-itead-nspanel-pro.dtb" "$HOME/out/cmdline"
+
+      - name: Upload boot image
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallview-boot-image
+          path: |
+            /home/runner/out/recovery-wallview.img
+            /home/runner/out/Image
+            /home/runner/out/px30-itead-nspanel-pro.dtb
+            /home/runner/out/initramfs.cpio.gz
+            /home/runner/out/cmdline
+            /home/runner/out/kernel.config
+          retention-days: 30
