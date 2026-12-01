@@ -646,3 +646,107 @@ machine (`rows`); lock released only after a confirmed bind; references 6.4, 6.6
 the mode-1 fallback needs the reset line handle. Not applied: the review's post-session code suggestions
 (`ignore_signals()` in `boot_check`, a retry on a sum mismatch in `app_mode`): `cstfw.c` is frozen at the reviewed
 sha256 and D1/D2 make them unnecessary for this session.
+
+## 12. Results (2026-12-01)
+
+Run on the development panel on 2026-12-01, 12:27-12:37 local, from commit `3db5a91` (source sha256
+`8754fe71…c1124`), under the panel lock, with `Start`/`Done` in issue #7. No abort criterion fired. Image S before,
+at the checkpoint and after: `boot-checksum` printed `a008 28 8f 09 42 (checksum 0x42098f28 …)` in 11, 60 and 110;
+all 101 `info` blocks of the session show the seven S rows (`rows` found no deviation, `flashmsg` no flash-path
+message). Driver rebound at the end, `Hynitron` input device present, `wallview-touch` running; touch was checked by
+the driver state only. The raw files are on the Mac under `local/touchprobe/readonly-20261201-1227/` (git-ignored,
+not committed). All numbers below were recomputed from those files with the commands of section 8 or the
+equivalent one-liners named in the text.
+
+### 12.1 Per step
+
+| Step | What ran | Numbers | Meaning |
+|---|---|---|---|
+| 6.1 | gate, `info`, `boot-checksum`, `watch 20 10` | S rows; checksum `0x42098f28`; 500 reads, all `ok`; no INT edge | baseline as expected |
+| 6.2 poll (20) | 3 × `boot-probe poll` | no acknowledge until try 6; `55` at 6.737, 7.171, 6.996 ms after reset release | boot loader answers from about 6-7 ms on |
+| 6.2 sweep (21) | one pass, 29 delays | delays 0-5: write not acknowledged (transfers ending 0.600-5.406 ms); delays 6-25: `55` (first transfer 6.169-6.830 ms); delays 30-200: `a5` (first 30.144-30.726 ms) | window starts near 6 ms, ends between 26 and 30 ms |
+| 6.2 edges (22) | 3 × each of 4, 5, 6, 7, 25, 26, 27, 28, 29, 30 ms | not acknowledged up to transfer end 5.594 ms; `55` from transfer start 6.101 ms (6 ms) to transfer end 27.862 ms (27 ms, all three); `a5` from transfer start 28.124 ms (28 ms, all three) | **boot window 6.1-27.9 ms after reset release**, edges reproducible within the transfer brackets (about 0.5-0.8 ms) |
+| 6.2 no-reset (23) | 3 × `boot-probe noreset` | `A0 01 AA` acknowledged, `0xA003 = a5` three times | no boot entry while the application runs; criterion 5 not hit |
+| 6.3 (30-32) | reset + 60 s idle, the middle run with `D1 06` | frame period per 5 s window: first window 11.19-11.21 ms (the 200-frame 9-unit phase after the reset), then 12.019-12.077 ms in all three runs; no stall of 400 ms or more; no `BAD`/`E` read | `D1 06` changes nothing (G-SIG-6); no idle frame-loop stall (G-TIME-7, idle part) |
+| pause (33) | the post-reset INT pulse of 30 tripped the pause criterion; `watch 20 10` | clean (no INT edge, all reads `ok`) | the pulse is explained by the code (12.2); session continued |
+| 6.4 (40-42) | `peek 0xd210 4`, `0xd1f0 81`, `0xd220 81` | `0xD210`: `fc 09 00 20`; `0xD1F0`: `44 33 22 11` + the S trailer, then 49 bytes from `0x1E00`; `0xD220`: 20 zero bytes, the markers, the trailer, then `0x1E00-0x1E10`; counter continued after every peek | `0x1E00-0x1E30` is readable without a fault (12.2) |
+| 6.5 (50) | 10 × `info` | 10 identical S blocks | check only; G-I2C-4 not measured (section 1) |
+| 6.6 (60-62) | checkpoint | checksum `0x42098f28`, S rows, 250 reads `ok` | as 6.1 |
+| 6.7 (70, 71) | `reset; watch 20 2; watch 0 4 0xd10a; reset` and once more without the first reset | INT high time of the dump offer: 62 + 68 = 130 offers, median 33.069 ms (min 33.056, max 40.484); low time between offers 28.3-31.4 ms | **CPU clock in mode 1: 800 000 / 33.069 ms = 24.19 MHz** at 8 cycles per pass (12.3) |
+| 6.7 (72, 73) | mode 1, then `watch 100 10 0xd109`, `reset`; 73 is a rerun of 72 | `D1 09` sent at the first try in both (no rc 3); then one INT rise 3.1-3.5 ms after the command (initial level `F`, then `R`); 100 reads `ok`; mode-0 frame period 12.044 ms | the mode-0 timer period is unchanged after the mode-1 entry (`0x40000000` sequence); the INT rise is the first mode-0 frame driving INT high (`0x035a`) after the offer left it low, not a consumed `D1 09` |
+| 6.8 (80, 81) | `watch 5 6 0xd10e` | read `ok` 0.6 / 0.7 ms after `D1 0E` (counter 198 / 224); first failed read 5.8 ms; then counter 0 with a bad sum (10.7-25.7 ms), counter 1 `ok` from about 30.7 ms | **`D1 0E` resets the chip within a few ms**, not after a long halt (12.2) |
+| 6.9 (90) | 3 × `boot-probe wdt` | `a5` at 0.0 ms, no acknowledge from 2.466-2.784 ms, `55` at 5.893, 5.841, 7.037 ms after `D1 0E` | the reset comes 1.3-2.5 ms after `D1 0E`; **boot entry without the reset line** 5.8-7.0 ms after it |
+| 6.10 (100-102) | `D1 05`, quiet 3 s (100, 101) or 30 s (102), reads, `D1 06`, reset | counter before `D1 05` 195 / 196 / 195; after the quiet time 198 (100, 102), frozen through 5 s of reads; after `D1 06` it continues from 199 / 200 and counts on (to 473 / 474 in 3 s); no `E`/`BAD` | sleeps about three frames after `D1 05`; **no watchdog reset in deep sleep or in the wait for `D1 06`**, even after 30 s; clean resume, late or prompt |
+| 6.11 (110-112) | final checks, bind | checksum `0x42098f28`; S rows; driver bound, input device present, `wallview-touch` running | session closed cleanly |
+
+### 12.2 What the results mean
+
+- **G-BOOT-3 (answered).** After reset release the chip does not acknowledge its address until about 5.6-6.1 ms;
+  from the first acknowledge to about 27.9 ms the boot loader accepts `A0 01 AA` (`0xA003 = 55`); from about
+  28.1 ms the application answers (`a5`) **[C]** measured. The window does not depend on the application: it ends
+  when the application starts. `cstfw` enters with its first try at 12 ms plus about 6.5 ms per further try
+  (12, about 18.5, about 25), so three tries fall inside the window; the vendor's 6-16 ms sweep lies inside it too.
+  The vendor claim "5-20 ms" is roughly right, the window is longer. Precondition (a) of section 6 of the route-A
+  plan is met.
+- **`D1 0E` (corrects the plan's model).** It is not "halt until a slow watchdog": `0xD040` still answers 0.6 ms
+  after the command and the chip is in reset 1.3-2.5 ms after it. The flash handler only loads a 1-unit timer
+  period, sets the tick to 24 and the halt flag (`0x0de8-0x0df8`, no AIRCR write) **[C]** static; so the watchdog
+  fires one or two timer periods after the last feed **[I]**. After that reset the boot window opens 5.8-7.0 ms after
+  the command: a second way into the boot loader without the reset line, as long as an application that handles
+  `D1 0E` runs.
+- **G-TIME-3.** 24.19 MHz in mode 1 (ROM loop `0x85e0-0x85e8`, 8 cycles per pass at zero wait states); the plan's
+  16 MHz estimate came from the 23.5 ms ack-wait interpretation, which this contradicts (12.3).
+- **G-MEM-3.** `0x1E00`: the word `0x200009fc`; `0x1E04`: `0x00000055`; from `0x1E08` Thumb code: `push {r4, lr};
+  movs r0, #0; movs r1, #0x55;` a loop that writes an address to `[r2 + 8]`, reads a word from `[r2]` and adds it,
+  stepping by 4 up to a limit, then stores the sum and sets a status byte to 1 if it equals the word read at the
+  limit. That is the boot loader's checksum (`0x55` + sum of words, `0xA000 = 1`, `0xA008` = sum), read through a
+  flash controller **[I]**: the boot loader lives in flash above the application (G-BOOT-1). Its literal pool
+  (`0x1E38-0x1E40`) is beyond the window and not read.
+- **G-PWR-1 / G-TIME-4.** No watchdog reset in deep sleep or in the wait for `D1 06`, while `D1 0E` shows the watchdog
+  firing within a few ms once feeding stops: so the timer that clocks the watchdog does not run from the sleep entry
+  until the frame loop reloads it after `D1 06` **[I]**.
+- **Post-reset INT pulse.** Every reset is followed by one INT low pulse of 10.2-11.4 ms: 302.6 / 302.7 ms after
+  `D1 0E` in 80/81, and 0.211-0.217 s after the start of the `watch` that follows a `reset` command in 30-32. The code
+  explains it: the frame loop requests a calibration on entry, the first frame marks `0x20000065 = 0x55`, and the
+  next frame without a touch sends a release report (INT low, `0x05c4`) that the next scan clears (`0x0368`), one
+  frame later **[I]**; the calibration takes about 0.3 s. The same pulse follows `D1 06` (calibration after wake).
+
+### 12.3 Clock consistency
+
+At 24.19 MHz, cycle-counted figures become (zero wait states):
+
+| Figure | Cycles | At 24.19 MHz | Earlier estimate |
+|---|---|---|---|
+| mode-1 dump offer (`0x85cc`, ROM) | 800 000 | 33.07 ms (measured) | 50 ms at 16 MHz |
+| `0xd516(n)` (ROM) | 233 per unit | 9.63 µs per unit: `(40)` 0.39 ms, `(100)` 0.96 ms, `(5000)` 48 ms | 14.6 µs per unit |
+| host-ack wait (`0x0650-0x065c`, flash) | 10 per pass, 375 000 | 15.5 ms | 23.5 ms "measured" (issue #7) |
+| idle frame period (timer) | not CPU-clocked | 12.044-12.048 ms measured (12 units) | 12.07 ms |
+
+`0xd516` runs from ROM like the calibrated loop, so its unit (9.6 µs) holds even if the ROM has wait states, as long
+as both loops suffer them alike **[I]**. The host-ack figure does not fit: either the 23.5 ms INT-high excess of issue
+#7 is not this loop timing out, or the flash runs with wait states (factor about 1.5) **[U]**. The idle frame
+period does not change after mode 1, so the timer is not clocked by whatever the `0x40000000` sequence changes. The
+clock is measured in mode 1 only; whether mode 0 runs at the same clock is open (caveat of 6.7).
+
+### 12.4 Deviations from the plan
+
+- The pause criterion fired once, on the post-reset INT pulse in 30 (a `watch` after a `reset`, in scope by D3).
+  `watch 20 10` (33) was clean, and the pulse is explained by the code (12.2); the plan's pause criterion should
+  exempt the first 0.5 s after a reset.
+- Run 72 was repeated as 73 because of the INT rise about 3-4 ms after `D1 09`, which the D2 rule ("no INT edge
+  after `K`") counts against the run. Both runs agree; the rise is the first mode-0 frame raising INT (12.1), so the
+  rule was too strict. `D1 09`'s guard refused in neither run.
+- G-I2C-4 was not measured (dropped in section 1). G-SIG-7 and the finger parts of G-TIME-3 and G-TIME-7 were out
+  of scope.
+- Probe count: 68 `boot-probe` runs (3 poll, 29 sweep, 30 edges, 3 no-reset, 3 wdt) and 3 `boot-checksum`; boot mode
+  was entered 41 times (35 in 6.2, 3 in 6.9, 3 by `boot-checksum`).
+
+### 12.5 Still open
+
+- Whether mode 0 runs at 24 MHz (a finger capture of the palm INT pulse, `0xd516(100)` = 0.96 ms predicted, or of
+  the ack-wait timeout without acknowledge, 15.5 ms predicted at zero wait states) and whether flash has wait
+  states (G-TIME-3).
+- The watchdog's exact timeout in timer periods and its mechanism (G-TIME-4: datasheet).
+- What the boot loader code at `0x1E00` reads through (`[r2]`, `[r2 + 8]`) and the rest of the boot loader (G-BOOT-1;
+  needs a flash).
+- G-TIME-7 and G-SIG-7 with a finger; G-I2C-4 (needs the 170 image).
