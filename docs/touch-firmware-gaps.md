@@ -197,7 +197,7 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 ### G-BOOT-3 How long after reset does the boot code accept `A0 01 AA`?
 - **Route / blocks:** A, B; was a precondition of stage 1 of the route-A test plan (`touch-firmware.md` §14.7,
   [touch-controller.md, "Flashing an application that is not vendor code"](touch-controller.md#flashing-an-application-that-is-not-vendor-code)); now met.
-- **Evidence (read-only session, `docs/touch-readonly-probes.md` §12 on PR #45, issue #7 comments 7309893428 and 7310058972):** no acknowledge of the address until 5.6-6.1 ms after reset
+- **Evidence (read-only session, `docs/touch-readonly-probes.md` §12, issue #7 comments 7309893428 and 7310058972):** no acknowledge of the address until 5.6-6.1 ms after reset
   release; `A0 01 AA` enters boot mode (`0xA003 = 0x55`) from 6.1 ms to 27.9 ms; from 28.1 ms the application
   answers and `0xA003` reads `0xA5` **[C, measured 2026-12-01, PR #45]**. The edges were reproducible within the transfer brackets
   (0.5-0.8 ms) over 29 sweep delays and 3 × 10 edge delays; boot mode was entered 41 times in the session (35 in
@@ -504,7 +504,7 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 
 ### G-TIME-3 CPU clock; unit of the delay `0xd516`
 - **Route / blocks:** B; blocking (every busy-wait and the I²C timing depend on it).
-- **Measured (read-only session, `docs/touch-readonly-probes.md` §12 on PR #45, issue #7 comments 7309893428 and 7310058972):** in mode 1 (`D1 0A`) every third frame offers a dump
+- **Measured (read-only session, `docs/touch-readonly-probes.md` §12, issue #7 comments 7309893428 and 7310058972):** in mode 1 (`D1 0A`) every third frame offers a dump
   and, when the host does not ask for it, waits 100 000 passes of an 8-cycle ROM loop (`0x85e0-0x85e8`) with INT high.
   The INT-high time over 130 offers had a median of 33.069 ms (33.056-40.484), i.e. 800 000 cycles / 33.069 ms =
   **24.19 MHz** at zero wait states **[C, measured 2026-12-01, PR #45]**. At that clock `0xd516` is 9.63 µs per unit (`(40)` 0.39 ms,
@@ -548,7 +548,7 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   cleared by the debug and streaming commands (`0x8afe`) and preserved by `0xb4b4` (`ands 0x20`) **[C]**; that it
   enables the watchdog reset is **[I]**. `D1 0E`: the flash handler loads a 1-unit timer period (`0xb4b4(1)`), sets the
   tick byte to 24 and the halt flag `0x2000006c` (`0x0de8-0x0df8`), and writes no AIRCR **[C]**.
-- **Measured (read-only session, `docs/touch-readonly-probes.md` §12 on PR #45, issue #7 comments 7309893428 and 7310058972):** after `D1 0E`, `0xD040` still answers 0.6-0.7 ms after the
+- **Measured (read-only session, `docs/touch-readonly-probes.md` §12, issue #7 comments 7309893428 and 7310058972):** after `D1 0E`, `0xD040` still answers 0.6-0.7 ms after the
   command, the first read fails at 5.8 ms, and with the reset line unused the chip is in reset 1.3-2.5 ms after
   the command (boot entry 5.8-7.0 ms after it) **[C, measured 2026-12-01, PR #45]**. So the reset follows one or two timer periods after the
   last feed **[I]**, not "after a long halt" (G-DOC-15). In deep sleep and in the wait for `D1 06` the chip did
@@ -725,7 +725,7 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   in 50 s measured after `0xD106` (`d106-*.txt`, PR #24) needs another cause **[U]** (the reset before it, the
   baseline after reset, or the capture itself). The config review's "freezes the baseline tracking" is not
   supported by the code.
-- **Measured (read-only session, `docs/touch-readonly-probes.md` §12 on PR #45, issue #7 comments 7309893428 and 7310058972):** three 60 s idle runs after a reset, the middle one with `D1 06`:
+- **Measured (read-only session, `docs/touch-readonly-probes.md` §12, issue #7 comments 7309893428 and 7310058972):** three 60 s idle runs after a reset, the middle one with `D1 06`:
   after the first 5 s window (11.19-11.21 ms, the 200-frame 9-unit phase after the reset) the frame period was
   12.019-12.077 ms per 5 s window in all three, no stall of 400 ms or more **[C, measured 2026-12-01, PR #45]**. `D1 06` changes nothing
   while awake; the PR #24 creep had another cause.
@@ -963,7 +963,7 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   bit 4 (`0xD106`) **[C]**. IRQ1 stays enabled during the sleep, so `0x8f4a` returns on the next timer tick unless
   deep sleep stops the timer; the measurement below shows that no watchdog reset follows, in sleep or in the wait.
   IRQ2 `0x011a` clears the bits `cfg[0x09]` = 2 (bit 1), not bit 0 **[C]**.
-- **Measured (read-only session, `docs/touch-readonly-probes.md` §12 on PR #45, issue #7 comments 7309893428 and 7310058972):** the `0xD040` counter froze about three frames after `D1 05`
+- **Measured (read-only session, `docs/touch-readonly-probes.md` §12, issue #7 comments 7309893428 and 7310058972):** the `0xD040` counter froze about three frames after `D1 05`
   (195-196 → 198), stayed frozen through 3 s or 30 s of quiet and 5 s of reads in the wait, and after `D1 06`
   (late or prompt) continued from the frozen value (199-200, then 473-474 three seconds later) **[C, measured 2026-12-01, PR #45]**: clean
   sleep and resume, no watchdog reset in sleep or in the wait (G-TIME-4). After the wake the chip recalibrates and

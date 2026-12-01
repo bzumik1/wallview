@@ -14,6 +14,7 @@ Confidence tags as in [touch-firmware.md](touch-firmware.md): **[C]** confirmed 
 | [touch-firmware-algorithms.md](touch-firmware-algorithms.md) | the signal path as reimplementable specification: scan sequencing, AFE programming, baseline, noise handling and the mains-locked extra pass, row marking, detection, centroid, tracking, smoothing and dead band, report and acknowledge |
 | [touch-firmware-config.md](touch-firmware-config.md) | every byte of the configuration area `0x1604-0x194f` (followed by the unused scatter-load table `0x1950-0x196f`): readers, meaning, vendor value, value in S, measured effect of changes |
 | [touch-firmware-gaps.md](touch-firmware-gaps.md) | register of open questions with the experiment that settles each |
+| [touch-readonly-probes.md](touch-readonly-probes.md) | plan, safety argument and results of the read-only panel session of 2026-12-01 |
 | [performance.md](performance.md#touch-controller-report-rate-2026-11-27) | host side: what the browser receives, `wallview-touch` resampling |
 | [test-log.md](test-log.md) | dated hardware test entries |
 
@@ -125,7 +126,7 @@ Only the development panel runs S, and it got it by hand. Nothing ships it. Fact
 | Tool | Where | Runs on | Purpose |
 |---|---|---|---|
 | `tools/touchfw/cstfw.c` | main | panel | `info`, `boot-check`, `boot-checksum`, `flash`, `flash --recover` |
-| `tools/touchfw/cstfw.c` with the read-only subcommands `reset`, `boot-probe`, `watch`, `peek`, and the session plan `docs/touch-readonly-probes.md` | PR #45 (`t3-mac/touch-readonly-probes`, commit `3db5a91`), not on main | panel | reset, boot-window and watchdog-entry probes, INT and frame-counter watch, window reads; used once, 2026-12-01 (see below) |
+| `tools/touchfw/cstfw.c` with the read-only subcommands `reset`, `boot-probe`, `watch`, `peek`, and the session plan `docs/touch-readonly-probes.md` | main (PR #45, merged 2026-12-01) | panel | reset, boot-window and watchdog-entry probes, INT and frame-counter watch, window reads; used once, 2026-12-01 (see below) |
 | `tools/touchfw/panel-cstfw.sh` | main | Mac | builds `cstfw` in the Lima VM, panel lock, upload with sha256 check, starts the detached runner, `follow`, `state` |
 | `tools/touchfw/cstfw-run.sh` | main | panel | the detached flash runner (marker, agent pause, unbind, result) |
 | `tools/touchfw/cstimg.py` | main | Mac | `show` an image's front-end fields, `set` bytes of the main table `0x1604-0x16cb` into a new file with a new checksum |
@@ -139,13 +140,13 @@ Only the development panel runs S, and it got it by hand. Nothing ships it. Fact
 | `tools/perf/touchmetrics.py` | PR #24 | Mac | the shared metrics (definitions under "Measurement method"; its help text points to a `metrics.md` that does not exist) and a bootstrap comparison over runs (`--a <files> --b <files>`, `--resamples`) |
 | `tools/perf/rawtee.c` | PR #24 | panel | grabs the touchscreen, forwards through a uinput clone ("Hynitron tee"), logs raw events with CLOCK_MONOTONIC |
 | `tools/perf/mainslock.py` | PR #24 | Mac | extra-pass share and 100 Hz phase lock of a capture |
-| `tools/touchfw/re/cstre.py` | PR #43 (this documentation set) | Mac | annotated disassembly of the flash image and the ROM dump, cross-references, `cfg` readers, image diffs, `check-docs` for the addresses and gap IDs in `docs/touch-*.md`, `check-symbols` for `symbols.tsv` ([README](../tools/touchfw/re/README.md)) |
-| `tools/touchfw/re/emu/` | PR #43 (this documentation set) | Mac | unicorn emulation checks that run ROM and flash functions next to the transcriptions in `touch-firmware-algorithms.md`: `check_detect.py`, `check_cost.py` and `check_assign.py` for detection, centroid, `trk_cost` and `trk_assign` (§10-§12.2), and `check_signal.py` with 18 checks over the rest of the signal path (noise listen, conversion and pin helpers, row callback, noise classification, difference image, flash statistics, baseline drift, weak-candidate drop, second reference, tracker and post-pass, smoothing, proximity, report, frame period). `--fault` plants a known error in each model, so you can see every check fail ([README](../tools/touchfw/re/README.md#emulation-checks-emu)) |
-| `tools/touchfw/re/rr_combs.py` | PR #43 (this documentation set) | Mac | splits the INT rising-edge intervals of `touchprobe` captures into back-to-back and timer-paced combs (G-SIG-5) ([README](../tools/touchfw/re/README.md#bare-frame-combs-rr_combspy)) |
+| `tools/touchfw/re/cstre.py` | main (PR #43) | Mac | annotated disassembly of the flash image and the ROM dump, cross-references, `cfg` readers, image diffs, `check-docs` for the addresses and gap IDs in `docs/touch-*.md`, `check-symbols` for `symbols.tsv` ([README](../tools/touchfw/re/README.md)) |
+| `tools/touchfw/re/emu/` | main (PR #43) | Mac | unicorn emulation checks that run ROM and flash functions next to the transcriptions in `touch-firmware-algorithms.md`: `check_detect.py`, `check_cost.py` and `check_assign.py` for detection, centroid, `trk_cost` and `trk_assign` (§10-§12.2), and `check_signal.py` with 18 checks over the rest of the signal path (noise listen, conversion and pin helpers, row callback, noise classification, difference image, flash statistics, baseline drift, weak-candidate drop, second reference, tracker and post-pass, smoothing, proximity, report, frame period). `--fault` plants a known error in each model, so you can see every check fail ([README](../tools/touchfw/re/README.md#emulation-checks-emu)) |
+| `tools/touchfw/re/rr_combs.py` | main (PR #43) | Mac | splits the INT rising-edge intervals of `touchprobe` captures into back-to-back and timer-paced combs (G-SIG-5) ([README](../tools/touchfw/re/README.md#bare-frame-combs-rr_combspy)) |
 | `tools/perf/touch-lab/` (`server.py`, `lab-panel.sh`, `index.html`, `lab.js`, `analyze.py`, `sweep.html`) | PR #24 (`protocol.html` on PR #22) | Mac and panel browser | guided and blind touch sessions, guided capture pages |
 | `tools/perf/touch-tests/` (with `ha/*.yaml`, a Home Assistant test dashboard), `tools/perf/touch-draw.html`, `buildroot/board/wallview/touch/wallview-touch-replay.c` and `wallview-touch-test.c` | PR #22 | browser / VM | host-side test pages and offline replay of captures through the daemon |
 
-Until PR #24, PR #22, PR #43 and PR #45 are merged, the tools marked with them exist only on those branches.
+Until PR #24 and PR #22 are merged, the tools marked with them exist only on those branches.
 
 ### `cstfw` (on the panel)
 
@@ -158,14 +159,14 @@ Refuses while the kernel driver is bound. Uses the reset line only if `/dev/gpio
 - `flash <vendor image> --recover --erase-and-program`: the same without reading the chip first; only the vendor image (`0x99630e41`) is accepted.
 - `info` wraps its reads in `D1 01` ... `D1 09`; the trailer rows are readable in every mode, so `D1 01` is not required (touch-firmware.md section 8.2).
 
-Read-only subcommands on PR #45 (not on main yet; plan, byte-level traffic and the argument why none of them can program the flash: `docs/touch-readonly-probes.md` sections 2 and 2.1 on that branch). They refuse while the driver is bound, like the others:
+Read-only subcommands (PR #45, merged 2026-12-01; plan, byte-level traffic and the argument why none of them can program the flash: [touch-readonly-probes.md](touch-readonly-probes.md) sections 2 and 2.1). They refuse while the driver is bound, like the others:
 
 - `reset`: a reset pulse, 60 ms, then `info`.
 - `boot-probe <0-1000>` / `noreset` / `poll` / `wdt`: one `A0 01 AA` at a given delay after reset release, or without a reset, or repeated about every 1.5 ms until boot mode answers, or after a `D1 0E`. Each reads `0xA003` (`55` boot mode, `a5` application, or no acknowledge), then ends with a reset and `info`. The only boot-mode bytes sent are `A0 01 AA` and the read address `A0 03`, as in `boot-check`; signals are ignored until the closing reset.
 - `watch <ms> <s> [cmd]`: polls the INT line (line 13 as input, no line event) and optionally reads `0xD040-0xD04A` every period. It can send one of `D1 05`, `D1 06`, `D1 09`, `D1 0A`, `D1 0E`, only after a `0xD040` read with a matching sum.
 - `peek <reg> <1-81>`: reads from one window, `0xD000-0xD050`, `0xD1F0-0xD213` or `0xD220-0xD240`, within the handler's `0x51` cap.
 
-A trailer-window read (`info`, `peek 0xd1f0`, `peek 0xd220`) while a touch is tracked can make the firmware store a report into flash addresses (G-I2C-6), so these subcommands run only with nobody touching the panel (plan section 2.2). After PR #45 is merged, `boot-check` must pass with the merged build before the next real flash (precondition 1 of the flashing procedure).
+A trailer-window read (`info`, `peek 0xd1f0`, `peek 0xd220`) while a touch is tracked can make the firmware store a report into flash addresses (G-I2C-6), so these subcommands run only with nobody touching the panel (plan section 2.2). This build of `cstfw` has not flashed yet: `boot-check` must pass with it before the next real flash (precondition 1 of the flashing procedure).
 
 Differences from the vendor sequence (none in the bytes of a successful flash; `tools/touchfw/cstfw.c`, `local/touchfw-second-reader.md`): 12 ms after reset instead of `msleep(10)`; 6 ms after each `A0 01 AA` try, acknowledged or not (vendor 1 ms); `0xA000` polled every 4 ms until it reads exactly `0x01`; a checksum mismatch starts a new attempt (the vendor gives up); an unacknowledged `A0 06 EE` is only reported; runs under SCHED_FIFO 50 with `mlockall`; before programming it checks identification and current checksum, after programming it reads the info rows again (60, 200 and 500 ms, with resets) until the new checksum answers.
 
@@ -553,7 +554,7 @@ Results: the 2026-11-30 notes (`docs/touch-rom-notes-2026-11-30.md` on PR #24, s
 ### 2026-12-01: read-only probe session (no flash, no finger)
 
 Goal: the open questions that need the panel but neither a flash nor a finger.
-- **Plan and tool:** `docs/touch-readonly-probes.md` and the new `cstfw` subcommands on PR #45 (commit `3db5a91`; the source and binary sha256 are in the Start comment). Reviewed on Fable 5.2 (GO with changes, then a delta review). Jakub approved the session, and nobody touched the panel: a tracked touch would open the report-to-flash path of G-I2C-6.
+- **Plan and tool:** `docs/touch-readonly-probes.md` and the new `cstfw` subcommands of PR #45 (commit `3db5a91`, merged to main on 2026-12-01; the source and binary sha256 are in the Start comment). Reviewed on Fable 5.2 (GO with changes, then a delta review). Jakub approved the session, and nobody touched the panel: a tracked touch would open the report-to-flash path of G-I2C-6.
 - **Run:** issue #7 Start at 11:27 UTC, Done at 11:37 UTC, under the panel lock, with the touch driver unbound. The chip was reset many times and briefly put into mode 1, through `D1 0E` and into deep sleep.
 - **Safety:** no flash command was sent. `boot-checksum` read `0x42098f28` before, at the checkpoint and at the end, and every `info` block showed the S rows. At the end the driver was rebound, `wallview-touch` was running, and `dmesg` showed no touch errors. One pause criterion fired, on a post-reset INT pulse, and cleared with a clean `watch 20 10`.
 - **Raw files:** on the Mac under `local/`, not committed.

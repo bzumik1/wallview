@@ -289,7 +289,7 @@ resets **[C]** for the code; **[C]** measured: counter restarts with `cfg[0xb4]`
 about 28 s with a finger in the second review, a step back by 23 in review 3). The watchdog's own timeout is short
 **[C, measured 2026-12-01, PR #45]**: after `D1 0E`, which only loads a 1-unit timer period and sets the tick to 24 (8.2), `0xD040` still
 answers 0.6-0.7 ms later and the chip is in reset 1.3-2.5 ms after the command (read-only probes 80, 81, 90,
-`docs/touch-readonly-probes.md` §12 on PR #45). So the reset comes one or two timer periods after the last feed
+`docs/touch-readonly-probes.md` §12). So the reset comes one or two timer periods after the last feed
 **[I]**, i.e. a frame is reset about 25-26 periods after its start; that `0x40000204` is the watchdog counter and
 the exact count stay **[I]** / **[U]** (G-TIME-4). Bit 5 of `0x40000200`,
 kept by `0xb4b4`, is set by `0x8f8e` and `D109` and cleared on entry to modes 1-6 (`0x8afe`): it is most likely the
@@ -530,7 +530,7 @@ decision before an update reads `0xD049` (logged only), `0xD20C` (equal → no u
 higher → no update) **[C]**. `cstfw` sends the same bytes; differences are listed in `touch-controller.md`, "Tools"
 **[C]**.
 
-**Boot window** **[C, measured 2026-12-01, PR #45]** (read-only probes on image S, `docs/touch-readonly-probes.md` §12 on PR #45, raw
+**Boot window** **[C, measured 2026-12-01, PR #45]** (read-only probes on image S, `docs/touch-readonly-probes.md` §12, raw
 files git-ignored): after reset release the chip does not acknowledge its address until about 5.6-6.1 ms; from the
 first acknowledge until about 27.9 ms `A0 01 AA` enters boot mode (`0xA003 = 0x55`; edges reproducible within the
 0.5-0.8 ms transfer brackets over 35 entries); from about 28.1 ms the application answers (`0xA003 = 0xA5`, the
