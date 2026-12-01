@@ -42,7 +42,10 @@ start)
 	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 		exit 0
 	fi
-	killall wallview-browser cog 2>/dev/null
+	if killall wallview-browser cog 2>/dev/null; then
+		sleep 2
+		killall -9 wallview-browser cog 2>/dev/null
+	fi
 	kiosk_loop </dev/null >/dev/null 2>&1 &
 	echo $! > "$PIDFILE"
 	;;
