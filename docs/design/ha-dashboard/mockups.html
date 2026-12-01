@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard mockups</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap">
+<style>
+@font-face {
+	font-family: "Inter";
+	src: url("../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2") format("woff2");
+	font-weight: 100 900;
+}
+:root {
+	--primary: #0A84FF;
+	--primary-light: #5AC8FF;
+	--primary-dark: #003DFF;
+	--surface: #0F172A;
+	--elevated: #1E293B;
+	--border: #2E3A4D;
+	--text: #F8FAFC;
+	--text-2: #94A3B8;
+	--accent: #22D3EE;
+	--success: #22C55E;
+	--warning: #F59E0B;
+	--error: #EF4444;
+	--warm: #FBBF24;
+	--heat: #F97316;
+	--media: #8B5CF6;
+	--card: rgba(30, 41, 59, 0.66);
+	--card-line: rgba(148, 163, 184, 0.12);
+	--page-text: var(--foreground, #0F172A);
+	--page-muted: var(--muted-foreground, #475569);
+}
+* { box-sizing: border-box; }
+.page {
+	font-family: "Inter", system-ui, sans-serif;
+	color: var(--page-text);
+	max-width: 728px;
+	margin: 0 auto;
+}
+.page > p { font-size: 13px; line-height: 1.45; color: var(--page-muted); margin: 0 0 16px; }
+.lang { display: flex; gap: 6px; margin: 0 0 16px; }
+.lang button {
+	font: 500 12px "Inter", system-ui, sans-serif;
+	padding: 5px 12px;
+	border-radius: 8px;
+	border: 1px solid var(--border, #CBD5E1);
+	background: transparent;
+	color: var(--page-text);
+	cursor: pointer;
+}
+.lang button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
+figure { display: flex; gap: 16px; align-items: flex-start; margin: 0 0 28px; }
+figcaption { font-size: 12.5px; line-height: 1.45; color: var(--page-muted); flex: 1; min-width: 0; padding-top: 2px; }
+figcaption b { display: block; color: var(--page-text); font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+figcaption em { font-style: normal; color: var(--page-text); }
+
+.screen {
+	zoom: 1.5;
+	position: relative;
+	flex: none;
+	width: 320px;
+	height: 320px;
+	overflow: hidden;
+	background: var(--surface);
+	color: var(--text);
+	font-family: "Inter", system-ui, sans-serif;
+	font-size: 16px;
+	-webkit-font-smoothing: antialiased;
+	font-variant-numeric: tabular-nums;
+}
+.glass::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background:
+		radial-gradient(260px 200px at 8% 108%, rgba(10, 132, 255, 0.30), rgba(10, 132, 255, 0) 70%),
+		radial-gradient(240px 170px at 100% 96%, rgba(0, 61, 255, 0.22), rgba(0, 61, 255, 0) 70%),
+		radial-gradient(220px 160px at 96% -8%, rgba(34, 211, 238, 0.10), rgba(34, 211, 238, 0) 70%),
+		linear-gradient(180deg, #0D1526, #0F172A 60%, #0E1830);
+}
+.screen > * { position: absolute; }
+svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.i.f { fill: currentColor; stroke: none; }
+svg.i.s14 { width: 14px; height: 14px; }
+svg.i.s16 { width: 16px; height: 16px; }
+svg.i.s18 { width: 18px; height: 18px; }
+svg.i.s26 { width: 26px; height: 26px; }
+svg.i.s30 { width: 30px; height: 30px; }
+
+.bar { left: 0; right: 0; top: 0; height: 48px; display: flex; align-items: center; padding: 0 16px; gap: 10px; }
+.bar .title { flex: 1; min-width: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar .meta { font-size: 14px; font-weight: 500; color: var(--text-2); display: flex; align-items: center; gap: 4px; }
+.bar .time { font-size: 14px; font-weight: 500; color: var(--text); }
+.bar.sub { padding: 0 8px 0 2px; gap: 2px; }
+.bar.sub .t2 { flex: 1; min-width: 0; line-height: 1.15; }
+.bar.sub .t2 .title { display: block; font-size: 17px; }
+.bar.sub .t2 .st { font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ib { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 22px; flex: none; color: var(--text); }
+.ib.ring { background: rgba(148, 163, 184, 0.12); border: 1px solid var(--card-line); width: 40px; height: 40px; margin: 2px; }
+.ib.ring.warm { background: rgba(251, 191, 36, 0.20); border-color: rgba(251, 191, 36, 0.45); color: var(--warm); }
+
+.dots { left: 0; right: 0; bottom: 8px; height: 8px; display: flex; justify-content: center; gap: 6px; }
+.dots i { width: 6px; height: 6px; border-radius: 3px; background: rgba(148, 163, 184, 0.35); }
+.dots i.on { width: 18px; background: var(--primary); }
+
+.grid { left: 12px; right: 12px; top: 52px; bottom: 26px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 10px; }
+.grid.six { grid-template-rows: 1fr 1fr 1fr; gap: 8px; }
+.tile {
+	position: relative;
+	border-radius: 20px;
+	background: var(--card);
+	border: 1px solid var(--card-line);
+	padding: 12px;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
+.tile .ico { width: 40px; height: 40px; border-radius: 20px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.12); color: var(--text-2); }
+.tile .more { position: absolute; right: 2px; top: 2px; width: 44px; height: 44px; display: grid; place-items: center; color: var(--text-2); }
+.tile .more span { width: 28px; height: 28px; border-radius: 14px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.10); }
+.tile .name { margin-top: auto; font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .val { font-size: 22px; font-weight: 600; letter-spacing: -0.3px; line-height: 28px; white-space: nowrap; }
+.tile .val small { font-size: 14px; font-weight: 500; color: var(--text-2); letter-spacing: 0; }
+.tile .val.txt { font-size: 17px; font-weight: 500; color: var(--text-2); letter-spacing: 0; }
+.tile.on-warm { background: linear-gradient(150deg, rgba(251, 191, 36, 0.30), rgba(251, 191, 36, 0.07) 62%), var(--card); border-color: rgba(251, 191, 36, 0.32); }
+.tile.on-warm .ico { background: rgba(251, 191, 36, 0.22); color: var(--warm); }
+.tile.on-blue { background: linear-gradient(150deg, rgba(10, 132, 255, 0.28), rgba(10, 132, 255, 0.06) 62%), var(--card); border-color: rgba(10, 132, 255, 0.32); }
+.tile.on-blue .ico { background: rgba(10, 132, 255, 0.22); color: var(--primary-light); }
+.tile.on-heat { background: linear-gradient(150deg, rgba(249, 115, 22, 0.26), rgba(249, 115, 22, 0.05) 62%), var(--card); border-color: rgba(249, 115, 22, 0.30); }
+.tile.on-heat .ico { background: rgba(249, 115, 22, 0.20); color: #FDBA74; }
+.tile.on-media { background: linear-gradient(150deg, rgba(139, 92, 246, 0.32), rgba(139, 92, 246, 0.06) 62%), var(--card); border-color: rgba(139, 92, 246, 0.34); }
+.tile.on-ok .ico { background: rgba(34, 197, 94, 0.18); color: var(--success); }
+.tile.unavail { opacity: 0.5; }
+.tile .row { display: flex; gap: 10px; align-items: center; }
+.tile .row .col { min-width: 0; flex: 1; }
+.tile .row .col .name { margin-top: 0; font-size: 14px; }
+.tile .row .col .val { font-size: 20px; line-height: 24px; }
+.tile .btns { margin-top: auto; display: flex; gap: 8px; }
+.tile .btns div { flex: 1; height: 44px; border-radius: 14px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.12); border: 1px solid var(--card-line); }
+.tile .play { position: absolute; right: 10px; top: 10px; width: 44px; height: 44px; border-radius: 22px; display: grid; place-items: center; background: var(--media); color: #fff; }
+.tile .art { width: 40px; height: 40px; border-radius: 10px; background: linear-gradient(135deg, #F472B6, #8B5CF6 45%, #1D4ED8); }
+.tile .sub { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .badge { position: absolute; left: 40px; top: 8px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--warm); color: #1F1300; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.tile .pwr { position: absolute; right: 2px; top: 2px; width: 44px; height: 44px; display: grid; place-items: center; }
+.tile .pwr span { width: 32px; height: 32px; border-radius: 16px; display: grid; place-items: center; background: rgba(251, 191, 36, 0.22); color: var(--warm); border: 1px solid rgba(251, 191, 36, 0.4); }
+.six .tile { flex-direction: row; align-items: center; gap: 10px; padding: 10px; border-radius: 16px; }
+.six .tile .ico { width: 36px; height: 36px; }
+.six .tile .txt2 { min-width: 0; flex: 1; }
+.six .tile .name { margin: 0; font-size: 14px; }
+.six .tile .val { font-size: 17px; line-height: 21px; }
+.six .tile .val.txt { font-size: 14px; }
+
+.clock { left: 16px; top: 10px; font-size: 64px; font-weight: 300; letter-spacing: -2.5px; line-height: 76px; }
+.date { left: 18px; top: 84px; font-size: 15px; color: var(--text-2); }
+.wx { right: 16px; top: 20px; text-align: right; }
+.wx .t { display: flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 30px; font-weight: 500; letter-spacing: -0.5px; }
+.wx .t svg { color: #FCD34D; }
+.wx .d { font-size: 13px; color: var(--text-2); margin-top: 2px; }
+.chips { left: 12px; right: 12px; top: 118px; display: flex; gap: 8px; }
+.chip { height: 32px; padding: 0 10px; border-radius: 16px; display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; background: var(--card); border: 1px solid var(--card-line); }
+.chip svg { color: var(--primary-light); }
+.chip.leaf svg { color: var(--success); }
+.sumcard { left: 12px; right: 12px; top: 162px; height: 60px; border-radius: 18px; background: var(--card); border: 1px solid var(--card-line); display: flex; align-items: center; gap: 10px; padding: 0 8px 0 10px; }
+.sumcard .ico { width: 40px; height: 40px; border-radius: 20px; display: grid; place-items: center; background: rgba(251, 191, 36, 0.20); color: var(--warm); flex: none; }
+.sumcard .tx { flex: 1; min-width: 0; }
+.sumcard .tx div:first-child { font-size: 15px; font-weight: 600; }
+.sumcard .tx div:last-child { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill { height: 44px; padding: 0 16px; border-radius: 22px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 15px; font-weight: 600; background: rgba(148, 163, 184, 0.14); border: 1px solid var(--card-line); white-space: nowrap; flex: none; }
+.scenes { left: 12px; right: 12px; top: 232px; height: 62px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.scene { border-radius: 16px; background: var(--card); border: 1px solid var(--card-line); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 12.5px; font-weight: 500; color: var(--text); }
+.scene svg { color: var(--text-2); }
+.scene.on { border: 1.5px solid var(--primary); background: linear-gradient(180deg, rgba(10, 132, 255, 0.26), rgba(10, 132, 255, 0.10)); }
+.scene.on svg { color: var(--primary-light); }
+
+.list { left: 0; right: 0; top: 50px; bottom: 0; }
+.list .r { height: 54px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 14px; border-top: 1px solid rgba(46, 58, 77, 0.6); }
+.list .r:first-child { border-top: none; }
+.list .r .ico { width: 36px; height: 36px; border-radius: 18px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.12); color: var(--text-2); flex: none; }
+.list .r.on .ico { background: rgba(251, 191, 36, 0.22); color: var(--warm); }
+.list .r .g { flex: 1; min-width: 0; }
+.list .r .n { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list .r .s { font-size: 13px; color: var(--text-2); }
+.list .r.on .s { color: #FDE68A; }
+.sw { width: 52px; height: 32px; border-radius: 16px; background: #334155; position: relative; flex: none; }
+.sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 26px; height: 26px; border-radius: 13px; background: #CBD5E1; }
+.sw.on { background: var(--primary); }
+.sw.on::after { left: 23px; background: #fff; }
+.fade { left: 0; right: 0; bottom: 0; height: 40px; background: linear-gradient(rgba(15, 23, 42, 0), var(--surface)); }
+
+.dial { left: 50px; top: 52px; width: 220px; height: 200px; }
+.dial-c { left: 0; right: 0; top: 112px; text-align: center; }
+.dial-c svg { color: var(--warm); }
+.dial-c .v { font-size: 44px; font-weight: 600; letter-spacing: -1px; line-height: 50px; margin-top: 2px; }
+.dial-c .l { font-size: 13px; color: var(--text-2); }
+.presets { left: 12px; right: 12px; top: 252px; height: 44px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.presets div { border-radius: 22px; background: var(--card); border: 1px solid var(--card-line); display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; font-weight: 500; }
+.presets div.on { border: 1.5px solid var(--primary); background: rgba(10, 132, 255, 0.16); }
+.presets i { width: 12px; height: 12px; border-radius: 6px; }
+
+.win { left: 16px; top: 56px; width: 128px; height: 238px; border-radius: 16px; border: 1px solid var(--card-line); background: linear-gradient(180deg, #1E3A5F, #2563EB 140%); overflow: hidden; }
+.win .slats { position: absolute; left: 0; right: 0; top: 0; height: 25%; background: repeating-linear-gradient(180deg, #CBD5E1 0 7px, #94A3B8 7px 9px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4); }
+.win .sill { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: rgba(148, 163, 184, 0.3); }
+.win .glare { position: absolute; left: 18px; top: 30%; width: 40px; height: 120px; background: linear-gradient(160deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0)); transform: skewX(-12deg); }
+.bigval { font-size: 40px; font-weight: 600; letter-spacing: -1px; line-height: 44px; }
+.bigsub { font-size: 14px; color: var(--text-2); }
+.bbtn { border-radius: 18px; background: rgba(148, 163, 184, 0.13); border: 1px solid var(--card-line); display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 600; }
+.bbtn.pri { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+.round { width: 64px; height: 64px; border-radius: 32px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.14); border: 1px solid var(--card-line); }
+.modes { left: 12px; right: 12px; top: 242px; height: 54px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.modes div { border-radius: 16px; background: var(--card); border: 1px solid var(--card-line); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 12px; font-weight: 500; color: var(--text); }
+.modes div svg { color: var(--text-2); }
+.modes div.on { border: 1.5px solid var(--heat); background: rgba(249, 115, 22, 0.16); }
+.modes div.on svg { color: #FDBA74; }
+
+.cam { left: 0; right: 0; top: 0; height: 206px; background: radial-gradient(120px 90px at 70% 40%, rgba(253, 230, 138, 0.20), rgba(0, 0, 0, 0) 70%), linear-gradient(180deg, #3B4254, #1C2230 70%, #141923); overflow: hidden; }
+.cam .door { position: absolute; left: 118px; top: 34px; width: 84px; height: 172px; border-radius: 4px 4px 0 0; background: linear-gradient(180deg, #4B5563, #2B3240); border: 3px solid #5C6577; }
+.cam .door::after { content: ""; position: absolute; right: 10px; top: 86px; width: 6px; height: 18px; border-radius: 3px; background: #CBD5E1; }
+.cam .lamp { position: absolute; left: 216px; top: 54px; width: 10px; height: 16px; border-radius: 3px; background: #FDE68A; box-shadow: 0 0 22px 8px rgba(253, 230, 138, 0.35); }
+.cam .floor { position: absolute; left: 0; right: 0; bottom: 0; height: 30px; background: linear-gradient(180deg, #2A2F3A, #1A1E27); }
+.tag { height: 28px; padding: 0 10px; border-radius: 14px; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; background: rgba(15, 23, 42, 0.72); }
+.tag i { width: 8px; height: 8px; border-radius: 4px; background: var(--error); }
+.callbar { left: 12px; right: 12px; top: 220px; height: 72px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.callbar div { border-radius: 18px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 13px; font-weight: 600; background: rgba(148, 163, 184, 0.13); border: 1px solid var(--card-line); }
+.callbar .ok { background: var(--success); border-color: var(--success); color: #04230F; }
+.callbar .pri { background: var(--primary); border-color: var(--primary); color: #fff; position: relative; overflow: hidden; }
+.hint { left: 0; right: 0; top: 298px; text-align: center; font-size: 12px; color: var(--text-2); }
+
+.art { left: 16px; top: 56px; width: 116px; height: 116px; border-radius: 18px; background: radial-gradient(60px 60px at 30% 30%, rgba(244, 114, 182, 0.9), rgba(244, 114, 182, 0) 70%), radial-gradient(70px 70px at 80% 80%, rgba(29, 78, 216, 0.9), rgba(29, 78, 216, 0) 70%), linear-gradient(135deg, #7C3AED, #312E81); box-shadow: 0 8px 24px rgba(139, 92, 246, 0.35); }
+.trk { left: 146px; right: 14px; top: 58px; height: 114px; display: flex; flex-direction: column; }
+.trk .tt { font-size: 18px; font-weight: 600; line-height: 22px; letter-spacing: -0.2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.trk .ta { font-size: 14px; color: var(--text-2); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prog { left: 146px; right: 16px; top: 138px; }
+.prog .b { height: 4px; border-radius: 2px; background: rgba(148, 163, 184, 0.25); overflow: hidden; }
+.prog .b i { display: block; width: 45%; height: 100%; background: var(--text); }
+.prog .tm { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-2); margin-top: 6px; }
+.ctl { left: 0; right: 0; top: 186px; height: 72px; display: flex; align-items: center; justify-content: center; gap: 22px; }
+.ctl .p { width: 72px; height: 72px; border-radius: 36px; display: grid; place-items: center; background: var(--text); color: var(--surface); }
+.ctl .s { width: 56px; height: 56px; border-radius: 28px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.12); }
+.vol { left: 8px; right: 16px; top: 262px; height: 44px; display: flex; align-items: center; gap: 6px; }
+.vol .tr { flex: 1; height: 6px; border-radius: 3px; background: rgba(148, 163, 184, 0.25); position: relative; }
+.vol .tr i { position: absolute; left: 0; top: 0; bottom: 0; width: 55%; border-radius: 3px; background: linear-gradient(90deg, var(--primary), var(--primary-light)); }
+.vol .tr b { position: absolute; left: calc(55% - 11px); top: -8px; width: 22px; height: 22px; border-radius: 11px; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
+.vol .n { font-size: 14px; font-weight: 500; color: var(--text-2); width: 34px; text-align: right; }
+</style>
+</head>
+<body>
+<div class="page">
+<p>Dashboard on the panel: each screen at the panel's full 480×480 px, one mockup pixel per panel pixel. The layout is 320×320 CSS px at device scale 1.5 (1 dp = 1.5 px); every touch target is at least 44 dp (66 px, about 10 mm). Example names, not a real home.</p>
+<div class="lang"><button data-lang="en" aria-pressed="true">English</button><button data-lang="cs" aria-pressed="false">Čeština</button></div>
+
+<figure>
+<div class="screen glass">
+	<div class="clock">10:24</div>
+	<div class="date" data-cs="čtvrtek 12. listopadu">Thursday, 12 November</div>
+	<div class="wx"><div class="t"><svg class="i s30" data-i="cloudsun"></svg>7°</div><div class="d" data-cs="Oblačno · 3° / 9°">Cloudy · 3° / 9°</div></div>
+	<div class="chips">
+		<div class="chip"><svg class="i s16" data-i="thermo"></svg>22,4 °C</div>
+		<div class="chip"><svg class="i s16" data-i="drop"></svg>48 %</div>
+		<div class="chip leaf"><svg class="i s16" data-i="leaf"></svg>680 ppm</div>
+	</div>
+	<div class="sumcard"><div class="ico"><svg class="i" data-i="bulb"></svg></div><div class="tx"><div data-cs="Svítí 3 světla">3 lights on</div><div data-cs="Obývák, Kuchyně">Living room, Kitchen</div></div><div class="pill" data-cs="Zhasnout">All off</div></div>
+	<div class="scenes">
+		<div class="scene on"><svg class="i" data-i="home"></svg><span data-cs="Doma">Home</span></div>
+		<div class="scene"><svg class="i" data-i="moon"></svg><span data-cs="Večer">Evening</span></div>
+		<div class="scene"><svg class="i" data-i="bed"></svg><span data-cs="Spánek">Sleep</span></div>
+		<div class="scene"><svg class="i" data-i="door"></svg><span data-cs="Pryč">Away</span></div>
+	</div>
+	<div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+</div>
+<figcaption><b data-cs="Domů">Home</b><span data-cs="První strana. Velké hodiny (64 dp, čitelné přes místnost), počasí, stav domu ze senzorů, kolik světel svítí s jedním tlačítkem na zhasnutí všech a scény. Aktivní scéna je zvýrazněná. Tečky dole: další strany jsou místnosti, přechod tahem do stran.">First page. A large clock (64 dp, readable across the room), the weather, the home's sensor state, how many lights are on with one button to turn them all off, and scenes. The active scene is highlighted. The dots at the bottom: the other pages are rooms, reached by swiping sideways.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar"><span class="title" data-cs="Obývací pokoj">Living room</span><span class="meta"><svg class="i s14" data-i="thermo"></svg>22,4°</span><span class="time">10:24</span></div>
+	<div class="grid">
+		<div class="tile on-warm"><div class="ico"><svg class="i" data-i="bulb"></svg></div><div class="more"><span><svg class="i s16" data-i="chev"></svg></span></div><div class="name" data-cs="Strop">Ceiling</div><div class="val">60 %</div></div>
+		<div class="tile"><div class="ico"><svg class="i" data-i="lamp"></svg></div><div class="more"><span><svg class="i s16" data-i="chev"></svg></span></div><div class="name" data-cs="Lampa">Floor lamp</div><div class="val txt" data-cs="Vypnuto">Off</div></div>
+		<div class="tile on-blue"><div class="row"><div class="ico"><svg class="i" data-i="blinds"></svg></div><div class="col"><div class="name" data-cs="Žaluzie">Blinds</div><div class="val">75 %</div></div></div><div class="btns"><div><svg class="i" data-i="up"></svg></div><div><svg class="i" data-i="down"></svg></div></div></div>
+		<div class="tile on-media"><div class="art"></div><div class="play"><svg class="i f" data-i="pause"></svg></div><div class="name">Bohemian Rhapsody</div><div class="sub">Queen · TV</div></div>
+	</div>
+	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i></div>
+</div>
+<figcaption><b data-cs="Místnost">Room</b><span data-cs="Jedna strana na oblast z Home Assistantu, nejvýš čtyři dlaždice 143×116 dp (asi 32×26 mm). Klepnutí na dlaždici přepne, šipka v rohu nebo dlouhý stisk otevře detail. Žaluzie mají dvě velká tlačítka přímo v dlaždici, přehrávač pauzu. Zapnuté věci září barvou své domény: světla teple, žaluzie modře, média fialově. V liště teplota místnosti a čas.">One page per Home Assistant area, at most four tiles of 143×116 dp (about 32×26 mm). A tap toggles; the arrow in the corner or a long press opens the details. Blinds have two large buttons right in the tile, the player a pause button. Things that are on glow in their domain's colour: lights warm, blinds blue, media violet. The bar shows the room temperature and the time.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar"><span class="title" data-cs="Koupelna">Bathroom</span><span class="meta"><svg class="i s14" data-i="drop"></svg>64 %</span><span class="time">10:24</span></div>
+	<div class="grid">
+		<div class="tile on-warm"><div class="ico"><svg class="i" data-i="bulb"></svg></div><div class="badge">3</div><div class="pwr"><span><svg class="i s16" data-i="power"></svg></span></div><div class="name" data-cs="Světla">Lights</div><div class="val"><span data-cs="3 svítí">3 on</span> <small data-cs="z 9">of 9</small></div></div>
+		<div class="tile on-heat"><div class="ico"><svg class="i" data-i="thermo"></svg></div><div class="more"><span><svg class="i s16" data-i="chev"></svg></span></div><div class="name" data-cs="Podlaha">Floor heating</div><div class="val">24,0° <small>→ 26°</small></div></div>
+		<div class="tile"><div class="ico"><svg class="i" data-i="fan"></svg></div><div class="name" data-cs="Ventilátor">Fan</div><div class="val txt" data-cs="Vypnuto">Off</div></div>
+		<div class="tile on-ok"><div class="ico"><svg class="i" data-i="drop"></svg></div><div class="name" data-cs="Pračka">Washer</div><div class="val txt" style="color: var(--text)" data-cs="Hotovo 9:52">Done 9:52</div></div>
+	</div>
+	<div class="dots"><i></i><i></i><i class="on"></i><i></i><i></i></div>
+</div>
+<figcaption><b data-cs="Místnost s mnoha světly">Room with many lights</b><span data-cs="Když má místnost víc ovladatelných věcí, než se vejde, sloučí se světla (a stejně žaluzie) do jedné skupinové dlaždice: počet zapnutých, tlačítko zhasnout vše, klepnutí otevře seznam. Stav, který se jen čte (pračka), je dlaždice bez akce.">When a room has more controllable things than fit, its lights (and likewise blinds) merge into one group tile: how many are on, a button to turn them all off, and a tap opens the list. A state that is only read (the washer) is a tile without an action.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Světla">Lights</span><div class="st" data-cs="Koupelna · 3 z 9 svítí">Bathroom · 3 of 9 on</div></div><div class="pill" style="height: 40px; padding: 0 14px; font-size: 14px" data-cs="Zhasnout">All off</div></div>
+	<div class="list">
+		<div class="r on"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Strop">Ceiling</div><div class="s">80 %</div></div><div class="sw on"></div></div>
+		<div class="r on"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Zrcadlo">Mirror</div><div class="s">100 %</div></div><div class="sw on"></div></div>
+		<div class="r on"><div class="ico"><svg class="i s18" data-i="strip"></svg></div><div class="g"><div class="n" data-cs="LED pásek vana">Bath LED strip</div><div class="s">35 %</div></div><div class="sw on"></div></div>
+		<div class="r"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Sprcha">Shower</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="sw"></div></div>
+		<div class="r"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Noční světlo">Night light</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="sw"></div></div>
+	</div>
+	<div class="fade"></div>
+</div>
+<figcaption><b data-cs="Seznam skupiny">Group list</b><span data-cs="Řádky 54 dp, přepínač vpravo, klepnutí na řádek otevře stmívač. Seznam se posouvá svisle, přechod na konci naznačuje další řádky. Zpět šipkou vlevo nahoře; strana místnosti pod tím zůstane, jak byla.">Rows of 54 dp with a switch on the right; a tap on the row opens the dimmer. The list scrolls vertically, the fade at the end hints at more rows. Back with the arrow at the top left; the room page underneath stays as it was.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Strop">Ceiling</span><div class="st" data-cs="Obývací pokoj">Living room</div></div><div class="ib ring warm"><svg class="i" data-i="power"></svg></div></div>
+	<svg class="dial" viewBox="0 0 220 200">
+		<defs><linearGradient id="arc" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#003DFF"/><stop offset="0.5" stop-color="#0A84FF"/><stop offset="1" stop-color="#5AC8FF"/></linearGradient>
+		<radialGradient id="halo"><stop offset="0" stop-color="rgba(251,191,36,0.20)"/><stop offset="1" stop-color="rgba(251,191,36,0)"/></radialGradient></defs>
+		<circle cx="110" cy="104" r="70" fill="url(#halo)"/>
+		<path d="M 44.9 169.1 A 92 92 0 1 1 175.1 169.1" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="20" stroke-linecap="round"/>
+		<path d="M 44.9 169.1 A 92 92 0 1 1 189.4 57.2" fill="none" stroke="url(#arc)" stroke-width="20" stroke-linecap="round"/>
+		<circle cx="189.4" cy="57.2" r="13" fill="#fff" stroke="rgba(10,132,255,0.5)" stroke-width="4"/>
+	</svg>
+	<div class="dial-c"><svg class="i s26" data-i="bulb"></svg><div class="v">60 %</div><div class="l" data-cs="Jas">Brightness</div></div>
+	<div class="presets"><div><i style="background: #FDBA74"></i><span data-cs="Teplá">Warm</span></div><div class="on"><i style="background: #FEF3C7"></i><span data-cs="Neutrální">Neutral</span></div><div><i style="background: #DBEAFE"></i><span data-cs="Studená">Cool</span></div></div>
+	<div class="dots" style="bottom: 6px"><i class="on"></i><i></i></div>
+</div>
+<figcaption><b data-cs="Kruhový stmívač">Circular dimmer</b><span data-cs="Oblouk 270° o průměru 184 dp, táhne se kdekoli po oblouku, hodnota uprostřed 44 dp. Jas se posílá během tahu nejvýš 4× za sekundu a po puštění přesně. Dole teplota barvy (jen u světel, která ji umí). Vpravo nahoře vypínač. Tečky: tahem do stran další světlo v místnosti.">A 270° arc of 184 dp; it can be dragged anywhere along the arc, the value in the middle is 44 dp. Brightness is sent at most 4 times a second while dragging and exactly on release. Below, colour temperature (only for lights that support it). Power at the top right. The dots: swipe sideways for the next light in the room.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Žaluzie">Blinds</span><div class="st" data-cs="Obývací pokoj">Living room</div></div></div>
+	<div class="win"><div class="glare"></div><div class="slats"></div><div class="sill"></div></div>
+	<div style="left: 158px; top: 50px"><div class="bigval">75 %</div><div class="bigsub" data-cs="Otevřeno">Open</div></div>
+	<div class="bbtn" style="left: 158px; right: 16px; top: 118px; height: 58px"><svg class="i" data-i="up"></svg><span data-cs="Otevřít">Open</span></div>
+	<div class="bbtn" style="left: 158px; right: 16px; top: 184px; height: 44px; font-weight: 500"><svg class="i s18" data-i="stop"></svg>Stop</div>
+	<div class="bbtn" style="left: 158px; right: 16px; top: 236px; height: 58px"><svg class="i" data-i="down"></svg><span data-cs="Zavřít">Close</span></div>
+</div>
+<figcaption><b data-cs="Žaluzie">Blinds</b><span data-cs="Velká tlačítka 130×60 dp (29×13 mm) a Stop mezi nimi. Okno vlevo ukazuje polohu a dá se táhnout na přesnou hodnotu. Lamely navíc (náklon) jako druhý řádek tlačítek, jen když je žaluzie umí.">Large buttons of 130×60 dp (29×13 mm), with Stop between them. The window on the left shows the position and can be dragged to an exact value. Slat tilt adds a second row of buttons, only for blinds that have it.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Termostat">Thermostat</span><div class="st" data-cs="Ložnice">Bedroom</div></div></div>
+	<div class="round" style="left: 16px; top: 98px"><svg class="i s26" data-i="minus"></svg></div>
+	<div class="round" style="right: 16px; top: 98px"><svg class="i s26" data-i="plus"></svg></div>
+	<div style="left: 80px; right: 80px; top: 62px; text-align: center"><div class="bigsub" data-cs="Cíl">Target</div><div style="font-size: 60px; font-weight: 300; letter-spacing: -2px; line-height: 72px">22,5°</div><div class="bigsub" style="display: flex; align-items: center; justify-content: center; gap: 4px; color: #FDBA74"><svg class="i s14" data-i="flame"></svg><span data-cs="Topí · teď 21,8°">Heating · now 21.8°</span></div></div>
+	<div style="left: 16px; right: 16px; top: 192px; height: 36px; display: flex; justify-content: center; gap: 8px">
+		<div class="chip"><svg class="i s16" data-i="drop"></svg>45 %</div>
+		<div class="chip" style="color: var(--text-2)" data-cs="Plán: 21° od 22:00">Schedule: 21° at 22:00</div>
+	</div>
+	<div class="modes">
+		<div class="on"><svg class="i s18" data-i="flame"></svg><span data-cs="Topení">Heat</span></div>
+		<div><svg class="i s18" data-i="snow"></svg><span data-cs="Chlazení">Cool</span></div>
+		<div><svg class="i s18" data-i="auto"></svg>Auto</div>
+		<div><svg class="i s18" data-i="power"></svg><span data-cs="Vypnuto">Off</span></div>
+	</div>
+</div>
+<figcaption><b data-cs="Klima">Climate</b><span data-cs="Cílová teplota 60 dp, tlačítka − a + o 64 dp po krocích termostatu; změny se pošlou 0,8 s po posledním stisku. Pod tím, co termostat dělá, a režimy jako segmenty 70×54 dp. Režimy a údaje se zobrazí, jen pokud je termostat má.">The target temperature at 60 dp, − and + buttons of 64 dp in the thermostat's steps; the change is sent 0.8 s after the last press. Below, what the thermostat is doing, and the modes as 70×54 dp segments. Modes and values show only if the thermostat has them.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Obývák TV">Living room TV</span><div class="st">Spotify</div></div><div class="ib ring"><svg class="i" data-i="power"></svg></div></div>
+	<div class="art"></div>
+	<div class="trk"><div class="tt">Bohemian Rhapsody</div><div class="ta">Queen · A Night at the Opera</div></div>
+	<div class="prog"><div class="b"><i></i></div><div class="tm"><span>2:41</span><span>5:55</span></div></div>
+	<div class="ctl"><div class="s"><svg class="i f" data-i="prev"></svg></div><div class="p"><svg class="i f s30" data-i="pause"></svg></div><div class="s"><svg class="i f" data-i="next"></svg></div></div>
+	<div class="vol"><div class="ib"><svg class="i" data-i="vol"></svg></div><div class="tr"><i></i><b></b></div><div class="n">55</div></div>
+</div>
+<figcaption><b data-cs="Přehrávač">Media player</b><span data-cs="Obal alba jako malý obrázek (zmenšený na 232 px, ne plné rozlišení), skladba, průběh, ovládání 56/72 dp a hlasitost s tahem po celé šířce. Průběh se překresluje jednou za sekundu jen na této obrazovce.">Album art as a small picture (scaled to 232 px, not the full size), the track, progress, controls of 56/72 dp and volume dragged across the full width. Progress redraws once a second, only on this screen.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="cam"><div class="door"></div><div class="lamp"></div><div class="floor"></div></div>
+	<div class="tag" style="left: 12px; top: 12px"><i></i><span data-cs="Zvoní · Vchod">Ringing · Front door</span></div>
+	<div class="ib ring" style="right: 6px; top: 6px; background: rgba(15, 23, 42, 0.72)"><svg class="i" data-i="close"></svg></div>
+	<div class="callbar">
+		<div class="ok"><svg class="i" data-i="mic"></svg><span data-cs="Mluvit">Talk</span></div>
+		<div><svg class="i" data-i="vol"></svg><span data-cs="Poslech">Listen</span></div>
+		<div class="pri"><svg class="i" data-i="unlock"></svg><span data-cs="Otevřít">Unlock</span></div>
+	</div>
+	<div class="hint" data-cs="Otevřít: podržte 1 s">Unlock: hold for 1 s</div>
+</div>
+<figcaption><b data-cs="Domácí telefon">Door intercom</b><span data-cs="Při zazvonění přes celou obrazovku nad čímkoli. Obraz z kamery přes go2rtc (fáze 5), do té doby snímek obnovovaný každou sekundu. Mluvit, Poslech a Otevřít 92×72 dp; otevření dveří se drží 1 s, aby nešlo omylem. Křížek zavře.">On a ring it covers the whole screen over anything else. The camera picture through go2rtc (phase 5), until then a snapshot refreshed every second. Talk, Listen and Unlock at 92×72 dp; unlocking needs a 1 s hold so it cannot happen by accident. The cross closes it.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar"><span class="title" data-cs="Obývací pokoj">Living room</span><span class="meta"><svg class="i s14" data-i="thermo"></svg>22,4°</span><span class="time">10:24</span></div>
+	<div class="grid six">
+		<div class="tile on-warm"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="txt2"><div class="name" data-cs="Strop">Ceiling</div><div class="val">60 %</div></div></div>
+		<div class="tile"><div class="ico"><svg class="i s18" data-i="lamp"></svg></div><div class="txt2"><div class="name" data-cs="Lampa">Floor lamp</div><div class="val txt" data-cs="Vypnuto">Off</div></div></div>
+		<div class="tile on-blue"><div class="ico"><svg class="i s18" data-i="blinds"></svg></div><div class="txt2"><div class="name" data-cs="Žaluzie">Blinds</div><div class="val">75 %</div></div></div>
+		<div class="tile on-media"><div class="ico" style="background: rgba(139, 92, 246, 0.25); color: #C4B5FD"><svg class="i s18 f" data-i="play"></svg></div><div class="txt2"><div class="name">TV</div><div class="val txt" style="color: var(--text)">Queen</div></div></div>
+		<div class="tile"><div class="ico"><svg class="i s18" data-i="plug"></svg></div><div class="txt2"><div class="name" data-cs="Zásuvka">Socket</div><div class="val txt" data-cs="Vypnuto">Off</div></div></div>
+		<div class="tile on-heat"><div class="ico"><svg class="i s18" data-i="thermo"></svg></div><div class="txt2"><div class="name" data-cs="Klima">Climate</div><div class="val">22,4°</div></div></div>
+	</div>
+	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i></div>
+</div>
+<figcaption><b data-cs="Alternativa: šest dlaždic">Alternative: six tiles</b><span data-cs="Pro srovnání hustší strana 2×3 (dlaždice 143×76 dp, 32×17 mm). Vejde se víc, ale žaluzie už nemají tlačítka v dlaždici a čísla jsou menší. Doporučuji čtyři dlaždice; šest by šlo zapnout jako volbu strategie.">For comparison, a denser 2×3 page (tiles of 143×76 dp, 32×17 mm). More fits, but blinds lose their buttons in the tile and the numbers are smaller. I recommend four tiles; six could be a strategy option.</span></figcaption>
+</figure>
+</div>
+
+<script>
+const ICONS = {
+	bulb: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2v.5h5V16c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z",
+	lamp: "M8 3h8l3 8H5zM12 11v9M8 21h8",
+	strip: "M3 9h18v6H3zM7 9v6M12 9v6M17 9v6",
+	blinds: "M3 4h18M5 4v12M19 4v12M5 8h14M5 12h14M5 16h14M12 16v3M11 20h2",
+	thermo: "M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0zM12 9v7",
+	drop: "M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z",
+	leaf: "M5 20c0-9 5-14 15-15-1 10-6 15-15 15zM5 20c3-5 6-7 9-8",
+	play: "M7 4.5v15l12-7.5z",
+	pause: "M6.5 4h4v16h-4zM13.5 4h4v16h-4z",
+	prev: "M18 5v14L8 12zM5 5h2.5v14H5z",
+	next: "M6 5v14l10-7zM16.5 5H19v14h-2.5z",
+	lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+	unlock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2",
+	mic: "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
+	vol: "M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11",
+	power: "M12 3v8M7.1 6.1a8 8 0 1 0 9.8 0",
+	back: "M15 5l-7 7 7 7",
+	chev: "M9 5l7 7-7 7",
+	up: "M12 19V5M6 11l6-6 6 6",
+	down: "M12 5v14M6 13l6 6 6-6",
+	stop: "M7 7h10v10H7z",
+	plus: "M12 5v14M5 12h14",
+	minus: "M5 12h14",
+	home: "M3 11l9-7 9 7M5 9.5V20h5v-6h4v6h5V9.5",
+	moon: "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z",
+	bed: "M3 19V6M3 15h18v4M21 15v-3a3 3 0 0 0-3-3h-8v6M6.5 12.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
+	door: "M6 21V4h9v17M3 21h15M12 12.5v.5M15 6l4 1.5V21",
+	cloudsun: "M8 2.5V4M2.5 8H4M4.1 4.1l1 1M12.9 4.1l-1 1M5.6 11.2A3.5 3.5 0 1 1 11.9 8M17 21H8.5a4 4 0 1 1 .9-7.9A5 5 0 0 1 18.5 14a3.5 3.5 0 0 1-1.5 7z",
+	flame: "M12 3c1 3 5 5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-4 2.5-5 .3 1.7 1.2 2.6 2.5 3-.6-3 0-5.5 0-8z",
+	snow: "M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 3.5l3 2 3-2M9 20.5l3-2 3 2",
+	auto: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9 16l3-8 3 8M10.1 13.5h3.8",
+	fan: "M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM12 10c0-4 1-7 4-7 2 0 3 1.5 3 3 0 3-4 4-7 4M14 12c4 0 7 1 7 4 0 2-1.5 3-3 3-3 0-4-4-4-7M12 14c0 4-1 7-4 7-2 0-3-1.5-3-3 0-3 4-4 7-4M10 12c-4 0-7-1-7-4 0-2 1.5-3 3-3 3 0 4 4 4 7",
+	plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
+	close: "M6 6l12 12M18 6L6 18"
+};
+document.querySelectorAll("svg[data-i]").forEach(svg => {
+	svg.setAttribute("viewBox", "0 0 24 24");
+	const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+	path.setAttribute("d", ICONS[svg.dataset.i]);
+	svg.appendChild(path);
+});
+document.querySelectorAll("[data-cs]").forEach(el => { el.dataset.en = el.textContent; });
+function setLang(lang) {
+	document.documentElement.lang = lang;
+	document.querySelectorAll("[data-cs]").forEach(el => { el.textContent = el.dataset[lang]; });
+	document.querySelectorAll(".lang button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+}
+document.querySelectorAll(".lang button").forEach(b => b.addEventListener("click", () => setLang(b.dataset.lang)));
+if (new URLSearchParams(location.search).get("lang") === "cs" || document.documentElement.dataset.start === "cs") setLang("cs");
+</script>
+</body>
+</html>
