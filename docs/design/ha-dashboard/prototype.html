@@ -139,7 +139,7 @@ if (busy) {
 	const [ms, period] = busy.split(",").map(Number);
 	setInterval(() => { const end = performance.now() + ms; while (performance.now() < end); }, period);
 }
-document.fonts.load('16px "WallView Inter"').then((faces) => { if (!faces.length) fail("Inter did not load: serve the repository root over HTTP"); });
+document.fonts.load('16px "WallView Inter"').then((faces) => { if (!faces.length) fail("Inter did not load: serve the repository root over HTTP"); }).catch(() => fail("Inter did not load: serve the repository root over HTTP"));
 function fail(text) { const e = document.createElement("div"); e.className = "error"; e.textContent = text; document.body.appendChild(e); }
 const PRESS_DELAY = Number(params.get("pressdelay") ?? 60);
 const LONG_PRESS = 600;
