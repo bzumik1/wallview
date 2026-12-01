@@ -133,6 +133,46 @@ Way back:
 - `kexec` with a command line without `px30_dram_rate.boot_mhz` (or with `=0`) stays at the loader's 332 MHz.
 - A reset or reboot always returns to 332 MHz: the loader trains the DRAM again.
 
+## Crash records
+
+The kernel keeps its log in a RAM region that survives a panic reboot and a watchdog reset (pstore `ramoops`). The primary rootfs copies it to `/data` on the next boot.
+
+- **Region:** the `ramoops@110000` node under `reserved-memory` in `kernel/dts/px30-itead-nspanel-pro.dts`.
+  - It is 0xf0000 bytes below the memory node (0x200000), the same region as in the vendor Android device tree.
+  - BL31, U-Boot and the loader leave it alone. The loader boots with the vendor DTB, whose `ramoops` node has no `reg`, so the loader kernel never binds it.
+- **Layout:** ECC of 16 bytes per 128-byte block.
+  - Two dmesg zones of 160 KiB (145604 usable bytes each) hold the oops and panic dumps of one boot. The dumps are deflated, so the whole 128 KiB kernel log fits in one zone.
+  - The console log of the last boot gets 512 KiB.
+  - `pmsg` (`/dev/pmsg0`) gets 128 KiB; nothing writes it yet.
+  - The first version of PR #26 used the vendor sizes. There `pmsg-size` 0x50000 is rounded down to 0x40000, which left a single 0x30000 dmesg zone.
+- **What the kernel writes:**
+  - A dmesg dump on every oops and panic. Every boot starts again at zone 0, so a crash overwrites the dumps of an earlier crash that was not saved yet.
+  - The console log, continuously. Each bind reads the previous console and pmsg contents and resets those zones.
+- **Panics:** `/etc/sysctl.d/wallview-crash.conf` in the primary rootfs, applied by `S02sysctl`, sets `kernel.panic_on_oops`, `kernel.softlockup_panic` and `kernel.hardlockup_panic` to 1. `panic=5` then reboots.
+  - `CONFIG_PANIC_ON_OOPS` and `CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC`/`CONFIG_BOOTPARAM_HARDLOCKUP_PANIC` stay off on purpose. Golden, the rescue system and a rebuilt loader must not panic-loop: after two failed boots the loader always tries golden first, and only Loader mode would break such a loop.
+  - Before `S02sysctl` runs, an oops does not panic, but it still writes a dmesg dump.
+- **Detectors and timing:**
+  - A soft lockup panics after 20 s.
+  - Hard lockups use the buddy detector, because the PX30 has no pseudo-NMI. It detects after 12–24 s, then waits 10 s for a backtrace IPI, so the panic comes at 22–34 s. If the stuck CPU is the one feeding the 30 s hardware watchdog, the reset comes first and only the console record shows `Watchdog detected hard LOCKUP`. A lockup of all CPUs is caught only by the hardware watchdog.
+  - Hung tasks (120 s) are only reported. For unattended stress tests, run `sysctl kernel.hung_task_panic=1`.
+  - Each panic reboot goes through the loader and counts as a boot try, outside the backoff of the health supervisor. Three boots in a row that panic before the boot counter is reset end in golden.
+- **Saving:** `S06wallview-pstore` runs after `/data` is mounted.
+  - It saves when there is a dmesg dump. It also saves when the previous console log does not end with `reboot: Restarting system`, `Power down`, `System halted` or `kexec_core: Starting new kernel`, or when it contains `HARDWARE PROTECTION` or `critical temperature reached` (thermal critical reboot or power-off).
+  - It copies every record, gzipped, into `/data/wallview/pstore/<n>`, together with `saved-by-boot-id`, the id of the boot that saved it.
+  - It keeps the newest 10 numbered directories and only then removes the dmesg dumps from pstore.
+  - It saves at most once per boot (`/run/wallview/pstore-saved`), also with `wallview.test=1`, and logs one `pstore:` line to the kernel log. Without `/data` it logs that nothing was saved and keeps the dmesg dumps.
+- **Reading:**
+  - Saved records: `zcat /data/wallview/pstore/<n>/*.gz`. Live records are in `/sys/fs/pstore`.
+  - Only `dmesg-*` may be deleted there. Deleting `console-ramoops-0` or `pmsg-ramoops-0` resets the live zone.
+  - Each record ends with an ECC summary: `ECC: No errors detected`, or the number of corrected bytes.
+- **Hints, not proof:**
+  - A save without a dmesg dump only means that the console log ended without a clean line. Possible causes: a watchdog reset, `sysrq-b` (also the supervisor's deadman), a short power cut that left the region readable, or a clean reboot whose last line was lost.
+  - A console log damaged by decay can hide its clean last line (BusyBox `grep` stops at a NUL byte), so it is saved as unclean.
+  - Some boots count as clean without being clean: a reboot that printed `reboot: Restarting system` and then hung until the watchdog fired, or a kexec into a kernel that died before binding ramoops.
+  - After a layout change, the first boot reads the old contents through the new zones and logs header ECC errors. It may save one meaningless directory.
+- **Limit:** golden and the rescue system, when built with this device tree, bind ramoops too and reset the console zone, but they save nothing. So after two failed primary boots that end in golden, the console of the last failed boot is lost. The dmesg dumps survive until the next crash.
+- **Way back:** remove `etc/sysctl.d/wallview-crash.conf`, or run `sysctl -w kernel.panic_on_oops=0 kernel.softlockup_panic=0 kernel.hardlockup_panic=0` at run time. To turn the records off, drop the DT node.
+
 ## Building and installing a full slot
 
 ```
@@ -171,4 +211,4 @@ The boot image is built in CI too (`.github/workflows/boot-image.yml`, artifact 
 
 The CI boot image has no `local/` files: no Wi-Fi credentials, no SSH key, and no Bluetooth firmware (`rtl_bt`), which comes from the vendor partition and is not published, so Bluetooth does not work with it yet (OTA design, #54). It is for checking builds, not for installing. Its files are not byte-reproducible yet (file order and times in the initramfs, unpinned Ubuntu binaries); the artifact carries `SHA256SUMS` and the commit.
 
-A kernel tree that is reused across builds keeps options from earlier builds in its `.config`, because the build script only merges `kernel/config/*.config` into it. CI starts from `defconfig` every time. The kernel installed on 2026-12-01 was built in the shared tree and differs from a fresh build only by the panic-on-oops, lockup and hung-task options of PR #26, which are not in `main`.
+A kernel tree that is reused across builds keeps options from earlier builds in its `.config`, because the build script only merges `kernel/config/*.config` into it. CI starts from `defconfig` every time. The kernel installed on 2026-12-01 was built in the shared tree and differs from a fresh build only by the panic-on-oops, lockup and hung-task options of the first version of PR #26. With PR #26 merged, the lockup and hung-task detectors are in `main`. The panic options come from `/etc/sysctl.d` instead (see [Crash records](#crash-records)), and the fragment explicitly unsets the Kconfig ones, so a reused tree drops them at its next build.
