@@ -163,14 +163,14 @@ svg.i.s30 { width: 30px; height: 30px; }
 .scene.done { border-color: rgba(34, 197, 94, 0.55); background: rgba(34, 197, 94, 0.14); }
 .scene.done svg { color: var(--success); }
 
-.ovl-grid { left: 12px; right: 12px; top: 56px; bottom: 0; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 56px; gap: 8px; }
+.ovl-grid { left: 12px; right: 12px; top: 56px; bottom: 0; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 52px; gap: 8px; }
 .room { border-radius: 16px; background: var(--card); border: 1px solid var(--card-line); display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; min-width: 0; }
 .room .n { flex: 1; min-width: 0; font-size: 16px; font-weight: 500; line-height: 19px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .room .c { flex: none; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 13px; display: grid; place-items: center; font-size: 14px; font-weight: 700; background: rgba(251, 191, 36, 0.22); color: var(--warm); }
 .room.cur { border: 1.5px solid var(--primary); background: rgba(10, 132, 255, 0.16); }
 
 .list { left: 0; right: 0; top: 52px; bottom: 0; }
-.list .r { height: 54px; display: flex; align-items: center; gap: 12px; padding: 0 0 0 14px; border-top: 1px solid rgba(46, 58, 77, 0.6); }
+.list .r { height: 60px; display: flex; align-items: center; gap: 12px; padding: 0 0 0 14px; border-top: 1px solid rgba(46, 58, 77, 0.6); }
 .list .r:first-child { border-top: none; }
 .list .r .ico { width: 36px; height: 36px; border-radius: 18px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.14); color: var(--text-2); flex: none; }
 .list .r.on .ico { background: rgba(251, 191, 36, 0.24); color: var(--warm); }
@@ -178,7 +178,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 .list .r .n { font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .list .r .s { font-size: 13px; color: var(--text-2); }
 .list .r.on .s { color: #FDE68A; }
-.list .r .mz { width: 48px; height: 54px; display: grid; place-items: center; color: var(--text-2); flex: none; border-left: 1px solid rgba(46, 58, 77, 0.6); }
+.list .r .mz { width: 48px; height: 60px; display: grid; place-items: center; color: var(--text-2); flex: none; border-left: 1px solid rgba(46, 58, 77, 0.6); }
 .list .r .mz.none { border-left-color: transparent; }
 .sw { width: 52px; height: 32px; border-radius: 16px; background: #334155; position: relative; flex: none; }
 .sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 26px; height: 26px; border-radius: 13px; background: #CBD5E1; }
@@ -313,7 +313,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="room"><div class="n" data-cs="Jídelna">Dining room</div></div>
 	</div>
 </div>
-<figcaption><b data-cs="Rejstřík místností">Room index</b><span data-cs="Z názvu místnosti, z teček nebo z Domů. Tlačítka 144×56 dp se jménem (až na dva řádky) a počtem rozsvícených světel, aktuální strana je zvýrazněná; při více než osmi místnostech se seznam posouvá. Klepnutí skočí rovnou na místnost bez animace přes ostatní strany. Panel s parametrem ?panel má svoji místnost hned za Domů.">From the room name, the dots or Home. Buttons of 144×56 dp with the name (up to two lines) and the number of lights on, the current page highlighted; with more than eight rooms the list scrolls. A tap jumps straight to the room without animating through the other pages. A panel with the ?panel parameter has its own room right after Home.</span></figcaption>
+<figcaption><b data-cs="Rejstřík místností">Room index</b><span data-cs="Z názvu místnosti, z teček nebo z Domů. Tlačítka 144×52 dp se jménem (až na dva řádky) a počtem rozsvícených světel, aktuální strana je zvýrazněná; seznam se posouvá a polovina dalšího řádku ukazuje, že je toho víc. Klepnutí skočí rovnou na místnost bez animace přes ostatní strany. Panel s parametrem ?panel má svoji místnost hned za Domů.">From the room name, the dots or Home. Buttons of 144×52 dp with the name (up to two lines) and the number of lights on, the current page highlighted; the list scrolls, and half of the next row shows that there is more. A tap jumps straight to the room without animating through the other pages. A panel with the ?panel parameter has its own room right after Home.</span></figcaption>
 </figure>
 
 <figure>
@@ -327,7 +327,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="r"><div class="ico"><svg class="i s18" data-i="strip"></svg></div><div class="g"><div class="n" data-cs="LED pásek strop">Ceiling LED strip</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
 	</div>
 </div>
-<figcaption><b data-cs="Seznam skupiny">Group list</b><span data-cs="Řádky 54 dp: celý řádek přepíná, stav ukazuje barva ikony a řádek pod jménem, takže jméno má místo. ⋯ v zóně 48×54 dp vpravo otevře stmívač, jen u světel, která ho mají. Počet je v podtitulku první, aby se neuřízl. Seznam se posouvá svisle, uříznutý poslední řádek ukazuje, že je toho víc.">Rows of 54 dp: the whole row toggles, the icon colour and the line under the name show the state, so the name has room. ⋯ in a 48×54 dp zone at the right opens the dimmer, only for lights that have one. The count comes first in the subtitle so it is never cut off. The list scrolls vertically; the cut-off last row shows there is more.</span></figcaption>
+<figcaption><b data-cs="Seznam skupiny">Group list</b><span data-cs="Řádky 60 dp: celý řádek přepíná, stav ukazuje barva ikony a řádek pod jménem, takže jméno má místo. ⋯ v zóně 48×60 dp vpravo otevře stmívač, jen u světel, která ho mají. Počet je v podtitulku první, aby se neuřízl. Seznam se posouvá svisle, uříznutý poslední řádek ukazuje, že je toho víc.">Rows of 60 dp: the whole row toggles, the icon colour and the line under the name show the state, so the name has room. ⋯ in a 48×60 dp zone at the right opens the dimmer, only for lights that have one. The count comes first in the subtitle so it is never cut off. The list scrolls vertically; the cut-off last row shows there is more.</span></figcaption>
 </figure>
 
 <figure>
@@ -376,7 +376,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div><svg class="i s18" data-i="power"></svg><span data-cs="Vypnuto">Off</span></div>
 	</div>
 </div>
-<figcaption><b data-cs="Klima">Climate</b><span data-cs="Cíl 60 dp, − a + o 64 dp; nová hodnota se ukáže hned a pošle 0,8 s po posledním stisku. Pod tím ploché hodnoty (teplota teď, vlhkost) a nejvýš čtyři režimy jako segmenty 68×56 dp; další režimy přes dialog Home Assistantu.">Target at 60 dp, − and + of 64 dp; the new value shows at once and is sent 0.8 s after the last press. Below, flat values (temperature now, humidity) and at most four modes as segments of 68×56 dp; other modes through Home Assistant's dialog.</span></figcaption>
+<figcaption><b data-cs="Klima">Climate</b><span data-cs="Cíl 60 dp, − a + o 64 dp; nová hodnota se ukáže hned a pošle 0,8 s po posledním stisku. Pod tím ploché hodnoty (teplota teď, vlhkost) a nejvýš čtyři režimy jako segmenty 68×56 dp; má-li termostat víc režimů, čtvrtý segment je Další a otevře vlastní seznam všech režimů.">Target at 60 dp, − and + of 64 dp; the new value shows at once and is sent 0.8 s after the last press. Below, flat values (temperature now, humidity) and at most four modes as segments of 68×56 dp; with more modes the fourth segment is More and opens an own list of all modes.</span></figcaption>
 </figure>
 
 <figure>
