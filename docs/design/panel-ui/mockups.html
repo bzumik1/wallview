@@ -273,7 +273,7 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
 		<div class="steps">
 			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
 			<div class="as"><div class="lbl"><span class="pulse"></span>2 · HOME ASSISTANT</div><div class="t">Add the panel in Home Assistant</div><div class="b">A second card appears under <em>Discovered</em> (ESPHome). Choose <em>Add</em>.</div></div>
@@ -297,7 +297,7 @@ svg.i.l { width: 30px; height: 30px; }
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>6 · Setup, step 3.</b> The WallView integration answers, so the panel only needs the approval. The panel then signs in by itself and the dashboard takes over in one frame.</figcaption>
+<figcaption><b>6 · Setup, step 3.</b> The WallView integration answers, so the panel only needs the approval. The panel then signs in by itself and the dashboard appears after its first fresh frame, with a 150 ms fade.</figcaption>
 </figure>
 
 <figure>
@@ -355,6 +355,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="logo-wrap" style="width:140px"><div class="halo"></div><img class="main" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="140" alt=""></div>
 	</div>
 	<div class="status" style="font-size:14px;font-weight:500;color:var(--text-2)">Connecting to Wi-Fi HomeNet…</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
 <figcaption><b>10 · Boot.</b> Continues the splash at the same phase; the status line appears after 3 s. Also covers a browser restart, so the screen is never black or white.</figcaption>
 </figure>
@@ -376,7 +377,7 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col center" style="padding:0 24px">
 		<div class="badge warn"><svg class="i l"><use href="#i-monitor-x"/></svg></div>
 		<div class="title" style="margin-top:16px">The dashboard does not open</div>
-		<div class="body" style="margin-top:8px">Home Assistant answers, but the page fails. Check <span style="color:var(--text)">Dashboard URL</span> on the panel's page in Home Assistant.</div>
+		<div class="body" style="margin-top:8px">Home Assistant answers, but the page fails. Check <span style="color:var(--text)">Dashboard path</span> on the panel's page in Home Assistant.</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
@@ -422,6 +423,33 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
 <figcaption><b>14 · No Wi-Fi, no time.</b> After a power cut without network: no clock. After 10 min Bluetooth setup starts and its line appears; the networks the panel sees drift by (HomeNet is not among them, which already says something).</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col">
+		<div class="sh"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span class="nm">No Wi-Fi · HomeNet</span></div>
+		<div class="steps">
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>BLUETOOTH</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. After you send the Wi-Fi, confirm the network here.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
+		</div>
+		<div class="inrange" style="margin-top:auto;margin-bottom:0"><span class="lb">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-2</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-2</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>14b · Bluetooth on the no-Wi-Fi screen.</b> The main real case: the router was replaced. A connecting client wakes the display and pauses the idle timer; the request shows inline and is answered with a tap; tapping elsewhere does not open Info while it shows.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col">
+		<div class="sh"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span class="nm">No Wi-Fi · HomeNet</span></div>
+		<div class="steps">
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-wifi"/></svg>NEW NETWORK</div><div class="t">Connect to “HomeNet-2”?</div><div class="b">Received over Bluetooth. If it does not work, the panel goes back to HomeNet.</div><div class="btns" style="margin-top:10px"><div class="btn primary" style="height:44px"><span>Cancel</span></div><div class="btn secondary" style="height:44px"><div class="fillbar"></div><span>Hold to connect</span></div></div></div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>14c · Confirm the new network.</b> On a panel with an API key: inline, with a hold, for as long as Home Assistant stays connected (the panel's keep-alive notifications keep it connected while the person walks over). Then the network gate: the browser starts only once Home Assistant has connected with the panel's key.</figcaption>
 </figure>
 
 <figure>
@@ -474,8 +502,7 @@ svg.i.l { width: 30px; height: 30px; }
 
 <figure>
 <div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>3m</b></div>
-	<div class="fill col" style="padding:18px 16px 14px">
+		<div class="fill col" style="padding:18px 16px 14px">
 		<div class="badge info" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-bt"/></svg></div>
 		<div class="title" style="margin-top:12px;padding-right:40px">Allow Wi-Fi setup for WallView A1B2?</div>
 		<div class="sec" style="margin-top:6px">Home Assistant or a phone nearby is connected over Bluetooth. Allow only if you started this.</div>
@@ -551,15 +578,16 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen glow">
 	<div class="fill col center" style="padding:0 26px">
-		<div class="logo-wrap" style="width:96px"><div class="halo"></div><img class="main" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="96" alt=""></div>
+		<div class="logo-wrap" style="width:96px"><div class="halo" style="animation:none;opacity:.45"></div><img class="main" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="96" alt=""></div>
 		<div class="title" style="margin-top:22px">Updating WallView</div>
 		<div class="body" style="margin-top:2px;font-variant-numeric:tabular-nums">2026.12.1 → 2026.12.2</div>
 		<div style="width:100%;margin-top:18px"><div class="bar"><i></i></div></div>
 		<div style="display:flex;justify-content:space-between;width:100%;margin-top:7px;font-size:14px;color:var(--text-2);font-variant-numeric:tabular-nums"><span>Downloading</span><span>42 %</span></div>
 		<div class="min" style="margin-top:14px">The panel restarts by itself. If the new version does not work, it goes back to 2026.12.1 automatically.</div>
 	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>22 · Updating.</b> The boot logo breathes, the bar's light sweeps. Steps: Downloading, Installing, Restarting. "Restarting…" and "Resetting…" use the same layout without the bar.</figcaption>
+<figcaption><b>22 · Updating.</b> The bar's light sweeps and the logo stays still (one moving element); while restarting, without a bar, the logo breathes. Steps: Downloading, Installing, Restarting. "Restarting…" and "Resetting…" use the same layout without the bar.</figcaption>
 </figure>
 
 <figure>
@@ -570,6 +598,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="body" style="margin-top:6px">Nothing was changed. The update's signature is not valid.</div>
 		<div class="min" style="margin-top:16px">Details are in Home Assistant · back in 30 s</div>
 	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
 <figcaption><b>23 · Update failed.</b> Before the restart only. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
 </figure>
