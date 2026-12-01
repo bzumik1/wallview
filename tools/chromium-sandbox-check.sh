@@ -3,10 +3,19 @@ set -euo pipefail
 
 ROOT=$(realpath "${1:?usage: chromium-sandbox-check.sh <chromium tree>}")
 KIOSK_ID=1100
+TIMEOUT=90
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 
-unshare --mount --pid --fork --kill-child bash -s "$ROOT" "$KIOSK_ID" <<'EOF' > /tmp/chromium-sandbox.html
+log=$(mktemp)
+ns_pid=
+cleanup() {
+	[ -n "$ns_pid" ] && kill "$ns_pid" 2>/dev/null && wait "$ns_pid" 2>/dev/null
+	rm -f "$log"
+}
+trap cleanup EXIT
+
+unshare --mount --pid --fork --kill-child bash -s "$ROOT" "$KIOSK_ID" <<'EOF' > "$log" 2>&1 &
 set -euo pipefail
 root=$1
 uid=$2
@@ -26,17 +35,79 @@ mount -o remount,bind,ro "$root/sys"
 mount -t tmpfs -o mode=1777,size=256m tmp "$root/tmp"
 cd "$root"
 pivot_root . mnt
-exec chroot . /bin/sh -c "umount -l /mnt && exec setpriv --reuid=$uid --regid=$uid --clear-groups --bounding-set=-all --no-new-privs \
+exec chroot . /bin/sh -c "umount -l /mnt && setpriv --reuid=$uid --regid=$uid --clear-groups --bounding-set=-all --no-new-privs \
 	env -i HOME=/tmp PATH=/usr/bin:/bin DBUS_SESSION_BUS_ADDRESS=disabled: \
 	/usr/lib/chromium/chromium --headless --no-first-run --disable-gpu --disable-breakpad --user-data-dir=/tmp/profile \
-	--virtual-time-budget=5000 --dump-dom chrome://sandbox"
+	'data:text/html,<title>sandbox check</title>' & wait"
 EOF
+ns_pid=$!
 
-if grep -q "adequately sandboxed" /tmp/chromium-sandbox.html; then
-	echo "sandbox: adequately sandboxed"
-else
-	sed -e 's/<[^>]*>/ /g' /tmp/chromium-sandbox.html | tr -s ' \n' | head -c 4000
-	echo
+descendants() {
+	ps -e -o pid=,ppid= | awk -v root="$1" '
+		{ parent[$1] = $2 }
+		END {
+			for (pid in parent) {
+				p = pid
+				while (p in parent && p != root && p > 1) p = parent[p]
+				if (p == root && pid != root) print pid
+			}
+		}'
+}
+
+cmdline() {
+	tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null || true
+}
+
+field() {
+	awk -v key="$2:" '$1 == key { print $2 }' "/proc/$1/status"
+}
+
+browser=
+renderer=
+for _ in $(seq "$TIMEOUT"); do
+	sleep 1
+	kill -0 "$ns_pid" 2>/dev/null || break
+	for pid in $(descendants "$ns_pid"); do
+		case "$(cmdline "$pid")" in
+		/usr/lib/chromium/chromium*--type=renderer*) renderer=$pid ;;
+		/usr/lib/chromium/chromium*--type=*) ;;
+		/usr/lib/chromium/chromium*) browser=$pid ;;
+		esac
+	done
+	[ -n "$browser" ] && [ -n "$renderer" ] && break
+done
+
+failures=()
+check() {
+	if [ "$2" = "$3" ]; then
+		echo "ok   $1: $2"
+	else
+		echo "FAIL $1: $2 (expected $3)"
+		failures+=("$1")
+	fi
+}
+
+if [ -z "$browser" ] || [ -z "$renderer" ]; then
+	tail -n 40 "$log"
+	echo "sandbox check failed: no browser or renderer process within $TIMEOUT s" >&2
+	exit 1
+fi
+check "browser uid" "$(field "$browser" Uid)" "$KIOSK_ID"
+check "browser no_new_privs" "$(field "$browser" NoNewPrivs)" 1
+check "browser effective capabilities" "$(field "$browser" CapEff)" 0000000000000000
+check "renderer seccomp" "$(field "$renderer" Seccomp)" 2
+check "renderer no_new_privs" "$(field "$renderer" NoNewPrivs)" 1
+check "renderer effective capabilities" "$(field "$renderer" CapEff)" 0000000000000000
+for ns in user pid net; do
+	[ "$(readlink "/proc/$renderer/ns/$ns")" != "$(readlink "/proc/$browser/ns/$ns")" ] && separate=yes || separate=no
+	check "renderer in its own $ns namespace" "$separate" yes
+done
+[ "$(readlink "/proc/$renderer/root")" != / ] && confined=yes || confined=no
+check "renderer root directory is not /" "$confined" yes
+
+if [ ${#failures[@]} -gt 0 ]; then
+	tail -n 40 "$log"
 	echo "sandbox check failed" >&2
 	exit 1
 fi
+echo "sandbox: on"

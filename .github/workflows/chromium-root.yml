@@ -37,48 +37,50 @@ jobs:
       matrix:
         round: [1, 2]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
 
       - name: Install tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq mmdebstrap erofs-utils zstd
 
+      - name: Cache key
+        id: key
+        run: |
+          . buildroot/board/wallview/chromium/pin
+          echo "debs=chromium-debs-$SNAPSHOT-${{ hashFiles('buildroot/board/wallview/chromium/packages') }}" >> "$GITHUB_OUTPUT"
+
       - name: Restore package cache
         if: matrix.round == 1
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/chromium-debs
-          key: chromium-debs-${{ hashFiles('buildroot/board/wallview/chromium/pin', 'buildroot/board/wallview/chromium/packages') }}
+          key: ${{ steps.key.outputs.debs }}
 
       - name: Build
         run: |
           if [ "${{ matrix.round }}" = 1 ]; then export CACHE=/home/runner/chromium-debs; fi
           tools/build-chromium-root.sh
 
-      - name: Sandbox check
-        if: matrix.round == 1
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo tools/chromium-sandbox-check.sh "$OUT/root"
-
       - name: Result
         run: |
           . buildroot/board/wallview/chromium/pin
           mkdir -p /home/runner/round
-          sha256sum "$OUT/chromium-root-$SNAPSHOT.tar.zst" "$OUT/chromium-root-$SNAPSHOT.erofs" | sed "s|$OUT/||" > /home/runner/round/round-${{ matrix.round }}.sha256
-          cat /home/runner/round/round-${{ matrix.round }}.sha256 | tee -a "$GITHUB_STEP_SUMMARY"
+          cp "$OUT/chromium-root-$SNAPSHOT.tar.sha256" /home/runner/round/round-${{ matrix.round }}.tar.sha256
+          echo "round ${{ matrix.round }}, uncompressed tar: $(cat "$OUT/chromium-root-$SNAPSHOT.tar.sha256")" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload result
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: round-${{ matrix.round }}
           retention-days: 14
-          path: /home/runner/round/round-${{ matrix.round }}.sha256
+          path: /home/runner/round/round-${{ matrix.round }}.tar.sha256
 
-      - name: Upload
+      - name: Upload tree
         if: matrix.round == 1
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: chromium-root
           retention-days: 14
@@ -87,14 +89,23 @@ jobs:
             ${{ env.OUT }}/*.tar.zst
             ${{ env.OUT }}/*.erofs
             ${{ env.OUT }}/*.packages.txt
-            ${{ env.OUT }}/*.sha256
+            ${{ env.OUT }}/*.sources.txt
+
+      - name: Sandbox check
+        if: matrix.round == 1
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo tools/chromium-sandbox-check.sh "$OUT/root"
 
   reproducible:
     needs: build
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: round-*
           merge-multiple: true
@@ -103,39 +114,60 @@ jobs:
         run: |
           . buildroot/board/wallview/chromium/pin
           cd /home/runner/round
-          cat round-1.sha256 round-2.sha256
-          echo "pin: ${TARBALL_SHA256:-unset}"
-          cmp -s round-1.sha256 round-2.sha256 || { echo "the two builds differ" >&2; exit 1; }
-          built=$(awk '/tar.zst$/{print $1}' round-1.sha256)
-          [ "$built" = "$TARBALL_SHA256" ] || { echo "the build ($built) does not match TARBALL_SHA256 in the pin" >&2; exit 1; }
+          echo "round 1: $(cat round-1.tar.sha256)"
+          echo "round 2: $(cat round-2.tar.sha256)"
+          echo "pin:     ${TAR_SHA256:-unset}"
+          cmp -s round-1.tar.sha256 round-2.tar.sha256 || { echo "the two builds differ" >&2; exit 1; }
+          [ "$(cat round-1.tar.sha256)" = "$TAR_SHA256" ] || { echo "the build does not match TAR_SHA256 in the pin" >&2; exit 1; }
 
   publish:
     needs: reproducible
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: chromium-root
           path: ${{ env.OUT }}
-      - name: Upload to the chromium-roots release
+      - name: Verify against the pin
         run: |
           . buildroot/board/wallview/chromium/pin
           name=chromium-root-$SNAPSHOT
-          cd "$OUT"
-          sha256sum -c "$name.sha256"
-          gh release view chromium-roots >/dev/null 2>&1 ||
-            gh release create chromium-roots --prerelease --title "Chromium roots" \
-              --notes "Chromium trees for WallView OS, one set per pin in buildroot/board/wallview/chromium/pin. Sources: the chromium-sources release."
-          existing=$(gh release view chromium-roots --json assets -q '.assets[].name')
-          for file in "$name.tar.zst" "$name.erofs" "$name.packages.txt" "$name.sha256"; do
-            grep -qx "$file" <<< "$existing" || gh release upload chromium-roots "$file"
-          done
+          [ "$(zstd -dc "$OUT/$name.tar.zst" | sha256sum | cut -d' ' -f1)" = "$TAR_SHA256" ] || { echo "tarball does not match TAR_SHA256" >&2; exit 1; }
+          mkdir -p /home/runner/verified
+          cp "$OUT/$name.tar.zst" /home/runner/verified/
+          zstd -dc "$OUT/$name.tar.zst" | tar -xO ./usr/share/wallview/chromium-packages.txt > "/home/runner/verified/$name.packages.txt"
+          zstd -dc "$OUT/$name.tar.zst" | tar -xO ./usr/share/wallview/chromium-sources.txt > "/home/runner/verified/$name.sources.txt"
+          echo "$TAR_SHA256  $name.tar" > "/home/runner/verified/$name.tar.sha256"
+      - name: Publish the release of this pin
+        run: |
+          . buildroot/board/wallview/chromium/pin
+          name=chromium-root-$SNAPSHOT
+          tag=$name-${TAR_SHA256:0:12}
+          cd /home/runner/verified
+          if gh release view "$tag" >/dev/null 2>&1; then
+            mkdir existing
+            gh release download "$tag" --pattern "$name.tar.zst" --dir existing
+            [ "$(zstd -dc "existing/$name.tar.zst" | sha256sum | cut -d' ' -f1)" = "$TAR_SHA256" ] || { echo "release $tag holds a different tarball" >&2; exit 1; }
+            echo "release $tag exists and matches the pin"
+          else
+            gh release create "$tag" --prerelease --target "${{ github.sha }}" --title "Chromium root $SNAPSHOT" \
+              --notes "Chromium tree for WallView OS, pin \`SNAPSHOT=$SNAPSHOT\`, uncompressed tar SHA-256 \`$TAR_SHA256\` (verify with \`zstd -dc | sha256sum\`). Sources: release chromium-sources-$SNAPSHOT-${TAR_SHA256:0:12}." \
+              "$name.tar.zst" "$name.packages.txt" "$name.sources.txt" "$name.tar.sha256"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chromium-sources-list
+          retention-days: 14
+          path: /home/runner/verified/*.sources.txt
 
   sources:
     needs: publish
@@ -146,12 +178,23 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          name: chromium-root
-          path: ${{ env.OUT }}
+          persist-credentials: false
+      - name: Check for an existing sources release
+        id: existing
+        run: |
+          . buildroot/board/wallview/chromium/pin
+          tag=chromium-sources-$SNAPSHOT-${TAR_SHA256:0:12}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "done=yes" >> "$GITHUB_OUTPUT"; else echo "done=no" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: steps.existing.outputs.done == 'no'
+        with:
+          name: chromium-sources-list
+          path: /home/runner/list
       - name: Download the corresponding sources
+        if: steps.existing.outputs.done == 'no'
         run: |
           . buildroot/board/wallview/chromium/pin
           keys=$PWD/buildroot/board/wallview/chromium/keys
@@ -163,54 +206,58 @@ jobs:
           done > "$work/sources.list"
           apt_options=(-o "Dir::Etc::SourceList=$work/sources.list" -o Dir::Etc::SourceParts=/dev/null
             -o "Dir::Etc::TrustedParts=$keys" -o Dir::Etc::Trusted=/dev/null
-            -o "Dir::State=$work/state" -o "Dir::Cache=$work/cache"
+            -o "Dir::State=$work/state" -o "Dir::Cache=$work/cache" -o Dir::State::status=/dev/null
             -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 -o Debug::NoLocking=1)
           apt-get "${apt_options[@]}" update
           cd "$work/files"
-          awk '{print $3 "=" $4}' "$OUT/chromium-root-$SNAPSHOT.packages.txt" | sort -u |
-            while read -r source; do apt-get "${apt_options[@]}" source --download-only "$source"; done
-      - name: Upload to the chromium-sources release
+          xargs -a "/home/runner/list/chromium-root-$SNAPSHOT.sources.txt" \
+            apt-get "${apt_options[@]}" --only-source source --download-only < /dev/null
+      - name: Publish the sources release of this pin
+        if: steps.existing.outputs.done == 'no'
         run: |
-          cd /home/runner/sources/files
-          gh release view chromium-sources >/dev/null 2>&1 ||
-            gh release create chromium-sources --prerelease --title "Chromium root sources" \
-              --notes "Debian source packages corresponding to the binaries in the chromium-roots release. Files larger than 1900 MiB are split into .partNN pieces (join with cat)."
-          existing=$(gh release view chromium-sources --json assets -q '.assets[].name')
-          for file in *; do
-            if [ "$(stat -c %s "$file")" -gt $((1900 * 1048576)) ]; then
-              split -d -b 1900M "$file" "$file.part"
-              rm "$file"
-            fi
-          done
-          for file in *; do
-            grep -qx "$file" <<< "$existing" || gh release upload chromium-sources "$file"
-          done
+          . buildroot/board/wallview/chromium/pin
+          name=chromium-sources-$SNAPSHOT
+          cd /home/runner/sources
+          tar --sort=name -cf - -C files . | split -d -a 2 -b 1900M - "$name.tar.part"
+          sha256sum "$name".tar.part* > "$name.sha256"
+          gh release create "${{ steps.existing.outputs.tag }}" --prerelease --target "${{ github.sha }}" \
+            --title "Chromium root sources $SNAPSHOT" \
+            --notes "Debian source packages (including Built-Using) for the Chromium tree of pin \`SNAPSHOT=$SNAPSHOT\`. Join the parts with \`cat $name.tar.part* | tar -x\`." \
+            "$name".tar.part* "$name.sha256"
 
   bump:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Compare the pinned Chromium with trixie-security
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compare the pinned Chromium with trixie
         run: |
           . buildroot/board/wallview/chromium/pin
           version() {
             curl -fsSL --retry 5 "$1/dists/$2/main/binary-arm64/Packages.xz" | xz -dc |
               awk '/^Package: chromium$/{f=1} f && /^Version:/{print $2; f=0}' | sort -V | tail -n 1
           }
-          pinned=$(printf '%s\n' "$(version "https://snapshot.debian.org/archive/debian/$SNAPSHOT" trixie)" \
-            "$(version "https://snapshot.debian.org/archive/debian-security/$SNAPSHOT" trixie-security)" | sort -V | tail -n 1)
-          current=$(printf '%s\n' "$(version https://deb.debian.org/debian trixie)" \
-            "$(version https://deb.debian.org/debian-security trixie-security)" | sort -V | tail -n 1)
+          pinned_main=$(version "https://snapshot.debian.org/archive/debian/$SNAPSHOT" trixie)
+          pinned_security=$(version "https://snapshot.debian.org/archive/debian-security/$SNAPSHOT" trixie-security)
+          current_main=$(version https://deb.debian.org/debian trixie)
+          current_security=$(version https://deb.debian.org/debian-security trixie-security)
+          for value in "$pinned_main" "$pinned_security" "$current_main" "$current_security"; do
+            [ -n "$value" ] || { echo "could not read every chromium version" >&2; exit 1; }
+          done
+          pinned=$(printf '%s\n%s\n' "$pinned_main" "$pinned_security" | sort -V | tail -n 1)
+          current=$(printf '%s\n%s\n' "$current_main" "$current_security" | sort -V | tail -n 1)
           echo "pinned $pinned, current $current"
-          if [ -n "$current" ] && dpkg --compare-versions "$current" gt "$pinned"; then
+          if dpkg --compare-versions "$current" gt "$pinned"; then
             title="Chromium root: Debian has chromium $current"
             if [ -z "$(gh issue list --state open --search "\"$title\" in:title" --json number -q '.[].number')" ]; then
-              gh issue create --title "$title" --body "The pinned snapshot $SNAPSHOT has chromium $pinned; trixie now has $current. Bump SNAPSHOT in \`buildroot/board/wallview/chromium/pin\` to a newer snapshot.debian.org timestamp, build, update TARBALL_SHA256, test on the panel and release (docs/chromium.md, D2)."
+              gh issue create --title "$title" --body "The pinned snapshot $SNAPSHOT has chromium $pinned; trixie now has $current. Bump SNAPSHOT in \`buildroot/board/wallview/chromium/pin\` to a snapshot.debian.org timestamp at least a day old, build, set TAR_SHA256, test on the panel and release (docs/chromium.md, \"Building the tree\")."
             fi
           fi
