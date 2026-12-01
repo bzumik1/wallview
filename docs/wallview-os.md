@@ -18,7 +18,7 @@ All other partitions (Android `boot`, `system`, `vendor`, `userdata`, ITEAD `oem
 1. The vendor U-Boot reads BCB `boot-recovery` and boots `recovery` with the vendor DTB.
 2. Loader stage (`initramfs/init`, vendor DTB detected): increments the boot counter, picks `primary` or `golden`, extracts kernel, ramdisk and our DTB from the slot and `kexec`s into it with `wallview.slot=<slot>`.
 3. WallView stage of the initramfs (our DTB): starts the watchdog daemon. In the `primary` slot it looks for an EROFS super block at 64 MiB of `cache`; if found it mounts it read-only, starts the boot animation (below), moves `/dev`, `/proc`, `/sys` and `switch_root`s into the Buildroot system. Otherwise (and always in `golden`, or with `wallview.rescue=1`) it stays in the **rescue system**: Wi-Fi, SSH, logs.
-4. Buildroot system (busybox init, eudev): `S05wallview-data` mounts `/data`, `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S95wallview-health` resets the boot counter one minute after the network is up, `S99wallview-kiosk` runs Cog.
+4. Buildroot system (busybox init, eudev): `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
 
 `wpa_supplicant` is built with the Unix socket control interface (`BR2_PACKAGE_WPA_SUPPLICANT_CLI`, which also installs `wpa_cli`). Without it, it rejects every configuration with a `ctrl_interface` line (the files from `local/`, `DEV_FILES=1` and Improv all have one) and Wi-Fi never connects; that stopped the first boot on the panel.
 
@@ -54,6 +54,54 @@ The watchdog daemon started by the initramfs keeps running after `switch_root`.
 
 Firmware (Wi-Fi, Bluetooth) is not part of the root file system, so a rootfs built in CI contains no blobs. Before `switch_root` the initramfs mounts a tmpfs on `/lib/firmware` of the new root and copies its own firmware there; drivers that load firmware later (Bluetooth on first power-up, Wi-Fi after an SDIO reset) find it.
 
+## Unattended recovery
+
+The panel hangs on the wall on mains and is reachable only over Wi-Fi. The hardware watchdog only catches a frozen kernel; several faults left the kernel running with the network or the display dead (2026-11-27 DRAM switch, 2026-11-28 stuck DRM commit, 2026-11-30 slot without Wi-Fi configuration, see the [test log](test-log.md)). The health supervisor `/usr/sbin/wallview-health` handles those. The design was reviewed in five rounds by an independent embedded reviewer (issue #50).
+
+`S02wallview-health` starts it only in the `primary` slot, before `/data` and the network, because those start scripts can hang themselves. It replaces `S95wallview-health`, which `post-build.sh` removes from the target directory, because a Buildroot output restored from the CI cache still holds files that the overlay no longer has. It runs two loops that restart on exit: `wallview-health run` (an evaluation every 30 s) and `wallview-health deadman`. `wallview-health run --dry-run` logs every decision and acts on none. Actions and state changes go to the kernel log (`wallview-health:`), to `/run/wallview/health.log` and to `/data/wallview/health.log`; per-boot state is in `/run/wallview/health/`.
+
+`tests/health/test-health.sh` runs the decisions against stubbed commands and a fake `/proc`, `/sys` and `misc` (with `dash` in the build VM: BusyBox `sh` there prefers its own applets to the stubs).
+
+Every command that can block on the network stack, the Wi-Fi driver, SDIO or the eMMC runs as a probe: its own process group, at most 10 s (120 s for network restarts), then killed and abandoned. A probe kind with an abandoned process still alive is not started again; three such process groups mean the kernel is stuck.
+
+### Wi-Fi
+
+Only when Wi-Fi is configured (`/data/wallview/wpa_supplicant.conf` or `/etc/wpa_supplicant.conf`). "Not configured" is concluded only once `/data` is mounted or `S40wallview-network` has run, and then nothing is done: Improv waits for a configuration. Network checks start after `S40wallview-network` has run once, or after 300 s.
+
+- **ok:** `wlan0` has an IPv4 address and the default gateway answers ARP (or there is no default route). This overrides every other signal. Home Assistant is not checked (it restarts for updates).
+- **fast** (reboot after 20 min): `wlan0` missing, `wpa_supplicant` does not answer, or associated without a received packet for 5 min.
+- **ap-missing** (12 h): the radio has received something in this boot, but the own network is not in the scan results (router off).
+- **slow** (1 h): everything else (own network visible but no association, e.g. a changed password; associated without lease; gateway silent).
+
+While not ok: `S40wallview-network restart` after 3 min and then every 30 min; `S40wallview-network reset` (SDIO unbind and bind, which power-cycles the RTL8723DS) after 8 min for **fast** and every 45 min for **fast** and **slow**, never for **ap-missing**. No network action within 5 min of a change to the Wi-Fi configuration (Improv). `S40wallview-network` holds a lock (`/run/wallview-network.lock`), so the agent and the supervisor never run it at the same time.
+
+### Display and services
+
+- `wallview-browser` writes `<boot time> <pid>` to `/run/wallview/browser.alive` every 10 s, and terminates its web process (which reloads the page) when WebKit reports it unresponsive for 30 s. Once a heartbeat exists in this boot, a running `wallview-browser` whose heartbeat is older than 60 s (or that has not written one 120 s after its start) is killed; the kiosk loop starts it again. Cog writes no heartbeat and is not checked.
+- Reboot when a killed browser is still there 30 s later (kernel stuck; a zombie main thread with other threads left counts as still there), after three kills for a stale heartbeat within 30 min, when three or more `flip_done timed out` / `commit wait timed out` lines appear within 10 min again after a browser restart, when the hung-task counter rose within 10 min together with a stale browser, a stuck display or failed Wi-Fi, or when `S99wallview-kiosk` has not started 10 min after boot (`/run/wallview/boot-complete` missing: an init script hangs).
+- The kiosk and agent loops write `/run/wallview-kiosk-loop.pid` and `/run/wallview-agent-loop.pid`; a loop that is gone is started again, after killing a browser or agent it left behind (otherwise two would compete for the display or the API port). The agent itself is not checked.
+- Not detectable: a garbled picture with a live browser. A stuck commit with an idle page shows only through the DRM timeout lines or the hung-task counter.
+
+### Reboots and the boot counter
+
+- Every reboot goes through `wallview-boot reboot` (below). `n`, the number of consecutive supervisor reboots, is kept in `misc` sector 2045 and set to 0 after 6 h without problems.
+- A slot is **proven** once Wi-Fi has been ok for 60 s with it; `misc` sector 2044 holds the identity of the proven image (hash of the boot image header and the EROFS super block), so a newly installed image starts unproven.
+- Wi-Fi reboot: proven slot after the class time × 3^n, at most 12 h (or the class time if longer); unproven slot after the class time, at most 45 min. The time counts from the start of the current uninterrupted phase in this class or a more urgent one (**fast** before **slow** before **ap-missing**), so a router coming back after hours (a short **slow** phase while DHCP runs) does not reboot; no Wi-Fi reboot within 5 min of a network restart or reset. Display reboot: not before an uptime of 15 min × 3^n, at most 12 h; the conditions are evaluated again at every check, except the browser kill limit and repeated DRM timeouts, which are kept until the reboot is due unless the display has had no problem for 1 h.
+- The boot counter is reset once per boot: after 60 s of Wi-Fi ok, after 60 s of "not configured" once the kiosk has started, and on a proven slot also after 10 min of uptime once the kiosk has started. It is never reset when it is above 2 (a `wallview-boot rescue` is pending), and the display state never counts, so a display fault never leads to `golden`.
+- Supervisor reboots on a proven slot reset the counter, so only crashes, watchdog resets and power cuts before validation count toward `golden`. A proven slot therefore reaches `golden` only through three boots that each end within 10 min (a crash loop, or three quick power cycles, which is also the way into `golden` without SSH). An unproven slot reaches `golden` after two boots without Wi-Fi ok.
+- Deadman: when the supervisor instance has been running longer than 600 s × 3^n (at most 12 h) and its last completed evaluation is older than that on two checks a minute apart, it reboots; if the panel is still up 120 s later, it kills the watchdog daemon and triggers `sysrq b`. A supervisor that keeps exiting is only logged.
+
+### Pausing it
+
+- While the panel lock (`/tmp/wallview-panel.lock`) is held, `/run/wallview/health-off` contains an uptime in seconds that has not been reached yet, or the kernel command line has `wallview.test=1` (the test flag of the OTA design, PR #55), nothing is restarted, killed or reset, and the only reboot left is after 2 h without Wi-Fi. For `kexec` tests on the primary partition use `SLOT=primary EXTRA_CMDLINE=wallview.test=1 tools/kexec-panel.sh`: with this flag the supervisor also writes neither the proven marker nor the counter reset, so a test kernel cannot prove a slot whose own kernel is bad.
+- `/data/wallview/health-off` switches the supervisor to logging only, across reboots.
+
+### `wallview-boot reboot`
+
+`wallview-boot reboot [--force] [--reset-tries] [--health <n>] <reason>` refuses without `--force` below 15 min of uptime, while `/run/wallview/no-reboot` holds an uptime not yet reached (written by `wallview-boot install` and `promote` for the time of the slot write), and when `/data/wallview/health-off` is set. It then logs the reason to the kernel log, kills the BusyBox watchdog daemon with SIGKILL (or, without a daemon, opens `/dev/watchdog` in a child and kills that), writes the counters (each write abandoned after 5 s), syncs (at most 10 s) and reboots (`reboot` in the root file system, `reboot -f` in the rescue system).
+
+Killing the daemon arms the reset: the PX30 watchdog node has no reset line, so `dw_wdt` cannot stop the hardware, and after a close without the magic character the watchdog core keeps it active and stops feeding it at the 30 s timeout. A normal `reboot` does not have this: BusyBox `watchdog` closes the device with the magic character on SIGTERM, the kernel then feeds the watchdog itself, and a hang in `rcK` or in the kernel shutdown (for example a stuck DRM commit) is never reset. `tools/install-panel.sh` reboots through this command; a plain `reboot` typed on the panel is still not covered.
+
 ## Root file system
 
 Built with Buildroot 2026.02 (LTS) from the `BR2_EXTERNAL` tree in `buildroot/`:
@@ -87,6 +135,8 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 | `/data/wallview/presence` | `sensitivity=<1–100>` of the Presence binary sensor, see [Home Assistant integration](home-assistant.md#presence) |
 | `/data/wallview/api.key` | ESPHome API encryption key provisioned by Home Assistant |
 | `/data/wallview/network.log` | Wi-Fi start log (configuration used, missing `wlan0` with the interfaces present) |
+| `/data/wallview/health.log` | actions and state changes of the health supervisor (capped at 256 KiB) |
+| `/data/wallview/health-off` | if present, the health supervisor only logs and `wallview-boot reboot` refuses without `--force` |
 | `/data/wallview/ssh/authorized_keys` | SSH keys when the image has none built in (development only) |
 | `/data/wallview/mqtt.conf` | MQTT broker for `wallview-agent`, see [Home Assistant integration](home-assistant.md) |
 | `/data/xdg/` | WebKit data (local storage with the Home Assistant login, cookies, cache) |
