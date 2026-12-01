@@ -19,6 +19,7 @@ Jakub's agents (claude.ai project threads, T3 Code and Claude Code on his Mac) w
 - Everything in the repository is in English.
 - Never commit firmware dumps, vendor firmware or binary blobs (`backup/`, `extract/`, `out*/`, `local/`, `*.img`, `*.bin` stay ignored).
 - Never commit personal or network details: Wi-Fi credentials, panel MAC addresses, serial numbers, LAN IP addresses, Jakub's Home Assistant domain. Scan the diff, including untracked files, before every commit.
+- Touch controller firmware starts at `docs/touch-controller.md`; before committing a `docs/touch-*.md` change, run `tools/touchfw/re/cstre.py check-docs` and `check-symbols` (setup in `tools/touchfw/re/README.md`).
 
 ## The panel
 
