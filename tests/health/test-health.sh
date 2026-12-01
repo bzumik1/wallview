@@ -68,6 +68,7 @@ EOF
 	stub pidof <<EOF
 #!/bin/sh
 [ "\$1" = wallview-browser ] && [ -s "$ROOT/stub/browser" ] && { cat "$ROOT/stub/browser"; exit 0; }
+[ "\$1" = e2fsck ] && [ -e "$ROOT/stub/e2fsck" ] && { echo 4321; exit 0; }
 exit 1
 EOF
 	stub dmesg <<EOF
@@ -418,6 +419,7 @@ setup "failed storage is a display reboot reason from 10 min"
 wifi_ok
 rm "$ROOT/run/wallview/storage-ready"
 echo read > "$ROOT/run/wallview/storage-failed"
+: > "$ROOT/proc/mounts"
 at 100
 at 599
 grep -q "storage failed" "$ROOT/run/wallview/health.log" && fail "storage reason before 10 min"
@@ -427,15 +429,33 @@ expect_no_call "wallview-boot reboot" 899
 at 900
 settle
 expect_call "wallview-boot reboot --health 1 --reset-tries storage failed (read)" 900
+expect_call "wallview-boot confirm" 900
 teardown
 
-setup "storage that never became ready is a display reboot reason"
+setup "missing storage flags alone are not a reboot reason (rcK removes them at shutdown)"
+wifi_ok
 rm "$ROOT/run/wallview/storage-ready"
-rm "$ROOT/etc/wpa_supplicant.conf"
+at 100
 at 600
 at 900
 settle
-expect_call "wallview-boot reboot --health 1 storage not ready" 900
+expect_no_call "wallview-boot reboot" 900
+expect_call "wallview-boot confirm" 900
+teardown
+
+setup "boot stall check waits while e2fsck runs"
+wifi_ok
+rm "$ROOT/run/wallview/boot-complete"
+touch "$ROOT/stub/e2fsck"
+at 600
+at 900
+settle
+expect_no_call "wallview-boot reboot" 900
+grep -q "boot stall check deferred" "$ROOT/run/wallview/health.log" || fail "deferral not logged"
+rm "$ROOT/stub/e2fsck"
+at 930
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries boot stalled" 930
 teardown
 
 setup "three stale kills within 30 min: the deferred display reboot is kept"
