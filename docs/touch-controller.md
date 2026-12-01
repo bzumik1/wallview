@@ -12,7 +12,7 @@ Confidence tags as in [touch-firmware.md](touch-firmware.md): **[C]** confirmed 
 | [touch-firmware.md](touch-firmware.md) | architecture and control flow: memory regions, boot and reset, image format (vector table, scatter-load, configuration area, trailer, checksum), main loop and modes, interrupts, timer and watchdog, I²C slave and `0xD1xx` commands, the `0xA0xx` boot loader protocol, the ROM-library contract, how the ROM was read |
 | [touch-firmware-reference.md](touch-firmware-reference.md) | tables: memory map, RAM variables, MMIO registers, function catalogue (flash and ROM), I²C register map |
 | [touch-firmware-algorithms.md](touch-firmware-algorithms.md) | the signal path as reimplementable specification: scan sequencing, AFE programming, baseline, noise handling and the mains-locked extra pass, row marking, detection, centroid, tracking, smoothing and dead band, report and acknowledge |
-| [touch-firmware-config.md](touch-firmware-config.md) | every byte of the configuration area `0x1604-0x196b`: readers, meaning, vendor value, value in S, measured effect of changes |
+| [touch-firmware-config.md](touch-firmware-config.md) | every byte of the configuration area `0x1604-0x194f` (followed by the unused scatter-load table `0x1950-0x196f`): readers, meaning, vendor value, value in S, measured effect of changes |
 | [touch-firmware-gaps.md](touch-firmware-gaps.md) | register of open questions with the experiment that settles each |
 | [performance.md](performance.md#touch-controller-report-rate-2026-11-27) | host side: what the browser receives, `wallview-touch` resampling |
 | [test-log.md](test-log.md) | dated hardware test entries |
@@ -20,8 +20,8 @@ Confidence tags as in [touch-firmware.md](touch-firmware.md): **[C]** confirmed 
 Paths through the set:
 
 - Operating or flashing the controller: this file only ("Current state", "Tools", "Flashing procedure").
-- Writing a new flash application on top of the factory ROM (route A): touch-firmware.md, then the reference, config and gaps documents.
-- Writing firmware without the ROM library (route B): additionally touch-firmware-algorithms.md and the MMIO tables of the reference.
+- Writing a new flash application on top of the factory ROM (route A): touch-firmware.md, then the reference, config and gaps documents, and the flash-side functions the application must provide, which are specified only in touch-firmware-algorithms.md: section 4 (`cb_row`), section 7 (`noise_stat_cm`, `row_spread_stat`, `raised_map_counter`), section 12 (`tracker`, `trk_rule`, `trk_smooth_post`), section 14 (flash dead band), section 15 (`proximity`) and section 16 (`publish` and the acknowledge). Before the first flash of such an image, read "Flashing an application that is not vendor code" below.
+- Writing firmware without the ROM library (route B): additionally all of touch-firmware-algorithms.md and the MMIO tables of the reference. Route B is not fully specified yet; what is missing is listed under "Blocking items" in [touch-firmware-gaps.md](touch-firmware-gaps.md#can-we-write-our-own-firmware-today).
 - Planning a new experiment: "Measurement method" and "Experiment history" below, then the gaps register.
 
 ## Hardware
@@ -111,7 +111,7 @@ Only the development panel runs S, and it got it by hand. Nothing ships it. Fact
 
 - S is a modification of vendor firmware and may not be committed or distributed (repository rule). An installer would have to build S on the user's side from the user's own vendor image (from their `boot.img` backup), as the rebuild row above does, and flash it with `cstfw`.
 - The mainline driver never flashes, so every panel keeps the vendor image unless a tool flashes it. Booting Android (`wallview-boot android`) would flash the vendor image back [I, from the vendor update rule; never tried].
-- A field flash is the risk class of a kernel or boot change (CLAUDE.md): recovery depends on the boot loader, which has been reliable in 86 runs on one chip but is not documented.
+- A field flash is the risk class of a kernel or boot change (CLAUDE.md): recovery depends on the boot loader, which has been reliable in 86 runs on one chip, every one started from a running vendor-derived application, but is not documented (G-BOOT-3).
 - What S has and has not been tested for is in "Experiment history" and in review 4: no soak, no two-finger test, no wet finger, no palm, no second panel, no blind comparison with enough runs (G-TRK-5).
 
 ### Way back from S
@@ -139,6 +139,7 @@ Only the development panel runs S, and it got it by hand. Nothing ships it. Fact
 | `tools/perf/rawtee.c` | PR #24 | panel | grabs the touchscreen, forwards through a uinput clone ("Hynitron tee"), logs raw events with CLOCK_MONOTONIC |
 | `tools/perf/mainslock.py` | PR #24 | Mac | extra-pass share and 100 Hz phase lock of a capture |
 | `tools/touchfw/re/cstre.py` | PR #43 (this documentation set) | Mac | annotated disassembly of the flash image and the ROM dump, cross-references, `cfg` readers, image diffs, `check-docs` for the addresses and gap IDs in `docs/touch-*.md`, `check-symbols` for `symbols.tsv` ([README](../tools/touchfw/re/README.md)) |
+| `tools/touchfw/re/emu/` | PR #43 (this documentation set) | Mac | unicorn emulation checks that run the ROM's detection, centroid, `trk_cost` and `trk_assign` next to the transcriptions in `touch-firmware-algorithms.md` §11-§12 ([README](../tools/touchfw/re/README.md)) |
 | `tools/perf/touch-lab/` (`server.py`, `lab-panel.sh`, `index.html`, `lab.js`, `analyze.py`, `sweep.html`) | PR #24 (`protocol.html` on PR #22) | Mac and panel browser | guided and blind touch sessions, guided capture pages |
 | `tools/perf/touch-tests/` (with `ha/*.yaml`, a Home Assistant test dashboard), `tools/perf/touch-draw.html`, `buildroot/board/wallview/touch/wallview-touch-replay.c` and `wallview-touch-test.c` | PR #22 | browser / VM | host-side test pages and offline replay of captures through the daemon |
 
@@ -202,7 +203,7 @@ Preconditions that were established once and must still hold (all met on the dev
 2. The vendor image exists in two places and its sha256 (`0496946b4abe9cf9ad1760011570614d2612c88614cd72fdc75b92b5ac4cbbf1`) is checked right before flashing.
 3. The boot loader's checksum is available before programming (`boot-checksum` gives `0xA000 = 01` and the flash checksum).
 4. Page-select encoding (`A0 14 00 <offset >> 8>`) and data registers `0xA018 + 4k` checked against the vendor disassembly by a second reader.
-5. Two no-op re-flashes of the vendor image succeeded (2026-11-27), and `recover` has succeeded once live (2026-11-27).
+5. Two no-op re-flashes of the vendor image succeeded (2026-11-27), and `recover` has succeeded once live (2026-11-27, against a running application; for images that are not vendor code see "Flashing an application that is not vendor code").
 6. Stable power; nothing else using the touchscreen or `/dev/i2c-1` address `0x5a`.
 
 Per flash:
@@ -225,6 +226,22 @@ tools/touchfw/cstimg.py set local/firmware/hynitron/cst226se-vendor-0x03000001.b
 tools/touchfw/panel-cstfw.sh root@PANEL flash local/firmware/hynitron/<new>.bin 0x42098f28 --erase-and-program
 tools/touchfw/panel-cstfw.sh root@PANEL recover local/firmware/hynitron/cst226se-vendor-0x03000001.bin --erase-and-program
 ```
+
+### Flashing an application that is not vendor code
+
+The procedure above has only been proven with vendor-derived images. Any image that is not a configuration variant or a small patch of the vendor application (a new route-A application, [touch-firmware.md](touch-firmware.md) section 14.7, or anything built from scratch) adds a risk that no run so far has tested:
+
+- Every one of the 86 programming runs started from a running vendor-derived application (the vendor image, a configuration change of it, or P, S or the ROM-read trampoline), and `recover` has succeeded exactly once, on 2026-11-27 against the `cfg[0xb4]` = 170 image, which was running and answering I²C (`local/touchfw-flash-count.txt` line 6) [C]. Recovery from an application that does not run properly has never been shown [U]. The likely first failure of a new image is that kind of state: a reset loop through HardFault or the watchdog, a wedged I²C slave holding the bus, or wrongly configured pins.
+- Recovery from such a state depends entirely on the boot loader accepting `A0 01 AA` after a reset pulse, before the application runs. The boot loader is entered before the application runs: the application has no `0xA0xx` decode [C] (touch-firmware.md section 10, "Why recovery works"). How long after reset the boot loader accepts entry is unmeasured, and so is whether anything the application does can shorten that window (G-BOOT-3) [U]. `cstfw` sends the first `A0 01 AA` 12 ms after releasing reset and retries every 6 ms or more, up to 30 times (`enter_boot` in `tools/touchfw/cstfw.c`). The vendor driver starts 10-20 ms after reset. Both have always worked with a vendor-like application running [C], so the window reaches at least 12 ms after reset. The margin beyond that is not known.
+- The vendor Android re-flash (the fallback in "Way back by hand") uses the same boot entry, so it is not an independent way back. Beyond it remain only SWD (pins unknown, the panel must be opened) or a replacement controller.
+
+Preconditions for the first flash of such an image, in addition to the procedure above (the same rule as touch-firmware.md section 14.7):
+
+1. G-BOOT-3 measured read-only on the current image S: `boot-check` with a delay after reset of 1, 5, 10, 20, 50, 100 and 200 ms. The expected result is `0xA003 = 0x55` up to some delay, then the application answers instead. This needs no erase and no programming, but it needs a new `cstfw` option and its own review; the risk is the same as `boot-check` ([touch-firmware-gaps.md](touch-firmware-gaps.md), G-BOOT-3). If the window turns out short, the first flash waits until the recovery path is understood.
+2. A start-up review of the image: before `i2c_init` (`0x8d80`) it must not touch the I²C pins `cfg[0x61]`/`cfg[0x62]` or their GPIO and pad registers (`0x40001001-0x40001005`, `0x40000028`), and its start-up before the first frame must be as short as the vendor's (touch-firmware.md section 14.3).
+3. `0x1dd4-0x1dfb` (markers, identification rows, version) identical to the vendor image, byte for byte. No code reads the markers, but whether the boot loader checks any of them is unknown (G-BOOT-5) [U], and `cstfw` refuses an image whose `0xD1F4-0xD207` rows differ from the chip's [C].
+
+Showing boot entry against an application that faults at start would need flashing one, which is the risk itself; it is not proposed. Any exception to these preconditions is Jakub's decision.
 
 ## Where the firmware is
 
@@ -563,6 +580,7 @@ The register with experiments is [touch-firmware-gaps.md](touch-firmware-gaps.md
 | run-to-run short-frame class and the evening dropout shift | G-SIG-7 |
 | whether other chips carry the same ROM (only one chip read, no second working unit) | G-BOOT-9 |
 | boot loader location; whether it refuses an application with a bad checksum | G-BOOT-1, G-BOOT-2 |
+| how long after reset the boot loader accepts `A0 01 AA`; recovery from an application that does not run has never been shown (read-only measurement, precondition before flashing an application that is not vendor code) | G-BOOT-3 |
 | flash endurance | G-BOOT-7 |
 | the two writes missing from `local/touchfw-flash-count.txt` | G-OPS-1 |
 | why `info` read `d204 = 01 00 00 00` on the `cfg[0xb4]` = 170 image | G-I2C-4 |

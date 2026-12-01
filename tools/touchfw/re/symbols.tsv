@@ -26,7 +26,7 @@ address	region	name	role	confidence	doc
 0x0434	flash	reset_handler	reset: calls main 0x03ba directly (no scatter-load)	[C]	touch-firmware-reference.md
 0x043c	flash	keil_initial_stackheap	__user_initial_stackheap; unreachable	[C]	touch-firmware-reference.md
 0x045c	flash	cb_div	callback +0x04: signed r0/r1 via 0x1454, returns quotient	[C]	touch-firmware-reference.md
-0x0464	flash	cb_mod	callback +0x08: signed r0%r1 via 0x1454, returns remainder	[C]	touch-firmware-reference.md
+0x0464	flash	cb_mod	callback +0x08: signed r0%r1 via 0x1454, returns remainder; returns the dividend for a zero divisor	[C]	touch-firmware-reference.md
 0x0470	flash	frame_wait	end of frame: wfi until tick; deep sleep on flag bit3; counter 0x20000068; halt on 0x2000006c	[C]	touch-firmware-reference.md
 0x04f2	flash	raised_map_counter	counts frames with a raw sample of 255 or a row max raw in 11..59 -> 0x20000005	[C]	touch-firmware-algorithms.md
 0x0568	flash	publish	report gate, palm hold-off, host ack wait (37500), report build, INT	[C]	touch-firmware-algorithms.md
@@ -42,8 +42,8 @@ address	region	name	role	confidence	doc
 0x0918	flash	int_pin_init	configures the INT GPIO bit cfg[0x26] (output, high)	[C]	touch-firmware-reference.md
 0x096c	flash	gesture_post	calls ROM gesture 0x9378 when 0x20000a71 and cfg word 0x17fc are set	[C]	touch-firmware-reference.md
 0x09e8	flash	i2c_vars_init	clears 0x20000064-0x2000006c and 0xD04B	[C]	touch-firmware-reference.md
-0x09fc	flash	proximity	proximity-like state in 0xD04B, active only when the host writes 0xD04B != 0	[C]	touch-firmware-reference.md
-0x0aa8	flash	cb_edge	edge-cell sub-position callback for centroid (cfg[0x5b..0x5e])	[C]	touch-firmware-algorithms.md
+0x09fc	flash	proximity	proximity, active only when the host writes 0xD04B != 0: near when 34 or 26 first nodes >= 10 (hysteresis 6) or cand_count > 1 of the previous frame; 0xD04B = 0x81/0x80, 20-frame hold 0x20000066, INT low pulse 0xd516(40) on each change	[C]	touch-firmware-reference.md
+0x0aa8	flash	cb_edge	edge-cell sub-position callback for centroid; args (off_u8 ignored, axis 0 = X / 1 = Y, *peak, *inner, [sp] row, [sp+4] col); reads cfg[0x5b..0x5e] itself with ldrsb	[C]	touch-firmware-algorithms.md
 0x0b1e	flash	dead_b1e	unreferenced function over 0x20000668 (no caller, no pointer)	[C]	touch-firmware-reference.md
 0x0c32	flash	dead_report_clone	unreferenced clone of the report builder; calls 0x88ce/0x8690	[C]	touch-firmware-reference.md
 0x0d58	flash	i2c_slave	flash I2C slave state machine and register decode	[C]	touch-firmware-reference.md
@@ -67,9 +67,9 @@ address	region	name	role	confidence	doc
 0x1222	flash	trk_rule	continuation rule slot vs candidate (cfg[0x1c] 150/300/600/1200, cfg[0x2d], cfg[0x1b], cfg[0x8d])	[C]	touch-firmware-algorithms.md
 0x126a	flash	snap_hook_site	S: bl 0x1980 replaces movs r7,#14; ldrh r6,[r1]	[C]	touch-firmware-config.md
 0x12e0	flash	tracker	flash tracker (replaces ROM 0x9e9c)	[C]	touch-firmware-algorithms.md
-0x143c	flash	lit_tracker_scratch	literal pool word 0x20000668 (tracker scratch in the difference map)	[C]	touch-firmware-algorithms.md
+0x143c	flash	lit_tracker_scratch	literal pool word 0x20000668: tracker scratch in the difference map, 84 bytes (rows 0-5); trk_cost clears 36 words from 0x20000674 (0x9dc6-0x9dec)	[C]	touch-firmware-algorithms.md
 0x1440	flash	aeabi_uidivmod	unsigned divide entry; unreferenced	[C]	touch-firmware-reference.md
-0x1454	flash	aeabi_idivmod	signed divide; returns quotient 0 for a zero divisor (0x1588-0x1598)	[C]	touch-firmware-algorithms.md
+0x1454	flash	aeabi_idivmod	for a zero divisor r0 = 0 and r1 = the dividend (0x1588-0x1598: push {r0, lr}; movs r0, #0; pop {r1, pc}), so cb_div gives 0 and cb_mod the dividend; same code as libgcc ARMv6-M divide	[C]	touch-firmware-algorithms.md
 0x159a	flash	keil_setup_stackheap	__user_setup_stackheap; unreachable	[C]	touch-firmware-reference.md
 0x15d8	flash	keil_exit	exit path; unreachable	[C]	touch-firmware-reference.md
 0x15e4	flash	keil_libspace	__user_libspace (0x20000070); unreachable	[C]	touch-firmware-reference.md
@@ -145,9 +145,9 @@ address	region	name	role	confidence	doc
 0x9742	rom	rom_trk_post	ROM post-pass (unused): extrapolates on the first missed frame	[C]	touch-firmware-algorithms.md
 0x98ac	rom	trk_update	birth / update of a slot, ROM dead band (cfg[0xae], cfg[0x91]), hold = 0x80+cfg[0x2d]	[C]	touch-firmware-algorithms.md
 0x996c	rom	dead_band_site	dead band block inside trk_update 0x98ac (not a function entry), threshold cfg[0xae] dropping to 8	[I]	touch-firmware.md
-0x9a30	rom	rom_trk_rule	ROM original of the continuation rule 0x1222 (only from the unused 0x9e9c)	[C]	touch-firmware-reference.md
-0x9ad0	rom	trk_assign	minimum-cost assignment	[C]	touch-firmware-reference.md
-0x9cb4	rom	trk_cost	cost matrix	[C]	touch-firmware-reference.md
+0x9a30	rom	rom_trk_rule	ROM original of the continuation rule 0x1222 (only from the unused 0x9e9c); differs from 0x1222: age >= 5, no 2*cfg[0x1c]/no_cand_frames clause, no 8*cfg[0x1c] limit	[C]	touch-firmware-reference.md
+0x9ad0	rom	trk_assign	minimum-total-cost assignment, c2s[j] = position in s2c or 0xff; tie-breaking among equal-cost assignments open (G-TRK-3)	[C] emulation, [U] ties	touch-firmware-reference.md
+0x9cb4	rom	trk_cost	live-slot list s2c and count k, u16 L1 cost matrix (stride cfg[0x0b]) with common-motion removal when k == cand_count; no gate; returns 0, 1 or max(k, n)	[C] code and emulation	touch-firmware-reference.md
 0x9e9c	rom	rom_tracker	ROM tracker; unused (veneer 0xdf50 not called)	[C]	touch-firmware-reference.md
 0x9f7e	rom	dead_9f7e	unreferenced predicate	[C]	touch-firmware-reference.md
 0x9fb0	rom	ref2_update	ref2 refresh every 30 idle frames, clears comp flag bits 6-7	[C]	touch-firmware-algorithms.md
@@ -173,7 +173,7 @@ address	region	name	role	confidence	doc
 0xb738	rom	afe_idle	AFE idle: clear 0x4000106c, 0x4000103c/3d low bits, 0x40001080	[C]	touch-firmware-reference.md
 0xb75a	rom	pin_mode	sets one TX/RX/key channel pin to mode 0..3	[C]	touch-firmware-reference.md
 0xb81a	rom	rx_read	reads RX results (+2 of each result register) >> shift	[C]	touch-firmware-reference.md
-0xb866	rom	convert	starts one conversion and waits (polls flag 0x20000ab1 bit0)	[C]	touch-firmware-reference.md
+0xb866	rom	convert	clears flags2 bit 0, 0x40001084 = 8, 0x40001080 |= 0x102; r0 != 0: at most 8000 polls of flags2 bit 0 then |= 4; r0 == 0: waits for bit 0 or mode 6 (then |= 4)	[C]	touch-firmware-reference.md
 0xb8d6	rom	convert_read	0xb866 then 0xb81a	[C]	touch-firmware-reference.md
 0xb8ec	rom	key_scan	key channel scan (cfg[7])	[C]	touch-firmware-reference.md
 0xb9d0	rom	noise_classify	noise classification: smoothed listen p-p per column, masks >=8/12/16/32, level, det_thr base	[C]	touch-firmware-algorithms.md
@@ -197,8 +197,7 @@ address	region	name	role	confidence	doc
 0xd49e	rom	frame_period	touched/idle period switch (cfg[0x6a], cfg[0x6b], cfg[0x8c])	[C]	touch-firmware-algorithms.md
 0xd516	rom	delay	busy delay: n x 38 inner passes (about 233 cycles per n)	[C]	touch-firmware-reference.md
 0xd53c	rom	switch8	Keil-style byte switch helper (table follows the bl)	[C]	touch-firmware-reference.md
-0xd556	rom	walk_dir_table	signed step pairs used by the region walk of 0xa344	[C]	touch-firmware-algorithms.md
-0xd556-0xd55d	rom	rom_data_d556	eight data bytes after the switch helper, no static reference (G-ROMAPI-6)	[C]	touch-firmware-gaps.md
+0xd556-0xd55d	rom	walk_dir_table	eight signed bytes, four step pairs of the region walk of centroid 0xa344 (literal 0xa7d0; reads 0xa3d2, 0xa5cc, 0xa5dc, 0xa7c2)	[C]	touch-firmware-algorithms.md
 0xdf18	rom	veneer_rom_i2c_slave	veneer to 0x8c44	[C]	touch-firmware-reference.md
 0xdf18-0xdfef	rom	veneers	27 eight-byte veneers push {r4,lr}; bl target; pop {r4,pc}	[C]	touch-firmware.md
 0xdf20	rom	veneer_irq3_line_done	veneer to 0xcfe4	[C]	touch-firmware-reference.md
@@ -264,7 +263,7 @@ address	region	name	role	confidence	doc
 0x200007d0	ram	comp_map	u8[13][8] node compensation code (bits 0-5) and per-frame blob flags (bits 6-7)	[C]	touch-firmware-algorithms.md
 0x20000884	ram	line_cal	u8[13] per-row value for 0x4000108c from calibration	[C]	touch-firmware-algorithms.md
 0x20000890	ram	noise_stats	statistics block written by 0x068a (+6..+0x16), read by 0xad54 (+6, +8)	[C]	touch-firmware-reference.md
-0x2000090e	ram	cand_peaks	candidate peak {row, col} 2 bytes each	[C]	touch-firmware-algorithms.md
+0x2000090e	ram	cand_peaks	candidate peak {col, row}: byte 0 column, byte 1 row (0xabda, 0xabe6); copied in that order to slot bytes +4/+5 by 0x98ac (0x98f4-0x98fa); 0xff by slots_init 0x8e2c	[C]	touch-firmware-algorithms.md
 0x2000091a	ram	candidates	candidate records {x, y, amp} 6 bytes each	[C]	touch-firmware-algorithms.md
 0x20000930	ram	touch_slots	cfg[0xb] slots of 0x24 bytes: +0x0e id, +0x0f event, +0x10 reportable, +0x1c X, +0x1e Y, +0x20 pressure	[C] layout from 0x88ce/0x8e2c	touch-firmware-reference.md
 0x2000093e	ram	slot_records	track slot records, 0x24 bytes each (tracker view; 0x20000930 is the report code's base)	[C]	touch-firmware-algorithms.md
@@ -302,8 +301,8 @@ address	region	name	role	confidence	doc
 0x20000a8c	ram	tab_1836	pointer 0x1836 (init)	[C]	touch-firmware-reference.md
 0x20000a90	ram	tab_1848	pointer 0x1848 (init); also the base the flash code uses for 0x20000aa0	[C]	touch-firmware-reference.md
 0x20000a94	ram	tab_1924	pointer 0x1924 (init), read by 0x915c	[C]	touch-firmware-reference.md
-0x20000a98	ram	tab_1804	pointer 0x1804 (init)	[C]	touch-firmware-reference.md
-0x20000a9c	ram	tab_1824	pointer 0x1824 (init)	[C]	touch-firmware-reference.md
+0x20000a98	ram	tab_1804	pointer to the Y linearity table 0x1804, s8 per row; read by centroid 0xa344 every frame (0xaaf2); set by app_init (0x01d8-0x01ec); required for route A	[C]	touch-firmware-reference.md
+0x20000a9c	ram	tab_1824	pointer to the X linearity table 0x1824, s8 per column; read by centroid 0xa344 every frame (0xaad4); set by app_init (0x01d8-0x01ec); required for route A	[C]	touch-firmware-reference.md
 0x20000aa0	ram	tick	ticks since frame start; IRQ1 increments, 0x0470 waits for != 0; 24 = stop feeding the watchdog	[C]	touch-firmware-reference.md
 0x20000aa8	ram	lines_done	u64 rows converted in the current pass	[C]	touch-firmware-algorithms.md
 0x20000ab0	ram	flags	bit0 recal request, bit1 touch last frame, bit2 touch this frame, bit3 sleep (D105), bit4 resume (D106), bit5 D104 (no reader), bit6 I2C polled mode, bit7 I2C event	[C]	touch-firmware-reference.md
@@ -428,3 +427,6 @@ address	region	name	role	confidence	doc
 0x20000a20	ram	detect_found	1 when 0xae7c accepted a peak (0xaf9a), cleared by 0xb022 (0xb02e); read only by 0xa23e (0xa282)	[C]	touch-firmware-algorithms.md
 0x20000a5c	ram	drift_block	non-zero only from the unused 0xcdf4 (0xce22); stops 0xcee8 (0xcf08); cleared by 0x8e92 (0x8f00); also read by the off path 0xc38c (0xc408)	[C]	touch-firmware-algorithms.md
 0xa002	i2c	cst3xx_boot_check	CST3xx boot-check register; not implemented on the CST226SE (reads 0, docs/test-log.md)	[C]	touch-controller.md
+0x20000a5e	ram	cdf4_counter	u16 written 0 by state_reset 0x8e92 (0x8f02); otherwise read and written only by the unused 0xcdf4 (0xce78-0xcee2)	[C]	touch-firmware.md
+0x20000ac9	ram	cdf4_state	u8 written 0 by state_reset 0x8e92 (0x8f04); otherwise used only by the unused 0xcdf4 (0xce6c, 0xcee4)	[C]	touch-firmware.md
+0x20000ae0	ram	noise_word_ae0	u32 written 0 by state_reset 0x8e92 in the loop 0x8f32-0x8f46 (base 0x20000370 + 0x740 + 4i + 0x2c, i = 0, 1: 0x20000adc and 0x20000ae0); no other resolved access	[C] write, [U] role	touch-firmware.md

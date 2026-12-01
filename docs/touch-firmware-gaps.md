@@ -2,7 +2,7 @@
 
 Every open question about the Hynitron CST226SE touch controller firmware, with a stable ID, why it matters for
 our own firmware, the evidence so far and how to settle it. The other touch documents cite these IDs instead of
-repeating the question. Revision of 2026-12-01, round 3; static work only (nothing was sent to a panel).
+repeating the question. Revision of 2026-12-01, round 4; static work only (nothing was sent to a panel).
 
 Related documents: [touch-controller.md](touch-controller.md) (entry point, flashing procedure, experiment
 history), [touch-firmware.md](touch-firmware.md) (architecture and control flow),
@@ -38,16 +38,23 @@ history), [touch-firmware.md](touch-firmware.md) (architecture and control flow)
 **Route A (keep the ROM): yes, and it is now documented.** The vendor flash application is itself a route-A
 program, and `touch-firmware.md` §12 and §14 describe what a replacement must provide (callbacks, interrupts, RAM
 it must leave to the ROM, the init order) and every ROM function it calls, with a start-up and frame loop in C
-(G-ROMAPI-1 to -4 resolved). The image format, checksum and update protocol are proven by 86 logged programming
-runs. What remains: the boot code's RAM state at entry (G-BOOT-4; covered by zeroing `0x20000370-0x20000aef`
+(G-ROMAPI-1 to -4 resolved; the callback register contracts, including the edge callback, are [C]). The image format, checksum and update protocol are proven by 86 logged programming
+runs. Before the first flash of a new application, the boot-entry window G-BOOT-3 must be measured: recovering a
+broken image depends on entering the boot loader from reset, which has only been shown with the vendor application
+running. What remains besides: the boot code's RAM state at entry (G-BOOT-4; covered by zeroing `0x20000370-0x20000aef`
 **[I]**), the ROM version on other chips (G-BOOT-9; read on one chip only, the only working unit; the application can check a ROM fingerprint at start, since
 the ROM is readable from code), and anything not mirrored from the vendor (another frame period or scan order),
 whose noise behaviour is unmeasured.
 
-**Route B (no ROM): as a register-for-register reimplementation of the ROM, specified; not as an independent
-design.** `touch-firmware-algorithms.md` specifies the whole signal path with every constant (G-SIG-1 to -4, G-TRK-1,
--3, -4, G-AFE-6 resolved) and the reference lists every MMIO access (G-AFE-2), so the vendor behaviour can be
-reproduced without understanding the front end. What blocks an independent design is the physical meaning of the
+**Route B (no ROM): specified as a register-for-register reimplementation of the ROM, with one small static gap;
+not ready as an independent design, which is blocked by hardware unknowns.** `touch-firmware-algorithms.md`
+specifies the signal path with its constants (G-SIG-1 to -4, G-TRK-1, G-TRK-4, G-AFE-6 resolved), including the
+centroid `0xa344` and detection `0xae7c`, transcribed and checked against the ROM by emulation (G-TRK-7), and
+`trk_cost` `0x9cb4` (G-TRK-3); the reference lists every MMIO access (G-AFE-2) and, with `touch-firmware.md` §12.2,
+the helpers that were only partly described before (G-ROMAPI-7). The one part a reimplementation cannot yet
+reproduce bit-exactly is which of several equal-cost assignments `trk_assign` `0x9ad0` returns (G-TRK-3; it matters
+only for two or more touches at equal distances). The emulation checks behind the [C, emulation] tags can be rerun
+with [tools/touchfw/re/emu/](../tools/touchfw/re/README.md#emulation-checks-emu) (unicorn, local images only). What blocks an independent design is the physical meaning of the
 analog front end and of the conversion time (G-AFE-1, G-TIME-5), the clock (G-TIME-3, G-BOOT-10), the watchdog
 (G-TIME-4) and the block at `0x40000000` (G-AFE-3); no public datasheet covers them (G-HW-1).
 
@@ -55,8 +62,8 @@ Blocking items in one place:
 
 | Route | Blocking, can be settled statically | Blocking, needs panel, flash or datasheet |
 |---|---|---|
-| A | none | G-BOOT-9 (other ROM versions; needs a second unit) |
-| B | G-TRK-3 (`0x9cb4`/`0x9ad0` matching gate) | G-AFE-1, G-AFE-3, G-TIME-3, G-TIME-4, G-TIME-5, G-BOOT-10, G-MEM-1 |
+| A | none | G-BOOT-3 (boot-entry window; precondition of the first flash of a new application, panel read-only), G-BOOT-9 (other ROM versions; needs a second unit) |
+| B | G-TRK-3 (tie-breaking of `trk_assign` `0x9ad0` among equal-cost assignments; bit-exactness only) | G-AFE-1, G-AFE-3, G-TIME-3, G-TIME-4, G-TIME-5, G-BOOT-10, G-MEM-1 |
 
 ## Summary
 
@@ -64,7 +71,7 @@ Blocking items in one place:
 |---|---|---|---|---|---|
 | G-BOOT-1 | Where is the `0xA0xx` boot loader, how large is the ROM? | A, B | no | flash (read window) | open: needs flash |
 | G-BOOT-2 | Does the boot code check the application checksum before starting it? | A, B | no | flash | open: needs flash |
-| G-BOOT-3 | How long after reset does the boot code accept `A0 01 AA`? | A, B | no | panel | open: panel read-only |
+| G-BOOT-3 | How long after reset does the boot code accept `A0 01 AA`? | A, B | A (precondition of the first flash of a new application) | panel | open: panel read-only |
 | G-BOOT-4 | Who initialises RAM before the application runs? | A, B | partly | static + flash | resolved (static) for the application; open: needs flash for the boot ROM |
 | G-BOOT-5 | Which trailer rows does the boot code or ROM check? | A, B | no | static + flash | open: needs flash |
 | G-BOOT-6 | Meaning of `A0 06 00`, `A0 06 EE`, `A0 01 00`, `A0 03 00` | A, B | no | datasheet / boot ROM read | open: needs datasheet |
@@ -73,7 +80,7 @@ Blocking items in one place:
 | G-BOOT-9 | Is the ROM the same on every CST226SE (other units, other batches)? | A | yes | ROM read on a second working unit | open: needs a second unit |
 | G-BOOT-10 | Who sets the CPU clock and pin configuration before the application? | B | yes | datasheet | open: needs datasheet (static part done) |
 | G-MEM-1 | RAM size and what lies above `0x20000aef` | A, B | B | flash (probe window) / datasheet | open: needs flash |
-| G-MEM-2 | Stack area and stack depth | A, B | A | static estimate, flash for the high-water mark | open: needs flash |
+| G-MEM-2 | Stack area and stack depth | A, B | no (676 of 764 bytes, margin 88 [I]) | static estimate, flash for the high-water mark | open: needs flash |
 | G-MEM-3 | What is mapped at `0x1E00-0x7FFF` and `0xE000-0xFFFF` | B | no | panel read-only for `0x1E00-0x1E30`, flash for the rest | open: panel read-only |
 | G-ROMAPI-1 | Contract of every ROM function the application calls | A | — | static | resolved (static) |
 | G-ROMAPI-2 | RAM owned and required by the ROM | A | — | static | resolved (static); zeroing rule [I] |
@@ -81,6 +88,7 @@ Blocking items in one place:
 | G-ROMAPI-4 | What the unused veneers `0xdf18`, `0xdf50`, `0xdf70` do | A | no | static | resolved (static) |
 | G-ROMAPI-5 | Does the application call ROM internals directly? | A | — | static | resolved (static) |
 | G-ROMAPI-6 | ROM code reached by no static path | A | no | static | resolved (static) |
+| G-ROMAPI-7 | ROM (and flash) helpers that route B must rewrite but that were specified only in part | B | — | static | resolved (static) |
 | G-TIME-1 | Frame pacing; how 6.8-7.7 ms touched intervals fit a 9-tick period | A, B | — | static | resolved (static); timer restart [I] |
 | G-TIME-2 | Timer clock and tick unit | B | no | panel / flash | open: needs flash (confirmation) |
 | G-TIME-3 | CPU clock; unit of the delay `0xd516` | B | yes | panel read-only | open: panel read-only |
@@ -106,17 +114,18 @@ Blocking items in one place:
 | G-SIG-9 | How often `0x068a` runs per frame | A, B | — | static | resolved (static) |
 | G-TRK-1 | Origin of the (0,0) candidates; why column 7 still snaps | A, B | — | static; captures or flash to confirm | resolved (static); link to the snaps [I] |
 | G-TRK-2 | Mechanism of the false lift-offs at node corners | A, B | no | panel read-only, then flash | open: panel read-only |
-| G-TRK-3 | Slot record layout, birth and release rules | A, B | B | static | open: static (narrowed) |
+| G-TRK-3 | Slot record layout, birth and release rules; matching of `trk_cost` / `trk_assign` | A, B | B (bit-exactness, ties only) | static | open: static (tie-breaking of `0x9ad0` only) |
 | G-TRK-4 | Event codes, pressure byte, gesture codes of the report | A, B | — | static | resolved (static) |
 | G-TRK-5 | Behaviour not yet measured: two fingers, palm, water, soak, slow corner/edge crossings | A, B | no | panel read-only | open: panel read-only |
 | G-TRK-6 | Decoupling the marking threshold from the centroid threshold (both `cfg[0x01]`) | A | no | flash (code) | open: needs flash |
+| G-TRK-7 | Exact region walk and accumulation of the centroid `0xa344` | B | — | static, emulation | resolved (static, emulation) |
 | G-I2C-1 | What the `0xD1xx` modes 1-5, A, B, C do | A, B | — | static | resolved (static) |
 | G-I2C-2 | Mode-6 raw/diff/baseline stream protocol | A, B | — | static | resolved (static) |
 | G-I2C-3 | Which RAM counter `0xD040` serves | A, B | — | static | resolved (static) |
 | G-I2C-4 | Why `info` read `d204 = 01 00 00 00` on the `cfg[0xb4]` = 170 image | A, B | no | panel | open: panel read-only |
 | G-I2C-5 | I²C slave peripheral `0x40002000` register map | B | B (rest) | static, datasheet | resolved (static) for the used registers |
 | G-I2C-6 | Where data bytes written after `0xD1xx`, `0xD1F0`, `0xD220` end up | A, B | no | static, datasheet | resolved (static) for RAM |
-| G-I2C-7 | Host-visible status bytes `0xD045`, `0xD046`, `0xD04C` and the dead flag of `0xD104` | none | no | static | resolved (static) |
+| G-I2C-7 | Host-visible status bytes `0xD046`, `0xD04C` and the dead flag of `0xD104` | none | no | static | resolved (static) |
 | G-PWR-1 | Deep sleep and wake: wake pin, resume path, watchdog in sleep | A, B | no | panel read-only | open: panel read-only |
 | G-CFG-1 | Meaning of the ROM-only configuration bytes | A, B | — | static | resolved (static) for live readers |
 | G-CFG-2 | Tables `0x1804`, `0x1824`, `0x1836`, `0x1848`, `0x1924` | A, B | — | static | resolved (static) |
@@ -163,13 +172,23 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Status:** open: needs flash. Low priority.
 
 ### G-BOOT-3 How long after reset does the boot code accept `A0 01 AA`?
-- **Route / blocks:** A, B; not blocking.
+- **Route / blocks:** A, B; a precondition of stage 1 of the route-A test plan (`touch-firmware.md` §14.7), not of
+  the design. Recovering a broken image depends entirely on entering the boot loader from reset before the
+  application runs (`touch-firmware.md` §10, "Why recovery works": order **[C]**, window **[U]**). That has been
+  shown only with the vendor application or images close to it running (86 programming runs, one `recover` on
+  2026-11-27 against the running `cfg[0xb4]` = 170 image; [touch-controller.md, "Flashing an application that is
+  not vendor code"](touch-controller.md#flashing-an-application-that-is-not-vendor-code)). A new image that reset-loops through a HardFault or holds the I²C pins is the
+  realistic first failure, and the margin between the reset release and the application start is not measured.
 - **Evidence:** the vendor driver writes `A0 01 AA` 10-20 ms after releasing reset and retries for about 200 ms;
   mainline CST3xx uses 7-11 ms; `cstfw boot-check` with the vendor timing succeeded every time **[C]**.
 - **Resolve by:** panel read-only (no erase, no programming): `boot-check` with a configurable delay after
   reset (1, 5, 10, 20, 50, 100, 200 ms). Expected: `0xA003 = 0x55` up to some delay, then the application
   answers instead. The same session can try `A0 01 AA` without a reset pulse (does boot mode need the reset?).
   Needs a `cstfw` option and its review.
+- **Before stage 1 of a new application:** the delay sweep above on the current image S; and a stage-0 review that
+  the new image does not reconfigure the I²C pins `cfg[0x61]` / `cfg[0x62]` before `i2c_init` `0x8d80`. Boot entry
+  against an application that faults at start can only be shown by flashing one, which is the risk itself; it is
+  not proposed.
 - **Risk:** low (as `boot-check`).
 - **Status:** open: panel read-only.
 
@@ -253,8 +272,9 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 
 ### G-MEM-1 RAM size and what lies above `0x20000aef`
 - **Route / blocks:** A (free RAM for new code), B; blocking B.
-- **Evidence:** every statically resolved RAM access of flash and ROM lies in `0x20000000-0x20000aec` (130
-  addresses; `cstre.py listing`, `coverage.txt`) **[C]**; the application's zero-init region ends at `0x20000aef`
+- **Evidence:** every statically resolved RAM access of flash and ROM lies in `0x20000000-0x20000aec` (145 distinct
+  addresses, line "RAM addresses accessed (resolved statically)" of `coverage.txt` from `cstre.py listing`, round 4)
+  **[C]**; the application's zero-init region ends at `0x20000aef`
   (scatter table) **[C]**; physical size **[U]** (at least 2800 bytes). Indexed accesses are not resolved, so
   arrays could reach further **[I]**.
 - **Resolve by:** needs flash (a read window into `0x20000af0+`; an unmapped address faults and resets) or a
@@ -262,12 +282,17 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Status:** open: needs flash.
 
 ### G-MEM-2 Stack area and stack depth
-- **Route / blocks:** A (new code must fit the stack), B.
+- **Route / blocks:** A (new code must fit the stack), B; not blocking for an application that keeps the vendor
+  call depth.
 - **Evidence:** initial SP `0x2000036c` **[C]**. Resolved data addresses between `0x2000006c` and `0x20000398` do
   not exist (the next data above `0x2000006c` is `0x20000398`) **[C]**, so the stack probably occupies about
   `0x20000070-0x2000036b` (764 bytes) **[I]**. The I²C data sink `0x200000e1` (G-I2C-6) lies inside it. The
-  firmware expert's static worst path is 544 bytes (main → detection `0xa344` → divide callback) plus exception
-  frames, with callbacks and interrupt nesting partly estimated **[I]** (`touch-firmware-reference.md`).
+  static worst path is 552 bytes (main → detection `0xa344` → `cb_edge` `0x0aa8` 24 → `cb_div` 8 →
+  `aeabi_idivmod` `0x1454` 8 on its zero-divisor exit, `push {r0, lr}` at `0x1590`) **[C]** frame sizes; on top IRQ4
+  32 + 60 (`0x014a` 8, `0x0d58` 24, `0x8a28` 20, `0xd53c` 8) = 92 and IRQ1 32 (no push): 676 of 764 bytes, 88 bytes
+  of margin **[I]** that this is the deepest path (`touch-firmware.md` §12.5). Round 4 of this register said about
+  690: it counted IRQ4's exception frame twice and left out the 8 bytes of `0x1454`. A route-A application that
+  keeps the vendor call depth fits; one that adds depth needs the measurement below first.
 - **Resolve by:** needs flash for a measured high-water mark: fill the stack area with a pattern at boot, read it
   back through a RAM window after a stress session (five fingers, palm, streaming modes).
 - **Status:** open: needs flash (static estimate done).
@@ -306,8 +331,13 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Route / blocks:** A.
 - **Evidence:** `touch-firmware.md` §12.1 and §14.4: the five slots `0x20000ab4-0x20000ac4` with signatures and
   their ROM callers, the hook argument of `0xb022`, the null-slot defaults (`0xbd70` row callback, `0xb4d8` AFE
-  loader), and the IRQ1/IRQ3/IRQ4 duties **[C]**; the edge callback's semantics **[I]**. `cstre.py` resolves 15
-  indirect calls through the slots (for example `0xab3e` → `0x0aa8`, `0xc27c` → `0x0e94`).
+  loader), and the IRQ1/IRQ3/IRQ4 duties **[C]**. The edge callback is now **[C]** as well (§14.4; `0xaaac-0xab48`,
+  `0x0aa8-0x0b1c`, `0xa2f6-0xa342`): r0 = the edge-offset byte `cfg[0x5b..0x5e]` loaded unsigned, r1 = axis
+  (0 = X, 1 = Y), r2/r3 = peak and inner node, `[sp]` = row, `[sp+4]` = column; the vendor `cb_edge` ignores r0 and
+  reads the offset signed itself, while the ROM default `rom_edge_default` `0xa2f6` adds it unsigned, so negative
+  offsets (vendor far edges `0xf6` = −10) break with an empty slot: a replacement must supply its own callback. The
+  divide callbacks return quotient 0 and remainder = dividend for a zero divisor (`0x1588-0x1598`) **[C]**.
+  `cstre.py` resolves 15 indirect calls through the slots (for example `0xab3e` → `0x0aa8`, `0xc27c` → `0x0e94`).
 - **Status:** resolved (static).
 
 ### G-ROMAPI-4 What the unused veneers do
@@ -329,12 +359,41 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   internal entries.
 
 ### G-ROMAPI-6 ROM code reached by no static path
-- **Status: resolved (static).** With every veneer, every call and every pointer followed, three non-zero spans of
+- **Status: resolved (static).** With every veneer, every call and every pointer followed, two non-zero spans of
   the ROM stay unreached: `0x9f7e-0x9fa1` (a complete function that compares two coordinates with `cfg[0x05]-1`
   and `cfg[0x06]-1`, i.e. an "is edge node" test), `0x8d14-0x8d19` (`rom_pool_pad_8d14`: six `0xff` bytes at the start of the literal pool of `0x8c44`/`0x8a28`; no
-  `ldr` or `adr` reaches them, the next word `0x8d1c` is loaded from `0x8958`, `0x895c`, `0x89a0`, `0x8b24`), and
-  `0xd556-0xd55d` (eight data bytes after the switch helper) **[C]**. Either dead in this ROM version or called
-  from the boot ROM **[I]**. Not needed for either route.
+  `ldr` or `adr` reaches them, the next word `0x8d1c` is loaded from `0x8958`, `0x895c`, `0x89a0`, `0x8b24`) **[C]**.
+  Either dead in this ROM version or called from the boot ROM **[I]**. Not needed for either route. Correction of
+  round 2: `0xd556-0xd55d`, listed here before as unreferenced data, is `walk_dir_table`, the step table of the
+  centroid's region walk (literal `0xa7d0`, reads `0xa3d2`, `0xa5cc`, `0xa5dc`, `0xa7c2`; `cstre.py xref 0xd556`)
+  **[C]**. Until round 4 `symbols.tsv` also named `0xd556` as a code entry, so `cstre.py` decoded the table as
+  instructions; it is now a data range, and `coverage.txt` lists `0xd556-0xd55d` among the non-zero ROM spans that
+  no code path reaches (data read through a literal), next to `0x8d14-0x8d19`. `0x9f7e` counts as reached there only
+  because `symbols.tsv` seeds it (listed under "functions with no live static path").
+
+### G-ROMAPI-7 Helpers that route B must rewrite but that were specified only in part
+- **Route / blocks:** B (route A calls them in the ROM, or copies the flash function); blocked a bit-exact
+  reimplementation until round 4. Raised by the independent review of round 3 (m-01, m-02, m-03, m-16, m-18).
+- **What was missing (round 3 review; each checked with `cstre.py func`):**
+  - `convert` `0xb866(wait)`: clears bit 0 of `flags2` `0x20000ab1`, writes 8 to `0x40001084`, sets `0x102` in
+    `0x40001080`; with `wait` ≠ 0 it polls `flags2` bit 0 at most 8000 times (`0x7d << 6`, `0xb888-0xb898`) and on
+    timeout sets bit 2 (`|= 4`, abort); with `wait` = 0 it waits until bit 0 or mode 6, and in mode 6 aborts
+    (`0xb8bc-0xb8d2`) **[C]**. Not in `touch-firmware-algorithms.md` §2.1.
+  - `pin_mode` `0xb75a` / `rx_pins_mode` `0xb524`: four modes (`0xb7a2-0xb818`), each setting or clearing a different
+    subset of the bytes at `P-1`, `P`, `P+1`, `P+2`; algorithms §2.1 gives modes 0 and 1 for TX only, and the
+    reference says "exactly one per pin" **[C]** for the code, the table is missing. Mode 2 of `0xb524` runs every
+    frame.
+  - `state_reset` `0x8e92` and `slots_init` `0x8e2c`: the write lists in `touch-firmware.md` §12.2 are incomplete
+    (for example `0x8f1c` stores 1 to `noise_level` `0x20000ac8`, and `0x8e2c` writes `0xff` to both bytes of each
+    `cand_peaks` entry `0x2000090e + 2i`, `0x8e64`) **[C]**.
+  - `proximity` (flash `0x09fc`): one-line description only (algorithms §15); inactive unless the host writes
+    `0xD04B` **[C]**, so it does not affect the vendor behaviour.
+- **Settled (round 4):** the four-mode tables of `0xb75a` / `0xb524` in the reference ("Analog front end", "Pin
+  modes"), with the callers of each mode in algorithms §2.1; `convert` with both modes in algorithms §2.1; the
+  complete write lists of `state_reset` (`0x8e92-0x8f48`) and `slots_init` (`0x8e3c-0x8e80`) in `touch-firmware.md`
+  §12.2; `proximity` as pseudocode in algorithms §15 (`0x09fc-0x0aa6`) **[C]**. The text above records what was
+  missing before.
+- **Status:** resolved (static).
 
 ## Timing, clocks and watchdog (G-TIME)
 
@@ -603,7 +662,8 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   moves x to about 23-53, mostly outside the S hook's 32-unit box (`touch-firmware-algorithms.md` §11,
   `touch-firmware-config.md` §5.2-5.3) **[C]** arithmetic, **[I, strong]** the link to the measured snaps. So
   `cfg[0x01]` is both the row-marking and the centroid threshold. The D127 diagnostic image of review 4 is not
-  needed to explain the snaps.
+  needed to explain the snaps. This rests on the accumulation threshold (`0xa854`) and the coordinate step
+  (`0xaab6-0xabae`), which are **[C]**; the complete walk and accumulation are transcribed in algorithms §11 (G-TRK-7).
 - **Data to check it against:** the S capture at `cfg[0x01]` = 127 (`sweep-snap-P-01-127-finger-003451.txt.gz`,
   PR #24) has 15 single-touch steps from x ≥ 461 toward the corner (longer than 40 units, x and y both falling), all
   landing at x = 283-308 (one-off scan of its
@@ -628,12 +688,23 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   interleaved runs per arm (§20 item 4).
 - **Status:** open: panel read-only (first step); open: needs flash (lever).
 
-### G-TRK-3 Slot record layout, birth and release rules
+### G-TRK-3 Slot record layout, birth and release rules; matching of `trk_cost` / `trk_assign`
+- **Route / blocks:** B (route A calls the ROM functions).
 - **Evidence:** slot record, frame step, rule, update and post-pass with every field in
-  `touch-firmware-algorithms.md` §12.1-12.5 **[C]**. Open: the matching gate of `trk_cost` `0x9cb4` / `trk_assign`
-  `0x9ad0` and whether the unused ROM rule `rom_trk_rule` `0x9a30` equals the flash rule `trk_rule` `0x1222` **[U]**.
-- **Resolve by:** static (ROM listing; `touch-firmware-algorithms.md` §20 item 7).
-- **Status:** open: static (narrowed).
+  `touch-firmware-algorithms.md` §12.1-12.5 **[C]**. `trk_cost` `0x9cb4` is transcribed (§12.2): `k` = number of live
+  slots, `s2c[0..k-1]` their indices, a u16 city-block cost matrix with the common motion removed when `k` equals
+  the candidate count, no distance gate, return 0, 1 or max(k, n) **[C]** (code; emulation, 5,000 cases, no
+  mismatch; `tools/touchfw/re/emu/check_cost.py`). `trk_assign` `0x9ad0` always returns a minimum-total-cost
+  assignment (`c2s[j]` = position in `s2c` or `0xff`) **[C]** (emulation against exhaustive search, 3,000 random
+  matrices; `check_assign.py`), so the gate is the rule `trk_rule`
+  `0x1222` (§12.3). The unused ROM rule `rom_trk_rule` `0x9a30` differs from the flash rule in three places (§12.3,
+  `0x9a30-0x9ace`) **[C]**. Open: which of several equal-cost assignments `0x9ad0` returns **[U]**: it differs from the
+  first minimum an exhaustive search finds in some cases, all with ties (`check_assign.py`, seed 1: 54 of 3,000
+  generated cases, of which 79 are skipped as `k` = `n` = 1; seed 2: 41; the 46 quoted in algorithms §12.2 is from another seed). It
+  matters only for two or more touches at equal distances.
+- **Resolve by:** static: transcribe `0x9ad0` and extend `check_assign.py` to compare the exact assignment
+  (`touch-firmware-algorithms.md` §20 item 7).
+- **Status:** open: static (tie-breaking of `0x9ad0` only).
 
 ### G-TRK-4 Event codes, pressure byte and gesture codes of the report
 - **Evidence:** event code = slot flags bits 0-1 (3 alive → byte `0x06`, 0 in the death frame); amplitude = `Σd >>
@@ -662,6 +733,22 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   filter in the flash tracker that drops candidates at the zero-sum position; static design first, then a reviewed
   flash (`touch-firmware-algorithms.md` §20 item 6).
 - **Status:** open: needs flash.
+
+### G-TRK-7 Exact region walk and accumulation of the centroid `0xa344`
+- **Route / blocks:** B (candidate positions, the blob flags `0x40`/`0xc0` in `comp_map` `0x200007d0` and the
+  large-object count all come from this walk). Route A calls the ROM function.
+- **Was open (round 3 review, B-01):** the walk was "summarised, not transcribed" and the accumulation
+  `0xa85a-0xaa16` "decoded only in outline" **[I]**.
+- **Evidence (round 4):** `touch-firmware-algorithms.md` §11 transcribes `centroid` `0xa344` completely (walk
+  `0xa3c6-0xa550`, valley cut `0xa55c-0xa7ae`, single-node box `0xa7ba-0xa828`, accumulation and flags
+  `0xa84a-0xaa16`, large object, coordinates and candidate record) and §10 `detect_core` `0xae7c` **[C]**. Checked by
+  emulation: the ROM `0xae7c` with `0xa344`, `local_max` `0xad54`, `finger_gate` `0xabf0` and the flash callbacks,
+  run in unicorn on the vendor image and `rom.bin`, against a Python transcription: 40,000 random frames without a
+  mismatch in candidates, `cand_peaks`, candidate count, every `comp_map` byte, `S[0]` bit 2 and `quiet_frames`;
+  deliberate changes to the transcription produce mismatches (touch-panel expert). Rerun from the repository with
+  `tools/touchfw/re/emu/check_detect.py 40000` (seed 1): 0 mismatches in 40,000 frames, about 170 s **[C]**
+  emulation; a deliberately wrong divide in the model gave 74 mismatches in 300 frames.
+- **Status:** resolved (static, emulation).
 
 ## I²C interface (G-I2C)
 
@@ -715,8 +802,11 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Status:** resolved (static) for RAM; open: needs datasheet for the flash store.
 
 ### G-I2C-7 Host-visible status bytes and the dead flag of `0xD104`
-- **Evidence:** `init` writes `0x20000055` = 3, `0x20000056` = 2 and `0x2000005c` = `0xA8` (`0x0228-0x0236`), i.e.
-  `0xD045`, `0xD046`, `0xD04C`, and nothing in flash or ROM reads them again **[C]**; no host in use reads them (the
+- **Evidence:** `init` writes `0x20000056` = 2 and `0x2000005c` = `0xA8` (`0x0228-0x0236`), i.e. `0xD046` and
+  `0xD04C`, and nothing in flash or ROM reads them again **[C]**. `init` also writes `0x20000055` (`0xD045`) = 3,
+  but that byte is the low byte of the `0xD040` check sum: the first write of the address `0xD040` replaces it
+  (`0x0e32` in `i2c_slave` `0x0d58`), so it is not a status byte (round 3 listed it here) **[C]**. No host in use
+  reads `0xD046` or `0xD04C` (the
   vendor driver reads `0xD040` and `0xD049`, the mainline driver and `wallview-touch` neither) **[C]**. `0xD104` sets
   bit 5 (`0x20`) of `0x20000ab0` (`0x8a7c-0x8a80`) and no resolved load of `0x20000ab0` tests bit 5 (second reading
   with `cstre.py`, 78 load sites, 2026-12-01) **[C]**. Their meaning **[U]**, not needed by either route.
@@ -810,10 +900,11 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 ## Gaps by status
 
 - **Resolved (static):** G-BOOT-4 (application side), G-ROMAPI-1, G-ROMAPI-2 (zeroing rule [I]), G-ROMAPI-3,
-  G-ROMAPI-4, G-ROMAPI-5, G-ROMAPI-6, G-TIME-1, G-TIME-6 (captures), G-AFE-2, G-AFE-4, G-AFE-6, G-SIG-1, G-SIG-2,
-  G-SIG-3, G-SIG-4, G-SIG-9, G-TRK-1 (link to the snaps [I]), G-TRK-4, G-I2C-1, G-I2C-2, G-I2C-3, G-I2C-5 (used registers), G-I2C-6 (RAM),
-  G-I2C-7, G-CFG-1 (live readers), G-CFG-2, G-DOC-1 to G-DOC-11.
-- **Open, can still be settled statically:** G-SIG-5 (narrowed; captures), G-TRK-3 (narrowed: matching gate).
+  G-ROMAPI-4, G-ROMAPI-5, G-ROMAPI-6, G-ROMAPI-7, G-TRK-7 (with emulation), G-TIME-1, G-TIME-6 (captures), G-AFE-2,
+  G-AFE-4, G-AFE-6, G-SIG-1, G-SIG-2, G-SIG-3, G-SIG-4, G-SIG-9, G-TRK-1 (link to the snaps [I]), G-TRK-4, G-I2C-1,
+  G-I2C-2, G-I2C-3, G-I2C-5 (used registers), G-I2C-6 (RAM), G-I2C-7, G-CFG-1 (live readers), G-CFG-2, G-DOC-1 to
+  G-DOC-11.
+- **Open, can still be settled statically:** G-SIG-5 (narrowed; captures), G-TRK-3 (tie-breaking of `0x9ad0` only).
 - **Open, panel read-only:** G-BOOT-3, G-MEM-3 (first 0x30 bytes), G-TIME-3, G-TIME-4 (timing), G-TIME-7, G-SIG-3
   (confirmation), G-SIG-6, G-SIG-7, G-TRK-2 (first step), G-TRK-5, G-I2C-4, G-PWR-1.
 - **Open, needs a flash:** G-BOOT-1, G-BOOT-2, G-BOOT-4 (boot ROM part), G-BOOT-5, G-MEM-1, G-MEM-2, G-MEM-3 (rest),

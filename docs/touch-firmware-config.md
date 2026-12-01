@@ -1,11 +1,12 @@
-# CST226SE touch firmware: configuration area `0x1604-0x196b`
+# CST226SE touch firmware: configuration area `0x1604-0x196f`
 
 Every byte of the configuration area of the vendor image `0x03000001` (checksum `0x99630e41`), its readers in the
 flash application and in the ROM, its meaning as far as the code shows it, the value in the image the development
 panel runs (S, `snap-P.bin`, checksum `0x42098f28`), and every on-panel measurement of a change. The algorithms that
 use these fields are specified in [touch-firmware-algorithms.md](touch-firmware-algorithms.md) (cited as "alg §n");
 the experiment history is in [touch-controller.md](touch-controller.md); image format and checksum in
-[touch-firmware.md](touch-firmware.md).
+[touch-firmware.md](touch-firmware.md). The configuration proper is `0x1604-0x194f`; the Keil scatter table
+`0x1950-0x196f` that follows it is listed in §1 for completeness.
 
 Conventions: confidence **[C]** read from the instructions or measured; **[I]** inferred; **[U]** unknown. `cfg[n]` =
 byte at `0x1604 + n`. Readers are given as function name and instruction address (ROM sites without `0x`); "(off)" marks code that does not run
@@ -52,7 +53,7 @@ still exist [I].
 | `0x1836-0x1847` | 18 | 9 × (dx, dy) direction table (§3.7) | `gesture_helper_c` `929e` via `0x20000a8c` |
 | `0x1848-0x1923` | 220 | gesture templates (§3.7) | `gesture_helper_b` `91e8` via `0x20000a90` |
 | `0x1924-0x194f` | 44 | 4 × (dx, dy) and a class table (§3.7) | `gesture_helper_a` `915c` via `0x20000a94` |
-| `0x1950-0x196b` | 28 | scatter-load table | never executed (touch-firmware.md §3.3) |
+| `0x1950-0x196f` | 32 | scatter-load table, two 16-byte rows (the second ends with its handler `0xb4` at `0x196c`) | never executed (touch-firmware.md §3.3) |
 
 Init `app_init` `0x01ce` stores the pointers: `0x20000ae8` = `0x1604`, `0x20000a8c` = `0x1836`, `0x20000a90` = `0x1848`,
 `0x20000a94` = `0x1924`, `0x20000a98` = `0x1804`, `0x20000a9c` = `0x1824` [C, `0x01d0-0x01ec`]. (The 32-bit word at
@@ -97,9 +98,9 @@ below therefore has no effect with this flash application.
 | `0x13` | `0x1617` | u8 | `0x85` | `0x85` | `noise_listen cb96` (bit 7 enables the listen), `noise_classify bd1a` (bit 2: no `level_class` decrement), (unused) `bed0` (bit 0) | flags [C] | never changed. Clearing bit 7 disables the listen and the extra pass [C], with unknown noise cost |
 | `0x14`-`0x16` | `0x1618` | u8 | 29, 14, 7 | same | (unused) `bee6`, `beea`, `beee` | used only by the ROM default row callback `bd70`, which the flash replaces [C] | no live reader |
 | `0x17` | `0x161b` | u8 | 3 | 3 | `gesture 94d0` | gesture recogniser [C] | — |
-| `0x18` | `0x161c` | u8 | 10 | 10 | `centroid a9bc` | walked-node count from which visited nodes get flag `0xc0` instead of `0x40` [C] | never changed |
+| `0x18` | `0x161c` | u8 | 10 | 10 | `centroid a9bc` | walked-node count from which visited nodes get flag `0xc0` instead of `0x40`; a later peak whose walk meets a `0xc0` node within two steps is absorbed (alg §11) [C] | never changed |
 | `0x19` | `0x161d` | u8 | 30 | 30 | `centroid aa8a`, `aa92` | large object: `n ≥ cfg[0x19] - 2` (28) accumulated nodes → no touch this frame [C] | never changed. ROM-side palm rejection |
-| `0x1a` | `0x161e` | u8 | 100 | 100 | `centroid a6e4` | margin in the `p` = 1 border comparison of the region walk [C read, I role] | never changed |
+| `0x1a` | `0x161e` | u8 | 100 | 100 | `centroid a6e4` | valley threshold of the centroid's phase 2 (`p` = 1): a cross-section profile that has fallen and then rises by more than `cfg[0x1a]` cuts the region there and marks a wall (alg §11) [C] | never changed |
 | `0x1b` | `0x161f` | u8 | 40 | 40 | `trk_rule 12a4`, (unused) `9aaa` | speed limit `\|v\|₁ ≤ 40` in the far-candidate rule [C] | never changed |
 | `0x1c` | `0x1620` | u8 | 150 | 150 | `trk_rule 1228` (and the S hook uses it in r4), (unused) `9a8e` | continuation distance: L1 < 150 always continues; 300 / 600 / 1200 in the far cases (alg §12.3) [C] | never changed |
 | `0x1d` | `0x1621` | u8 | 30 | 30 | `trk_update 9962` | clears the "at touch-down" flag after 30 units (L1) of movement [C] | never changed |
@@ -138,8 +139,8 @@ below therefore has no effect with this flash application.
 | `0x58` | `0x165c` | s8 | -40 | -40 | (off) `ca68 c3d6` | secondary scan only [C] | — |
 | `0x59` | `0x165d` | s8 | -30 | -30 | `ref_minus_raw d18e` | negative column mask `0x20000a54` (`d < -30`; reader only `cdf4`, unused) and the negative-node count when `cfg[0x22]` ≥ 2 [C] | — |
 | `0x5a` | `0x165e` | s8 | -10 | -10 | `detect_core aec4` | argument of the finger gate `abf0` (off) [C] | — |
-| `0x5b`, `0x5c` | `0x165f` | s8 | 10, -10 | same | `cb_edge 0ad8`, `0ad2`; passed (unused by the flash callback) at `centroid ab24`, `ab38` | X edge offsets (first, last column), in 1/256 cell [C] | never changed |
-| `0x5d`, `0x5e` | `0x1661` | s8 | 10, -10 | same | `cb_edge 0ac8`, `0ac2` | Y edge offsets (first, last row) [C] | never changed |
+| `0x5b`, `0x5c` | `0x165f` | s8 | 10, -10 | same | `cb_edge 0ad8`, `0ad2`; passed zero-extended as r0 at `centroid ab24`, `ab38` (the selected byte of `0x5b-0x5e`), ignored by the flash callback | X edge offsets (first, last column), in 1/256 cell [C]. The ROM default callback `rom_edge_default` (`0xa2f6`, used when slot `0x20000abc` is 0) adds the passed byte unsigned, so -10 becomes +246 and far-edge positions pin to the cell edge (alg §11) [C] | never changed |
+| `0x5d`, `0x5e` | `0x1661` | s8 | 10, -10 | same | `cb_edge 0ac8`, `0ac2`; passed as r0 like `0x5b` | Y edge offsets (first, last row) [C]; same unsigned problem with the ROM default (alg §11) | never changed |
 | `0x5f` | `0x1663` | u8 | 0 | 0 | no reader found (G-CFG-1) | — | — |
 | `0x60`-`0x62` | `0x1664` | u8 | 1, 0, 1 | same | `i2c_init 8d96`, `8dc4`, `8dc2` | `cfg[0x60]`: pad setting ORed into bits 4-7 of `0x40000028` (0 → `0xe0`, 2 → `0x10`, else `0x30`; `0x8d96-0x8dba`); `cfg[0x61]`, `cfg[0x62]`: GPIO bit numbers of the two I²C pins, `0x40002048 = cfg[0x62] << 4 \| cfg[0x61]` (`0x8dc2-0x8dce`), both bits set in `0x40001001-0x40001004` and cleared in `0x40001005` (`0x8dd0-0x8df8`) [C]; meaning of the pad bits [I] (G-I2C-5; touch-firmware.md §8.1) | hardware, do not change |
 | `0x63` | `0x1667` | u8 | 2 | 2 | no reader found (G-CFG-1) | — | — |
@@ -181,7 +182,7 @@ below therefore has no effect with this flash application.
 | `0x98` | `0x169c` | u8 | 2 | 2 | `cb_row 0fcc`, (unused) `c046` | in-frame filter of re-converted rows: 0 none (last conversion wins), 1 median of three, 2 weighted average (alg §4) [C] | 0: rest spread p50 6 vs 3 (series 1), within rate spread; 1: within rate spread (series 1, B/C/D). Safe: 0-2 |
 | `0x99` | `0x169d` | u8 | 6 | 6 | `scan_passes c15c` | passes per frame with noise; `cfg[0x99] >> 1` (min 2) without (alg §2.3) [C] | never changed. Candidate rate lever (alg §20 item 5; G-SIG-8) |
 | `0x9a` | `0x169e` | u8 | 1 | 1 | `ref_minus_raw d30c` | enables the ROM row common-mode correction [C] | never changed |
-| `0x9b` | `0x169f` | u8 | 1 | 1 | `detect_core afc4` | region-walk mode `p` when no level-3 noise [C] | never changed |
+| `0x9b` | `0x169f` | u8 | 1 | 1 | `detect_core afc4` | centroid mode `p` when no level-3 noise: 1 = valley tests and the single-node exception, 0 = plain walk, 2 = 3 × 3 box only (alg §11) [C] | never changed |
 | `0x9c` | `0x16a0` | u8 | 0 | 0 | `cb_afe_loader 018c` (high byte of `0x4000108a`; ≠ 0 also `0x40001082` = `0x122`), (unused) `b4e4`, (off) `cae0` | [C use] | 1 (series 5): 24 interrupts in 10 s without a finger; series stopped. Unsafe (cause G-AFE-7) |
 | `0x9d-0x9f` | `0x16a1` | u8 | 0 | 0 | no reader found (G-CFG-1) | — | — |
 
