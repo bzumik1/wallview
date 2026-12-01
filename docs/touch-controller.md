@@ -1,6 +1,6 @@
 # Touch controller (Hynitron CST226SE)
 
-Entry point for everything about the panel's touch controller: how it is wired, which documents describe its firmware, what the development panel runs today, the tools and the only safe way to flash it, the complete history of the on-panel experiments of 2026-11-27 to 2026-11-30, and the measurement method. State as of 2026-12-01.
+Entry point for everything about the panel's touch controller: how it is wired, which documents describe its firmware, what the development panel runs today, the tools and the only safe way to flash it, the complete history of the on-panel experiments of 2026-11-25 to 2026-12-01, and the measurement method. State as of 2026-12-01.
 
 Confidence tags as in [touch-firmware.md](touch-firmware.md): **[C]** confirmed from instructions, bytes or a measurement; **[I]** inferred; **[U]** unknown or disputed. Times are UTC unless marked "local" (the panel and Jakub are on UTC+1; capture file names carry local time).
 
@@ -21,7 +21,7 @@ Confidence tags as in [touch-firmware.md](touch-firmware.md): **[C]** confirmed 
 Paths through the set:
 
 - Operating or flashing the controller: this file only ("Current state", "Tools", "Flashing procedure").
-- Writing a new flash application on top of the factory ROM (route A): touch-firmware.md, then the reference, config and gaps documents, and the flash-side functions the application must provide, which are specified in touch-firmware-algorithms.md: section 4 (`cb_row`), section 7 (`noise_stat_cm`, `row_spread_stat`, `raised_map_counter`), section 11 (the edge callback `cb_edge`, `0x0aa8`), section 12 (`tracker`, `trk_rule`, `trk_smooth_post`), section 14 (flash dead band), section 15 (`proximity`, `gesture_post` `0x096c`) and section 16 (`publish` and the acknowledge). The AFE callback `cb_afe_loader` (flash `0x0180`) is specified in touch-firmware.md section 14.4 (row `0x20000ac4`) and in the section 14.5 skeleton, with its register values in algorithms section 2.1. Before the first flash of such an image, read "Flashing an application that is not vendor code" below.
+- Writing a new flash application on top of the factory ROM (route A): touch-firmware.md, then the reference, config and gaps documents, and the flash-side functions the application must provide, which are specified in touch-firmware-algorithms.md: section 4 (`cb_row`), section 7 (`noise_stat_cm`, `row_spread_stat`, `raised_map_counter`), section 11 (the edge callback `cb_edge`, `0x0aa8`), section 12 (`tracker`, `trk_rule`, `trk_smooth_post`), section 14 (flash dead band), section 15 (`proximity`, `gesture_post` `0x096c`) and section 16 (`publish` and the acknowledge), and the I²C slave handler `i2c_slave` (`0x0d58`, touch-firmware.md sections 8.1-8.2; its per-event register sequence is still to be written, issue #46, before a route-A stage-1 image is reviewed). The AFE callback `cb_afe_loader` (flash `0x0180`) is specified in touch-firmware.md section 14.4 (row `0x20000ac4`) and in the section 14.5 skeleton, with its register values in algorithms section 2.1. Before the first flash of such an image, read "Flashing an application that is not vendor code" below.
 - Writing firmware without the ROM library (route B): additionally all of touch-firmware-algorithms.md and the MMIO tables of the reference. Route B is not fully specified yet; what is missing is listed under "Blocking items" in [touch-firmware-gaps.md](touch-firmware-gaps.md#can-we-write-our-own-firmware-today).
 - Planning a new experiment: "Measurement method" and "Experiment history" below, then the gaps register.
 
@@ -89,7 +89,7 @@ The controller reports at an irregular interval (vendor configuration: new coord
 | History of the default | vendor -> A (2026-11-29 16:42) -> H (21:12) -> F (21:48) -> P (22:29) -> S (23:45; 00:45 local on 2026-11-30) -> ROM-read trampoline and back to S (2026-11-30, evening) | flash log [C] |
 | Writes to this chip | 86 programming runs in `local/touchfw-flash-count.txt`, every one rc 0 and verified by the boot loader. Issue #7 and the PR #24 test log number S as write 86 (88 after the ROM read): two runs before 2026-11-29 16:14 are missing from the file or double-counted in the numbering, which one is not known (G-OPS-1). Flash endurance of the chip is unknown (G-BOOT-7). The read-only probe session of 2026-12-01 sent no programming command and adds no write; it did enter boot mode many times (`A0 01 AA` only, left by a reset pulse). | [C] count, [U] the two |
 | Host side | installed primary slot: kernel without the keep-contact patch, `wallview-touch` from main, WebKit kiosk (after the T3 DRAM test of 2026-11-30 ended the kexec and Chromium trials) | issue #7 comments of 2026-11-30 [C] |
-| Failed-flash marker | none expected: the last programming run ended verified, driver rebound, touch working (issue #7, 2026-11-30); the read-only session of 2026-12-01 required no marker as a start condition (plan step `00-state`, PR #45 `docs/touch-readonly-probes.md` section 5.3), ran without the flash runner that writes it, and ended with the driver rebound and `wallview-touch` running | [I] |
+| Failed-flash marker | none expected: the last programming run ended verified, driver rebound, touch working (issue #7, 2026-11-30); the read-only session of 2026-12-01 required the absence of the failed-flash marker as a start condition and passed it (plan step `00-state`, PR #45 `docs/touch-readonly-probes.md` section 5.3), ran without the flash runner that writes it, and ended with the driver rebound and `wallview-touch` running | [I] |
 
 ### Other units
 
@@ -166,7 +166,7 @@ Read-only subcommands (PR #45, merged 2026-12-01; plan, byte-level traffic and t
 - `watch <ms> <s> [cmd]`: polls the INT line (line 13 as input, no line event) and optionally reads `0xD040-0xD04A` every period. It can send one of `D1 05`, `D1 06`, `D1 09`, `D1 0A`, `D1 0E`, only after a `0xD040` read with a matching sum.
 - `peek <reg> <1-81>`: reads from one window, `0xD000-0xD050`, `0xD1F0-0xD213` or `0xD220-0xD240`, within the handler's `0x51` cap.
 
-A trailer-window read (`info`, `peek 0xd1f0`, `peek 0xd220`) while a touch is tracked can make the firmware store a report into flash addresses (G-I2C-6), so these subcommands run only with nobody touching the panel (plan section 2.2). This build of `cstfw` has not flashed yet: `boot-check` must pass with it before the next real flash (precondition 1 of the flashing procedure).
+A trailer-window read (`info`, `peek 0xd1f0`, `peek 0xd220`) while a touch is tracked can make the firmware store a report into flash addresses (G-I2C-6), so these subcommands run only with nobody touching the panel (plan section 2.2). With this source, `boot-checksum` passed three times in the read-only session of 2026-12-01; the flash path has not run with it yet, so run `boot-check` once more before the next real flash (precondition 1 of the flashing procedure).
 
 Differences from the vendor sequence (none in the bytes of a successful flash; `tools/touchfw/cstfw.c`, `local/touchfw-second-reader.md`): 12 ms after reset instead of `msleep(10)`; 6 ms after each `A0 01 AA` try, acknowledged or not (vendor 1 ms); `0xA000` polled every 4 ms until it reads exactly `0x01`; a checksum mismatch starts a new attempt (the vendor gives up); an unacknowledged `A0 06 EE` is only reported; runs under SCHED_FIFO 50 with `mlockall`; before programming it checks identification and current checksum, after programming it reads the info rows again (60, 200 and 500 ms, with resets) until the new checksum answers.
 
@@ -209,7 +209,7 @@ Further fallbacks, in order: `wallview-boot android` and a reboot, so the vendor
 
 CLAUDE.md rules apply in full: explicit approval by Jakub in your own thread for every flash, a review by an independent senior embedded Linux reviewer on Fable 5.2 before any modified image or code patch, a written way back, the panel lock, `Start`/`Done` in issue #7.
 
-Preconditions that were established once and must still hold (all met on the development panel since 2026-11-27 [C]):
+Preconditions that were established once and must still hold (all met on the development panel since 2026-11-27 [C]; precondition 1 for the current `cstfw` source: see the read-only subcommands under `cstfw`):
 
 1. `boot-check` passed on this panel with the same `cstfw` build and `info` shows the seven expected rows.
 2. The vendor image exists in two places and its sha256 (`0496946b4abe9cf9ad1760011570614d2612c88614cd72fdc75b92b5ac4cbbf1`) is checked right before flashing.
@@ -244,15 +244,15 @@ tools/touchfw/panel-cstfw.sh root@PANEL recover local/firmware/hynitron/cst226se
 The procedure above has only been proven with vendor-derived images. Any image that is not a configuration variant or a small patch of the vendor application (a new route-A application, [touch-firmware.md](touch-firmware.md) section 14.7, or anything built from scratch) adds a risk that no run so far has tested:
 
 - Every one of the 86 programming runs started from a running vendor-derived application (the vendor image, a configuration change of it, or P, S or the ROM-read trampoline), and `recover` has succeeded exactly once, on 2026-11-27 against the `cfg[0xb4]` = 170 image, which was running and answering I²C (`local/touchfw-flash-count.txt` line 6) [C]. Recovery from an application that does not run properly has never been shown [U]. The likely first failure of a new image is that kind of state: a reset loop through HardFault or the watchdog, a wedged I²C slave holding the bus, or wrongly configured pins.
-- Recovery from such a state depends entirely on the boot loader accepting `A0 01 AA` after a reset pulse, before the application runs. The boot loader is entered before the application runs: the application has no `0xA0xx` decode [C] (touch-firmware.md section 10, "Why recovery works"). The window was measured on 2026-12-01 in the read-only probe session (G-BOOT-3, issue #7 Done of 11:37 UTC; S running) [C]:
-  - after reset release the chip does not acknowledge at all until 5.4-6.1 ms;
+- Recovery from such a state depends entirely on the boot loader accepting `A0 01 AA` after a reset pulse, before the application runs. The boot loader is entered before the application runs: the application has no `0xA0xx` decode [C] (touch-firmware.md section 10, "Why recovery works"). The window was measured on 2026-12-01 in the read-only probe session (G-BOOT-3, [touch-readonly-probes.md](touch-readonly-probes.md) section 12; S running) [C]:
+  - after reset release the chip does not acknowledge at all until 5.6-6.1 ms;
   - `A0 01 AA` enters boot mode (`0xA003` = `55`) when sent 6.1-27.9 ms after release;
   - from 28.1 ms on, the application answers instead (`a5`);
-  - this was reproducible to ±0.3 ms over 74 entries;
+  - the edges were reproducible within the transfer brackets (about 0.5-0.8 ms) over 29 sweep delays and 3 × 10 edge delays (35 boot entries in this step, 41 in the session);
   - `A0 01 AA` without a reset pulse gives `a5`: no entry while the application runs.
 
   `cstfw` sends the first `A0 01 AA` 12 ms after release and retries every 6 ms plus the bus time (`enter_boot` in `tools/touchfw/cstfw.c`). So its first try and the next one or two fall inside the window, and a reset is needed again only if all of those fail. The vendor driver's 10-20 ms and the Hynitron driver's 6-16 ms also fall inside. Since the application starts answering only when the window has closed, the window is spent in the boot code before the application runs. A broken application should therefore not be able to shorten it, as long as the reset line works [I, strong; not shown with a faulting application].
-- `D1 0E` (watchdog reset from the bus) resets the chip within about 2.5-5.8 ms, and `A0 01 AA` then enters boot mode 5.8-7.0 ms after the `D1 0E`, without the reset line [C, same session]. This needs an application that still decodes `D1 0E`, so it is a second way in for a running image, not for a broken one.
+- `D1 0E` (watchdog reset from the bus) puts the chip into reset 1.3-2.5 ms after the command, and `A0 01 AA` then enters boot mode 5.8-7.0 ms after the `D1 0E`, without the reset line [C, same session]. This needs an application that still decodes `D1 0E`, so it is a second way in for a running image, not for a broken one.
 - The vendor Android re-flash (the fallback in "Way back by hand") uses the same boot entry, so it is not an independent way back. Beyond it remain only SWD (pins unknown, the panel must be opened) or a replacement controller.
 
 Preconditions for the first flash of such an image, in addition to the procedure above (the same rule as touch-firmware.md section 14.7):
@@ -271,12 +271,12 @@ All images are vendor material and stay in the git-ignored `local/firmware/hynit
 
 ## Public vendor sources
 
-Web research of 2026-12-01; the notes with every source are in the documentation team's scratch space (`work/research/datasheet-sdk.md`), not in the repository. Anything taken from these sources is [I] "vendor-documented" unless the binary or a measurement confirms it. No file from them is committed: the drivers are quoted only in short, and the sample firmware image shipped with the current driver is vendor material, like our own image. If it is ever needed, it goes to the git-ignored `local/`.
+Web research of 2026-12-01; the research notes were not kept, so every claim below names its source. Anything taken from these sources is [I] "vendor-documented" unless the binary or a measurement confirms it. No file from them is committed: the drivers are quoted only in short, and the sample firmware image shipped with the current driver is vendor material, like our own image. If it is ever needed, it goes to the git-ignored `local/`.
 
 | Source | Reliability | Gives |
 |---|---|---|
 | Hynitron `hyn_cst226se.c` (2025), [source](https://github.com/erd-yunmu/ubuntu-ebf-rk3588/blob/22.04-panfrost/kernel-6.1/drivers/input/touchscreen/hyn/hyn_chips/hyn_cst226se.c), with the sample image `cst226se_fw.h` in the same directory; the same file ships in several BSPs | vendor driver (Hynitron copyright) | boot entry, flashing, checksum, work modes, ESD check, info block, raw data |
-| Hynitron porting manual "海栎创触摸芯片移植手册 v3.5" (2022-07-01, Chinese, 22 pages), [PDF in the SensorLib history](https://github.com/lewisxhe/SensorLib/blob/e9de09593f2aa4af2acd6bd6dc5b46e31d7b6e4c/datasheet/%E6%B5%B7%E6%A0%8E%E5%88%9B%E8%A7%A6%E6%91%B8%E8%8A%AF%E7%89%87%E7%A7%BB%E6%A4%8D%E6%89%8B%E5%86%8C-v3.5-20220701(1).pdf) | official doc | `0xD1xx` command table, info block, boot window. An English rewrite in another project (`coyotegd/t4-s3_hal_bsp-lvgl`, `docs/cst226se.md`) is third party and partly wrong; do not use it |
+| Hynitron porting manual "海栎创触摸芯片移植手册 v3.5" (Hynitron touch chip porting manual) (2022-07-01, Chinese, 22 pages), [PDF in the SensorLib history](https://github.com/lewisxhe/SensorLib/blob/e9de09593f2aa4af2acd6bd6dc5b46e31d7b6e4c/datasheet/%E6%B5%B7%E6%A0%8E%E5%88%9B%E8%A7%A6%E6%91%B8%E8%8A%AF%E7%89%87%E7%A7%BB%E6%A4%8D%E6%89%8B%E5%86%8C-v3.5-20220701(1).pdf) | official doc | `0xD1xx` command table, info block, boot window. An English rewrite in another project (`coyotegd/t4-s3_hal_bsp-lvgl`, `docs/cst226se.md`) is third party and partly wrong; do not use it |
 | Hynitron V3.x multi-chip framework, [source](https://github.com/radxa/allwinner-bsp/tree/cubie-aiot-v1.4.6/drivers/input/ctp/hynitron) | vendor driver | the CST1xxSE/2xxSE/3xxSE flashing path, `D10E` software watchdog reset, the CST3xx boot variants |
 | Rockchip `hyn_cst2xx.c` (2015), [source](https://github.com/rockchip-linux/kernel/blob/develop-6.1/drivers/input/touchscreen/hyn_cst2xx/hyn_cst2xx.c) | vendor driver | the older CST2xx/CST226SE driver: boot entry after `D1 0E` without a reset line, `A0 06 00` after entry |
 | Allwinner R128 `cst226se.c`, [source](https://github.com/aloncpp/r128_sdk/blob/main/lichee/rtos/drivers/drv/input/tp/cst226se/cst226se.c) | vendor-derived driver | a standalone flash routine with timings |
@@ -285,14 +285,14 @@ Web research of 2026-12-01; the notes with every source are in the documentation
 
 What they add to this documentation set:
 
-- **Boot-loader programming** [I]: `cst226se_updata_fw` in `hyn_cst226se.c` sends the same sequence as `cstfw` and the vendor Android driver (touch-firmware.md section 10):
+- **Boot-loader programming** [I]: `cst226se_updata_fw` in `hyn_cst226se.c` sends the same sequence as `cstfw` and the vendor Android driver (touch-firmware.md section 10), except that it sends no `A0 06 00` (clear key) after entry; `cstfw`, the vendor Android driver and the older `hyn_cst2xx.c` do:
   - enter with `A0 01 AA`, check that `0xA003` reads `0x55`;
   - for each 512-byte page: `A0 14 <lo> <hi>` with address = page x 512, the data at `0xA018`, the commit `A0 04 EE`, then poll `0xA005` for `0x55` (10 x 100 ms). The data goes as one 514-byte write there; the framework's transfer-limit variant and our tools use 128 writes to `0xA018 + 4k`;
   - after the last page: `A0 01 00` and `A0 03 00`, then `0xA000` = `0x01` and the checksum at `0xA008`;
   - exit with `A0 06 EE`.
 
   The wait after each commit is 300 ms there, 100-600 ms across driver versions and 600 ms in the vendor Android driver. No SE-family path sends an erase command. The sequence and the timings were checked in the driver source on 2026-12-01.
-- **Boot window** [I]: the porting manual gives it as "5-20 ms after reset" and also says "only a 15 ms window". It lists power-off, the reset pin and a watchdog reset as ways to reach it. `cst226se_enter_boot` holds reset low for 10 ms, then waits 6, 7, ... 16 ms (one more on each of its 11 tries) before `A0 01 AA`. The measurement of 2026-12-01 found a wider window: 6.1-27.9 ms after reset release [C] (G-BOOT-3; "Flashing an application that is not vendor code"). The Rockchip driver enters boot mode after `D1 0E` without any reset line; in this firmware `D10E` stops feeding the watchdog (touch-firmware.md section 9.1). The same session confirmed that route: a reset within about 2.5-5.8 ms, and boot entry 5.8-7.0 ms after the `D1 0E` [C]. It works only while the application runs.
+- **Boot window** [I]: the porting manual gives it as "5-20 ms after reset" and also says "only a 15 ms window". It lists power-off, the reset pin and a watchdog reset as ways to reach it. `cst226se_enter_boot` holds reset low for 10 ms, then waits 6, 7, ... 16 ms (one more on each of its 11 tries) before `A0 01 AA`. The measurement of 2026-12-01 found a wider window: 6.1-27.9 ms after reset release [C] (G-BOOT-3; "Flashing an application that is not vendor code"). The Rockchip driver enters boot mode after `D1 0E` without any reset line; in this firmware `D10E` stops feeding the watchdog (touch-firmware.md section 9.1). The same session confirmed that route: the chip is in reset 1.3-2.5 ms after the `D1 0E`, and boot entry 5.8-7.0 ms after the `D1 0E` [C]. It works only while the application runs.
 - **I²C commands** [I, vendor-documented]: the manual names `D1 02` System_Reset, `D1 04` Redo_Calibration, `D1 05` deep sleep, `D1 0A` raw data and `D1 0D` difference data (both read from `0x8001`), `D1 0E` software watchdog reset, `D1 19` factory mode (test data at `0x1215`). For the info block it gives `0xD1F6` = RX count and `0xD1FC` = `0xCACA << 16 | BOOT_TIMER`. touch-firmware.md section 9.1 compares each name with the code [C]. Most agree; `D104` is not implemented in this firmware (flag bit 5 has no reader), the low half of `0xD1FC` is a constant from flash here, and the vendor driver's "customer id" `0xD049` is the second frame counter (touch-firmware.md section 8.3).
 - **A second public CST226SE image** [C for the bytes]: `cst226se_fw.h` holds a 7680-byte application for another product: 12 TX x 10 RX, 480 x 800, project `0x1811`, version `0x01000001`, check code `0xcaca2fee`. Checked on 2026-12-01 in a temporary directory and not kept, it has:
   - the same checksum rule (`0x55` + word sum = `0x8acafee5` = the stored word);
@@ -300,7 +300,7 @@ What they add to this documentation set:
   - the same initial stack pointer `0x2000036c`;
   - the I²C slave block `0x40002000` three times among its literals, like ours (literal at flash `0x1144`, used by `i2c_slave` `0x0d58`).
 
-  The research notes say `0x40002000` is missing from our peripheral list; that is wrong. Only 1857 of the 7680 bytes are equal at the same offset, so it is a different build, not a variant of ours.
+  Only 1857 of the 7680 bytes are equal at the same offset, so it is a different build, not a variant of ours.
 - **Datasheet** [I]: no CPU, memory map, register, clock or AFE detail; nothing for G-HW-1. Features: mutual capacitance with a DSP block, built-in watchdog, I²C master and slave, up to 26 channels, typical refresh 80 Hz, 8 V TX drive (the second repost says 0.5-20 pF per node at 7 V drive).
 
 ## Experiment history, 2026-11-25 to 2026-12-01
@@ -474,7 +474,7 @@ Jakub: H "much better, usable now". Against the vendor image of the morning (abo
 
   The first version of this explanation said the touch stays unreported from its first missed frame on. That was wrong: `trk_smooth_post` (flash `0x1086`) sets the stop-reporting marker (state `0x20`, `0x1114`), but in the same pass its search loop writes state 0 to every slot it passes (`0x11b2`, loop `0x1194-0x11b4`). The marker therefore never survives into the next frame. On the third missed frame the extrapolation branch (`0x10c2-0x110c`) skips the marker store, so the slot is listed as pressed. The round-4 review confirmed this sequence by emulating `tracker` `0x12e0` on the vendor image (touch-firmware-algorithms.md sections 12.5 and 16). Why the candidate is missing at a corner is G-TRK-2.
 - The baseline moved during the day: the same image A lost 2 of 113 corner visits before about 20:20 local and 20 of 41 after 21:20 local; cause unknown (supply, grounding, cable, pressure, temperature). Hence every comparison must be interleaved.
-- The unexplained 450-1325 ms gap at the rest-to-circles change of every guided capture. Review 3 (point 5) answered it with data: the frame loop keeps running during the gap, at 110 frames/s (22 counts per 200 ms), so it is not a stall. That rate is the no-touch period after a lift (`cfg[0x6b]` held for `cfg[0x8c]` frames, see review 3 below), so the controller detected no touch, and the point comes back 35-40 units further along the circle [C data]. That the finger really left the glass, rather than staying undetected, is [I]: the gap comes exactly at the phase change in every capture, and it is longer with P than with F (751-1066 against 418-659 ms), which points to the person, not the chip (G-TIME-7).
+- The unexplained 450-1325 ms gap at the rest-to-circles change of every guided capture. Review 3 (point 5) answered it with data: the frame loop keeps running during the gap, at 110 frames/s (22 counts per 200 ms), so it is not a stall. That rate is the no-touch period after a lift (`cfg[0x6b]` held for `cfg[0x8c]` frames, see review 3 below), so the controller detected no touch, and the point comes back 35-40 units further along the circle [C data]. That the finger really left the glass, rather than staying undetected, is [I]: the gap comes exactly at the phase change in every capture, and it was longer with P than with F (751-1066 against 418-659 ms, interleaved, 3 against 4 runs), which an operator effect alone does not explain (G-TIME-7, open).
 - `sweep-summary.py` undercounts dropouts (it saw only the pressed / one unpressed / pressed pattern, 60-70 % are two reads) and censors rest spread at 6; replaced by `touchmetrics.py`.
 - Ranked next steps; recommended F.
 - Correction (2026-12-01): reviews 2 and 3 read the `cfg[0x98]` filter as trailing the input by two to three frames and built their corner-dropout explanation on it; the filter works within one frame over the conversions of a marked row, an unmarked row is a single unfiltered conversion (touch-firmware-algorithms.md section 4) [C].
@@ -559,17 +559,17 @@ Goal: the open questions that need the panel but neither a flash nor a finger.
 - **Safety:** no flash command was sent. `boot-checksum` read `0x42098f28` before, at the checkpoint and at the end, and every `info` block showed the S rows. At the end the driver was rebound, `wallview-touch` was running, and `dmesg` showed no touch errors. One pause criterion fired, on a post-reset INT pulse, and cleared with a clean `watch 20 10`.
 - **Raw files:** on the Mac under `local/`, not committed.
 
-Results (issue #7 Done comment) [C measurement unless marked]:
+Results ([touch-readonly-probes.md](touch-readonly-probes.md) section 12, recomputed from the raw files; issue #7 Done comment) [C measurement unless marked]:
 
 | Gap | Result |
 |---|---|
-| G-BOOT-3 | after reset release no acknowledge until 5.4-6.1 ms; `A0 01 AA` enters boot mode from 6.1 to 27.9 ms; from 28.1 ms the application answers `a5`; reproducible to ±0.3 ms over 74 entries. `A0 01 AA` without a reset: `a5`, no entry while the application runs |
-| G-TIME-4, G-BOOT-3 | `D1 0E`: the chip resets itself within about 2.5-5.8 ms; boot entry without the reset line 5.8-7.0 ms after the `D1 0E` |
+| G-BOOT-3 | after reset release no acknowledge until 5.6-6.1 ms; `A0 01 AA` enters boot mode from 6.1 to 27.9 ms; from 28.1 ms the application answers `a5`; edges reproducible within the 0.5-0.8 ms transfer brackets (35 boot entries). `A0 01 AA` without a reset: `a5`, no entry while the application runs |
+| G-TIME-4, G-BOOT-3 | `D1 0E`: the chip is in reset 1.3-2.5 ms after the command; boot entry without the reset line 5.8-7.0 ms after the `D1 0E` |
 | G-TIME-3 | in mode 1 (`D1 0A`) the dump offer keeps INT high for 33.07 ms (median of 130 offers) when the host does not ask for the dump. With the ROM wait loop at 8 cycles per pass and 100000 passes, that is a CPU clock of 24.19 MHz in mode 1 [I for the cycle count and for mode 0]; the plan's 16 MHz prediction (50 ms) was wrong. The mode-0 idle period was unchanged after mode 1 (12.044 ms) |
 | G-SIG-6, G-TIME-7 (idle part) | three 60 s idle runs with and without `D1 06`: a flat 12.05 ms per frame after the first ~5 s, no stall of 400 ms or more. `D1 06` changes nothing; the idle-period creep of 2026-11-28 had another cause |
 | G-PWR-1 | `D1 05` freezes the frame counter; it stays frozen through 3 s and 30 s of sleep plus 5 s of reads (no watchdog reset in deep sleep or while waiting for `D1 06`); `D1 06` resumes counting from the frozen value, whether sent late or promptly |
 | G-MEM-3 | flash `0x1E00-0x1E30` reads through the trailer window without a fault and is not part of the application: a word `0x200009fc`, `0x55`, then Thumb code (`push {r4, lr}` ...). Not read further |
-| (new) | every reset is followed by one INT pulse of about 11 ms, about 0.21 s later (also after `D1 0E`) |
+| (new) | every reset is followed by one INT low pulse of 10.2-11.4 ms, about 0.3 s after reset release (302.6 ms after `D1 0E`; 0.21 s after the start of a `watch` that follows `cstfw reset`), and the same after a wake by `D1 06` |
 
 Dropped from the plan: G-SIG-7 and the G-I2C-4 reproduction (both need a touch), and current draw in sleep (needs an instrument).
 
@@ -646,7 +646,7 @@ One definition per metric for every capture:
 - Include a control metric the change cannot move (frame-time histogram for a tracker patch). If it "changes", the series is confounded.
 - Record per run: image checksum before and after, power and cables (Mac cable, charger), mounting, time, backlight, the 100 Hz extra-pass statistic and the short-frame share. Mains coupling adds about 10 % to rate comparisons.
 - Frame-counter reads during touched frames have side effects on timing: in 2.7 % of frames a `counter200` read coincided with a 23-24 ms INT-high (issue #7 review of 2026-11-29), and frames that contain a counter read look 1-2.6 q longer mostly by length-biased sampling (review 3, 1.2.7). Read the counter in idle gaps when timing matters.
-- Gates for every new image: 0 interrupts in 60 s without a finger after the flash (start counting after the driver has bound: every reset is followed by one INT pulse of about 11 ms about 0.21 s later, measured 2026-12-01); no snap; no dropout at rest; frame counter monotonic (a step back or a 1 s standstill is a reset).
+- Gates for every new image: 0 interrupts in 60 s without a finger after the flash (start counting after the driver has bound: every reset is followed by one INT pulse of about 11 ms about 0.3 s later, measured 2026-12-01); no snap; no dropout at rest; frame counter monotonic (a step back or a 1 s standstill is a reset).
 - Stimulus: a finger for dropouts; a passive stylus or a grounded metal slug for rest and rate comparisons. The fuller protocol draft (artificial fingers, jigs, latency to photon, power estimates, acceptance limits) is `docs/touch-measurement-protocol.md` on PR #24; nothing of its fixtures has been built.
 
 ## Open questions
@@ -662,6 +662,7 @@ The register with experiments is [touch-firmware-gaps.md](touch-firmware-gaps.md
 | frame pacing and the 110 frames/s after a lift (resolved statically; optional panel confirmation) | G-TIME-1 |
 | P and S at slow corner and edge-row crossings, two fingers, palm, water, soak, sticky hold of the S hook | G-TRK-5 |
 | run-to-run short-frame class and the evening dropout shift | G-SIG-7 |
+| the 0.4-1.3 s no-touch gap at the rest-to-circles change: real lift or a finger that is not detected | G-TIME-7 |
 | whether other chips carry the same ROM (only one chip read, no second working unit) | G-BOOT-9 |
 | boot loader location; whether it refuses an application with a bad checksum | G-BOOT-1, G-BOOT-2 |
 | recovery from an application that does not run has never been shown (the boot window itself was measured on 2026-12-01: 6.1-27.9 ms after reset release) | G-BOOT-3 |

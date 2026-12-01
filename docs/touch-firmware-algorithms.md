@@ -1568,7 +1568,7 @@ After every reset the 2026-12-01 session saw one INT low pulse of 10.2-11.4 ms, 
 `F` and 10 about 85 ms later) [C measurement]. The code explains it [I, strong]: the first frame starts with `S[0]`
 bit 0 set, so step 4 sets the recalibration mark `0x20000065` = `0x55`; that frame runs the calibration (§9), and its
 `publish` finds no finger and sends the count-0 release report, pulling INT low; the next frame raises it at step 16
-(§1). So the start-up calibration takes about 0.2 s, and the frames after it run at the `cfg[0x6b]` period (about
+(§1). So the start-up calibration takes about 0.27 s from the application start (about 0.3 s after reset release), and the frames after it run at the `cfg[0x6b]` period (about
 9.4 ms per frame in the counter).
 
 ## 17. Frame period `frame_period` (`0xd49e`) (summary; timer mechanism in [touch-firmware.md](touch-firmware.md) §5 and §7) [C, emulation: `check_signal.py frame_period`]

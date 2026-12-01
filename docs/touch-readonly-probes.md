@@ -1,12 +1,11 @@
 # Touch controller: read-only probe session (no flash, no finger)
 
-A prepared, not yet executed, measurement batch on the development panel for the open questions of the touch
+A read-only measurement batch on the development panel, executed on 2026-12-01 (results in section 12), for the open questions of the touch
 firmware documentation that need the panel but neither a flash nor a finger. Gap IDs (`G-...`) refer to
-`docs/touch-firmware-gaps.md` on PR #43 (branch `t3-mac/touch-fw-docs`); section numbers like `touch-firmware.md`
-§7 refer to that PR as well. Nothing here writes the controller's flash: image S (checksum `0x42098f28`) is on the
+`docs/touch-firmware-gaps.md`; section numbers like `touch-firmware.md` §7 refer to that document. Nothing here writes the controller's flash: image S (checksum `0x42098f28`) is on the
 chip before, during and after the session.
 
-Status: plan and tool change only. Reviewed on Fable 5.2 (2026-12-01, "GO with changes"); the required changes
+Status: executed 2026-12-01, results in section 12. Reviewed on Fable 5.2 (2026-12-01, "GO with changes"); the required changes
 M1-M4 and the recommendations listed in section 11 are applied. The delta review (same day, "GO with changes, plan
 only") froze `tools/touchfw/cstfw.c` at sha256 `8754fe7176245cab4c702e89201424dd6e29e60db08e1431bc46f292b38c1124`;
 its plan changes D1-D4 and recommendations are applied (section 11). It runs only under the panel lock, as
@@ -28,7 +27,7 @@ its plan changes D1-D4 and recommendations are applied (section 11). It runs onl
 
 The touch expert added no further probes for this session.
 
-Input from the vendor sources cited at the top of `touch-firmware.md` (PR #43: the Hynitron driver `hyn_cst226se.c`
+Input from the vendor sources cited at the top of `touch-firmware.md` (the Hynitron driver `hyn_cst226se.c`
 and porting manual v3.5), treated as **[I]** until measured:
 
 - boot command accepted 5-20 ms after reset ("only a 15 ms window"); the vendor driver holds reset low 10 ms and
@@ -627,7 +626,7 @@ S3 (new order, checkpoint 6.6), S4 (`watch` with a command takes the reset line 
 end times printed; binning by printed time; median in 6.7), S8 (binary deleted only after a good bind; Start comment
 says a reboot restores touch), S9 (decimal milliseconds, seconds and lengths; one reset helper for the probes),
 S10 (2.3), the review's optional mode-0 period check after mode 1 (72), and the scratch-space references replaced
-by the PR #43 documents.
+by the touch firmware documents.
 
 Not applied: S1 (dropping the exit `info` of each probe): the exit `info` is each probe's proof that the
 application runs image S again (criterion 1); with the gate and no touch the race of 2.2 cannot occur, and the
@@ -686,8 +685,8 @@ equivalent one-liners named in the text.
   28.1 ms the application answers (`a5`) **[C]** measured. The window does not depend on the application: it ends
   when the application starts. `cstfw` enters with its first try at 12 ms plus about 6.5 ms per further try
   (12, about 18.5, about 25), so three tries fall inside the window; the vendor's 6-16 ms sweep lies inside it too.
-  The vendor claim "5-20 ms" is roughly right, the window is longer. Precondition (a) of section 6 of the route-A
-  plan is met.
+  The vendor claim "5-20 ms" is roughly right, the window is longer. Precondition (a) of the route-A test plan
+  (`touch-firmware.md` section 14.7) is met.
 - **`D1 0E` (corrects the plan's model).** It is not "halt until a slow watchdog": `0xD040` still answers 0.6 ms
   after the command and the chip is in reset 1.3-2.5 ms after it. The flash handler only loads a 1-unit timer
   period, sets the tick to 24 and the halt flag (`0x0de8-0x0df8`, no AIRCR write) **[C]** static; so the watchdog

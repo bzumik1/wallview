@@ -3,16 +3,15 @@
 How the firmware of the Hynitron CST226SE touch controller (Sonoff NSPanel Pro 86) is built and how it runs:
 memory regions, image format, reset, the state machine and its modes, the main loop, interrupts, timers and
 power states, the I²C slave and its command set, the `0xA0xx` boot loader as seen from the host, and the contract
-of the ROM runtime library for a new flash application ("route A"). Revision of 2026-12-01, static analysis only;
+of the ROM runtime library for a new flash application ("route A"). Revision of 2026-12-01, static analysis plus the read-only panel session of 2026-12-01 (PR #45);
 it replaces the revision of the same morning (six reviews) and keeps its corrections. What changed is listed in
 [Corrections in this revision](#corrections-in-this-revision).
 
 Vendor sources used below (public, none of their files is in this repository; every statement taken from them is
 tagged **[I]** "vendor-documented" unless the binary confirms it): the current Hynitron driver `hyn_cst226se.c`
-([source](https://github.com/erd-yunmu/ubuntu-ebf-rk3588/blob/22.04-panfrost/kernel-6.1/drivers/input/touchscreen/hyn/hyn_chips/hyn_cst226se.c), the same file ships in several BSPs), the Hynitron porting manual "海栎创触摸芯片移植手册 v3.5"
+([source](https://github.com/erd-yunmu/ubuntu-ebf-rk3588/blob/22.04-panfrost/kernel-6.1/drivers/input/touchscreen/hyn/hyn_chips/hyn_cst226se.c), the same file ships in several BSPs), the Hynitron porting manual "海栎创触摸芯片移植手册 v3.5" (Hynitron touch chip porting manual)
 (2022-07-01, Chinese; [PDF in the SensorLib history](https://github.com/lewisxhe/SensorLib/blob/e9de09593f2aa4af2acd6bd6dc5b46e31d7b6e4c/datasheet/%E6%B5%B7%E6%A0%8E%E5%88%9B%E8%A7%A6%E6%91%B8%E8%8A%AF%E7%89%87%E7%A7%BB%E6%A4%8D%E6%89%8B%E5%86%8C-v3.5-20220701(1).pdf)), the Hynitron V3.x multi-chip framework
-([source](https://github.com/radxa/allwinner-bsp/tree/cubie-aiot-v1.4.6/drivers/input/ctp/hynitron)) and the older Rockchip `hyn_cst2xx.c` ([source](https://github.com/rockchip-linux/kernel/blob/develop-6.1/drivers/input/touchscreen/hyn_cst2xx/hyn_cst2xx.c)). Research notes with all sources:
-the documentation team's `work/research/datasheet-sdk.md` (not in the repository).
+([source](https://github.com/radxa/allwinner-bsp/tree/cubie-aiot-v1.4.6/drivers/input/ctp/hynitron)) and the older Rockchip `hyn_cst2xx.c` ([source](https://github.com/rockchip-linux/kernel/blob/develop-6.1/drivers/input/touchscreen/hyn_cst2xx/hyn_cst2xx.c)).
 
 Companion documents: [touch-controller.md](touch-controller.md) (entry point, hardware, tools, flashing procedure,
 experiment history), [touch-firmware-reference.md](touch-firmware-reference.md) (memory map, RAM variables, MMIO
@@ -107,7 +106,7 @@ G-BOOT-5 **[U]**.
 **Checksum** = `0x55` + the sum of the 1919 little-endian 32-bit words at `0x0000-0x1DFB` (the first 7676 bytes),
 modulo 2^32 **[C]** (`tools/touchfw/cstimg.py` `checksum`, `cstfw.c` `image_checksum`, both checked against the
 vendor image again on 2026-12-01; the vendor driver computes the same, `hyn_sum32(0x55, fw, (len - 4) / 4)`
-**[I]**, and the research notes report that it also matches the sample image shipped with that driver; the boot loader returns the same value at `0xA008`, and
+**[I]**, and it also matches the sample image `cst226se_fw.h` shipped with that driver (checked 2026-12-01, touch-controller.md "Public vendor sources"); the boot loader returns the same value at `0xA008`, and
 before any programming it returned `0x99630e41` for the vendor content on 2026-11-27 **[C]** measured):
 
 ```python
@@ -296,10 +295,10 @@ kept by `0xb4b4`, is set by `0x8f8e` and `D109` and cleared on entry to modes 1-
 watchdog reset enable, off while the host paces a dump **[I]**. Other places that feed: `0x068a` before its long
 delay, `0x8452`, `0xb1ac`, `0xb2bc` **[C]**.
 
-**CPU clock** **[C, measured 2026-12-01, PR #45]**: in mode 1 every third frame offers a dump and, without a host request, waits
+**CPU clock**: the INT-high time is **[C, measured 2026-12-01, PR #45]**, the clock derived from it **[I]**: in mode 1 every third frame offers a dump and, without a host request, waits
 100 000 passes of the ROM loop `0x85e0-0x85e8` (`ldrb, lsrs, bne, subs, bne`, 8 cycles at zero wait states) with
 INT high (`0x873a` to `0x8866`). The median INT high time over 130 offers was 33.069 ms, i.e. **24.19 MHz** at 8
-cycles per pass. Caveat: measured in mode 1, after the dispatcher's `0x40000000` write sequence (7, "Other power and
+cycles per pass (a lower bound: ROM wait states would make it higher). Caveat: measured in mode 1, after the dispatcher's `0x40000000` write sequence (7, "Other power and
 clock writes"); the mode-0 frame period was unchanged afterwards (12.044 ms), so the timer is not clocked by
 whatever that sequence changes, but whether mode 0 runs the CPU at the same clock is not measured (G-TIME-3).
 
@@ -319,7 +318,7 @@ excess and is withdrawn; "5000 is probably 5 ms" (PR #24 noise notes) stays wron
 so bus activity is the wake source **[I]**. After the wake `0x0470` waits in `wfi` for `D106` (flag bit 4) and
 then requests a recalibration **[C]**. Measured **[C, measured 2026-12-01, PR #45]**: the frame counter freezes about three frames
 after `D105`; it stays frozen through 3 s and 30 s without bus traffic and through 5 s of `0xD040` reads after the
-wake; `D106` sent 5 s or 30 s later, or right after the waking read, resumes counting from the frozen value, and the
+wake; `D106` sent 5 s after the waking read (after 3 s or 30 s of sleep), or right after it, resumes counting from the frozen value, and the
 post-calibration INT pulse follows. So there is **no watchdog reset in deep sleep or in the wait for `D106`**, while
 the watchdog fires within a few ms of a missed feed otherwise: the timer that clocks it does not run from the sleep
 entry until the frame loop reloads it after `D106` **[I]**, and `0x8f4a` does not return early on a timer tick.
@@ -391,7 +390,7 @@ The ROM has its own, unused slave engine `0x8c44` (veneer `0xdf18`): windows `0x
 
 ### 8.3 Register map (application mode)
 
-The register map is kept in one place, the [reference](touch-firmware-reference.md#ic-register-map-application-mode):
+The register map is kept in one place, the [reference](touch-firmware-reference.md#i2c-register-map-application-mode):
 the report `0xD000-0xD03F` (8.4), the frame counter block `0xD040-0xD045`, the status bytes `0xD046-0xD04C`
 (second frame counter `0xD047-0xD04A`, whose bytes `0xD049-0xD04A` the vendor driver logs as "customer id",
 proximity `0xD04B`, chip type `0xD04C`), the commands `0xD100-0xD120` (section 9) and the flash windows
@@ -445,7 +444,7 @@ The "Vendor name" column is from the porting manual v3.5 table and `hyn_cst226se
 | `D102` | `SYSRESETREQ` from inside the I²C interrupt (the host's transfer may not complete) | — | `System_Reset`: agrees |
 | `D104` | flag bit 5; nothing reads it (G-I2C-7) | — | `Redo_Calibration`: **not implemented here** (no reader of bit 5; calibration is requested only by flag bit 0) |
 | `D105` | flag bit 3: deep sleep at the next frame end | — | `Deepsleep`: agrees |
-| `D106` | flag bit 4: ends the wait after deep sleep; no other effect. The measured creep of the idle period after a `D106` sent while awake (11.99 → 14.3 ms over 50 s, `tools/perf/captures/touch-2026-11-28/d106-*.txt` on PR #24) is not explained by the code (G-SIG-6) | — | not documented; drivers send it as the I²C presence check and after resume |
+| `D106` | flag bit 4: ends the wait after deep sleep; no other effect. The measured creep of the idle period after a `D106` sent while awake (11.99 → 14.3 ms over 50 s, `tools/perf/captures/touch-2026-11-28/d106-*.txt` on PR #24) is not explained by the code; re-measured 2026-12-01: three 60 s idle runs after a reset, with and without `D106`, flat at 12.02-12.08 ms, so the creep had another cause (G-SIG-6) | — | not documented; drivers send it as the I²C presence check and after resume |
 | `D108` | mode 2 (inverted INT), stop WD | 2 | `ENUM_MODE_DEBUG_POINTS` (the old Rockchip driver sends it to leave raw/diff mode) |
 | `D109` | normal mode, `0x40000200 \|= 0x20` (WD on) | 0 | `ENUM_MODE_NORMAL`: agrees |
 | `D10A` | mode 1 dump, stop WD | 1 | `DEBUG_RAWDATA`, data read from register `0x8001`: agrees (the dump starts on the host's 2-byte request `80 01`, 9.2) |
@@ -1177,22 +1176,11 @@ stage 1.
 
 **Precondition of stage 1: G-BOOT-3 (met on 2026-12-01).** The read-only measurement (a) below ran on image S
 **[C, measured 2026-12-01, PR #45]**: boot window 6.1-27.9 ms after reset release, closing when the application starts; no entry while the
-application runs; a second way in 5.8-7.0 ms after `D1 0E` (section 10). For recovery this means: a new application
-cannot shorten or block the window, because none of its code runs before about 28 ms; `cstfw`'s entry (tries at
+application runs; a second way in 5.8-7.0 ms after `D1 0E` (section 10). For recovery this means **[I]**: a new application
+should not be able to shorten or block the window, because none of its code runs before about 28 ms; `cstfw`'s entry (tries at
 12, about 18.5 and 25 ms after a 10 ms reset pulse) falls inside it; and `D1 0E` gives a way in without the reset
 line, but only while an application that handles it runs. What stays unproven is entry against an application that
-faults at start, which only a flash could show (not proposed). Original text of the precondition: every way back
-from a broken image goes through the boot loader, entered from reset before the application runs (section 10, "Why
-recovery works": order **[C]**, window then **[U]**). That has
-been shown only with the vendor application or images close to it (86 programming runs, one `recover` against a
-live application). The realistic first failure of a new application is one that reset-loops through the HardFault
-handler or holds the I²C pins, and the margin between the reset release and the application start is not measured.
-So, before the first route-A flash: (a) measure the boot-entry window read-only on the current image S, `boot-check`
-with a delay after reset of 1, 5, 10, 20, 50, 100 and 200 ms (needs a `cstfw` option and its review; no erase, no
-programming; risk as `boot-check`); `0xA003 = 0x55` up to some delay, then the application answers; and (b) in the
-stage-0 review, confirm that the image does not touch the I²C pins `cfg[0x61]`/`cfg[0x62]` or their GPIO and pad
-registers (`0x40001001-0x40001005`, `0x40000028`) before `i2c_init` `0x8d80`, and that its start-up before the first
-frame is as short as the vendor's (14.3). Boot entry against an application that faults at start can only be shown
+faults at start, which only a flash could show (not proposed). Precondition (b) stays: in the stage-0 review, confirm that the image does not touch the I²C pins `cfg[0x61]`/`cfg[0x62]` or their GPIO and pad registers (`0x40001001-0x40001005`, `0x40000028`) before `i2c_init` `0x8d80`, and that its start-up before the first frame is as short as the vendor's (14.3). Boot entry against an application that faults at start can only be shown
 by flashing one, which is the risk itself; it is not proposed (G-BOOT-3; the same rule in
 [touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code)).
 
@@ -1220,8 +1208,8 @@ Against the revision of 2026-12-01 morning (and older documents), each settled f
 | frame loop order without `0x025c` | `0x025c` every frame; `0x068a` once per frame from `0x0356`; its hook path in detection is off in the vendor configuration (round 1 wrongly said two or three times) | `0x0318`, `0xaec8-0xaed0`, `0xb062-0xb07c` **[C]** |
 | "the first five frames scan all lines" | frames since the last `0x8e92` (init or recalibration) | `0x8f20`, `0xc11a` **[C]** |
 | `0x172c` table "8 RX channels" read at `+2` | `cfg+0x128` (`0x172c`) are the RX pin registers; results come from `cfg+0x150` (`0x1754`) pointers `0x40001064, 0x40001040...` at `+2` | `0xb75a`, `0xb81a` **[C]** |
-| `D10E` "arms the watchdog" | also sets `0x2000006c`, which stops the frame loop in `wfi` | `0x0df4`, `0x04ec` **[C]** |
-| `0xd516` "absolute time unknown"; elsewhere "5000 ≈ 5 ms" | 233 cycles per unit; 5000 ≈ 50-73 ms at 16-24 MHz | instruction count **[C]**, clock **[I]** |
+| `D10E` "arms the watchdog" | also sets `0x2000006c`, which stops the frame loop in `wfi`; measured 2026-12-01: the watchdog resets the chip 1.3-2.5 ms after the command, before the halt is reached | `0x0df4`, `0x04ec` **[C]** |
+| `0xd516` "absolute time unknown"; elsewhere "5000 ≈ 5 ms" | 233 cycles per unit; 5000 ≈ 48 ms at the 24.19 MHz of mode 1 (G-TIME-3) | instruction count **[C]**, clock **[I]** |
 | `0xD040`: "6 bytes counter + 16-bit sum + `0xA5`" | 4 counter bytes and the 16-bit sum `0xA5 + b0..b3`; snapshot at address write | `0x0dfc` **[C]** |
 | `0xD049` "customer id" | bits 16-31 of the second frame counter | `0x04d6` **[C]** |
 | ROM-read window "stateless" | stateless and not write-protected | trampoline bytes **[C]** |
@@ -1248,5 +1236,5 @@ Against the revision of 2026-12-01 morning (and older documents), each settled f
 | ROM-read stub "30 bytes differ" | 28 | byte diff **[C]** |
 | configuration "vendor data, never committed" | documented values stay in touch-firmware-config.md; only binaries, region dumps and code are never committed | Jakub, 2026-12-01 |
 | "`D1 0E` halts the frame loop until the watchdog resets the chip, after an unknown time" | the chip resets 1.3-2.5 ms after `D1 0E`; the watchdog fires one or two timer periods after the last feed | read-only probes 80, 81, 90 **[C, measured 2026-12-01, PR #45]** |
-| CPU clock about 16 MHz (from the 23.5 ms ack-wait excess) | 24.19 MHz measured in mode 1; the ack-wait reading conflicts with it | probes 70, 71 **[C, measured 2026-12-01, PR #45]** |
+| CPU clock about 16 MHz (from the 23.5 ms ack-wait excess) | 24.19 MHz in mode 1, derived from a measured loop time **[I]**; the ack-wait reading conflicts with it | probes 70, 71 **[C, measured 2026-12-01, PR #45]** |
 | "whether the watchdog runs while the loop waits for `D106`" open | it does not reset the chip in deep sleep or in the wait for `D106` (35 s) | probes 100-102 **[C, measured 2026-12-01, PR #45]** |

@@ -6,7 +6,7 @@ flow are explained in [touch-firmware.md](touch-firmware.md); the signal path in
 [touch-firmware-algorithms.md](touch-firmware-algorithms.md); configuration bytes in
 [touch-firmware-config.md](touch-firmware-config.md); open questions (`G-...`) in
 [touch-firmware-gaps.md](touch-firmware-gaps.md). Revision of 2026-12-01, static analysis of the vendor image
-(`0x03000001`, checksum `0x99630e41`) and the ROM dump `0x8000-0xDFFF`.
+(`0x03000001`, checksum `0x99630e41`) and the ROM dump `0x8000-0xDFFF`, plus the read-only panel session of 2026-12-01 (PR #45).
 
 **How these tables were made.** Recursive-descent disassembly from the vector table, the 27 veneers, the five
 callbacks and six unreferenced entry points (`0x0b1e`, `0x0c32`, `0x1440`, `0xbd70`, `0xc0e0`, `0x9f7e`), including
@@ -85,7 +85,7 @@ column) **[C]**. Types: `u8`/`s16`/`u64` as stored;
 | `0x20000065` | 1 | `recal_mark` | 0x55 when the recalibration flag was set at frame start; next empty frame sends a release report | `0x02d8`, `0x0568`, `0x09e8` | `0x0568` | **[C]** |
 | `0x20000066` | 1 | `prox_hold` | proximity hysteresis counter (0x09fc, 20 frames) | `0x09e8`, `0x09fc` | `0x09fc` | **[C]** |
 | `0x20000068` | 4 | `frame_counter2` | second frame counter, +1 per frame end in 0x0470; copied little endian to 0xD047-0xD04A | `0x0470`, `0x09e8` | `0x0470` | **[C]** |
-| `0x2000006c` | 1 | `halt_flag` | set by 0xD10E; the frame loop then forces tick=24 and 0x0470 halts in wfi until the watchdog resets | `0x09e8`, `0x0d58` | `0x02d8`, `0x0470` | **[C]** |
+| `0x2000006c` | 1 | `halt_flag` | set by 0xD10E; the frame loop then forces tick=24 and 0x0470 would halt in wfi; measured, the watchdog resets the chip 1.3-2.5 ms after the command, before that (G-TIME-4) | `0x09e8`, `0x0d58` | `0x02d8`, `0x0470` | **[C]** |
 | `0x20000070` | 764 | `stack` | main stack, initial SP 0x2000036c (vector 0); nothing else references this range | see meaning | see meaning | **[C]** SP, **[I]** size |
 | `0x20000370` | 8 | `listen_mean` | u8[8] per column (max + min) / 2 of the noise listen (algorithms 5) | `0xb9d0` | `0xb9d0` | **[C]** |
 | `0x2000037a` | 8 | `listen_noise` | u8[8] smoothed listen peak-to-peak per column; streamed in the mode-1/4/5 dumps (algorithms 5) | `0xb9d0` | `0xb9d0`, `0x86aa` | **[C]** |
@@ -165,7 +165,7 @@ drive, typical 80 Hz refresh **[I]** (reposted at https://bbs.16rd.com/thread-60
 scan of the sample CST226SE image shipped with the vendor driver (`cst226se_fw.h`, not downloaded into this
 repository) finds the same bases as this image: `0x40000200`, `0x40001000`, `0x40001011` and the TX select
 registers, `0x40001040-0x40001064`, `0x40001080`, `0x40002000` (I²C slave, three literals; here the literal at
-flash `0x1144`) and the SCB **[I]** (research notes; not repeated here). Every access the code makes is in the
+flash `0x1144`) and the SCB **[I]** (vendor sources, touch-controller.md "Public vendor sources"). Every access the code makes is in the
 generated table at the end of this section.
 
 ### System block `0x40000000`
@@ -495,7 +495,7 @@ Each veneer is `push {r4,lr}; bl target; pop {r4,pc}` **[C]**. The application c
 | `0xdfe0` | `0x8e92` | `state_reset` | 0x01ce (at 0x023c) |
 | `0xdfe8` | `0x8e2c` | `slots_init` | 0x01ce (at 0x0238) |
 
-## I²C register map (application mode)
+## I2C register map (application mode)
 
 The only copy of this table; the slave handler that serves it is described in
 [touch-firmware.md 8.2](touch-firmware.md#82-the-flash-handler-0x0d58-interrupt-driven). All windows work in every
