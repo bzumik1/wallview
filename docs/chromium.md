@@ -1,6 +1,6 @@
 # Chromium as the default kiosk engine
 
-Plan for making Chromium the default kiosk engine with WebKit as a switchable fallback (Jakub's decision, 2026-12-01). Status (2026-12-01): **design reviewed, the decisions marked for Jakub are open; the Chromium tree build (PR 1) is implemented, nothing else, and nothing is written to a panel.** It continues PR #18 (Chromium as an optional engine, 2026-11-27) and is tracked in #60. The design went through five review rounds by an embedded Linux, a Chromium/Wayland and a Home Assistant/security expert on Fable 5.2, who cross-checked each other's findings, until none of them had findings left.
+Plan for making Chromium the default kiosk engine with WebKit as a switchable fallback (Jakub's decision, 2026-12-01). Status (2026-12-01): **design reviewed and decided; the Chromium tree build (PR 1) is implemented, nothing else, and nothing is written to a panel.** It continues PR #18 (Chromium as an optional engine, 2026-11-27) and is tracked in #60. The design went through five review rounds by an embedded Linux, a Chromium/Wayland and a Home Assistant/security expert on Fable 5.2, who cross-checked each other's findings, until none of them had findings left.
 
 ## Starting point
 
@@ -33,7 +33,7 @@ host (Buildroot rootfs)                          kiosk namespace (Debian tree, p
 
 ## Decisions
 
-Each decision lists the options and a recommendation. Jakub decides D1, D3a, D4, D7, the residual in D9 and D10; the rest follows from them.
+Each decision lists the options and the recommendation. Jakub left the decisions to the implementing team (2026-12-01); the team took every recommendation below, after five review rounds, see [decisions](#decisions-2026-12-01).
 
 ### D1. Where Chromium lives
 
@@ -274,11 +274,12 @@ Measurement-driven PRs toward locked 60 fps, each with interleaved runs against 
 4. `--use-angle=gles` against the default, raster threads, zero copy.
 5. CPU affinity set by the supervisor to keep background work off one core (Android kept CPU3 free).
 
-## Questions for Jakub
+## Decisions (2026-12-01)
 
-1. D1: Chromium inside the slot rootfs (A)?
-2. D3a: cage and its stack built in Buildroot (A), with our patches for the logo and later for frame pacing?
-3. D4: launcher and token custody in the agent (A)?
-4. D7: "Kiosk browser" select, and automatic fallback to WebKit after mark-good?
-5. D9: the long-press menu stays visible (neutralised); acceptable?
-6. D10: close PR #9?
+Taken by the implementing team, as Jakub asked, and announced in #7:
+1. D1: Chromium inside the slot rootfs (A).
+2. D3a: cage and its stack built in Buildroot (A).
+3. D4: token custody in the agent (A). The agent-served launcher waits for the panel UI work's decision on `launcher.html`; manual sign-in without the integration is settled there.
+4. D7: "Kiosk browser" select; automatic fallback to WebKit only after mark-good.
+5. D9: the long-press menu stays visible, neutralised.
+6. D10: PR #9 closed (branch kept).

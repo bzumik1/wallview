@@ -10,7 +10,10 @@ TIMEOUT=90
 log=$(mktemp)
 ns_pid=
 cleanup() {
-	[ -n "$ns_pid" ] && kill "$ns_pid" 2>/dev/null && wait "$ns_pid" 2>/dev/null
+	if [ -n "$ns_pid" ]; then
+		kill -KILL "$ns_pid" 2>/dev/null || true
+		wait "$ns_pid" 2>/dev/null || true
+	fi
 	rm -f "$log"
 }
 trap cleanup EXIT
@@ -59,7 +62,11 @@ cmdline() {
 }
 
 field() {
-	awk -v key="$2:" '$1 == key { print $2 }' "/proc/$1/status"
+	awk -v key="$2:" '$1 == key { print $2 }' "/proc/$1/status" 2>/dev/null || true
+}
+
+parent() {
+	awk '{ print $4 }' "/proc/$1/stat" 2>/dev/null || true
 }
 
 browser=
@@ -67,11 +74,20 @@ renderer=
 for _ in $(seq "$TIMEOUT"); do
 	sleep 1
 	kill -0 "$ns_pid" 2>/dev/null || break
+	browser=
+	renderer=
 	for pid in $(descendants "$ns_pid"); do
 		case "$(cmdline "$pid")" in
-		/usr/lib/chromium/chromium*--type=renderer*) renderer=$pid ;;
+		/usr/lib/chromium/chromium*--type=renderer*)
+			[ "$(field "$pid" Seccomp)" = 2 ] && renderer=$pid
+			;;
 		/usr/lib/chromium/chromium*--type=*) ;;
-		/usr/lib/chromium/chromium*) browser=$pid ;;
+		/usr/lib/chromium/chromium*)
+			case "$(cmdline "$(parent "$pid")")" in
+			/usr/lib/chromium/chromium*) ;;
+			*) browser=$pid ;;
+			esac
+			;;
 		esac
 	done
 	[ -n "$browser" ] && [ -n "$renderer" ] && break
@@ -89,7 +105,10 @@ check() {
 
 if [ -z "$browser" ] || [ -z "$renderer" ]; then
 	tail -n 40 "$log"
-	echo "sandbox check failed: no browser or renderer process within $TIMEOUT s" >&2
+	for pid in $(descendants "$ns_pid"); do
+		echo "process $pid seccomp=$(field "$pid" Seccomp) uid=$(field "$pid" Uid): $(cmdline "$pid" | cut -c1-160)"
+	done
+	echo "sandbox check failed: no browser, or no renderer with seccomp mode 2, within $TIMEOUT s" >&2
 	exit 1
 fi
 check "browser uid" "$(field "$browser" Uid)" "$KIOSK_ID"
@@ -99,10 +118,13 @@ check "renderer seccomp" "$(field "$renderer" Seccomp)" 2
 check "renderer no_new_privs" "$(field "$renderer" NoNewPrivs)" 1
 check "renderer effective capabilities" "$(field "$renderer" CapEff)" 0000000000000000
 for ns in user pid net; do
-	[ "$(readlink "/proc/$renderer/ns/$ns")" != "$(readlink "/proc/$browser/ns/$ns")" ] && separate=yes || separate=no
+	theirs=$(readlink "/proc/$renderer/ns/$ns" 2>/dev/null || true)
+	ours=$(readlink "/proc/$browser/ns/$ns" 2>/dev/null || true)
+	[ -n "$theirs" ] && [ -n "$ours" ] && [ "$theirs" != "$ours" ] && separate=yes || separate=no
 	check "renderer in its own $ns namespace" "$separate" yes
 done
-[ "$(readlink "/proc/$renderer/root")" != / ] && confined=yes || confined=no
+root_link=$(readlink "/proc/$renderer/root" 2>/dev/null || true)
+[ -n "$root_link" ] && [ "$root_link" != / ] && confined=yes || confined=no
 check "renderer root directory is not /" "$confined" yes
 
 if [ ${#failures[@]} -gt 0 ]; then
