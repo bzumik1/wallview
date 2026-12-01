@@ -41,6 +41,7 @@ RX_STALL=300
 VALIDATE_SECONDS=60
 PROVEN_UPTIME=600
 BOOT_STALL=600
+REPAIR_LIMIT=300
 NETWORK_GRACE=300
 STALE_HEARTBEAT=60
 FIRST_HEARTBEAT=120
@@ -679,10 +680,15 @@ check_storage() {
 }
 
 check_boot_stall() {
+	local pid
 	[ ! -e "$BOOT_COMPLETE" ] && [ "$NOW" -ge "$BOOT_STALL" ] || return
 	if probe repair "$PROBE_SECONDS" pidof e2fsck mke2fs; then
-		transition data-repair yes && announce "boot stall check deferred while /data is checked or created"
-		return
+		for pid in $(cat "$PROBE_OUT"); do
+			is_number "$pid" && process_info "$pid" || continue
+			[ $((NOW - PSTART / CLOCK_TICKS)) -lt "$REPAIR_LIMIT" ] || continue
+			transition data-repair yes && announce "boot stall check deferred while /data is checked or created"
+			return
+		done
 	fi
 	DISPLAY_REASON="boot stalled before the kiosk started"
 }

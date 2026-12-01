@@ -443,10 +443,12 @@ expect_no_call "wallview-boot reboot" 900
 expect_call "wallview-boot confirm" 900
 teardown
 
-setup "boot stall check waits while e2fsck runs"
+setup "boot stall check waits while a young e2fsck runs"
 wifi_ok
 rm "$ROOT/run/wallview/boot-complete"
 touch "$ROOT/stub/e2fsck"
+mkdir -p "$ROOT/proc/4321"
+echo "4321 (e2fsck) D 1 4321 4321 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 75000 0 0" > "$ROOT/proc/4321/stat"
 at 600
 at 900
 settle
@@ -456,6 +458,20 @@ rm "$ROOT/stub/e2fsck"
 at 930
 settle
 expect_call "wallview-boot reboot --health 1 --reset-tries boot stalled" 930
+teardown
+
+setup "boot stall check does not wait for an e2fsck older than its limit"
+wifi_ok
+rm "$ROOT/run/wallview/boot-complete"
+touch "$ROOT/stub/e2fsck"
+mkdir -p "$ROOT/proc/4321"
+echo "4321 (e2fsck) R 1 4321 4321 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0" > "$ROOT/proc/4321/stat"
+at 100
+at 600
+at 900
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries boot stalled" 900
+grep -q "boot stall check deferred" "$ROOT/run/wallview/health.log" && fail "deferred for an old e2fsck"
 teardown
 
 setup "three stale kills within 30 min: the deferred display reboot is kept"
