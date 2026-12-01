@@ -181,7 +181,7 @@ main(int argc, char **argv)
             line(left, y, right, y, duration);
             sleep_ms(1200);
         } else if (!strcmp(mode, "arc")) {
-            int cx = arg(argc, argv, 3, 240), cy = arg(argc, argv, 4, 234), r = arg(argc, argv, 5, 138);
+            int cx = arg(argc, argv, 3, 240), cy = arg(argc, argv, 4, 240), r = arg(argc, argv, 5, 138);
             int sweep = arg(argc, argv, 6, 90), duration = arg(argc, argv, 7, 250);
             arc(cx, cy, r, 270 - sweep / 2.0, 270 + sweep / 2.0, duration);
             sleep_ms(1200);
