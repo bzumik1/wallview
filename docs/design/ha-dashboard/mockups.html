@@ -96,6 +96,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 .dots i { width: 8px; height: 8px; border-radius: 4px; background: rgba(148, 163, 184, 0.38); }
 .dots i.on { width: 20px; background: var(--primary); }
 .dots i.sm { width: 5px; height: 5px; }
+.dots .idx { position: absolute; right: 16px; top: 8px; color: var(--text-2); }
 
 .grid { left: 12px; right: 12px; top: 52px; height: 232px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 8px; }
 .grid.six { grid-template-rows: 1fr 1fr 1fr; }
@@ -164,7 +165,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 
 .ovl-grid { left: 12px; right: 12px; top: 56px; bottom: 0; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 56px; gap: 8px; }
 .room { border-radius: 16px; background: var(--card); border: 1px solid var(--card-line); display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; min-width: 0; }
-.room .n { flex: 1; min-width: 0; font-size: 15px; font-weight: 500; line-height: 18px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.room .n { flex: 1; min-width: 0; font-size: 16px; font-weight: 500; line-height: 19px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .room .c { flex: none; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 13px; display: grid; place-items: center; font-size: 14px; font-weight: 700; background: rgba(251, 191, 36, 0.22); color: var(--warm); }
 .room.cur { border: 1.5px solid var(--primary); background: rgba(10, 132, 255, 0.16); }
 
@@ -256,16 +257,16 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="v"><svg class="i s18" data-i="thermo"></svg>22,4 °C</div>
 		<div class="v"><svg class="i s18" data-i="drop"></svg>48 %</div>
 	</div>
-	<div class="slot"><div class="num">3</div><div class="tx"><div data-cs="světla svítí">lights on</div><div data-cs="Obývák, Kuchyně">Living room, Kitchen</div></div><div class="pill" data-cs="Zhasnout vše">All off</div></div>
+	<div class="slot"><div class="num">3</div><div class="tx"><div data-cs="světla svítí">lights on</div><div data-cs="Obývák, Kuchyně">Living room, Kitchen</div></div><div class="pill" data-cs="Zhasnout">Turn off</div></div>
 	<div class="scenes">
 		<div class="scene"><svg class="i" data-i="home"></svg><span data-cs="Doma">Home</span></div>
 		<div class="scene"><svg class="i" data-i="moon"></svg><span data-cs="Večer">Evening</span></div>
 		<div class="scene"><svg class="i" data-i="film"></svg><span data-cs="Film">Movie</span></div>
 		<div class="scene"><svg class="i" data-i="door"></svg><span data-cs="Pryč">Away</span></div>
 	</div>
-	<div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
-<figcaption><b data-cs="Domů">Home</b><span data-cs="Hodiny 88 dp a datum na stejném místě jako nativní offline obrazovka, takže přechod mezi nimi není vidět. Počasí, teplota a vlhkost jako ploché hodnoty (nejsou to tlačítka). Pevné stavové pole: něco otevřené, jinak kolik světel svítí se Zhasnout vše, jinak Vše zhasnuto; nikdy nezmizí, scény se nehýbou. Klepnutí na tečky otevře rejstřík místností.">Clock (88 dp) and date in the same place as the native offline screen, so the change between them is not seen. Weather, temperature and humidity as flat values (not buttons). A fixed status slot: something open, else how many lights are on with All off, else All lights off; it never disappears, so the scenes never move. A tap on the dots opens the room index.</span></figcaption>
+<figcaption><b data-cs="Domů">Home</b><span data-cs="Hodiny 88 dp a datum na stejném místě jako nativní offline obrazovka, takže přechod mezi nimi není vidět. Počasí, teplota a vlhkost jako ploché hodnoty (nejsou to tlačítka). Pevné stavové pole: dokud něco svítí, vždy počet, místnosti a Zhasnout, otevřené okno nebo dveře pak na druhém řádku oranžově; jinak otevřené věci nebo Vše zhasnuto. Nikdy nezmizí, scény se nehýbou. Pruh s tečkami a ikonou mřížky otevře rejstřík místností.">Clock (88 dp) and date in the same place as the native offline screen, so the change between them is not seen. Weather, temperature and humidity as flat values (not buttons). A fixed status slot: while lights are on, always their count, the rooms and Turn off, with an open window or door then on the second line in amber; otherwise open things or All lights off. It never disappears, so the scenes never move. The strip with the dots and the grid icon opens the room index.</span></figcaption>
 </figure>
 
 <figure>
@@ -277,7 +278,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="tile on-blue"><div class="hd"><svg class="i s18" data-i="blinds"></svg><div class="name" data-cs="Žaluzie">Blinds</div></div><div class="st2" data-cs="Otevřeno 75 %">Open 75 %</div><div class="btns"><div><svg class="i" data-i="up"></svg></div><div><svg class="i" data-i="down"></svg></div></div></div>
 		<div class="tile on-media"><div class="ico"><svg class="i f s18" data-i="pause"></svg></div><div class="more"><span><svg class="i s18 dots3" data-i="more"></svg></span></div><div class="name">TV</div><div class="l2">Bohemian Rhapsody</div><div class="l3">Queen</div></div>
 	</div>
-	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
 <figcaption><b data-cs="Místnost">Room</b><span data-cs="Nejvýš čtyři dlaždice 144×112 dp (32×25 mm). Jedno pravidlo: tělo dlaždice udělá hlavní akci (světlo přepne, přehrávač pozastaví), ⋯ vpravo nahoře otevře detail a nic jiného tam nikdy není. Lampa bez stmívání ⋯ nemá. Žaluzie mají obě tlačítka v dlaždici a tělo otevře detail. Název místnosti je tlačítko do rejstříku. Teplota místnosti 18 dp.">At most four tiles of 144×112 dp (32×25 mm). One rule: the tile's body does its main action (a light toggles, the player pauses), ⋯ at the top right opens the details and nothing else ever sits there. The lamp without dimming has no ⋯. Blinds have both buttons in the tile and the body opens the details. The room name is a button to the index. Room temperature at 18 dp.</span></figcaption>
 </figure>
@@ -291,7 +292,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="tile on-heat"><div class="ico"><svg class="i" data-i="thermo"></svg></div><div class="name" data-cs="Podlaha">Floor heating</div><div class="val">24,0° <small>→ 26°</small></div></div>
 		<div class="tile"><div class="ico"><svg class="i" data-i="fan"></svg></div><div class="name" data-cs="Ventilátor">Fan</div><div class="val txt" data-cs="Vypnuto">Off</div></div>
 	</div>
-	<div class="dots"><i></i><i></i><i class="on"></i><i></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i></i><i></i><i class="on"></i><i></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
 <figcaption><b data-cs="Místnost s mnoha světly">Room with many lights</b><span data-cs="Devět světel, podlahové topení a ventilátor se do čtyř dlaždic nevejdou. Hlavní světlo zůstane samo, ostatní se sloučí do skupiny: klepnutí přepne celou skupinu, ⋯ otevře seznam. Topení nemá akci na jedno klepnutí, takže tělo otevře detail a ⋯ nemá.">Nine lights, floor heating and a fan do not fit four tiles. The main light keeps its own tile, the others merge into a group: a tap toggles the whole group, ⋯ opens the list. Heating has no one-tap action, so its body opens the details and it has no ⋯.</span></figcaption>
 </figure>
@@ -311,7 +312,6 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="room"><div class="n" data-cs="Šatna">Dressing room</div></div>
 		<div class="room"><div class="n" data-cs="Jídelna">Dining room</div></div>
 	</div>
-	<div class="fade"></div>
 </div>
 <figcaption><b data-cs="Rejstřík místností">Room index</b><span data-cs="Z názvu místnosti, z teček nebo z Domů. Tlačítka 144×56 dp se jménem (až na dva řádky) a počtem rozsvícených světel, aktuální strana je zvýrazněná; při více než osmi místnostech se seznam posouvá. Klepnutí skočí rovnou na místnost bez animace přes ostatní strany. Panel s parametrem ?panel má svoji místnost hned za Domů.">From the room name, the dots or Home. Buttons of 144×56 dp with the name (up to two lines) and the number of lights on, the current page highlighted; with more than eight rooms the list scrolls. A tap jumps straight to the room without animating through the other pages. A panel with the ?panel parameter has its own room right after Home.</span></figcaption>
 </figure>
@@ -320,15 +320,14 @@ svg.i.s30 { width: 30px; height: 30px; }
 <div class="screen glass">
 	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Další světla">Other lights</span><div class="st" data-cs="2 z 8 svítí · Koupelna">2 of 8 on · Bathroom</div></div><div class="pill" style="font-size: 14px; padding: 0 14px" data-cs="Zhasnout">All off</div></div>
 	<div class="list">
-		<div class="r on"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Zrcadlo">Mirror</div><div class="s">100 %</div></div><div class="sw on"></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
-		<div class="r on"><div class="ico"><svg class="i s18" data-i="strip"></svg></div><div class="g"><div class="n" data-cs="LED pásek vana">Bath LED strip</div><div class="s">35 %</div></div><div class="sw on"></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
-		<div class="r"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Sprcha">Shower</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="sw"></div><div class="mz none"></div></div>
-		<div class="r"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Noční světlo">Night light</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="sw"></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
-		<div class="r"><div class="ico"><svg class="i s18" data-i="strip"></svg></div><div class="g"><div class="n" data-cs="LED pásek strop">Ceiling LED strip</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="sw"></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
+		<div class="r on"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Zrcadlo">Mirror</div><div class="s">100 %</div></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
+		<div class="r on"><div class="ico"><svg class="i s18" data-i="strip"></svg></div><div class="g"><div class="n" data-cs="LED pásek vana">Bath LED strip</div><div class="s">35 %</div></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
+		<div class="r"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Sprcha">Shower</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="mz none"></div></div>
+		<div class="r"><div class="ico"><svg class="i s18" data-i="bulb"></svg></div><div class="g"><div class="n" data-cs="Noční světlo">Night light</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
+		<div class="r"><div class="ico"><svg class="i s18" data-i="strip"></svg></div><div class="g"><div class="n" data-cs="LED pásek strop">Ceiling LED strip</div><div class="s" data-cs="Vypnuto">Off</div></div><div class="mz"><svg class="i s18 dots3" data-i="more"></svg></div></div>
 	</div>
-	<div class="fade"></div>
 </div>
-<figcaption><b data-cs="Seznam skupiny">Group list</b><span data-cs="Řádky 54 dp: celý řádek přepíná (přepínač jen ukazuje stav), ⋯ v zóně 48×54 dp vpravo otevře stmívač, jen u světel, která ho mají. Počet je v podtitulku první, aby se neuřízl. Seznam se posouvá svisle.">Rows of 54 dp: the whole row toggles (the switch only shows the state), ⋯ in a 48×54 dp zone at the right opens the dimmer, only for lights that have one. The count comes first in the subtitle so it is never cut off. The list scrolls vertically.</span></figcaption>
+<figcaption><b data-cs="Seznam skupiny">Group list</b><span data-cs="Řádky 54 dp: celý řádek přepíná, stav ukazuje barva ikony a řádek pod jménem, takže jméno má místo. ⋯ v zóně 48×54 dp vpravo otevře stmívač, jen u světel, která ho mají. Počet je v podtitulku první, aby se neuřízl. Seznam se posouvá svisle, uříznutý poslední řádek ukazuje, že je toho víc.">Rows of 54 dp: the whole row toggles, the icon colour and the line under the name show the state, so the name has room. ⋯ in a 48×54 dp zone at the right opens the dimmer, only for lights that have one. The count comes first in the subtitle so it is never cut off. The list scrolls vertically; the cut-off last row shows there is more.</span></figcaption>
 </figure>
 
 <figure>
@@ -404,7 +403,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 	</div>
 	<div class="hint" data-cs="Otevřít: podržte 1 s">Unlock: hold for 1 s</div>
 </div>
-<figcaption><b data-cs="Domácí telefon">Door intercom</b><span data-cs="Při zazvonění přes celou obrazovku. Dotyk, který začal předtím, se ignoruje a tlačítka se aktivují 600 ms po zobrazení, aby prst z dlaždice neotevřel dveře. Hlavní je Mluvit; Otevřít je neutrální se zámkem a plní se při držení (1 s, jeden prst, posun o 10 dp ruší). Obraz přes go2rtc ve fázi 5, do té doby snímek.">On a ring it covers the whole screen. A touch that started before is ignored and the buttons arm 600 ms after it appears, so a finger from a tile cannot open the door. Talk is the main button; Unlock is neutral with a lock and fills while held (1 s, one finger, moving 10 dp cancels). The picture through go2rtc in phase 5, a snapshot until then.</span></figcaption>
+<figcaption><b data-cs="Domácí telefon">Door intercom</b><span data-cs="Při zazvonění přes celou obrazovku. Dotyk, který začal předtím, se ignoruje a tlačítka jsou prvních 600 ms ztlumená a neaktivní, aby prst z dlaždice neotevřel dveře. Hlavní je Mluvit; Otevřít je neutrální se zámkem a plní se při držení (1 s, jeden prst, posun o 10 dp ruší). Obraz přes go2rtc ve fázi 5, do té doby snímek.">On a ring it covers the whole screen. A touch that started before is ignored and the buttons are dimmed and inactive for the first 600 ms, so a finger from a tile cannot open the door. Talk is the main button; Unlock is neutral with a lock and fills while held (1 s, one finger, moving 10 dp cancels). The picture through go2rtc in phase 5, a snapshot until then.</span></figcaption>
 </figure>
 
 <figure>
@@ -416,7 +415,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="tile"><div class="ico"><svg class="i" data-i="plug"></svg></div><div class="name" data-cs="Zásuvka">Socket</div><div class="val warn"><svg class="i s18" data-i="alert"></svg><span data-cs="Nereaguje">Not responding</span></div></div>
 		<div class="tile unavail"><div class="ico"><svg class="i" data-i="offc"></svg></div><div class="name" data-cs="Ventilátor">Fan</div><div class="val txt" data-cs="Nedostupné">Unavailable</div></div>
 	</div>
-	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
 <figcaption><b data-cs="Stavy 1">States 1</b><span data-cs="Stisk: plochá světlejší vrstva 8 % (po 60 ms, aby ji tah přes dlaždici nepřekresloval). Čeká: očekávaný stav hned, hodnota na 60 %, dokud ji Home Assistant nepotvrdí. Selhalo: po 5 s se dlaždice vrátí a 4 s ukazuje Nereaguje. Nedostupné: slovo a ikona, žádný stisk ani očekávaný stav.">Pressed: a flat 8 % lighter layer (after 60 ms, so a swipe across the tile does not repaint it). Pending: the expected state at once, its value at 60 % until Home Assistant confirms it. Failed: after 5 s the tile returns and shows Not responding for 4 s. Unavailable: a word and an icon, no pressed look and no expected state.</span></figcaption>
 </figure>
@@ -430,7 +429,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="tile ok"><div class="ico"><svg class="i" data-i="check"></svg></div><div class="name" data-cs="Odchod">Leaving</div><div class="val txt" style="color: var(--success)" data-cs="Spuštěno">Done</div></div>
 		<div class="tile flat"><div class="ico"><svg class="i" data-i="washer"></svg></div><div class="name" data-cs="Pračka">Washer</div><div class="val txt" style="color: var(--text)" data-cs="Hotovo 9:52">Done 9:52</div></div>
 	</div>
-	<div class="dots"><i></i><i></i><i></i><i class="on"></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i></i><i></i><i></i><i class="on"></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
 <figcaption><b data-cs="Stavy 2">States 2</b><span data-cs="Žaluzie v pohybu: Zavírá se a tlačítko směru se změní na Stop. Garáž ukazuje jen stav, pohyb jen podržením v detailu. Scéna nebo skript po spuštění 1,5 s fajfka, žádné trvalé zvýraznění. Údaj jen ke čtení je plochý, bez výplně, nereaguje.">Blinds moving: Closing, and the button of that direction becomes Stop. The garage shows its state only; moving it needs a hold in its details. A scene or script shows a check mark for 1.5 s after it runs, never a lasting highlight. A read-only value is flat, without fill, and does nothing.</span></figcaption>
 </figure>
@@ -444,16 +443,16 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="v"><svg class="i s18" data-i="thermo"></svg>22,4 °C</div>
 		<div class="v"><svg class="i s18" data-i="drop"></svg>48 %</div>
 	</div>
-	<div class="slot"><div class="ico ok"><svg class="i" data-i="check"></svg></div><div class="tx"><div data-cs="Zhasnuto">Lights off</div><div data-cs="Vrátit lze ještě 5 s">Undo for 5 more s</div></div><div class="pill"><svg class="i s18" data-i="undo"></svg><span data-cs="Vrátit">Undo</span></div></div>
+	<div class="slot"><div class="ico ok"><svg class="i" data-i="check"></svg></div><div class="tx"><div data-cs="Zhasnuto">Turned off</div><div data-cs="3 světla · Obývák, Kuchyně">3 lights · Living room, Kitchen</div></div><div class="pill"><svg class="i s18" data-i="undo"></svg><span data-cs="Vrátit">Undo</span></div></div>
 	<div class="scenes">
 		<div class="scene"><svg class="i" data-i="home"></svg><span data-cs="Doma">Home</span></div>
 		<div class="scene done"><svg class="i" data-i="check"></svg><span data-cs="Večer">Evening</span></div>
 		<div class="scene"><svg class="i" data-i="film"></svg><span data-cs="Film">Movie</span></div>
 		<div class="scene"><svg class="i" data-i="door"></svg><span data-cs="Pryč">Away</span></div>
 	</div>
-	<div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
-<figcaption><b data-cs="Domů po Zhasnout vše">Home after All off</b><span data-cs="Zhasnout vše se provede hned a 6 s nabízí Vrátit, které obnoví stav každého světla. Scéna Večer právě proběhla: 1,5 s fajfka místo ikony.">All off happens at once and offers Undo for 6 s, which restores each light as it was. The Evening scene has just run: a check mark instead of its icon for 1.5 s.</span></figcaption>
+<figcaption><b data-cs="Domů po Zhasnout">Home after Turn off</b><span data-cs="Zhasnout se provede hned a na 6 s nabídne na stejném místě Vrátit, které obnoví každé světlo, jak bylo. Vrátit ignoruje dotyk, který zhasínal, a aktivuje se po 600 ms (do té doby ztlumené), takže dvojité klepnutí světla znovu nerozsvítí. Scéna Večer právě proběhla: 1,5 s fajfka místo ikony.">Turn off happens at once and offers Undo in the same place for 6 s, which restores each light as it was. Undo ignores the touch that turned the lights off and arms after 600 ms (dimmed until then), so a double tap does not turn them back on. The Evening scene has just run: a check mark instead of its icon for 1.5 s.</span></figcaption>
 </figure>
 
 <figure>
@@ -465,9 +464,9 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="tile on-blue"><div class="hd"><svg class="i s18" data-i="blinds"></svg><div class="name" data-cs="Žaluzie">Blinds</div></div><div class="st2" data-cs="Otevřeno 75 %">Open 75 %</div><div class="btns"><div><svg class="i" data-i="up"></svg></div><div><svg class="i" data-i="down"></svg></div></div></div>
 		<div class="tile on-media"><div class="ico"><svg class="i f s18" data-i="pause"></svg></div><div class="name">TV</div><div class="l2">Bohemian Rhapsody</div><div class="l3">Queen</div></div>
 	</div>
-	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
-<figcaption><b data-cs="Bez spojení">Disconnected</b><span data-cs="Když spadne spojení s Home Assistantem, místo lišty se objeví pruh Připojování (statická ikona, žádný spinner), ovládání se ztlumí a nereaguje. Po 45 s převezme nativní offline obrazovka (#63).">When the connection to Home Assistant drops, a Connecting strip replaces the bar (a static icon, no spinner), the controls dim and take no taps. After 45 s the native offline screen takes over (#63).</span></figcaption>
+<figcaption><b data-cs="Bez spojení">Disconnected</b><span data-cs="Když spadne spojení s Home Assistantem, ovládání hned přestane přijímat příkazy; po 2 s (nebo hned po klepnutí) se místo lišty objeví pruh Připojování (statická ikona, žádný spinner) a dlaždice se ztlumí, takže krátký výpadek Wi-Fi nebliká. Na Domů to řekne stavové pole a hodiny zůstanou; v detailu zůstane šipka zpět. Po 45 s převezme nativní offline obrazovka (#63).">When the connection to Home Assistant drops, the controls stop sending at once; after 2 s (or at once on a tap) a Connecting strip replaces the bar (a static icon, no spinner) and the tiles dim, so a short Wi-Fi drop does not flash. On Home the status slot says it and the clock stays; in details the back arrow stays. After 45 s the native offline screen takes over (#63).</span></figcaption>
 </figure>
 
 <figure>
@@ -481,7 +480,7 @@ svg.i.s30 { width: 30px; height: 30px; }
 		<div class="tile"><div class="ico"><svg class="i s18" data-i="plug"></svg></div><div class="txt2"><div class="name" data-cs="Zásuvka">Socket</div><div class="val txt" data-cs="Vypnuto">Off</div></div></div>
 		<div class="tile on-heat"><div class="ico"><svg class="i s18" data-i="thermo"></svg></div><div class="txt2"><div class="name" data-cs="Klima">Climate</div><div class="val">22,4°</div></div></div>
 	</div>
-	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i></div>
+	<div class="dots"><i></i><i class="on"></i><i></i><i></i><i></i><i></i><i class="sm"></i><svg class="i s16 idx" data-i="grid"></svg></div>
 </div>
 <figcaption><b data-cs="Alternativa: šest dlaždic">Alternative: six tiles</b><span data-cs="Pro srovnání hustší strana 2×3 (dlaždice 144×72 dp, 32×16 mm). Vejde se víc, ale žaluzie nemají tlačítka, ⋯ se nevejde a čísla jsou menší. Doporučuji čtyři; šest jako volba strategie.">For comparison, a denser 2×3 page (tiles of 144×72 dp, 32×16 mm). More fits, but blinds lose their buttons, ⋯ does not fit and the numbers are smaller. I recommend four; six as a strategy option.</span></figcaption>
 </figure>
@@ -537,7 +536,8 @@ const ICONS = {
 	desk: "M3 9h18M5 9v11M19 9v11M13 9v6h6M8 5h6v4H8z",
 	gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1",
 	shirt: "M8 3l-5 3 2 4 3-1v12h8V9l3 1 2-4-5-3a4 4 0 0 1-8 0z",
-	table: "M3 9h18M6 9v11M18 9v11M8 9V6h8v3"
+	table: "M3 9h18M6 9v11M18 9v11M8 9V6h8v3",
+	grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"
 };
 document.querySelectorAll("svg[data-i]").forEach(svg => {
 	svg.setAttribute("viewBox", "0 0 24 24");
