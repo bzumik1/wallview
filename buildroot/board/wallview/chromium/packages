@@ -1,5 +1,6 @@
 chromium
 chromium-l10n
+dbus-x11
 libgl1-mesa-dri
 libegl1
 libegl-mesa0

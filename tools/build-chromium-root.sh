@@ -77,17 +77,17 @@ normalize_root() {
 
 	echo "packages that depend on systemd, udev or dbus:"
 	sudo chroot "$ROOT" dpkg-query -W -f '${Package}: ${Pre-Depends}, ${Depends}\n' |
-		grep -E '(^| |,)(systemd|libpam-systemd|udev|dbus|dbus-user-session)( |,|$)' | sed 's/^/  /' || true
+		grep -E '(^| |,)(systemd|libpam-systemd|udev|dbus|dbus-user-session|default-dbus-session-bus|dbus-session-bus|default-dbus-system-bus|dbus-system-bus)( |,|$)' | sed 's/^/  /' || true
 
 	sudo find "$ROOT/dev" "$ROOT/run" "$ROOT/tmp" "$ROOT/var/tmp" "$ROOT/var/log" "$ROOT/var/cache" -mindepth 1 -delete
 	sudo rm -rf "$ROOT/etc/apt" "$ROOT/var/lib/apt"
-	sudo rm -f "$ROOT"/var/lib/dpkg/*-old "$ROOT/etc/hostname" "$ROOT/etc/resolv.conf"
+	sudo rm -f "$ROOT"/var/lib/dpkg/*-old "$ROOT"/etc/*- "$ROOT/etc/hostname" "$ROOT/etc/resolv.conf"
 	sudo truncate -s 0 "$ROOT/etc/machine-id"
 	sudo touch "$ROOT/etc/resolv.conf"
 	sudo find "$ROOT" -newermt "@$SOURCE_DATE_EPOCH" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 }
 
-echo "mmdebstrap $(mmdebstrap --version | awk '{print $2}'), $(tar --version | head -n 1), $(zstd --version), $(mkfs.erofs --version 2>&1 | head -n 1)"
+echo "mmdebstrap $(mmdebstrap --version | awk '{print $2}'), $(tar --version | head -n 1), $(zstd --version), $(mkfs.erofs -V 2>&1 | head -n 1)"
 sudo rm -rf "$ROOT"
 mkdir -p "$OUT"
 sudo env SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" mmdebstrap \
@@ -113,6 +113,7 @@ tar_sha256=$(sha256sum "$OUT/$NAME.tar" | cut -d' ' -f1)
 zstd -q -T1 -12 -f "$OUT/$NAME.tar" -o "$OUT/$NAME.tar.zst"
 rm -f "$OUT/$NAME.erofs"
 mkfs.erofs --tar=f -zlz4hc,9 -T"$SOURCE_DATE_EPOCH" -U "$EROFS_UUID" "$OUT/$NAME.erofs" "$OUT/$NAME.tar" >/dev/null
+fsck.erofs "$OUT/$NAME.erofs" >/dev/null
 rm -f "$OUT/$NAME.tar"
 cp "$ROOT/usr/share/wallview/chromium-packages.txt" "$OUT/$NAME.packages.txt"
 cp "$ROOT/usr/share/wallview/chromium-sources.txt" "$OUT/$NAME.sources.txt"
