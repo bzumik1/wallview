@@ -107,6 +107,15 @@ pub fn perceived_of_duty(duty: u32, max_brightness: u32, curve: Curve) -> f64 {
     curve.perceived(duty as f64 / max_brightness.max(1) as f64)
 }
 
+pub fn percent_of_duty(duty: u32, max_brightness: u32) -> u32 {
+    ((duty as f64 * 100.0 / max_brightness.max(1) as f64).round() as u32).clamp(1, 100)
+}
+
+pub fn duty_of_percent(percent: u32, max_brightness: u32) -> u32 {
+    let max_brightness = max_brightness.max(1);
+    ((percent.clamp(1, 100) as f64 * max_brightness as f64 / 100.0).round() as u32).clamp(1, max_brightness)
+}
+
 pub fn step_toward(current: f64, target: f64) -> f64 {
     if (target - current).abs() <= RAMP_STEP {
         target
@@ -324,6 +333,24 @@ mod tests {
         assert_eq!(duty(1.0, 255, Curve::Linear), 255);
         assert_eq!(duty(0.5, 0, Curve::Linear), 1);
         assert!((perceived_of_duty(64, 256, Curve::Linear) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn converts_between_backlight_duty_and_percent() {
+        assert_eq!(percent_of_duty(255, 255), 100);
+        assert_eq!(percent_of_duty(128, 255), 50);
+        assert_eq!(percent_of_duty(1, 255), 1);
+        assert_eq!(percent_of_duty(0, 0), 1);
+        assert_eq!(duty_of_percent(50, 255), 128);
+        assert_eq!(duty_of_percent(1, 255), 3);
+        assert_eq!(duty_of_percent(0, 255), 3);
+        assert_eq!(duty_of_percent(100, 1000), 1000);
+        assert_eq!(duty_of_percent(1, 10), 1);
+        for max_brightness in [100, 255, 1000] {
+            for percent in 1..=100 {
+                assert_eq!(percent_of_duty(duty_of_percent(percent, max_brightness), max_brightness), percent);
+            }
+        }
     }
 
     #[test]
