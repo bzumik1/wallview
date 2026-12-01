@@ -500,18 +500,22 @@ pub fn bluetooth_proxy_state(device: &Device) -> Encoded {
     )
 }
 
+fn display_brightness_state(device: &Device) -> Encoded {
+    let percent = percent_of_duty(device.brightness(), device.max_brightness());
+    encode(
+        message_type::NUMBER_STATE,
+        NumberStateResponse { key: DISPLAY_BRIGHTNESS, state: percent as f32, missing_state: false, ..Default::default() },
+    )
+}
+
 pub fn brightness_states(device: &Device) -> Vec<Encoded> {
     let settings = device.brightness_control.settings();
     let mut states = vec![
         display_state(device),
+        display_brightness_state(device),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTO_BRIGHTNESS, state: settings.auto, ..Default::default() }),
     ];
-    let display_brightness = percent_of_duty(device.brightness(), device.max_brightness());
-    for (key, value) in [
-        (DISPLAY_BRIGHTNESS, display_brightness),
-        (AUTO_BRIGHTNESS_MINIMUM, settings.minimum),
-        (AUTO_BRIGHTNESS_MAXIMUM, settings.maximum),
-    ] {
+    for (key, value) in [(AUTO_BRIGHTNESS_MINIMUM, settings.minimum), (AUTO_BRIGHTNESS_MAXIMUM, settings.maximum)] {
         states.push(encode(
             message_type::NUMBER_STATE,
             NumberStateResponse { key, state: value as f32, missing_state: false, ..Default::default() },
@@ -613,7 +617,7 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
             if percent != percent_of_duty(device.brightness(), max_brightness) {
                 device.set_brightness(duty_of_percent(percent, max_brightness));
             }
-            None
+            Some(display_brightness_state(device))
         }
         AUTO_BRIGHTNESS_MINIMUM => {
             device.brightness_control.set_minimum(command.state.round().clamp(1.0, 100.0) as u32);

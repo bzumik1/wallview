@@ -346,7 +346,8 @@ mod tests {
         assert_eq!(duty_of_percent(0, 255), 3);
         assert_eq!(duty_of_percent(100, 1000), 1000);
         assert_eq!(duty_of_percent(1, 10), 1);
-        for max_brightness in [100, 255, 1000] {
+        assert_eq!(duty_of_percent(74, 1666), 1233);
+        for max_brightness in [100, 255, 1000, 1666] {
             for percent in 1..=100 {
                 assert_eq!(percent_of_duty(duty_of_percent(percent, max_brightness), max_brightness), percent);
             }
