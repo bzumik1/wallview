@@ -7,11 +7,11 @@ Read first: [phase 0 findings](phase0-findings.md#vendor-u-boot-behaviour), [inc
 ## Summary
 
 - **Feasible.** Mainline U-Boot supports the PX30 (TPL, SPL, binman, rockusb, fastboot, bootcount, Android A/B, FIT, EROFS). The target chain is BootROM → TPL (DRAM init) → SPL → BL31 → U-Boot proper → slot kernel with our device tree. The loader stage, `kexec` and the vendor device tree disappear.
-- **MaskROM is reachable by software, today.** The boot mode register (PMU GRF `0xff010200`) value `BOOT_BROM_DOWNLOAD` (`0xEF08A53C`) makes the vendor DDR blob on the panel, the current rkbin DDR blob and the mainline TPL return to the BootROM in download mode. The vendor U-Boot writes this value in Loader mode on `rkdeveloptool rd 3`. Not tested on the panel yet; it is step 1 of the plan and writes nothing.
-- **With MaskROM, the whole mainline chain can be booted from RAM over USB** (`rkdeveloptool db`), without writing the eMMC. Only the final install writes the bootloader area.
+- **MaskROM is reachable by software, today.** The boot mode register (PMU GRF `0xff010200`) value `BOOT_BROM_DOWNLOAD` (`0xEF08A53C`) makes the vendor DDR blob on the panel and the current rkbin DDR blob return to the BootROM in download mode (the mainline TPL too, but without the Rockchip blobs' exemption for a USB boot, see section 3). The vendor U-Boot writes this value in Loader mode on `rkdeveloptool rd 3`. Not tested on the panel yet; it is step 1 of the plan and writes nothing.
+- **With MaskROM, the whole mainline chain can be booted from RAM over USB** (`rkdeveloptool db`), without writing the bootloader area (the booted WallView still writes its `misc` counters and logs as usual). Only the final install writes the bootloader area.
 - **DRAM at 666 MHz needs a Rockchip BL31.** rkbin has only a 333 MHz DDR blob for the PX30 and its frequency cannot be patched; upstream TF-A has no DRAM frequency calls. The rkbin BL31 v1.37 has them, but whether it matches kernel patch `0005` is unknown until tested.
 - **No boot logo from U-Boot at first.** U-Boot lacks a PX30 VOP, PX30 DSI host glue and an ST7701 panel driver. The kernel splash stays; a U-Boot logo is a separate job of one to two weeks.
-- **Recommendation:** steps 1 to 4 (no eMMC write) now; decide on the bootloader write after the RAM boot results. Buy the USB-UART adapter: it makes the bring-up much safer and is the only chance to rescue panel 1, which would then be the first unit to get a mainline bootloader written.
+- **Recommendation:** steps 0 to 5 of the plan now (nothing written to the bootloader area; step 3 only writes and clears an empty area); decide on the bootloader write after the RAM boot results and the BootROM dump. Buy the USB-UART adapter: it makes the bring-up much safer and is the only chance to rescue panel 1, which would then be the first unit to get a mainline bootloader written.
 
 ## How the panel boots today
 
@@ -30,7 +30,7 @@ Boot area of the eMMC (panel 2 backup):
 | 16384 (`uboot`, 4 MiB) | vendor U-Boot 2017.09 in Rockchip `LOADER` format, four 1 MiB copies |
 | 24576 (`trust`, 4 MiB) | `BL3X` trust image: BL31 "v1.3(debug):1b8f3f9" built 6 Jul 2018, BL32 (OP-TEE, load address `0x08400000`, the hole in our `/memory` node) |
 
-Consequences of the vendor chain that a mainline chain changes: reboot to SSH takes about 34 s, of which about 19 s are vendor U-Boot plus loader (the split between the two was never measured); the loader running our kernel on the vendor DT froze the TSADC (issue #31, patches `0006`/`0007`); the vendor BL31 leaves `CRU_GLB_RST_CON` at 0 (fixed by `initramfs/init`); DRAM starts at 333 MHz and patch `0005` switches it to 666 MHz through vendor BL31 calls; `vdd_logic` reaches 1.1 V because the loader applies the vendor DT minimum.
+Consequences of the vendor chain that a mainline chain changes: reboot to SSH takes about 34 s, of which about 19 s are vendor U-Boot plus loader (the split between the two was never measured); the loader running our kernel on the vendor DT froze the TSADC (issue #31, patches `0006`/`0007`); the vendor BL31 leaves `CRU_GLB_RST_CON` at 0 (fixed by `initramfs/init`); DRAM starts at 333 MHz and patch `0005` switches it to 666 MHz through vendor BL31 calls; `vdd_log` reaches 1.1 V because the loader applies the vendor DT minimum.
 
 ## 1. Upstream support
 
@@ -71,9 +71,11 @@ The vendor firmware trains the DRAM at 333 MHz and switches later through BL31; 
 | vendor v1.3 (kept) | 666 MHz, as today | works | only with the "miniloader packaging" (vendor ID block and `trust` kept, mainline U-Boot proper in `uboot`, see section 4) |
 | any, open TPL trained at 666 MHz | 666 MHz | not needed | research: `sdram_px30.c` with DDR3-666 timings and the vendor de-skew table (the `ddr_timing` values in patch `0005`); needs a memory stress test; later |
 
-All BL31 variants can be tried in a RAM boot (step 4) without a write.
+The rkbin and upstream BL31 can be tried in a RAM boot (steps 4–5) without a write; the vendor v1.3 only through the miniloader packaging, which is itself a write to the boot chain.
 
-`vdd_logic`: the vendor table wants at least 1.05 V at 666 MHz and our DT sets 1.1–1.35 V (1.125 V on the running panel). Today the loader stage applies it before the slot kernel runs. When U-Boot boots the slot kernel directly, patch `0005` switches in a `subsys_initcall`, before the RK809 driver probes; **U-Boot must set `vdd_logic` to 1.1 V** (`regulator-init-microvolt` in the U-Boot DT, SPL or proper), and the RAM boot must check it (`regulator status`, and no "vdd_log: Bringing" line in `dmesg`).
+`vdd_log` (RK809 DCDC1, called `vdd_logic` in the vendor DT): the vendor table wants at least 1.05 V at 666 MHz and our DT sets 1.1–1.35 V (1.125 V on the running panel). Today the loader stage applies it before the slot kernel runs. When U-Boot boots the slot kernel directly, patch `0005` switches in a `subsys_initcall`, before the RK809 driver probes; **U-Boot must set `vdd_log` to 1.1 V**. Mainline applies `regulator-init-microvolt` only when the regulator is probed in U-Boot proper, so the board code must probe it before `booti`; the RAM boot checks it (`regulator status`, and no "vdd_log: Bringing" line in `dmesg`).
+
+Memory map: U-Boot rewrites `/memory` from its own view (BL31 at the bottom, no OP-TEE hole when there is no BL32). The overlap test of `SIP_SHARE_MEM` in patch `0005` must be re-checked against that map, not against our DTS.
 
 `CRU_GLB_RST_CON`: set by upstream TF-A; unknown for rkbin v1.37. The write in `initramfs/init` stays either way.
 
@@ -81,13 +83,13 @@ All BL31 variants can be tried in a RAM boot (step 4) without a write.
 
 ### Findings from the vendor binaries
 
-- **BootROM contract:** the first stage ("init", TPL or DDR blob) is called by the BootROM; a non-zero return makes the BootROM enter download (MaskROM) mode (`arch/arm/mach-rockchip/bootrom.c`). The BootROM boot source is stored at `0xff0e0010`, 10 meaning USB.
-- **Vendor DDR blob 1.10** (panel 2, offset 0x2c of the blob): `if (readl(0xff010200) == 0xEF08A53C && readl(0xff0e0010) != 10) return -1;` → MaskROM. It does not clear the register.
-- **rkbin DDR blob v2.12:** the same check (AArch32 code at offset 0x210, constants in the literal pool at 0x308).
-- **Mainline TPL:** `save_boot_params()` → `check_back_to_brom_dnl_flag()` clears the register and returns to the BootROM in download mode, before anything else runs.
-- **Vendor U-Boot:** the rockusb reset handler writes `0xEF08A53C` for subcode 3 and `BOOT_NORMAL` (`0x5242C300`) otherwise, then resets; this is `rkdeveloptool rd 3`. The `rbrom` command (UART console) does the same.
+- **BootROM contract (inferred, not observed):** the first stage ("init", TPL or DDR blob) is called by the BootROM; according to U-Boot's `arch/arm/mach-rockchip/bootrom.c` a non-zero return makes the BootROM enter download (MaskROM) mode. The BootROM boot source is stored at `0xff0e0010`, 10 meaning USB. There is no dump of the PX30 BootROM; everything this document says about the BootROM itself comes from U-Boot comments and Rockchip tool behaviour.
+- **Vendor DDR blob 1.10** (byte 0x82c of ID block copy 1, i.e. 0x2c into the DDR blob, after a `0xdeadbeaf` self-check): `if (readl(0xff010200) == 0xEF08A53C && readl(0xff0e0010) != 10) return -1;` → MaskROM. It does not clear the register, and it ignores the flag when it was loaded over USB.
+- **rkbin DDR blob v2.12:** the same check (AArch32 Thumb code at offset 0x20e–0x224, constants in the literal pool at 0x304–0x30c).
+- **Mainline TPL:** `save_boot_params()` → `check_back_to_brom_dnl_flag()` clears the register and returns to the BootROM in download mode, before anything else runs. Unlike the Rockchip blobs it does not look at the boot source, and on a DRAM init failure `px30-board-tpl.c` prints "sdram_init failed" and still returns `BROM_BOOT_NEXTSTAGE`. The mainline SPL calls `hang()` when no boot device yields an image (`common/spl/spl.c`).
+- **Vendor U-Boot** (panel 2 build of 2024-12-09): the rockusb reset handler writes `0xEF08A53C` when the saved reset subcode is 3 and `BOOT_NORMAL` (`0x5242C300`) otherwise, then calls PSCI `SYSTEM_RESET`; this is `rkdeveloptool rd 3`. The `rbrom` command (UART console) does the same.
 - **Vendor miniloader:** when loading U-Boot or trust fails it writes `BOOT_NORMAL`, then `0xEF08A53C`, and resets, which should end in MaskROM (from the disassembly; the exact failure conditions are not verified). It also knows `uboot_a/_b` and `trust_a/_b` partition names.
-- **The register** survives a warm reset (PSCI through the CRU, watchdog) but not a power cycle or a restart through the RK809 (test log 2026-11-25). Our kernels restart through the RK809 (`system-power-controller`), so a plain `reboot` from Linux clears it.
+- **The register** survives a warm reset but not a power cycle or a restart through the RK809 (test log 2026-11-25, reboot-mode test with `sysrq b`; that the vendor U-Boot's PSCI reset preserves it as well is inferred from that test). Our kernels restart through the RK809 (`system-power-controller`), so a plain `reboot` from Linux clears it.
 - **ID block header (PX30, `RK_HEADER_V1`):** magic, RC4 flag, offsets and sizes, no hash of the code. The BootROM cannot detect damaged code behind a valid header.
 - Panel 1 runs a different vendor U-Boot build (2026-10-10, "same features"); these offsets were checked on panel 2 only.
 
@@ -101,22 +103,32 @@ All BL31 variants can be tried in a RAM boot (step 4) without a write.
 | mainline TPL/SPL: BOOT held at power-on (to be added, see below) | our TPL or SPL intact | nothing |
 | BootROM: no valid ID block on the eMMC | nothing (the panel has no SD card or SPI flash in front of the eMMC) | — |
 
-Way out of MaskROM: a power cycle (the register is lost, normal vendor boot), or `rkdeveloptool db <loader>` and `rd`. Until the power cycle every warm reset returns to MaskROM, because the vendor DDR blob does not clear the register.
+Way out of MaskROM: a power cycle (the register is lost, normal vendor boot), or `rkdeveloptool db <loader>` and `rd`. On the desk the panel is powered from the same micro-USB cable, so a power cycle means unplugging it for at least 10 s. Until then every warm reset returns to MaskROM, because the vendor DDR blob does not clear the register.
+
+Consequence for RAM boots: after `rd 3` the register still holds the flag. A mainline TPL sent as 471 would clear it and return to download mode without initialising the DRAM, and the 472 stage would then run into dead DRAM. Either the RAM boot uses the rkbin DDR blob as 471 (it ignores the flag over USB), or our TPL gets the same boot source exemption.
 
 ### Design rules for our own bootloader
 
-1. **The escape comes first.** Mainline TPL already checks the register. If we use the open TPL, it also reads the BOOT key (SARADC channel 2, a few register accesses, before DRAM init) and returns to the BootROM in download mode. With the rkbin DDR blob as TPL the register check is in the blob and the key check goes to the start of the SPL, before any eMMC access. Whether the SPL can return to the BootROM directly is not known; writing the register and resetting works in any case, because the next TPL run sees it.
-2. **U-Boot proper:** BOOT key (board `rockchip_dnl_key_pressed()` on channel 2) → MaskROM or rockusb, `rd 3` → MaskROM, rockusb and fastboot for development, ACM console over USB.
-3. **Linux:** a `wallview-boot maskrom` that writes the register and resets without the PMIC, for a panel on the desk.
-4. **Test the exact binaries first.** The TPL and SPL that get written are byte for byte the ones that were booted from RAM.
-5. **Keep the vendor chain behind it during the transition.** Leave `uboot`, `trust` and ID block copies 2–5 untouched and put `u-boot.itb` outside the vendor chain (the empty 4.25 MiB gap at sectors 7680–16383, or the `smatek` partition, 16 MiB, empty on both units). If the BootROM falls back to copy 2 when the header at sector 64 is invalid (to be verified), a broken first copy boots the complete vendor chain and today's WallView.
-6. **Transactional first-stage write:** zero the header sector 64, write the body, write the header last. At every moment the BootROM finds either the complete new first stage or an invalid header (fallback to copy 2, or MaskROM).
+1. **The escape comes first.** The first stage checks the register, except when loaded over USB, as the Rockchip blobs do (mainline TPL needs that exemption added). If we use the open TPL, it also reads the BOOT key (SARADC channel 2, a few register accesses, before DRAM init) and returns to the BootROM in download mode; this key check is skipped over USB as well, so that a held key or a low ADC line cannot break a RAM boot. With the rkbin DDR blob as TPL the register check is in the blob and the key check goes to the start of the SPL, before any eMMC access. Whether the SPL can return to the BootROM directly is not known; writing the register and resetting works in any case, because the next first-stage run sees it.
+2. **Failures escape instead of hanging.** TPL returns `BROM_BOOT_ENTER_DNL` when DRAM init fails; SPL retries the load once, then writes `BOOT_BROM_DOWNLOAD` and resets when it cannot load or verify `u-boot.itb`, instead of `hang()`. Both are tested in the RAM boot with a deliberately corrupt FIT. In the wall this means a panel that sits silently in MaskROM after a persistent eMMC read error until its power is cut, which retries; better than a hang, and reachable over USB.
+3. **U-Boot proper:** BOOT key → MaskROM or rockusb (mainline `rockchip_dnl_mode_check()` already sets the flag and resets; only the SARADC channel needs the board override), `rd 3` → MaskROM (small rockusb change), rockusb and fastboot for development, ACM console over USB.
+4. **Linux:** a `wallview-boot maskrom` that writes the register and resets without the PMIC, for a panel on the desk.
+5. **Test the exact binaries first.** The TPL and SPL that get written are byte for byte the ones that were booted from RAM in step 5 and used for the eMMC path in step 7 (the BootROM dump of step 4 uses a separate SPL build and is not installed). The BootROM loading them from the eMMC (`rksd` header) is still exercised for the first time at the install.
+6. **Write only `idbloader.img`, never `u-boot-rockchip.bin`.** The latter spans from sector 64 to the FIT; written at sector 64 it destroys ID block copies 2–5 and the per-device vendor storage at 7168–7679. `idbloader.img` must end before sector 1088 (at most 1024 sectors), and sectors 1088–16383 are compared after the write with the baseline taken in step 2 (see below).
+7. **Keep the vendor chain behind it during the transition.** Leave `uboot`, `trust` and ID block copies 2–5 untouched and put `u-boot.itb` outside the vendor chain (the empty 4.25 MiB gap at sectors 7680–16383, or the `smatek` partition, 16 MiB, empty on both units), with `SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR` changed accordingly (the default 0x4000 points at the vendor `LOADER` image). If the BootROM falls back to copy 2 when the header at sector 64 is invalid (to be verified), a broken first copy boots the complete vendor chain and today's WallView.
+8. **Transactional first-stage write:** zero the header sector 64, write the body, write the header last. At every moment the BootROM finds either the complete new first stage or an invalid header (fallback to copy 2, or MaskROM).
 
-Remaining hole: a TPL or SPL that passes the BootROM's checks but hangs before its escape check. Rule 4 makes it unlikely; if it happens, only the eMMC clock under the shield remains.
+Remaining holes:
+- A TPL or SPL that passes the BootROM's checks but hangs before its escape check. Rules 1, 2 and 5 make it unlikely; if it happens, only the eMMC clock under the shield remains.
+- With a mainline TPL in copy 1 and the vendor blob in copies 2–5: if the BootROM tried the next copy after a non-zero return, the mainline TPL would already have cleared the flag and copy 2 would boot the vendor chain instead of MaskROM. Not a brick, but "BOOT at power-on → MaskROM" would then not hold; the BootROM dump or a test right after the install settles it.
 
 ### Invalid or damaged ID block
 
-Rockchip tools write five ID block copies 512 KiB apart because the BootROM tries them in turn; when no valid copy is found on any medium it enters MaskROM (the eMMC test point trick relies on that). An invalid header therefore costs nothing as long as copy 2 or MaskROM is reachable; a valid header with broken code hangs. The fallback order is standard Rockchip behaviour but has not been observed on this panel; step 7 tests it.
+Rockchip tools write five ID block copies 512 KiB apart (on this panel they are identical), because the BootROM is expected to try them in turn; when no valid copy is found on any medium it should enter MaskROM (the eMMC test point trick relies on that). If so, an invalid header costs nothing as long as copy 2 or MaskROM is reachable, while a valid header with broken code hangs. None of this has been observed on the PX30. A third outcome, neither fallback nor MaskROM, would be a dead panel; therefore the BootROM is dumped and read first (step 4) and the fallback is tested (step 8) only if the dump predicts it.
+
+The BootROM dump: reading it from Linux (non-secure) may raise an external abort and reset the panel, so it is done in the RAM boot instead, with a separate SPL build: the SPL runs at EL3 before BL31, copies the ROM into DRAM (above 0x200000, outside the FIT load addresses and below U-Boot's relocation target at the top of RAM), and U-Boot proper hands it over through fastboot. If the EL3 read faults, the RAM boot just dies; unplug. The ROM address and size come from the PX30 TRM (to be confirmed before the build).
+
+Baseline for every later compare: the old backups predate months of vendor boots, and sectors 7168–7679 (vendor storage with the vendor reboot counter) legitimately change at every vendor boot. Step 2 therefore reads sectors 0–16383 afresh and records how they differ from the backup (expected: vendor storage only). Later compares go against that baseline, leave out the `u-boot.itb` area once step 7 has written it, and check vendor storage against a read taken in the same session.
 
 ### UART
 
@@ -129,13 +141,15 @@ Rockchip tools write five ID block copies 512 KiB apart because the BootROM trie
 
 | Variant | Tests | Written | Risk | Way back |
 |---|---|---|---|---|
-| **A. `kexec` into U-Boot proper** from a running WallView (U-Boot built with `LINUX_KERNEL_IMAGE_HEADER` and `POSITION_INDEPENDENT`; a local one-line Kconfig select, Rockchip does not offer it) | U-Boot proper drivers (eMMC, USB gadget, ADC key, regulators, watchdog), boot script, booting a slot kernel directly; runs on the vendor BL31 | nothing | low; the running watchdog (about 21 s) resets the panel if U-Boot does not serve it | watchdog reset or power cycle; panel lock |
-| **B. MaskROM RAM boot** of the whole chain: `usb471` + `usb472` packed with `boot_merger` (`CODE471`, `CODE472`, `RC4_OFF`), `rkdeveloptool db` | DRAM init, SPL, BL31 (rkbin or upstream), U-Boot proper, kernel with our DT, DRAM rate, `vdd_logic` | nothing (U-Boot with `ENV_IS_NOWHERE`, no counter writes) | low | power cycle |
+| **A. `kexec` into U-Boot proper** from a running WallView (U-Boot built with `LINUX_KERNEL_IMAGE_HEADER` and `POSITION_INDEPENDENT`; a local one-line Kconfig select, Rockchip does not offer it) | the boot script and booting a slot kernel directly; runs on the vendor BL31. Linux gates clocks and power domains before `kexec` and U-Boot has no PX30 power domain driver, so a failing driver here may be an artefact: this variant validates nothing on its own | nothing | low; the running watchdog (about 21 s) resets the panel if U-Boot does not serve it | watchdog reset or power cycle; panel lock |
+| **B. MaskROM RAM boot** of the whole chain: `usb471` (rkbin DDR blob first, see section 3) + `usb472` packed with `boot_merger` (`CODE471`, `CODE472`, `RC4_OFF`), `rkdeveloptool db` | DRAM init, SPL, BL31 (rkbin or upstream), U-Boot proper, kernel with our DT, DRAM rate, `vdd_log`, escapes, BootROM dump | nothing in the bootloader area: U-Boot built without `MMC_WRITE`, with `ENV_IS_NOWHERE`, no bootcount and no `ab_select`; the booted WallView writes its `misc` counters and logs as usual | low; RK809 rails set wrongly in U-Boot would persist until power-off, so the U-Boot DT regulators are checked against the [phase 0 table](phase0-findings.md#rk809-regulators-vs-mainline-px30-evbdts) first (LDO7 3.3 V, LDO9 3.0 V, `vdd_log` from 1.1 V) | power cycle |
 | **C. SPL eMMC path:** as B, but `usb472` holds the SPL only and the SPL loads `u-boot.itb` from the eMMC | the SPL's eMMC read (FIFO mode) of BL31 and U-Boot | `u-boot.itb` into the empty gap or `smatek`, which the vendor chain never reads | low | zero the area |
 | D. vendor U-Boot chainload: Android boot image with U-Boot proper as kernel | as A | `recovery` (replaces the loader) or `boot` | medium, autoboot breaks | restore the partition |
 | E. UART: `loady` + `go` in the vendor U-Boot | as A | nothing | low | power cycle |
 
-A runs on the assembled panel in the wall (result: the slot kernel comes back on Wi-Fi). B and C need the panel on the desk with USB to the Mac. Without UART a RAM boot is observed through the USB device U-Boot presents (rockusb, fastboot, ACM console), the backlight and the kernel coming up on Wi-Fi. D brings nothing over A and is not recommended.
+A runs on the assembled panel in the wall (result: the slot kernel comes back on Wi-Fi). B and C need the panel on the desk with USB to the Mac. Without UART a RAM boot is observed through the USB device U-Boot presents (rockusb, fastboot, ACM console), the backlight and the kernel coming up on Wi-Fi. D brings nothing over A and is not recommended. The PX30 MaskROM image plumbing exists in U-Boot (`ROCKCHIP_MASKROM_IMAGE`, `SPL_RAM_DEVICE`), but whether the BootROM accepts a 472 stage of about 1 MB has not been tried on a PX30.
+
+**Alternative end state, the miniloader packaging:** keep the vendor ID block (DDR blob 1.10 and miniloader) and `trust` (BL31 v1.3, OP-TEE), and replace only `uboot` with mainline U-Boot proper in the Rockchip `LOADER` format (rkbin `loaderimage`, an x86 tool run under qemu like `boot_merger`). DRAM switching stays exactly as today and the ID block is not touched; the miniloader probably enters MaskROM when `uboot` is invalid (section 3). But nothing before U-Boot proper reads the BOOT key, so a U-Boot proper that hangs has no escape; only variant A previews it, on a different entry state; and the chain stays on closed firmware from 2018. It is the fallback if rkbin BL31 v1.37 cannot drive patch `0005` and 666 MHz is a must.
 
 ## 5. Boot logo
 
@@ -163,7 +177,7 @@ U-Boot needs three new pieces for the ST7701S over MIPI-DSI: PX30 support in `rk
 
 | Work | Estimate |
 |---|---|
-| MaskROM checks (steps 1–2) | about an hour of Jakub's time with the panel on the desk |
+| MaskROM checks and write drill (steps 1–3) | about an hour of Jakub's time with the panel on the desk |
 | Board port: DTS and `-u-boot.dtsi`, defconfig, board file (BOOT key, escape, slot selection), builds | 2–4 days; the build VM needs about 1.5–2 GB free (715 MB now) |
 | RAM boot bring-up | 2–5 days without UART, 1–2 with |
 | DRAM rate with the rkbin BL31, patch `0005` adapted if needed | 1–3 days |
@@ -171,7 +185,7 @@ U-Boot needs three new pieces for the ST7701S over MIPI-DSI: PX30 support in `rk
 | Soak before the installer uses it | 2 weeks or more |
 | U-Boot logo (optional) | 1–2 weeks |
 
-**Benefit:** reboot to SSH from about 34 s to an estimated 18–20 s (TPL, SPL and U-Boot take a few seconds instead of about 19 s for vendor U-Boot plus loader); no loader, `kexec` or vendor DT (no repeat of the issue #31 class, no `/memory` copying, U-Boot works on our DT); TSADC and watchdog first global reset from upstream TF-A; `vdd_logic`, BOOT key and USB defined by our DT; a real MaskROM escape; fastboot, UMS and a USB console for development; the standard path for upstream and distributions.
+**Benefit:** reboot to SSH from about 34 s to an estimated 18–20 s (unverified: it assumes TPL, SPL and U-Boot take a few seconds instead of about 19 s for vendor U-Boot plus loader, whose split was never measured; the RAM boot gives the first real numbers); no loader, `kexec` or vendor DT (no repeat of the issue #31 class, no `/memory` copying, U-Boot works on our DT); TSADC and watchdog first global reset from upstream TF-A; `vdd_log`, BOOT key and USB defined by our DT; a real MaskROM escape; fastboot, UMS and a USB console for development; the standard path for upstream and distributions.
 
 **Costs:** a closed BL31 if 666 MHz is kept, a one-time bootloader write per panel, U-Boot maintenance.
 
@@ -181,28 +195,29 @@ U-Boot needs three new pieces for the ST7701S over MIPI-DSI: PX30 support in `rk
 
 ## 8. Plan
 
-Every step that touches the panel runs under the panel lock with `Start`/`Done` in issue #7. Steps that write the eMMC need Jakub's approval and an independent review before they run.
+Every step that touches the panel runs under the panel lock with `Start`/`Done` in issue #7. Steps that write the eMMC need Jakub's explicit approval and an independent review before they run; the install (step 10) names the exact sectors written and the saved copies in that approval.
 
 | Step | What | Writes | Risk | Way back |
 |---|---|---|---|---|
-| 0 | Build: board config, `rockchip-ramboot.config` images, `boot_merger` package, upstream TF-A and rkbin BL31 variants (VM, needs disk space) | nothing on the panel | none | — |
-| 1 | Panel on the desk: BOOT + PC → Loader mode → `rkdeveloptool rd 3` → `rkdeveloptool ld` shows MaskROM | nothing | low: the panel stays in MaskROM until a power cycle | power cycle |
-| 2 | In MaskROM: `rkdeveloptool db px30_loader_v2.12.135.bin` (already built), Loader mode through the rkbin usbplug, `rfi`, read sectors 0–16383 and compare with the backup | nothing | low | power cycle |
-| 3 | MaskROM RAM boot of mainline (variant B): TPL or rkbin DDR blob, SPL, BL31, U-Boot proper, then the slot kernel with our DT | nothing | low | power cycle |
-| 4 | In the RAM boot: DRAM rate with rkbin BL31 v1.37, `vdd_logic`, BOOT key escape in TPL/SPL and U-Boot, `rd 3`; decide the BL31 | nothing | low | power cycle |
-| 5 | Optional, on the assembled panel: `kexec` into U-Boot proper (variant A) for driver and boot script work | nothing | low | watchdog reset |
-| 6 | SPL eMMC path (variant C) | `u-boot.itb` into the empty gap or `smatek` | low | zero the area |
-| 7 | Recovery drill and BootROM fallback: write and read back a test pattern from usbplug Loader mode (outside the boot chain); then zero only the header sector 64 (saved first) and power up: expected boot through ID block copy 2 (vendor chain, WallView) or MaskROM; restore sector 64 | sector 64 (one sector), restored | medium; recoverable only if steps 1–2 worked | MaskROM → `db` → write sector 64 back |
-| 8 | UART adapter: find the pads, log a vendor boot, try panel 1 (in parallel, whenever the adapter arrives) | panel 1: `misc`, `recovery` only if the prompt is reached | low | — |
-| 9 | Install, on panel 1 first if it was rescued: transactional first-stage write at sector 64 (TPL and SPL from steps 3–4), `u-boot.itb` at the location tested in step 6; vendor `uboot`, `trust` and ID block copies 2–5 kept; slots, loader and `misc` unchanged | ID block copy 1, `u-boot.itb` area | high, mitigated by steps 1–7 | BOOT at power-on → MaskROM → write the saved sectors back; or zero the header at 64 → the vendor chain boots from copy 2 |
-| 10 | Soak; then, with the OTA thread, retire the loader, free `recovery`, decide the slot format and the counter location | — | — | — |
+| 0 | Build: board config with our DT, `rockchip-ramboot.config` images, `boot_merger` package, rkbin and upstream BL31 variants, failure-path and BootROM-dump builds (VM, needs disk space) | nothing on the panel | none | — |
+| 1 | Panel on the desk: BOOT + PC → Loader mode → `rkdeveloptool rd 3` → `rkdeveloptool ld` shows MaskROM | nothing | low: the panel stays in MaskROM until the USB cable is unplugged | unplug for at least 10 s |
+| 2 | In MaskROM: `rkdeveloptool db px30_loader_v2.12.135.bin` (already built), Loader mode through the rkbin usbplug, `rfi`, read sectors 0–16383 as the baseline and compare it with the backup (expected difference: vendor storage only) | nothing | low | unplug |
+| 3 | Write drill from usbplug Loader mode: write a test pattern into the empty gap (sectors 7680–16383), read it back, zero it again | the empty gap, restored | low | zero the area |
+| 4 | MaskROM RAM boot of mainline (variant B), rkbin DDR blob as 471: SPL, BL31, U-Boot proper, then the slot kernel with our DT; BootROM dump from the SPL | nothing in the bootloader area | low | unplug |
+| 5 | In the RAM boot: DRAM rate with rkbin BL31 v1.37, `vdd_log`, rails, BOOT key escapes, `rd 3`, the failure paths (corrupt FIT, SPL load failure, TPL DRAM failure where it can be forced), boot timings; then the open TPL with the USB exemption, including the DRAM rate with the open TPL and rkbin BL31 (section 2: that pair may not work); decide TPL and BL31 | nothing in the bootloader area | low | unplug |
+| 6 | Optional, on the assembled panel: `kexec` into U-Boot proper (variant A) for boot script work only | nothing | low | watchdog reset |
+| 7 | SPL eMMC path (variant C) | `u-boot.itb` into the empty gap or `smatek` | low | zero the area |
+| 8 | BootROM fallback, only if the dump predicts the outcome and an independent review has checked that prediction: save sector 64, zero it, read back sectors 0–16383 (against the baseline only sector 64 may differ, apart from the `u-boot.itb` area and vendor storage) before power is removed, then power up. Expected: boot through ID block copy 2 (vendor chain, WallView) or MaskROM; the third outcome, neither, is a dead panel. Without a dump that predicts it this step is dropped and rule 7 is a bonus, not a safety net | sector 64, restored | medium with the dump, not acceptable without | MaskROM → `db` usbplug → write sector 64 back; from the vendor chain: BOOT + PC → `rd 3` → `db` → `wl` |
+| 9 | UART adapter: find the pads, log a vendor boot (how the 19 s split), try panel 1; before step 10 if at all possible | panel 1: `misc`, `recovery` only if the prompt is reached | low | — |
+| 10 | Install, on panel 1 first if it was rescued: transactional write of `idbloader.img` only (TPL and SPL from steps 4–5, at most 1024 sectors) at sector 64, `u-boot.itb` at the location tested in step 7; vendor `uboot`, `trust`, ID block copies 2–5 and vendor storage kept and compared with the baseline afterwards; slots, loader and `misc` unchanged. First time the BootROM loads our TPL and SPL from the eMMC | ID block copy 1, `u-boot.itb` area | high, mitigated by steps 1–8 | BOOT at power-on → MaskROM → `db` usbplug → write the saved sectors back; or, the same way, zero the header at 64 → the vendor chain boots from copy 2 (if step 8 showed the fallback) |
+| 11 | Right after the install: check that BOOT at power-on and `rd 3` give MaskROM (section 3, remaining holes); soak; then, with the OTA thread, retire the loader, free `recovery`, decide the slot format and the counter location | — | — | — |
 
-What U-Boot must do to replace the loader (step 9): increment `WALLVIEW-TRIES` in `misc` sector 2046 with the same rules (primary for counter 1–2, golden from 3), load kernel, ramdisk and our DT from the chosen slot, pass `wallview.slot=<slot>` and the slot's command line, set `vdd_logic`, never write its environment, and keep the BOOT key escape. Until slots carry the DT in a form U-Boot can read, U-Boot passes its own copy of our DT.
+What U-Boot must do to replace the loader (step 10): increment `WALLVIEW-TRIES` in `misc` sector 2046 with the same rules (primary for counter 1–2, golden from 3), load kernel, ramdisk and our DT from the chosen slot, pass `wallview.slot=<slot>` and the slot's command line, set `vdd_log`, never write its environment, and keep the BOOT key escape. Until slots carry the DT in a form U-Boot can read, U-Boot passes its own copy of our DT.
 
 ## Open questions
 
-- Does the BootROM fall back to ID block copy 2 on an invalid header at sector 64 (step 7)?
-- Is rkbin BL31 v1.37 compatible with patch `0005` and with the mainline SPL hand-over (steps 3–4)?
+- What does the PX30 BootROM do on a non-zero return of the first stage, on an invalid header at sector 64, and how large a 472 stage does it accept (BootROM dump, step 4; fallback test, step 8)?
+- Is rkbin BL31 v1.37 compatible with patch `0005` and with the mainline SPL hand-over (steps 4–5)?
 - Does the SPL return to the BootROM in download mode directly, or only through the register and a reset?
 - Where exactly does the vendor U-Boot hang on panel 1 (UART)?
 - Does the open TPL (`sdram_px30.c`, DDR3 333 MHz) train this panel's DRAM as reliably as the rkbin blob?
