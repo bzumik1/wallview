@@ -351,39 +351,91 @@ writes the pad setting `0x40000028 = (old & 0x0f) | (0xe0 / 0x10 / 0x30 for cfg[
 
 ### 8.2 The flash handler `0x0d58` (interrupt driven)
 
-State: base pointer `0x20000aec`, index `0x20000a28`, byte count `0x20000a25`; sentinel index `0xffff` **[C]**.
+`i2c_slave` `0x0d58` runs inside IRQ4 (`irq4_i2c` `0x014a`, priority `0x40`, section 6), once per event the
+peripheral signals, and returns after a single write to the command register `0x40002004`. It keeps three variables
+in the ROM's RAM block: the window base `i2c_base` `0x20000aec` (32 bit, a byte pointer), the index
+`i2c_index` `0x20000a28` (32 bit, `0xffff` = sentinel: reads return `0xA5`, writes are dropped) and the byte count
+`i2c_byte_count` `0x20000a25` (8 bit, bytes received since the last address match). Every statement in the table is
+**[C]** from the instructions and is checked event by event against a Python transcription by
+`tools/touchfw/re/emu/check_i2c.py` (below); what the peripheral does between two events is not visible in the code
+(end of this section).
 
-| Event | Action |
-|---|---|
-| address match (9) | count = 0; for a write: answer `0x10`; for a read: send the next byte at once |
-| byte received (1), count 0 | base = `0x20000010`, index = the byte (register high byte) |
-| byte received, count 1 | register = `index << 8 \| byte`, then decode (below) |
-| byte received, count >= 2 | if index != sentinel: `[base + index] = byte`, index += 1, index >= `0x51` → sentinel |
-| byte requested (5) | sentinel → send `0xA5`; else send `[base + index]`, index += 1, index >= `0x51` → sentinel |
-| other | write 0 to `+4` |
+**Entry, every event** (`0x0d58-0x0d88`): read `0x40002004` as 16 bit (`0x0d5c`) and keep `status & 0xcf`
+(`0x0d5e-0x0d60`, so bits 4 and 5 are ignored); read `i2c_base` (`0x0d78`) and `i2c_index` (`0x0d7a`); branch on
+the masked status: 1 → `0x0db6`, 5 → `0x0d98`, 9 → `0x0d8a`, anything else → `0x0e6a` → `0x0e90`.
 
-Decode at count 1, in this order **[C]**: `0xD100-0xD120` → ROM `0x8a28(reg & 0xff)`, then for `0xD10E` also
-`0xb4b4(1)`, tick = 24, `0x2000006c` = 1 (`0x0de8-0x0df8`; no AIRCR write, the only `SYSRESETREQ` writers are
-HardFault `0x042c` and `D102` `0x8a74`; index stays the high byte `0xD1`). The effect **[C, measured 2026-12-01, PR #45]** is a reset
-1.3-2.5 ms after the command, through the watchdog (7), before the frame loop ever reaches its halt; `0xD040` → index `0x40` and refresh the
-counter block; `0xD1F0-0xD213` → base `0x1de0`, index `reg - 0xD1F0`; `0xD220-0xD240` → base `0x1dc0`, index
-`reg - 0xD220`; `0xD000-0xD050` → index `reg - 0xD000` (base `0x20000010`); anything else → sentinel.
+| Event (masked status) | Accesses in program order (instruction) | Value written to `0x40002004` | Notes |
+|---|---|---|---|
+| 9, address match, master writes (data bit 0 = 0) | W8 `i2c_byte_count` = 0 (`0x0d8a`); R16 `0x40002006` = the address byte (`0x0d8c`), only bit 0 is tested (`0x0d8e`) | `0x10` (`0x0d94`) | index and base are not touched |
+| 9, address match, master reads (data bit 0 = 1) | W8 `i2c_byte_count` = 0; R16 `0x40002006`; then the "byte requested" row below in the same interrupt (`0x0d90` → `0x0d98`) | `0x14` | the first byte goes out from the index left by the previous transaction; the count stays 0 |
+| 5, byte requested, index = `0xffff` | W16 `0x40002006` = `0x00a5` (`0x0d9e`) | `0x14` (`0x0db2`) | filler; index unchanged |
+| 5, byte requested, index < `0xffff` | R8 `[i2c_base + index]` (`0x0da2`); W16 `0x40002006` = that byte (`0x0da4`); W32 `i2c_index` = index + 1 (`0x0da8`); if index + 1 >= `0x51` (unsigned, `0x0daa`): W32 `i2c_index` = `0xffff` (`0x0dae`) | `0x14` | auto-increment; the cap `0x51` is the same for every base, so at most `0x51 - index` real bytes, then `0xA5`; the count is not changed |
+| 1, byte received, count >= 2 (data) | R8 `i2c_byte_count` (`0x0db6`); if index = `0xffff`: nothing (`0x0e70-0x0e72`), **the data register is not read**; else R16 `0x40002006` (`0x0e74`), W8 `[i2c_base + index]` = its low byte (`0x0e76`), R32 `i2c_index` (`0x0e78`), W32 `i2c_index` = +1 (`0x0e7c`), if >= `0x51`: W32 = `0xffff` (`0x0e82`); then the common tail | `0x10` | the host acknowledge `D0 00 AB` is this row with index 0: `0x20000010` = `0xAB`; no window is write-protected (G-I2C-6) |
+| 1, byte received, count 0 (register high byte) | R8 count; W32 `i2c_base` = `0x20000010` (`0x0dc2`); R16 `0x40002006` (`0x0dc4`); W32 `i2c_index` = the byte (`0x0dc6`); common tail | `0x10` | every write transaction starts back on the report buffer |
+| 1, byte received, count 1 (register low byte) | R8 count; R16 `0x40002006` (`0x0dca`); `reg = (uint16_t)((index << 8) + byte)` (`0x0dcc-0x0dd0`); decode, in this order: | `0x10` after the decode | |
+| decode `0xD100-0xD120` (`reg - 0xd100 <= 0x20`, `0x0dd2-0x0dda`) | `bl 0x8a28` with r0 = `reg & 0xff` (`0x0dde`); for `0xD10E` only (`0x0de2-0x0de6`): `bl 0xdfd8` → `timer_load(1)` (`0x0dea`), W8 `tick` `0x20000aa0` = 24 (`0x0df2`), W8 `halt_flag` `0x2000006c` = 1 (`0x0df8`); common tail | `0x10`, written only after the ROM call returns | index stays `0xd1`, base `0x20000010`: one data byte after the command is stored at `0x200000e1` and a read after it returns that stack byte, then `0xA5`. `D102` writes `SYSRESETREQ` inside `0x8a28` (`0x8a74`) and never returns, so its `0x10` is never written (G-I2C-9) |
+| decode `0xD040` (`0x0dfc-0x0e02`) | W32 `i2c_index` = `0x40` (`0x0e06`); R32 `frame_counter` `0x2000000c` (`0x0e0a`); W8 `0x20000050-0x20000053` = its bytes, most significant first (`0x0e12-0x0e1c`); R8 the four bytes back (`0x0e1e-0x0e26`); W8 `0x20000054` = `(b0 + b1 + b2 + b3 + 0xa5) >> 8` (`0x0e30`), W8 `0x20000055` = the low byte (`0x0e32`); common tail | `0x10` | the snapshot is taken when the address is written, not when it is read; a read that reaches `0xD040` from a lower start address gets the old block |
+| decode `0xD1F0-0xD213` (`reg - 0xd1f0 <= 0x23`, `0x0e36-0x0e3c`) | W32 `i2c_index` = `reg - 0xd1f0` (`0x0e3e`); W32 `i2c_base` = `0x1de0` (`0x0e44`); common tail | `0x10` | the same cap: a read can run to flash `0x1e30` |
+| decode `0xD220-0xD240` (`0x0e48-0x0e50`) | W32 `i2c_index` = `reg - 0xd220` (`0x0e52`); W32 `i2c_base` = `0x1dc0` (`0x0e58`); common tail | `0x10` | |
+| decode `0xD000-0xD050` (`0x0e5c-0x0e64`) | W32 `i2c_index` = `reg - 0xd000` (`0x0e66`); common tail | `0x10` | `0xD040` itself was taken above |
+| decode, anything else (`0x0e6c`) | W32 `i2c_index` = `0xffff`; common tail | `0x10` | out of window: reads `0xA5`, data dropped (application-mode `A0 01 AA` is acknowledged and `0xA003` reads `0xA5`, measured 2026-12-01, `touch-readonly-probes.md` 6.2) |
+| common tail of every "byte received" row (`0x0e84-0x0e8e`) | R8 `i2c_byte_count`, W8 count + 1 (8 bit, wraps after 255) | `0x10` (`0x0e8c`) | every received byte, stored, dropped or decoded, is answered with `0x10` |
+| any other status (`0x0e90`) | none | `0` | stop, NACK or error conditions are not told apart (G-I2C-9) |
 
-Consequences **[C]**:
+**IRQ4 wrapper** `0x014a` (before all of the above): if bit 6 of `flags` `0x20000ab0` is set (polled mode of the
+dump and stream routines, section 9.2), set bit 7 (`0x015c`), clear bit 7 of `0x40002002` (`0x0164`, interrupt
+off) and return without touching `0x40002004`; the polled ROM routine then reads the event itself **[C]**.
 
+Consequences **[C]** (all exercised by `check_i2c.py`):
+
+- A register address is two bytes; the low byte completes the decode, and the third and later bytes are data.
+  A host that writes only one address byte leaves `i2c_index` = that byte and `i2c_base` = `0x20000010`: a read
+  that follows returns `[0x20000010 + byte]` (RAM up to `0x2000010f`, for example the stack) and then `0xA5`.
+- A read that starts without a new register write continues where the last one stopped; the address-match event
+  resets only the byte count, never the index or the base. Write-then-read with a repeated start and with a STOP
+  in between behave the same.
+- The count is 8 bit: in a write of more than 255 data bytes the 257th byte of the transaction is taken as a new
+  register high byte (count wrapped to 0), the next as the low byte, and the decode runs again. No host sends that.
 - The cap `0x51` applies to the index whatever the base, so a long read from `0xD1F0` continues past the image end
-  to `0x1e30`, and `0xD210-0xD213` read flash `0x1e00-0x1e03` (G-MEM-3).
-- A read that starts without a new register write continues where the last one stopped.
-- Data bytes after `0xD1xx` go to `0x20000010 + 0xd1` = `0x200000e1` (inside the stack) for one byte, then are
-  dropped; after `0xD1F0`/`0xD220` they are stored to flash addresses, with unknown effect (G-I2C-6). Hosts must
-  send `0xD1xx` commands as exactly two bytes.
+  to `0x1e30`, and `0xD210-0xD213` read flash `0x1e00-0x1e03` (measured: `fc 09 00 20`, G-MEM-3).
+- Data bytes after `0xD1xx` go to `0x200000e1` (inside the stack) for one byte, then are dropped; after
+  `0xD1F0`/`0xD220` they are stored to flash addresses, with unknown effect (G-I2C-6). Hosts must send `0xD1xx`
+  commands as exactly two bytes.
 - The trailer windows work in every mode; `D101` is not needed to read them.
 - All of `0xD000-0xD050` is writable, including the status bytes `0xD040-0xD04C`.
+- `D10E` contains no reset write (the only `SYSRESETREQ` writers are HardFault `0x042c` and `D102` `0x8a74`): the
+  1-unit timer period with the tick count at 24 stops the watchdog feed, and the chip resets 1.3-2.5 ms after the
+  command, before the frame loop reaches its halt on `halt_flag` (section 7; `touch-readonly-probes.md` 6.8-6.9)
+  **[C]** code, **[C]** measured 2026-12-01.
+- The `0xD1xx` dispatcher, and for `D10E` the timer reload, run inside the interrupt before the low address byte
+  is answered with `0x10`. The 2-byte writes `D1 05`, `D1 06`, `D1 09`, `D1 0A` and `D1 0E` were acknowledged by the
+  chip on the panel (`touch-readonly-probes.md` 6.7-6.10) **[C]** measured.
 - The handler and the report builder share the base pointer `0x20000aec`. `publish` stores `0x20000010` at
   `0x065e`, and `report_build` `0x894c` reads it back at `0x899a`, with interrupts enabled in between; a host
   transaction that addresses `0xD1F0` or `0xD220` in that window moves the base to flash (`0x0e44`, `0x0e58`), and
-  `0x894c` then writes the report to flash addresses (effect G-I2C-6). In the other direction, `publish` resets the base under a host that is reading a
-  trailer window, which then reads RAM. The vendor hosts read the report only after INT, so neither has been seen.
+  `0x894c` then writes the report to flash addresses (effect G-I2C-6). In the other direction, `publish` resets the
+  base under a host that is reading a trailer window, which then reads RAM. The vendor hosts read the report only
+  after INT, so neither has been seen.
+
+**Left to the peripheral** **[U]** (G-I2C-9): whether the bus is held (clock stretching) from the event until the
+write to `0x40002004`, and whether that write is what acknowledges a received byte or releases a transmitted one;
+what `0x10`, `0x14`, `0x04` (polled transmit, `0x8534`) and `0` mean bit by bit; which status values a STOP, a
+master NACK after the last read byte, a repeated start or an overrun produce (the handler gives all of them, and
+any status other than 1, 5 and 9 after masking, the same `0` answer); whether the data register is double-buffered
+(a dropped data byte is never read from `0x40002006`); and what the master sees when `D102` resets the chip before
+the second address byte is answered. The vendor code and every host in use work with the sequence above, so a
+route-A handler that reproduces it exactly needs none of these answers **[I]**.
+
+**Emulation check** **[C]**: `tools/touchfw/re/emu/check_i2c.py` runs `irq4_i2c` `0x014a` with `0x0d58` in unicorn
+on the vendor image, with a model of the peripheral (reads of `0x40002004`/`0x40002006` return the scripted event,
+every access is logged), and drives random but valid bus sequences: register writes with 0 to about 300 data bytes,
+write-then-read, reads past the cap, out-of-window and window-edge addresses, `0xD040` snapshots, `D0 00 AB`
+acknowledges, `0xD1xx` commands, other status codes, status values with bits 4-5 set, and the polled-mode branch.
+After every event it compares the ordered log of peripheral reads and writes (every byte returned to the host is a
+write to `0x40002006`), the calls into the ROM, all of RAM `0x20000000-0x20000dff` and flash `0x1d00-0x1e3f` with the
+Python transcription of the C in 14.5. With `--rom-dispatch` it runs the real ROM `0x8a28` and `timer_load` `0xb4b4`
+against a model of them (section 9.1), including the `D102` reset write. Results and runtime:
+[tools/touchfw/re/README.md](../tools/touchfw/re/README.md).
 
 The ROM has its own, unused slave engine `0x8c44` (veneer `0xdf18`): windows `0xD000-0xD036`, `0xD100-0xD120`,
 `0xD1F0-0xD213` only, cap `0x37`, no `0xD040`, `0xD220` or `D10E` handling **[C]**.
@@ -818,7 +870,8 @@ void detect_hook(void);
 A skeleton that reproduces the vendor order step by step (sections 4-5). `cb_afe` is given in full (14.4). The
 signal functions the vendor implements in flash (`row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, `proximity`, `tracker`,
 `gesture_post`) are specified in [touch-firmware-algorithms.md](touch-firmware-algorithms.md) and only declared
-here; the I²C handler follows section 8.2. Addresses are those of this ROM dump **[C]**; a ROM of another revision
+here; the I²C handler `i2c_slave` is given in full, as a transcription of `0x0d58` (section 8.2) that
+`tools/touchfw/re/emu/check_i2c.py` compares with the vendor code event by event. Addresses are those of this ROM dump **[C]**; a ROM of another revision
 may differ (G-BOOT-9).
 
 ```c
@@ -842,6 +895,11 @@ typedef uint32_t (*rfn)(void);
 #define KEY_COUNT R8(0x20000a66)
 #define GESTURE R8(0x20000a71)
 #define QUIET R8(0x20000a1d)
+#define I2C_BASE R32(0x20000aec)
+#define I2C_INDEX R32(0x20000a28)
+#define I2C_COUNT R8(0x20000a25)
+#define I2C_SENTINEL 0xffffu
+#define I2C_CAP 0x51u
 
 extern const uint8_t cfg[];
 volatile uint8_t report[0x51];
@@ -861,7 +919,6 @@ void noise_stat_cm(void);
 void proximity(void);
 void tracker(void);
 void gesture_post(void);
-void i2c_slave(void);
 
 int32_t cb_div(int32_t a, int32_t b)
 {
@@ -1035,6 +1092,85 @@ static void frame_loop(void)
     }
 }
 
+void i2c_slave(void)
+{
+    uint32_t status = R16(0x40002004) & 0xcfu;
+    volatile uint8_t *base = (volatile uint8_t *)I2C_BASE;
+    uint32_t index = I2C_INDEX;
+    uint32_t reg, counter, sum;
+    uint8_t count;
+
+    if (status == 9) {
+        I2C_COUNT = 0;
+        if (!(R16(0x40002006) & 1u)) {
+            R16(0x40002004) = 0x10;
+            return;
+        }
+        status = 5;
+    }
+    if (status == 5) {
+        if (index == I2C_SENTINEL) {
+            R16(0x40002006) = 0xa5;
+        } else {
+            R16(0x40002006) = base[index];
+            I2C_INDEX = ++index;
+            if (index >= I2C_CAP)
+                I2C_INDEX = I2C_SENTINEL;
+        }
+        R16(0x40002004) = 0x14;
+        return;
+    }
+    if (status != 1) {
+        R16(0x40002004) = 0;
+        return;
+    }
+    count = I2C_COUNT;
+    if (count >= 2) {
+        if (index != I2C_SENTINEL) {
+            base[index] = (uint8_t)R16(0x40002006);
+            index = I2C_INDEX + 1;
+            I2C_INDEX = index;
+            if (index >= I2C_CAP)
+                I2C_INDEX = I2C_SENTINEL;
+        }
+    } else if (count == 0) {
+        I2C_BASE = (uint32_t)report;
+        I2C_INDEX = R16(0x40002006);
+    } else {
+        reg = (uint16_t)((index << 8) + R16(0x40002006));
+        if (reg - 0xd100u <= 0x20u) {
+            ROMFN(0x8a28, u32fn)(reg & 0xffu);
+            if (reg == 0xd10e) {
+                ROMFN(0xdfd8, u32fn)(1);
+                TICK = 24;
+                halt_flag = 1;
+            }
+        } else if (reg == 0xd040) {
+            I2C_INDEX = 0x40;
+            counter = frame_counter;
+            report[0x40] = (uint8_t)(counter >> 24);
+            report[0x41] = (uint8_t)(counter >> 16);
+            report[0x42] = (uint8_t)(counter >> 8);
+            report[0x43] = (uint8_t)counter;
+            sum = report[0x40] + report[0x41] + report[0x42] + report[0x43] + 0xa5u;
+            report[0x44] = (uint8_t)(sum >> 8);
+            report[0x45] = (uint8_t)sum;
+        } else if (reg - 0xd1f0u <= 0x23u) {
+            I2C_INDEX = reg - 0xd1f0u;
+            I2C_BASE = 0x1de0;
+        } else if (reg - 0xd220u <= 0x20u) {
+            I2C_INDEX = reg - 0xd220u;
+            I2C_BASE = 0x1dc0;
+        } else if (reg - 0xd000u <= 0x50u) {
+            I2C_INDEX = reg - 0xd000u;
+        } else {
+            I2C_INDEX = I2C_SENTINEL;
+        }
+    }
+    I2C_COUNT = (uint8_t)(I2C_COUNT + 1);
+    R16(0x40002004) = 0x10;
+}
+
 int main(void)
 {
     app_init();
@@ -1124,8 +1260,11 @@ void (*const vectors[21])(void) = {
 Notes on the skeleton **[C]** unless marked: the vendor keeps `rowcb_last_line`, the counters and the markers at
 fixed addresses (`0x20000000-0x2000006c`), but nothing in the ROM reads them, so their placement is free;
 `report[]` must be the buffer `0x20000aec` points at; `0x8a28` (`D1xx`) and `0x8f4a` have no veneer in use and
-are called directly (`0x0dde`, `0x049a`); the `D10E` path of the I²C handler calls `ROMFN(0xdfd8, u32fn)(1)`, sets
-`TICK = 24` and `halt_flag = 1`. The `0x40000000 |= 8` before sleep and the GPIO bits are copied without knowing
+are called directly (`0x0dde`, `0x049a`). `i2c_slave` keeps the vendor's variables `0x20000aec`, `0x20000a28` and
+`0x20000a25`, reads its own status and data registers exactly once per event as in the table of 8.2, and
+reproduces the vendor's stray accesses on purpose (one data byte after `0xD1xx` goes to `report + 0xd1`, data after
+`0xD1F0`/`0xD220` to flash, reads run to `0x1e30`); with `report` at `0x20000010` and `frame_counter` at
+`0x2000000c`, the vendor layout, it is the code `check_i2c.py` checks (its model is this function line by line). The `0x40000000 |= 8` before sleep and the GPIO bits are copied without knowing
 their meaning (G-AFE-3, G-PWR-1). A new handler may close the vendor hazards of section 8.2 (per-window caps, no
 stores to flash windows, no stray byte at `0x200000e1`) **[I]** that the hosts in use do not depend on them. In
 particular, a route-A I²C handler should keep its own window base in application RAM and not use `0x20000aec`
@@ -1187,7 +1326,7 @@ by flashing one, which is the risk itself; it is not proposed (G-BOOT-3; the sam
 | Stage | Image | Pass criterion (read-only measurements already in use) | Risk |
 |---|---|---|---|
 | 0 | none | offline: image size 7680, `cstimg.py show` passes, `0x1dd4-0x1dfb` identical to the vendor image, map file shows `.bss` and stack below `0x20000370`, review of the start-up against precondition (b) above; G-BOOT-3 measured (a): done 2026-12-01 | none |
-| 1 | minimal: init, I²C handler, trailer windows, `D040` counter in a timer-paced loop, no scanning | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` (PR #24) shows about 83 frames/s; no INT | low for the AFE (none active); the real risk is a first image that does not run: `recover` was shown once, against a running vendor-derived application (2026-11-27), never against one that faults or holds the bus, hence the G-BOOT-3 precondition |
+| 1 | minimal: init, the I²C handler `i2c_slave` of 14.5 (the same source, built with `report`, `frame_counter` and `halt_flag` at the vendor addresses as `check_i2c.py --c` does, run by `check_i2c.py --c-object` before the review: 0 mismatches), trailer windows, `D040` counter in a timer-paced loop, no scanning | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` (PR #24) shows about 83 frames/s; no INT | low for the AFE (none active); the real risk is a first image that does not run: `recover` was shown once, against a running vendor-derived application (2026-11-27), never against one that faults or holds the bus, hence the G-BOOT-3 precondition |
 | 2 | full vendor-order frame loop (14.5) with the vendor configuration | same as 1 plus idle 12.07 ms frames, post-lift 9.09 ms, the 60 s gate, `touchprobe` capture compared with the vendor image's captures | medium: ghost touches; kiosk paused per the procedure |
 | 3 | stage 2 with the S configuration | compare with S captures (series method in `touch-controller.md`) | medium |
 

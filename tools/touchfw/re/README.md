@@ -119,10 +119,50 @@ with `--fault` every check fails.
 | `frame_period` | `frame_period` `0xd49e` (§17) | flags, key state, `quiet_frames`, `period_hold`, period | 20000 | 29 s | idle switch one frame late |
 
 Not checked by emulation (they need a model of the analog front end or of the I²C host, or they are compositions
-of checked parts): `prescan_setup` `0xb6e6`, `main_scan` `0xc2c8` / `scan_passes` `0xc0fc` / `irq3_line_done`
+of checked parts; the I²C slave handler itself is checked by `check_i2c.py`, below): `prescan_setup` `0xb6e6`, `main_scan` `0xc2c8` / `scan_passes` `0xc0fc` / `irq3_line_done`
 `0xcfe4`, `recal` `0xb3d0` with its calibration helpers, `afe_idle` `0xb738`, `detect` `0xb022` (calls checked
 functions), `publish` `0x0568`, the frame loop, and the paths that are off in the vendor configuration (keys,
 gestures, secondary scan, mode 6, `cfg[0x22]` ≠ 0). `docs/touch-firmware-gaps.md` G-ROMAPI-8 keeps that list.
+
+### The I²C slave handler (`check_i2c.py`)
+
+`$PY tools/touchfw/re/emu/check_i2c.py [--fault] [--rom-dispatch] [--c | --c-object FILE] [cases] [seed]` checks the
+flash I²C slave handler `i2c_slave` `0x0d58`, entered as on the chip through `irq4_i2c` `0x014a`, against its
+transcription in `docs/touch-firmware.md` §8.2 (per-event table) and §14.5 (C). It is a separate script and not an
+entry of `check_signal.py`, because it drives a sequence of peripheral events rather than one call on prepared RAM:
+reads of `0x40002004` and `0x40002006` are answered from a script of bus events (status and data), every peripheral
+read and write is logged in order, and the RAM is compared after every event.
+
+A case starts from random RAM (with the window base and index set to states the handler can reach) and runs 1 to 12
+random host transactions, each split into the events the slave sees: register writes with 0-3, up to 0x60 or 250-300
+data bytes (the last for the 8-bit byte count wrap), write-then-read with reads past the `0x51` cap, plain reads,
+one- to three-byte writes, out-of-window and window-edge addresses (`0xD050`/`0xD051`, `0xD120`/`0xD121`,
+`0xD213`/`0xD214`, `0xD240`/`0xD241`, ...), `0xD040` snapshots, `D0 00 AB` acknowledges, `0xD1xx` commands, other
+status codes (also with bits 4-5 set, which the handler masks away), address bytes with random upper bits, and the
+polled-mode branch of `0x014a`. After each event it compares with the Python model (a line-by-line transcription of
+the C): the ordered peripheral log (every byte returned to the host is a write to `0x40002006`), the calls into ROM
+`d1xx_dispatch` `0x8a28` and `timer_load` (veneer `0xdfd8`) with their argument, all of RAM `0x20000000-0x20000dff`
+and flash `0x1d00-0x1e3f` (the trailer windows the handler can store to).
+
+| Option | What changes |
+|---|---|
+| (none) | the two ROM calls are stubs that only record their argument |
+| `--rom-dispatch` | the real ROM `0x8a28` and `0xb4b4` run, against a model of them (`touch-firmware.md` §9.1): mode, flags, `0x20000a70`, the timer control and reload writes, the `0x40000000` sequence, and the `D102` `SYSRESETREQ` write, which ends the case |
+| `--c` | builds `i2c_slave` from the C block of `docs/touch-firmware.md` §14.5 with `clang --target=armv6m-none-eabi -mcpu=cortex-m0 -mthumb -ffreestanding -fno-pic -Os -c` (with `report`, `frame_counter`, `halt_flag` at the vendor addresses), places it in the zero padding at `0x1980` and redirects the `bl` at `0x0168` to it, so the document's C runs instead of `0x0d58` against the same model; needs a clang with the ARM target (Apple clang works); the object must have no relocations |
+| `--c-object FILE` | as `--c`, with `.text` of a given ELF object |
+| `--fault` | the model's cap becomes `0x52`; the check must then fail |
+
+Output: `i2c_slave: <code> via 0x014a, <dispatcher>: cases N events E bytes returned B mismatches M {...}`; the
+dictionary counts the transactions, the 8-bit count wraps, the `D102` resets and every path of the §8.2 table
+(`address_write`, `address_read`, `send_byte`, `send_filler`, `register_high`, `command`, `command_d10e`,
+`d040_snapshot`, `window_d000`, `window_d1f0`, `window_d220`, `out_of_window`, `data_stored`, `data_dropped`,
+`other_event`, `polled_mode`), so a run shows that each row was exercised. Exit 1 on a mismatch.
+
+Verified 2026-12-01 (macOS arm64, defaults 1500 cases, seed 1, about 350 000 events, 13 s each): `mismatches 0`
+without options, with `--rom-dispatch` (29 `D102` resets), with `--c` (the clang build is 356 bytes) and with
+`--c --rom-dispatch`; with `--fault` 1739 mismatches and exit 1. Changing one constant of the model or of the C (the
+`0xA5` check-sum seed, a window bound by one, the status mask, the byte-count reset at an address match, the answer
+to other status codes) also gives mismatches within 300 cases.
 
 ## Bare-frame combs (`rr_combs.py`)
 

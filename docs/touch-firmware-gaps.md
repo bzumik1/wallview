@@ -39,7 +39,10 @@ history), [touch-firmware.md](touch-firmware.md) (architecture and control flow)
 **Route A (keep the ROM): yes, and it is now documented.** The vendor flash application is itself a route-A
 program, and `touch-firmware.md` §12 and §14 describe what a replacement must provide (callbacks, interrupts, RAM
 it must leave to the ROM, the init order) and every ROM function it calls, with a start-up and frame loop in C
-(G-ROMAPI-1 to -4 resolved; the callback register contracts, including the edge callback, are [C]). The image format, checksum and update protocol are proven by 86 logged programming
+(G-ROMAPI-1 to -4 resolved; the callback register contracts, including the edge callback, are [C]). The I²C slave
+handler `i2c_slave` `0x0d58` is specified per event (`touch-firmware.md` §8.2) and given as C (§14.5); the C,
+compiled with clang, and its Python model both match the vendor code event by event in `check_i2c.py` **[C]**
+emulation (issue #46); what the peripheral does between events is G-I2C-9. The image format, checksum and update protocol are proven by 86 logged programming
 runs. The boot-entry window is measured (G-BOOT-3: 6.1-27.9 ms after reset release, measured with image S and, by inference **[I]**, independent of the application,
 which can only close it by starting): the precondition of the first flash of a new application is met; recovery from
 an application that faults at start remains unproven and is not proposed to test. What remains: the boot code's RAM state at entry (G-BOOT-4; covered by zeroing `0x20000370-0x20000aef`
@@ -47,7 +50,7 @@ an application that faults at start remains unproven and is not proposed to test
 the ROM is readable from code), and anything not mirrored from the vendor (another frame period or scan order),
 whose noise behaviour is unmeasured.
 
-**Route B (no ROM): specified as a register-for-register reimplementation of the ROM, with 33 functions checked
+**Route B (no ROM): specified as a register-for-register reimplementation of the ROM, with 37 functions checked
 against the binary by emulation; the rest transcribed and read, not run (G-ROMAPI-8). Not ready as an independent
 design, which is blocked by hardware unknowns.** `touch-firmware-algorithms.md` specifies the signal path with its
 constants (G-SIG-1 to -5, G-TRK-1, G-TRK-3, G-TRK-4, G-TRK-7, G-AFE-6 resolved); the reference lists every MMIO
@@ -62,7 +65,8 @@ access (G-AFE-2) and, with `touch-firmware.md` §12.2, the helpers (G-ROMAPI-7).
   `cb_edge` `0x0aa8` and `rom_edge_default` `0xa2f6`, `drop_weak_cands` `0xa14c`, `ref2_update` `0x9fb0` (vendor
   path), `tracker` `0x12e0`, `trk_rule` `0x1222`, `trk_cost` `0x9cb4`, `trk_assign` `0x9ad0`, `trk_update`
   `0x98ac`, `smooth` `0x95a4`, `trk_smooth_post` flash `0x1086`, `proximity` `0x09fc`, `report_build` `0x894c` with
-  `point_encode` `0x88ce` and `diag_tail` `0x8690`, `frame_period` `0xd49e`.
+  `point_encode` `0x88ce` and `diag_tail` `0x8690`, `frame_period` `0xd49e`, `i2c_slave` `0x0d58` with `irq4_i2c`
+  `0x014a`, and with `--rom-dispatch` `d1xx_dispatch` `0x8a28` and `timer_load` `0xb4b4` (`check_i2c.py`).
 - **Transcribed and read, not emulated** (G-ROMAPI-8): `prescan_setup` `0xb6e6`, `main_scan` `0xc2c8`,
   `scan_passes` `0xc0fc`, `irq3_line_done` `0xcfe4`, `afe_idle` `0xb738`, `recal` `0xb3d0` with `cal_line_gain`
   `0xb2bc`, `cal_nodes` `0xb1ac`, `cal_node_sar` `0xb0a0`, `cal_line_minmax` `0xb236`, `detect` `0xb022` (a sequence
@@ -145,6 +149,7 @@ Blocking items in one place:
 | G-I2C-6 | Where data bytes written after `0xD1xx`, `0xD1F0`, `0xD220` end up | A, B | no | static, datasheet | resolved (static) for RAM |
 | G-I2C-7 | Host-visible status bytes `0xD046`, `0xD04C` and the dead flag of `0xD104` | none | no | static | resolved (static) |
 | G-I2C-8 | Whether the vendor driver uses proximity (`0xD04B`) | none | no | static (vendor kernel) | open: static |
+| G-I2C-9 | What the I²C slave peripheral does between two events (clock stretching, ACK/NACK, status codes other than 1/5/9, the `0x40002004` command bits) | B | no (A reproduces the vendor sequence) | datasheet, bus capture | open: needs datasheet |
 | G-PWR-1 | Deep sleep and wake: wake pin, resume path, watchdog in sleep | A, B | no | panel read-only | resolved (measured) for resume and watchdog; IRQ2 mask and current open |
 | G-CFG-1 | Meaning of the ROM-only configuration bytes | A, B | — | static | resolved (static) for live readers |
 | G-CFG-2 | Tables `0x1804`, `0x1824`, `0x1836`, `0x1848`, `0x1924` | A, B | — | static | resolved (static) |
@@ -434,8 +439,8 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   after a removal, `trk_smooth_post` clearing state `0x20` every pass; G-DOC-12 to G-DOC-14). Reading alone is not
   enough for bit-exact pseudocode.
 - **Checked (round 6, `tools/touchfw/re/emu/check_signal.py`, `check_detect.py`, `check_cost.py`,
-  `check_assign.py`; 0 mismatches, each check fails with its deliberate model error):** the 33 functions listed in
-  "Can we write our own firmware today?" **[C]** emulation.
+  `check_assign.py`; issue #46, `check_i2c.py`; 0 mismatches, each check fails with its deliberate model error):**
+  the 37 functions listed in "Can we write our own firmware today?" **[C]** emulation.
 - **Not checked:** `prescan_setup` `0xb6e6`, `main_scan` `0xc2c8`, `scan_passes` `0xc0fc`, `irq3_line_done` `0xcfe4`,
   `afe_idle` `0xb738` (they sequence the AFE through IRQ3: a check needs an AFE stub that raises IRQ3 and returns
   per-row results), `recal` `0xb3d0` with `cal_line_gain` `0xb2bc`, `cal_nodes` `0xb1ac`, `cal_node_sar` `0xb0a0`,
@@ -918,13 +923,14 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Route / blocks:** B.
 - **Evidence:** `touch-firmware.md` §8.1 and the reference: `0x40002000` (address and enable, from `cfg[0x96] | 0x80`),
   `+2` control (IRQ4 handshake bit 7), `+4` status (masked `0xcf`), `+6` data, `+0x0c`, `+0x48` written by `0x8d80`
-  **[C]** use; clock stretching and error handling **[U]**.
+  **[C]** use; clock stretching and error handling **[U]** (G-I2C-9).
 - **Resolve by:** datasheet for the rest.
 - **Status:** resolved (static) for what the code uses; open: needs datasheet for the rest.
 
 ### G-I2C-6 Where data bytes after `0xD1xx`, `0xD1F0` and `0xD220` end up
 - **Evidence:** the write path stores at `[base + index]` for any base (`0x0e76`) **[C]**; after `0xD1xx` one data
-  byte lands at `0x20000010 + 0xd1` = `0x200000e1`, inside the stack area (G-MEM-2) **[C]** (`touch-firmware.md` §8.2);
+  byte lands at `0x20000010 + 0xd1` = `0x200000e1`, inside the stack area (G-MEM-2), and a read right after the
+  command returns that byte once, then `0xA5` **[C]** (`touch-firmware.md` §8.2, `check_i2c.py`);
   after `0xD1F0`/`0xD220` the base is a flash address **[C]**; what a store to flash does (ignored, or bus fault and
   reset) **[U]**.
 - **Rule:** never send data bytes after these registers (nor to the ROM-read band `0xC000`).
@@ -953,6 +959,27 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Resolve by:** static: the vendor touch driver in the kernel of `extract/boot.img` (symbol recovery as in
   `touch-controller.md`, "Where the firmware is"): look for writes of register `0xD04B` and reads of `0x80`/`0x81`.
 - **Status:** open: static.
+
+### G-I2C-9 What the I²C slave peripheral does between two events
+- **Route / blocks:** B (a handler of a different design, or a polled one, needs the hardware semantics); not route A:
+  a route-A handler that reproduces the vendor's per-event register sequence (`touch-firmware.md` §8.2, C in §14.5)
+  works by construction, as the vendor application does **[I]**.
+- **Evidence:** `i2c_slave` `0x0d58` reads `0x40002004` once per interrupt, masks it with `0xcf`, and answers every
+  event with exactly one write to `0x40002004`: `0x10` after an address match for a write and after every received
+  byte, `0x14` after loading a byte to send, `0` for any other status (`0x0d58-0x0e92`); the polled ROM transmit
+  `0x8534` also writes `0x04` and `0` **[C]**. It never distinguishes STOP, repeated start, master NACK or overrun,
+  never reads `0x40002006` for a dropped data byte, and for `0xD1xx` it calls the ROM dispatcher before the `0x10`
+  of the second address byte; `D102` resets the chip before that write **[C]**. Measured: application-mode
+  `A0 01 AA` is acknowledged and `0xA003` then reads `0xA5`; the 2-byte writes `D1 05`, `D1 06`, `D1 09`, `D1 0A`,
+  `D1 0E` are acknowledged (`touch-readonly-probes.md` 6.2, 6.7-6.10) **[C]**. Emulation: `check_i2c.py` reproduces
+  the sequence for every event class, 0 mismatches **[C]**.
+- **Unknown [U]:** whether the bus is held (clock stretching) from the event until the `0x40002004` write and whether
+  that write acknowledges or releases the byte; the meaning of the bits of `0x10`, `0x14`, `0x04`, `0`; the status
+  values of STOP, repeated start, master NACK after the last read byte, and overrun; whether `0x40002006` is
+  double-buffered; what the master sees when `D102` resets the chip during its write.
+- **Resolve by:** datasheet; otherwise a logic-analyser capture of SCL/SDA during a long read and a `D1xx` write
+  (hardware access, Jakub). A read-only software probe cannot see clock stretching.
+- **Status:** open: needs datasheet; not blocking route A.
 
 ## Power (G-PWR)
 
