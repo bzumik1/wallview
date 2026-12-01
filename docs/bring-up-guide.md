@@ -179,14 +179,15 @@ The loader keeps a boot counter in `misc` sector 2046 (`WALLVIEW-TRIES=<n>`; any
 | 3 and more | `golden`, then `primary` |
 | no slot loadable | clears the BCB and reboots into Android |
 
-`golden` is sticky: only a healthy `primary` boot resets the counter (60 s after Wi-Fi has an address), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
+`golden` is sticky: only a healthy `primary` boot resets the counter (the health supervisor, see [Unattended recovery](wallview-os.md#unattended-recovery)), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
 
 Health and recovery in the WallView stage:
 
-- The hardware watchdog (`dw_wdt`, about 21 s, cannot be stopped once running) is started by the busybox `watchdog` daemon at the very beginning of `init`. A hang of the kernel or of `init` ends in a reset (tested: 67 s from stopping the daemon to WallView again). The loader itself runs with the vendor DTB, which has no watchdog node, so the short loader phase is not covered.
+- The hardware watchdog (`dw_wdt`, about 21 s, cannot be stopped once running) is started by the slot kernel itself when its driver probes, about a second into the boot (`dw_wdt.start_at_boot=1` on the command line, patch `0009`). It logs `dw_wdt ff1e0000.watchdog: started at boot`, and `/sys/module/dw_wdt/parameters/start_at_boot` shows the setting. Until the busybox `watchdog` daemon opens the device, which `init` starts right after mounting devtmpfs, the kernel feeds it until `watchdog.open_timeout=60` s after the probe. A hang of the kernel after the probe, of the initramfs before the daemon starts, or of `init` later ends in a reset: a dead kernel within about 21 s, an initramfs that never starts the daemon about 60 s after the probe (tested before the patch: 67 s from stopping the daemon to WallView again). If the driver started the watchdog and then fails to register it, nothing feeds it and the board resets within about 21 s; on a slot that repeats, the loader reaches golden. The loader itself runs with the vendor DTB, which has no watchdog node, so the loader phase and the slot kernel's first second before the probe are not covered. Slot images built before the patch (today's golden) only start the watchdog with the daemon.
 - `panic=5` restarts after a kernel panic (tested: 61 s).
 - If `wlan0` does not appear, the SDIO controller is unbound and bound again, which power-cycles the RTL8723DS through `mmc-pwrseq` (up to three times). After `kexec` the chip sometimes fails with `failed to dump efuse logical map`.
 - Without an address for 10 minutes the panel reboots, but only when autoboot is enabled (otherwise a reboot would start Android).
+- In the root file system of `primary`, the health supervisor watches Wi-Fi, the browser, the display and the boot itself, and restarts, resets or reboots with backoff ([Unattended recovery](wallview-os.md#unattended-recovery)).
 
 Commands on the panel (`wallview-boot`):
 
@@ -196,11 +197,14 @@ Commands on the panel (`wallview-boot`):
 | `wallview-boot linux` | write BCB `boot-recovery` (autoboot WallView) |
 | `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode) |
 | `wallview-boot reset` | counter to 0 |
+| `wallview-boot confirm` | counter to 0 unless it is above 2 (a pending `rescue`) |
 | `wallview-boot rescue` | counter to 99: the next boots start `golden` until `reset` |
 | `wallview-boot install <loader\|primary\|golden> <image> <sha256>` | write an image to a slot and verify it by reading back |
 | `wallview-boot promote` | copy `primary` to `golden` and verify |
+| `wallview-boot health <n>` / `proven <identity>` | health supervisor reboot counter / proven-slot marker |
+| `wallview-boot reboot [--force] [--reset-tries] [--health <n>] <reason>` | reboot with the hardware watchdog armed, see [Unattended recovery](wallview-os.md#wallview-boot-reboot) |
 
-From the Mac, `tools/install-panel.sh <panel-ip> <loader|primary|golden>` uploads `out/recovery-wallview.img` (or `IMAGE=…`) and the repository's `wallview-boot`, and runs `wallview-boot install` with it.
+From the Mac, `tools/install-panel.sh <panel-ip> <loader|primary|golden>` uploads `out/recovery-wallview.img` (or `IMAGE=…`) and the repository's `wallview-boot`, and runs `wallview-boot install` with it. It reboots with `wallview-boot reboot --force`.
 
 Never write `primary` while the system runs from the root file system in that slot: the EROFS changes under the running system, programs fail with "Structure needs cleaning" and even SSH stops working (happened once on 2026-11-26, a power cycle was needed). `wallview-boot install primary` therefore refuses when `/` is EROFS. `install-panel.sh` handles it: it runs `wallview-boot rescue`, reboots into `golden`, installs, runs `wallview-boot reset` and reboots into the new `primary`.
 
@@ -222,6 +226,8 @@ Limitations of `kexec` with a running watchdog: never `kexec` into a kernel with
 | `misc` sectors | Content |
 |---|---|
 | 0–63 | BCB (`boot-recovery` at offsets 0 and 16 KiB) |
+| 2044 | proven-slot marker of the health supervisor (`WALLVIEW-PROVEN=<identity>`) |
+| 2045 | consecutive reboots by the health supervisor (`WALLVIEW-HEALTH=<n>`) |
 | 2046 | boot counter (`WALLVIEW-TRIES=<n>`) |
 | 2047 | marker for the one-shot reboot test (`WALLVIEW-RBTEST`) |
 | 2048–4095 | log slot 1: basic log at start |

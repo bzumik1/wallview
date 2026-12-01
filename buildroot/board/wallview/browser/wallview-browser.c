@@ -1,13 +1,21 @@
 #include <glib-unix.h>
+#include <glib/gstdio.h>
+#include <time.h>
+#include <unistd.h>
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
 
 #define RELOAD_DELAY_SECONDS 2
+#define HEARTBEAT_DIRECTORY "/run/wallview"
+#define HEARTBEAT_FILE HEARTBEAT_DIRECTORY "/browser.alive"
+#define HEARTBEAT_SECONDS 10
+#define UNRESPONSIVE_SECONDS 30
 
 typedef struct {
     GMainLoop *loop;
     WebKitWebView *view;
     gchar *uri;
+    guint unresponsive_timer;
 } Browser;
 
 static gboolean
@@ -26,6 +34,42 @@ reload(gpointer user_data)
 
     webkit_web_view_load_uri(browser->view, browser->uri);
     return G_SOURCE_REMOVE;
+}
+
+static gboolean
+heartbeat(G_GNUC_UNUSED gpointer user_data)
+{
+    struct timespec now;
+    g_autofree gchar *line = NULL;
+
+    clock_gettime(CLOCK_BOOTTIME, &now);
+    line = g_strdup_printf("%lld %d\n", (long long)now.tv_sec, (int)getpid());
+    g_file_set_contents(HEARTBEAT_FILE, line, -1, NULL);
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean
+terminate_unresponsive(gpointer user_data)
+{
+    Browser *browser = user_data;
+
+    browser->unresponsive_timer = 0;
+    if (!webkit_web_view_get_is_web_process_responsive(browser->view)) {
+        g_warning("Web process unresponsive for %d s, terminating it", UNRESPONSIVE_SECONDS);
+        webkit_web_view_terminate_web_process(browser->view);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void
+responsiveness_changed(WebKitWebView *view, G_GNUC_UNUSED GParamSpec *pspec, gpointer user_data)
+{
+    Browser *browser = user_data;
+
+    if (webkit_web_view_get_is_web_process_responsive(view))
+        g_clear_handle_id(&browser->unresponsive_timer, g_source_remove);
+    else if (!browser->unresponsive_timer)
+        browser->unresponsive_timer = g_timeout_add_seconds(UNRESPONSIVE_SECONDS, terminate_unresponsive, browser);
 }
 
 static void
@@ -94,6 +138,10 @@ main(int argc, char **argv)
     wpe_toplevel_fullscreen(wpe_view_get_toplevel(wpe_view));
 
     g_signal_connect(browser.view, "web-process-terminated", G_CALLBACK(web_process_terminated), &browser);
+    g_signal_connect(browser.view, "notify::is-web-process-responsive", G_CALLBACK(responsiveness_changed), &browser);
+    g_mkdir_with_parents(HEARTBEAT_DIRECTORY, 0755);
+    heartbeat(NULL);
+    g_timeout_add_seconds(HEARTBEAT_SECONDS, heartbeat, NULL);
     g_unix_signal_add(SIGTERM, quit, &browser);
     g_unix_signal_add(SIGINT, quit, &browser);
 

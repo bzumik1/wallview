@@ -6,6 +6,7 @@ WALLVIEW=$(cd "$BR2_EXTERNAL_WALLVIEW_PATH/.." && pwd)
 LOCAL=$WALLVIEW/local
 
 mkdir -p "$TARGET/data" "$TARGET/lib/firmware"
+rm -f "$TARGET/etc/init.d/S95wallview-health"
 
 rm -rf "$TARGET/usr/share/clc"
 rm -f "$TARGET"/usr/lib/libclang*.so* "$TARGET"/usr/lib/libLLVMSPIRVLib.so* \
