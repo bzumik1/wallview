@@ -14,7 +14,7 @@ VBLANK = 1 / 60
 REMOTE = (
     "rm -f /tmp/flip.log /tmp/touch.log; "
     "FLIPMON_TIMES=1 /tmp/flipmon 3600 > /dev/null 2> /tmp/flip.log & FLIPMON=$!; sleep 0.5; "
-    f"/tmp/touchplay {shlex.quote(MODE)} {shlex.quote(REPEAT)} {EXTRA} 2> /tmp/touch.log; sleep 1.5; "
+    f"nice -n -10 /tmp/touchplay {shlex.quote(MODE)} {shlex.quote(REPEAT)} {EXTRA} 2> /tmp/touch.log; sleep 1.5; "
     "kill $FLIPMON; wait $FLIPMON 2> /dev/null; cat /tmp/touch.log; echo ===; cat /tmp/flip.log"
 )
 SSH = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "IPQoS=none"]
@@ -45,15 +45,20 @@ for n, i in enumerate(downs):
     end = window_end(up, limit)
     window = [f for f in flip_times if t <= f <= end]
     first = next((f for f in flip_times if f > t), None)
-    gaps = [b - a for a, b in zip(window, window[1:])]
+    first_after_up = next((f for f in flip_times if up < f < limit), None)
+    gaps = [(a, b - a) for a, b in zip(window, window[1:])]
     results.append({
         "firstFrameMs": round((first - t) * 1000) if first and first < limit else None,
+        "firstAfterUpMs": round((first_after_up - up) * 1000) if first_after_up else None,
         "frames": len(window),
         "windowMs": round((end - t) * 1000),
         "afterUpMs": round((end - up) * 1000),
+        "flipsAfterWindow": sum(1 for f in flip_times if end < f < limit),
         "motionFps": round((len(window) - 1) / (window[-1] - window[0]), 1) if len(window) > 2 else None,
-        "worstGapMs": round(max(gaps) * 1000) if gaps else None,
-        "missed": sum(max(0, round(g / VBLANK) - 1) for g in gaps),
+        "worstGapMs": round(max(g for _, g in gaps) * 1000) if gaps else None,
+        "missed": sum(max(0, round(g / VBLANK) - 1) for _, g in gaps),
+        "missedDown": sum(max(0, round(g / VBLANK) - 1) for a, g in gaps if a < up),
+        "missedAfterUp": sum(max(0, round(g / VBLANK) - 1) for a, g in gaps if a >= up),
         "samplingFaults": sum(1 for f in sampling_faults if t <= f <= end),
     })
 
@@ -64,9 +69,11 @@ def p95(values):
 
 
 print(json.dumps(results))
-summary = {k: [r[k] for r in results] for k in ("motionFps", "worstGapMs", "firstFrameMs", "missed", "samplingFaults")}
+summary = {k: [r[k] for r in results] for k in ("motionFps", "worstGapMs", "firstFrameMs", "firstAfterUpMs", "missed", "missedDown", "missedAfterUp", "samplingFaults")}
 summary["gestures"] = len(results)
 summary["p95WorstGapMs"] = p95(summary["worstGapMs"])
 summary["p95FirstFrameMs"] = p95(summary["firstFrameMs"])
+summary["p95FirstAfterUpMs"] = p95(summary["firstAfterUpMs"])
 summary["gesturesOverOneMissed"] = sum(1 for m in summary["missed"] if m > 1)
+summary["gesturesWithLateFlips"] = sum(1 for r in results if r["flipsAfterWindow"])
 print(json.dumps(summary))
