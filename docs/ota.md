@@ -68,7 +68,7 @@ The agent then reboots; until it does, Y refuses another install. A slot that bo
 
 ### Watchdog on the real boot path
 
-Slot and golden kernels carry a small patch that starts `dw_wdt` at probe when a device tree property is set. With `watchdog.open_timeout=60`, a hang after the probe resets by itself: a dead kernel after at most 21 s, an initramfs that never opens the watchdog after at most 81 s. Two such resets reach golden without anyone cutting power. What remains is a hang before the driver probes, in the first second or so; the way back is cutting power twice. Release gate: every changed boot image first runs through the real loader path on the development panel.
+Slot kernels built from this tree carry a small patch that starts `dw_wdt` at probe when the command line has `dw_wdt.start_at_boot=1` (patch `0009`; a command line parameter rather than a device tree property, so the DTS stays as it is and a test boot can turn it off); golden gets it when it is rebuilt (M6), and a loader rebuilt from this tree would carry the parameter but stay inert with the vendor DTB, which has no watchdog node. With `watchdog.open_timeout=60`, a hang after the probe resets by itself: a dead kernel after at most 21 s, an initramfs that never opens the watchdog about 60 s after the probe (the core stops feeding at the open deadline; it does not add the hardware timeout). `watchdog.handle_boot_enabled=0` together with `start_at_boot=1` would reset within about 21 s, so the slot command line must not set it. Two such resets reach golden without anyone cutting power. What remains is a hang before the driver probes, in the first second or so; the way back is cutting power twice. Release gate: every changed boot image first runs through the real loader path on the development panel.
 
 ### Counter writers
 
@@ -151,7 +151,7 @@ The initramfs boots the slot named in `rauc.slot=`, and the guard stays a plain 
 
 ## Update mechanism: RAUC
 
-- Bundle format `verity`, one raw slot image (boot image padded to 64 MiB, then the EROFS), compatible `wallview-nspanel-pro-86`, `[update] version` in the signed manifest.
+- Bundle format `verity`, one raw slot image (boot image padded to 64 MiB, then the EROFS), compatible `wallview-nspanel-pro-86`, `[update] version` in the signed manifest. RAUC passes no compressor to `mksquashfs`, so bundles are built with `--mksquashfs-args="-comp gzip"`, the only squashfs compressor in the kernel (`kernel/config/wallview.config` pins it with loop, device mapper, dm-verity and SHA-256).
 - RAUC's order: pre-install handler, `set-state X bad` (the backend records X as `installing` and never touches the boot copy), write, `set-primary X`. A failing `set-primary` fails the install. The backend `wallview-ab` implements `get-primary`, `set-primary` (idempotent and resumable), `get-state` and `set-state`; `set-state <booted slot> bad` (`rauc status mark-bad` of the running slot) is refused. `get-current` is not needed.
 - Pre-install handler, using the signed manifest only:
   - the version is newer than the running one (a downgrade only over SSH with an explicit flag);

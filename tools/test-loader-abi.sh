@@ -69,5 +69,9 @@ case " $CMDLINE " in
 *" watchdog.open_timeout="*) ;;
 *) fail "command line has no watchdog.open_timeout" ;;
 esac
+case " $CMDLINE " in
+*" dw_wdt.start_at_boot=1 "*) ;;
+*) fail "command line does not start the watchdog at boot (dw_wdt.start_at_boot=1)" ;;
+esac
 
 echo "loader $LOADER_COMMIT accepts $(basename "$IMAGE"): $(cat "$work/loader.log")"
