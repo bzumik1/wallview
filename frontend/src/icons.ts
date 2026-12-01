@@ -1,0 +1,61 @@
+import { svg, type SVGTemplateResult } from "lit";
+
+export const ICONS = {
+  bulb: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2v.5h5V16c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z",
+  bulbs: "M7 16h4M7.5 19h3M9 5a4 4 0 0 0-2.4 7.2c.5.4.7.9.7 1.5h3.4c0-.6.2-1.1.7-1.5A4 4 0 0 0 9 5zM15 3a4 4 0 0 1 2.4 7.2c-.5.4-.7.9-.7 1.5h-2.2M15.5 15h2",
+  lamp: "M8 3h8l3 8H5zM12 11v9M8 21h8",
+  strip: "M3 9h18v6H3zM7 9v6M12 9v6M17 9v6",
+  blinds: "M3 4h18M5 4v12M19 4v12M5 8h14M5 12h14M5 16h14M12 16v3M11 20h2",
+  thermo: "M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0zM12 9v7",
+  drop: "M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z",
+  play: "M7 4.5v15l12-7.5z",
+  pause: "M6.5 4h4v16h-4zM13.5 4h4v16h-4z",
+  prev: "M18 5v14L8 12zM5 5h2.5v14H5z",
+  next: "M6 5v14l10-7zM16.5 5H19v14h-2.5z",
+  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+  mic: "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
+  vol: "M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11",
+  power: "M12 3v8M7.1 6.1a8 8 0 1 0 9.8 0",
+  back: "M15 5l-7 7 7 7",
+  chevdown: "M6 9l6 6 6-6",
+  more: "M5.5 12h.01M12 12h.01M18.5 12h.01",
+  up: "M12 19V5M6 11l6-6 6 6",
+  down: "M12 5v14M6 13l6 6 6-6",
+  stop: "M7 7h10v10H7z",
+  stopf: "M6 6h12v12H6z",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  home: "M3 11l9-7 9 7M5 9.5V20h5v-6h4v6h5V9.5",
+  moon: "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z",
+  bed: "M3 19V6M3 15h18v4M21 15v-3a3 3 0 0 0-3-3h-8v6M6.5 12.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
+  door: "M6 21V4h9v17M3 21h15M12 12.5v.5M15 6l4 1.5V21",
+  film: "M4 5h16v14H4zM8 5v14M16 5v14M4 9.5h4M4 14.5h4M16 9.5h4M16 14.5h4",
+  cloudsun: "M8 2.5V4M2.5 8H4M4.1 4.1l1 1M12.9 4.1l-1 1M5.6 11.2A3.5 3.5 0 1 1 11.9 8M17 21H8.5a4 4 0 1 1 .9-7.9A5 5 0 0 1 18.5 14a3.5 3.5 0 0 1-1.5 7z",
+  flame: "M12 3c1 3 5 5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-4 2.5-5 .3 1.7 1.2 2.6 2.5 3-.6-3 0-5.5 0-8z",
+  snow: "M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 3.5l3 2 3-2M9 20.5l3-2 3 2",
+  auto: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9 16l3-8 3 8M10.1 13.5h3.8",
+  fan: "M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM12 10c0-4 1-7 4-7 2 0 3 1.5 3 3 0 3-4 4-7 4M14 12c4 0 7 1 7 4 0 2-1.5 3-3 3-3 0-4-4-4-7M12 14c0 4-1 7-4 7-2 0-3-1.5-3-3 0-3 4-4 7-4M10 12c-4 0-7-1-7-4 0-2 1.5-3 3-3 3 0 4 4 4 7",
+  plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
+  close: "M6 6l12 12M18 6L6 18",
+  check: "M5 12.5l4.5 4.5L19 7",
+  alert: "M12 4l9 16H3zM12 10v4M12 17v.5",
+  offc: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM5.6 5.6l12.8 12.8",
+  unlink: "M9 15l-2 2a3 3 0 0 1-4-4l3-3M15 9l2-2a3 3 0 0 1 4 4l-3 3M4 4l16 16",
+  garage: "M3 21V9l9-5 9 5v12M7 21v-9h10v9M7 15h10M7 18h10",
+  washer: "M4 3h16v18H4zM4 7h16M12 10a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM7 5h.01",
+  undo: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
+  sofa: "M4 11V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3M2 13a2 2 0 0 1 4 0v2h12v-2a2 2 0 0 1 4 0v5H2zM5 18v2M19 18v2",
+  cook: "M4 10h16v10H4zM4 14h16M8 6c0-1 1-1 1-2M12 6c0-1 1-1 1-2M16 6c0-1 1-1 1-2",
+  desk: "M3 9h18M5 9v11M19 9v11M13 9v6h6M8 5h6v4H8z",
+  gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1",
+  shirt: "M8 3l-5 3 2 4 3-1v12h8V9l3 1 2-4-5-3a4 4 0 0 1-8 0z",
+  table: "M3 9h18M6 9v11M18 9v11M8 9V6h8v3",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+} as const;
+
+export type IconName = keyof typeof ICONS;
+
+const FILLED = new Set<IconName>(["play", "pause", "prev", "next", "stopf"]);
+
+export const icon = (name: IconName, size = 22): SVGTemplateResult =>
+  svg`<svg class="icon" width=${size} height=${size} viewBox="0 0 24 24" aria-hidden="true" fill=${FILLED.has(name) ? "currentColor" : "none"} stroke=${FILLED.has(name) ? "none" : "currentColor"} stroke-width=${name === "more" ? 3.2 : 2} stroke-linecap="round" stroke-linejoin="round"><path d=${ICONS[name]}></path></svg>`;
