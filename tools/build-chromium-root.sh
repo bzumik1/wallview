@@ -51,17 +51,21 @@ normalize_root() {
 	local days=$((SOURCE_DATE_EPOCH / 86400))
 	local file
 
-	for file in passwd shadow group gshadow; do
-		[ -f "$ROOT/etc/$file" ] || { echo "missing /etc/$file in the tree" >&2; exit 1; }
+	for file in passwd group; do
+		sudo test -f "$ROOT/etc/$file" || { echo "missing /etc/$file in the tree" >&2; exit 1; }
 	done
 	echo "kiosk:x:$KIOSK_ID:$KIOSK_ID::/nonexistent:/usr/sbin/nologin" | sudo tee -a "$ROOT/etc/passwd" >/dev/null
-	echo "kiosk:!::::::" | sudo tee -a "$ROOT/etc/shadow" >/dev/null
 	printf 'kiosk:x:%s:\nwayland:x:%s:kiosk\n' "$KIOSK_ID" "$WAYLAND_GID" | sudo tee -a "$ROOT/etc/group" >/dev/null
-	printf 'kiosk:!::\nwayland:!::kiosk\n' | sudo tee -a "$ROOT/etc/gshadow" >/dev/null
-	sudo awk -F: -v OFS=: -v days="$days" '{ $3 = days; print }' "$ROOT/etc/shadow" | sudo tee "$ROOT/etc/shadow.new" >/dev/null
-	sudo chmod --reference="$ROOT/etc/shadow" "$ROOT/etc/shadow.new"
-	sudo chown --reference="$ROOT/etc/shadow" "$ROOT/etc/shadow.new"
-	sudo mv "$ROOT/etc/shadow.new" "$ROOT/etc/shadow"
+	if sudo test -f "$ROOT/etc/gshadow"; then
+		printf 'kiosk:!::\nwayland:!::kiosk\n' | sudo tee -a "$ROOT/etc/gshadow" >/dev/null
+	fi
+	if sudo test -f "$ROOT/etc/shadow"; then
+		echo "kiosk:!::::::" | sudo tee -a "$ROOT/etc/shadow" >/dev/null
+		sudo awk -F: -v OFS=: -v days="$days" '{ $3 = days; print }' "$ROOT/etc/shadow" | sudo tee "$ROOT/etc/shadow.new" >/dev/null
+		sudo chmod --reference="$ROOT/etc/shadow" "$ROOT/etc/shadow.new"
+		sudo chown --reference="$ROOT/etc/shadow" "$ROOT/etc/shadow.new"
+		sudo mv "$ROOT/etc/shadow.new" "$ROOT/etc/shadow"
+	fi
 
 	sudo mkdir -p "$ROOT/usr/share/wallview"
 	sudo chroot "$ROOT" dpkg-query -W -f '${binary:Package} ${Version} ${source:Package} ${source:Version} ${Installed-Size}\n' |
@@ -87,7 +91,7 @@ normalize_root() {
 	sudo find "$ROOT" -newermt "@$SOURCE_DATE_EPOCH" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 }
 
-echo "mmdebstrap $(mmdebstrap --version | awk '{print $2}'), $(tar --version | head -n 1), $(zstd --version), $(mkfs.erofs -V 2>&1 | head -n 1)"
+echo "mmdebstrap $(mmdebstrap --version | awk '{print $2}'), $(tar --version | head -n 1), $(zstd --version), erofs-utils $(dpkg-query -W -f '${Version}' erofs-utils 2>/dev/null || echo unknown)"
 sudo rm -rf "$ROOT"
 mkdir -p "$OUT"
 sudo env SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" mmdebstrap \
