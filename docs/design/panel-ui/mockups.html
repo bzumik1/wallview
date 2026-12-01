@@ -17,9 +17,9 @@
 	--surface: #0F172A;
 	--elevated: #1E293B;
 	--border: #2E3A4D;
-	--key: #334155;
 	--text: #F8FAFC;
-	--text-2: #94A3B8;
+	--text-2: #A3B1C6;
+	--text-3: #8291A7;
 	--accent: #22D3EE;
 	--success: #22C55E;
 	--warning: #F59E0B;
@@ -28,346 +28,142 @@
 	--page-muted: var(--muted-foreground, #475569);
 }
 * { box-sizing: border-box; }
-.page {
-	font-family: "Inter", system-ui, sans-serif;
-	color: var(--page-text);
-	max-width: 712px;
-	margin: 0 auto;
-}
-.page > h2 {
-	font-size: 17px;
-	font-weight: 600;
-	margin: 28px 0 4px;
-}
-.page > p {
-	font-size: 13px;
-	color: var(--page-muted);
-	margin: 0 0 12px;
-	line-height: 1.45;
-}
-.grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, 320px);
-	gap: 24px 32px;
-	justify-content: center;
-}
+.page { font-family: "Inter", system-ui, sans-serif; color: var(--page-text); max-width: 1060px; margin: 0 auto; }
+.page > h2 { font-size: 17px; font-weight: 600; margin: 30px 0 4px; }
+.page > p { font-size: 13px; color: var(--page-muted); margin: 0 0 14px; line-height: 1.45; max-width: 720px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, 500px); gap: 28px 40px; justify-content: center; }
 figure { margin: 0; }
-figcaption {
-	font-size: 12.5px;
-	line-height: 1.4;
-	color: var(--page-muted);
-	margin-top: 8px;
-	max-width: 320px;
-}
+figcaption { font-size: 12.5px; line-height: 1.45; color: var(--page-muted); margin-top: 6px; max-width: 480px; }
 figcaption b { color: var(--page-text); font-weight: 600; }
 
 .screen {
+	zoom: 1.5;
 	position: relative;
 	width: 320px;
 	height: 320px;
 	overflow: hidden;
-	border-radius: 4px;
+	border-radius: 3px;
 	background: var(--surface);
 	color: var(--text);
 	font-family: "Inter", system-ui, sans-serif;
 	font-size: 16px;
-	box-shadow: 0 0 0 10px #05070C, 0 6px 24px 10px rgba(0, 0, 0, 0.35);
-	margin: 10px;
+	box-shadow: 0 0 0 7px #05070C, 0 4px 16px 7px rgba(0, 0, 0, 0.35);
+	margin: 7px;
 	-webkit-font-smoothing: antialiased;
 }
 .screen.black { background: #000; }
-.glow-bottom::before {
-	content: "";
-	position: absolute;
-	left: -40px;
-	right: -40px;
-	bottom: -150px;
-	height: 260px;
-	background: radial-gradient(closest-side, rgba(10, 132, 255, 0.28), rgba(10, 132, 255, 0.08) 55%, rgba(10, 132, 255, 0));
-	pointer-events: none;
-}
+.glow::before { content: ""; position: absolute; left: -40px; right: -40px; bottom: -150px; height: 260px; background: radial-gradient(closest-side, rgba(10, 132, 255, 0.26), rgba(10, 132, 255, 0.07) 55%, rgba(10, 132, 255, 0)); pointer-events: none; }
+.fill { position: absolute; inset: 0; }
 .col { display: flex; flex-direction: column; }
 .center { align-items: center; justify-content: center; text-align: center; }
-.fill { position: absolute; inset: 0; }
-.pad { padding: 0 20px; }
-.hdr {
-	height: 48px;
-	display: flex;
-	align-items: center;
-	padding: 0 2px;
-	gap: 2px;
-	flex: none;
-}
-.hdr .title { flex: 1; font-size: 18px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hdr .title.solo { padding-left: 18px; }
-.hdr .step { font-size: 13px; color: var(--text-2); padding-right: 14px; font-variant-numeric: tabular-nums; }
-.ib {
-	width: 44px;
-	height: 44px;
-	flex: none;
-	display: grid;
-	place-items: center;
-	border-radius: 12px;
-	color: var(--text);
-}
-svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-svg.i.s { width: 18px; height: 18px; }
+svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.i.s { width: 17px; height: 17px; }
 svg.i.l { width: 30px; height: 30px; }
-.h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.2px; }
-.h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.1px; line-height: 1.2; }
-.body { font-size: 14px; line-height: 1.4; color: var(--text-2); }
-.small { font-size: 12.5px; line-height: 1.35; color: var(--text-2); }
-.btn {
-	height: 48px;
-	border-radius: 14px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 8px;
-	font-size: 16px;
-	font-weight: 600;
-	flex: 1;
-	position: relative;
-	overflow: hidden;
-}
+.title { font-size: 22px; font-weight: 600; letter-spacing: -0.2px; line-height: 1.2; }
+.head { font-size: 18px; font-weight: 600; line-height: 1.25; }
+.body { font-size: 16px; line-height: 1.38; color: var(--text-2); }
+.sec { font-size: 14px; line-height: 1.38; color: var(--text-2); }
+.min { font-size: 13px; line-height: 1.35; color: var(--text-2); }
+.btn { height: 46px; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 600; flex: 1; position: relative; overflow: hidden; }
+.btn span { position: relative; }
 .btn.primary { background: var(--primary); }
 .btn.secondary { background: var(--elevated); border: 1px solid var(--border); font-weight: 500; }
 .btn.danger { background: #3A1518; border: 1px solid #7F1D1D; color: #FCA5A5; }
-.btn.disabled { opacity: 0.38; }
-.btn .hold {
-	position: absolute;
-	left: 0;
-	top: 0;
-	bottom: 0;
-	background: rgba(255, 255, 255, 0.22);
-}
-.btn.danger .hold { background: rgba(239, 68, 68, 0.45); }
-.btn span { position: relative; }
+.btn .fillbar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(255, 255, 255, 0.25); animation: holdfill 2.6s ease-in-out infinite; }
+.btn.danger .fillbar { background: rgba(239, 68, 68, 0.5); }
+@keyframes holdfill { 0%, 15% { width: 0; } 75%, 100% { width: 100%; } }
 .btns { display: flex; gap: 10px; }
-.chip {
-	height: 44px;
-	padding: 0 16px;
-	border-radius: 22px;
-	display: flex;
-	align-items: center;
-	font-size: 15px;
-	font-weight: 500;
-	background: var(--elevated);
-	border: 1px solid var(--border);
-}
-.chip.on { border: 2px solid var(--primary); color: var(--text); background: rgba(10, 132, 255, 0.14); }
-.list { flex: 1; overflow: hidden; position: relative; }
-.list.fade::after {
-	content: "";
-	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 0;
-	height: 36px;
-	background: linear-gradient(rgba(15, 23, 42, 0), var(--surface));
-}
-.row {
-	height: 48px;
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	padding: 0 16px;
-	border-top: 1px solid rgba(46, 58, 77, 0.7);
-	font-size: 16px;
-}
+.infobtn { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; display: grid; place-items: center; color: var(--text-3); }
+.sh { height: 48px; display: flex; align-items: center; gap: 9px; padding: 0 12px 0 14px; flex: none; }
+.sh .nm { font-size: 17px; font-weight: 600; }
+.lang { margin-left: auto; display: flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; height: 30px; font-size: 13px; font-weight: 600; }
+.lang span { padding: 0 9px; display: grid; place-items: center; color: var(--text-3); }
+.lang span.on { background: var(--elevated); color: var(--text); }
+.steps { padding: 0 12px; display: flex; flex-direction: column; gap: 3px; }
+.sr { display: flex; align-items: center; gap: 10px; height: 33px; padding: 0 4px; font-size: 15px; }
+.ic { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12.5px; font-weight: 600; }
+.sr.done .ic { background: rgba(34, 197, 94, 0.2); color: var(--success); }
+.sr.done .ic svg { stroke-dasharray: 24; stroke-dashoffset: 24; animation: draw 3.2s ease-out infinite; }
+@keyframes draw { 0% { stroke-dashoffset: 24; } 12%, 100% { stroke-dashoffset: 0; } }
+.sr.todo { color: var(--text-3); }
+.sr.todo .ic { border: 2px solid #3A475B; color: var(--text-3); }
+.sr .rv { margin-left: auto; color: var(--text-2); font-size: 14px; }
+.as { background: var(--elevated); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px 11px; }
+.as .lbl { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--primary-light); letter-spacing: 0.3px; }
+.pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); position: relative; }
+.pulse::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid var(--accent); opacity: 0; animation: pulse 2s ease-out infinite; }
+@keyframes pulse { 0% { transform: scale(0.4); opacity: 0.8; } 80%, 100% { transform: scale(1.3); opacity: 0; } }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(90, 200, 255, 0.25); border-top-color: var(--primary-light); animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.as .t { font-size: 18px; font-weight: 600; margin-top: 5px; line-height: 1.25; }
+.as .b { font-size: 14px; color: var(--text-2); margin-top: 4px; line-height: 1.38; }
+.as .b em { font-style: normal; color: var(--text); }
+.as .w { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #FBBF24; margin-top: 7px; font-weight: 500; }
+.as.err { border-color: rgba(239, 68, 68, 0.6); background: rgba(239, 68, 68, 0.08); }
+.as.err .lbl { color: #F87171; }
+.as.ask { border-color: rgba(10, 132, 255, 0.7); background: rgba(10, 132, 255, 0.1); }
+.drift { position: relative; height: 34px; overflow: hidden; margin: 8px 0 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); }
+.drift .track { display: flex; gap: 8px; width: max-content; animation: drift 26s linear infinite; }
+@keyframes drift { to { transform: translateX(-50%); } }
+.net { height: 32px; padding: 0 11px; border-radius: 16px; background: rgba(30, 41, 59, 0.7); border: 1px solid var(--border); display: flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--text-2); white-space: nowrap; }
+.net svg { width: 16px; height: 16px; color: var(--text-2); }
+.bars { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; flex: none; }
+.hdr { height: 48px; display: flex; align-items: center; padding: 0 2px; gap: 2px; flex: none; }
+.hdr .t { flex: 1; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.hdr .t.solo { padding-left: 16px; }
+.ib { width: 44px; height: 44px; flex: none; display: grid; place-items: center; color: var(--text); }
+.row { height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 15px; }
 .row:first-child { border-top: none; }
-.row.tall { height: 56px; }
-.row .grow { flex: 1; min-width: 0; }
-.row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .sub { font-size: 12.5px; color: var(--text-2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .val { color: var(--text-2); font-size: 14px; }
-.row.muted { color: var(--text-2); }
-.row.red { color: #F87171; }
-.tile {
-	width: 36px;
-	height: 36px;
-	border-radius: 10px;
-	display: grid;
-	place-items: center;
-	background: var(--elevated);
-	border: 1px solid var(--border);
-	flex: none;
-}
-.banner {
-	margin: 0 12px 6px;
-	padding: 8px 12px;
-	border-radius: 12px;
-	background: rgba(245, 158, 11, 0.12);
-	border: 1px solid rgba(245, 158, 11, 0.45);
-	display: flex;
-	gap: 10px;
-	align-items: center;
-	font-size: 13px;
-	line-height: 1.3;
-	color: #FDE6B8;
-	flex: none;
-}
-.banner b { color: #FFF4DE; font-weight: 600; }
-.banner svg { color: var(--warning); flex: none; }
-.bars { width: 22px; height: 22px; }
-.bars { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; flex: none; }
-.field {
-	height: 44px;
-	margin: 6px 10px 0;
-	border-radius: 12px;
-	background: var(--elevated);
-	border: 2px solid var(--primary);
-	display: flex;
-	align-items: center;
-	padding-left: 12px;
-	font-size: 17px;
-	flex: none;
-}
-.field .v { flex: 1; white-space: nowrap; overflow: hidden; }
-.caret { display: inline-block; width: 2px; height: 20px; background: var(--primary); vertical-align: -4px; margin-left: 1px; }
-.hint { font-size: 12px; color: var(--text-2); padding: 4px 14px 0; height: 18px; flex: none; }
-.kb { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 2px 2px; display: flex; flex-direction: column; gap: 4px; }
-.kr { display: flex; gap: 3px; justify-content: center; }
-.k {
-	flex: 1 1 0;
-	max-width: 28.9px;
-	height: 44px;
-	border-radius: 7px;
-	background: var(--key);
-	display: grid;
-	place-items: center;
-	font-size: 18px;
-	font-weight: 500;
-	position: relative;
-}
-.k.sp { max-width: none; flex-grow: 1.45; background: var(--elevated); font-size: 14px; }
-.k.space { max-width: none; flex-grow: 4.6; }
-.k.go { max-width: none; flex-grow: 2.6; background: var(--primary); font-size: 15px; font-weight: 600; }
-.k.down { background: #475569; }
-.k .pop {
-	position: absolute;
-	bottom: 38px;
-	left: 50%;
-	transform: translateX(-50%);
-	width: 44px;
-	height: 56px;
-	border-radius: 10px;
-	background: #64748B;
-	display: grid;
-	place-items: start center;
-	padding-top: 6px;
-	font-size: 28px;
-	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-}
-.steps { display: flex; flex-direction: column; gap: 14px; text-align: left; }
-.st { display: flex; align-items: center; gap: 12px; font-size: 16px; }
-.st .dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none; }
-.st.done .dot { background: rgba(34, 197, 94, 0.18); color: var(--success); }
-.st.now .dot { border: 3px solid rgba(10, 132, 255, 0.25); border-top-color: var(--primary); }
-.st.todo { color: #64748B; }
-.st.todo .dot { border: 2px solid #334155; }
-.badge { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; }
-.badge.err { background: rgba(239, 68, 68, 0.14); color: var(--error); }
-.badge.warn { background: rgba(245, 158, 11, 0.14); color: var(--warning); }
-.badge.ok { background: rgba(34, 197, 94, 0.16); color: var(--success); }
-.badge.info { background: rgba(10, 132, 255, 0.16); color: var(--primary-light); }
-.badge.sm { width: 52px; height: 52px; }
-.logo { display: block; }
+.banner { margin: 0 12px 6px; padding: 8px 12px; border-radius: 12px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); display: flex; gap: 10px; align-items: center; font-size: 13px; line-height: 1.33; color: #FDE6B8; flex: none; }
+.banner b { color: #FFF4DE; }
+.banner svg { color: var(--warning); }
+.badge { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; flex: none; animation: pop 3.2s ease-out infinite; }
+@keyframes pop { 0% { transform: scale(0.7); opacity: 0; } 8%, 100% { transform: scale(1); opacity: 1; } }
+.badge.err { background: rgba(239, 68, 68, 0.15); color: var(--error); }
+.badge.warn { background: rgba(245, 158, 11, 0.15); color: var(--warning); }
+.badge.ok { background: rgba(34, 197, 94, 0.17); color: var(--success); }
+.badge.info { background: rgba(10, 132, 255, 0.17); color: var(--primary-light); }
+.badge.ok svg { stroke-dasharray: 24; stroke-dashoffset: 24; animation: draw 3.2s ease-out infinite; }
 .logo-wrap { position: relative; }
-.logo-wrap .halo {
-	position: absolute;
-	left: -40%;
-	top: -70%;
-	width: 180%;
-	height: 240%;
-	background: radial-gradient(closest-side, rgba(10, 132, 255, 0.45), rgba(10, 132, 255, 0.12) 50%, rgba(10, 132, 255, 0));
-}
-.logo-wrap img { position: relative; }
+.logo-wrap .halo { position: absolute; left: -40%; top: -70%; width: 180%; height: 240%; background: radial-gradient(closest-side, rgba(10, 132, 255, 0.55), rgba(10, 132, 255, 0.14) 50%, rgba(10, 132, 255, 0)); animation: breathe 3.2s ease-in-out infinite; }
+.logo-wrap .main { position: relative; display: block; }
+@keyframes breathe { 0%, 100% { opacity: 0.1; } 50% { opacity: 0.9; } }
 .clock { font-size: 88px; font-weight: 300; letter-spacing: -3px; line-height: 1; font-variant-numeric: tabular-nums; }
 .date { font-size: 18px; font-weight: 500; color: var(--text-2); }
-.vals { display: flex; gap: 8px; justify-content: center; opacity: 0.62; }
-.vchip { padding: 6px 10px; border-radius: 12px; background: rgba(30, 41, 59, 0.8); border: 1px solid var(--border); text-align: left; }
-.vchip .n { font-size: 11.5px; color: var(--text-2); }
-.vchip .x { font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.asof { font-size: 11.5px; color: #64748B; text-align: center; margin-top: 6px; }
-.status {
-	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 14px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 8px;
-	font-size: 13.5px;
-	font-weight: 500;
-	color: var(--text-2);
-}
-.status .d { width: 8px; height: 8px; border-radius: 50%; }
-.status.two { bottom: 30px; }
-.tap { position: absolute; left: 0; right: 0; bottom: 12px; text-align: center; font-size: 12px; color: #64748B; }
-.d.red { background: var(--error); }
-.d.amber { background: var(--warning); }
-.d.cyan { background: var(--accent); }
-.d.green { background: var(--success); }
-.kv { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 14px; }
+.vals { display: flex; gap: 8px; justify-content: center; }
+.vchip { padding: 6px 10px; border-radius: 12px; background: rgba(30, 41, 59, 0.85); border: 1px solid var(--border); text-align: left; }
+.vchip .n { font-size: 13px; color: var(--text-3); }
+.vchip .x { font-size: 16px; font-weight: 500; color: #C9D3E1; font-variant-numeric: tabular-nums; }
+.asof { font-size: 13px; color: var(--text-3); text-align: center; margin-top: 5px; }
+.status { position: absolute; left: 0; right: 44px; bottom: 11px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 500; color: var(--text); padding-left: 44px; }
+.status svg { width: 20px; height: 20px; }
+.kv { display: flex; align-items: center; gap: 10px; height: 31px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 14px; }
 .kv:first-child { border-top: none; }
-.kv .k2 { width: 104px; color: var(--text-2); flex: none; }
-.kv .v2 { flex: 1; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kv .v2.bad { color: #F87171; }
-.kv.compact { height: 31px; font-size: 13.5px; }
+.kv .k { width: 110px; color: var(--text-2); flex: none; }
+.kv .v { flex: 1; text-align: right; white-space: nowrap; overflow: hidden; }
+.diag { margin: 0 12px 8px; padding: 10px 12px; border-radius: 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); display: flex; gap: 10px; align-items: flex-start; font-size: 16px; font-weight: 500; line-height: 1.32; }
+.diag svg { color: var(--warning); margin-top: 1px; }
 .card { background: var(--elevated); border: 1px solid var(--border); border-radius: 14px; }
 .ring { position: absolute; top: 10px; right: 10px; width: 40px; height: 40px; }
 .ring svg { width: 40px; height: 40px; transform: rotate(-90deg); }
 .ring circle { fill: none; stroke-width: 3; }
 .ring .bg { stroke: #334155; }
-.ring .fg { stroke: var(--text-2); stroke-linecap: round; }
-.ring b { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; font-weight: 500; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.mono { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: 14px; line-height: 1.45; letter-spacing: 0.2px; }
-.check { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #475569; flex: none; }
-.slider { flex: 1; height: 6px; border-radius: 3px; background: #334155; position: relative; }
-.slider i { position: absolute; left: 0; top: 0; bottom: 0; width: 62%; border-radius: 3px; background: var(--primary); }
-.slider b { position: absolute; left: 62%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: var(--text); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
-.bar { height: 8px; border-radius: 4px; background: #1E293B; overflow: hidden; }
-.bar i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--primary), var(--accent)); }
-.qr { width: 112px; height: 112px; background: #fff; border-radius: 10px; padding: 7px; flex: none; }
-.qr svg { width: 98px; height: 98px; display: block; }
-.namechip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px; background: rgba(10, 132, 255, 0.14); border: 1px solid rgba(10, 132, 255, 0.5); font-weight: 600; font-size: 15px; }
-.press-ring { position: absolute; left: 2px; top: 2px; width: 58px; height: 58px; }
-.press-ring svg { width: 58px; height: 58px; transform: rotate(-90deg); }
-.press-ring circle { fill: none; stroke-width: 4; }
-.finger { position: absolute; left: 13px; top: 13px; width: 32px; height: 32px; border-radius: 50%; background: rgba(248, 250, 252, 0.18); border: 1px solid rgba(248, 250, 252, 0.35); }
-.help li { margin-bottom: 8px; }
-.help { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.38; color: var(--text-2); text-align: left; }
-.help b { color: var(--text); font-weight: 500; }
-
-.sh { height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 16px; flex: none; }
-.sh .nm { font-size: 17px; font-weight: 600; }
-.sh .tag { margin-left: auto; font-size: 12.5px; color: var(--text-2); }
-.steps2 { padding: 0 12px; display: flex; flex-direction: column; gap: 4px; }
-.sr { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 4px; font-size: 15px; }
-.ic { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12.5px; font-weight: 600; }
-.sr.done .ic { background: rgba(34, 197, 94, 0.18); color: var(--success); }
-.sr.todo { color: #64748B; }
-.sr.todo .ic { border: 2px solid #334155; color: #64748B; }
-.sr .rv { margin-left: auto; color: var(--text-2); font-size: 14px; }
-.as { background: var(--elevated); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px 11px; }
-.as .lbl { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--primary-light); letter-spacing: 0.2px; }
-.as .lbl .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(90, 200, 255, 0.25); border-top-color: var(--primary-light); }
-.as .lbl .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.18); }
-.as .t { font-size: 17px; font-weight: 600; margin-top: 6px; line-height: 1.25; }
-.as .b { font-size: 13px; color: var(--text-2); margin-top: 4px; line-height: 1.4; }
-.as .b em { font-style: normal; color: var(--text); }
-.as .w { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #FBBF24; margin-top: 7px; font-weight: 500; }
-.as.err { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.08); }
-.as.err .lbl { color: #F87171; }
-.links { display: flex; gap: 8px; padding: 0 12px 12px; margin-top: auto; }
-.lnk { flex: 1; height: 44px; border-radius: 12px; border: 1px solid var(--border); font-size: 13.5px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--text); }
-.acts { display: flex; gap: 8px; padding: 0 12px 12px; margin-top: auto; }
-.act { flex: 1; height: 44px; border-radius: 12px; background: var(--elevated); border: 1px solid var(--border); font-size: 13.5px; white-space: nowrap; font-weight: 500; display: flex; align-items: center; justify-content: center; }
-.act.red { color: #FCA5A5; border-color: #7F1D1D; background: #2A1215; }
-.idf { position: absolute; inset: 0; border: 4px solid var(--primary); border-radius: 4px; box-shadow: inset 0 0 28px rgba(10, 132, 255, 0.55); }
-.legend { font-size: 12px; color: var(--page-muted); margin-top: 26px; line-height: 1.5; }
+.ring .fg { stroke: var(--text-2); stroke-linecap: round; stroke-dasharray: 106.8; animation: countdown 60s linear infinite; }
+@keyframes countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 106.8; } }
+.ring b { position: absolute; inset: 0; display: grid; place-items: center; font-size: 13px; font-weight: 500; color: var(--text-2); }
+.mono { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: 14px; line-height: 1.45; }
+.check { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #52617A; flex: none; }
+.bar { height: 8px; border-radius: 4px; background: #1E293B; overflow: hidden; position: relative; }
+.bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 42%; border-radius: 4px; background: linear-gradient(90deg, var(--primary), var(--accent)); overflow: hidden; }
+.bar i::after { content: ""; position: absolute; top: 0; bottom: 0; width: 40%; background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0)); animation: sweep 1.5s ease-in-out infinite; }
+@keyframes sweep { from { left: -40%; } to { left: 100%; } }
+.qr { width: 104px; height: 104px; background: #fff; border-radius: 10px; padding: 7px; flex: none; }
+.qr svg { width: 90px; height: 90px; display: block; }
+.idf { position: absolute; inset: 0; border: 4px solid var(--primary); border-radius: 3px; box-shadow: inset 0 0 28px rgba(10, 132, 255, 0.55); animation: glowpulse 1s ease-in-out infinite alternate; }
+@keyframes glowpulse { from { opacity: 0.35; } to { opacity: 1; } }
+.arm { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(255, 255, 255, 0.18); animation: arm 4s linear infinite; }
+@keyframes arm { 0% { width: 0; opacity: 1; } 25% { width: 100%; opacity: 1; } 26%, 100% { width: 100%; opacity: 0; } }
+.legend { font-size: 12px; color: var(--page-muted); margin-top: 28px; line-height: 1.5; max-width: 720px; }
 </style>
 </head>
 <body>
@@ -375,26 +171,18 @@ svg.i.l { width: 30px; height: 30px; }
 	<defs>
 		<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
 		<symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
-		<symbol id="i-next" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></symbol>
-		<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
-		<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/></symbol>
 		<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 		<symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9L2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
 		<symbol id="i-alert-c" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5M12 16.5h.01"/></symbol>
 		<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5.5M12 7.5h.01"/></symbol>
 		<symbol id="i-bt" viewBox="0 0 24 24"><path d="M7 7l10 10-5 5V2l5 5L7 17"/></symbol>
-		<symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9v11h14V9"/><path d="M10 20v-6h4v6"/></symbol>
-		<symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
-		<symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c7 0 10 8 10 8a17 17 0 0 1-2.2 3.4M6.6 6.6A17.6 17.6 0 0 0 2 12s3 8 10 8a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></symbol>
+		<symbol id="i-home-off" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9v11h14V9"/><path d="M2 2l20 20"/></symbol>
 		<symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3M16 7l3 3M18 5l2 2"/></symbol>
-		<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
-		<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5a14.5 14.5 0 0 1 0 19M12 2.5a14.5 14.5 0 0 0 0 19"/></symbol>
-		<symbol id="i-power" viewBox="0 0 24 24"><path d="M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10"/></symbol>
 		<symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.64-6.36"/><path d="M3 4v5h5"/></symbol>
-		<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+		<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.6a10 10 0 0 1 14 0M8.5 16.1a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0M12 20h.01"/></symbol>
 		<symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M2 2l20 20M8.5 16.4a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 5.2-2.7M19 12.9a10 10 0 0 0-2.1-1.6M2 8.8a15 15 0 0 1 4.2-2.7M22 8.8A15 15 0 0 0 11 4.6M12 20h.01"/></symbol>
-		<symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
-		<symbol id="i-touch" viewBox="0 0 24 24"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11M12 10.5V9a1.5 1.5 0 0 1 3 0v2M15 10.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-2.7L4 15a1.5 1.5 0 0 1 2.4-1.8L9 15.5"/></symbol>
+		<symbol id="i-user-off" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 13-6.2M16 17l5 5M21 17l-5 5"/></symbol>
+		<symbol id="i-monitor-x" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M9.5 7.5l5 5M14.5 7.5l-5 5"/></symbol>
 		<symbol id="bars" viewBox="0 0 24 24"><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/><path style="opacity:var(--b1,1)" d="M8.6 15.6a4.8 4.8 0 0 1 6.8 0"/><path style="opacity:var(--b2,1)" d="M5.4 12.4a9.3 9.3 0 0 1 13.2 0"/><path style="opacity:var(--b3,1)" d="M2.2 9.2a13.8 13.8 0 0 1 19.6 0"/></symbol>
 	</defs>
 </svg>
@@ -402,175 +190,199 @@ svg.i.l { width: 30px; height: 30px; }
 <div class="page">
 
 <h2>1 · First start</h2>
-<p>Everything is configured from Home Assistant: Wi-Fi over Bluetooth (Improv), then Home Assistant adds the panel, then the WallView integration signs it in. The panel shows where it is and what to do next. Every screen is 320×320 dp (480×480 px on the panel, 1 dp = 1.5 px); touch targets are at least 44 dp (9.9 mm).</p>
+<p>Everything is configured from Home Assistant: Wi-Fi over Bluetooth, then Home Assistant adds the panel, then the WallView integration signs the kiosk in. The panel shows where it is and what to do next. Each screen is the panel's full 480×480 px (layout in dp, 1 dp = 1.5 px); the animations run as on the panel.</p>
 <div class="grid">
 
 <figure>
 <div class="screen">
-<div class="fill col">
-<div class="sh"><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><span class="tag">Setup</span></div>
-<div class="steps2">
-<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t">Send Wi-Fi from Home Assistant</div><div class="b">Open <em>Settings › Devices &amp; services</em>. WallView A1B2 appears under <em>Discovered</em>.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg>2.4 GHz Wi-Fi only</div></div>
-<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
-<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="lang"><span class="on">EN</span><span>CS</span></div></div>
+		<div class="steps">
+			<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t">Send Wi-Fi from Home Assistant</div><div class="b">In <em>Settings › Devices &amp; services</em>, under <em>Discovered</em>.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg>2.4 GHz Wi-Fi only</div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
+			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+		</div>
+		<div class="drift" style="margin-right:44px"><div class="track">
+			<span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span>
+			<span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span>
+		</div></div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<div class="links"><div class="lnk"><svg class="bars" style="width:18px;height:18px"><use href="#bars"/></svg>Networks it sees</div><div class="lnk"><svg class="i s"><use href="#i-edit"/></svg>Enter on panel</div></div>
-</div>
-</div>
-<figcaption><b>1 · Setup, step 1.</b> The panel waits for Wi-Fi over Bluetooth (Improv) and says where to find it in Home Assistant. Its name is at the top, exactly as Home Assistant shows it. Later steps are dimmed. "Enter on panel" is the fallback, if chosen.</figcaption>
+<figcaption><b>1 · Setup, step 1.</b> Waits for Wi-Fi over Bluetooth and says where to find the panel in Home Assistant. Below, the 2.4 GHz networks the panel sees drift by: if yours is not among them, it is probably 5 GHz only. Tap the row for the full list. The loop stops after 2 min unless someone is in front of the panel. After 2 min: "Not there? Home Assistant needs Bluetooth near this panel. Or open the Home Assistant app on your phone, here at the panel."</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-<div class="fill col">
-<div class="hdr"><div class="ib"><svg class="i"><use href="#i-back"/></svg></div><div class="title">Networks the panel sees</div></div>
-<div class="banner"><svg class="i"><use href="#i-info"/></svg><div><b>Yours is missing?</b> It is probably 5 GHz only. Turn on 2.4 GHz or give it its own name.</div></div>
-<div class="list fade">
-<div class="row"><svg class="bars"><use href="#bars"/></svg><div class="grow name">HomeNet</div><svg class="i s" style="color:var(--text-2)"><use href="#i-lock"/></svg></div>
-<div class="row"><svg class="bars"><use href="#bars"/></svg><div class="grow name">HomeNet-Guest</div><span class="val">Open</span></div>
-<div class="row"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg><div class="grow name">Novak 2.4G</div><svg class="i s" style="color:var(--text-2)"><use href="#i-lock"/></svg></div>
-<div class="row"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg><div class="grow name">Office-Secure</div><span class="val">Not supported</span></div>
-<div class="row"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg><div class="grow name">DIRECT-42-Printer</div><svg class="i s" style="color:var(--text-2)"><use href="#i-lock"/></svg></div>
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="lang"><span class="on">EN</span><span>CS</span></div></div>
+		<div class="steps">
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>1 · WI-FI</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. Allow only if you started this.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
+			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-</div>
-</div>
-<figcaption><b>2 · Networks the panel sees.</b> Information only: the 2.4 GHz networks in range, strongest first. Turns the most common setup failure (a 5 GHz-only network) into something the person can check at the panel.</figcaption>
+<figcaption><b>2 · Bluetooth client connected.</b> Home Assistant's Improv flow asks to "press the authorization button" after its Wi-Fi form; the request stays here as long as that client is connected (one client at a time, 3 min idle limit). The button arms after 1 s with no touch, shown by the fill. A tap authorises this connection only.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-<div class="fill col">
-<div class="sh"><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><span class="tag">Setup</span></div>
-<div class="steps2">
-<div class="as"><div class="lbl"><span class="spin"></span>1 · WI-FI</div><div class="t">Connecting to HomeNet…</div><div class="b">Wi-Fi settings received from Home Assistant.</div></div>
-<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
-<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="steps">
+			<div class="as"><div class="lbl"><span class="spin"></span>1 · WI-FI</div><div class="t">Connecting to HomeNet…</div><div class="b">Wi-Fi settings received from Home Assistant.</div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
+			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-</div>
-</div>
-<figcaption><b>3 · Connecting.</b> After the Bluetooth prompt was allowed (section 5) and Home Assistant sent the network.</figcaption>
+<figcaption><b>3 · Connecting.</b> A ring spins in the step; on success the check mark draws itself and the next step expands.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-<div class="fill col">
-<div class="sh"><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><span class="tag">Setup</span></div>
-<div class="steps2">
-<div class="as err"><div class="lbl"><svg class="i s"><use href="#i-alert-c"/></svg>1 · WI-FI</div><div class="t">HomeNet did not accept the password</div><div class="b">Send Wi-Fi from Home Assistant again. Passwords are case-sensitive.</div></div>
-<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
-<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="steps">
+			<div class="as err"><div class="lbl"><svg class="i s"><use href="#i-alert-c"/></svg>1 · WI-FI</div><div class="t">“Homenet” was not found</div><div class="b">Check the spelling; capitals matter. The panel sees <em>“HomeNet”</em>. Send Wi-Fi from Home Assistant again.</div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
+			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<div class="links"><div class="lnk"><svg class="bars" style="width:18px;height:18px"><use href="#bars"/></svg>Networks it sees</div><div class="lnk"><svg class="i s"><use href="#i-edit"/></svg>Enter on panel</div></div>
-</div>
-</div>
-<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step, inside the step. Also: "HomeNet was not found. The panel works with 2.4 GHz only.", "Connected, but the router gave no address", timeout after 30 s.</figcaption>
+<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step. The typed name is quoted, since it came from outside. Without a close match: "The panel works with 2.4 GHz only." Also: wrong password, no address from the router, timeout.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-<div class="fill col">
-<div class="sh"><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><span class="tag">Setup</span></div>
-<div class="steps2">
-<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-<div class="as"><div class="lbl"><span class="pulse"></span>2 · HOME ASSISTANT</div><div class="t">Add the panel in Home Assistant</div><div class="b">Open <em>Settings › Devices &amp; services</em>. WallView A1B2 appears under <em>Discovered</em>. Choose <em>Add</em>.</div></div>
-<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="steps">
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
+			<div class="as"><div class="lbl"><span class="pulse"></span>2 · HOME ASSISTANT</div><div class="t">Add the panel in Home Assistant</div><div class="b">A second card appears under <em>Discovered</em> (ESPHome). Choose <em>Add</em>.</div></div>
+			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<div class="small" style="padding:0 16px 14px;margin-top:auto">Found Home Assistant "Home" at homeassistant.local</div>
-</div>
-</div>
-<figcaption><b>5 · Setup, step 2.</b> Home Assistant finds the panel by itself (ESPHome). The panel found Home Assistant over mDNS; without mDNS it uses the address Home Assistant connects from.</figcaption>
+<figcaption><b>5 · Setup, step 2.</b> Home Assistant finds the panel by itself. After 2 min: "Not there? The panel and Home Assistant must be on the same network. You can also add it by address: 192.0.2.41."</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-<div class="fill col">
-<div class="sh"><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><span class="tag">Setup</span></div>
-<div class="steps2">
-<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">Home</span></div>
-<div class="as"><div class="lbl"><span class="pulse"></span>3 · DASHBOARD</div><div class="t">Approve the panel in WallView</div><div class="b">It appears under <em>Discovered</em> in the WallView integration, then signs in by itself.</div></div>
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="steps">
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">Home</span></div>
+			<div class="as"><div class="lbl"><span class="pulse"></span>3 · DASHBOARD</div><div class="t">Approve the kiosk sign-in</div><div class="b">Under <em>Discovered</em>, choose <em>Kiosk sign-in for WallView A1B2</em> and press <em>Submit</em>.</div></div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<div class="links"><div class="lnk">Not installed?</div><div class="lnk">Sign in here</div></div>
-</div>
-</div>
-<figcaption><b>6 · Setup, step 3.</b> Pairing through the WallView integration. After 2 min without pairing, help for installing it from HACS and, if chosen, the manual sign-in fallback.</figcaption>
+<figcaption><b>6 · Setup, step 3.</b> The WallView integration answers, so the panel only needs the approval. The panel then signs in by itself and the dashboard takes over in one frame.</figcaption>
 </figure>
 
 <figure>
-<div class="screen glow-bottom">
+<div class="screen">
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="steps">
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">Home</span></div>
+			<div class="as" style="display:flex;gap:12px;align-items:center"><div class="qr"><svg viewBox="0 0 25 25" shape-rendering="crispEdges"><g fill="#0F172A"><path d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM18 0h7v7h-7zm1 1v5h5V1zm1 1h3v3h-3zM0 18h7v7H0zm1 1v5h5v-5zm1 1h3v3H2z"/><path d="M8 0h1v1H8zM10 0h2v1h-2zM13 1h1v2h-1zM9 2h2v1H9zM15 0h1v3h-1zM8 4h3v1H8zM12 4h1v2h-1zM14 4h2v1h-2zM9 6h1v2H9zM11 6h1v1h-1zM13 6h1v1h-1zM15 6h1v2h-1zM0 8h2v1H0zM3 8h3v1H3zM7 8h1v2H7zM10 8h2v1h-2zM13 8h1v2h-1zM16 8h3v1h-3zM20 8h1v1h-1zM22 8h3v1h-3zM1 10h1v2H1zM4 10h2v1H4zM8 10h1v1H8zM11 10h1v3h-1zM14 10h2v1h-2zM18 10h1v2h-1zM21 10h2v1h-2zM24 10h1v2h-1zM0 12h1v1H0zM3 12h1v2H3zM5 12h2v1H5zM9 12h1v1H9zM13 12h1v2h-1zM15 12h2v1h-2zM19 12h2v1h-2zM22 12h1v3h-1zM2 14h1v1H2zM6 14h2v1H6zM10 14h2v1h-2zM14 14h1v1h-1zM17 14h2v2h-2zM20 14h1v1h-1zM24 14h1v2h-1zM0 16h2v1H0zM4 16h1v1H4zM8 16h1v2H8zM11 16h3v1h-3zM15 16h1v1h-1zM20 16h2v1h-2zM9 18h2v1H9zM12 18h1v2h-1zM14 18h2v1h-2zM17 18h1v3h-1zM19 18h3v1h-3zM23 18h2v1h-2zM8 20h3v1H8zM14 20h2v2h-2zM19 20h1v2h-1zM21 20h2v1h-2zM9 22h1v3H9zM11 22h2v1h-2zM16 22h1v1h-1zM18 22h1v1h-1zM20 22h3v1h-3zM24 22h1v3h-1zM11 24h3v1h-3zM15 24h2v1h-2zM18 24h2v1h-2zM21 24h1v1h-1z"/></g></svg></div><div><div style="font-size:13px;font-weight:600;color:var(--primary-light);letter-spacing:.3px">3 · DASHBOARD</div><div style="font-size:16px;font-weight:600;margin-top:4px;line-height:1.25">Install WallView from HACS</div><div class="b" style="font-size:13px;margin-top:3px">Then choose <em>Kiosk sign-in for WallView A1B2</em> under <em>Discovered</em>.</div></div></div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>7 · Integration missing.</b> When the integration does not answer, both instructions show at once, with a QR code to the installation guide. "Not installed" and "no panel approved yet" look the same from the panel.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col">
+		<div class="hdr"><div class="ib"><svg class="i"><use href="#i-back"/></svg></div><div class="t">Networks the panel sees</div></div>
+		<div class="banner"><svg class="i"><use href="#i-info"/></svg><div><b>Yours is missing?</b> It is probably 5 GHz only. Turn on 2.4 GHz, or give the 2.4 GHz network a separate name.</div></div>
+		<div>
+			<div class="row"><svg class="bars"><use href="#bars"/></svg>HomeNet</div>
+			<div class="row"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</div>
+			<div class="row"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</div>
+			<div class="row"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</div>
+			<div class="row"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</div>
+		</div>
+	</div>
+</div>
+<figcaption><b>8 · Networks the panel sees.</b> Information only: plain rows, nothing to select, strongest first. Opened by tapping the drifting row.</figcaption>
+</figure>
+
+<figure>
+<div class="screen glow">
 	<div class="fill col center">
 		<div class="badge ok"><svg class="i l"><use href="#i-check"/></svg></div>
-		<div class="h1" style="margin-top:18px">WallView is ready</div>
+		<div class="title" style="margin-top:18px">WallView is ready</div>
 		<div class="body" style="margin-top:6px">Opening your dashboard…</div>
 	</div>
 </div>
-<figcaption><b>7 · Done.</b> About 1.5 s, then the dashboard's session takes over the display.</figcaption>
+<figcaption><b>9 · Done.</b> The check draws itself; about 1.5 s later the dashboard appears.</figcaption>
 </figure>
 
 </div>
 
-<h2>2 · Fallback when Home Assistant cannot send Wi-Fi</h2>
-<p>Only if chosen: for a Home Assistant without Bluetooth near the panel, since installed panels have no USB access.</p>
-<div class="grid">
-
-<figure>
-<div class="screen">
-	<div class="fill col">
-		<div class="hdr"><div class="ib"><svg class="i"><use href="#i-back"/></svg></div><div class="title">Enter Wi-Fi</div><div class="ib"><svg class="i"><use href="#i-refresh"/></svg></div></div>
-		<div class="banner"><svg class="i"><use href="#i-info"/></svg><div><b>2.4 GHz Wi-Fi only.</b> 5 GHz networks don't appear here.</div></div>
-		<div class="list fade">
-			<div class="row"><svg class="bars"><use href="#bars"/></svg><div class="grow name">HomeNet</div><svg class="i s" style="color:var(--text-2)"><use href="#i-lock"/></svg></div>
-			<div class="row"><svg class="bars"><use href="#bars"/></svg><div class="grow name">HomeNet-Guest</div><span class="val">Open</span></div>
-			<div class="row"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg><div class="grow name">Novak 2.4G</div><svg class="i s" style="color:var(--text-2)"><use href="#i-lock"/></svg></div>
-			<div class="row muted"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg><div class="grow name">Office-Secure</div><span class="val">Not supported</span></div>
-			<div class="row"><svg class="i"><use href="#i-edit"/></svg><div class="grow name">Other network…</div></div>
-			
-		</div>
-	</div>
-</div>
-<figcaption><b>8 · Fallback: network.</b> Only if Home Assistant cannot send Wi-Fi (no Bluetooth near the panel) and there is no USB. Reached from "Enter on panel" and from the no-Wi-Fi details. Enterprise networks are not selectable; hidden networks through "Other network…".</figcaption>
-</figure>
-
-<figure>
-<div class="screen">
-	<div class="fill col">
-		<div class="hdr"><div class="ib"><svg class="i"><use href="#i-back"/></svg></div><div class="title">HomeNet</div><div class="step">Password</div></div>
-		<div class="field"><div class="v">correct-horse-3<span class="caret"></span></div><div class="ib" style="color:var(--text-2)"><svg class="i"><use href="#i-eye-off"/></svg></div></div>
-		<div class="hint">15 characters · tap the eye to hide</div>
-		<div class="kb">
-			<div class="kr"><div class="k">q</div><div class="k">w</div><div class="k">e</div><div class="k down">r<div class="pop">r</div></div><div class="k">t</div><div class="k">y</div><div class="k">u</div><div class="k">i</div><div class="k">o</div><div class="k">p</div></div>
-			<div class="kr"><div class="k">a</div><div class="k">s</div><div class="k">d</div><div class="k">f</div><div class="k">g</div><div class="k">h</div><div class="k">j</div><div class="k">k</div><div class="k">l</div></div>
-			<div class="kr"><div class="k sp">⇧</div><div class="k">z</div><div class="k">x</div><div class="k">c</div><div class="k">v</div><div class="k">b</div><div class="k">n</div><div class="k">m</div><div class="k sp">⌫</div></div>
-			<div class="kr"><div class="k sp">123</div><div class="k space"></div><div class="k go">Connect</div></div>
-		</div>
-	</div>
-</div>
-<figcaption><b>9 · Fallback: password.</b> Visible while typing (hide on request), full-width keyboard with 6.5 × 9.9 mm keys and a magnified preview. The same keyboard serves the manual sign-in. A failed new network returns to the previous one.</figcaption>
-</figure>
-
-</div>
-
-<h2>3 · Boot and offline</h2>
-<p>The offline screen appears after 20 s without Wi-Fi or 45 s without Home Assistant, and leaves at the first successful probe. The clock appears only with time synchronised in this boot (NTP or Home Assistant).</p>
+<h2>2 · Boot and problem screens</h2>
+<p>The splash's breathing logo continues phase-locked into the UI. Boot leads to the dashboard, to setup, to offline after its delay, or to one of the problem screens.</p>
 <div class="grid">
 
 <figure>
 <div class="screen">
 	<div class="fill col center">
-		<div class="logo-wrap" style="width:140px"><div class="halo" style="opacity:.75"></div><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="140" alt=""></div>
+		<div class="logo-wrap" style="width:140px"><div class="halo"></div><img class="main" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="140" alt=""></div>
 	</div>
-	<div class="status"><span class="d cyan"></span>Connecting to Wi-Fi HomeNet…</div>
+	<div class="status" style="font-size:14px;font-weight:500;color:var(--text-2)">Connecting to Wi-Fi HomeNet…</div>
 </div>
-<figcaption><b>10 · Boot.</b> Continues the splash's last frame (same position, same breathing). The status line appears after 3 s. Also covers a browser restart, so the screen is never black or white.</figcaption>
+<figcaption><b>10 · Boot.</b> Continues the splash at the same phase; the status line appears after 3 s. Also covers a browser restart, so the screen is never black or white.</figcaption>
 </figure>
 
 <figure>
-<div class="screen glow-bottom">
-	<img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="30" style="position:absolute;left:16px;top:16px;opacity:.85" alt="">
-	<div class="fill col center" style="padding-bottom:44px">
+<div class="screen">
+	<div class="fill col center" style="padding:0 26px">
+		<div class="badge warn"><svg class="i l"><use href="#i-user-off"/></svg></div>
+		<div class="title" style="margin-top:16px">Signed out of Home Assistant</div>
+		<div class="body" style="margin-top:8px">Press <span style="color:var(--text)">Sign in again</span> on the panel's page in Home Assistant.</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>11 · Signed out.</b> First "Signing in to Home Assistant again…" while the integration sends a new pairing; this after 2 min without one.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col center" style="padding:0 24px">
+		<div class="badge warn"><svg class="i l"><use href="#i-monitor-x"/></svg></div>
+		<div class="title" style="margin-top:16px">The dashboard does not open</div>
+		<div class="body" style="margin-top:8px">Home Assistant answers, but the page fails. Check <span style="color:var(--text)">Dashboard URL</span> on the panel's page in Home Assistant.</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>12 · Dashboard problem.</b> When the supervisor reports an error page, or the browser fails to start three times. The kiosk keeps trying behind it.</figcaption>
+</figure>
+
+</div>
+
+<h2>3 · Offline and Info</h2>
+<p>Offline appears after 20 s without Wi-Fi or 45 s without Home Assistant and leaves at the first successful probe. The clock appears only with time synchronised in this boot and a known time zone. Tapping anywhere, or (i), opens Info.</p>
+<div class="grid">
+
+<figure>
+<div class="screen glow">
+	<img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="30" style="position:absolute;left:16px;top:16px;opacity:.85" alt="">
+	<div class="fill col center" style="padding-bottom:40px">
 		<div class="clock">14:27</div>
 		<div class="date" style="margin-top:6px">Monday, 1 December</div>
-		<div style="margin-top:20px">
+		<div style="margin-top:18px">
 			<div class="vals">
 				<div class="vchip"><div class="n">Living room</div><div class="x">21.5 °C</div></div>
 				<div class="vchip"><div class="n">Outside</div><div class="x">3.4 °C</div></div>
@@ -579,201 +391,188 @@ svg.i.l { width: 30px; height: 30px; }
 			<div class="asof">as of 14:05</div>
 		</div>
 	</div>
-	<div class="status two"><span class="d red"></span>No connection to Home Assistant</div>
-	<div class="tap">Tap for details</div>
+	<div class="status"><svg class="i" style="color:#F87171"><use href="#i-home-off"/></svg>Can't reach Home Assistant</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>11 · Offline.</b> Large clock and date, up to four last known values from Home Assistant, dimmed, with their time. Unobtrusive status at the bottom. The layout shifts by a few pixels every few minutes.</figcaption>
+<figcaption><b>13 · Offline.</b> Large clock and date, up to four last known values (dimmed, with their time), status at 16 dp with a shaped icon. Calm: only the minute changes. Shifts a few pixels every few minutes.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-	<div class="fill col center" style="padding-bottom:20px">
-		<div class="logo-wrap" style="width:120px"><div class="halo" style="opacity:.35"></div><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="120" alt=""></div>
-		<div style="display:flex;align-items:center;gap:8px;margin-top:30px;font-size:17px;font-weight:500"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg>No Wi-Fi</div>
-		<div class="small" style="margin-top:6px">Trying to reconnect to HomeNet</div>
-		<div class="small" style="margin-top:14px;display:flex;align-items:center;gap:6px;color:var(--text)"><svg class="i s" style="color:var(--primary-light)"><use href="#i-bt"/></svg>You can send new Wi-Fi from Home Assistant</div>
+	<div class="fill col center" style="padding-bottom:34px">
+		<img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="110" alt="" style="opacity:.9">
+		<div style="display:flex;align-items:center;gap:8px;margin-top:26px;font-size:18px;font-weight:600"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg>No Wi-Fi · HomeNet</div>
+		<div class="sec" style="margin-top:6px">Trying to reconnect</div>
+		<div class="sec" style="margin-top:12px;display:flex;align-items:center;gap:6px;color:var(--text)"><svg class="i s" style="color:var(--primary-light)"><use href="#i-bt"/></svg>Send new Wi-Fi from Home Assistant</div>
 	</div>
-	<div class="tap">Tap for details</div>
+	<div class="drift" style="position:absolute;left:0;right:44px;bottom:6px"><div class="track">
+		<span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span>
+		<span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span>
+	</div></div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>12 · No Wi-Fi, no time.</b> After a power cut without network: no clock, only the status. After 5 min without Wi-Fi, Bluetooth setup starts and the second line appears.</figcaption>
+<figcaption><b>14 · No Wi-Fi, no time.</b> After a power cut without network: no clock. After 10 min Bluetooth setup starts and its line appears; the networks the panel sees drift by (HomeNet is not among them, which already says something).</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="hdr"><div class="title solo">No connection</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
+		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
+		<div class="diag"><svg class="i"><use href="#i-alert"/></svg><div>Wi-Fi works, but Home Assistant does not answer.</div></div>
 		<div>
-			<div class="kv"><span class="k2">Wi-Fi</span><span class="v2"><span class="d green" style="display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px"></span>HomeNet · good</span></div>
-			<div class="kv"><span class="k2">Address</span><span class="v2">192.0.2.41</span></div>
-			<div class="kv"><span class="k2">Home Assistant</span><span class="v2 bad">no answer since 14:05</span></div>
-			<div class="kv"><span class="k2">Time</span><span class="v2">synchronised (NTP)</span></div>
+			<div class="kv"><span class="k">Wi-Fi</span><span class="v">HomeNet · good signal</span></div>
+			<div class="kv"><span class="k">Home Assistant</span><span class="v" style="color:#F87171">no answer since 14:05</span></div>
+			<div class="kv"><span class="k">Time</span><span class="v">synchronised</span></div>
+			<div class="kv"><span class="k">Version</span><span class="v">2026.12.1 · update good</span></div>
+			<div class="kv"><span class="k">Address</span><span class="v">192.0.2.41</span></div>
 		</div>
-		<div class="card" style="margin:6px 12px 0;padding:9px 12px;display:flex;gap:10px;align-items:center;font-size:13px;line-height:1.35;color:var(--text-2)"><svg class="i s" style="color:var(--warning);flex:none"><use href="#i-alert"/></svg>Wi-Fi works, but Home Assistant does not answer. Check that it is running.</div>
-		<div class="btns" style="padding:0 12px;margin-top:auto;margin-bottom:12px"><div class="btn primary">Try again</div></div>
+		<div class="min" style="padding:7px 16px 0;margin-top:auto;margin-bottom:10px">To restart the panel, switch its power off for 10 s, once.</div>
 	</div>
 </div>
-<figcaption><b>13 · Details.</b> Opened by a tap. One sentence of diagnosis, including what the health supervisor is about to do. Without Wi-Fi a second button, "Enter Wi-Fi on the panel" (fallback). Closes after 60 s.</figcaption>
-</figure>
-
-</div>
-
-<h2>4 · Panel info and identify</h2>
-<p>Information for support, reached by a 3 s long press in the top-left corner of any native screen.</p>
-<div class="grid">
-
-<figure>
-<div class="screen glow-bottom">
-	<div class="press-ring"><svg viewBox="0 0 58 58"><circle cx="29" cy="29" r="26" stroke="rgba(148,163,184,.25)"/><circle cx="29" cy="29" r="26" stroke="#F8FAFC" stroke-dasharray="163.4" stroke-dashoffset="65" stroke-linecap="round"/></svg><div class="finger"></div></div>
-	<div class="fill col center" style="padding-bottom:44px">
-		<div class="clock">14:27</div>
-		<div class="date" style="margin-top:6px">Monday, 1 December</div>
-	</div>
-	<div class="status two"><span class="d red"></span>No connection to Home Assistant</div>
-	<div class="tap">Tap for details</div>
-</div>
-<figcaption><b>14 · Corner gesture.</b> Nothing shows for the first second, so a casual touch stays invisible; then a ring fills around the finger until 3 s. Works on native screens; over the dashboard the same information is on the device page in Home Assistant.</figcaption>
+<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. Other diagnoses: re-keyed panel ("Remove the panel in Home Assistant and add it again"), overheating, storage, "Back on HomeNet: the new network did not work", what the health supervisor is about to do. Closes after 60 s.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-<div class="fill col">
-<div class="hdr"><div class="title solo">Panel info</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
-<div>
-<div class="kv compact"><span class="k2">Version</span><span class="v2">2026.12.1 · slot A · good</span></div>
-<div class="kv compact"><span class="k2">Wi-Fi</span><span class="v2">HomeNet · −58 dBm</span></div>
-<div class="kv compact"><span class="k2">Address</span><span class="v2">192.0.2.41</span></div>
-<div class="kv compact"><span class="k2">MAC</span><span class="v2">00:00:5E:00:53:01</span></div>
-<div class="kv compact"><span class="k2">Home Assistant</span><span class="v2">Home · connected</span></div>
-<div class="kv compact"><span class="k2">Running</span><span class="v2">3 days · 52 °C · 1.1 GB free</span></div>
-</div>
-<div class="acts"><div class="act">Change Wi-Fi</div><div class="act">Restart</div><div class="act red">Reset</div></div>
-</div>
-</div>
-<figcaption><b>15 · Panel info.</b> Everything needed for support without Home Assistant. Three actions, each confirmed on the panel: Change Wi-Fi starts Bluetooth setup (fallback entry below it), Restart, Factory reset. A rollback shows here as "Last update: rolled back".</figcaption>
-</figure>
-
-<figure>
-<div class="screen">
-<div class="idf"></div>
-<div class="fill col center">
-<img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="64" alt="" style="opacity:.9">
-<div style="font-size:30px;font-weight:600;margin-top:22px;letter-spacing:-0.3px">WallView A1B2</div>
-<div class="body" style="margin-top:6px">This panel</div>
-</div>
-</div>
-<figcaption><b>16 · Identify.</b> From the "Identify" button in Home Assistant or Improv's identify command: the name large for 10 s at full brightness, over whatever is shown, so a person with several panels sees which one it is.</figcaption>
-</figure>
-
-</div>
-
-<h2>5 · Confirmations on the panel</h2>
-<p>The only input the panel asks for, because physical presence is the point. Native and full screen: while a prompt shows, the browser's session is inactive, so the dashboard cannot draw over it, imitate an answer or receive touches. Buttons arm 1 s after the prompt appears; touches that started earlier are ignored.</p>
-<div class="grid">
-
-<figure>
-<div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17" stroke-dasharray="106.8" stroke-dashoffset="22"/></svg><b>48</b></div>
-	<div class="fill col" style="padding:22px 18px 14px">
-		<div class="badge info sm"><svg class="i l"><use href="#i-bt"/></svg></div>
-		<div class="h2" style="margin-top:12px">Allow Wi-Fi setup over Bluetooth?</div>
-		<div class="body" style="margin-top:6px">Home Assistant or a phone nearby wants to set up Wi-Fi on this panel. Allow only if you started this.</div>
-		<div class="btns" style="margin-top:auto"><div class="btn secondary">Deny</div><div class="btn primary">Allow</div></div>
-	</div>
-</div>
-<figcaption><b>17 · Bluetooth setup.</b> Opens when Home Assistant's Improv flow connects; Home Assistant meanwhile says "confirm on the device". A tap authorises it for 60 s (issue #57).</figcaption>
-</figure>
-
-<figure>
-<div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17" stroke-dasharray="106.8" stroke-dashoffset="30"/></svg><b>43</b></div>
-	<div class="fill col" style="padding:16px 16px 12px">
-		<div style="display:flex;align-items:center;gap:10px;padding-right:44px"><div class="badge warn" style="width:40px;height:40px;flex:none"><svg class="i"><use href="#i-key"/></svg></div><div class="h2" style="font-size:19px">Allow SSH access?</div></div>
-		<div class="body" style="margin-top:8px;font-size:13.5px">Gives full control of this panel (root) to the owner of this key.</div>
-		<div class="card" style="margin-top:8px;padding:7px 11px">
-			<div class="small" style="font-size:12px">ed25519 · "laptop"</div>
-			<div class="mono">SHA256:Xk3n9QdP2Lr 7vWm1TfYb0Q<br>zH5sJ8uKcAe N4gR6pD1oI</div>
-		</div>
-		<div style="display:flex;align-items:center;gap:10px;height:40px;font-size:14px"><span class="check"></span>Keep after restart</div>
-		<div class="btns" style="margin-top:auto"><div class="btn secondary">Deny</div><div class="btn primary"><div class="hold" style="width:30%"></div><span>Hold to allow</span></div></div>
-	</div>
-</div>
-<figcaption><b>18 · SSH access.</b> The fingerprint in groups of 11 to compare with the laptop, the key's comment in quotes and cleaned, "keep" off by default (<code>docs/ota.md</code>). Hold 2 s; at most one request per 10 min.</figcaption>
-</figure>
-
-<figure>
-<div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17" stroke-dasharray="106.8" stroke-dashoffset="14"/></svg><b>52</b></div>
-	<div class="fill col" style="padding:22px 18px 14px">
-		<div class="badge err sm"><svg class="i l"><use href="#i-reset"/></svg></div>
-		<div class="h2" style="margin-top:12px">Reset to factory settings?</div>
-		<div class="body" style="margin-top:6px">Erases Wi-Fi, the Home Assistant connection and sign-in, all settings and SSH keys. The installed version stays. The panel then starts the setup.</div>
-		<div class="btns" style="margin-top:auto"><div class="btn secondary">Cancel</div><div class="btn danger"><div class="hold" style="width:45%"></div><span>Hold to reset</span></div></div>
-	</div>
-</div>
-<figcaption><b>19 · Factory reset.</b> Hold 2 s, cancelled after 60 s. Requested from Home Assistant, from Panel info, or by five short power-ons in a row; it always ends here, so neither a crash loop nor a Home Assistant user alone can reset the panel.</figcaption>
-</figure>
-
-</div>
-
-<h2>6 · Update</h2>
-<p>From the start of an install until the restart. The trial after the restart needs the browser running, so it shows the boot screen and then the dashboard.</p>
-<div class="grid">
-
-<figure>
-<div class="screen glow-bottom">
 	<div class="fill col center" style="padding:0 26px">
-		<div class="logo-wrap" style="width:96px"><div class="halo" style="opacity:.55"></div><img class="logo" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="96" alt=""></div>
-		<div class="h2" style="margin-top:22px">Updating WallView</div>
-		<div class="body" style="margin-top:2px;font-variant-numeric:tabular-nums">2026.12.1 → 2026.12.2</div>
-		<div style="width:100%;margin-top:18px"><div class="bar"><i style="width:42%"></i></div></div>
-		<div style="display:flex;justify-content:space-between;width:100%;margin-top:7px;font-size:13px;color:var(--text-2);font-variant-numeric:tabular-nums"><span>Downloading</span><span>42 %</span></div>
-		<div class="small" style="margin-top:16px;font-size:12px">The panel restarts by itself. If the new version does not work, it goes back to 2026.12.1 automatically.</div>
+		<div class="badge info"><svg class="i l"><use href="#i-wifi"/></svg></div>
+		<div class="title" style="margin-top:16px">Wi-Fi changed</div>
+		<div class="body" style="margin-top:8px">Connected to “Guest-Net”. Waiting for Home Assistant to confirm this panel…</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>16 · Wi-Fi changed.</b> On a new network the browser starts only after Home Assistant has connected with the panel's key (or the dashboard is https), so a foreign network never sees the kiosk's sign-in. After 10 min: setup step 3.</figcaption>
+</figure>
+
+</div>
+
+<h2>4 · Identify and confirmations</h2>
+<p>Prompts are the only input the panel asks for. They sit in a protected top layer above the browser, which gets no touches and, for SSH and reset, is paused. Buttons arm after 1 s with no contact (the fill); risky answers need a 2 s hold.</p>
+<div class="grid">
+
+<figure>
+<div class="screen">
+	<div class="idf"></div>
+	<div class="fill col center">
+		<img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="64" alt="" style="opacity:.9">
+		<div style="font-size:32px;font-weight:600;margin-top:22px;letter-spacing:-0.3px">WallView A1B2</div>
+		<div class="body" style="margin-top:6px">This panel</div>
 	</div>
 </div>
-<figcaption><b>20 · Updating.</b> Same visual language as the boot screen. Steps: Downloading, Installing, Restarting. Never dark without text. "Restarting…" and "Resetting…" use the same layout without the bar.</figcaption>
+<figcaption><b>17 · Identify.</b> From the button in Home Assistant or Improv's identify: the name for 10 s at full brightness, the border glowing, at most once a minute.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
-	<div class="fill col center" style="padding:0 22px">
-		<div class="badge warn sm"><svg class="i l"><use href="#i-alert"/></svg></div>
-		<div class="h2" style="margin-top:14px">Update failed</div>
-		<div class="body" style="margin-top:6px">Nothing was changed. The update's signature is not valid.</div>
-		<div class="small" style="margin-top:18px">Details are in Home Assistant · back in 30 s</div>
-		<div class="btn secondary" style="flex:none;width:100%;margin-top:14px">OK</div>
+	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>3m</b></div>
+	<div class="fill col" style="padding:18px 16px 14px">
+		<div class="badge info" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-bt"/></svg></div>
+		<div class="title" style="margin-top:12px;padding-right:40px">Allow Wi-Fi setup for WallView A1B2?</div>
+		<div class="sec" style="margin-top:6px">Home Assistant or a phone nearby is connected over Bluetooth. Allow only if you started this.</div>
+		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
 	</div>
 </div>
-<figcaption><b>21 · Update failed.</b> Before the restart only; a rollback after the restart is reported in Home Assistant and Panel info, not on the screen.</figcaption>
+<figcaption><b>18 · Bluetooth over the dashboard.</b> Only after "Change Wi-Fi" in Home Assistant on a panel that already has Wi-Fi: hold to allow, Deny emphasised, ends when the client leaves. The received network is then shown before it is applied (19).</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col" style="padding:22px 16px 14px">
+		<div class="badge info" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-wifi"/></svg></div>
+		<div class="title" style="margin-top:12px">Connect to “Guest-Net”?</div>
+		<div class="sec" style="margin-top:6px">Received from Home Assistant over Bluetooth. If this network does not work, the panel goes back to HomeNet.</div>
+		<div class="btns" style="margin-top:auto"><div class="btn secondary"><span>Cancel</span></div><div class="btn primary"><span>Connect</span></div></div>
+	</div>
+</div>
+<figcaption><b>19 · Confirm the new network.</b> Only on a panel that already has Wi-Fi. The name is quoted because it came from outside.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>60</b></div>
+	<div class="fill col" style="padding:14px 14px 12px">
+		<div style="display:flex;align-items:center;gap:10px;padding-right:44px"><div class="badge warn" style="width:40px;height:40px;animation:none"><svg class="i"><use href="#i-key"/></svg></div><div class="head" style="font-size:20px">Allow SSH access?</div></div>
+		<div class="sec" style="margin-top:8px">Gives full control of this panel (root) to the owner of this key.</div>
+		<div class="card" style="margin-top:7px;padding:6px 11px">
+			<div class="mono">SHA256:Xk3n9QdP2Lr 7vWm1TfYb0Q<br>zH5sJ8uKcAe N4gR6pD1oI</div>
+			<div class="min" style="margin-top:2px">ed25519 · “laptop” · name given by the requester, not verified</div>
+		</div>
+		<div style="display:flex;align-items:center;gap:10px;height:44px;font-size:15px"><span class="check"></span>Keep after restart</div>
+		<div class="btns" style="margin-top:auto"><div class="btn secondary"><span>Deny</span></div><div class="btn primary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
+	</div>
+</div>
+<figcaption><b>20 · SSH access.</b> The fingerprint first, in groups of 11, the same as Home Assistant shows; the key's comment smaller and marked unverified. The browser is paused while this shows.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>60</b></div>
+	<div class="fill col" style="padding:18px 16px 12px">
+		<div class="badge err" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-reset"/></svg></div>
+		<div class="title" style="margin-top:12px">Reset to factory settings?</div>
+		<div class="sec" style="margin-top:6px">Erases Wi-Fi, the Home Assistant connection, settings and SSH keys. The installed version stays. Afterwards, add the panel in Home Assistant again.</div>
+		<div class="col" style="gap:8px;margin-top:auto"><div class="btn danger" style="flex:none"><div class="fillbar"></div><span>Hold to reset</span></div><div class="btn secondary" style="flex:none;height:44px"><span>Cancel</span></div></div>
+	</div>
+</div>
+<figcaption><b>21 · Factory reset.</b> Opened by the button in Home Assistant. Hold buttons are full width so Czech fits ("Podržením obnovit").</figcaption>
 </figure>
 
 </div>
 
-<h2>7 · Display off, screensaver and night</h2>
-<p>A local idle timer configured from Home Assistant (Off, Black, Clock; delay; wake on presence). Photo screensavers stay in the Home Assistant dashboard.</p>
+<h2>5 · Update</h2>
+<p>From the start of an install until the restart. If the display was off, it stays off and a touch shows this screen.</p>
 <div class="grid">
 
 <figure>
-<div class="screen black">
-	<div class="fill col center" style="color:#3B4A60">
-		<svg class="i l" style="opacity:.0"><use href="#i-touch"/></svg>
+<div class="screen glow">
+	<div class="fill col center" style="padding:0 26px">
+		<div class="logo-wrap" style="width:96px"><div class="halo"></div><img class="main" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="96" alt=""></div>
+		<div class="title" style="margin-top:22px">Updating WallView</div>
+		<div class="body" style="margin-top:2px;font-variant-numeric:tabular-nums">2026.12.1 → 2026.12.2</div>
+		<div style="width:100%;margin-top:18px"><div class="bar"><i></i></div></div>
+		<div style="display:flex;justify-content:space-between;width:100%;margin-top:7px;font-size:14px;color:var(--text-2);font-variant-numeric:tabular-nums"><span>Downloading</span><span>42 %</span></div>
+		<div class="min" style="margin-top:14px">The panel restarts by itself. If the new version does not work, it goes back to 2026.12.1 automatically.</div>
 	</div>
 </div>
-<figcaption><b>22 · Black.</b> Backlight off and the native session active, so the browser draws nothing (less heat and CPU) but stays connected. A touch only wakes the panel and never reaches the dashboard; the backlight turns on after the dashboard's first frame.</figcaption>
+<figcaption><b>22 · Updating.</b> The boot logo breathes, the bar's light sweeps. Steps: Downloading, Installing, Restarting. "Restarting…" and "Resetting…" use the same layout without the bar.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col center" style="padding:0 24px">
+		<div class="badge warn"><svg class="i l"><use href="#i-alert"/></svg></div>
+		<div class="title" style="margin-top:14px">Update failed</div>
+		<div class="body" style="margin-top:6px">Nothing was changed. The update's signature is not valid.</div>
+		<div class="min" style="margin-top:16px">Details are in Home Assistant · back in 30 s</div>
+	</div>
+</div>
+<figcaption><b>23 · Update failed.</b> Before the restart only. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
+</figure>
+
+</div>
+
+<h2>6 · Display off, screensaver and night</h2>
+<p>A local idle timer configured from Home Assistant (Off, Black, Clock; delay, default 2 min; wake on presence, default on). Photo screensavers stay in the Home Assistant dashboard. No motion here.</p>
+<div class="grid">
+
+<figure>
+<div class="screen black"></div>
+<figcaption><b>24 · Black.</b> Backlight off and a black UI surface on top: the browser draws nothing but stays connected. A touch only wakes the panel; the backlight comes on at once with a native frame that fades into the fresh dashboard.</figcaption>
 </figure>
 
 <figure>
 <div class="screen black">
 	<div class="fill col center" style="padding-bottom:10px;transform:translate(3px,-4px)">
-		<div class="clock" style="color:#64748B">02:14</div>
-		<div class="date" style="margin-top:6px;color:#3B4A60">Tuesday, 2 December</div>
+		<div class="clock" style="color:#69788F">02:14</div>
+		<div class="date" style="margin-top:6px;color:#4D5B70">Tuesday, 2 December</div>
 	</div>
 </div>
-<figcaption><b>23 · Night clock.</b> The Clock screensaver in a dark room: lowest auto brightness, text at about 40 %, no glow, shifted a few pixels every few minutes. Only with synchronised time, otherwise Black.</figcaption>
+<figcaption><b>25 · Night clock.</b> The Clock screensaver in a dark room: lowest auto brightness, text at about 40 %, no glow, no motion, shifted a few pixels every few minutes.</figcaption>
 </figure>
 
 </div>
 
-<p class="legend">Mockups only: the panel draws these natively in Rust (see <code>docs/panel-ui.md</code>), so the final pixels come from the renderer, not from this page. Names, addresses and the MAC address are examples (documentation ranges).</p>
+<p class="legend">Mockups only: the panel draws these natively in Rust on the GPU (see <code>docs/panel-ui.md</code>), so the final pixels come from the renderer. Names, addresses and networks are examples (documentation ranges).</p>
 </div>
 </body>
 </html>
