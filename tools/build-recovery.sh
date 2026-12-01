@@ -3,6 +3,7 @@ set -euo pipefail
 
 WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 LINUX=${LINUX:-$HOME/src/linux}
+RTW88_FIRMWARE_REQUIRED=${RTW88_FIRMWARE:+1}
 RTW88_FIRMWARE=${RTW88_FIRMWARE:-$HOME/src/firmware/rtw88/rtw8723d_fw.bin}
 OUT=${OUT:-$WALLVIEW/out}
 DTS_NAME=px30-itead-nspanel-pro
@@ -59,16 +60,23 @@ ln -s aplay "$rootfs/usr/bin/arecord"
 mkdir -p "$rootfs/usr/share/alsa"
 (cd /usr/share/alsa && tar -cf - --exclude=ucm2 --exclude=ucm .) | tar -xf - -C "$rootfs/usr/share/alsa"
 
+included=""
 if [ -d "$WALLVIEW/local/firmware" ]; then
 	mkdir -p "$rootfs/lib/firmware"
 	cp -r "$WALLVIEW/local/firmware/." "$rootfs/lib/firmware/"
-fi
-if [ -f "$RTW88_FIRMWARE" ]; then
-	install -D -m 0644 "$RTW88_FIRMWARE" "$rootfs/lib/firmware/rtw88/rtw8723d_fw.bin"
+	included="$included firmware"
 fi
 
 WIFI_DIR=$WALLVIEW/local/wifi
+if [ -f "$RTW88_FIRMWARE" ]; then
+	install -D -m 0644 "$RTW88_FIRMWARE" "$rootfs/lib/firmware/rtw88/rtw8723d_fw.bin"
+elif [ -n "$RTW88_FIRMWARE_REQUIRED" ] || [ -d "$WIFI_DIR" ]; then
+	echo "Wi-Fi firmware $RTW88_FIRMWARE not found" >&2
+	exit 1
+fi
+
 if [ -d "$WIFI_DIR" ]; then
+	included="$included wifi ssh"
 	for binary in /usr/sbin/wpa_supplicant /usr/sbin/wpa_cli /usr/sbin/dropbear /usr/sbin/kexec; do
 		copy_with_libs "$binary"
 	done
@@ -95,3 +103,4 @@ python3 -I "$WALLVIEW/tools/mkbootimg.py" \
 printf '%s' "$CMDLINE" > "$OUT/cmdline"
 
 ls -lh "$OUT"
+echo "from $WALLVIEW/local:${included:- nothing (no Wi-Fi credentials, no SSH key, no vendor firmware)}"

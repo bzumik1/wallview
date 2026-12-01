@@ -22,6 +22,9 @@ on:
       - "tools/test-loader-abi.sh"
       - ".github/workflows/boot-image.yml"
 
+permissions:
+  contents: read
+
 env:
   LINUX_VERSION: 6.18.63
   LINUX_SHA256: 81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71
@@ -51,12 +54,17 @@ jobs:
       - name: Fetch and verify sources
         run: |
           set -o pipefail
+          fetch() {
+            if ! echo "$3  $1" | sha256sum -c --status - 2>/dev/null; then
+              rm -f "$1"
+              curl -sSfL --retry 3 -o "$1" "$2"
+            fi
+            echo "$3  $1" | sha256sum -c -
+          }
           mkdir -p "$HOME/dl"
           cd "$HOME/dl"
-          [ -f "linux-$LINUX_VERSION.tar.xz" ] || curl -sSfLO "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$LINUX_VERSION.tar.xz"
-          echo "$LINUX_SHA256  linux-$LINUX_VERSION.tar.xz" | sha256sum -c -
-          [ -f rtw8723d_fw.bin ] || curl -sSfL -o rtw8723d_fw.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8723d_fw.bin?h=$LINUX_FIRMWARE_TAG"
-          echo "$RTW8723D_FW_SHA256  rtw8723d_fw.bin" | sha256sum -c -
+          fetch "linux-$LINUX_VERSION.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$LINUX_VERSION.tar.xz" "$LINUX_SHA256"
+          fetch rtw8723d_fw.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8723d_fw.bin?h=$LINUX_FIRMWARE_TAG" "$RTW8723D_FW_SHA256"
           tar -xf "linux-$LINUX_VERSION.tar.xz" -C "$HOME"
 
       - name: Build
@@ -65,9 +73,15 @@ jobs:
           export KBUILD_BUILD_USER=wallview KBUILD_BUILD_HOST=github KBUILD_BUILD_TIMESTAMP="$(git log -1 --format=%cd --date=rfc2822)"
           bash tools/build-recovery.sh
           cp "$LINUX/.config" "$OUT/kernel.config"
+          git rev-parse HEAD > "$OUT/commit"
 
       - name: Check the boot image with the installed loader
-        run: bash tools/test-loader-abi.sh "$HOME/out/recovery-wallview.img" "$HOME/out/px30-itead-nspanel-pro.dtb" "$HOME/out/cmdline"
+        run: |
+          set -o pipefail
+          zcat "$HOME/out/initramfs.cpio.gz" | cpio -t --quiet | grep -qx lib/firmware/rtw88/rtw8723d_fw.bin
+          bash tools/test-loader-abi.sh "$HOME/out/recovery-wallview.img" "$HOME/out/px30-itead-nspanel-pro.dtb" "$HOME/out/cmdline"
+          cd "$HOME/out"
+          sha256sum recovery-wallview.img Image px30-itead-nspanel-pro.dtb initramfs.cpio.gz cmdline kernel.config commit > SHA256SUMS
 
       - name: Upload boot image
         uses: actions/upload-artifact@v4
@@ -80,4 +94,6 @@ jobs:
             /home/runner/out/initramfs.cpio.gz
             /home/runner/out/cmdline
             /home/runner/out/kernel.config
+            /home/runner/out/commit
+            /home/runner/out/SHA256SUMS
           retention-days: 30

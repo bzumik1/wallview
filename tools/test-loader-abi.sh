@@ -5,14 +5,15 @@ USAGE="usage: test-loader-abi.sh <boot image> <slot dtb> <cmdline file>"
 IMAGE=$(realpath "${1:?$USAGE}")
 SLOT_DTB=$(realpath "${2:?$USAGE}")
 CMDLINE=$(cat "${3:?$USAGE}")
-LOADER_COMMIT=402160a
+LOADER_COMMIT=402160a2c3bcef488cae00e50ee26ca9b9680865
+BOOT_AREA=$((64 * 1048576))
 WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
 BUSYBOX=$(command -v busybox)
 
 work=$(mktemp -d -p /var/tmp)
 loop=""
 cleanup() {
-	[ -z "$loop" ] || sudo losetup -d "$loop"
+	[ -z "$loop" ] || sudo losetup -d "$loop" || true
 	sudo rm -rf "$work"
 }
 trap cleanup EXIT
@@ -34,15 +35,25 @@ chmod 0755 "$work/bin/kexec"
 loop=$(sudo losetup -f --show -r "$IMAGE")
 partition=$(basename "$loop")
 
+[ "$(stat -c %s "$IMAGE")" -le "$BOOT_AREA" ] || fail "boot image is larger than the 64 MiB boot area of a slot"
+
 cat > "$work/run.sh" <<EOF
-mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /tmp || exit 2
 . $work/loader.sh
 load_image $partition primary || exit 1
+set -e
 cp /tmp/Image $work/Image
 cp /tmp/loader.log $work/loader.log
 [ ! -f /tmp/slot/boot/wallview.dtb ] || cp /tmp/slot/boot/wallview.dtb $work/slot.dtb
 EOF
-sudo unshare -m env PATH="$work/bin" "$BUSYBOX" sh "$work/run.sh" || fail "load_image rejected the image"
+status=0
+sudo unshare -m env PATH="$work/bin" "$BUSYBOX" sh "$work/run.sh" || status=$?
+case $status in
+0) ;;
+1) fail "load_image rejected the image" ;;
+2) fail "could not mount a private /tmp for the loader" ;;
+*) fail "the loader run failed with status $status" ;;
+esac
 
 expected_args=$(printf '%s\n' -c -l /tmp/Image --initrd=/tmp/initrd --dtb=/tmp/slot/boot/wallview.dtb "--command-line=$CMDLINE wallview.slot=primary")
 [ "$(cat "$work/kexec.args")" = "$expected_args" ] || {
