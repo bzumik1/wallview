@@ -444,8 +444,12 @@ check_wifi() {
 		if [ "$WIFI" = fast ]; then
 			get fast_since ""
 			[ -n "$VALUE" ] || put fast_since "$NOW"
+		else
+			drop fast_since
 		fi
-		if [ "$WIFI" != ap-missing ]; then
+		if [ "$WIFI" = ap-missing ]; then
+			drop slow_since
+		else
 			get slow_since ""
 			[ -n "$VALUE" ] || put slow_since "$NOW"
 		fi
@@ -541,7 +545,10 @@ kill_browser() {
 	[ "$4" = stale ] || return
 	echo "$NOW" >> "$STATE/kills"
 	count_recent kills "$KILL_WINDOW"
-	[ "$RECENT" -ge "$KILL_LIMIT" ] && DISPLAY_REASON="wallview-browser killed $RECENT times within $KILL_WINDOW s"
+	if [ "$RECENT" -ge "$KILL_LIMIT" ]; then
+		DISPLAY_REASON="wallview-browser killed $RECENT times within $KILL_WINDOW s"
+		LATCH=yes
+	fi
 }
 
 count_recent() {
@@ -633,6 +640,7 @@ check_drm() {
 	kill_at=$VALUE
 	if [ "$kill_at" -gt 0 ] && [ $((NOW - kill_at)) -le "$DRM_WINDOW" ]; then
 		DISPLAY_REASON="display stuck: DRM commit timeouts continue after a browser restart"
+		LATCH=yes
 		return
 	fi
 	put drm_kill "$NOW"
@@ -664,6 +672,7 @@ check_hung() {
 check_display() {
 	DISPLAY_REASON=
 	DISPLAY_PENDING=
+	LATCH=no
 	STALE=no
 	DRM_STUCK=no
 	HUNG=no
@@ -677,7 +686,7 @@ check_display() {
 	if [ -n "$DISPLAY_REASON" ] || [ "$STALE" = yes ] || [ "$DRM_STUCK" = yes ]; then
 		put display_seen "$NOW"
 	fi
-	if [ -n "$DISPLAY_REASON" ]; then
+	if [ "$LATCH" = yes ]; then
 		put display_pending "$DISPLAY_REASON"
 		return
 	fi
@@ -774,9 +783,9 @@ reboot_now() {
 	[ "$PROVEN" = 1 ] && arguments="$arguments --reset-tries"
 	announce "rebooting: $1"
 	put rebooting "$NOW"
-	drop display_pending
 	if [ "$DRY_RUN" = yes ]; then
 		log "dry run: would run wallview-boot reboot $arguments"
+		drop display_pending
 		return
 	fi
 	setsid sh -c 'wallview-boot reboot "$@"; echo $? > "$0"' "$STATE/reboot.rc" $arguments "$1" \

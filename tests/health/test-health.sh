@@ -387,6 +387,33 @@ expect_no_call "wallview-boot" 1600
 grep -q "dry run: would run wallview-boot reboot --health 1" "$ROOT/run/wallview/health.log" || fail "dry run did not log the reboot"
 teardown
 
+setup "a returning router after an outage that began slow does not reset or reboot"
+misc_write 2044 "WALLVIEW-PROVEN=$(identity)"
+echo SCANNING > "$ROOT/stub/wpa_state"
+printf 'aa:bb:cc:dd:ee:ff\t2412\t-50\t[ESS]\tHome\n' > "$ROOT/stub/scan"
+at 1000
+printf 'aa:bb:cc:dd:ee:ff\t2412\t-50\t[ESS]\tNeighbour\n' > "$ROOT/stub/scan"
+at 1200
+at 8500
+printf 'aa:bb:cc:dd:ee:ff\t2412\t-50\t[ESS]\tHome\n' > "$ROOT/stub/scan"
+at 8830
+at 9130
+settle
+expect_no_call "S40wallview-network reset" 9130
+expect_no_call "wallview-boot reboot" 9130
+teardown
+
+setup "a boot stall that clears before the floor does not reboot"
+wifi_ok
+rm "$ROOT/run/wallview/boot-complete"
+at 600
+touch "$ROOT/run/wallview/boot-complete"
+at 700
+at 930
+settle
+expect_no_call "wallview-boot reboot" 930
+teardown
+
 setup "three stale kills within 30 min: the deferred display reboot is kept"
 wifi_ok
 misc_write 2045 "WALLVIEW-HEALTH=1"
