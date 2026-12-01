@@ -1,27 +1,343 @@
 #!/bin/sh
 
 DATA_OFFSET=$((320 * 1048576))
+AREA_SIZE=$((64 * 1048576))
+DEVICE=${WALLVIEW_DATA_DEVICE:-}
+OFFSET=${WALLVIEW_DATA_OFFSET:-$DATA_OFFSET}
+MOUNT=${WALLVIEW_DATA_MOUNT:-/data}
+RUN=${WALLVIEW_DATA_RUN:-/run/wallview}
+KMSG=${WALLVIEW_DATA_KMSG:-/dev/kmsg}
+FSCK_SECONDS=${WALLVIEW_DATA_FSCK_SECONDS:-120}
+RETRY_SECONDS=${WALLVIEW_DATA_RETRY_SECONDS:-10}
+SECOND_TRY_SECONDS=${WALLVIEW_DATA_SECOND_TRY_SECONDS:-5}
+LABEL=wallview-data
+MOUNT_OPTIONS=noatime,nodev,nosuid,errors=remount-ro
+BLOCK_SIZE=4096
+BACKUP_BLOCKS="4096 12288"
+ATTEMPTS=3
+FSCK_LOG_LIMIT=65536
+
+READY=$RUN/storage-ready
+FAILED=$RUN/storage-failed
+REPAIRED=$RUN/storage-repaired
+FSCK_OUT=$RUN/data-fsck.out
+
+log() {
+	echo "data: $*"
+	echo "wallview-data: $*" >> "$KMSG" 2>/dev/null
+}
 
 find_partition() {
+	local uevent
 	for uevent in /sys/class/block/*/uevent; do
 		grep -qx "PARTNAME=$1" "$uevent" && sed -n 's/^DEVNAME=//p' "$uevent"
 	done
 }
 
-start() {
-	cache=$(find_partition cache | head -n 1)
-	[ -n "$cache" ] || { echo "data: cache partition not found"; return 1; }
-	loop=$(losetup -f)
-	losetup -o "$DATA_OFFSET" "$loop" "/dev/$cache" || return 1
-	mkdir -p /data
-	if ! mount -t ext4 -o noatime "$loop" /data 2>/dev/null; then
-		echo "data: creating file system"
-		mke2fs -q -t ext4 -L wallview-data "$loop" && mount -t ext4 -o noatime "$loop" /data
+backing_device() {
+	local cache
+	if [ -n "$DEVICE" ]; then
+		BACKING=$DEVICE
+	else
+		cache=$(find_partition cache | head -n 1)
+		[ -n "$cache" ] || return 1
+		BACKING=/dev/$cache
 	fi
-	mkdir -p /data/wallview /data/cog
+}
+
+existing_loop() {
+	local dir
+	for dir in /sys/block/loop*; do
+		[ -r "$dir/loop/backing_file" ] || continue
+		[ "$(cat "$dir/loop/backing_file")" = "$BACKING" ] || continue
+		[ "$(cat "$dir/loop/offset")" = "$OFFSET" ] || continue
+		echo "/dev/${dir##*/}"
+		return 0
+	done
+	return 1
+}
+
+attach() {
+	backing_device || return 1
+	LOOP=$(existing_loop) && return 0
+	local try
+	for try in 1 2 3; do
+		LOOP=$(timeout 10 losetup -f) && timeout 10 losetup -o "$OFFSET" "$LOOP" "$BACKING" && return 0
+		sleep 1
+	done
+	LOOP=
+	return 1
+}
+
+detach() {
+	[ -n "$LOOP" ] && ! loop_mounted && losetup -d "$LOOP" 2>/dev/null
+	LOOP=
+}
+
+loop_mounted() {
+	grep -q "^$LOOP " /proc/mounts
+}
+
+superblock_at() {
+	local copy magic label
+	copy=$RUN/data-superblock
+	rm -f "$copy"
+	timeout 10 dd if="$LOOP" of="$copy" bs=1024 skip="$1" count=1 2>/dev/null || return 2
+	[ "$(wc -c < "$copy")" = 1024 ] || return 2
+	magic=$(dd if="$copy" bs=1 skip=56 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+	label=$(dd if="$copy" bs=1 skip=120 count=16 2>/dev/null | tr -d '\0')
+	rm -f "$copy"
+	[ "$magic" = 53ef ] && [ "$label" = "$LABEL" ]
+}
+
+read_superblocks() {
+	local block
+	PRIMARY=no
+	BACKUPS=
+	superblock_at 1
+	case $? in
+	0) PRIMARY=yes ;;
+	2) return 1 ;;
+	esac
+	for block in $BACKUP_BLOCKS; do
+		superblock_at $((block * BLOCK_SIZE / 1024))
+		case $? in
+		0) BACKUPS="$BACKUPS $block" ;;
+		2) return 1 ;;
+		esac
+	done
+	return 0
+}
+
+mount_data() {
+	loop_mounted && return 0
+	mkdir -p "$MOUNT" 2>/dev/null
+	timeout 30 mount -t ext4 -o "$MOUNT_OPTIONS" "$LOOP" "$MOUNT" 2>/dev/null
+	mountpoint -q "$MOUNT"
+}
+
+errors_recorded() {
+	dumpe2fs -h "$LOOP" 2>/dev/null | grep -qE "^Filesystem state:.*with errors|^FS Error count:"
+}
+
+try_fsck() {
+	local run line
+	loop_mounted && return 2
+	run=$RUN/data-fsck.run
+	timeout "$FSCK_SECONDS" e2fsck "$@" "$LOOP" > "$run" 2>&1 < /dev/null
+	code=$?
+	{ echo "e2fsck $* exited $code"; cat "$run"; } >> "$FSCK_OUT"
+	head -n 20 "$run" | while IFS= read -r line; do log "e2fsck: $line"; done
+	log "e2fsck $* exited $code"
+	if grep -qE "Input/output error|Error reading block" "$run"; then
+		rm -f "$run"
+		return 2
+	fi
+	rm -f "$run"
+	[ "$code" -le 3 ] && return 0
+	[ "$code" -le 15 ] && return 1
+	return 2
+}
+
+mark_repaired() {
+	echo "$*" >> "$REPAIRED"
+}
+
+repair() {
+	local block result
+	OPENED=
+	if [ "$1" = errors ]; then
+		try_fsck -p
+		case $? in
+		0) mount_data && return 0; return 3 ;;
+		2) return 2 ;;
+		esac
+		mark_repaired "e2fsck -y on the primary superblock"
+		try_fsck -y
+		case $? in
+		0) mount_data && return 0; return 3 ;;
+		2) return 2 ;;
+		esac
+		return 1
+	fi
+	if [ -n "$BACKUPS" ]; then
+		for block in $BACKUPS; do
+			try_fsck -p -b "$block" -B "$BLOCK_SIZE"
+			result=$?
+			[ "$result" = 2 ] && return 2
+			[ "$code" -lt 8 ] && [ -z "$OPENED" ] && OPENED=$block
+			if [ "$result" = 0 ]; then
+				mark_repaired "e2fsck -p with the backup superblock at block $block"
+				mount_data && return 0
+				return 3
+			fi
+		done
+		[ -n "$OPENED" ] || return 1
+		mark_repaired "e2fsck -y with the backup superblock at block $OPENED"
+		try_fsck -y -b "$OPENED" -B "$BLOCK_SIZE"
+		case $? in
+		0) mount_data && return 0; return 3 ;;
+		2) return 2 ;;
+		esac
+		return 1
+	fi
+	try_fsck -p
+	case $? in
+	0) mount_data && return 0; return 3 ;;
+	2) return 2 ;;
+	esac
+	mark_repaired "e2fsck -y on the primary superblock (no backup superblock)"
+	try_fsck -y
+	case $? in
+	0) mount_data && return 0; return 3 ;;
+	2) return 2 ;;
+	esac
+	return 1
+}
+
+mount_or_repair() {
+	if mount_data; then
+		errors_recorded || return 0
+		log "file system has errors recorded, checking it"
+		timeout 30 umount "$MOUNT" 2>/dev/null
+		mountpoint -q "$MOUNT" && return 2
+		repair errors
+		return
+	fi
+	log "mount failed, repairing"
+	repair failed
+}
+
+zero_superblocks() {
+	local skip
+	for skip in 1 $((4096 * BLOCK_SIZE / 1024)) $((12288 * BLOCK_SIZE / 1024)); do
+		timeout 10 dd if=/dev/zero of="$LOOP" bs=1024 seek="$skip" count=1 conv=notrunc 2>/dev/null || return 1
+	done
+	sync
+}
+
+make_file_system() {
+	loop_mounted && return 1
+	timeout 120 mke2fs -q -F -t ext4 -b "$BLOCK_SIZE" -I 256 -g 4096 -e remount-ro \
+		-E lazy_itable_init=0,lazy_journal_init=0 -L "$LABEL" "$LOOP" < /dev/null
+}
+
+whole_area_readable() {
+	local size
+	size=$(timeout 60 dd if="$LOOP" bs=1048576 count=$((AREA_SIZE / 1048576)) 2>/dev/null | wc -c)
+	[ "$size" = "$AREA_SIZE" ]
+}
+
+record_reset() {
+	{
+		echo "boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+		echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
+		echo "reason=$1"
+		tail -n 40 "$FSCK_OUT" 2>/dev/null
+	} > "$MOUNT/wallview/storage-reset"
+}
+
+reset_unrecoverable() {
+	log "file system unrecoverable, checking again in $SECOND_TRY_SECONDS s"
+	sleep "$SECOND_TRY_SECONDS"
+	read_superblocks || { REASON=read; return 1; }
+	[ "$PRIMARY" = yes ] || [ -n "$BACKUPS" ] || { REASON=superblocks-vanished; return 1; }
+	mount_or_repair
+	case $? in
+	0) return 0 ;;
+	1) ;;
+	3) REASON=mount; return 1 ;;
+	*) REASON=fsck; return 1 ;;
+	esac
+	whole_area_readable || { REASON=read; return 1; }
+	log "file system unrecoverable twice, formatting /data (all settings are lost)"
+	zero_superblocks || { REASON=write; return 1; }
+	make_file_system || { REASON=format; return 1; }
+	mount_data || { REASON=mount; return 1; }
+	mkdir -p "$MOUNT/wallview"
+	record_reset unrecoverable
+	return 0
+}
+
+start_once() {
+	REASON=
+	attach || { REASON=attach; return 1; }
+	read_superblocks || { REASON=read; return 1; }
+	if [ "$PRIMARY" = no ] && [ -z "$BACKUPS" ]; then
+		log "no file system found, creating /data"
+		make_file_system || { REASON=format; return 1; }
+		mount_data || { REASON=mount; return 1; }
+		return 0
+	fi
+	mount_or_repair
+	case $? in
+	0) return 0 ;;
+	1) reset_unrecoverable; return ;;
+	3) REASON=mount; return 1 ;;
+	*) REASON=fsck; return 1 ;;
+	esac
+}
+
+writable_mount() {
+	grep -q " $MOUNT ext4 rw[, ]" /proc/mounts
+}
+
+succeed() {
+	local size
+	mkdir -p "$MOUNT/wallview" "$MOUNT/cog"
+	if [ -s "$FSCK_OUT" ]; then
+		cat "$FSCK_OUT" >> "$MOUNT/wallview/fsck.log"
+		size=$(wc -c < "$MOUNT/wallview/fsck.log")
+		if [ "$size" -gt "$FSCK_LOG_LIMIT" ]; then
+			tail -c $((FSCK_LOG_LIMIT / 2)) "$MOUNT/wallview/fsck.log" > "$MOUNT/wallview/fsck.log.new" &&
+				mv "$MOUNT/wallview/fsck.log.new" "$MOUNT/wallview/fsck.log"
+		fi
+	fi
+	rm -f "$FAILED" "$FSCK_OUT"
+	touch "$READY"
+}
+
+start() {
+	mkdir -p "$RUN"
+	if mountpoint -q "$MOUNT"; then
+		writable_mount && touch "$READY"
+		return 0
+	fi
+	rm -f "$READY" "$FAILED" "$REPAIRED" "$FSCK_OUT"
+	local attempt=1
+	while :; do
+		if start_once; then
+			succeed
+			return 0
+		fi
+		log "attempt $attempt failed ($REASON)"
+		detach
+		[ "$attempt" -ge "$ATTEMPTS" ] && break
+		attempt=$((attempt + 1))
+		sleep "$RETRY_SECONDS"
+	done
+	echo "$REASON" > "$FAILED"
+	log "/data not available ($REASON)"
+	return 1
+}
+
+stop() {
+	rm -f "$READY" "$FAILED" "$REPAIRED"
+	mountpoint -q "$MOUNT" && umount "$MOUNT" 2>/dev/null
+	backing_device && LOOP=$(existing_loop) && detach
+}
+
+format() {
+	[ "$1" = --yes-erase-data ] || { echo "usage: $0 format --yes-erase-data" >&2; return 2; }
+	mountpoint -q "$MOUNT" && { echo "/data is mounted, stop it first" >&2; return 1; }
+	attach || { echo "cannot attach the data area" >&2; return 1; }
+	loop_mounted && { echo "the data area is mounted elsewhere" >&2; return 1; }
+	log "formatting /data on request"
+	zero_superblocks && make_file_system
 }
 
 case "$1" in
 start) start ;;
-stop) umount /data 2>/dev/null ;;
+stop) stop ;;
+format) format "$2" ;;
 esac

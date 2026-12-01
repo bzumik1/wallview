@@ -123,7 +123,34 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 
 ## Data partition
 
-`/data` (ext4 on a loop device at 320 MiB of `cache`), created on first boot:
+`/data` (ext4 on a loop device at 320 MiB of `cache`, 64 MiB), created on first boot:
+
+`S05wallview-data` never formats `/data` because a mount failed (issue #36). On every boot it:
+- attaches the loop device, reusing one that already exists;
+- reads the three superblock locations (primary at 1 KiB, backups at 16 MiB and 48 MiB, each recognised by the ext4 magic and the label `wallview-data`);
+- mounts first, with `noatime,nodev,nosuid,errors=remount-ro`; the kernel validates without writing.
+
+It formats only:
+- **blank**: no location holds a superblock (a fresh panel; stale bytes of Android's old cache do not match the label);
+- **unrecoverable**: e2fsck ended with an uncorrected or operational result with every superblock it could use, twice 5 s apart, and the whole area reads back at its full size. That reset is recorded in `/data/wallview/storage-reset` (boot id, uptime, reason, e2fsck output) and in the kernel log.
+
+Repair order when the mount fails:
+1. `e2fsck -p` with the backup superblocks (`-b 4096` and `-b 12288`, `-B 4096`);
+2. `e2fsck -y` with the first backup it could open.
+
+Plain `e2fsck -p` on the primary superblock runs first only on a file system that mounted with errors recorded, or one without backups. That matters: on a broken group descriptor block it deletes the journal and makes the backups useless.
+
+Never a reason to format; these end in `/run/wallview/storage-failed` with the reason instead:
+- a failed read, attach or mount;
+- a timeout (every step is bounded with `timeout`);
+- an e2fsck exit code above 15, or an I/O error in its output.
+
+The whole start is retried 3 times, 10 s apart. Success writes `/run/wallview/storage-ready`; a repair with a backup or `-y` writes `/run/wallview/storage-repaired` and appends the e2fsck output to `/data/wallview/fsck.log` (capped at 64 KiB).
+
+New file systems are made with `mke2fs -t ext4 -b 4096 -I 256 -g 4096 -e remount-ro`, so the 64 MiB get 4 block groups with backup superblocks in groups 1 and 3. With the defaults there is one group and no backup, and a damaged primary superblock cannot be repaired. A /data created before this change keeps the old layout until it is formatted again; migrating the development panel is a separate step. `S05wallview-data format --yes-erase-data` formats on request (refused while mounted). `tests/data/test-data.sh` runs the cases against image files with loop devices in the build VM (root needed).
+
+The agent writes every setting with a temporary file, `fsync`, rename and `fsync` of the directory, and removes leftover `*.new` files at start. Improv and Home Assistant discovery wait until `/data` is ready: the flag, plus a writable non-volatile mount in `/proc/self/mountinfo`. Only then do they decide whether Wi-Fi or the URL is configured, so a missing `/data` never opens Wi-Fi provisioning.
+
 
 | Path | Content |
 |---|---|
@@ -138,6 +165,8 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 | `/data/wallview/health.log` | actions and state changes of the health supervisor (capped at 256 KiB) |
 | `/data/wallview/health-off` | if present, the health supervisor only logs and `wallview-boot reboot` refuses without `--force` |
 | `/data/wallview/ssh/authorized_keys` | SSH keys when the image has none built in (development only) |
+| `/data/wallview/storage-reset` | written when `/data` had to be formatted because it was unrecoverable |
+| `/data/wallview/fsck.log` | e2fsck output of repairs |
 | `/data/wallview/mqtt.conf` | MQTT broker for `wallview-agent`, see [Home Assistant integration](home-assistant.md) |
 | `/data/xdg/` | WebKit data (local storage with the Home Assistant login, cookies, cache) |
 
