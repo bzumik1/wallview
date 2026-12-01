@@ -46,7 +46,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mmdebstrap erofs-utils zstd
+          sudo apt-get install -y -qq mmdebstrap erofs-utils zstd busybox-static
 
       - name: Cache key
         id: key

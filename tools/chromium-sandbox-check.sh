@@ -6,6 +6,8 @@ KIOSK_ID=1100
 TIMEOUT=90
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+BUSYBOX=$(command -v busybox) || { echo "needs a static busybox on the host (busybox-static)" >&2; exit 2; }
+file -L "$BUSYBOX" | grep -q "statically linked" || { echo "$BUSYBOX is not statically linked" >&2; exit 2; }
 
 log=$(mktemp)
 ns_pid=
@@ -18,10 +20,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-unshare --mount --pid --fork --kill-child bash -s "$ROOT" "$KIOSK_ID" <<'EOF' > "$log" 2>&1 &
+unshare --mount --pid --fork --kill-child bash -s "$ROOT" "$KIOSK_ID" "$BUSYBOX" <<'EOF' > "$log" 2>&1 &
 set -euo pipefail
 root=$1
 uid=$2
+busybox=$3
 mount --make-rprivate /
 mount --bind "$root" "$root"
 mount -t proc proc "$root/proc"
@@ -36,9 +39,11 @@ mount -t tmpfs -o mode=1777,size=512m shm "$root/dev/shm"
 mount --bind /sys "$root/sys"
 mount -o remount,bind,ro "$root/sys"
 mount -t tmpfs -o mode=1777,size=256m tmp "$root/tmp"
+mkdir -m 0700 "$root/tmp/.check"
+cp "$busybox" "$root/tmp/.check/busybox"
 cd "$root"
 pivot_root . mnt
-exec chroot . /bin/sh -c "umount -l /mnt && setpriv --reuid=$uid --regid=$uid --clear-groups --bounding-set=-all --no-new-privs \
+exec chroot . /bin/sh -c "/tmp/.check/busybox umount -l /mnt && rm -rf /tmp/.check && setpriv --reuid=$uid --regid=$uid --clear-groups --bounding-set=-all --no-new-privs \
 	env -i HOME=/tmp PATH=/usr/bin:/bin DBUS_SESSION_BUS_ADDRESS=disabled: \
 	/usr/lib/chromium/chromium --headless --no-first-run --disable-gpu --disable-breakpad --user-data-dir=/tmp/profile \
 	'data:text/html,<title>sandbox check</title>' & wait"
