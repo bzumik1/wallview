@@ -62,15 +62,17 @@ confirm_boot() {
 bounded() {
 	limit=$1
 	shift
-	done_file=/tmp/wallview-boot-bounded.$$
-	rm -f "$done_file"
-	("$@"; touch "$done_file") </dev/null >/dev/null 2>&1 &
+	("$@") </dev/null >/dev/null 2>&1 &
+	child=$!
 	waited=0
-	while [ ! -e "$done_file" ] && [ "$waited" -lt $((limit * 10)) ]; do
+	while [ "$waited" -lt $((limit * 10)) ]; do
+		line=
+		read -r line 2>/dev/null < "/proc/$child/stat" || return 0
+		set -- ${line##*") "}
+		[ "$1" = Z ] && return 0
 		sleep 0.1
 		waited=$((waited + 1))
 	done
-	rm -f "$done_file"
 }
 
 arm_watchdog() {

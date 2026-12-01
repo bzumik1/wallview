@@ -67,7 +67,7 @@ exit 0
 EOF
 	stub pidof <<EOF
 #!/bin/sh
-[ "\$1" = wallview-browser ] && [ -e "$ROOT/stub/browser" ] && { echo $BROWSER; exit 0; }
+[ "\$1" = wallview-browser ] && [ -s "$ROOT/stub/browser" ] && { cat "$ROOT/stub/browser"; exit 0; }
 exit 1
 EOF
 	stub dmesg <<EOF
@@ -182,7 +182,10 @@ expect_no_call "S40wallview-network reset" 40000
 expect_no_call "wallview-boot reboot" 40000
 at 43600
 settle
-expect_call "wallview-boot reboot --health 1 --reset-tries Wi-Fi ap-missing" 43600
+expect_no_call "wallview-boot reboot" 43600
+at 43900
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries Wi-Fi ap-missing" 43900
 teardown
 
 setup "own network visible but no association is the slow class"
@@ -191,10 +194,29 @@ printf 'aa:bb:cc:dd:ee:ff\t2412\t-50\t[ESS]\tHome\n' > "$ROOT/stub/scan"
 at 400
 at 2000
 at 3100
+settle
 expect_call "S40wallview-network reset" 3100
+expect_no_call "wallview-boot reboot" 3100
 at 3200
 settle
-expect_call "wallview-boot reboot --health 1 Wi-Fi slow" 3200
+expect_no_call "wallview-boot reboot" 3200
+at 3400
+settle
+expect_call "wallview-boot reboot --health 1 Wi-Fi slow" 3400
+teardown
+
+setup "a returning router after a long outage does not trigger a reboot"
+misc_write 2044 "WALLVIEW-PROVEN=$(identity)"
+echo SCANNING > "$ROOT/stub/wpa_state"
+printf 'aa:bb:cc:dd:ee:ff\t2412\t-50\t[ESS]\tNeighbour\n' > "$ROOT/stub/scan"
+at 400
+at 7400
+printf 'aa:bb:cc:dd:ee:ff\t2412\t-50\t[ESS]\tHome\n' > "$ROOT/stub/scan"
+at 7800
+settle
+grep -q "Wi-Fi slow" "$ROOT/run/wallview/health.log" || fail "class change not seen"
+expect_no_call "S40wallview-network reset" 7800
+expect_no_call "wallview-boot reboot" 7800
 teardown
 
 setup "panel lock: no restarts, last resort after 2 h"
@@ -245,7 +267,7 @@ teardown
 
 setup "stale heartbeat: browser killed, survives SIGKILL, kernel stuck reboot"
 wifi_ok
-touch "$ROOT/stub/browser"
+echo "$BROWSER" > "$ROOT/stub/browser"
 mkdir -p "$ROOT/proc/$BROWSER"
 echo "$BROWSER (wallview-browse) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10000 0 0" > "$ROOT/proc/$BROWSER/stat"
 echo "190 $BROWSER" > "$ROOT/run/wallview/browser.alive"
@@ -264,7 +286,7 @@ teardown
 
 setup "browser without a heartbeat file is left alone"
 wifi_ok
-touch "$ROOT/stub/browser"
+echo "$BROWSER" > "$ROOT/stub/browser"
 mkdir -p "$ROOT/proc/$BROWSER"
 echo "$BROWSER (wallview-browse) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0" > "$ROOT/proc/$BROWSER/stat"
 at 1000
@@ -274,7 +296,7 @@ teardown
 
 setup "DRM commit timeouts: browser killed, then reboot when they continue"
 wifi_ok
-touch "$ROOT/stub/browser"
+echo "$BROWSER" > "$ROOT/stub/browser"
 mkdir -p "$ROOT/proc/$BROWSER"
 echo "$BROWSER (wallview-browse) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0" > "$ROOT/proc/$BROWSER/stat"
 : > "$ROOT/stub/dmesg"
@@ -304,8 +326,9 @@ misc_write 2044 "WALLVIEW-PROVEN=$(identity)"
 misc_write 2045 "WALLVIEW-HEALTH=2"
 rm -r "$ROOT/sys/class/net/wlan0"
 at 400
-at 11199
-expect_no_call "wallview-boot reboot" 11199
+at 10000
+at 10599
+expect_no_call "wallview-boot reboot" 10599
 at 11200
 settle
 expect_call "wallview-boot reboot --health 3 --reset-tries" 11200
@@ -362,6 +385,122 @@ settle
 expect_no_call "S40wallview-network" 1600
 expect_no_call "wallview-boot" 1600
 grep -q "dry run: would run wallview-boot reboot --health 1" "$ROOT/run/wallview/health.log" || fail "dry run did not log the reboot"
+teardown
+
+setup "three stale kills within 30 min: the deferred display reboot is kept"
+wifi_ok
+misc_write 2045 "WALLVIEW-HEALTH=1"
+echo "100 1" > "$ROOT/run/wallview/browser.alive"
+time=1000
+for pid in 9999981 9999982 9999983; do
+	mkdir -p "$ROOT/proc/$pid"
+	echo "$pid (wallview-browse) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0" > "$ROOT/proc/$pid/stat"
+	echo "$pid" > "$ROOT/stub/browser"
+	at "$time"
+	rm -r "$ROOT/proc/$pid"
+	time=$((time + 100))
+done
+: > "$ROOT/stub/browser"
+grep -q "display reboot deferred until uptime 2700 s" "$ROOT/run/wallview/health.log" || fail "kill limit not deferred"
+at 1300
+at 2699
+expect_no_call "wallview-boot reboot" 2699
+at 2700
+settle
+expect_call "wallview-boot reboot --health 2 --reset-tries wallview-browser killed 3 times" 2700
+teardown
+
+setup "hung task together with failed Wi-Fi reboots at the display floor"
+echo SCANNING > "$ROOT/stub/wpa_state"
+printf 'aa:bb:cc:dd:ee:ff\t2412\t-50\t[ESS]\tHome\n' > "$ROOT/stub/scan"
+at 400
+echo 1 > "$ROOT/proc/sys/kernel/hung_task_detect_count"
+at 430
+expect_no_call "wallview-boot reboot" 430
+at 900
+settle
+expect_call "wallview-boot reboot --health 1 hung task" 900
+teardown
+
+setup "health-off deadline pauses network actions until it expires"
+rm -r "$ROOT/sys/class/net/wlan0"
+echo 1000 > "$ROOT/run/wallview/health-off"
+at 400
+at 580
+at 880
+expect_no_call "S40wallview-network" 880
+at 1000
+expect_call "S40wallview-network reset" 1000
+teardown
+
+setup "persistent off switch: log only"
+rm -r "$ROOT/sys/class/net/wlan0"
+touch "$ROOT/data/wallview/health-off"
+at 400
+at 580
+at 8000
+settle
+expect_no_call "S40wallview-network" 8000
+expect_no_call "wallview-boot reboot" 8000
+[ -e "$ROOT/run/wallview/health-off-persistent" ] || fail "persistent switch not mirrored to /run"
+teardown
+
+setup "no network action within 5 min of a configuration change"
+rm -r "$ROOT/sys/class/net/wlan0"
+at 400
+echo "network={ssid=1}" > "$ROOT/etc/wpa_supplicant.conf"
+at 580
+expect_no_call "S40wallview-network" 580
+at 879
+expect_no_call "S40wallview-network" 879
+at 880
+expect_call "S40wallview-network reset" 880
+teardown
+
+setup "associated without received packets for 5 min is the fast class"
+touch "$ROOT/stub/address" "$ROOT/stub/gateway"
+at 400
+grep -q "Wi-Fi slow (gateway does not answer ARP, associated)" "$ROOT/run/wallview/health.log" || fail "silent gateway not slow"
+at 700
+grep -q "Wi-Fi fast (associated, nothing received for 300 s)" "$ROOT/run/wallview/health.log" || fail "rx stall not fast"
+teardown
+
+deadman_setup() {
+	stub sleep <<EOF
+#!/bin/sh
+case "\$1" in 60 | 120) ;; *) exit 0 ;; esac
+count=\$(cat "$ROOT/stub/sleeps" 2>/dev/null || echo 0)
+count=\$((count + 1))
+echo "\$count" > "$ROOT/stub/sleeps"
+read -r up rest < "$ROOT/proc/uptime"
+echo "\$((\${up%%.*} + \$1)).00 0.00" > "$ROOT/proc/uptime"
+[ "\$count" -ge 5 ] && kill \$PPID
+exit 0
+EOF
+	mkdir -p "$ROOT/run/wallview/health" "$ROOT/proc/9999970"
+	echo "9999970 (wallview-healt) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0" > "$ROOT/proc/9999970/stat"
+	echo 0 > "$ROOT/run/wallview/health/n"
+	echo 100 > "$ROOT/run/wallview/health/tick"
+	: > "$ROOT/proc/sysrq-trigger"
+	echo "1000.00 0.00" > "$ROOT/proc/uptime"
+}
+
+setup "deadman reboots a stalled supervisor on the second pass, then forces it"
+deadman_setup
+echo "9999970 50" > "$ROOT/run/wallview/health/run"
+$TEST_SHELL "$HEALTH" deadman 2>/dev/null
+settle
+expect_call "wallview-boot reboot --health 1 health supervisor stalled" deadman
+grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
+grep -q "supervisor stalled, tick is 960 s old" "$ROOT/run/wallview/health.log" || fail "first pass did not only log"
+teardown
+
+setup "deadman leaves a restarted supervisor alone"
+deadman_setup
+echo "9999970 900" > "$ROOT/run/wallview/health/run"
+$TEST_SHELL "$HEALTH" deadman 2>/dev/null
+settle
+expect_no_call "wallview-boot reboot" deadman
 teardown
 
 if [ "$FAILED" -eq 0 ]; then
