@@ -233,13 +233,13 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col">
 		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
 		<div class="steps">
-			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>1 · WI-FI</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. You can allow now, before you type the password.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>1 · WI-FI</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. Allow only if you started this.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
 			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>2 · Bluetooth client connected.</b> Home Assistant's Improv flow asks to "press the authorization button" after its Wi-Fi form; the request stays here as long as that client is connected (one client at a time, 3 min idle limit). The button arms after 1 s with no touch, shown by the fill. A tap authorises this connection only.</figcaption>
+<figcaption><b>2 · Bluetooth client connected.</b> Home Assistant's Improv flow asks to "press the authorization button" after its Wi-Fi form; the request shows while that client is connected; Home Assistant's client drops the connection after 90 s idle and comes back, which counts as a pause (one client at a time). The button arms after 1 s with no touch, shown by the fill. A tap authorises this connection only.</figcaption>
 </figure>
 
 <figure>
@@ -451,7 +451,7 @@ svg.i.l { width: 30px; height: 30px; }
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>16 · Wi-Fi changed.</b> On a new network the browser starts only after Home Assistant has connected with the panel's key (or the dashboard is https), so a foreign network never sees the kiosk's sign-in. After 10 min: setup step 3.</figcaption>
+<figcaption><b>16 · Wi-Fi changed.</b> On a new network the browser starts only after Home Assistant has connected with the panel's key (or the dashboard is https), so a foreign network never sees the kiosk's sign-in. If Home Assistant does not come within 10 min, the panel goes back to the previous network with its sign-in intact.</figcaption>
 </figure>
 
 </div>
@@ -482,7 +482,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
 	</div>
 </div>
-<figcaption><b>18 · Bluetooth over the dashboard.</b> Only after "Change Wi-Fi" in Home Assistant: hold to allow, Deny emphasised, ends when the client leaves or after 3 min. The received network is then shown before it is applied (19).</figcaption>
+<figcaption><b>18 · Bluetooth over the dashboard.</b> Only after "Change Wi-Fi" in Home Assistant: hold to allow, Deny emphasised; a disconnect without Deny pauses it. The received network is then shown before it is applied (19).</figcaption>
 </figure>
 
 <figure>
@@ -495,7 +495,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Cancel</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to connect</span></div></div>
 	</div>
 </div>
-<figcaption><b>19 · New network.</b> On any panel with an API key, before the received network is applied: hold, Cancel emphasised, 30 s, counted as one of three attempts. The name is quoted because it came from outside.</figcaption>
+<figcaption><b>19 · New network.</b> On any panel with an API key, before the received network is applied: hold, Cancel emphasised; over the dashboard 30 s, on the no-Wi-Fi screen inline while the client is connected. The name is quoted because it came from outside.</figcaption>
 </figure>
 
 <figure>
@@ -539,7 +539,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
 	</div>
 </div>
-<figcaption><b>21a · Key reset.</b> After a Home Assistant restore or reinstall: raised only when the last authenticated Home Assistant keeps failing the handshake for 10 min, at most once an hour. The browser is paused while it shows. Without it, the way out is golden's rescue screen (the breaker procedure).</figcaption>
+<figcaption><b>21a · Key reset.</b> After a Home Assistant restore or reinstall: raised only when that Home Assistant tries to add the panel again, never over display off, and not again in this boot after a Deny. The browser is paused while it shows. Without it, the way out is golden's rescue screen (the breaker procedure).</figcaption>
 </figure>
 
 </div>
