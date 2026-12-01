@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <linux/fs.h>
 #include <linux/loop.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -79,6 +80,7 @@
 #define LOCK_POLL_NANOSECONDS 100000000L
 #define MINIMUM_UPTIME_SECONDS 60
 #define MAX_LOGGED_WRITES 1024
+#define LOOP_DEVICE_MAJOR 7
 
 #define SHA1_SIZE 20
 #define SHA256_SIZE 32
@@ -164,6 +166,7 @@ static long cut_after_write;
 static long corrupt_readback_of_write;
 static struct logged_write logged_writes[MAX_LOGGED_WRITES];
 static uint8_t *bounce;
+static sigset_t previous_signals;
 
 __attribute__((noreturn, format(printf, 1, 2))) static void fail(const char *format, ...)
 {
@@ -183,8 +186,8 @@ __attribute__((noreturn)) static void usage(void)
 	      "  status | get-primary | get-state <A|B> | is-trial | tries\n"
 	      "  expect <A|B> <version> <image length> <image sha256>\n"
 	      "  set-state <A|B> bad|good [--manual]\n"
-	      "  set-primary <A|B> [--manual-good]\n"
-	      "  reconcile | mark-good [--manual] | userspace-up | repair-record\n"
+	      "  set-primary <A|B> [--manual-good] [--admin]\n"
+	      "  reconcile | mark-good [--manual] | userspace-up | repair-record [<version>]\n"
 	      "  manual-good on|off\n"
 	      "admin commands, with --admin:\n"
 	      "  init | expect --admin <A|B> <version> <image length> <image sha256> | tries <n>\n"
@@ -474,8 +477,12 @@ static int read_device_number(const char *path, dev_t *value)
 	char text[64];
 	unsigned int major_number, minor_number;
 
-	if (read_text(path, text, sizeof(text)) || sscanf(text, "%u:%u", &major_number, &minor_number) != 2)
+	if (read_text(path, text, sizeof(text)))
 		return -1;
+	if (sscanf(text, "%u:%u", &major_number, &minor_number) != 2) {
+		errno = EINVAL;
+		return -1;
+	}
 	*value = makedev(major_number, minor_number);
 	return 0;
 }
@@ -521,8 +528,11 @@ static void discover_partitions(void)
 		if (entry->d_name[0] == '.')
 			continue;
 		snprintf(path, sizeof(path), "/sys/class/block/%s/uevent", entry->d_name);
-		if (read_text(path, uevent, sizeof(uevent)))
+		if (read_text(path, uevent, sizeof(uevent))) {
+			if (errno == ENOENT || errno == ENODEV)
+				continue;
 			fail("cannot read %s: %s", path, strerror(errno));
+		}
 		value = text_after(uevent, "PARTNAME=");
 		if (!value)
 			continue;
@@ -575,17 +585,20 @@ static void discover_partitions(void)
 		if (!S_ISBLK(status.st_mode) || status.st_rdev != partition->device_number)
 			fail("%s is not the block device %u:%u of partition %s", partition->device, majors[target], minors[target], partition->name);
 	}
+	for (int target = 0; target < TARGETS; target++)
+		if (partitions[target].disk_number != partitions[MISC].disk_number)
+			fail("partition %s is not on the disk of partition %s", partitions[target].name, partitions[MISC].name);
 }
 
 static int write_allowed(enum target target, uint64_t offset, uint64_t length)
 {
 	switch (target) {
 	case METADATA:
-		return offset + length <= METADATA_WRITABLE;
+		return length <= METADATA_WRITABLE && offset <= METADATA_WRITABLE - length;
 	case MISC:
 		return offset == TRIES_OFFSET && length == SECTOR_SIZE;
 	case CACHE:
-		return offset + length <= BOOT_AREA;
+		return length <= BOOT_AREA && offset <= BOOT_AREA - length;
 	default:
 		return 0;
 	}
@@ -669,21 +682,22 @@ static void check_holders(unsigned int targets)
 	}
 }
 
-static void check_loop(const char *path, unsigned int targets)
+static void check_loop(const char *name, dev_t device, unsigned int targets)
 {
 	struct loop_info64 info;
-	char sys[128], file[192];
+	struct stat status;
+	char node[300], sys[128], file[192];
 	unsigned int major_number, minor_number;
 	uint64_t start = 0, sectors, begin, length, partition_flag;
 	dev_t disk;
 	int fd, result, error;
 
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0) {
-		if (errno == ENXIO)
-			return;
-		fail("cannot open %s to check loop devices: %s", path, strerror(errno));
-	}
+	snprintf(node, sizeof(node), "/dev/%s", name);
+	fd = open(node, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		fail("configured loop device %s has no usable node %s: %s", name, node, strerror(errno));
+	if (fstat(fd, &status) || !S_ISBLK(status.st_mode) || status.st_rdev != device)
+		fail("configured loop device %s has no usable node %s", name, node);
 	memset(&info, 0, sizeof(info));
 	result = ioctl(fd, LOOP_GET_STATUS64, &info);
 	error = errno;
@@ -691,7 +705,7 @@ static void check_loop(const char *path, unsigned int targets)
 	if (result) {
 		if (error == ENXIO)
 			return;
-		fail("cannot query loop device %s: %s", path, strerror(error));
+		fail("cannot query loop device %s: %s", node, strerror(error));
 	}
 	if (info.lo_rdevice == 0)
 		return;
@@ -703,14 +717,14 @@ static void check_loop(const char *path, unsigned int targets)
 	if (!read_number(file, &partition_flag)) {
 		snprintf(file, sizeof(file), "%s/start", sys);
 		if (read_number(file, &start))
-			fail("cannot read %s for loop device %s", file, path);
+			fail("cannot read %s for loop device %s", file, node);
 		snprintf(file, sizeof(file), "%s/../dev", sys);
 		if (read_device_number(file, &disk))
-			fail("cannot read %s for loop device %s", file, path);
+			fail("cannot read %s for loop device %s", file, node);
 	}
 	snprintf(file, sizeof(file), "%s/size", sys);
 	if (read_number(file, &sectors))
-		fail("cannot read %s for loop device %s", file, path);
+		fail("cannot read %s for loop device %s", file, node);
 	begin = start * SECTOR_SIZE + info.lo_offset;
 	if (info.lo_sizelimit)
 		length = info.lo_sizelimit;
@@ -725,30 +739,50 @@ static void check_loop(const char *path, unsigned int targets)
 		target_begin = partitions[target].start * SECTOR_SIZE + offset;
 		if (begin < target_begin + size && target_begin < begin + length)
 			fail("loop device %s (on %u:%u, offset %" PRIu64 ", %" PRIu64 " bytes) overlaps the writable range of partition %s",
-			     path, major_number, minor_number, (uint64_t)info.lo_offset, length, partitions[target].name);
+			     node, major_number, minor_number, (uint64_t)info.lo_offset, length, partitions[target].name);
 	}
 }
 
 static void check_loops(unsigned int targets)
 {
-	DIR *directory = opendir("/dev");
+	DIR *directory = opendir("/sys/block");
 	struct dirent *entry;
 
 	if (!directory)
-		fail("cannot list /dev: %s", strerror(errno));
+		fail("cannot list /sys/block: %s", strerror(errno));
 	while ((entry = readdir(directory))) {
-		char path[300];
-		struct stat status;
+		char path[512];
+		dev_t device;
 
 		if (strncmp(entry->d_name, "loop", 4))
 			continue;
-		snprintf(path, sizeof(path), "/dev/%s", entry->d_name);
-		if (stat(path, &status))
-			fail("cannot stat %s: %s", path, strerror(errno));
-		if (S_ISBLK(status.st_mode))
-			check_loop(path, targets);
+		snprintf(path, sizeof(path), "/sys/block/%s/dev", entry->d_name);
+		if (read_device_number(path, &device)) {
+			if (errno == ENOENT || errno == ENODEV)
+				continue;
+			fail("cannot read %s: %s", path, strerror(errno));
+		}
+		snprintf(path, sizeof(path), "/sys/block/%s/loop/backing_file", entry->d_name);
+		if (access(path, F_OK)) {
+			if (errno == ENOENT || errno == ENODEV)
+				continue;
+			fail("cannot check %s: %s", path, strerror(errno));
+		}
+		check_loop(entry->d_name, device, targets);
 	}
 	closedir(directory);
+}
+
+static void check_opened(int fd, enum target target)
+{
+	struct partition *partition = &partitions[target];
+	struct stat status;
+	uint64_t size;
+
+	if (fstat(fd, &status) || !S_ISBLK(status.st_mode) || status.st_rdev != partition->device_number)
+		fail("%s is not the block device of partition %s", partition->device, partition->name);
+	if (ioctl(fd, BLKGETSIZE64, &size) || size != partition_bytes(target))
+		fail("%s does not have the size of partition %s", partition->device, partition->name);
 }
 
 static void lock_metadata(void)
@@ -758,6 +792,7 @@ static void lock_metadata(void)
 	lock_fd = open(partitions[METADATA].device, O_RDONLY | O_CLOEXEC);
 	if (lock_fd < 0)
 		fail("cannot open %s for the lock: %s", partitions[METADATA].device, strerror(errno));
+	check_opened(lock_fd, METADATA);
 	clock_gettime(CLOCK_MONOTONIC, &start);
 	while (flock(lock_fd, LOCK_EX | LOCK_NB)) {
 		struct timespec pause = { 0, LOCK_POLL_NANOSECONDS };
@@ -806,12 +841,21 @@ static long environment_number(const char *name)
 	return end != text && *end == '\0' && value > 0 ? value : 0;
 }
 
+static void load_test_hooks(void)
+{
+	if (major(partitions[METADATA].disk_number) != LOOP_DEVICE_MAJOR)
+		return;
+	cut_after_write = environment_number("WALLVIEW_STATE_TEST_CUT_AFTER_WRITE");
+	corrupt_readback_of_write = environment_number("WALLVIEW_STATE_TEST_CORRUPT_READBACK");
+}
+
 static void prepare(int writes, unsigned int targets)
 {
 	read_cmdline();
 	if (test_mode)
 		dry_run = 1;
 	discover_partitions();
+	load_test_hooks();
 	if (!writes)
 		return;
 	if (test_mode)
@@ -833,6 +877,7 @@ static int open_partition(enum target target, int writable)
 		*fd = open(partition->device, flags);
 		if (*fd < 0)
 			fail("cannot open %s (%s): %s", partition->device, partition->name, strerror(errno));
+		check_opened(*fd, target);
 	}
 	return *fd;
 }
@@ -842,7 +887,8 @@ static int try_read(enum target target, uint64_t offset, void *buffer, uint64_t 
 	int fd = open_partition(target, 0);
 	uint64_t done = 0;
 
-	if (offset % SECTOR_SIZE || length % SECTOR_SIZE || offset + length > partition_bytes(target)) {
+	if (offset % SECTOR_SIZE || length % SECTOR_SIZE || length > partition_bytes(target) ||
+	    offset > partition_bytes(target) - length) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -953,17 +999,26 @@ static int record_valid(const uint8_t *record)
 	return !memcmp(record + REC_MAGIC, RECORD_MAGIC, 4) && crc32_ieee(record, REC_CRC) == get_u32(record + REC_CRC);
 }
 
+static int newer_sequence(uint32_t candidate, uint32_t current)
+{
+	return (int32_t)(candidate - current) > 0;
+}
+
 static void load_state(struct state *state)
 {
-	uint8_t *buffer = read_region(METADATA, 0, RECORD_COPY_DISTANCE + RECORD_SIZE);
+	uint8_t *buffer = allocate(RECORD_SIZE);
 
 	state->winner = -1;
 	for (int copy = 0; copy < RECORD_COPIES; copy++) {
-		memcpy(state->copies[copy], buffer + copy * RECORD_COPY_DISTANCE, RECORD_SIZE);
+		if (try_read(METADATA, (uint64_t)copy * RECORD_COPY_DISTANCE, buffer, RECORD_SIZE)) {
+			fprintf(stderr, "wallview-state: record copy %d cannot be read: %s\n", copy, strerror(errno));
+			memset(buffer, 0, RECORD_SIZE);
+		}
+		memcpy(state->copies[copy], buffer, RECORD_SIZE);
 		state->valid[copy] = record_valid(state->copies[copy]) && get_u16(state->copies[copy] + REC_FORMAT) == RECORD_FORMAT;
 		state->unknown_format[copy] = record_valid(state->copies[copy]) && !state->valid[copy];
 		if (state->valid[copy] && (state->winner < 0 ||
-		    get_u32(state->copies[copy] + REC_SEQUENCE) > get_u32(state->copies[state->winner] + REC_SEQUENCE)))
+		    newer_sequence(get_u32(state->copies[copy] + REC_SEQUENCE), get_u32(state->copies[state->winner] + REC_SEQUENCE))))
 			state->winner = copy;
 	}
 	free(buffer);
@@ -1080,6 +1135,8 @@ static const char *parse_boot_header(const uint8_t *header, struct boot_image *i
 		return "no boot image magic";
 	if (get_u32(header + BOOT_PAGE_SIZE_FIELD) != BOOT_PAGE_SIZE)
 		return "the page size is not 2048";
+	if (get_u32(header + BOOT_KERNEL_SIZE) == 0)
+		return "the kernel size is 0";
 	image->sizes[0] = get_u32(header + BOOT_KERNEL_SIZE);
 	image->sizes[1] = get_u32(header + BOOT_RAMDISK_SIZE);
 	image->sizes[2] = get_u32(header + BOOT_SECOND_SIZE);
@@ -1458,6 +1515,22 @@ static int command_expect(struct options *options)
 	return 0;
 }
 
+static void apply_reconcile(struct state *state)
+{
+	int primary = record_primary(state);
+
+	if (!(state->record[REC_FLAGS] & FLAG_COPY_PENDING))
+		return;
+	if (primary != booted_slot) {
+		if (primary != NO_SLOT) {
+			slot_field(state, primary)[SLOT_STATUS] = STATUS_BAD;
+			slot_field(state, primary)[SLOT_REASON] = REASON_COPY_INTERRUPTED;
+		}
+		set_primary_field(state, booted_slot);
+	}
+	state->record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
+}
+
 static int mark_good(struct options *options, int requested_slot, const char *command)
 {
 	struct state state;
@@ -1477,9 +1550,10 @@ static int mark_good(struct options *options, int requested_slot, const char *co
 	status = field[SLOT_STATUS];
 	if (status != STATUS_TRIAL && status != STATUS_GOOD)
 		fail("the booted slot %c is neither on trial nor good", slot_letters[booted_slot]);
+	apply_reconcile(&state);
 	field[SLOT_STATUS] = STATUS_GOOD;
 	field[SLOT_REASON] = REASON_NONE;
-	state.record[REC_FLAGS] &= (uint8_t)~(FLAG_RETRY | FLAG_COPY_PENDING);
+	state.record[REC_FLAGS] &= (uint8_t)~FLAG_RETRY;
 	state.record[REC_REPAIR] = 0;
 	store_record_if_changed(&state);
 	write_tries(0);
@@ -1629,6 +1703,23 @@ static void write_boot_copy(struct boot_image *copy, int sector_only)
 	verify_partition(CACHE, 0, copy->data, SECTOR_SIZE);
 }
 
+static void block_signals(void)
+{
+	sigset_t signals;
+
+	sigemptyset(&signals);
+	sigaddset(&signals, SIGTERM);
+	sigaddset(&signals, SIGINT);
+	sigaddset(&signals, SIGHUP);
+	sigaddset(&signals, SIGQUIT);
+	sigprocmask(SIG_BLOCK, &signals, &previous_signals);
+}
+
+static void unblock_signals(void)
+{
+	sigprocmask(SIG_SETMASK, &previous_signals, NULL);
+}
+
 static int command_set_primary(struct options *options)
 {
 	struct state state;
@@ -1637,7 +1728,7 @@ static int command_set_primary(struct options *options)
 	uint8_t *field, *current, status;
 	size_t cmdline_length;
 	const char *problem;
-	int slot, sector_only;
+	int slot, sector_only, restore, previous, pending;
 
 	if (options->count != 2)
 		usage();
@@ -1649,8 +1740,11 @@ static int command_set_primary(struct options *options)
 		printf("slot %c is already the primary and the boot copy names it\n", slot_letters[slot]);
 		return 0;
 	}
+	if (booted_slot != NO_SLOT && slot_field(&state, booted_slot)[SLOT_STATUS] != STATUS_GOOD && !options->admin)
+		fail("the booted slot %c is not good: set-primary runs from a good slot (--admin overrides)", slot_letters[booted_slot]);
 	field = slot_field(&state, slot);
 	status = field[SLOT_STATUS];
+	restore = slot == booted_slot && status == STATUS_GOOD;
 	if (status == STATUS_BAD || status == STATUS_EMPTY || status >= STATUSES)
 		fail("slot %c is %s", slot_letters[slot], status < STATUSES ? status_names[status] : "in an unknown state");
 	if (get_u64(field + SLOT_EXPECTED_LENGTH))
@@ -1670,46 +1764,50 @@ static int command_set_primary(struct options *options)
 		      !memcmp(current + SECTOR_SIZE, image.data + SECTOR_SIZE, image.length - SECTOR_SIZE);
 	free(current);
 
-	field[SLOT_STATUS] = STATUS_TRIAL;
+	previous = record_primary(&state);
+	pending = state.record[REC_FLAGS] & FLAG_COPY_PENDING;
+	field[SLOT_STATUS] = restore ? STATUS_GOOD : STATUS_TRIAL;
 	field[SLOT_REASON] = REASON_NONE;
 	put_u32(field + SLOT_BOOT_LENGTH, (uint32_t)image.length);
 	memcpy(field + SLOT_BOOT_SHA, digest, SHA256_SIZE);
 	set_primary_field(&state, slot);
-	state.record[REC_FLAGS] |= FLAG_COPY_PENDING;
 	state.record[REC_FLAGS] &= (uint8_t)~FLAG_RETRY;
 	if (options->manual_good)
 		state.record[REC_FLAGS] |= FLAG_MANUAL_GOOD;
 	state.record[REC_REPAIR] = 0;
-	store_record(&state);
-	write_boot_copy(&image, sector_only);
-	state.record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
-	store_record(&state);
+	block_signals();
+	if (restore) {
+		if (pending && previous != NO_SLOT && previous != slot) {
+			slot_field(&state, previous)[SLOT_STATUS] = STATUS_BAD;
+			slot_field(&state, previous)[SLOT_REASON] = REASON_COPY_INTERRUPTED;
+		}
+		state.record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
+		store_record_if_changed(&state);
+		write_boot_copy(&image, sector_only);
+	} else {
+		state.record[REC_FLAGS] |= FLAG_COPY_PENDING;
+		store_record(&state);
+		write_boot_copy(&image, sector_only);
+		state.record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
+		store_record(&state);
+	}
 	write_tries(0);
+	unblock_signals();
 	free(image.data);
-	printf("slot %c is the primary on trial, boot copy %s\n", slot_letters[slot], sector_only ? "sector 0 rewritten" : "written");
+	printf("slot %c is the primary %s, boot copy %s\n", slot_letters[slot], restore ? "and stays good" : "on trial",
+	       sector_only ? "sector 0 rewritten" : "written");
 	return 0;
 }
 
 static int command_reconcile(void)
 {
 	struct state state;
-	int primary;
 
 	prepare(1, TARGET_BIT(METADATA));
 	require_booted("reconcile");
 	load_state(&state);
 	require_valid(&state);
-	if (!(state.record[REC_FLAGS] & FLAG_COPY_PENDING))
-		return 0;
-	primary = record_primary(&state);
-	if (primary != booted_slot) {
-		if (primary != NO_SLOT) {
-			slot_field(&state, primary)[SLOT_STATUS] = STATUS_BAD;
-			slot_field(&state, primary)[SLOT_REASON] = REASON_COPY_INTERRUPTED;
-		}
-		set_primary_field(&state, booted_slot);
-	}
-	state.record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
+	apply_reconcile(&state);
 	store_record_if_changed(&state);
 	return 0;
 }
@@ -1725,6 +1823,7 @@ static int command_userspace_up(void)
 	require_valid(&state);
 	if (slot_field(&state, booted_slot)[SLOT_STATUS] != STATUS_GOOD)
 		fail("the booted slot %c is not good", slot_letters[booted_slot]);
+	apply_reconcile(&state);
 	state.record[REC_FLAGS] &= (uint8_t)~FLAG_RETRY;
 	state.record[REC_REPAIR] = 0;
 	store_record_if_changed(&state);
@@ -1732,21 +1831,30 @@ static int command_userspace_up(void)
 	return 0;
 }
 
-static int command_repair_record(void)
+static int command_repair_record(struct options *options)
 {
 	struct state state;
 	struct boot_image copy, golden;
 	uint8_t digest[SHA256_SIZE];
 	uint8_t *field;
-	const char *problem;
+	const char *problem, *version = NULL;
 	int other;
 
+	if (options->count > 2)
+		usage();
+	if (options->count == 2) {
+		version = options->arguments[1];
+		if (!version[0] || !valid_version(version))
+			usage();
+	}
 	prepare(1, TARGET_BIT(METADATA) | TARGET_BIT(MISC));
 	require_uptime("repair-record");
 	require_booted("repair-record");
 	load_state(&state);
 	if (state.winner >= 0)
 		fail("the state record is valid, nothing to repair");
+	if (state.unknown_format[0] || state.unknown_format[1])
+		fail("a record copy has an unknown format, a newer system wrote it: rescue only, no repair");
 	problem = load_boot_image(CACHE, &copy);
 	if (!problem)
 		problem = unpatch_cmdline(copy.data, booted_slot);
@@ -1757,6 +1865,8 @@ static int command_repair_record(void)
 	set_primary_field(&state, booted_slot);
 	field = slot_field(&state, booted_slot);
 	field[SLOT_STATUS] = STATUS_GOOD;
+	if (version)
+		memcpy(field + SLOT_VERSION, version, strlen(version));
 	put_u32(field + SLOT_BOOT_LENGTH, (uint32_t)copy.length);
 	memcpy(field + SLOT_BOOT_SHA, digest, SHA256_SIZE);
 	other = booted_slot == SLOT_A ? SLOT_B : SLOT_A;
@@ -1952,12 +2062,28 @@ static int command_clear(struct options *options)
 	return 0;
 }
 
+static int finish(int code)
+{
+	if (fflush(stdout) || ferror(stdout)) {
+		fprintf(stderr, "wallview-state: cannot write the output: %s\n", strerror(errno));
+		return code ? code : writes_started ? EXIT_IO : EXIT_REFUSED;
+	}
+	return code;
+}
+
 int main(int argc, char **argv)
 {
 	struct options options = { 0 };
 	const char *command;
-	char **positional = calloc((size_t)argc + 1, sizeof(char *));
+	char **positional;
+	int fd;
 
+	while ((fd = open("/dev/null", O_RDWR)) >= 0 && fd <= 2)
+		;
+	if (fd > 2)
+		close(fd);
+	signal(SIGPIPE, SIG_IGN);
+	positional = calloc((size_t)argc + 1, sizeof(char *));
 	if (!positional)
 		fail("out of memory");
 	for (int i = 0; i < TARGETS; i++) {
@@ -1981,8 +2107,6 @@ int main(int argc, char **argv)
 	options.arguments = positional;
 	if (options.count == 0)
 		usage();
-	cut_after_write = environment_number("WALLVIEW_STATE_TEST_CUT_AFTER_WRITE");
-	corrupt_readback_of_write = environment_number("WALLVIEW_STATE_TEST_CORRUPT_READBACK");
 	command = positional[0];
 
 	if (options.manual_good && strcmp(command, "set-primary"))
@@ -1996,40 +2120,40 @@ int main(int argc, char **argv)
 	}
 
 	if (!strcmp(command, "status") && options.count == 1)
-		return command_status();
+		return finish(command_status());
 	if (!strcmp(command, "get-primary") && options.count == 1)
-		return command_get_primary();
+		return finish(command_get_primary());
 	if (!strcmp(command, "get-state"))
-		return command_get_state(&options);
+		return finish(command_get_state(&options));
 	if (!strcmp(command, "is-trial") && options.count == 1)
-		return command_is_trial();
+		return finish(command_is_trial());
 	if (!strcmp(command, "expect"))
-		return command_expect(&options);
+		return finish(command_expect(&options));
 	if (!strcmp(command, "set-state"))
-		return command_set_state(&options);
+		return finish(command_set_state(&options));
 	if (!strcmp(command, "set-primary"))
-		return command_set_primary(&options);
+		return finish(command_set_primary(&options));
 	if (!strcmp(command, "reconcile") && options.count == 1)
-		return command_reconcile();
+		return finish(command_reconcile());
 	if (!strcmp(command, "mark-good"))
-		return command_mark_good(&options);
+		return finish(command_mark_good(&options));
 	if (!strcmp(command, "userspace-up") && options.count == 1)
-		return command_userspace_up();
-	if (!strcmp(command, "repair-record") && options.count == 1)
-		return command_repair_record();
+		return finish(command_userspace_up());
+	if (!strcmp(command, "repair-record"))
+		return finish(command_repair_record(&options));
 	if (!strcmp(command, "tries"))
-		return command_tries(&options);
+		return finish(command_tries(&options));
 	if (!strcmp(command, "manual-good"))
-		return command_manual_good(&options);
+		return finish(command_manual_good(&options));
 	if (!strcmp(command, "init"))
-		return command_init(&options);
+		return finish(command_init(&options));
 	if (!strcmp(command, "slot-set"))
-		return command_slot_set(&options);
+		return finish(command_slot_set(&options));
 	if (!strcmp(command, "slot-adopt"))
-		return command_slot_adopt(&options);
+		return finish(command_slot_adopt(&options));
 	if (!strcmp(command, "golden-adopt"))
-		return command_golden_adopt(&options);
+		return finish(command_golden_adopt(&options));
 	if (!strcmp(command, "clear"))
-		return command_clear(&options);
+		return finish(command_clear(&options));
 	usage();
 }

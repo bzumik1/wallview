@@ -136,6 +136,36 @@ int main(int argc, char **argv)
 }
 EOF
 cc -O2 -Wall -Wextra -Werror -o "$work/digest" "$work/digest.c"
+sed "s|@SOURCE@|$SOURCE|" > "$work/unit.c" <<'EOF'
+#define main wallview_state_main
+#include "@SOURCE@"
+#undef main
+
+int main(int argc, char **argv)
+{
+	struct stat status;
+
+	for (int i = 0; i < TARGETS; i++) {
+		partitions[i].read_fd = -1;
+		partitions[i].write_fd = -1;
+	}
+	if (argc == 4 && !strcmp(argv[1], "hooks")) {
+		partitions[METADATA].disk_number = makedev((unsigned int)strtoul(argv[2], NULL, 10), (unsigned int)strtoul(argv[3], NULL, 10));
+		load_test_hooks();
+		printf("%ld %ld\n", cut_after_write, corrupt_readback_of_write);
+		return 0;
+	}
+	if (argc == 4 && !strcmp(argv[1], "open") && !stat(argv[3], &status)) {
+		snprintf(partitions[METADATA].device, sizeof(partitions[METADATA].device), "%s", argv[2]);
+		partitions[METADATA].device_number = status.st_rdev;
+		open_partition(METADATA, 0);
+		puts("opened");
+		return 0;
+	}
+	return 2;
+}
+EOF
+cc -O2 -Wall -Wextra -Werror -o "$work/unit" "$work/unit.c"
 ok "wallview-state builds with cc -O2 -s -static -Wall -Wextra -Werror"
 
 cat > "$work/ns.py" <<'EOF'
@@ -178,10 +208,14 @@ def sequence(record):
     return struct.unpack_from("<I", record, 8)[0]
 
 
+def newer(candidate, current):
+    return 0 < (candidate - current) & 0xFFFFFFFF < 0x80000000
+
+
 def winner(copies):
     best = None
     for index, record in enumerate(copies):
-        if valid(record) and (best is None or sequence(record) > sequence(copies[best])):
+        if valid(record) and (best is None or newer(sequence(record), sequence(copies[best]))):
             best = index
     return best
 
@@ -226,6 +260,16 @@ def main():
                 copies[index] = record
         with open(sys.argv[4], "wb") as out:
             out.write(bytes(copies[0]) + bytes(4096 - 512) + bytes(copies[1]))
+    elif command == "wrap":
+        records = []
+        for value, version in ((0xFFFFFFFF, b"old"), (0, b"new")):
+            record = bytearray(copies[best])
+            struct.pack_into("<I", record, 8, value)
+            record[124:148] = version.ljust(24, b"\0")
+            seal(record)
+            records.append(record)
+        with open(sys.argv[3], "wb") as out:
+            out.write(bytes(records[0]) + bytes(4096 - 512) + bytes(records[1]))
     elif command == "repair-flags":
         record = bytearray(copies[best])
         record[13] |= 0x02
@@ -298,6 +342,8 @@ cp "$work/a.img" "$work/badpage.img"
 patch_u32 "$work/badpage.img" 36 4096
 cp "$work/a.img" "$work/huge.img"
 patch_u32 "$work/huge.img" 8 $((70 * MIB))
+cp "$work/a.img" "$work/nokernel.img"
+patch_u32 "$work/nokernel.img" 8 0
 make_slot a a
 make_slot b b
 make_slot b a2
@@ -416,6 +462,18 @@ for variant in wrong-start wrong-size missing; do
 	rm -f "$work/$variant.img"
 done
 
+make_disk "$work/split.img" "${LAYOUT/stback 5883904/stback0 5883904}"
+truncate -s $((7981056 * 512 + MIB)) "$work/stback-only.img"
+printf 'label: gpt\nstart=5883904, size=2097152, name=stback\n' | sfdisk --quiet "$work/stback-only.img"
+attach other -P "$work/split.img"
+wait_partitions "$other" 20
+attach second -P "$work/stback-only.img"
+wait_partitions "$second" 1
+run_says 1 "refused: a partition on another disk" "partition stback is not on the disk of partition misc" status
+detach "$second"
+detach "$other"
+rm -f "$work/split.img" "$work/stback-only.img"
+
 make_disk "$work/disk.img" "$LAYOUT"
 attach disk -P "$work/disk.img"
 wait_partitions "$disk" 20
@@ -437,6 +495,27 @@ wait_partitions "$other" 1
 run_says 1 "refused: duplicated PARTNAME" "partition metadata found 2 times" status
 detach "$other"
 run 0 "accepted: the exact table, once" status
+status=0
+state status > /dev/full 2> "$work/err" || status=$?
+check "an output error is not a success (exit $status)" [ "$status" = 1 ]
+
+section "test hooks and opened devices"
+check "test hooks are active on a loop disk (7:0)" \
+	[ "$(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=3 WALLVIEW_STATE_TEST_CORRUPT_READBACK=4 "$work/unit" hooks 7 0)" = "3 4" ]
+check "test hooks are inert on an eMMC disk (179:0)" \
+	[ "$(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=3 WALLVIEW_STATE_TEST_CORRUPT_READBACK=4 "$work/unit" hooks 179 0)" = "0 0" ]
+check "test hooks are inert on a virtio disk (253:0)" \
+	[ "$(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=3 WALLVIEW_STATE_TEST_CORRUPT_READBACK=4 "$work/unit" hooks 253 0)" = "0 0" ]
+check "an opened partition with the right device and size is accepted" [ "$(sudo "$work/unit" open "${disk}p12" "${disk}p12" 2>&1)" = opened ]
+head -c "$MIB" /dev/zero > "$work/small.img"
+attach small -r "$work/small.img"
+status=0
+sudo "$work/unit" open "$small" "${disk}p12" > /dev/null 2> "$work/err" || status=$?
+check "an opened node that is not the partition's block device is refused" [ "$status" = 1 ] && check "with the reason" grep -q "is not the block device" "$work/err"
+status=0
+sudo "$work/unit" open "$small" "$small" > /dev/null 2> "$work/err" || status=$?
+check "an opened block device with another size is refused" [ "$status" = 1 ] && check "with the reason" grep -q "does not have the size" "$work/err"
+detach "$small"
 
 write_image() {
 	sudo dd if="$1" of="$2" bs=1M seek="${3:-0}" conv=notrunc,fsync status=none
@@ -594,6 +673,8 @@ expect_loader "frozen loader boots A" a "rauc.slot=A $CMD_a"
 cmdline=$CMDLINE_A
 run 0 "A: reconcile with nothing pending" reconcile
 run 0 "A: is-trial" is-trial
+run_says 1 "A on trial: set-primary B refused" "booted slot A is not good" set-primary B
+run_says 0 "A on trial: --admin overrides (dry run)" "dry-run: write cache" --dry-run --admin set-primary B
 output_is "A: get-primary" A get-primary
 output_is "A: get-state A (trial) is good" good get-state A
 output_is "A: get-state B is good" good get-state B
@@ -753,6 +834,50 @@ power_cut_loop "set-primary B, full copy" a A "$CMD_a" b B "$CMD_b" B pre-b
 full_writes=$cut_points
 mismatch_loop "set-primary B, full copy" a A "$CMD_a" b B "$CMD_b" B pre-b "$full_writes"
 
+recovery_problems=""
+for number in $(seq 1 "$full_writes"); do
+	restore pre-b
+	status=0
+	fault_env=(WALLVIEW_STATE_TEST_CORRUPT_READBACK=$number)
+	state set-primary B > /dev/null 2>&1 || status=$?
+	fault_env=()
+	[ "$status" = 3 ] || recovery_problems="$recovery_problems write $number: set-primary B exit $status;"
+	state status > "$work/status" 2>&1 || true
+	pending_after_failure=$(value copy_pending)
+	state set-primary A > /dev/null 2> "$work/err" || recovery_problems="$recovery_problems write $number: set-primary A failed: $(head -c 200 "$work/err");"
+	{ loader_load && loader_matches a "rauc.slot=A $CMD_a"; } || recovery_problems="$recovery_problems write $number: the loader does not start A;"
+	state status > "$work/status" 2>&1 || true
+	[ "$(value primary) $(value slot_a_status) $(value copy_pending) $(value tries)" = "A good 0 0" ] ||
+		recovery_problems="$recovery_problems write $number: record $(value primary) $(value slot_a_status) $(value copy_pending) $(value tries);"
+	if [ "$pending_after_failure" = 1 ]; then
+		[ "$(value slot_b_status) $(value slot_b_reason)" = "bad copy-interrupted" ] || recovery_problems="$recovery_problems write $number: B $(value slot_b_status) $(value slot_b_reason);"
+	else
+		[ "$(value slot_b_status)" = trial ] || recovery_problems="$recovery_problems write $number: B $(value slot_b_status);"
+	fi
+	echo "     read back of write $number failed, then set-primary A: loader starts A, B $(value slot_b_status) $(value slot_b_reason)"
+done
+restore pre-b
+if [ -z "$recovery_problems" ]; then
+	ok "after exit 3 of set-primary B at each write, set-primary A (booted, good) restores A and keeps it good"
+else
+	not_ok "recovery with set-primary of the booted slot" "$recovery_problems"
+fi
+
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
+run 137 "set-primary B cut after its first record write" set-primary B
+fault_env=()
+expect_values "copy pending, B primary" copy_pending=1 primary=B
+run 0 "A: userspace-up without a reconcile before it" userspace-up
+expect_values "userspace-up applied the reconcile rule" primary=A copy_pending=0 slot_b_status=bad slot_b_reason=copy-interrupted tries=0
+restore pre-b
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
+run 137 "set-primary B cut after its first record write again" set-primary B
+fault_env=()
+run 0 "slot-set A status=trial" --admin slot-set A status=trial
+run 0 "A: mark-good without a reconcile before it" mark-good
+expect_values "mark-good applied the reconcile rule" primary=A copy_pending=0 slot_a_status=good slot_b_status=bad slot_b_reason=copy-interrupted
+restore pre-b
+
 attach slot_root -r -o $((64 * MIB)) "$P_STBACK"
 run 0 "set-primary B with A's root loop on stback at 64 MiB" set-primary B
 detach "$slot_root"
@@ -836,6 +961,15 @@ record_copies copies.minor.after
 check "minor version, reserved bytes and unknown flag bits kept" python3 -I "$work/record.py" preserved "$work/copies.minor.after" "$work/copies.minor.crafted"
 expect_values "the write itself landed" slot_b_version=keep record_minor=7
 restore copies
+record_copies wrap.copies
+python3 -I "$work/record.py" wrap "$work/wrap.copies" "$work/wrap.record"
+sudo dd if="$work/wrap.record" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
+expect_values "sequence 0 is newer than 0xFFFFFFFF" record=valid record_sequence=0 slot_b_version=new
+run 0 "write after the wrap" --admin slot-set A version=wrapped
+record_copies wrap.after
+check "it went over the copy with 0xFFFFFFFF, with sequence 1" [ "$(python3 -I "$work/record.py" show "$work/wrap.after")" = "1 0 winner 0" ]
+expect_values "the record after the wrap" record_sequence=1 slot_a_version=wrapped slot_b_version=new
+restore copies
 
 section "repair-record"
 run_says 1 "repair-record refused with a valid record" "nothing to repair" repair-record
@@ -855,8 +989,14 @@ cmdline=$CMDLINE_B
 run_says 1 "repair-record refused when the boot copy names another slot" "booted slot's rauc.slot=" repair-record
 cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
 run 0 "--admin tries 2" --admin tries 2
-run 0 "repair-record with a valid golden" repair-record
-expect_values "repaired: A good with the boot copy's references, B bad, golden adopted, tries 0" record=valid primary=A \
+run 2 "usage: repair-record with an invalid version" repair-record a=b
+sudo dd if="$work/copies.format2" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
+run_says 1 "repair-record refuses to overwrite records of an unknown format" "unknown format" repair-record
+sudo dd if=/dev/zero of="$P_METADATA" bs=512 seek=8 count=1 conv=notrunc,fsync status=none
+run_says 1 "repair-record refuses with one copy of an unknown format" "unknown format" repair-record
+sudo dd if=/dev/zero of="$P_METADATA" bs=512 count=1 conv=notrunc,fsync status=none
+run 0 "repair-record with a valid golden and a version" repair-record 2026.12.10
+expect_values "repaired: A good with the boot copy's references and the version, B bad, golden adopted, tries 0" record=valid primary=A slot_a_version=2026.12.10 \
 	slot_a_status=good slot_b_status=bad slot_a_boot_length="$(length_of b.img)" slot_a_boot_sha256="$(sha_of b.img)" \
 	golden_length="$(length_of golden.img)" golden_sha256="$(sha_of golden.img)" tries=0
 run 0 "clear again" --admin clear
@@ -869,7 +1009,7 @@ restore copies
 section "boot image checks"
 snapshot images
 for bad in badid:"header id does not match" badpage:"page size is not 2048" huge:"larger than 64 MiB" \
-	hasslot:"already contains rauc.slot=" longcmd:"does not fit 511 bytes"; do
+	hasslot:"already contains rauc.slot=" longcmd:"does not fit 511 bytes" nokernel:"kernel size is 0"; do
 	write_image "$work/${bad%%:*}.img" "$P_STBACK"
 	run_says 1 "slot-adopt refuses ${bad%%:*}" "${bad#*:}" --admin slot-adopt A
 done
@@ -883,7 +1023,9 @@ run_says 1 "golden-adopt refuses a golden with a wrong id" "header id does not m
 write_image "$work/golden.img" "$P_BACKUP"
 run 0 "init" --admin init
 run 0 "slot-set A status=installing" --admin slot-set A status=installing
+cmdline=$CMDLINE_LEGACY
 run_says 1 "set-primary refuses installing without expected values" "without expected image values" set-primary A
+cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
 write_image "$work/a2.slot" "$P_STBACK"
 restore images
 
@@ -910,6 +1052,16 @@ attach whole -r "$disk"
 run_says 1 "a loop on the whole disk refuses writes" "overlaps the writable range" --admin tries 4
 run 0 "a loop on the whole disk does not stop readers" status
 detach "$whole"
+attach regular -r "$work/regular.img"
+hidden_status=0
+sudo unshare -m sh -c 'mount --bind /dev/null "$1" && mount --bind "$2" /proc/cmdline && exec "$3" --admin tries 3' sh \
+	"$regular" "$(cmdline_file)" "$work/wallview-state" > "$work/out" 2> "$work/err" || hidden_status=$?
+if [ "$hidden_status" = 1 ] && grep -q "has no usable node" "$work/err"; then
+	ok "a configured loop device without a usable /dev node refuses"
+else
+	not_ok "a configured loop device without a usable /dev node refuses" "exit $hidden_status: $(cat "$work/err")"
+fi
+detach "$regular"
 attach range -r -o $((8 * MIB)) "$P_METADATA"
 run 0 "a loop on metadata beyond the record range does not refuse" manual-good off
 detach "$range"
