@@ -1,0 +1,64 @@
+name: Radio firmware
+
+on:
+  push:
+    paths:
+      - 'radio-firmware/**'
+      - '.github/workflows/radio-firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILDER_REPO: NabuCasa/silabs-firmware-builder
+  BUILDER_REF: 3bde94c204d2829e6e31d82333f38a0a7a21d301
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest:
+          - nspanel_pro_zigbee_ncp
+          - nspanel_pro_zigbee_router
+          - nspanel_pro_openthread_rcp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.BUILDER_REPO }}
+          ref: ${{ env.BUILDER_REF }}
+          path: builder
+          persist-credentials: false
+      - name: Add WallView manifests
+        run: |
+          mkdir -p builder/manifests/wallview
+          cp radio-firmware/manifests/*.yaml builder/manifests/wallview/
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the builder image
+        uses: docker/build-push-action@v6
+        with:
+          context: builder
+          load: true
+          tags: silabs-firmware-builder:local
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build ${{ matrix.manifest }}
+        run: |
+          mkdir -p builder/artifacts
+          docker run --rm -v "$PWD/builder:/repo" silabs-firmware-builder:local \
+            --manifest manifests/wallview/${{ matrix.manifest }}.yaml \
+            --output gbl \
+            --output-dir artifacts
+          ls -l builder/artifacts
+          sha256sum builder/artifacts/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.manifest }}
+          path: builder/artifacts/
+          retention-days: 30

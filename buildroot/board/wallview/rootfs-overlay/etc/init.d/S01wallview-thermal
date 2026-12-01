@@ -1,0 +1,23 @@
+#!/bin/sh
+
+INTEGRAL_CUTOFF=5000
+SAFE_KHZ=816000
+
+start() {
+	if ! cat /sys/class/thermal/thermal_zone0/temp >/dev/null 2>&1; then
+		for limit in /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq; do
+			echo "$SAFE_KHZ" > "$limit"
+		done
+		echo "thermal: temperature unreadable, CPU limited to $SAFE_KHZ kHz"
+	fi
+	for zone in /sys/class/thermal/thermal_zone*; do
+		[ "$(cat "$zone/policy" 2>/dev/null)" = power_allocator ] || continue
+		echo "$INTEGRAL_CUTOFF" > "$zone/integral_cutoff"
+		k_pu=$(cat "$zone/k_pu")
+		[ "$k_pu" -ge 20 ] && echo $((k_pu / 20)) > "$zone/k_i"
+	done
+}
+
+case "$1" in
+start) start ;;
+esac

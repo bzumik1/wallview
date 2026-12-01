@@ -5,8 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::bluetooth::Bluetooth;
+use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
+use crate::voice::Voice;
 
 const BACKLIGHT: &str = "/sys/class/backlight/backlight";
 const URL_FILE: &str = "/data/wallview/url";
@@ -26,7 +28,9 @@ pub struct Device {
     sign_in_requests: Arc<AtomicU64>,
     pub radio: Radio,
     pub bluetooth: Bluetooth,
+    pub brightness_control: Brightness,
     pub presence: Presence,
+    pub voice: Voice,
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -58,7 +62,9 @@ impl Device {
             sign_in_requests: Arc::new(AtomicU64::new(0)),
             radio: Radio::load(),
             bluetooth: Bluetooth::load(),
+            brightness_control: Brightness::load(),
             presence: Presence::load(),
+            voice: Voice::load(),
         }
     }
 
@@ -150,7 +156,15 @@ impl Device {
     }
 
     pub fn set_brightness(&self, value: u32) {
-        let value = value.clamp(1, self.max_brightness());
+        self.brightness_control.set_manual(|| self.write_brightness(value));
+    }
+
+    pub fn backlight_curve(&self) -> Curve {
+        Curve::from_scale(read(Path::new(BACKLIGHT).join("scale")).as_deref())
+    }
+
+    pub fn write_brightness(&self, value: u32) {
+        let value = value.clamp(1, self.max_brightness().max(1));
         let _ = fs::write(Path::new(BACKLIGHT).join("brightness"), value.to_string());
     }
 
@@ -164,12 +178,24 @@ impl Device {
         Some(read_number(sensor.join("in_illuminance_raw"))? * read_number(sensor.join("in_illuminance_scale"))?)
     }
 
+    pub fn set_light_sensor(&self, attribute: &str, value: &str) -> bool {
+        self.light_sensor.as_ref().is_some_and(|sensor| fs::write(sensor.join(attribute), value).is_ok())
+    }
+
     pub fn proximity(&self) -> Option<f64> {
         read_number(self.light_sensor.as_ref()?.join("in_proximity_raw"))
     }
 
     pub fn cpu_temperature(&self) -> Option<f64> {
         Some(read_number("/sys/class/thermal/thermal_zone0/temp")? / 1000.0)
+    }
+
+    pub fn cpu_frequency(&self) -> Option<f64> {
+        Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")? / 1000.0)
+    }
+
+    pub fn cpu_frequency_limit(&self) -> Option<f64> {
+        Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")? / 1000.0)
     }
 
     pub fn url(&self) -> String {

@@ -1,0 +1,334 @@
+diff --git a/drivers/soc/rockchip/Kconfig b/drivers/soc/rockchip/Kconfig
+index 785f60c6f..afdf518eb 100644
+--- a/drivers/soc/rockchip/Kconfig
++++ b/drivers/soc/rockchip/Kconfig
+@@ -30,4 +30,12 @@ config ROCKCHIP_DTPM
+ 	  on this platform. That will create all the power capping capable
+ 	  devices.
+ 
++config ROCKCHIP_PX30_DRAM_RATE
++	bool "Rockchip PX30 DRAM rate through the vendor trusted firmware"
++	depends on ARM64 && HAVE_ARM_SMCCC
++	help
++	  Lets user space switch the DRAM rate of a Rockchip PX30 once the
++	  vendor trusted firmware (BL31) supports DRAM frequency scaling.
++	  Write the rate in MHz to /sys/module/px30_dram_rate/parameters/rate_mhz.
++
+ endif
+diff --git a/drivers/soc/rockchip/Makefile b/drivers/soc/rockchip/Makefile
+index 23d414433..2cf58aea1 100644
+--- a/drivers/soc/rockchip/Makefile
++++ b/drivers/soc/rockchip/Makefile
+@@ -5,3 +5,4 @@
+ obj-$(CONFIG_ROCKCHIP_GRF) += grf.o
+ obj-$(CONFIG_ROCKCHIP_IODOMAIN) += io-domain.o
+ obj-$(CONFIG_ROCKCHIP_DTPM) += dtpm.o
++obj-$(CONFIG_ROCKCHIP_PX30_DRAM_RATE) += px30_dram_rate.o
+diff --git a/drivers/soc/rockchip/px30_dram_rate.c b/drivers/soc/rockchip/px30_dram_rate.c
+new file mode 100644
+index 000000000..217851fc2
+--- /dev/null
++++ b/drivers/soc/rockchip/px30_dram_rate.c
+@@ -0,0 +1,302 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/arm-smccc.h>
++#include <linux/cpu.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/ioport.h>
++#include <linux/irq.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/of_irq.h>
++#include <linux/pm_qos.h>
++#include <linux/wait.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++
++#define SIP_DRAM_CONFIG 0x82000008
++#define SIP_SHARE_MEM 0x82000009
++#define DRAM_INIT 0x00
++#define DRAM_SET_RATE 0x01
++#define DRAM_ROUND_RATE 0x02
++#define DRAM_GET_RATE 0x05
++#define DRAM_GET_VERSION 0x08
++#define SHARE_PAGE_TYPE_DDR 2
++#define SIP_RET_SET_RATE_TIMEOUT -6
++#define COMPLETE_SPI 105
++#define TIMING_OFFSET 4096
++#define SHARE_PAGES 2
++#define WAIT_MS 85
++
++static const unsigned int supported_mhz[] = { 194, 328, 450, 528, 666 };
++
++struct share_params {
++	u32 hz;
++	u32 lcdc_type;
++	u32 vop;
++	u32 vop_dclk_mode;
++	u32 sr_idle_en;
++	u32 addr_mcu_el3;
++	u32 wait_flag1;
++	u32 wait_flag0;
++	u32 complt_hwirq;
++	u32 update_drv_odt_cfg;
++	u32 update_deskew_cfg;
++	u32 freq_count;
++	u32 freq_info_mhz[6];
++};
++
++static const u32 px30_timing[] = {
++	0x0, 0x15, 0xc, 0xd, 0x5d, 0x0, 0x0, 0x0,
++	0x42a, 0x320, 0x12c, 0x12c, 0x271, 0x190, 0x64, 0x64,
++	0x1, 0x96, 0x15, 0x12, 0x15, 0x2, 0x190, 0x190,
++	0x28, 0x78, 0x15, 0x12, 0x15, 0x2, 0x29a, 0x28,
++	0x16, 0x13, 0x16, 0x0, 0x190, 0x190, 0x28, 0xf0,
++	0x16, 0x13, 0x16, 0x2, 0x320, 0x320, 0x3c, 0x28,
++	0x28, 0x14, 0x6, 0x6, 0x10, 0x1c2, 0x1c2, 0x22,
++	0xf0, 0x16, 0x13, 0x16, 0x2, 0x67, 0x77, 0x77,
++	0x76, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
++	0x77, 0x77, 0x67, 0x67, 0x77, 0x88, 0x98, 0x88,
++	0x88, 0x98, 0x98, 0x98, 0x88, 0x69, 0x9, 0x76,
++	0x87, 0x97, 0x88, 0x87, 0x88, 0x97, 0x98, 0x97,
++	0x79, 0x9, 0x77, 0x99, 0x79, 0x78, 0x79, 0x99,
++	0x99, 0x89, 0x89, 0x69, 0x9, 0x77, 0x88, 0x99,
++	0x98, 0x98, 0x99, 0x99, 0x88, 0x88, 0x79, 0x9,
++	0x77, 0x88, 0x98, 0x88, 0x88, 0x88, 0x98, 0x98,
++	0x88, 0x69, 0x9, 0x77, 0x88, 0x87, 0x78, 0x88,
++	0x87, 0x88, 0x88, 0x87, 0x79, 0x9, 0x78, 0x89,
++	0x89, 0x78, 0x89, 0x99, 0x99, 0x89, 0x89, 0x69,
++	0x9, 0x77, 0x89, 0x99, 0x98, 0x88, 0x99, 0x99,
++	0x98, 0x88, 0x79, 0x9, 0x1,
++};
++
++static void __iomem *share;
++static struct share_params __iomem *params;
++static int complete_irq;
++static int wait_flag;
++static bool available;
++static bool broken;
++static unsigned int rate_mhz;
++static DEFINE_MUTEX(rate_lock);
++static DECLARE_WAIT_QUEUE_HEAD(wait_queue);
++static struct pm_qos_request latency_request;
++
++static struct arm_smccc_res sip(unsigned long function, unsigned long a1,
++				unsigned long a2, unsigned long a3)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(function, a1, a2, a3, 0, 0, 0, 0, &res);
++	return res;
++}
++
++static unsigned long current_rate(void)
++{
++	struct arm_smccc_res res = sip(SIP_DRAM_CONFIG, SHARE_PAGE_TYPE_DDR, 0, DRAM_GET_RATE);
++
++	return res.a0 ? 0 : res.a1;
++}
++
++static irqreturn_t complete_handler(int irq, void *data)
++{
++	wait_flag = 0;
++	wake_up(&wait_queue);
++	return IRQ_HANDLED;
++}
++
++static int map_complete_irq(void)
++{
++	struct of_phandle_args args = {
++		.args_count = 3,
++		.args = { GIC_SPI, COMPLETE_SPI, IRQ_TYPE_LEVEL_HIGH },
++	};
++	int irq;
++
++	args.np = of_find_compatible_node(NULL, NULL, "arm,gic-400");
++	if (!args.np)
++		return -ENODEV;
++	irq = irq_create_of_mapping(&args);
++	of_node_put(args.np);
++	return irq ? irq : -EINVAL;
++}
++
++static int setup_firmware(void)
++{
++	struct arm_smccc_res res;
++	phys_addr_t phys;
++	int ret;
++
++	res = sip(SIP_SHARE_MEM, SHARE_PAGES, SHARE_PAGE_TYPE_DDR, 0);
++	if (res.a0)
++		return -ENOMEM;
++	phys = res.a1;
++	if (region_intersects(phys, SHARE_PAGES * PAGE_SIZE, IORESOURCE_SYSTEM_RAM,
++			      IORES_DESC_NONE) != REGION_DISJOINT) {
++		pr_err("px30-dram-rate: shared memory %pa overlaps System RAM\n", &phys);
++		return -EINVAL;
++	}
++	share = ioremap(phys, SHARE_PAGES * PAGE_SIZE);
++	if (!share)
++		return -ENOMEM;
++	params = share;
++	memcpy_toio(share + TIMING_OFFSET, px30_timing, sizeof(px30_timing));
++
++	complete_irq = map_complete_irq();
++	if (complete_irq < 0) {
++		ret = complete_irq;
++		goto unmap;
++	}
++	ret = request_irq(complete_irq, complete_handler, 0, "px30-dram-rate", NULL);
++	if (ret)
++		goto unmap;
++	disable_irq(complete_irq);
++	writel(irqd_to_hwirq(irq_get_irq_data(complete_irq)), &params->complt_hwirq);
++
++	res = sip(SIP_DRAM_CONFIG, SHARE_PAGE_TYPE_DDR, 0, DRAM_INIT);
++	if (res.a0) {
++		pr_err("px30-dram-rate: firmware init failed: 0x%lx\n", res.a0);
++		ret = -EIO;
++		goto free_irq;
++	}
++	return 0;
++free_irq:
++	free_irq(complete_irq, NULL);
++unmap:
++	iounmap(share);
++	share = NULL;
++	return ret;
++}
++
++static int switch_rate(unsigned int mhz)
++{
++	struct arm_smccc_res res;
++	unsigned long before = current_rate(), after, hz;
++	long remaining = 1;
++
++	writel(mhz * 1000000, &params->hz);
++	res = sip(SIP_DRAM_CONFIG, SHARE_PAGE_TYPE_DDR, 0, DRAM_ROUND_RATE);
++	if (res.a0 || !res.a1)
++		return -EINVAL;
++	hz = res.a1;
++
++	writel(hz, &params->hz);
++	writel(0, &params->lcdc_type);
++	writel(1, &params->wait_flag1);
++	writel(1, &params->wait_flag0);
++
++	wait_flag = -1;
++	cpus_read_lock();
++	enable_irq(complete_irq);
++	cpu_latency_qos_add_request(&latency_request, 0);
++	res = sip(SIP_DRAM_CONFIG, SHARE_PAGE_TYPE_DDR, 0, DRAM_SET_RATE);
++	if ((int)res.a1 == SIP_RET_SET_RATE_TIMEOUT)
++		remaining = wait_event_timeout(wait_queue, wait_flag == 0,
++					       msecs_to_jiffies(WAIT_MS));
++	cpu_latency_qos_remove_request(&latency_request);
++	disable_irq(complete_irq);
++	cpus_read_unlock();
++
++	after = current_rate();
++	if (res.a0 || !remaining || after != hz) {
++		broken = true;
++		pr_err("px30-dram-rate: switch to %lu Hz failed: a0 0x%lx a1 %d, %s, rate %lu Hz\n",
++		       hz, res.a0, (int)res.a1, remaining ? "completed" : "no completion", after);
++		return -EIO;
++	}
++	pr_info("px30-dram-rate: %lu MHz -> %lu MHz\n", before / 1000000, after / 1000000);
++	return 0;
++}
++
++static bool is_supported(unsigned int mhz)
++{
++	for (unsigned int i = 0; i < ARRAY_SIZE(supported_mhz); i++)
++		if (supported_mhz[i] == mhz)
++			return true;
++	return false;
++}
++
++static int set_rate(unsigned int mhz)
++{
++	int ret = 0;
++
++	mutex_lock(&rate_lock);
++	if (broken) {
++		ret = -EIO;
++	} else if (!share) {
++		ret = setup_firmware();
++		if (ret) {
++			broken = true;
++			pr_err("px30-dram-rate: firmware setup failed: %d\n", ret);
++		}
++	}
++	if (!ret)
++		ret = switch_rate(mhz);
++	if (!ret)
++		rate_mhz = current_rate() / 1000000;
++	mutex_unlock(&rate_lock);
++	return ret;
++}
++
++static int rate_set(const char *value, const struct kernel_param *kp)
++{
++	unsigned int mhz;
++	int ret = kstrtouint(value, 0, &mhz);
++
++	if (ret)
++		return ret;
++	if (!available)
++		return -ENODEV;
++	if (!is_supported(mhz))
++		return -EINVAL;
++	return set_rate(mhz);
++}
++
++static const struct kernel_param_ops rate_ops = {
++	.set = rate_set,
++	.get = param_get_uint,
++};
++module_param_cb(rate_mhz, &rate_ops, &rate_mhz, 0644);
++MODULE_PARM_DESC(rate_mhz, "DRAM rate in MHz; writing 194, 328, 450, 528 or 666 switches to it");
++
++static unsigned int boot_mhz;
++module_param(boot_mhz, uint, 0444);
++MODULE_PARM_DESC(boot_mhz, "DRAM rate in MHz set at boot, before the display and the SDIO Wi-Fi start; 0 keeps the loader's rate");
++
++static void switch_at_boot(void)
++{
++	unsigned long rate;
++
++	if (!boot_mhz)
++		return;
++	if (!is_supported(boot_mhz)) {
++		pr_err("px30-dram-rate: unsupported boot rate %u MHz\n", boot_mhz);
++		return;
++	}
++	rate = current_rate() / 1000000;
++	if (rate && abs((long)rate - (long)boot_mhz) <= 2) {
++		rate_mhz = rate;
++		pr_info("px30-dram-rate: already at %lu MHz\n", rate);
++		return;
++	}
++	set_rate(boot_mhz);
++}
++
++static int __init px30_dram_rate_init(void)
++{
++	struct arm_smccc_res res;
++
++	if (!of_machine_is_compatible("itead,nspanel-pro"))
++		return -ENODEV;
++	res = sip(SIP_DRAM_CONFIG, 0, 0, DRAM_GET_VERSION);
++	if (res.a0 || res.a1 < 0x103) {
++		pr_info("px30-dram-rate: firmware without DRAM rate support\n");
++		return -ENODEV;
++	}
++	available = true;
++	switch_at_boot();
++	return 0;
++}
++subsys_initcall(px30_dram_rate_init);
++
++MODULE_DESCRIPTION("Rockchip PX30 DRAM rate changes through the vendor trusted firmware");
++MODULE_LICENSE("GPL");

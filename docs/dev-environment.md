@@ -30,12 +30,12 @@ sudo apt-get install build-essential git bc bison flex libssl-dev libelf-dev \
 
 `kexec-tools` asks whether to load kexec at shutdown; answer no (`echo "kexec-tools kexec-tools/load_kexec boolean false" | sudo debconf-set-selections` before installing).
 
-Wi-Fi firmware for the RTL8723DS, from linux-firmware:
+Wi-Fi firmware for the RTL8723DS, from linux-firmware tag 20251111 (the version CI pins; SHA-256 `9c64e079815a333a3f7b731be7cc0be65206ebc883891659dc8ff5ed36a5e2f5`):
 
 ```
 mkdir -p ~/src/firmware/rtw88
 curl -fsSL -o ~/src/firmware/rtw88/rtw8723d_fw.bin \
-  https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8723d_fw.bin
+  'https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8723d_fw.bin?h=20251111'
 ```
 
 Sources (in `~/src` inside the VM):

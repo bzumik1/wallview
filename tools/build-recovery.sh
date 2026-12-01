@@ -1,17 +1,24 @@
 #!/bin/bash
 set -euo pipefail
 
-WALLVIEW=/Users/jakub/WallView
+WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 LINUX=${LINUX:-$HOME/src/linux}
+RTW88_FIRMWARE_REQUIRED=${RTW88_FIRMWARE:+1}
+RTW88_FIRMWARE=${RTW88_FIRMWARE:-$HOME/src/firmware/rtw88/rtw8723d_fw.bin}
 OUT=${OUT:-$WALLVIEW/out}
 DTS_NAME=px30-itead-nspanel-pro
 ROCKCHIP_DTS=$LINUX/arch/arm64/boot/dts/rockchip
-CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff160000 rdinit=/init loglevel=7 ignore_loglevel panic=5 watchdog.open_timeout=180 cpufreq.default_governor=performance fbcon=logo-count:1 fbcon=logo-pos:center vt.global_cursor_default=0 ${WALLVIEW_EXTRA_CMDLINE:-}"
+CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff160000 rdinit=/init loglevel=7 ignore_loglevel panic=5 watchdog.open_timeout=180 fbcon=logo-count:1 fbcon=logo-pos:center vt.global_cursor_default=0 px30_dram_rate.boot_mhz=666 ${WALLVIEW_EXTRA_CMDLINE:-}"
 
 mkdir -p "$OUT"
 
-for patch in "$WALLVIEW"/kernel/patches/*.patch; do
-	git -C "$LINUX" apply --reverse --check "$patch" 2>/dev/null && continue
+PATCHES=("$WALLVIEW"/kernel/patches/*.patch)
+for ((i = ${#PATCHES[@]} - 1; i >= 0; i--)); do
+	if git -C "$LINUX" apply --reverse --check "${PATCHES[i]}" 2>/dev/null; then
+		git -C "$LINUX" apply --reverse "${PATCHES[i]}"
+	fi
+done
+for patch in "${PATCHES[@]}"; do
 	git -C "$LINUX" apply "$patch"
 done
 
@@ -37,6 +44,7 @@ cp /bin/busybox "$rootfs/bin/busybox"
 install -m 0755 "$WALLVIEW/initramfs/init" "$rootfs/init"
 install -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$rootfs/bin/wallview-boot"
 install -D -m 0644 "$OUT/$DTS_NAME.dtb" "$rootfs/boot/wallview.dtb"
+cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-splash" "$WALLVIEW/initramfs/splash/wallview-splash.c" -lm
 
 copy_with_libs() {
 	install -D -m 0755 "$1" "$rootfs$1"
@@ -52,14 +60,23 @@ ln -s aplay "$rootfs/usr/bin/arecord"
 mkdir -p "$rootfs/usr/share/alsa"
 (cd /usr/share/alsa && tar -cf - --exclude=ucm2 --exclude=ucm .) | tar -xf - -C "$rootfs/usr/share/alsa"
 
+included=""
 if [ -d "$WALLVIEW/local/firmware" ]; then
 	mkdir -p "$rootfs/lib/firmware"
 	cp -r "$WALLVIEW/local/firmware/." "$rootfs/lib/firmware/"
+	included="$included firmware"
 fi
 
 WIFI_DIR=$WALLVIEW/local/wifi
+if [ -f "$RTW88_FIRMWARE" ]; then
+	install -D -m 0644 "$RTW88_FIRMWARE" "$rootfs/lib/firmware/rtw88/rtw8723d_fw.bin"
+elif [ -n "$RTW88_FIRMWARE_REQUIRED" ] || [ -d "$WIFI_DIR" ]; then
+	echo "Wi-Fi firmware $RTW88_FIRMWARE not found" >&2
+	exit 1
+fi
+
 if [ -d "$WIFI_DIR" ]; then
-	install -D -m 0644 "$HOME/src/firmware/rtw88/rtw8723d_fw.bin" "$rootfs/lib/firmware/rtw88/rtw8723d_fw.bin"
+	included="$included wifi ssh"
 	for binary in /usr/sbin/wpa_supplicant /usr/sbin/wpa_cli /usr/sbin/dropbear /usr/sbin/kexec; do
 		copy_with_libs "$binary"
 	done
@@ -83,5 +100,7 @@ python3 -I "$WALLVIEW/tools/mkbootimg.py" \
 	--dtb "$OUT/vendor.dtb" \
 	--cmdline "$CMDLINE" \
 	--output "$OUT/recovery-wallview.img"
+printf '%s' "$CMDLINE" > "$OUT/cmdline"
 
 ls -lh "$OUT"
+echo "from $WALLVIEW/local:${included:- nothing (no Wi-Fi credentials, no SSH key, no vendor firmware)}"

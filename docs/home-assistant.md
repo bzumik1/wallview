@@ -20,12 +20,17 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 
 | Entity | Type | Source / action |
 |---|---|---|
-| Display | light (brightness) | `/sys/class/backlight/backlight` |
+| Display | light (brightness) | `/sys/class/backlight/backlight`; setting a brightness or effect `Manual` turns Auto brightness off, effect `Auto` turns it on |
+| Display brightness | number, %, config | the Display light's brightness as a slider on the device page, 1–100 % of `max_brightness`; setting it turns Auto brightness off |
+| Auto brightness | switch, config | `/data/wallview/brightness`: off (default) or on, see [Display brightness](#display-brightness) |
+| Auto brightness minimum, maximum | numbers, %, config | the range Auto brightness stays in (default 5 % and 100 %) |
 | Presence | binary sensor (occupancy) | proximity sensor rises above its baseline (hand or person in front of the panel), see [Presence](#presence) |
 | Presence sensitivity | number, %, config | `/data/wallview/presence`: 1–100, default 50 |
 | Illuminance | sensor, lx | light sensor (`stk3310`, raw × scale) |
 | Proximity | sensor, diagnostic | raw proximity value |
 | CPU temperature | sensor, °C, diagnostic | `thermal_zone0` |
+| CPU frequency, CPU frequency limit | sensors, MHz, diagnostic | `scaling_cur_freq`, `scaling_max_freq` of the CPU (the limit drops when the thermal governor throttles) |
+| Temperature sensor | binary sensor (problem), diagnostic | on when the temperature cannot be read (stuck ADC, see [Thermal protection](wallview-os.md#thermal-protection)) |
 | Free memory | sensor, MB, diagnostic | `MemAvailable` |
 | Uptime | sensor, s, diagnostic | `/proc/uptime` |
 | Wi-Fi signal | sensor, dBm, diagnostic | `iw dev wlan0 link` |
@@ -38,14 +43,39 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Radio mode | select, config | `/data/wallview/radio-mode`: Off (default) or Zigbee coordinator, see [Zigbee and Thread](#zigbee-and-thread) |
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
+| Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; the panel is always an Assist satellite, Off keeps the microphone closed, see [Voice assistant](voice-assistant.md) |
+| Listen | button | starts a voice command without a wake word (ignored while Off, while a command is already running and while an answer plays) |
+| Speaker volume | number (%) | speaker volume of answers and chimes, in `/data/wallview/voice` |
+| Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
+| Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
 
+## Display brightness
+
+Manual: the Display light's brightness and the Display brightness number are the same value, the backlight's `brightness` of `max_brightness`; the number shows it in percent (1–100). Setting either in Home Assistant (or the light over MQTT) switches Auto brightness off, so the value stays where it was set; setting the number to the percent it already shows changes nothing. Turning the light on or off does not change the mode. Transitions (`transition:`) are not applied yet; the brightness changes at once. The device page shows a light only as an on/off toggle, with the brightness slider in the light's dialog, so the number puts the slider on the device page; on a dashboard, a tile card of the Display light with the brightness feature does the same.
+
+Auto: the Auto brightness switch, or the Display light's effect `Auto` (effect `Manual` switches it off; `None`, its name before, still works). The effect lets a scene keep the mode: a scene saved while auto was on restores auto and ignores its stored brightness, one saved in manual mode restores that brightness. The switch, the number and the minimum and maximum are config entities, so a scene built from the panel's device holds only the Display light, and Home Assistant does not expose them to Assist by default (a switch exposed before the change stays exposed). Home Assistant takes the config category of the existing Auto brightness switch only when it adds the entity again, after a restart or a reload of the panel's ESPHome entry; until then it stays in Controls and device-wide switch commands still reach it. Do not add Display brightness to a scene by hand: restoring a scene saved with auto on would switch auto off whenever the number's command arrives after the light's. Any other command with a brightness (an automation with `brightness_pct`, a light profile, Adaptive Lighting) switches auto off. With auto on, the agent reads the light sensor every 0.5 s and sets the backlight from it:
+- the illuminance is mapped logarithmically from 1 lx (dark, the minimum) to 300 lx (bright, the maximum), and smoothed (exponential average, about 4 s);
+- the target moves only when it differs by more than 3 % of perceived brightness, so a passing shadow or a flickering lamp does not make the display pulse; a new minimum or maximum applies at once;
+- the backlight follows in small steps every 50 ms (the whole range in about 2.5 s) and never goes below a `brightness` of 1;
+- Home Assistant gets the Display brightness when a ramp ends, not every step.
+
+The steps look even to the eye on either kind of backlight: when the kernel reports `scale` as `non-linear` (mainline `pwm-backlight` without `brightness-levels` builds a CIE 1931 table), `brightness` is already perceptual and is used as it is; with a `linear` scale the agent applies a square law.
+
+The minimum and maximum are percent of `max_brightness`, as the Display light's brightness. Raising the minimum above the maximum raises the maximum with it, and the other way round. The settings are stored in `/data/wallview/brightness` (`auto=on|off`, `minimum=`, `maximum=`) and survive a reboot. The lux readings of the `stk3310` are uncalibrated (raw × 0.1, see `test-log.md` 2026-11-25); 1 lx and 300 lx are constants in `agent/src/brightness.rs`.
+
+Over MQTT only the manual brightness is available; the light's state follows the auto ramps.
+
+Tested 2026-12-01 on the development panel (agent from `/tmp`, `max_brightness` 1666) through Home Assistant service calls: Display brightness 50 % with auto on switched auto off and set `brightness` 833 (light effect `Manual`, brightness 128); writing the percent already shown kept auto on; effect `Auto` switched auto on and the number followed the ramp to 100 %; the old effect `None` switched to manual; `number.set_value` on the whole device left Display brightness alone. Not tested: a number write in the middle of an auto ramp.
+
 ## Presence
 
-The agent samples the proximity channel of the `stk3310` every 100 ms. The raw value is compared with a baseline, not with a fixed number, because the reflection off the cover glass differs from panel to panel and drifts with temperature: the baseline follows a lower reading at once and a higher one slowly (about 10 s time constant) while nobody is near, and stays put while Presence is on.
+The mainline `stk3310` driver leaves the proximity channel at the chip's reset values, which on the panel are the lowest gain (`in_proximity_scale` 6.4) and the shortest integration time (0.185 ms): the raw value then reads 0–1 with nothing in front and a hand barely moves it (read on the development panel on 2026-11-27). At start the agent therefore sets the highest gain (scale 0.1, 64×) and tries the integration times from 11.84 ms down to 0.185 ms, keeping the longest one whose reading with nothing in front stays at or below 1600 counts (at least four times headroom for a hand; the driver estimates about 6550 as the largest value at this gain); it logs the choice, the baseline and the noise (highest minus lowest of 10 readings). Someone in front of the panel while the agent starts makes it pick a shorter time until the next start. These are sysfs settings, gone after a reboot.
 
-- Presence turns on when the reading rises above the baseline by the rise that **Presence sensitivity** sets: 1000 counts at 1 %, 2 counts at 100 %, on a logarithmic scale (about 46 at the default 50 %; before, presence was a fixed raw value of 100 with a baseline of about 3).
+The agent samples the proximity channel every 100 ms. The raw value is compared with a baseline, not with a fixed number, because the reflection off the cover glass differs from panel to panel and drifts with temperature: the baseline follows a lower reading at once and a higher one slowly (about 10 s time constant) while nobody is near, and stays put while Presence is on.
+
+- Presence turns on when the reading rises above the baseline by the rise that **Presence sensitivity** sets: 1000 counts at 1 %, 2 counts at 100 %, on a logarithmic scale (about 46 at the default 50 %; before, presence was a fixed raw value of 100 with a baseline of about 3), plus twice the noise measured at start (capped at the default rise, so someone moving in front during the start cannot make the sensor deaf), so even 100 % does not trigger on noise.
 - It turns off once the reading has been below half of that rise for 1 s, so a quick wave is still seen by Home Assistant (the API loop sends states every 500 ms) and the state does not flicker at the edge.
 - To calibrate, watch the diagnostic **Proximity** sensor (raw value) with nothing in front and at the distance that should count; a slow drift is absorbed into the baseline, a person in front of the panel is not for the first 10 minutes; after 10 minutes of continuous presence the baseline starts to follow again, so an object left in front of the panel releases Presence. Longer delays (turn the screen off after a minute without presence) belong in a Home Assistant automation.
 
@@ -57,7 +87,8 @@ The onboard EFR32MG21 (SM-044, UART5, `/dev/ttyS5`) runs one mode at a time, cho
 |---|---|---|---|
 | Off | unchanged | UART closed | – |
 | Zigbee coordinator | factory EZSP NCP (115200, software flow control) | raw TCP bridge on port 6638, mDNS `_zigbee-coordinator._tcp` | ZHA offers "WallView xxxx" automatically (`socket://<panel>:6638`, radio type EZSP); Zigbee2MQTT: `port: tcp://<panel>:6638`, `adapter: ember` (check the EZSP version first; ember rejects old firmware) |
-| Zigbee router, Thread border router | planned: open-source router or OpenThread RCP image, flashed by the agent | planned: `otbr-agent` for Thread | planned |
+| Zigbee coordinator, upgraded | EmberZNet 9.1.1.2 NCP built from source (EZSP 19, 115200, hardware flow control; on the development panel since 2026-11-30) or ITEAD's 8.0.2 (EZSP 14) | same bridge with `/data/wallview/radio-flow-control` set to `hardware`, see [zigbee-radio-firmware.md](zigbee-radio-firmware.md) | ZHA as above; Zigbee2MQTT `adapter: ember` |
+| Zigbee router, Thread border router | router and OpenThread RCP images built from source; the RCP is tested on the panel by hand, the router not yet (see [radio-modes.md](radio-modes.md)); flashing by the agent planned | planned: `otbr-agent` for Thread | planned |
 
 The bridge serves one host at a time and refuses further connections while it is connected, like ser2net. A second host taking over could make the radio leave its Zigbee network (Zigbee2MQTT's ember adapter forms a new network when its configuration does not match), and a port scan would cut ZHA off. A host that disappears without closing the connection is detected by TCP keepalive within about 25 s. The UART runs without flow control; the radio's XON/XOFF bytes are passed to the host, which ignores them, so a lost XON cannot stall the bridge. The TCP port is not encrypted or authenticated, like ser2net or other network Zigbee coordinators; keep the panel on a trusted network. Switching the mode to Off closes the port and stops the advertisement; the network stays on the radio and ZHA reconnects when the mode is switched back.
 

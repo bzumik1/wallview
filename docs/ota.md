@@ -1,0 +1,263 @@
+# Over-the-air updates
+
+Design of phase 6 "Updates" of the [project plan](plan/plan.md): the panel updates itself from Home Assistant, safely and for years. Status: design approved by Jakub on 2026-12-01, not implemented. Nothing in this document has been written to a panel yet.
+
+The design was reviewed before approval by independent reviewers on Fable 5.2: two rounds by an embedded Linux reviewer, then four rounds by an embedded Linux expert and a Home Assistant / ESPHome expert, who also cross-checked each other's findings, until neither had findings left. The migration was then reworked for a development panel without USB or BOOT access and reviewed by both experts again, in two rounds plus a final check, until neither had findings left.
+
+## Decisions (2026-12-01)
+
+| Question | Decision |
+|---|---|
+| Boot chain | the installed loader stays unchanged; `cache` holds a copy of the active slot's boot image ([boot chain](#boot-chain)) |
+| Slots | A = `stback`, B = `system` (1 GiB each); the Chromium root of PR #18 moves; Android can no longer be started |
+| A/B state | `metadata` partition; nothing new is written to `misc` |
+| Update tool | RAUC with a custom bootloader backend |
+| Trial | `dw_wdt` started at driver probe, then a trial on the real boot path; no kexec pre-trial |
+| Release signing key | passphrase-protected key on the Mac; no release key on GitHub |
+| Versions | `YYYY.MM.N`, betas `YYYY.MM.NbN`, development builds `YYYY.MM.N.devN`; channels Stable, Beta, Dev |
+| Bluetooth firmware in CI images | stored on the panel from its own `vendor` partition, which is therefore not reused |
+| SSH in production images | off; enabled only after a confirmation tap on the panel |
+| Migration of the development panel | without USB or BOOT access: no step may leave the panel where only Loader mode helps; today's golden stays in `backup` during the migration; Jakub can cut the panel's power with the breaker ([migration](#migration-of-the-development-panel)) |
+
+## Constraints and facts
+
+- The vendor U-Boot boots `recovery` (BCB `boot-recovery` in `misc`). `recovery` holds our **loader**: kernel, initramfs and the vendor DTB in RSCE block 13. The vendor U-Boot hangs on a mainline DTB, and with the BCB set it reads the DTB from `recovery` before it checks the BOOT key ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md)). MaskROM is not reachable on the 86 board. **This design writes neither the partition table, `uboot`, `trust`, `recovery`, nor anything new into `misc`.** `boot`, `kernel` and `resource` stay untouched too: U-Boot uses them when the BCB is cleared.
+- **The installed loader is commit `402160a` (2026-11-26).** Read back from `recovery` on 2026-12-01, its `/init` is byte-identical to `402160a:initramfs/init`, and its loader stage is identical to the current one. It lacks the later `CRU_GLB_RST_CON` fix ([thermal protection](wallview-os.md#thermal-protection)). This is the frozen loader interface every A/B image has to satisfy:
+  - it increments `WALLVIEW-TRIES` in `misc` sector 2046 on every run, with a buffered `dd` that rewrites the whole 4 KiB block (sectors 2040–2047);
+  - tries 1–2: `cache` offset 0, then `backup`; tries ≥ 3: `backup`, then `cache`;
+  - "loadable" means the `ANDROID!` magic and page size 2048 (both in sector 0) and a successful `kexec -c -l`; kernel and ramdisk are not checksummed;
+  - the kernel command line is header bytes 64–575 verbatim (command line bytes 0–447 lie in sector 0) plus ` wallview.slot=primary|golden`;
+  - the DTB is `boot/wallview.dtb` from the gzip newc ramdisk, else the loader's own;
+  - if nothing is loadable, it clears the BCB and reboots into Android;
+  - it runs on the vendor DTB without a watchdog. `dw_wdt` adopts a running watchdog but never starts one, so a slot kernel is covered only once its initramfs starts the watchdog daemon.
+- Today `cache` (384 MiB) holds the boot image at 0–64 MiB, the EROFS at 64–320 MiB and `/data` at 320–384 MiB; `backup` (112 MiB) holds golden, a rescue initramfs ([bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks)). `S95wallview-health` and the rescue path of the initramfs reset the counter for `wallview.slot=primary`.
+- Development panel, read only on 2026-12-01: 2 GB RAM, 1.18 GB available while the kiosk runs; `/data` 55 MiB with 8 MiB used; kernel with `SQUASHFS=y`, `BLK_DEV_LOOP=y`, `BLK_DEV_NBD=m`, `BLK_DEV_DM=m` and no modules installed; no `rauc`, `openssl` or `curl` on the rootfs; Wi-Fi and SSH key built into the rootfs (`DEV_FILES=1`), none in `/data/wallview`.
+- Partitions free since Android may be deleted (approved 2026-11-27): `system` 1536 MiB (Chromium root of PR #18), `stback` 1024 MiB, `vendor` 384 MiB (vendor Bluetooth firmware), `oem` 256 MiB, `userdata` 3558 MiB (Chromium profile of PR #18), `metadata` 16 MiB.
+- Sizes today: boot image 41 MB, EROFS 177 MiB. The `rtl8723ds` Bluetooth firmware is not in linux-firmware, which has only `rtl8723d_fw.bin`.
+
+## Boot chain
+
+| Partition | Role |
+|---|---|
+| `recovery` | loader `402160a`, never written |
+| `cache` 0–64 MiB | boot copy: the active slot's boot image with `rauc.slot=A` or `rauc.slot=B` prepended to its command line |
+| `cache` 64–320 MiB | legacy rootfs, kept as the way back during migration, unused afterwards |
+| `cache` 320–384 MiB | `/data`, unchanged (moving it to `userdata` is a separate issue) |
+| `stback` | slot A: boot image at 0, EROFS at 64 MiB (rootfs up to 960 MiB) |
+| `system` | slot B, same layout, first 1024 MiB |
+| `backup` | golden: rescue system and boot copy repair |
+| `metadata` | A/B state record, two copies in different 4 KiB blocks, written by nothing else |
+
+`cache` cannot be a slot itself: the loader always starts `cache` offset 0, so slot A's kernel would decide for slot B, and a bad kernel in A would take B down with it.
+
+### Slot choice
+
+`set-primary` puts `rauc.slot=X ` at the start of the boot copy's command line, inside sector 0, so the choice of slot is atomic with the header. The loader passes it on verbatim. The slot initramfs mounts the EROFS of the slot named there, whatever the state record says, and RAUC reads `rauc.slot=` natively, also with `bootloader=custom`. A valid boot copy's `rauc.slot=` is authoritative over the state record.
+
+### `set-primary X`
+
+RAUC calls it after it has written slot X. It runs in the running, known-good slot Y; the slot under test never writes the boot copy.
+
+1. Verify X and golden, and refuse otherwise. The state record holds, per slot and for golden, the boot image length and SHA-256, written when that slot or golden was written. For X, the pre-install handler records the signed manifest's image SHA-256 and size for the backend (RAUC passes the backend only its arguments); `set-primary` verifies the written slot against them and derives the boot image length and SHA-256 it stores. Golden is verified against its stored references. Both are also checked by recomputing the SHA-1 `id` in the boot image header.
+2. State record: X `trial`, copy pending, repair counter and retry flag cleared.
+3. If X's boot image equals the current boot copy's (a rootfs-only release): one overwrite of sector 0 with `O_DIRECT|O_DSYNC`, which is an eMMC reliable write where the card supports it; sector 0 is not zeroed first.
+4. Otherwise: zero sector 0 (`O_DIRECT|O_DSYNC`), write sectors 1…n and fsync, read back with `O_DIRECT`, recompute the `id` and compare all pages except the patched command line, then write sector 0 (`O_DIRECT|O_DSYNC`) and read it back. Hard limit 64 MiB; it refuses any write that overlaps the byte range of a loop device backing `/` or `/data` (during the migration the legacy `/` is a loop at `cache` 64 MiB, and `/data` one at 320 MiB, so the boot area 0–64 MiB stays writable).
+5. State: copy done. Tries 0 as the last write.
+
+The agent then reboots; until it does, Y refuses another install. A slot that boots and finds another slot still "copy pending" marks it bad (copy interrupted) and reports the interrupted update ("Last update" = failed with a detail, no hold).
+
+### Watchdog on the real boot path
+
+Slot and golden kernels carry a small patch that starts `dw_wdt` at probe when a device tree property is set. With `watchdog.open_timeout=60`, a hang after the probe resets by itself: a dead kernel after at most 21 s, an initramfs that never opens the watchdog after at most 81 s. Two such resets reach golden without anyone cutting power. What remains is a hang before the driver probes, in the first second or so; the way back is cutting power twice. Release gate: every changed boot image first runs through the real loader path on the development panel.
+
+### Counter writers
+
+A/B images contain no `S95wallview-health` reset and no `write_tries` in the initramfs. Tries 0 is written only by:
+- mark-good;
+- `set-primary`;
+- golden;
+- the userspace-up reset of a slot that is already good, after reading a CRC-valid "this slot is good" record; it is one call that writes tries 0 and clears the retry flag and the repair counter;
+- the record repair ([state record unreadable](#state-record-unreadable)).
+
+No slot resets the counter before 60 s of uptime (golden and `set-primary` write tries 0 on their own schedule), so the [breaker procedure](#breaker-procedure) reaches golden from any state. CI fails if `wallview-boot reset` or `WALLVIEW-TRIES` appears in an init script of a slot image. In A/B images every write of the counter and of the state record goes through one static C tool (`O_DIRECT|O_DSYNC`, one sector, CRC); no `dd` writer remains besides the frozen loader. The tool writes exactly `WALLVIEW-TRIES=<n>` padded with NUL bytes, the only form the loader's `read_tries` accepts.
+
+Every raw write of the A/B tooling first checks the target's `PARTNAME` and sector count against a built-in table: `recovery`, `uboot`, `trust` and `misc` (except the counter sector 2046) are refused, and `backup` is written only by the golden write. `--dry-run` prints device, offset and length without writing; every write of the migration is run that way first and the output goes into its review.
+
+### Guard
+
+A small static program, like `wallview-splash`, replaces the busybox watchdog daemon on every boot, so the feeder that runs during an update is the one that runs every day.
+- It starts before the rootfs mount attempt. A failed mount on an A/B slot reboots at once.
+- It enters trial mode only on a CRC-valid record saying that the slot named in `rauc.slot=` is on trial; otherwise it is a plain feeder and never reboots.
+- In trial mode it feeds the watchdog until the deadline (10 min of uptime) unless the slot has been marked good, then calls `sync` and `reboot(2)` and stops feeding.
+- It opens `metadata` before `switch_root` and keeps the descriptor. Mark-good signals it, and it confirms by re-reading the record.
+- It ignores `SIGTERM` (busybox init sends it at shutdown), never writes the magic close character, and runs with `oom_score_adj` −1000. If it dies, the hardware resets. A magic close on `dw_wdt` without a reset line makes the kernel feed the watchdog forever, which is why `SIGTERM` to busybox `watchdog` must never be used; SIGTERM against SIGKILL is tested explicitly before the guard is used.
+- With `wallview.test=1` on the command line (kexec tests from a running system) the A/B tooling is read only: nothing writes the counter, the state record or the boot copy, and golden only reports the decision it would take and verifies its source slot. The guard reboots after 15 minutes unless `/run/wallview-test-stay` exists, so a test system that is alive but unreachable returns to the installed one by itself. The agent refuses install, "Previous version" and radio updates ("Last update" = refused, detail "test mode"), reports `latest_version = current_version`, and writes no hold or result and sends no result event.
+
+### Mark-good
+
+All trial times are kernel uptime (`CLOCK_BOOTTIME`), the clock the guard uses: probe from 6:00, decision at 9:00 at the latest, guard deadline 10:00. The health service starts independently of `S40wallview-network`, which can block for about 48 s when `wlan0` is slow to appear.
+
+A trial is judged on what the image is responsible for:
+- the rootfs is up, the agent has run for at least 60 s, the browser is up;
+- the agent's API server passes a loopback self-test with the stored key (Noise handshake, hello, device info);
+- if Wi-Fi is configured: an address and the gateway reachable.
+
+A Home Assistant API connection marks the slot good early. If none has arrived, from 6:00 the panel probes Home Assistant itself. Only a response that is Home Assistant's own counts (`GET /manifest.json` returning the frontend manifest), sent to the address the API client connected from when the install was started (port from `_home-assistant._tcp`, else 8123), falling back to the dashboard URL host and port; certificates are not verified for an https address. Any other answer (a proxy's 502, an error page) or none counts as unreachable. On the first such response the agent re-announces its mDNS record. The trial fails only if Home Assistant has answered that way continuously for 90 s and no API connection has arrived by 9:00; otherwise the self-test decides at 9:00 at the latest. A panel without an API key or without Home Assistant never needs the connection. Mark-good is the only counter reset on a trial slot.
+
+A slot that is already good resets the counter once userspace is up, not when Wi-Fi comes up (to be agreed with the reliability work), and golden is not sticky for good slots.
+
+### Golden
+
+Golden starts Wi-Fi and SSH first and runs any repair in parallel, as a child with a 5-minute timeout, so a stuck or failing repair still leaves the rescue system reachable. It always writes the state before the media (mark X bad, then copy), increments a repair counter before every repair, and recomputes the boot copy's `id` before any retry. At 3 repairs it goes to rescue with a message on the screen; the counter is cleared by mark-good, by the good slot's userspace-up reset or by `set-primary`. The state record keeps the reason a slot is bad: install interrupted, copy interrupted, or trial failed. Only "trial failed" gives "Last update" = rolled back and a hold; the others give failed without a hold.
+
+| Situation | Golden |
+|---|---|
+| Rescue hold (`wallview-boot rescue`, tries ≥ 90) | rescue only, no repair (`install-panel.sh` keeps working) |
+| No valid state record, unknown format version, or a boot copy without `rauc.slot=` (legacy) | rescue only, as today |
+| Boot copy without magic, copy pending | mark X bad (copy interrupted), copy the previous good slot (none good: rescue with a message), tries 0, reboot |
+| Boot copy without magic, nothing pending | copy the slot the state calls primary, tries 0, reboot |
+| Boot copy names X, X on trial | mark X bad (trial failed), copy the previous good slot (none good: rescue with a message), tries 0, reboot |
+| Boot copy names a good slot that failed twice | `id` mismatch: copy it again from its slot; else the first time retry it (tries 0, retry flag set; cleared by the good slot's userspace-up reset, mark-good or `set-primary`), the second time copy the other good slot, then rescue with a message |
+| Source slot fails verification | try the other good slot, else rescue with a message |
+
+The rescue screen is golden's own drawing; there is no browser in golden. The legacy boot image restored during migration carries `rauc.slot=B`, which the legacy init ignores.
+
+### State record unreadable
+
+The initramfs boots the slot named in `rauc.slot=`, and the guard stays a plain feeder. The backend reports the booted slot as primary and good and the other one as bad, so RAUC keeps working. The health service checks the local conditions only (rootfs up, agent running for at least 60 s, browser up, API loopback self-test; network and Home Assistant are checked only in a trial), without a deadline. On success it writes a fresh record (booted slot good with its boot image references, the other slot bad) and tries 0. Until then nothing resets the counter, so a broken slot still reaches golden. The agent reports "Last update" = unknown, and "Previous version" refuses with that reason.
+
+### Power cut or failure at each step
+
+| Step | Result |
+|---|---|
+| RAUC writing X (X `installing`) | Y boots; the agent reports the interrupted install; X is unusable until the next install |
+| `set-primary` before the copy starts | Y boots (its `rauc.slot` is authoritative); the update counts as interrupted |
+| Copy: sector 0 zeroed, body partly written | no magic: the loader starts golden in the same boot, golden rolls back to Y |
+| Copy done, state not yet "done", tries not yet 0 | X boots as a trial with one attempt fewer |
+| Rootfs-only switch, sector 0 overwritten | reliable write: old or new sector 0; on a card without reliable write a torn sector has no magic, and golden rolls back |
+| Trial fails in userspace | 2 × (boot + 10 min guard), then golden rolls back to Y: about 22 min |
+| Trial kernel hangs after the `dw_wdt` probe | watchdog reset twice, then golden rolls back to Y |
+| Trial kernel hangs before the `dw_wdt` probe | dark until power is cut twice, then golden rolls back to Y |
+| Mark-good interrupted | X runs as a trial again on the next boot |
+| Torn state record | the other copy (sequence number, CRC) |
+| Golden unloadable and a trial fails | prevented: golden is verified before every install, and the install is refused if it fails |
+| Golden and boot copy both unloadable | the loader clears the BCB and reboots into Android, which no longer exists once `system` is slot B: boot loop, Loader mode on the desk (the development panel has no USB access, so it would stay lost until it can be taken off the wall) |
+
+### Alternatives considered
+
+- **A new loader with native A/B** reading the state and kexecing A or B with per-slot tries: the simplest runtime, no repair in golden, but one write of `recovery` (BCB cleared first, written, verified, BCB set again; an interruption means Loader mode on the desk). Not worth it: the boot copy reaches the same safety without that write, and new panels use the same scheme.
+- **A switcher kernel in `cache`**: an extra kexec on every boot.
+- **A kexec pre-trial** of a new kernel from the running slot with the watchdog armed: replaced by the `dw_wdt` patch; it would add the largest piece of new state machine and cannot reproduce faults of the direct path such as the TSADC freeze of issue #31. It can be added later as its own change.
+
+## Update mechanism: RAUC
+
+- Bundle format `verity`, one raw slot image (boot image padded to 64 MiB, then the EROFS), compatible `wallview-nspanel-pro-86`, `[update] version` in the signed manifest.
+- RAUC's order: pre-install handler, `set-state X bad` (the backend records X as `installing` and never touches the boot copy), write, `set-primary X`. A failing `set-primary` fails the install. The backend `wallview-ab` implements `get-primary`, `set-primary` (idempotent and resumable), `get-state` and `set-state`; `set-state <booted slot> bad` (`rauc status mark-bad` of the running slot) is refused. `get-current` is not needed.
+- Pre-install handler, using the signed manifest only:
+  - the version is newer than the running one (a downgrade only over SSH with an explicit flag);
+  - it equals the version the agent was told by the channel file (skipped when no hint was recorded, e.g. a manual `rauc install` over SSH);
+  - the minimum version is met;
+  - no finished boot copy is waiting for its reboot;
+  - the running slot is not on trial;
+  - golden verifies;
+  - eMMC health (`EXT_CSD` life time estimate) is not critical.
+- Configuration: central status file on `/data`, streaming sandbox user, CA certificates, `/dev/disk/by-partlabel` links (to be checked with eudev). Built into the kernel: `BLK_DEV_DM`, `DM_VERITY` and the bundle's squashfs compressor; `BLK_DEV_NBD` only once streaming is used. No CRL at first (an expired CRL would block every install of a panel that was offline for long). The rootfs grows by about 5 MB (RAUC, OpenSSL, libcurl).
+- **Download into RAM for every source**: a dedicated tmpfs with an explicit size, free memory checked first, a hard byte cap enforced by the downloader independently of the manifest and `Content-Length`. Cross-host https redirects are allowed (GitHub Releases redirect to another host), redirects to another scheme are not. Then `rauc install` from the file; the bundle is deleted before the reboot. RAUC's HTTP streaming keeps the redirect target for all later range requests, and GitHub's asset URLs are short-lived, so streaming comes later and only from sources without expiring redirects.
+- Alternatives: SWUpdate (its A/B logic assumes a bootloader environment, so the same backend would be needed) or an own client in the agent (we would own the security-critical code). RAUC is maintained (1.15.1 in January 2026), packaged in Buildroot and named in the plan.
+
+## Signing and keys
+
+- Every agent writes to GitHub as `bzumik1`, so approvals on GitHub protect nothing against an agent session. **No release key on GitHub.**
+- **Root CA** "WallView Release Root" (EC P-384, 20 years): generated offline, stored encrypted in two places Jakub chooses, passphrase also on paper. Never in CI or in the repository.
+- **Release signing key**: a passphrase-protected key on the Mac, issued by the root CA.
+- **Release builds are a separate, tag-triggered variant** whose rootfs trusts only the release root; CI fails a release build if the development certificate is in the image. Jakub re-signs (`rauc resign`) only a bundle built from a tag he reviewed, after it ran on the development panel, and checks its SHA-256 against the CI run. The signature proves who released a bundle, not what CI built.
+- **Development builds** from `main` are signed in CI with the development key (repository secret) and trust both the release and the development root; only development panels accept them. Development versions are `<next release>.devN`, which sort below that release; versions never contain `_` (Home Assistant drops everything after it when comparing).
+- The development panel moves to the production keyring only together with a persistent SSH key in `/data`, or it stays a development panel. A release-variant image on the development panel refuses development bundles, also through `rauc install`. Way back to development builds: over SSH, write a development slot image raw into the inactive slot and run `wallview-ab set-primary`, or use `install-panel.sh` through golden. A development-keyring image is never re-signed with the release key.
+- Keyrings live in the signed rootfs, never on `/data`. A new signing certificate needs no change on the panels; the root is rotated through a release that trusts both roots. Validity is checked against the signing time.
+- Limit: there is no secure boot. Signatures protect the update path, not a panel someone has root access to.
+
+## CI and releases
+
+1. **The initramfs is built from a pinned Buildroot configuration before the first A/B release.** The first A/B release and golden carry the A/B logic for years. Today `tools/build-recovery.sh` copies unpinned Ubuntu binaries from the build VM, hardcodes `/Users/jakub/WallView`, `~/src/linux` and `~/src/firmware`, and builds Wi-Fi and SSH into the initramfs when `local/wifi` exists.
+2. Kernel 6.18.63 from a pinned kernel.org tarball with its SHA-256, the patches in `kernel/patches` (including the `dw_wdt` start-at-probe patch), the configuration fragments, the DTB and `tools/mkbootimg.py`, built on the arm64 runner.
+3. **A loader interface test that runs the frozen loader:** CI runs `load_image` from `402160a:initramfs/init` with busybox against a loop device holding the slot image, with `kexec` stubbed, and checks that the slot's DTB was selected, that the `Image` has the arm64 magic, that the command line is exactly the expected string, under 512 bytes, with `rauc.slot=` in bytes 0–447 and `watchdog.open_timeout` present, and that the loader's `read_tries` reads back every counter value the state tool writes.
+4. **Firmware blobs:** `rtw88` comes from linux-firmware; `rtl_bt/rtl8723ds_fw.bin` and `rtl8723ds_config.bin` come from the panel's own `vendor` partition into an on-panel firmware store, because they must not be published. The tmpfs copy into `/lib/firmware` at `switch_root` must work the same from the CI initramfs. The `hynitron` test images do not belong in release images.
+5. Rootfs (the existing workflow made reusable), slot image, bundle and artifact; the release variant on tags.
+6. Release: Jakub re-signs on the Mac and publishes the `.raucb` and `SHA256SUMS`, and updates the channel files.
+
+Versions `YYYY.MM.N` in `/etc/os-release`, betas `YYYY.MM.NbN`, development builds `YYYY.MM.N.devN`. Home Assistant compares with `awesomeversion`, which orders `2026.12.1.dev3` < `2026.12.1b1` < `2026.12.1` and `2026.12.1.dev3` > `2026.12.0`. The ordering is implemented once, as a subcommand of the agent binary that both the agent and the pre-install handler use, and CI runs it against a vector file checked with `awesomeversion`. The agent reports the OS version as the ESPHome `project_version` (today it reports its own Cargo version), so the device page and the update entity agree.
+
+Channels are fixed files, `stable.json`, `beta.json` and `dev.json`, as assets of one rolling `channels` release (as Home Assistant does with `version.home-assistant.io`), not GitHub's `latest` (which skips pre-releases) or the REST API (60 requests per hour per address). Beta to Stable is a downgrade and is refused until Stable overtakes; there is no automatic downgrade.
+
+## Agent and Home Assistant
+
+- **Update entity** "WallView OS": an ESPHome device update entity with device class `firmware`, showing the current and latest version, title, release URL, release notes (markdown, served on demand) and progress. For ESPHome update entities Home Assistant offers install, progress and release notes only: no specific version and no backup option over this API.
+- **Check** at start and every 6 h with jitter, plus a config button "Check for updates": Home Assistant does not poll ESPHome entities and sends `UPDATE_COMMAND_CHECK` only on `homeassistant.update_entity`. A switch "Check for updates automatically" (default on); when it is off there is no check at start either, only the button and `UPDATE_COMMAND_CHECK`. The check sends no MAC address, serial number or host name. A failed check keeps the last known result and is not an error in "Last update".
+- **Channel**: config select "Update channel" (Stable, Beta; Dev only on development images). The update source is a base URL; the agent fetches `<base>/<channel>.json`, and the bundle URL in it may be relative to the base.
+- **The channel file is a hint only:** release notes are capped at 4 kB, `release_url` is accepted only as https, and the signed version must equal the hinted one before RAUC writes anything. The channel file also carries the minimum version; the agent reports a `latest_version` only if it would accept it (newer by the shared ordering, minimum version met), otherwise `latest_version = current_version` with the reason in the notes. The signed manifest remains the authority.
+- **Install** (`UPDATE_COMMAND_UPDATE`): `in_progress=true` before any slow work; progress 0–90 % for download and write; repeated commands are ignored while an install runs (RAUC also refuses a second install). After the reboot the agent reports the running version with `in_progress=true` and "Last update" = verifying until mark-good. The panel screen shows "Updating…" throughout and is never dark without text.
+- **Status and errors:** the diagnostic text sensor "Last update" holds one of a fixed set of values: idle, downloading, installing, verifying, good, rolled back, failed, refused, unknown. The reason of every refusal or failure (pre-install checks, download, signature, rollback) goes into a second diagnostic text sensor "Last update detail" (under 255 characters), to the front of the release notes, and into the event `esphome.wallview_update_result` with `result`, `version`, `reason` and a `result_id`. The agent sends the current result again on every new Home Assistant connection, with the same `result_id` and `repeat: true`, so a late start of Home Assistant or of the integration loses nothing; the integration deduplicates on `result_id`. The event is meant for the integration; documentation and the blueprint trigger on the "Last update" sensor, so user automations do not repeat on every reconnect. The optional WallView integration turns a rollback into a Home Assistant repair issue and clears it on the next good update. No `persistent_notification`: it would need the permission to perform Home Assistant actions.
+- **Golden switched slots:** when the running slot differs from the last one marked good because golden switched to the other good slot after repeated failed starts, "Last update" = rolled back with the detail "switched to the other slot after repeated failed starts", without a hold. A plain retry by golden changes nothing in Home Assistant.
+- **Hold:** a version that failed its trial on this panel, or that the user left with "Previous version" once the previous version is marked good, is held. The agent then reports `latest_version = current_version`, and the notes say why. The hold is stored on `/data`, keyed on the signed version, and ends when a newer version appears or with "Check for updates". There is no automatic retry.
+- **"Previous version"**: a config button, disabled by default. It is refused unless the other slot is good, holds an image with A/B support (a version reference in the record) and the state record is valid; the API has no per-entity availability, so "Last update" becomes refused and the reason goes to "Last update detail". It runs `set-primary` in the running slot, and the target runs a normal trial.
+- **Update source URL**: a config text of at most 255 characters, http(s) only, with an IP address or DNS name (the panel does not resolve `.local`). Response bodies never appear in entity state. Plain http is acceptable because the signature is always required. A local source also serves as a cache for many panels.
+- **No automatic installs in the agent.** Automatic installs are driven by Home Assistant: the project ships a blueprint that installs at night with Presence off, one panel at a time, waits for "Last update" = good before the next, stops on the first rolled back, failed or refused, and updates a Zigbee coordinator panel last.
+- **Radio MG21:** a separate update entity "Radio firmware", never installed automatically, refused while a host is connected to the radio or while the OS slot is on trial, with refusals and failures reported the same way as for the OS. The OS release notes say when a new radio image is available. An OS rollback does not roll the radio back.
+- Release notes state that the panel's functions (dashboard, Zigbee coordinator, Bluetooth proxy, voice) are down during an update, for up to about 22 min if a trial fails.
+- `/data` rule: a release changes `/data` only in a way the previous release still reads, so a rollback keeps the settings.
+- The agent never writes the eMMC itself. The manual paths stay: `rauc install` over SSH, `install-panel.sh` through golden.
+
+## Production image and development access
+
+- CI images contain no Wi-Fi and no SSH keys. Wi-Fi comes from Improv into `/data`.
+- **SSH is off in production.** Home Assistant registers ESPHome device actions without an admin restriction, so a plain "add SSH key" action would give root on the panel to any Home Assistant user, script or LLM tool, and to the kiosk's own token. Enabling SSH therefore needs a physical confirmation on the panel:
+  - the action only files a request, and is refused while no API key is provisioned;
+  - a native program outside the browser shows the key fingerprint and that it grants full access; the kiosk is paused while it shows, so web content cannot imitate or cover it;
+  - a tap accepts; after 60 s the request is denied; at most one request per 10 minutes is shown;
+  - access is visible and revocable in Home Assistant: diagnostic binary sensor "SSH access", config button "Remove SSH keys" (the removal is fsynced);
+  - keys expire at the next reboot unless "keep" is chosen on the panel. Golden accepts only "keep" keys, read only (`/data` mounted `ro,noload`); without one, rescue is the message on the screen and the desk.
+- Development panel: its Wi-Fi configuration and Jakub's key are copied to `/data/wallview` as a persistent key first, and a reboot proves it. Today's golden, with its built-in credentials, stays until migration step M6.
+
+## Migration of the development panel
+
+The panel hangs on the wall on 230 V: there is no USB and no BOOT button, so Loader mode is not available. Jakub can cut its power with the breaker. Every step that changes the panel runs under the panel lock, with Jakub's approval and an independent review.
+
+**Rule: no step may leave the panel in a state from which only Loader mode gets it out.** Every failure has to end either in the current primary or in today's golden. Today's golden booted through the loader on 2026-12-01 (`install-panel.sh` goes through it) and brings up Wi-Fi and SSH with built-in credentials. From the rule:
+- Today's golden stays in `backup` for the whole migration. A failed trial ends in it, and the boot copy is repaired by hand over SSH; there is no automatic rollback until the new golden is written.
+- The panel is never sent into an unproven golden: no `wallview-boot rescue` test of a new golden, and no test that zeroes `cache` sector 0 (with `cache` unloadable the loader starts golden on every boot, so a golden that hangs would never be left).
+- A new boot image is first started by kexec from the running system with `wallview.test=1`. The hardware watchdog started by the running system resets a hang, and the loader then starts the unchanged `cache`.
+- A kernel that hangs before the `dw_wdt` probe on the real path is the one case the watchdog does not cover: Jakub cuts the power twice, and today's golden starts.
+- In M4 and M5 mark-good is manual. A flag in the state record, set before M4 and cleared in M6, only with the state tool over SSH, makes the health service only report; installs started from the update entity honour it as well. Mark-good is then run over SSH within the 10 minutes; an early Home Assistant connection does not mark good, "Last update" stays verifying and "Last update detail" says "health passed, waiting for manual mark-good" (or which condition fails). A slot without working SSH therefore never becomes good; its trial fails by itself and ends in today's golden.
+- No automatic-install blueprint runs on the development panel before M6.
+
+#### Breaker procedure
+
+Switch the panel on, wait, switch it off; twice. The third start is golden (an earlier one if the counter was not 0), from any state in which golden is loadable: the loader increments the counter on every start, and no slot resets it before 60 s of uptime. It is the way out of a slot that boots but cannot be reached. The wait is measured in M1 (the time from power-on until the loader has written the counter, plus a margin, and well below the 60 s of uptime plus boot time); until then it is not relied on.
+
+Preconditions: #36 is fixed (`S05wallview-data` runs `mke2fs` whenever `/data` fails to mount, which would wipe the credentials and the RAUC status and cause a false rollback); `backup` still has the SHA-256 it had when `install-panel.sh` last booted it.
+
+- **M0** (read only): save `recovery`, `backup`, `cache`, `misc`, `stback`, `system`, `vendor` and `metadata` to the Mac with SHA-256. Which unit the full backup in [phase 0 findings](phase0-findings.md) came from is unclear, so this is the backup that matters.
+- **M1**: copy the Wi-Fi configuration and Jakub's key to `/data/wallview` as a persistent key, reboot normally, and prove that Wi-Fi and SSH come from `/data`. Way back: delete the files. Then measure the breaker procedure's timing on the legacy system: one cycle of power on, wait, off, on, and read the counter over SSH before the 60 s reset; it must be 2. The procedure then uses the measured wait with a margin.
+- **M2**: write the first A/B release into slot A (`stback`), and the legacy boot image into slot B (`system`); verify both by readback. Neither is booted. The state record is created with A installed, B good and the boot image references of today's golden: B is the current system, whose init ignores `rauc.slot=` and mounts the legacy rootfs at `cache` 64 MiB, which stays untouched. This is the first write to `system`: from here on the loader's Android fallback and `wallview-boot android` no longer lead to a working Android, so Jakub confirms this step; the way back is the M0 copy of `system`.
+- **M3**: kexec smoke test of slot A from the running legacy system (`rauc.slot=A wallview.test=1`): rootfs, agent, browser, Wi-Fi, SSH, the guard as a plain feeder. A hang resets through the running watchdog and the loader starts the legacy system. Nothing is written.
+- **M4**: `wallview-ab set-primary A` from the legacy system, reboot, trial on the real path. If A fails (guard or watchdog reset twice; a hang before the probe needs the power cut twice), the loader starts today's golden; over SSH the saved legacy boot image goes back into `cache` 0–64 MiB, the uploaded state tool marks A bad with reason "trial failed" (so the agent later reports rolled back and holds the version), tries 0, reboot: the panel runs exactly as today. When A is good, `cache` 0–64 MiB (A's boot copy) is read back to the Mac.
+- **M5**: A is good. Then a real update from a development-signed bundle into B, followed by deliberate failures that all end in today's golden: a bundle that never becomes healthy, and a trial kernel that hangs after the watchdog probe. Way back from A before that update: `wallview-ab set-primary B` (B holds the legacy image, which has no guard and cannot mark itself good, so the record is set to B good by hand). The update into B overwrites the legacy boot image; from then on the way back is `set-primary` between the two A/B releases, or from today's golden over SSH: `install-panel.sh` writes A's saved boot copy (or the saved legacy image; the legacy rootfs at `cache` 64 MiB stays untouched), the uploaded state tool corrects the record, tries 0, reboot.
+- **M6, the new golden**, only after M5 has passed. Golden is always a boot image that has already run as the boot copy through the loader at least 5 times (the same kernel and initramfs as a slot, so the direct boot path up to the golden branch is proven), whose golden decisions passed in the build VM for every row of the table, whose rescue branch passed a kexec test with `wallview.test=1` (Wi-Fi, SSH, the decision it would take), and which passed a kexec test without `wallview.test=1` in the row "boot copy names a good slot" (real state and counter writes; a hang there ends in the intact primary because tries is below 3). Then it is written into `backup` like the boot copy: zero sector 0, body, readback, sector 0, only from a good slot at tries 0, with the references in the state record updated after the readback. A torn write leaves golden unloadable, and the loader falls through to `cache`. It is never sent into by force. Residual risk, accepted by Jakub on 2026-12-01: golden's copy path first runs on the real path at the first failed trial after M6. Because golden starts SSH before and in parallel with the repair, and repairs are bounded by the repair counter, a bug there ends in the rescue system over SSH; only a hang before golden's SSH starts would need Loader mode, and that part of the boot is the one proven by the 5 loader boots. The image of today's golden stays on the Mac.
+- Way back from any state before M6: today's golden over SSH, then `install-panel.sh` writes the saved legacy `cache` image, the state record is cleared and tries set to 0.
+- Golden is written only by a good slot through the M6 rule, never by an automatic update. Its rescue message on the screen and its reading of `/data` must therefore be right before the first release.
+
+## Implementation order
+
+One problem per pull request:
+
+1. This design as `docs/ota.md`.
+2. Initramfs from a pinned Buildroot configuration; release-style kernel build (pinned tarball) in CI; loader interface test.
+3. Kernel: `dw_wdt` start at probe, `BLK_DEV_DM`, `DM_VERITY` and the squashfs compressor built in, `watchdog.open_timeout=60`.
+4. Boot side: state tool (C), `wallview-ab`, guard, init (`rauc.slot`, legacy fallback, `wallview.test=1`), golden with repair and rescue screen; tests in the build VM on loop devices.
+5. Buildroot: RAUC, `system.conf`, backend, keyrings, mark-good, removal of the legacy counter resets in A/B images.
+6. CI: bundle, development signing, release variant, channel files, signing on the Mac.
+7. Agent: update entity, check, download, install, progress, errors, hold, previous version, update source, version reporting.
+8. Migration of the development panel.
+9. Production access: SSH with confirmation on the panel, golden with Wi-Fi and "keep" keys from `/data`.
+
+Later: kexec pre-trial (optional), the radio update entity, the Home Assistant blueprint, `/data` on `userdata`, HTTP streaming, adaptive updates, dm-verity for the rootfs.

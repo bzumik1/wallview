@@ -19,11 +19,11 @@ Jakub's agents (claude.ai project threads, T3 Code and Claude Code on his Mac) w
 - Everything in the repository is in English.
 - Never commit firmware dumps, vendor firmware or binary blobs (`backup/`, `extract/`, `out*/`, `local/`, `*.img`, `*.bin` stay ignored).
 - Never commit personal or network details: Wi-Fi credentials, panel MAC addresses, serial numbers, LAN IP addresses, Jakub's Home Assistant domain. Scan the diff, including untracked files, before every commit.
+- Touch controller firmware starts at `docs/touch-controller.md`; before committing a `docs/touch-*.md` change, run `tools/touchfw/re/cstre.py check-docs` and `check-symbols` (setup in `tools/touchfw/re/README.md`).
 
 ## The panel
 
-There is one development panel and one reference panel; agents share them.
+There is one working panel, the development panel; agents share it. The first unit has not booted since 2026-11-11 (`docs/incident-2026-11-11-recovery-boot.md`), so there is no second panel to compare against.
 - Every command that changes the panel's state (unbinding a driver, restarting a service, rebooting, installing, kexec, measurements that need the panel quiet) runs under the panel lock: `tools/panel-lock.sh root@PANEL acquire "<agent> · <task>"`, then `release` with the same text when done (`status` shows who holds it). A held lock means wait or ask Jakub, never break it. Read-only looks (`cat`, `dmesg`, `ps`) need no lock.
-- The reference panel stays untouched unless Jakub says otherwise.
 - Never flash the touch controller (`tools/touchfw/cstfw flash`) without Jakub's explicit approval in your own thread, and a modified image only after `boot-check` and a no-op re-flash of the vendor image have succeeded (`docs/touch-controller.md`). After a failed flash only `panel-cstfw.sh ... recover` touches the chip.
 - A risky change (anything on the panel that is not trivially undone, kernel, firmware, boot) is reviewed by an independent senior embedded Linux reviewer subagent on Fable 5.2 before it runs, and must have a written way back (Jakub, 2026-11-27).

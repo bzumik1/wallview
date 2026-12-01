@@ -191,12 +191,12 @@ impl Sender {
         plain.extend_from_slice(&(data.len() as u16).to_be_bytes());
         plain.extend_from_slice(data);
         let mut encrypted = vec![0u8; plain.len() + 16];
+        let mut writer = self.writer.lock().map_err(protocol_error)?;
         let length = transport
             .lock()
             .map_err(protocol_error)?
             .write_message(&plain, &mut encrypted)
             .map_err(protocol_error)?;
-        let mut writer = self.writer.lock().map_err(protocol_error)?;
         write_frame(&mut writer, &encrypted[..length])
     }
 }

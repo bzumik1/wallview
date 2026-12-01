@@ -8,9 +8,11 @@ use crate::api::{
     SelectCommandRequest, SelectStateResponse, SensorStateResponse, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode, TextSensorStateResponse,
     TextStateResponse,
 };
+use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
+use crate::voice::{self, MAXIMUM_GAIN, MAXIMUM_VOLUME, MINIMUM_GAIN};
 
 use super::message_type;
 
@@ -32,7 +34,23 @@ pub const PAIR: u32 = 15;
 pub const RADIO_MODE: u32 = 16;
 pub const ZIGBEE_CLIENT: u32 = 17;
 pub const BLUETOOTH_PROXY: u32 = 18;
+pub const AUTO_BRIGHTNESS: u32 = 19;
+pub const AUTO_BRIGHTNESS_MINIMUM: u32 = 20;
+pub const AUTO_BRIGHTNESS_MAXIMUM: u32 = 21;
+
+const MANUAL_EFFECT: &str = "Manual";
+const AUTO_EFFECT: &str = "Auto";
 pub const PRESENCE_SENSITIVITY: u32 = 22;
+pub const VOICE_ASSISTANT: u32 = 23;
+pub const MICROPHONE_GAIN: u32 = 24;
+pub const LISTEN: u32 = 25;
+pub const WAKE_SOUND: u32 = 26;
+pub const SPEAKER_VOLUME: u32 = 27;
+pub const VOICE_STATUS: u32 = 28;
+pub const CPU_FREQUENCY: u32 = 29;
+pub const CPU_FREQUENCY_LIMIT: u32 = 30;
+pub const TEMPERATURE_SENSOR_FAULT: u32 = 31;
+pub const DISPLAY_BRIGHTNESS: u32 = 32;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -51,10 +69,12 @@ struct Sensor {
     icon: &'static str,
 }
 
-const SENSORS: [Sensor; 6] = [
+const SENSORS: [Sensor; 8] = [
     Sensor { key: ILLUMINANCE, object_id: "illuminance", name: "Illuminance", unit: "lx", device_class: "illuminance", decimals: 1, diagnostic: false, icon: "" },
     Sensor { key: PROXIMITY_RAW, object_id: "proximity", name: "Proximity", unit: "", device_class: "", decimals: 0, diagnostic: true, icon: "mdi:hand-wave" },
     Sensor { key: CPU_TEMPERATURE, object_id: "cpu_temperature", name: "CPU temperature", unit: "°C", device_class: "temperature", decimals: 1, diagnostic: true, icon: "" },
+    Sensor { key: CPU_FREQUENCY, object_id: "cpu_frequency", name: "CPU frequency", unit: "MHz", device_class: "frequency", decimals: 0, diagnostic: true, icon: "" },
+    Sensor { key: CPU_FREQUENCY_LIMIT, object_id: "cpu_frequency_limit", name: "CPU frequency limit", unit: "MHz", device_class: "frequency", decimals: 0, diagnostic: true, icon: "" },
     Sensor { key: FREE_MEMORY, object_id: "free_memory", name: "Free memory", unit: "MB", device_class: "", decimals: 0, diagnostic: true, icon: "mdi:memory" },
     Sensor { key: UPTIME, object_id: "uptime", name: "Uptime", unit: "s", device_class: "duration", decimals: 0, diagnostic: true, icon: "" },
     Sensor { key: WIFI_SIGNAL, object_id: "wifi_signal", name: "Wi-Fi signal", unit: "dBm", device_class: "signal_strength", decimals: 0, diagnostic: true, icon: "" },
@@ -76,6 +96,7 @@ pub fn list() -> Vec<Encoded> {
             key: DISPLAY,
             name: "Display".into(),
             supported_color_modes: vec![ColorMode::Brightness as i32],
+            effects: vec![MANUAL_EFFECT.into(), AUTO_EFFECT.into()],
             icon: "mdi:tablet-dashboard".into(),
             ..Default::default()
         },
@@ -87,6 +108,17 @@ pub fn list() -> Vec<Encoded> {
             key: PRESENCE,
             name: "Presence".into(),
             device_class: "occupancy".into(),
+            ..Default::default()
+        },
+    ));
+    messages.push(encode(
+        message_type::LIST_ENTITIES_BINARY_SENSOR,
+        ListEntitiesBinarySensorResponse {
+            object_id: "temperature_sensor".into(),
+            key: TEMPERATURE_SENSOR_FAULT,
+            name: "Temperature sensor".into(),
+            device_class: "problem".into(),
+            entity_category: EntityCategory::Diagnostic as i32,
             ..Default::default()
         },
     ));
@@ -126,6 +158,39 @@ pub fn list() -> Vec<Encoded> {
         },
     ));
     messages.push(encode(
+        message_type::LIST_ENTITIES_SWITCH,
+        ListEntitiesSwitchResponse {
+            object_id: "auto_brightness".into(),
+            key: AUTO_BRIGHTNESS,
+            name: "Auto brightness".into(),
+            icon: "mdi:brightness-auto".into(),
+            entity_category: EntityCategory::Config as i32,
+            ..Default::default()
+        },
+    ));
+    for (key, object_id, name, icon) in [
+        (DISPLAY_BRIGHTNESS, "display_brightness", "Display brightness", "mdi:brightness-6"),
+        (AUTO_BRIGHTNESS_MINIMUM, "auto_brightness_minimum", "Auto brightness minimum", "mdi:brightness-4"),
+        (AUTO_BRIGHTNESS_MAXIMUM, "auto_brightness_maximum", "Auto brightness maximum", "mdi:brightness-7"),
+    ] {
+        messages.push(encode(
+            message_type::LIST_ENTITIES_NUMBER,
+            ListEntitiesNumberResponse {
+                object_id: object_id.into(),
+                key,
+                name: name.into(),
+                icon: icon.into(),
+                min_value: 1.0,
+                max_value: 100.0,
+                step: 1.0,
+                unit_of_measurement: "%".into(),
+                mode: NumberMode::Slider as i32,
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ));
+    }
+    messages.push(encode(
         message_type::LIST_ENTITIES_NUMBER,
         ListEntitiesNumberResponse {
             object_id: "presence_sensitivity".into(),
@@ -141,6 +206,7 @@ pub fn list() -> Vec<Encoded> {
             ..Default::default()
         },
     ));
+    messages.extend(voice_entities());
     for sensor in &SENSORS {
         messages.push(encode(
             message_type::LIST_ENTITIES_SENSOR,
@@ -218,6 +284,102 @@ pub fn list() -> Vec<Encoded> {
     messages
 }
 
+fn voice_entities() -> Vec<Encoded> {
+    vec![
+        encode(
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
+                object_id: "voice_assistant".into(),
+                key: VOICE_ASSISTANT,
+                name: "Voice assistant".into(),
+                icon: "mdi:account-voice".into(),
+                options: voice::Mode::ALL.iter().map(|mode| mode.label().to_string()).collect(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_BUTTON,
+            ListEntitiesButtonResponse { object_id: "listen".into(), key: LISTEN, name: "Listen".into(), icon: "mdi:microphone-message".into(), ..Default::default() },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "wake_sound".into(),
+                key: WAKE_SOUND,
+                name: "Wake sound".into(),
+                icon: "mdi:bullhorn".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_NUMBER,
+            ListEntitiesNumberResponse {
+                object_id: "speaker_volume".into(),
+                key: SPEAKER_VOLUME,
+                name: "Speaker volume".into(),
+                icon: "mdi:volume-high".into(),
+                min_value: 0.0,
+                max_value: MAXIMUM_VOLUME as f32,
+                step: 1.0,
+                unit_of_measurement: "%".into(),
+                mode: NumberMode::Slider as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_NUMBER,
+            ListEntitiesNumberResponse {
+                object_id: "microphone_gain".into(),
+                key: MICROPHONE_GAIN,
+                name: "Microphone gain".into(),
+                icon: "mdi:microphone-plus".into(),
+                min_value: MINIMUM_GAIN as f32,
+                max_value: MAXIMUM_GAIN as f32,
+                step: 1.0,
+                unit_of_measurement: "dB".into(),
+                mode: NumberMode::Slider as i32,
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: "voice_status".into(),
+                key: VOICE_STATUS,
+                name: "Voice status".into(),
+                icon: "mdi:account-voice".into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ),
+    ]
+}
+
+pub fn voice_states(device: &Device) -> Vec<Encoded> {
+    vec![
+        encode(
+            message_type::SELECT_STATE,
+            SelectStateResponse { key: VOICE_ASSISTANT, state: device.voice.mode().label().into(), missing_state: false, ..Default::default() },
+        ),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_SOUND, state: device.voice.wake_sound(), ..Default::default() }),
+        encode(
+            message_type::NUMBER_STATE,
+            NumberStateResponse { key: SPEAKER_VOLUME, state: device.voice.volume() as f32, missing_state: false, ..Default::default() },
+        ),
+        encode(
+            message_type::NUMBER_STATE,
+            NumberStateResponse { key: MICROPHONE_GAIN, state: device.voice.gain() as f32, missing_state: false, ..Default::default() },
+        ),
+        encode(
+            message_type::TEXT_SENSOR_STATE,
+            TextSensorStateResponse { key: VOICE_STATUS, state: device.voice.status().into(), missing_state: false, ..Default::default() },
+        ),
+    ]
+}
+
 pub fn display_state(device: &Device) -> Encoded {
     let max = device.max_brightness().max(1) as f32;
     encode(
@@ -227,6 +389,7 @@ pub fn display_state(device: &Device) -> Encoded {
             state: device.backlight_on(),
             brightness: device.brightness() as f32 / max,
             color_mode: ColorMode::Brightness as i32,
+            effect: if device.brightness_control.settings().auto { AUTO_EFFECT } else { MANUAL_EFFECT }.into(),
             ..Default::default()
         },
     )
@@ -262,6 +425,8 @@ fn sensor_value(device: &Device, key: u32) -> Option<f64> {
         ILLUMINANCE => device.illuminance(),
         PROXIMITY_RAW => device.proximity(),
         CPU_TEMPERATURE => device.cpu_temperature(),
+        CPU_FREQUENCY => device.cpu_frequency(),
+        CPU_FREQUENCY_LIMIT => device.cpu_frequency_limit(),
         FREE_MEMORY => device.free_memory_mb(),
         UPTIME => device.uptime_s(),
         WIFI_SIGNAL => device.wifi_signal_dbm(),
@@ -270,10 +435,20 @@ fn sensor_value(device: &Device, key: u32) -> Option<f64> {
 }
 
 pub fn sensor_states(device: &Device) -> Vec<Encoded> {
+    let temperature = device.cpu_temperature();
+    let fault = encode(
+        message_type::BINARY_SENSOR_STATE,
+        BinarySensorStateResponse {
+            key: TEMPERATURE_SENSOR_FAULT,
+            state: temperature.is_none(),
+            missing_state: false,
+            ..Default::default()
+        },
+    );
     SENSORS
         .iter()
         .map(|sensor| {
-            let value = sensor_value(device, sensor.key);
+            let value = if sensor.key == CPU_TEMPERATURE { temperature } else { sensor_value(device, sensor.key) };
             encode(
                 message_type::SENSOR_STATE,
                 SensorStateResponse {
@@ -284,6 +459,7 @@ pub fn sensor_states(device: &Device) -> Vec<Encoded> {
                 },
             )
         })
+        .chain(std::iter::once(fault))
         .collect()
 }
 
@@ -324,9 +500,36 @@ pub fn bluetooth_proxy_state(device: &Device) -> Encoded {
     )
 }
 
+fn display_brightness_state(device: &Device) -> Encoded {
+    let percent = percent_of_duty(device.brightness(), device.max_brightness());
+    encode(
+        message_type::NUMBER_STATE,
+        NumberStateResponse { key: DISPLAY_BRIGHTNESS, state: percent as f32, missing_state: false, ..Default::default() },
+    )
+}
+
+pub fn brightness_states(device: &Device) -> Vec<Encoded> {
+    let settings = device.brightness_control.settings();
+    let mut states = vec![
+        display_state(device),
+        display_brightness_state(device),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTO_BRIGHTNESS, state: settings.auto, ..Default::default() }),
+    ];
+    for (key, value) in [(AUTO_BRIGHTNESS_MINIMUM, settings.minimum), (AUTO_BRIGHTNESS_MAXIMUM, settings.maximum)] {
+        states.push(encode(
+            message_type::NUMBER_STATE,
+            NumberStateResponse { key, state: value as f32, missing_state: false, ..Default::default() },
+        ));
+    }
+    states
+}
+
 pub fn all_states(device: &Device) -> Vec<Encoded> {
-    let mut states = vec![display_state(device), url_state(device), bluetooth_proxy_state(device), presence_sensitivity_state(device)];
+    let mut states = brightness_states(device);
+    states.extend([url_state(device), bluetooth_proxy_state(device)]);
+    states.push(presence_sensitivity_state(device));
     states.extend(radio_states(device));
+    states.extend(voice_states(device));
     if let Some((_, presence)) = presence_state(device) {
         states.push(presence);
     }
@@ -340,7 +543,13 @@ pub fn handle_light(device: &Device, data: &[u8]) -> Option<Encoded> {
     if command.key != DISPLAY {
         return None;
     }
-    if command.has_brightness {
+    let auto = command.has_effect && command.effect == AUTO_EFFECT;
+    if auto {
+        device.brightness_control.set_auto(true);
+    } else if command.has_effect {
+        device.brightness_control.set_auto(false);
+    }
+    if command.has_brightness && !auto {
         let max = device.max_brightness() as f32;
         device.set_brightness((command.brightness.clamp(0.0, 1.0) * max).round() as u32);
     }
@@ -358,6 +567,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         RESTART_PANEL => device.reboot(),
         RESTART_KIOSK => device.restart_kiosk(),
         SIGN_IN_AGAIN => device.request_sign_in(),
+        LISTEN => device.voice.request_listen(),
         _ => {}
     }
 }
@@ -371,25 +581,62 @@ pub fn handle_select(device: &Device, data: &[u8]) {
             device.radio.set_mode(mode);
         }
     }
+    if command.key == VOICE_ASSISTANT {
+        if let Some(mode) = voice::Mode::from_label(&command.state) {
+            device.voice.set_mode(mode);
+        }
+    }
 }
 
 pub fn handle_switch(device: &Device, data: &[u8]) {
     let Ok(command) = SwitchCommandRequest::decode(data) else {
         return;
     };
-    if command.key == BLUETOOTH_PROXY {
-        device.bluetooth.set_proxy(command.state);
+    match command.key {
+        BLUETOOTH_PROXY => device.bluetooth.set_proxy(command.state),
+        WAKE_SOUND => device.voice.set_wake_sound(command.state),
+        AUTO_BRIGHTNESS => device.brightness_control.set_auto(command.state),
+        _ => {}
     }
 }
 
 pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
     let command = NumberCommandRequest::decode(data).ok()?;
-    if command.key != PRESENCE_SENSITIVITY || !command.state.is_finite() {
+    if !command.state.is_finite() {
         return None;
     }
-    let value = command.state.round().clamp(MINIMUM_SENSITIVITY as f32, MAXIMUM_SENSITIVITY as f32) as u32;
-    device.presence.set_sensitivity(value);
-    Some(presence_sensitivity_state(device))
+    match command.key {
+        PRESENCE_SENSITIVITY => {
+            let value = command.state.round().clamp(MINIMUM_SENSITIVITY as f32, MAXIMUM_SENSITIVITY as f32) as u32;
+            device.presence.set_sensitivity(value);
+            Some(presence_sensitivity_state(device))
+        }
+        DISPLAY_BRIGHTNESS => {
+            let percent = command.state.round().clamp(1.0, 100.0) as u32;
+            let max_brightness = device.max_brightness();
+            if percent != percent_of_duty(device.brightness(), max_brightness) {
+                device.set_brightness(duty_of_percent(percent, max_brightness));
+            }
+            Some(display_brightness_state(device))
+        }
+        AUTO_BRIGHTNESS_MINIMUM => {
+            device.brightness_control.set_minimum(command.state.round().clamp(1.0, 100.0) as u32);
+            None
+        }
+        AUTO_BRIGHTNESS_MAXIMUM => {
+            device.brightness_control.set_maximum(command.state.round().clamp(1.0, 100.0) as u32);
+            None
+        }
+        MICROPHONE_GAIN => {
+            device.voice.set_gain(command.state.round() as i32);
+            None
+        }
+        SPEAKER_VOLUME => {
+            device.voice.set_volume(command.state.round().clamp(0.0, MAXIMUM_VOLUME as f32) as u32);
+            None
+        }
+        _ => None,
+    }
 }
 
 pub fn handle_service(device: &Device, data: &[u8]) {
