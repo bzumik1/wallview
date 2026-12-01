@@ -1,31 +1,52 @@
 # Mainline U-Boot: analysis and plan without USB
 
-Status 2026-12-02: analysis. Nothing in this document has been run on a panel. Facts about the vendor firmware come from disassembling panel 2's vendor U-Boot (`uboot` copy 1, build of 2024-12-09, offsets below are its load addresses), from the panel 2 eMMC backup, and from read-only looks at panel 2 on 2026-12-01 (partition headers, BCB, vendor storage, boot mode register). Other sources: U-Boot v2026.10, TF-A v2.15 and rkbin (2026-06-26) in the build VM.
+Status 2026-12-01: analysis. Nothing in this document has been run on a panel.
 
-Read first: [OTA design](ota.md), [incident 2026-11-11](incident-2026-11-11-recovery-boot.md), [bring-up guide](bring-up-guide.md#two-stage-boot), [phase 0 findings](phase0-findings.md#vendor-u-boot-behaviour), [test log](test-log.md).
+Sources:
+- Facts about the vendor firmware come from disassembling panel 2's vendor U-Boot (`uboot` copy 1, build of 2024-12-09). Addresses below are its load addresses.
+- The panel 2 eMMC backup.
+- Read-only looks at panel 2 on 2026-12-01: partition headers, BCB, vendor storage, boot mode register.
+- U-Boot v2026.10, TF-A v2.15 and rkbin (2026-06-26) in the build VM.
+
+Two independent reviews of the disassembly claims have been folded in. Earlier notes are in the [phase 0 findings](phase0-findings.md#vendor-u-boot-behaviour). Where they differ, this document corrects them: the BCB is checked before the register, not after.
+
+Read first: [OTA design](ota.md), [incident 2026-11-11](incident-2026-11-11-recovery-boot.md), [bring-up guide](bring-up-guide.md#two-stage-boot), [test log](test-log.md).
 
 ## Summary
 
-The development panel hangs on the wall: no USB, no BOOT button, so neither Loader mode nor MaskROM. A step is acceptable only if each failure ends in a running system **automatically** (watchdog, boot counter, a choice the vendor U-Boot makes by itself) or, at worst, after **Jakub cuts the power at the breaker**, as accepted in the [OTA design](ota.md#migration-of-the-development-panel). No step may end where only Loader mode helps.
+The development panel hangs on the wall. It has no USB, no BOOT button and no UART, so there is no Loader mode and no MaskROM.
 
-- **Replacing TPL/SPL, i.e. the full mainline chain: no safe way without USB.** The BootROM runs the first stage straight from the eMMC. Nothing runs before it that could choose between old and new code, and after a reset the watchdog is off, so a hang stays a hang and a reset runs the same code again. A new first stage can only be tried without writing it through MaskROM over USB, and a bad one can only be repaired through MaskROM over USB.
-- **Replacing the vendor U-Boot binary in `uboot` (or BL31 in `trust`): no safe way either**, for the same reason: the vendor miniloader always loads it, and nothing before it reads a key or a counter.
-- **Chainloading mainline U-Boot proper from our loader: possible but pointless.** It adds a stage instead of removing one. It is useful only as a test harness (`kexec`, step N0.3).
-- **Chainloading mainline U-Boot proper from the vendor U-Boot: possible, with a safety net that does not depend on the new image.** Besides the BCB, the vendor U-Boot has two selectors of its own (section 2): the boot mode register, read once and cleared, and a vendor repair counter in vendor storage that forces `recovery` while its low 16 bits are 5.
-  - The layout "S3": BCB cleared, `boot` holds mainline U-Boot proper wrapped like our loader (vendor DTB in RSCE), and `recovery` keeps the frozen loader unchanged.
-  - Linux arms the repair counter after every healthy boot. So the start after any failed boot goes to the frozen loader.
-  - S3 writes `boot`, the BCB and vendor storage, and does not touch the partition table, `uboot`, `trust` or `recovery`.
-  - In every step the worst case is a breaker cut. The panel can only end up dead if two independent mechanisms fail at the same time.
-- **Gain of S3:**
-  - Healthy boots skip the loader stage, which is a full kernel boot on the vendor DT plus `kexec`. Its share of the 34 s reboot was never measured.
-  - Our kernel no longer runs on the vendor DT except after a failure.
-  - U-Boot can verify signed images later.
+A step is acceptable only if every failure ends in a running system:
+- **automatically**: a watchdog, a boot counter, or a choice the vendor U-Boot makes by itself;
+- or, at worst, **after Jakub cuts the power at the breaker**, as accepted in the [OTA design](ota.md#migration-of-the-development-panel).
 
-  The vendor DDR blob, miniloader, BL31 v1.3 and the vendor U-Boot stay. DRAM switching to 666 MHz therefore works as today, and the vendor U-Boot's own boot time stays too.
+No step may end where only Loader mode helps.
+
+- **The full mainline chain (replacing TPL/SPL): no safe way without USB.**
+  - The BootROM runs the first stage straight from the eMMC. Nothing runs before it that could choose between old and new code.
+  - After a reset the watchdog is off, so a hang stays a hang, and a reset runs the same code again.
+  - A new first stage can be tried without writing it only through MaskROM over USB. A bad one can be repaired only that way too.
+- **Replacing the vendor U-Boot binary in `uboot`, or BL31 in `trust`: no safe way either**, for the same reason. The vendor miniloader always loads them.
+- **Chainloading mainline U-Boot proper from our loader: possible, but pointless.** It adds a stage instead of removing one, so it is only a test harness (`kexec`).
+- **A new image started by the vendor U-Boot from `boot`: possible.** The image is mainline U-Boot proper, or a faster loader of our own. This is the layout "S3":
+  - the BCB is cleared;
+  - the new image sits in `boot`, wrapped like our loader;
+  - the frozen loader stays untouched in `recovery`.
+
+  Two safety nets send the start after a failure to the frozen loader (section 4):
+  - **The register net.** The new image's first code writes "recovery" into the boot mode register. After any watchdog or warm reset, the vendor U-Boot then picks `recovery`, even before it parses `boot`.
+  - **The counter net.** A vendor repair counter in vendor storage, re-armed by Linux after every healthy boot, forces `recovery` after a power cut.
+
+  What remains:
+  - The vendor U-Boot always parses the header and RSCE of `boot` on a normal start. This is a single point of failure, just as `recovery` is today. `boot` is therefore written only while the BCB protects it, and it is checked offline before the BCB is cleared.
+  - Worst case of every step: a breaker cut. A dead panel needs two independent failures at the same time.
+- **Gain and cost.**
+  - Healthy boots skip the loader stage: a full kernel boot on the vendor DT, reading the slot, and `kexec`. That stage was never measured.
+  - On the other side: a wall panel reboots rarely. S3 makes OTA trials and the breaker procedure longer, adds a vendor storage write on every boot, and doubles the boot paths to test.
 - **Recommendation:**
-  1. Measure first how long the loader stage takes. This writes nothing (step N0.2).
-  2. If S3 saves several seconds per boot (5 s or more), port U-Boot and run the trials that write nothing (N0) now. Run the writes of S3 (N1) after step M6 of the OTA migration, each one with Jakub's yes. If it saves less, park mainline U-Boot.
-  3. Do the full open chain only on a second unit on a desk with USB. Panel 1 cannot be that unit (section 9).
+  1. Measure first. Steps N0.1–N0.3 run without Jakub and leave nothing behind: an automatic reset at worst.
+  2. Park mainline U-Boot unless the loader stage turns out to be about 10 s or more. In that case choose between a faster loader in `boot` (if only speed matters) and mainline U-Boot proper in `boot` (if U-Boot's features are wanted). Either goes after OTA step M6, and every write needs Jakub's yes.
+  3. The full open chain only on a second unit on a desk with USB. Panel 1 cannot be that unit (section 9).
 
 ## 1. How the panel boots today
 
@@ -33,188 +54,285 @@ The development panel hangs on the wall: no USB, no BOOT button, so neither Load
 
 | Where | Content (panel 2) |
 |---|---|
-| sectors 64–358, copies at 1088, 2112, 3136, 4160 | ID block: RC4 header, DDR blob "DDR Version 1.10 20181114", miniloader built 6 Mar 2019 |
+| sectors 64–358; copies at 1088, 2112, 3136, 4160 | ID block: RC4 header, DDR blob "DDR Version 1.10 20181114", miniloader built 6 Mar 2019 |
 | 4455–7167, 7680–16383 | empty |
-| 7168–7679 | Rockchip vendor storage: four 64 KiB copies, per-device items 1, 3, 7, 8, 14 and the repair counter (item 15) |
-| `uboot` 16384 (4 MiB) | vendor U-Boot 2017.09, Rockchip `LOADER` format, four 1 MiB copies |
-| `trust` 24576 (4 MiB) | BL31 "v1.3(debug):1b8f3f9" (6 Jul 2018), OP-TEE at `0x08400000` (the hole in our `/memory` node) |
+| 7168–7679 | Rockchip vendor storage: four 64 KiB copies holding per-device items 1, 3, 7, 8 and 14, and the repair counter (item 15) |
+| `uboot` 16384 (4 MiB) | vendor U-Boot 2017.09 in Rockchip `LOADER` format, four 1 MiB copies |
+| `trust` 24576 (4 MiB) | BL31 "v1.3(debug):1b8f3f9" (6 Jul 2018); OP-TEE at `0x08400000` (the hole in our `/memory` node) |
 | `misc` (4 MiB) | BCB `boot-recovery` at offsets 0 and 16 KiB; 2044 proven slot, 2045 supervisor counter, 2046 `WALLVIEW-TRIES`, 2047 reboot test marker; 2048–8191 logs |
-| `resource`, `kernel` | stock Rockchip-format resource and kernel; not used by the Android boot path |
+| `resource`, `kernel` | stock Rockchip-format resource and kernel; used only by the `bootrkp` fall-through |
 | `boot` (32 MiB) | stock Android boot image: kernel 19.7 MB (uncompressed arm64 `Image`), ramdisk 1.4 MB, RSCE 1.0 MiB with `rk-kernel.dtb`, `logo.bmp`, `logo1–3.bmp` and battery images |
-| `recovery` (64 MiB) | loader `402160a`: kernel 30.3 MB, ramdisk 9.5 MB, RSCE 80 KiB with `rk-kernel.dtb` only (byte-identical, SHA-256, to the stock one in `boot`) |
+| `recovery` (64 MiB) | loader `402160a` (39,837,696 bytes): kernel 30.3 MB, ramdisk 9.5 MB, RSCE 80 KiB with only `rk-kernel.dtb` at sector 13. The DTB is byte-identical (SHA-256, 74,770 bytes) to the stock one in `boot` |
 | `smatek` (16 MiB) | empty on both units |
 
-The [OTA design](ota.md#boot-chain) freezes this loader: it never writes `recovery`, `uboot`, `trust` or the partition table, and keeps `boot`, `kernel` and `resource` untouched.
+The [OTA design](ota.md#boot-chain) freezes this loader. It never writes `recovery`, `uboot`, `trust` or the partition table, and it keeps `boot`, `kernel` and `resource` untouched.
 
 ## 2. What the vendor U-Boot decides
 
-From the disassembly of `android_bootloader_boot_flow` (0x21d81c), `rockchip_get_boot_mode` (0x220580) and the vendor part of `board_late_init` (around 0x202338):
+### 2.1 Boot target
 
-**Which partition.** The first matching rule wins:
-1. Environment `reboot_mode` = `recovery` (set only by the repair counter below) → `recovery`.
-2. BCB command `boot-recovery` at `misc` offset 16 KiB (both functions read there; the copy at offset 0 is read only by our `init`) → `recovery`. The boot mode register is neither read nor cleared.
-3. Otherwise the boot mode register `0xff010200` is read and **overwritten with `BOOT_NORMAL` (`0x5242C300`)**:
-   - `0x5242C303` → `recovery`;
-   - `…C301` → Loader mode, `…C309` → fastboot, `…C30C` → UMS, `…C30B` → charging (all of them need USB on the wall);
-   - anything else, including 0 after a power-up → `boot`.
+In `android_bootloader_boot_flow` (0x21d81c) the first matching rule wins:
 
-`bootonce-bootloader` in the BCB means fastboot and must never be used.
+1. The string `reboot-bootloader` at RAM `0x800800` → fastboot.
+2. BCB command `bootonce-bootloader` → fastboot. Never use it.
+3. BCB command `boot-recovery` → `recovery`. Both readers use the BCB at `misc` offset 16 KiB; the copy at offset 0 is read only by our `init`.
+4. `rockchip_get_boot_mode` (0x220580), which checks in this order:
+   1. environment `reboot_mode` = `recovery` → `recovery`;
+   2. the cached result;
+   3. the BCB again;
+   4. the boot mode register `0xff010200`. It is read and **overwritten with `BOOT_NORMAL` (`0x5242C300`)**:
+      - `…C303` → `recovery`;
+      - `…C301` → Loader mode, `…C309` → fastboot, `…C30B` → charging, `…C30C` → UMS;
+      - anything else, including 0 after a power-up → `boot`.
 
-Rule 3 is the one-shot that the reboot-mode test of 2026-11-25 used: register `0x5242C303` plus a reset that keeps the PMU GRF selected `recovery` once (see the [test log](test-log.md)). Our kernels restart through the RK809, which clears the register.
+   If the BCB selects `recovery`, the register is neither read nor cleared. The environment value `reboot_mode=recovery` is set by the repair counter (2.3), by the BOOT key without a USB host, and by mode `recovery` itself. The cached result cannot defeat it, because the environment check comes first.
 
-**What the mode changes.** In `android_bootloader_boot_flow` the mode only picks the partition name, also for the RSCE that supplies the DTB. The command line additions are the same in both modes: `androidboot.serialno`, `androidboot.oem_unlocked`, the slot suffix (empty) and, in `rockchip_get_boot_mode`, `smatekroserialno` from the `keypart`/`STSN` partitions. The binary contains no `skip_initramfs` and no AVB verification (no `vbmeta` or libavb strings). Two other differences:
-- The charge logic runs only in the modes "charging" and "none" (register 0 after a power-up). The vendor DTB has `rockchip,uboot-charge-on = <0>`, the same as stock, which goes through this path after every power cut.
-- In rule 3 the vendor U-Boot itself boots `boot`, which is what stock Android does on every start.
+A register value of `0x5242C303` plus a reset that keeps the PMU GRF selected `recovery` once with an empty BCB on 2026-11-25 ([test log](test-log.md)). Our kernels restart through the RK809, which clears the register.
 
-**The repair counter** is vendor storage item 15. It is checked on every start, in every mode, before the partition is chosen:
-- **Low 16 bits = 5:** append `smatekrepair=1` to the command line, set `reboot_mode=recovery` (rule 1, which overrides the BCB and the register), add 1 to bits 16–23, write.
-- **Otherwise, bit 31 clear:** value + 1 with bit 31 set, write.
-- **Otherwise:** nothing, no write.
+### 2.2 The DTB and the RSCE are fixed early
 
-So "armed" (value 4) gives exactly one normal start (the value becomes `0x80000005`), and every following start is forced into `recovery` until someone writes the item again. Panel 2 holds `0x80000001` (version 44), so under WallView the counter never changes. The earlier statement that vendor storage changes on every boot was wrong. Android presumably clears bit 31 after a good boot, and the forced start after five failed ones is Smatek's repair mode.
+`board_init` (0x202808) → `init_kernel_dtb` → `init_resource_list` (0x2030dc) runs long before `board_late_init`. It chooses `boot` or `recovery` from the BCB and the register only; the repair counter has not run yet.
 
-Vendor storage itself (init at 0x202b4c): of the four copies, the one with tag `RKVD` and the highest version whose trailer repeats that version is used. A write goes to the next copy. If no copy is valid, the item read fails and the counter is skipped.
+The vendor U-Boot reads the RSCE file list of that image once, loads `rk-kernel.dtb` from it as its own device tree and binds its drivers from it. This is why it hung on panel 1's mainline DTB ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md)).
 
-**The DTB** comes from the RSCE of the image being booted, and the vendor U-Boot binds its own drivers from it. It hangs on a mainline DTB (panel 1, [incident 2026-11-11](incident-2026-11-11-recovery-boot.md)). Every image the vendor U-Boot boots must carry the vendor DTB.
+When it finally boots, it takes the kernel's FDT from the booted image's second stage at the `rk-kernel.dtb` offset of that cached list (0x21cfe8, 0x203450). Consequences:
+- **A normal start** with the BCB cleared parses the header and RSCE of `boot`.
+- **A start forced by the repair counter** runs the vendor U-Boot on `boot`'s DTB, then passes `recovery`'s FDT at `boot`'s offset. Both RSCEs must keep `rk-kernel.dtb` at sector 13 with the same size.
+- **A start selected by the register** parses only `recovery`.
+- **A valid `ANDROID!` header with a bad RSCE magic** leaves the list empty, and the FDT lookup then dereferences NULL. A bad DTB in `boot` hangs the vendor U-Boot.
 
-**Size:** `boot` is 32 MiB, and the installed loader image (39.8 MB) does not fit.
+### 2.3 The repair counter
+
+The repair counter is vendor storage item 15, checked in `board_late_init` (around 0x202338) on every start:
+
+| Value | Action |
+|---|---|
+| low 16 bits = 5 | append `smatekrepair=1` to the command line, set `reboot_mode=recovery`, add 1 to bits 16–23 (carrying into bit 24 after 256 forced starts), write |
+| otherwise, bit 31 clear | value + 1 with bit 31 set, write |
+| otherwise | nothing, no write |
+
+The return value of the write is ignored.
+
+"Armed" (value 4) therefore gives exactly one normal start, after which the value is `0x80000005`. Every following start is forced into `recovery` until someone writes the item again. The partition chosen does not matter to the count: bits 16–23 increment whenever the forced branch runs.
+
+Panel 2 holds `0x80000001` (in the copy with version 44), so under WallView the counter never changes. Android presumably clears bit 31 after a good boot, and the forced start after five failed ones is Smatek's repair mode.
+
+### 2.4 Vendor storage
+
+The reader (0x202b4c) uses the copy whose u32 tag is `0x524B5644` (on disk `DVKR`), whose header version equals the trailer at offset `0xFFFC`, and whose version is the strict maximum. There is no CRC or hash.
+
+The writer (0x202e14) writes to the copy named by the header's `next_index` (offset 8), with version + 1 in both places and `next_index` + 1 modulo 4. With no valid copy, the read of item 15 fails (−22) and the counter logic is skipped.
+
+### 2.5 How it starts a kernel
+
+The Android path uses `bootm`, not `booti`. There is no `Image` magic, text offset or size check, and no relocation.
+
+With the header `kernel_addr` `0x10008000` (stock and loader), the kernel runs in place at `0x02080000` at EL2, with the MMU off and `x0` = the FDT. `second_size` must be non-zero with a valid FDT, or `bootm` fails.
+
+### 2.6 Other behaviour
+
+- **What the mode changes.** The mode does not otherwise change the command line: `androidboot.serialno`, `androidboot.oem_unlocked`, an empty slot suffix and `smatekroserialno` are added in both modes.
+- **Charge logic.** It runs only in the modes "charging" and "none". With `rockchip,uboot-charge-on = <0>` it exits; `android-charge-on` may append `androidboot.mode=charger`, which is harmless.
+- **What is absent.** No `skip_initramfs`, no AVB verification.
+- **Fall-through.** If `boot_android` fails, `bootcmd` runs `bootrkp` (stock `KRNL` kernel from `kernel`), then `distro_bootcmd`. The result is undefined.
+- **`misc` sector 8064** is read on every start and parsed if it begins with `CA\0`. It lies inside WallView log slot 3, whose text never starts that way.
+- **Size.** `boot` is 32 MiB; the installed loader image does not fit.
 
 ## 3. What can be replaced without USB
 
 | Part | Started by | Safe without USB | Why |
 |---|---|---|---|
-| TPL/SPL (ID block) | BootROM, every start | no | nothing before it chooses or watches; it cannot be tried without MaskROM; the fallback to ID block copy 2 (unverified) covers only an invalid header, not a hang |
-| U-Boot in `uboot`, BL31 in `trust` | miniloader, every start | no | the same; nothing before them reads a key or a counter that could pick another image |
-| mainline U-Boot proper, `kexec`ed by our loader or from WallView | Linux | yes | a test harness; adds a stage |
-| mainline U-Boot proper in `boot` (S3) | vendor U-Boot | yes | the repair counter sends the start after a failed one to the frozen loader |
-| a faster loader | vendor U-Boot | in the S3 layout | `recovery` is frozen; a new loader would go into `boot` the same way |
+| TPL/SPL (ID block) | BootROM, every start | no | nothing before it chooses or watches; cannot be tried without MaskROM; the fallback to ID block copy 2 (unverified) covers only an invalid header, not a hang |
+| U-Boot in `uboot`, BL31 in `trust` | miniloader, every start | no | the same; nothing before them reads a key or a counter |
+| mainline U-Boot proper `kexec`ed from Linux | Linux | yes | a test harness; adds a stage |
+| a new image in `boot` (S3) | vendor U-Boot | yes, with the conditions of section 4 | register and counter nets end in the frozen loader |
 
-## 4. S3: mainline U-Boot proper after the vendor U-Boot
+Considered and rejected for `uboot`: a shim that starts the watchdog and falls back to an embedded vendor U-Boot through a PMU GRF marker. Its miniloader/BL31 entry cannot be rehearsed, and the miniloader's copy fallback is unverified. eMMC boot partitions were not examined, since the BootROM is not known to read them.
 
-**Layout:**
-- BCB cleared (both copies);
-- `boot` = Android boot image v0 (page size 2048) holding `u-boot.bin` as kernel, a small dummy ramdisk, and the loader's RSCE (vendor DTB) as second stage;
-- `recovery` = the frozen loader, unchanged;
-- repair counter = 4 (armed) while the system is healthy.
+## 4. S3: a new image in `boot`
 
-**A normal start:** the vendor U-Boot moves the counter to `0x80000005`, finds no BCB, finds a power-up 0 or `BOOT_NORMAL` in the register, and boots `boot` with the vendor DTB → mainline U-Boot proper → the boot copy in `cache` with our DTB → WallView. Once WallView is healthy, Linux sets `WALLVIEW-TRIES` to 0 and re-arms the counter to 4.
+### Layout and invariants
 
-**After a failed start:** the counter still reads 5 → `recovery` → the frozen loader, which counts, picks the boot copy or golden, and runs the existing rollback logic. Mainline U-Boot only ever handles the healthy case.
+- **BCB** cleared (both copies).
+- **`recovery`:** the frozen loader, unchanged.
+- **`boot`:** an Android boot image v0 (page size 2048, `kernel_addr` `0x10008000`) holding the new image as kernel, a small dummy ramdisk, and as second stage a byte copy of the loader's RSCE (vendor DTB at sector 13).
+- **`boot` is written only while the BCB is set**, so that the vendor U-Boot does not read it during the write. It is checked offline before the BCB is cleared: read it back and replay the vendor parse (header, page size, `second_size`, RSCE magic, `rk-kernel.dtb` entry at sector 13, DTB bytes equal to `recovery`'s).
+- **Repair counter:** 4 (armed) while the system is healthy.
+
+### The two nets
+
+- **Register net.** The new image's first code writes `0x5242C303` into `0xff010200`, then starts `dw_wdt` (longest timeout, never fed). Any later watchdog or warm reset brings the vendor U-Boot back with that value. It then picks `recovery` already in `board_init` and does not touch `boot`. This net does not depend on vendor storage. It does depend on the PMU GRF surviving a watchdog reset (step N0.3). A power cut or an RK809 restart clears it.
+- **Counter net.** The vendor U-Boot moves the armed counter to `0x80000005` at the start. Linux re-arms it only after a healthy boot, so every start after a failed one, including one after a power cut, is forced into `recovery` (with `boot`'s RSCE in `board_init`, see 2.2).
+
+### Normal start
+
+The vendor U-Boot moves the counter to `0x80000005`, finds no BCB and a power-up 0 (or `BOOT_NORMAL`) in the register, and boots `boot`. Then:
+1. The new image sets the register and starts the watchdog.
+2. It boots the boot copy in `cache` with our DTB.
+3. Once WallView is healthy, Linux writes `WALLVIEW-TRIES` = 0 and then re-arms the counter.
+
+Every unhealthy state goes through the frozen loader at the next start. The loader counts and runs the existing rollback to golden.
+
+### Failure table
 
 | Failure | Result | Way back |
 |---|---|---|
-| vendor U-Boot or mainline U-Boot hangs before the watchdog is started | nothing resets | breaker cut → forced `recovery` |
-| mainline U-Boot hangs or fails after starting the watchdog, or finds anything unexpected and resets | reset | automatic → forced `recovery` |
-| slot kernel or userspace fails | watchdog, guard or panic reset; a hang before the `dw_wdt` probe needs the breaker, as today | → forced `recovery` → loader counts |
-| Linux cannot re-arm the counter (write or read-back fails) | it writes the BCB `boot-recovery` | today's layout |
-| power lost while the vendor U-Boot writes the counter | the previous copy (armed, 4) wins | the same start repeats |
-| all four vendor storage copies invalid **and** mainline U-Boot hangs before the watchdog | no forced `recovery`, `boot` on every start | none without USB (residual) |
+| the vendor U-Boot hangs on `boot`'s header or RSCE | repeats after every power cut | none (residual); prevented by the invariant above |
+| the new image hangs before its first code | nothing resets | breaker → counter → `recovery` |
+| the new image fails after its first code, or resets on purpose | watchdog or warm reset | automatic → register → `recovery` |
+| the slot kernel hangs before the `dw_wdt` probe | the watchdog started by the new image resets | automatic → register |
+| the slot fails later | watchdog reset → register; guard reboot or `panic=5` (RK809 restart) → counter | automatic |
+| power cut | register lost | counter, if not re-armed since this start |
+| the vendor U-Boot's counter write fails on an armed start | the value stays 4 | register covers failures after the first code; an early hang plus a failed write needs the breaker every time (residual) |
+| all vendor storage copies invalid | counter skipped | register net; Linux sets the BCB again when fewer than three copies are valid |
+| the slot works through the loader but fails through the new image | starts alternate | the new image marks its path on the command line; after N such strikes Linux stops arming |
+| `boot_android` fails (invalid `boot`) | `bootrkp` and `distro_bootcmd`, undefined | prevented by the invariant (residual) |
 
-**What mainline U-Boot proper must do:**
-- **Build.**
-  - `POSITION_INDEPENDENT`, `LINUX_KERNEL_IMAGE_HEADER` (a hidden symbol: a local `select`, for U-Boot proper only).
-  - No `MMC_WRITE`, `ENV_IS_NOWHERE`, no watchdog driver, `ROCKCHIP_BOOT_MODE_REG` 0 (no download-key check), no fastboot or rockusb.
-  - Our DT with a `-u-boot.dtsi`.
-  - `ARCH_FIXUP_FDT_MEMORY` off, so that the kernel gets our `/memory` with the OP-TEE hole at `0x08400000`, and U-Boot's relocation and malloc stay clear of that hole and of the vendor BL31.
+### Payload U: mainline U-Boot proper
 
-  Tried in the VM on 2026-12-02 with `evb-px30` and v2026.10: `make u-boot.bin` gives 659 KB with a valid arm64 `Image` header. TPL and SPL do not link with the header selected (it is a plain `#if defined` in `start.S`). S3 does not need them.
-- **First code.** Before anything else, start `dw_wdt` (clock gate open, longest timeout, about 21 s) and never feed it. The slot kernel adopts the running watchdog.
-- **Boot the healthy case only.**
-  - Read `WALLVIEW-TRIES` (never write it); anything but 0 → `reset`.
-  - Load the boot copy at `cache` offset 0: kernel, ramdisk, command line (header bytes 64–575 plus ` wallview.slot=primary`, as the loader does), and our DTB. The DTB has to sit where U-Boot can read it: header `second` or a boot image v2 `dtb` section. The frozen loader ignores both; the format is decided with the OTA thread.
-  - Make sure `vdd_log` (RK809 DCDC1) is at least 1.1 V before `booti`, because patch `0005` raises DRAM to 666 MHz in a `subsys_initcall` before the RK809 driver probes. If U-Boot cannot set or confirm the voltage, it resets. It passes the value it found on the command line so that the first runs show what the vendor U-Boot leaves.
-- **Entry.** The vendor U-Boot jumps to the `Image` at EL2 with the MMU off and `x0` = the vendor DTB. U-Boot ignores that DTB.
+**Build:**
+- `TEXT_BASE` `0x02080000` plus `POSITION_INDEPENDENT`. `LINUX_KERNEL_IMAGE_HEADER` is only for the `kexec` trial.
+- No `MMC_WRITE`, `ENV_IS_NOWHERE`, no watchdog driver.
+- `ROCKCHIP_BOOT_MODE_REG` 0, so no download-key check.
+- No fastboot or rockusb.
+- Our DT with a `-u-boot.dtsi`.
+- `ARCH_FIXUP_FDT_MEMORY` off, so the kernel keeps our `/memory` with the OP-TEE hole. Relocation and malloc stay clear of OP-TEE and the vendor BL31.
 
-**Linux side:**
-- The repair counter is re-armed only by the tool that sets `WALLVIEW-TRIES` to 0 and at the same moment (the OTA state tool), so that a slot that never becomes healthy is never booted again through mainline U-Boot.
-- The tool writes one vendor storage copy (the next one, version + 1, every other item byte for byte), reads it back, and refuses unless at least two other copies are valid.
+Built in the VM on 2026-12-01 (`evb-px30`, v2026.10, `make u-boot.bin`): 659 KB with an arm64 `Image` header. TPL and SPL do not link with the header selected, because `start.S` uses a plain `#if defined`; S3 does not need them.
+
+**First code:**
+- set the register;
+- start the watchdog;
+- set the TSADC bit in `CRU_GLB_RST_CON`.
+
+The watchdog's real timeout under the vendor clock tree is measured, because the 21 s figure assumes Linux's pclk.
+
+**Boot only the healthy case:**
+- Read `WALLVIEW-TRIES` (never write it); anything but 0 → `reset`.
+- Load the boot copy at `cache` offset 0: kernel, ramdisk, command line (header bytes 64–575 plus ` wallview.slot=primary wallview.boot=uboot` and the `vdd_log` it found), and our DTB. The DTB comes from the header `second` field or a boot image v2 `dtb` section. The frozen loader ignores both; the choice is the OTA thread's.
+- `vdd_log` (RK809 DCDC1) must be at least 1.1 V before `bootm`. Patch `0005` raises DRAM to 666 MHz in a `subsys_initcall`, before the RK809 driver probes. The vendor DT asks for at least 1.1 V, but whether the vendor U-Boot applies that is unknown. If U-Boot cannot set or confirm the value, it resets.
+- The vendor BL31 stays, so patch `0005` works as today.
+
+### Payload L: a faster loader
+
+- The installed loader's `init` and loader stage, with a kernel trimmed to what that stage needs.
+- Its first code (in `init`, through `devmem`) sets the register and starts the watchdog.
+- It keeps `kexec` and runs on the vendor DT, as today.
+- It needs no `vdd_log`, `/memory` or image format work. It probably captures most of payload U's gain, but does not bring U-Boot's features.
+
+### Linux side
+
+- **Order of writes.** Only the OTA state tool re-arms the counter, right after it has written `WALLVIEW-TRIES` = 0. The tries are written first: the reverse order plus a crash would burn a try.
+- **Strike count.** It counts "armed, but started through the loader" per slot and stops arming after N.
+- **The vendor storage writer:**
+  - clones the newest valid copy and patches only item 15's value, the version, the trailer and `next_index`;
+  - writes to the copy named by `next_index`;
+  - compares the result byte for byte with the source before and after the write;
+  - has the LBA window 7168–7679 hard-coded, writes with `O_DIRECT|O_DSYNC`, and has a dry run;
+  - CI replays the vendor parser on the four backup copies.
+
+  A malformed copy that passes the tag and version check would be parsed by the vendor U-Boot on every start.
+- **Health check.** On every healthy boot Linux validates all four copies.
 
 ## 5. Plan
 
-Every step that changes the panel runs under the panel lock with `Start`/`Done` in issue #7. Every N1 step needs Jakub's explicit yes and an independent review before it runs. While the BCB is set, the repair counter and `boot` have no effect on which partition boots (rule 2 wins).
+Every step that changes the panel runs under the panel lock with `Start`/`Done` in issue #7.
+
+N0 needs no one. Its way back is automatic, and it writes nothing beyond what every boot writes (the loader's tries and log in `misc`). Every N1 step needs Jakub's explicit yes and an independent review first.
 
 | Step | What | Writes | Risk | Way back |
 |---|---|---|---|---|
-| N0.1 | Build mainline U-Boot proper (section 4) and the slim loader: the installed loader's kernel, RSCE and `init`, with the initramfs reduced to the files the loader stage uses, taken from the installed image; at most 32 MiB in total (3 MiB left for the ramdisk) | VM only | none | — |
-| N0.2 | Measure the loader stage: slots keep the loader's own log (`misc` log slot 1, with its `uptime`) before they overwrite it, and log the arm64 system counter at `init` start | slot image change through the OTA release path | none | — |
-| N0.3 | `kexec` mainline U-Boot proper from WallView, with the watchdog running: it boots the boot copy. Check `vdd_log`, `/memory`, command line and timing. Linux gates clocks and power domains before `kexec`, so a failure here may be an artefact | nothing | low | automatic: watchdog → loader |
-| N0.4 | `kexec` the slim loader with a watchdog-enabled copy of the vendor DTB (the [test log](test-log.md) method of 2026-11-26): it must start the boot copy | nothing | low | automatic |
-| N1.1 | Repair counter in today's layout: item 15 = 4 → reboot → expect `0x80000005` → reboot → expect `0x80010005` (the forced branch ran; the BCB selected `recovery` anyway) → item 15 = `0x80000001` | vendor storage | none for the boot (BCB set); the write itself checked by read-back | write `0x80000001` |
-| N1.2 | Save the stock `boot` to the Mac, write the slim loader to `boot`, read it back | `boot` | none (BCB set) | write the stock image back |
-| N1.3 | Forced `recovery` with the BCB cleared: item 15 = 5, clear the BCB, reboot. Expected: `recovery` (bits 16–23 increment). If they did not, the slim loader booted from `boot`: the counter does not work as read, S3 stops, BCB back | vendor storage, BCB | dead panel only if the forced branch **and** the slim loader in normal mode both fail | BCB back, then item 15 = `0x80000001` |
-| N1.4 | Normal mode, armed: item 15 = 4, BCB cleared, reboot. Expected: the slim loader from `boot` starts the boot copy | vendor storage, BCB | breaker | forced `recovery` |
-| N1.5 | Write mainline U-Boot (the N0.3 binary) to `boot`, arm, clear the BCB, reboot; then a soak of many reboots | `boot`, vendor storage, BCB | automatic once the watchdog runs, breaker before | forced `recovery` |
-| N1.6 | S3 in daily use: slot images with the re-arm (OTA release) | slots | as section 4 | BCB `boot-recovery` = today's layout |
-
-N1.3 runs the forced branch with a known-good image behind it in `boot`. N1.4 runs the normal-mode path with our own kernel, with the forced branch already shown behind it. N1.5 changes only the image. Without the re-arm in the slots (before N1.6), every start after the first mainline one is forced into `recovery`, which is today's path.
+| N0.1 | A static program in `/tmp` reads the arm64 system counter and `/proc/uptime` in the running WallView. The difference is the time from counter start to the WallView kernel start (vendor stages, loader and `kexec`); the counter's start point is to be confirmed | none | none | — |
+| N0.2 | `kexec` the installed loader image, read from `recovery`, with a watchdog-enabled copy of its vendor DTB (the method of 2026-11-26, `/memory` from `tools/kexec-dtb.sh`). The counter before and after gives the loader stage alone | tries, log slot 1 | low | automatic: watchdog |
+| N0.3 | Does a watchdog reset keep the PMU GRF? Register = `0x5242C300` (the value the vendor U-Boot writes itself; not read while the BCB is set), SIGKILL the watchdog feeder (never SIGTERM), read the register after the reset (0 = cleared) | none | low | automatic |
+| — | **Decision by Jakub**, with the numbers from N0.1–N0.3 | | | |
+| N0.4 | Build the payload and the slim loader. The slim loader is the installed loader's kernel, RSCE and `init`, with only the files the loader stage uses; it must fit in 32 MiB, which leaves 3 MiB for the ramdisk | VM | none | — |
+| N0.5 | `kexec` the payload from WallView with the watchdog running. U: it boots the boot copy; check `vdd_log`, `/memory`, the command line, the time. Linux gates clocks and power domains first, so a failure may be an artefact, and the cold state after the vendor U-Boot is not covered | as N0.2 | low | automatic |
+| N0.6 | `kexec` the slim loader as in N0.2 | as N0.2 | low | automatic |
+| N0.7 | Slots keep the loader's own log (`misc` log slot 1, with its command line) before overwriting it, so it shows which loader ran | slot release | none | — |
+| N1.1 | Repair counter in today's layout (BCB set): item 15 = 4 → reboot → expect `0x80000005` → reboot → expect `0x80010005` → set `0x80000001` | vendor storage | low: the vendor U-Boot parses vendor storage on every start; byte-compared clone | write `0x80000001` |
+| N1.2 | Save the stock `boot` to the Mac, write the slim loader to `boot` with its header command line marked, run the offline check | `boot` | none for booting (BCB set) | write the stock image back |
+| N1.3 | Forced start with the BCB cleared: item 15 = `0x80000005`, clear the BCB, reboot. Expected: the frozen loader (its log: `recovery`'s command line plus `smatekrepair=1`). If the slim loader ran instead, the counter does not force: stop and set the BCB | vendor storage, BCB | dead panel only if the forced branch and the slim loader in normal mode both fail | BCB back, then `0x80000001` |
+| N1.4 | Armed normal start: item 15 = 4, BCB cleared, reboot. Expected: the slim loader from `boot` (its log shows the marker) | vendor storage, BCB | breaker | counter → `recovery` |
+| N1.5 | With the BCB set, write the payload to `boot` and run the offline check. Then arm, clear the BCB and reboot; then soak, including a deliberate watchdog reset (register net) | `boot`, vendor storage, BCB | automatic after the first code, breaker before | register or counter → `recovery` |
+| N1.6 | S3 in daily use: slot images with the re-arm and the strike count (OTA release) | slots | section 4 | BCB `boot-recovery` = today's layout |
 
 ## 6. Relation to the OTA design
 
-S3 keeps everything that [ota.md](ota.md) freezes: the loader in `recovery`, its interface, the partition table, `uboot`, `trust`, and `misc` beyond the BCB. It changes four things that need agreement with the OTA thread:
-1. **DTB in the image.** Slot boot images carry the DTB also outside the ramdisk (header `second` or v2 `dtb`), built by the image builder.
-2. **Re-arming the counter.** The state tool that resets `WALLVIEW-TRIES` also re-arms the repair counter. Vendor storage becomes a second write target with its own format and checks.
-3. **Breaker procedure.** It needs one more power cut, because the start after the first cut is forced into the loader, which then counts as before. The table in [ota.md](ota.md#breaker-procedure) changes.
-4. **`boot` and the BCB.** They get written, and the meaning of a cleared BCB changes: today it means "Android", in S3 it is the normal state. `wallview-boot android` and the loader's Android fallback no longer lead to Android; after M2 they would not anyway. The M0 backup should include `boot`.
+S3 keeps what [ota.md](ota.md) freezes: the loader in `recovery` and its interface, the partition table, `uboot` and `trust`. It changes these things, all to be agreed with the OTA thread:
 
-S3 comes after M6, when the A/B system and the new golden have proven themselves on the loader path.
+1. **Writes outside the OTA design.** S3 writes `boot` and the BCB, and writes vendor storage on every boot. That last one is raw whole-disk access 1.3 MiB above the last ID block copy, outside the OTA tooling's `PARTNAME` guard. It is bootloader-area access and needs Jakub's yes for S3 as a whole.
+2. **A trial takes three starts:** the new image, then the loader twice, so about 33 min instead of 22 for a slot that never becomes healthy.
+3. **The breaker procedure takes three cuts**, with golden on the fourth start. M1's timing has to be measured again.
+4. **The release gate and the CI loader interface test need a twin for the new path.** Issue #31 showed that the two paths behave differently.
+5. **The DTB has to sit outside the ramdisk too** (payload U only).
+6. **Who arms:**
+   - whether `set-primary` arms is open;
+   - golden (M6) and slots from before S3 never arm, which is safe;
+   - with the BCB cleared, `wallview-boot android` and the loader's Android fallback no longer lead to Android, which after M2 they would not anyway;
+   - the M0 backup should include `boot`.
+7. **Sequencing:** S3 comes after M6, and after at least one real update and one real rollback.
 
-For new panels the installer could set up S3 directly: they still have USB at install time.
+New panels could get S3 from the installer, because they still have USB at install time.
 
 ## 7. Boot logo
 
-In S3 the logo costs no U-Boot code. The vendor U-Boot presumably draws `logo.bmp` from the RSCE of the image it boots, as for stock Android. Our loader's RSCE has no logo. A WallView `logo.bmp` (8-bit, 480 × 480, like the stock one) in the RSCE of the `boot` image would show about a second after power-up. This is untested; the kernel's splash takes over later, possibly with a blink when the kernel resets the panel. A logo from mainline U-Boot itself would need a PX30 VOP, PX30 DSI glue and an ST7701 driver (one to two weeks, impractical without a console).
+The vendor U-Boot presumably draws `logo.bmp` from the RSCE of the image it boots, as it does for stock Android. Our loader's RSCE has none.
 
-## 8. Effort and gain
+A WallView logo in the RSCE of the `boot` image would break the invariant of section 4: the RSCE would no longer be a byte copy of `recovery`'s. It would need the DTB entry kept at sector 13 with the same size, and its own review. It is untested.
+
+A logo from mainline U-Boot itself would need a PX30 VOP, PX30 DSI glue and an ST7701 driver: one to two weeks, impractical without a console.
+
+## 8. Effort, gain, honest balance
 
 | Work | Estimate |
 |---|---|
-| Measurement N0.2 | half a day plus a slot release |
-| Board port of U-Boot proper: DT, early watchdog, boot of the boot copy, `vdd_log`, wrapper image | 4–6 days |
-| Slim loader | 1–2 days |
-| Counter tool and re-arm (with the OTA thread) | 2–3 days |
-| Trials N0.3–N1.5 with reviews | about a week |
+| N0.1–N0.3 | about an hour of panel time, no one needed |
+| Payload U: board port (DT, first code, boot of the boot copy, `vdd_log`, wrapper image) | 4–6 days |
+| Payload L | 2–3 days |
+| Slim loader, counter tool, re-arm and strikes (with the OTA thread), CI twin | about a week |
+| Trials N0.4–N1.5 with reviews | about a week |
 
 **Gain:**
-- Healthy boots skip a full kernel boot on the vendor DT, `kexec` and the unpacking of the slot. N0.2 says how much that is.
-- The issue #31 class (our kernel on the vendor DT) remains only on the fallback path.
-- U-Boot can verify signed FIT images later.
-- Optionally a boot logo.
+- Healthy boots skip the loader stage (size known after N0.1–N0.2).
+- With payload U, our kernel no longer runs on the vendor DT except after a failure.
+- With payload U, FIT checks guard against corrupt images. There is no root of trust behind them, because the vendor chain verifies nothing.
 
-**Costs:** three writes outside the OTA design, the counter as a new mechanism, a U-Boot to maintain.
+**Costs:**
+- A write next to the ID block area on every boot, forever.
+- Two boot paths to test.
+- Longer trials and breaker procedure.
+- New state in OTA.
+- About three weeks of work.
 
 **What stays closed:** the 2018 DDR blob, miniloader and BL31, and the vendor U-Boot.
+
+A panel on the wall reboots for updates and power cuts, not daily. The gain therefore has to be large to pay for this.
 
 ## 9. With a desk unit and USB: the full chain
 
 The full chain (TPL → SPL → BL31 → U-Boot) is safe only where MaskROM over USB is at hand. Panel 1 cannot be that unit:
-- its vendor U-Boot hangs on the mainline DTB in its `recovery`, in or after `board_init`, before the BOOT key check and probably before the repair counter in `board_late_init`;
-- no eMMC line is reachable outside the shields;
-- the shield cannot be removed by the owner ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md)).
+- Its vendor U-Boot hangs on the mainline DTB in its `recovery`, in or after `board_init`. That is before the BOOT key check and before the repair counter (2.2).
+- No eMMC line is reachable outside the shields, and the owner cannot remove the shield ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md)).
+- A UART would show where the hang happens, but it helps only if U-Boot reaches its autoboot prompt first.
 
-A UART would show where the hang happens, but it helps only if U-Boot reaches its autoboot prompt first. A second NSPanel Pro 86 on the desk would be the test unit. Even then, writing the result onto the wall panel stays a write to the first stage without a way back.
+A second NSPanel Pro 86 on the desk would be the test unit. Even then, writing the result onto the wall panel stays a first-stage write without a way back.
 
-What the earlier analysis found for that case, in short:
-- **Upstream.**
-  - U-Boot v2026.10 has the PX30: TPL with open DRAM init (333 MHz, one DRAM type per build), SPL, binman, rockusb, fastboot, UMS, bootcount, Android A/B, FIT signatures, RK8xx, SARADC.
-  - It has no PX30 VOP or DSI glue, and the inno USB2 PHY driver has no PX30 entry (our DT carries the RK3328 fallback).
-  - TF-A v2.15 has PSCI and sets `CRU_GLB_RST_CON`, but has no DRAM frequency calls.
-  - rkbin has only `px30_ddr_333MHz_v2.12.bin`, whose frequency cannot be changed, and `px30_bl31_v1.37.elf`, which has DRAM frequency handlers whose compatibility with patch `0005` is unknown.
-- **DRAM at 666 MHz** then needs rkbin's BL31 (or the open TPL trained at 666 MHz, research); upstream TF-A means 333 MHz and half the bandwidth.
-- **MaskROM by software.**
-  - The vendor DDR blob and the rkbin DDR blob return to the BootROM in download mode when the register holds `0xEF08A53C` and the boot source is not USB. The mainline TPL does too, but without the USB exemption.
-  - The vendor U-Boot writes that value on `rkdeveloptool rd 3` in Loader mode.
-  - On a desk unit this allows a RAM boot of the whole chain (`rockchip-ramboot.config`, `rkdeveloptool db`) before anything is written.
-- **Design rules for an own first stage:**
-  - The escape (register and BOOT key, skipped over USB) runs before anything else.
-  - Failures end in download mode instead of `hang()`.
-  - Only `idbloader.img` is written, never `u-boot-rockchip.bin`, which would overwrite ID block copies 2–5 and vendor storage.
-  - The header sector is written last.
-  - The binaries written are exactly the ones booted from RAM.
+For that case, in short:
+- **U-Boot v2026.10** has the PX30: TPL with open DRAM init (333 MHz, one DRAM type per build), SPL, binman, rockusb, fastboot, UMS, bootcount, Android A/B, FIT signatures, RK8xx and SARADC. It has no PX30 VOP or DSI glue, and the inno USB2 PHY driver has no PX30 entry (our DT carries the RK3328 fallback).
+- **TF-A v2.15** has PSCI and sets `CRU_GLB_RST_CON`, but has no DRAM frequency calls. 666 MHz therefore needs rkbin's `px30_bl31_v1.37.elf` (its compatibility with patch `0005` is unknown) or an open TPL trained at 666 MHz (research). rkbin's only DDR blob is `px30_ddr_333MHz_v2.12.bin`.
+- **MaskROM by software:** the vendor and rkbin DDR blobs return to the BootROM in download mode when the register holds `0xEF08A53C` and the boot source is not USB. The mainline TPL does too, without the USB exemption. The vendor U-Boot writes that value on `rkdeveloptool rd 3` in Loader mode. A desk unit can thus boot the whole chain from RAM (`rockchip-ramboot.config`, `rkdeveloptool db`) before anything is written.
+- **Rules for an own first stage:**
+  - the escape (register and BOOT key, skipped over USB) runs first;
+  - failures end in download mode instead of `hang()`;
+  - only `idbloader.img` is written, never `u-boot-rockchip.bin`, which overwrites ID block copies 2–5 and vendor storage;
+  - the header sector is written last;
+  - the binaries written are exactly those booted from RAM.
 
 ## Open questions
 
-- How long does the loader stage take (N0.2), and is S3 worth it?
-- Does the forced branch of the repair counter work with the BCB cleared as read from the disassembly (N1.1, N1.3)?
-- What `vdd_log` does the vendor U-Boot leave after a power-up (N1.5 passes it on the command line)?
-- Does the vendor U-Boot boot a 659 KB `Image` with text offset 0 from `boot` without complaint (N1.5; it boots the 30 MB loader `Image` the same way)?
-- Which DTB location and which counter re-arm rule does the OTA thread prefer?
+- How long is the loader stage (N0.1, N0.2), and when does the system counter start?
+- Does a watchdog reset keep the PMU GRF (N0.3)?
+- Does the forced branch work with the BCB cleared as read from the disassembly (N1.1, N1.3)?
+- What `vdd_log` and watchdog clock does the vendor U-Boot leave after a power-up (N1.5)?
+- Which payload, which DTB location, and which re-arm and strike rules does the OTA thread prefer?
