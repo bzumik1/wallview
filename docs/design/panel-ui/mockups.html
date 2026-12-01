@@ -444,7 +444,7 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col">
 		<div class="sh"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span class="nm">No Wi-Fi · HomeNet</span></div>
 		<div class="steps">
-			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-wifi"/></svg>NEW NETWORK</div><div class="t">Connect to “HomeNet-2”?</div><div class="b">Received over Bluetooth. If it does not work, the panel goes back to HomeNet.</div><div class="btns" style="margin-top:10px"><div class="btn primary" style="height:44px"><span>Cancel</span></div><div class="btn secondary" style="height:44px"><div class="fillbar"></div><span>Hold to connect</span></div></div></div>
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-wifi"/></svg>NEW NETWORK</div><div class="t">Connect to “HomeNet-2”?</div><div class="b">Received over Bluetooth. HomeNet is not in range; if this one does not work, send Wi-Fi again.</div><div class="btns" style="margin-top:10px"><div class="btn primary" style="height:44px"><span>Cancel</span></div><div class="btn secondary" style="height:44px"><div class="fillbar"></div><span>Hold to connect</span></div></div></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
@@ -566,7 +566,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
 	</div>
 </div>
-<figcaption><b>21a · Key reset.</b> After a Home Assistant restore or reinstall: raised only when that Home Assistant tries to add the panel again, never over display off, and not again in this boot after a Deny. The browser is paused while it shows. Without it, the way out is golden's rescue screen (the breaker procedure).</figcaption>
+<figcaption><b>21a · Key reset.</b> After a Home Assistant restore or reinstall: shown once on the next touch, and again when Home Assistant tries to add the panel by address. After Allow the panel says what to do in Home Assistant: reload the ESPHome entry and confirm "encryption removed". The browser is paused while it shows. Without it, the way out is golden's rescue screen (the breaker procedure).</figcaption>
 </figure>
 
 </div>
