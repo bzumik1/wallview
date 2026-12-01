@@ -260,7 +260,7 @@ One problem per PR. PR #51 is merged.
 ## Way back
 
 - Engine: "Kiosk browser" = WebKit (or `echo webkit > /data/wallview/browser` in development). WebKit stays in every image.
-- Panel state this work creates: the development override file (delete); the `userdata` relabel and the `userdata-formatted` flag (relabel back, delete the flag; `userdata` holds only disposable data); the token file in `/data/wallview` (delete, or "Sign in again"); counters, status and pidfiles in `/run` (gone at reboot).
+- Panel state this work creates: the development override file (delete); the `userdata` relabel and the `userdata-formatted` flag (relabel back, delete the flag; `userdata` holds only disposable data); the token file in `/data/wallview` (delete, or "Sign in again"); the start file `/data/wallview/browser-allowed` (delete: both engines wait until the agent writes it again at its next start; an older image ignores it); counters, status and pidfiles in `/run` (gone at reboot).
 - Code: revert the PRs. `system` is not written by this work.
 
 ## Risks
