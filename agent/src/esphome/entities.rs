@@ -8,6 +8,7 @@ use crate::api::{
     SelectCommandRequest, SelectStateResponse, SensorStateResponse, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode, TextSensorStateResponse,
     TextStateResponse,
 };
+use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
@@ -37,7 +38,7 @@ pub const AUTO_BRIGHTNESS: u32 = 19;
 pub const AUTO_BRIGHTNESS_MINIMUM: u32 = 20;
 pub const AUTO_BRIGHTNESS_MAXIMUM: u32 = 21;
 
-const NO_EFFECT: &str = "None";
+const MANUAL_EFFECT: &str = "Manual";
 const AUTO_EFFECT: &str = "Auto";
 pub const PRESENCE_SENSITIVITY: u32 = 22;
 pub const VOICE_ASSISTANT: u32 = 23;
@@ -49,6 +50,7 @@ pub const VOICE_STATUS: u32 = 28;
 pub const CPU_FREQUENCY: u32 = 29;
 pub const CPU_FREQUENCY_LIMIT: u32 = 30;
 pub const TEMPERATURE_SENSOR_FAULT: u32 = 31;
+pub const DISPLAY_BRIGHTNESS: u32 = 32;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -94,7 +96,7 @@ pub fn list() -> Vec<Encoded> {
             key: DISPLAY,
             name: "Display".into(),
             supported_color_modes: vec![ColorMode::Brightness as i32],
-            effects: vec![NO_EFFECT.into(), AUTO_EFFECT.into()],
+            effects: vec![MANUAL_EFFECT.into(), AUTO_EFFECT.into()],
             icon: "mdi:tablet-dashboard".into(),
             ..Default::default()
         },
@@ -162,10 +164,12 @@ pub fn list() -> Vec<Encoded> {
             key: AUTO_BRIGHTNESS,
             name: "Auto brightness".into(),
             icon: "mdi:brightness-auto".into(),
+            entity_category: EntityCategory::Config as i32,
             ..Default::default()
         },
     ));
     for (key, object_id, name, icon) in [
+        (DISPLAY_BRIGHTNESS, "display_brightness", "Display brightness", "mdi:brightness-6"),
         (AUTO_BRIGHTNESS_MINIMUM, "auto_brightness_minimum", "Auto brightness minimum", "mdi:brightness-4"),
         (AUTO_BRIGHTNESS_MAXIMUM, "auto_brightness_maximum", "Auto brightness maximum", "mdi:brightness-7"),
     ] {
@@ -385,7 +389,7 @@ pub fn display_state(device: &Device) -> Encoded {
             state: device.backlight_on(),
             brightness: device.brightness() as f32 / max,
             color_mode: ColorMode::Brightness as i32,
-            effect: if device.brightness_control.settings().auto { AUTO_EFFECT } else { NO_EFFECT }.into(),
+            effect: if device.brightness_control.settings().auto { AUTO_EFFECT } else { MANUAL_EFFECT }.into(),
             ..Default::default()
         },
     )
@@ -496,10 +500,19 @@ pub fn bluetooth_proxy_state(device: &Device) -> Encoded {
     )
 }
 
+fn display_brightness_state(device: &Device) -> Encoded {
+    let percent = percent_of_duty(device.brightness(), device.max_brightness());
+    encode(
+        message_type::NUMBER_STATE,
+        NumberStateResponse { key: DISPLAY_BRIGHTNESS, state: percent as f32, missing_state: false, ..Default::default() },
+    )
+}
+
 pub fn brightness_states(device: &Device) -> Vec<Encoded> {
     let settings = device.brightness_control.settings();
     let mut states = vec![
         display_state(device),
+        display_brightness_state(device),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTO_BRIGHTNESS, state: settings.auto, ..Default::default() }),
     ];
     for (key, value) in [(AUTO_BRIGHTNESS_MINIMUM, settings.minimum), (AUTO_BRIGHTNESS_MAXIMUM, settings.maximum)] {
@@ -597,6 +610,14 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
             let value = command.state.round().clamp(MINIMUM_SENSITIVITY as f32, MAXIMUM_SENSITIVITY as f32) as u32;
             device.presence.set_sensitivity(value);
             Some(presence_sensitivity_state(device))
+        }
+        DISPLAY_BRIGHTNESS => {
+            let percent = command.state.round().clamp(1.0, 100.0) as u32;
+            let max_brightness = device.max_brightness();
+            if percent != percent_of_duty(device.brightness(), max_brightness) {
+                device.set_brightness(duty_of_percent(percent, max_brightness));
+            }
+            Some(display_brightness_state(device))
         }
         AUTO_BRIGHTNESS_MINIMUM => {
             device.brightness_control.set_minimum(command.state.round().clamp(1.0, 100.0) as u32);

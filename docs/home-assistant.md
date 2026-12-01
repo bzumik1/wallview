@@ -20,8 +20,9 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 
 | Entity | Type | Source / action |
 |---|---|---|
-| Display | light (brightness) | `/sys/class/backlight/backlight`; setting a brightness turns Auto brightness off, effect `Auto` turns it on |
-| Auto brightness | switch | `/data/wallview/brightness`: off (default) or on, see [Display brightness](#display-brightness) |
+| Display | light (brightness) | `/sys/class/backlight/backlight`; setting a brightness or effect `Manual` turns Auto brightness off, effect `Auto` turns it on |
+| Display brightness | number, %, config | the Display light's brightness as a slider on the device page, 1–100 % of `max_brightness`; setting it turns Auto brightness off |
+| Auto brightness | switch, config | `/data/wallview/brightness`: off (default) or on, see [Display brightness](#display-brightness) |
 | Auto brightness minimum, maximum | numbers, %, config | the range Auto brightness stays in (default 5 % and 100 %) |
 | Presence | binary sensor (occupancy) | proximity sensor rises above its baseline (hand or person in front of the panel), see [Presence](#presence) |
 | Presence sensitivity | number, %, config | `/data/wallview/presence`: 1–100, default 50 |
@@ -52,9 +53,9 @@ Presence changes are sent immediately, sensors every 15 s, commands answer with 
 
 ## Display brightness
 
-Manual: the Display light's brightness is the backlight's `brightness` of `max_brightness`. Choosing a brightness in Home Assistant (or over MQTT) switches Auto brightness off, so the value stays where it was set. Turning the light on or off does not change the mode. Transitions (`transition:`) are not applied yet; the brightness changes at once.
+Manual: the Display light's brightness and the Display brightness number are the same value, the backlight's `brightness` of `max_brightness`; the number shows it in percent (1–100). Setting either in Home Assistant (or the light over MQTT) switches Auto brightness off, so the value stays where it was set; setting the number to the percent it already shows changes nothing. Turning the light on or off does not change the mode. Transitions (`transition:`) are not applied yet; the brightness changes at once. The device page shows a light only as an on/off toggle, with the brightness slider in the light's dialog, so the number puts the slider on the device page; on a dashboard, a tile card of the Display light with the brightness feature does the same.
 
-Auto: the Auto brightness switch, or the Display light's effect `Auto` (effect `None` is manual). The effect lets a scene keep the mode: a scene saved while auto was on restores auto and ignores its stored brightness, one saved in manual mode restores that brightness. Any other command with a brightness (an automation with `brightness_pct`, a light profile, Adaptive Lighting) switches auto off. With auto on, the agent reads the light sensor every 0.5 s and sets the backlight from it:
+Auto: the Auto brightness switch, or the Display light's effect `Auto` (effect `Manual` switches it off; `None`, its name before, still works). The effect lets a scene keep the mode: a scene saved while auto was on restores auto and ignores its stored brightness, one saved in manual mode restores that brightness. The switch, the number and the minimum and maximum are config entities, so a scene built from the panel's device holds only the Display light, and Home Assistant does not expose them to Assist by default (a switch exposed before the change stays exposed). Home Assistant takes the config category of the existing Auto brightness switch only when it adds the entity again, after a restart or a reload of the panel's ESPHome entry; until then it stays in Controls and device-wide switch commands still reach it. Do not add Display brightness to a scene by hand: restoring a scene saved with auto on would switch auto off whenever the number's command arrives after the light's. Any other command with a brightness (an automation with `brightness_pct`, a light profile, Adaptive Lighting) switches auto off. With auto on, the agent reads the light sensor every 0.5 s and sets the backlight from it:
 - the illuminance is mapped logarithmically from 1 lx (dark, the minimum) to 300 lx (bright, the maximum), and smoothed (exponential average, about 4 s);
 - the target moves only when it differs by more than 3 % of perceived brightness, so a passing shadow or a flickering lamp does not make the display pulse; a new minimum or maximum applies at once;
 - the backlight follows in small steps every 50 ms (the whole range in about 2.5 s) and never goes below a `brightness` of 1;
@@ -65,6 +66,8 @@ The steps look even to the eye on either kind of backlight: when the kernel repo
 The minimum and maximum are percent of `max_brightness`, as the Display light's brightness. Raising the minimum above the maximum raises the maximum with it, and the other way round. The settings are stored in `/data/wallview/brightness` (`auto=on|off`, `minimum=`, `maximum=`) and survive a reboot. The lux readings of the `stk3310` are uncalibrated (raw × 0.1, see `test-log.md` 2026-11-25); 1 lx and 300 lx are constants in `agent/src/brightness.rs`.
 
 Over MQTT only the manual brightness is available; the light's state follows the auto ramps.
+
+Tested 2026-12-01 on the development panel (agent from `/tmp`, `max_brightness` 1666) through Home Assistant service calls: Display brightness 50 % with auto on switched auto off and set `brightness` 833 (light effect `Manual`, brightness 128); writing the percent already shown kept auto on; effect `Auto` switched auto on and the number followed the ramp to 100 %; the old effect `None` switched to manual; `number.set_value` on the whole device left Display brightness alone. Not tested: a number write in the middle of an auto ramp.
 
 ## Presence
 
