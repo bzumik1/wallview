@@ -190,6 +190,8 @@ gh run download -R bzumik1/wallview <run-id> -n wallview-rootfs -D ~/WallView/ou
 limactl shell wallview -- env ROOTFS=/Users/jakub/WallView/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
 ```
 
+`build-slot.sh` refuses a slot whose root file system has no `/etc/wpa_supplicant.conf` or no `/root/.ssh/authorized_keys` (a development panel would come up without Wi-Fi and SSH, as on 2026-11-30); `NO_DEV_FILES=1` builds it anyway, for a panel that is set up with Improv.
+
 CI caches, so only the first build per configuration takes hours:
 
 | Cache | Key | Content |
