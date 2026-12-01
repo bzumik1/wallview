@@ -38,13 +38,13 @@ No step may end where only Loader mode helps.
   - **The counter net.** A vendor repair counter in vendor storage, re-armed by Linux after every healthy boot, forces `recovery` after a power cut.
 
   What remains:
-  - The vendor U-Boot always parses the header and RSCE of `boot` on a normal start. This is a single point of failure, just as `recovery` is today. `boot` is therefore written only while the BCB protects it, and it is checked offline before the BCB is cleared.
-  - Worst case of every step: a breaker cut. A dead panel needs two independent failures at the same time.
+  - The vendor U-Boot always parses the header and RSCE of `boot` on a normal start and after a power cut. This is a single point of failure, as `recovery` is today. `boot` is therefore written only while the BCB protects it, checked offline before the BCB is cleared, and hashed by Linux on every healthy boot. The first such parse (N1.3) is the one step whose failure would need USB.
+  - Apart from that single point, the worst case of every step is a breaker cut, and a dead panel needs two independent failures at the same time.
 - **Gain and cost.**
   - Healthy boots skip the loader stage: a full kernel boot on the vendor DT, reading the slot, and `kexec`. That stage was never measured.
   - On the other side: a wall panel reboots rarely. S3 makes OTA trials and the breaker procedure longer, adds a vendor storage write on every boot, and doubles the boot paths to test.
 - **Recommendation:**
-  1. Measure first. Steps N0.1–N0.3 run without Jakub and leave nothing behind: an automatic reset at worst.
+  1. Measure first. Steps N0.1–N0.3 run without Jakub and leave nothing behind (N0.2 is a small slot change that only reads); the worst case is an automatic reset.
   2. Park mainline U-Boot unless the loader stage turns out to be about 10 s or more. In that case choose between a faster loader in `boot` (if only speed matters) and mainline U-Boot proper in `boot` (if U-Boot's features are wanted). Either goes after OTA step M6, and every write needs Jakub's yes.
   3. The full open chain only on a second unit on a desk with USB. Panel 1 cannot be that unit (section 9).
 
@@ -121,7 +121,7 @@ Panel 2 holds `0x80000001` (in the copy with version 44), so under WallView the 
 
 The reader (0x202b4c) uses the copy whose u32 tag is `0x524B5644` (on disk `DVKR`), whose header version equals the trailer at offset `0xFFFC`, and whose version is the strict maximum. There is no CRC or hash.
 
-The writer (0x202e14) writes to the copy named by the header's `next_index` (offset 8), with version + 1 in both places and `next_index` + 1 modulo 4. With no valid copy, the read of item 15 fails (−22) and the counter logic is skipped.
+The writer (0x202e14) writes to the copy named by the header's `next_index` (offset 8), with version + 1 in both places and `next_index` + 1 modulo 4. With no valid copy, the read of item 15 fails (−22) and the counter logic is skipped. If a block read fails, init returns −5, but the device type is already stored, so later calls in the same start (for example item 1) skip init and parse the unvalidated buffer; the counter is skipped on that start.
 
 ### 2.5 How it starts a kernel
 
@@ -156,12 +156,14 @@ Considered and rejected for `uboot`: a shim that starts the watchdog and falls b
 - **BCB** cleared (both copies).
 - **`recovery`:** the frozen loader, unchanged.
 - **`boot`:** an Android boot image v0 (page size 2048, `kernel_addr` `0x10008000`) holding the new image as kernel, a small dummy ramdisk, and as second stage a byte copy of the loader's RSCE (vendor DTB at sector 13).
-- **`boot` is written only while the BCB is set**, so that the vendor U-Boot does not read it during the write. It is checked offline before the BCB is cleared: read it back and replay the vendor parse (header, page size, `second_size`, RSCE magic, `rk-kernel.dtb` entry at sector 13, DTB bytes equal to `recovery`'s).
+- **`boot` is written only while the BCB is set**, so that the vendor U-Boot does not read it during the write. It is checked offline before the BCB is cleared: read it back and replay the vendor parse (header, page size, `second_size`, RSCE magic, `rk-kernel.dtb` entry at sector 13, DTB bytes equal to `recovery`'s). Its header differs from that of the image the vendor U-Boot already parses in `recovery` only in the fields the payload needs (`kernel_size`, `ramdisk_size`, `id`, command line); the diff is part of each review.
+- **`boot` is checked on every healthy boot**: Linux hashes its header and RSCE (for payload U the whole image, about 1 MiB) against a stored reference and sets the BCB instead of arming if they differ. Bit rot in `boot` would otherwise show only at the next power cut, as a dead panel.
+- **Which BCB copies:** S3 clears both (offsets 0 and 16 KiB). Our `init` reads the copy at offset 0 as "autoboot on", so slots for S3 need their own test for the no-Wi-Fi reboot (the OTA guard).
 - **Repair counter:** 4 (armed) while the system is healthy.
 
 ### The two nets
 
-- **Register net.** The new image's first code writes `0x5242C303` into `0xff010200`, then starts `dw_wdt` (longest timeout, never fed). Any later watchdog or warm reset brings the vendor U-Boot back with that value. It then picks `recovery` already in `board_init` and does not touch `boot`. This net does not depend on vendor storage. It does depend on the PMU GRF surviving a watchdog reset (step N0.3). A power cut or an RK809 restart clears it.
+- **Register net.** The new image's first code writes `0x5242C303` into `0xff010200`, then starts `dw_wdt` (longest timeout, never fed). Any later watchdog or warm reset brings the vendor U-Boot back with that value. It then picks `recovery` already in `board_init` and does not touch `boot`. This net does not depend on vendor storage. It depends on the PMU GRF surviving a watchdog reset with the `CRU_GLB_RST_CON` value the new image sets, and on the stages before the vendor U-Boot (DDR blob, miniloader, BL31) leaving the register alone; both are empirical (the test of 2026-11-25 and step N0.3), not visible in the disassembly. A deliberate reset by the new image uses a reset that keeps the PMU GRF (CRU global soft reset or PSCI, as on 2026-11-25), never the RK809. A power cut or an RK809 restart clears the register. If N0.3 shows that a watchdog reset clears it, S3 stops: the counter alone does not close the reset loop.
 - **Counter net.** The vendor U-Boot moves the armed counter to `0x80000005` at the start. Linux re-arms it only after a healthy boot, so every start after a failed one, including one after a power cut, is forced into `recovery` (with `boot`'s RSCE in `board_init`, see 2.2).
 
 ### Normal start
@@ -177,21 +179,21 @@ Every unhealthy state goes through the frozen loader at the next start. The load
 
 | Failure | Result | Way back |
 |---|---|---|
-| the vendor U-Boot hangs on `boot`'s header or RSCE | repeats after every power cut | none (residual); prevented by the invariant above |
+| the vendor U-Boot hangs on `boot`'s header or RSCE (a wrong write, or later corruption) | repeats after every power cut | none (residual single point, like `recovery` today); reduced by the offline check before the BCB is cleared and the hash on every healthy boot |
 | the new image hangs before its first code | nothing resets | breaker → counter → `recovery` |
 | the new image fails after its first code, or resets on purpose | watchdog or warm reset | automatic → register → `recovery` |
 | the slot kernel hangs before the `dw_wdt` probe | the watchdog started by the new image resets | automatic → register |
 | the slot fails later | watchdog reset → register; guard reboot or `panic=5` (RK809 restart) → counter | automatic |
 | power cut | register lost | counter, if not re-armed since this start |
-| the vendor U-Boot's counter write fails on an armed start | the value stays 4 | register covers failures after the first code; an early hang plus a failed write needs the breaker every time (residual) |
+| the vendor U-Boot's counter write fails on an armed start | the value stays 4 | register covers failures after the first code; an early hang plus a failed write: none (double failure) |
 | all vendor storage copies invalid | counter skipped | register net; Linux sets the BCB again when fewer than three copies are valid |
-| the slot works through the loader but fails through the new image | starts alternate | the new image marks its path on the command line; after N such strikes Linux stops arming |
-| `boot_android` fails (invalid `boot`) | `bootrkp` and `distro_bootcmd`, undefined | prevented by the invariant (residual) |
+| the slot works through the loader but fails through the new image | starts alternate | the new image marks its path on the command line; Linux counts a strike for every armed start that arrives through the loader, clears the count after a healthy start through the new image, and stops arming after N strikes (a power cut before the re-arm gives a false strike, which only costs the gain) |
+| `boot_android` fails (invalid `boot`) | `bootrkp` and `distro_bootcmd`, undefined | as the first row |
 
 ### Payload U: mainline U-Boot proper
 
 **Build:**
-- `TEXT_BASE` `0x02080000` plus `POSITION_INDEPENDENT`. `LINUX_KERNEL_IMAGE_HEADER` is only for the `kexec` trial.
+- `TEXT_BASE` `0x02080000` plus `POSITION_INDEPENDENT`, and `LINUX_KERNEL_IMAGE_HEADER`, which the `kexec` trial needs and the vendor `bootm` ignores, so that N0.5 and N1.5 run the same binary.
 - No `MMC_WRITE`, `ENV_IS_NOWHERE`, no watchdog driver.
 - `ROCKCHIP_BOOT_MODE_REG` 0, so no download-key check.
 - No fastboot or rockusb.
@@ -205,7 +207,7 @@ Built in the VM on 2026-12-01 (`evb-px30`, v2026.10, `make u-boot.bin`): 659 KB 
 - start the watchdog;
 - set the TSADC bit in `CRU_GLB_RST_CON`.
 
-The watchdog's real timeout under the vendor clock tree is measured, because the 21 s figure assumes Linux's pclk.
+The watchdog's real timeout under the vendor clock tree is measured, because the 21 s figure assumes Linux's pclk. The `CRU_GLB_RST_CON` value the new image writes is the one N0.3 was measured with, or N0.3 is repeated with it.
 
 **Boot only the healthy case:**
 - Read `WALLVIEW-TRIES` (never write it); anything but 0 → `reset`.
@@ -216,7 +218,7 @@ The watchdog's real timeout under the vendor clock tree is measured, because the
 ### Payload L: a faster loader
 
 - The installed loader's `init` and loader stage, with a kernel trimmed to what that stage needs.
-- Its first code (in `init`, through `devmem`) sets the register and starts the watchdog.
+- Its first code sets the register and starts the watchdog, in an early initcall (a small kernel patch), not in `init`; otherwise the whole kernel boot on the vendor DT is uncovered. Its kernel must not feed the watchdog forever: `watchdog.open_timeout` on its command line.
 - It keeps `kexec` and runs on the vendor DT, as today.
 - It needs no `vdd_log`, `/memory` or image format work. It probably captures most of payload U's gain, but does not bring U-Boot's features.
 
@@ -243,19 +245,19 @@ N0 needs no one. Its way back is automatic, and it writes nothing beyond what ev
 | Step | What | Writes | Risk | Way back |
 |---|---|---|---|---|
 | N0.1 | A static program in `/tmp` reads the arm64 system counter and `/proc/uptime` in the running WallView. The difference is the time from counter start to the WallView kernel start (vendor stages, loader and `kexec`); the counter's start point is to be confirmed | none | none | — |
-| N0.2 | `kexec` the installed loader image, read from `recovery`, with a watchdog-enabled copy of its vendor DTB (the method of 2026-11-26, `/memory` from `tools/kexec-dtb.sh`). The counter before and after gives the loader stage alone | tries, log slot 1 | low | automatic: watchdog |
-| N0.3 | Does a watchdog reset keep the PMU GRF? Register = `0x5242C300` (the value the vendor U-Boot writes itself; not read while the BCB is set), SIGKILL the watchdog feeder (never SIGTERM), read the register after the reset (0 = cleared) | none | low | automatic |
+| N0.2 | Slots keep the loader's own log (`misc` log slot 1: its command line, `uptime` and `dmesg`, written just before it loads the slot) by reading it at `init` start, before they overwrite it, and log the counter value of N0.1. From a real boot this gives the loader stage (a lower bound: loading the slot and `kexec` come after the log) and, by difference, the vendor stages. It also shows which loader ran (needed by N1.3 and N1.4) | slot release (no new writes) | none | — |
+| N0.3 | Does a watchdog reset keep the PMU GRF? Log `CRU_GLB_RST_CON`, set the register to `0x5242C300` (the value the vendor U-Boot writes itself; not read while the BCB is set), SIGKILL the watchdog feeder (never SIGTERM), read the register after the reset (0 = cleared: S3 stops) | none | low | automatic |
+| N0.4 | Optional cross-check of N0.2: `kexec` the installed loader image, read from `recovery`, with a watchdog-enabled copy of its vendor DTB (the method of 2026-11-26, `/memory` from `tools/kexec-dtb.sh`) and `watchdog.open_timeout` on its command line, so that a stuck `init` still resets. It inherits WallView's DRAM rate (666 MHz) and CPU clock, so it is a lower bound unless DRAM is first set to 328 MHz through `rate_mhz` and the CPU clock pinned | tries, log slot 1 | low | automatic: watchdog |
 | — | **Decision by Jakub**, with the numbers from N0.1–N0.3 | | | |
-| N0.4 | Build the payload and the slim loader. The slim loader is the installed loader's kernel, RSCE and `init`, with only the files the loader stage uses; it must fit in 32 MiB, which leaves 3 MiB for the ramdisk | VM | none | — |
-| N0.5 | `kexec` the payload from WallView with the watchdog running. U: it boots the boot copy; check `vdd_log`, `/memory`, the command line, the time. Linux gates clocks and power domains first, so a failure may be an artefact, and the cold state after the vendor U-Boot is not covered | as N0.2 | low | automatic |
-| N0.6 | `kexec` the slim loader as in N0.2 | as N0.2 | low | automatic |
-| N0.7 | Slots keep the loader's own log (`misc` log slot 1, with its command line) before overwriting it, so it shows which loader ran | slot release | none | — |
+| N0.5 | Build the payload and the slim loader. The slim loader is the installed loader's kernel, RSCE and `init`, with only the files the loader stage uses; it must fit in 32 MiB, which leaves 3 MiB for the ramdisk | VM | none | — |
+| N0.6 | `kexec` the payload binary that N1.5 will write, from WallView with the watchdog running (`watchdog.open_timeout` for payload L). U: it boots the boot copy; check `vdd_log`, `/memory`, the command line, the time. Linux gates clocks and power domains first, so a failure may be an artefact, and the cold state after the vendor U-Boot is not covered | as N0.4 | low | automatic |
+| N0.7 | `kexec` the slim loader as in N0.4 | as N0.4 | low | automatic |
 | N1.1 | Repair counter in today's layout (BCB set): item 15 = 4 → reboot → expect `0x80000005` → reboot → expect `0x80010005` → set `0x80000001` | vendor storage | low: the vendor U-Boot parses vendor storage on every start; byte-compared clone | write `0x80000001` |
-| N1.2 | Save the stock `boot` to the Mac, write the slim loader to `boot` with its header command line marked, run the offline check | `boot` | none for booting (BCB set) | write the stock image back |
-| N1.3 | Forced start with the BCB cleared: item 15 = `0x80000005`, clear the BCB, reboot. Expected: the frozen loader (its log: `recovery`'s command line plus `smatekrepair=1`). If the slim loader ran instead, the counter does not force: stop and set the BCB | vendor storage, BCB | dead panel only if the forced branch and the slim loader in normal mode both fail | BCB back, then `0x80000001` |
-| N1.4 | Armed normal start: item 15 = 4, BCB cleared, reboot. Expected: the slim loader from `boot` (its log shows the marker) | vendor storage, BCB | breaker | counter → `recovery` |
-| N1.5 | With the BCB set, write the payload to `boot` and run the offline check. Then arm, clear the BCB and reboot; then soak, including a deliberate watchdog reset (register net) | `boot`, vendor storage, BCB | automatic after the first code, breaker before | register or counter → `recovery` |
-| N1.6 | S3 in daily use: slot images with the re-arm and the strike count (OTA release) | slots | section 4 | BCB `boot-recovery` = today's layout |
+| N1.2 | Save the stock `boot` to the Mac, write the slim loader to `boot` with its header command line marked, run the offline check and list the header diff against `recovery` | `boot` | none for booting (BCB set) | write the stock image back |
+| N1.3 | Forced start with the BCB cleared: item 15 = `0x80000005`, clear both BCB copies, reboot. Expected: the frozen loader (its log, kept by N0.2: `recovery`'s command line plus `smatekrepair=1`). If the slim loader ran instead, the counter does not force: stop and set the BCB | vendor storage, BCB | **single point:** the first parse of our `boot` header and RSCE by `board_init` (the register is 0 after the RK809 restart); a hang there needs USB, covered only by the offline check and by the same builder's image being parsed in `recovery` every day. Beyond it, a dead panel needs both the forced branch and the slim loader in normal mode to fail | BCB back, then `0x80000001` |
+| N1.4 | Armed normal start: item 15 = 4, BCB cleared, reboot. Expected: the slim loader from `boot` (its log shows the marker) | vendor storage, BCB | as N1.3 for the parse; otherwise breaker | counter → `recovery` |
+| N1.5 | With the BCB set, write the payload to `boot` and run the offline check. Then arm, clear the BCB and reboot; then soak, including a deliberate watchdog reset (register net) | `boot`, vendor storage, BCB | the same single point for the new header; automatic after the first code, breaker before | register or counter → `recovery` |
+| N1.6 | S3 in daily use: slot images with the re-arm, the strike count and the `boot` hash (OTA release) | slots | section 4 | BCB `boot-recovery` = today's layout |
 
 ## 6. Relation to the OTA design
 
@@ -287,7 +289,7 @@ A logo from mainline U-Boot itself would need a PX30 VOP, PX30 DSI glue and an S
 
 | Work | Estimate |
 |---|---|
-| N0.1–N0.3 | about an hour of panel time, no one needed |
+| N0.1–N0.3 | about an hour of panel time plus a small slot change, no one needed |
 | Payload U: board port (DT, first code, boot of the boot copy, `vdd_log`, wrapper image) | 4–6 days |
 | Payload L | 2–3 days |
 | Slim loader, counter tool, re-arm and strikes (with the OTA thread), CI twin | about a week |
@@ -331,7 +333,7 @@ For that case, in short:
 
 ## Open questions
 
-- How long is the loader stage (N0.1, N0.2), and when does the system counter start?
+- How long is the loader stage on a real boot (N0.1, N0.2), and when does the system counter start?
 - Does a watchdog reset keep the PMU GRF (N0.3)?
 - Does the forced branch work with the BCB cleared as read from the disassembly (N1.1, N1.3)?
 - What `vdd_log` and watchdog clock does the vendor U-Boot leave after a power-up (N1.5)?
