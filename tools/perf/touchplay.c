@@ -1,10 +1,13 @@
 #include <fcntl.h>
 #include <linux/uinput.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#define STEP_MS 8
 
 static int fd;
 
@@ -63,27 +66,73 @@ mark(const char *what)
 }
 
 static void
-swipe(int x, int y0, int y1, int duration_ms)
+line(int x0, int y0, int x1, int y1, int duration_ms)
 {
-    int steps = duration_ms / 8;
+    int steps = duration_ms / STEP_MS;
 
     mark("down");
-    contact(x, y0, 1);
+    contact(x0, y0, 1);
     for (int i = 1; i <= steps; i++) {
-        sleep_ms(8);
-        contact(x, y0 + (y1 - y0) * i / steps, 0);
+        sleep_ms(STEP_MS);
+        contact(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, 0);
     }
     release();
     mark("up");
+}
+
+static void
+arc(int cx, int cy, int r, double from_deg, double to_deg, int duration_ms)
+{
+    int steps = duration_ms / STEP_MS;
+    double from = from_deg * M_PI / 180, to = to_deg * M_PI / 180;
+
+    mark("down");
+    contact(cx + (int)lround(r * cos(from)), cy + (int)lround(r * sin(from)), 1);
+    for (int i = 1; i <= steps; i++) {
+        double a = from + (to - from) * i / steps;
+        sleep_ms(STEP_MS);
+        contact(cx + (int)lround(r * cos(a)), cy + (int)lround(r * sin(a)), 0);
+    }
+    release();
+    mark("up");
+}
+
+static void
+tap(int x, int y, int hold_ms)
+{
+    mark("down");
+    contact(x, y, 1);
+    sleep_ms(hold_ms);
+    release();
+    mark("up");
+}
+
+static int
+arg(int argc, char **argv, int i, int fallback)
+{
+    return argc > i ? atoi(argv[i]) : fallback;
+}
+
+static int
+usage(void)
+{
+    fprintf(stderr,
+        "usage: touchplay scroll [repeat]\n"
+        "       touchplay tap [repeat] [x y [hold_ms]]\n"
+        "       touchplay hswipe [repeat] [y [distance [duration_ms]]]\n"
+        "       touchplay arc [repeat] [cx cy r [sweep_deg [duration_ms]]]\n");
+    return 2;
 }
 
 int
 main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "scroll";
-    int repeat = argc > 2 ? atoi(argv[2]) : 4;
+    int repeat = arg(argc, argv, 2, 4);
     struct uinput_setup setup = { .id = { .bustype = BUS_VIRTUAL, .vendor = 0x1, .product = 0x1 } };
 
+    if (strcmp(mode, "scroll") && strcmp(mode, "tap") && strcmp(mode, "hswipe") && strcmp(mode, "arc"))
+        return usage();
     fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
     if (fd < 0)
         return 1;
@@ -104,15 +153,26 @@ main(int argc, char **argv)
 
     for (int i = 0; i < repeat; i++) {
         if (!strcmp(mode, "tap")) {
-            mark("down");
-            contact(240, 240, 1);
-            sleep_ms(60);
-            release();
+            tap(arg(argc, argv, 3, 240), arg(argc, argv, 4, 240), arg(argc, argv, 5, 60));
             sleep_ms(1500);
-        } else {
-            swipe(240, 400, 120, 250);
+        } else if (!strcmp(mode, "hswipe")) {
+            int y = arg(argc, argv, 3, 240), distance = arg(argc, argv, 4, 240), duration = arg(argc, argv, 5, 200);
+            int left = (480 - distance) / 2, right = left + distance;
+            line(right, y, left, y, duration);
             sleep_ms(1200);
-            swipe(240, 120, 400, 250);
+            line(left, y, right, y, duration);
+            sleep_ms(1200);
+        } else if (!strcmp(mode, "arc")) {
+            int cx = arg(argc, argv, 3, 240), cy = arg(argc, argv, 4, 234), r = arg(argc, argv, 5, 138);
+            int sweep = arg(argc, argv, 6, 90), duration = arg(argc, argv, 7, 250);
+            arc(cx, cy, r, 270 - sweep / 2.0, 270 + sweep / 2.0, duration);
+            sleep_ms(1200);
+            arc(cx, cy, r, 270 + sweep / 2.0, 270 - sweep / 2.0, duration);
+            sleep_ms(1200);
+        } else {
+            line(240, 400, 240, 120, 250);
+            sleep_ms(1200);
+            line(240, 120, 240, 400, 250);
             sleep_ms(1200);
         }
     }
