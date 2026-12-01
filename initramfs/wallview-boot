@@ -3,6 +3,14 @@ set -e
 
 TRIES_SECTOR=2046
 TRIES_PREFIX=WALLVIEW-TRIES=
+HEALTH_SECTOR=2045
+HEALTH_PREFIX=WALLVIEW-HEALTH=
+PROVEN_SECTOR=2044
+PROVEN_PREFIX=WALLVIEW-PROVEN=
+NO_REBOOT=/run/wallview/no-reboot
+PERSISTENT_OFF=/run/wallview/health-off-persistent
+REBOOT_FLOOR=900
+HOLD_SECONDS=900
 
 find_partition() {
 	for uevent in /sys/class/block/*/uevent; do
@@ -18,6 +26,121 @@ slot_partition() {
 	*) echo "slot must be loader, primary or golden" >&2; exit 2 ;;
 	esac
 }
+
+uptime_seconds() {
+	read -r up rest < /proc/uptime
+	echo "${up%%.*}"
+}
+
+deadline_pending() {
+	until=
+	[ -f "$1" ] && read -r until < "$1"
+	case $until in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	[ "$(uptime_seconds)" -lt "$until" ]
+}
+
+read_sector() {
+	dd if="/dev/$1" bs=512 skip="$2" count=1 2>/dev/null | tr -d '\0'
+}
+
+write_sector() {
+	printf '%s' "$3" | dd of="/dev/$1" bs=512 seek="$2" count=1 conv=sync,fsync 2>/dev/null
+}
+
+confirm_boot() {
+	value=$(read_sector "$1" $TRIES_SECTOR)
+	count=${value#"$TRIES_PREFIX"}
+	if [ "$count" != "$value" ] && echo "$count" | grep -qxE '[1-9][0-9]{0,3}' && [ "$count" -gt 2 ]; then
+		echo "boot counter is $count, a rescue boot is pending, not reset" >&2
+		return 0
+	fi
+	write_sector "$1" $TRIES_SECTOR "${TRIES_PREFIX}0"
+}
+
+bounded() {
+	limit=$1
+	shift
+	done_file=/tmp/wallview-boot-bounded.$$
+	rm -f "$done_file"
+	("$@"; touch "$done_file") </dev/null >/dev/null 2>&1 &
+	waited=0
+	while [ ! -e "$done_file" ] && [ "$waited" -lt $((limit * 10)) ]; do
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	rm -f "$done_file"
+}
+
+arm_watchdog() {
+	armed=no
+	for pid in $(pidof watchdog); do
+		comm=
+		read -r comm 2>/dev/null < "/proc/$pid/comm"
+		[ "$comm" = watchdog ] && kill -9 "$pid" && armed=yes
+	done
+	[ "$armed" = yes ] && return 0
+	[ -c /dev/watchdog ] || return 0
+	sh -c 'exec 3>/dev/watchdog && kill -9 $$' &
+	wait $!
+	return 0
+}
+
+reboot_panel() {
+	set +e
+	trap '' HUP INT TERM PIPE
+	force=no
+	reset=no
+	health=
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--force) force=yes ;;
+		--reset-tries) reset=yes ;;
+		--health) shift; health=${1:-} ;;
+		*) break ;;
+		esac
+		shift
+	done
+	reason=${*:-manual}
+	case $health in
+	*[!0-9]*) echo "--health needs a number" >&2; exit 2 ;;
+	esac
+	if [ "$force" = no ]; then
+		up=$(uptime_seconds)
+		[ "$up" -ge $REBOOT_FLOOR ] || { echo "uptime $up s is below $REBOOT_FLOOR s, not rebooting (--force overrides)" >&2; exit 75; }
+		deadline_pending "$NO_REBOOT" && { echo "reboots are held by a slot write ($NO_REBOOT)" >&2; exit 75; }
+		[ -e "$PERSISTENT_OFF" ] && { echo "automatic reboots are switched off (/data/wallview/health-off)" >&2; exit 75; }
+	fi
+	exec </dev/null >/dev/null 2>&1
+	echo "wallview-reboot: $reason" > /dev/kmsg
+	arm_watchdog
+	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
+	misc=$(find_partition misc | head -n 1)
+	if [ -n "$misc" ]; then
+		[ "$reset" = yes ] && bounded 5 confirm_boot "$misc"
+		[ -n "$health" ] && bounded 5 write_sector "$misc" $HEALTH_SECTOR "$HEALTH_PREFIX$health"
+	fi
+	bounded 10 sync
+	if grep -q " / erofs " /proc/mounts; then
+		reboot
+	else
+		reboot -f
+	fi
+	sleep 120
+	echo b > /proc/sysrq-trigger
+	exit 0
+}
+
+hold_reboots() {
+	mkdir -p "${NO_REBOOT%/*}"
+	echo $(($(uptime_seconds) + HOLD_SECONDS)) > "$NO_REBOOT"
+}
+
+if [ "${1:-}" = reboot ]; then
+	shift
+	reboot_panel "$@"
+fi
 
 misc=$(find_partition misc | head -n 1)
 [ -n "$misc" ] || { echo "misc partition not found" >&2; exit 1; }
@@ -78,7 +201,9 @@ install_image() {
 		echo "primary image larger than 320 MiB would overwrite /data" >&2
 		exit 1
 	fi
+	hold_reboots
 	write_verified "$2" "$partition" "$3"
+	rm -f "$NO_REBOOT"
 	echo "$1 image written to $partition and verified"
 }
 
@@ -90,7 +215,9 @@ promote_primary() {
 	head -c "$size" "/dev/$primary" > /tmp/promote.img
 	checksum=$(sha256sum /tmp/promote.img | cut -d' ' -f1)
 	[ "$(slot_checksum "$primary")" = "$checksum" ] || { echo "primary changed while reading" >&2; exit 1; }
+	hold_reboots
 	write_verified /tmp/promote.img "$golden" "$checksum"
+	rm -f "$NO_REBOOT"
 	rm /tmp/promote.img
 	echo "primary copied to golden ($golden) and verified"
 }
@@ -104,6 +231,21 @@ android)
 	;;
 reset)
 	write_tries 0
+	;;
+confirm)
+	confirm_boot "$misc"
+	;;
+health)
+	case "${2:-}" in
+	'' | *[!0-9]*) echo "usage: wallview-boot health <count>" >&2; exit 2 ;;
+	esac
+	write_sector "$misc" $HEALTH_SECTOR "$HEALTH_PREFIX$2"
+	;;
+proven)
+	case "${2:-}" in
+	'' | *[!0-9a-f]*) echo "usage: wallview-boot proven <identity>" >&2; exit 2 ;;
+	esac
+	write_sector "$misc" $PROVEN_SECTOR "$PROVEN_PREFIX$2"
 	;;
 rescue)
 	write_tries 99
@@ -121,7 +263,7 @@ status)
 	done
 	;;
 *)
-	echo "usage: wallview-boot linux|android|reset|rescue|status|promote|install <loader|primary|golden> <image> <sha256>" >&2
+	echo "usage: wallview-boot linux|android|reset|confirm|rescue|status|promote|health <count>|proven <identity>|install <loader|primary|golden> <image> <sha256>|reboot [--force] [--reset-tries] [--health <count>] <reason>" >&2
 	exit 2
 	;;
 esac
@@ -130,4 +272,6 @@ sync
 for offset in 0 16384; do
 	echo "misc @$offset: '$(dd if="/dev/$misc" bs=1 skip="$offset" count=32 2>/dev/null | tr -d '\0')'"
 done
-echo "tries: '$(dd if="/dev/$misc" bs=512 skip=$TRIES_SECTOR count=1 2>/dev/null | tr -d '\0')'"
+echo "tries: '$(read_sector "$misc" $TRIES_SECTOR)'"
+echo "health: '$(read_sector "$misc" $HEALTH_SECTOR)'"
+echo "proven: '$(read_sector "$misc" $PROVEN_SECTOR)'"

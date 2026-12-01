@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-PANEL=${1:?usage: kexec-panel.sh <panel-ip>}
+PANEL=${1:?usage: [SLOT=primary EXTRA_CMDLINE=wallview.health=off] kexec-panel.sh <panel-ip>}
 WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${OUT:-$WALLVIEW/out}
 DTB=${DTB:-$OUT/px30-itead-nspanel-pro.dtb}

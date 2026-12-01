@@ -3,10 +3,23 @@
 DATA_CONFIG=/data/wallview/wpa_supplicant.conf
 BUILTIN_CONFIG=/etc/wpa_supplicant.conf
 LOG=/data/wallview/network.log
+LOCK=/run/wallview-network.lock
+STARTED=/run/wallview/network-started
+SDIO_DEVICE=ff380000.mmc
+SDIO_DRIVER=/sys/bus/platform/drivers/dwmmc_rockchip
 
 log() {
 	echo "network: $1"
 	[ -d /data/wallview ] && echo "$(cut -d' ' -f1 /proc/uptime) $1" >> "$LOG"
+}
+
+take_lock() {
+	exec 9> "$LOCK"
+	for attempt in $(seq 1 "$1"); do
+		flock -n 9 && return 0
+		sleep 1
+	done
+	return 1
 }
 
 wait_for_wlan() {
@@ -18,12 +31,18 @@ wait_for_wlan() {
 }
 
 reset_sdio() {
-	echo ff380000.mmc > /sys/bus/platform/drivers/dwmmc_rockchip/unbind
+	echo "$SDIO_DEVICE" > "$SDIO_DRIVER/unbind"
 	sleep 1
-	echo ff380000.mmc > /sys/bus/platform/drivers/dwmmc_rockchip/bind
+	echo "$SDIO_DEVICE" > "$SDIO_DRIVER/bind"
 }
 
-start() {
+stop_network() {
+	killall udhcpc wpa_supplicant 2>/dev/null && sleep 1
+	ip addr flush dev wlan0 2>/dev/null
+}
+
+start_network() {
+	stop_network
 	ip link set lo up
 	for round in 1 2 3; do
 		wait_for_wlan && break
@@ -37,17 +56,37 @@ start() {
 	mkdir -p /run/wpa_supplicant
 	ip link set wlan0 up
 	iw dev wlan0 set power_save off 2>/dev/null
-	wpa_supplicant -B -i wlan0 -c "$config"
-	udhcpc -i wlan0 -b -x hostname:wallview -s /usr/share/udhcpc/default.script -p /run/udhcpc.wlan0.pid
+	wpa_supplicant -B -i wlan0 -c "$config" 9>&-
+	udhcpc -i wlan0 -b -x hostname:wallview -s /usr/share/udhcpc/default.script -p /run/udhcpc.wlan0.pid 9>&-
 }
 
-stop() {
-	killall udhcpc wpa_supplicant 2>/dev/null
-	ip addr flush dev wlan0 2>/dev/null
+start() {
+	start_network
+	status=$?
+	mkdir -p "${STARTED%/*}"
+	touch "$STARTED"
+	return $status
+}
+
+reset() {
+	echo "$SDIO_DEVICE" > "$SDIO_DRIVER/bind" 2>/dev/null
+	log "resetting SDIO"
+	stop_network
+	reset_sdio
+	start
 }
 
 case "$1" in
-start) start ;;
-stop) stop ;;
-restart) stop; sleep 1; start ;;
+start | restart)
+	take_lock 60 || { log "$1: network lock busy"; exit 1; }
+	start
+	;;
+reset)
+	take_lock 60 || { log "reset: network lock busy"; exit 1; }
+	reset
+	;;
+stop)
+	take_lock 5
+	stop_network
+	;;
 esac
