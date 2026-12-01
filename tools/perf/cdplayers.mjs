@@ -11,6 +11,7 @@ let id = 0;
 const pending = new Map();
 let latest = null;
 let changed = null;
+let counting = null;
 const send = (method, params = {}) =>
   new Promise((resolve) => {
     const i = ++id;
@@ -23,6 +24,7 @@ ws.onmessage = (e) => {
     pending.get(m.id)(m);
     pending.delete(m.id);
   }
+  if (m.method === "LayerTree.layerPainted" && counting) counting.set(m.params.layerId, (counting.get(m.params.layerId) || 0) + 1);
   if (m.method === "LayerTree.layerTreeDidChange" && m.params.layers) {
     latest = m.params.layers;
     if (changed) changed();
@@ -61,7 +63,8 @@ ws.onopen = async () => {
   for (const l of before) layers.push(await describe(l));
   const reasons = {};
   for (const l of layers) for (const r of l.reasons) reasons[r] = (reasons[r] || 0) + 1;
-  const viewport = 480 * 480;
+  const root = layers.find((l) => l.reasons.includes("Viewport") || l.reasons.includes("RootScroller"));
+  const viewport = root ? root.width * root.height : 480 * 480;
   const result = {
     layers: layers.length,
     drawing: layers.filter((l) => l.drawsContent).length,
@@ -71,11 +74,22 @@ ws.onopen = async () => {
   };
   if (Number(seconds) > 0) {
     const counts = new Map(before.map((l) => [l.layerId, l.paintCount]));
+    counting = new Map();
     await sleep(Number(seconds) * 1000);
+    const painted = counting;
+    counting = null;
     const after = await snapshot();
-    result.repaintedDuring = after
-      .filter((l) => l.paintCount > (counts.get(l.layerId) ?? 0))
-      .map((l) => ({ id: l.layerId, width: Math.round(l.width), height: Math.round(l.height), paints: l.paintCount - (counts.get(l.layerId) ?? 0) }));
+    const ids = new Set([...painted.keys(), ...after.filter((l) => l.paintCount > (counts.get(l.layerId) ?? 0)).map((l) => l.layerId)]);
+    result.repaintedDuring = [...ids].map((layerId) => {
+      const l = after.find((x) => x.layerId === layerId) || before.find((x) => x.layerId === layerId) || {};
+      return {
+        id: layerId,
+        width: Math.round(l.width || 0),
+        height: Math.round(l.height || 0),
+        paintEvents: painted.get(layerId) || 0,
+        paintCountDelta: l.paintCount !== undefined ? l.paintCount - (counts.get(layerId) ?? 0) : null,
+      };
+    });
   }
   console.log(JSON.stringify(result));
   process.exit(0);

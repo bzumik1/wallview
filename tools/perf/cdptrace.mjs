@@ -76,6 +76,20 @@ function summarize() {
     .map((e) => e.dur / 1000)
     .sort((a, b) => a - b);
   const busy = mainTasks.reduce((a, b) => a + b, 0);
+  const commits = complete.filter((e) => e.name === "Commit" && threadOf(e) === "CrRendererMain").map((e) => e.ts + e.dur).sort((a, b) => a - b);
+  const draws = complete.filter((e) => e.name === "Display::DrawAndSwap").map((e) => e.ts + e.dur).sort((a, b) => a - b);
+  const marks = events
+    .filter((e) => e.cat?.includes("blink.user_timing") && (e.ph === "R" || e.ph === "I" || e.ph === "n" || e.ph === "b") && !e.name.startsWith("navigation"))
+    .sort((a, b) => a.ts - b.ts)
+    .map((e) => {
+      const commit = commits.find((t) => t >= e.ts);
+      const draw = commit === undefined ? undefined : draws.find((t) => t >= commit);
+      return {
+        name: e.name,
+        toCommitMs: commit === undefined ? null : +((commit - e.ts) / 1000).toFixed(1),
+        toDrawMs: draw === undefined ? null : +((draw - e.ts) / 1000).toFixed(1),
+      };
+    });
   return {
     seconds: Number(seconds),
     events: events.length,
@@ -88,6 +102,7 @@ function summarize() {
       over50ms: mainTasks.filter((d) => d > 50).length,
     },
     ...groups,
+    marks,
   };
 }
 
