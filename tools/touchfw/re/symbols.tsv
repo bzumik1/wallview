@@ -247,7 +247,7 @@ address	region	name	role	confidence	doc
 0x20000068	ram	frame_counter2	second frame counter, +1 per frame end in 0x0470; copied little endian to 0xD047-0xD04A	[C]	touch-firmware-reference.md
 0x2000006c	ram	halt_flag	set by the 0xD10E path of 0x0d58 (with a 1-unit timer period and tick = 24); 0x0470 halts in wfi; the watchdog resets the chip 1.3-2.5 ms after the command (measured 2026-12-01, PR #45)	[C] code, [C] measured	touch-firmware-reference.md
 0x20000070	ram	stack	main stack, initial SP 0x2000036c (vector 0); nothing else references this range	[C] SP, [I] size	touch-firmware-reference.md
-0x200000e1	ram	d1xx_data_sink	data bytes written after a 0xD1xx register land here	[I]	touch-firmware-algorithms.md
+0x200000e1	ram	d1xx_data_sink	one data byte written after a 0xD1xx register lands here (index 0xd1 on base 0x20000010), then the index is the sentinel; a read after the bare 2-byte command returns this byte once, then 0xA5	[C]	touch-firmware.md
 0x2000036c	ram	stack_top	initial SP from the vector table	[C]	touch-firmware.md
 0x20000370	ram	listen_mean	u8[8] (max+min)/2 of the noise listen per column	[C]	touch-firmware-algorithms.md
 0x2000037a	ram	listen_noise	u8[8] smoothed listen peak-to-peak per column	[C]	touch-firmware-algorithms.md
@@ -430,3 +430,14 @@ address	region	name	role	confidence	doc
 0x20000a5e	ram	cdf4_counter	u16 written 0 by state_reset 0x8e92 (0x8f02); otherwise read and written only by the unused 0xcdf4 (0xce78-0xcee2)	[C]	touch-firmware.md
 0x20000ac9	ram	cdf4_state	u8 written 0 by state_reset 0x8e92 (0x8f04); otherwise used only by the unused 0xcdf4 (0xce6c, 0xcee4)	[C]	touch-firmware.md
 0x20000ae0	ram	noise_word_ae0	u32 written 0 by state_reset 0x8e92 in the loop 0x8f32-0x8f46 (base 0x20000370 + 0x740 + 4i + 0x2c, i = 0, 1: 0x20000adc and 0x20000ae0); no other resolved access	[C] write, [U] role	touch-firmware.md
+0x0d5c	flash	i2c_status_read	site: ldrh of 0x40002004 at every entry, masked 0xcf at 0x0d60	[C]	touch-firmware.md
+0x0d8a	flash	i2c_address_match	site: status 9, byte count = 0, R/W bit from 0x40002006	[C]	touch-firmware.md
+0x0db6	flash	i2c_byte_received	site: status 1, branch on the byte count	[C]	touch-firmware.md
+0x0dc0	flash	i2c_register_high	site: count 0, base = 0x20000010, index = first address byte	[C]	touch-firmware.md
+0x0dca	flash	i2c_register_low	site: count 1, register = index << 8 + byte, then the decode	[C]	touch-firmware.md
+0x0dfc	flash	i2c_d040_decode	site: register 0xD040, index 0x40 and the counter snapshot 0x0e08-0x0e32	[C]	touch-firmware.md
+0x0e36	flash	i2c_window_d1f0	site: decode of 0xD1F0-0xD213, base 0x1de0	[C]	touch-firmware.md
+0x0e48	flash	i2c_window_d220	site: decode of 0xD220-0xD240, base 0x1dc0	[C]	touch-firmware.md
+0x0e5c	flash	i2c_window_d000	site: decode of 0xD000-0xD050	[C]	touch-firmware.md
+0x0e70	flash	i2c_data_write	site: count >= 2, data byte stored at base + index unless the index is the sentinel	[C]	touch-firmware.md
+0x0e90	flash	i2c_other_event	site: any status other than 1, 5, 9 after masking: write 0 to 0x40002004	[C]	touch-firmware.md
