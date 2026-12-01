@@ -168,6 +168,10 @@ svg.i.l { width: 30px; height: 30px; }
 @keyframes glowpulse { from { opacity: 0.35; } to { opacity: 1; } }
 .arm { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(255, 255, 255, 0.18); animation: arm 4s linear infinite; }
 @keyframes arm { 0% { width: 0; opacity: 1; } 25% { width: 100%; opacity: 1; } 26%, 100% { width: 100%; opacity: 0; } }
+.stepsl { margin: 0; padding: 0 16px 0 14px; list-style: none; counter-reset: st; display: flex; flex-direction: column; gap: 9px; }
+.stepsl li { counter-increment: st; display: flex; gap: 10px; font-size: 14px; line-height: 1.36; color: var(--text); }
+.stepsl li::before { content: counter(st); flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--elevated); border: 1px solid var(--border); display: grid; place-items: center; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.stepsl em { font-style: normal; color: var(--primary-light); }
 .legend { font-size: 12px; color: var(--page-muted); margin-top: 28px; line-height: 1.5; max-width: 720px; }
 </style>
 </head>
@@ -468,6 +472,36 @@ svg.i.l { width: 30px; height: 30px; }
 	</div>
 </div>
 <figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. Other diagnoses: "Home Assistant no longer has this panel's key" (with the key-reset prompt, 21a), overheating, storage, "Back on HomeNet: the new network did not work", what the health supervisor is about to do. Closes after 60 s.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col">
+		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
+		<div class="diag" style="margin-bottom:12px"><svg class="i"><use href="#i-key"/></svg><div>Home Assistant už nemá klíč tohoto panelu.</div></div>
+		<ol class="stepsl">
+			<li><span>V Home Assistantu znovu načtěte záznam ESPHome <em>WallView A1B2</em>. Pokud chybí, přidejte panel adresou 192.0.2.41 (ne z Objeveno).</span></li>
+			<li><span>Do 10 min se dotkněte panelu a podržte <em>Povolit</em>.</span></li>
+			<li><span>Zopakujte krok 1 a potvrďte „encryption removed“.</span></li>
+		</ol>
+	</div>
+</div>
+<figcaption><b>15a · Info with steps: key, in Czech.</b> A diagnosis with steps takes the whole screen: one line of diagnosis, numbered steps at 14 dp, no fact rows. The order is the one that works in Home Assistant.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col">
+		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
+		<div class="diag" style="margin-bottom:12px;font-size:15px"><svg class="i"><use href="#i-reset"/></svg><div>Jen pokud má panel patřit jinému Home Assistantu, nebo ten jeho už nebude. Smaže Wi-Fi a spojení.</div></div>
+		<ol class="stepsl">
+			<li><span>Vypněte panel.</span></li>
+			<li><span>Zapněte, počkejte na logo, vypněte. Dvakrát.</span></li>
+			<li><span>Zapněte a na záchranné obrazovce podržte <em>Obnovit</em>.</span></li>
+		</ol>
+	</div>
+</div>
+<figcaption><b>15b · Info with steps: last resort, in Czech.</b> Shown only after 24 h without Home Assistant or after a failed network gate, with when it applies and what it erases. The steps are the OTA design's breaker procedure into golden's rescue screen.</figcaption>
 </figure>
 
 <figure>
