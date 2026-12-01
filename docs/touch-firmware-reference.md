@@ -83,7 +83,7 @@ leave `0x20000370-0x20000aef` to the ROM, apart from the shared variables it is 
 | `0x200007d0` | 104 | `comp_map` | u8 13x8 per-node compensation, loaded into the RX offset registers by 0xb660(2,line) | see meaning | see meaning | **[C]** use, **[I]** meaning |
 | `0x20000884` | 13 | `line_offset` | u8 per-line value written to 0x4000108c at line start | see meaning | see meaning | **[C]** use, **[I]** meaning |
 | `0x20000890` | 24 | `noise_stats` | statistics block written by 0x068a (+6..+0x16), read by 0xad54 (+6, +8) | see meaning | see meaning | **[C]** |
-| `0x20000930` | 216 | `touch_slots` | cfg[0xb] slots of 0x24 bytes: +0x0e id, +0x0f event, +0x10 reportable, +0x1c X, +0x1e Y, +0x20 pressure | see meaning | see meaning | **[C]** layout from 0x88ce/0x8e2c |
+| `0x20000930` | 216 | `touch_slots` | cfg[0xb] slot records of 0x24 bytes; the record starts at 0x2000093e + 0x24*i (tracker view, layout in touch-firmware-algorithms.md 12.1), the report code addresses them from 0x20000930 (+0x0e id, +0x0f event, +0x10 reportable, +0x1c X, +0x1e Y, +0x20 amplitude) | see meaning | see meaning | **[C]** layout from 0x88ce/0x8e2c and the trackers |
 | `0x200009f0` | 32 | `scan_masks_base` | base used by 0xc0fc/0x0d58 for 0x20000a28..0x20000a44 | see meaning | see meaning | **[C]** |
 | `0x20000a1a` | 1 | `detect_thr` | adaptive detect threshold, seeded cfg[0] by 0x8e92; reported as the 4th diagnostic byte | `0x8e92`, `0xb9d0`, `0xd0ba` | `0x068a`, `0x0b1e`, `0x8690`, `0xa14c`, `0xae7c`, `0xd0ba` | **[C]** |
 | `0x20000a1b` | 1 | `frames_since_reset` | frame count since 0x8e92 (set 1), capped 200 by 0xc2c8; < 5 forces a full scan | `0x8e92`, `0xc2c8`, `0xcdf4` | `0x0e94`, `0xb8ec`, `0xb9d0`, `0xbd70`, `0xc0fc`, `0xc2c8`, `0xc438`, `0xca68`, `0xcb88`, `0xd0ba` | **[C]** |
@@ -92,23 +92,23 @@ leave `0x20000370-0x20000aef` to the ROM, apart from the shared variables it is 
 | `0x20000a1e` | 1 | `tick_period` | tick period in timer units, used by 0x8e12 for the next frame; cfg[0x6b] touched, cfg[0x6a] idle | `0x096c`, `0x8e92`, `0xc318`, `0xca68`, `0xd49e` | `0x02d8`, `0x8452`, `0x8e12`, `0xc318`, `0xd49e` | **[C]** |
 | `0x20000a1f` | 1 | `candidates` | detected point count (0xb022 clears, 0xa344 writes), input of the trackers | `0x8e92`, `0xa14c`, `0xa344`, `0xb022` | `0x09fc`, `0x12e0`, `0x9ad0`, `0x9cb4`, `0x9e9c`, `0x9fb0`, `0xa14c`, `0xa23e`, `0xa344`, `0xae7c` | **[I]** |
 | `0x20000a21` | 1 | `key_select` | 1 while key channels are scanned (switches pin/result tables to the key tables) | `0x80c6`, `0x82be`, `0x8e92`, `0xb3d0`, `0xc2c8` | `0xb0a0`, `0xb1ac`, `0xb236`, `0xb2bc`, `0xb524`, `0xb660`, `0xb75a`, `0xb81a` | **[C]** |
-| `0x20000a23` | 1 | `touch_count` | touches to report, maintained by the trackers (flash 0x1086, ROM 0x9742); gates the report path in 0x0568 and the list in 0x894c | `0x1086`, `0x8e92`, `0x9742` | `0x0568`, `0x0c32`, `0x1086`, `0x12e0`, `0x894c`, `0x9378`, `0x9742` | **[C]** |
+| `0x20000a23` | 1 | `touch_count` | touches to report, maintained by the trackers (flash function 0x12e0 via its post-pass at flash 0x1086, ROM 0x9742); gates the report path in 0x0568 and the list in 0x894c | flash `0x1086`, `0x8e92`, `0x9742` | `0x0568`, `0x0c32`, flash `0x1086`, `0x12e0`, `0x894c`, `0x9378`, `0x9742` | **[C]** |
 | `0x20000a25` | 1 | `i2c_byte_count` | byte count in the current I2C transaction (0 at address match) | `0x0d58`, `0x8c44` | `0x0d58`, `0x8c44` | **[C]** |
 | `0x20000a28` | 4 | `i2c_index` | I2C window index; 0xffff = invalid (reads 0xA5, writes dropped) | `0x0d58`, `0x8c44` | `0x0d58`, `0x8c44` | **[C]** |
-| `0x20000a2c` | 2 | `diag_a` | reported as 2nd diagnostic byte (low byte) | `0xd0ba` | `0x8690`, `0xa23e`, `0xa344`, `0xae7c` | **[C]** use, **[U]** meaning |
-| `0x20000a2e` | 2 | `diag_b` | reported as 1st diagnostic byte (low byte) | `0xd0ba` | `0x8690`, `0xa23e`, `0xa344`, `0xabf0`, `0xd0ba` | **[C]** use, **[U]** meaning |
+| `0x20000a2c` | 2 | `diag_a` | negative-blob statistic of d0ba, written only when cfg[0x22] >= 2, else 0 (0xd3e6, 0xd48c); 2nd report trailer byte | `0xd0ba` | `0x8690`, `0xa23e`, `0xa344`, `0xae7c` | **[C]** |
+| `0x20000a2e` | 2 | `diag_b` | negative-blob statistic of d0ba, written only when cfg[0x22] >= 2, else 0 (0xd3e6, 0xd490); 1st report trailer byte | `0xd0ba` | `0x8690`, `0xa23e`, `0xa344`, `0xabf0`, `0xd0ba` | **[C]** |
 | `0x20000a31` | 1 | `period_hold` | period-hold state used by 0xd49e and the gesture path | `0x096c`, `0x8e92`, `0xc318`, `0xd0ba`, `0xd49e` | `0xc318`, `0xd0ba`, `0xd49e` | **[C]** |
 | `0x20000a38` | 8 | `line_request` | u64 lines to convert in the current pass | `0xc0fc` | `0xc0fc`, `0xcfe4`, `0xd0ba` | **[C]** |
 | `0x20000a40` | 8 | `line_forced` | u64 lines always converted (added to the even/odd mask) | `0xc0fc`, `0xd0ba` | `0xc0fc`, `0xd0ba` | **[C]** |
-| `0x20000a5d` | 1 | `diag_c` | read by detection (second detect when >= 10); 3rd diagnostic byte | `0x8e92`, `0xa23e` | `0x8690`, `0x90c8`, `0x9fb0`, `0xa23e`, `0xa344`, `0xabf0`, `0xae7c`, `0xb022`, `0xb9d0`, `0xcdf4` | **[C]** use, **[I]** meaning |
+| `0x20000a5d` | 1 | `diag_c` | written only by 0x8e92 (0) and the off path 0xa23e (cfg[0x22] != 0); >= 10 enables the second detection mode; 3rd report trailer byte, 0 in the vendor configuration | `0x8e92`, `0xa23e` | `0x8690`, `0x90c8`, `0x9fb0`, `0xa23e`, `0xa344`, `0xabf0`, `0xae7c`, `0xb022`, `0xb9d0`, `0xcdf4` | **[C]** |
 | `0x20000a60` | 1 | `key_state` | bit7 = key event to report (0x894c appends it with 0x20000a62) | `0x8e2c`, `0x901c`, `0x905a`, `0xae7c` | `0x0568`, `0x0c32`, `0x894c`, `0x901c`, `0x905a`, `0x9116`, `0xd49e` | **[C]** use, **[I]** meaning |
 | `0x20000a66` | 1 | `key_count` | compared with cfg[0x28] in 0x0568 | `0x8e2c`, `0x901c`, `0x905a` | `0x0568`, `0x905a` | **[C]** use, **[U]** meaning |
 | `0x20000a68` | 1 | `dump_divider` | modes 1/5: dump every third frame | `0x887a` | `0x887a` | **[C]** |
 | `0x20000a70` | 1 | `m6_marker` | mode-6 frame type 0xAB/0xCD/0xEF set by 0xD120/0xD119/0xD11A | `0x8a28` | `0x8452`, `0x8b1c` | **[C]** |
 | `0x20000a71` | 1 | `gesture_state` | gesture state; non-zero suppresses normal reports in 0x0568 | `0x096c`, `0x8e2c`, `0x9378` | `0x0568`, `0x096c`, `0x9378` | **[C]** |
-| `0x20000a8c` | 4 | `tab_1836` | pointer 0x1836 (init) | `0x01ce` | `0x929e` | **[C]** |
-| `0x20000a90` | 4 | `tab_1848` | pointer 0x1848 (init); also the base the flash code uses for 0x20000aa0 | `0x01ce` | `0x91e8` | **[C]** |
-| `0x20000a94` | 4 | `tab_1924` | pointer 0x1924 (init), read by 0x915c | `0x01ce` | `0x915c` | **[C]** |
+| `0x20000a8c` | 4 | `tab_1836` | pointer 0x1836 (init), read by the gesture helper 0x929e (0x930e) | `0x01ce` | `0x929e` | **[C]** |
+| `0x20000a90` | 4 | `tab_1848` | pointer 0x1848 (init), read by the gesture helper 0x91e8 (0x924c); also the base the flash code uses for 0x20000aa0 | `0x01ce` | `0x91e8` | **[C]** |
+| `0x20000a94` | 4 | `tab_1924` | pointer 0x1924 (init), read by the gesture helper 0x915c (0x9162) | `0x01ce` | `0x915c` | **[C]** |
 | `0x20000a98` | 4 | `tab_1804` | pointer 0x1804 (init) | `0x01ce` | `0xa344` | **[C]** |
 | `0x20000a9c` | 4 | `tab_1824` | pointer 0x1824 (init) | `0x01ce` | `0xa344` | **[C]** |
 | `0x20000aa0` | 1 | `tick` | ticks since frame start; IRQ1 increments, 0x0470 waits for != 0; 24 = stop feeding the watchdog | `0x00fa`, `0x011a`, `0x02d8`, `0x0d58`, `0x8452`, `0x8b1c`, `0x8e12`, `0x8e92`, `0xc318`, `0xd49e` | `0x00fa`, `0x0470` | **[C]** |
@@ -123,7 +123,7 @@ leave `0x20000370-0x20000aef` to the ROM, apart from the shared variables it is 
 | `0x20000ac4` | 4 | `cb_afe_ptr` | callback: AFE loader (0x0181); ROM uses 0xb4d8 when 0 | `0x01ce` | `0x8452`, `0xb3d0` | **[C]** |
 | `0x20000aca` | 1 | `scan_active` | 2 during the main scan; IRQ3 chains lines only while != 0 | `0x8452`, `0xb3d0`, `0xc2c8` | `0xcfe4` | **[C]** |
 | `0x20000adc` | 4 | `pass_ctrl` | 0 halves the pass count cfg[0x99] | `0xb9d0` | `0xb9d0`, `0xbd70`, `0xc0fc` | **[C]** |
-| `0x20000ae8` | 4 | `cfg_ptr` | pointer to the configuration table (0x1604); every ROM cfg read goes through it | `0x01ce` | `0x011a`, `0x0180`, `0x02d8`, `0x0470`, `0x0568`, `0x0918`, `0x096c`, `0x09fc`, `0x0aa8`, `0x0b1e`, `0x0c32`, `0x0e94`, `0x1086`, `0x1222`, `0x12e0`, `0x8000`, `0x80c6`, `0x82be`, `0x83f6`, `0x8452`, `0x863e`, `0x86aa`, `0x88ce`, `0x894c`, `0x8b1c`, `0x8d80`, `0x8e2c`, `0x8e92`, `0x901c`, `0x905a`, `0x90c8`, `0x9116`, `0x915c`, `0x91e8`, `0x929e`, `0x9378`, `0x95a4`, `0x9742`, `0x98ac`, `0x9a30`, `0x9ad0`, `0x9cb4`, `0x9e9c`, `0x9f7e`, `0x9fb0`, `0xa14c`, `0xa23e`, `0xa344`, `0xabf0`, `0xad54`, `0xae7c`, `0xb022`, `0xb0a0`, `0xb1ac`, `0xb236`, `0xb2bc`, `0xb3d0`, `0xb4d8`, `0xb524`, `0xb660`, `0xb6e6`, `0xb75a`, `0xb81a`, `0xb8ec`, `0xb9d0`, `0xbd70`, `0xc0fc`, `0xc2c8`, `0xc318`, `0xc38c`, `0xc438`, `0xc572`, `0xc624`, `0xc698`, `0xc860`, `0xca68`, `0xcb88`, `0xcdf4`, `0xcee8`, `0xcfe4`, `0xd0ba`, `0xd49e` | **[C]** |
+| `0x20000ae8` | 4 | `cfg_ptr` | pointer to the configuration table (0x1604); every ROM cfg read goes through it | `0x01ce` | `0x011a`, `0x0180`, `0x02d8`, `0x0470`, `0x0568`, `0x0918`, `0x096c`, `0x09fc`, `0x0aa8`, `0x0b1e`, `0x0c32`, `0x0e94`, flash `0x1086`, `0x1222`, `0x12e0`, `0x8000`, `0x80c6`, `0x82be`, `0x83f6`, `0x8452`, `0x863e`, `0x86aa`, `0x88ce`, `0x894c`, `0x8b1c`, `0x8d80`, `0x8e2c`, `0x8e92`, `0x901c`, `0x905a`, `0x90c8`, `0x9116`, `0x915c`, `0x91e8`, `0x929e`, `0x9378`, `0x95a4`, `0x9742`, `0x98ac`, `0x9a30`, `0x9ad0`, `0x9cb4`, `0x9e9c`, `0x9f7e`, `0x9fb0`, `0xa14c`, `0xa23e`, `0xa344`, `0xabf0`, `0xad54`, `0xae7c`, `0xb022`, `0xb0a0`, `0xb1ac`, `0xb236`, `0xb2bc`, `0xb3d0`, `0xb4d8`, `0xb524`, `0xb660`, `0xb6e6`, `0xb75a`, `0xb81a`, `0xb8ec`, `0xb9d0`, `0xbd70`, `0xc0fc`, `0xc2c8`, `0xc318`, `0xc38c`, `0xc438`, `0xc572`, `0xc624`, `0xc698`, `0xc860`, `0xca68`, `0xcb88`, `0xcdf4`, `0xcee8`, `0xcfe4`, `0xd0ba`, `0xd49e` | **[C]** |
 | `0x20000aec` | 4 | `i2c_base` | I2C window base pointer (0x20000010, 0x1de0 or 0x1dc0); report builder output pointer | `0x01ce`, `0x0568`, `0x0d58`, `0x8c44` | `0x0d58`, `0x894c`, `0x8c44` | **[C]** |
 
 ## MMIO register map
@@ -135,19 +135,19 @@ generated table at the end of this section.
 
 | Register | Width | Writes (where) | Inferred use |
 |---|---|---|---|
-| `0x40000000` | 32 | `|= 8` before deep sleep (`0x0496`); if bit 7 is set, `0xD0`, `0x50`, `0x10` in sequence on entry to modes 1-6 (`0x8b0e-0x8b18`) | clock / power control **[U]** (G-AFE-3) |
+| `0x40000000` | 32 | `\|= 8` before deep sleep (`0x0496`); if bit 7 is set, `0xD0`, `0x50`, `0x10` in sequence on entry to modes 1-6 (`0x8b0e-0x8b18`) | clock / power control **[U]** (G-AFE-3) |
 | `0x40000020` | 32 | 0 (`0x8f9e`) | **[U]** |
-| `0x40000024` | 32 | `|= 0x80` (`0x8fa6`), `|= 0x40` (`0x8e00` I²C init, `0x871c`, `0x8b4c` polled I²C) | clock enables **[I]** |
-| `0x40000028` | 32 | low nibble kept, `|= 0xe0 / 0x10 / 0x30` for `cfg[0x60]` = 0 / 2 / other (`0x8d86-0x8dba`) | I²C pad configuration **[I]** |
+| `0x40000024` | 32 | `\|= 0x80` (`0x8fa6`), `\|= 0x40` (`0x8e00` I²C init, `0x871c`, `0x8b4c` polled I²C) | clock enables **[I]** |
+| `0x40000028` | 32 | low nibble kept, `\|= 0xe0 / 0x10 / 0x30` for `cfg[0x60]` = 0 / 2 / other (`0x8d86-0x8dba`) | I²C pad configuration **[I]** |
 
 ### Timer `0x40000200`
 
 | Register | Width | Use | Inferred meaning |
 |---|---|---|---|
-| `+0x00` | 16 | `0xb4b4`: `(v & 0x20) + 0x88`, then `&= ~8`; `0x8f8e`: `|= 0x20`; `D109`: `|= 0x20`; modes 1-6: `&= ~0x20` | bit 7 run, bit 3 load strobe, bit 5 watchdog reset enable **[I]** |
+| `+0x00` | 16 | `0xb4b4`: `(v & 0x20) + 0x88`, then `&= ~8`; `0x8f8e`: `\|= 0x20`; `D109`: `\|= 0x20`; modes 1-6: `&= ~0x20` | bit 7 run, bit 3 load strobe, bit 5 watchdog reset enable **[I]** |
 | `+0x02` | 16 | IRQ1 reads and writes back; `0xb4b4` reads | interrupt status, write 1 to clear **[I]** |
 | `+0x04` | 16 | 0 from IRQ1 (tick < 24), `0x8e12`, `0xb4b4`, `0x068a`, `0x8452`, `0xb1ac`, `0xb2bc` | watchdog counter, write 0 = feed **[I]** |
-| `+0x0a` | 16 | `0x8000 | (n << 5)` (`0xb4c6`) | period, `n << 5` counts of about 32 kHz **[I]** |
+| `+0x0a` | 16 | `0x8000 \| (n << 5)` (`0xb4c6`) | period, `n << 5` counts of about 32 kHz **[I]** |
 
 ### GPIO `0x40001000` (8-bit registers)
 
@@ -172,21 +172,21 @@ generated table at the end of this section.
 | `0x40001036` | 8 | `0xf0` at init | **[U]** |
 | `0x40001038` | 8 | 1 before deep sleep, 0 after | analog power-down **[I]** |
 | `0x4000103a` | 8 | `&= ~2` (`0x8f8e`) | **[U]** |
-| `0x4000103c` | 8 | `|= 6` per line start and in recalibration; `0xb6e6`: low 7 bits kept, `|= 0x68`, `|= 1`; mode-6 `0x6f`/`0xa7`; `&= ~6` after recalibration; `&= ~7` idle | AFE enables **[U]** |
-| `0x4000103d` | 8 | `cfg[0xa] | 2` (`0xb6e6`), `0x42`/0 (mode 6), `&= ~3` idle, `0xca68` | **[U]** |
-| `0x40001040 + 4k` (k = 0..6), `0x40001064` | 16 | `+0`: per-RX offset `(map[line][k] << 2) | 0xf00`, or 0 / `0xf00` (`0xb660`); `+2`: conversion result, `>> cfg[0xe]` (`0xb81a`); order through `cfg+0x150`: `0x40001064, 0x40001040, ..., 0x40001058` | per-channel offset and result **[C]** use, **[I]** meaning |
-| `0x4000106c` | 16 | `cfg[0x69] | 0x2b` (`0xb6e6`), 0 idle, `0x2b` mode 6, `&= ~4` / `|= 4` | **[U]** |
-| `0x4000106e` | 16 | `cfg[0x68] << 8 | cfg[0x67]` (AFE loader), `(cfg[0x90] & 0x7f) * 0x201` (mode 6), stepped by `0x8000` | **[U]** |
-| `0x40001080` | 16 | `|= 0x102` start line conversion, `|= 4` abort (mode 6), `5` (`0xb6e6`), 0 idle | conversion control **[I]** |
-| `0x40001082` | 16 | `0x102`/`0x122` (flash loader, `cfg[0x9c]` = 0 / != 0), `0x202`/`0x222` (ROM loader), `0x203` (mode 6), `0x286/0x296/0x2a6` (`0xca68`) | **[U]** |
-| `0x40001084` | 16 | `8` before each conversion, `|= 0x80` in IRQ3, `0xf8` (`0xc698`) | interrupt status / acknowledge **[I]** |
-| `0x40001086` | 16 | `cfg[0xb4]` (u16, 339), `cfg[0xb6]` during the key scan, `0x11` short scan, `0x81` mode 6 | conversion length or clock **[U]**; measured: changing it changes the conversion quantum (touch-controller.md) |
-| `0x40001088` | 16 | `cfg[0x66] << 8 | cfg[0x64]` (loader), high byte `cfg[0x6f + line]` per line (`0xb6a0`) | **[U]** |
-| `0x4000108a` | 16 | `cfg[0x9c] << 8 | cfg[0x65]` or `cfg[0x65]` (loader), `0x4`, `0x2008` (`0xca68`) | **[U]** |
+| `0x4000103c` | 8 | `\|= 6` per line start (`0xc1ec`) and in recalibration, `&= ~6` for the listen conversion of `0xcb88` (`0xcc10`); `0xb6e6`: low 7 bits kept, `\|= 0x68`, `\|= 1`; mode-6 `0x6f`/`0xa7`; `&= ~6` after recalibration; `&= ~7` idle | bits 1-2: drive enable **[I]** (touch-panel expert), others **[U]** |
+| `0x4000103d` | 8 | `cfg[0xa] \| 2` (`0xb6e6`), `0x42`/0 (mode 6), `&= ~3` idle, `0xca68` | **[U]** |
+| `0x40001040 + 4k` (k = 0..6), `0x40001064` | 16 | `+0`: per-RX offset `(map[line][k] << 2) \| 0xf00`, or 0 / `0xf00` (`0xb660`); `+2`: conversion result, `>> cfg[0xe]` (`0xb81a`); order through `cfg+0x150`: `0x40001064, 0x40001040, ..., 0x40001058` | per-channel offset and result **[C]** use, **[I]** meaning |
+| `0x4000106c` | 16 | `cfg[0x69] \| 0x2b` (`0xb6e6`), 0 idle, `0x2b` mode 6, `&= ~4` / `\|= 4` | **[U]** |
+| `0x4000106e` | 16 | `cfg[0x68] << 8 \| cfg[0x67]` (AFE loader), `(v & 0xff) + 0x300` for the listen conversion (`0xcc02-0xcc0c`, restored after), `(cfg[0x90] & 0x7f) * 0x201` (mode 6), stepped by `0x8000` | **[U]** |
+| `0x40001080` | 16 | `\|= 0x102` start a line conversion with IRQ3 chaining (`0xc1fc`, `0xd0b4`); `\|= 0x103` listen conversion (`0xccfe`); `= 5` the single conversion of `0xb6e6` (`0xb726`); `\|= 4` abort (`0xc23a` mode 6, `0xcdb2`, `0xb8a2` after the `0xb866` timeout); `= 0` stop (`0xb756`) | conversion control: bit 0 start, bit 8 IRQ enable?, bit 2 abort **[I]** |
+| `0x40001082` | 16 | hex 102 / 122 (flash loader, `cfg[0x9c]` = 0 / != 0), hex 202 / 222 (ROM loader), hex 203 (mode 6), `0x286/0x296/0x2a6` (`0xca68`) | **[U]** |
+| `0x40001084` | 16 | `8` before each conversion, `\|= 0x80` in IRQ3, `0xf8` (`0xc698`) | interrupt status / acknowledge **[I]** |
+| `0x40001086` | 16 | `cfg[0xb4]` (u16, 339), `cfg[0xb6]` (u16, 259) during the alternate-channel scan and its calibration (`0xc2ea`, `0xb43e`), `0x11` for the listen conversion (`0xcc00`, restored at `0xcde4`), `0x81` mode 6 | conversion length or clock **[U]**; measured: changing it changes the conversion quantum (touch-controller.md) |
+| `0x40001088` | 16 | `cfg[0x66] << 8 \| cfg[0x64]` (loader), high byte `cfg[0x6f + line]` per line (`0xb6a0`) | **[U]** |
+| `0x4000108a` | 16 | `cfg[0x9c] << 8 \| cfg[0x65]` or `cfg[0x65]` (loader), `0x4`, `0x2008` (`0xca68`) | **[U]** |
 | `0x4000108c` | 16 | per-line byte `0x20000884[line]` at each line start; `0x80` and a successive approximation in mode 6 (`0x8210`) | per-line offset or gain **[I]** (G-AFE-6) |
 | `0x40001090` | 16 | `0x9f` (`0x8f8e`) | **[U]** |
 | `0x40001092` | 16 | `0x8f0`, `0x890`, 0 (mode 6) | **[U]** |
-| `0x40001094` | 16 | read-modify-write in `0xcb88` | **[U]** |
+| `0x40001094` | 16 | `\|= 2` during the listen conversion (`0xcc1c`), restored at the end of `0xcb88` (`0xcdd8`) | **[U]** |
 
 ### I²C slave `0x40002000`
 
@@ -204,18 +204,18 @@ See [touch-firmware.md, section 8.1](touch-firmware.md#81-peripheral-use-0x40002
 
 ### Every access (generated)
 
-`R`/`W` per function; `=v` is a constant written. Indirect channel-register accesses through the configuration
+`R`/`W` per function; `=vh` is a constant written, in hex without the `0x` prefix (so values are not read as addresses). Indirect channel-register accesses through the configuration
 pointer tables (pin modes, per-RX offsets and results) are not in this table; they are described above.
 
 | Register | Width | Accesses (function: R/W, constant written) |
 |---|---|---|
-| `0x40000000` | 32 | `0x0470` R/W; `0x8a28` R/W=0x10/W=0x50/W=0xd0 |
-| `0x40000020` | 32 | `0x8f8e` W=0x0 |
+| `0x40000000` | 32 | `0x0470` R/W; `0x8a28` R/W=10h/W=50h/W=d0h |
+| `0x40000020` | 32 | `0x8f8e` W=0h |
 | `0x40000024` | 32 | `0x86aa` R/W; `0x8b1c` R/W; `0x8d80` R/W; `0x8f8e` R/W |
 | `0x40000028` | 32 | `0x8d80` R/W |
 | `0x40000200` | 16 | `0x8a28` R/W; `0x8f8e` R/W; `0xb4b4` R/W |
 | `0x40000202` | 16 | `0x00fa` R/W; `0xb4b4` R |
-| `0x40000204` | 16 | `0x00fa` W=0x0; `0x068a` W=0x0; `0x8452` W=0x0; `0x8e12` W=0x0; `0xb1ac` W=0x0; `0xb2bc` W=0x0; `0xb4b4` W=0x0 |
+| `0x40000204` | 16 | `0x00fa` W=0h; `0x068a` W=0h; `0x8452` W=0h; `0x8e12` W=0h; `0xb1ac` W=0h; `0xb2bc` W=0h; `0xb4b4` W=0h |
 | `0x4000020a` | 16 | `0xb4b4` W |
 | `0x40001000` | 8 | `0x02d8` R/W; `0x0470` R/W; `0x0568` R/W; `0x0918` R/W; `0x09fc` R/W; `0x0c32` R/W; `0x8452` R/W; `0x86aa` R/W; `0x8b1c` R/W |
 | `0x40001001` | 8 | `0x0918` R/W; `0x8d80` R/W |
@@ -227,31 +227,31 @@ pointer tables (pin modes, per-RX offsets and results) are not in this table; th
 | `0x40001007` | 8 | `0x8f4a` R/W |
 | `0x40001008` | 8 | `0x8f4a` R/W |
 | `0x40001009` | 8 | `0x011a` W; `0x8f4a` W |
-| `0x40001036` | 8 | `0x01ce` W=0xf0 |
-| `0x40001038` | 8 | `0x0470` W=0x0/W=0x1 |
+| `0x40001036` | 8 | `0x01ce` W=f0h |
+| `0x40001038` | 8 | `0x0470` W=0h/W=1h |
 | `0x4000103a` | 8 | `0x8f8e` R/W |
-| `0x4000103c` | 8 | `0x82be` R/W/W=0x6f/W=0xa7; `0xb3d0` R/W; `0xb6e6` R/W; `0xb738` R/W; `0xc0fc` R/W; `0xcb88` R/W |
-| `0x4000103d` | 8 | `0x82be` W=0x0/W=0x42; `0xb6e6` W; `0xb738` R/W; `0xca68` W |
-| `0x4000106c` | 16 | `0x8000` R/W; `0x82be` W=0x2b; `0x8452` R/W; `0xb6e6` W; `0xb738` W=0x0; `0xca68` R/W |
+| `0x4000103c` | 8 | `0x82be` R/W/W=6fh/W=a7h; `0xb3d0` R/W; `0xb6e6` R/W; `0xb738` R/W; `0xc0fc` R/W; `0xcb88` R/W |
+| `0x4000103d` | 8 | `0x82be` W=0h/W=42h; `0xb6e6` W; `0xb738` R/W; `0xca68` W |
+| `0x4000106c` | 16 | `0x8000` R/W; `0x82be` W=2bh; `0x8452` R/W; `0xb6e6` W; `0xb738` W=0h; `0xca68` R/W |
 | `0x4000106e` | 16 | `0x0180` W; `0x8000` R/W; `0x80c6` R/W; `0x8452` W; `0x863e` R; `0xb4d8` W; `0xca68` R/W; `0xcb88` R/W |
-| `0x40001080` | 16 | `0xb6e6` W=0x5; `0xb738` W=0x0; `0xb866` R/W; `0xc0fc` R/W; `0xc698` R/W; `0xca68` R/W/W=0x5; `0xcb88` R/W; `0xcfe4` R/W |
-| `0x40001082` | 16 | `0x0180` W=0x102/W=0x122; `0x80c6` W=0x203; `0xb4d8` W=0x202/W=0x222; `0xca68` R/W/W=0x286/W=0x296/W=0x2a6 |
-| `0x40001084` | 16 | `0x0136` R/W; `0xb6e6` W=0x8; `0xb866` W=0x8; `0xc0fc` W=0x8; `0xc698` W=0xf8; `0xcb88` W=0x8; `0xcfe4` W=0x8 |
-| `0x40001086` | 16 | `0x0180` W; `0x80c6` W; `0x8452` W=0x81; `0x863e` R; `0xb3d0` W; `0xb4d8` W; `0xc2c8` W; `0xca68` R/W; `0xcb88` R/W/W=0x11 |
+| `0x40001080` | 16 | `0xb6e6` W=5h; `0xb738` W=0h; `0xb866` R/W; `0xc0fc` R/W; `0xc698` R/W; `0xca68` R/W/W=5h; `0xcb88` R/W; `0xcfe4` R/W |
+| `0x40001082` | 16 | `0x0180` W=102h/W=122h; `0x80c6` W=203h; `0xb4d8` W=202h/W=222h; `0xca68` R/W/W=286h/W=296h/W=2a6h |
+| `0x40001084` | 16 | `0x0136` R/W; `0xb6e6` W=8h; `0xb866` W=8h; `0xc0fc` W=8h; `0xc698` W=f8h; `0xcb88` W=8h; `0xcfe4` W=8h |
+| `0x40001086` | 16 | `0x0180` W; `0x80c6` W; `0x8452` W=81h; `0x863e` R; `0xb3d0` W; `0xb4d8` W; `0xc2c8` W; `0xca68` R/W; `0xcb88` R/W/W=11h |
 | `0x40001088` | 16 | `0x0180` W; `0x863e` R; `0xb4d8` W; `0xb660` R/W; `0xca68` R/W |
-| `0x4000108a` | 16 | `0x0180` W; `0x863e` R; `0xb4d8` W; `0xca68` R/W/W=0x2008/W=0x4 |
-| `0x4000108c` | 16 | `0x8210` R/W/W=0x80; `0x8452` W=0x0; `0x863e` R; `0xb1ac` W; `0xb2bc` W; `0xb8ec` W; `0xc0fc` W; `0xc860` W; `0xca68` R/W; `0xcb88` R/W; `0xcfe4` W |
-| `0x40001090` | 16 | `0x8f8e` W=0x9f |
-| `0x40001092` | 16 | `0x8000` W=0x890/W=0x8f0; `0x80c6` W=0x0 |
+| `0x4000108a` | 16 | `0x0180` W; `0x863e` R; `0xb4d8` W; `0xca68` R/W/W=2008h/W=4h |
+| `0x4000108c` | 16 | `0x8210` R/W/W=80h; `0x8452` W=0h; `0x863e` R; `0xb1ac` W; `0xb2bc` W; `0xb8ec` W; `0xc0fc` W; `0xc860` W; `0xca68` R/W; `0xcb88` R/W; `0xcfe4` W |
+| `0x40001090` | 16 | `0x8f8e` W=9fh |
+| `0x40001092` | 16 | `0x8000` W=890h/W=8f0h; `0x80c6` W=0h |
 | `0x40001094` | 16 | `0xcb88` R/W |
 | `0x40002000` | 16 | `0x8d80` W |
-| `0x40002002` | 16 | `0x014a` R/W; `0x8534` R/W; `0x85cc` R/W; `0x86aa` R/W; `0x8b1c` R/W; `0x8d80` W=0xc1 |
-| `0x40002004` | 16 | `0x0d58` R/W=0x0/W=0x10/W=0x14; `0x8534` W=0x0/W=0x14/W=0x4; `0x85cc` R/W=0x10; `0x86aa` W=0x0; `0x8b1c` W=0x0; `0x8c44` R/W=0x0/W=0x10/W=0x14 |
-| `0x40002006` | 16 | `0x0d58` R/W/W=0xa5; `0x8534` W/W=0x0; `0x85cc` R; `0x8c44` R/W/W=0xa5 |
-| `0x4000200c` | 16 | `0x8d80` W=0x0 |
+| `0x40002002` | 16 | `0x014a` R/W; `0x8534` R/W; `0x85cc` R/W; `0x86aa` R/W; `0x8b1c` R/W; `0x8d80` W=c1h |
+| `0x40002004` | 16 | `0x0d58` R/W=0h/W=10h/W=14h; `0x8534` W=0h/W=14h/W=4h; `0x85cc` R/W=10h; `0x86aa` W=0h; `0x8b1c` W=0h; `0x8c44` R/W=0h/W=10h/W=14h |
+| `0x40002006` | 16 | `0x0d58` R/W/W=a5h; `0x8534` W/W=0h; `0x85cc` R; `0x8c44` R/W/W=a5h |
+| `0x4000200c` | 16 | `0x8d80` W=0h |
 | `0x40002048` | 16 | `0x8d80` W |
-| `0xe000e180` | 32 | `0x8f4a` W=0x4 |
-| `0xe000ed0c` | 32 | `0x0428` W=0x5fa0004; `0x8a28` W=0x5fa0004 |
+| `0xe000e180` | 32 | `0x8f4a` W=4h |
+| `0xe000ed0c` | 32 | `0x0428` W=5fa0004h; `0x8a28` W=5fa0004h |
 | `0xe000ed10` | 32 | `0x8f4a` R/W |
 
 ## Function catalogue
@@ -296,7 +296,7 @@ pointer tables (pin modes, per-RX offsets and results) are not in this table; th
 | `0x0c32` | `dead_report_clone` | unreferenced clone of the report builder; calls 0x88ce/0x8690 | none | **[C]** |
 | `0x0d58` | `i2c_slave` | flash I2C slave state machine and register decode | 0x014a | **[C]** |
 | `0x0e94` | `cb_row` | callback +0x10: per-line callback in the main scan (flags lines, temporal filter) | pointer 0x20000ac0 | **[C]** |
-| `0x1086` | `trk_smooth_post` | tracker post-pass, calls 0x95a4 with strength 9 | 0x12e0 | **[C]** |
+| flash `0x1086` | `trk_smooth_post` | tracker post-pass, calls 0x95a4 with strength 9 | 0x12e0 | **[C]** |
 | `0x1222` | `trk_helper` | tracker helper | 0x12e0 | **[C]** |
 | `0x12e0` | `tracker` | flash tracker replacing ROM 0x9e9c; skipped in mode 5 | 0x02d8 | **[C]** |
 | `0x1440` | `aeabi_uidivmod` | unsigned divide entry; unreferenced | none | **[C]** |
@@ -346,7 +346,7 @@ Stack: own frame / deepest static path in bytes, callbacks not included.
 | `0x91e8` | `gesture_helper_b` | gesture helper | 0x9378 | 52 / 52 | **[I]** |
 | `0x929e` | `gesture_helper_c` | gesture helper (divide callback) | 0x9378 | 40 / 40 | **[I]** |
 | `0x9378` | `gesture` | gesture recogniser; returns 0xff/0xfe/code | 0x096c via 0xdf48 | 32 / 84 | **[C]** code, **[I]** role |
-| `0x95a4` | `smooth` | position smoothing (divide callback) | 0x1086, 0x9742, 0x98ac | 48 / 48 | **[C]** |
+| `0x95a4` | `smooth` | position smoothing (divide callback) | 0x9742, 0x98ac, flash 0x1086 | 48 / 48 | **[C]** |
 | `0x9742` | `rom_trk_helper` | ROM tracker helper (only from 0x9e9c) | 0x9e9c | 40 / 88 | **[C]** |
 | `0x98ac` | `trk_update` | tracker slot update | 0x12e0, 0x9e9c | 24 / 72 | **[C]** |
 | `0x9a30` | `trk_candidate` | tracker candidate rule (only from 0x9e9c) | 0x9e9c | 20 / 20 | **[C]** |

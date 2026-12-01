@@ -182,13 +182,17 @@ Entry sets flag bit 0 of `0x20000ab0` (recalibration request) **[C]**. One itera
 | 14 | `0x035a` | `0x20000a49` = 1; INT: mode 0 → INT high (released); mode 2 → INT low |
 | 15 | `0x038c` | flash `0x09fc` proximity state (inactive unless the host wrote `0xD04B`) |
 | 16 | `0x0390-0x039e` | ROM `0xcee8` baseline drift, `0x9116` touch keys, `0xb022(0x068b)` detection, `0xd49e` next period |
-| 17 | `0x03a2-0x03a6` | flash tracker `0x12e0` (skipped in mode 5), flash gesture post-pass `0x096c` |
+| 17 | `0x03a2-0x03a6` | flash tracker `0x12e0` (skipped in mode 5), flash gesture post-pass `0x096c` (does nothing while `0x20000a71` = 0, see 9.2) |
 | 18 | `0x03aa` | flash publish `0x0568` |
 | 19 | `0x03ae` | flash `0x0470`: wait for the tick, sleep handling, second counter |
 
-`0xb022` receives `0x068b` and calls it from inside detection (`0xae7c`, `blx` at `0xaf1a`) after rebuilding the
-difference map, once or twice per frame, so `0x068a` runs two or three times per frame **[C]** (detail for the
-signal path in [algorithms](touch-firmware-algorithms.md)).
+`0xb022` passes `0x068b` on to `0xae7c` as a hook, but `0xae7c` calls it (`blx` at `0xaf1a`) only in its second
+mode: with its first argument 0 it branches past the map rebuild and the hook (`0xaec8: ldr r0,[sp,#0x4c]; cmp r0,#0;
+beq 0xaf44`). `0xb022` calls `0xae7c(0, hook)` every frame (`0xb05c`) and `0xae7c(1, hook)` only when `0x20000a5d >=
+10` (`0xb062-0xb06e`); `0x20000a5d` is written only by `0x8e92` (0) and `0xa23e`, which `0xb022` calls only when
+`cfg[0x22]` != 0 (`0xb072-0xb07c`, vendor 0). So in the vendor configuration `0x068a` runs once per frame, from
+`0x0356` **[C]** (found by the touch-panel expert; round 1 of this document said two or three times, which was
+wrong). Detail in [algorithms](touch-firmware-algorithms.md).
 
 ### 5.1 End of frame (`0x0470`)
 
@@ -224,7 +228,7 @@ The report format is in section 8.4.
 | 0 | `0x40` | `0x00f8` | unknown | never | — | branch to self **[C]** |
 | 1 | `0x44` | `0x00fa` | timer `0x40000200` | `0x8fbc` | 0 (highest) | ack (read `0x40000202`, write it back); tick `0x20000aa0` += 1 (saturating at 255); while tick < 24 write 0 to `0x40000204` (feed) **[C]** |
 | 2 | `0x48` | `0x011a` | GPIO `0x40001000` | only inside `0x8f4a` | 0 | `0x40001006 &= ~cfg[9]`, `0x40001009 = cfg[9]`, tick = 1 **[C]**; see G-PWR-1 |
-| 3 | `0x4c` | `0x0136` | AFE `0x40001080` | `0x8fbc` | `0x80` | `0x40001084 |= 0x80`, then ROM `0xcfe4` via `0xdf20`: if a scan is active (`0x20000aca`), read the line's results, mark it done in `0x20000aa8`, start the next requested line **[C]** |
+| 3 | `0x4c` | `0x0136` | AFE `0x40001080` | `0x8fbc` | `0x80` | `0x40001084 \|= 0x80`, then ROM `0xcfe4` via `0xdf20`: if a scan is active (`0x20000aca`), read the line's results, mark it done in `0x20000aa8`, start the next requested line **[C]** |
 | 4 | `0x50` | `0x014a` | I²C slave `0x40002000` | `0x8fbc` | `0x40` | if flag bit 6 (polled mode): set flag bit 7, clear bit 7 of `0x40002002` (mask the IRQ), return; else the slave handler `0x0d58` **[C]** |
 
 Priorities: `0x8fbc` calls `0x8d44(4,1)` and `0x8d44(3,2)` (priority field `(p & 3) << 6`) and enables IRQ 1, 4, 3
@@ -281,12 +285,12 @@ high byte first; a read is a register write followed by a read (with or without 
 
 | Register | Use in the code | Inferred meaning |
 |---|---|---|
-| `+0x00` | `cfg[0x96] | 0x80` (`0x8e0e`) | own address, bit 7 enable **[I]** |
+| `+0x00` | `cfg[0x96] \| 0x80` (`0x8e0e`) | own address, bit 7 enable **[I]** |
 | `+0x02` | `0xc1` at init; bit 7 cleared by IRQ4 in polled mode, set again by the polled routines | control, bit 7 interrupt enable **[I]** |
 | `+0x04` | read: event `& 0xcf`: 9 address match, 1 byte received, 5 byte requested; write: `0x10` continue, `0x14` continue with data, `0x04` next data byte (polled transmit), 0 end | status / command **[C]** values, **[I]** names |
 | `+0x06` | read: received byte (at address match the address byte, bit 0 = R/W); write: byte to send | data **[C]** |
 | `+0x0c` | 0 at init | **[U]** |
-| `+0x48` | `cfg[0x62] << 4 | cfg[0x61]` (= `0x10`) | SCL/SDA pin select **[I]** |
+| `+0x48` | `cfg[0x62] << 4 \| cfg[0x61]` (= `0x10`) | SCL/SDA pin select **[I]** |
 
 `0x8d80` also sets GPIO bits `cfg[0x61]`, `cfg[0x62]` in `0x40001002/01/04/03` and clears them in `0x40001005`, and
 writes the pad setting `0x40000028 = (old & 0x0f) | (0xe0 / 0x10 / 0x30 for cfg[0x60] = 0 / 2 / other)` **[C]**.
@@ -299,7 +303,7 @@ State: base pointer `0x20000aec`, index `0x20000a28`, byte count `0x20000a25`; s
 |---|---|
 | address match (9) | count = 0; for a write: answer `0x10`; for a read: send the next byte at once |
 | byte received (1), count 0 | base = `0x20000010`, index = the byte (register high byte) |
-| byte received, count 1 | register = `index << 8 | byte`, then decode (below) |
+| byte received, count 1 | register = `index << 8 \| byte`, then decode (below) |
 | byte received, count >= 2 | if index != sentinel: `[base + index] = byte`, index += 1, index >= `0x51` → sentinel |
 | byte requested (5) | sentinel → send `0xA5`; else send `[base + index]`, index += 1, index >= `0x51` → sentinel |
 | other | write 0 to `+4` |
@@ -350,15 +354,15 @@ Built by ROM `0x894c` at `[0x20000aec]` (= `0xD000`) from the touch slots `0x200
 
 | Bytes | Content |
 |---|---|
-| point 0: `D000-D004` | `(id << 4) | (event << 1)`, `X >> 4`, `Y >> 4`, `(X & 0xf) << 4 | (Y & 0xf)`, pressure (low byte of slot `+0x20`); id = slot `+0x0e`, event = slot `+0x0f`, X = slot `+0x1c`, Y = slot `+0x1e`, swapped when `cfg[0x27]` == 1 |
+| point 0: `D000-D004` | `(id << 4) \| (event << 1)`, `X >> 4`, `Y >> 4`, `(X & 0xf) << 4 \| (Y & 0xf)`, pressure (low byte of slot `+0x20`); id = slot `+0x0e`, event = slot `+0x0f`, X = slot `+0x1c`, Y = slot `+0x1e`, swapped when `cfg[0x27]` == 1 |
 | `D005` | point count, bit 7 = key event (bit 7 of `0x20000a60`) |
 | `D006` | `0xAB` |
 | points 1..n-1 | 5 bytes each from `D007` |
 | after the points | key event: 3 bytes `0x20000a60`, `0x20000a62`, `0xAB` (with no points: a 7-byte block, `0x80` at +5, `0xAB` at +6); else, n > 1: one `0xAB` |
-| last 4 bytes | low bytes of `0x20000a2e`, `0x20000a2c`, then `0x20000a5d`, `0x20000a1a` (detect threshold) (`0x8690`) |
+| last 4 bytes | low bytes of `0x20000a2e`, `0x20000a2c`, then `0x20000a5d`, `0x20000a1a` (detect threshold) (`0x8690`); with `cfg[0x22]` = 0 (vendor) the first three are always 0 (`0xd3e6`, `0xd48c-0xd490`; `0x20000a5d` written only by the off path `0xa23e`), so only the threshold carries information |
 
-The release report (no points) and the palm empty report are written by the flash code (5.2) **[C]**. Event codes
-and the meaning of the diagnostic bytes: G-TRK-4.
+The release report (no points) and the palm empty report are written by the flash code (5.2) **[C]**. Event codes:
+G-TRK-4.
 
 ### 8.5 INT pin
 
@@ -384,7 +388,7 @@ count `0x21`) **[C]**. "Stop WD" = `0x40000200 &= ~0x20` and the `0x40000000` se
 | `D105` | flag bit 3: deep sleep at the next frame end | — |
 | `D106` | flag bit 4: ends the wait after deep sleep; no other effect | — |
 | `D108` | mode 2 (inverted INT), stop WD | 2 |
-| `D109` | normal mode, `0x40000200 |= 0x20` (WD on) | 0 |
+| `D109` | normal mode, `0x40000200 \|= 0x20` (WD on) | 0 |
 | `D10A` | mode 1 dump, stop WD | 1 |
 | `D10B` | mode 3 (no reports), stop WD | 3 |
 | `D10C` | mode 4 one-shot dump, stop WD | 4 |
@@ -410,6 +414,11 @@ No command writes flash; the only persistent effect is a reset **[C]**. The vend
 | 6 | frame loop left; `0x8452` loop | none | stream frames 9.3 |
 | 7 | full | report built, INT not pulled low | — |
 | A, B, C | full | report built, INT not pulled low | nothing specific found (G-I2C-1) |
+
+**Gesture mode is unreachable in this firmware** **[C]**: `0x9378` is called only from flash `0x0986` inside `0x096c`,
+which returns at once while `0x20000a71` is 0 (`0x0972-0x0976`); `0x20000a71` is written only by `0x8e2c` (0 at
+init), flash `0x09e4` (0) and `0x9378` itself, and it lies outside the I²C window, so no host command can set it.
+Whether `D104` (flag bit 5, never read) was meant to switch it on is not visible in the code (G-I2C-7) **[U]**.
 
 Polled dump protocol (modes 1, 4, 5; `0x86aa`) **[C]**: the firmware sets flag bit 6 (IRQ4 only signals), raises INT,
 then waits (up to 100000 polls per event, `0x85cc`) for the host to write the two bytes `0x80 0x01`, and answers
@@ -445,7 +454,7 @@ measurements. Sources: vendor `cst2xx_check_code` at `Image` offset `0x6342f0`, 
 | enter | write `A0 01 AA` | wait 6 ms |
 | check | read `0xA003` (1) = `0x55` | repeat enter + check up to 30 times without a new reset |
 | clear key | write `A0 06 00` | result ignored by the vendor |
-| page select (15 pages) | write `A0 14 <off & 0xff> <off >> 8>`, off = `0x0000, 0x0200, ... 0x1C00` (byte offset, low byte first) | |
+| page select (15 pages) | write `A0 14 <off & 0xff> <off >> 8>`, off = 512 x page, page 0..14 (byte offset, low byte first) | |
 | data | 128 writes `<A0> <18 + 4k> d0 d1 d2 d3`, registers `0xA018 + 4k` up to `0xA214` | |
 | program | write `A0 04 EE` (erase + program the page) | wait 600 ms |
 | page ack | read `0xA005` (1) = `0x55` | up to 10 tries 100 ms apart |
@@ -476,7 +485,7 @@ AA` is accepted (G-BOOT-3), whether a bad checksum stops the application from st
 Per frame: short baseline scan `0xcb88` → main scan `0xc2c8` (IRQ3-chained line conversions, row callback
 `0x0e94` per line, `cfg[0x99]` passes) → `0xd0ba` reference minus raw in `0x20000668` → `0x068a` noise statistics
 and per-line correction → `0xcee8` drift → `0xb022` detection (`0xae7c` → `0xad54` local maxima → `0xa344`
-centroid and pixels, with `0x068a` again as hook) → `0xd49e` period → flash tracker `0x12e0` (ROM `0x9cb4` cost,
+centroid and pixels; the `0x068b` hook is reached only in the second detection mode, off with `cfg[0x22]` = 0) → `0xd49e` period → flash tracker `0x12e0` (ROM `0x9cb4` cost,
 `0x9ad0` assignment, `0x98ac` update, `0x95a4` smoothing) → `0x894c` report. The algorithms, constants and
 measured effects are in [touch-firmware-algorithms.md](touch-firmware-algorithms.md), the configuration bytes in
 [touch-firmware-config.md](touch-firmware-config.md), the AFE registers in the
@@ -497,9 +506,9 @@ with `pop {..., pc}` and preserves r4-r7 **[C]**. RAM addresses are the ROM's ow
 | `0x20000ab8` | `int mod(int a, int b)`, signed remainder | `0x9fb0`, `0xa344`, `0xcee8` **[C]** |
 | `0x20000abc` | edge correction `int edge(?, r1, r2 = int16 *, r3 = int16 *, [sp] , [sp+4])`, returns 0..256 | `0xa344` (`blx r5` at `0xab3e`); vendor `0x0aa8` reads `cfg[0x5b..0x5e]` **[C]** signature from the vendor callback, **[I]** semantics |
 | `0x20000ac0` | row callback `void row(int16 *samples, int line, uint64_t *next_mask, ?)`; 0 → ROM default `0xbd70` | `0xc20e`, `blx r3` at `0xc27c` **[C]** |
-| `0x20000ac4` | AFE loader `void afe(void)`; 0 → ROM `0xb4d8` (which writes `0x40001082 = 0x202/0x222` instead of `0x102/0x122`) | `0x8490`, `0xb3e4` **[C]** |
+| `0x20000ac4` | AFE loader `void afe(void)`; 0 → ROM `0xb4d8` (which writes 514 or 546, hex 202 or 222, to `0x40001082` where the flash loader writes hex 102 or 122) | `0x8490`, `0xb3e4` **[C]** |
 | IRQ1 | increment `0x20000aa0`; feed `0x40000204` while it is below 24; ack `0x40000202` | `0x00fa` **[C]** |
-| IRQ3 | `0x40001084 |= 0x80`, then `0xcfe4` | `0x0136` **[C]** |
+| IRQ3 | `0x40001084 \|= 0x80`, then `0xcfe4` | `0x0136` **[C]** |
 | IRQ4 | if bit 6 of `0x20000ab0`: set bit 7 and clear bit 7 of `0x40002002`; else own slave handler | `0x014a`; the polled routines `0x8534`/`0x85cc` wait on bit 7 **[C]** |
 | RAM | do not place data in `0x20000370-0x20000aef`; keep the stack below `0x20000370` | every ROM RAM literal lies in that range **[C]** |
 | init order | as `0x01ce`: pointers and callbacks, then `0x8e2c`, `0x8e92`, `0xb4b4(60)`, `0x8d80`, `0x8f8e`, INT pin, `0x8fbc` | **[C]** vendor order; other orders untested |
@@ -515,7 +524,7 @@ with `pop {..., pc}` and preserves r4-r7 **[C]**. RAM addresses are the ROM's ow
 | `0x8f8e` (`0xdfc8`) | — | — | `0x40000020/24`, `0x40000200`, `0x4000103a`, `0x40001090` | — | **[C]** writes |
 | `0x8fbc` (`0xdfc0`) | — | — | NVIC | — | enables interrupts **[C]** |
 | `0x8e12` (`0xdfb8`) | — | tick = 0 | timer, watchdog | — | frame start **[C]** |
-| `0xb6e6` (`0xdfb0`) | — | — | AFE `0x103c/3d/6c/80/84/88`, RX pins | — | **[C]** |
+| `0xb6e6` (`0xdfb0`) | — | — | AFE `0x4000103c`, `0x4000103d`, `0x4000106c`, `0x40001080`, `0x40001084`, `0x40001088`, RX pins | — | **[C]** |
 | `0xb3d0` (`0xdfa8`) | — (acts only if flag bit 0) | via `0x8e92` as above; `0x20000a21`, `0x20000aca`; per-node/line offsets | timer (60 units), AFE | `+0x14` | **[C]** |
 | `0xca68` (`0xdfa0`) | — | `0x20000896-0x20000904`, `0x20000a1d/1e/31/4c/50/67`, tick | AFE | `+0x04` | vendor: not called (`cfg[0x21]` = 0) **[C]** |
 | `0xcb88` (`0xdf98`) | — | `0x20000a24`, `0x20000ab1` | AFE incl. `0x40001094` | — | **[C]** |
@@ -523,7 +532,7 @@ with `pop {..., pc}` and preserves r4-r7 **[C]**. RAM addresses are the ROM's ow
 | `0xd0ba` (`0xdf88`) | — | `0x20000668` in place, `0x20000a16/18/1a/2c/2e/30/31/40/44/54/58`, parity bit `0x20000ab1` | — | `+0x04` | **[C]** |
 | `0xcee8` (`0xdf80`) | — | `0x20000a16/18` and the reference | — | `+0x08` | **[C]** |
 | `0x9116` (`0xdf68`) | — | `0x20000a60-0x20000a66` | — | — | returns at once when `cfg[7]` = 0 **[C]** |
-| `0xb022` (`0xdf60`) | r0 = hook `void (*)(void)` or 0 | flag bits 1/2, `0x20000a1d/1f/20/22/5d/60`, slots | — | `+0x04`, `+0x08`, `+0x0c`, hook | stack 496 bytes **[C]** |
+| `0xb022` (`0xdf60`) | r0 = hook `void (*)(void)` or 0, called only in the second detection mode (`0x20000a5d >= 10`) | flag bits 1/2, `0x20000a1d/1f/20/22/5d/60`, slots | — | `+0x04`, `+0x08`, `+0x0c`, hook | stack 496 bytes **[C]** |
 | `0xd49e` (`0xdf58`) | — | `0x20000a1d/1e/31`, tick | — | — | **[C]** |
 | `0x9378` (`0xdf48`) | — → `0xff`, `0xfe`, 0 or a gesture code | `0x20000a71-0x20000a8a` | — | `+0x04` | `0x096c`: `0xff` → idle period and slot ids reset; a code whose bit is set in the mask word `cfg+0x1f8` → `0x20000a71` = 0 (report) **[C]**; gesture names **[U]** |
 | `0x894c` (`0xdf40`) | — | writes the report at `[0x20000aec]` | — | — | **[C]** |
@@ -578,6 +587,409 @@ needs `cfg[0x6b]` <= 8 and shortens the watchdog window (24 periods). The measur
 and the development image S are in [touch-controller.md](touch-controller.md); changes are driven by measurement,
 one small step at a time.
 
+## 14. Writing a replacement application (route A)
+
+A practical recipe for a new flash application that keeps using the ROM library and behaves like the vendor
+application. Nothing here has been built or flashed; it follows from sections 3-12. Every flash of such an image
+needs Jakub's explicit approval and the review and procedure in [touch-controller.md](touch-controller.md#flashing-procedure).
+
+### 14.1 Toolchain
+
+What is needed: a bare-metal ARMv6-M compiler and binutils, for example the GNU Arm toolchain `arm-none-eabi-gcc`
+or `clang --target=armv6m-none-eabi` with `ld.lld`, plus `objcopy` to produce a raw binary **[C]** (Cortex-M0,
+Thumb only, no FPU, no hardware divide). The panel's Buildroot toolchain in the Lima VM targets aarch64 Linux and is
+not one of them **[C]** (`aarch64-none-linux-gnu-gcc` in `touch-controller.md`). Flags:
+
+```
+-mcpu=cortex-m0 -mthumb -mfloat-abi=soft -Os -ffreestanding -fno-common -fno-builtin
+-ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
+-nostdlib -nostartfiles -Wl,--gc-sections -Wl,-T,cst226se.ld -lgcc
+```
+
+`-lgcc` supplies `__aeabi_idiv`/`__aeabi_idivmod` for the divide callbacks. Cortex-M0 faults on unaligned
+half-word and word accesses, and a fault resets the chip through the HardFault handler **[C]** (architecture;
+`0x0428`); keep `-mno-unaligned-access` (the default for `armv6m`) and do not cast byte pointers to wider types.
+
+### 14.2 Memory layout
+
+| Region | Range | Rule | Evidence |
+|---|---|---|---|
+| vectors | `0x0000-0x0053` | 21 words: SP, reset, NMI, HardFault, 7 reserved/zero, SVCall, 2 zero, PendSV, SysTick, IRQ0-4 | 3.1 **[C]** |
+| code, read-only data | `0x0054-0x1dd3` | anything; keep clear of `0x1dd4` | 3.4 **[C]** |
+| configuration | anywhere in flash, 4-byte aligned, with the vendor layout up to `cfg+0x1fb` | the ROM reads it only through `0x20000ae8`; keeping it at `0x1604` lets `cstimg.py set` edit it unchanged | 2, 12.1 **[C]** |
+| markers and trailer | `0x1dd4-0x1dff` | markers optional (no reader); `0x1de4-0x1df7` must equal the vendor rows for `cstfw`; version at `0x1df8`; checksum at `0x1dfc` | 3.2 **[C]** |
+| image | `0x0000-0x1dff` | exactly 7680 bytes, zero padded | 3.1 **[C]** |
+| application RAM | `0x20000000-0x2000036f` | `.data`, `.bss`, report buffer, stack | 12.3 **[C]** |
+| report buffer | 81 bytes, vendor at `0x20000010` | anywhere in application RAM; `0x20000aec` must point at it when `0x894c` runs | 8.4 **[C]** |
+| stack | top `0x20000370` (vendor `0x2000036c`) | at least 700 bytes free below it | 12.5 **[I]** (G-MEM-2) |
+| ROM RAM | `0x20000370-0x20000aef` | never allocate; access only the documented shared variables | 12.3 **[C]** |
+| above `0x20000aef` | | do not use until G-MEM-1 is settled | **[U]** |
+
+The configuration table itself is vendor data: build it from `local/firmware/hynitron/` at build time and never
+commit it (CLAUDE.md). A linker script in outline (no comments allowed in repository scripts, so the structure is
+explained here: vectors first, then code, the configuration at its fixed address, the trailer at `0x1dd4`; RAM
+sections stop below the ROM's block; the shared ROM variables are absolute symbols):
+
+```
+MEMORY
+{
+  FLASH (rx)  : ORIGIN = 0x00000000, LENGTH = 0x1dd4
+  TRAILER (r) : ORIGIN = 0x00001dd4, LENGTH = 0x2c
+  RAM (rwx)   : ORIGIN = 0x20000000, LENGTH = 0x370
+}
+SECTIONS
+{
+  .vectors 0x0 : { KEEP(*(.vectors)) } > FLASH
+  .text : { *(.text*) *(.rodata*) } > FLASH
+  .cfg 0x1604 : { KEEP(*(.cfg)) } > FLASH
+  .data : { _data_start = .; *(.data*) _data_end = .; } > RAM AT > FLASH
+  _data_load = LOADADDR(.data);
+  .bss (NOLOAD) : { _bss_start = .; *(.bss*) *(COMMON) _bss_end = .; } > RAM
+  .trailer : { KEEP(*(.trailer)) } > TRAILER
+  _stack_top = 0x20000370;
+  rom_flags = 0x20000ab0;
+  rom_callbacks = 0x20000ab4;
+  rom_cfg_ptr = 0x20000ae8;
+  rom_i2c_base = 0x20000aec;
+}
+```
+
+Check after linking that `.text` ends below `0x1604` if the configuration stays there, and that `.bss` ends at or
+below `_stack_top - 700`.
+
+### 14.3 Start-up
+
+The vendor reset handler does no RAM initialisation (3.3), and whether the boot loader clears RAM is open
+(G-BOOT-4), so a new application should do it itself **[I]**: copy `.data`, zero `.bss`, and zero
+`0x20000370-0x20000aef` before the first ROM call (the vendor relies on `0x8e2c`/`0x8e92` and on what was in RAM;
+zeroing first is the safe superset). The watchdog state at reset is not known (G-TIME-4); keep start-up short
+(the vendor reaches the first frame in well under one 60-unit tick) **[I]**.
+
+### 14.4 Callbacks (exact register contract)
+
+All callbacks are called with `blx` from the ROM, must follow the AAPCS (r4-r7 preserved, result in r0) and must
+not fault **[C]** (the ROM keeps live values in r4-r7 across the calls, for example the line number in r4 around
+`0xc27c`).
+
+```c
+int32_t cb_div(int32_t a, int32_t b);
+int32_t cb_mod(int32_t a, int32_t b);
+uint32_t cb_edge(uint32_t node_byte, int32_t sel, const int16_t *p, const int16_t *q, int32_t flag_a, int32_t flag_b);
+void cb_row(int16_t *line_samples, uint32_t line, uint64_t *next_mask);
+void cb_afe(void);
+void detect_hook(void);
+```
+
+| Slot | Contract | Default when 0 | Evidence |
+|---|---|---|---|
+| `0x20000ab4` `cb_div` | signed quotient; vendor returns 0 for `b == 0` (`0x1588-0x1598`) | none, the ROM calls the slot blindly | `0x045c` **[C]** |
+| `0x20000ab8` `cb_mod` | signed remainder | none | `0x0464` **[C]** |
+| `0x20000abc` `cb_edge` | r0 a node byte (unused by the vendor), r1 selector, r2/r3 pointers to two s16 values, two stack words; returns an edge offset 0..256: `\|*q\| << 7` divided by `*p`, capped at 127, mirrored (`256 - x`) for one side, plus `cfg[0x5b..0x5e]` by side, clamped 0..256 | ROM `0xa2f6` | call `0xab30-0xab3e`, vendor `0x0aa8` **[C]**; meaning of the arguments **[I]** (G-ROMAPI-3) |
+| `0x20000ac0` `cb_row` | called once per converted line from the scan task with r0 = that line's 8 samples in `0x20000668`, r1 = line, r2 = the u64 mask of lines to convert again (OR bits into it; only pass 0's marks are used); r3 holds the callback's own address | ROM `0xbd70` | `0xc206-0xc27c` **[C]** |
+| `0x20000ac4` `cb_afe` | loads the AFE set-up registers (vendor: `0x40001082`, `0x40001086`, `0x40001088`, `0x4000108a`, `0x4000106e` from `cfg`) | ROM `0xb4d8` (different `0x40001082` values) | `0x0180`, `0xb3e4`, `0x8490` **[C]** |
+| `0xb022` r0 | hook, called only in the second detection mode | 0 allowed | 5 **[C]** |
+
+### 14.5 Initialisation and the frame loop in C
+
+A skeleton that reproduces the vendor order step by step (sections 4-5). The signal functions the vendor
+implements in flash (`row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, `proximity`, `tracker`,
+`gesture_post`) are specified in [touch-firmware-algorithms.md](touch-firmware-algorithms.md) and only declared
+here; the I²C handler follows section 8.2. Addresses are those of this ROM dump **[C]**; a ROM of another revision
+may differ (G-BOOT-9).
+
+```c
+#include <stdint.h>
+
+#define R8(a) (*(volatile uint8_t *)(a))
+#define R16(a) (*(volatile uint16_t *)(a))
+#define R32(a) (*(volatile uint32_t *)(a))
+#define ROMFN(a, t) ((t)((uint32_t)(a) | 1u))
+
+typedef void (*vfn)(void);
+typedef void (*u32fn)(uint32_t);
+typedef uint32_t (*rfn)(void);
+
+#define FLAGS R8(0x20000ab0)
+#define MODE R8(0x20000ab2)
+#define TICK R8(0x20000aa0)
+#define PERIOD R8(0x20000a1e)
+#define TOUCHES R8(0x20000a23)
+#define KEY_STATE R8(0x20000a60)
+#define KEY_COUNT R8(0x20000a66)
+#define GESTURE R8(0x20000a71)
+#define QUIET R8(0x20000a1d)
+
+extern const uint8_t cfg[];
+volatile uint8_t report[0x51];
+volatile uint8_t rowcb_last_line;
+volatile uint8_t halt_flag;
+volatile uint8_t report_sent;
+volatile uint8_t recal_mark;
+volatile uint8_t palm_holdoff;
+volatile uint32_t frame_counter;
+volatile uint32_t frame_counter2;
+
+int32_t cb_div(int32_t a, int32_t b);
+int32_t cb_mod(int32_t a, int32_t b);
+uint32_t cb_edge(uint32_t node_byte, int32_t sel, const int16_t *p, const int16_t *q, int32_t flag_a, int32_t flag_b);
+void cb_row(int16_t *line_samples, uint32_t line, uint64_t *next_mask);
+void cb_afe(void);
+void row_spread_stat(void);
+void raised_map_counter(void);
+void noise_stat_cm(void);
+void proximity(void);
+void tracker(void);
+void gesture_post(void);
+void i2c_slave(void);
+
+static void int_level(int high)
+{
+    uint8_t m = (uint8_t)(1u << cfg[0x26]);
+
+    if (high)
+        R8(0x40001000) |= m;
+    else
+        R8(0x40001000) &= (uint8_t)~m;
+}
+
+static void int_pin_init(void)
+{
+    uint8_t m = (uint8_t)(1u << cfg[0x26]);
+
+    R8(0x40001002) &= (uint8_t)~m;
+    R8(0x40001001) &= (uint8_t)~m;
+    R8(0x40001000) |= m;
+    R8(0x40001004) |= m;
+    R8(0x40001005) &= (uint8_t)~m;
+    R8(0x40001003) |= m;
+}
+
+static void app_init(void)
+{
+    R32(0x20000ae8) = (uint32_t)cfg;
+    R32(0x20000a8c) = 0x1836;
+    R32(0x20000a90) = 0x1848;
+    R32(0x20000a94) = 0x1924;
+    R32(0x20000a98) = 0x1804;
+    R32(0x20000a9c) = 0x1824;
+    R32(0x20000aec) = (uint32_t)report;
+    R32(0x20000ab4) = (uint32_t)cb_div;
+    R32(0x20000ab8) = (uint32_t)cb_mod;
+    R32(0x20000abc) = (uint32_t)cb_edge;
+    R32(0x20000ac0) = (uint32_t)cb_row;
+    R32(0x20000ac4) = (uint32_t)cb_afe;
+    R8(0x40001036) = 0xf0;
+    report[0x4c] = 0xa8;
+    report[0x4b] = 0;
+    report[0x46] = 2;
+    report[0x45] = 3;
+    ROMFN(0xdfe8, vfn)();
+    ROMFN(0xdfe0, vfn)();
+    ROMFN(0xdfd8, u32fn)(60);
+    ROMFN(0xdfd0, vfn)();
+    ROMFN(0xdfc8, vfn)();
+    int_pin_init();
+    ROMFN(0xdfc0, vfn)();
+}
+
+static void publish(void)
+{
+    int want;
+
+    if (MODE != 0 && ROMFN(0xdf38, rfn)() != 0)
+        return;
+    want = (TOUCHES != 0 || (KEY_COUNT >= cfg[0x28] && (KEY_STATE & 0x80))) && GESTURE == 0;
+    if (!want) {
+        if (recal_mark == 0x55 || (report_sent == 0x55 && QUIET == 6)) {
+            report_sent = 0;
+            recal_mark = 0;
+            report[0] = 0;
+            report[6] = 0xab;
+            report[5] = 0;
+            int_level(MODE != 0);
+        }
+        return;
+    }
+    report_sent = 0x55;
+    if (palm_holdoff != 0 && MODE == 0) {
+        if (palm_holdoff == 59 || palm_holdoff == 1) {
+            report[0] = 0xab;
+            for (int i = 1; i <= 5; i++)
+                report[i] = 0;
+            report[6] = 0xab;
+            int_level(0);
+            ROMFN(0xd516, u32fn)(100);
+            int_level(1);
+        }
+        return;
+    }
+    for (uint32_t n = 0; n < 37500 && report[0] != 0xab; n++)
+        ;
+    R32(0x20000aec) = (uint32_t)report;
+    ROMFN(0xdf40, vfn)();
+    int_level(MODE != 0);
+}
+
+static void frame_wait(void)
+{
+    while (TICK == 0)
+        __asm volatile("wfi");
+    if (FLAGS & 0x08) {
+        R8(0x40001038) = 1;
+        R32(0x40000000) |= 8;
+        ROMFN(0x8f4a, u32fn)(0);
+        int_level(1);
+        FLAGS &= (uint8_t)~0x10;
+        while (!(FLAGS & 0x10))
+            __asm volatile("wfi");
+        R8(0x40001038) = 0;
+        FLAGS |= 0x01;
+    }
+    frame_counter2++;
+    report[0x47] = (uint8_t)frame_counter2;
+    report[0x48] = (uint8_t)(frame_counter2 >> 8);
+    report[0x49] = (uint8_t)(frame_counter2 >> 16);
+    report[0x4a] = (uint8_t)(frame_counter2 >> 24);
+    if (halt_flag)
+        for (;;)
+            __asm volatile("wfi");
+}
+
+static void frame_loop(void)
+{
+    FLAGS |= 0x01;
+    while (MODE != 6) {
+        ROMFN(0xdfb8, vfn)();
+        frame_counter++;
+        if (halt_flag)
+            TICK = 24;
+        ROMFN(0xdfb0, vfn)();
+        if (FLAGS & 0x01)
+            recal_mark = 0x55;
+        ROMFN(0xdfa8, vfn)();
+        row_spread_stat();
+        if (cfg[0x21] != 0)
+            ROMFN(0xdfa0, vfn)();
+        if (!((cfg[0x21] >> 4) != 0 && PERIOD != cfg[0x6b])) {
+            ROMFN(0xdf98, vfn)();
+            rowcb_last_line = 0;
+            ROMFN(0xdf90, vfn)();
+            raised_map_counter();
+            ROMFN(0xdf88, vfn)();
+            noise_stat_cm();
+            R8(0x20000a49) = 1;
+            if (MODE == 0)
+                int_level(1);
+            else if (MODE == 2)
+                int_level(0);
+            proximity();
+            ROMFN(0xdf80, vfn)();
+            ROMFN(0xdf68, vfn)();
+            ROMFN(0xdf60, u32fn)((uint32_t)noise_stat_cm);
+            ROMFN(0xdf58, vfn)();
+            tracker();
+            gesture_post();
+        }
+        publish();
+        frame_wait();
+    }
+}
+
+int main(void)
+{
+    app_init();
+    for (;;) {
+        if (MODE == 0)
+            frame_loop();
+        else if (MODE == 6)
+            ROMFN(0xdf28, vfn)();
+    }
+}
+
+void irq1_tick(void)
+{
+    R16(0x40000202) = R16(0x40000202);
+    if (TICK < 0xff)
+        TICK++;
+    if (TICK < 24)
+        R16(0x40000204) = 0;
+}
+
+void irq2_gpio(void)
+{
+    R8(0x40001006) &= (uint8_t)~cfg[9];
+    R8(0x40001009) = cfg[9];
+    TICK = 1;
+}
+
+void irq3_afe(void)
+{
+    R16(0x40001084) |= 0x80;
+    ROMFN(0xdf20, vfn)();
+}
+
+void irq4_i2c(void)
+{
+    if (FLAGS & 0x40) {
+        FLAGS |= 0x80;
+        R16(0x40002002) &= (uint16_t)~0x80;
+        return;
+    }
+    i2c_slave();
+}
+
+void hardfault(void)
+{
+    R32(0xe000ed0c) = 0x05fa0004;
+    for (;;)
+        ;
+}
+```
+
+Notes on the skeleton **[C]** unless marked: the vendor keeps `rowcb_last_line`, the counters and the markers at
+fixed addresses (`0x20000000-0x2000006c`), but nothing in the ROM reads them, so their placement is free;
+`report[]` must be the buffer `0x20000aec` points at; `0x8a28` (`D1xx`) and `0x8f4a` have no veneer in use and
+are called directly (`0x0dde`, `0x049a`); the `D10E` path of the I²C handler calls `ROMFN(0xdfd8, u32fn)(1)`, sets
+`TICK = 24` and `halt_flag = 1`. The `0x40000000 |= 8` before sleep and the GPIO bits are copied without knowing
+their meaning (G-AFE-3, G-PWR-1). A new handler may close the vendor hazards of section 8.2 (per-window caps, no
+stores to flash windows, no stray byte at `0x200000e1`) **[I]** that the hosts in use do not depend on them.
+
+### 14.6 Packaging
+
+1. Link, `objcopy -O binary`, pad with zeros to `0x1dfc` bytes **[C]** (image layout).
+2. Place the configuration (copied from the vendor or S image at build time) at its address, the markers at
+   `0x1dd4` if wanted, the 20 identity bytes `0d 00 08 00 e0 01 e0 01 dc 5f ca ca 02 03 00 00 01 4b a8 00` at
+   `0x1de4` (`cstfw` compares them with the chip's `0xD1F4-0xD207` before flashing and with the new
+   application's answer after flashing) and a version word at `0x1df8` **[C]** (`tools/touchfw/cstfw.c`
+   `ident`, `load_image`, `flash`).
+3. Write the checksum word: `0x55` plus the sum of the 1919 little-endian words, the Python snippet in 3.2.
+   `cstimg.py set` only edits an image whose checksum already matches, so the first checksum is written by the
+   build; then `cstimg.py show <image>` must print the expected version and checksum **[C]** (`cstimg.py load`).
+4. The new application must answer `D101`, serve `0xD1F0-0xD20F` from flash and accept `D109`, or the
+   post-flash check of `cstfw` (three `info` reads, about 1 s) fails with rc 4 and the next `flash` is refused,
+   leaving only `recover` **[C]** (`cstfw.c` `flash`). Keep the `0xD040` counter and its check value: the
+   vendor kernel's ESD check and `touchprobe counter` read it **[C]**.
+5. Never ship such an image into a build that can boot the vendor Android kernel: its driver re-flashes the vendor
+   image when the version is not higher **[C]**.
+
+### 14.7 Staged test plan (each flash needs Jakub's approval)
+
+Every stage uses the existing procedure in [touch-controller.md](touch-controller.md#flashing-procedure) unchanged:
+panel lock, `Start`/`Done` in issue #7, review of the image by the senior embedded reviewer on Fable 5.2 before it
+is flashed, `boot-check` first, `flash` with the current checksum from `info`, the 60 s no-touch gate, the flash
+log, and the way back (flash S `0x42098f28` with the new image's checksum as `--current-checksum`, or `recover`
+with the vendor image when the application no longer answers). This document adds no new hardware step.
+
+| Stage | Image | Pass criterion (read-only measurements already in use) | Risk |
+|---|---|---|---|
+| 0 | none | offline: image size 7680, `cstimg.py show` passes, `cmp` of trailer rows against the vendor image, map file shows `.bss` and stack below `0x20000370` and nothing in `0x1dd4-0x1dfb` except the trailer | none |
+| 1 | minimal: init, I²C handler, trailer windows, `D040` counter in a timer-paced loop, no scanning | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` shows about 83 frames/s; no INT | low: no AFE activity; if the I²C handler is broken, `recover` (proven once) |
+| 2 | full vendor-order frame loop (14.5) with the vendor configuration | same as 1 plus idle 12.07 ms frames, post-lift 9.09 ms, the 60 s gate, `touchprobe` capture compared with the vendor image's captures | medium: ghost touches; kiosk paused per the procedure |
+| 3 | stage 2 with the S configuration | compare with S captures (series method in `touch-controller.md`) | medium |
+
+Open points that can change this plan: G-BOOT-2 (bad checksum handling), G-BOOT-4 (RAM at reset), G-TIME-4
+(watchdog at reset), G-MEM-1 (RAM size), G-BOOT-9 (ROM revision on other panels).
+
 ## Corrections in this revision
 
 Against the revision of 2026-12-01 morning (and older documents), each settled from the binaries:
@@ -588,7 +1000,7 @@ Against the revision of 2026-12-01 morning (and older documents), each settled f
 | `0xdf68 → 9116` "gesture" | touch-key handler (returns when `cfg[7]` = 0); gesture is `0x9378` (`0xdf48`) | `0x911c` **[C]** |
 | `0xdfd8 → b4b4` "AFE/timer loader" | tick/watchdog timer reload only | `0xb4b4` touches only `0x40000200-0x4000020a` **[C]** |
 | "mode 0 → per-frame loop; mode 6 → stream" (as the whole state machine) | the frame loop runs in every mode but 6; modes 1-5, 7, A-C differ only in publish, INT and dumps | `0x03b2`, `0x887a` **[C]** |
-| frame loop order without `0x025c`; `0x068a` once per frame | `0x025c` every frame; `0x068a` two or three times (hook inside detection) | `0x0318`, `0xaf1a` **[C]** |
+| frame loop order without `0x025c` | `0x025c` every frame; `0x068a` once per frame from `0x0356`; its hook path in detection is off in the vendor configuration (round 1 wrongly said two or three times) | `0x0318`, `0xaec8-0xaed0`, `0xb062-0xb07c` **[C]** |
 | "the first five frames scan all lines" | frames since the last `0x8e92` (init or recalibration) | `0x8f20`, `0xc11a` **[C]** |
 | `0x172c` table "8 RX channels" read at `+2` | `cfg+0x128` (`0x172c`) are the RX pin registers; results come from `cfg+0x150` (`0x1754`) pointers `0x40001064, 0x40001040...` at `+2` | `0xb75a`, `0xb81a` **[C]** |
 | `D10E` "arms the watchdog" | also sets `0x2000006c`, which stops the frame loop in `wfi` | `0x0df4`, `0x04ec` **[C]** |

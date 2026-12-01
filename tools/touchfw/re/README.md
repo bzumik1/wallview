@@ -23,7 +23,9 @@ How both were obtained: `docs/touch-controller.md` ("Where the firmware is", ROM
 
 ## Commands
 
-Run from the repository root (`PY=out/venv/bin/python`):
+Run from the repository root as `out/venv/bin/python -B tools/touchfw/re/cstre.py <command>` (below `$PY` stands for
+`out/venv/bin/python -B`; `-B`, or `PYTHONDONTWRITEBYTECODE=1`, keeps Python from writing a `__pycache__` next to
+the script; `.gitignore` ignores `__pycache__/` anyway):
 
 | Command | What it does |
 |---|---|
@@ -62,14 +64,19 @@ before a commit.
 - The Keil switch helper `0xd53c` (`bl` followed by a byte table) is recognised from its instruction pattern and
   its case targets are followed.
 - Register values are tracked per function by constant propagation over the control-flow graph: literal loads,
-  `adr`, `movs`/`adds`/`subs`/`lsls`/`lsrs` with known operands, and the configuration pointer (a word load from
-  `0x20000ae8` yields `0x1604`). A load or store whose base is known is annotated with the RAM variable, MMIO
+  `adr`, `movs`/`adds`/`subs`/`lsls`/`lsrs` with known operands, stack slots (`push`/`pop`, `str`/`ldr [sp, #n]`,
+  `sub`/`add sp`), and RAM words that every resolved write sets to the same pointer (the configuration pointer
+  `0x20000ae8` → `0x1604`, the callback slots, the table pointers `0x20000a8c-0x20000a9c`). Where two paths meet
+  with different addresses the register keeps up to four alternatives (shown as `(alt)` / "one of several"); a
+  pointer that walks an array in a loop is widened to its start address and its accesses are listed as
+  `+index`. A load or store whose base is known is annotated with the RAM variable, MMIO
   register or `cfg[0xNN]` index; a store of a Thumb function pointer is recorded as a callback registration, and a
   `blx` through a register loaded from such a slot is resolved to the callback (for example `0xab3e` in the ROM
   centroid calls `0x0aa8` through `0x20000abc`).
-- Not resolved: pointers that arrive as function arguments or through the stack, and indexed accesses with an
-  unknown index. A `cfg[]` byte without a static reader may still be read that way; `cfg` and `check-docs
-  --noreader` say "no static reader found", never "unused".
+- Not resolved: pointers that arrive as function arguments, and the extent of an indexed or array access (only its
+  start is recorded, so `cfg[0x33]` inside a table starting at `cfg[0x32]` shows no reader). A callee is assumed to
+  write only the stack word whose address it receives. A `cfg[]` byte without a static reader may still be read;
+  `cfg` and `check-docs --noreader` say "no static reader found", never "unused".
 
 ## symbols.tsv
 

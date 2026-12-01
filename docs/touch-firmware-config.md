@@ -49,6 +49,10 @@ S differs from the vendor image in this table only at `cfg[0xae]` (64 → 0) and
 diff]. "Measured" cites touch-controller.md (TC), the PR #24 reviews (R1 = config review 2026-11-29, R2-R4 = reviews
 2-4) and the series manifest `tools/perf/captures/touchfw-sweep-2026-11-29/manifest.tsv` (PR #24).
 
+Open items in [touch-firmware-gaps.md](touch-firmware-gaps.md), cited per row where they apply: meaning of
+bytes without a live or known reader G-CFG-1; physical meaning of every AFE value G-AFE-1; safe ranges beyond one
+panel and one finger G-CFG-3 (every "never changed" row is untested on hardware); gesture recogniser fields G-TRK-4.
+
 ### 2.1 Thresholds, geometry and noise (`0x00-0x31`)
 
 | cfg | File | Type | Vendor | S | Readers | Meaning | Measured / safe range |
@@ -70,7 +74,7 @@ diff]. "Measured" cites touch-controller.md (TC), the PR #24 reviews (R1 = confi
 | `0x0e` | `0x1612` | u8 | 1 | 1 | `irq3_chain d028`, `cal_node_sar b128`, `cal_minmax b26c`, (off) `b94e` | right shift of the row conversion result; bit 7 = no 255 clamp [C] | never changed. A change rescales every threshold |
 | `0x0f` | `0x1613` | u8 | 1 | 1 | `listen cc66`, `cdc2` | right shift of the listen result [C] | never changed |
 | `0x10` | `0x1614` | u8 | 8 | 8 | `listen cb92` | listen conversions per frame (peak-to-peak window) [C] | never changed. Each costs a short conversion per frame [I] |
-| `0x11` | `0x1615` | u8 | 8 | 8 | `noise_class b9dc` | noise threshold: column noisy at smoothed p-p ≥ 8 → 6 passes next frame [C] | never changed. Candidate lever for the extra pass (alg §20) |
+| `0x11` | `0x1615` | u8 | 8 | 8 | `noise_class b9dc` | noise threshold: column noisy at smoothed p-p ≥ 8 → 6 passes next frame [C] | never changed. Candidate lever for the extra pass (alg §20; G-SIG-3) |
 | `0x12` | `0x1616` | u8 | 16 | 16 | `noise_class b9de` | noise levels: ≥ (16+8)/2 = 12 level 3, ≥ 16 level 4, ≥ 32 level 5 [C] | never changed |
 | `0x13` | `0x1617` | u8 | `0x85` | `0x85` | `listen cb96` (bit 7 enables the listen), `noise_class bd1a` (bit 2: no `level_class` decrement), (unused) `bed0` (bit 0) | flags [C] | never changed. Clearing bit 7 disables the listen and the extra pass [C], with unknown noise cost |
 | `0x14`-`0x16` | `0x1618` | u8 | 29, 14, 7 | same | (unused) `bee6`, `beea`, `beee` | used only by the ROM default row callback `bd70`, which the flash replaces [C] | no live reader |
@@ -95,9 +99,9 @@ diff]. "Measured" cites touch-controller.md (TC), the PR #24 reviews (R1 = confi
 | `0x2a` | `0x162e` | u8 | 20 | 20 | `cal_linegain b334` | calibration: minimum raw of a row in phase 1 [C] | never changed |
 | `0x2b` | `0x162f` | u8 | 20 | 20 | `cal_linegain b38c` | calibration: row maximum target = `cfg16(0xa4) - cfg[0x2b]` = 160 [C] | never changed |
 | `0x2c` | `0x1630` | u8 | 10 | 10 | `detect_pass aeb4`, `afaa`, `centroid a538`, `noise_class bcfc`, `ref2_upd a032`, (off/unused) | limit compared with `0x20000a5d` (written only by the off path `a23e`) [C]; no effect while `cfg[0x22]` = 0 | — |
-| `0x2d` | `0x1631` | u8 | 5 | 5 | `track_upd 99f0` (hold = `0x80 + cfg[0x2d]`), `track_rule 1290`, (unused) `9a9c` | **track hold**: a track survives `cfg[0x2d] - 2` missed frames and dies on the next; also a rule term (alg §12.4-12.5) [C] | never changed. Candidate lever against false lifts (alg §20 item 4) |
+| `0x2d` | `0x1631` | u8 | 5 | 5 | `track_upd 99f0` (hold = `0x80 + cfg[0x2d]`), `track_rule 1290`, (unused) `9a9c` | **track hold**: a track survives `cfg[0x2d] - 2` missed frames and dies on the next; also a rule term (alg §12.4-12.5) [C] | never changed. Candidate lever against false lifts (alg §20 item 4; G-TRK-2) |
 | `0x2e` | `0x1632` | u8 | 40 | 40 | (off) `ca68 c3ee` | secondary scan only [C] | not a touch threshold (corrects R1 §2) |
-| `0x2f` | `0x1633` | u8 | 30 | 30 | `diff d188` | column mask `0x20000a58` (`d > 30`); the mask's only reader is the unused `cdf4` [C] | proposed by R2 as a release threshold ("series T", deferred): changing it has no effect on detection or release [C] |
+| `0x2f` | `0x1633` | u8 | 30 | 30 | `diff d188` | column mask `0x20000a58` (`d > 30`); the mask's only reader is the unused `cdf4` [C] | proposed by R2 as a release threshold ("series T", deferred): changing it has no effect on detection or release [C] (G-SIG-2) |
 | `0x30` | `0x1634` | u8 | 60 | 60 | (unused) `cdf4 ceaa`, `ced0` | no live reader [C] | — |
 | `0x31` | `0x1635` | u8 | 100 | 100 | (off) `ca68 ca20`, `ca30` | secondary scan only [C] | — |
 
@@ -118,9 +122,9 @@ diff]. "Measured" cites touch-controller.md (TC), the PR #24 reviews (R1 = confi
 | `0x5a` | `0x165e` | s8 | -10 | -10 | `detect_pass aec4` | argument of the finger gate `abf0` (off) [C] | — |
 | `0x5b`, `0x5c` | `0x165f` | s8 | 10, -10 | same | `edge_cb 0ad8`, `0ad2`; passed (unused by the flash callback) at `centroid ab24`, `ab38` | X edge offsets (first, last column), in 1/256 cell [C] | never changed |
 | `0x5d`, `0x5e` | `0x1661` | s8 | 10, -10 | same | `edge_cb 0ac8`, `0ac2` | Y edge offsets (first, last row) [C] | never changed |
-| `0x5f` | `0x1663` | u8 | 0 | 0 | no reader found | — | — |
+| `0x5f` | `0x1663` | u8 | 0 | 0 | no reader found (G-CFG-1) | — | — |
 | `0x60`-`0x62` | `0x1664` | u8 | 1, 0, 1 | same | `i2c_init 8d96`, `8dc4`, `8dc2` | I²C peripheral setup (firmware doc) [C use] | — |
-| `0x63` | `0x1667` | u8 | 2 | 2 | no reader found | — | — |
+| `0x63` | `0x1667` | u8 | 2 | 2 | no reader found (G-CFG-1) | — | — |
 
 ### 2.4 Analog front end and frame timing (`0x64-0x86`)
 
@@ -134,7 +138,7 @@ diff]. "Measured" cites touch-controller.md (TC), the PR #24 reviews (R1 = confi
 | `0x69` | `0x166d` | u8 | 0 | 0 | `prescan b70c` (`0x4000106c = cfg[0x69] | 0x2b`), (off) `ca9e` | [C use] | never changed |
 | `0x6a` | `0x166e` | u8 | 12 | 12 | `period d4d2`, `d502`, `gesture_poll 0994`, (off) | idle frame period in timer units [C] (12.07 ms measured, R1 1.1) | never changed |
 | `0x6b` | `0x166f` | u8 | 9 | 9 | `period d4d8`, `d4f6`, `state_reset 8f16`, `main_loop 033c`, (off) | touched frame period [C]; held for `cfg[0x8c]` frames after the last touch (the 110/s free run, alg §17) [I strong] | never changed. Shortening also shortens the watchdog window (touch-firmware.md §8) |
-| `0x6c`, `0x6d` | `0x1670` | u8 | 1, 2 | same | no reader found | — | — |
+| `0x6c`, `0x6d` | `0x1670` | u8 | 1, 2 | same | no reader found (G-CFG-1) | — | — |
 | `0x6e` | `0x1672` | u8 | 2 | 2 | (off) `c6b4`, `cada` | secondary scan only [C] | — |
 | `0x6f-0x86` | `0x1673-0x168a` | u8 × 24 | all 20 | same | `rx_chan b6a0` (indexed by row) | high byte of `0x40001088` for row `i` (rows 0-12 used; row 0 also for the listen) [C] | never changed |
 
@@ -148,20 +152,20 @@ diff]. "Measured" cites touch-controller.md (TC), the PR #24 reviews (R1 = confi
 | `0x8c` | `0x1690` | u8 | 200 | 200 | `period d4f0`, `detect_pass afee` | idle frames before the idle period; `cfg[0x8c] - 1` set on large-object rejection [C] | never changed |
 | `0x8d` | `0x1691` | u8 | 20 | 20 | `track_rule 12ac`, `12c0`, (unused) `9ab4` | age and no-candidate-frame limit in the far-candidate rule [C] | never changed |
 | `0x8e` | `0x1692` | u8 | 0 | 0 | `listen cb9e` (≠ 0 disables the listen), (stream) `8074`, `80d0`, (off) `c654` | [C] | never changed |
-| `0x8f` | `0x1693` | u8 | 1 | 1 | no reader found | — | — |
+| `0x8f` | `0x1693` | u8 | 1 | 1 | no reader found (G-CFG-1) | — | — |
 | `0x90` | `0x1694` | u8 | 132 | 132 | (stream) `831c`, `84a2`, `84b8` | streaming mode only [C]. R1 read `0x90-0x91` as u16 900; `0x91` is a separate byte | — |
 | `0x91` | `0x1695` | u8 | 3 | 3 | `track_upd 99c6` | dead band after the first move = `cfg16(0xae) >> cfg[0x91]` (64 → 8) [C] | never changed |
 | `0x92`, `0x93` | `0x1696` | u8 | 2, 2 | same | (off) `cab6`, `cab4` | secondary scan only [C] | — |
-| `0x94` | `0x1698` | u8 | 90 | 90 | no reader found | — | — |
+| `0x94` | `0x1698` | u8 | 90 | 90 | no reader found (G-CFG-1) | — | — |
 | `0x95` | `0x1699` | u8 | 0 | 0 | `gesture 938a` | gesture recogniser [C] | — |
 | `0x96` | `0x169a` | u8 | 90 (`0x5a`) | same | `i2c_init 8e08` | I²C slave address (written as `0x5a | 0x80`, firmware doc) [C] | do not change |
 | `0x97` | `0x169b` | u8 | 1 | 1 | `smooth 96f8` | ≠ 0: pull the output 1 unit toward the raw position when 3 or more away [C] | never changed |
 | `0x98` | `0x169c` | u8 | 2 | 2 | `row_cb 0fcc`, (unused) `c046` | in-frame filter of re-converted rows: 0 none (last conversion wins), 1 median of three, 2 weighted average (alg §4) [C] | 0: rest spread p50 6 vs 3 (series 1), within rate spread; 1: within rate spread (series 1, B/C/D). Safe: 0-2 |
-| `0x99` | `0x169d` | u8 | 6 | 6 | `scan_passes c15c` | passes per frame with noise; `cfg[0x99] >> 1` (min 2) without (alg §2.3) [C] | never changed. Candidate rate lever (alg §20 item 5) |
+| `0x99` | `0x169d` | u8 | 6 | 6 | `scan_passes c15c` | passes per frame with noise; `cfg[0x99] >> 1` (min 2) without (alg §2.3) [C] | never changed. Candidate rate lever (alg §20 item 5; G-SIG-3) |
 | `0x9a` | `0x169e` | u8 | 1 | 1 | `diff d30c` | enables the ROM row common-mode correction [C] | never changed |
 | `0x9b` | `0x169f` | u8 | 1 | 1 | `detect_pass afc4` | region-walk mode `p` when no level-3 noise [C] | never changed |
-| `0x9c` | `0x16a0` | u8 | 0 | 0 | `afe_load 018c` (high byte of `0x4000108a`; ≠ 0 also `0x40001082` = `0x122`), (unused) `b4e4`, (off) `cae0` | [C use] | 1 (series 5): 24 interrupts in 10 s without a finger; series stopped. Unsafe |
-| `0x9d-0x9f` | `0x16a1` | u8 | 0 | 0 | no reader found | — | — |
+| `0x9c` | `0x16a0` | u8 | 0 | 0 | `afe_load 018c` (high byte of `0x4000108a`; ≠ 0 also `0x40001082` = `0x122`), (unused) `b4e4`, (off) `cae0` | [C use] | 1 (series 5): 24 interrupts in 10 s without a finger; series stopped. Unsafe (cause G-AFE-7) |
+| `0x9d-0x9f` | `0x16a1` | u8 | 0 | 0 | no reader found (G-CFG-1) | — | — |
 
 ### 2.6 16-bit and 32-bit fields (`0xa0-0xc7`)
 
@@ -177,9 +181,9 @@ diff]. "Measured" cites touch-controller.md (TC), the PR #24 reviews (R1 = confi
 | `0xae` | `0x16b2` | u16 | 64 | **0** | `track_upd 9914` (initial band, stored as u8), `99c2` (band after the first move, `>> cfg[0x91]`), `track_post 10fc` (`>> 2`, on the third missed frame only), (unused) `97b6` | movement dead band (alg §12.4, §14) [C] | 64/32/16/0 (TC "Movement dead band", 2026-11-29): holds > 300 ms per 100 moves 8.8 / 1.6 / 0.6 / 0.5; resting finger moves within 6 × 3 units at 0; no reports without a finger at any value. Safe: 0-64 |
 | `0xb0` | `0x16b4` | s16 | 0 | 0 | (off) `aca6` | finger gate only [C] | — |
 | `0xb2` | `0x16b6` | s16 | -12 | **-40** | `row_cb 0eca` (mark when `d ≤ cfg[0xb2]`), `diff d1b4` (`/2`: activity gate and negative-node count that raises the detection threshold), (unused) `bd9e` | negative marking threshold [C] | -24 (E) slightly faster; -40 (F) +16 % moving, +21 % rest, no side effect found; -128 (G) no faster than -40, more rest jitter (TC series 6, R2). Wet finger, palm and calibration with a finger on the glass untested |
-| `0xb4` | `0x16b8` | u16 | 339 | 339 | `afe_load 01b0` (`0x40001086`), `calibrate b472`, `main_scan c2fc` (restores it after the alternate scan), (stream) `81a4`, `81f8`, (unused) `b506` | conversion setting; sets the conversion time q steeply [C use, measured] | 170: insensitive, `info` read `d204 = 01 00 00 00` (trailer unchanged) and needed `recover`; 420: about 25 ms frames; 320: q 3.53 or 1.76 ms, controller resets (counter stepped back 23); 360: q 1.98 ms, 15 frames/s (TC 2026-11-27, series 1, R1 1.5, R3 1.3). Unsafe: never more than ± 2 per step |
+| `0xb4` | `0x16b8` | u16 | 339 | 339 | `afe_load 01b0` (`0x40001086`), `calibrate b472`, `main_scan c2fc` (restores it after the alternate scan), (stream) `81a4`, `81f8`, (unused) `b506` | conversion setting; sets the conversion time q steeply [C use, measured] | 170: insensitive, `info` read `d204 = 01 00 00 00` (trailer unchanged) and needed `recover`; 420: about 25 ms frames; 320: q 3.53 or 1.76 ms, controller resets (counter stepped back 23); 360: q 1.98 ms, 15 frames/s (TC 2026-11-27, series 1, R1 1.5, R3 1.3). Unsafe: never more than ± 2 per step (G-TIME-5, G-TIME-6) |
 | `0xb6` | `0x16ba` | u16 | 259 (`03 01`) | same | `calibrate b43e`, `main_scan c2ea` (alternate scan, off), (stream) `8168`, `81d8` | `0x40001086` for the alternate channels [C] | — |
-| `0xb8-0xbf` | `0x16bc` | 8 × u8 | 0 | 0 | no reader found | — | — |
+| `0xb8-0xbf` | `0x16bc` | 8 × u8 | 0 | 0 | no reader found (G-CFG-1) | — | — |
 | `0xc0` | `0x16c4` | u32 | 15360 (`0x3c00`) | same | `centroid aaca` | X scale: pixel = (Q8 column + offset) × 15360 >> 16, 60 units per column [C] | geometry. R1 named the byte `0x16c5` (`0x3c` = 60) a possible idle period and proposed 60 → 50: it is the high byte of this scale; do not run that test |
 | `0xc4` | `0x16c8` | u32 | 9452 (`0x24ec`) | same | `centroid aae8` | Y scale, 36.92 units per row [C] | geometry |
 
@@ -245,7 +249,7 @@ R1 called them "edge kernels (20, 5, …, −5, −20)"; they are per-index offs
 
 `0x1836`: nine signed (dx, dy) pairs (1,0), (1,-1), (0,-1), (-1,-1), (-1,0), (-1,1), (0,1), (1,1), (0,0), an
 8-direction chain code [C values, I role]; `0x1848`: 220 bytes of gesture templates (nibble-coded direction
-sequences such as `76 a5 18 a7`) [I]; `0x1924`: (1,0), (0,-1), (-1,0), (0,1) and a class table [I]. Read only by the
+sequences) [I] (G-CFG-2, G-TRK-4); `0x1924`: (1,0), (0,-1), (-1,0), (0,1) and a class table [I]. Read only by the
 gesture recogniser `9378` and its helpers [C]. R1 called `0x1836` "3 × 3 neighbour offsets" and `0x1924`
 "4-neighbour offsets" of the detection; no detection code reads them.
 

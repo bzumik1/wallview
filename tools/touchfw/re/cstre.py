@@ -41,6 +41,58 @@ NAMING_RANGE_LIMIT = 0x400
 SYMBOL_COLUMNS = ["address", "region", "name", "role", "confidence", "doc"]
 
 
+MAX_ALTERNATIVES = 4
+ARRAY_GAP = 8
+
+
+def as_ints(value):
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, tuple) and value[0] == "alt":
+        return sorted(value[1])
+    return None
+
+
+def from_ints(values):
+    values = {v & 0xFFFFFFFF for v in values}
+    if len(values) == 1:
+        return values.pop()
+    if len(values) <= MAX_ALTERNATIVES and all(region_of(v) and v >= 0x100 for v in values):
+        return ("alt", frozenset(values))
+    return None
+
+
+def pointer_bases(value):
+    if isinstance(value, tuple) and value[0] == "ptr":
+        return sorted(value[1])
+    return as_ints(value)
+
+
+def merge_values(a, b):
+    if a == b:
+        return a
+    ia, ib = pointer_bases(a), pointer_bases(b)
+    if ia is None or ib is None:
+        return None
+    union = set(ia) | set(ib)
+    widen = any(isinstance(v, tuple) and v[0] == "ptr" for v in (a, b))
+    if not widen:
+        merged = from_ints(union)
+        if merged is not None or len(union) <= MAX_ALTERNATIVES:
+            return merged
+    if not all(region_of(v) and v >= 0x100 for v in union):
+        return None
+    bases = []
+    for v in sorted(union):
+        if not bases or v - bases[-1][-1] > ARRAY_GAP:
+            bases.append([v])
+        else:
+            bases[-1].append(v)
+    if len(bases) > MAX_ALTERNATIVES:
+        return None
+    return ("ptr", frozenset(group[0] for group in bases))
+
+
 def region_of(addr):
     if 0 <= addr < FLASH_SIZE:
         return "flash"
@@ -157,6 +209,7 @@ class Analysis:
         self.indirect_calls = []
         self.notes = {}
         self.bad = []
+        self.constant_words = {CFG_POINTER: CFG_BASE}
 
     def decode(self, addr):
         if addr in self.cache:
@@ -216,7 +269,7 @@ class Analysis:
             addr = row.get("lo")
             if addr is not None and row.get("lo") == row.get("hi") and row["region"] in ("flash", "rom") \
                     and is_code_region(addr) and addr not in self.insns and addr not in self.literals \
-                    and any(self.mem.read(addr, 4) or b""):
+                    and any(self.mem.read(addr, 4) or b"") and not row["name"].startswith(("lit_", "tab_", "cfg")):
                 self.add_entry(addr, "symbols.tsv only (no live path)")
         while self.queue:
             entry = self.queue.pop()
@@ -316,10 +369,26 @@ class Analysis:
         for entry in sorted(self.functions):
             for a in self.functions[entry]:
                 self.owner.setdefault(a, entry)
-        for _ in range(2):
+        self.constant_words = {CFG_POINTER: CFG_BASE}
+        for _ in range(3):
             self.accesses, self.indirect_calls, self.notes = [], [], {}
             for entry in sorted(self.functions):
                 self.dataflow(entry, record=True)
+            self.constant_words.update(self.find_constant_words())
+
+    def find_constant_words(self):
+        writes = defaultdict(set)
+        for _, _, addr, kind, width, value in self.accesses:
+            if region_of(addr) == "ram" and kind.startswith("W"):
+                writes[addr].add((kind, width, value))
+        found = {}
+        for addr, ws in writes.items():
+            if len(ws) == 1:
+                kind, width, value = next(iter(ws))
+                if kind == "W" and width == 4 and isinstance(value, int) and region_of(value) in ("flash", "rom", "ram") \
+                        and not any(a < addr < a + w for a, w in ((x[2], x[4]) for x in self.accesses if x[3].startswith("W"))):
+                    found[addr] = value
+        return found
 
     def preds_succs(self, body):
         succs = {}
@@ -346,7 +415,7 @@ class Analysis:
         if entry not in body:
             return
         succs = self.preds_succs(body)
-        state_in = {entry: {}}
+        state_in = {entry: {"sp": ("sp", 0)}}
         work = [entry]
         while work:
             a = work.pop()
@@ -356,7 +425,8 @@ class Analysis:
                     state_in[s] = dict(out)
                     work.append(s)
                 else:
-                    merged = {k: v for k, v in state_in[s].items() if out.get(k) == v}
+                    merged = {k: merge_values(v, out[k]) for k, v in state_in[s].items() if k in out}
+                    merged = {k: v for k, v in merged.items() if v is not None}
                     if merged != state_in[s]:
                         state_in[s] = merged
                         work.append(s)
@@ -371,10 +441,86 @@ class Analysis:
             if text not in self.notes[addr]:
                 self.notes[addr].append(text)
 
+    def stack_transfer(self, insn, st):
+        name = insn.reg_name
+        ops = insn.operands
+        m = insn.mnemonic
+        sp = st.get("sp")
+        sp = sp[1] if isinstance(sp, tuple) else None
+        if m in ("push", "pop"):
+            regs = [name(o.reg) for o in ops]
+            if sp is None:
+                for r in regs:
+                    st.pop(r, None)
+                return st
+            if m == "push":
+                sp -= 4 * len(regs)
+                for i, r in enumerate(regs):
+                    self.set_slot(st, sp + 4 * i, st.get(r))
+            else:
+                for i, r in enumerate(regs):
+                    v = st.get(("slot", sp + 4 * i))
+                    if r == "pc":
+                        continue
+                    if v is None:
+                        st.pop(r, None)
+                    else:
+                        st[r] = v
+                sp += 4 * len(regs)
+            st["sp"] = ("sp", sp)
+            return st
+        if m in ("add", "sub", "adds", "subs") and name(ops[0].reg) == "sp" and ops[-1].type == ARM_OP_IMM:
+            if sp is not None:
+                st["sp"] = ("sp", sp + ops[-1].imm if m.startswith("add") else sp - ops[-1].imm)
+            return st
+        base = name(ops[1].mem.base) if len(ops) == 2 and ops[1].type == ARM_OP_MEM else None
+        base_value = st.get(base) if base else None
+        if m.startswith(("ldr", "str")) and base and (base == "sp" or (isinstance(base_value, tuple) and base_value[0] == "stack")) \
+                and not ops[1].mem.index:
+            reg = name(ops[0].reg)
+            origin = sp if base == "sp" else base_value[1]
+            if origin is None:
+                if m.startswith("ldr"):
+                    st.pop(reg, None)
+                return st
+            off = origin + ops[1].mem.disp
+            if m == "ldr":
+                v = st.get(("slot", off))
+                if v is None:
+                    st.pop(reg, None)
+                else:
+                    st[reg] = v
+            elif m.startswith("ldr"):
+                st.pop(reg, None)
+            elif m == "str":
+                self.set_slot(st, off, st.get(reg))
+            else:
+                self.set_slot(st, off & ~3, None)
+            return st
+        if any(o.type == ARM_OP_REG and name(o.reg) == "sp" for o in ops[1:]):
+            dest = name(ops[0].reg)
+            extra = ops[-1].imm if ops[-1].type == ARM_OP_IMM else 0 if len(ops) == 2 or m in ("mov", "movs") else None
+            if sp is not None and extra is not None and m in ("add", "adds", "mov", "movs"):
+                st[dest] = ("stack", sp + extra)
+            else:
+                st.pop(dest, None)
+            return st
+        return None
+
+    @staticmethod
+    def set_slot(st, off, value):
+        if value is None:
+            st.pop(("slot", off), None)
+        else:
+            st[("slot", off)] = value
+
     def transfer(self, insn, st, record):
         name = insn.reg_name
         ops = insn.operands
         m = insn.mnemonic
+        stacked = self.stack_transfer(insn, st)
+        if stacked is not None:
+            return stacked
         _, written = insn.regs_access()
         written = {name(r) for r in written}
         result = {}
@@ -395,57 +541,89 @@ class Analysis:
             if src is not None:
                 result[name(ops[0].reg)] = src
         elif m in ("adds", "subs", "add", "sub") and all(o.type in (ARM_OP_REG, ARM_OP_IMM) for o in ops):
-            vals = [st.get(name(o.reg)) if o.type == ARM_OP_REG else o.imm for o in ops]
+            vals = [as_ints(st.get(name(o.reg))) if o.type == ARM_OP_REG else [o.imm] for o in ops]
             if len(ops) == 2:
                 vals = [vals[0], vals[0], vals[1]]
-            if isinstance(vals[1], int) and isinstance(vals[2], int):
-                result[name(ops[0].reg)] = (vals[1] + vals[2] if m.startswith("add") else vals[1] - vals[2]) & 0xFFFFFFFF
+            base = st.get(name(ops[1].reg)) if len(ops) == 3 and ops[1].type == ARM_OP_REG else st.get(name(ops[0].reg))
+            step = ops[-1].imm if ops[-1].type == ARM_OP_IMM else None
+            if isinstance(base, tuple) and base[0] == "ptr" and step is not None:
+                result[name(ops[0].reg)] = ("ptr", frozenset((b + step if m.startswith("add") else b - step) & 0xFFFFFFFF for b in base[1]))
+            elif vals[1] is not None and vals[2] is not None:
+                combined = from_ints(a + b if m.startswith("add") else a - b for a in vals[1] for b in vals[2])
+                if combined is not None:
+                    result[name(ops[0].reg)] = combined
         elif m in ("lsls", "lsrs") and len(ops) == 3 and ops[2].type == ARM_OP_IMM:
             v = st.get(name(ops[1].reg))
             if isinstance(v, int):
                 result[name(ops[0].reg)] = (v << ops[2].imm if m == "lsls" else v >> ops[2].imm) & 0xFFFFFFFF
         elif m.startswith(("ldr", "str")) and len(ops) == 2 and ops[1].type == ARM_OP_MEM:
-            addr = self.effective_address(insn, ops[1].mem, st)
+            addrs = self.effective_addresses(insn, ops[1].mem, st)
+            for addr in addrs if addrs and len(addrs) > 1 else ():
+                kind = "R" if m.startswith("ldr") else "W"
+                width = 1 if m.endswith(("b", "sb")) else 2 if m.endswith(("h", "sh")) else 4
+                if record:
+                    self.record_access(insn, addr, kind + "?", width, None)
+            addr = addrs[0] if addrs and len(addrs) == 1 else None
             if addr is not None:
                 kind = "R" if m.startswith("ldr") else "W"
                 width = 1 if m.endswith(("b", "sb")) else 2 if m.endswith(("h", "sh")) else 4
                 if kind == "R":
-                    if addr == CFG_POINTER and width == 4:
-                        result[name(ops[0].reg)] = CFG_BASE
+                    if width == 4 and addr in self.constant_words:
+                        result[name(ops[0].reg)] = self.constant_words[addr]
                     else:
                         result[name(ops[0].reg)] = ("mem", addr)
                 if record:
                     value = st.get(name(ops[0].reg)) if kind == "W" else None
                     self.record_access(insn, addr, kind, width, value)
+            elif record and isinstance(st.get(name(ops[1].mem.base)), tuple) and st.get(name(ops[1].mem.base))[0] == "ptr":
+                kind = ("R" if m.startswith("ldr") else "W") + "+i"
+                width = 1 if m.endswith(("b", "sb")) else 2 if m.endswith(("h", "sh")) else 4
+                for b in sorted(st.get(name(ops[1].mem.base))[1]):
+                    self.record_access(insn, (b + (0 if ops[1].mem.index else ops[1].mem.disp)) & 0xFFFFFFFF, kind, width, None)
+            elif record and ops[1].mem.index and not addrs:
+                base = as_ints(st.get(name(ops[1].mem.base)))
+                index = as_ints(st.get(name(ops[1].mem.index)))
+                known = base if base and region_of(base[0]) else index if index and region_of(index[0]) else None
+                for k in known or ():
+                    kind = ("R" if m.startswith("ldr") else "W") + "+i"
+                    width = 1 if m.endswith(("b", "sb")) else 2 if m.endswith(("h", "sh")) else 4
+                    self.record_access(insn, k, kind, width, None)
         if insn.id in (ARM_INS_BL, ARM_INS_BLX):
             if record and insn.id == ARM_INS_BLX:
                 target = st.get(name(ops[0].reg))
                 self.record_indirect(insn, target)
+            for r in ("r0", "r1", "r2", "r3"):
+                v = st.get(r)
+                if isinstance(v, tuple) and v[0] == "stack":
+                    self.set_slot(st, v[1], None)
             for r in ({"r3", "lr"} if insn.address in self.switch_tables else ARG_REGS):
                 st.pop(r, None)
         for r in written:
-            st.pop(r, None)
+            if r != "sp":
+                st.pop(r, None)
         st.update(result)
         return st
 
-    def effective_address(self, insn, mem, st):
+    def effective_addresses(self, insn, mem, st):
         base = insn.reg_name(mem.base)
         if base in ("pc", "sp"):
             return None
-        b = st.get(base)
-        if not isinstance(b, int):
+        b = as_ints(st.get(base))
+        if b is None:
             return None
-        if mem.index:
-            i = st.get(insn.reg_name(mem.index))
-            if not isinstance(i, int):
-                return None
-            return (b + i) & 0xFFFFFFFF
-        return (b + mem.disp) & 0xFFFFFFFF
+        offsets = as_ints(st.get(insn.reg_name(mem.index))) if mem.index else [mem.disp]
+        if offsets is None:
+            return None
+        return sorted({(x + y) & 0xFFFFFFFF for x in b for y in offsets})
 
     def record_access(self, insn, addr, kind, width, value):
         entry = self.owner.get(insn.address)
         self.accesses.append((insn.address, entry, addr, kind, width, value if isinstance(value, int) else None))
         text = self.describe(addr) if CFG_BASE <= addr < CFG_END else f"[{self.describe(addr)}]"
+        if kind.endswith("+i"):
+            text += "+index"
+        if kind.endswith("?"):
+            text += " (one of several)"
         if kind == "W" and isinstance(value, int):
             text += f" <- {self.describe_value(value)}"
             if value & 1 and (value & ~1) in self.functions:
@@ -741,7 +919,8 @@ def cmd_cfg(args):
     for idx in wanted:
         sites = sorted(readers.get(idx, ()))
         value = an.mem.byte(CFG_BASE + idx)
-        where = " ".join(f"{hx(s)}{'' if k == 'R' else '(W)'}@{hx(an.owner.get(s, 0))}" for s, k in sites) or "no static reader found"
+        tag = {"R": "", "W": "(W)", "R+i": "(+index)", "W+i": "(W+index)", "R?": "(alt)", "W?": "(W, alt)"}
+        where = " ".join(f"{hx(s)}{tag.get(k, k)}@{hx(an.owner.get(s, 0))}" for s, k in sites) or "no static reader found"
         print(f"cfg[0x{idx:02x}] file {hx(CFG_BASE + idx)} = {value:3d}  {where}")
 
 

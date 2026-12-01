@@ -27,6 +27,8 @@ experiment history is in [touch-controller.md](touch-controller.md).
   used through the callbacks at `0x20000ab4` (`0x045d`, quotient) and `0x20000ab8` (`0x0465`, remainder)) and
   **returns 0 for a zero divisor** (branch `0x1510 → 0x1588 → 0x1590`: `movs r0,#0`) [C]. `>>` on signed values is
   arithmetic.
+- `REG8(a)` / `REG16(a)` is the 8-bit / 16-bit peripheral register at absolute address `a` (all AFE registers are
+  in `0x40001010-0x40001094`).
 - `S` is the state block at `0x20000ab0`. Its bytes and words used here: `S[0]` flags (bit 0 recalibration
   request, bit 1 touch in previous frame, bit 2 touch in this frame), `S[1]` (`0x20000ab1`: bit 0 conversion
   done, bit 2 row parity), `S[2]` mode, `S+0x10` row callback, `S+0x14` AFE loader callback, `S+0x1a` (`0x20000aca`)
@@ -70,6 +72,28 @@ Pseudocode names and the names in `tools/touchfw/re/symbols.tsv` (the reference 
 | `0x20000398` | `ref` | `map_aux` | | `0x20000884` | `line_cal` | `line_offset` |
 | `0x20000a1a` | `det_thr` | `detect_thr` | | `0x20000a1b` | `frames_since_cal` | `frames_since_reset` |
 | `0x20000a1d` | `idle_frames` | `quiet_frames` | | `0x20000adc` | `noise_mask` | `pass_ctrl` |
+
+### 0.1 Per-step interface (for a reimplementation without the ROM)
+
+Every step of §1 as a pure function of its inputs and persistent state. Types: `u8`/`s8`/`u16`/`s16`/`u32`/`s32`
+as stored in RAM; arithmetic inside a step is 32-bit unless a column says otherwise; "sxth" means the code truncates
+an intermediate to s16 (wraps, no saturation) [C for every row, from the sections cited].
+
+| Step (§) | Inputs | Outputs | Persistent state (address: type) | Integer rules that matter |
+|---|---|---|---|---|
+| Noise listen (§3) | AFE results of 8 + 1 conversions; `cfg[0x10]`, `0x0f`, `0x13`, `0x67`, `0x8e`, `cfg16(0xa6)` | `lmin`, `lmax` per column | `0x20000688`, `0x20000698`, `0x200006a8`: s16[8]; `0x20000a24` listen gain: u8 (frame 1 only) | samples `= reg >> cfg[0x0f]`, clamped to 255; min/max signed compare; gain step `g/2 + g/4` (unsigned shifts) |
+| Main scan (§2.3) | `forced_mask`, parity `S[1]` bit 2, `noise_mask` of the previous frame, `line_cal`, `comp`, `cfg[0x6f+row]` | `map` rows (raw u16 ≤ 255), marks | `0x20000a38`/`0x20000a40`/`0x20000aa8`: u64; `0x20000a1b`: u8 (cap 200); `0x20000a1c`: u8 | passes = `cfg[0x99] >> 1` (logical) when `noise_mask` = 0, minimum 2; `done_mask` test uses `1 << row` in 32 bits |
+| Row callback (§4) | raw samples of one row, row, pass marker | marks; filtered samples in place | `hist1`/`hist2`/`ref`: u8[13][8]; `0x20000000`: u8 | `d = ref - sample` sxth; filter `avg = (s + a + b) / 3` signed, truncating; `(3*b + avg) >> 2` arithmetic; history stores keep the low byte |
+| Noise classification (§5) | `lmin`, `lmax`, `cfg[0x11]`, `0x12`, `0x13`, `0x00`, `0x01` | `noise_mask`, level masks, level, `det_thr` base | `0x20000370`, `0x2000037a`: u8[8]; `0x20000384`: s16[8] (`lacc`, stored with strh after sxth); `0x20000ac8`, `0x20000a48`, `0x20000a49`, `0x20000a4a`: u8; `0x20000acc-0x20000adc`: u32 masks; `0x20000ae4-0x20000ae6`: u8 | `pp = lmax - lmin` sxth, clamped above at 255 only; `lacc >> 2` arithmetic; `lnoise - min_half` stored as u8 (cannot go negative); hold `5 << (prev - level)` stored as u8 |
+| Difference image (§6) | `map` (raw), `ref`, row set, `cfg[0x00]`, `0x01`, `0x2f`, `0x59`, `0x9a`, `0xb2` | `map` as s16 difference, `forced_mask`, `det_thr`, column masks | `0x20000a1a`: u8; `0x20000a16/0x20000a18`: s16 (zeroed in frames 1-4); `0x20000a54/0x20000a58`: u32 | `d` sxth; row `sum` sxth after every add; `cnt` u8; `avg = sum / cnt` signed truncating (0 when `cnt ≤ 2`); thresholds `cfg[0x01] >> 1` logical and `cfgS16(0xb2) >> 1` arithmetic; `below` u8; `det_thr = min(min(det_thr,46) + (below >> 1), 80)` |
+| Flash statistics (§7) | `map` (difference), `hist1`, `line_cal`, `comp`, frame counter | corrected `map`, recalibration request, palm hold-off | `0x20000001-0x20000008` (u8, u8, u8, u8, u8, u16 `0x20000006`, u16 `0x20000008`); `0x20000890-0x200008a7`: u16 statistics | `neg` sxth, `pos` and `n30` u16; row `avg = sum / 8` toward zero; `avg / 2` toward zero (`(x + (x < 0)) >> 1`); spread sum stored as u8 (wraps) |
+| Drift (§8) | `map`, `ref`, `idle_frames`, `cfg[0x01]` | `ref` | `0x20000a16/0x20000a18`: s16 accumulators (wrap) | `ref` is u8 and wraps: `ref--` at 0 gives 255 (no saturation); `idle_frames % 100` signed modulo |
+| Calibration (§9) | AFE conversions, `cfg[0x2a]`, `0x2b`, `cfg16(0xa4)` | `line_cal`, `comp` | `0x20000884`: u8[13]; `0x200007d0`: u8[13][8] | SAR on u8 codes; comparisons on unclamped results (shift `cfg[0x0e] | 0x80`) |
+| Detection (§10, §11) | `map`, `det_thr`, `comp` flags, `cfg[0x00]`, `0x01`, `0x05`, `0x06`, `0x08`, `0x0b`, `0x18`, `0x19`, `0x9b`, `0xc0`, `0xc4`, `0xa0`, `0xa2`, tables `0x1804`, `0x1824`, edge offsets | candidate list, `S[0]` bit 2 | `0x2000091a + 6i`: {u16, u16, u16}; `0x2000090e + 2i`: {u8, u8}; `0x20000a1f`: u8; `comp` bits 6-7 | `Sd`, `Sx`, `Sy` s32; `(Sx << 8) / Sd` signed, 0 when `Sd` = 0; `pos * k` in 32 bits, negative → 0, then `>> 16`, clamp to the limit; amplitude `Sd >> cfg[0x08]` stored u16 |
+| Tracking (§12) | candidates, slots, `cfg[0x0b]`, `0x1b`, `0x1c`, `0x1d`, `0x2d`, `0x8d`, `0x91`, `cfg16(0xae)` | slots, `pressed_count` | slots `0x2000093e + 36i` (layout §12.1); `0x20000a23`: u8; `0x20000006`: u16 (cap 1000) | distances are `|dx| + |dy|` with each term u16 (uxth); velocity terms read as s16; ages u7 (`& 0x7f`); hold u8 with bit 7 = matched |
+| Smoothing (§13) | slot positions and velocity, `cfg16(0xac)`, `cfg[0x97]`, limits | slot output position | in the slot | `(3v + d) >> 2` arithmetic after sxth; prediction clamped to `0..limit`; the final division by `8D` is signed truncating, result stored s16 |
+| Frame period (§17) | `S[0]` bit 2, `0x20000a60` bit 7, `cfg[0x6a]`, `0x6b`, `0x8c` | period, tick | `0x20000a1d`, `0x20000a1e`, `0x20000a31`: u8 | `idle_frames` u8, wraps at 256 |
+| Report (§16) | slots with state 1, `cfg[0x27]`, diagnostic bytes | bytes at `0x20000010` | `0x20000064`, `0x20000065`: u8 | X, Y split as `v >> 4` and low nibbles; amplitude low byte |
 
 ## 1. Frame sequence
 
@@ -142,15 +166,15 @@ listen `cfg[0x0f]` (1); calibration passes `cfg[0x0e] | 0x80` (no clamp).
 ### 2.2 Per-frame setup `b6e6` [C]
 
 ```c
-r103c = (r103c & 0x7f) | 0x68 | 1;
-r106c = cfg[0x69] | 0x2b;
-r103d = cfg[0x0a] | 2;
-r1084 = 8; r1080 = 5;               /* one conversion; IRQ3 (cfe4) only sets S[1] bit 0, no chaining */
+REG8(0x4000103c) = (REG8(0x4000103c) & 0x7f) | 0x68 | 1;
+REG16(0x4000106c) = cfg[0x69] | 0x2b;
+REG8(0x4000103d) = cfg[0x0a] | 2;
+REG16(0x40001084) = 8; REG16(0x40001080) = 5;               /* one conversion; IRQ3 (cfe4) only sets S[1] bit 0, no chaining */
 b660(1, 0);                          /* all RX channel registers = 0xf00 */
 b524(2);                             /* RX pins mode 2 */
 ```
 
-What this conversion is for is unknown: nothing reads its result [U].
+What this conversion is for is unknown: nothing reads its result [U] (G-AFE-5).
 
 ### 2.3 Main scan `c2c8` → `c0fc` with IRQ3 `cfe4`
 
@@ -161,7 +185,7 @@ void main_scan(void)                                   /* c2c8 */
     chain = 2;                                         /* S+0x1a */
     scan_passes();                                     /* c0fc */
     chain = 0;
-    if (cfg[0x07]) { r1086 = cfg16(0xb6); alt_flag = 1; alt_scan(); alt_flag = 0; r1086 = cfg16(0xb4); } /* b8ec, off */
+    if (cfg[0x07]) { REG16(0x40001086) = cfg16(0xb6); alt_flag = 1; alt_scan(); alt_flag = 0; REG16(0x40001086) = cfg16(0xb4); } /* b8ec, off */
     b660(0, 0); b738();                                /* RX registers 0, AFE stop */
     if (frames_since_cal < 200) frames_since_cal++;    /* 0x20000a1b */
 }
@@ -180,15 +204,15 @@ void scan_passes(void)                                 /* c0fc */
         done_mask = 0; marks = 0; mask = scan_mask;
         row = lowest set bit of mask below cfg[0x06]; if none: break;
         cur_row = row;                                                         /* 0x20000a1c */
-        r108c = line_cal[row];
+        REG16(0x4000108c) = line_cal[row];
         b75a(1, 0, row);                                                       /* drive this TX row */
-        b660(2, row);                                                          /* r1088 high = cfg[0x6f+row]; RX regs = comp[row][col] << 2 | 0xf00 */
-        r103c |= 6; r1084 = 8; r1080 |= 0x102;                                 /* start; IRQ3 chains the following rows */
+        b660(2, row);                                                          /* REG16(0x40001088) high = cfg[0x6f+row]; RX regs = comp[row][col] << 2 | 0xf00 */
+        REG8(0x4000103c) |= 6; REG16(0x40001084) = 8; REG16(0x40001080) |= 0x102;                                 /* start; IRQ3 chains the following rows */
         if (pass == 0) noise_classify();                                       /* b9d0, runs while the first row converts (§5) */
         for (; row < cfg[0x06]; row++, mask >>= 1)
             if (mask & 1) {
                 while (!(done_mask & (1u << row)) && mode != 6) wfi();         /* 32-bit test: rows < 32 */
-                if (mode == 6) { r1080 |= 4; pass = 6; break; }                /* abort for the streaming mode */
+                if (mode == 6) { REG16(0x40001080) |= 4; pass = 6; break; }                /* abort for the streaming mode */
                 row_callback(&map[row][0], row, &marks);                       /* S+0x10 = flash 0x0e94 */
             }
         if (pass == 0) scan_mask = marks;                                      /* passes 1.. re-convert exactly the rows marked in pass 0 */
@@ -204,8 +228,8 @@ void irq3_row_done(void)                               /* 0x0136 → cfe4 */
     b81a(&map[cur_row][0], cfg[0x0e]);                 /* raw values, >> 1, clamp 255 */
     done_mask |= 1ull << cur_row;
     next = lowest set bit of scan_mask above cur_row; if none (or ≥ cfg[0x06]): return;
-    cur_row = next; b75a(1, 0, next); b660(2, next); r108c = line_cal[next];
-    r1084 = 8; r1080 |= 0x102;
+    cur_row = next; b75a(1, 0, next); b660(2, next); REG16(0x4000108c) = line_cal[next];
+    REG16(0x40001084) = 8; REG16(0x40001080) |= 0x102;
 }
 ```
 
@@ -229,7 +253,8 @@ All [C] (`c0fc` `0xc11a-0xc2be`, `cfe4` `0xcfe4-0xd0b6`). Facts that follow from
 `(old + new) >> 1` into `ref`/`map` slots of the last row; `b3d0` calibrates it with `0x40001086 = cfg16(0xb6)` [C].
 With `cfg[0x07]` = 0 it never runs, and `0x9116` (§15) is gated by the same byte. It looks like a set of
 self-capacitance channels, the touch keys of the firmware document [I]. `ca68` (reached only with `cfg[0x21]` ≠ 0) reads `cfg[0x24]`, `0x25`, `0x2e`, `0x31`,
-`0x6e`, `0x92`, `0x93`, `0xa8`, `0xaa` [C]; not analysed further because it never runs.
+`0x6e`, `0x92`, `0x93`, `0xa8`, `0xaa` [C]; not analysed further because it never runs
+(G-CFG-1).
 
 ### 2.5 Timing model (measured, interpreted with the code)
 
@@ -251,7 +276,8 @@ extra-pass study, 2.2, measured the ladder in the longer `q` of `cfg[0xb4]` = 36
 Only `cfg16(0xb4)` (register `0x40001086`) is known to change it, steeply and non-monotonically: 339 → 0.771 ms,
 170 → 1.146 ms, 360 → 1.975 ms, 320 → 3.53 ms (config review 1.5) or 1.7585 ms (issue #7 second review; the two
 reviews disagree at 320) [C measurement]. 170 and 420 made the panel insensitive or slow, 320 reset the controller.
-Which register sets the conversion length is not visible in the code.
+Which register sets the conversion length is not visible in the code (G-TIME-5; the 320 value G-TIME-6; register
+meanings G-AFE-1).
 
 ## 3. Noise listen `cb88` [C]
 
@@ -259,17 +285,17 @@ Which register sets the conversion length is not visible in the code.
 void noise_listen(void)                                /* cb88, every frame before the main scan */
 {
     if (!(cfg[0x13] & 0x80) || cfg[0x8e]) { lmin[] = 0; lmax[] = 0; return; }   /* vendor 0x85 / 0: runs */
-    r108c = line_cal[0]; b660(2, 0);                   /* row 0 settings on the RX channels */
-    save r1094, r106e, r1086, r108c, r103c;
-    r1086 = 0x11;                                      /* short conversion */
-    r106e = (r106e & 0xff) | 0x300;
-    r103c &= ~6;                                       /* no TX drive */
-    r1094 |= 2;
+    REG16(0x4000108c) = line_cal[0]; b660(2, 0);                   /* row 0 settings on the RX channels */
+    save REG16(0x40001094), REG16(0x4000106e), REG16(0x40001086), REG16(0x4000108c), REG8(0x4000103c);
+    REG16(0x40001086) = 0x11;                                      /* short conversion */
+    REG16(0x4000106e) = (REG16(0x4000106e) & 0xff) | 0x300;
+    REG8(0x4000103c) &= ~6;                                       /* no TX drive */
+    REG16(0x40001094) |= 2;
     if (frames_since_cal == 1) {                       /* listen gain, once per calibration */
-        g = limit = cfg[0x67];                         /* low byte of r106e: 10 */
+        g = limit = cfg[0x67];                         /* low byte of REG16(0x4000106e): 10 */
         first_up = 0;
         for (;;) {
-            r106e = (g << 8) | cfg[0x67];
+            REG16(0x4000106e) = (g << 8) | cfg[0x67];
             convert once and wait; b81a(lsamp, cfg[0x0f]);
             lo = min(lsamp[0..7]); hi = max(lsamp[0..7]);
             if (lo >= cfg16(0xa6) + 2) { if (first_up) break; g = g/2 + g/4; }      /* cfg16(0xa6) = 8 */
@@ -280,16 +306,16 @@ void noise_listen(void)                                /* cb88, every frame befo
         if (g == 0) g = 1;
         listen_gain = g;                               /* 0x20000a24 */
     }
-    r106e = (listen_gain << 8) | (r106e & 0xff);
+    REG16(0x4000106e) = (listen_gain << 8) | (REG16(0x4000106e) & 0xff);
     for (k = 0; k <= cfg[0x10]; k++) {                 /* cfg[0x10] = 8 conversions, pipelined */
-        if (k < cfg[0x10]) { S[1] &= ~1; r1084 = 8; r1080 |= 0x103; }
+        if (k < cfg[0x10]) { S[1] &= ~1; REG16(0x40001084) = 8; REG16(0x40001080) |= 0x103; }
         if (k == 0) { lmax[] = 0; lmin[] = 0x7fff; }
         else { for (c = 0; c < 8; c++) { lmax[c] = max(lmax[c], lsamp[c]); lmin[c] = min(lmin[c], lsamp[c]); } }
         if (k == cfg[0x10]) break;
-        wait for S[1] bit 0 or mode 6 (mode 6: r1080 |= 4);
+        wait for S[1] bit 0 or mode 6 (mode 6: REG16(0x40001080) |= 4);
         b81a(lsamp, cfg[0x0f]);
     }
-    restore r1094, r106e, r1086, r108c, r103c;
+    restore REG16(0x40001094), REG16(0x4000106e), REG16(0x40001086), REG16(0x4000108c), REG8(0x4000103c);
 }
 ```
 
@@ -420,7 +446,7 @@ Facts [C]:
 Interpretation [I]: this is a noise detector with hysteresis: a column is noisy when its listen peak-to-peak,
 smoothed and referenced to the quietest column of its half of the panel, reaches 8 counts. Mains interference
 coupled through the touching body is the measured cause of the 100 Hz-locked extra pass (extra-pass study 2.1);
-the code links that study's "re-conversion" to this listen.
+the code links that study's "re-conversion" to this listen (G-SIG-3).
 
 ## 6. Difference image `d0ba`
 
@@ -514,7 +540,7 @@ Over the 104 nodes of the difference image (after `d0ba`):
 ```c
 spread = *(u8*)0x20000001;  peak = *(u16*)0x20000008;     /* peak: init 1000 (0x0218) */
 if (spread > 25) {                                          /* uneven calibration */
-    if (neg < -500 && |neg| > pos) { S[0] |= 1; feed timer; delay(5000) /* 0xd516 */; peak = 6000; return; }
+    if (neg < -500 && |neg| > pos) { S[0] |= 1; feed timer; delay(5000) /* 0xd516, about 50-73 ms */; peak = 6000; return; }
     if (neg < -200 && |neg| > peak) peak = |neg|;
 } else {
     if (|neg| > pos && neg < -400) peak = 6000;
@@ -542,6 +568,12 @@ All constants are immediates (`±40` at `0x069c`/`0x06b8`, `30`, `-200`, `-400`,
 `600`, `60` at `0x08ac`, `10`, `100`) or literal-pool words (`5000` at `0x08a0`, `6000` at `0x08a4`) [C]. `0x20000003`
 is written only by init (0) [C], so the full-average branch never runs. `peak` is never compared; it is a
 statistic [C].
+
+`0xd516(n)` is a busy loop of `n` × 38 inner passes, about 233 cycles per unit [C instruction count]; with the CPU
+clock of about 16-24 MHz implied by the measured acknowledge timeout, `0xd516(5000)` is about 50-73 ms, not the
+5 ms the PR #24 noise notes guessed (G-TIME-3, G-DOC-3) [I]. It runs only on the uneven-calibration recalibration
+path. Both reports the flash code writes by itself (the count-0 release of §16 and the palm empty report) carry
+point count 0, so this path never produces the "count 1, status 0" reads (PR #24 analysis, confirmed by §12.5).
 
 Interpretation [I]: (1) after a calibration that was uneven (§7.1) and a strongly negative image (raw far above
 the reference, the signature of a finger that was on the glass during calibration and is now gone), recalibrate;
@@ -596,24 +628,24 @@ void calibrate(void)                                   /* b3d0 */
     timer_load(60);                                    /* b4b4 */
     chain = 0;
     afe_loader();                                      /* S+0x14 = flash 0x0180 */
-    alt_flag = 0; r103c |= 6;
+    alt_flag = 0; REG8(0x4000103c) |= 6;
     for (row = 0; row < cfg[0x03]; row++) b75a(1, 1, row);       /* all TX released */
     b524(2);
     line_gain_cal();                                   /* b2bc */
     node_comp_cal();                                   /* b1ac */
     b524(0);
-    if (cfg[0x07]) { alternate channels with r1086 = cfg16(0xb6) ... }   /* off */
-    b524(2); b660(2, 0); r103c &= ~6;
+    if (cfg[0x07]) { alternate channels with REG16(0x40001086) = cfg16(0xb6) ... }   /* off */
+    b524(2); b660(2, 0); REG8(0x4000103c) &= ~6;
     state_reset();                                     /* 8e92: frames_since_cal = 1, det_thr = cfg[0x00], ... */
 }
 
-void line_gain_cal(void)                               /* b2bc: per row, the value of r108c */
+void line_gain_cal(void)                               /* b2bc: per row, the value of REG16(0x4000108c) */
 {
     for (row = 0; row < cfg[0x06]; row++) {
         feed timer; comp[row][*] = 0x3f;
         v = 0x80; bit = 0x80; first_ok = 0x80;
         while (bit) {                                  /* phase 1: lower v until the row minimum reaches cfg[0x2a] */
-            r108c = v; convert row once; lo = min(row), hi = max(row);
+            REG16(0x4000108c) = v; convert row once; lo = min(row), hi = max(row);
             if (lo < cfg[0x2a]) { if (bit == 8) break; v &= ~bit; }         /* cfg[0x2a] = 20 */
             else if (first_ok == 0x80) { first_ok = bit; break; }
             bit >>= 1; v |= bit;
@@ -621,7 +653,7 @@ void line_gain_cal(void)                               /* b2bc: per row, the val
         comp[row][*] = 0;
         v = all bits <= first_ok; target = cfg16(0xa4) - cfg[0x2b];          /* 180 - 20 = 160 */
         for (bit = first_ok; bit; bit >>= 1) {         /* phase 2: smallest v with row maximum <= 160 */
-            v &= ~bit; r108c = v; convert; if (max(row) > target) v |= bit;
+            v &= ~bit; REG16(0x4000108c) = v; convert; if (max(row) > target) v |= bit;
         }
         line_cal[row] = v;
     }
@@ -632,8 +664,8 @@ void node_comp_cal(void)                               /* b1ac + b0a0: per node,
     for (row = 0; row < cfg[0x06]; row++) {
         v = line_cal[row] ? line_cal[row] : 1;
         for (tries = 0; tries < 5; tries++) {
-            if (tries && retry && v < 255) v++;        /* raise r108c when a node saturates */
-            feed timer; r108c = v;
+            if (tries && retry && v < 255) v++;        /* raise REG16(0x4000108c) when a node saturates */
+            feed timer; REG16(0x4000108c) = v;
             start = highest power of two <= (v << 3), at most 0x20;
             retry = node_sar(row, start, limit = (u16)(v << 3));             /* b0a0 */
             if (!retry) break;
@@ -664,9 +696,9 @@ int node_sar(int row, int bit, int limit)              /* b0a0 */
 
 [C] for the control flow and constants (`b0a0-b3ce`). Phase 1 of `b2bc` stops at the first bit that gives an
 acceptable minimum, so `first_ok` is a coarse range; when `node_sar` reports a node above 220 with code 0, `b1ac`
-raises `r108c` by one and repeats the row (at most 5 tries).
+raises `REG16(0x4000108c)` by one and repeats the row (at most 5 tries).
 
-Interpretation [I]: `r108c` is a per-row gain (a larger value lowers the raw level), chosen so that the
+Interpretation [I]: `REG16(0x4000108c)` is a per-row gain (a larger value lowers the raw level), chosen so that the
 strongest node of the row reads about 160 with no compensation; then each node's 6-bit compensation code
 (`comp`, written to the RX channel register as `comp << 2 | 0xf00`) raises it to about 180-204. A finger lowers
 raw values from there; `d` is measured against this level.
@@ -734,7 +766,7 @@ void detect_pass(int second, void (*cb)(void))         /* ae7c */
    `2 * (max(peak, d) >> 2)` in either direction (a valley test that separates two fingers); with `p` = 0 it does
    not. The extent per direction is recorded (`sp+0xd8`, `sp+0xcc`, counts at `sp+0xe4`), and the number of walked
    nodes `w` (`sp+0x80`). The exact traversal of the accumulation that follows (`0xa85a-0xaa16`) is decoded only in
-   outline [I].
+   outline [I] (G-TRK-1).
 2. **Accumulation.** Over the region, nodes with **`d ≥ cfg[0x01]`** (12; the variable `sp+0xf4` holds
    `cfg[0x00] >> 2` during the walk and is reloaded with `cfg[0x01]` at `0xa854` before the accumulation) contribute,
    a node already flagged bit 7 by another blob with half weight: `Sd = Σ d`, `Sx = Σ col * d`, `Sy = Σ row * d`,
@@ -835,8 +867,8 @@ end: ;
 ```
 
 `9cb4` builds a city-block cost matrix between live slots and candidates, compensated by the mean motion when the
-counts match; `9ad0` solves the assignment exactly (greedy bound plus pruned backtracking) [C per
-`touch-firmware.md` 6.3, not re-derived here].
+counts match; `9ad0` solves the assignment exactly (greedy bound plus pruned backtracking) [C per the
+first revision of `touch-firmware.md`, not re-derived here; any distance gate inside them is open, G-TRK-3].
 
 ### 12.3 Rule `0x1222(slot, cand)` → 1 = continue the track [C]
 
@@ -858,7 +890,7 @@ int rule(int s, int j)
 ```
 
 The ROM keeps an equivalent rule at `9a30` (reads the same `cfg[0x1b]`, `0x1c`, `0x2d`, `0x8d`); whether it is
-byte-for-byte the same logic is not checked [U].
+byte-for-byte the same logic is not checked [U] (G-TRK-3).
 
 ### 12.4 Track update `98ac(new, s, j)` [C]
 
@@ -931,7 +963,7 @@ Interpretation of the false lift-offs [I]: the measured dropouts (review 2, issu
 without a candidate where the finger's signal is split over four nodes (§11: each node below `det_thr`), the
 silent frames are held frames, and the "status 0" read is the death of the track after the hold, followed by a new
 track at the re-landing point. A hold of 4 frames at 13-15 ms per frame is 50-60 ms, the measured median dropout
-(57-70 ms) [I]. Raising `cfg[0x2d]` would lengthen the bridge inside the controller; untested.
+(57-70 ms) [I] (G-TRK-2). Raising `cfg[0x2d]` would lengthen the bridge inside the controller; untested (G-CFG-3).
 
 ## 13. Smoothing `95a4(slot, k)` [C]
 
@@ -973,9 +1005,9 @@ measured effect of `cfg[0xae]` (touch-controller.md, "Movement dead band") belon
   `0xdf48 → 9378` (track-shape recogniser, tables `0x1836`, `0x1848`, `0x1924`). Result `0xff`: wake (period
   `cfg[0x6a]`, `0x20000a31 = 2`, `idle_frames = 0`, all slots freed); `0` / `0xfe`: nothing; `n`: if bit `n-1` of the
   mask is set, `0x20000a71 = 0`. `0x20000a71` is written only inside `9378`, by flash `0x09e4` (= 0) and by init
-  [C]; what sets it non-zero in the first place was not found [U] (firmware doc: sleep / D104).
+  [C]; what sets it non-zero in the first place was not found [U] (G-TRK-4, G-I2C-1).
 - `0x09fc` (flash) [C, PR #24 description verified]: returns unless `0x2000005b` (`0xD04B`) ≠ 0; then counts nodes
-  ≥ 10 among the first 34 (26 if `cfg[0x07]` ≠ 0), with a 20-frame hold and an INT pulse `0xd516(40)` on change.
+  ≥ 10 among the first 34 (26 if `cfg[0x07]` ≠ 0), with a 20-frame hold and an INT pulse `0xd516(40)` (about 0.4-0.6 ms) on change.
 
 ## 16. Report `0x0568` and the host acknowledge
 
@@ -990,7 +1022,7 @@ void publish(void)                                     /* flash 0x0568 */
         *(u8*)0x20000064 = 0x55;                        /* a release must follow later */
         if (palm && mode == 0) {                        /* 0x20000002; in other modes the palm hold-off is ignored */
             if (palm == 59 || palm == 1) { empty report (D000 = 0xAB, count 0, D006 = 0xAB);
-                INT pulse with delay(100); }
+                INT pulse with delay(100) /* 0xd516, about 1-1.5 ms */; }
             return;
         }
         for (n = 0; n < 37500 && report[0] != 0xAB; n++) ;   /* literal 0x0888: wait for the host's acknowledge */
@@ -1021,7 +1053,7 @@ the count-0 release report follows when `idle_frames` reaches 6, i.e. two frames
 counts 1-4 over the three silent frames and the death frame). That is the "release about 18 ms after the status-0 read" of F and H (two 9 ms
 frames) and 46 ms with the vendor configuration (two frames of about 23 ms) in review 2 and the host review.
 The 2.7 % of touched frames with 23-24 ms INT-high when `touchprobe` polled `0xD040` (issue #7 second review) fit a
-timed-out wait of about 0.63 µs per pass [I].
+timed-out wait of about 0.63 µs per pass [I] (G-TIME-3).
 
 ## 17. Frame period `d49e` (summary; timer mechanism in touch-firmware.md, frame loop and timers) [C]
 
@@ -1033,7 +1065,9 @@ once). Otherwise `idle_frames++` (u8); when it reaches `cfg[0x8c]` (200) while t
 
 So after the last touch the controller keeps the 9-unit period for 200 frames: the measured free run of
 110 frames/s for about 1.8 s after every lift (review 3, 1.3; 200 × 9.09 ms = 1.82 s) is this period, not the
-bare scan [I, strong]. Touched frames whose work exceeds 9 units run back to back.
+bare scan [I, strong] (G-TIME-1). Touched frames whose work exceeds 9 units run back to back. Two frames do not
+wait at all: the first touched frame after idle (`d49e` sets the tick byte to 1, `0xd4de-0xd4e2`) and the first frame
+after a calibration (`8e92`, `0x8f0e`).
 
 ## 18. Code modifications P and S (as algorithm changes)
 

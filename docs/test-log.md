@@ -134,6 +134,10 @@ While the Buildroot WebKit build was still running (it needs about 3 GB per comp
 - Panel assembled and powered from mains: autoboot into WallView (primary slot) without any button. Reboot to SSH takes 34 s: about 19 s vendor U-Boot plus loader, 15 s WallView kernel (Wi-Fi associated at 10.9 s). The loader stage is the main target for boot time optimisation.
 - Touch works with the mainline `hynitron_cstxxx` driver and our CST226SE patch: 2135 interrupts and 56 touch-downs in 30 s, multi-touch events on `event0`. Corner taps: top left X≈8 Y≈36, bottom right X≈469 Y≈472, so no axis swap or inversion is needed. *Correction (same evening, commit 36525e1): these two diagonal corners cannot reveal a swap; top right 9,455 and bottom left 472,37 showed X and Y swapped, so the device tree now has `touchscreen-swapped-x-y`. Nothing else in the input path (wallview-touch, WPE, libinput) swaps again.* (Earlier "no touch" results were simply captures while nobody touched the screen.)
 
+## 2026-11-27 to 2026-11-30 – panel 2: touch controller firmware
+
+- Flashing tools, configuration series 1-7, images A to S, the ROM read and every measurement are recorded in [touch-controller.md](touch-controller.md), "Experiment history". The controller runs image S (checksum `0x42098f28`) since 2026-11-29.
+
 ## 2026-11-30 – panel 2: Zigbee radio upgraded to EmberZNet 8.0.2
 
 ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Android backup, not in the repository), `universal-silabs-flasher` 1.3.0 on the Mac over the agent's TCP bridge, installed agent (without PR #19), under the panel lock, no reboot. Procedure: `docs/zigbee-radio-firmware.md`.

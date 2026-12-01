@@ -6,7 +6,7 @@
 
 The output must be a new file (never the input or an existing file), so the
 vendor image cannot be overwritten. Offsets are file offsets (for example 0x166a for cfg[0x66]); see
-docs/touch-controller.md, "Report rate". The version is left unchanged, so
+docs/touch-firmware-config.md for every field. The version is left unchanged, so
 neither the vendor kernel nor anyone reading 0xD208 mistakes it for a newer
 release. Never commit images: they stay in the git-ignored local/firmware/.
 """
