@@ -18,6 +18,11 @@ experiment history is in [touch-controller.md](touch-controller.md).
 - Confidence: **[C]** read from the instructions (or measured, with the capture named); **[I]** inferred (code
   and measurements fit, or a physical interpretation of confirmed code); **[U]** unknown or disputed. Physical
   interpretations are always [I] and are kept in separate "Interpretation" paragraphs.
+- Pseudocode blocks carry one of two tags. **[C, emulation: `<check>`]**: the block was run next to the ROM or flash
+  code with that check of [`tools/touchfw/re/emu/`](../tools/touchfw/re/emu/) (unicorn, random states, 0 mismatches,
+  and the check fails on a deliberate model error); it is bit-exact for the fields the check compares. **[C, read]**:
+  transcribed from the instructions and not executed; treat it as a careful reading, not as bit-exact. In round 6
+  three read-only blocks (§8, §10 `drop_weak_cands`, §12.5) turned out wrong when emulated.
 - `cfg[n]` is the byte at flash `0x1604 + n` (the ROM reads it through the pointer at `0x20000ae8`, (`cfg_ptr`), which `app_init`
   `0x01ce` sets to `0x1604` [C]). `cfg16(n)` / `cfgS16(n)` are little-endian u16 / s16 at `0x1604 + n`,
   `cfgS8(n)` a signed byte. Vendor values are given in brackets, for example `cfg[0x01]` (12).
@@ -89,7 +94,7 @@ address is given in a comment where one exists. Addresses without a symbols.tsv 
 
 Every step of §1 as a pure function of its inputs and persistent state. Types: `u8`/`s8`/`u16`/`s16`/`u32`/`s32`
 as stored in RAM; arithmetic inside a step is 32-bit unless a column says otherwise; "sxth" means the code truncates
-an intermediate to s16 (wraps, no saturation) [C for every row, from the sections cited].
+an intermediate to s16 (wraps, no saturation) [C, with the emulation or read tag of the section cited].
 
 | Step (§) | Inputs | Outputs | Persistent state (address: type) | Integer rules that matter |
 |---|---|---|---|---|
@@ -178,7 +183,7 @@ implementation does not need [C, `cstre.py xref`]:
 `0x4000103d` bits 0-1 cleared and `0x40001080 = 0`. A reimplementation without the ROM should reproduce this state
 between frames; `prescan_setup` `0xb6e6` sets those registers again at the start of the next frame.
 
-**Pin modes** [C, `pin_mode` `0xb75a-0xb818`, `rx_pins_mode` `0xb524-0xb65e`; G-ROMAPI-7]. Every TX row and RX column has a
+**Pin modes** [C, emulation: `check_signal.py pin_modes`; `pin_mode` `0xb75a-0xb818`, `rx_pins_mode` `0xb524-0xb65e`]. Every TX row and RX column has a
 pointer `p` to a byte register (TX: table `0x16cc` = `cfg + 0xc8`, mask `cfg[0x32 + row]`; RX: table `0x172c` =
 `cfg + 0x128`, mask `cfg[0x4a + col]`; with `key_select` `0x20000a21` = 1 the key tables `0x177c` and `cfg[0x54 + i]`
 replace the RX ones), and each mode sets or clears the mask bit in the four bytes `p[-1]`, `p[0]`, `p[1]`, `p[2]`.
@@ -192,8 +197,8 @@ and in `recal`; `rx_pins_mode(0)` (`p[-1]` only) after the main scan (`0xc2c0`) 
 The 13 rows map to the port registers `0x40001011/15/19/25/29` (table in the config doc). What the four bytes do
 electrically is [U] (G-AFE-1).
 
-**Single conversion `convert(wait_mode)`** (`0xb866`; with the read `convert_read` `0xb8d6`) [C, `0xb866-0xb8d4`;
-G-ROMAPI-7]:
+**Single conversion `convert(wait_mode)`** (`0xb866`; with the read `convert_read` `0xb8d6`) [C, emulation: `check_signal.py convert`;
+`0xb866-0xb8d4`]:
 
 ```c
 void convert(int timeout)                               /* b866 */
@@ -213,11 +218,12 @@ void convert(int timeout)                               /* b866 */
 The noise listen (§3) and the calibration conversions (§9, "convert once") use it; the main scan does not (it
 chains rows in IRQ3, §2.3).
 
-Result read `rx_read` `b81a(dst, shift)` [C]: for each column `v = (*(u16*)(chan_reg[col] + 2)) >> (shift & 0x7f)`; if bit 7 of
-`shift` is clear and `v > 255`, `v = 255`; `dst[col] = (s16)v`. Row conversions use `shift = cfg[0x0e]` (1), the
+Result read `rx_read` `b81a(dst, shift)` [C, read, `0xb81a-0xb864`; run inside the `noise_listen` check]: for each column
+`v = (s16)((*(u16*)(chan_reg[col] + 2)) >> (shift & 0x7f))` (`sxth` at `0xb84a`, before the clamp); `dst[col] = v`;
+if bit 7 of `shift` is clear and `v > 255` (signed), `dst[col] = 255`. Row conversions use `shift = cfg[0x0e]` (1), the
 listen `cfg[0x0f]` (1); calibration passes `cfg[0x0e] | 0x80` (no clamp).
 
-### 2.2 Per-frame setup `prescan_setup` (`0xb6e6`) [C]
+### 2.2 Per-frame setup `prescan_setup` (`0xb6e6`) [C, read]
 
 ```c
 REG8(0x4000103c) = (REG8(0x4000103c) & 0x7f) | 0x68 | 1;
@@ -230,7 +236,7 @@ b524(2);                             /* RX pins mode 2 */
 
 What this conversion is for is unknown: nothing reads its result [U] (G-AFE-5).
 
-### 2.3 Main scan `main_scan` (`0xc2c8`) → `scan_passes` (`0xc0fc`) with IRQ3 `irq3_line_done` (`0xcfe4`)
+### 2.3 Main scan `main_scan` (`0xc2c8`) → `scan_passes` (`0xc0fc`) with IRQ3 `irq3_line_done` (`0xcfe4`) [C, read]
 
 ```c
 void main_scan(void)                                   /* c2c8 */
@@ -331,6 +337,44 @@ Frame length also depends on where the finger sits across a column (issue #7 sec
 cfg[0x01]`, 96 at 48); a finger centred on a column puts more rows above that threshold than one whose signal is
 split over two columns, and every marked row costs 2 (or 5) more conversions.
 
+**Bare frames and their 0-3 q residual** (G-SIG-5). What the captures record per frame is the INT rising edge `R`, which comes at
+frame step 16, right after the scan (§1); `R → F` (step 16 to `publish`) is 0.66-0.70 ms in 76-78 % of the frames of the
+`cfg[0x01]` = 48-127 captures, otherwise mostly 0.84 or 0.50 ms [C measurement]. So an `R → R` interval spans the end of one frame and the scan of the next, and it depends on
+how the next frame started [C code, §17]:
+
+- **Timer-paced** (the previous frame finished within the period `T` = `cfg[0x6b]` = 9 units): the next frame starts
+  `T` after the previous start, so `R → R = T + q × (c(N+1) − c(N))`, where `c` is the number of row conversions of
+  a frame. `T` is a slow-clock period and not a multiple of `q`.
+- **Back-to-back** (the previous frame overran `T`, i.e. it had marked rows): the next frame starts at once, so
+  `R → R = B + q × c(N+1)` with a constant `B` (end of the previous frame, frame start, `prescan_setup`, noise
+  listen).
+
+In a bare frame `c` is the pass-0 count: the 7 even or 6 odd rows (`S[1]` bit 2 flips every frame, §6) plus the
+forced rows `line_forced` of the other parity (rows that had a node `d ≥ cfg[0x00]` in the previous frame, §6) [C
+code]. With a resting finger the forced set is stable, so `c` alternates between two values from frame to frame.
+
+Measured [C, finger captures of 2026-11-29/30 in `tools/perf/captures/touchfw-sweep-2026-11-29/captures/` on PR #24,
+the subsets named below; `R` lines only; q = 0.771 ms, T = 9.08 ms]:
+
+- Intervals that follow a timer-paced interval lie on the comb `T + k q` (relative phase within 0.05 ms of 0 in the
+  `cfg[0x01]` 48-127 captures), `k` = −2 … +2: 7.5, 8.3, 9.1, 9.85, 10.7 ms. `T` = 9.08 ms agrees with the 110
+  frames/s free run after a lift (§17).
+- Intervals that follow an overrun lie on a second comb, phase 0.72-0.75 ms modulo `q`: 6.85, 7.65, 8.45, 9.25 ms
+  (9-12 q), the "10 q right after a long frame" of the config review.
+- Consecutive timer-paced intervals cancel: `k1 + k2 = 0` in 82.6 % of 1,987 pairs (eight captures with
+  `cfg[0x01]` 48-127 on A) and 81.7 % of 7,206 pairs (S with `cfg[0x01]` = 127), the most common pairs being
+  (0, 0), (+1, −1), (−1, +1), (+2, −2), (−2, +2). That is `c` alternating between two values, as the parity rule
+  predicts; the rest are frames where the forced set changed or a row was marked. In P and S at `cfg[0x01]` = 12
+  most short intervals carry one marked row (+2 q), so these captures do not isolate bare frames (27.6 %).
+
+So the residual is not an unknown conversion: it is the frame-to-frame change of the pass-0 count (parity and forced
+rows, 0-3 rows) seen through the timer-paced or back-to-back start, plus `T` not being a multiple of `q` [C
+measurement for the combs and the pairs, C code for the pass-0 rule, I for the identification of `k` with the
+change of `c`, strong]. Method: classify each `R → R` below `T + 2.5 q` by the interval before it (above `T + 2.5 q`
+= overrun), take the phase of `exp(2πi · interval / q)` per class, and count `k = round((interval − T) / q)` for
+consecutive timer-paced pairs; `tools/touchfw/re/rr_combs.py` does all of it (`python3 -B tools/touchfw/re/rr_combs.py
+<capture> …`, see its README section "Bare-frame combs").
+
 ### 2.6 What sets the conversion time `q` [U]
 
 Only `cfg16(0xb4)` (register `0x40001086`) is known to change it, steeply and non-monotonically: 339 → 0.771 ms,
@@ -339,7 +383,7 @@ the issue #7 second review is its half-period) [C measurement]. 170 and 420 made
 reset the controller. Which register sets the conversion length is not visible in the code (G-TIME-5; register
 meanings G-AFE-1).
 
-## 3. Noise listen `noise_listen` (`0xcb88`) [C]
+## 3. Noise listen `noise_listen` (`0xcb88`) [C, emulation: `check_signal.py noise_listen`, conversions stubbed]
 
 ```c
 void noise_listen(void)                                /* cb88, every frame before the main scan */
@@ -352,26 +396,28 @@ void noise_listen(void)                                /* cb88, every frame befo
     REG8(0x4000103c) &= ~6;                                       /* no TX drive */
     REG16(0x40001094) |= 2;
     if (frames_since_cal == 1) {                       /* listen gain, once per calibration */
-        g = limit = cfg[0x67];                         /* low byte of REG16(0x4000106e): 10 */
+        g = limit = REG16(0x4000106e) & 0xff;          /* the live low byte (0xcc36-0xcc38): cfg[0x67] = 10 from the loader */
         first_up = 0;
         for (;;) {
-            REG16(0x4000106e) = (g << 8) | cfg[0x67];
-            convert once and wait; b81a(lsamp, cfg[0x0f]);
-            lo = min(lsamp[0..7]); hi = max(lsamp[0..7]);
-            if (lo >= cfg16(0xa6) + 2) { if (first_up) break; g = g/2 + g/4; }      /* cfg16(0xa6) = 8 */
-            else if (hi <= cfg16(0xa6) - 2) { first_up = 1; g++; }
-            else break;
+            REG16(0x4000106e) = (g << 8) | (REG16(0x4000106e) & 0xff);
+            convert(0); rx_read(lsamp, cfg[0x0f]);
+            lo = min(lsamp[0..7]); hi = max(lsamp[0..7]);  /* lo from 0x7fff, hi from 0 */
+            if ((u16)lo >= cfg16(0xa6) + 2) { if (first_up) goto store; g = g/2 + g/4; }   /* cfg16(0xa6) = 8 */
+            else if (hi <= cfg16(0xa6) - 2) { first_up = 1; g = (u8)(g + 1); }
+            else goto store;                            /* the two breaks store g as it is */
             if (g == 0 || g >= limit) break;
         }
-        if (g == 0) g = 1;
-        listen_gain = g;                               /* 0x20000a24 */
+        if (g == 0) g = 1;                              /* only on this exit (0xccc4-0xccc8) */
+store:  listen_gain = g;                               /* 0x20000a24 */
     }
     REG16(0x4000106e) = (listen_gain << 8) | (REG16(0x4000106e) & 0xff);
     for (k = 0; k <= cfg[0x10]; k++) {                 /* cfg[0x10] = 8 conversions, pipelined */
         if (k < cfg[0x10]) { S[1] &= ~1; REG16(0x40001084) = 8; REG16(0x40001080) |= 0x103; }
-        if (k == 0) { lmax[] = 0; lmin[] = 0x7fff; }
-        else { for (c = 0; c < 8; c++) { lmax[c] = max(lmax[c], lsamp[c]); lmin[c] = min(lmin[c], lsamp[c]); } }
-        if (k == cfg[0x10]) break;
+        if (k == 0) { lmax[] = 0; lmin[] = 0x7fff; }   /* then straight to the wait: with cfg[0x10] = 0 it waits for a */
+        else {                                          /* conversion that was never started and hangs (0xcd30 -> 0xcd98) */
+            for (c = 0; c < 8; c++) { lmax[c] = max(lmax[c], lsamp[c]); lmin[c] = min(lmin[c], lsamp[c]); }
+            if (k == cfg[0x10]) break;
+        }
         wait for S[1] bit 0 or mode 6 (mode 6: REG16(0x40001080) |= 4);
         b81a(lsamp, cfg[0x0f]);
     }
@@ -386,7 +432,7 @@ the first frame scales the listen so that the quiet input sits near `cfg16(0xa6)
 ## 4. Row callback `cb_row` (flash `0x0e94`): marking and in-frame filter
 
 Called by `scan_passes` (`0xc0fc`) once per converted row and pass with `samples = &raw_diff[row][0]` (eight raw values, u16 ≤ 255),
-`row`, and `marks` (u64) [C, `0x0e94-0x1084`]:
+`row`, and `marks` (u64) [C, emulation: `check_signal.py cb_row`, also with the P/S patch bytes; `0x0e94-0x1084`]:
 
 ```c
 void cb_row(u16 *samples, int row, u64 *marks)        /* flash 0x0e94 */
@@ -442,7 +488,7 @@ mechanism of P's alternation of 16 q / 18 q frames at rest and of its Y-only jit
 
 ## 5. Noise classification `noise_classify` (`0xb9d0`, pass 0 of every frame)
 
-Runs while the first row of pass 0 converts [C, `0xb9d0-0xbd6e`]. In the frames after a calibration
+Runs while the first row of pass 0 converts [C, emulation: `check_signal.py noise_classify`; `0xb9d0-0xbd6e`]. In the frames after a calibration
 (`frames_since_reset` ≤ 5) it only resets its outputs.
 
 ```c
@@ -474,15 +520,17 @@ void noise_classify(void)                              /* b9d0 */
                     if (v >= 2 * (thr3 & 0x7f)) mask32 |= bit(c); }  /* 32 */
             }
             quiet_count = 8 - noisy_count; quiet_mask = ~noise_mask;
-            /* if noisy_count >= 4: subtract the mean of the noisy columns once more and count those still > 0
-               into 0x20000ae6; the bookkeeping that follows leaves noise_mask unchanged (0x20000ae0 = 0) */
+            if (noisy_count >= 4) {             /* mean = (s16)sum / noisy_count; columns still above it are taken off */
+                mean = (s16)sum / noisy_count;
+                noisy_count -= #(c in noise_mask with (s16)(lnoise[c] - mean) > 0);   /* via 0x20000ae6; noise_mask unchanged */
+            }
         }
     }
     level_class = 1;                                    /* 0x20000a48 */
     if      (mask32) { level = 5; level_class = 3; }
     else if (mask16) { level = 4; level_class = 3; }
     else if (mask12) { level = 3; level_class = 2; }
-    else if (noise_mask || neg_count /* 0x20000a30, only with cfg[0x22] >= 2 */) level = 2;
+    else if (noise_mask || *(u8*)0x20000a5d >= cfg[0x2c] /* a5d is 0 here: off */ || neg_count /* 0x20000a30, only with cfg[0x22] >= 2 */) level = 2;
     else level = 1;
     young_limit = level_class + 2;                      /* 0x20000a49, overwritten by flash 0x035a with 1 */
     if (!(cfg[0x13] & 4)) level_class--;                /* vendor 0x85: bit 2 set, no decrement */
@@ -508,7 +556,7 @@ smoothed and referenced to the quietest column of its half of the panel, reaches
 coupled through the touching body is the measured cause of the 100 Hz-locked extra pass (extra-pass study 2.1);
 the code links that study's "re-conversion" to this listen (G-SIG-3).
 
-## 6. Difference image `ref_minus_raw` (`0xd0ba`)
+## 6. Difference image `ref_minus_raw` (`0xd0ba`) [C, emulation: `check_signal.py ref_minus_raw`]
 
 ```c
 void ref_minus_raw(void)                               /* d0ba, after the main scan */
@@ -577,15 +625,16 @@ coupling) is subtracted from the non-touch nodes, a negative one from the nodes 
 
 ## 7. Flash statistics and corrections
 
-### 7.1 Calibration spread `row_spread_stat` (`0x025c`, every frame) [C]
+### 7.1 Calibration spread `row_spread_stat` (`0x025c`, every frame) [C, emulation: `check_signal.py row_spread_stat`]
 
-For each row: spread = max − min over the 8 nodes of `8 * line_cal[row] - comp_map[row][c]`; then
+For each row: spread = max − min over the 8 nodes of `8 * line_cal[row] - comp_map[row][c]`, stored as u8 (`0x029e`) before
+the minimum is taken; then
 `row_spread` `0x20000001 = Σ (spread[row] - min spread)`, stored as u8 (wraps). Inputs are the calibration results of §9, so
 the value changes only after a calibration [C]. This corrects the PR #24 description ("what the two arrays hold
 is not known"): they are `line_cal` and `comp_map`. Interpretation [I]: a measure of how uneven the per-node
 compensation came out; a calibration taken with a finger or water on the glass makes it large.
 
-### 7.2 Raw anomaly counter `raised_map_counter` (`0x04f2`, frames > 10) [C]
+### 7.2 Raw anomaly counter `raised_map_counter` (`0x04f2`, frames > 10) [C, emulation: `check_signal.py raised_map_counter`]
 
 `map_hist1` (`0x2000044c`, the last raw sample of each node) is scanned: if any sample is 255, or any row's maximum
 raw value lies in 11..59, and the palm hold-off `palm_holdoff` `0x20000002` is 0, `raised_frames` `0x20000005` counts up (to 100); if neither,
@@ -593,7 +642,8 @@ it is cleared. The PR #24 text calls `0x2000044c` an unknown "byte map"; it is t
 Interpretation [I]: saturated nodes, or rows whose every node sits far below the calibrated ~180, are an abnormal
 raw image (conductive contamination, a broken line, or a stale calibration).
 
-### 7.3 Noise statistics and row correction `noise_stat_cm` (`0x068a`, once per frame; also passed to `detect` `0xb022` as a hook that is never called with `cfg[0x22]` = 0) [C]
+### 7.3 Noise statistics and row correction `noise_stat_cm` (`0x068a`, once per frame; also passed to `detect` `0xb022` as a hook that is never called with `cfg[0x22]` = 0) [C, emulation: `check_signal.py noise_stat_cm`, incl. the
+statistics words and both recalibration returns]
 
 Over the 104 nodes of the difference image (after `d0ba`):
 `neg = Σ d (d < -40)`, `pos = Σ d (d > 40)`, `n30 = #(d > 30)`; `pos`/`neg` are also stored at `0x2000089e/0x200008a0`.
@@ -601,7 +651,7 @@ Over the 104 nodes of the difference image (after `d0ba`):
 ```c
 row_spread = *(u8*)0x20000001;  neg_peak = *(u16*)0x20000008; /* neg_peak: init 1000 (0x0218) */
 if (row_spread > 25) {                                      /* uneven calibration */
-    if (neg < -500 && |neg| > pos) { S[0] |= 1; feed timer; delay(5000) /* 0xd516, about 50-73 ms */; neg_peak = 6000; return; }
+    if (neg < -500 && |neg| > pos) { S[0] |= 1; feed timer; delay(5000) /* 0xd516, about 48-73 ms, G-TIME-3 */; neg_peak = 6000; return; }
     if (neg < -200 && |neg| > neg_peak) neg_peak = |neg|;
 } else {
     if (|neg| > pos && neg < -400) neg_peak = 6000;
@@ -630,9 +680,14 @@ All constants are immediates (`±40` at `0x069c`/`0x06b8`, `30`, `-200`, `-400`,
 is written only by init (0) [C], so the full-average branch never runs. `neg_peak` (`0x20000008`) is never compared; it is a
 statistic [C].
 
-`delay` `0xd516(n)` is a busy loop of `n` × 38 inner passes, about 233 cycles per unit [C instruction count]; with the CPU
-clock of about 16-24 MHz implied by the measured acknowledge timeout, `0xd516(5000)` is about 50-73 ms, not the
-5 ms the PR #24 noise notes guessed (G-TIME-3, G-DOC-3) [I]. It runs only on the uneven-calibration recalibration
+`delay` `0xd516(n)` is a busy loop of `n` × 38 inner passes, about 233 cycles per unit with zero wait states [C
+instruction count]. Clock [I, not settled, G-TIME-3]: the read-only session of 2026-12-01 (issue #7 comment
+7309893428) timed the mode-1 dump-offer loop and gives 24.19 MHz if that loop takes 8 cycles per pass; at that clock
+one unit is 9.6 µs and `0xd516(5000)` about 48 ms. The older estimate from the acknowledge timeout (16 MHz, 73 ms)
+disagrees: 37500 passes of the 10-cycle loop at `0x0650-0x065c` take 15.5 ms at 24.19 MHz, not the measured
+23.5 ms, so either the flash loop has about 5 more cycles per pass (wait states on flash fetches, while `delay` and
+the mode-1 loop run from ROM) or a cycle count is wrong. Either way it is about 50 ms, not the 5 ms the PR #24 noise
+notes guessed (G-DOC-3). It runs only on the uneven-calibration recalibration
 path. Both reports the flash code writes by itself (the count-0 release of §16 and the palm empty report) carry
 point count 0, so this path never produces the "count 1, status 0" reads (PR #24 analysis, confirmed by §12.5).
 
@@ -649,35 +704,42 @@ The main loop calls it once per frame [C]. `detect` (`0xb022`) receives its addr
 detection pass `detect_core(1, cb)` (`0xae7c`), which runs only when `diag_c` `0x20000a5d` ≥ 10; that byte is written only by `state_reset` (0) and `detect_post_c` (`0xa23e`), which runs
 only with `cfg[0x22]` ≠ 0 [C]. So in the vendor configuration it runs once per frame.
 
-## 8. Baseline drift `baseline_drift` (`0xcee8`) [C]
+## 8. Baseline drift `baseline_drift` (`0xcee8`) [C, emulation: `check_signal.py baseline_drift`]
 
 ```c
-void baseline_drift(void)                               /* cee8, frames_since_cal >= 5 */
+void baseline_drift(void)                               /* cee8, frame step 18 */
 {
-    if (frames_since_cal < 5 || *(u8*)0x20000a5c) return;   /* a5c: set only by cdf4 (never called), cleared by state_reset */
+    if (idle_frames < 5 || *(u8*)0x20000a5c) return;    /* 0xcf00-0xcf0c: quiet_frames 0x20000a1d, not frames_since_reset;
+                                                           a5c: set only by cdf4 (never called), cleared by state_reset */
     lim = 2 * (cfg[0x01] & 0x7f);                       /* 24 */
     dec = 0; inc = 0;
     if (cm_pos >= 120) { cm_pos -= 120; dec = 1; }      /* 0x20000a16, s16 */
     if (cm_neg <= -140) { cm_neg += 140; inc = 1; }     /* 0x20000a18, s16 */
     maxpos = -2000; minneg = 2000;
-    for all nodes n: d = map[n];
-        if (d >= lim) { if (idle_frames % 100 == 99) ref[n] -= lim >> 1; }  /* idle_frames = 0x20000a1d */
+    for all nodes n (cfg[0x03] x cfg[0x04]): d = map[n];
+        if (d >= lim) { if (idle_frames % 100 == 99) ref[n] -= lim >> 1; }   /* cb_mod, signed */
         else if (d > 0) { maxpos = max(maxpos, d); if (dec) ref[n]--; }
         else if (d < 0) { minneg = min(minneg, d); if (inc) ref[n]++; }
-    cm_pos += maxpos; cm_neg += minneg;                 /* 16-bit, wraps */
+    cm_pos = (u16)cm_pos + maxpos; cm_neg = (u16)cm_neg + minneg;   /* stored as 16 bits, wraps */
 }
 ```
 
-Interpretation [I]: the reference follows the raw image slowly. A node that reads below its reference by less
-than 24 counts lowers the reference by 1 whenever the per-frame maximum of such differences has added up to 120;
-a node above its reference raises it by 1 whenever the negative minima have added up to -140. A node at touch
-level (`d ≥ 24`) is absorbed by 12 counts every 100 frames, but only while `quiet_frames` (frames since the last
-detected touch, §17) is 99, 199, ...: a stuck touch-like region is eaten while no touch is reported. If no node is
-positive, `drift_acc_pos` falls by 2000 per frame and wraps after about 17 frames, which then lets one decrement through;
-harmless because no node qualifies [C arithmetic, I consequence]. Rows not converted this frame are 0 and do not
-drift.
+**The reference is frozen while a touch is present** [C]: the gate is `quiet_frames` (`0x20000a1d`, frames without a
+detected touch, §17) `< 5`. At step 18 it holds the count of the previous frame, unless `noise_stat_cm` (step 14)
+has just cleared it because a row had a node above 60 (§7.3). So nothing drifts while a touch is detected, during the
+five frames after the last touched frame, or while any node exceeds 60; it also pauses for five frames each time
+the u8 count wraps from 255 to 0 in the idle period (§17). Round 1-5 of this document gated it on
+`frames_since_reset`, which would let the baseline creep under a resting finger.
 
-## 9. Calibration `recal` (`0xb3d0`)
+Interpretation [I]: between touches the reference follows the raw image slowly. A node that reads below its
+reference by less than 24 counts lowers the reference by 1 whenever the per-frame maximum of such differences has
+added up to 120; a node above its reference raises it by 1 whenever the negative minima have added up to -140. A
+node at touch level (`d ≥ 24`, but no node above 60 and no detection) is absorbed by 12 counts when `quiet_frames`
+is 99 or 199: a weak stuck touch-like region is eaten while no touch is reported. If no node is positive,
+`drift_acc_pos` falls by 2000 per run and wraps after about 17 runs, which then lets one decrement through; harmless
+because no node qualifies [C arithmetic, I consequence]. Rows not converted this frame are 0 and do not drift.
+
+## 9. Calibration `recal` (`0xb3d0`) [C, read; executing it needs a conversion stub]
 
 Runs at the start of a frame when `S[0]` bit 0 is set [C]. Requesters of bit 0: main loop entry (`0x02e0`), wake
 from sleep (`0x04cc`), `noise_stat_cm` (two paths, §7.3) [C]; the D1xx command handler and the streaming mode also touch
@@ -769,7 +831,7 @@ period `= cfg[0x6b]`, tick 1 and noise level 1, and clears `noise_mask` `0x20000
 `0x20000ad0-0x20000ad8` are rewritten by `noise_classify` every frame) [C, `0x8e92-0x8f48`; complete write list in
 [touch-firmware.md](touch-firmware.md) §12.2]; the next four frames re-capture the reference (§2.3, §6).
 
-## 10. Detection `detect` (`0xb022`) / `detect_core` (`0xae7c`)
+## 10. Detection `detect` (`0xb022`) / `detect_core` (`0xae7c`) [`detect`: C, read; `detect_core`: C, emulation: `check_detect.py`]
 
 ```c
 void detect(void (*cb)(void))                          /* b022, cb = flash 0x068b */
@@ -812,9 +874,28 @@ void detect_core(int second, void (*cb)(void))         /* ae7c */
   disabled `finger_gate` (`0xabf0`) uses.
 - Up to `cfg[0x0b]` (6) candidates. A rejection by `a344` (large object, §11) clears all candidates of the frame.
 - This function, `local_max` and `finger_gate` (with `cfg[0x22]` = 0) are covered by the emulation check of §11 [C, emulation].
-- **`drop_weak_cands` (`0xa14c`)** [C]: with two or more candidates, `m = (Σ raw_diff[peak_i]) / count / 2`; if `detect_thr < m`, every candidate
-  whose peak value is below `m` is removed (list compacted). Weak secondary peaks next to strong ones are dropped.
-- **`ref2_update` (`0x9fb0`)** [C]: every 30th idle frame (`quiet_frames % 30 == 29`) copies `map_hist1` to `ref2`; the IIR update of
+- **`drop_weak_cands` (`0xa14c`)** [C, emulation: `check_signal.py drop_weak_cands`]:
+
+```c
+void drop_weak_cands(void)                              /* a14c */
+{
+    if (cand_count <= 1) return;
+    u16 sum = 0;
+    for (i = 0; i < cand_count; i++) sum += (u16)map[cand_peak[i].row][cand_peak[i].col];   /* ldrh, stride cfg[0x04] */
+    m = (u16)(sum / cand_count) >> 1;                   /* cb_div */
+    if (det_thr >= m) return;
+    for (i = 0; i < cand_count; i++)
+        if ((s16)map[cand_peak[i].row][cand_peak[i].col] < m) {
+            shift cand_peak[i+1..] and candidates[i+1..] down by one; cand_count--;
+        }                                               /* i still advances (0xa232): the entry moved into place i is not tested */
+}
+```
+
+  Weak secondary peaks next to strong ones are dropped, but of two adjacent weak candidates in the list only the
+  first is removed (the reviewer's example: peaks 44, 43, 311 with `detect_thr` 46 give `m` = 66 and two survivors).
+  Rounds 1-5 said "every candidate below `m`", which was wrong.
+- **`ref2_update` (`0x9fb0`)** [C, emulation: `check_signal.py ref2_update`, vendor path]: every 30th idle frame (`quiet_frames % 30 == 29`)
+  copies `map_hist1` to `ref2` and `cfg[0x04]` halfwords `0x200008be..` to `0x200008e6..` (`0xa010-0xa022`); the IIR update of
   `ref2` outside the touched area runs only when `0x20000a5d ≥ cfg[0x2c]` (never here); finally it clears bits 6-7
   of every `comp_map` entry.
 - The second reference `ref2` and the second pass are dead in the vendor configuration (`cfg[0x22]` = 0) [C].
@@ -824,7 +905,7 @@ void detect_core(int second, void (*cb)(void))         /* ae7c */
 Signature [C, caller `detect_core` `0xafc6-0xafd0`]: r0 = `&raw_diff[row][col]` (the peak), r1 = `&comp_map[row][col]`,
 r2 = `row`, r3 = `col`, stack word = `p` (0, or `cfg[0x9b]` = 1 when quiet, §10). Locals live on a 0x13c-byte frame;
 the stack offsets in the comments are those of the listing. The whole function is transcribed below, with every
-constant [C, `0xa344-0xabee`]. This section is the evidence for G-TRK-7.
+constant [C, emulation: `check_detect.py`; `0xa344-0xabee`]. This section is the evidence for G-TRK-7.
 
 ```c
 static const s8 DC[4] = { 1, 1, 0, -1 }, DR[4] = { 0, 1, 1, 1 };   /* walk_dir_table 0xd556-0xd55d: four column steps, four row steps */
@@ -1013,7 +1094,7 @@ transcription (valley cut on all eight sides, wall nodes flagged, a signed offse
 images.
 
 **Edge callback** (slot `0x20000abc`, flash `cb_edge` `0x0aa8`, ROM default `rom_edge_default` `0xa2f6`) [C,
-`0xaaf6-0xab40`, `0x0aa8-0x0b1c`, `0xa2f6-0xa342`; emulation]:
+`0xaaf6-0xab40`, `0x0aa8-0x0b1c`, `0xa2f6-0xa342`; emulation: `check_detect.py`, both slot values]:
 
 ```c
 u32 cb_edge(u32 off_u8,          /* r0: cfg[0x5b] X near, 0x5c X far, 0x5d Y near, 0x5e Y far, loaded with ldrb */
@@ -1056,7 +1137,7 @@ linear across a column (reported speed ripple about 3:1 at constant finger speed
 60-unit column pitch has an amplitude of 5-6 units in F and P; whether hand or sensor is not settled. Code reading
 [I]: the centroid uses only nodes with `d ≥ cfg[0x01]` and adds per-index offsets, not a sub-cell correction, so a
 side column that drops below `cfg[0x01]` pulls the position toward the peak column's centre and it then jumps across
-the boundary; this matches a ripple with the column pitch. No experiment has separated the two causes.
+the boundary; this matches a ripple with the column pitch. No experiment has separated the two causes (G-TRK-8).
 
 ## 12. Tracking
 
@@ -1070,7 +1151,7 @@ The tracker code uses this base; the report code (`88ce`, `894c`) addresses the 
 |---|---|---|
 | 0 | u8 | id (= slot index), `0x0f` free |
 | 1 | u8 | flags; bits 0-1 = 3 while alive (the report's event code), cleared at death |
-| 2 | u8 | report state: 1 reported, 0 not, `0x20` held (not reported) |
+| 2 | u8 | report state: 1 reported this frame, 0 not; `0x20` is only a marker inside `trk_smooth_post` and never survives it (§12.5) |
 | 3 | u8 | age in matched frames (1 at birth, max 127) |
 | 4, 5 | u8 | peak column, row of the last matched candidate, copied from `cand_peaks` (`0x98f4-0x98fa`, `0x9a22-0x9a2c`); `0xff` when unmatched |
 | 6 | u8 | 1 while the touch is still at its touch-down position |
@@ -1084,7 +1165,7 @@ The tracker code uses this base; the report code (`88ce`, `894c`) addresses the 
 | `0x1c`, `0x1e` | s16 | touch-down x, y |
 | `0x20`, `0x22` | s16 | raw position at the last accepted update |
 
-### 12.2 Frame step: flash `tracker` (`0x12e0`) [C]
+### 12.2 Frame step: flash `tracker` (`0x12e0`) [C, emulation: `check_signal.py tracker`, 40-frame sequences with `trk_rule`, `trk_update`, `smooth`, `trk_smooth_post`, `trk_cost`, `trk_assign`]
 
 ```c
 void tracker(void)                                     /* flash 0x12e0; ROM 9e9c is the unused original */
@@ -1112,7 +1193,7 @@ The scratch arrays `s2c`, `c2s` and `cost` live in the first 84 bytes of `raw_di
 literal `0x143c`; `trk_cost` clears `cfg[0x0b]`² words from `0x20000674`) [C]: the difference map is destroyed by
 the tracker, so an application that wants the map after detection must copy it before calling `0x12e0`.
 
-Direct ROM calls of the tracker, with types [C, call sites `0x1328-0x13b0`, `0x10d2-0x10d6`]:
+Direct ROM calls of the tracker, with types [C, read, call sites `0x1328-0x13b0`, `0x10d2-0x10d6`]:
 
 ```c
 u8   trk_cost(u16 *cost, u8 *k, u8 *s2c);             /* 0x9cb4; reads slot_records, candidates, cand_count */
@@ -1121,7 +1202,7 @@ void trk_update(u8 is_new, u8 s, u8 j);                /* 0x98ac; s = slot index
 void smooth(u8 *slot, u8 k);                           /* 0x95a4; slot = &slot_records[s] (0x2000093e + 36 s), k = 8 or 9 (§13) */
 ```
 
-`trk_cost` [C, `0x9cb4-0x9e9a`; emulation]:
+`trk_cost` [C, emulation: `check_cost.py`; `0x9cb4-0x9e9a`]:
 
 ```c
 u8 trk_cost(u16 *cost, u8 *k, u8 *s2c)
@@ -1142,15 +1223,74 @@ u8 trk_cost(u16 *cost, u8 *k, u8 *s2c)
 }
 ```
 
-`trk_assign` writes `c2s[j]` = the position `a` in `s2c` of the slot given to candidate `j`, or `0xff`. Its result
-always has the minimum total cost over all one-to-one assignments of `min(k, n)` pairs [C, emulation: 3,000 random
-6 × 6 matrices with `k`, `n` = 1-6 against an exhaustive search, `tools/touchfw/re/emu/check_assign.py 3000`]; so it
-has no distance gate, and every candidate gets a slot while `n ≤ k`. Which of several equal-cost assignments it returns
-is not specified here (it differed from a lexicographic search in 54 of the 3,000 cases with seed 1, all with ties)
-[U] (G-TRK-3). The gate is the rule (§12.3). The `trk_cost` pseudocode matched the ROM in 5,000 emulated cases
+`trk_assign` [C, emulation: `check_assign.py`; `0x9ad0-0x9cb2`]: `c2s[j]` = the position `a` in `s2c` of the slot given to candidate
+`j`, or `0xff`. A greedy pass of mutual best matches gives a first assignment and its cost as a bound; an exhaustive
+depth-first search over candidates then replaces it only by a strictly cheaper one:
+
+```c
+void trk_assign(const u16 *cost, u8 *c2s, u8 k, u8 n)   /* cost[a * S6 + j], S6 = cfg[0x0b]; n = cand_count */
+{
+    S6 = cfg[0x0b];
+    for (i = 0; i < S6; i++) c2s[i] = 0xff;
+    pairs = min(k, n); wide = max(k, n);
+    u32 total = 0; found = 0; u16 slot_used = 0, cand_used = 0;   /* r5, sp+0x18 */
+    jb = S6; sb = 0;                                    /* r1, ip: kept across iterations */
+    while (found < pairs)                               /* greedy, 0x9b1c-0x9bd8 */
+        for (a = 0; a < k && found < pairs; a++) {
+            if (slot_used & 1 << a) continue;
+            m = 0xffff;
+            for (j = 0; j < n; j++)                     /* first cheapest free candidate of row a (strict <) */
+                if (!(cand_used & 1 << j) && cost[a * S6 + j] < m) { m = cost[a * S6 + j]; jb = j; }
+            m = 0xffff;
+            for (b = 0; b < k; b++)                     /* last cheapest free slot of column jb (<=) */
+                if (!(slot_used & 1 << b) && cost[b * S6 + jb] <= m) { m = cost[b * S6 + jb]; sb = b; }
+            if (sb == a) {                              /* mutual best: take it */
+                total += m; found++; c2s[jb] = a; cand_used |= 1 << jb; slot_used |= 1 << a;
+            }
+        }
+    best = total;                                       /* depth-first search, 0x9bda-0x9cb2 */
+    u8 sel[S6]; depth = 0; sel[0] = 0; u32 acc = 0; used = 0;
+    for (;;) {
+        s = sel[depth];
+        while (used & 1 << s) s++;                      /* next free slot, including dummy slots k..wide-1 */
+        if (s >= wide) {                                /* no slot left at this depth */
+            if (depth == 0) break;
+            depth--; s = sel[depth];                    /* undo the choice one level up */
+        } else {
+            acc += cost[s * S6 + depth]; used |= 1 << s; sel[depth] = s;
+            if (acc < best) {
+                if (depth + 1 >= n) { best = acc; memcpy(c2s, sel, S6); }   /* strictly cheaper complete assignment */
+                else { sel[++depth] = 0; continue; }
+            }                                           /* else: prune (costs are not negative) */
+        }
+        acc -= cost[s * S6 + depth]; used &= ~(1 << s); sel[depth]++;
+    }
+    for (i = 0; i < S6; i++) if (c2s[i] >= k || i >= cand_count) c2s[i] = 0xff;   /* 0x9c0a-0x9c28 */
+}
+```
+
+Consequences [C]:
+
+- The result always has the minimum total cost over all one-to-one assignments of `min(k, n)` pairs, so there is no
+  distance gate and every candidate gets a slot while `n ≤ k`; the gate is the rule (§12.3).
+- **Ties:** if the greedy assignment is already optimal it is kept, whatever other optimal assignments exist;
+  otherwise the result is the first optimal assignment in the search order, i.e. the lexicographically smallest
+  vector `(slot of candidate 0, slot of candidate 1, …)`, where with `n > k` a candidate may take a dummy slot
+  `k … n - 1` (cost 0, because `trk_cost` cleared the whole matrix) and is reported as `0xff`. In the greedy pass a
+  row prefers its first cheapest candidate and a column its last cheapest slot; a row that finds no mutual match
+  waits for a later pass.
+- With every free candidate of a row at `0xffff`, `jb` keeps its previous value (at first `cfg[0x0b]`, which would
+  index the next row and write `c2s[6]`, the first byte of `cost`). `trk_cost` cannot produce `0xffff`: positions
+  are at most 480, so a cost is at most 3 × 480 per axis, 2880 in total [C arithmetic].
+
+Checked against the ROM [C, emulation]: the transcription returned the same 6-byte `c2s` as `0x9ad0` in 40,000
+random cases (`k`, `n` = 1-6, costs 0-3 in half of them to force ties, otherwise up to `0xfffe`), and each result
+was minimal against an exhaustive search; making the column choice strict (`<`) or the pruning `>` instead of `≥`
+gave mismatches in a fifth to a quarter of the cases (`tools/touchfw/re/emu/check_assign.py`, which compares the
+full `c2s`). The `trk_cost` pseudocode matched the ROM in 5,000 emulated cases
 [C, emulation, `check_cost.py 5000`].
 
-### 12.3 Rule `trk_rule` (`0x1222`): 1 = continue the track [C]
+### 12.3 Rule `trk_rule` (`0x1222`): 1 = continue the track [C, emulation: `check_signal.py tracker`]
 
 ```c
 int trk_rule(int s, int j)
@@ -1170,7 +1310,7 @@ int trk_rule(int s, int j)
 ```
 
 The ROM original `rom_trk_rule` (`0x9a30`, called only by the unused `rom_tracker` `0x9e9c`) differs in three
-places [C, `0x9a30-0x9ace`]: its slow-young test uses `age ≥ 5` instead of 10; it has no `2 × cfg[0x1c]` /
+places [C, read (not executed: only the unused `rom_tracker` calls it), `0x9a30-0x9ace`]: its slow-young test uses `age ≥ 5` instead of 10; it has no `2 × cfg[0x1c]` /
 `no_cand_frames` clause; and a track no longer at its touch-down point always continues (no `8 × cfg[0x1c]` limit):
 
 ```c
@@ -1187,12 +1327,12 @@ int rom_trk_rule(int s, int j)                          /* 9a30 */
 }
 ```
 
-### 12.4 Track update `trk_update` (`0x98ac`), arguments `(new, s, j)` [C]
+### 12.4 Track update `trk_update` (`0x98ac`), arguments `(new, s, j)` [C, emulation: `check_signal.py tracker`]
 
 ```c
 if (new) {                                              /* birth into the first free slot */
     find s with slot[s].id == 0x0f; if none: return;
-    pos = raw = down = last = prev = cand[j]; peak = cand_peak[j];
+    pos = raw = down = last = prev = cand[j]; peak = cand_peak[j];   /* velocity +0x14/+0x16 not touched: stale, reset by smooth at age 1 */
     id = s; age = 1; at_down = 1; db = (u8)cfg16(0xae);               /* 64 */
 } else {
     raw = cand[j];
@@ -1216,53 +1356,77 @@ from the last accepted position; after the first move the band is `cfg16(0xae) >
 is 1 (flash `0x035a`), so the band applies from age 3. With `cfg[0xae]` = 0 both bands are 0. This is the ROM band
 the first revision of `touch-firmware.md` placed at `996c` (a block inside `0x98ac`, G-DOC-5); the flash band is in §14.
 
-### 12.5 Post-pass `trk_smooth_post` (flash `0x1086`) and the hold [C]
+### 12.5 Post-pass `trk_smooth_post` (flash `0x1086`) and the hold [C, emulation: `check_signal.py trk_smooth_post`]
 
 ```c
-for each slot with id != 0x0f:
-    h = hold;
-    if (!(h & 0x80)) {                                  /* not matched this frame */
-        if (h == 2) {                                   /* third missed frame */
-            old = pos; smooth(slot, 9);                 /* extrapolate */
-            if ((cfg16(0xae) >> 2) > |pos - old|₁) pos = old;           /* flash dead band, 16 */
-        } else if (pressed_count < 2) state = 0x20;     /* pressed_count of the previous frame: single touch, stop reporting it */
-        peak = {0xff, 0xff};
-        if (age <= young_limit) h = 0;                  /* tracks of age 1 die at once */
+void trk_smooth_post(u8 m)                              /* flash 0x1086; m (from tracker) is not used */
+{
+    for (s = 0; s < cfg[0x0b]; s++) {                   /* pass 1: 0x10b6-0x1182 */
+        if (slot[s].id == 0x0f) continue;
+        h = slot[s].hold;
+        if (!(h & 0x80)) {                              /* not matched this frame */
+            if (h == 2) {                               /* third missed frame: extrapolate */
+                old = slot[s].pos; smooth(&slot[s], 9);
+                if ((cfg16(0xae) >> 2) > (s16)((s16)|pos.x - old.x| + |pos.y - old.y|)) slot[s].pos = old;   /* flash dead band, 16 */
+            } else if (pressed_count < 2)               /* pressed_count of the previous frame: a single touch */
+                slot[s].state = 0x20;                   /* marker for pass 2 only */
+            slot[s].peak = { 0xff, 0xff };
+            if (slot[s].age <= young_limit) slot[s].hold = 0;     /* raw byte: tracks of age 1 die at once */
+        }
+        h = slot[s].hold & 0x7f; if (h) h--; slot[s].hold = h;
+        if (h == 0) { slot[s].flags &= ~3; slot[s].state = 0; }   /* dies this frame */
     }
-    h &= 0x7f; if (h) h--; hold = h;
-    if (h == 0) { flags &= ~3; state = 0; }             /* dies this frame */
-pressed_count = 0;
-if (any slot: id < cfg[0x0b] && age > young_limit && state != 0x20)
-    for each slot: state = 0; if (id < cfg[0x0b] && age > young_limit) { state = 1; pressed_count++; clamp pos to 0..480; }
+    pressed_count = 0;                                  /* 0x20000a23 */
+    for (s = 0; s < cfg[0x0b]; s++) {                   /* pass 2: is there a slot to report? 0x1194-0x11ba */
+        if (slot[s].id < cfg[0x0b] && (slot[s].age & 0x7f) > young_limit && slot[s].state != 0x20) goto report;
+        slot[s].state = 0;                              /* 0x11b2: also clears every 0x20 marker it passes */
+    }
+    return;                                             /* nothing to report: every state is 0 */
+report:
+    for (s = 0; s < cfg[0x0b]; s++) {                   /* pass 3: 0x11c4-0x121e */
+        slot[s].state = 0;
+        if (slot[s].id < cfg[0x0b] && (slot[s].age & 0x7f) > young_limit) {
+            slot[s].state = 1; pressed_count++;
+            clamp slot[s].pos.x to 0..cfg16(0xa0), pos.y to 0..cfg16(0xa2);   /* signed compares */
+        }
+    }
+}
 ```
 
-Consequences [C arithmetic]:
+So `0x20` never survives the pass: either pass 2 clears it while it searches, or pass 3 rewrites every state. A
+slot marked `0x20` blocks reporting only when no other reportable slot comes before it in pass 2 [C].
 
-- A matched track leaves the post-pass with `hold = cfg[0x2d] - 1` (4). It survives 3 missed frames and dies on the
-  4th (at `cfg[0x2d]` = 5). On its third missed frame its position is extrapolated (strength 9).
-- A **single** touch is not reported from its first missed frame on (`state = 0x20`); with two or more pressed
-  touches a missed one keeps being reported at its last position.
-- The frame a track dies, it is still listed once (state 1, flags 0): the report carries that point with event 0
-  (released). This is the "count 1, status 0" read of the captures. The next frame it is gone; the flash then sends
-  the count-0 release report (§16).
+Consequences [C, emulation: the reviewer's `0x12e0` sequence run, five matched frames and then none, vendor image;
+the post-pass itself by `check_signal.py trk_smooth_post`]:
+
+- A matched track leaves the post-pass with `hold = cfg[0x2d] - 1` (4).
+- **Lift of a single touch** (`pressed_count` 1 in the frame before): missed frames 1 and 2 are silent
+  (`pressed_count` 0, no report); on missed frame 3 (`hold` == 2) the track is extrapolated (`smooth(slot, 9)`) and
+  **reported as pressed** (event 3) at the extrapolated position, because the `0x20` marker is not set on that
+  frame; on missed frame 4 it dies (`hold` 0, flags 0) and is still listed once with event 0 (released); the next
+  frame `tracker` frees the slot. This is the "count 1, status 0" read of the captures, and the flash then sends the
+  count-0 release report (§16).
+- With two or more pressed touches a missed one keeps being reported every frame at its last (or, on missed frame 3,
+  extrapolated) position until it dies.
 - A track is reported from its second matched frame on (`age > young_limit` = 1): one frame of touch-down delay.
 - `cfg[0x2d]` is therefore the lift debounce: a track dies on its `(cfg[0x2d] - 1)`-th consecutive missed frame
   (also read by the rule, §12.3). It has never been varied on the panel.
 
-**Difference to the ROM original `rom_trk_post` (`0x9742`)** [C]: the ROM post-pass extrapolates on the **first** missed frame
-(`h == 4`) and keeps the slot reported in that frame, and only sets `0x20` for `h < 4`; the vendor flash moves the
-extrapolation to `h == 2` and drops a single touch from the first missed frame. Combined with §12.4 this means a
-single-frame detection gap of a single touch is a silent frame on the bus, and a gap of four frames a lift.
+**Difference to the ROM original `rom_trk_post` (`0x9742`)** [C, read]: the ROM post-pass extrapolates on the
+**first** missed frame (`h == 4`) and keeps the slot reported in that frame, and only sets `0x20` for `h < 4`; the
+vendor flash moves the extrapolation to `h == 2`. For a single touch the flash version is therefore silent on
+missed frames 1-2, reports the extrapolated point on frame 3, and reports the release on frame 4; a gap of one or two
+frames is silent on the bus, a gap of four frames is a lift.
 
 Interpretation of the false lift-offs [I]: the measured dropouts (review 2, issue #7 third review) are frames
 without a candidate where the finger's signal is split over four nodes (§11: each node below `detect_thr`), the
-silent frames are held frames, and the "status 0" read is the death of the track after the hold, followed by a new
-track at the re-landing point. The measured dropouts sit on the grid: 72-100 % at a four-node corner (review 2,
+silent frames are missed frames 1-2, the third missed frame is a pressed report at the extrapolated position, and
+the "status 0" read is the death of the track on missed frame 4, followed by a new track at the re-landing point. The measured dropouts sit on the grid: 72-100 % at a four-node corner (review 2,
 1.2.1), and 131 of 133 span an electrode cell boundary, all 79 X-dominant ones within ±8 units of X = 0 mod 60 (issue
 #7 third review) [C measurement]. A hold of 4 frames at 13-15 ms per frame is 50-60 ms, the measured median dropout
 (57-70 ms) [I] (G-TRK-2). Raising `cfg[0x2d]` would lengthen the bridge inside the controller; untested (G-CFG-3).
 
-## 13. Smoothing `smooth` (`0x95a4`), arguments `(slot, k)` [C]
+## 13. Smoothing `smooth` (`0x95a4`), arguments `(slot, k)` [C, emulation: `check_signal.py smooth`]
 
 `slot` is a pointer to the slot record (`0x2000093e + 36 * s`, r0), `k` the strength (r1): 8 from `trk_update`, 9 from
 the flash post-pass (`0x10d2-0x10d6`) [C].
@@ -1311,8 +1475,8 @@ measured effect of `cfg[0xae]` ([touch-controller.md](touch-controller.md#2026-1
   (firmware expert, dispatcher `0x8a28`; `cstre.py xref 0x20000a71`). Gesture mode is unreachable; the gesture tables
   and `cfg` fields of the recogniser have no effect (touch-firmware.md §9.2; `D104` sets flag bit 5, which nothing
   reads, G-I2C-7).
-- `proximity` (flash `0x09fc`, frame step 17, on the difference map after `noise_stat_cm`) [C, `0x09fc-0x0aa6`;
-  G-ROMAPI-7]:
+- `proximity` (flash `0x09fc`, frame step 17, on the difference map after `noise_stat_cm`) [C, emulation:
+  `check_signal.py proximity`; `0x09fc-0x0aa6`]:
 
 ```c
 void proximity(void)                                    /* 0x09fc */
@@ -1331,18 +1495,18 @@ void proximity(void)                                    /* 0x09fc */
         if (*st == 0x81) pulse = 1;
         *st = 0x80;
     }
-    if (pulse) { GPIO 0x40001000 bit cfg[0x26] = 0; delay(40); bit = 1; }   /* INT low pulse, about 0.4-0.6 ms, in any mode */
+    if (pulse) { GPIO 0x40001000 bit cfg[0x26] = 0; delay(40); bit = 1; }   /* INT low pulse, about 0.4 ms at 24.19 MHz (G-TIME-3), in any mode */
 }
 ```
 
   So the host reads `0x81` (near) or `0x80` (far) at `0xD04B` and gets an INT pulse on every change between them;
   the first transition from the value the host wrote gives no pulse. `cand_count` here is that of the previous
   frame's detection, because `proximity` runs before `detect` [C, frame order §1]. Whether the vendor driver uses it is not
-  known [U]; nothing on the panel writes `0xD04B` today.
+  known [U]; nothing on the panel writes `0xD04B` today (G-I2C-8).
 
 ## 16. Report `publish` (`0x0568`) and the host acknowledge
 
-[C, verified against PR #24 `touch-controller.md` "Code that runs only with a touch"]:
+[C, read, and compared with PR #24 `touch-controller.md` "Code that runs only with a touch"]:
 
 ```c
 void publish(void)                                     /* flash 0x0568 */
@@ -1353,7 +1517,7 @@ void publish(void)                                     /* flash 0x0568 */
         *(u8*)0x20000064 = 0x55;                        /* a release must follow later */
         if (palm && mode == 0) {                        /* 0x20000002; in other modes the palm hold-off is ignored */
             if (palm == 59 || palm == 1) { empty report (D000 = 0xAB, count 0, D006 = 0xAB);
-                INT pulse with delay(100) /* 0xd516, about 1-1.5 ms */; }
+                INT pulse with delay(100) /* 0xd516, about 1 ms at 24.19 MHz (G-TIME-3) */; }
             return;
         }
         for (n = 0; n < 37500 && report[0] != 0xAB; n++) ;   /* literal 0x0888: wait for the host's acknowledge */
@@ -1369,8 +1533,9 @@ no_point:
 }
 ```
 
-`report_build` (`0x894c`) + `point_encode` (`0x88ce`) [C]: lists slots with `state == 1` (none when `touch_count` = 0); point record of 5 bytes:
-`(id << 4) | (flags << 1)` (`0x06` pressed, `0x00` released), `x >> 4`, `y >> 4`, `(x & 0xf) << 4 | (y & 0xf)`, `amp`;
+`report_build` (`0x894c`) + `point_encode` (`0x88ce`) [C, emulation: `check_signal.py report_build`, with `diag_tail`]: lists slots with
+`state == 1` (none when `touch_count` = 0); point record of 5 bytes: `(u8)((id << 4) | (flags << 1))` with the whole flags
+byte (`0x88fc-0x8904`; it only ever holds 3 or 0, so `0x06` pressed, `0x00` released), `x >> 4`, `y >> 4`, `(x & 0xf) << 4 | (y & 0xf)`, `amp`;
 X and Y swapped when `cfg[0x27]` = 1; after the first point `count | (0x20000a60 & 0x80)` and `0xAB`; finally `diag_tail` (`0x8690`)
 appends four bytes: the low bytes of `0x20000a2e`, `0x20000a2c`, `0x20000a5d` and **the detection threshold
 `0x20000a1a`** [C, `0x8690-0x86a8`]. A host that reads those four bytes after the last point can log `detect_thr`
@@ -1388,16 +1553,25 @@ Mode 2 has the opposite idle level (the frame loop clears the bit at `0x0388`), 
 in modes 7, A, B, C the line is only ever set, so a built report is not signalled; modes 1, 3, 4, 5 and 6 return
 earlier through `publish_hook` (`0x887a`). Details in [touch-firmware.md](touch-firmware.md) §8.5.
 
-Lift timing [I from the code, consistent with the captures]: after the finger leaves, the track is held for
-`cfg[0x2d] - 2` (3) frames without being reported (single touch), reported once with event 0 in the next frame, in
-which it dies, and
-the count-0 release report follows when `quiet_frames` reaches 6, i.e. two frames after the death frame (`quiet_frames`
-counts 1-4 over the three silent frames and the death frame). That is the "release about 18 ms after the status-0 read" of F and H (two 9 ms
-frames) and 46 ms with the vendor configuration (two frames of about 23 ms) in review 2 and the host review.
+Lift timing [C for the code, emulation of the `0x12e0` sequence; I for the match with the captures]: after the
+finger leaves, a single touch is silent for two frames, reported once more as pressed at the extrapolated position
+(missed frame 3), reported once with event 0 (missed frame 4, the death frame), and the count-0 release report
+follows when `quiet_frames` reaches 6, i.e. two frames after the death frame (`quiet_frames` counts 1-4 over the
+four missed frames). That is the "release about 18 ms after the status-0 read" of F and H (two 9 ms frames) and
+46 ms with the vendor configuration (two frames of about 23 ms) in review 2 and the host review.
 The 2.7 % of touched frames with 23-24 ms INT-high when `touchprobe` polled `0xD040` (issue #7 second review) fit a
-timed-out wait of about 0.63 µs per pass [I] (G-TIME-3).
+timed-out wait of about 0.63 µs per pass [I]; at the 24.19 MHz of the 2026-12-01 session that is about 15 cycles per
+pass for a loop of 10 instruction cycles (§7.3; G-TIME-3, not settled).
 
-## 17. Frame period `frame_period` (`0xd49e`) (summary; timer mechanism in [touch-firmware.md](touch-firmware.md) §5 and §7) [C]
+After every reset the 2026-12-01 session saw one INT low pulse of 10.2-11.4 ms, 0.2-0.3 s after the reset (in
+`30-idle-a`: `F` 0.215 s after the capture start, `R` 11.4 ms later; the frame counter `0xD040` reads 1 until after
+`F` and 10 about 85 ms later) [C measurement]. The code explains it [I, strong]: the first frame starts with `S[0]`
+bit 0 set, so step 4 sets the recalibration mark `0x20000065` = `0x55`; that frame runs the calibration (§9), and its
+`publish` finds no finger and sends the count-0 release report, pulling INT low; the next frame raises it at step 16
+(§1). So the start-up calibration takes about 0.2 s, and the frames after it run at the `cfg[0x6b]` period (about
+9.4 ms per frame in the counter).
+
+## 17. Frame period `frame_period` (`0xd49e`) (summary; timer mechanism in [touch-firmware.md](touch-firmware.md) §5 and §7) [C, emulation: `check_signal.py frame_period`]
 
 If a touch was found this frame (`S[0]` bit 2) or `0x20000a60` bit 7: `quiet_frames = 0`, `0x20000a31 = 0`, and if
 the period is `cfg[0x6a]` (12, idle) it becomes `cfg[0x6b]` (9) with the tick flag set (the next frame starts at
@@ -1449,14 +1623,19 @@ modifications".
 | the ROM default edge callback "is the same with the offset passed in" | this document, round 3 | it adds the passed byte unsigned: the vendor -10 becomes +246 and far-edge positions clamp to the cell edge | `0xab24`, `0xa332`; emulation check §11 |
 | `rom_trk_rule` `0x9a30` "equivalent" to the flash rule, "not checked [U]" | this document, round 3 | differs in three places (§12.3) | `0x9a30-0x9ace` |
 | the tracker scratch is "rows 0-3" of the difference map | this document, round 3 | the first 84 bytes, rows 0-5 | `0x9dc6-0x9dec` |
+| the residual 0-3 q of bare frames is unexplained, perhaps a noise-listen conversion or pipelining | config review 1.2 | the frame-to-frame change of the pass-0 count (parity, forced rows) seen through timer-paced or back-to-back frame starts (§2.5) | `R → R` combs and pair statistics of the PR #24 captures, §2.5 |
+| a single touch is not reported from its first missed frame until it dies (`0x20` held across frames) | this document, rounds 1-5 | `0x20` is cleared in every pass; missed frames 1-2 silent, 3 pressed at the extrapolated position, 4 event 0 (§12.5) | `0x11b2`, `0x10c2-0x1114`; `check_signal.py trk_smooth_post`, the reviewer's `0x12e0` run |
+| the drift is gated on `frames_since_reset < 5` | this document, rounds 1-5 | gated on `quiet_frames < 5`: the reference is frozen during a touch (§8) | `0xcf00-0xcf04`; `check_signal.py baseline_drift` |
+| `drop_weak_cands` removes every candidate below `m` | this document, rounds 1-5 | the entry moved into the freed place is not tested (§10) | `0xa22c-0xa232`; `check_signal.py drop_weak_cands` |
 
 ## 20. Open questions (each with the experiment that settles it)
 
 Gap IDs refer to [touch-firmware-gaps.md](touch-firmware-gaps.md), which alone keeps the status of each gap. The
 evidence this document contributes, with the confidence given in each section: G-SIG-1 (§6, §8, §9), G-SIG-2 (§6,
 §12.5), G-SIG-3 (§2.5, §3, §5), G-SIG-4 (§0, §4, §7), G-AFE-6 (§9), G-TRK-1 (§11), G-TRK-2 (§12.5), G-TRK-3 (§12.2, §12.3),
-G-TRK-4 (§15, §16), G-TRK-7 (§11, transcription and emulation check), G-ROMAPI-7 (§2.1 `convert` and pin-mode
-callers, §15 `proximity`). The list below holds what this document cannot settle statically.
+G-SIG-5 (§2.5), G-TRK-4 (§15, §16), G-TRK-7 (§11, transcription and emulation check), G-ROMAPI-7 (§2.1 `convert` and pin-mode
+callers, §15 `proximity`), G-ROMAPI-8 (the blocks still tagged `[C, read]`: §2.2, §2.3, §9, `detect` in §10,
+`rom_trk_rule` in §12.3, `publish` in §16). The list below holds what this document cannot settle statically.
 
 
 1. (G-AFE-1, G-AFE-5) What the `b6e6` conversion is for, and the meaning of registers `0x40001080`-`0x4000108c`, `0x4000106c`, `0x4000106e`,
@@ -1479,6 +1658,3 @@ callers, §15 `proximity`). The list below holds what this document cannot settl
    private marking threshold in the callback `0x0e94` (it is flash code, so `2 * cfg[0x01]` at `0x0ec2` can be
    replaced by another byte) or a candidate filter in the flash tracker that drops candidates whose position equals
    the zero-sum value. Static design work first, then a reviewed flash.
-7. (G-TRK-3) Which equal-cost assignment `trk_assign` (`0x9ad0`) returns when several exist (§12.2); it matters
-   only for two or more touches at equal distances. Static: transcribe `0x9ad0`, then check it with
-   `tools/touchfw/re/emu/check_assign.py` on matrices with ties.

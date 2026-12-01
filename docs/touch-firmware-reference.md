@@ -11,12 +11,13 @@ flow are explained in [touch-firmware.md](touch-firmware.md); the signal path in
 **How these tables were made.** Recursive-descent disassembly from the vector table, the 27 veneers, the five
 callbacks and six unreferenced entry points (`0x0b1e`, `0x0c32`, `0x1440`, `0xbd70`, `0xc0e0`, `0x9f7e`), including
 the targets of the byte switch `0xd53c`. `cstre.py listing` (run 2026-12-01, round 4; the numbers change when
-`symbols.tsv` seeds other entry points or marks data): 160 functions, 13101 instructions, 2062 resolved memory
-accesses, 145 distinct RAM addresses; its `coverage.txt` counts 5514 flash and 22032 ROM bytes as reached, a metric
-that includes the literal pools and switch tables of reached functions, and lists the only non-zero bytes not
-reached: `0x0090-0x0095` (the scatter-table offset words), `0x0d14-0x0d18`, `0x14d2-0x14d3` (a dead `b 0x1590`
-in the divide), `0x15f2-0x15f4`, `0x1600-0x1601`, `0x196c` (`0xB4`, scatter table), ROM `0x8d14-0x8d19`
-(`rom_pool_pad_8d14`) and `0xd556-0xd55d` (`walk_dir_table`, data read through a literal) **[C]**. Earlier revisions
+`symbols.tsv` seeds other entry points or marks data; this is the run after `0x8a46-0x8a68` became a data range):
+159 functions, 13083 instructions, 2062 resolved memory accesses, 145 distinct RAM addresses; its `coverage.txt`
+counts 5514 flash and 22031 ROM bytes as reached, a metric that includes the literal pools and switch tables of
+reached functions, and lists the only non-zero bytes not reached: `0x0090-0x0095` (the scatter-table offset words),
+`0x0d14-0x0d18`, `0x14d2-0x14d3` (a dead `b 0x1590` in the divide), `0x15f2-0x15f4`, `0x1600-0x1601`, `0x196c`
+(`0xB4`, scatter table), ROM `0x8d14-0x8d19` (`rom_pool_pad_8d14`) and `0xd556-0xd55d` (`walk_dir_table`, data read
+through a literal) **[C]**. Earlier revisions
 quoted 5290 / 21518 bytes from a different, private script; those figures are withdrawn. Memory accesses come from a
 constant-propagation pass over each function (literal-pool bases plus immediate offsets, merged at branch targets);
 it finds every access whose address is a constant expression and misses accesses through computed pointers, so a
@@ -36,7 +37,7 @@ instructions, **[I]** inferred, **[U]** unknown. Regenerate and check with [tool
 | `0x1950-0x196f` | 32 | flash | Keil scatter-load region table, unused | **[C]** |
 | `0x1970-0x1dd3` | 1124 | flash | zero, unreferenced (patch space) | **[C]** |
 | `0x1dd4-0x1dff` | 44 | flash | markers and trailer | **[C]** |
-| `0x1e00-0x7fff` | | ? | unreferenced; `0x1e00-0x1e2f` reachable through the `0xD1F0` window | G-MEM-3 **[U]** |
+| `0x1e00-0x7fff` | | ? | unreferenced; `0x1e00-0x1e30` reachable through the `0xD1F0` window (81-byte read; index `0x50` passes the cap); read on 2026-12-01 **[C, measured 2026-12-01, PR #45]**: `0x200009fc`, `0x00000055`, then Thumb code of a checksum loop, the boot loader **[I]** (touch-firmware.md 2, 10) | G-MEM-3 **[U]** |
 | `0x8000-0xd555` | 21846 | ROM | runtime library code, literal pools, switch helper `0xd53c` | **[C]** |
 | `0xd556-0xd55d` | 8 | ROM | constant table `01 01 00 ff 00 01 01 01`, read by `0xa344` (literal `0xd556`) | **[C]** |
 | `0xd55e-0xdf17` | 2490 | ROM | zero | **[C]** |
@@ -158,7 +159,13 @@ column) **[C]**. Types: `u8`/`s16`/`u64` as stored;
 
 ## MMIO register map
 
-No datasheet exists for this chip (G-HW-1); names below are inferred from use. Every access the code makes is in the
+No datasheet exists for this chip (G-HW-1); names below are inferred from use. The public CST226SE datasheet
+(V1.01) lists only features: a built-in watchdog, I²C master/slave, GPIO, up to 26 drive/sense channels, 8 V TX
+drive, typical 80 Hz refresh **[I]** (reposted at https://bbs.16rd.com/thread-604040-1-1.html). A literal-pool
+scan of the sample CST226SE image shipped with the vendor driver (`cst226se_fw.h`, not downloaded into this
+repository) finds the same bases as this image: `0x40000200`, `0x40001000`, `0x40001011` and the TX select
+registers, `0x40001040-0x40001064`, `0x40001080`, `0x40002000` (I²C slave, three literals; here the literal at
+flash `0x1144`) and the SCB **[I]** (research notes; not repeated here). Every access the code makes is in the
 generated table at the end of this section.
 
 ### System block `0x40000000`
@@ -176,7 +183,7 @@ generated table at the end of this section.
 |---|---|---|---|
 | `+0x00` | 16 | `0xb4b4`: `(v & 0x20) + 0x88`, then `&= ~8`; `0x8f8e`: `\|= 0x20`; `D109`: `\|= 0x20`; modes 1-6: `&= ~0x20` | bit 7 run, bit 3 load strobe, bit 5 watchdog reset enable **[I]** |
 | `+0x02` | 16 | IRQ1 reads and writes back; `0xb4b4` reads | interrupt status, write 1 to clear **[I]** |
-| `+0x04` | 16 | 0 from IRQ1 (tick < 24), `0x8e12`, `0xb4b4`, `0x068a`, `0x8452`, `0xb1ac`, `0xb2bc` | watchdog counter, write 0 = feed **[I]** |
+| `+0x04` | 16 | 0 from IRQ1 (tick < 24), `0x8e12`, `0xb4b4`, `0x068a`, `0x8452`, `0xb1ac`, `0xb2bc` | watchdog counter, write 0 = feed **[I]**; the reset follows one or two timer periods after the last feed (1.3-2.5 ms after `D1 0E` with a 1-unit period) **[C, measured 2026-12-01, PR #45]** |
 | `+0x0a` | 16 | `0x8000 \| (n << 5)` (`0xb4c6`) | period, `n << 5` counts of about 32 kHz **[I]** |
 
 ### GPIO `0x40001000` (8-bit registers)
@@ -221,7 +228,10 @@ generated table at the end of this section.
 
 Pin modes **[C]** (`pin_mode` `0xb75a`, `0xb7a2-0xb818`; `rx_pins_mode` `0xb524`, `0xb546-0xb65e`). "1" = the pin's
 bit set, "0" = cleared, in the bytes `P-1`, `P`, `P+1`, `P+2`. The two functions number the modes differently. What
-each byte does physically is **[U]** (G-AFE-1, G-HW-1). This table is the pin-mode part of G-ROMAPI-7. Which modes are used where (algorithms 2.1, from the argument loads before each call): the frame loop, the key scan and the calibration use only `0xb75a` modes 0 and 1 and `0xb524` modes 0 and 2; `0xb75a` modes 2 and 3 and `0xb524` modes 1 and 3 appear only in the mode-6 code (`0x8000-0x8452`, for example `0xb75a(…, 3, …)` at `0x8024`).
+each byte does physically is **[U]** (G-AFE-1, G-HW-1). This table is the pin-mode part of G-ROMAPI-7, and it was checked by emulation against `0xb75a`, `0xb524` and
+`rx_comp_load` `0xb660` over the whole `0x40001000` page, every mode, `sel` and `key_select`: 0 mismatches
+(`tools/touchfw/re/emu/check_signal.py pin_modes`) **[C]**. Only valid pin indexes: with `sel` != 1 an index of at
+least `cfg[0x04]` (or 4 with `key_select`) reads beyond the table, because the code does not check it. Which modes are used where (algorithms 2.1, from the argument loads before each call): the frame loop, the key scan and the calibration use only `0xb75a` modes 0 and 1 and `0xb524` modes 0 and 2; `0xb75a` modes 2 and 3 and `0xb524` modes 1 and 3 appear only in the mode-6 code (`0x8000-0x8452`, for example `0xb75a(…, 3, …)` at `0x8024`).
 
 | Function, mode | `P-1` | `P` | `P+1` | `P+2` | Notes |
 |---|---|---|---|---|---|
@@ -346,7 +356,7 @@ pointer tables (pin modes, per-RX offsets and results) are not in this table; th
 | `0x0c32` | `dead_report_clone` | unreferenced clone of the report builder; calls 0x88ce/0x8690 | none | **[C]** |
 | `0x0d58` | `i2c_slave` | flash I2C slave state machine and register decode | 0x014a | **[C]** |
 | `0x0e94` | `cb_row` | callback +0x10: per-line callback in the main scan (flags lines, temporal filter) | pointer 0x20000ac0 | **[C]** |
-| flash `0x1086` | `trk_smooth_post` | tracker post-pass: hold countdown, track death, extrapolation only on the third missed frame, smoothing 0x95a4 with strength 9 (site 0x10d6), flash dead band. Differs from its ROM original 0x9742, which extrapolates on the first missed frame; it also un-reports a single touch from the first missed frame (0x10c2 against 0x977c): the main vendor change to the tracker (algorithms 12.5) | 0x12e0 (at 0x13c0) | **[C]** |
+| flash `0x1086` | `trk_smooth_post` | tracker post-pass: hold countdown, track death, extrapolation only on the third missed frame, smoothing 0x95a4 with strength 9 (site 0x10d6), flash dead band. Differs from its ROM original 0x9742, which extrapolates on the first missed frame; a single touch is marked `0x20` (not reported) on missed frames 1 and 2 (0x1114), but that marker lives only inside the pass: the report search clears the state of every slot it passes (0x11b2, 0x1194-0x11b4), and the hold == 2 branch (third missed frame, 0x10c2-0x110c) skips the 0x20 store, so the touch is reported pressed at the extrapolated position on missed frame 3 and with event 0 on frame 4 (round-4 review, emulation of 0x12e0); this, against 0x977c of the ROM post-pass, is the main vendor change to the tracker (algorithms 12.5) | 0x12e0 (at 0x13c0) | **[C]** |
 | `0x1222` | `trk_rule` | continuation rule: returns 1 when a candidate continues a track (L1 distance < cfg[0x1c], else the cfg[0x2d] / cfg[0x1b] / cfg[0x8d] / 300 / 600 / 1200 cases, algorithms 12.3); flash copy of ROM 0x9a30 | 0x12e0 | **[C]** |
 | `0x12e0` | `tracker` | flash tracker replacing ROM 0x9e9c; skipped in mode 5 | 0x02d8 | **[C]** |
 | `0x1440` | `aeabi_uidivmod` | unsigned divide entry; unreferenced | none | **[C]** |
@@ -444,7 +454,7 @@ Stack: own frame / deepest static path in bytes, callbacks not included.
 | `0xca68` | `secondary_scan` | secondary scan, only when cfg[0x21] != 0 | 0x02d8 via 0xdfa0 | 56 / 152 | **[C]** |
 | `0xcb88` | `noise_listen` | noise listen: cfg[0x10] (8) conversions with the TX drive bits of 0x4000103c cleared (`0xcc0e-0xcc14`), per-column min / max into 0x20000688 / 0x20000698 for 0xb9d0; searches the listen gain 0x20000a24 on frame 1 (algorithms 3). Feeds no reference | 0x02d8 via 0xdf98 | 60 / 80 | **[C]** structure, **[I]** that it measures noise |
 | `0xcdf4` | `unused_cdf4` | unused (veneer 0xdf70 not called); sets the recalibration flag | none | 20 / 20 | **[C]** |
-| `0xcee8` | `baseline_drift` | baseline drift correction | 0x02d8 via 0xdf80 | 56 / 56 | **[C]** |
+| `0xcee8` | `baseline_drift` | reference drift by the accumulated largest positive / most negative difference; skipped while `quiet_frames` 0x20000a1d < 5 (0xcf00-0xcf04), i.e. during a detected touch, the five frames after it and any frame in which 0x068a zeroed `quiet_frames` (a node above 60), and while `drift_block` 0x20000a5c != 0 (0xcf06-0xcf0c) (algorithms 8) | 0x02d8 via 0xdf80 | 56 / 56 | **[C]** |
 | `0xcfe4` | `irq3_line_done` | IRQ3 body: read results, mark line done, start next requested line | 0x0136 via 0xdf20 | 40 / 60 | **[C]** |
 | `0xd0ba` | `ref_minus_raw` | reference minus raw, common mode, row selection, parity flip | 0x02d8 via 0xdf88 | 136 / 136 | **[C]** |
 | `0xd49e` | `frame_period` | touched/idle tick period selection in 0x20000a1e | 0x02d8 via 0xdf58 | 20 / 20 | **[C]** |
@@ -494,12 +504,12 @@ mode (`D101` is not needed for the trailer rows) **[C]**.
 | Register | Access | Base + index | Content |
 |---|---|---|---|
 | `0xD000-0xD03F` | R/W | `0x20000010 + (reg - 0xD000)` | touch report ([touch-firmware.md 8.4](touch-firmware.md#84-touch-report)); the host writes `0xAB` to `0xD000` to acknowledge **[C]** |
-| `0xD040-0xD043` | R | same | frame counter `0x2000000c`, big endian; snapshot taken when the address `0xD040` is written **[C]** (`0x0dfc`) |
+| `0xD040-0xD043` | R | same | frame counter `0x2000000c`, big endian; snapshot taken when the address `0xD040` is written **[C]** (`0x0dfc`); the vendor driver's ESD check reads `0xD040` 6 bytes every 1 s and resets the chip when the counter stops **[I]** |
 | `0xD044-0xD045` | R | same | `0xA5 + b0 + b1 + b2 + b3` of that snapshot, 16 bit big endian **[C]** |
 | `0xD046` | R | same | 2 after init, no other writer **[C]**; meaning G-I2C-7 **[U]** |
-| `0xD047-0xD04A` | R | same | second frame counter `0x20000068`, little endian, updated at every frame end (`0x0470`) **[C]**; `0xD049` (2 bytes), which the vendor driver logs as "customer id", is its bits 16-31 (`0x04d6`) **[C]** |
+| `0xD047-0xD04A` | R | same | second frame counter `0x20000068`, little endian, updated at every frame end (`0x0470`) **[C]**; vendor names: `0xD047` "module id", `0xD049` "customer id" (old CST2xx driver) **[I]**; in this firmware `0xD049` (2 bytes) is bits 16-31 of the counter (`0x04d6`) **[C]** |
 | `0xD04B` | R/W | same | proximity: 0 = off (init); the host writes non-zero to enable; the firmware writes `0x80` / `0x81` (`0x09fc`) **[C]** |
-| `0xD04C` | R | same | `0xA8` (chip type, also in `0xD204`) **[C]** |
+| `0xD04C` | R | same | `0xA8` (chip type, also in `0xD204`) **[C]**; vendor: gesture enable (`D0 4C 80`) / gesture id, read by the old driver as the chip type (168 = CST226SE) **[I]**; here no code reads `0x2000005c` (its only code writer is `app_init`, `0x022c`), so a host write has no effect **[C]** |
 | `0xD04D-0xD050` | R/W | same | unused **[C]** |
 | `0xD100-0xD120` | W | — | commands ([touch-firmware.md 9.1](touch-firmware.md#91-command-table)) |
 | `0xD1F0-0xD213` | R | `0x1de0 + (reg - 0xD1F0)` | markers `0xD1F0-0xD1F3`, trailer `0xD1F4-0xD20F`, beyond the image `0xD210-0xD213` (flash `0x1e00-0x1e03`, G-MEM-3) **[C]** |
@@ -512,6 +522,10 @@ return `0xA5` and writes are dropped; the index persists between transactions; d
 
 Mode-dependent polled protocols (no register address, the firmware polls the peripheral): modes 1/4/5 expect the
 two bytes `0x80 0x01`, mode 6 expects `0x12 0x14` / `0x12 0x15` / `0x12 0x16`, then one read of the whole frame
-([touch-firmware.md 9.2-9.3](touch-firmware.md#92-what-the-modes-do)).
+([touch-firmware.md 9.2-9.3](touch-firmware.md#92-what-the-modes-do)) **[C]**. The vendor documents these as
+register reads: raw or difference data "at `0x8001`" after `D10A` / `D10D`, mutual values as 2 bytes each (low
+bytes first, then high bytes), and open/short test data "at `0x1215`" after `D119` **[I]** (`hyn_cst226se.c`
+`cst226se_get_dbg_data`, `cst226se_get_test_result`, sources in touch-firmware.md); that matches the request bytes
+and the low-then-high layout of the mode-5 dump here **[C]**.
 
 Boot loader registers (`0xA000-0xA214`) exist only in boot mode: [touch-firmware.md section 10](touch-firmware.md#10-boot-loader-protocol-host-side).

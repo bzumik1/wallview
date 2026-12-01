@@ -7,6 +7,13 @@ of the ROM runtime library for a new flash application ("route A"). Revision of 
 it replaces the revision of the same morning (six reviews) and keeps its corrections. What changed is listed in
 [Corrections in this revision](#corrections-in-this-revision).
 
+Vendor sources used below (public, none of their files is in this repository; every statement taken from them is
+tagged **[I]** "vendor-documented" unless the binary confirms it): the current Hynitron driver `hyn_cst226se.c`
+([source](https://github.com/erd-yunmu/ubuntu-ebf-rk3588/blob/22.04-panfrost/kernel-6.1/drivers/input/touchscreen/hyn/hyn_chips/hyn_cst226se.c), the same file ships in several BSPs), the Hynitron porting manual "海栎创触摸芯片移植手册 v3.5"
+(2022-07-01, Chinese; [PDF in the SensorLib history](https://github.com/lewisxhe/SensorLib/blob/e9de09593f2aa4af2acd6bd6dc5b46e31d7b6e4c/datasheet/%E6%B5%B7%E6%A0%8E%E5%88%9B%E8%A7%A6%E6%91%B8%E8%8A%AF%E7%89%87%E7%A7%BB%E6%A4%8D%E6%89%8B%E5%86%8C-v3.5-20220701(1).pdf)), the Hynitron V3.x multi-chip framework
+([source](https://github.com/radxa/allwinner-bsp/tree/cubie-aiot-v1.4.6/drivers/input/ctp/hynitron)) and the older Rockchip `hyn_cst2xx.c` ([source](https://github.com/rockchip-linux/kernel/blob/develop-6.1/drivers/input/touchscreen/hyn_cst2xx/hyn_cst2xx.c)). Research notes with all sources:
+the documentation team's `work/research/datasheet-sdk.md` (not in the repository).
+
 Companion documents: [touch-controller.md](touch-controller.md) (entry point, hardware, tools, flashing procedure,
 experiment history), [touch-firmware-reference.md](touch-firmware-reference.md) (memory map, RAM variables, MMIO
 registers, function catalogue, I²C register map), [touch-firmware-algorithms.md](touch-firmware-algorithms.md)
@@ -28,7 +35,7 @@ so a temporary read window was added to the vendor application and flashed:
 
 1. **Trampoline.** The flash I²C handler's fall-through branch at `0x0e6c` (`str r7,[r0,#0x38]; b 0x0e84`, reached
    only after every register window has missed) became `bl 0x1980`; a 32-byte stub in the zero padding
-   (`0x1980-0x199f`, pool word `0x00000e85` at `0x199c`; its last two bytes equal the padding, so 30 bytes differ)
+   (`0x1980-0x199f`, pool word `0x00000e85` at `0x199c`; 28 of its bytes differ from the padding, all within `0x1980-0x199d`; `0x198e`, `0x1998`, `0x199e`, `0x199f` are zero in the stub too)
    maps register `0xC000 + page` (`page = 0..0x3FF`) to read base `page << 6`, index 0, so a read returns up to 64
    bytes at absolute address `page * 64`. Only `0x0e6c-0x0e6f`, `0x1980-0x199d` and the checksum word differ from the
    vendor image (checksum `0xdf5511a8`) **[C]** (byte diff of `local/firmware/hynitron/trampoline-vendor.bin`).
@@ -51,9 +58,9 @@ seen **[C]**.
 | Region | Range | Content | Evidence |
 |---|---|---|---|
 | Flash application | `0x0000-0x1DFF` (7680 B, 15 pages of 512 B) | vector table, application code, configuration, trailer | vendor image; boot loader programs exactly these 15 pages **[C]** |
-| Unknown | `0x1E00-0x7FFF` | not referenced by any code; `0x1E00-0x1E2F` is readable through the `0xD1F0` window (section 8) | G-MEM-3 **[U]** |
+| Unknown | `0x1E00-0x7FFF` | not referenced by any code; `0x1E00-0x1E30` (49 bytes) is readable through the `0xD1F0` window with an 81-byte read (8.2). Read on 2026-12-01 **[C, measured 2026-12-01, PR #45]**: the word `0x200009fc`, the word `0x00000055`, then Thumb code from `0x1E08` that sums words read through a controller (`str r0, [r2, #8]; ldr r4, [r2]`) starting from `0x55` and sets a status byte to 1 when the sum equals the word at the end: the boot loader's checksum routine (`0xA000`/`0xA008`), so the boot loader lives in flash above the application **[I]** | G-MEM-3 **[U]** |
 | ROM runtime library | `0x8000-0xDFFF` | scan engine, touch pipeline, report builder, `0xD1xx` dispatcher, peripheral set-up, veneer table `0xDF18-0xDFEF` | dump **[C]** |
-| Boot loader | not in the dump | `0xA0xx` protocol | absence: no `0xA0xx` decode, no `0x55` checksum seed, no `0x1DFC`/`0x1E00` constants in the dump **[C]**; location G-BOOT-1 **[U]** |
+| Boot loader | not in the dump | `0xA0xx` protocol | absence: no `0xA0xx` decode, no `0x55` checksum seed, no `0x1DFC`/`0x1E00` constants in the dump **[C]**; location: probably flash from `0x1E00` (a checksum loop seeded with `0x55` found there on 2026-12-01, see the row below) **[I]**, the rest G-BOOT-1 **[U]** |
 | SRAM | `0x20000000-0x20000AEF` used | application `0x20000000-0x2000036F` (incl. stack), ROM `0x20000370-0x20000AEF` | literal pools and the scatter table **[C]**; size G-MEM-1 **[U]** |
 | Peripherals | `0x40000000` system, `0x40000200` timer, `0x40001000` GPIO, `0x40001010-0x40001094` analog front end (AFE), `0x40002000` I²C slave | | every access in [reference](touch-firmware-reference.md#mmio-register-map) **[C]** |
 | Cortex-M0 system | NVIC `0xE000E100/180/400`, SCB `0xE000ED0C` (AIRCR), `0xE000ED10` (SCR) | | **[C]** |
@@ -82,14 +89,14 @@ application **[C]** (no `0x16xx-0x19xx` literal in the ROM). The full RAM map is
 
 ### 3.2 Trailer and who checks it
 
-| Offset | Bytes (vendor) | Field | I²C | Checked by |
+| Offset | Bytes (vendor) | Field (vendor names from the porting manual and `hyn_cst226se.c` **[I]**) | I²C | Checked by |
 |---|---|---|---|---|
-| `0x1de4` | `0d 00 08 00` | 13 TX, 8 RX lines | `0xD1F4` | `cstfw` (identity, 20 bytes `0x1de4-0x1df7`) **[C]** |
-| `0x1de8` | `e0 01 e0 01` | 480 x 480 | `0xD1F8` | `cstfw`; mainline `cst3xx` probe reads the resolution **[I]** |
-| `0x1dec` | `dc 5f ca ca` | check code `0xcaca5fdc` | `0xD1FC` | `cstfw`; mainline compares the high half with `0xcaca` (`ic_chkcode 0xcaca0000` in `kernel/patches/0002-...`) **[C]** |
-| `0x1df0` | `02 03 00 00` | unknown | `0xD200` | `cstfw` **[C]**; meaning **[U]** |
-| `0x1df4` | `01 4b a8 00` | project `0x4b01`, chip type `0x00a8` | `0xD204` | `cstfw` **[C]** |
-| `0x1df8` | `01 00 00 03` | version `0x03000001` (LE) | `0xD208` | vendor driver: no update if the chip's version is higher **[C]** |
+| `0x1de4` | `0d 00 08 00` | 13 TX, 8 RX lines: `0xD1F4` NTX, `0xD1F6` NRX, `0xD1F7` key count (0); `0xD1F5` unnamed (0) | `0xD1F4` | `cstfw` (identity, 20 bytes `0x1de4-0x1df7`) **[C]** |
+| `0x1de8` | `e0 01 e0 01` | 480 x 480: u16 resX at `0xD1F8`, u16 resY at `0xD1FA` | `0xD1F8` | `cstfw`; mainline `cst3xx` probe reads the resolution **[I]** |
+| `0x1dec` | `dc 5f ca ca` | check code `0xcaca5fdc`. The manual documents `0xD1FC` as `0xCACA << 16 \| BOOT_TIMER` ("boot-loader time") **[I]**; in this firmware the low half is the constant `0x5fdc` from flash, not a timer, because the `0xD1F0` window serves flash bytes **[C]** (`0x0d58`, 8.2) | `0xD1FC` | `cstfw`; mainline compares the high half with `0xcaca` (`ic_chkcode 0xcaca0000` in `kernel/patches/0002-...`) **[C]** |
+| `0x1df0` | `02 03 00 00` | unknown; vendor drivers do not use `0xD200` either **[I]** | `0xD200` | `cstfw` **[C]**; meaning **[U]** |
+| `0x1df4` | `01 4b a8 00` | u16 project id `0x4b01`, u16 chip type `0x00a8` (the vendor driver's trailer at `0x1DF4`: `project_id`, `ic_type` = `0x00A8`, `fw_version`, checksum **[I]**, matching this image **[C]**; `0xA8` = 168 is the CST226SE chip type of the old Rockchip driver **[I]**) | `0xD204` | `cstfw` **[C]** |
+| `0x1df8` | `01 00 00 03` | version `0x03000001` (LE); `0xA5A5A5A5` means "no firmware" in the vendor driver **[I]** | `0xD208` | vendor driver: no update if the chip's version is higher **[C]** |
 | `0x1dfc` | `41 0e 63 99` | checksum `0x99630e41` (LE) | `0xD20C` | vendor driver (equal = no update), `cstfw --current-checksum`, boot loader result `0xA008` after programming **[C]** |
 
 The application serves these rows from flash, never computes them; neither the application nor the ROM reads them
@@ -97,8 +104,10 @@ for its own use **[C]** (the only trailer-relative constants are the window base
 `0x0d58`). Whether the boot loader checks any row or the checksum before starting the application is G-BOOT-2 /
 G-BOOT-5 **[U]**.
 
-**Checksum** = `0x55` + the sum of the 1919 little-endian 32-bit words at `0x0000-0x1DFB`, modulo 2^32 **[C]**
-(`tools/touchfw/cstimg.py`, `cstfw.c` `image_checksum`; the boot loader returns the same value at `0xA008`, and
+**Checksum** = `0x55` + the sum of the 1919 little-endian 32-bit words at `0x0000-0x1DFB` (the first 7676 bytes),
+modulo 2^32 **[C]** (`tools/touchfw/cstimg.py` `checksum`, `cstfw.c` `image_checksum`, both checked against the
+vendor image again on 2026-12-01; the vendor driver computes the same, `hyn_sum32(0x55, fw, (len - 4) / 4)`
+**[I]**, and the research notes report that it also matches the sample image shipped with that driver; the boot loader returns the same value at `0xA008`, and
 before any programming it returned `0x99630e41` for the vendor content on 2026-11-27 **[C]** measured):
 
 ```python
@@ -269,33 +278,53 @@ to 0 by `noise_stat_cm` `0x068a` when a difference node exceeds 60 (`0x0822-0x08
 110 frames/s phase. `app_init` and `recal` `0xb3d0` use 60 units until the next frame start.
 
 Two frames do not wait for the tick at all **[C]**: the first touched frame after idle (`0xd49e` sets the tick byte
-to 1 when it switches the period, `0xd4de-0xd4e2`) and the first frame after `app_init` or a calibration
-(`0x8e92` sets the tick byte to 1, `0x8f0e`); `frame_wait` `0x0470` then finds the tick already non-zero.
+to 1 when it switches the period, `0xd4de-0xd4e2`) and the calibration frame itself (`recal` `0xb3d0` runs after
+`frame_start` and ends in `state_reset` `0x8e92`, which sets the tick byte to 1 at `0x8f0e`); `frame_wait` `0x0470`
+then finds the tick already non-zero. The first frame after `app_init` does wait: `app_init`'s `state_reset` also
+sets the tick to 1, but `frame_start` clears it at the start of that frame (`0x8e1e`).
 
 **Watchdog.** IRQ1 writes 0 to `0x40000204` only while the tick count is below 24; a frame that does not finish
 within 24 periods (216 ms touched, 288 ms idle, about 1.4 s during recalibration) stops the feed, and the chip
 resets **[C]** for the code; **[C]** measured: counter restarts with `cfg[0xb4]` = 320 (issue #7: 6 restarts in
-about 28 s with a finger in the second review, a step back by 23 in review 3); **[I]** that the watchdog caused
-them and that `0x40000204` is the watchdog counter; **[U]** its own timeout (G-TIME-4). Bit 5 of `0x40000200`,
+about 28 s with a finger in the second review, a step back by 23 in review 3). The watchdog's own timeout is short
+**[C, measured 2026-12-01, PR #45]**: after `D1 0E`, which only loads a 1-unit timer period and sets the tick to 24 (8.2), `0xD040` still
+answers 0.6-0.7 ms later and the chip is in reset 1.3-2.5 ms after the command (read-only probes 80, 81, 90,
+`docs/touch-readonly-probes.md` §12 on PR #45). So the reset comes one or two timer periods after the last feed
+**[I]**, i.e. a frame is reset about 25-26 periods after its start; that `0x40000204` is the watchdog counter and
+the exact count stay **[I]** / **[U]** (G-TIME-4). Bit 5 of `0x40000200`,
 kept by `0xb4b4`, is set by `0x8f8e` and `D109` and cleared on entry to modes 1-6 (`0x8afe`): it is most likely the
 watchdog reset enable, off while the host paces a dump **[I]**. Other places that feed: `0x068a` before its long
 delay, `0x8452`, `0xb1ac`, `0xb2bc` **[C]**.
 
+**CPU clock** **[C, measured 2026-12-01, PR #45]**: in mode 1 every third frame offers a dump and, without a host request, waits
+100 000 passes of the ROM loop `0x85e0-0x85e8` (`ldrb, lsrs, bne, subs, bne`, 8 cycles at zero wait states) with
+INT high (`0x873a` to `0x8866`). The median INT high time over 130 offers was 33.069 ms, i.e. **24.19 MHz** at 8
+cycles per pass. Caveat: measured in mode 1, after the dispatcher's `0x40000000` write sequence (7, "Other power and
+clock writes"); the mode-0 frame period was unchanged afterwards (12.044 ms), so the timer is not clocked by
+whatever that sequence changes, but whether mode 0 runs the CPU at the same clock is not measured (G-TIME-3).
+
 **Busy delay `0xd516(n)`.** `n` outer passes of 38 inner passes; about 233 cycles per unit on a Cortex-M0 with
-zero-wait ROM **[C]** for the instruction count. With the CPU clock unknown (G-TIME-3), the measured 23.5 ms
-INT-high excess that matches a timed-out acknowledge loop (10 cycles per pass, 37500 passes; issue #7 second review)
-points to about 16 MHz **[I]**, making one unit about 10-15 µs (16-24 MHz): `0xd516(100)` about 1-1.5 ms (palm INT
-pulse), `0xd516(40)` about 0.4-0.6 ms (proximity INT pulse), `0xd516(5000)` about 50-73 ms (noise path in
-`0x068a`) **[I]**. The earlier "5000 is probably 5 ms" (PR #24 noise notes) is not compatible with the
-instruction count (G-DOC-3).
+zero-wait ROM **[C]** for the instruction count. At 24.19 MHz one unit is 9.63 µs; because `0xd516` runs from ROM
+like the calibrated loop, that holds even with ROM wait states as long as both loops suffer them alike **[I]**:
+`0xd516(100)` about 0.96 ms (palm INT pulse), `0xd516(40)` about 0.39 ms (proximity INT pulse), `0xd516(5000)` about
+48 ms (noise path in `0x068a`). Contradiction **[U]**: the host-ack wait `0x0650-0x065c` (flash, 10 cycles per pass,
+37500 passes = 375 000 cycles) would take 15.5 ms at 24.19 MHz, but the INT-high excess of issue #7 (second review)
+that was read as its timeout is 23.5 ms. Either that excess is not this loop timing out, or flash runs with wait
+states (factor about 1.5), or mode 0 runs at a lower clock (G-TIME-3). The earlier 16 MHz estimate rested on that
+excess and is withdrawn; "5000 is probably 5 ms" (PR #24 noise notes) stays wrong (G-DOC-3).
 
 **Deep sleep.** `D105` sets flag bit 3; the next `0x0470` calls `0x8f4a(0)`: NVIC enable IRQ2; GPIO bit 0 in
 `0x40001008`, `0x40001007`, `0x40001006` set, `0x40001009` = 1; SCR `SLEEPDEEP` set; `wfi`; `SLEEPDEEP` cleared;
 `0x40001006` bit 0 cleared, `0x40001009` = 1; IRQ2 disabled **[C]**. GPIO bit 0 is the I²C pin `cfg[0x61]` (=0),
 so bus activity is the wake source **[I]**. After the wake `0x0470` waits in `wfi` for `D106` (flag bit 4) and
-then requests a recalibration **[C]**. Open (G-PWR-1): the IRQ2 handler clears mask `cfg[9]` = 2 (bit 1), not bit
-0; IRQ1 stays enabled during the sleep, so `0x8f4a` also returns on a timer tick; and whether the watchdog runs
-while the loop waits for `D106` **[U]**. The vendor driver resets the chip on resume anyway **[C]**.
+then requests a recalibration **[C]**. Measured **[C, measured 2026-12-01, PR #45]**: the frame counter freezes about three frames
+after `D105`; it stays frozen through 3 s and 30 s without bus traffic and through 5 s of `0xD040` reads after the
+wake; `D106` sent 5 s or 30 s later, or right after the waking read, resumes counting from the frozen value, and the
+post-calibration INT pulse follows. So there is **no watchdog reset in deep sleep or in the wait for `D106`**, while
+the watchdog fires within a few ms of a missed feed otherwise: the timer that clocks it does not run from the sleep
+entry until the frame loop reloads it after `D106` **[I]**, and `0x8f4a` does not return early on a timer tick.
+Still open (G-PWR-1): the IRQ2 handler clears mask `cfg[9]` = 2 (bit 1), not bit 0; current draw. The vendor driver
+resets the chip on resume anyway **[C]**.
 
 **Other power and clock writes** (meaning G-AFE-3 **[U]**): `0x40000000 |= 8` before sleep; on entry to modes 1-6,
 if `0x40000000` bit 7 is set, the sequence `0xD0, 0x50, 0x10` is written to it (`0x8b08-0x8b18`); `0x8f8e`:
@@ -335,7 +364,9 @@ State: base pointer `0x20000aec`, index `0x20000a28`, byte count `0x20000a25`; s
 | other | write 0 to `+4` |
 
 Decode at count 1, in this order **[C]**: `0xD100-0xD120` → ROM `0x8a28(reg & 0xff)`, then for `0xD10E` also
-`0xb4b4(1)`, tick = 24, `0x2000006c` = 1 (index stays the high byte `0xD1`); `0xD040` → index `0x40` and refresh the
+`0xb4b4(1)`, tick = 24, `0x2000006c` = 1 (`0x0de8-0x0df8`; no AIRCR write, the only `SYSRESETREQ` writers are
+HardFault `0x042c` and `D102` `0x8a74`; index stays the high byte `0xD1`). The effect **[C, measured 2026-12-01, PR #45]** is a reset
+1.3-2.5 ms after the command, through the watchdog (7), before the frame loop ever reaches its halt; `0xD040` → index `0x40` and refresh the
 counter block; `0xD1F0-0xD213` → base `0x1de0`, index `reg - 0xD1F0`; `0xD220-0xD240` → base `0x1dc0`, index
 `reg - 0xD220`; `0xD000-0xD050` → index `reg - 0xD000` (base `0x20000010`); anything else → sentinel.
 
@@ -405,23 +436,26 @@ Dispatcher `d1xx_dispatch` `0x8a28`, a byte switch through the Keil-style helper
 plus default (table at `0x8a46`, count `0x21`; indexes >= `0x21` take entry `0x21`) **[C]**. "Stop WD" =
 `0x40000200 &= ~0x20` and the `0x40000000` sequence (7).
 
-| Cmd | Effect | Mode byte |
-|---|---|---|
-| `D101` | info mode | 7 |
-| `D102` | `SYSRESETREQ` from inside the I²C interrupt (the host's transfer may not complete) | — |
-| `D104` | flag bit 5; nothing reads it (G-I2C-7) | — |
-| `D105` | flag bit 3: deep sleep at the next frame end | — |
-| `D106` | flag bit 4: ends the wait after deep sleep; no other effect. The measured creep of the idle period after a `D106` sent while awake (11.99 → 14.3 ms over 50 s, `tools/perf/captures/touch-2026-11-28/d106-*.txt` on PR #24) is not explained by the code (G-SIG-6) | — |
-| `D108` | mode 2 (inverted INT), stop WD | 2 |
-| `D109` | normal mode, `0x40000200 \|= 0x20` (WD on) | 0 |
-| `D10A` | mode 1 dump, stop WD | 1 |
-| `D10B` | mode 3 (no reports), stop WD | 3 |
-| `D10C` | mode 4 one-shot dump, stop WD | 4 |
-| `D10D` | mode 5 dump, stop WD | 5 |
-| `D10E` | ROM no-op; flash handler forces a watchdog reset (8.2) | — |
-| `D110`, `D111`, `D112` | modes `0xC`, `0xB`, `0xA`; no code tests these values | C, B, A |
-| `D119`, `D11A`, `D120` | mode 6 stream with frame type `0xCD`, `0xEF`, `0xAB` in `0x20000a70`, stop WD | 6 |
-| others up to `D120` | no effect | — |
+The "Vendor name" column is from the porting manual v3.5 table and `hyn_cst226se.c` **[I]** (sources at the top);
+"agrees" means this firmware does what the name says **[C]**.
+
+| Cmd | Effect in this firmware **[C]** | Mode byte | Vendor name **[I]** |
+|---|---|---|---|
+| `D101` | info mode | 7 | `ENUM_MODE_DEBUG_INFO`, read the info block from `0xD1F4`: agrees |
+| `D102` | `SYSRESETREQ` from inside the I²C interrupt (the host's transfer may not complete) | — | `System_Reset`: agrees |
+| `D104` | flag bit 5; nothing reads it (G-I2C-7) | — | `Redo_Calibration`: **not implemented here** (no reader of bit 5; calibration is requested only by flag bit 0) |
+| `D105` | flag bit 3: deep sleep at the next frame end | — | `Deepsleep`: agrees |
+| `D106` | flag bit 4: ends the wait after deep sleep; no other effect. The measured creep of the idle period after a `D106` sent while awake (11.99 → 14.3 ms over 50 s, `tools/perf/captures/touch-2026-11-28/d106-*.txt` on PR #24) is not explained by the code (G-SIG-6) | — | not documented; drivers send it as the I²C presence check and after resume |
+| `D108` | mode 2 (inverted INT), stop WD | 2 | `ENUM_MODE_DEBUG_POINTS` (the old Rockchip driver sends it to leave raw/diff mode) |
+| `D109` | normal mode, `0x40000200 \|= 0x20` (WD on) | 0 | `ENUM_MODE_NORMAL`: agrees |
+| `D10A` | mode 1 dump, stop WD | 1 | `DEBUG_RAWDATA`, data read from register `0x8001`: agrees (the dump starts on the host's 2-byte request `80 01`, 9.2) |
+| `D10B` | mode 3 (no reports), stop WD | 3 | `ENUM_MODE_DEBUG_WRITE` (manual) or "soft rst" (driver comment); neither matches mode 3 here |
+| `D10C` | mode 4 one-shot dump, stop WD | 4 | `DEBUG_CALIBRATION`: agrees (the mode-4 dump is the compensation map and `line_cal`) |
+| `D10D` | mode 5 dump, stop WD | 5 | `DEBUG_DIFF`, data at `0x8001`: agrees (the mode-5 dump is the difference map) |
+| `D10E` | ROM no-op; the flash handler loads a 1-unit timer period and stops the feed, and the watchdog resets the chip 1.3-2.5 ms later **[C, measured 2026-12-01, PR #45]**; after that reset the boot window is open 5.8-7.0 ms after the command (8.2, 10) | — | software watchdog reset (V3.x framework, `HYN_RESET_SOFTWARE`; vendor drivers without a reset pin send it before boot entry): agrees |
+| `D110`, `D111`, `D112` | modes `0xC`, `0xB`, `0xA`; no code tests these values | C, B, A | `D110`/`D111`: boot entry of the older non-SE CST2xx protocol |
+| `D119`, `D11A`, `D120` | mode 6 stream with frame type `0xCD`, `0xEF`, `0xAB` in `0x20000a70`, stop WD | 6 | `D119` `ENUM_MODE_FACTORY`, test data at `0x1215`: agrees (type `0xCD` answers the host request `12 15`, 9.3); `D120` `DEBUG_FACTORY_MODE_2` (define only) |
+| others up to `D120` | no effect | — | |
 
 No command writes flash; the only persistent effect is a reset **[C]**. The vendor driver sends `D106` (probe),
 `D105` (suspend), `D109` (each ESD check); `cstfw` sends `D101` and `D109` **[C]**.
@@ -480,14 +514,14 @@ measurements. Sources: vendor `cst2xx_check_code` at `Image` offset `0x6342f0`, 
 | reset | reset line low 10 ms, high | wait 10 ms (`cstfw`: 12 ms) |
 | enter | write `A0 01 AA` | wait 6 ms |
 | check | read `0xA003` (1) = `0x55` | repeat enter + check up to 30 times without a new reset |
-| clear key | write `A0 06 00` | result ignored by the vendor |
+| clear key | write `A0 06 00` | result ignored by the vendor; sent only by the older drivers (`hyn_cst2xx.c`, the R128 copy), not by the 2025 `hyn_cst226se.c` **[I]** |
 | page select (15 pages) | write `A0 14 <off & 0xff> <off >> 8>`, off = 512 x page, page 0..14 (byte offset, low byte first) | |
-| data | 128 writes `<(0xA018 + 4k) >> 8> <(0xA018 + 4k) & 0xff> d0 d1 d2 d3`, k = 0..127, registers `0xA018` up to `0xA214` (the high byte becomes `0xA1` from k = 58 and `0xA2` from k = 122; `cstfw.c` `reg = 0xa018 + 4 * k`, sent high byte first) | |
-| program | write `A0 04 EE` (erase + program the page) | wait 600 ms |
+| data | either one write `A0 18` + 512 bytes, or (`HYN_IIC_TRANSFER_LIMIT` variant, used here) 128 writes `<(0xA018 + 4k) >> 8> <(0xA018 + 4k) & 0xff> d0 d1 d2 d3`, k = 0..127, registers `0xA018` up to `0xA214` (the high byte becomes `0xA1` from k = 58 and `0xA2` from k = 122; `cstfw.c` `reg = 0xa018 + 4 * k`, sent high byte first) | |
+| program | write `A0 04 EE` (commit the page; the CST226SE path has no separate erase command, so the erase is implicit in this step **[I]**) | wait 600 ms (other vendor driver versions: 100 or 300 ms **[I]**) |
 | page ack | read `0xA005` (1) = `0x55` | up to 10 tries 100 ms apart |
 | finish | write `A0 01 00`, write `A0 03 00` | `A0 03 00` result ignored; wait 10 ms |
 | checksum | read `0xA000` (1) = `0x01`, read `0xA008` (4, LE) = image `[0x1DFC]` | vendor polls `0xA000` every 2 ms while 0 or unreadable |
-| exit | write `A0 06 EE` | wait 100 ms |
+| exit | write `A0 06 EE` ("exit program" in the vendor source **[I]**) | wait 100 ms |
 | reset | reset low 10 ms, high | wait 30 ms |
 
 Vendor handling: every transaction retried up to 5 times in the I²C helpers; a failed boot entry, page or `A0 01 00`
@@ -496,6 +530,20 @@ decision before an update reads `0xD049` (logged only), `0xD20C` (equal → no u
 higher → no update) **[C]**. `cstfw` sends the same bytes; differences are listed in `touch-controller.md`, "Tools"
 **[C]**.
 
+**Boot window** **[C, measured 2026-12-01, PR #45]** (read-only probes on image S, `docs/touch-readonly-probes.md` §12 on PR #45, raw
+files git-ignored): after reset release the chip does not acknowledge its address until about 5.6-6.1 ms; from the
+first acknowledge until about 27.9 ms `A0 01 AA` enters boot mode (`0xA003 = 0x55`; edges reproducible within the
+0.5-0.8 ms transfer brackets over 35 entries); from about 28.1 ms the application answers (`0xA003 = 0xA5`, the
+sentinel of 8.2). `A0 01 AA` sent while the application runs is dropped (three tries). After `D1 0E` the chip resets
+within 1.3-2.5 ms and the boot loader accepts `A0 01 AA` 5.8-7.0 ms after the command: a second way in, without the
+reset line, while an application that handles `D1 0E` runs. The vendor's "5-20 ms, only a 15 ms window" (porting
+manual v3.5) **[I]** is roughly right; the window is about 22 ms. `cstfw`'s `enter_boot` tries at 12 ms and then
+about every 6.5 ms (about 18.5 and 25 ms) without a new reset, so three tries fall inside the window; the vendor's
+6-16 ms sweep with a reset before each try lies inside it as well. The vendor
+`cst226se_init` reads `0xA000`/`0xA008` right after boot entry, i.e. the boot loader reports the checksum without
+programming, which matches the measurement below. Related chips (CST3xx, CST6xx) use `A0 02 00` as "erase main
+area" and `0xA002` as the program-mode check; the CST226SE path uses neither.
+
 Measured on the development panel **[C]**: boot mode is reached from reset (`0xA003 = 0x55`); before any
 programming `0xA000 = 0x01` and `0xA008` = the checksum of the flash content (`0x99630e41` for the vendor image), so
 the boot loader computes it on demand; 86 logged programming runs, all verified, and one live `recover` after a
@@ -503,9 +551,12 @@ refused flash (2026-11-27) (`local/touchfw-flash-count.txt`, issue #7).
 
 Why recovery works: the image covers all of `0x0000-0x1DFF` and the updater rewrites every page, so the code that
 receives the pages is not in them; the application has no `0xA0xx` decode; boot entry happens before the
-application runs and the vendor retries from page 0 after a failed page **[C]**. Open: how long after reset `A0 01
-AA` is accepted (G-BOOT-3), whether a bad checksum stops the application from starting (G-BOOT-2), the meaning of
-`A0 06 00/EE`, `A0 01 00`, `A0 03 00` (G-BOOT-6), endurance (G-BOOT-7), boot loader location (G-BOOT-1).
+application runs and the vendor retries from page 0 after a failed page **[C]**; the window closes when the
+application starts, about 28 ms after reset release, so no application code runs before it **[C]** measured. The
+code at flash `0x1E08` read through the `0xD1F0` window looks like the boot loader's checksum routine (2), which puts
+the boot loader in flash above the application **[I]** (G-BOOT-1). Open: whether a bad checksum stops the
+application from starting (G-BOOT-2), the meaning of `A0 06 00/EE`, `A0 01 00`, `A0 03 00` beyond the vendor comments
+(G-BOOT-6), endurance (G-BOOT-7), the rest of the boot loader (G-BOOT-1).
 
 ## 11. Signal pipeline (structure only)
 
@@ -616,9 +667,10 @@ vendor never calls, has the same 24-byte frame). Interrupts on top, each with a 
 `0x8a28` 20 + `switch8` `0xd53c` 8 (it pops before it branches) = 60, so 92; IRQ1 (priority 0, highest) can preempt
 IRQ4: `irq1_tick` `0x00fa` pushes nothing, so 32; IRQ3 (priority `0x80`) does not occur during detection (all
 conversions are done). Peak 552 + 92 + 32 = 676 of 764 bytes, 88 bytes of margin **[I]** (G-MEM-2). During the scan
-the main path is shallower (256 bytes: `0x03ba` 8, `0x02d8` 24, veneer 8, `main_scan` 24, `scan_passes` `0xc0fc`
-88, `cb_row` `0x0e94` 88, divide 16) and IRQ3 (32 + 76) can be preempted by IRQ4 and IRQ1: 256 + 108 + 92 + 32 =
-488.
+the main path is shallower: 280 bytes through `noise_classify` (`0x03ba` 8, `0x02d8` 24, veneer 8, `main_scan` 24,
+`scan_passes` `0xc0fc` 88, `noise_classify` `0xb9d0` 112, which runs while the first row converts, divide 16;
+the path through `cb_row` `0x0e94`, 88 instead of 112, is 256), and IRQ3 (32 + 76) can be preempted by IRQ4 and
+IRQ1: 280 + 108 + 92 + 32 = 512.
 
 ## 13. Report rate
 
@@ -651,8 +703,13 @@ not one of them **[C]** (`aarch64-none-linux-gnu-gcc` in `touch-controller.md`).
 ```
 -mcpu=cortex-m0 -mthumb -mfloat-abi=soft -Os -ffreestanding -fno-common -fno-builtin
 -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
--nostdlib -nostartfiles -Wl,--gc-sections -Wl,-T,cst226se.ld -lgcc
+-nostdlib -nostartfiles -fno-tree-loop-distribute-patterns -Wl,--gc-sections -Wl,-T,cst226se.ld -lgcc
 ```
+
+GCC may turn copy and zero loops (the skeleton's `reset_handler`, 14.5) into calls of `memcpy`/`memset` even with
+`-ffreestanding`; with `-nostdlib` that fails to link, and a hand-written `memset` could be compiled into a call to
+itself. `-fno-tree-loop-distribute-patterns` stops that; otherwise supply `memcpy`, `memmove`, `memset` and
+`memcmp` (GCC requires them in a freestanding build) **[C]** (GCC documentation, "Standards").
 
 `-lgcc` supplies `__aeabi_idiv`/`__aeabi_idivmod`. **Division by zero.** The ROM relies on the vendor result for
 `b == 0`: quotient 0 and remainder `a` (14.4). The vendor's `0x1454` is instruction for instruction libgcc's ARMv6-M
@@ -685,8 +742,12 @@ half-word and word accesses, and a fault resets the chip through the HardFault h
 | ROM RAM | `0x20000370-0x20000aef` | never allocate; access only the documented shared variables | 12.3 **[C]** |
 | above `0x20000aef` | | do not use until G-MEM-1 is settled | **[U]** |
 
-The configuration table itself is vendor data: build it from `local/firmware/hynitron/` at build time and never
-commit it (CLAUDE.md). A linker script in outline (no comments allowed in repository scripts, so the structure is
+The configuration table: [touch-firmware-config.md](touch-firmware-config.md) gives every configuration value
+with its meaning (Jakub's decision, 2026-12-01: documented parameters are documentation, not vendor code). What is
+never committed is the binary: the vendor image, dumps of its regions, and code (CLAUDE.md). A new application
+therefore builds its configuration table either from the documented values (a source file written from
+touch-firmware-config.md) or by copying the block `0x1604-0x194f` from the local, git-ignored vendor or S image
+(`local/firmware/hynitron/`) at build time; the generated binary section is not committed in either case. A linker script in outline (no comments allowed in repository scripts, so the structure is
 explained here: vectors first, then code, the configuration at its fixed address, the trailer at `0x1dd4`; RAM
 sections stop below the ROM's block; the shared ROM variables are absolute symbols):
 
@@ -750,13 +811,13 @@ void detect_hook(void);
 | `0x20000ab8` `cb_mod` | signed remainder with the sign of `a`; for `b == 0` the vendor returns `a` (`0x0464` returns r1, and the zero-divisor exit `pop {r1, pc}` at `0x1598` puts the pushed dividend in r1) | none | `0x0464`, `0x1590-0x1598` **[C]** |
 | `0x20000abc` `cb_edge` | Called by `centroid` `0xa344` for a candidate whose peak lies on the first or last column (axis 0) or row (axis 1), once per axis (`0xaaac-0xab48`, axis in `[sp,#0xb4]`). r0 = the edge-offset byte loaded **unsigned** (`ldrb` at `0xab24`/`0xab38`) from `cfg[0x5b]` (X, first column), `cfg[0x5c]` (X, last), `cfg[0x5d]` (Y, first row), `cfg[0x5e]` (Y, last); r1 = axis, 0 = X, 1 = Y; r2 = pointer to the peak's s16 value, r3 = pointer to its inner neighbour along that axis (`0xab06-0xab14`); `[sp]` = the peak row, `[sp+4]` = the peak column (`0xab30-0xab36`). Vendor `0x0aa8`: ignores r0 and reads the same offset itself, signed (`ldrsb` `0x0ac2-0x0ad8`), `x = min(\|*inner\| << 7 / *peak, 127)` through `cb_div`, mirrored `x = 256 - x` when (axis 1 and row != 0) or (axis 0 and col != 0), i.e. at the last row or column, then `x + offset` clamped to 0..256 (`0x0ada-0x0b1c`). The ROM adds `ldrsb` of the X or Y linearity table (`0x20000a9c` / `0x20000a98`) to the result (`0xab40`); off the edges it uses `table + 0x80` without calling the slot (`0xab44`) | ROM `rom_edge_default` `0xa2f6`: the same arithmetic, but it adds r0 as passed, unsigned (`adds r0, r0, r5` at `0xa332`). With the vendor offsets `cfg[0x5b..0x5e]` = `0a f6 0a f6` the far-edge offset -10 becomes +246 and every far-edge sub-position clamps to 256 (the vendor gives `246 - x`, x = 0..127), i.e. 10-137 Q8 units further out: 2.3-32 X units on column 7 and 1.4-19.8 Y units on row 12 (algorithms 11), and the inner/peak ratio no longer matters there, so leaving the slot at 0 is **not** equivalent to the vendor callback; supply a callback, or use only non-negative offsets | `0xaaac-0xab48`, `0x0aa8-0x0b1c`, `0xa2f6-0xa342`, configuration bytes **[C]** |
 | `0x20000ac0` `cb_row` | called once per converted row and pass from `scan_passes` `0xc0fc` with r0 = that row's 8 samples at `0x20000668 + 16 * row` (raw u16 values <= 255, filter them in place), r1 = row, r2 = the u64 mask of rows to convert again (OR bits into it; only pass 0's marks are used, `0xc2a0`); no fourth argument (r3 holds the callback's own address) | ROM `0xbd70` | `0xc206-0xc27c` **[C]**; vendor behaviour in algorithms 4 |
-| `0x20000ac4` `cb_afe` | loads the AFE set-up registers (vendor: `0x40001082`, `0x40001086`, `0x40001088`, `0x4000108a`, `0x4000106e` from `cfg`) | ROM `0xb4d8` (different `0x40001082` values) | `0x0180`, `0xb3e4`, `0x8490` **[C]** |
+| `0x20000ac4` `cb_afe` | loads the AFE set-up registers; the vendor `0x0180`, in this order: `0x4000108a` = `cfg[0x9c] << 8 \| cfg[0x65]`; `0x40001082` = `0x122` if `cfg[0x9c]` != 0, else `0x102`; `0x40001086` = `cfg16(0xb4)`; `0x40001088` = `cfg[0x66] << 8 \| cfg[0x64]`; `0x4000106e` = `cfg[0x68] << 8 \| cfg[0x67]` (`0x0180-0x01cc`); the skeleton's `cb_afe` (14.5) is this function | ROM `0xb4d8` (different `0x40001082` values) | `0x0180`, `0xb3e4`, `0x8490` **[C]** |
 | `0xb022` r0 | hook, called by `detect_core` `0xae7c` only in the second detection pass (`0x20000a5d >= 10`, never with `cfg[0x22]` = 0); the vendor passes `noise_stat_cm` `0x068b`, which runs once per frame from the frame loop anyway | 0 allowed | section 5 **[C]** |
 
 ### 14.5 Initialisation and the frame loop in C
 
-A skeleton that reproduces the vendor order step by step (sections 4-5). The signal functions the vendor
-implements in flash (`row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, `proximity`, `tracker`,
+A skeleton that reproduces the vendor order step by step (sections 4-5). `cb_afe` is given in full (14.4). The
+signal functions the vendor implements in flash (`row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, `proximity`, `tracker`,
 `gesture_post`) are specified in [touch-firmware-algorithms.md](touch-firmware-algorithms.md) and only declared
 here; the I²C handler follows section 8.2. Addresses are those of this ROM dump **[C]**; a ROM of another revision
 may differ (G-BOOT-9).
@@ -795,7 +856,6 @@ volatile uint32_t frame_counter2;
 
 uint32_t cb_edge(uint32_t off_u8, uint32_t axis, const int16_t *peak, const int16_t *inner, uint32_t row, uint32_t col);
 void cb_row(int16_t *line_samples, uint32_t line, uint64_t *next_mask);
-void cb_afe(void);
 void row_spread_stat(void);
 void raised_map_counter(void);
 void noise_stat_cm(void);
@@ -812,6 +872,15 @@ int32_t cb_div(int32_t a, int32_t b)
 int32_t cb_mod(int32_t a, int32_t b)
 {
     return b != 0 ? a % b : a;
+}
+
+void cb_afe(void)
+{
+    R16(0x4000108a) = (uint16_t)(cfg[0x9c] << 8 | cfg[0x65]);
+    R16(0x40001082) = cfg[0x9c] ? 0x122 : 0x102;
+    R16(0x40001086) = (uint16_t)(cfg[0xb5] << 8 | cfg[0xb4]);
+    R16(0x40001088) = (uint16_t)(cfg[0x66] << 8 | cfg[0x64]);
+    R16(0x4000106e) = (uint16_t)(cfg[0x68] << 8 | cfg[0x67]);
 }
 
 static void int_level(int high)
@@ -1067,7 +1136,8 @@ between (8.2) **[I]**.
 
 The configuration sub-table pointers are derived from `cfg` (`&cfg[0x200]`, `&cfg[0x220]`, `&cfg[0x232]`,
 `&cfg[0x244]`, `&cfg[0x320]`: the vendor offsets of `0x1804`, `0x1824`, `0x1836`, `0x1848`, `0x1924` from `0x1604`), so the configuration
-blob, copied as one block `0x1604-0x194f` from the vendor or S image, may sit anywhere (3.4). `cb_div` and
+block `0x1604-0x194f`, built from the documented values or copied from the local vendor or S image (14.2), may sit
+anywhere (3.4). `cb_div` and
 `cb_mod` reproduce the vendor's zero-divisor results without relying on the library (14.1); the compiler's `/` and
 `%` become `__aeabi_idiv`/`__aeabi_idivmod` calls only with a non-zero divisor. `reset_handler` follows 14.3:
 initialise RAM, zero the ROM block, then `main` (which calls `app_init`); the vector table matches 3.1 with
@@ -1077,9 +1147,9 @@ initialise RAM, zero the ROM block, then `main` (which calls `app_init`); the ve
 
 One flow, with the linker script of 14.2:
 
-1. At build time (never committed, vendor data), generate the `.cfg` section from the configuration block
-   `0x1604-0x194f` of the vendor or S image and the `.trailer` section from its bytes `0x1dd4-0x1dfb` byte for byte
-   (markers, the 20 identity bytes `0d 00 08 00 e0 01 e0 01 dc 5f ca ca 02 03 00 00 01 4b a8 00` at `0x1de4`, the
+1. At build time, generate the `.cfg` section from the documented configuration values (touch-firmware-config.md)
+   or from the block `0x1604-0x194f` of the local vendor or S image (14.2), and the `.trailer` section with the
+   bytes of `0x1dd4-0x1dfb` byte for byte (markers, the 20 identity bytes `0d 00 08 00 e0 01 e0 01 dc 5f ca ca 02 03 00 00 01 4b a8 00` at `0x1de4`, the
    version word at `0x1df8`; G-BOOT-5), followed by a zero checksum word at `0x1dfc`. `cstfw` compares the identity
    bytes with the chip's `0xD1F4-0xD207` before flashing and with the new application's answer after flashing
    **[C]** (`tools/touchfw/cstfw.c` `ident`, `load_image`, `flash`).
@@ -1105,8 +1175,15 @@ log, and the way back (flash S `0x42098f28` with the new image's checksum as `--
 with the vendor image when the application no longer answers). The only addition is a read-only measurement before
 stage 1.
 
-**Precondition of stage 1: G-BOOT-3.** Every way back from a broken image goes through the boot loader, entered
-from reset before the application runs (section 10, "Why recovery works": order **[C]**, window **[U]**). That has
+**Precondition of stage 1: G-BOOT-3 (met on 2026-12-01).** The read-only measurement (a) below ran on image S
+**[C, measured 2026-12-01, PR #45]**: boot window 6.1-27.9 ms after reset release, closing when the application starts; no entry while the
+application runs; a second way in 5.8-7.0 ms after `D1 0E` (section 10). For recovery this means: a new application
+cannot shorten or block the window, because none of its code runs before about 28 ms; `cstfw`'s entry (tries at
+12, about 18.5 and 25 ms after a 10 ms reset pulse) falls inside it; and `D1 0E` gives a way in without the reset
+line, but only while an application that handles it runs. What stays unproven is entry against an application that
+faults at start, which only a flash could show (not proposed). Original text of the precondition: every way back
+from a broken image goes through the boot loader, entered from reset before the application runs (section 10, "Why
+recovery works": order **[C]**, window then **[U]**). That has
 been shown only with the vendor application or images close to it (86 programming runs, one `recover` against a
 live application). The realistic first failure of a new application is one that reset-loops through the HardFault
 handler or holds the I²C pins, and the margin between the reset release and the application start is not measured.
@@ -1121,12 +1198,12 @@ by flashing one, which is the risk itself; it is not proposed (G-BOOT-3; the sam
 
 | Stage | Image | Pass criterion (read-only measurements already in use) | Risk |
 |---|---|---|---|
-| 0 | none | offline: image size 7680, `cstimg.py show` passes, `0x1dd4-0x1dfb` identical to the vendor image, map file shows `.bss` and stack below `0x20000370`, review of the start-up against precondition (b) above; G-BOOT-3 measured (a) | none |
+| 0 | none | offline: image size 7680, `cstimg.py show` passes, `0x1dd4-0x1dfb` identical to the vendor image, map file shows `.bss` and stack below `0x20000370`, review of the start-up against precondition (b) above; G-BOOT-3 measured (a): done 2026-12-01 | none |
 | 1 | minimal: init, I²C handler, trailer windows, `D040` counter in a timer-paced loop, no scanning | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` (PR #24) shows about 83 frames/s; no INT | low for the AFE (none active); the real risk is a first image that does not run: `recover` was shown once, against a running vendor-derived application (2026-11-27), never against one that faults or holds the bus, hence the G-BOOT-3 precondition |
 | 2 | full vendor-order frame loop (14.5) with the vendor configuration | same as 1 plus idle 12.07 ms frames, post-lift 9.09 ms, the 60 s gate, `touchprobe` capture compared with the vendor image's captures | medium: ghost touches; kiosk paused per the procedure |
 | 3 | stage 2 with the S configuration | compare with S captures (series method in `touch-controller.md`) | medium |
 
-Open points that can change this plan: G-BOOT-3 (boot-entry window after reset; precondition of stage 1, above),
+Open points that can change this plan: G-BOOT-3 (boot-entry window after reset; precondition (a) met, above),
 G-BOOT-2 (bad checksum handling), G-BOOT-4 (RAM at reset), G-BOOT-5 (trailer checks; kept byte for byte),
 G-TIME-4 (watchdog at reset), G-MEM-1 (RAM size), G-BOOT-9 (ROM revision on other panels).
 
@@ -1155,7 +1232,7 @@ Against the revision of 2026-12-01 morning (and older documents), each settled f
 | `0xb022` writes "slots"; `0xb6e6` writes `0x40001088` | `0xb022` writes the candidates and the blob flags of `0x200007d0`; `0xb6e6` sets the RX channel registers to `0xf00` through `0xb660(1, 0)` and does not touch `0x40001088` | `0xb72c`, `0xb68e-0xb6a8`, algorithms 10, 11 **[C]** |
 | reference: `0x20000398` and `0x2000044c` meanings, calibration helpers `0xb0a0-0xb2bc` **[I]** | the reference (baseline), the last raw sample, and the calibration steps, all **[C]** | `0xd232-0xd23c`, `0x0ee8`, algorithms 4, 9 **[C]** |
 | `0x8a28` "34-entry byte switch" (and "33-case" elsewhere) | 33 cases plus default, count `0x21` | `0xd53c-0xd554` **[C]** |
-| ROM-read stub "30 bytes" | 32 bytes, 30 of them differ from the padding | `tools/touchfw/cst-read-trampoline.py` **[C]** |
+| ROM-read stub "30 bytes" | 32 bytes, 28 of them differ from the padding, within `0x1980-0x199d` | `tools/touchfw/cst-read-trampoline.py`, byte diff of `trampoline-vendor.bin` **[C]** |
 | watchdog resets with `cfg[0xb4]` = 320 "measured" | counter restarts measured; the watchdog as their cause inferred | issue #7 **[C]** / **[I]** |
 | route-A contract without the table pointers; skeleton with absolute table addresses | `0x20000a8c-0x20000a9c` are required (the centroid reads the linearity tables through them every frame); the skeleton derives them from `cfg` | `0xaad4`, `0xaaf2`, `0x01d8-0x01ec` **[C]** |
 | `cb_edge` r0 "a node byte, unused by the vendor"; ROM default as a fallback | r0 = the edge-offset byte `cfg[0x5b..0x5e]` loaded unsigned, r1 = axis, stack words = peak row and column; the ROM default adds r0 unsigned, so negative offsets break | `0xab24`, `0xab38`, `0xa332`, `0x0ac2-0x0ad8` **[C]** |
@@ -1164,3 +1241,12 @@ Against the revision of 2026-12-01 morning (and older documents), each settled f
 | stack worst path through `0xa2f6`, 544 bytes, "about 660" peak | through the vendor `0x0aa8`, 552 bytes; peak 676 with IRQ4 and IRQ1 nested | frame sizes **[C]**, path **[I]** |
 | boot-loader data rows `<A0> <18 + 4k>` | `(0xA018 + 4k) >> 8`, `& 0xff`; the high byte changes from k = 58 | `cstfw.c` **[C]** |
 | markers "optional" | kept byte for byte (G-BOOT-5) | G-BOOT-5 **[U]** |
+| `trk_smooth_post` "un-reports a single touch from the first missed frame" (reference) | the `0x20` marker is cleared in every pass (`0x11b2`): a single touch is silent on missed frames 1-2, reported pressed at the extrapolated position on missed frame 3, with event 0 on frame 4 | `0x1194-0x11b4`, `0x10c2-0x1114`; round-4 review emulation **[C]** |
+| "the first frame after `app_init` does not wait" | only the calibration frame does not wait; `frame_start` clears the tick that `app_init` set | `0x8e1e`, `0x8f0e` **[C]** |
+| `0x1E00-0x1E2F` through the `0xD1F0` window | `0x1E00-0x1E30` (index `0x50` passes the cap) | `0x0daa` **[C]** |
+| scan-phase stack 256 / 488 | 280 / 512 (through `noise_classify`) | frame sizes **[C]** |
+| ROM-read stub "30 bytes differ" | 28 | byte diff **[C]** |
+| configuration "vendor data, never committed" | documented values stay in touch-firmware-config.md; only binaries, region dumps and code are never committed | Jakub, 2026-12-01 |
+| "`D1 0E` halts the frame loop until the watchdog resets the chip, after an unknown time" | the chip resets 1.3-2.5 ms after `D1 0E`; the watchdog fires one or two timer periods after the last feed | read-only probes 80, 81, 90 **[C, measured 2026-12-01, PR #45]** |
+| CPU clock about 16 MHz (from the 23.5 ms ack-wait excess) | 24.19 MHz measured in mode 1; the ack-wait reading conflicts with it | probes 70, 71 **[C, measured 2026-12-01, PR #45]** |
+| "whether the watchdog runs while the loop waits for `D106`" open | it does not reset the chip in deep sleep or in the wait for `D106` (35 s) | probes 100-102 **[C, measured 2026-12-01, PR #45]** |

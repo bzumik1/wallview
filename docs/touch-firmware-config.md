@@ -8,6 +8,11 @@ the experiment history is in [touch-controller.md](touch-controller.md); image f
 [touch-firmware.md](touch-firmware.md). The configuration proper is `0x1604-0x194f`; the Keil scatter table
 `0x1950-0x196f` that follows it is listed in §1 for completeness.
 
+Vendor data (Jakub's decision, 2026-12-01): the documented parameter values in this document are documentation, not
+vendor code, and stay; binaries, region dumps and code are never committed. A new application builds its table from
+these values or copies the block from the local vendor image at build time ([touch-firmware.md](touch-firmware.md)
+§14.2).
+
 Conventions: confidence **[C]** read from the instructions or measured; **[I]** inferred; **[U]** unknown. `cfg[n]` =
 byte at `0x1604 + n`. Readers are given as function name and instruction address (ROM sites without `0x`); "(off)" marks code that does not run
 with the vendor configuration (gated by `cfg[0x07]` = 0, `cfg[0x21]` = 0 or `cfg[0x22]` = 0), "(unused)" code that
@@ -48,6 +53,7 @@ still exist [I].
 | `0x177c-0x178b` | 4 × u32 | alternate pin pointers (§3.4) | `b524`, `b75a` with `0x20000a21` = 1 (off) |
 | `0x178c-0x17fb` | 28 × u32 | alternate channel pointers (§3.4) | `b660`, `b81a` with `0x20000a21` = 1 (off); `ca68` (off); (stream) |
 | `0x17fc-0x17ff` | u32 | gesture enable mask `0x8000ffff` (§3.5) | `gesture_post 0x0980`, `0x09d8` |
+| `0x1800-0x1803` | 4 | zero (`cfg + 0x1fc..0x1ff`) [C, byte read] | no reader found (`cstre.py xref 0x1800`), G-CFG-1 |
 | `0x1804-0x1823` | 32 | Y linearity table, s8 × 13 used (§3.6) | `centroid` via `0x20000a98` |
 | `0x1824-0x1835` | 18 | X linearity table, s8 × 8 used (§3.6) | `centroid` via `0x20000a9c` |
 | `0x1836-0x1847` | 18 | 9 × (dx, dy) direction table (§3.7) | `gesture_helper_c` `929e` via `0x20000a8c` |
@@ -118,7 +124,7 @@ below therefore has no effect with this flash application.
 | `0x2a` | `0x162e` | u8 | 20 | 20 | `cal_line_gain b334` | calibration: minimum raw of a row in phase 1 [C] | never changed |
 | `0x2b` | `0x162f` | u8 | 20 | 20 | `cal_line_gain b38c` | calibration: row maximum target = `cfg16(0xa4) - cfg[0x2b]` = 160 [C] | never changed |
 | `0x2c` | `0x1630` | u8 | 10 | 10 | `detect_core aeb4`, `afaa`, `centroid a538`, `noise_classify bcfc`, `ref2_update a032`, (off/unused) | limit compared with `0x20000a5d` (written only by the off path `a23e`) [C]; no effect while `cfg[0x22]` = 0 | — |
-| `0x2d` | `0x1631` | u8 | 5 | 5 | `trk_update 99f0` (hold = `0x80 + cfg[0x2d]`), `trk_rule 1290`, (unused) `9a9c` | **track hold**: a track survives `cfg[0x2d] - 2` missed frames and dies on the next; also a rule term (alg §12.4-12.5) [C] | never changed. Candidate lever against false lifts (alg §20 item 4; G-TRK-2) |
+| `0x2d` | `0x1631` | u8 | 5 | 5 | `trk_update 99f0` (hold = `0x80 + cfg[0x2d]`), `trk_rule 1290`, (unused) `9a9c` | **track hold**: a track survives `cfg[0x2d] - 2` missed frames and dies on the next; a single touch is silent on missed frames 1 … `cfg[0x2d] - 3`, reported pressed at the extrapolated position on missed frame `cfg[0x2d] - 2` and with event 0 on the death frame; also a rule term (alg §12.4-12.5) [C, emulation] | never changed. Candidate lever against false lifts (alg §20 item 4; G-TRK-2) |
 | `0x2e` | `0x1632` | u8 | 40 | 40 | (off) `ca68 c3ee` | secondary scan only [C] | not a touch threshold (corrects R1 §2) |
 | `0x2f` | `0x1633` | u8 | 30 | 30 | `ref_minus_raw d188` | column mask `0x20000a58` (`d > 30`); the mask's only reader is the unused `cdf4` [C] | proposed by R2 as a release threshold ("series T", deferred): changing it has no effect on detection or release [C] (G-SIG-2) |
 | `0x30` | `0x1634` | u8 | 60 | 60 | (unused) `cdf4 ceaa`, `ced0` | no live reader [C] | — |
@@ -155,7 +161,7 @@ below therefore has no effect with this flash application.
 | `0x67` | `0x166b` | u8 | 10 | 10 | `cb_afe_loader 01c0`, (unused) `b516` | low byte of `0x4000106e`; also start and limit of the listen-gain search (alg §3) [C] | 5 / 15 (series 5): as `0x64` |
 | `0x68` | `0x166c` | u8 | 12 | 12 | `cb_afe_loader 01be`, (unused) `b514` | high byte of `0x4000106e` outside the listen [C] | 6 / 18 (series 5): as `0x64` |
 | `0x69` | `0x166d` | u8 | 0 | 0 | `prescan_setup b70c` (`0x4000106c = cfg[0x69] \| 0x2b`), (off) `ca9e` | [C use] | never changed |
-| `0x6a` | `0x166e` | u8 | 12 | 12 | `frame_period d4d2`, `d502`, `gesture_post 0994`, (off) | idle frame period in timer units [C] (12.07 ms measured, R1 1.1) | never changed |
+| `0x6a` | `0x166e` | u8 | 12 | 12 | `frame_period d4d2`, `d502`, `gesture_post 0994`, (off) | idle frame period in timer units [C] (12.07 ms measured, R1 1.1; 12.05 ms flat with and without `D1 06` in the read-only session of 2026-12-01, issue #7 comment 7309893428) | never changed |
 | `0x6b` | `0x166f` | u8 | 9 | 9 | `frame_period d4d8`, `d4f6`, `state_reset 8f16`, `frame_loop 033c`, (off) | touched frame period [C]; held for `cfg[0x8c]` frames after the last touch (the 110/s free run, alg §17) [I strong] | never changed. Shortening also shortens the watchdog window (touch-firmware.md §7) |
 | `0x6c`, `0x6d` | `0x1670` | u8 | 1, 2 | same | no reader found (G-CFG-1) | — | — |
 | `0x6e` | `0x1672` | u8 | 2 | 2 | (off) `c6b4`, `cada` | secondary scan only [C] | — |
@@ -305,7 +311,7 @@ dead-band-off base of the 2026-11-29 series).
 | `snap-P` (**S**) | `0x42098f28` | P + code `0x126a` + 36 bytes at `0x1980` (§5) | series S; default since 2026-11-29 23:45Z | panel default |
 | `snap-P-01-127` (**S127**) | `0x420a0228` | S + `cfg[0x01]` 127 | series S | snaps gone on columns 0-6, not 7 |
 | `try-P-01-24`, `try-P-01-32` | `0xa7072a41`, `0xa7073241` | P + `cfg[0x01]` 24 / 32 | **never flashed** | — |
-| `trampoline-vendor` | `0xdf5511a8` | vendor + code `0x0e6c` (`bl 0x1980`) + a 32-byte stub at `0x1980-0x199f` (30 bytes differ from the padding; `tools/touchfw/cst-read-trampoline.py`) | 2026-11-30, ROM read | see touch-firmware.md §1 |
+| `trampoline-vendor` | `0xdf5511a8` | vendor + code `0x0e6c` (`bl 0x1980`) + a 32-byte stub at `0x1980-0x199f` (28 bytes differ from the zero padding, all within `0x1980-0x199d`; `0x198e` and `0x1998` are zero in the stub too; `tools/touchfw/cst-read-trampoline.py`) | 2026-11-30, ROM read | see touch-firmware.md §1 |
 
 The byte diffs confirm that every config experiment changed only the named bytes and the checksum word [C].
 

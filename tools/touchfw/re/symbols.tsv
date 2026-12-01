@@ -96,12 +96,12 @@ address	region	name	role	confidence	doc
 0x1980-0x199f	flash	rom_read_stub	32-byte read-window stub of trampoline-vendor.bin (band 0xC000)	[C]	touch-firmware.md
 0x1980-0x19a3	flash	snap_hook	36-byte (0,0)-candidate hook of image S in linker padding	[C]	touch-firmware-config.md
 0x1dc0	flash	info_window_d220	base of I2C 0xD220-0xD240 reads	[C]	touch-firmware-reference.md
-0x1dd4	flash	trailer_markers	16 marker bytes 5b 5a 35 35 a5 a5 ca ca 88 77 66 55 44 33 22 11	[C]	touch-firmware-reference.md
+0x1dd4	flash	trailer_markers	16 marker bytes 0x1dd4-0x1de3 (values in the reference trailer table; nothing reads them, G-BOOT-5)	[C]	touch-firmware-reference.md
 0x1de0	flash	info_window_d1f0	base of I2C 0xD1F0-0xD213 reads	[C]	touch-firmware-reference.md
 0x1de4	flash	trailer_ident	20 identity bytes 0x1de4-0x1df7 (13 TX, 8 RX, 480 x 480, check code, 0xD200 row, project/chip type); cstfw compares all of them	[C]	touch-firmware-reference.md
 0x1de8	flash	trailer_resolution	480 x 480 (0xD1F8)	[C]	touch-firmware-reference.md
 0x1dec	flash	trailer_check_code	0xcaca5fdc (0xD1FC)	[C]	touch-firmware-reference.md
-0x1df0	flash	trailer_d200	02 03 00 00 (0xD200)	[C]	touch-firmware-reference.md
+0x1df0	flash	trailer_d200	row 0xD200 of the trailer; meaning unknown (G-BOOT-5)	[C]	touch-firmware-reference.md
 0x1df4	flash	trailer_project	project 0x4b01, chip type 0x00a8 (0xD204)	[C]	touch-firmware-reference.md
 0x1df8	flash	trailer_version	version 0x03000001 (0xD208)	[C]	touch-firmware-reference.md
 0x1dfc	flash	trailer_checksum	0x55 + sum of 1919 words 0x0000-0x1dfb (0xD20C)	[C]	touch-firmware-reference.md
@@ -120,7 +120,7 @@ address	region	name	role	confidence	doc
 0x88ce	rom	point_encode	encodes one touch slot as 5 report bytes	[C]	touch-firmware-reference.md
 0x894c	rom	report_build	builds the touch report at [0x20000aec]	[C]	touch-firmware-reference.md
 0x8a28	rom	d1xx_dispatch	0xD100-0xD120 command dispatcher (33 cases plus default, count 0x21; 0xd53c maps every index >= count to entry count, 0xd546-0xd54a)	[C]	touch-firmware-reference.md
-0x8a46	rom	d1xx_switch_table	byte table of the 0xD1xx switch after bl 0xd53c at 0x8a42	[C]	touch-firmware.md
+0x8a46-0x8a68	rom	d1xx_switch_table	data: count byte 0x21 then 34 case offsets of the 0xD1xx switch, read by switch8 0xd53c after bl at 0x8a42	[C]	touch-firmware.md
 0x8b1c	rom	m6_transmit	mode-6 transmit of one frame on host request 0x12 0x14/15/16	[C]	touch-firmware-reference.md
 0x8c44	rom	rom_i2c_slave	ROM I2C slave engine; not used by this application	[C]	touch-firmware-reference.md
 0x8d14-0x8d19	rom	rom_pool_pad_8d14	six 0xff bytes at the start of the literal pool of 0x8c44/0x8a28; no ldr/adr reaches them (G-ROMAPI-6)	[C] bytes, [U] purpose	touch-firmware-reference.md
@@ -146,7 +146,7 @@ address	region	name	role	confidence	doc
 0x98ac	rom	trk_update	birth / update of a slot, ROM dead band (cfg[0xae], cfg[0x91]), hold = 0x80+cfg[0x2d]	[C]	touch-firmware-algorithms.md
 0x996c	rom	dead_band_site	dead band block inside trk_update 0x98ac (not a function entry), threshold cfg[0xae] dropping to 8	[I]	touch-firmware.md
 0x9a30	rom	rom_trk_rule	ROM original of the continuation rule 0x1222 (only from the unused 0x9e9c); differs from 0x1222: age >= 5, no 2*cfg[0x1c]/no_cand_frames clause, no 8*cfg[0x1c] limit	[C]	touch-firmware-reference.md
-0x9ad0	rom	trk_assign	minimum-total-cost assignment, c2s[j] = position in s2c or 0xff; tie-breaking among equal-cost assignments open (G-TRK-3)	[C] emulation, [U] ties	touch-firmware-reference.md
+0x9ad0	rom	trk_assign	greedy mutual-best assignment as bound, then depth-first search for a strictly cheaper one; c2s[j] = position in s2c or 0xff; ties: greedy result if optimal, else lexicographically first optimal (algorithms 12.2; emu/check_assign.py)	[C] code and emulation	touch-firmware-reference.md
 0x9cb4	rom	trk_cost	live-slot list s2c and count k, u16 L1 cost matrix (stride cfg[0x0b]) with common-motion removal when k == cand_count; no gate; returns 0, 1 or max(k, n)	[C] code and emulation	touch-firmware-reference.md
 0x9e9c	rom	rom_tracker	ROM tracker; unused (veneer 0xdf50 not called)	[C]	touch-firmware-reference.md
 0x9f7e	rom	dead_9f7e	unreferenced predicate	[C]	touch-firmware-reference.md
@@ -245,7 +245,7 @@ address	region	name	role	confidence	doc
 0x20000065	ram	recal_mark	0x55 when the recalibration flag was set at frame start; next empty frame sends a release report	[C]	touch-firmware-reference.md
 0x20000066	ram	prox_hold	proximity hysteresis counter (0x09fc, 20 frames)	[C]	touch-firmware-reference.md
 0x20000068	ram	frame_counter2	second frame counter, +1 per frame end in 0x0470; copied little endian to 0xD047-0xD04A	[C]	touch-firmware-reference.md
-0x2000006c	ram	halt_flag	set by 0xD10E; the frame loop then forces tick=24 and 0x0470 halts in wfi until the watchdog resets	[C]	touch-firmware-reference.md
+0x2000006c	ram	halt_flag	set by the 0xD10E path of 0x0d58 (with a 1-unit timer period and tick = 24); 0x0470 halts in wfi; the watchdog resets the chip 1.3-2.5 ms after the command (measured 2026-12-01, PR #45)	[C] code, [C] measured	touch-firmware-reference.md
 0x20000070	ram	stack	main stack, initial SP 0x2000036c (vector 0); nothing else references this range	[C] SP, [I] size	touch-firmware-reference.md
 0x200000e1	ram	d1xx_data_sink	data bytes written after a 0xD1xx register land here	[I]	touch-firmware-algorithms.md
 0x2000036c	ram	stack_top	initial SP from the vector table	[C]	touch-firmware.md
@@ -404,7 +404,7 @@ address	region	name	role	confidence	doc
 0xd105	i2c	cmd_sleep	deep sleep (flag 0x08)	[C]	touch-firmware.md
 0xd106	i2c	cmd_resume	flag 0x10 (resume); vendor sends it at probe and resume	[C]	touch-firmware.md
 0xd109	i2c	cmd_normal	normal mode (mode 0)	[C]	touch-firmware.md
-0xd10e	i2c	cmd_watchdog_reset	ROM no-op; the flash handler 0x0d58 calls 0xb4b4(1), sets tick = 24 and 0x2000006c (the frame loop halts in wfi until the watchdog resets)	[C]	touch-firmware.md
+0xd10e	i2c	cmd_watchdog_reset	ROM no-op; the flash handler 0x0d58 calls 0xb4b4(1), sets tick = 24 and 0x2000006c, no AIRCR write; the chip resets 1.3-2.5 ms later and the boot window opens 5.8-7.0 ms after the command (measured 2026-12-01, PR #45)	[C] code, [C] measured	touch-firmware.md
 0xd119	i2c	cmd_stream_cd	mode 6, marker CD	[C]	touch-firmware.md
 0xd11a	i2c	cmd_stream_ef	mode 6, marker EF	[C]	touch-firmware.md
 0xd120	i2c	cmd_stream_ab	mode 6, marker AB	[C]	touch-firmware.md
