@@ -76,19 +76,22 @@ function summarize() {
     .map((e) => e.dur / 1000)
     .sort((a, b) => a - b);
   const busy = mainTasks.reduce((a, b) => a + b, 0);
-  const commits = complete.filter((e) => e.name === "Commit" && threadOf(e) === "CrRendererMain").map((e) => e.ts + e.dur).sort((a, b) => a - b);
-  const draws = complete.filter((e) => e.name === "Display::DrawAndSwap").map((e) => e.ts + e.dur).sort((a, b) => a - b);
+  const ends = (name, thread) => complete.filter((e) => e.name === name && (!thread || threadOf(e) === thread)).map((e) => e.ts + e.dur).sort((a, b) => a - b);
+  const commits = ends("Commit", "CrRendererMain");
+  const activations = ends("ActivateLayerTree");
+  const frames = ends("DrawFrame");
+  const draws = ends("Display::DrawAndSwap");
+  const after = (list, t) => (t === undefined ? undefined : list.find((x) => x >= t));
+  const ms = (t, from) => (t === undefined ? null : +((t - from) / 1000).toFixed(1));
   const marks = events
     .filter((e) => e.cat?.includes("blink.user_timing") && (e.ph === "R" || e.ph === "I" || e.ph === "n" || e.ph === "b") && !e.name.startsWith("navigation"))
     .sort((a, b) => a.ts - b.ts)
     .map((e) => {
-      const commit = commits.find((t) => t >= e.ts);
-      const draw = commit === undefined ? undefined : draws.find((t) => t >= commit);
-      return {
-        name: e.name,
-        toCommitMs: commit === undefined ? null : +((commit - e.ts) / 1000).toFixed(1),
-        toDrawMs: draw === undefined ? null : +((draw - e.ts) / 1000).toFixed(1),
-      };
+      const commit = after(commits, e.ts);
+      const activation = after(activations, commit);
+      const frame = after(frames, activation);
+      const draw = after(draws, frame);
+      return { name: e.name, toCommitMs: ms(commit, e.ts), toActivateMs: ms(activation, e.ts), toDrawMs: ms(draw, e.ts) };
     });
   return {
     seconds: Number(seconds),
