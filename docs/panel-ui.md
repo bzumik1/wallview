@@ -1,0 +1,431 @@
+# On-panel UI
+
+Design of the screens WallView OS shows on the panel itself, the part of phase 4 of the [project plan](plan/plan.md) that has to work without Home Assistant: first start, boot, offline, info, confirmation prompts, update, display off and screensaver. The dashboard, its theme and cards stay in Home Assistant and are not part of this document ([UI in Home Assistant](plan/plan.md#ui-in-home-assistant-decided)).
+
+Status: design reviewed in ten rounds by UX, embedded Linux and security/Home Assistant reviewers until none had findings left (2026-12-01/02); not implemented. Mockups of every screen at the panel's 480×480 px: [`design/panel-ui/mockups.html`](design/panel-ui/mockups.html).
+
+## Direction and decisions
+
+Jakub's direction (2026-12-01):
+- The on-panel UI is a native program written in Rust, as snappy as possible, and nicely animated at 60 fps.
+- It is mainly informative: it says what the panel is doing and what the person should do next.
+- Everything is configured from Home Assistant: Wi-Fi through Improv over Bluetooth, settings on the panel's device page, kiosk sign-in through the WallView integration. The panel asks for input only where physical presence is the point: confirmation prompts.
+- There is no USB access to installed panels, so every path, including recovery, works over the air.
+
+| Question | Decision |
+|---|---|
+| Improv authorisation | a tap on the panel, every time (Jakub) |
+| Wi-Fi without Bluetooth on the Home Assistant server | no on-panel fallback (Jakub); the Home Assistant app on a phone near the panel sends Wi-Fi itself ([known risk](#known-risk-no-bluetooth-near-the-panel)) |
+| Kiosk sign-in | only through the WallView integration (Jakub) |
+| Information on the panel | a visible (i) button opens one Info screen, no actions on it (Jakub) |
+| Boot logo to UI | phase-locked continuation of the splash, then the logo glides into place (Jakub) |
+| How the UI and the browser share the display | the UI is a Wayland client of the kiosk compositor (cage), stacked above the browser in a protected top layer; software direct DRM only when cage cannot run ([display sharing](#display-sharing)) |
+| How the UI draws | GPU (GLES through Panfrost, `femtovg`) as a Wayland client; a software presenter on direct DRM and as fallback ([rendering](#rendering)) |
+| WebKit backup | stays on direct DRM; native screens there follow [WebKit mode](#webkit-mode) |
+| Factory reset | the Home Assistant button plus a hold on the panel, or golden's rescue screen; no power-cycle trigger ([factory reset](#factory-reset)) |
+| Screensaver on the panel | local timer with Off, Black, Clock; photos only in Home Assistant; default Black after 2 min, wake on presence on |
+| Rollback notice | in Home Assistant and on the Info screen, not as its own screen |
+
+## Writing for the screen
+
+- One screen says one thing: what is happening, and what to do if anything. Short sentences, no jargon on the panel: "Bluetooth" rather than "Improv", no "mDNS", "NTP" or "dBm" in the first line of anything.
+- The panel's name ("WallView A1B2") is shown wherever the person has to find the panel in Home Assistant. It is the same in all three places Home Assistant shows it: the Improv card, the ESPHome card (`friendly_name` in the mDNS record) and the WallView integration's "Kiosk sign-in for WallView A1B2" card.
+- Errors name the cause in plain words and the next step. Text that came from outside (an SSID someone typed, a key comment, a Home Assistant name found over mDNS) is quoted and never presented as the panel's own words.
+- Progress is visible: setup shows its three steps, long operations show a bar.
+- Strings live in one table per language; the mockups and the CI renders use the same table. A CI render fails on any clipped or ellipsised string, so Czech (about 30 % longer) is checked on every change.
+
+## Physical frame
+
+- Display 480×480 px, 72 mm wide: 6.67 px/mm. The kiosk lays the dashboard out at device scale 1.5 (320×320 CSS px), so the native UI uses the same unit: **1 dp = 1.5 px = 0.225 mm**. Type sizes and colours then match the Home Assistant theme. Mockups and renders are always at the full 480×480 px.
+- Touch targets at least 44 dp (66 px, 9.9 mm), as the plan asks (60–65 px). The (i) button is a 20 dp icon inside a 44 dp target; the bottom-right 44 dp are kept free on every layout for it.
+- Native type scale, compact for 320 dp (the design kit's scale is for dashboards): Display 88 dp Light (clock, about 20 mm), Title 22 dp Semibold, Heading 18 dp Semibold, Body 16 dp, Secondary 14 dp, smallest 13 dp. Every text at least 13 dp and at least 4.5:1 contrast on its background; status that has to be read from 2 m is 16 dp Medium with a shaped icon, never a colour dot alone (colour-blind safe).
+- Colour tokens from [`design/README.md`](design/README.md); dark theme only. Glass and glow only as pre-rendered layers, no live blur.
+- Screens shown for hours (setup waiting, offline clock, night clock) shift by up to 4 px every few minutes against image retention.
+
+## Motion
+
+Animations make the panel feel alive and show that it is working, but a wall display is looked at for hours and sits in a warm box (thermal control starts at 70 °C, [`wallview-os.md`](wallview-os.md#thermal-protection)). Rules:
+
+- **Animate changes**: entrances, steps completing, screen transitions. **Loops** (the drifting networks, the pulsing step, the breathing logo outside boot) run for the first 2 min of a state, or while Presence is on (on the no-Wi-Fi screen: after a touch), then settle into a static frame with the pixel shift.
+- **One moving element per screen.** While the networks drift, the active step does not pulse. Time-based and locked to vblank, eased (`ease-out` 200–400 ms for entrances, `ease-in-out` for movement); opacity, position and scale of pre-rendered layers only, no animated blur.
+- **Calm states**: no motion in a dark room, on the screensaver, while the backlight is off, or on prompts (only the countdown, the arming and the hold fill move).
+- **Degrade, never stutter**: when a frame misses its vblank or the CPU is thermally capped, loops stop and transitions become cuts.
+
+| Where | Animation |
+|---|---|
+| Boot → any screen | the splash's animation continues phase-locked; the logo glides and shrinks into the header (400 ms), content fades in and rises 12 dp (250 ms, starting at 200 ms) |
+| Setup, waiting for Wi-Fi | the eight strongest networks the panel sees drift by in one row after an "In range:" label (12 dp/s, faded at the edges); it settles on the two strongest and "+6 more" |
+| Setup, step done | the check mark draws itself (300 ms), the step collapses and the next one expands (250 ms) |
+| Connecting | a ring spins in the step |
+| Errors | the step's border fades to red and the icon pops in (200 ms); no shaking |
+| Offline clock | the digits that change cross-fade (250 ms) once a minute |
+| Update | while downloading and installing the progress bar's light sweeps every 1.5 s and the logo is still; while restarting, without a bar, the logo breathes |
+| Prompt | slides up (200 ms); the countdown ring runs; arming fills the buttons in 1 s; the hold button fills |
+| Identify | the screen's border glows in and out once a second |
+| Native screen → dashboard | the native screen stays fully drawn until the dashboard below has drawn a fresh frame, then fades out (150 ms) |
+| Dashboard → native screen | one frame |
+| Wake | the backlight comes on at once with a native frame, which fades out once the dashboard has drawn |
+
+## Architecture
+
+```
+  splash (DRM) ──► cage (kiosk compositor, patched) ── browser (Chromium)
+                     │  top layer: wallview-ui's surface (by uid)
+                     │
+                 wallview-ui ── software direct DRM only when cage cannot run
+                     │                (golden, WebKit mode)
+          /run/wallview/ui.sock (state, commands)
+                     │
+              wallview-agent ── ESPHome API, Improv ── Home Assistant
+                     │
+        kiosk supervisor (navigate, reload, page class, freeze/thaw browser)
+```
+
+- **`wallview-ui`** (new, Rust, a second binary of the `agent/` crate): draws every native screen, reads touch on them and decides which screen is shown ([screen manager](#screen-manager)). It runs as its own unprivileged user. It answers prompts, so it is security-relevant code: it parses outside text (SSIDs, key comments, entity states) only through bounded, length-capped fields.
+- **`wallview-agent`** keeps the facts and does the work: Wi-Fi state and errors, Improv, Home Assistant reachability, pairing, update state, prompt requests, time sync, last known values, backlight and presence. It enforces the prompt rules itself (single-use id, minimum time presented, deadline), and refuses every prompt and Improv authorisation while the UI is off or its heartbeat is stale.
+- **`wallview-display`** (new, a small root helper in the same crate, started before the splash hands over): performs the DRM master hand-overs below and holds one file descriptor on the display card for the whole uptime, so the kernel never restores the fbdev console's buffer (boot text and logo) when the last DRM client closes. It issues `DRM_IOCTL_DROP_MASTER` right after every open (an open while nobody is master makes the descriptor master) and uses no master-only ioctl except its short hand-over probes, so it can never keep master itself.
+- **Kiosk**: cage on the host (built in Buildroot, as in the Chromium thread's plan, D3a A) and the browser, set up by the Chromium thread's supervisor. cage starts at boot whether or not a Home Assistant URL is known; the browser starts once the URL is known. The supervisor accepts "navigate", "reload", "freeze browser", "thaw browser", "stop browser", "start browser" and "restart browser" (optionally with a fresh profile) from the agent, and reports the page class (dashboard, Home Assistant login page, hand-over, certificate error, other error page). Stopping or restarting ends only the browser's namespace and keeps cage, so native screens stay up through the network gate, "Sign in again" or an origin change. The supervisor starts the browser only while `/data/wallview/browser-allowed`, written by the agent, says a URL is known and the network is trusted (kept across reboots, as in the Chromium plan); the network gate uses exactly that: the agent removes the file and syncs its directory before it writes a new Wi-Fi configuration, and writes it again only when the gate passes.
+- `launcher.html`, its JavaScript keyboard and the browser flags that let a `file://` page talk to Home Assistant are removed.
+
+A separate process for the UI, not a thread in the agent: a stuck frame or a crash in drawing code must not drop the Home Assistant connection, the UI needs the GPU and the agent does not, and the UI runs without the agent's privileges.
+
+### Display sharing
+
+The browser has to stay alive behind a native screen so that the dashboard is back at once, and nothing in the browser may draw over or answer a prompt.
+
+| | A. Stop the browser | **B. Client of the kiosk compositor** | C. seatd session switch | D. Own compositor |
+|---|---|---|---|---|
+| How | the browser is stopped while a native screen shows | `wallview-ui` maps a fullscreen surface in cage's top layer to show a screen and destroys it to hide it | `wallview-ui` and cage as two seatd sessions | a Rust compositor (smithay) replaces cage |
+| Native screen ↔ dashboard | seconds (browser start, dashboard load) | one frame to show; to hide, the browser's next fresh frame plus a 150 ms fade | wlroots re-activation (0.18 resets CRTCs, 0.19 destroys and recreates outputs) | one frame |
+| Touch | UI only | cage routes touch to the surface under the finger | revoked from the inactive session | the compositor |
+| Browser while hidden | stopped | occluded: wlroots 0.18 sends no frame callbacks to a fully occluded surface, so it draws nothing while its scripts and Home Assistant connection keep running | inactive | occluded |
+| Verdict | used only by [WebKit mode](#webkit-mode) for prompts | **recommended for Chromium** | rejected: seatd lets only the active client switch (`seat_set_next_session`), so an inactive UI could never take the display for a prompt; cage switches VTs only from a keyboard | too large for this project |
+
+**Option B in detail:**
+
+- **Boot hand-over with cage**, performed by `wallview-display`:
+  1. The splash shows the breathing logo and holds DRM master.
+  2. cage starts and opens the display card through seatd; its file description is not master yet, because the splash is. cage's patch adds the output (480×480, the connector's mode) to its layout but holds the first output commit, and sends its backend's display descriptor (`wlr_backend_get_drm_fd`) to `wallview-display` over the patch's control socket (`SCM_RIGHTS`). wlroots also opens the same device again for its allocator and EGL (the display controller has no render node), so picking a descriptor by device number would make the wrong one master. cage exits when it is not master 8 s after the UI's first commit (the patch sees that commit; 8 s covers one trough period, the 500 ms bound and a margin), or 30 s after its start when no UI has connected, so the fallback ladder counts it. The browser starts only after the hand-over, so it does not compete with the UI's start.
+  3. `wallview-ui` connects, gets a 480×480 configure, initialises the GPU, renders the logo for the current `CLOCK_BOOTTIME` phase from the same layers as the splash, commits its first buffer and reports "first buffer committed".
+  4. At the next animation trough (`t ≡ 0 mod 6.4 s`, where breathing and tint are both at an extreme and change slowest) `wallview-display` sends `SIGUSR1` to the splash, which drops master after its pending flip. If the next trough would fall outside cage's remaining time, it hands over at once instead.
+  5. `wallview-display` retries `DRM_IOCTL_SET_MASTER` on the descriptor cage sent until the splash's drop has happened (bounded at 500 ms), closes its copy at once (so a crashed cage's description does not outlive it), and tells cage over the control socket; cage commits and shows the UI's frame. cage's 2 s first-commit timeout counts from that message. If a step fails, cage is killed, its seatd client is gone, and the direct-mode sequence runs.
+
+  The animation pauses only for steps 4–5 (target under 100 ms, measured), which at the trough shows no visible step. Phase-locked, not bit-identical: a GL frame cannot match the splash's integer blend exactly. Only `wallview-display` signals the splash; until it exists, the Chromium plan's supervisor does the direct-mode style hand-over itself before it starts cage.
+- **Boot hand-over in direct mode** (WebKit mode, or cage failing during boot):
+  1. `wallview-ui` starts its software presenter (tens of milliseconds) and renders the logo for the current phase into memory, without opening the card yet.
+  2. At the trough `wallview-display` sends `SIGUSR1` and waits for the splash's drop: it retries `DRM_IOCTL_SET_MASTER` on its own descriptor and, once that succeeds, drops master again at once.
+  3. `wallview-ui` opens the card through seatd (which sets master), copies its frame into a dumb buffer and flips it.
+- **Every other cage start** (after a crash, or after switching from WebKit mode to Chromium in Home Assistant) goes through the same control socket: `wallview-display` makes cage's descriptor master (`SET_MASTER` also succeeds when it already is) and sends the message. Before cage starts, a direct-mode UI closes its seat and confirms it, since VT-less seatd does not activate a newcomer while another client is active; before the direct sequence runs, cage is killed and its seatd client is gone.
+- **Show:** the UI maps a fullscreen toplevel with an opaque region in cage's top layer; cage gives it touch. A touch that began on the browser stays with the browser until it is lifted.
+- **Hide:** it starts when the supervisor reports the dashboard ready (its page class "dashboard" after the main frame loaded, and for WallView dashboards their own ready signal, as agreed between the Chromium and dashboard threads); the UI then clears its opaque region but keeps drawing its screen fully, so the browser below gets frame callbacks and draws a fresh frame without being seen. cage's patch tells the UI when the surface below has committed after that (or, if the spike shows this is not needed, a hold of a measured fixed time); then the UI fades out over 150 ms and destroys the toplevel (cage refocuses the previous view only on destroy). The person never sees the browser's stale last frame. The UI's buffers in cage are ARGB8888 drawn at alpha 255: wlroots treats a buffer without alpha as opaque whatever its opaque region says, so clearing the region of an XRGB buffer would never uncover the browser.
+- **cage patch** (required; written and verified in the spike, in the `buildroot/patches/cage/` series on top of the Chromium thread's "run without a primary client" patch):
+  - a top layer for the client whose socket peer uid is `wallview-ui`'s: nothing maps above it, whatever the browser does;
+  - an allowlist of globals (`wl_display_set_global_filter`): other clients see only what Chromium needs (`wl_compositor`, `wl_subcompositor`, `xdg_wm_base`, `wp_viewporter`, `wp_presentation`, `zwp_linux_dmabuf_v1`, `wl_seat` with touch, `wl_output`, `wl_shm`, per the Chromium plan's D3a), so a compromised browser process cannot inject input, read or blank the screen, turn the output off or lease the display, whatever a future wlroots adds; cage built without Xwayland;
+  - a control socket to `wallview-display`: cage sends its backend descriptor (`SCM_RIGHTS`), waits for "you are master", and exits without it 8 s after the UI's first commit (30 s after start without a UI); the output is in the layout before the first commit, which waits for the UI's surface and that message;
+  - an event to the UI when the surface below has committed after the UI cleared its opaque region.
+- **Browser policy:** popups and new windows blocked; certificate-error bypass disabled. A self-signed `https` Home Assistant is not supported, as in the Chromium plan (it already fails at the agent's pairing request); the supervisor reports the certificate error and the UI shows it. If certificate pinning is adopted later, only a pairing over the encrypted ESPHome session may set or replace the pin, the agent checks its own pairing requests against it after the first pairing, and the gate's `https` exemption counts only certificates that are CA-valid or match it.
+- **SSH, factory reset and key-reset prompts** additionally freeze the browser's cgroup (`cgroup.freeze`, not cage's) and arm only after the supervisor confirms it is frozen, so the kiosk is literally paused as [`ota.md`](ota.md#production-image-and-development-access) requires. While frozen, the supervisor keeps `browser.alive` fresh and pauses its own probes, and it thaws the browser by itself after 90 s whatever happens to the UI or the agent. It needs cgroup v2 with its freezer: the panel kernel has `CGROUPS`, and the v2 freezer is core cgroup code, so mounting `cgroup2` is expected to be enough (the Chromium thread checks it on the panel; a kernel change only if not). The supervisor creates the cgroup before it forks the namespace's init, so no browser process escapes it. Until that kernel exists, the supervisor stops every process below the namespace's init with `SIGSTOP` and confirms each one stopped from `/proc/<pid>/stat`.
+- **Compositor crash:** a pending prompt is denied, not shown again. The UI reconnects when cage is back. If cage fails three times in 10 min, the supervisor stops restarting it, the kiosk switches to WebKit mode for this boot (the same ladder as the Chromium plan's automatic fallback), and `wallview-health` gets "cage failing" as a display reason. The framebuffer cage had on the screen goes with it, so this costs one blank of a few frames; `wallview-display`'s held descriptor keeps the kernel's console buffer from showing. The guarantee is "no black screen longer than a crash recovery and never kernel text", not "never a blank frame".
+- **seatd:** one instance on the host, VT-less (`SEATD_VTBOUND=0`), so the console stays in `KD_GRAPHICS`; its group holds only cage's and the UI's users, never the browser's; in a restart loop. `wallview-ui` reaches cage's Wayland socket.
+
+#### WebKit mode
+
+`wallview-browser` stays on WPEPlatform DRM: its `WPE_DRM_SCALE=1.5` and every WebKit measurement are on that platform, and running it under cage would make cage a failure common to both engines. In WebKit mode (chosen in Home Assistant, or after cage failed) cage is not started and the UI uses the software presenter on direct DRM. Native screens then work like this:
+
+| Situation | WebKit mode |
+|---|---|
+| Boot, setup, offline, problem screens | the browser is not running; the UI owns the display (direct-mode boot hand-over) |
+| Going to the dashboard | the UI closes its display card and reports "released"; the start script starts the browser |
+| Prompt, update, Identify with a running browser | the start script stops the browser; when it has exited, the UI reopens the card and shows the screen; afterwards the browser starts again and the dashboard reloads (seconds) |
+| Display off and screensaver | backlight only, the browser keeps running; Clock is not available; the waking touch reaches the dashboard |
+| Identify | a backlight pulse, as today, without stopping the browser |
+
+### Spike
+
+On the development panel, from RAM, under the panel lock, outside the 01:00–05:00 UTC window. Not merged.
+
+- Versions pinned first (cage and wlroots as built for the Chromium thread, Chromium from its tree) and tested exactly; the cage patch written against them.
+- A minimal Rust client with `femtovg` on EGL/Wayland, its software fallback on `wl_shm`, and the software presenter on direct DRM; the splash hand-over; touch.
+- Acceptance:
+  - touch-up on a native screen to the start of the fade (a fresh dashboard frame below): at most 100 ms median; fade start to the UI's surface destroyed: 150 ms ± one frame; touch-up on the dashboard to the native screen: one frame median; worst of 200 switches within twice each, from `tools/perf` frame logging;
+  - no modeset during show and hide: zero `vop_crtc_atomic_enable/disable` and panel prepare/unprepare calls in ftrace over 1000 switches; no `flip_done timed out` or `commit wait timed out` in `dmesg` (the health supervisor of PR #51 counts these);
+  - an occluded Chromium gets no frame callbacks, keeps its Home Assistant connection for 30 min, does not leak, and draws correctly after 1000 switches; the same for a frozen cgroup of 60 s;
+  - no touch reaches the browser while the UI is mapped; no surface of the browser maps above the UI; the registry as the browser's uid lists only the allowlisted globals;
+  - splash hand-over: cage's backend descriptor is master and its first commit succeeds, the pause at the trough, no visible step (high-speed phone video plus frame logs); the splash's exit check (`GETCRTC`) works with cage 0.2 committing only to the primary plane;
+  - cage killed and restarted, and a switch from WebKit mode to Chromium, each ending with cage as master; a trial boot after an update with a cold shader cache, which must not fall back to direct mode;
+  - clearing the opaque region of the UI's ARGB8888 surface uncovers the browser and it commits;
+  - what is on the screen after `kill -9` of cage, with and without `wallview-display`'s held descriptor; `wallview-display` restarted in each window without a master, then cage and WebKit started;
+  - worst frame of each animation at 816 MHz.
+- Also measured: how long Home Assistant's frontend takes to reconnect on its own after outages of 1, 5 and 30 min; the `SIGSTOP` freeze on today's kernel and the cgroup freezer on a kernel with it.
+
+### Rendering
+
+**GPU, through GLES on Panfrost (Mali-G31), with `femtovg`** (pure Rust, MIT/Apache-2.0), as a Wayland client of cage: animated screens at 60 fps without loading the CPU, which throttles to 816 MHz in the box. The UI's fullscreen buffers (ARGB8888 at alpha 255, opaque through their opaque region) go to cage as dmabufs and can be scanned out directly; while a native screen shows, the browser is occluded and idle, so the two compete for the GPU only during a transition.
+
+- **Start-up time** (EGL, shaders) is hidden by the splash. The UI has its own Mesa shader cache directory in `/data`, capped at 8 MB.
+- **Nothing is drawn while nothing changes**; the GPU is idle on static screens.
+- **Text:** Inter static instances (Light, Regular, Medium, Semibold) converted from the bundled variable font at build time, subset to Latin with Latin Extended-A and the symbols used, in a glyph atlas. Shaping and layout are shared by both presenters. Characters Inter lacks show as a box.
+- **Logo:** the layers `tools/logo/make-logo.py` produces, as textures, with the boot keyframes.
+- **Software presenter:** layers rasterised once with `tiny-skia` (BSD-3-Clause), per-frame work only write-only blits (dumb buffers are write-combined; reading them is slow), channel order swapped at paint time (XRGB8888 is BGRX in memory), damage tracked per buffer. Static screens, no loops. It presents through `wl_shm` in cage when GL fails to start or the context is lost, and on direct DRM in golden and in WebKit mode. cage composites a `wl_shm` buffer with the same GPU, so this does not cover a hung GPU; a hung GPU shows as a stale presentation age in the heartbeat. There is no GL path on direct DRM. A static, libseat-free build can be frozen for golden.
+- **Gate before the skeleton is accepted:** worst frame time of every animation at 816 MHz under 12 ms, and a 2 h temperature soak on the setup screen no warmer than the dashboard idling; animations that do not pass are simplified.
+- Slint is not an option: GPLv3 or a paid licence for embedded use, while WallView's userspace is MIT. LVGL stays the plan's candidate for a native dashboard one day.
+
+### Input
+
+- In cage the UI binds only `wl_touch` and gets touches only on its own surface; cage reads the "WallView touchscreen" device of `wallview-touch`. In direct mode the UI opens that device through libseat (checked by name and IDs, no other input device), reopens it on every seat enable, and reads the slot state (`EVIOCGMTSLOTS`) so touches that began earlier are ignored. `wallview-touch` itself does not change.
+- One finger: tap (down to up within 8 dp), hold (confirm).
+- While the display is off (Chromium), a black UI surface is mapped, so a touch only wakes the panel and never reaches the dashboard.
+
+### UI and agent
+
+`/run/wallview/ui.sock`, a Unix stream socket with one JSON object per line, lines capped at 64 kB and rate-limited; the agent accepts only the `wallview-ui` user (`SO_PEERCRED`). The browser's user cannot reach the socket's directory.
+
+- Agent to UI: a state snapshot on connect and on every change: setup phase; Wi-Fi (configured, SSID, state, signal, address, error reason, the strongest visible 2.4 GHz networks while setup or no-Wi-Fi shows); Bluetooth setup (off, waiting for a client, client connected, authorised, received network); Home Assistant (ESPHome connected, reachable or unreachable since, signed in, integration answering, network trusted); time (synchronised, source, time zone); update (state, versions, progress, detail); pending prompt (id, kind, data); identify; last known values; display (on, screensaver, dark room, auto-brightness level, dark restart); panel info; problems (overheating, temperature sensor, storage, key mismatch).
+- UI to agent: prompt answer (id, accept, keep), prompt presented (from `wp_presentation` feedback), the screen now shown, "dashboard fresh", "display released" (WebKit mode), language chosen during setup.
+- Passwords and tokens never pass through the socket.
+
+### Screen manager
+
+`wallview-ui` picks the screen from the agent's facts by priority; a pure function, unit-tested with a table of situations.
+
+| Priority | Screen | Shown when |
+|---|---|---|
+| 1 | Prompt | the agent has a confirmation request that is due (a waiting key reset becomes due on a touch or on a new connection without the key) |
+| 2 | Update | an update is downloading, installing or restarting; if the display was off, it stays off and a touch shows the update |
+| 3 | Restart, reset | the panel is restarting or resetting |
+| 4 | Identify | Home Assistant or a Bluetooth client asked the panel to identify itself (10 s, at most once a minute) |
+| 5 | Info | opened with (i) or by tapping the offline screen; closes after 60 s without a touch |
+| 6 | Setup | no Wi-Fi configuration, no API key, or no sign-in completed since the current API key was provisioned (deleting the key by any route clears it) |
+| 7 | Display off, screensaver | the idle timer ran out, or Home Assistant turned the display off |
+| 8 | Wi-Fi changed | a new Wi-Fi configuration was applied and has not passed the [network gate](#improv-rules) |
+| 9 | Offline | Wi-Fi down for 20 s, or Home Assistant unreachable for 45 s |
+| 10 | Signed out | with an API key and a sign-in since it was provisioned, the supervisor reports Home Assistant's login page; the agent asks the integration for a new pairing |
+| 11 | Dashboard problem | the supervisor reports a certificate error or another error page, the browser failed to start 3 times in 10 min, or no page loaded within 90 s |
+| 12 | Boot | the dashboard has not loaded yet, or the browser is restarting |
+| 13 | Dashboard | Home Assistant reachable, signed in, the dashboard page loaded and the UI's surface gone |
+
+## Screens
+
+### Boot
+
+The splash's animation continues: the logo, centred, breathing. After 3 s a status line appears with the panel's current step ("Connecting to Wi-Fi HomeNet…", "Connecting to Home Assistant…"). Boot leads to the dashboard, to setup, to the offline screen after its delay, or to one of the problem screens:
+
+- **Signed out:** "Signing in to Home Assistant again…"; after 2 min without a new pairing: "Signed out of Home Assistant. Press 'Sign in again' on the panel's page in Home Assistant."
+- **Dashboard problem:** "Home Assistant answers, but the dashboard does not open. Check 'Dashboard path' on the panel's page in Home Assistant." For a certificate error: "Home Assistant's certificate is not trusted. Use its http address or a trusted certificate." The kiosk keeps trying behind it and the dashboard appears as soon as it loads.
+
+### Setup
+
+One screen with three steps, shown while the panel lacks Wi-Fi, an API key, or a sign-in since that key: after a new install, a reset, a key reset or the panel's removal in Home Assistant. The active step is expanded with what to do; done steps show their result; later steps are dimmed. The panel's name sits in the header with a 44 dp language button that names the other language ("Česky" / "English"), shown until step 2 is done: Home Assistant cannot choose the language before then. The device page's "Language" select then starts from that choice and never resets it.
+
+| Step | Waiting for | Says |
+|---|---|---|
+| 1 Wi-Fi | Wi-Fi settings over Bluetooth (Improv) | "Send Wi-Fi from Home Assistant. In Settings › Devices & services, under Discovered." Fixed note: "2.4 GHz Wi-Fi only." Below it, "In range:" and the networks the panel sees. |
+| 2 Home Assistant | Home Assistant adding the panel (an API key provisioned) | "A second card appears (ESPHome). Choose Add." If an encrypted connection attempt arrived while the panel had no key (Home Assistant still knows it, after a reset): "Confirm 'encryption removed' for WallView A1B2 in Home Assistant." After the panel's own key reset: "In Home Assistant, reload WallView A1B2's ESPHome entry and confirm 'encryption removed' (or add it again, if Home Assistant does not list it)." |
+| 3 Dashboard | the WallView integration's pairing | If its `/api/wallview/pair` answers: "Under Discovered, choose 'Kiosk sign-in for WallView A1B2' and press Submit." If not (not installed, or no panel approved yet, which look the same): both that sentence and "Install the WallView integration from HACS", with a QR code to the guide. |
+
+- **Help after 2 min** replaces the active step's text (the later steps collapse to one line), it is not added below it; the two step-2 texts for a panel Home Assistant already knows stay until ESPHome connects, without this help:
+  - step 1: "Not under Discovered? Home Assistant needs Bluetooth near this panel. Or open the Home Assistant app on your phone, here at the panel.";
+  - step 2: "The panel is on “Guest-Net”. Not there? It must be on the same network as Home Assistant: send Wi-Fi again if this is the wrong one, or add it by address: 192.0.2.41."
+- **Step 1 opens again** when a Bluetooth client connects or Wi-Fi has been down for 20 s, with the request or "Can't connect to HomeNet", so a wrong network can be replaced at any step.
+- **When a Bluetooth client connects** during step 1 (or on the no-Wi-Fi screen), the request shows inline: "Home Assistant is connected over Bluetooth. Allow Wi-Fi setup?" with Allow ([Improv rules](#improv-rules)). On a panel with an API key it adds "After you send the Wi-Fi, confirm the network here.", and the received network is then confirmed in the same place with a hold, while the client is connected or paused.
+- **Step 1 errors** in the step, each ending with "Send Wi-Fi from Home Assistant again.":
+  - wrong password: "HomeNet did not accept the password. Passwords are case-sensitive.";
+  - network not found: "“Homenet” was not found. Check the spelling; capitals matter." With a close match in the scan: "The panel sees “HomeNet”." Otherwise: "The panel works with 2.4 GHz only.";
+  - no address: "Connected, but the router gave no address.";
+  - not connected within 30 s.
+  The reasons come from `wpa_supplicant` events (`WRONG_KEY`, network not found) and the DHCP result; Improv reports the failure to Home Assistant at the same time, and Home Assistant shows its form again.
+- **Networks the panel sees:** the whole 44 dp "In range:" strip is one target with a chevron; it opens the full list (information only: plain 36 dp rows, nothing to select) with "If your network is missing, it is probably 5 GHz only. Turn on 2.4 GHz on your router, or give the 2.4 GHz network a separate name."
+- **Done steps** show the network name and "connected"; a Home Assistant name found over mDNS is unverified and not shown as a result.
+- **Step 3:** pairing runs in the agent: it calls `/api/wallview/pair` from the panel's address, which the integration checks, and asks the kiosk supervisor to open the hand-over URL over its pipe (WebKit: over `wallview-browser`'s control socket); the URL never appears on a command line, in a log, in the supervisor's status file or in the "Screen" sensor. The probe of `/api/wallview/pair` before pairing goes to the mDNS candidate, GET only, without any secret. The integration sends URL candidates with the pairing code (its internal URL, then `http://<address>:<port>`), and the agent uses the first one that answers. Candidates apply only during setup or for the same origin: once the kiosk is signed in, `pair` cannot move it to another origin. Once ESPHome connects in step 3, the agent also fires `esphome.wallview_sign_in_requested`, as for Signed out: an integration that already knows the panel (after a key reset or a removal) shows no new card but sends a new code on that event.
+- **Done:** "WallView is ready", then the dashboard.
+
+#### Known risk: no Bluetooth near the panel
+
+Improv needs a Bluetooth sender within range of the panel: Home Assistant's own Bluetooth (an adapter on the host or an active ESPHome Bluetooth proxy; `improv_ble` needs a connectable one), or the Home Assistant app on a phone with Bluetooth access, which sends the Wi-Fi details itself ([Improv via BLE](https://www.home-assistant.io/integrations/improv_ble/)). Home Assistant Green, for example, has no Bluetooth; for it the phone is the way. Without either, and without USB, nothing can give the panel Wi-Fi. Jakub deferred an on-panel fallback on 2026-12-01; it comes back with the installer.
+
+### Offline
+
+- **Delay:** after 20 s without Wi-Fi or 45 s without Home Assistant, so a short drop or a Home Assistant restart does not flash it. Until then the dashboard stays.
+- **Reachability:** the agent fetches `<Home Assistant>/manifest.json` (served without sign-in) every 10 s while the dashboard shows and every 3 s while offline; losing the ESPHome API connection triggers a probe at once.
+- **Screen:** small logo, the clock, the date, below them the last known values from Home Assistant, dimmed, with their time ("as of 14:05"); at the bottom the status at 16 dp with an icon: "Can't reach Home Assistant" or "No Wi-Fi · HomeNet". (i) in the corner; tapping anywhere opens Info.
+- **Time:** the clock and the date appear only when the time is synchronised in this boot **and** the time zone is known.
+  - Sync: `ntpd -S` runs a script that writes `/run/wallview/time-synced` on `stratum` below 16 or on `step`. While NTP has not synced, the agent takes the time from Home Assistant (ESPHome `GetTimeRequest`), only over an encrypted session.
+  - Time zone: from Home Assistant (`parsed_timezone`, or the older `timezone` string), stored in `/data/wallview/timezone` only when it changes, and applied inside the agent and the UI (the rootfs has a fixed `localtime`).
+  - 24- or 12-hour clock from the language.
+- **Wi-Fi lost:** the panel keeps retrying its network. After 10 min it also starts Bluetooth setup and the status gains a line: "Send new Wi-Fi from Home Assistant." The networks the panel sees drift by under it. A connecting client wakes the display to the prompt brightness and pauses the idle timer; the request and the new-network confirmation show inline, and while they show, tapping the screen does not open Info. Bluetooth setup stops once Wi-Fi is back.
+- **Last known values:** up to four entities chosen in the config text entity "Offline screen entities" (entity IDs, comma separated). The agent subscribes to their state, unit and name over the ESPHome API (`SubscribeHomeAssistantStates`, which Home Assistant allows without extra permission) and keeps them in RAM with the time of the last change; they disappear after 12 h offline.
+- **Return:** the first successful probe starts the hide sequence. If the outage was longer than the frontend's own reconnect (measured in the spike), the supervisor reloads the page first.
+
+### Info
+
+One screen behind the (i) button of every native screen except prompts, the screensaver and display off; also opened by tapping the offline screen. Its header is the panel's name.
+
+- First, at 16 dp, one sentence of diagnosis when something is wrong, for example:
+  - "Wi-Fi works, but Home Assistant does not answer.";
+  - "Home Assistant no longer has this panel's key." It appears after one failed encrypted handshake or one connection without the key from the address of the last authenticated Home Assistant (Home Assistant fails once, starts a re-authentication and stops retrying), followed by 10 min without a good session; a device at another address cannot provoke it. The diagnosis and that address are kept in `/data` (written only when they change) and cleared by Allow, by the panel's removal in Home Assistant, or by a good session. While it holds, the [key-reset prompt](#confirmation-prompts) shows:
+    - once per boot on a touch (never on a presence wake; the waking touch does not answer), whatever the outcome;
+    - in the 10 min after each connection without the key from that address (Home Assistant's re-authentication probe after a reload, or adding the panel by address), on a touch, or at once if the panel was touched in the last 30 s; an untouched timeout may repeat on a touch within that window;
+    - a touch inside that window shows it at once; a showing that appears without a touch (right after a probe) keeps at least 2 min from the previous one; at most six showings per boot and at most three with a touch on the prompt; never over a dark screen; each with its own 60 s.
+    Info shows the steps: 1. "In Home Assistant, reload WallView A1B2's ESPHome entry. If it is not listed, add the panel by address: 192.0.2.41 (not from Discovered)." 2. "Within 10 min, touch this panel and hold Allow." 3. "Repeat step 1, and confirm 'encryption removed' if Home Assistant asks." After the limits are used up: "Restart the panel to try again.";
+  - after 24 h without Home Assistant, or after a failed network gate, the last resort, under the outage's own first line ("Home Assistant has not answered since Friday 14:05.") and the condition "Only if the panel should join another Home Assistant, or its Home Assistant is gone for good. This erases Wi-Fi and the connection.": 1. "Switch the panel off." 2. "On, wait for the logo, off. Twice." 3. "Switch on and hold Reset on the rescue screen." (the OTA design's breaker procedure into golden's rescue screen, with its measured wait);
+  - "The panel is too hot and runs slower.";
+  - "Settings cannot be saved (storage problem).";
+  - "Back on HomeNet: the new network did not work." or "Back on HomeNet: Home Assistant was not reachable on “Guest-Net”.";
+  - where `wallview-health` (#50) is about to act: "The panel will restart Wi-Fi by itself in 4 min."
+- Then: Wi-Fi network and signal in words, Home Assistant and its state, time (synchronised or not), version and last update result ("rolled back" after a rollback), address (needed to add the panel by hand). The MAC address and uptime stay in Home Assistant.
+- At the bottom: "To restart the panel, switch its power off for 10 s, once." (Two quick power cuts in a row start golden.)
+- **Layout:** with an ordinary diagnosis, the sentence and then the facts. A diagnosis with steps (the key and the last-resort reset) uses the whole screen instead: header, the diagnosis in one or two lines (for the last resort followed by its condition), numbered steps at 14 dp across the full width, no fact rows. Both are mocked in Czech, the longer language, and the CI clip check covers them.
+- No actions. Closes after 60 s without a touch.
+
+### Identify
+
+Home Assistant's "Identify" button or Improv's identify command shows the panel's name large for 10 s, at full brightness, over whatever is shown except a prompt (a prompt shows the name itself), so a person with several panels sees which one they are setting up. At most once a minute.
+
+### Confirmation prompts
+
+One native, full-screen prompt component.
+
+- **Isolation:** the prompt is the UI's surface in cage's protected top layer; the browser underneath is occluded and gets no touches; for SSH, factory reset and key reset its cgroup is also frozen. Only touches delivered to `wallview-ui`'s surface count, and only the agent accepts answers, from the `wallview-ui` user.
+- **Arming:** counted from the prompt's first presented frame (`wp_presentation` feedback). If it is not presented within 1 s (for example a page loading the GPU), this prompt is denied and re-raised once on the software presenter; the UI stays on GL for everything else. The buttons arm after 1 s with no contact on the prompt, shown as a 1 s fill; a touch during that second restarts it, and after two touches that were too early the prompt says "Lift your finger". The touch that wakes the display never answers.
+- **Brightness:** at least a floor taken from the light sensor with fixed built-in limits while a prompt shows, whatever Home Assistant has set (including the Auto brightness minimum and maximum); Home Assistant's backlight commands wait until it is answered. A dark bedroom stays dim, a lit room cannot be blacked out.
+- **Answer:** Deny and Allow side by side, stacked full width where a language needs it. Risky actions need "Hold to allow" (2 s, the button fills), and on them Deny is the emphasised button. The agent enforces a single-use id, the minimum time presented and the deadline.
+- **One at a time:** further requests are refused while one is open, with the requester's rate limits.
+- **Outside text** (a key comment, an SSID) is shown without control characters, shortened, in quotes, smaller than the trusted text, and labelled ("Name given by the requester, not verified").
+- **After the answer:** a short result ("SSH access allowed") for 2 s, then the previous screen.
+
+| Prompt | Text | Answer | Ends |
+|---|---|---|---|
+| Bluetooth setup over the dashboard (Improv, #57) | "Allow Wi-Fi setup for WallView A1B2? Home Assistant or a phone nearby is connected over Bluetooth. Allow only if you started this." | hold | on Deny or disconnect ([Improv rules](#improv-rules)) |
+| New network (any panel with an API key) | "Connect to “Guest-Net”? Received over Bluetooth. If it does not work, the panel goes back to HomeNet." When the previous network is not in the scan: "HomeNet is not in range; if this one does not work, send Wi-Fi again." | hold | over the dashboard after 30 s (Cancel, Improv error `0x03`, not counted as an attempt); inline on the no-Wi-Fi screen while the client is connected or paused |
+| SSH access (OTA step 9) | "Allow SSH access? This gives full control of the panel (root) to the owner of this key." Key type, fingerprint (`SHA256:` in groups of 11; Home Assistant shows the same), the comment as outside text, "Keep after restart" (off) | hold | after 60 s (Deny) |
+| Factory reset | "Reset to factory settings?" with what is erased and kept, and "Afterwards, add the panel in Home Assistant again." | hold | after 60 s (Deny) |
+| Key reset | "Let Home Assistant add this panel again? Home Assistant no longer has this panel's key. This forgets the key and the kiosk's sign-in; Wi-Fi and settings stay." After Allow: "Now, in Home Assistant, reload WallView A1B2's ESPHome entry and confirm 'encryption removed' (or add it again, if Home Assistant does not list it)." Setup step 2 keeps that text until ESPHome connects. | hold | 60 s from when it is shown; only while the key diagnosis holds; once per boot on a touch, and in the 10 min after each connection without the key from that address; a touch in that window shows it at once, showings without a touch keep 2 min apart; at most six per boot and three with a touch on the prompt ([Info](#info)) |
+
+On the setup and no-Wi-Fi screens the Bluetooth request is not a modal prompt but the inline request in step 1, answered with a tap.
+
+#### Improv rules
+
+These match Home Assistant's `improv_ble` flow, which connects first, shows its menu and the Wi-Fi form, and only after the form is sent asks to "press the authorization button", then waits without a timeout (#57):
+
+- **When Improv runs:** in "authorisation required", whenever no API key is provisioned (first start, a reset panel, a panel that has Wi-Fi but was never added), 10 min after a Wi-Fi loss, and for 10 min after Home Assistant's "Change Wi-Fi" button (refused without an API key). It stops when Wi-Fi is up and an API key exists, except while that button's window runs.
+- **One client at a time;** advertising stops while a client is connected. The request appears when the client connects. Home Assistant's client (`py-improv-ble-client`) disconnects by itself 90 s after its last operation or notification; the keep-alive below prevents that. Any other disconnect without Deny counts as paused, not abandoned: advertising resumes, and the request shows again when the client is back. Identify works before authorisation.
+- **Authorisation belongs to that connection** and ends at disconnect, after 3 Wi-Fi attempts (Home Assistant shows its form again after "unable to connect"), or after 10 min. To keep Home Assistant's client connected while the person types or walks to the panel, the panel re-sends its state notification every 60 s (each one restarts the client's 90 s idle timer), for at most 10 min without any action from the client. A write without authorisation gets Improv error `0x04` and shows the request again. Improv returns no redirect URL (today it returns `http://<address>`, which nothing serves).
+- **Back-off over the dashboard:** after an explicit Deny, or when no client returns within 3 min of a disconnect, advertising stops for 2 min, doubling up to 30 min, so Home Assistant does not wait on a request nobody sees. On the setup and no-Wi-Fi screens the request always shows, so a neighbour cannot lock the owner out.
+- **New network on a panel with an API key:** the received network is confirmed before it is applied: inline on the no-Wi-Fi screen, as a prompt over the dashboard.
+- **Not encrypted:** Improv over Bluetooth does not encrypt the Wi-Fi password; someone in Bluetooth range during setup can capture it. A property of the protocol, stated in the docs.
+- **Network gate:** every applied Wi-Fi configuration, whatever its SSID, starts the gate, because a client can send the same SSID with its own password:
+  - the browser is stopped (not only hidden) before the new configuration is applied, so a running frontend cannot reconnect to the same `http` origin on the new network;
+  - the browser starts again only once Home Assistant has connected over ESPHome with the stored key on the new network, or the dashboard URL is `https` (certificate-error bypass is disabled by policy);
+  - the agent then stores "network trusted" in `/data` for that configuration (a hash of SSID and key), and evaluates it at every browser start, so a reboot during the gate keeps the gate;
+  - meanwhile the screen says "Wi-Fi changed. Waiting for Home Assistant…" and Bluetooth setup keeps running;
+  - if the gate has not passed after 10 min, the panel goes back to the previous trusted configuration, if that network shows in the scan, with its sign-in intact (the browser never ran on the new network), and Info says "Back on HomeNet: Home Assistant was not reachable on “Guest-Net”."; if that network is not in the scan, the panel stays on "Wi-Fi changed" with Bluetooth setup running; only when there is no trusted configuration at all is the sign-in wiped, which leaves the panel in setup step 3.
+  A foreign network therefore never receives the kiosk's Home Assistant tokens; a device on the home network relaying the encrypted session is the residual.
+
+### Factory reset
+
+- **Triggers:** the "Factory reset" button in Home Assistant (config, disabled by default, refused without an API key), always ending in the hold prompt on the panel; and golden's rescue screen, which the OTA design's breaker procedure reaches, for a panel whose Home Assistant is gone or has lost its key. There is no power-cycle trigger: the frozen loader starts golden on the third short start and golden mounts `/data` read-only, so a `/data` counter could not reach five.
+- **Before erasing,** the agent fires `esphome.wallview_factory_reset`; the WallView integration revokes the panel's refresh token and raises a repair issue. This is best effort (the agent waits up to 5 s, and golden cannot do it at all); the integration therefore also revokes the old token on a new pairing or when the ESPHome entry is removed; never on the mDNS record or a re-authentication, which a device on the network can provoke.
+- **Erase:** the agent sets a reset flag and restarts; `S05wallview-data` sees it before mounting and re-creates `/data` (a loop device over `cache`) with `mke2fs` and discard, and the browser profile (on `userdata` for Chromium) is wiped the same way. That covers Wi-Fi, Home Assistant URL, ESPHome API key, pairing, network trust, settings, time zone, SSH keys and Bluetooth pairings. The installed version and the A/B state (in `metadata`) stay. Discard is not a secure erase on eMMC; old blocks may remain readable to someone with the chip. The Zigbee/Thread radio's own memory (network key in the MG21) is not touched, so a reset panel that was a coordinator keeps its network until the radio is re-flashed; stated in the docs.
+- **Home Assistant afterwards:** ESPHome raises a re-authentication ("encryption removed"); the person confirms it or removes and re-adds the device; the WallView integration offers "Kiosk sign-in" again.
+- **Removing the panel in Home Assistant** clears its key over the encrypted connection (`noise_encryption_set_key` with an empty key). The agent accepts that, deletes `api.key`, wipes the kiosk's sign-in and the network trust, and becomes ready to be added again; today it rejects anything but 32 non-zero bytes and stays keyed forever. The key-reset prompt does the same from the panel when Home Assistant has lost the key. If the ESPHome entry was deleted while the panel was off, Home Assistant keeps the key it generated (it clears its stored key only when it reached the panel), and adding the panel again tries that key first, so it works without anything on the panel and without a prompt. Golden's rescue screen is the way out only when Home Assistant has neither the key nor the panel's old address.
+
+### Update
+
+The agent's update state ([`ota.md`](ota.md#agent-and-home-assistant)) drives a native screen from the moment an install starts until the panel restarts:
+
+- Logo, "Updating WallView", "2026.12.1 → 2026.12.2", progress bar with percent and the step ("Downloading", "Installing", "Restarting").
+- Below: "The panel restarts by itself. If the new version does not work, it goes back to 2026.12.1 automatically."
+- If the display was off or in the screensaver, it stays off; a touch shows the update screen. In a dark room it uses the night palette at the lowest brightness.
+- Failure before the restart: "Update failed, nothing was changed" with the reason, for 30 s, then the previous screen.
+- After the restart, Boot and then the dashboard; "verifying" is not a separate screen. A rollback is reported in Home Assistant ("Last update", repair issue) and on Info.
+- "Restarting…" and "Resetting to factory settings…" use the same layout without the bar.
+- **Dark restart:** before a planned restart (update, restart from Home Assistant, the health supervisor) with the display off or in a dark room, the agent writes `/data/wallview/dark-restart`. After the restart the UI starts at the night minimum and goes straight to the screensaver once the dashboard has loaded, then deletes the flag. Until the UI starts, the splash is lit as on every boot; making the splash honour the flag needs the initramfs to read it (a request to the boot and OTA work).
+
+### Display off, screensaver and night
+
+- **Local idle timer**, configured from Home Assistant and running without it: select "Screensaver" (Off, Black, Clock), number "Screensaver delay" (30 s to 60 min, default 2 min), switch "Wake on presence" (default on). Photo screensavers stay in Home Assistant (for example WallPanel); with them the panel's timer is set to Off.
+- **Black:** backlight off and a black UI surface on top, so the browser draws nothing (less heat and CPU) while its Home Assistant connection stays up and the dashboard is current at wake-up. Turning the Display light off in Home Assistant does the same.
+- **Clock:** the native clock at the lowest auto brightness, night palette in a dark room, shifting against image retention; only with synchronised time and a known time zone, otherwise Black.
+- **Wake:** a touch (only wakes, never reaches the dashboard) or Presence; the backlight comes on at once with a native frame, which fades out once the dashboard has drawn (target: at most 150 ms from touch to a fresh dashboard frame).
+- **Night:** brightness follows the light sensor through Auto brightness (exists). In a dark room (Auto brightness at its minimum for 1 min) the clock uses the night palette (text at about 40 %, no glow, no motion).
+- WebKit mode differs ([WebKit mode](#webkit-mode)).
+
+## Home Assistant entities
+
+New on the panel's ESPHome device; config entities unless noted. Every entity that changes the panel is refused while no API key is provisioned.
+
+| Entity | Type |
+|---|---|
+| Identify | button, at most once a minute |
+| Change Wi-Fi | button: Bluetooth setup for 10 min, authorised on the panel |
+| Factory reset | button, disabled by default: opens the hold prompt on the panel |
+| Language | select: English, Čeština; starts from the panel's choice during setup |
+| Screensaver | select: Off, Black, Clock |
+| Screensaver delay | number, s |
+| Wake on presence | switch |
+| Offline screen entities | text, up to 255 characters |
+| Screen | text sensor, diagnostic: setup, boot, dashboard, signed out, dashboard problem, wi-fi changed, offline, info, prompt, update, identify, screensaver, display off |
+
+The dashboard's origin comes only from `pair` (its URL candidates). The existing "Dashboard URL" text entity becomes "Dashboard path" on that origin, accepted only when it starts with `/`, has no `?` or `#` and is not under `/api/` or `/auth/` (the pairing hand-over page at `/api/wallview/pair` would otherwise let any user sign the kiosk in as themselves), and the MQTT `url_set` command follows the same rule, so no Home Assistant user or MQTT publisher can move the signed-in kiosk to another origin. The network gate's `https` exemption is checked against the origin that holds the kiosk's sign-in. There is no entity that turns the UI off. SSH request, removal and status entities are defined in [`ota.md`](ota.md#production-image-and-development-access).
+
+## Reliability and updates
+
+- **UI heartbeat:** `wallview-ui` writes `/run/wallview/ui.alive` (`<boot seconds> <pid> <screen> <presenter> <wayland connected>`, in the style of PR #51) from its event loop, at most once a second and at least every 10 s, plus the age of the last presentation feedback while a frame is pending; a stale age is a display reason for `wallview-health` (a hung GPU otherwise leaves every heartbeat fresh). The health supervisor checks that the PID belongs to the `wallview-ui` user before killing a stale UI; its start loop restarts it, and repeated staleness goes up the supervisor's reboot ladder like a stale browser.
+- **Browser liveness:** a browser behind a native screen keeps its timer heartbeat; while frozen for a prompt, the supervisor keeps `browser.alive` fresh and pauses its probes, and thaws after 90 s by itself. In WebKit mode the start script owns stopping and starting the browser, so a missing `wallview-browser` while the UI shows is expected.
+- **Mark-good** (OTA) adds conditions, each latched once since boot (not required at one instant): the UI heartbeat was fresh; no engine fallback happened in this boot; the presenter expected for the engine set in Home Assistant initialised (GL for Chromium, software for WebKit); and, only where the OTA rules require Home Assistant, "screen = dashboard" with the UI's surface gone, `browser.alive` fresh and the page class "dashboard" happened once. A panel in setup, in the screensaver or with Home Assistant down can pass.
+- **Golden:** the software presenter, static and without libseat, can draw golden's rescue screen, including "Hold to reset" (golden then needs touch and must re-create the `/data` it mounts read-only) and "Start normally" as the default after a countdown.
+- **Production images** drop `console=tty0 loglevel=7` from the command line, so no kernel text reaches the screen.
+
+## Localisation
+
+English and Czech first. The language is set by the button during setup and then by the device page's "Language" select, stored in `/data/wallview/language` (used by the kiosk today). Date in the language's format.
+
+## Interfaces with other work
+
+- **Chromium:** cage on the host at boot without a primary client; the cage patch (top layer by uid, global allowlist, no Xwayland, first commit waits for the UI, below-committed event), merged with its own cage patch for the splash; pinned cage and wlroots versions; seatd on the host, VT-less, with a group of only cage's and the UI's users; cage's Wayland socket reachable by `wallview-ui`; policies blocking popups and certificate-error bypass; supervisor commands navigate, reload, freeze and thaw (with its own 90 s thaw deadline, fresh heartbeat while frozen, and the cgroup created before the namespace's init), and the page class; only `wallview-display` signals the splash (until it exists, the supervisor does the direct-mode style hand-over before it starts cage), and the splash's exit check (`GETCRTC`) stays, since cage 0.2 commits only to the primary plane; cage sends its backend descriptor to `wallview-display` and exits when it is not master in time (8 s after the UI's first commit); one fallback ladder (cage failing leads to WebKit mode for the boot); the agent-served launcher of its D4 is not needed.
+- **OTA (#54):** the SSH prompt (the trusted base now includes cage, wlroots and Mesa, which parse the browser's buffers; `ota.md`'s wording should say so), the update screen states, the latched mark-good conditions, golden's rescue screen and reset, the production command line, reading `dark-restart` in the initramfs, and `cgroup2` mounted in slot images.
+- **Reliability (#50, PR #51):** UI heartbeat with a uid check before a kill, the reboot ladder, "cage failing" as a display reason, the frozen browser, health verdict files read by Info.
+- **Improv (#57):** the rules above.
+- **WallView integration:** URL candidates in `pair`, the reset event, revoking an old token when the panel pairs again, the "Kiosk sign-in" card name used in step 3.
+- **Touch (PR #22, #25):** no change to `wallview-touch`.
+- **Boot logo (#12):** the splash hands over to cage and `wallview-ui` instead of the launcher.
+- **Display refresh:** `wallview-ui` follows the mode the kernel sets; animations are time-based.
+
+## Implementation order
+
+One problem per pull request, each tested on the panel from RAM under the lock first:
+
+1. This design and the mockups.
+2. Spike: the cage patch, display sharing, GPU and software presenters, splash hand-over, touch (results and the patch).
+3. Agent: the facts the screens need (Wi-Fi state and errors, Home Assistant reachability, time sync and zone, setup phase, problems), `/run/wallview/ui.sock`, and accepting the empty key that clears pairing.
+4. `wallview-ui` skeleton and `wallview-display`: GPU renderer and software presenter, fonts, logo, Boot, both splash hand-overs, cage client and direct DRM, held display descriptor, heartbeat; the frame-time and temperature gates.
+5. Offline, Info, the problem screens and the hide sequence.
+6. Setup with the drifting networks; pairing and URL candidates in the agent and the integration; `launcher.html` and the browsers' `file://` flags removed.
+7. Prompts and the Improv rules (#57), the network gate and the key-reset prompt; the SSH prompt follows with OTA step 9.
+8. Identify and factory reset (agent, integration event, early-boot erase).
+9. Display off, screensaver, night, dark restart and their entities.
+10. WebKit mode.
+11. Update screen, with OTA step 7.
+12. Last known values and their entity.
+13. Software presenter for golden, with the OTA work.
+
+## Tests
+
+- Unit tests: screen manager table, setup phases, Wi-Fi error mapping, Improv rules (one client, binding, attempts, back-off, idle disconnect), prompt timing (presentation, arming, hold, deadline) in the agent and the UI, socket protocol, time-sync and time-zone rules, the network gate including a reboot during it and the return to the previous network, key reset and panel removal leading to setup, mark-good latches, the key-reset limits under repeated probes with untouched timeouts.
+- CI renders every screen in both languages at 480×480 with both presenters (the GL one on Mesa's llvmpipe); clipped strings fail the build; the images are attached to the pull request.
+- Panel: frame times and the 816 MHz gate, temperature soak, first frame, touch-to-photon, switch latency, cage crash, 24 h offline soak, memory, every prompt and error path; Improv end to end with Home Assistant's flow and with the Home Assistant app on a phone, including 120 s at the Wi-Fi form on the setup path and on the Change Wi-Fi path; the key reset with a Home Assistant restored from an older backup, through its re-authentication and by adding the panel by address; each in the order "reload or add in Home Assistant, Allow on the panel within 10 min, then repeat in Home Assistant", with a stale re-authentication open, with the display dark at the first step, and across a restart of the panel; with the entry deleted and the first prompt used up, adding from Discovered must not raise the prompt and Info must lead to adding by address; the ESPHome entry deleted while the panel was off and added again by address, which must work with no prompt and keep the sign-in.
+
+## Way back
+
+Every pull request can be reverted on its own. Until step 6 the launcher stays and handles setup and sign-in, and `/data/wallview/ui` set to `off` (over SSH on development images) brings back today's kiosk start. From step 6 on, the way back is a revert or an OTA rollback.
+
+## Alternatives considered
+
+- **Local web UI in the kiosk browser,** served by the agent on `127.0.0.1`: one HTML codebase, but it depends on the engine, every switch is a page load, it shows nothing while the browser is down, and a prompt in the same page context as the dashboard is easier to imitate or clickjack. Set aside by Jakub's direction.
+- **On-panel configuration** (Wi-Fi list with keyboard, Home Assistant chooser, settings, manual sign-in): set aside by Jakub's direction.
+- **Hidden corner gesture:** replaced by the visible (i) button (Jakub).
+- **seatd session switch:** an inactive client cannot take the display ([display sharing](#display-sharing)).
+- **Power-cycle factory reset:** collides with the loader's boot counter and golden.
+- **Dashboard in an iframe of a local page:** Home Assistant sends `X-Frame-Options: SAMEORIGIN` by default.
+- **Software rendering for everything:** the splash already needs 37 % of a core for the breathing logo alone ([`wallview-os.md`](wallview-os.md)); full-screen animations would load the CPU that throttles in the box.
+- **Slint:** GPLv3 or a paid licence for embedded devices.
