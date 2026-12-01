@@ -75,13 +75,15 @@ svg.i.l { width: 30px; height: 30px; }
 .btns { display: flex; gap: 10px; }
 .infobtn { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; display: grid; place-items: center; color: var(--text-3); }
 .sh { height: 48px; display: flex; align-items: center; gap: 9px; padding: 0 12px 0 14px; flex: none; }
-.sh .nm { font-size: 17px; font-weight: 600; }
+.sh .nm { font-size: 18px; font-weight: 600; }
+.langbtn { margin-left: auto; height: 44px; padding: 0 12px; display: grid; place-items: center; font-size: 14px; font-weight: 600; color: var(--text-2); border-radius: 12px; }
+.langbtn span { border: 1px solid var(--border); border-radius: 10px; padding: 5px 10px; }
 .lang { margin-left: auto; display: flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; height: 30px; font-size: 13px; font-weight: 600; }
 .lang span { padding: 0 9px; display: grid; place-items: center; color: var(--text-3); }
 .lang span.on { background: var(--elevated); color: var(--text); }
 .steps { padding: 0 12px; display: flex; flex-direction: column; gap: 3px; }
-.sr { display: flex; align-items: center; gap: 10px; height: 33px; padding: 0 4px; font-size: 15px; }
-.ic { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12.5px; font-weight: 600; }
+.sr { display: flex; align-items: center; gap: 10px; height: 33px; padding: 0 4px; font-size: 16px; white-space: nowrap; }
+.ic { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 13px; font-weight: 600; }
 .sr.done .ic { background: rgba(34, 197, 94, 0.2); color: var(--success); }
 .sr.done .ic svg { stroke-dasharray: 24; stroke-dashoffset: 24; animation: draw 3.2s ease-out infinite; }
 @keyframes draw { 0% { stroke-dashoffset: 24; } 12%, 100% { stroke-dashoffset: 0; } }
@@ -102,17 +104,20 @@ svg.i.l { width: 30px; height: 30px; }
 .as.err { border-color: rgba(239, 68, 68, 0.6); background: rgba(239, 68, 68, 0.08); }
 .as.err .lbl { color: #F87171; }
 .as.ask { border-color: rgba(10, 132, 255, 0.7); background: rgba(10, 132, 255, 0.1); }
-.drift { position: relative; height: 34px; overflow: hidden; margin: 8px 0 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); }
+.drift { position: relative; height: 44px; overflow: hidden; flex: 1; margin: 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); }
 .drift .track { display: flex; gap: 8px; width: max-content; animation: drift 26s linear infinite; }
 @keyframes drift { to { transform: translateX(-50%); } }
-.net { height: 32px; padding: 0 11px; border-radius: 16px; background: rgba(30, 41, 59, 0.7); border: 1px solid var(--border); display: flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--text-2); white-space: nowrap; }
+.net { height: 44px; padding: 0 8px; display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-2); white-space: nowrap; }
+.inrange { display: flex; align-items: center; height: 44px; margin: 6px 44px 0 0; padding-left: 16px; }
+.inrange .lb { font-size: 14px; font-weight: 600; color: var(--text); flex: none; padding-right: 4px; }
+.inrange .chev { color: var(--text-3); flex: none; }
 .net svg { width: 16px; height: 16px; color: var(--text-2); }
 .bars { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; flex: none; }
 .hdr { height: 48px; display: flex; align-items: center; padding: 0 2px; gap: 2px; flex: none; }
 .hdr .t { flex: 1; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; }
 .hdr .t.solo { padding-left: 16px; }
 .ib { width: 44px; height: 44px; flex: none; display: grid; place-items: center; color: var(--text); }
-.row { height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 15px; }
+.row { height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 16px; }
 .row:first-child { border-top: none; }
 .banner { margin: 0 12px 6px; padding: 8px 12px; border-radius: 12px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); display: flex; gap: 10px; align-items: center; font-size: 13px; line-height: 1.33; color: #FDE6B8; flex: none; }
 .banner b { color: #FFF4DE; }
@@ -135,7 +140,7 @@ svg.i.l { width: 30px; height: 30px; }
 .vchip .n { font-size: 13px; color: var(--text-3); }
 .vchip .x { font-size: 16px; font-weight: 500; color: #C9D3E1; font-variant-numeric: tabular-nums; }
 .asof { font-size: 13px; color: var(--text-3); text-align: center; margin-top: 5px; }
-.status { position: absolute; left: 0; right: 44px; bottom: 11px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 500; color: var(--text); padding-left: 44px; }
+.status { position: absolute; left: 0; right: 44px; bottom: 11px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 500; color: var(--text); padding-left: 12px; white-space: nowrap; }
 .status svg { width: 20px; height: 20px; }
 .kv { display: flex; align-items: center; gap: 10px; height: 31px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 14px; }
 .kv:first-child { border-top: none; }
@@ -170,6 +175,7 @@ svg.i.l { width: 30px; height: 30px; }
 <svg width="0" height="0" style="position:absolute">
 	<defs>
 		<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+		<symbol id="i-next" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></symbol>
 		<symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
 		<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 		<symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9L2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
@@ -196,16 +202,12 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="lang"><span class="on">EN</span><span>CS</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
 		<div class="steps">
 			<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t">Send Wi-Fi from Home Assistant</div><div class="b">In <em>Settings › Devices &amp; services</em>, under <em>Discovered</em>.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg>2.4 GHz Wi-Fi only</div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
-			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
 		</div>
-		<div class="drift" style="margin-right:44px"><div class="track">
-			<span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span>
-			<span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span>
-		</div></div>
+		<div class="inrange"><span class="lb">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
@@ -215,11 +217,24 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="lang"><span class="on">EN</span><span>CS</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>English</span></div></div>
 		<div class="steps">
-			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>1 · WI-FI</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. Allow only if you started this.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
-			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+			<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t">Pošlete Wi-Fi z Home Assistantu</div><div class="b">Není v <em>Objeveno</em>? Home Assistant potřebuje Bluetooth blízko panelu. Nebo otevřete aplikaci Home Assistant v telefonu tady u panelu.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg>Jen Wi-Fi 2,4 GHz</div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
+		</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>1a · Step 1 after 2 min, in Czech.</b> The help replaces the step's text instead of being added below it, the later steps share one line, and the "In range:" row gives way. Checks that the longest step text fits in Czech.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col">
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
+		<div class="steps">
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>1 · WI-FI</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. You can allow now, before you type the password.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
@@ -230,11 +245,10 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
 		<div class="steps">
 			<div class="as"><div class="lbl"><span class="spin"></span>1 · WI-FI</div><div class="t">Connecting to HomeNet…</div><div class="b">Wi-Fi settings received from Home Assistant.</div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
-			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
@@ -245,11 +259,10 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
 		<div class="steps">
 			<div class="as err"><div class="lbl"><svg class="i s"><use href="#i-alert-c"/></svg>1 · WI-FI</div><div class="t">“Homenet” was not found</div><div class="b">Check the spelling; capitals matter. The panel sees <em>“HomeNet”</em>. Send Wi-Fi from Home Assistant again.</div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant</div>
-			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
@@ -278,7 +291,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
 		<div class="steps">
 			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">Home</span></div>
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">connected</span></div>
 			<div class="as"><div class="lbl"><span class="pulse"></span>3 · DASHBOARD</div><div class="t">Approve the kiosk sign-in</div><div class="b">Under <em>Discovered</em>, choose <em>Kiosk sign-in for WallView A1B2</em> and press <em>Submit</em>.</div></div>
 		</div>
 	</div>
@@ -293,7 +306,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
 		<div class="steps">
 			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">Home</span></div>
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">connected</span></div>
 			<div class="as" style="display:flex;gap:12px;align-items:center"><div class="qr"><svg viewBox="0 0 25 25" shape-rendering="crispEdges"><g fill="#0F172A"><path d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM18 0h7v7h-7zm1 1v5h5V1zm1 1h3v3h-3zM0 18h7v7H0zm1 1v5h5v-5zm1 1h3v3H2z"/><path d="M8 0h1v1H8zM10 0h2v1h-2zM13 1h1v2h-1zM9 2h2v1H9zM15 0h1v3h-1zM8 4h3v1H8zM12 4h1v2h-1zM14 4h2v1h-2zM9 6h1v2H9zM11 6h1v1h-1zM13 6h1v1h-1zM15 6h1v2h-1zM0 8h2v1H0zM3 8h3v1H3zM7 8h1v2H7zM10 8h2v1h-2zM13 8h1v2h-1zM16 8h3v1h-3zM20 8h1v1h-1zM22 8h3v1h-3zM1 10h1v2H1zM4 10h2v1H4zM8 10h1v1H8zM11 10h1v3h-1zM14 10h2v1h-2zM18 10h1v2h-1zM21 10h2v1h-2zM24 10h1v2h-1zM0 12h1v1H0zM3 12h1v2H3zM5 12h2v1H5zM9 12h1v1H9zM13 12h1v2h-1zM15 12h2v1h-2zM19 12h2v1h-2zM22 12h1v3h-1zM2 14h1v1H2zM6 14h2v1H6zM10 14h2v1h-2zM14 14h1v1h-1zM17 14h2v2h-2zM20 14h1v1h-1zM24 14h1v2h-1zM0 16h2v1H0zM4 16h1v1H4zM8 16h1v2H8zM11 16h3v1h-3zM15 16h1v1h-1zM20 16h2v1h-2zM9 18h2v1H9zM12 18h1v2h-1zM14 18h2v1h-2zM17 18h1v3h-1zM19 18h3v1h-3zM23 18h2v1h-2zM8 20h3v1H8zM14 20h2v2h-2zM19 20h1v2h-1zM21 20h2v1h-2zM9 22h1v3H9zM11 22h2v1h-2zM16 22h1v1h-1zM18 22h1v1h-1zM20 22h3v1h-3zM24 22h1v3h-1zM11 24h3v1h-3zM15 24h2v1h-2zM18 24h2v1h-2zM21 24h1v1h-1z"/></g></svg></div><div><div style="font-size:13px;font-weight:600;color:var(--primary-light);letter-spacing:.3px">3 · DASHBOARD</div><div style="font-size:16px;font-weight:600;margin-top:4px;line-height:1.25">Install WallView from HACS</div><div class="b" style="font-size:13px;margin-top:3px">Then choose <em>Kiosk sign-in for WallView A1B2</em> under <em>Discovered</em>.</div></div></div>
 		</div>
 	</div>
@@ -405,10 +418,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="sec" style="margin-top:6px">Trying to reconnect</div>
 		<div class="sec" style="margin-top:12px;display:flex;align-items:center;gap:6px;color:var(--text)"><svg class="i s" style="color:var(--primary-light)"><use href="#i-bt"/></svg>Send new Wi-Fi from Home Assistant</div>
 	</div>
-	<div class="drift" style="position:absolute;left:0;right:44px;bottom:6px"><div class="track">
-		<span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span>
-		<span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span>
-	</div></div>
+	<div class="inrange" style="position:absolute;left:0;right:0;bottom:0;margin:0 44px 0 0"><span class="lb">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
 <figcaption><b>14 · No Wi-Fi, no time.</b> After a power cut without network: no clock. After 10 min Bluetooth setup starts and its line appears; the networks the panel sees drift by (HomeNet is not among them, which already says something).</figcaption>
@@ -429,7 +439,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="min" style="padding:7px 16px 0;margin-top:auto;margin-bottom:10px">To restart the panel, switch its power off for 10 s, once.</div>
 	</div>
 </div>
-<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. Other diagnoses: re-keyed panel ("Remove the panel in Home Assistant and add it again"), overheating, storage, "Back on HomeNet: the new network did not work", what the health supervisor is about to do. Closes after 60 s.</figcaption>
+<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. Other diagnoses: "Home Assistant no longer has this panel's key" (with the key-reset prompt, 21a), overheating, storage, "Back on HomeNet: the new network did not work", what the health supervisor is about to do. Closes after 60 s.</figcaption>
 </figure>
 
 <figure>
@@ -472,33 +482,35 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
 	</div>
 </div>
-<figcaption><b>18 · Bluetooth over the dashboard.</b> Only after "Change Wi-Fi" in Home Assistant on a panel that already has Wi-Fi: hold to allow, Deny emphasised, ends when the client leaves. The received network is then shown before it is applied (19).</figcaption>
+<figcaption><b>18 · Bluetooth over the dashboard.</b> Only after "Change Wi-Fi" in Home Assistant: hold to allow, Deny emphasised, ends when the client leaves or after 3 min. The received network is then shown before it is applied (19).</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
+	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17" style="animation-duration:30s"/></svg><b>30</b></div>
 	<div class="fill col" style="padding:22px 16px 14px">
 		<div class="badge info" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-wifi"/></svg></div>
 		<div class="title" style="margin-top:12px">Connect to “Guest-Net”?</div>
-		<div class="sec" style="margin-top:6px">Received from Home Assistant over Bluetooth. If this network does not work, the panel goes back to HomeNet.</div>
-		<div class="btns" style="margin-top:auto"><div class="btn secondary"><span>Cancel</span></div><div class="btn primary"><span>Connect</span></div></div>
+		<div class="sec" style="margin-top:6px">Received over Bluetooth. If it does not work, the panel goes back to HomeNet.</div>
+		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Cancel</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to connect</span></div></div>
 	</div>
 </div>
-<figcaption><b>19 · Confirm the new network.</b> Only on a panel that already has Wi-Fi. The name is quoted because it came from outside.</figcaption>
+<figcaption><b>19 · New network.</b> On any panel with an API key, before the received network is applied: hold, Cancel emphasised, 30 s, counted as one of three attempts. The name is quoted because it came from outside.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>60</b></div>
 	<div class="fill col" style="padding:14px 14px 12px">
-		<div style="display:flex;align-items:center;gap:10px;padding-right:44px"><div class="badge warn" style="width:40px;height:40px;animation:none"><svg class="i"><use href="#i-key"/></svg></div><div class="head" style="font-size:20px">Allow SSH access?</div></div>
-		<div class="sec" style="margin-top:8px">Gives full control of this panel (root) to the owner of this key.</div>
+		<div class="badge warn" style="width:40px;height:40px;animation:none"><svg class="i"><use href="#i-key"/></svg></div>
+		<div class="title" style="margin-top:8px">Allow SSH access?</div>
+		<div class="sec" style="margin-top:4px">Gives full control of this panel (root) to the owner of this key.</div>
 		<div class="card" style="margin-top:7px;padding:6px 11px">
 			<div class="mono">SHA256:Xk3n9QdP2Lr 7vWm1TfYb0Q<br>zH5sJ8uKcAe N4gR6pD1oI</div>
 			<div class="min" style="margin-top:2px">ed25519 · “laptop” · name given by the requester, not verified</div>
 		</div>
 		<div style="display:flex;align-items:center;gap:10px;height:44px;font-size:15px"><span class="check"></span>Keep after restart</div>
-		<div class="btns" style="margin-top:auto"><div class="btn secondary"><span>Deny</span></div><div class="btn primary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
+		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
 	</div>
 </div>
 <figcaption><b>20 · SSH access.</b> The fingerprint first, in groups of 11, the same as Home Assistant shows; the key's comment smaller and marked unverified. The browser is paused while this shows.</figcaption>
@@ -511,10 +523,23 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="badge err" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-reset"/></svg></div>
 		<div class="title" style="margin-top:12px">Reset to factory settings?</div>
 		<div class="sec" style="margin-top:6px">Erases Wi-Fi, the Home Assistant connection, settings and SSH keys. The installed version stays. Afterwards, add the panel in Home Assistant again.</div>
-		<div class="col" style="gap:8px;margin-top:auto"><div class="btn danger" style="flex:none"><div class="fillbar"></div><span>Hold to reset</span></div><div class="btn secondary" style="flex:none;height:44px"><span>Cancel</span></div></div>
+		<div class="col" style="gap:8px;margin-top:auto"><div class="btn primary" style="flex:none;height:44px"><span>Cancel</span></div><div class="btn danger" style="flex:none;height:44px"><div class="fillbar"></div><span>Hold to reset</span></div></div>
 	</div>
 </div>
 <figcaption><b>21 · Factory reset.</b> Opened by the button in Home Assistant. Hold buttons are full width so Czech fits ("Podržením obnovit").</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>60</b></div>
+	<div class="fill col" style="padding:18px 16px 12px">
+		<div class="badge warn" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-key"/></svg></div>
+		<div class="title" style="margin-top:12px;padding-right:30px">Let Home Assistant add this panel again?</div>
+		<div class="sec" style="margin-top:6px">Home Assistant no longer has this panel's key. This forgets the key and the kiosk's sign-in; Wi-Fi and settings stay.</div>
+		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
+	</div>
+</div>
+<figcaption><b>21a · Key reset.</b> After a Home Assistant restore or reinstall: raised only when the last authenticated Home Assistant keeps failing the handshake for 10 min, at most once an hour. The browser is paused while it shows. Without it, the way out is golden's rescue screen (the breaker procedure).</figcaption>
 </figure>
 
 </div>
