@@ -68,17 +68,19 @@ jobs:
           tar -xf "linux-$LINUX_VERSION.tar.xz" -C "$HOME"
 
       - name: Build
+        env:
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           export LINUX="$HOME/linux-$LINUX_VERSION" OUT="$HOME/out" RTW88_FIRMWARE="$HOME/dl/rtw8723d_fw.bin"
           export KBUILD_BUILD_USER=wallview KBUILD_BUILD_HOST=github KBUILD_BUILD_TIMESTAMP="$(git log -1 --format=%cd --date=rfc2822)"
           bash tools/build-recovery.sh
           cp "$LINUX/.config" "$OUT/kernel.config"
-          git rev-parse HEAD > "$OUT/commit"
+          echo "$SOURCE_COMMIT" > "$OUT/commit"
 
       - name: Check the boot image with the installed loader
         run: |
           set -o pipefail
-          zcat "$HOME/out/initramfs.cpio.gz" | cpio -t --quiet | grep -qx lib/firmware/rtw88/rtw8723d_fw.bin
+          zcat "$HOME/out/initramfs.cpio.gz" | cpio -t --quiet | grep -x lib/firmware/rtw88/rtw8723d_fw.bin > /dev/null
           bash tools/test-loader-abi.sh "$HOME/out/recovery-wallview.img" "$HOME/out/px30-itead-nspanel-pro.dtb" "$HOME/out/cmdline"
           cd "$HOME/out"
           sha256sum recovery-wallview.img Image px30-itead-nspanel-pro.dtb initramfs.cpio.gz cmdline kernel.config commit > SHA256SUMS
