@@ -115,7 +115,7 @@ The panel requests DHCP with host name `wallview`. If the router does not resolv
 ```
 for i in $(seq 2 254); do ping -c1 -W300 -t1 192.168.1.$i >/dev/null & done; wait
 for ip in $(arp -an | grep -oE '192\.168\.1\.[0-9]+' | sort -u); do
-	nc -G1 -w2 "$ip" 22 </dev/null 2>/dev/null | grep -q dropbear_2022 && echo "$ip"
+	nc -G1 -w2 "$ip" 22 </dev/null 2>/dev/null | grep -q dropbear_ && echo "$ip"
 done
 ```
 

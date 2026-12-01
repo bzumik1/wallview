@@ -7,6 +7,9 @@ READELF=$(ls "$HOST_DIR"/bin/*-readelf | head -n 1)
 for library in libstdc++ libgfortran libgomp; do
 	rm -f "$TARGET"/lib/"$library".so* "$TARGET"/usr/lib/"$library".so*
 done
+rm -f "$TARGET/etc/dropbear" "$TARGET/etc/wpa_supplicant.conf" "$TARGET/etc/ld.so.cache" "$TARGET/etc/issue" "$TARGET/linuxrc"
+rm -rf "$TARGET/etc/network"
+mkdir -p "$TARGET/etc/dropbear"
 
 missing=""
 while read -r file; do

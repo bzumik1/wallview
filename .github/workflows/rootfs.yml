@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - "buildroot/**"
+      - "!buildroot/configs/wallview_initramfs_defconfig"
+      - "!buildroot/board/wallview/initramfs/**"
       - "agent/**"
       - "initramfs/wallview-boot"
       - ".github/workflows/rootfs.yml"

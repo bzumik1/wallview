@@ -8,7 +8,7 @@ CMDLINE=$(cat "${3:?$USAGE}")
 LOADER_COMMIT=402160a2c3bcef488cae00e50ee26ca9b9680865
 BOOT_AREA=$((64 * 1048576))
 WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
-BUSYBOX=$(command -v busybox)
+BUSYBOX=${BUSYBOX:-$(command -v busybox)}
 
 work=$(mktemp -d -p /var/tmp)
 loop=""
