@@ -27,9 +27,10 @@ The application cannot reach the ROM over I²C by itself and the `0xA0xx` boot l
 so a temporary read window was added to the vendor application and flashed:
 
 1. **Trampoline.** The flash I²C handler's fall-through branch at `0x0e6c` (`str r7,[r0,#0x38]; b 0x0e84`, reached
-   only after every register window has missed) became `bl 0x1980`; a 30-byte stub in the zero padding maps
-   register `0xC000 + page` (`page = 0..0x3FF`) to read base `page << 6`, index 0, so a read returns up to 64 bytes
-   at absolute address `page * 64`. Only `0x0e6c-0x0e6f`, `0x1980-0x199d` and the checksum word differ from the
+   only after every register window has missed) became `bl 0x1980`; a 32-byte stub in the zero padding
+   (`0x1980-0x199f`, pool word `0x00000e85` at `0x199c`; its last two bytes equal the padding, so 30 bytes differ)
+   maps register `0xC000 + page` (`page = 0..0x3FF`) to read base `page << 6`, index 0, so a read returns up to 64
+   bytes at absolute address `page * 64`. Only `0x0e6c-0x0e6f`, `0x1980-0x199d` and the checksum word differ from the
    vendor image (checksum `0xdf5511a8`) **[C]** (byte diff of `local/firmware/hynitron/trampoline-vendor.bin`).
    The window was **not write-protected**: the stub has no hook on the write path, so data bytes sent after a
    `0xC0xx` address would have been stored at `page * 64`; safety rested on the reader `tools/touchfw/cstrom.c`
@@ -72,7 +73,7 @@ The ROM never addresses the configuration table directly; all of its configurati
 | `0x00f8-0x017f` | interrupt handlers (section 6) and their literal pool | **[C]** |
 | `0x0180-0x15ff` | application code; `0x1454` signed divide (`__aeabi_idivmod`), `0x159a-0x15f3` more unreachable Keil library code (`_sys_exit` with `bkpt 0xab` at `0x15f0`) | **[C]** |
 | `0x1600-0x1603` | `70 47 00 00` (a lone `bx lr`, unreferenced) | **[C]** |
-| `0x1604-0x194f` | configuration: main table `0x1604` (`cfg[0x00..]`, pointer `0x20000ae8`), pointer tables at `cfg+0xc8/0x128/0x150/0x178/0x188` (pin and result registers), sub-tables `0x1804`, `0x1824`, `0x1836`, `0x1848`, `0x1924` (pointers stored by `init`), gesture mask word `0x17fc` | byte by byte in [touch-firmware-config.md](touch-firmware-config.md) **[C]** |
+| `0x1604-0x194f` | configuration: main table `0x1604` (`cfg[0x00..]`, pointer `0x20000ae8`), pointer tables at `cfg+0xc8/0x128/0x150/0x178/0x188` (pin and result registers), sub-tables `0x1804`, `0x1824`, `0x1836`, `0x1848`, `0x1924` (pointers stored by `app_init` `0x01ce`), gesture mask word `0x17fc` | byte by byte in [touch-firmware-config.md](touch-firmware-config.md) **[C]** |
 | `0x1950-0x196f` | Keil scatter-load region table (two 16-byte rows) | unused at run time (3.3) **[C]** |
 | `0x1970-0x1dd3` | zero, unreferenced | free for code; S uses `0x1980-0x19a3`, the ROM-read trampoline used `0x1980-0x199d` (they collide if combined) **[C]** |
 | `0x1dd4-0x1de3` | markers `5b 5a 35 35 a5 a5 ca ca 88 77 66 55 44 33 22 11` | no code reads them; host-readable through the `0xD220` window (`0xD234-0xD240`, a longer read continues) and, for the last four, `0xD1F0-0xD1F3` **[C]** |
@@ -122,7 +123,7 @@ to `0x0054`, `0x005c` or `0x00dc` **[C]**. Consequences:
 - `.bss` (`0x20000010-0x20000aef`) is **not zeroed by the application** **[C]**. Whether the boot loader clears RAM
   is G-BOOT-4 **[U]**; the vendor code works after `D102` soft resets, so either RAM is cleared or every variable
   that matters is initialised before use.
-- `.data` (`0x20000000-0x2000000f`) is initialised by hand in `init` `0x01ce` (`0x0206-0x021c`: bytes 1-5, half
+- `.data` (`0x20000000-0x2000000f`) is initialised by hand in `app_init` `0x01ce` (`0x0206-0x021c`: bytes 1-5, half
   word 6, word 12 to 0, half word 8 to 1000) **[C]**; byte `0x20000000` is not set there, it is zeroed by the frame
   loop at `0x0346` before its first use **[C]**.
 - The stack is the region below the initial SP: `0x20000070-0x2000036b` (764 bytes), referenced by nothing else
@@ -139,10 +140,10 @@ to `0x0054`, `0x005c` or `0x00dc` **[C]**. Consequences:
 
 ## 4. Reset, initialisation, main
 
-Reset → `0x0434` → `main 0x03ba` → `init 0x01ce`, then the mode dispatcher **[C]**. HardFault `0x0428` writes
+Reset → `reset_handler` `0x0434` → `main` `0x03ba` → `app_init` `0x01ce`, then the mode dispatcher **[C]**. HardFault `0x0428` writes
 `0x05fa0004` to AIRCR (`SYSRESETREQ`) and spins, so any fault restarts the chip from flash **[C]**.
 
-`init 0x01ce`, in order **[C]**:
+`app_init` `0x01ce`, in order **[C]**:
 
 1. `0x20000ae8` = `0x1604` (configuration pointer); `0x20000a8c..0x20000a9c` = `0x1836, 0x1848, 0x1924, 0x1804,
    0x1824`; `0x20000aec` = `0x20000010` (I²C window base).
@@ -166,25 +167,25 @@ Entry sets flag bit 0 of `0x20000ab0` (recalibration request) **[C]**. One itera
 
 | Step | Address | What |
 |---|---|---|
-| 1 | `0x02ee` | ROM `0x8e12` (`0xdfb8`): tick byte `0x20000aa0` = 0, watchdog counter `0x40000204` = 0, timer reload with period `0x20000a1e` |
+| 1 | `0x02ee` | `frame_start` `0x8e12` (`0xdfb8`): tick byte `0x20000aa0` = 0, watchdog counter `0x40000204` = 0, timer reload with period `0x20000a1e` |
 | 2 | `0x02f2` | frame counter `0x2000000c` += 1 (served at `0xD040`); if `0x2000006c` (set by `D10E`) then tick = 24 (watchdog no longer fed) |
-| 3 | `0x0306` | ROM `0xb6e6` (`0xdfb0`) pre-scan AFE set-up |
+| 3 | `0x0306` | `prescan_setup` `0xb6e6` (`0xdfb0`): per-frame AFE set-up and one conversion |
 | 4 | `0x030a` | if flag bit 0: `0x20000065` = `0x55` (next empty frame sends a release report) |
-| 5 | `0x0314` | ROM `0xb3d0` (`0xdfa8`): recalibration, only when flag bit 0; ends in `0x8e92`, which clears **all** flag bits |
-| 6 | `0x0318` | flash `0x025c` row-spread statistic → `0x20000001` |
-| 7 | `0x0326` | ROM `0xca68` (`0xdfa0`) secondary scan, only if `cfg[0x21]` != 0 (vendor 0) |
+| 5 | `0x0314` | `recal` `0xb3d0` (`0xdfa8`): calibration, only when flag bit 0; ends in `state_reset` `0x8e92`, which clears **all** flag bits |
+| 6 | `0x0318` | flash `row_spread_stat` `0x025c` → `0x20000001` |
+| 7 | `0x0326` | `secondary_scan` `0xca68` (`0xdfa0`), only if `cfg[0x21]` != 0 (vendor 0) |
 | 8 | `0x032a` | if `cfg[0x21] >> 4` != 0 and `0x20000a1e` != `cfg[0x6b]`: skip to step 18 (no scan) |
-| 9 | `0x0342` | ROM `0xcb88` (`0xdf98`) short baseline scan |
-| 10 | `0x0346` | `0x20000000` = 0, ROM `0xc2c8` (`0xdf90`) main scan (row callback `0x0e94` per line) |
-| 11 | `0x034e` | flash `0x04f2` (raised-map counter) |
-| 12 | `0x0352` | ROM `0xd0ba` (`0xdf88`) reference minus raw, row selection |
-| 13 | `0x0356` | flash `0x068a` noise statistics and per-line common-mode correction |
+| 9 | `0x0342` | `noise_listen` `0xcb88` (`0xdf98`): `cfg[0x10]` (8) conversions with the TX drive bits cleared, per-column min/max for `noise_classify` `0xb9d0` (algorithms 3) |
+| 10 | `0x0346` | `0x20000000` = 0, `main_scan` `0xc2c8` (`0xdf90`): pass 0 runs `noise_classify` `0xb9d0`, the row callback `cb_row` `0x0e94` runs per converted row |
+| 11 | `0x034e` | flash `raised_map_counter` `0x04f2` |
+| 12 | `0x0352` | `ref_minus_raw` `0xd0ba` (`0xdf88`): difference `ref - raw`, forced rows, row common mode, threshold adaptation |
+| 13 | `0x0356` | flash `noise_stat_cm` `0x068a`: noise statistics and per-row common-mode correction |
 | 14 | `0x035a` | `0x20000a49` = 1; INT: mode 0 → INT high (released); mode 2 → INT low |
-| 15 | `0x038c` | flash `0x09fc` proximity state (inactive unless the host wrote `0xD04B`) |
-| 16 | `0x0390-0x039e` | ROM `0xcee8` baseline drift, `0x9116` touch keys, `0xb022(0x068b)` detection, `0xd49e` next period |
-| 17 | `0x03a2-0x03a6` | flash tracker `0x12e0` (skipped in mode 5), flash gesture post-pass `0x096c` (does nothing while `0x20000a71` = 0, see 9.2) |
-| 18 | `0x03aa` | flash publish `0x0568` |
-| 19 | `0x03ae` | flash `0x0470`: wait for the tick, sleep handling, second counter |
+| 15 | `0x038c` | flash `proximity` `0x09fc` (inactive unless the host wrote `0xD04B`) |
+| 16 | `0x0390-0x039e` | `baseline_drift` `0xcee8`, `key_handler` `0x9116`, `detect` `0xb022(0x068b)`, `frame_period` `0xd49e` |
+| 17 | `0x03a2-0x03a6` | flash `tracker` `0x12e0` (skipped in mode 5), flash `gesture_post` `0x096c` (does nothing while `0x20000a71` = 0, see 9.2) |
+| 18 | `0x03aa` | flash `publish` `0x0568` |
+| 19 | `0x03ae` | flash `frame_wait` `0x0470`: wait for the tick, sleep handling, second counter |
 
 `0xb022` passes `0x068b` on to `0xae7c` as a hook, but `0xae7c` calls it (`blx` at `0xaf1a`) only in its second
 mode: with its first argument 0 it branches past the map rebuild and the hook (`0xaec8: ldr r0,[sp,#0x4c]; cmp r0,#0;
@@ -192,7 +193,9 @@ beq 0xaf44`). `0xb022` calls `0xae7c(0, hook)` every frame (`0xb05c`) and `0xae7
 10` (`0xb062-0xb06e`); `0x20000a5d` is written only by `0x8e92` (0) and `0xa23e`, which `0xb022` calls only when
 `cfg[0x22]` != 0 (`0xb072-0xb07c`, vendor 0). So in the vendor configuration `0x068a` runs once per frame, from
 `0x0356` **[C]** (found by the touch-panel expert; round 1 of this document said two or three times, which was
-wrong). Detail in [algorithms](touch-firmware-algorithms.md).
+wrong). Consequences: the palm hold-off `0x20000002` counts down once per frame (about 60 frames), and the
+correction of `0x068a` is applied once, before detection. Detail in [algorithms](touch-firmware-algorithms.md) 7.3,
+7.4 and 10 (G-SIG-9).
 
 ### 5.1 End of frame (`0x0470`)
 
@@ -211,7 +214,9 @@ wrong). Detail in [algorithms](touch-firmware-algorithms.md).
    event), and the gesture state `0x20000a71` == 0.
 3. No report wanted: if `0x20000065 == 0x55`, or `0x20000064 == 0x55` and `0x20000a1d == 6`, write a release
    report (`D000` = 0, `D005` = 0, `D006` = `0xAB`), clear both markers and pull INT low in mode 0 (high in other
-   modes). Otherwise nothing.
+   modes). Otherwise nothing. `0x20000a1d` (`quiet_frames`) counts frames without a detected touch, so with the
+   track hold of `cfg[0x2d]` - 1 frames the count-0 release follows two frames after the frame that reports the
+   point with event 0 (algorithms 12.5, 16) **[C]** arithmetic.
 4. Report wanted: `0x20000064` = `0x55`. While the palm hold-off `0x20000002` != 0 (mode 0) only its values 59
    and 1 produce an empty report (`D000 = 0xAB`, `D001-D005 = 0`, `D006 = 0xAB`) with an INT low pulse of
    `0xd516(100)`. Otherwise wait for the host's acknowledge (`D000 == 0xAB`) for at most 37500 passes
@@ -237,20 +242,36 @@ ICER `0xE000E180` **[C]**. No SysTick, SVCall or PendSV handler exists **[C]**.
 
 ## 7. Timers, watchdog, power
 
-**Timer `0x40000200` (tick).** `0xb4b4(n)` (veneer `0xdfd8`): `+0` = (`+0 & 0x20`) + `0x88`; `+0x0a` = `0x8000 |
-(n << 5)`; read `+2`; `+0 &= ~8`; `+4` = 0 **[C]**. So the period is `n << 5` timer counts **[C]**; measured idle
+**Timer `0x40000200` (tick).** `timer_load` `0xb4b4(n)` (veneer `0xdfd8`): `0x40000200` = (`0x40000200 & 0x20`) +
+`0x88`; `0x4000020a` = `0x8000 | (n << 5)`; read `0x40000202`; `0x40000200 &= ~8`; `0x40000204` = 0 **[C]**. So
+the period is `n << 5` timer counts **[C]**; measured idle
 and post-lift frame periods (12.07 ms at n = 12, 9.09 ms at n = 9, ratio 0.7556) give about 0.993 ms per unit plus
-about 0.15 ms fixed per frame, i.e. a timer clock near 32 kHz **[I]** (G-TIME-2). The per-frame `0x8e12` restarts
-the period from the frame's start, so a frame lasts at least one period; INT rising-to-rising intervals shorter than
-the period (6.8-7.7 ms) are explained by scan-length differences between consecutive frames, not by shorter frames
-(G-TIME-1) **[I]**. The period byte `0x20000a1e` is `cfg[0x6b]` (9) while touched and `cfg[0x6a]` (12) after
-`cfg[0x8c]` (200) quiet frames (`0xd49e`), set to `cfg[0x6b]` by `0x8e92`; `init` and the recalibration `0xb3d0`
-use 60 units until the next frame start **[C]**.
+about 0.15 ms fixed per frame, i.e. a timer clock near 32 kHz **[I]** (G-TIME-2). `frame_start` `0x8e12` rewrites
+the reload at every frame start and clears the tick byte **[C]**; that this restarts the period from the frame's
+start, so that a frame lasts at least one period, is what the measurements require **[I]** (G-TIME-1). INT
+rising-to-rising intervals shorter than the period (6.8-7.7 ms) are explained by scan-length differences between
+consecutive frames, not by shorter frames (G-TIME-1) **[I]**.
+
+The period byte `0x20000a1e` **[C]** (`frame_period` `0xd49e`, algorithms 17): `state_reset` `0x8e92` sets
+`cfg[0x6b]` (9); a frame with a detected touch (flag bit 2) or a key event (bit 7 of `0x20000a60`) sets
+`quiet_frames` `0x20000a1d` = 0 and, if the period was the idle `cfg[0x6a]` (12), switches it to `cfg[0x6b]`; any
+other frame increments `quiet_frames`, and when it reaches `cfg[0x8c]` (200) while the period is `cfg[0x6b]`, the
+period returns to `cfg[0x6a]` and `quiet_frames` restarts at 0 (`0xd4e6-0xd508`; the same switch happens earlier
+when `period_hold` `0x20000a31` is 1, a handshake with `0xd0ba`, algorithms 17). So the 9-unit period
+(110 frames/s) holds for 200 frames after the last touch, about 1.8 s. `quiet_frames` is also reset
+to 0 by `noise_stat_cm` `0x068a` when a difference node exceeds 60 (`0x0822-0x082a`) and set to `cfg[0x8c]` - 1 by
+`detect_core` `0xae7c` when the centroid rejects a large object (`0xafea-0xaff2`); both move the end of the
+110 frames/s phase. `app_init` and `recal` `0xb3d0` use 60 units until the next frame start.
+
+Two frames do not wait for the tick at all **[C]**: the first touched frame after idle (`0xd49e` sets the tick byte
+to 1 when it switches the period, `0xd4de-0xd4e2`) and the first frame after `app_init` or a calibration
+(`0x8e92` sets the tick byte to 1, `0x8f0e`); `frame_wait` `0x0470` then finds the tick already non-zero.
 
 **Watchdog.** IRQ1 writes 0 to `0x40000204` only while the tick count is below 24; a frame that does not finish
 within 24 periods (216 ms touched, 288 ms idle, about 1.4 s during recalibration) stops the feed, and the chip
-resets **[C]** for the code, **[C]** measured for the reset (watchdog resets with `cfg[0xb4]` = 320, issue #7),
-**[I]** that `0x40000204` is the watchdog counter and **[U]** its own timeout (G-TIME-4). Bit 5 of `0x40000200`,
+resets **[C]** for the code; **[C]** measured: counter restarts with `cfg[0xb4]` = 320 (issue #7: 6 restarts in
+about 28 s with a finger in the second review, a step back by 23 in review 3); **[I]** that the watchdog caused
+them and that `0x40000204` is the watchdog counter; **[U]** its own timeout (G-TIME-4). Bit 5 of `0x40000200`,
 kept by `0xb4b4`, is set by `0x8f8e` and `D109` and cleared on entry to modes 1-6 (`0x8afe`): it is most likely the
 watchdog reset enable, off while the host paces a dump **[I]**. Other places that feed: `0x068a` before its long
 delay, `0x8452`, `0xb1ac`, `0xb2bc` **[C]**.
@@ -329,28 +350,18 @@ The ROM has its own, unused slave engine `0x8c44` (veneer `0xdf18`): windows `0x
 
 ### 8.3 Register map (application mode)
 
-| Register | Access | Content |
-|---|---|---|
-| `0xD000-0xD03F` | R/W | touch report (8.4); the host acknowledges by writing `0xAB` to `0xD000` |
-| `0xD040-0xD043` | R | frame counter `0x2000000c`, big endian, snapshot taken when the address `0xD040` is written **[C]** |
-| `0xD044-0xD045` | R | `0xA5 + b0 + b1 + b2 + b3`, 16 bit big endian **[C]** |
-| `0xD046` | R | 2 after init, no other writer **[C]**; meaning G-I2C-7 **[U]** |
-| `0xD047-0xD04A` | R | second frame counter `0x20000068`, little endian, updated at every frame end **[C]** |
-| `0xD04B` | R/W | proximity: 0 = off (init); host writes non-zero to enable; firmware writes `0x80`/`0x81` (`0x09fc`) **[C]** |
-| `0xD04C` | R | `0xA8` (chip type, also in `0xD204`) **[C]** |
-| `0xD04D-0xD050` | R/W | unused **[C]** |
-| `0xD100-0xD120` | W | commands (section 9) |
-| `0xD1F0-0xD213` | R | flash `0x1de0 + (reg - 0xD1F0)`: markers `0xD1F0-0xD1F3`, trailer `0xD1F4-0xD20F`, beyond the image `0xD210-0xD213` |
-| `0xD220-0xD240` | R | flash `0x1dc0 + (reg - 0xD220)`: zero `0xD220-0xD233`, markers `0xD234-0xD240` |
-| other | R | `0xA5` |
-
-`0xD049` (2 bytes), which the vendor driver logs as "customer id", is bits 16-31 of the second frame counter
-**[C]**.
+The register map is kept in one place, the [reference](touch-firmware-reference.md#ic-register-map-application-mode):
+the report `0xD000-0xD03F` (8.4), the frame counter block `0xD040-0xD045`, the status bytes `0xD046-0xD04C`
+(second frame counter `0xD047-0xD04A`, whose bytes `0xD049-0xD04A` the vendor driver logs as "customer id",
+proximity `0xD04B`, chip type `0xD04C`), the commands `0xD100-0xD120` (section 9) and the flash windows
+`0xD1F0-0xD213` and `0xD220-0xD240` **[C]**.
 
 ### 8.4 Touch report
 
-Built by ROM `0x894c` at `[0x20000aec]` (= `0xD000`) from the touch slots `0x20000930 + 0x24 * i`,
-`i < cfg[0xb]` (6), taking the slots whose byte `+0x10` is 1 **[C]**:
+Built by `report_build` `0x894c` (`point_encode` `0x88ce` per point) at `[0x20000aec]` (= `0xD000`) from the
+touch slots `0x20000930 + 0x24 * i`, `i < cfg[0xb]` (6), taking the slots whose byte `+0x10` is 1 **[C]**. The report
+code's base `0x20000930` is the tracker's slot base `0x2000093e` minus 14, so its offsets are 14 larger; the record
+layout is owned by [algorithms 12.1](touch-firmware-algorithms.md#121-slot-record-0x2000093e--36--i-i--cfg0x0b--6-c).
 
 | Bytes | Content |
 |---|---|
@@ -361,8 +372,11 @@ Built by ROM `0x894c` at `[0x20000aec]` (= `0xD000`) from the touch slots `0x200
 | after the points | key event: 3 bytes `0x20000a60`, `0x20000a62`, `0xAB` (with no points: a 7-byte block, `0x80` at +5, `0xAB` at +6); else, n > 1: one `0xAB` |
 | last 4 bytes | low bytes of `0x20000a2e`, `0x20000a2c`, then `0x20000a5d`, `0x20000a1a` (detect threshold) (`0x8690`); with `cfg[0x22]` = 0 (vendor) the first three are always 0 (`0xd3e6`, `0xd48c-0xd490`; `0x20000a5d` written only by the off path `0xa23e`), so only the threshold carries information |
 
-The release report (no points) and the palm empty report are written by the flash code (5.2) **[C]**. Event codes:
-G-TRK-4.
+The release report (no points) and the palm empty report are written by the flash code (5.2) **[C]**. The event
+code is bits 0-1 of the slot's flags byte (`+0x0f` here, `+1` in the tracker's view): 3 while the track lives,
+giving `0x06` ("pressed") in byte 0, and 0 in the one frame in which the track dies, which is still listed once
+("released"); the next frame the point is gone and the count-0 release report follows (5.2) **[C]** (algorithms 12.5,
+16; G-TRK-4).
 
 ### 8.5 INT pin
 
@@ -377,8 +391,9 @@ publish drives INT high; mode 3 leaves it unchanged (`0x887a` returns before any
 
 ### 9.1 Command table
 
-Dispatcher ROM `0x8a28`, a 34-entry byte switch through the Keil-style helper `0xd53c` (table at `0x8a46`,
-count `0x21`) **[C]**. "Stop WD" = `0x40000200 &= ~0x20` and the `0x40000000` sequence (7).
+Dispatcher `d1xx_dispatch` `0x8a28`, a byte switch through the Keil-style helper `switch8` `0xd53c` with 33 cases
+plus default (table at `0x8a46`, count `0x21`; indexes >= `0x21` take entry `0x21`) **[C]**. "Stop WD" =
+`0x40000200 &= ~0x20` and the `0x40000000` sequence (7).
 
 | Cmd | Effect | Mode byte |
 |---|---|---|
@@ -386,7 +401,7 @@ count `0x21`) **[C]**. "Stop WD" = `0x40000200 &= ~0x20` and the `0x40000000` se
 | `D102` | `SYSRESETREQ` from inside the I²C interrupt (the host's transfer may not complete) | — |
 | `D104` | flag bit 5; nothing reads it (G-I2C-7) | — |
 | `D105` | flag bit 3: deep sleep at the next frame end | — |
-| `D106` | flag bit 4: ends the wait after deep sleep; no other effect | — |
+| `D106` | flag bit 4: ends the wait after deep sleep; no other effect. The measured creep of the idle period after a `D106` sent while awake (11.99 → 14.3 ms over 50 s, `tools/perf/captures/touch-2026-11-28/d106-*.txt` on PR #24) is not explained by the code (G-SIG-6) | — |
 | `D108` | mode 2 (inverted INT), stop WD | 2 |
 | `D109` | normal mode, `0x40000200 \|= 0x20` (WD on) | 0 |
 | `D10A` | mode 1 dump, stop WD | 1 |
@@ -422,12 +437,14 @@ Whether `D104` (flag bit 5, never read) was meant to switch it on is not visible
 
 Polled dump protocol (modes 1, 4, 5; `0x86aa`) **[C]**: the firmware sets flag bit 6 (IRQ4 only signals), raises INT,
 then waits (up to 100000 polls per event, `0x85cc`) for the host to write the two bytes `0x80 0x01`, and answers
-the next read with one continuous stream (`0x8534`): mode 4: 104 bytes `0x200007d0` (compensation map), 11 bytes
-AFE snapshot (`0x863e`), 8 bytes `0x20000904`, 13 bytes `0x20000884` (per-line values), 8 bytes `0x2000037a`, 8
-bytes `0x20000370`; mode 1: 104 bytes `0x2000044c`, 104 zero bytes, 4 diagnostic bytes (`0x8690`), 42 bytes
-`0x200008be`, 8 + 8 bytes as in mode 4; mode 5: the int16 map `0x20000668` as 104 low bytes then 104 high bytes,
-4 diagnostic bytes, 42 bytes `0x20000896`, 8 + 8 bytes. Then INT low, flag bit 6 cleared. A missing host request
-skips the dump (timeout) **[C]**. Meaning of the arrays: G-SIG-4.
+the next read with one continuous stream (`0x8534`): mode 4: 104 bytes `comp_map` `0x200007d0` (compensation codes
+and blob flags), 11 bytes AFE snapshot (`0x863e`), 8 bytes `0x20000904`, 13 bytes `line_cal` `0x20000884` (per-row
+`0x4000108c` values), 8 bytes `listen_noise` `0x2000037a`, 8 bytes `listen_mean` `0x20000370`; mode 1: 104 bytes
+`map_hist1` `0x2000044c` (last raw sample of each node), 104 zero bytes, 4 diagnostic bytes (`0x8690`), 42 bytes
+`0x200008be`, 8 + 8 bytes as in mode 4; mode 5: the difference map `raw_diff` `0x20000668` (s16) as 104 low bytes
+then 104 high bytes, 4 diagnostic bytes, 42 bytes `0x20000896`, 8 + 8 bytes. Then INT low, flag bit 6 cleared. A
+missing host request skips the dump (timeout) **[C]**. Array meanings: [reference RAM map](touch-firmware-reference.md#ram-map)
+(G-SIG-4); the reference itself (`ref_map` `0x20000398`) is not dumped in modes 1, 4, 5.
 
 ### 9.3 Mode 6 stream (`0x8452`)
 
@@ -482,11 +499,16 @@ AA` is accepted (G-BOOT-3), whether a bad checksum stops the application from st
 
 ## 11. Signal pipeline (structure only)
 
-Per frame: short baseline scan `0xcb88` → main scan `0xc2c8` (IRQ3-chained line conversions, row callback
-`0x0e94` per line, `cfg[0x99]` passes) → `0xd0ba` reference minus raw in `0x20000668` → `0x068a` noise statistics
-and per-line correction → `0xcee8` drift → `0xb022` detection (`0xae7c` → `0xad54` local maxima → `0xa344`
-centroid and pixels; the `0x068b` hook is reached only in the second detection mode, off with `cfg[0x22]` = 0) → `0xd49e` period → flash tracker `0x12e0` (ROM `0x9cb4` cost,
-`0x9ad0` assignment, `0x98ac` update, `0x95a4` smoothing) → `0x894c` report. The algorithms, constants and
+Per frame: `noise_listen` `0xcb88` (`cfg[0x10]` conversions with the TX drive off, per-column min/max) →
+`main_scan` `0xc2c8` (pass loop `scan_passes` `0xc0fc`: pass 0 runs `noise_classify` `0xb9d0`, which sets the noise
+level, the pass count of the next frame and the detection threshold base; IRQ3-chained row conversions; row
+callback `cb_row` `0x0e94` per row; `cfg[0x99]` or `cfg[0x99] >> 1` passes) → `ref_minus_raw` `0xd0ba` (difference
+`ref - raw` in `0x20000668`) → `noise_stat_cm` `0x068a` (noise statistics and per-row correction) →
+`baseline_drift` `0xcee8` → `detect` `0xb022` (`detect_core` `0xae7c` → `local_max` `0xad54` → `centroid`
+`0xa344`, then `drop_weak_cands` `0xa14c` and `ref2_update` `0x9fb0`; the `0x068b` hook is reached only in the
+second detection pass, off with `cfg[0x22]` = 0) → `frame_period` `0xd49e` → flash `tracker` `0x12e0` (ROM
+`trk_cost` `0x9cb4`, `trk_assign` `0x9ad0`, `trk_update` `0x98ac`, flash `trk_rule` `0x1222`, post-pass
+`trk_smooth_post` flash `0x1086` with `smooth` `0x95a4`) → `report_build` `0x894c`. The algorithms, constants and
 measured effects are in [touch-firmware-algorithms.md](touch-firmware-algorithms.md), the configuration bytes in
 [touch-firmware-config.md](touch-firmware-config.md), the AFE registers in the
 [reference](touch-firmware-reference.md#mmio-register-map).
@@ -505,7 +527,7 @@ with `pop {..., pc}` and preserves r4-r7 **[C]**. RAM addresses are the ROM's ow
 | `0x20000ab4` | `int div(int a, int b)`, signed quotient | called (`blx`) by `0x929e`, `0x95a4`, `0x9cb4`, `0xa14c`, `0xa2f6`, `0xa344`, `0xb9d0`, `0xbd70`, `0xc438`, `0xd0ba` **[C]** |
 | `0x20000ab8` | `int mod(int a, int b)`, signed remainder | `0x9fb0`, `0xa344`, `0xcee8` **[C]** |
 | `0x20000abc` | edge correction `int edge(?, r1, r2 = int16 *, r3 = int16 *, [sp] , [sp+4])`, returns 0..256 | `0xa344` (`blx r5` at `0xab3e`); vendor `0x0aa8` reads `cfg[0x5b..0x5e]` **[C]** signature from the vendor callback, **[I]** semantics |
-| `0x20000ac0` | row callback `void row(int16 *samples, int line, uint64_t *next_mask, ?)`; 0 → ROM default `0xbd70` | `0xc20e`, `blx r3` at `0xc27c` **[C]** |
+| `0x20000ac0` | row callback `void row(int16 *samples, int line, uint64_t *next_mask)`, three arguments (r3 holds the callback's own address); 0 → ROM default `0xbd70`; contract in 14.4 | `0xc20e`, `0xc274-0xc27c` (`blx r3`) **[C]** |
 | `0x20000ac4` | AFE loader `void afe(void)`; 0 → ROM `0xb4d8` (which writes 514 or 546, hex 202 or 222, to `0x40001082` where the flash loader writes hex 102 or 122) | `0x8490`, `0xb3e4` **[C]** |
 | IRQ1 | increment `0x20000aa0`; feed `0x40000204` while it is below 24; ack `0x40000202` | `0x00fa` **[C]** |
 | IRQ3 | `0x40001084 \|= 0x80`, then `0xcfe4` | `0x0136` **[C]** |
@@ -517,32 +539,32 @@ with `pop {..., pc}` and preserves r4-r7 **[C]**. RAM addresses are the ROM's ow
 
 | Function (veneer) | Args → return | Reads / writes (RAM) | Peripherals | Callbacks | Notes |
 |---|---|---|---|---|---|
-| `0x8e2c` (`0xdfe8`) | — | writes slots `0x20000930+`, `0x20000a60`, `0x20000a66`, `0x20000a71`, mode `0x20000ab2` = 0 | — | — | init **[C]** |
-| `0x8e92` (`0xdfe0`) | — | clears flags `0x20000ab0` (all bits), `0x20000ab1` bits 0-2; resets `0x20000a1a` = `cfg[0]`, `0x20000a1b` = 1, `0x20000a1e` = `cfg[0x6b]`, tick = 1, others 0 | — | — | init; end of every recalibration **[C]** |
-| `0xb4b4` (`0xdfd8`) | r0 = period units | — | timer `+0`, `+2`, `+4`, `+0x0a` | — | **[C]** |
-| `0x8d80` (`0xdfd0`) | — | — | `0x40000024/28`, GPIO `+1..+5`, I²C `+0`, `+2`, `+0x0c`, `+0x48` | — | I²C slave set-up **[C]** |
-| `0x8f8e` (`0xdfc8`) | — | — | `0x40000020/24`, `0x40000200`, `0x4000103a`, `0x40001090` | — | **[C]** writes |
-| `0x8fbc` (`0xdfc0`) | — | — | NVIC | — | enables interrupts **[C]** |
-| `0x8e12` (`0xdfb8`) | — | tick = 0 | timer, watchdog | — | frame start **[C]** |
-| `0xb6e6` (`0xdfb0`) | — | — | AFE `0x4000103c`, `0x4000103d`, `0x4000106c`, `0x40001080`, `0x40001084`, `0x40001088`, RX pins | — | **[C]** |
-| `0xb3d0` (`0xdfa8`) | — (acts only if flag bit 0) | via `0x8e92` as above; `0x20000a21`, `0x20000aca`; per-node/line offsets | timer (60 units), AFE | `+0x14` | **[C]** |
-| `0xca68` (`0xdfa0`) | — | `0x20000896-0x20000904`, `0x20000a1d/1e/31/4c/50/67`, tick | AFE | `+0x04` | vendor: not called (`cfg[0x21]` = 0) **[C]** |
-| `0xcb88` (`0xdf98`) | — | `0x20000a24`, `0x20000ab1` | AFE incl. `0x40001094` | — | **[C]** |
-| `0xc2c8` (`0xdf90`) | — | raw `0x20000668`, masks `0x20000a38-0x20000a44`, `0x20000aa8`, `0x20000aca`, `0x20000a1b` | AFE, pins | `+0x10` (row), `+0x04` | needs IRQ3 enabled **[C]** |
-| `0xd0ba` (`0xdf88`) | — | `0x20000668` in place, `0x20000a16/18/1a/2c/2e/30/31/40/44/54/58`, parity bit `0x20000ab1` | — | `+0x04` | **[C]** |
-| `0xcee8` (`0xdf80`) | — | `0x20000a16/18` and the reference | — | `+0x08` | **[C]** |
-| `0x9116` (`0xdf68`) | — | `0x20000a60-0x20000a66` | — | — | returns at once when `cfg[7]` = 0 **[C]** |
-| `0xb022` (`0xdf60`) | r0 = hook `void (*)(void)` or 0, called only in the second detection mode (`0x20000a5d >= 10`) | flag bits 1/2, `0x20000a1d/1f/20/22/5d/60`, slots | — | `+0x04`, `+0x08`, `+0x0c`, hook | stack 496 bytes **[C]** |
-| `0xd49e` (`0xdf58`) | — | `0x20000a1d/1e/31`, tick | — | — | **[C]** |
-| `0x9378` (`0xdf48`) | — → `0xff`, `0xfe`, 0 or a gesture code | `0x20000a71-0x20000a8a` | — | `+0x04` | `0x096c`: `0xff` → idle period and slot ids reset; a code whose bit is set in the mask word `cfg+0x1f8` → `0x20000a71` = 0 (report) **[C]**; gesture names **[U]** |
-| `0x894c` (`0xdf40`) | — | writes the report at `[0x20000aec]` | — | — | **[C]** |
-| `0x887a` (`0xdf38`) | — → 1 = suppress report | `0x20000a68`, mode (4 → 3) | polled I²C, INT | — | blocks up to the poll timeouts **[C]** |
-| `0x8452` (`0xdf28`) | — (returns when mode != 6) | see 9.3 | AFE, timer, I²C, INT | `+0x14` | **[C]** |
-| `0xcfe4` (`0xdf20`) | — (IRQ3 only) | `0x20000a1c`, `0x20000aa8/ac`, `0x20000ab1` bit 0 | AFE | — | **[C]** |
-| `0x8a28` (direct) | r0 = low byte of `0xD1xx` | flags, mode, `0x20000a70` | timer, `0x40000000`, AIRCR | — | **[C]** |
-| `0x8f4a` (direct; also `0xdf30`) | r0 = GPIO bit | — | GPIO `+6..+9`, SCR, NVIC | — | **[C]** |
-| `0x95a4`, `0x98ac`, `0x9ad0`, `0x9cb4` (direct) | tracker pieces (signatures in the [algorithms](touch-firmware-algorithms.md)) | slots `0x2000093e+` and stack | — | `+0x04` | **[C]** |
-| `0xd516` (direct; also `0xdf78`) | r0 = units | — | — | — | busy loop, interrupts stay enabled **[C]** |
+| `slots_init` `0x8e2c` (`0xdfe8`) | — | writes the slot records `0x20000930+`, `0x20000a60`, `0x20000a66`, `0x20000a71`, mode `0x20000ab2` = 0 | — | — | init **[C]** |
+| `state_reset` `0x8e92` (`0xdfe0`) | — | clears flags `0x20000ab0` (all bits), `0x20000ab1` bits 0-2; sets `0x20000a1a` = `cfg[0]`, `0x20000a1b` = 1, `0x20000a1d` = 0, `0x20000a1e` = `cfg[0x6b]`, tick `0x20000aa0` = 1 (`0x8f0e`), `0x20000ac8`, `0x20000a4a` and others 0 | — | — | init; end of every calibration **[C]** |
+| `timer_load` `0xb4b4` (`0xdfd8`) | r0 = period units | — | `0x40000200`, `0x40000202` (read), `0x40000204`, `0x4000020a` | — | **[C]** |
+| `i2c_init` `0x8d80` (`0xdfd0`) | — | — | `0x40000024`, `0x40000028`, GPIO `0x40001001-0x40001005`, I²C `0x40002000`, `0x40002002`, `0x4000200c`, `0x40002048` | — | I²C slave set-up (8.1) **[C]** |
+| `clock_afe_init` `0x8f8e` (`0xdfc8`) | — | — | `0x40000020`, `0x40000024`, `0x40000200`, `0x4000103a`, `0x40001090` | — | **[C]** writes |
+| `nvic_init` `0x8fbc` (`0xdfc0`) | — | — | NVIC `0xE000E100`, `0xE000E400-0xE000E41F` | — | enables interrupts **[C]** |
+| `frame_start` `0x8e12` (`0xdfb8`) | — | tick = 0 | `0x40000200`, `0x40000204`, `0x4000020a` (through `0xb4b4`) | — | frame start **[C]** |
+| `prescan_setup` `0xb6e6` (`0xdfb0`) | — | — | `0x4000103c`, `0x4000103d`, `0x4000106c`, `0x40001080` (= 5, one conversion), `0x40001084` (= 8); RX channel registers `0x40001040-0x40001064` = `0xf00` through `rx_comp_load` `0xb660(1, 0)`; RX pin modes through `0xb524(2)`. Not `0x40001088` (only `0xb660(2, row)` writes it) | — | **[C]** |
+| `recal` `0xb3d0` (`0xdfa8`) | — (acts only if flag bit 0) | writes `line_cal` `0x20000884` (`cal_line_gain` `0xb2bc`, `cal_nodes` `0xb1ac`), `comp_map` `0x200007d0` (`cal_node_sar` `0xb0a0`), `0x20000a21`, `0x20000aca`, then `0x8e92` as above | `0x40000200-0x4000020a` (60 units), `0x40000204` (feed), AFE incl. `0x4000103c`, `0x4000108c`, pins | `+0x14` | algorithms 9 **[C]** |
+| `secondary_scan` `0xca68` (`0xdfa0`) | — | `0x20000896-0x20000904`, `0x20000a1d/1e/31/4c/50/67`, tick | AFE | `+0x04` | vendor: not called (`cfg[0x21]` = 0) **[C]** |
+| `noise_listen` `0xcb88` (`0xdf98`) | — | writes `listen_min` `0x20000688`, `listen_max` `0x20000698`, `listen_sample` `0x200006a8` (in the `0x20000668` slots of rows 2-4), `listen_gain` `0x20000a24` (frame 1), `0x20000ab1` bit 0; reads `0x20000884[0]`, `0x20000a1b` | `0x4000103c` (`&= ~6` during the listen, `0xcc0e-0xcc14`), `0x4000106e`, `0x40001080` (`\|= 0x103`), `0x40001084`, `0x40001086` (`0x11`, restored), `0x40001088` and the RX channel registers `0x40001040-0x40001064` (row 0 set-up through `0xb660(2, 0)`, `0xcbdc`), `0x4000108c`, `0x40001094` (`\|= 2`, restored) | — | algorithms 3 **[C]** |
+| `main_scan` `0xc2c8` (`0xdf90`) | — | writes raw rows into `0x20000668` (through IRQ3), `0x20000a38-0x20000a44`, `0x20000aa8`, `0x20000aca`, `0x20000a1b` (cap 200), `0x20000a1c`, `0x20000a21`; through `noise_classify` `0xb9d0`: `0x20000370-0x2000038f`, `0x20000a1a`, `0x20000a48`, `0x20000a49`, `0x20000a4a`, `0x20000ac8-0x20000adf` (and the counts after it); reads `0x200007d0`, `0x20000884`, `0x20000a40`, the listen min/max | `0x4000103c`, `0x4000103d`, `0x4000106c`, `0x40001080` (`\|= 0x102`), `0x40001084`, `0x40001086`, `0x40001088`, `0x4000108c`, pin registers `0x40001010-0x4000102b`, RX channel registers `0x40001040-0x40001067` | `+0x10` (row), `+0x04` | needs IRQ3 enabled; row callback called once per converted row and pass with r0 = `0x20000668 + 16 * row` (raw u16 values <= 255, modified in place), r1 = row, r2 = pointer to the u64 mark mask (only the marks of pass 0 are used, `0xc2a0`), no fourth argument (`0xc274-0xc27c`); algorithms 2.3, 4, 5 **[C]** |
+| `ref_minus_raw` `0xd0ba` (`0xdf88`) | — | `0x20000668` in place (difference `ref - raw`; rows not converted this frame zeroed, `0xd392-0xd3aa`); while `0x20000a1b` <= 5 also writes `ref_map` `0x20000398` and `ref2` `0x20000500` from the raw rows and zeroes `0x20000a16/18` (`0xd1c4-0xd1f2`); `0x20000a1a/2c/2e/30/31/40/44/54/58`, parity bit 2 of `0x20000ab1`; reads `0x20000a38/3c` | — | `+0x04` | algorithms 6 **[C]** |
+| `baseline_drift` `0xcee8` (`0xdf80`) | — | `ref_map` `0x20000398` (drift), `0x20000a16/18`; reads `0x20000668`, `0x20000a1d` | — | `+0x08` | algorithms 8 **[C]** |
+| `key_handler` `0x9116` (`0xdf68`) | — | `0x20000a60-0x20000a66` | — | — | returns at once when `cfg[7]` = 0 **[C]** |
+| `detect` `0xb022` (`0xdf60`) | r0 = hook `void (*)(void)` or 0; `0xae7c` calls it only in the second detection pass (`0x20000a5d >= 10`, needs `cfg[0x22]` != 0, never in the vendor configuration) | writes the candidates `0x2000091a + 6i` and `0x2000090e + 2i`, `0x20000a1f`, flag bits 1/2 of `0x20000ab0`, the blob flag bits 6-7 of `0x200007d0`, `0x20000a1d` (large object), `0x20000a20/22/5d/60`; `ref2_update` `0x9fb0` copies `0x2000044c` into `0x20000500` every 30th quiet frame; reads `0x20000668`, `0x20000a1a`, `0x20000ad0`. It writes no slot (slots are written by `0x98ac` and the flash tracker) | — | `+0x04`, `+0x08`, `+0x0c`, hook | stack 496 bytes; algorithms 10, 11 **[C]** |
+| `frame_period` `0xd49e` (`0xdf58`) | — | `0x20000a1d/1e/31`, tick (= 1 on the idle → touched switch) | — | — | section 7 **[C]** |
+| `gesture` `0x9378` (`0xdf48`) | — → `0xff`, `0xfe`, 0 or a gesture code | `0x20000a71-0x20000a8a` | — | `+0x04` | `0x096c`: `0xff` → idle period and slot ids reset; a code whose bit is set in the mask word `cfg+0x1f8` → `0x20000a71` = 0 (report) **[C]**; gesture names **[U]** |
+| `report_build` `0x894c` (`0xdf40`) | — | writes the report at `[0x20000aec]` | — | — | **[C]** |
+| `publish_hook` `0x887a` (`0xdf38`) | — → 1 = suppress report | `0x20000a68`, mode (4 → 3) | polled I²C, INT | — | blocks up to the poll timeouts **[C]** |
+| `mode6_stream` `0x8452` (`0xdf28`) | — (returns when mode != 6) | see 9.3 | AFE, timer, I²C, INT | `+0x14` | **[C]** |
+| `irq3_line_done` `0xcfe4` (`0xdf20`) | — (IRQ3 only) | `0x20000668` (row results), `0x20000a1c`, `0x20000aa8/ac`, `0x20000ab1` bit 0 | AFE | — | **[C]** |
+| `d1xx_dispatch` `0x8a28` (direct) | r0 = low byte of `0xD1xx` | flags, mode, `0x20000a70` | `0x40000200`, `0x40000000`, AIRCR `0xE000ED0C` | — | **[C]** |
+| `deep_sleep` `0x8f4a` (direct; also `0xdf30`) | r0 = GPIO bit | — | GPIO `0x40001006-0x40001009`, SCR `0xE000ED10`, NVIC | — | **[C]** |
+| `smooth` `0x95a4`, `trk_update` `0x98ac`, `trk_assign` `0x9ad0`, `trk_cost` `0x9cb4` (direct) | tracker pieces (signatures in the [algorithms](touch-firmware-algorithms.md) 12, 13) | slots `0x2000093e+`, the candidates, and stack | — | `+0x04` | **[C]** |
+| `delay` `0xd516` (direct; also `0xdf78`) | r0 = units | — | — | — | busy loop, interrupts stay enabled **[C]** |
 
 Unused by the vendor application: `0xdf18` → `0x8c44` (ROM I²C engine), `0xdf50` → `0x9e9c` (ROM tracker; the flash
 tracker `0x12e0` replaces it), `0xdf70` → `0xcdf4` (sets the recalibration flag from masks `0x20000a4c-0x20000a58`;
@@ -580,10 +602,12 @@ The first draft's recommendation ("halve `cfg[0xb4]`") was wrong and must not be
 `cfg[0xb4]` = 170 made reporting slower (median interrupt interval about 17.8 → 26.4 ms) and the panel nearly
 unusable; on that image `info` read `0xD204` as `01 00 00 00` although its trailer is unchanged (the image differs
 from the vendor image only at `0x16b8-0x16b9` and the checksum word), so `cstfw flash` refused and `recover` was used
-(G-I2C-4); `cfg[0xb4]` = 320 produced watchdog resets (issue #7). What the code says about the rate **[C]**: a frame
-lasts at least `0x20000a1e` periods from its start (section 7), i.e. about 9.1 ms while touched with the vendor
-`cfg[0x6b]` = 9, so about 110 reports/s is the ceiling, matching the 110 frames/s measured after every lift; 120 Hz
-needs `cfg[0x6b]` <= 8 and shortens the watchdog window (24 periods). The measured rates, the configuration series
+(G-I2C-4); `cfg[0xb4]` = 320 produced counter restarts, most likely watchdog resets (issue #7; section 7). What the
+code says about the rate: every frame waits for the tick and reloads the timer with `0x20000a1e` units **[C]**;
+that the period restarts at the frame start, so that a frame lasts at least one period, is **[I]** (G-TIME-1). That
+gives about 9.1 ms while touched with the vendor `cfg[0x6b]` = 9, so about 110 reports/s is the ceiling, matching
+the 110 frames/s measured after every lift **[I]**; 120 Hz needs `cfg[0x6b]` <= 8 and shortens the watchdog window
+(24 periods) **[C]**. The measured rates, the configuration series
 and the development image S are in [touch-controller.md](touch-controller.md); changes are driven by measurement,
 one small step at a time.
 
@@ -685,9 +709,9 @@ void detect_hook(void);
 | `0x20000ab4` `cb_div` | signed quotient; vendor returns 0 for `b == 0` (`0x1588-0x1598`) | none, the ROM calls the slot blindly | `0x045c` **[C]** |
 | `0x20000ab8` `cb_mod` | signed remainder | none | `0x0464` **[C]** |
 | `0x20000abc` `cb_edge` | r0 a node byte (unused by the vendor), r1 selector, r2/r3 pointers to two s16 values, two stack words; returns an edge offset 0..256: `\|*q\| << 7` divided by `*p`, capped at 127, mirrored (`256 - x`) for one side, plus `cfg[0x5b..0x5e]` by side, clamped 0..256 | ROM `0xa2f6` | call `0xab30-0xab3e`, vendor `0x0aa8` **[C]**; meaning of the arguments **[I]** (G-ROMAPI-3) |
-| `0x20000ac0` `cb_row` | called once per converted line from the scan task with r0 = that line's 8 samples in `0x20000668`, r1 = line, r2 = the u64 mask of lines to convert again (OR bits into it; only pass 0's marks are used); r3 holds the callback's own address | ROM `0xbd70` | `0xc206-0xc27c` **[C]** |
+| `0x20000ac0` `cb_row` | called once per converted row and pass from `scan_passes` `0xc0fc` with r0 = that row's 8 samples at `0x20000668 + 16 * row` (raw u16 values <= 255, filter them in place), r1 = row, r2 = the u64 mask of rows to convert again (OR bits into it; only pass 0's marks are used, `0xc2a0`); no fourth argument (r3 holds the callback's own address) | ROM `0xbd70` | `0xc206-0xc27c` **[C]**; vendor behaviour in algorithms 4 |
 | `0x20000ac4` `cb_afe` | loads the AFE set-up registers (vendor: `0x40001082`, `0x40001086`, `0x40001088`, `0x4000108a`, `0x4000106e` from `cfg`) | ROM `0xb4d8` (different `0x40001082` values) | `0x0180`, `0xb3e4`, `0x8490` **[C]** |
-| `0xb022` r0 | hook, called only in the second detection mode | 0 allowed | 5 **[C]** |
+| `0xb022` r0 | hook, called by `detect_core` `0xae7c` only in the second detection pass (`0x20000a5d >= 10`, never with `cfg[0x22]` = 0); the vendor passes `noise_stat_cm` `0x068b`, which runs once per frame from the frame loop anyway | 0 allowed | section 5 **[C]** |
 
 ### 14.5 Initialisation and the frame loop in C
 
@@ -968,7 +992,7 @@ stores to flash windows, no stray byte at `0x200000e1`) **[I]** that the hosts i
 4. The new application must answer `D101`, serve `0xD1F0-0xD20F` from flash and accept `D109`, or the
    post-flash check of `cstfw` (three `info` reads, about 1 s) fails with rc 4 and the next `flash` is refused,
    leaving only `recover` **[C]** (`cstfw.c` `flash`). Keep the `0xD040` counter and its check value: the
-   vendor kernel's ESD check and `touchprobe counter` read it **[C]**.
+   vendor kernel's ESD check and `touchprobe counter` (PR #24; main's `touchprobe` has no frame counter) read it **[C]**.
 5. Never ship such an image into a build that can boot the vendor Android kernel: its driver re-flashes the vendor
    image when the version is not higher **[C]**.
 
@@ -983,7 +1007,7 @@ with the vendor image when the application no longer answers). This document add
 | Stage | Image | Pass criterion (read-only measurements already in use) | Risk |
 |---|---|---|---|
 | 0 | none | offline: image size 7680, `cstimg.py show` passes, `cmp` of trailer rows against the vendor image, map file shows `.bss` and stack below `0x20000370` and nothing in `0x1dd4-0x1dfb` except the trailer | none |
-| 1 | minimal: init, I²C handler, trailer windows, `D040` counter in a timer-paced loop, no scanning | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` shows about 83 frames/s; no INT | low: no AFE activity; if the I²C handler is broken, `recover` (proven once) |
+| 1 | minimal: init, I²C handler, trailer windows, `D040` counter in a timer-paced loop, no scanning | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` (PR #24) shows about 83 frames/s; no INT | low: no AFE activity; if the I²C handler is broken, `recover` (proven once) |
 | 2 | full vendor-order frame loop (14.5) with the vendor configuration | same as 1 plus idle 12.07 ms frames, post-lift 9.09 ms, the 60 s gate, `touchprobe` capture compared with the vendor image's captures | medium: ghost touches; kiosk paused per the procedure |
 | 3 | stage 2 with the S configuration | compare with S captures (series method in `touch-controller.md`) | medium |
 
@@ -1010,3 +1034,10 @@ Against the revision of 2026-12-01 morning (and older documents), each settled f
 | ROM-read window "stateless" | stateless and not write-protected | trampoline bytes **[C]** |
 | "`cfg[0xb4]=170` changed the `0xD204` id" | the trailer was unchanged; one `info` read returned `01 00 00 00` | byte diff, flash log **[C]** |
 | scatter table described as part of start-up | never executed; `.bss` not zeroed by the application | `0x0434` **[C]** |
+| `0xcb88` "short baseline scan" | noise listen: `cfg[0x10]` conversions with the TX drive bits cleared, per-column min/max for `0xb9d0`; feeds no reference | `0xcc0e-0xcc14`, algorithms 3 **[C]** |
+| `0xb9d0` "pass-0 line selection preparation" | noise classification: column masks, level, pass count of the next frame, detection threshold base; selects no rows | `0xbd5c-0xbd68`, `0xc160`, algorithms 5 **[C]** |
+| `0xb022` writes "slots"; `0xb6e6` writes `0x40001088` | `0xb022` writes the candidates and the blob flags of `0x200007d0`; `0xb6e6` sets the RX channel registers to `0xf00` through `0xb660(1, 0)` and does not touch `0x40001088` | `0xb72c`, `0xb68e-0xb6a8`, algorithms 10, 11 **[C]** |
+| reference: `0x20000398` and `0x2000044c` meanings, calibration helpers `0xb0a0-0xb2bc` **[I]** | the reference (baseline), the last raw sample, and the calibration steps, all **[C]** | `0xd232-0xd23c`, `0x0ee8`, algorithms 4, 9 **[C]** |
+| `0x8a28` "34-entry byte switch" (and "33-case" elsewhere) | 33 cases plus default, count `0x21` | `0xd53c-0xd554` **[C]** |
+| ROM-read stub "30 bytes" | 32 bytes, 30 of them differ from the padding | `tools/touchfw/cst-read-trampoline.py` **[C]** |
+| watchdog resets with `cfg[0xb4]` = 320 "measured" | counter restarts measured; the watchdog as their cause inferred | issue #7 **[C]** / **[I]** |

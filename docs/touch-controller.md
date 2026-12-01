@@ -90,9 +90,9 @@ The controller reports at an irregular interval (vendor configuration: new coord
 | Host side | installed primary slot: kernel without the keep-contact patch, `wallview-touch` from main, WebKit kiosk (after the T3 DRAM test of 2026-11-30 ended the kexec and Chromium trials) | issue #7 comments of 2026-11-30 [C] |
 | Failed-flash marker | none expected: the last run ended verified, driver rebound, touch working (issue #7, 2026-11-30); not read since | [I] |
 
-### Reference panel
+### Other units
 
-Nothing in the repository, the branches or issue #7 records that any tool has touched the reference panel's touch controller, and the project rule keeps it untouched. Its controller therefore holds what the vendor Android left: version `0x03000001` and, by the vendor driver's update rule, checksum `0x99630e41` [I]. This has not been read. A read-only `panel-cstfw.sh root@<reference> info` would confirm it, but needs Jakub's approval because the rule covers the reference panel (G-BOOT-9).
+The development panel is the only working unit; there is no separate reference panel to compare against (Jakub, 2026-12-01). The first unit has not booted since 2026-11-11 (the vendor U-Boot hangs on a mainline DTB written to `recovery` with a boot-recovery request in `misc`) and has no network, ADB or ssh; its touch controller cannot be reached until the unit is recovered over UART or MaskROM. The ROM has therefore been read from one chip only (G-BOOT-9).
 
 ### What survives a reboot
 
@@ -131,16 +131,16 @@ Only the development panel runs S, and it got it by hand. Nothing ships it. Fact
 | `tools/touchfw/cst-read-trampoline.py` | main | Mac | builds the ROM-read image (vendor + read window at `0xC000`, checksum `0xdf5511a8`) |
 | `tools/touchfw/cstrom.c` | main | panel | reads memory through that window: `selftest`, `probe`, `dump` |
 | `tools/perf/touchprobe.c`, `touchprobe.py`, `panel-touchprobe.sh` | main (without the frame counter) | panel / Mac | raw reads with the driver unbound: INT edges, `0xD000` reads, acknowledge |
-| same three with `counter<ms>`, `level`/`poll<ms>`, `mode06`/`mode09` | PR #24 | | frame counter `0xD040` and one optional mode command |
+| `touchprobe.c` and `panel-touchprobe.sh` with `counter<ms>`, `level`/`poll<ms>`, `mode06`/`mode09` (`touchprobe.py` is unchanged) | PR #24 | | frame counter `0xD040` and one optional mode command |
 | `tools/touchfw/sweep.sh`, `sweep-summary.py` | PR #24 | Mac | one image per field: build, flash from the recorded checksum, no-finger gate, capture, summary |
 | `tools/perf/captures/touchfw-sweep-2026-11-29/series/*.sh`, `mkpatch.py` | PR #24 | Mac | the series scripts and the P patch builder |
 | `tools/touchfw/snapfix/` (`mkpatch-snap.py`, `tramp.s`, `wallview-touch-snap.patch`) | PR #24 | Mac | the S hook builder and an unmerged host snap filter |
-| `tools/perf/touchmetrics.py` | PR #24 | Mac | the shared metrics (definitions under "Measurement method") |
+| `tools/perf/touchmetrics.py` | PR #24 | Mac | the shared metrics (definitions under "Measurement method"; its help text points to a `metrics.md` that does not exist) and a bootstrap comparison over runs (`--a <files> --b <files>`, `--resamples`) |
 | `tools/perf/rawtee.c` | PR #24 | panel | grabs the touchscreen, forwards through a uinput clone ("Hynitron tee"), logs raw events with CLOCK_MONOTONIC |
 | `tools/perf/mainslock.py` | PR #24 | Mac | extra-pass share and 100 Hz phase lock of a capture |
 | `tools/touchfw/re/cstre.py` | PR #43 (this documentation set) | Mac | annotated disassembly of the flash image and the ROM dump, cross-references, `cfg` readers, image diffs, `check-docs` for the addresses and gap IDs in `docs/touch-*.md`, `check-symbols` for `symbols.tsv` ([README](../tools/touchfw/re/README.md)) |
 | `tools/perf/touch-lab/` (`server.py`, `lab-panel.sh`, `index.html`, `lab.js`, `analyze.py`, `sweep.html`) | PR #24 (`protocol.html` on PR #22) | Mac and panel browser | guided and blind touch sessions, guided capture pages |
-| `tools/perf/touch-tests/`, `wallview-touch-replay.c`, `wallview-touch-test.c` | PR #22 | browser / VM | host-side test pages and offline replay of captures through the daemon |
+| `tools/perf/touch-tests/` (with `ha/*.yaml`, a Home Assistant test dashboard), `tools/perf/touch-draw.html`, `buildroot/board/wallview/touch/wallview-touch-replay.c` and `wallview-touch-test.c` | PR #22 | browser / VM | host-side test pages and offline replay of captures through the daemon |
 
 Until PR #24, PR #22 and PR #43 are merged, the tools marked with them exist only on those branches.
 
@@ -151,11 +151,11 @@ Refuses while the kernel driver is bound. Uses the reset line only if `/dev/gpio
 - `info`: the seven identification rows.
 - `boot-check`: reset, `A0 01 AA`, `0xA003 == 0x55`, reset. No erase, page or data command.
 - `boot-checksum`: as `boot-check` plus `0xA000`/`0xA008`. Measured 2026-11-27: before any programming the boot loader answers `0xA000 = 01` and `0xA008` = checksum of the flash content [C].
-- `flash <image> --current-checksum <0x...> --erase-and-program`: refuses unless the image is a 7680-byte CST226SE 13x8 480x480 project `0x4b01` image with a valid checksum, the chip's identification `0xD1F4-0xD207` equals the image's, and `0xD20C` equals `--current-checksum`. Then the vendor sequence, up to 5 attempts from page 0, boot-loader checksum compare, and a check that the new application answers with the image's checksum.
+- `flash <image> --current-checksum <0x...> --erase-and-program`: refuses with rc 2, before the chip is touched, unless the image is a 7680-byte CST226SE 13x8 480x480 project `0x4b01` image with a valid checksum; refuses with rc 3 unless the chip's identification `0xD1F4-0xD207` equals the image's and `0xD20C` equals `--current-checksum`. Then the vendor sequence, up to 5 attempts from page 0, boot-loader checksum compare, and a check that the new application answers with the image's checksum.
 - `flash <vendor image> --recover --erase-and-program`: the same without reading the chip first; only the vendor image (`0x99630e41`) is accepted.
 - `info` wraps its reads in `D1 01` ... `D1 09`; the trailer rows are readable in every mode, so `D1 01` is not required (touch-firmware.md section 8.2).
 
-Differences from the vendor sequence (none in the bytes of a successful flash; `tools/touchfw/cstfw.c`, `local/touchfw-second-reader.md`): 12 ms after reset instead of `msleep(10)`; 6 ms after an unacknowledged `A0 01 AA` (vendor 1 ms); `0xA000` polled every 4 ms until it reads exactly `0x01`; a checksum mismatch starts a new attempt (the vendor gives up); an unacknowledged `A0 06 EE` is only reported; runs under SCHED_FIFO 50 with `mlockall`; before programming it checks identification and current checksum, after programming it reads the info rows again (60, 200 and 500 ms, with resets) until the new checksum answers.
+Differences from the vendor sequence (none in the bytes of a successful flash; `tools/touchfw/cstfw.c`, `local/touchfw-second-reader.md`): 12 ms after reset instead of `msleep(10)`; 6 ms after each `A0 01 AA` try, acknowledged or not (vendor 1 ms); `0xA000` polled every 4 ms until it reads exactly `0x01`; a checksum mismatch starts a new attempt (the vendor gives up); an unacknowledged `A0 06 EE` is only reported; runs under SCHED_FIFO 50 with `mlockall`; before programming it checks identification and current checksum, after programming it reads the info rows again (60, 200 and 500 ms, with resets) until the new checksum answers.
 
 | Exit code | Meaning | What to do |
 |---|---|---|
@@ -163,7 +163,7 @@ Differences from the vendor sequence (none in the bytes of a successful flash; `
 | 2 | refused before touching the chip | fix the arguments or unbind |
 | 3 | refused after reading the chip, nothing written | wrong `--current-checksum` or identification differs: check with `info`; if the identification row reads wrong (2026-11-27, image `cfg[0xb4]` = 170) use `recover` |
 | 5 | boot mode never reached, nothing written | retry later; check the reset line |
-| 1 | programming failed after 5 attempts, flash may be partly written | do not power off, do not bind the driver, `recover` |
+| 1 | `flash`: programming failed after 5 attempts, flash may be partly written. `info`, `boot-check`, `boot-checksum`: a read failed or boot mode was not reached, nothing written | after `flash`: do not power off, do not bind the driver, `recover`; otherwise: check the bus and retry |
 | 4 | programmed, the new application does not answer as expected (checked three times over about 1 s) | `recover` |
 | 6 (runner) | rc 0 without the `done and verified` line | treated as a failure: `recover` |
 
@@ -194,7 +194,7 @@ Further fallbacks, in order: `wallview-boot android` and a reboot, so the vendor
 
 ## Flashing procedure
 
-CLAUDE.md rules apply in full: explicit approval by Jakub in your own thread for every flash, a review by an independent senior embedded Linux reviewer on Fable 5.2 before any modified image or code patch, a written way back, the panel lock, `Start`/`Done` in issue #7. Never on the reference panel.
+CLAUDE.md rules apply in full: explicit approval by Jakub in your own thread for every flash, a review by an independent senior embedded Linux reviewer on Fable 5.2 before any modified image or code patch, a written way back, the panel lock, `Start`/`Done` in issue #7.
 
 Preconditions that were established once and must still hold (all met on the development panel since 2026-11-27 [C]):
 
@@ -212,7 +212,7 @@ Per flash:
 3. Stop the kiosk browser or show a harmless page: ghost touches must not reach Home Assistant. Pausing the kiosk loop with SIGSTOP keeps the Home Assistant session; killing the browser can bring up a sign-in screen.
 4. `tools/touchfw/panel-cstfw.sh root@PANEL boot-check` before the first flash of a session and before any code patch.
 5. `tools/touchfw/panel-cstfw.sh root@PANEL flash <image> <current checksum> --erase-and-program`; on a lost connection `follow`.
-6. Gate: no interrupts without a finger for 60 s (`grep "Hynitron Touch Int" /proc/interrupts` 60 s apart; `sweep.sh` does the same after its own flash with `IDLE_SECONDS=60`). Any report without a finger: flash back at once.
+6. Gate: no interrupts without a finger for 60 s (`grep "Hynitron Touch Int" /proc/interrupts` 60 s apart; `sweep.sh` does the same after its own flash, for 60 s only with `IDLE_SECONDS=60` set; its default is 10 s; the series P and S scripts set 60 for the patched images and 10 for the others). Any report without a finger: flash back at once.
 7. Append the write to `local/touchfw-flash-count.txt` (time, image, checksum, rc). Post `Done` with the image now on the chip and the way back.
 
 Typical commands:
@@ -301,7 +301,7 @@ Belief then: "every change made the controller slower; `cfg[0xb4]` is a drive fr
 
 Same day, raw capture `touch-raw-2026-11-27.txt` (vendor image): every real lift is one read with point count 1 and status 0, then point count 0; while circling the finger was lost 21 times in 27 s for 60-146 ms, 16 of them as a single unpressed read; about 0.7 false lifts per second, never at rest. New coordinates mostly 15-75 ms apart.
 
-Frame counter (`0xD040-0xD045`: the frame count `0x2000000c`, incremented once per main-loop iteration at `0x02f2`, big endian, then the 16-bit big-endian sum `0xA5 + b0 + b1 + b2 + b3`; a snapshot taken when the host writes the register address `0xD040`, so a read that starts at another address returns a stale block; no mode command needed; touch-firmware.md section 8.3):
+Frame counter (`0xD040-0xD045`: `frame_counter` `0x2000000c`, incremented once per main-loop iteration at `frame_count_inc` `0x02f2`, big endian, then the 16-bit big-endian sum `0xA5 + b0 + b1 + b2 + b3`; a snapshot taken when the host writes the register address `0xD040`, so a read that starts at another address returns a stale block; no mode command needed; touch-firmware.md section 8.3):
 
 | State | Frames/s | Reports (INT)/s |
 |---|---|---|
@@ -311,13 +311,13 @@ Frame counter (`0xD040-0xD045`: the frame count `0x2000000c`, incremented once p
 
 ### 2026-11-28: noise logic, host I²C read, `0xD106`
 
-- Static reading of the flash noise path (`0x025c`, `0x04f2`, `0x068a`, `0x09fc`, the report path `0x0568` with its acknowledge wait at `0x064c`): no configuration byte changes it and it costs too little to explain the extra time of touched frames. Details belong to [touch-firmware-algorithms.md](touch-firmware-algorithms.md).
+- Static reading of the flash noise path (`row_spread_stat` `0x025c`, `raised_map_counter` `0x04f2`, `noise_stat_cm` `0x068a`, `proximity` `0x09fc`, the report path `publish` `0x0568` with its acknowledge wait `ack_wait` `0x064c`): no configuration byte changes it and it costs too little to explain the extra time of touched frames. Details belong to [touch-firmware-algorithms.md](touch-firmware-algorithms.md).
 - No finger, `0xD000` read and acknowledged every 12 ms: 83.5 frames/s, same as the counter-only control. Conclusion then: "the host's I²C read does not slow the scan". **Corrected by review 1:** the idle rate is a 12 ms timer, so an idle test cannot see a slower scan below 12 ms. The extra-pass study later showed that a second I²C transaction during a touched frame does not change the extra-pass rate either (P and F).
-- One `D1 06` (the vendor driver's probe command) with no finger: no speed-up; the idle period crept from 11.99 to 14.3 ms in 50 s; rebinding the driver (chip reset) restored it (`tools/perf/captures/touch-2026-11-28/` on PR #24). Never leave the chip in that state.
+- One `D1 06` (the vendor driver's probe command) with no finger: no speed-up; the idle period crept from 11.99 to 14.3 ms in 50 s; rebinding the driver (chip reset) restored it (`tools/perf/captures/touch-2026-11-28/` on PR #24) [C data]. Code reading (2026-12-01): `0xD106` only sets bit 4 of `flags` (`0x20000ab0`), which only the deep-sleep wait in `frame_wait` (`0x0470`) tests, so outside deep sleep the command has no effect in code and the creep has another, unknown cause (G-SIG-6, settled by two idle captures after a reset, with and without `0xD106`) [C code, U cause]. Until then, do not leave the chip in that state.
 
 ### 2026-11-29: movement dead band `cfg[0xae]`
 
-Slow small drags felt imprecise in every browser and with every `wallview-touch` setting. `rawtee` showed the controller holding a position for up to 1.4 s during a slow 1 cm drag while `ABS_MT_TOUCH_MAJOR` changed, then jumping about 20 units. Belief then: the flash post-pass, flash `0x1086` (`trk_smooth_post`), restores the old X/Y when `|dx| + |dy| < cfg[0xae] >> 2` (u16 at `0x16b2`, vendor 64, a 16-unit band). Corrected by the static analysis of 2026-12-01: that flash band acts only on a track's third missed frame; the band that holds a moving finger is in the ROM track update (`0x98ac`): 64 units (L1) until the first move, then `cfg[0xae] >> cfg[0x91]` = 8 (touch-firmware-algorithms.md sections 12.4 and 14) [C]. Both read `cfg[0xae]`, so the measurement below stands. One image per value, touch lab round each, ratings 1-5 by Jakub:
+Slow small drags felt imprecise in every browser and with every `wallview-touch` setting. `rawtee` showed the controller holding a position for up to 1.4 s during a slow 1 cm drag while `ABS_MT_TOUCH_MAJOR` changed, then jumping about 20 units. Belief then: the flash post-pass, flash `0x1086` (`trk_smooth_post`), restores the old X/Y when `|dx| + |dy| < cfg[0xae] >> 2` (u16 at `0x16b2`, vendor 64, a 16-unit band). Corrected by the static analysis of 2026-12-01: that flash band acts only on a track's third missed frame; the band that holds a moving finger is in the ROM track update `trk_update` (`0x98ac`): 64 units (L1) until the first move, then `cfg[0xae] >> cfg[0x91]` = 8 (touch-firmware-algorithms.md sections 12.4 and 14) [C]. Both read `cfg[0xae]`, so the measurement below stands. One image per value, touch lab round each, ratings 1-5 by Jakub:
 
 | `cfg[0xae]` (band) | Checksum | Holds > 300 ms per 100 moves | Gap between position updates p50 / p90 | Missed scroll frames per flick | Rating |
 |---|---|---|---|---|---|
@@ -348,7 +348,7 @@ The 64/32/16 rounds ran `wallview-touch` 0ce6512 without prediction; the worse s
 
 Series 5 (no finger only): `cfg[0x64]` 6 -> 3 / 12, `cfg[0x65]` 4 -> 2 / 8, `cfg[0x67]` 10 -> 5 / 15, `cfg[0x68]` 12 -> 6 / 18 left the idle counter at 82.5 frames/s with no interrupts; `cfg[0x9c]` 0 -> 1 gave 24 interrupts in 10 s without a finger, so the series stopped there and returned to A.
 
-**Snaps.** With `cfg[0x01]` >= 48 a resting or moving finger is reported for one frame, without a lift, at about 0.59 x its X and Y, then converges back over about 100 ms (at 127 also 0.39 x). In the UI that is a phantom swipe over a third of the screen and back. None in any A run or with `cfg[0x01]` <= 40. Belief then: "a centroid over a five-row window of which only three were scanned". **Corrected (review 1, 1.4):** both axes scale by the same factor with zero intercept, independent of position: one frame in which the tracker gets a candidate at the (0,0) corner, blended by the position filter; 0.39 x is the second consecutive bad frame. Code explanation (2026-12-01) [I]: `cfg[0x01]` is also the centroid inclusion threshold (ROM `0xa854`); a detected peak below it leaves the centroid sum empty, the divide returns 0, and the candidate lands at about x = 30, y = 18, which the smoothing blends at 41 % (touch-firmware-algorithms.md section 11). That explains no snaps at <= 40 (the peak always exceeds the threshold) and snaps from 48 on.
+**Snaps.** With `cfg[0x01]` >= 48 a resting or moving finger is reported for one frame, without a lift, at about 0.59 x its X and Y, then converges back over about 100 ms (at 127 also 0.39 x). In the UI that is a phantom swipe over a third of the screen and back. None in any A run or with `cfg[0x01]` <= 40. Belief then: "a centroid over a five-row window of which only three were scanned". **Corrected (review 1, 1.4):** both axes scale by the same factor with zero intercept, independent of position: one frame in which the tracker gets a candidate at the (0,0) corner, blended by the position filter; 0.39 x is the second consecutive bad frame. Code explanation (2026-12-01) [I]: `cfg[0x01]` is also the centroid inclusion threshold (ROM `centroid` `0xa344`, compare at `0xa854`); a detected peak below it leaves the centroid sum empty, the divide returns 0, and the candidate lands at about x = 30, y = 18, which the smoothing blends at 41 % (touch-firmware-algorithms.md section 11). That explains no snaps at <= 40 (the peak always exceeds the threshold) and snaps from 48 on.
 
 Conclusions then: `cfg[0x01]` gives no safe speed-up (speed-up and snaps start together between 40 and 48); `cfg[0x66]` has no effect; `cfg[0x98]` changes a few frames/s within the spread; any `cfg[0xb4]` change slows sharply. **Corrected (review 1, 1.1):** the idle 83 frames/s is a 12 ms timer period, so series 5 shows only that the scan stayed below 12 ms; the four front-end fields are untested for conversion time. `cfg[0x66]` has no effect because the per-row byte `cfg[0x6f + row]` overwrites it before every row conversion (touch-firmware-config.md section 2.4) [C]; why `cfg[0x9c]` = 1 gives ghost interrupts is G-AFE-7. Also corrected: `cfg[0xb4]` = 320 reset the controller with a finger (6 counter restarts in about 28 s, issue #7 review of 2026-11-29; review 3 1.3); do not step `cfg[0xb4]` by more than 1-2 counts.
 
@@ -359,9 +359,9 @@ Conclusions then: `cfg[0x01]` gives no safe speed-up (speed-up and snaps start t
 - Idle frames are paced by a timer (12.07 ms +- 0.05 for every image); touched frames are made of conversion quanta q = 0.771 ms. Frame model: about 7.6 ms + 2 q per row that the flash row callback `cb_row` (`0x0e94`) marked for re-scan; the callback marks a row and both neighbours when `C - sample >= 2 x cfg[0x01]` or `<= cfg[0xb2]` (s16 at `0x16b6`, vendor -12), on a single unfiltered conversion. The vendor image never shows fewer than 4 marked rows. [C for the code, I for the cost model]
 - `cfg[0xb2]` = -12 had never been tried and was predicted to remove the extra row groups (proved in series 6).
 - Snaps are the (0,0) candidate (above).
-- `cfg[0xb4]` changes q itself (339 -> 0.771 ms, 170 -> 1.146, 360 -> 1.975, 320 -> 3.53); the issue #7 review of the same evening gives 1.144, 1.971 and 1.7585 ms for 170, 360 and 320, so the 320 value is disputed [U].
-- A map of every configuration byte (now in [touch-firmware-config.md](touch-firmware-config.md)).
-- Its reading of the idle period as `0xdfd8(60)` x 0.2 ms (the `movs r0,#60` at flash `0x0240`) is superseded: that 60 is the period until the first frame; every frame restarts the timer with `cfg[0x6a]` (12, idle) or `cfg[0x6b]` (9, touched), and INT intervals of 6.8-7.7 ms are scan lengths, not frame periods (G-TIME-1, resolved statically; touch-firmware.md section 7).
+- `cfg[0xb4]` changes q itself (339 -> 0.771 ms, 170 -> 1.146, 360 -> 1.975, 320 -> 3.53); the issue #7 review of the same evening gives 1.144, 1.971 and 1.7585 ms for 170, 360 and 320. Settled 2026-12-01 by one refit of the 320 capture (`sweep-016b8-320-u16-finger-182754.txt.gz`, PR #24): 320 -> 3.50 ms comb period, 1.76 ms is its half-period; whether that is one 3.5 ms conversion or pairs of 1.75 ms ones is open (G-TIME-6) [C data, I pairing].
+- A map of every configuration byte (now in [touch-firmware-config.md](touch-firmware-config.md)). Readings of that map that do not stand [C, from the readers in touch-firmware-config.md]: `0x16c5` (60) is the high byte of the X scale `cfg[0xc0]` = 15360, not an idle period, so the proposed 60 -> 50 test must not be run (G-DOC-7); `cfg[0x90]` and `cfg[0x91]` are two separate bytes, not a u16 900 (section 2.5 there); `0x1836` and `0x1924` are gesture tables, not detection kernels (G-CFG-2).
+- Its reading of the idle period as `veneer_timer_load` `0xdfd8(60)` x 0.2 ms (the `movs r0,#60` at flash `0x0240`) is superseded: that 60 is the period until the first frame; every frame restarts the timer with `cfg[0x6a]` (12, idle) or `cfg[0x6b]` (9, touched), and INT intervals of 6.8-7.7 ms are scan lengths, not frame periods (G-TIME-1, resolved statically; touch-firmware.md section 7).
 
 ### 2026-11-29: series 6 (`cfg[0xb2]`) and series 7 (F against H)
 
@@ -431,11 +431,11 @@ No row-pitch ripple in Y (0.3-0.7 units peak to peak against 0.5-0.9 for F). P b
 
 ### Extra-pass study (2026-11-29)
 
-`docs/touch-extra-pass-2026-11-29.md` on PR #24: in 13-20 % of touched frames the ROM repeats a conversion (first repeat +3 q per finger row, each further repeat +5 q, roughly geometric). Its probability swings between 0.02-0.08 and 0.24-0.34 over the 10 ms half-period of the 50 Hz mains in every F, H and P capture; the fitted frequency follows mains (99.94-100.04 Hz) and its phase drifts, so it is not a panel clock. Host read timing, a second I²C transaction, position, time since touch-down and the image make no difference. Reading [I]: mains-synchronous noise coupled through the touching body makes the ROM re-convert. Code explanation (2026-12-01) [I, strong]: before every scan the ROM listens with the drive off (8 short conversions, ROM `0xcb88`); when a column's smoothed noise reaches 8 counts, the next frame converts each marked row 6 instead of 3 times, which gives the +3 q per marked row and +5 q per further marked row (touch-firmware-algorithms.md sections 2.5, 3 and 5). What decides it on the panel stays G-SIG-3. Proposed and not run: grounding and battery A/B (`mainslock.py`). The issue #7 review of the same evening also found frame length depends on the finger's X modulo 60 (column pitch) [C data].
+`docs/touch-extra-pass-2026-11-29.md` on PR #24: in 13-20 % of touched frames the ROM repeats a conversion (first repeat +3 q per finger row, each further repeat +5 q, roughly geometric). Its probability swings between 0.02-0.08 and 0.24-0.34 over the 10 ms half-period of the 50 Hz mains in every F, H and P capture; the fitted frequency follows mains (99.94-100.04 Hz) and its phase drifts, so it is not a panel clock. Host read timing, a second I²C transaction, position, time since touch-down and the image make no difference. Reading [I]: mains-synchronous noise coupled through the touching body makes the ROM re-convert. Code explanation (2026-12-01) [I, strong]: before every scan the ROM listens with the drive off (8 short conversions, `noise_listen` `0xcb88`); when a column's smoothed noise reaches 8 counts (`noise_classify` `0xb9d0`), the next frame converts each marked row 6 instead of 3 times, which gives the +3 q per marked row and +5 q per further marked row (touch-firmware-algorithms.md sections 2.5, 3 and 5). What decides it on the panel stays G-SIG-3. Proposed and not run: grounding and battery A/B (`mainslock.py`). The issue #7 review of the same evening also found frame length depends on the finger's X modulo 60 (column pitch) [C data].
 
 ### Series S: the (0,0) hook (2026-11-30 00:18-00:40 local)
 
-Prepared as two fixes (`docs/touch-snap-fix-2026-11-29.md` on PR #24): firmware option A, a 36-byte hook at `0x1980` called from `0x126a` in the tracker rule `trk_helper` (`0x1222`) that replaces a candidate inside the first 32 units of both axes with the slot's own position when the slot's x + y is at least `cfg[0x1c]` (150); host option B, a snap filter in `wallview-touch` (`SNAP_PX`, off by default). Option A verified offline (clang for thumbv6m, a Thumb-1 interpreter on 40 000 random states), reviewed (Fable 5.2: GO), `boot-check` passed, approved. Order P, S, P, S, S127, P, 120 s guide with a top-left corner phase; 60 s no-finger check after each patched flash: 0 interrupts.
+Prepared as two fixes (`docs/touch-snap-fix-2026-11-29.md` on PR #24): firmware option A, a 36-byte hook at `0x1980` called from `0x126a` in the tracker continuation rule `trk_rule` (`0x1222`) that replaces a candidate inside the first 32 units of both axes with the slot's own position when the slot's x + y is at least `cfg[0x1c]` (150); host option B, a snap filter in `wallview-touch` (`SNAP_PX`, off by default). Option A verified offline (clang for thumbv6m, a Thumb-1 interpreter on 40 000 random states), reviewed (Fable 5.2: GO), `boot-check` passed, approved. Order P, S, P, S, S127, P, 120 s guide with a top-left corner phase; 60 s no-finger check after each patched flash: 0 interrupts.
 
 | | P (3 runs) | S (2 runs) |
 |---|---|---|
@@ -445,7 +445,7 @@ Prepared as two fixes (`docs/touch-snap-fix-2026-11-29.md` on PR #24): firmware 
 
 S127 against the two unpatched `cfg[0x01]` = 127 runs: 27 snap steps in 120 s against 100 and 157 in 60 s; 98.7 reports/s (106 at rest); 37 dropouts, so 127 stays unusable.
 
-Belief then: "the hook cuts false lift-offs by two thirds at normal `cfg[0x01]`". **Corrected by review 4:** not established. The exact permutation p for 2 against 3 runs is about 0.10 and the bootstrap interval was invalid; the same P image an hour earlier gave 13, 3 and 8; the difference sits in the light-drag phase and follows a per-run share of short frames better than the image; the same table shows S 4 % faster, which a tracker hook cannot cause (built-in negative control). No mechanism links the hook to dropouts at `cfg[0x01]` = 12. What holds: S is not worse than P; at 127 the hook removes the snaps on RX columns 0-6 completely (0 in 75 s) and has no effect on column 7 (x >= 420, 2.1 per second). The corner test never reached the hook's condition (largest step 36 units, the hook needs 88), so its one functional risk is untested: a slot alive far from the corner while a real touch is in the 5 mm corner box is held at the old place until it lifts. Code explanation (2026-12-01) [I, strong]: the hook only acts on the zero-sum candidates of the centroid, which do not occur at `cfg[0x01]` = 12; on the last column the edge correction puts them at x of about 23-53, mostly outside the hook's 32-unit box, so column 7 keeps its snaps (review 4's hypothesis H1; touch-firmware-algorithms.md section 11, touch-firmware-config.md section 5.2). G-TRK-1 tracks the remaining confirmation.
+Belief then: "the hook cuts false lift-offs by two thirds at normal `cfg[0x01]`". **Corrected by review 4:** not established. The exact permutation p for 2 against 3 runs is about 0.10 and the bootstrap interval was invalid; the same P image an hour earlier gave 13, 3 and 8; the difference sits in the light-drag phase and follows a per-run share of short frames better than the image; the same table shows S 4 % faster, which a tracker hook cannot cause (built-in negative control). No mechanism links the hook to dropouts at `cfg[0x01]` = 12. What holds: S is not worse than P; at 127 the hook removes the snaps on RX columns 0-6 completely (0 in 75 s) and has no effect on column 7 (x >= 420, 2.1 per second). The corner test never reached the hook's condition (largest step 36 units, the hook needs 88), so its one functional risk is untested: a slot alive far from the corner while a real touch is in the 5 mm corner box is held at the old place until it lifts. Code explanation (2026-12-01) [I, strong]: the hook only acts on the zero-sum candidates of the centroid, which do not occur at `cfg[0x01]` = 12; on the last column the edge correction puts them at x of about 23-53, mostly outside the hook's 32-unit box, so column 7 keeps its snaps (review 4's hypothesis H1; touch-firmware-algorithms.md section 11, touch-firmware-config.md section 5.2). G-TRK-1 is resolved statically; a fix for column 7 needs code that separates the centroid threshold from `cfg[0x01]` (G-TRK-6).
 
 S was flashed as the default at 23:45 (00:45 local) after the series. `touch-snap-fix-2026-11-29.md` still says "Panel left on P": that was the state between the series and the default flash.
 
@@ -499,7 +499,7 @@ Results: the 2026-11-30 notes (`docs/touch-rom-notes-2026-11-30.md` on PR #24, s
 
 ### Capture tools and formats
 
-`tools/perf/panel-touchprobe.sh root@PANEL <seconds 1-120> <name> [counter<ms> [level|poll<ms> [mode06|mode09]]]` (the optional arguments on PR #24) builds `touchprobe` in the VM, takes the panel lock, refuses while a failed-flash marker or a flash run exists, unbinds the driver, runs, and rebinds through a trap; output in `local/touchprobe/<name>.txt`. Do not request a GPIO line event on line 13 (it leaves the interrupt mapped as both-edge and the driver then fails to bind with `irq: type mismatch`; a falling-edge-only line event requested once repairs it); `touchprobe` polls the line through a line handle about 5000 times a second.
+`tools/perf/panel-touchprobe.sh root@PANEL <seconds 1-120> <name> [counter<ms> [level|poll<ms> [mode06|mode09]]]` (the optional arguments on PR #24) builds `touchprobe` in the VM, takes the panel lock, refuses while a failed-flash marker or a flash run exists, unbinds the driver, runs, and rebinds through a trap; output in `local/touchprobe/<name>.txt`. The PR #24 wrapper always passes `ack` and accepts `level`/`poll<ms>` only after `counter<ms>`, so a capture without acknowledge (`noack`, needed to time the 37500-pass acknowledge wait and so the CPU clock, G-TIME-3) has to run `touchprobe` directly on the panel with the same lock, unbind and rebind steps by hand, or needs a new wrapper option. Do not request a GPIO line event on line 13 (it leaves the interrupt mapped as both-edge and the driver then fails to bind with `irq: type mismatch`; a falling-edge-only line event requested once repairs it); `touchprobe` polls the line through a line handle about 5000 times a second.
 
 Line format of a capture:
 
@@ -521,6 +521,7 @@ A person at the panel follows a page, never chat prompts (they arrive late and m
 | `extended` (90 s) | + 15 light drags, 15 light laps along the edges and into the corners |
 | `extended-y` (105-120 s) | + 15 slow horizontal drags (across the rows), + 15 top-left corner phase (tap, hold, flick, one finger in the corner and one in the middle) |
 | `stylus` (72 s) | 30 rest, 20 horizontal strokes along a ruler |
+| `rest` (40 s) | 5 nothing, 30 resting in the centre ring (a finger, or a coin held down with one finger), 5 nothing |
 
 Known artefacts: the rest-to-circles change produces a real lift of 0.4-1.3 s in every capture; the circle path crosses the same four-node corners every lap, so dropouts cluster there.
 
@@ -534,12 +535,12 @@ One definition per metric for every capture:
 - Rest jitter: radius to the mean of each 1 s window of rest, pooled RMS and p95, nothing censored.
 - Grid: four-node corner = within 15 units of a column boundary and 9 units of a row boundary; corner crossings counted along the interpolated path; dropouts per corner crossing and per 100 mm of movement.
 - Snap: a step without an unpressed read where both coordinates scale by 0.59 +- 0.03 or 0.39 +- 0.03, or a jump above 150 units.
-- Frame-time histogram in units of q (INT rising to rising): minimum, share of bare frames (<= 12.5 q for vendor-like marking, <= 10 q for P and S), cluster positions, extra-pass share (`mainslock.py`, for example >= 23 q on P). Report it next to every rate: frames/s alone hides which term moved.
+- Frame-time histogram in units of q (INT rising to rising): minimum, share of bare frames (<= 12.5 q for vendor-like marking, <= 10 q for P and S), cluster positions, extra-pass share. Report it next to every rate: frames/s alone hides which term moved. Method, not yet in `touchmetrics.py`: only the extra-pass share is computed, by `mainslock.py` (defaults q = 0.7793 ms, threshold 23 q, the value for P).
 
 ### Design and statistics
 
 - Interleave the arms in one session (ABBA, ABBAABBA for small effects, never AABB) and end on the reference; the session baseline drifts (20-fold change in corner dropouts between afternoon and evening of 2026-11-29).
-- Six runs per arm at least, operator not told which image runs; exact permutation tests over runs; no bootstrap over fewer than five runs; count events per exposure (corner crossings, mm of path), never per run alone; finger counts are over-dispersed (F: 0-11 per circle phase).
+- Six runs per arm at least, operator not told which image runs; exact permutation tests over runs; no bootstrap over fewer than five runs (method from review 4, not yet in the tool: `touchmetrics.py --a ... --b ...` only bootstraps over runs and does not refuse small arms; review 4's `touchmetrics.py compare` is that option, there is no `compare` subcommand); count events per exposure (corner crossings, mm of path), never per run alone; finger counts are over-dispersed (F: 0-11 per circle phase).
 - Include a control metric the change cannot move (frame-time histogram for a tracker patch). If it "changes", the series is confounded.
 - Record per run: image checksum before and after, power and cables (Mac cable, charger), mounting, time, backlight, the 100 Hz extra-pass statistic and the short-frame share. Mains coupling adds about 10 % to rate comparisons.
 - Frame-counter reads during touched frames have side effects on timing: in 2.7 % of frames a `counter200` read coincided with a 23-24 ms INT-high (issue #7 review of 2026-11-29), and frames that contain a counter read look 1-2.6 q longer mostly by length-biased sampling (review 3, 1.2.7). Read the counter in idle gaps when timing matters.
@@ -552,14 +553,15 @@ The register with experiments is [touch-firmware-gaps.md](touch-firmware-gaps.md
 
 | Question | Gap |
 |---|---|
-| why a touch loses its candidate at a node corner (false lift-offs); lift debounce `cfg[0x2d]` never varied | G-TRK-2, G-SIG-2 |
-| origin of the (0,0) candidates and why column 7 still snaps (code explanation in touch-firmware-algorithms.md section 11) | G-TRK-1 |
-| what decides the mains-locked extra pass on the panel; grounding and battery A/B; `cfg[0x99]` (passes) never varied | G-SIG-3 |
-| what sets the conversion time q; q at `cfg[0xb4]` = 320 (3.53 or 1.76 ms) | G-TIME-5, G-TIME-6 |
+| why a touch loses its candidate at a node corner (false lift-offs); lift debounce `cfg[0x2d]` never varied (thresholds themselves settled statically, G-SIG-2) | G-TRK-2 |
+| a column-7 snap fix: separate the centroid threshold from `cfg[0x01]` in code (origin of the (0,0) candidates settled statically, G-TRK-1, touch-firmware-algorithms.md section 11) | G-TRK-6 |
+| panel confirmation of the mains-locked extra pass (mechanism read from the code); grounding and battery A/B; `cfg[0x99]` (passes) never varied | G-SIG-3 |
+| what makes the idle period creep after `0xD106` (the code gives the command no effect outside deep sleep) | G-SIG-6 |
+| what sets the conversion time q (q at `cfg[0xb4]` = 320 is settled: 3.50 ms, 1.76 ms is the half-period, G-TIME-6) | G-TIME-5 |
 | frame pacing and the 110 frames/s after a lift (resolved statically; optional panel confirmation) | G-TIME-1 |
 | P and S at slow corner and edge-row crossings, two fingers, palm, water, soak, sticky hold of the S hook | G-TRK-5 |
 | run-to-run short-frame class and the evening dropout shift | G-SIG-7 |
-| the reference panel's controller content and whether other chips carry the same ROM | G-BOOT-9 |
+| whether other chips carry the same ROM (only one chip read, no second working unit) | G-BOOT-9 |
 | boot loader location; whether it refuses an application with a bad checksum | G-BOOT-1, G-BOOT-2 |
 | flash endurance | G-BOOT-7 |
 | the two writes missing from `local/touchfw-flash-count.txt` | G-OPS-1 |

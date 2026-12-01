@@ -3,7 +3,11 @@
 `cstre.py` disassembles the controller's flash image and the ROM dump, annotates every instruction from
 `symbols.tsv`, and checks the addresses in `docs/touch-*.md` against both. It reads only the git-ignored vendor
 material under `local/` and writes only to the git-ignored `out/`; nothing it produces may be committed. The
-documents it serves: [touch-firmware.md](../../../docs/touch-firmware.md) (architecture),
+documents it serves are the touch documents `docs/touch-*.md`: [touch-controller.md](../../../docs/touch-controller.md)
+(entry point), [touch-firmware.md](../../../docs/touch-firmware.md) (architecture),
+[touch-firmware-reference.md](../../../docs/touch-firmware-reference.md) (tables),
+[touch-firmware-algorithms.md](../../../docs/touch-firmware-algorithms.md) (signal path),
+[touch-firmware-config.md](../../../docs/touch-firmware-config.md) (configuration bytes) and
 [touch-firmware-gaps.md](../../../docs/touch-firmware-gaps.md) (open questions).
 
 ## Setup
@@ -19,7 +23,8 @@ Inputs (defaults, override with `--flash` / `--rom` before the command):
 - `local/firmware/hynitron/rom/rom.bin`: ROM `0x8000-0xDFFF` (24576 bytes, sha256 `d677c79c…eb25`). Without it only
   the flash image is analysed.
 
-How both were obtained: `docs/touch-controller.md` ("Where the firmware is", ROM read of 2026-11-30).
+How both were obtained: `docs/touch-controller.md` ("Where the firmware is", "ROM read (2026-11-30)") and
+`docs/touch-firmware.md` §1.
 
 ## Commands
 
