@@ -42,7 +42,11 @@ start)
 	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 		exit 0
 	fi
-	if killall wallview-browser cog 2>/dev/null; then
+	found=
+	for name in wallview-browser cog; do
+		killall "$name" 2>/dev/null && found=yes
+	done
+	if [ -n "$found" ]; then
 		sleep 2
 		killall -9 wallview-browser cog 2>/dev/null
 	fi
