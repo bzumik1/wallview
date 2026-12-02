@@ -41,8 +41,8 @@
   "options": {
     "step": {
       "init": {
-        "title": "Dashboard WallView na {name}",
-        "description": "Zapnutí změní Dashboard URL panelu z {current} na {target} (stejné schéma, hostitel a port) a předchozí URL si zapamatuje; prohlížeč panelu se restartuje a zobrazí dashboard WallView. Vypnutí vrátí {previous}, dokud panel dashboard WallView zobrazuje. Dashboard URL jde nastavit i ručně na zařízení panelu v ESPHome.",
+        "title": "Dashboard WallView na panelu {name}",
+        "description": "Zapnutí změní Dashboard URL panelu z {current} na {target} (stejné schéma, hostitel a port) a předchozí URL si zapamatuje; prohlížeč panelu se restartuje a zobrazí dashboard WallView. Vypnutí vrátí {previous}, pokud panel ještě zobrazuje dashboard WallView. Dashboard URL jde nastavit i ručně na zařízení panelu v ESPHome.",
         "data": {
           "show_dashboard": "Zobrazovat dashboard WallView"
         },
@@ -53,11 +53,10 @@
     },
     "error": {
       "esphome_missing": "Panel není nastavený v integraci ESPHome. Přidej ho tam a zkus to znovu.",
-      "no_dashboard_url": "Entita Dashboard URL panelu se v ESPHome nenašla. Aktualizuj WallView na panelu nebo panel v ESPHome znovu načti a zkus to znovu.",
-      "dashboard_url_disabled": "Entita Dashboard URL panelu je vypnutá. Zapni ji na zařízení panelu v ESPHome a zkus to znovu.",
+      "no_dashboard_url": "Entita Dashboard URL panelu se v ESPHome nenašla. Aktualizuj WallView na panelu nebo znovu načti panel v ESPHome a zkus to ještě jednou.",
+      "dashboard_url_disabled": "Entita Dashboard URL panelu je zakázaná. Povol ji na zařízení panelu v ESPHome a zkus to znovu.",
       "dashboard_url_unavailable": "Panel není připojený. Zkontroluj, že je zapnutý a připojený v ESPHome, a zkus to znovu.",
       "dashboard_url_invalid": "Dashboard URL panelu není adresa http ani https. Nastav ji na zařízení panelu v ESPHome na adresu svého Home Assistantu a zkus to znovu.",
-      "dashboard_url_default": "Panel zatím Home Assistant nenašel. Nastav Dashboard URL na zařízení panelu v ESPHome na adresu svého Home Assistantu a zkus to znovu.",
       "cannot_set_dashboard_url": "Panel novou Dashboard URL nepřijal. Zkontroluj, že je připojený, a zkus to znovu.",
       "dashboard_url_not_applied": "Panel novou Dashboard URL do 10 sekund nepotvrdil. Zkontroluj, že je připojený, a zkus to znovu.",
       "no_previous_url": "Pro tento panel není uložená předchozí Dashboard URL. Nastav místo toho Dashboard URL na zařízení panelu v ESPHome."

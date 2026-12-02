@@ -1,6 +1,7 @@
 """Test the option that points a panel's Dashboard URL at the WallView kiosk page."""
 
 from typing import Any
+from unittest.mock import patch
 
 from custom_components.wallview import dashboard
 from custom_components.wallview.const import CONF_PREVIOUS_URL, CONF_SHOW_DASHBOARD
@@ -66,14 +67,22 @@ class Panel:
         self.calls: list[dict[str, Any]] = []
         self.error: Exception | None = None
         self.applies = True
+        self.delay = 0.0
         hass.services.async_register("text", "set_value", self._handle)
 
     async def _handle(self, call: ServiceCall) -> None:
         self.calls.append(dict(call.data))
         if self.error is not None:
             raise self.error
-        if self.applies:
-            self.hass.states.async_set(call.data["entity_id"], call.data["value"])
+        if not self.applies:
+            return
+        entity_id, value = call.data["entity_id"], call.data["value"]
+        if self.delay:
+            self.hass.loop.call_later(
+                self.delay, self.hass.states.async_set, entity_id, value
+            )
+        else:
+            self.hass.states.async_set(entity_id, value)
 
     @property
     def values(self) -> list[str]:
@@ -177,12 +186,12 @@ async def test_show_again_keeps_a_chosen_dashboard(
 ) -> None:
     """Test turning on again only updates the panel's device ID."""
     hass.states.async_set(
-        TEXT, "http://ha.example:8123/wallview/dashboard-x?panel=old&lang=cs"
+        TEXT, "http://ha.example:8123/wallview/dashboard-x?panel=old&lang=cs&debug"
     )
     result = await _submit(hass, wallview_entry, True)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert panel.values == [
-        f"http://ha.example:8123/wallview/dashboard-x?lang=cs&panel={panel_device}"
+        f"http://ha.example:8123/wallview/dashboard-x?lang=cs&debug=&panel={panel_device}"
     ]
     assert wallview_entry.options == {CONF_SHOW_DASHBOARD: True}
 
@@ -241,7 +250,6 @@ async def test_off_without_a_stored_url(
         ("unavailable", "dashboard_url_unavailable"),
         ("unknown", "dashboard_url_unavailable"),
         ("ftp://ha.example/", "dashboard_url_invalid"),
-        ("http://homeassistant.local:8123", "dashboard_url_default"),
     ],
 )
 async def test_errors_from_the_url(
@@ -290,6 +298,50 @@ async def test_errors_from_the_panel(
     }
     assert len(panel.calls) == 1
     assert wallview_entry.options == {}
+
+
+async def test_home_assistant_os_default_address(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    panel_device: str,
+    panel: Panel,
+) -> None:
+    """Test the usual Home Assistant OS address is a valid origin."""
+    hass.states.async_set(TEXT, "http://homeassistant.local:8123")
+    result = await _submit(hass, wallview_entry, True)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert panel.values == [
+        f"http://homeassistant.local:8123/wallview?panel={panel_device}"
+    ]
+
+
+async def test_confirmation_after_the_call(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    panel_device: str,
+    panel: Panel,
+) -> None:
+    """Test the panel's state report may arrive after the call returns."""
+    panel.delay = 0.05
+    result = await _submit(hass, wallview_entry, True)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert wallview_entry.options[CONF_PREVIOUS_URL] == CURRENT
+
+
+async def test_unconfirmed_write_logs_the_previous_url(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    panel_device: str,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test the old URL stays findable when the panel confirms too late."""
+    monkeypatch.setattr(dashboard, "APPLY_TIMEOUT_SECONDS", 0.05)
+    panel.applies = False
+    result = await _submit(hass, wallview_entry, True)
+    assert result["errors"] == {"base": "dashboard_url_not_applied"}
+    assert f"previous Dashboard URL was {CURRENT}" in caplog.text
 
 
 async def test_confirmation_during_the_call(
@@ -350,6 +402,7 @@ async def test_off_after_the_panel_left_esphome(
     hass: HomeAssistant,
     wallview_entry: MockConfigEntry,
     panel: Panel,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test the option can be turned off when nothing is left to restore."""
     hass.config_entries.async_update_entry(
@@ -362,6 +415,7 @@ async def test_off_after_the_panel_left_esphome(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert wallview_entry.options == {CONF_SHOW_DASHBOARD: False}
     assert not panel.calls
+    assert f"set its Dashboard URL to {CURRENT}" in caplog.text
 
 
 async def test_off_while_the_panel_is_offline(
@@ -394,6 +448,20 @@ async def test_removing_the_panel_restores_its_page(
     await _submit(hass, wallview_entry, True)
     await hass.config_entries.async_remove(wallview_entry.entry_id)
     assert panel.values[-1] == CURRENT
+
+
+async def test_removing_the_panel_revokes_its_sign_in_when_restoring_fails(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    panel_device: str,
+    panel: Panel,
+) -> None:
+    """Test an unexpected error while restoring still revokes the sign-in."""
+    await _submit(hass, wallview_entry, True)
+    panel.error = RuntimeError("unexpected")
+    with patch("custom_components.wallview.async_remove_kiosk_credentials") as revoke:
+        await hass.config_entries.async_remove(wallview_entry.entry_id)
+    revoke.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

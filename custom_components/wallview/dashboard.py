@@ -18,7 +18,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import AGENT_DEFAULT_URL, CONF_PREVIOUS_URL, CONF_SHOW_DASHBOARD, KIOSK_PATH
+from .const import CONF_PREVIOUS_URL, CONF_SHOW_DASHBOARD, KIOSK_PATH
 from .pairing import esphome_entry
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,7 +30,6 @@ UNIQUE_ID_SUFFIXES = (
     "-text-dashboard url",
 )
 PANEL_GONE = ("esphome_missing", "no_dashboard_url")
-OFF: dict[str, Any] = {CONF_SHOW_DASHBOARD: False}
 
 
 class DashboardUrlError(Exception):
@@ -99,8 +98,6 @@ def kiosk_url(current: str, device_id: str) -> str:
     parts = urlsplit(current)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise DashboardUrlError("dashboard_url_invalid")
-    if current.rstrip("/") == AGENT_DEFAULT_URL:
-        raise DashboardUrlError("dashboard_url_default")
     if not is_kiosk_url(current):
         return urlunsplit(
             (
@@ -111,7 +108,11 @@ def kiosk_url(current: str, device_id: str) -> str:
                 "",
             )
         )
-    query = [(key, value) for key, value in parse_qsl(parts.query) if key != "panel"]
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key != "panel"
+    ]
     query.append(("panel", device_id))
     return urlunsplit(
         (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
@@ -169,7 +170,17 @@ async def _async_show(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]
         if is_kiosk_url(url.current)
         else url.current
     )
-    await _async_write(hass, url, target)
+    try:
+        await _async_write(hass, url, target)
+    except DashboardUrlError as error:
+        if error.reason == "dashboard_url_not_applied" and previous:
+            _LOGGER.warning(
+                "%s did not confirm the WallView dashboard; if it shows it later, "
+                "its previous Dashboard URL was %s",
+                entry.title,
+                previous,
+            )
+        raise
     options: dict[str, Any] = {CONF_SHOW_DASHBOARD: True}
     if previous:
         options[CONF_PREVIOUS_URL] = previous
@@ -180,6 +191,7 @@ async def _async_hide(
     hass: HomeAssistant, entry: ConfigEntry, *, removing: bool = False
 ) -> dict[str, Any]:
     """Restore the page the panel showed before, while it shows the kiosk page."""
+    previous = entry.options.get(CONF_PREVIOUS_URL)
     try:
         url = dashboard_url(hass, entry)
     except DashboardUrlError as error:
@@ -187,14 +199,21 @@ async def _async_hide(
             error.reason not in PANEL_GONE and entry.options.get(CONF_SHOW_DASHBOARD)
         ):
             raise
-        return OFF
+        if previous and entry.options.get(CONF_SHOW_DASHBOARD):
+            _LOGGER.warning(
+                "Turned the WallView dashboard off for %s without restoring its "
+                "page (%s); set its Dashboard URL to %s by hand if needed",
+                entry.title,
+                error.reason,
+                previous,
+            )
+        return {CONF_SHOW_DASHBOARD: False}
     if not is_kiosk_url(url.current):
-        return OFF
-    previous = entry.options.get(CONF_PREVIOUS_URL)
+        return {CONF_SHOW_DASHBOARD: False}
     if not previous:
         raise DashboardUrlError("no_previous_url")
     await _async_write(hass, url, restored_url(previous, url.current))
-    return OFF
+    return {CONF_SHOW_DASHBOARD: False}
 
 
 async def async_apply_dashboard_option(

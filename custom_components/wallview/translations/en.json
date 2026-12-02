@@ -42,7 +42,7 @@
     "step": {
       "init": {
         "title": "WallView dashboard on {name}",
-        "description": "Turning this on changes the panel's Dashboard URL from {current} to {target} (same scheme, host and port) and keeps the previous URL; the panel's browser restarts and shows the WallView dashboard. Turning it off restores {previous} while the panel still shows the WallView dashboard. The Dashboard URL can also be set by hand on the panel's ESPHome device.",
+        "description": "Turning this on changes the panel's Dashboard URL from {current} to {target} (same scheme, host and port) and stores the previous URL; the panel's browser restarts and shows the WallView dashboard. Turning it off restores {previous} if the panel still shows the WallView dashboard. The Dashboard URL can also be set by hand on the panel's ESPHome device.",
         "data": {
           "show_dashboard": "Show the WallView dashboard"
         },
@@ -57,7 +57,6 @@
       "dashboard_url_disabled": "The panel's Dashboard URL entity is disabled. Enable it on the panel's ESPHome device, then try again.",
       "dashboard_url_unavailable": "The panel is not connected. Check that it is on and connected in ESPHome, then try again.",
       "dashboard_url_invalid": "The panel's Dashboard URL is not an http or https address. Set it to your Home Assistant address on the panel's ESPHome device, then try again.",
-      "dashboard_url_default": "The panel has not found Home Assistant yet. Set its Dashboard URL to your Home Assistant address on the panel's ESPHome device, then try again.",
       "cannot_set_dashboard_url": "The panel did not accept the new Dashboard URL. Check that it is connected, then try again.",
       "dashboard_url_not_applied": "The panel did not confirm the new Dashboard URL within 10 seconds. Check that it is connected, then try again.",
       "no_previous_url": "No previous Dashboard URL is stored for this panel. Set the Dashboard URL on the panel's ESPHome device instead."
