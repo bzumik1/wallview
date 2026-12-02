@@ -18,6 +18,7 @@ const SHORT_CUT: usize = 3;
 const LONG_CUT: usize = 6;
 const DEVICE_CUT: usize = 10;
 const DEVICE_TAIL: usize = 4;
+const LONG_HEX: usize = 16;
 const BOUNDED_BELOW: usize = 8;
 const MINIMUM_BASE64: usize = 6;
 const MAX_PER_KIND: usize = 64;
@@ -40,9 +41,7 @@ const JWT: &str = "<jwt>";
 const HEX: &str = "<hex>";
 const FINGERPRINT: &str = "<fingerprint>";
 const MARKERS: [&str; 14] = [MAC, SSID, ADDRESS, HOST, DOMAIN, SERIAL, SECRET, DEVICE, IPV4, IPV6, TOKEN, JWT, HEX, FINGERPRINT];
-const HARMLESS_CODES: [&str; 20] = [
-    "status", "exit", "error", "err", "http", "country", "return", "response", "result", "reason", "lang", "language", "zip", "post", "postal", "area", "color", "key", "char", "event",
-];
+const SECOND_LEVEL: [&str; 15] = ["co", "com", "net", "org", "gov", "ac", "edu", "ne", "or", "go", "gob", "mil", "nom", "ltd", "plc"];
 
 const NETWORK_CONFIGS: [&str; 2] = ["/data/wallview/wpa_supplicant.conf", "/etc/wpa_supplicant.conf"];
 const URL_FILE: &str = "/data/wallview/url";
@@ -284,10 +283,26 @@ fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric()
 }
 
+fn hex_digits(bytes: &[u8]) -> bool {
+    bytes.iter().all(u8::is_ascii_hexdigit)
+}
+
+fn escape_before(bytes: &[u8], index: usize) -> bool {
+    let before = &bytes[..index];
+    let ends = |length: usize| before.len() >= length;
+    (ends(2) && before[index - 2] == b'\\' && matches!(before[index - 1], b'n' | b't' | b'r' | b'0'))
+        || (ends(3) && before[index - 3] == b'%' && hex_digits(&before[index - 2..]))
+        || (ends(4) && before[index - 4] == b'\\' && before[index - 3] == b'x' && hex_digits(&before[index - 2..]))
+        || (ends(5) && &before[index - 5..index - 2] == b"%25" && hex_digits(&before[index - 2..]))
+        || (ends(6) && before[index - 6] == b'\\' && before[index - 5] == b'u' && hex_digits(&before[index - 4..]))
+        || (before.last() == Some(&b'm') && {
+            let parameters = before[..index - 1].iter().rev().take_while(|byte| byte.is_ascii_digit() || **byte == b';').count();
+            index >= parameters + 2 && before[index - 2 - parameters] == b'['
+        })
+}
+
 fn boundary_before(bytes: &[u8], index: usize) -> bool {
-    index == 0
-        || !is_word(bytes[index - 1])
-        || (index >= 3 && bytes[index - 3] == b'%' && bytes[index - 2].is_ascii_hexdigit() && bytes[index - 1].is_ascii_hexdigit())
+    index == 0 || !is_word(bytes[index - 1]) || escape_before(bytes, index)
 }
 
 fn boundary_after(bytes: &[u8], end: usize) -> bool {
@@ -314,7 +329,8 @@ fn cut_counts(needle: &Needle, part: &[u8], at_boundary: bool, tail: bool) -> bo
         ADDRESS => part.iter().any(|byte| matches!(byte, b'.' | b':')) && (at_boundary || length >= LONG_CUT),
         DEVICE if tail => length >= DEVICE_TAIL,
         DEVICE => length >= DEVICE_CUT,
-        _ if needle.text.iter().all(u8::is_ascii_hexdigit) => length >= LONG_CUT,
+        _ if tail => length >= LONG_CUT,
+        _ if needle.text.len() >= LONG_HEX && hex_digits(&needle.text) => length >= LONG_CUT,
         _ => (at_boundary && length >= SHORT_CUT) || length >= LONG_CUT,
     }
 }
@@ -374,14 +390,15 @@ impl Dictionary {
             }
         }
         for host in &values.hosts {
-            add(host.clone(), Case::Folded, HOST, true);
-            add(percent_encode(host), Case::Folded, HOST, true);
+            let bounded = short(host) || host.parse::<IpAddr>().is_ok();
+            add(host.clone(), Case::Folded, HOST, bounded);
+            add(percent_encode(host), Case::Folded, HOST, bounded);
             for form in base64_forms(host.as_bytes()) {
                 add(form, Case::Exact, HOST, false);
             }
         }
         for domain in &values.domains {
-            add(domain.clone(), Case::Folded, DOMAIN, true);
+            add(domain.clone(), Case::Folded, DOMAIN, short(domain));
         }
         for serial in &values.serials {
             for form in serial_forms(serial) {
@@ -513,6 +530,7 @@ struct Patterns {
     ipv4: Regex,
     cut_jwt: Regex,
     cut_hex: Regex,
+    flag_secret: Regex,
 }
 
 fn patterns() -> &'static Patterns {
@@ -529,10 +547,11 @@ fn patterns() -> &'static Patterns {
                 r#"((?:[A-Za-z0-9]+[_-])*"#,
                 r#"(?:[A-Za-z0-9]*(?i-u:token|password|passwd|passphrase|secret|psk)"#,
                 r#"|[A-Za-z0-9]*[a-z0-9]Key|(?i-u:api|private|secret|access|auth|client|session|master|encryption|noise|wpa)?(?i-u:key)"#,
-                r#"|(?i-u:pairing)|[A-Za-z]*(?i-u:code)))"#,
+                r#"|(?i-u:pairing)|[A-Za-z]*(?i-u:code))[0-9]*)"#,
                 r#"((?:\\?["'])?[ \t]*[:=][ \t]*)"#,
-                r#"("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\"[^"\n]*?\\"|[^\x00-\x20,;&"'}\])\\]+)"#,
+                r#"("(?:[^"\\\n]|\\.)*(?:"|(?m:$))|'(?:[^'\\\n]|\\.)*(?:'|(?m:$))|\\"[^"\n]*?(?:\\"|(?m:$))|[^\x00-\x20,;&"'}\])\\]+)"#,
             )),
+            flag_secret: compile(r"(?m:^|[ \t])(--?(?:[A-Za-z0-9]+[_-])*(?i-u:password|passwd|passphrase|token|secret|psk|key|pin)[ \t]+)([^\x00-\x20-][^\x00-\x20]*)"),
             long_hex: compile(r"[0-9A-Fa-f]{65,}"),
             sha256_fingerprint: compile(r"SHA256:[A-Za-z0-9+/]{43}=?"),
             colon_fingerprint: compile(r"(?:MD5:)?[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){15}"),
@@ -645,19 +664,28 @@ fn ipv6_from(text: &str, offset: usize, candidate: &str, start: usize) -> Option
     let part = &candidate[start..];
     let (address, zone) = part.split_once('%').map_or((part, ""), |(address, zone)| (address, zone));
     let mut length = address.len();
+    let mut port = false;
     let parsed = loop {
         if let Ok(parsed) = address[..length].parse::<Ipv6Addr>() {
             break parsed;
         }
-        if length == 0 || !matches!(address.as_bytes()[length - 1], b':' | b'.') {
+        if length > 0 && matches!(address.as_bytes()[length - 1], b':' | b'.') {
+            length -= 1;
+            continue;
+        }
+        let colon = address[..length].rfind(':')?;
+        let digits = &address[colon + 1..length];
+        if port || !zone.is_empty() || length != address.len() || !(1..=5).contains(&digits.len()) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        length -= 1;
+        port = true;
+        length = colon;
     };
     let consumed = start + if length == address.len() && !zone.is_empty() { part.len() } else { length };
     let bytes = text.as_bytes();
-    let chain_continues = bytes.get(offset + consumed) == Some(&b':') && bytes.get(offset + consumed + 1).is_some_and(u8::is_ascii_hexdigit);
-    if word_byte(byte_before(text, offset + start)) || word_byte(byte_after(text, offset + consumed)) || chain_continues {
+    let chain_continues = !port && bytes.get(offset + consumed) == Some(&b':') && bytes.get(offset + consumed + 1).is_some_and(u8::is_ascii_hexdigit);
+    let joined_before = word_byte(byte_before(text, offset + start)) && !escape_before(bytes, offset + start);
+    if joined_before || word_byte(byte_after(text, offset + consumed)) || chain_continues {
         return None;
     }
     if parsed.is_unspecified() || parsed.is_loopback() {
@@ -705,25 +733,27 @@ fn quote_of(value: &str) -> &'static str {
     }
 }
 
+fn token_like_value(value: &str) -> bool {
+    value.len() >= 16 || (value.len() >= 8 && value.bytes().any(|byte| byte.is_ascii_alphabetic()) && value.bytes().any(|byte| byte.is_ascii_digit()))
+}
+
 fn redact_named_secret(text: &str, captures: &Captures) -> Option<String> {
     let whole = captures.get(0)?;
-    if word_byte(byte_before(text, whole.start())) {
+    if byte_before(text, whole.start()).is_some_and(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
     let (key, separator, value) = (&captures[1], &captures[2], &captures[3]);
     let quote = quote_of(value);
-    let bare = value.get(quote.len()..value.len().saturating_sub(quote.len())).unwrap_or("");
+    let closed = !quote.is_empty() && value.len() >= 2 * quote.len() && value.ends_with(quote);
+    let closing = if closed { quote } else { "" };
+    let bare = value.get(quote.len()..value.len() - closing.len()).unwrap_or("");
     if bare.is_empty() || MARKERS.contains(&bare) {
         return None;
     }
-    let lowered = key.to_ascii_lowercase();
-    if let Some(prefix) = lowered.strip_suffix("code") {
-        let prefix = prefix.trim_end_matches(['_', '-']);
-        if HARMLESS_CODES.contains(&prefix) || (prefix.is_empty() && bare.len() < 8 && !bare.bytes().any(|byte| byte.is_ascii_alphabetic())) {
-            return None;
-        }
+    if key.to_ascii_lowercase().trim_end_matches(|character: char| character.is_ascii_digit()).ends_with("code") && !token_like_value(bare) {
+        return None;
     }
-    Some(format!("{key}{separator}{quote}{SECRET}{quote}"))
+    Some(format!("{key}{separator}{quote}{SECRET}{closing}"))
 }
 
 impl Patterns {
@@ -744,6 +774,11 @@ impl Patterns {
         });
         let text = substitute(&text, &self.jwt, |_, _| Some(JWT.to_string()));
         let text = substitute(&text, &self.named_secret, redact_named_secret);
+        let text = substitute(&text, &self.flag_secret, |_, captures| {
+            let whole = captures.get(0)?;
+            let value = captures.get(2)?;
+            (!MARKERS.contains(&value.as_str())).then(|| format!("{}{SECRET}", &whole.as_str()[..value.start() - whole.start()]))
+        });
         let text = substitute(&text, &self.long_hex, |_, _| Some(HEX.to_string()));
         let text = substitute(&text, &self.sha256_fingerprint, |_, _| Some(format!("SHA256:{FINGERPRINT}")));
         let text = substitute(&text, &self.colon_fingerprint, |text, captures| {
@@ -775,7 +810,10 @@ impl Patterns {
 }
 
 fn invisible(character: char) -> bool {
-    matches!(character, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    matches!(
+        character,
+        '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 pub fn strip(text: &str) -> String {
@@ -1024,7 +1062,8 @@ pub fn parse_url_host(url: &str, values: &mut Values) {
     values.hosts.push(bare.to_string());
     let mut parent = bare;
     while let Some((_, rest)) = parent.split_once('.') {
-        let public_suffix = rest.matches('.').count() == 1 && rest.split('.').next().is_some_and(|label| label.len() <= 3);
+        let labels: Vec<&str> = rest.split('.').collect();
+        let public_suffix = labels.len() == 2 && labels[1].len() == 2 && SECOND_LEVEL.contains(&labels[0].to_ascii_lowercase().as_str());
         if rest.contains('.') && !public_suffix {
             values.hosts.push(rest.to_string());
         }
@@ -1158,8 +1197,14 @@ pub fn parse_mqtt_config(text: &str, values: &mut Values) {
         };
         let value = value.trim();
         match key.trim() {
-            "password" | "username" if !value.is_empty() => values.secrets.push(value.to_string()),
-            "host" if !value.is_empty() => parse_url_host(&format!("mqtt://{value}"), values),
+            "password" if !value.is_empty() => values.secrets.push(value.to_string()),
+            "host" if !value.is_empty() => match value.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+                Ok(address) => {
+                    values.addresses.push(address);
+                    values.hosts.push(address.to_string());
+                }
+                Err(_) => parse_url_host(&format!("mqtt://{value}"), values),
+            },
             _ => {}
         }
     }
@@ -1216,9 +1261,12 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 
 pub fn cli() -> i32 {
     let mut values = Values::deserialize(&fs::read_to_string(CACHE).unwrap_or_default());
+    let cached = values != Values::default();
     values.merge(&gather_system(&[]));
-    if let Some(data) = gather_data_bounded() {
-        values.merge(&data);
+    if !cached {
+        if let Some(data) = gather_data_bounded() {
+            values.merge(&data);
+        }
     }
     let dictionary = Dictionary::from_values(&values);
     let mut input = io::stdin().lock();
@@ -1505,7 +1553,9 @@ mod tests {
         let redactor = Dictionary::empty();
         assert_eq!(redactor.redact("--password=hunter2 --api-key=x apiKey: y accessToken=z clientSecret=w PrivateKey: v"), "--password=<secret> --api-key=<secret> apiKey: <secret> accessToken=<secret> clientSecret=<secret> PrivateKey: <secret>");
         assert_eq!(redactor.redact(r#"{\"password\": \"x y\"} {'password': 'q'} "password": "ab\"cd""#), r#"{\"password\": \"<secret>\"} {'password': '<secret>'} "password": "<secret>""#);
-        assert_eq!(redactor.redact("auth_code=abc device_code: 12 status_code=500 code=E42"), "auth_code=<secret> device_code: <secret> status_code=500 code=<secret>");
+        assert_eq!(redactor.redact("auth_code=3f2a9b8c7d6e5f4a device_code: AB12CD34 status_code=500 code=E42 \"code\":\"unknown_error\" opcode=0x0c03"), "auth_code=<secret> device_code: <secret> status_code=500 code=E42 \"code\":\"unknown_error\" opcode=0x0c03");
+        assert_eq!(redactor.redact("self._password=x __Secure-token=y password2=z wep_key0=w --password hunter2 -key abc --verbose"), "self._password=<secret> __Secure-token=<secret> password2=<secret> wep_key0=<secret> --password <secret> -key <secret> --verbose");
+        assert_eq!(redactor.redact("cut \"refresh_token\": \"abab12\nnext password='hun\nend"), "cut \"refresh_token\": \"<secret>\nnext password='<secret>\nend");
         assert_eq!(redactor.redact("token=<jwt> key: <hex>"), "token=<jwt> key: <hex>");
     }
 
@@ -1568,10 +1618,49 @@ mod tests {
         let mut values = Values::default();
         parse_mqtt_config("host=broker.example.org\nport=1883\nusername=panel\npassword=s3cr3t\n", &mut values);
         assert_eq!(values.hosts, vec!["broker.example.org", "example.org"]);
-        assert_eq!(values.secrets, vec!["panel", "s3cr3t"]);
+        assert_eq!(values.secrets, vec!["s3cr3t"]);
+        let mut values = Values::default();
+        parse_mqtt_config("host=2001:db8::5\n", &mut values);
+        assert_eq!(values.addresses, vec!["2001:db8::5".parse::<IpAddr>().unwrap()]);
         let mut values = Values::default();
         parse_url_host("https://ha.example.co.uk/", &mut values);
         assert_eq!(values.hosts, vec!["ha.example.co.uk", "example.co.uk"]);
+        let mut values = Values::default();
+        parse_url_host("https://ha.ab.example:8123/", &mut values);
+        assert_eq!(values.hosts, vec!["ha.ab.example", "ab.example"]);
+    }
+
+    #[test]
+    fn hosts_behind_colour_codes_and_escapes_are_replaced() {
+        let redactor = redactor();
+        for text in [
+            "\u{1b}[1mha.example.org\u{1b}[0m",
+            "^[[1;32mha.example.org^[[0m",
+            "literal \\nha.example.org",
+            "https:\\u002F\\u002Fha.example.org",
+            "double %252Fha.example.org",
+            "aha.example.org",
+        ] {
+            let output = redactor.redact(&strip(text));
+            assert!(!output.contains("example.org"), "{text:?} gave {output:?}");
+        }
+        assert_eq!(redactor.redact(&strip("\u{1b}[1m2001:db8:5::17\u{1b}[0m")), "[1m<ip>[0m");
+        assert_eq!(Dictionary::empty().redact("\u{1b}[1m2001:db8::99 and [2001:db8:1:2:3:4:5:6]:8123 and 2001:db8:1:2:3:4:5:6:8123"), "\u{1b}[1m<ipv6> and [<ipv6>]:8123 and <ipv6>:8123");
+    }
+
+    #[test]
+    fn short_hex_values_count_from_three_characters_and_line_starts_need_six() {
+        let values = Values { serials: vec!["0xdeadbeef".into()], ssids: vec![b"Home-WiFi".to_vec()], hosts: vec!["ha.example.org".into()], ..Values::default() };
+        let redactor = Dictionary::from_values(&values);
+        assert_eq!(redactor.redact("serial deadb"), "serial <serial>");
+        assert_eq!(redactor.redact("WiFi link lost"), "WiFi link lost");
+        assert_eq!(redactor.redact("org.bluez.Error.Failed"), "org.bluez.Error.Failed");
+        assert_eq!(redactor.redact("me-WiFi link lost"), "<ssid> link lost");
+    }
+
+    #[test]
+    fn invisible_formatting_characters_are_removed() {
+        assert_eq!(strip("a\u{ad}b\u{2060}c\u{fe0f}d\u{e0041}e"), "abcde");
     }
 
     #[test]

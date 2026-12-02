@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -48,6 +49,7 @@ const LOST_WINDOW: Duration = Duration::from_secs(300);
 const IDLE_PING: Duration = Duration::from_secs(20);
 const TIMEOUT: Duration = Duration::from_secs(60);
 const SENSOR_LIMIT: usize = 250;
+const DATA_LIMIT: Duration = Duration::from_secs(5);
 const MAX_QUEUE: usize = 200;
 const BOOT_TIME_TOLERANCE: i64 = 2;
 
@@ -166,6 +168,7 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     epoch: AtomicU64,
+    reading_counters: AtomicBool,
     paths: Paths,
 }
 
@@ -332,7 +335,7 @@ impl Incidents {
             sensors: Sensors { incident_detail, incident_time, ..Sensors::default() },
             ..State::default()
         };
-        Incidents { shared: Arc::new(Shared { state: Mutex::new(state), epoch: AtomicU64::new(0), paths }) }
+        Incidents { shared: Arc::new(Shared { state: Mutex::new(state), epoch: AtomicU64::new(0), reading_counters: AtomicBool::new(false), paths }) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -365,12 +368,22 @@ impl Incidents {
     }
 
     fn read_counters(&self) {
-        let paths = &self.shared.paths;
-        let fault_restarts = restart::read_counter(&paths.fault_restarts);
-        let power_cuts = restart::read_counter(&paths.power_cuts);
-        let mut state = self.lock();
-        state.sensors.fault_restarts = fault_restarts;
-        state.sensors.power_cuts = power_cuts;
+        if self.shared.reading_counters.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let reader = self.clone();
+        thread::spawn(move || {
+            let paths = &reader.shared.paths;
+            let counters = (restart::read_counter(&paths.fault_restarts), restart::read_counter(&paths.power_cuts));
+            reader.shared.reading_counters.store(false, Ordering::SeqCst);
+            let _ = sender.send(counters);
+        });
+        if let Ok((fault_restarts, power_cuts)) = receiver.recv_timeout(DATA_LIMIT) {
+            let mut state = self.lock();
+            state.sensors.fault_restarts = fault_restarts;
+            state.sensors.power_cuts = power_cuts;
+        }
     }
 
     fn read_restart(&self) {
