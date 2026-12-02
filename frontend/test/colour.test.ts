@@ -149,7 +149,7 @@ describe("colour choice in the dimmer", () => {
     element.onPress("field:8");
     element.onPress("colour-back");
     await settle();
-    expect(element.shadowRoot.querySelector(".cbtn.on span")!.getAttribute("style")).toContain("hsl(225");
+    expect(element.shadowRoot.querySelector(".cbtn.on.pending span")!.getAttribute("style")).toContain("hsl(225");
     expect(element.shadowRoot.querySelector(".presets .chip.on")).toBeNull();
   });
 

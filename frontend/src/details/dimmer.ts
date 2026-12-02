@@ -416,7 +416,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const area = this.config.area ?? "";
     const subtitle = r.effect ? `${t(lang, "effect")}: ${r.effect}` : area;
     const power = html`<button class="power${on ? " on" : ""}${this.expect.has("power") ? " pending" : ""}" data-press="power" aria-label="power">${icon("power")}</button>`;
-    const colourButton = colour ? html`<button class="cbtn${shown ? " on" : ""}" data-press="colour" aria-label=${t(lang, "colour")}><span style=${shown ? `background:${shown}` : ""}></span></button>` : nothing;
+    const colourButton = colour ? html`<button class="cbtn${shown ? " on" : ""}${colourPending ? " pending" : ""}" data-press="colour" aria-label=${t(lang, "colour")}><span style=${shown ? `background:${shown}` : ""}></span></button>` : nothing;
     const pendingField = this.expect.has("colour");
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
       ${this.view === "colour" ? this.bar(t(lang, "colour"), r.effect ? subtitle : [this.headerName(), area].filter(Boolean).join(" · "), power, "back", "colour-back") : this.header(html`${colourButton}${power}`, subtitle)}
