@@ -16,15 +16,26 @@ export class WallViewLockDetail extends WallViewDetail {
     `,
   ];
 
-  private result = "";
+  protected failureInHeader = false;
+  private action?: "lock" | "unlock";
 
   protected onHold(action: string): void {
     const s = this.stateObj;
-    if (!s || !this.hass || this.disconnected) return;
-    this.hass.callService("lock", action, {}, { entity_id: s.entity_id }).then(
-      () => ((this.result = ""), this.requestUpdate()),
-      () => ((this.result = t(this.hass?.locale?.language, "not_responding")), this.requestUpdate()),
-    );
+    if (!s || !this.hass || this.disconnected || this.expect.has("hold") || (action !== "lock" && action !== "unlock")) return;
+    if (s.attributes.code_format) {
+      this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: s.entity_id } }));
+      return;
+    }
+    const id = s.entity_id;
+    const reached = action === "lock" ? ["locking", "locked"] : ["unlocking", "unlocked", "opening", "open"];
+    this.action = action;
+    this.expect.set("hold", (h) => reached.includes(h.states[id]?.state ?? ""));
+    this.hass.callService("lock", action, {}, { entity_id: id }).catch(() => this.expect.fail("hold"));
+  }
+
+  protected resetState(): void {
+    super.resetState();
+    this.action = undefined;
   }
 
   render() {
@@ -33,13 +44,15 @@ export class WallViewLockDetail extends WallViewDetail {
     if (!s || !hass) return nothing;
     const lang = hass.locale?.language;
     const locked = s.state === "locked";
-    const action = locked ? "unlock" : "lock";
-    const word = hass.formatEntityState ? hass.formatEntityState(s) : s.state;
+    const holding = this.expect.has("hold");
+    const action = holding && this.action ? this.action : locked ? "unlock" : "lock";
+    const word = holding ? t(lang, action === "lock" ? "locking" : "unlocking") : hass.formatEntityState ? hass.formatEntityState(s) : s.state;
     const unavailable = s.state === "unavailable" || this.disconnected;
+    const failed = this.expect.failed;
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
       ${this.header()}
-      <div class="state"><div class="ico${locked ? "" : " open"}">${icon(locked ? "lock" : "unlock", 40)}</div><div class="word">${word}</div></div>
-      <button class="btn act" data-press="noop" data-hold=${String(HOLD_MS)} data-action=${action} ?disabled=${unavailable}><i class="fill" style="--hold:${HOLD_MS}ms"></i>${icon(locked ? "unlock" : "lock")}<span>${t(lang, locked ? "unlock" : "lock")}</span></button>
-      <div class="hint${this.result ? " warn" : ""}">${this.result || t(lang, "hold")}</div>`;
+      <div class="state"><div class="ico${locked ? "" : " open"}">${icon(locked ? "lock" : "unlock", 40)}</div><div class="word${holding ? " pending" : ""}">${word}</div></div>
+      <button class="btn act${holding ? " done" : ""}" data-press="noop" data-hold=${String(HOLD_MS)} data-action=${action} ?disabled=${unavailable || holding}><i class="fill" style="--hold:${HOLD_MS}ms"></i>${icon(holding ? "check" : action)}<span>${t(lang, action)}</span></button>
+      <div class="hint${failed ? " warn" : ""}">${failed ? t(lang, "not_responding") : t(lang, "hold")}</div>`;
   }
 }

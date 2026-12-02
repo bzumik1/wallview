@@ -1,6 +1,5 @@
 import { css, html, nothing } from "lit";
 import { t } from "../i18n";
-import { icon } from "../icons";
 import { WallViewDetail, type DetailConfig } from "./shared";
 
 export interface RoomEntry {
@@ -26,6 +25,8 @@ export class WallViewRoomsDetail extends WallViewDetail<RoomsConfig> {
       .c{flex:none;min-width:26px;height:26px;padding:0 7px;box-sizing:border-box;border-radius:13px;display:grid;place-items:center;font-size:14px;font-weight:700;background:rgba(251,191,36,.22);color:var(--wv-warm)}
     `,
   ];
+
+  aggregate = true;
 
   setConfig(config: RoomsConfig): void {
     this.config = config;
@@ -69,7 +70,7 @@ export class WallViewRoomsDetail extends WallViewDetail<RoomsConfig> {
     if (!hass || !this.config) return nothing;
     const lang = hass.locale?.language;
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
-      <div class="bar"><button class="back" data-press="back" aria-label="close">${icon("close")}</button><div class="t2"><span class="title">${t(lang, "rooms")}</span></div></div>
+      ${this.bar(t(lang, "rooms"), "", nothing, "close")}
       <div class="grid">
         ${this.config.rooms.map((room) => {
           const count = this.lightsOn(room.area);

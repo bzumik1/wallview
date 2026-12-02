@@ -1,17 +1,16 @@
-import { css, html, nothing } from "lit";
+import { css, html, nothing, type PropertyValues } from "lit";
 import { percent } from "../fmt";
 import { domainOf, type HomeAssistant } from "../hass";
 import { t, type StringKey } from "../i18n";
 import { icon } from "../icons";
 import { entityName, isStrip } from "../names";
 import { hasDetails } from "../cards/tile";
-import { WallViewDetail, type DetailConfig } from "./shared";
+import { FormatCache } from "../updates";
+import { CONFIRM_MS, FAILED_SHOWN_MS, WallViewDetail, type DetailConfig } from "./shared";
 
 export interface ListConfig extends DetailConfig {
   kind?: string;
 }
-
-const CONFIRM_MS = 5000;
 
 export class WallViewListDetail extends WallViewDetail<ListConfig> {
   static styles = [
@@ -35,16 +34,42 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
   ];
 
   private pending = new Map<string, { state: string; timer: number }>();
-  private failed = new Set<string>();
+  private failed = new Map<string, number>();
+  private format = new FormatCache();
 
   entities(): readonly string[] {
     return this.config.entities ?? [];
   }
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
+  protected resetState(): void {
+    super.resetState();
     for (const p of this.pending.values()) window.clearTimeout(p.timer);
+    for (const timer of this.failed.values()) window.clearTimeout(timer);
     this.pending.clear();
+    this.failed.clear();
+  }
+
+  private expectRow(id: string, state: string): void {
+    window.clearTimeout(this.pending.get(id)?.timer);
+    window.clearTimeout(this.failed.get(id));
+    this.failed.delete(id);
+    const timer = window.setTimeout(() => this.failRow(id), CONFIRM_MS);
+    this.pending.set(id, { state, timer });
+  }
+
+  private failRow(id: string): void {
+    const p = this.pending.get(id);
+    if (!p) return;
+    window.clearTimeout(p.timer);
+    this.pending.delete(id);
+    this.failed.set(
+      id,
+      window.setTimeout(() => {
+        this.failed.delete(id);
+        this.requestUpdate();
+      }, FAILED_SHOWN_MS),
+    );
+    this.requestUpdate();
   }
 
   private get blinds(): boolean {
@@ -55,8 +80,11 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
     const hass = this.hass;
     if (!hass || this.disconnected) return;
     if (action === "all-off") {
-      const ids = (this.config.entities ?? []).filter((id) => hass.states[id]?.state === "on");
-      if (ids.length) hass.callService("light", "turn_off", {}, { entity_id: ids });
+      const ids = (this.config.entities ?? []).filter((id) => (this.pending.get(id)?.state ?? hass.states[id]?.state) === "on");
+      if (!ids.length) return;
+      for (const id of ids) this.expectRow(id, "off");
+      hass.callService("light", "turn_off", {}, { entity_id: ids }).catch(() => ids.forEach((id) => this.failRow(id)));
+      this.requestUpdate();
       return;
     }
     if (action.startsWith("more:") || (this.blinds && action.startsWith("row:"))) {
@@ -67,22 +95,15 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
       const id = action.slice(4);
       const s = hass.states[id];
       if (!s || s.state === "unavailable") return;
-      const next = s.state === "on" ? "off" : "on";
-      window.clearTimeout(this.pending.get(id)?.timer);
-      this.failed.delete(id);
-      const timer = window.setTimeout(() => {
-        this.pending.delete(id);
-        this.failed.add(id);
-        window.setTimeout(() => (this.failed.delete(id), this.requestUpdate()), 4000);
-        this.requestUpdate();
-      }, CONFIRM_MS);
-      this.pending.set(id, { state: next, timer });
-      hass.callService(domainOf(id), next === "on" ? "turn_on" : "turn_off", {}, { entity_id: id }).catch(() => undefined);
+      const next = (this.pending.get(id)?.state ?? s.state) === "on" ? "off" : "on";
+      this.expectRow(id, next);
+      hass.callService(domainOf(id), next === "on" ? "turn_on" : "turn_off", {}, { entity_id: id }).catch(() => this.failRow(id));
       this.requestUpdate();
     }
   }
 
-  willUpdate(): void {
+  protected willUpdate(changed: PropertyValues): void {
+    super.willUpdate(changed);
     const hass = this.hass;
     if (!hass) return;
     for (const [id, p] of this.pending) {
@@ -98,9 +119,9 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
     if (this.failed.has(id)) return t(lang, "not_responding");
     const s = hass.states[id];
     if (state === "on" && typeof s.attributes.brightness === "number") return percent(hass, (s.attributes.brightness / 255) * 100);
-    if (domainOf(id) === "cover" && typeof s.attributes.current_position === "number") return `${hass.formatEntityState ? hass.formatEntityState(s) : s.state} · ${percent(hass, s.attributes.current_position)}`;
+    if (domainOf(id) === "cover" && typeof s.attributes.current_position === "number") return `${this.format.state(hass, id)} · ${percent(hass, s.attributes.current_position)}`;
     if (state !== s.state) return t(lang, state === "on" ? "on" : "off");
-    return hass.formatEntityState ? hass.formatEntityState(s) : state;
+    return this.format.state(hass, id);
   }
 
   render() {
@@ -112,7 +133,7 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
     const name = this.config.name ?? t(lang, (this.config.kind ?? (this.blinds ? "blinds" : "other_lights")) as StringKey);
     const subtitle = this.blinds ? (this.config.area ?? "") : [`${on} / ${ids.length} ${t(lang, "lights_on_short")}`, this.config.area].filter(Boolean).join(" · ");
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
-      <div class="bar"><button class="back" data-press="back" aria-label="back">${icon("back")}</button><div class="t2"><span class="title">${name}</span><div class="st">${subtitle}</div></div>${!this.blinds && on ? html`<button class="pill" data-press="all-off">${t(lang, "turn_off")}</button>` : nothing}</div>
+      ${this.bar(name, subtitle, !this.blinds && on ? html`<button class="pill" data-press="all-off">${t(lang, "turn_off")}</button>` : nothing)}
       <div class="list">
         ${ids.map((id) => {
           const s = hass.states[id];

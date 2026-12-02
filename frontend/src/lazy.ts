@@ -1,4 +1,5 @@
 import { domainOf, type HomeAssistant } from "./hass";
+import { reloadOnce, VERSION } from "./version";
 
 type Impl = HTMLElement & { setConfig(config: unknown): void; hass?: HomeAssistant };
 
@@ -44,13 +45,18 @@ export const lazyDetail = (tag: string, domain: string): CustomElementConstructo
     connectedCallback(): void {
       this.style.cssText = "display:block;position:relative;height:320px;max-width:320px;margin:0 auto;border-radius:12px;overflow:hidden";
       if (this.impl) return;
-      loadDetails().then(() => {
-        if (this.impl) return;
-        const impl = document.createElement(`${tag}-impl`) as Impl;
-        if (this.config) impl.setConfig(this.config);
-        impl.hass = this._hass;
-        this.impl = impl;
-        this.append(impl);
-      });
+      loadDetails().then(
+        () => {
+          if (this.impl) return;
+          const impl = document.createElement(`${tag}-impl`) as Impl;
+          if (this.config) impl.setConfig(this.config);
+          impl.hass = this._hass;
+          this.impl = impl;
+          this.append(impl);
+        },
+        () => {
+          if (!reloadOnce(`details:${VERSION}`)) this.textContent = "WallView could not load. Reload the page.";
+        },
+      );
     }
   };

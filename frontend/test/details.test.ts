@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import "../src/index";
 import "../src/panel";
 import "../src/details/index";
 import { orderedModes, stepTarget } from "../src/details/climate";
 import { angleToLevel, levelToAngle, tapStep } from "../src/details/dimmer";
 import { mediaPosition } from "../src/details/media";
+import { Expect } from "../src/details/shared";
 import type { HomeAssistant } from "../src/hass";
 import { fakeHass } from "./fake-hass";
 
@@ -24,8 +25,39 @@ const home = () =>
       { id: "light.ceiling", area: "living_room", state: "on", attributes: { brightness: 128, supported_color_modes: ["color_temp"] } },
       { id: "light.lamp", area: "living_room", state: "off", attributes: { supported_color_modes: ["onoff"] } },
       { id: "climate.kitchen", area: "kitchen", state: "heat", attributes: { temperature: 21, current_temperature: 20, hvac_modes: ["off", "heat"] } },
+      { id: "climate.floor", area: "kitchen", state: "heat", attributes: { temperature: 26, current_temperature: 24, hvac_modes: ["heat"] } },
+      { id: "water_heater.boiler", area: "kitchen", state: "eco", attributes: { temperature: 50 } },
+      { id: "lock.front", area: "kitchen", state: "locked", attributes: { code_format: "^\\d{4}$" } },
+      { id: "media_player.speaker", area: "kitchen", state: "playing", attributes: { supported_features: 16385 } },
     ],
   });
+
+type Calls = { domain: string; service: string; data: Record<string, unknown>; target: unknown }[];
+
+const recording = (hass: HomeAssistant): Calls => {
+  const calls: Calls = [];
+  hass.callService = async (domain, service, data, target) => {
+    calls.push({ domain, service, data: data ?? {}, target });
+    return undefined;
+  };
+  return calls;
+};
+
+const details = (panel: Panel, config: Record<string, unknown>): CustomEvent => {
+  const event = new CustomEvent("wallview-details", { cancelable: true, detail: { config: { type: "custom:wallview-tile", ...config } } });
+  panel.dispatchEvent(event);
+  return event;
+};
+
+type Detail = HTMLElement & { onPress(action: string): void; hass: HomeAssistant; shadowRoot: ShadowRoot };
+
+const top = (panel: Panel): Detail =>
+  openOverlays(panel)
+    .map((o) => o as HTMLElement)
+    .sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex))
+    .at(-1)!.firstElementChild as Detail;
+
+const closeTop = (panel: Panel) => top(panel).dispatchEvent(new CustomEvent("wallview-close", { bubbles: true, composed: true }));
 
 const mount = async (hass: HomeAssistant): Promise<Panel> => {
   const panel = document.createElement("wallview-panel-impl") as Panel;
@@ -55,8 +87,14 @@ describe("dimmer geometry", () => {
   it("moves one step towards the touch, never jumps", () => {
     expect(tapStep(40, 90)).toBe(50);
     expect(tapStep(40, 10)).toBe(30);
-    expect(tapStep(5, 1)).toBe(1);
-    expect(tapStep(95, 100)).toBe(100);
+    expect(tapStep(8, 1)).toBe(1);
+    expect(tapStep(94, 100)).toBe(100);
+  });
+
+  it("ignores a tap on the knob itself", () => {
+    expect(tapStep(40, 43)).toBeUndefined();
+    expect(tapStep(40, 36)).toBeUndefined();
+    expect(tapStep(40, 45)).toBe(50);
   });
 });
 
@@ -128,5 +166,162 @@ describe("overlays in the panel", () => {
     rooms.dispatchEvent(new CustomEvent("wallview-jump", { bubbles: true, composed: true, detail: { page: 2 } }));
     await settle();
     expect(openOverlays(panel)).toHaveLength(0);
+  });
+
+  it("sends a pending value to its own device before the screen shows another one", async () => {
+    const hass = home();
+    const calls = recording(hass);
+    const panel = await mount(hass);
+    details(panel, { entity: "climate.kitchen" });
+    await settle();
+    top(panel).onPress("plus");
+    closeTop(panel);
+    await settle();
+    details(panel, { entity: "climate.floor" });
+    await settle();
+    expect(calls).toEqual([{ domain: "climate", service: "set_temperature", data: { temperature: 21.5 }, target: { entity_id: "climate.kitchen" } }]);
+    expect(top(panel).shadowRoot.querySelector(".num")!.textContent).toBe("26.0°");
+    expect(top(panel).shadowRoot.querySelector(".mode")).not.toBeNull();
+  });
+
+  it("keeps cached overlays in place instead of moving them", async () => {
+    const panel = await mount(home());
+    details(panel, { entity: "light.ceiling" });
+    await settle();
+    const element = top(panel);
+    const wrap = element.parentElement!;
+    const position = () => [...wrap.parentElement!.children].indexOf(wrap);
+    const before = position();
+    closeTop(panel);
+    details(panel, { entity: "climate.kitchen" });
+    await settle();
+    details(panel, { entity: "light.ceiling" });
+    await settle();
+    expect(top(panel)).toBe(element);
+    expect(position()).toBe(before);
+    expect(openOverlays(panel)).toHaveLength(2);
+    expect(Number(wrap.style.zIndex)).toBe(2);
+  });
+
+  it("leaves water heaters and coded locks to Home Assistant", async () => {
+    const panel = await mount(home());
+    expect(details(panel, { entity: "water_heater.boiler" }).defaultPrevented).toBe(false);
+    expect(details(panel, { entity: "lock.front" }).defaultPrevented).toBe(false);
+    await settle();
+    expect(openOverlays(panel)).toHaveLength(0);
+  });
+
+  it("creates the overlays in idle time before the first open", async () => {
+    const panel = await mount(home());
+    await settle(40);
+    const kinds = [...panel.shadowRoot!.querySelectorAll(".ov")].map((o) => o.firstElementChild!.localName);
+    expect(kinds.sort()).toEqual(["wallview-climate-impl", "wallview-cover-impl", "wallview-dimmer-impl", "wallview-list-impl", "wallview-lock-impl", "wallview-media-impl", "wallview-rooms-impl"]);
+    expect(openOverlays(panel)).toHaveLength(0);
+  });
+
+  it("pauses the page under an overlay and runs the media clock only while its screen is open", async () => {
+    const panel = await mount(home());
+    const homeCard = panel.shadowRoot!.querySelector("wallview-home") as unknown as { paused: boolean };
+    details(panel, { entity: "media_player.speaker" });
+    await settle();
+    const media = top(panel) as unknown as { ticker: number };
+    expect(homeCard.paused).toBe(true);
+    expect(media.ticker).not.toBe(0);
+    closeTop(panel);
+    await settle();
+    expect(homeCard.paused).toBe(false);
+    expect(media.ticker).toBe(0);
+  });
+
+  it("refreshes the room index while it is open", async () => {
+    const hass = home();
+    const panel = await mount(hass);
+    panel.dispatchEvent(new CustomEvent("wallview-index"));
+    await settle();
+    const next = { ...hass, states: { ...hass.states, "light.lamp": { ...hass.states["light.lamp"], state: "on" } } };
+    panel.hass = next;
+    await settle(30);
+    expect(top(panel).hass).toBe(next);
+  });
+
+  it("shows a pending look for Turn off in the group list", async () => {
+    const hass = home();
+    const calls = recording(hass);
+    const panel = await mount(hass);
+    panel.dispatchEvent(new CustomEvent("wallview-details", { cancelable: true, detail: { config: { type: "custom:wallview-group", entities: ["light.ceiling", "light.lamp"] } } }));
+    await settle();
+    top(panel).onPress("all-off");
+    await settle();
+    expect(calls).toEqual([{ domain: "light", service: "turn_off", data: {}, target: { entity_id: ["light.ceiling"] } }]);
+    expect(top(panel).shadowRoot.querySelectorAll(".s.pending")).toHaveLength(1);
+  });
+
+  it("shows a detail card in a panel view as a tile and rejects elements that are no cards", async () => {
+    const hass = home();
+    hass.connection.sendMessagePromise = async () =>
+      ({
+        views: [
+          {
+            type: "custom:wallview-view",
+            title: "A",
+            cards: [
+              { type: "custom:wallview-dimmer", entity: "light.ceiling" },
+              { type: "custom:wallview-view", entity: "light.lamp" },
+            ],
+          },
+        ],
+      }) as never;
+    const panel = document.createElement("wallview-panel-impl") as Panel;
+    panel.panel = { component_name: "custom", url_path: "wallview", config: { version: "test" } };
+    history.replaceState(null, "", "/wallview/dashboard-own");
+    panel.hass = hass;
+    document.body.append(panel);
+    await settle();
+    const page = panel.shadowRoot!.querySelector(".page")!;
+    expect(page.querySelector("wallview-tile")).not.toBeNull();
+    expect(page.querySelector("wallview-unsupported")).not.toBeNull();
+    history.replaceState(null, "", "/");
+  });
+});
+
+describe("detail screens on their own", () => {
+  it("have no back arrow outside the panel", async () => {
+    const element = document.createElement("wallview-dimmer-impl") as Detail & { setConfig(c: unknown): void };
+    element.setConfig({ entity: "light.ceiling" });
+    element.hass = home();
+    document.body.append(element);
+    await settle();
+    expect(element.shadowRoot.querySelector(".back")).toBeNull();
+  });
+});
+
+describe("expected states", () => {
+  it("fails after 5 s, shows the failure for 4 s and clears it on a late confirmation", () => {
+    vi.useFakeTimers();
+    try {
+      const updates: number[] = [];
+      const expectation = new Expect(() => updates.push(Date.now()));
+      let confirmed = false;
+      expectation.set("power", () => confirmed);
+      expect(expectation.has("power")).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(expectation.has("power")).toBe(false);
+      expect(expectation.failed).toBe(true);
+      confirmed = true;
+      expectation.check({} as HomeAssistant);
+      expect(expectation.failed).toBe(false);
+      confirmed = false;
+      expectation.set("power", () => confirmed);
+      vi.advanceTimersByTime(4000);
+      expectation.extend("power");
+      vi.advanceTimersByTime(4000);
+      expect(expectation.has("power")).toBe(true);
+      vi.advanceTimersByTime(1000);
+      expect(expectation.failed).toBe(true);
+      vi.advanceTimersByTime(4000);
+      expect(expectation.failed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

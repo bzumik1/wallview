@@ -152,6 +152,7 @@ ${css`
   }
   .overlays .ov.open {
     display: block;
+    will-change: transform;
     animation: rise 150ms ease-out;
   }
   @keyframes rise {

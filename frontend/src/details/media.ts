@@ -1,7 +1,9 @@
-import { css, html, nothing } from "lit";
+import { css, html, nothing, type PropertyValues } from "lit";
 import { icon } from "../icons";
 import { ECHO_IGNORE_MS, SLOP, Throttle, WallViewDetail } from "./shared";
 
+const PAUSE = 1;
+const PLAY = 16384;
 const PREVIOUS = 16;
 const NEXT = 32;
 const VOLUME_SET = 4;
@@ -58,20 +60,58 @@ export class WallViewMediaDetail extends WallViewDetail {
   private throttle = new Throttle();
   private ticker = 0;
 
+  private play?: "playing" | "paused";
+  private power?: "on" | "off";
+
   connectedCallback(): void {
     super.connectedCallback();
-    this.ticker = window.setInterval(() => this.tickProgress(), 1000);
+    this.syncTicker();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.clearInterval(this.ticker);
+    this.syncTicker();
+  }
+
+  protected activeChanged(): void {
+    this.syncTicker();
+  }
+
+  private syncTicker(): void {
+    const run = this.isConnected && (this.overlay ? this.active : true);
+    if (run && !this.ticker) this.ticker = window.setInterval(() => this.tickProgress(), 1000);
+    if (!run && this.ticker) {
+      window.clearInterval(this.ticker);
+      this.ticker = 0;
+    }
   }
 
   private tickProgress(): void {
     const s = this.stateObj;
     if (!s || s.state !== "playing" || document.hidden) return;
     this.paintProgress();
+  }
+
+  protected flushPending(): void {
+    this.throttle.settle();
+  }
+
+  protected resetState(): void {
+    super.resetState();
+    this.throttle.cancel();
+    this.volume = undefined;
+    this.drag = undefined;
+    this.ignoreUntil = 0;
+    this.play = undefined;
+    this.power = undefined;
+  }
+
+  private shownPlaying(state: string): boolean {
+    return this.expect.has("play") ? this.play === "playing" : state === "playing";
+  }
+
+  private shownOn(state: string): boolean {
+    return this.expect.has("power") ? this.power === "on" : state !== "off";
   }
 
   private features(): number {
@@ -81,19 +121,31 @@ export class WallViewMediaDetail extends WallViewDetail {
   protected onPress(action: string): void {
     const s = this.stateObj;
     const hass = this.hass;
-    if (!s || !hass || this.disconnected) return;
-    const call = (service: string, data: Record<string, unknown> = {}) => hass.callService("media_player", service, data, { entity_id: s.entity_id });
-    if (action === "play") call("media_play_pause");
+    if (!s || !hass || this.disconnected || s.state === "unavailable") return;
+    const id = s.entity_id;
+    const call = (service: string, key?: string) => hass.callService("media_player", service, {}, { entity_id: id }).catch(() => key && this.expect.fail(key));
+    if (action === "play") {
+      const next = this.shownPlaying(s.state) ? "paused" : "playing";
+      this.play = next;
+      this.expect.set("play", (h) => (next === "playing" ? h.states[id]?.state === "playing" : h.states[id]?.state !== "playing"));
+      call("media_play_pause", "play");
+    }
     if (action === "prev") call("media_previous_track");
     if (action === "next") call("media_next_track");
-    if (action === "power") call(s.state === "off" ? "turn_on" : "turn_off");
+    if (action === "power") {
+      const next = this.shownOn(s.state) ? "off" : "on";
+      this.power = next;
+      this.expect.set("power", (h) => (next === "off" ? h.states[id]?.state === "off" : h.states[id]?.state !== "off"));
+      call(next === "on" ? "turn_on" : "turn_off", "power");
+    }
   }
 
   private currentVolume(): number {
     return Number(this.stateObj?.attributes.volume_level ?? 0);
   }
 
-  willUpdate(): void {
+  protected willUpdate(changed: PropertyValues): void {
+    super.willUpdate(changed);
     if (!this.drag && Date.now() >= this.ignoreUntil) this.volume = undefined;
   }
 
@@ -142,7 +194,8 @@ export class WallViewMediaDetail extends WallViewDetail {
     const width = this.renderRoot.querySelector<HTMLElement>(".tr")?.clientWidth || TRACK_DP;
     if (fill) fill.style.transform = `scaleX(${v})`;
     if (knob) knob.style.transform = `translateX(${v * width}px)`;
-    if (n) n.textContent = String(Math.round(v * 100));
+    const text = String(Math.round(v * 100));
+    if (n && n.textContent !== text) n.textContent = text;
   }
 
   private paintProgress(): void {
@@ -154,7 +207,8 @@ export class WallViewMediaDetail extends WallViewDetail {
     const now = this.renderRoot.querySelector<HTMLElement>(".prog .now");
     if (position === undefined || !Number.isFinite(duration) || duration <= 0) return;
     if (bar) bar.style.transform = `scaleX(${position / duration})`;
-    if (now) now.textContent = clock(position);
+    const text = clock(position);
+    if (now && now.textContent !== text) now.textContent = text;
   }
 
   updated(): void {
@@ -168,19 +222,21 @@ export class WallViewMediaDetail extends WallViewDetail {
     if (!s || !hass) return nothing;
     const a = s.attributes;
     const features = this.features();
-    const picture = typeof a.entity_picture === "string" ? a.entity_picture : undefined;
+    const local = a.entity_picture_local;
+    const picture = typeof local === "string" && local ? local : typeof a.entity_picture === "string" ? a.entity_picture : undefined;
     const duration = Number(a.media_duration);
-    const playing = s.state === "playing";
+    const playing = this.shownPlaying(s.state);
+    const on = this.shownOn(s.state);
     const source = String(a.app_name ?? a.source ?? "");
     const powerable = features & (TURN_ON | TURN_OFF);
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
-      ${this.header(powerable ? html`<button class="power${s.state !== "off" ? " on" : ""}" data-press="power" aria-label="power">${icon("power")}</button>` : nothing, [this.config.area, source].filter(Boolean).join(" · "))}
+      ${this.header(powerable ? html`<button class="power${on ? " on" : ""}${this.expect.has("power") ? " pending" : ""}" data-press="power" aria-label="power">${icon("power")}</button>` : nothing, [this.config.area, source].filter(Boolean).join(" · "))}
       ${picture ? html`<img class="art" src=${picture} decoding="async" draggable="false" alt="" />` : html`<div class="art"></div>`}
       <div class="trk"><div class="tt">${String(a.media_title ?? "")}</div><div class="ta">${[a.media_artist, a.media_album_name].filter(Boolean).join(" · ")}</div></div>
       ${Number.isFinite(duration) && duration > 0 ? html`<div class="prog"><div class="b"><i style="transform:scaleX(0)"></i></div><div class="tm"><span class="now"></span><span>${clock(duration)}</span></div></div>` : nothing}
       <div class="ctl">
         <button class="s" data-press="prev" ?disabled=${!(features & PREVIOUS)} aria-label="previous">${icon("prev")}</button>
-        <button class="p" data-press="play" aria-label="play">${icon(playing ? "pause" : "play", 30)}</button>
+        <button class="p${this.expect.has("play") ? " pending" : ""}" data-press="play" ?disabled=${!(features & (PLAY | PAUSE))} aria-label="play">${icon(playing ? "pause" : "play", 30)}</button>
         <button class="s" data-press="next" ?disabled=${!(features & NEXT)} aria-label="next">${icon("next")}</button>
       </div>
       ${features & VOLUME_SET
