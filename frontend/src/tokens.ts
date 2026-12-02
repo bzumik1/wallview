@@ -238,6 +238,9 @@ export const tileStyles = css`
     font: inherit;
     padding: 0;
   }
+  .btns button.stop[disabled] {
+    opacity: 0.45;
+  }
   .btns button.stop {
     background: var(--wv-text);
     color: var(--wv-surface);

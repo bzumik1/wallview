@@ -86,6 +86,7 @@ export class WallViewPanel extends HTMLElement {
   private displayOff = false;
   private display?: Watcher;
   private displaySearched?: unknown;
+  private tickSkipped = false;
   private lastTouch = Date.now();
   private pointerDown = false;
   private waitingSince = 0;
@@ -661,6 +662,10 @@ export class WallViewPanel extends HTMLElement {
     const was = this.swiping;
     this.swiping = false;
     if (was) this.resume();
+    if (this.tickSkipped && !this.displayOff) {
+      this.tickSkipped = false;
+      for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+    }
     if (this.pendingPage !== this.current) this.activate(this.pendingPage);
     else if (this.deferredFrom && this._hass) {
       this.handOut(this.deferredFrom, this._hass);
@@ -767,7 +772,8 @@ export class WallViewPanel extends HTMLElement {
     const now = new Date();
     this.timers.minute = window.setTimeout(() => {
       if (!this.isConnected) return;
-      if (!this.swiping && !this.displayOff) {
+      this.tickSkipped = this.swiping || this.displayOff;
+      if (!this.tickSkipped) {
         for (const i of [this.current, this.restIndex()]) {
           const page = this.pages[i];
           page?.bar?.render();

@@ -138,7 +138,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       .scene.done svg{color:var(--wv-success)}
       .scene.failed span,.scene.failed svg{color:var(--wv-warning)}
       .scene.current{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
-      .scene[disabled]{opacity:.45}
+      .scene.dim{opacity:.45}
       .scene .bar{position:absolute;left:0;bottom:0;height:4px;width:100%;background:var(--wv-primary);transform-origin:0 0;transform:scaleX(0)}
       .scene[data-holding] .bar{animation:fill ${HOLD_MS}ms linear forwards;will-change:transform}
       @keyframes fill{to{transform:scaleX(1)}}
@@ -159,6 +159,8 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   private hint = new Map<string, number>();
   private holding?: { id: string; pointer: number; x: number; y: number; timer: number };
   private optimistic?: { add: string[]; remove: Set<string> };
+  private modePending?: { option: string; timer: number };
+  private modeFailed?: { option: string; until: number };
   private running = new Map<string, number>();
 
   static getStubConfig(hass: HomeAssistant): HomeConfig {
@@ -254,6 +256,24 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       this.requestUpdate();
     }
     if (this.pending?.expected(hass)) this.hass = hass;
+    this.checkMode(hass);
+  }
+
+  private checkMode(hass: HomeAssistant): void {
+    if (this.modePending && this.config.mode && hass.states[this.config.mode]?.state === this.modePending.option) {
+      window.clearTimeout(this.modePending.timer);
+      this.modePending = undefined;
+      this.requestUpdate();
+    }
+  }
+
+  set hass(hass: HomeAssistant | undefined) {
+    super.hass = hass;
+    if (hass) this.checkMode(hass);
+  }
+
+  get hass(): HomeAssistant | undefined {
+    return super.hass;
   }
 
   private holdStart = (event: PointerEvent): void => {
@@ -297,7 +317,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
 
   private runScene(id: string): void {
     const hass = this.hass;
-    if (!hass || this.disconnected) return;
+    if (!hass || this.disconnected || this.running.has(id)) return;
     const timer = window.setTimeout(() => {
       this.running.delete(id);
       this.flash(this.failedScene, id, 4000);
@@ -308,12 +328,13 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       .callService(domainOf(id), "turn_on", {}, { entity_id: id })
       .then(() => {
         if (!this.running.has(id)) return;
-        window.clearTimeout(timer);
+        window.clearTimeout(this.running.get(id));
         this.running.delete(id);
         this.flash(this.done, id, DONE_MS);
       })
       .catch(() => {
-        window.clearTimeout(timer);
+        if (!this.running.has(id)) return;
+        window.clearTimeout(this.running.get(id));
         this.running.delete(id);
         this.flash(this.failedScene, id, 4000);
       });
@@ -358,10 +379,21 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       if (!(this.config.hold_scenes ?? []).includes(id)) this.runScene(id);
       return;
     }
-    if (action?.startsWith("mode:") && this.config.mode) {
+    if (action?.startsWith("mode:") && this.config.mode && !this.modePending) {
       const option = action.slice(5);
       const id = this.config.mode;
-      this.command((h) => h.states[id]?.state === option, () => hass.callService("input_select", "select_option", { option }, { entity_id: id }), `mode:${option}`);
+      const fail = () => {
+        if (!this.modePending) return;
+        window.clearTimeout(this.modePending.timer);
+        this.modePending = undefined;
+        this.modeFailed = { option, until: Date.now() + 4000 };
+        window.setTimeout(() => this.requestUpdate(), 4000);
+        this.requestUpdate();
+      };
+      this.modePending = { option, timer: window.setTimeout(fail, 5000) };
+      this.modeFailed = undefined;
+      this.requestUpdate();
+      hass.callService("input_select", "select_option", { option }, { entity_id: id }).catch(fail);
     }
   }
 
@@ -420,14 +452,16 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
 
   private scenes(hass: HomeAssistant) {
     const lang = hass.locale.language;
+    const dim = this.managed ? this.offline : this.disconnected;
     const mode = this.config.mode ? hass.states[this.config.mode] : undefined;
     if (mode) {
       const options = ((mode.attributes.options as string[] | undefined) ?? []).slice(0, 4);
-      const shown = typeof this.pending?.shown === "string" && this.pending.shown.startsWith("mode:") ? this.pending.shown.slice(5) : mode.state;
+      const shown = this.modePending?.option ?? mode.state;
+      const failedOption = this.modeFailed && this.modeFailed.until > Date.now() ? this.modeFailed.option : undefined;
       return options.map((option) => {
         const current = shown === option;
-        const failed = this.failed && current;
-        return html`<div class="scene${current ? " current" : ""}${failed ? " failed" : ""}" style=${current && this.pending ? "opacity:.6" : ""} data-press=${`mode:${option}`} ?disabled=${this.disconnected}>${icon(failed ? "alert" : "sparkle")}<span>${failed ? t(lang, "not_responding") : option}</span></div>`;
+        const failed = failedOption === option;
+        return html`<div class="scene${current ? " current" : ""}${failed ? " failed" : ""}${dim ? " dim" : ""}" style=${current && this.modePending ? "opacity:.6" : ""} data-press=${`mode:${option}`}>${icon(failed ? "alert" : "sparkle")}<span>${option}</span></div>`;
       });
     }
     const now = Date.now();
@@ -443,7 +477,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
         const glyph = isDone ? icon("check") : failed ? icon("alert") : userIcon ? html`<ha-icon .icon=${userIcon} style="--mdc-icon-size: 22px; width: 22px; height: 22px; display: block"></ha-icon>` : icon("sparkle");
         const label = hinted ? t(lang, "hold") : entityName(hass, hass.states[id]);
         const running = this.running.has(id);
-        return html`<div class="scene${isDone ? " done" : ""}${failed ? " failed" : ""}" style=${running ? "opacity:.6" : ""} data-press=${`scene:${id}`} data-hold=${held ? id : nothing} ?disabled=${this.disconnected}>${glyph}<span>${label}</span>${held ? html`<i class="bar"></i>` : nothing}</div>`;
+        return html`<div class="scene${isDone ? " done" : ""}${failed ? " failed" : ""}${dim ? " dim" : ""}" style=${running ? "opacity:.6" : ""} data-press=${`scene:${id}`} data-hold=${held ? id : nothing}>${glyph}<span>${label}</span>${held ? html`<i class="bar"></i>` : nothing}</div>`;
       });
   }
 
