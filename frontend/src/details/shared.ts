@@ -126,10 +126,12 @@ export class Expect {
   }
 
   drop(...keys: string[]): void {
+    let dropped = false;
     for (const key of keys) {
       window.clearTimeout(this.items.get(key)?.timer);
-      this.items.delete(key);
+      dropped = this.items.delete(key) || dropped;
     }
+    if (dropped) this.update();
   }
 
   get failed(): boolean {

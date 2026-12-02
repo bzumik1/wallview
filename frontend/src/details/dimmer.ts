@@ -93,6 +93,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
   private pastel = false;
   private tapped?: Tap;
   private colourThrottle = new Throttle();
+  private whiteCall?: Call;
   private sent = 0;
 
   protected onPress(action: string): void {
@@ -142,10 +143,16 @@ export class WallViewDimmerDetail extends WallViewDetail {
     }
   }
 
-  private whiteCommand(s: HassEntity, key: string, data: Record<string, unknown>, exact: boolean, matches: (st: HassEntity) => boolean): void {
+  private busy(): boolean {
+    return this.expect.has("colour") || this.expect.has("kelvin") || this.expect.has("white") || !!this.tapped?.inFlight || !!this.whiteCall?.inFlight;
+  }
+
+  private whiteCommand(s: HassEntity, key: string, data: Record<string, unknown>, shown: boolean, matches: (st: HassEntity) => boolean): void {
     const id = s.entity_id;
     const before = s.last_updated;
     const call: Call = {};
+    const exact = shown && !this.busy();
+    this.whiteCall = call;
     this.tapped = undefined;
     this.expect.drop("colour", "kelvin", "white");
     this.turningOn(s);
@@ -181,7 +188,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const id = s.entity_id;
     const saturation = this.pastel ? PASTEL : VIVID;
     const previous = this.tapped;
-    const kept = !!previous?.confirmed && previous.field === field && vivid(previous.saturation) === vivid(saturation) && !this.expect.has("colour") && read(s).colourMode;
+    const kept = !!previous?.confirmed && previous.field === field && vivid(previous.saturation) === vivid(saturation) && !this.busy() && read(s).showsColour;
     const tap: Tap = { field, saturation, before: s.last_updated, confirmed: kept, ref: kept ? previous?.ref : undefined };
     this.tapped = tap;
     this.expect.drop("kelvin", "white");
@@ -272,6 +279,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     this.view = "dimmer";
     this.pastel = false;
     this.tapped = undefined;
+    this.whiteCall = undefined;
     this.colourThrottle.cancel();
   }
 
@@ -401,7 +409,9 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const shownPastel = colourPending ? this.tapped!.saturation === PASTEL : !vivid(r.saturation);
     const shown = shownField !== undefined ? fieldColour(shownField, shownPastel) : undefined;
     const [hue, lightness] = HUES[shownField ?? 10];
-    const halo = shown ? `hsla(${hue}, ${shownPastel ? 70 : 90}%, ${shownPastel ? 80 : lightness}%, ${on ? 0.22 : 0})` : `rgba(251,191,36,${on ? 0.2 : 0})`;
+    const tint = shown ? `${hue}, ${shownPastel ? 70 : 90}%, ${shownPastel ? 80 : lightness}%` : undefined;
+    const halo = tint ? `hsla(${tint}, ${on ? 0.22 : 0})` : `rgba(251,191,36,${on ? 0.2 : 0})`;
+    const haloEnd = tint ? `hsla(${tint}, 0)` : "rgba(251,191,36,0)";
     const whiteOn = this.expect.has("white") || (showsWhite(r) && !this.tapped && !colourPending && !this.expect.has("kelvin"));
     const area = this.config.area ?? "";
     const subtitle = r.effect ? `${t(lang, "effect")}: ${r.effect}` : area;
@@ -412,7 +422,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
       ${this.view === "colour" ? this.bar(t(lang, "colour"), r.effect ? subtitle : [this.headerName(), area].filter(Boolean).join(" · "), power, "back", "colour-back") : this.header(html`${colourButton}${power}`, subtitle)}
       <div ?hidden=${this.view !== "dimmer"}>
         <div class="dial${on ? "" : " off"}" @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.up} @pointercancel=${this.cancel}>
-          <svg viewBox="0 0 220 216"><defs><radialGradient id="halo"><stop offset="0" stop-color=${halo}/><stop offset="1" stop-color="rgba(251,191,36,0)"/></radialGradient></defs><circle cx="110" cy="112" r="70" fill="url(#halo)"/><path d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 220 216"><defs><radialGradient id="halo"><stop offset="0" stop-color=${halo}/><stop offset="1" stop-color=${haloEnd}/></radialGradient></defs><circle cx="110" cy="112" r="70" fill="url(#halo)"/><path d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/></svg>
           <svg viewBox="0 0 220 216"><defs><linearGradient id="grad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#003DFF"/><stop offset="0.5" stop-color="#0A84FF"/><stop offset="1" stop-color="#5AC8FF"/></linearGradient></defs><path id="arc" d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="url(#grad)" stroke-width="20" stroke-linecap="round" pathLength="100" stroke-dasharray="100 100" stroke-dashoffset="100"/></svg>
           <div class="bulb" style=${shown && on ? `color:${shown}` : ""}>${icon("bulb", 26)}</div>
           <div class="value"></div>
@@ -425,8 +435,8 @@ export class WallViewDimmerDetail extends WallViewDetail {
             ? html`<div class="presets one"><div class="chip${whiteOn && on ? " on" : ""}${this.expect.has("white") ? " pending" : ""}" data-press="white"><i style="background:#F8FAFC"></i><span>${t(lang, "white")}</span></div></div>`
             : nothing}
       </div>
-      ${colour
-        ? html`<div ?hidden=${this.view !== "colour"}>
+      ${colour && this.view === "colour"
+        ? html`<div>
             <div class="sw${this.pastel ? " pastel" : ""}">${HUES.map(([h, l, en, czech], i) => html`<div class="f${marked === i ? " on" : ""}${marked === i && pendingField ? " wait" : ""}" style="--h:${h};--l:${l}%" role="button" aria-label=${cs ? czech : en} data-press=${`field:${i}`}><b>${icon("check", 16)}</b></div>`)}</div>
             <div class="sat"><div class="chip${this.pastel ? " on" : ""}" data-press="pastel"><i style="background:${fieldColour(marked ?? 10, true)}"></i><span>${t(lang, "pastel")}</span></div><div class="chip${this.pastel ? "" : " on"}" data-press="vivid"><i style="background:${fieldColour(marked ?? 10, false)}"></i><span>${t(lang, "vivid")}</span></div></div>
           </div>`

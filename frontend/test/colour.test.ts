@@ -107,11 +107,11 @@ describe("colour choice in the dimmer", () => {
     expect(element.shadowRoot.querySelector(".presets .chip.on")?.textContent).toContain("Warm");
     element.onPress("colour");
     await settle();
-    expect(element.shadowRoot.querySelector(".sw")!.parentElement!.hidden).toBe(false);
+    expect(element.shadowRoot.querySelector(".sw")).not.toBeNull();
     expect(marked(element)).toBe(-1);
     element.setActive(false);
     await settle();
-    expect(element.shadowRoot.querySelector(".sw")!.parentElement!.hidden).toBe(true);
+    expect(element.shadowRoot.querySelector(".sw")).toBeNull();
   });
 
   it("sends the tapped field with the chosen saturation and confirms by the call's context", async () => {
@@ -151,6 +151,17 @@ describe("colour choice in the dimmer", () => {
     await settle();
     expect(element.shadowRoot.querySelector(".cbtn.on span")!.getAttribute("style")).toContain("hsl(225");
     expect(element.shadowRoot.querySelector(".presets .chip.on")).toBeNull();
+  });
+
+  it("shows a preset pending when it undoes a colour still on its way", async () => {
+    const { element } = await setup(light("on", { color_mode: "color_temp", color_temp_kelvin: 2700, hs_color: [28, 65] }));
+    element.onPress("colour");
+    element.onPress("field:8");
+    element.onPress("colour-back");
+    element.onPress("kelvin:2700");
+    await settle();
+    expect(element.shadowRoot.querySelector(".presets .chip.pending")).not.toBeNull();
+    expect(element.shadowRoot.querySelector(".cbtn.on")).toBeNull();
   });
 
   it("drops a kept pastel mark when the light turns white through hs", async () => {
