@@ -167,12 +167,12 @@ async def replay_phase(state):
     home.subscribe()
     await asyncio.sleep(4)
     real = time.time()
-    check("time-ha is written while NTP has no time", os.path.exists(TIME_HA))
+    check("the time from Home Assistant is recorded while NTP has no time", os.path.exists(TIME_HA))
     if os.path.exists(TIME_HA):
         check("time-ha has mode 0600", stat.S_IMODE(os.stat(TIME_HA).st_mode) == 0o600)
         with open(TIME_HA) as file:
-            epoch = int(file.read().strip())
-        check("time-ha holds the epoch at uptime 0", abs(epoch - (real - uptime())) <= 3)
+            boot_epoch = int(file.read().strip())
+        check("time-ha holds the boot's Unix time in seconds", abs(boot_epoch - (real - uptime())) <= 3)
     restart = [item.state for item in home.states(36, TextSensorState) if item.state]
     check("Last restart comes from Home Assistant's time", restart and abs(parse_iso(restart[-1]) - (real - uptime())) <= 5)
     check("the grace holds the queued incident until the replay call", not home.bus("false") and os.path.exists(f"{SPOOL}/{state['queued']}"))

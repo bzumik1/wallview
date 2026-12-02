@@ -115,7 +115,7 @@ An automation that should notify once per incident triggers on `repeat: "false"`
 
 ### Time from Home Assistant
 
-While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time whenever Home Assistant connects with the panel's API key. It does not set the panel's clock: it keeps the offset to the uptime clock in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
+While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time on Home Assistant's own connection with the panel's API key (`docs/wallview-os.md`). It does not set the panel's clock: it keeps the boot's Unix time in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
 
 ## Display brightness
 
