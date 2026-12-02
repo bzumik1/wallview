@@ -477,14 +477,14 @@ fn a_confirmed_delivery_notes_what_was_sent_in_every_moved_file() {
     let start = Instant::now();
     let mut session = fixture.subscribed(PEER, start);
     fixture.active_poll(&mut session, start + Duration::from_secs(120));
-    fixture.incidents.ping_response(&mut session);
+    fixture.answer(&mut session, 2);
     let first = delivered_file(&fixture, "1a2b3c4d-1000-1");
     assert!(first.contains("sent_id=1a2b3c4d-1000-1\nsent_count=1\nsent_severity=warning\n"), "{first}");
     assert!(first.contains("\nsent_first_up=10.00\nsent_first_utc="), "{first}");
     assert!(first.ends_with("\ndetail=crash reload 0\n"), "{first}");
     fixture.scan(610.0);
     fixture.active_poll(&mut session, start + Duration::from_secs(121));
-    fixture.incidents.ping_response(&mut session);
+    fixture.answer(&mut session, 2);
     let middle = delivered_file(&fixture, "1a2b3c4d-2000-1");
     assert!(middle.contains("sent_id=1a2b3c4d-3000-1\ndetail=crash reload 1\n"), "{middle}");
     assert!(!middle.contains("sent_count"));
@@ -560,7 +560,7 @@ fn the_replay_sends_only_bus_events_and_leaves_the_sensors_alone() {
     let start = Instant::now();
     let mut session = fixture.subscribed(PEER, start);
     fixture.active_poll(&mut session, start + Duration::from_secs(120));
-    fixture.incidents.ping_response(&mut session);
+    fixture.answer(&mut session, 2);
     let history = format!(
         "kind=power_loss severity=critical boot=0a0b0c0d seq=8 up=50.00 utc=- sent_id=0a0b0c0d-5000-7 detail=power cut  delivered_boot=1a2b3c4d delivered_up={:.0} delivered_utc=- id=0a0b0c0d-5000-7\n",
         clock::uptime()
