@@ -2,20 +2,20 @@
 
 Design of the dashboard people use on the panel: the WallView look, own lightweight cards, a strategy that builds the screens from Home Assistant areas, and a full-screen kiosk page without Home Assistant's toolbar. It is phase 4 of the [project plan](plan/plan.md#ui-in-home-assistant-decided). The screens that must work without Home Assistant (boot, setup, offline, update, screensaver) are native and described in [panel-ui.md](panel-ui.md) (PR #64).
 
-Status: draft for review, not implemented. Mockups of every screen at the panel's full 480×480 px: [`design/ha-dashboard/mockups.html`](design/ha-dashboard/mockups.html). Issue #68.
+Status: design reviewed until no findings remained (Home Assistant frontend, web performance on Cortex-A35, small touch-screen UX); implementation in progress (PR #75). Mockups of every screen at the panel's full 480×480 px: [`design/ha-dashboard/mockups.html`](design/ha-dashboard/mockups.html). Issue #68.
 
-## Decisions to make
+## Decisions
 
-Look and concept (Jakub):
+Jakub left the detailed design to the implementing team (2026-12-02). The team decided the look and concept with the three reviewers:
 
-| Question | Options | Recommendation |
+| Question | Decision | Why |
 |---|---|---|
-| Tiles per room page | four (2×2, 144×112 dp); six (2×3) | four; six as a strategy option |
-| What a tap on a tile does | does the tile's main action, details behind "⋯"; opens details; the icon acts and the rest opens details (Home Assistant's tile card) | main action, see [tile rule](#tile-rule) |
-| Rooms with more things than fit | the main light stays, the other lights (then blinds) merge into a group tile; more pages per room | group tile, a second page only when the room still overflows |
-| First page | clock, home sensors, home status, scenes; a launcher of categories | clock page, continuous with the native offline screen |
-| Getting to a room | swiping only; swiping plus a room index | swiping plus the room index behind the room title and the dots; the panel's own room right after Home |
-| Back to the first page | after 2 min without a touch; never | after 2 min, instantly, overlays close too (settable per panel) |
+| Tiles per room page | four (2×2, 144×112 dp); six (2×3) only as a strategy option | values stay 26 dp, blinds keep their buttons, every target is ≥ 44 dp |
+| What a tap on a tile does | the tile's main action, details behind "⋯" ([tile rule](#tile-rule)) | the panel replaces wall switches; one rule for guests and children |
+| Rooms with more things than fit | the main light keeps its tile, the other lights (then blinds) merge into a group tile; a second page only when the room still overflows | one tap for the main light, no long page chains |
+| First page | clock page continuous with the native offline screen, home values, status slot, scenes | the first glance answers "what time, is anything on or open" |
+| Getting to a room | swiping plus the room index behind the room title and the dots; the panel's own room right after Home | 12–16 pages are too many for swiping alone |
+| Back to the first page | after 2 min without a touch, instantly, overlays except the intercom close (settable per panel) | the panel rests where the household expects it |
 
 Technical (settled by the review rounds):
 
