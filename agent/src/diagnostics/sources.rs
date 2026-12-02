@@ -111,10 +111,16 @@ pub fn os_version(os_release: &str) -> Option<String> {
     os_release.lines().find_map(|line| line.strip_prefix("VERSION_ID=")).map(|value| value.chars().filter(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')).collect())
 }
 
+fn read_rootfs(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(SMALL_FILE).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub fn versions(root: &Path) -> Value {
     json!({
         "agent": env!("CARGO_PKG_VERSION"),
-        "os": read_small(&path(root, "/etc/os-release")).as_deref().and_then(os_version),
+        "os": read_rootfs(&path(root, "/etc/os-release")).as_deref().and_then(os_version),
         "kernel": read_small(&path(root, "/proc/sys/kernel/osrelease")),
         "slot": read_small(&path(root, "/proc/cmdline")).as_deref().and_then(slot),
     })

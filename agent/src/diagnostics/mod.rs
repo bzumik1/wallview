@@ -154,15 +154,7 @@ pub fn redact_strings(value: &mut Value) {
     match value {
         Value::String(text) => *text = redact::outgoing(text, STRING_LIMIT),
         Value::Array(items) => items.iter_mut().for_each(redact_strings),
-        Value::Object(map) => {
-            *map = std::mem::take(map)
-                .into_iter()
-                .map(|(key, mut item)| {
-                    redact_strings(&mut item);
-                    (redact::outgoing(&key, STRING_LIMIT), item)
-                })
-                .collect();
-        }
+        Value::Object(map) => map.values_mut().for_each(redact_strings),
         _ => {}
     }
 }
@@ -380,7 +372,11 @@ impl Diagnostics {
         redact_strings(&mut report);
         let truncated = trim(&mut report, TARGET);
         report["truncated"] = json!(truncated);
-        serde_json::to_vec(&report).map_err(|error| error.to_string())
+        let bytes = serde_json::to_vec(&report).map_err(|error| error.to_string())?;
+        if bytes.len() > LIMIT {
+            return Err(format!("the answer has {} bytes, more than {LIMIT}", bytes.len()));
+        }
+        Ok(bytes)
     }
 
     fn fast_sections(&self) -> Value {

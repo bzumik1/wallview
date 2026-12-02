@@ -47,7 +47,7 @@ impl Fixture {
             ("proc/sys/kernel/osrelease", b"6.18.0\n".to_vec()),
             ("proc/loadavg", b"0.10 0.20 0.30 1/100 1234\n".to_vec()),
             ("proc/cmdline", b"root=/dev/mmcblk0p5 wallview.slot=primary wallview.pairing=canarypskvalue\n".to_vec()),
-            ("etc/os-release", b"NAME=WallView\nVERSION_ID=2026.12.1\n".to_vec()),
+            ("usr/lib/os-release", b"NAME=WallView\nVERSION_ID=2026.12.1\n".to_vec()),
             ("run/wallview/last-boot", b"boot=1a2b3c4d\nseq=9\nprev=0f0e0d0c\nreason=watchdog reset\nby=-\nending=sudden reset\ndetail=last sign of life at 192.0.2.77\nalive_utc=2026-12-02T00:34:56Z\nalive_up=99\nsecret=wallviewcanarysecret\n".to_vec()),
             ("run/wallview/log-state/seq", b"9\n".to_vec()),
             ("run/wallview/events/1a2b3c4d-100-1", b"kind=network_recovery\nseverity=warning\nboot=1a2b3c4d\nseq=9\nup=1.00\nutc=-\ndetail=lost 192.0.2.77\n".to_vec()),
@@ -89,6 +89,8 @@ impl Fixture {
         for (file, content) in files {
             write(&root, file, &content);
         }
+        fs::create_dir_all(root.join("etc")).unwrap();
+        std::os::unix::fs::symlink("../usr/lib/os-release", root.join("etc/os-release")).unwrap();
         let incidents = crate::incidents::Incidents::for_tests(&root);
         let logs = LiveLogs::new();
         let diagnostics = Diagnostics::with_root(root.clone(), incidents, logs, false, Duration::from_secs(30), collect_limit, reader);
@@ -289,14 +291,41 @@ fn crash_records_are_oldest_first_so_trimming_keeps_the_newest() {
     assert_eq!(records, vec!["3/dmesg-ramoops-0.gz", "4/dmesg-ramoops-0.gz", "5/dmesg-ramoops-0.gz", "6/dmesg-ramoops-0.gz", "7/dmesg-ramoops-0.gz"]);
 }
 
-#[test]
-fn object_keys_are_redacted_too() {
-    let mut value = json!({ "192.0.2.77": { "token=wallviewcanarysecret": "02:00:5e:10:20:30" } });
-    redact_strings(&mut value);
-    let text = value.to_string();
-    for canary in ["192.0.2.77", "wallviewcanarysecret", "02:00:5e:10:20:30"] {
-        assert!(!text.contains(canary), "{text}");
+const KEYS: [&str; 89] = [
+    "agent", "agent_queue", "available_kib", "available_mib", "backtrace", "bad_since", "boot", "boot_seq", "boots", "by", "carrier_changes", "carrier_down_count",
+    "carrier_up_count", "counters", "cpu_frequency_limit_mhz", "cpu_frequency_maximum_mhz", "cpu_frequency_mhz", "crash_records", "current_c", "data", "data_copies",
+    "data_log", "delivered", "detail", "device", "dropped", "emmc", "ending", "errors_count", "ext4", "fault_restarts", "files", "first_error_time", "flags", "format",
+    "free_kib", "generated", "header", "health", "health_off", "health_off_persistent", "incidents", "kernel", "kernel_taint", "last_boot", "last_error_time",
+    "last_incident", "last_incident_detail", "life_time", "live_log", "load", "log", "log_off", "maximum_at_uptime", "maximum_c", "memory", "misc", "name", "network",
+    "no_reboot", "operstate", "os", "panic", "power_cuts", "pre_eol_info", "present", "prev", "proven", "queued_in_agent", "read_only", "reason", "record", "restart",
+    "saved_by_boot", "sensors", "seq", "size_kib", "slot", "spool", "state", "storage", "storage_failed", "storage_ready", "storage_reset", "supervisor", "system",
+    "temperature", "throttled_s", "tick",
+];
+const MORE_KEYS: [&str; 18] = [
+    "oom_kill", "sampled_since_uptime", "signal_dbm", "steps", "source", "time", "total_mib", "tries", "truncated", "unavailable", "uptime", "utc", "versions", "waiting",
+    "wifi", "alive_utc", "alive_up", "bytes",
+];
+
+fn keys(value: &Value, found: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| keys(item, found)),
+        Value::Object(map) => {
+            for (key, item) in map {
+                found.insert(key.clone());
+                keys(item, found);
+            }
+        }
+        _ => {}
     }
+}
+
+#[test]
+fn every_key_is_fixed_so_no_file_content_becomes_a_key() {
+    let fixture = Fixture::new("diag-keys", Duration::from_secs(5));
+    let mut found = std::collections::BTreeSet::new();
+    keys(&fixture.report(), &mut found);
+    let unknown: Vec<&String> = found.iter().filter(|key| !KEYS.contains(&key.as_str()) && !MORE_KEYS.contains(&key.as_str())).collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
 }
 
 #[test]

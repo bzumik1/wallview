@@ -512,9 +512,10 @@ fn a_replay_ends_the_grace_and_resends_the_history_once_per_connection_and_ten_m
     assert_eq!(other.grace_until, Some(start + Duration::from_secs(9)));
     let claimed = fixture.incidents.replay(&mut other, start + Duration::from_secs(607)).unwrap();
     assert!(fixture.incidents.replay(&mut session, start + Duration::from_secs(700)).is_none());
-    fixture.incidents.release_replay(claimed);
-    let mut third = fixture.subscribed(PEER, start + Duration::from_secs(701));
-    assert!(fixture.incidents.replay(&mut third, start + Duration::from_secs(702)).is_some());
+    fixture.incidents.release_replay(&claimed);
+    assert!(fixture.incidents.replay(&mut other, start + Duration::from_secs(701)).is_some());
+    let mut third = fixture.subscribed(PEER, start + Duration::from_secs(702));
+    assert!(fixture.incidents.replay(&mut third, start + Duration::from_secs(703)).is_none());
 }
 
 #[test]
@@ -530,9 +531,13 @@ fn a_clean_stop_of_home_assistant_lifts_the_ten_minutes() {
     let mut early = fixture.subscribed(OTHER_PEER, start + Duration::from_secs(2));
     assert!(fixture.incidents.replay(&mut early, start + Duration::from_secs(2)).is_none());
     fixture.incidents.disconnect_requested(&mut session);
-    fixture.incidents.end(session, false, start + Duration::from_secs(60));
+    fixture.incidents.end(session, false, start + Duration::from_secs(30));
+    let mut quick = fixture.subscribed(PEER, start + Duration::from_secs(40));
+    assert!(fixture.incidents.replay(&mut quick, start + Duration::from_secs(40)).is_none());
     let mut restarted = fixture.subscribed(PEER, start + Duration::from_secs(120));
     assert!(fixture.incidents.replay(&mut restarted, start + Duration::from_secs(120)).is_some());
+    let mut after = fixture.subscribed(PEER, start + Duration::from_secs(200));
+    assert!(fixture.incidents.replay(&mut after, start + Duration::from_secs(200)).is_none());
 }
 
 #[test]

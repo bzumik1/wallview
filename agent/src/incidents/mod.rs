@@ -55,10 +55,12 @@ const DATA_LIMIT: Duration = Duration::from_secs(5);
 const MAX_QUEUE: usize = 200;
 const BOOT_TIME_TOLERANCE: i64 = 2;
 const REPLAY_INTERVAL: Duration = Duration::from_secs(600);
+const REPLAY_AFTER_STOP: Duration = Duration::from_secs(60);
 const HISTORY_LIMIT: u64 = 256 * 1024;
 const TIME_STEPS: usize = 10;
 const TIME_STEP_KIND: &str = "time_step";
 const DICTIONARY_WAIT: Duration = Duration::from_secs(30);
+const TIME_WAIT: Duration = Duration::from_secs(3);
 
 pub struct Paths {
     pub spool: PathBuf,
@@ -175,6 +177,7 @@ struct State {
     boot_time: Option<i64>,
     current_boot: String,
     last_replay: Option<Instant>,
+    replay_after_stop: bool,
     dropped: u64,
     time_steps: VecDeque<String>,
 }
@@ -207,7 +210,12 @@ pub struct Session {
     epoch: Arc<AtomicU64>,
     published: Option<Sensors>,
     replay_requested: bool,
-    replayed: bool,
+    replayed: Arc<AtomicBool>,
+}
+
+pub struct ReplayClaim {
+    at: Instant,
+    connection: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -298,6 +306,13 @@ pub fn open_regular(path: &Path) -> std::io::Result<fs::File> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }
     Ok(file)
+}
+
+pub fn read_regular(path: &Path, limit: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    open_regular(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn read_limited(path: &Path, limit: u64) -> Option<String> {
@@ -539,7 +554,7 @@ impl Incidents {
             epoch: Arc::new(AtomicU64::new(self.shared.epoch.load(Ordering::SeqCst))),
             published: None,
             replay_requested: false,
-            replayed: false,
+            replayed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -587,23 +602,26 @@ impl Incidents {
         }
     }
 
-    pub fn replay(&self, session: &mut Session, now: Instant) -> Option<Instant> {
+    pub fn replay(&self, session: &mut Session, now: Instant) -> Option<ReplayClaim> {
         self.end_grace(session, now);
-        if session.replayed {
+        if session.replayed.load(Ordering::SeqCst) {
             return None;
         }
         let mut state = self.lock();
-        if state.last_replay.is_some_and(|at| now.saturating_duration_since(at) < REPLAY_INTERVAL) {
+        let interval = if state.replay_after_stop { REPLAY_AFTER_STOP } else { REPLAY_INTERVAL };
+        if state.last_replay.is_some_and(|at| now.saturating_duration_since(at) < interval) {
             return None;
         }
         state.last_replay = Some(now);
-        session.replayed = true;
-        Some(now)
+        state.replay_after_stop = false;
+        session.replayed.store(true, Ordering::SeqCst);
+        Some(ReplayClaim { at: now, connection: session.replayed.clone() })
     }
 
-    pub fn release_replay(&self, claimed: Instant) {
+    pub fn release_replay(&self, claim: &ReplayClaim) {
+        claim.connection.store(false, Ordering::SeqCst);
         let mut state = self.lock();
-        if state.last_replay == Some(claimed) {
+        if state.last_replay == Some(claim.at) {
             state.last_replay = None;
         }
     }
@@ -646,6 +664,10 @@ impl Incidents {
         if !self.wait_for_dictionary() {
             crate::log_notice!("replay: the redaction dictionary is not in place, nothing re-sent");
             return None;
+        }
+        let time_deadline = Instant::now() + TIME_WAIT;
+        while self.shared.need_dictionary && clock::real_now().is_none() && Instant::now() < time_deadline {
+            thread::sleep(Duration::from_millis(100));
         }
         let history = self.read_history();
         let directory = self.shared.paths.spool.join("delivered");
@@ -792,7 +814,7 @@ impl Incidents {
         if session.disconnect_requested {
             state.lost.remove(&session.peer);
             if session.actions {
-                state.last_replay = None;
+                state.replay_after_stop = true;
             }
         } else if !open.counted_lost {
             state.lost.insert(session.peer, Lost { at: now, by_timeout: timed_out, epoch: open.epoch.load(Ordering::SeqCst) });

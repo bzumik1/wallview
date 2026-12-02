@@ -24,7 +24,7 @@ use crate::api::{
 use crate::bluetooth::Subscription;
 use crate::device::Device;
 use crate::diagnostics::Diagnostics;
-use crate::incidents::{self, Incidents, Message as IncidentMessage, Session};
+use crate::incidents::{self, Incidents, Message as IncidentMessage, ReplayClaim, Session};
 use crate::voice;
 
 use frame::Connection;
@@ -617,25 +617,25 @@ fn run_diagnostics(context: &ClientContext, request: &ExecuteServiceRequest, sub
     if calls.running.swap(true, Ordering::SeqCst) {
         return refuse(sender, request.call_id, "a diagnostics call on this connection is still running");
     }
-    let Some(pending) = context.services.diagnostics.reserve() else {
-        calls.running.store(false, Ordering::SeqCst);
-        return refuse(sender, request.call_id, "too many diagnostics calls at once");
-    };
     let (sender, diagnostics, call_id, with_data) = (sender.clone(), context.services.diagnostics.clone(), request.call_id, request.return_response);
     thread::spawn(move || {
-        let _pending = pending;
-        let result = diagnostics.answer().map(|bytes| if with_data { bytes.to_vec() } else { Vec::new() });
-        if let Err(error) = &result {
-            crate::log_notice!("diagnostics not answered: {error}");
-        }
         let mut last_answer = calls.last_answer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(wait) = last_answer.map(|at| DIAGNOSTICS_INTERVAL.saturating_sub(at.elapsed())) {
             thread::sleep(wait);
+        }
+        let pending = diagnostics.reserve();
+        let result = match &pending {
+            Some(_) => diagnostics.answer().map(|bytes| if with_data { bytes.to_vec() } else { Vec::new() }),
+            None => Err("too many diagnostics calls at once".to_string()),
+        };
+        if let Err(error) = &result {
+            crate::log_notice!("diagnostics not answered: {error}");
         }
         if let Err(error) = send_message(&sender, message_type::EXECUTE_SERVICE_RESPONSE, service_response(call_id, result)) {
             crate::log_notice!("diagnostics not sent, closing the connection: {error}");
             sender.close();
         }
+        drop(pending);
         *last_answer = Some(Instant::now());
         drop(last_answer);
         calls.running.store(false, Ordering::SeqCst);
@@ -643,11 +643,11 @@ fn run_diagnostics(context: &ClientContext, request: &ExecuteServiceRequest, sub
     Ok(())
 }
 
-fn start_replay(sender: &Sender, incidents: &Incidents, claimed: Instant) {
+fn start_replay(sender: &Sender, incidents: &Incidents, claimed: ReplayClaim) {
     let (sender, incidents) = (sender.clone(), incidents.clone());
     thread::spawn(move || {
         let Some(messages) = incidents.replay_messages() else {
-            incidents.release_replay(claimed);
+            incidents.release_replay(&claimed);
             return;
         };
         let count = messages.len();
@@ -655,7 +655,7 @@ fn start_replay(sender: &Sender, incidents: &Incidents, claimed: Instant) {
             if let Err(error) = send_incident_message(&sender, message) {
                 crate::log_notice!("replay stopped, closing the connection: {error}");
                 sender.close();
-                incidents.release_replay(claimed);
+                incidents.release_replay(&claimed);
                 return;
             }
         }
@@ -760,7 +760,6 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                     start_replay(sender, incidents, claimed);
                 }
             }
-            request_time(sender, subscriptions)?;
         }
         SUBSCRIBE_STATES_REQUEST => {
             subscriptions.states = true;

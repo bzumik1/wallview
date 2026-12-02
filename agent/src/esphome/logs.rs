@@ -1,8 +1,8 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -116,8 +116,8 @@ struct Follower {
     position: Option<(u64, u64)>,
 }
 
-fn read_range(path: &PathBuf, from: u64, to: u64, whole: bool) -> (Vec<u8>, u64) {
-    let Ok(mut file) = File::open(path) else {
+fn read_range(path: &Path, from: u64, to: u64, whole: bool) -> (Vec<u8>, u64) {
+    let Ok(mut file) = crate::incidents::open_regular(path) else {
         return (Vec::new(), 0);
     };
     let start = from.max(to.saturating_sub(READ_LIMIT));
