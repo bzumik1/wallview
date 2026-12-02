@@ -63,6 +63,8 @@ expected_args=$(printf '%s\n' -c -l /tmp/Image --initrd=/tmp/initrd --dtb=/tmp/s
 }
 [ -f "$work/slot.dtb" ] || fail "the loader did not find boot/wallview.dtb in the ramdisk"
 cmp -s "$work/slot.dtb" "$SLOT_DTB" || fail "boot/wallview.dtb in the ramdisk differs from $SLOT_DTB"
+model=$(fdtget -t s "$work/slot.dtb" / model) || fail "cannot read the model of the slot's device tree"
+[ "$model" = "Sonoff NSPanel Pro" ] || fail "the slot's device tree model is '$model', the slot stage and the guard need exactly 'Sonoff NSPanel Pro'"
 [ "$(dd if="$work/Image" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "the kernel is not an uncompressed arm64 Image"
 [ "${#CMDLINE}" -lt 512 ] || fail "command line is ${#CMDLINE} bytes, the header holds 511"
 case " $CMDLINE " in
