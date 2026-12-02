@@ -20,6 +20,9 @@ const TOGGLE = new Set(["light", "switch", "fan", "input_boolean"]);
 const DOOR_CLASSES = new Set(["garage", "gate", "door"]);
 const OFF_STATES = new Set(["off", "closed", "idle", "standby", "paused", "unavailable", "unknown"]);
 const MEDIA_TURN_ON = 128;
+const MEDIA_PAUSE = 1;
+const MEDIA_STOP = 4096;
+const MEDIA_PLAY = 16384;
 const DONE_SHOWN_MS = 1500;
 const formats = new FormatCache();
 
@@ -65,7 +68,12 @@ const domainIcon = (hass: HomeAssistant, stateObj: HassEntity, state: string): I
     case "water_heater":
       return "thermo";
     case "media_player":
-      return state === "playing" ? "pause" : "play";
+    {
+      const features = Number(stateObj.attributes.supported_features ?? 0);
+      if (state === "off") return features & MEDIA_TURN_ON ? "power" : "tv";
+      if (state !== "playing") return features & MEDIA_PLAY ? "play" : "tv";
+      return features & MEDIA_PAUSE ? "pause" : features & MEDIA_STOP ? "stopf" : "tv";
+    }
     case "lock":
       return state === "locked" ? "lock" : "unlock";
     case "scene":
@@ -140,7 +148,13 @@ export class WallViewTile extends WallViewCard<TileConfig> {
         }
         const playing = (this.pending?.shown ?? stateObj.state) === "playing";
         const next = playing ? "paused" : "playing";
-        this.command((h) => (h.states[id]?.state === "playing") === !playing, () => hass.callService("media_player", "media_play_pause", {}, { entity_id: id }), next);
+        const features = Number(stateObj.attributes.supported_features ?? 0);
+        if (!(features & (playing ? MEDIA_PAUSE | MEDIA_STOP : MEDIA_PLAY))) {
+          this.openDetails();
+          return;
+        }
+        const service = !playing ? "media_play" : features & MEDIA_PAUSE ? "media_pause" : "media_stop";
+        this.command((h) => (h.states[id]?.state === "playing") === !playing, () => hass.callService("media_player", service, {}, { entity_id: id }), next);
         return;
       }
       case "run": {
@@ -183,6 +197,10 @@ export class WallViewTile extends WallViewCard<TileConfig> {
     if (kind === "blinds" && typeof stateObj.attributes.current_position === "number") return html`<div class="val${pending}">${percent(hass, stateObj.attributes.current_position)}</div>`;
     if (kind === "climate" && typeof stateObj.attributes.current_temperature === "number") return html`<div class="val">${degrees(hass, stateObj.attributes.current_temperature, 1)}</div>`;
     if (this.pending && kind === "toggle") return html`<div class="val txt bright${pending}">${t(lang, isOn(state) ? "on" : "off")}</div>`;
+    if (this.pending && kind === "media") {
+      const expected = state === "on" || state === "off" ? t(lang, state) : hass.formatEntityState ? hass.formatEntityState(stateObj, state) : state;
+      return html`<div class="val txt bright${pending}">${expected}</div>`;
+    }
     if (kind === "toggle" && domainOf(stateObj.entity_id) === "light" && state === "on" && typeof stateObj.attributes.brightness === "number") {
       return html`<div class="val${pending}">${percent(hass, (stateObj.attributes.brightness / 255) * 100)}</div>`;
     }
@@ -250,10 +268,10 @@ export class WallViewTile extends WallViewCard<TileConfig> {
       : icon(kind === "run" && Date.now() < this.doneUntil ? "check" : dormant ? "tv" : domainIcon(hass, stateObj, state));
     const body = kind === "readonly" || stateObj.state === "unavailable" ? nothing : this.compact && kind === "blinds" ? "more" : "body";
     const more = !this.compact && !dormant && (kind === "toggle" || kind === "media") && hasDetails(stateObj) && stateObj.state !== "unavailable";
-    const media = kind === "media" && stateObj.state !== "off" && !this.pending;
+    const media = kind === "media" && stateObj.state !== "off" && state !== "off" && !!stateObj.attributes.media_title;
     const target = kind === "climate" && typeof stateObj.attributes.temperature === "number" ? html`<span class="meta">→ ${degrees(hass, stateObj.attributes.temperature, 0)}</span>` : nothing;
     const lines = media
-      ? html`<div class="l2">${String(stateObj.attributes.media_title ?? "")}</div><div class="l3">${String(stateObj.attributes.media_artist ?? "")}</div>`
+      ? html`<div class="l2${this.pending ? " pending" : ""}">${String(stateObj.attributes.media_title ?? "")}</div><div class="l3${this.pending ? " pending" : ""}">${String(stateObj.attributes.media_artist ?? "")}</div>`
       : this.value(hass, stateObj, kind, state);
     if (this.compact) {
       return html`<div class="tile compact ${this.tone(stateObj, kind, state)}" data-press=${body} ?data-long=${more || kind === "blinds"}>

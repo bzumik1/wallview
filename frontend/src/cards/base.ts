@@ -92,7 +92,10 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   }
 
   protected openDetails(): void {
-    fire(this, "wallview-details", { config: this.config, areaName: this.areaName });
+    const event = new CustomEvent("wallview-details", { detail: { config: this.config, areaName: this.areaName }, bubbles: true, composed: true, cancelable: true });
+    this.dispatchEvent(event);
+    const entity = (this.config as CardConfig & { entity?: string }).entity;
+    if (!event.defaultPrevented && entity) fire(this, "hass-more-info", { entityId: entity });
   }
 
   connectedCallback(): void {

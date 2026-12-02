@@ -1,14 +1,16 @@
 import { html, render } from "lit";
 import type { WallViewCard } from "./cards/base";
+import { hasDetails } from "./cards/tile";
+import { loadDetails } from "./lazy";
 import { formatTime, numberFormat } from "./fmt";
-import type { HomeAssistant, PanelInfo } from "./hass";
+import { domainOf, type HomeAssistant, type PanelInfo } from "./hass";
 import { t } from "./i18n";
 import { icon } from "./icons";
 import { panelStyles } from "./panel-styles";
 import { atRest, guardKey, READY_HASH, reloadReason, withoutReadyHash } from "./rest";
 import { generateDashboard, type CardConfig, type DashboardConfig, type PanelSettings, type ViewConfig } from "./strategy";
 import { registriesChanged, UpdateIndex, type Watcher } from "./updates";
-import { VERSION } from "./version";
+import { reloadOnce, VERSION } from "./version";
 import { dependencies, visible, type Dependencies } from "./visibility";
 
 const STRATEGY = "custom:wallview";
@@ -20,10 +22,35 @@ const REGENERATE_MS = 2000;
 const RETRY_MS = 5000;
 const RETURN_AFTER_UNMOUNT_MS = 30_000;
 const OFFLINE_DELAY_MS = 2000;
+const AGGREGATE_MS = 500;
 const DEFAULT_SETTINGS: PanelSettings = { rest_page: "home", return_home_after: 120, hold_scenes: [] };
 
 let firstVersion: string | undefined;
 let firstBuild: string | undefined;
+
+type Overlay = HTMLElement &
+  Watcher & { setConfig(config: unknown): void; setActive(active: boolean): void; hass?: HomeAssistant; overlay: boolean; offline: boolean; aggregate: boolean };
+
+interface OpenOverlay {
+  kind: string;
+  wrap: HTMLElement;
+  element: Overlay;
+}
+
+const DETAIL_KINDS: Record<string, string> = { light: "dimmer", cover: "cover", climate: "climate", media_player: "media", lock: "lock" };
+const DETAIL_CARDS = new Set(Object.values(DETAIL_KINDS).map((kind) => `wallview-${kind}`));
+const OVERLAY_SAMPLES: [string, string | undefined][] = [
+  ["dimmer", "light"],
+  ["list", "light"],
+  ["rooms", undefined],
+  ["cover", "cover"],
+  ["climate", "climate"],
+  ["media", "media_player"],
+  ["lock", "lock"],
+];
+const isCard = (element: unknown): element is WallViewCard =>
+  !!element &&
+  typeof (element as WallViewCard).entities === "function" && typeof (element as WallViewCard).receive === "function" && typeof (element as WallViewCard).setActive === "function";
 
 interface Slot {
   slot: HTMLElement;
@@ -66,6 +93,10 @@ export class WallViewPanel extends HTMLElement {
   private root: ShadowRoot;
   private pager: HTMLElement;
   private dots: HTMLElement;
+  private overlays: HTMLElement;
+  private stack: OpenOverlay[] = [];
+  private overlayCache = new Map<string, OpenOverlay>();
+  private overlayIndex = new UpdateIndex<Watcher>();
   private pages: Page[] = [];
   private index = new UpdateIndex<Watcher>();
   private kept = new Set<number>();
@@ -83,7 +114,7 @@ export class WallViewPanel extends HTMLElement {
   private loadAgain = false;
   private subscribedPath?: string;
   private unsubscribe?: () => void;
-  private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0, cancel: 0, swipe: 0 };
+  private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0, cancel: 0, swipe: 0, aggregate: 0 };
   private displayOff = false;
   private display?: Watcher;
   private displaySearched?: unknown;
@@ -106,11 +137,24 @@ export class WallViewPanel extends HTMLElement {
       html`<style>${panelStyles}</style>
         <div class="wv-bg bg"></div>
         <div class="pager" id="pager"></div>
-        <div class="dots" id="dots"></div>`,
+        <div class="dots" id="dots"></div>
+        <div class="overlays" id="overlays"></div>`,
       this.root,
     );
     this.pager = this.root.getElementById("pager")!;
     this.dots = this.root.getElementById("dots")!;
+    this.overlays = this.root.getElementById("overlays")!;
+    this.addEventListener("wallview-details", (e) => this.onDetails(e as CustomEvent));
+    this.addEventListener("wallview-index", () => this.openRooms());
+    this.addEventListener("wallview-jump", (e) => {
+      this.closeOverlays();
+      this.jump((e as CustomEvent<{ page: number }>).detail.page);
+    });
+    this.addEventListener("wallview-close", (e) => {
+      e.stopPropagation();
+      this.closeTop();
+    });
+    this.addEventListener("wallview-close-overlays", () => this.closeOverlays());
     this.addEventListener("contextmenu", (e) => e.preventDefault());
     this.addEventListener("wallview-pending", (e) => {
       const detail = (e as CustomEvent<{ card: WallViewCard; on: boolean }>).detail;
@@ -165,9 +209,16 @@ export class WallViewPanel extends HTMLElement {
     }
     if (hass.connected !== previous.connected) this.connection(hass.connected);
     if (!this.pages.length) return;
+    if (this.display?.entities().some((id) => previous.states[id] !== hass.states[id])) this.display.receive(hass);
     if (this.source?.strategy && registriesChanged(previous, hass)) this.scheduleRegenerate();
     for (const card of this.pendingCards) card.confirm(hass);
     for (const card of this.latestCards) card.latest = hass;
+    if (this.stack.length) {
+      for (const watcher of this.overlayIndex.changed(previous, hass)) watcher.receive(hass);
+      if (this.stack.some((entry) => entry.element.aggregate)) this.scheduleAggregate();
+      this.deferredFrom ??= previous;
+      return;
+    }
     if (this.swiping) {
       this.deferredFrom ??= previous;
       return;
@@ -347,6 +398,7 @@ export class WallViewPanel extends HTMLElement {
       if (this.offline) {
         this.offline = false;
         this.removeAttribute("offline");
+        for (const entry of this.overlayCache.values()) entry.element.offline = false;
         for (const card of this.latestCards) {
           card.offline = false;
           card.refresh();
@@ -362,6 +414,7 @@ export class WallViewPanel extends HTMLElement {
     window.clearTimeout(this.timers.offline);
     this.offline = true;
     this.setAttribute("offline", "");
+    for (const entry of this.overlayCache.values()) entry.element.offline = true;
     for (const card of this.latestCards) {
       card.offline = true;
       card.refresh();
@@ -483,7 +536,7 @@ export class WallViewPanel extends HTMLElement {
       now: Date.now(),
       lastTouch: this.lastTouch,
       pointerDown: this.pointerDown,
-      overlayOpen: !!this.root.querySelector(".overlay.open") || !!history.state?.dialog,
+      overlayOpen: this.stack.length > 0 || !!history.state?.dialog,
       intercomOpen: false,
       pendingCommands: this.pendingCards.size,
       displayOff: this.displayOff,
@@ -536,6 +589,7 @@ export class WallViewPanel extends HTMLElement {
     this.kept.clear();
     this.pendingCards.clear();
     this.latestCards.clear();
+    this.closeOverlays();
     for (const page of this.pages) for (const card of page.cards) card.setActive(false);
     this.pages = [];
     this.pager.replaceChildren();
@@ -571,11 +625,172 @@ export class WallViewPanel extends HTMLElement {
       if (generation !== this.generation || !this.isConnected) return;
       if (this.pointerDown || this.swiping) return void window.setTimeout(() => idle(next), 500);
       const i = queue.shift();
-      if (i === undefined) return;
+      if (i === undefined) return void idle(() => loadDetails().then(() => this.precreate(generation), () => undefined));
       if (!this.kept.has(i)) for (const card of this.pages[i].cards) if (!card.hass) card.receive(this._hass!);
       idle(next);
     };
     requestAnimationFrame(() => idle(next));
+  }
+
+  private precreate(generation: number): void {
+    const queue = OVERLAY_SAMPLES.filter(([kind]) => !this.overlayCache.has(kind));
+    const next = () => {
+      if (generation !== this.generation || !this.isConnected || !this._hass) return;
+      if (this.pointerDown || this.swiping) return void window.setTimeout(() => idle(next), 500);
+      const item = queue.shift();
+      if (!item) return;
+      const [kind, domain] = item;
+      if (!this.overlayCache.has(kind)) {
+        const entry = this.ensureOverlay(kind);
+        const hass = this._hass;
+        const sample = domain ? Object.keys(hass.states).find((id) => domainOf(id) === domain) : undefined;
+        if (kind === "rooms") entry.element.setConfig({ entity: "", rooms: [], current: 0 });
+        else if (sample) entry.element.setConfig(kind === "list" ? { entity: sample, entities: [sample] } : { entity: sample });
+        if (kind === "rooms" || sample) {
+          entry.element.hass = hass;
+          return void this.warm(entry, () => idle(next));
+        }
+      }
+      idle(next);
+    };
+    idle(next);
+  }
+
+  private warm(entry: OpenOverlay, done: () => void): void {
+    const ready = (entry.element as Overlay & { updateComplete?: Promise<unknown> }).updateComplete ?? Promise.resolve();
+    ready.then(() => {
+      const style = entry.wrap.style;
+      if (entry.wrap.classList.contains("open") || !this.isConnected) return done();
+      style.display = "block";
+      style.visibility = "hidden";
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          style.display = "";
+          style.visibility = "";
+          done();
+        }),
+      );
+    });
+  }
+
+  private ensureOverlay(kind: string): OpenOverlay {
+    let entry = this.overlayCache.get(kind);
+    if (entry) return entry;
+    const wrap = document.createElement("div");
+    wrap.className = "ov";
+    const element = document.createElement(`wallview-${kind}-impl`) as Overlay;
+    element.overlay = true;
+    element.offline = this.offline;
+    wrap.append(element);
+    this.overlays.append(wrap);
+    entry = { kind, wrap, element };
+    this.overlayCache.set(kind, entry);
+    return entry;
+  }
+
+  private onDetails(event: CustomEvent<{ config: { type?: string; entity?: string; entities?: string[]; kind?: string; name?: string }; areaName?: string }>): void {
+    const { config, areaName } = event.detail;
+    const hass = this._hass;
+    if (!hass) return;
+    if (config.type === "custom:wallview-group" && config.entities) {
+      event.preventDefault();
+      this.openOverlay("list", { entity: config.entities[0], entities: config.entities, kind: config.kind, name: config.name, area: areaName });
+      return;
+    }
+    const entity = config.entity;
+    const stateObj = entity ? hass.states[entity] : undefined;
+    if (!entity || !stateObj) return;
+    const domain = domainOf(entity);
+    const kind = DETAIL_KINDS[domain];
+    if (!kind || (domain === "light" && !hasDetails(stateObj)) || (domain === "lock" && stateObj.attributes.code_format)) return;
+    event.preventDefault();
+    this.openOverlay(kind, { entity, name: undefined, area: areaName });
+  }
+
+  private openRooms(): void {
+    const rooms: { page: number; name: string; area?: string }[] = [];
+    const seen = new Set<string>();
+    this.pages.forEach((page, i) => {
+      if (page.home) rooms.push({ page: i, name: t(this._hass?.locale?.language, "home") });
+      else if (page.view.area && !seen.has(page.view.area)) {
+        seen.add(page.view.area);
+        rooms.push({ page: i, name: page.view.title, area: page.view.area });
+      }
+    });
+    const current = this.pages[this.current]?.view.area;
+    const currentPage = rooms.find((r) => (current ? r.area === current : r.page === this.current))?.page ?? this.current;
+    this.openOverlay("rooms", { entity: "", rooms, current: currentPage });
+  }
+
+  private async openOverlay(kind: string, config: Record<string, unknown>): Promise<void> {
+    try {
+      await loadDetails();
+    } catch {
+      if (reloadOnce(`details:${VERSION}`)) return;
+      const entity = typeof config.entity === "string" ? config.entity : "";
+      if (entity && kind !== "list") this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: entity } }));
+      return;
+    }
+    const hass = this._hass;
+    if (!hass || !this.isConnected) return;
+    const entry = this.ensureOverlay(kind);
+    const first = !this.stack.length;
+    const open = this.stack.indexOf(entry);
+    if (open >= 0) this.stack.splice(open, 1);
+    this.stack.at(-1)?.element.setActive(false);
+    entry.element.setConfig(config);
+    entry.element.hass = hass;
+    this.overlayIndex.watch(entry.element);
+    this.stack.push(entry);
+    this.stack.forEach((e, i) => (e.wrap.style.zIndex = String(i + 1)));
+    entry.wrap.style.display = "";
+    entry.wrap.style.visibility = "";
+    entry.wrap.classList.add("open");
+    entry.element.setActive(!this.displayOff);
+    if (first) for (const card of this.latestCards) card.paused = true;
+    this.touched();
+  }
+
+  private closeTop(): void {
+    const entry = this.stack.pop();
+    if (!entry) return;
+    entry.wrap.classList.remove("open");
+    entry.wrap.style.zIndex = "";
+    entry.element.setActive(false);
+    this.overlayIndex.unwatch(entry.element);
+    if (this.stack.length) this.stack.at(-1)!.element.setActive(!this.displayOff);
+    else this.overlaysClosed();
+  }
+
+  private closeOverlays(): void {
+    if (!this.stack.length) return;
+    while (this.stack.length) this.closeTop();
+  }
+
+  private overlaysClosed(): void {
+    window.clearTimeout(this.timers.aggregate);
+    this.timers.aggregate = 0;
+    if (this.swiping) return;
+    this.resume();
+    if (this.tickSkipped && !this.displayOff) {
+      this.tickSkipped = false;
+      for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+      if (this._hass) this.updateVisibility(undefined, true);
+    }
+    if (this.deferredFrom && this._hass) {
+      this.handOut(this.deferredFrom, this._hass);
+      this.deferredFrom = undefined;
+    }
+  }
+
+  private scheduleAggregate(): void {
+    if (this.timers.aggregate) return;
+    this.timers.aggregate = window.setTimeout(() => {
+      this.timers.aggregate = 0;
+      const hass = this._hass;
+      if (!hass || this.displayOff) return;
+      for (const entry of this.stack) if (entry.element.aggregate) entry.element.receive(hass);
+    }, AGGREGATE_MS);
   }
 
   private viewVisible(hass: HomeAssistant, view: ViewConfig & { visible?: unknown }): boolean {
@@ -649,9 +864,11 @@ export class WallViewPanel extends HTMLElement {
     return html`<button class="title" data-index-open>${view.title}${icon("chevdown", 16)}</button>${value}<span class="time">${formatTime(hass)}</span>`;
   }
 
-  private createCard(config: CardConfig, view: ViewConfig): WallViewCard {
+  private createCard(original: CardConfig, view: ViewConfig): WallViewCard {
+    const config = DETAIL_CARDS.has(tagOf(String(original.type ?? "")) ?? "") ? { type: "custom:wallview-tile", entity: original.entity, name: original.name } : original;
     const tag = tagOf(String(config.type ?? ""));
-    const element = (tag && customElements.get(tag) ? document.createElement(tag) : document.createElement("wallview-unsupported")) as WallViewCard;
+    const created = tag && customElements.get(tag) ? document.createElement(tag) : undefined;
+    const element = (isCard(created) ? created : document.createElement("wallview-unsupported")) as WallViewCard;
     element.areaName = view.area ? this._hass?.areas[view.area]?.name : undefined;
     try {
       element.setConfig(config);
@@ -681,14 +898,14 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private resume(): void {
+    const paused = this.displayOff || this.swiping || this.stack.length > 0;
     for (const card of this.latestCards) {
-      card.paused = this.displayOff;
-      if (!this.displayOff) card.refresh();
+      card.paused = paused;
+      if (!paused) card.refresh();
     }
   }
 
   private watchDisplay(): void {
-    if (this.display) this.index.unwatch(this.display);
     this.display = undefined;
     const hass = this._hass;
     const device = this.settings.panel;
@@ -703,16 +920,19 @@ export class WallViewPanel extends HTMLElement {
         const off = h.states[id]?.state === "off";
         if (off === this.displayOff) return;
         this.displayOff = off;
+        this.stack.at(-1)?.element.setActive(!off);
         if (off) for (const card of this.latestCards) card.paused = true;
         else {
-          this.resume();
-          for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+          if (this.swiping) this.tickSkipped = true;
+          else {
+            this.resume();
+            for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+          }
           if (this.wanted) this.tryWanted();
         }
       },
     };
     this.display = watcher;
-    this.index.watch(watcher);
     watcher.receive(hass);
   }
 
@@ -751,7 +971,6 @@ export class WallViewPanel extends HTMLElement {
       }
     });
     if (!this.display && this.settings.panel) this.watchDisplay();
-    else if (this.display) this.index.watch(this.display);
     if (index !== this.current && this.kept.has(index)) this.pages[index]?.bar?.render();
     this.kept = keep;
     this.current = index;
@@ -779,7 +998,7 @@ export class WallViewPanel extends HTMLElement {
     const now = new Date();
     this.timers.minute = window.setTimeout(() => {
       if (!this.isConnected) return;
-      this.tickSkipped = this.swiping || this.displayOff;
+      this.tickSkipped = this.swiping || this.displayOff || this.stack.length > 0;
       if (!this.tickSkipped) {
         for (const i of [this.current, this.restIndex()]) {
           const page = this.pages[i];

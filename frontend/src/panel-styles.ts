@@ -144,6 +144,23 @@ ${css`
     bottom: 0;
     height: 32px;
   }
+  .overlays .ov {
+    position: absolute;
+    inset: 0;
+    display: none;
+    background: var(--wv-surface);
+  }
+  .overlays .ov.open {
+    display: block;
+    will-change: transform;
+    animation: rise 150ms ease-out;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+  }
   .dots {
     position: absolute;
     left: 0;

@@ -1,4 +1,4 @@
-import { VERSION } from "./version";
+import { reloadOnce, VERSION } from "./version";
 
 type Impl = HTMLElement & Record<string, unknown>;
 
@@ -36,18 +36,6 @@ export class WallViewPanelShell extends HTMLElement {
     if (this.impl) this.impl[key] = value;
   }
 
-  private reloadOnce(reason: string): boolean {
-    try {
-      if (sessionStorage.getItem("wallview-shell-reload") === reason) return false;
-      sessionStorage.setItem("wallview-shell-reload", reason);
-    } catch {
-      return false;
-    }
-    history.replaceState(history.state, "", location.pathname + location.search);
-    location.reload();
-    return true;
-  }
-
   connectedCallback(): void {
     this.style.display = "block";
     if (this.impl) return;
@@ -55,7 +43,7 @@ export class WallViewPanelShell extends HTMLElement {
     const configured = String(config?.version ?? "");
     const moduleUrl = config?._panel_custom?.module_url ? new URL(config._panel_custom.module_url, location.href).href : undefined;
     const stale = (configured && configured !== VERSION) || (moduleUrl && moduleUrl !== import.meta.url);
-    if (stale && !implLoaded && this.reloadOnce(`${import.meta.url}->${moduleUrl ?? configured}`)) return;
+    if (stale && !implLoaded && reloadOnce(`${import.meta.url}->${moduleUrl ?? configured}`)) return;
     import("./panel")
       .then(() => {
         implLoaded = true;
@@ -66,7 +54,7 @@ export class WallViewPanelShell extends HTMLElement {
         this.append(impl);
       })
       .catch(() => {
-        if (this.reloadOnce(`chunk:${VERSION}`)) return;
+        if (reloadOnce(`chunk:${VERSION}`)) return;
         this.textContent = "WallView could not load. Reload the page.";
       });
   }

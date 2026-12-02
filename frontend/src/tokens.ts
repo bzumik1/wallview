@@ -185,7 +185,8 @@ export const tileStyles = css`
     align-items: center;
     gap: 4px;
   }
-  .l2.pending {
+  .l2.pending,
+  .l3.pending {
     opacity: 0.6;
   }
   .row {
