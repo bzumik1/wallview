@@ -1,8 +1,9 @@
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::storage;
 
 pub const DATA_CONFIG: &str = "/data/wallview/wpa_supplicant.conf";
 const BUILTIN_CONFIG: &str = "/etc/wpa_supplicant.conf";
@@ -38,9 +39,7 @@ fn network_block(ssid: &[u8], password: &[u8]) -> String {
 
 pub fn apply(ssid: &[u8], password: &[u8], timeout: Duration) -> Option<String> {
     let config = format!("ctrl_interface=/run/wpa_supplicant\n{}", network_block(ssid, password));
-    let temporary = format!("{DATA_CONFIG}.new");
-    fs::write(&temporary, config).ok()?;
-    fs::rename(&temporary, DATA_CONFIG).ok()?;
+    storage::write_durably(DATA_CONFIG, config.as_bytes()).ok()?;
     let _ = Command::new(NETWORK_SCRIPT).arg("restart").status();
     let start = Instant::now();
     while start.elapsed() < timeout {

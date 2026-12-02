@@ -2,12 +2,11 @@ mod audio;
 mod pipeline;
 mod session;
 
-use std::fs::{self, File};
-use std::io::Write;
-use std::path::Path;
+use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::storage;
 
 pub use session::Session;
 
@@ -205,21 +204,10 @@ impl Voice {
         let mut next = current;
         change(&mut next);
         if next != current {
-            let temporary = format!("{SETTINGS_FILE}.new");
-            let stored = File::create(&temporary)
-                .and_then(|mut file| {
-                    file.write_all(format_settings(next).as_bytes())?;
-                    file.sync_all()
-                })
-                .and_then(|_| fs::rename(&temporary, SETTINGS_FILE))
-                .and_then(|_| match Path::new(SETTINGS_FILE).parent() {
-                    Some(directory) => File::open(directory)?.sync_all(),
-                    None => Ok(()),
-                });
+            let stored = storage::write_durably(SETTINGS_FILE, format_settings(next).as_bytes());
             match stored {
                 Ok(()) => *self.shared.settings.lock().unwrap() = next,
                 Err(error) => {
-                    let _ = fs::remove_file(&temporary);
                     eprintln!("wallview-agent: voice: cannot store the settings: {error}");
                 }
             }

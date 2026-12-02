@@ -6,6 +6,7 @@ from custom_components.wallview.const import DOMAIN
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
+from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, UrlManager
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
@@ -18,6 +19,13 @@ TITLE = "WallView CC00"
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Enable loading the WallView custom integration."""
+
+
+@pytest.fixture(autouse=True)
+def frontend_loaded(hass: HomeAssistant) -> None:
+    """Stand in for the frontend, which needs the frontend package to start."""
+    hass.config.components.update({"frontend", "panel_custom"})
+    hass.data[DATA_EXTRA_MODULE_URL] = UrlManager(lambda *_: None, [])
 
 
 @pytest.fixture(autouse=True)

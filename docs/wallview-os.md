@@ -18,7 +18,7 @@ All other partitions (Android `boot`, `system`, `vendor`, `userdata`, ITEAD `oem
 1. The vendor U-Boot reads BCB `boot-recovery` and boots `recovery` with the vendor DTB.
 2. Loader stage (`initramfs/init`, vendor DTB detected): increments the boot counter, picks `primary` or `golden`, extracts kernel, ramdisk and our DTB from the slot and `kexec`s into it with `wallview.slot=<slot>`.
 3. WallView stage of the initramfs (our DTB): starts the watchdog daemon. In the `primary` slot it looks for an EROFS super block at 64 MiB of `cache`; if found it mounts it read-only, starts the boot animation (below), moves `/dev`, `/proc`, `/sys` and `switch_root`s into the Buildroot system. Otherwise (and always in `golden`, or with `wallview.rescue=1`) it stays in the **rescue system**: Wi-Fi, SSH, logs.
-4. Buildroot system (busybox init, eudev): `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
+4. Buildroot system (busybox init, eudev): `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out; `-S /usr/sbin/wallview-time-event` writes `/run/wallview/time-synced` on the first synchronisation, a `step` or a `stratum` below 16, so the on-panel UI shows a clock only with a known time), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
 
 `wpa_supplicant` is built with the Unix socket control interface (`BR2_PACKAGE_WPA_SUPPLICANT_CLI`, which also installs `wpa_cli`). Without it, it rejects every configuration with a `ctrl_interface` line (the files from `local/`, `DEV_FILES=1` and Improv all have one) and Wi-Fi never connects; that stopped the first boot on the panel.
 
@@ -54,6 +54,18 @@ The watchdog daemon started by the initramfs keeps running after `switch_root`.
 
 Firmware (Wi-Fi, Bluetooth) is not part of the root file system, so a rootfs built in CI contains no blobs. Before `switch_root` the initramfs mounts a tmpfs on `/lib/firmware` of the new root and copies its own firmware there; drivers that load firmware later (Bluetooth on first power-up, Wi-Fi after an SDIO reset) find it.
 
+The agent serves the facts for the on-panel UI (`docs/panel-ui.md`, "UI and agent") on `/run/wallview/ui.sock`. It is a Unix stream socket. Its mode is 0660 with the group `wallview-ui` only when that group exists, has no other members and is no other user's primary group; otherwise it is 0600. If another agent already answers on the socket, a second one leaves it alone. Only root or the `wallview-ui` user may connect, which is checked with `SO_PEERCRED` before anything else, and at most four clients are served at once: a fifth closes the oldest. Prompt answers will be accepted only from `wallview-ui`.
+
+One thread computes the state once a second, and each client gets one JSON line on connect and whenever it changes: `{"type": "state", ...}` with
+- `panel`: name, node name, agent version;
+- `wifi`: configured, connected (associated per `iw` and an IPv4 address), SSID (with `iw`'s `\xNN` escapes decoded), signal and address;
+- `home_assistant`: the dashboard's origin only (scheme, host and port, at most 255 bytes, never a path, a query or credentials), whether an API key exists, and whether Home Assistant is connected: a connection encrypted with that key is open and sent a message in the last 60 s. As ESPHome firmware does, the agent pings such a connection after 20 s without a message and closes it after 60 s of silence, so a Home Assistant host that lost power stops counting after a minute instead of after TCP gives up;
+- `time`: synchronised (`/run/wallview/time-synced`);
+- `display`: backlight on;
+- `problems`: temperature sensor unreadable, overheating (the thermal governor has held the CPU at its lowest frequency for 60 s; limits above that are normal in the box), `/data` not ready.
+
+Lines from the UI must be JSON objects with a string `type`. They are capped at 64 KiB and 20 per second, and a connection that breaks either limit is closed, as is one that does not take a state line within 2 s. The agent does not act on them yet; prompt answers come with the prompts. `agent/e2e/ui-socket.sh` checks the socket end to end in the build VM: its permissions, root and `wallview-ui` getting the state, another user in the same group refused, the line and client limits, the origin, and the state pushed after a time sync and after a key is provisioned.
+
 ## Unattended recovery
 
 The panel hangs on the wall on mains and is reachable only over Wi-Fi. The hardware watchdog only catches a frozen kernel; several faults left the kernel running with the network or the display dead (2026-11-27 DRAM switch, 2026-11-28 stuck DRM commit, 2026-11-30 slot without Wi-Fi configuration, see the [test log](test-log.md)). The health supervisor `/usr/sbin/wallview-health` handles those. The design was reviewed in five rounds by an independent embedded reviewer (issue #50).
@@ -78,7 +90,7 @@ While not ok: `S40wallview-network restart` after 3 min and then every 30 min; `
 ### Display and services
 
 - `wallview-browser` writes `<boot time> <pid>` to `/run/wallview/browser.alive` every 10 s, and terminates its web process (which reloads the page) when WebKit reports it unresponsive for 30 s. Once a heartbeat exists in this boot, a running `wallview-browser` whose heartbeat is older than 60 s (or that has not written one 120 s after its start) is killed; the kiosk loop starts it again. Cog writes no heartbeat and is not checked.
-- Reboot when a killed browser is still there 30 s later (kernel stuck; a zombie main thread with other threads left counts as still there), after three kills for a stale heartbeat within 30 min, when three or more `flip_done timed out` / `commit wait timed out` lines appear within 10 min again after a browser restart, when the hung-task counter rose within 10 min together with a stale browser, a stuck display or failed Wi-Fi, or when `S99wallview-kiosk` has not started 10 min after boot (`/run/wallview/boot-complete` missing: an init script hangs).
+- Reboot when a killed browser is still there 30 s later (kernel stuck; a zombie main thread with other threads left counts as still there), after three kills for a stale heartbeat within 30 min, when three or more `flip_done timed out` / `commit wait timed out` lines appear within 10 min again after a browser restart, when the hung-task counter rose within 10 min together with a stale browser, a stuck display or failed Wi-Fi, or when `S99wallview-kiosk` has not started 10 min after boot (`/run/wallview/boot-complete` missing: an init script hangs). Also from 10 min of uptime: `/run/wallview/storage-failed` present, so a transient storage failure is retried by a reboot (see [Data partition](#data-partition)); an `S05wallview-data` that never finishes is caught by the boot-stall rule, which waits while `e2fsck` or `mke2fs` runs, for at most 5 min per process (S05 limits each to 120 s). A permanently failed /data therefore reboots at 15 min, 45 min, 2 h 15, 6 h 45 and then every 12 h; the raised `n` also lengthens the other reboot times, and `/data/wallview/health-off` cannot be read then (the panel lock, `/run/wallview/health-off` and `wallview.test=1` still work).
 - The kiosk and agent loops write `/run/wallview-kiosk-loop.pid` and `/run/wallview-agent-loop.pid`; a loop that is gone is started again, after killing a browser or agent it left behind (otherwise two would compete for the display or the API port). The agent itself is not checked.
 - Not detectable: a garbled picture with a live browser. A stuck commit with an idle page shows only through the DRM timeout lines or the hung-task counter.
 
@@ -123,7 +135,34 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 
 ## Data partition
 
-`/data` (ext4 on a loop device at 320 MiB of `cache`), created on first boot:
+`/data` (ext4 on a loop device at 320 MiB of `cache`, 64 MiB), created on first boot:
+
+`S05wallview-data` never formats `/data` because a mount failed (issue #36). On every boot it:
+- attaches the loop device, reusing one that already exists;
+- reads the three superblock locations (primary at 1 KiB, backups at 16 MiB and 48 MiB, each recognised by the ext4 magic and the label `wallview-data`);
+- mounts first, with `noatime,nodev,nosuid,errors=remount-ro`; the kernel validates without writing.
+
+It formats only:
+- **blank**: no location holds a superblock (a fresh panel; stale bytes of Android's old cache do not match the label);
+- **unrecoverable**: e2fsck ended with an uncorrected or operational result with every superblock it could use, twice 5 s apart, and the whole area reads back at its full size. That reset is recorded in `/data/wallview/storage-reset` (boot id, uptime, reason, e2fsck output) and in the kernel log.
+
+Repair order when the mount fails:
+1. `e2fsck -p` with the backup superblocks (`-b 4096` and `-b 12288`, `-B 4096`);
+2. `e2fsck -y` with the first backup it could open.
+
+Plain `e2fsck -p` on the primary superblock runs first only on a file system that mounted with errors recorded, or one without backups. That matters: on a broken group descriptor block it deletes the journal and makes the backups useless.
+
+Never a reason to format; these end in `/run/wallview/storage-failed` with the reason instead:
+- a failed read, attach or mount;
+- a timeout (every step is bounded with `timeout`);
+- an e2fsck exit code above 15, or an I/O error in its output.
+
+The whole start is retried 3 times, 10 s apart. Success writes `/run/wallview/storage-ready`; a repair with a backup or `-y` writes `/run/wallview/storage-repaired` and appends the e2fsck output to `/data/wallview/fsck.log` (capped at 64 KiB).
+
+New file systems are made with `mke2fs -t ext4 -b 4096 -I 256 -g 4096 -e remount-ro`, so the 64 MiB get 4 block groups with backup superblocks in groups 1 and 3 (blocks 4096 and 12288). Before this change the parameters came from the target's `mke2fs.conf`, whose `small` type gives 1 KiB blocks and backups at blocks 8193 and 24577; S05 checks and uses those too, so an existing /data keeps working and is repaired the same way. Moving it to the new layout is a separate step. `S05wallview-data format --yes-erase-data` formats on request (refused while mounted). `tests/data/test-data.sh` runs the cases against image files with loop devices in the build VM (root needed).
+
+The agent writes every setting with a temporary file, `fsync`, rename and `fsync` of the directory, and removes leftover `*.new` files at start. Improv and Home Assistant discovery wait until `/data` is ready: the flag, plus a writable non-volatile mount in `/proc/self/mountinfo`. Only then do they decide whether Wi-Fi or the URL is configured, so a missing `/data` never opens Wi-Fi provisioning.
+
 
 | Path | Content |
 |---|---|
@@ -138,6 +177,8 @@ The large unified WebCore sources need 2–3 GB per compiler process. With an 8 
 | `/data/wallview/health.log` | actions and state changes of the health supervisor (capped at 256 KiB) |
 | `/data/wallview/health-off` | if present, the health supervisor only logs and `wallview-boot reboot` refuses without `--force` |
 | `/data/wallview/ssh/authorized_keys` | SSH keys when the image has none built in (development only) |
+| `/data/wallview/storage-reset` | written when `/data` had to be formatted because it was unrecoverable |
+| `/data/wallview/fsck.log` | e2fsck output of repairs |
 | `/data/wallview/mqtt.conf` | MQTT broker for `wallview-agent`, see [Home Assistant integration](home-assistant.md) |
 | `/data/xdg/` | WebKit data (local storage with the Home Assistant login, cookies, cache) |
 

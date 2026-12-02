@@ -10,6 +10,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, EVENT_SIGN_IN_REQUESTED
+from .frontend import async_setup_frontend
 from .pairing import (
     DATA_PAIRINGS,
     Pairings,
@@ -24,13 +25,14 @@ type WallViewConfigEntry = ConfigEntry[None]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the sign-in endpoint and the sign-in request listener."""
+    """Set up the sign-in endpoint, the sign-in listener and the dashboard."""
     pairings = Pairings(hass)
     hass.data[DATA_PAIRINGS] = pairings
     hass.http.register_view(PairView(pairings))
     hass.bus.async_listen(
         EVENT_SIGN_IN_REQUESTED, pairings.async_handle_sign_in_request
     )
+    await async_setup_frontend(hass)
     return True
 
 

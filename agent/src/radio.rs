@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
+use crate::storage;
 
 const SERIAL: &str = "/dev/ttyS5";
 const SERIAL_ENV: &str = "WALLVIEW_RADIO_SERIAL";
@@ -84,13 +85,7 @@ impl Radio {
         if self.mode() == mode {
             return;
         }
-        let temporary = format!("{MODE_FILE}.new");
-        let stored = File::create(&temporary)
-            .and_then(|mut file| {
-                file.write_all(format!("{}\n", mode.id()).as_bytes())?;
-                file.sync_all()
-            })
-            .and_then(|_| fs::rename(&temporary, MODE_FILE));
+        let stored = storage::write_durably(MODE_FILE, format!("{}\n", mode.id()).as_bytes());
         if let Err(error) = stored {
             eprintln!("wallview-agent: radio: cannot store mode, keeping {}: {error}", self.mode().label());
             self.changes.fetch_add(1, Ordering::SeqCst);

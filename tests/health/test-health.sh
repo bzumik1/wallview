@@ -40,7 +40,7 @@ setup() {
 	echo 0 > proc/sys/kernel/hung_task_detect_count
 	echo 1000 > sys/class/net/wlan0/statistics/rx_packets
 	echo "network={}" > etc/wpa_supplicant.conf
-	touch run/wallview/network-started run/wallview/boot-complete
+	touch run/wallview/network-started run/wallview/boot-complete run/wallview/storage-ready
 	: > calls
 	stub ip <<EOF
 #!/bin/sh
@@ -68,6 +68,7 @@ EOF
 	stub pidof <<EOF
 #!/bin/sh
 [ "\$1" = wallview-browser ] && [ -s "$ROOT/stub/browser" ] && { cat "$ROOT/stub/browser"; exit 0; }
+[ "\$1" = e2fsck ] && [ -e "$ROOT/stub/e2fsck" ] && { echo 4321; exit 0; }
 exit 1
 EOF
 	stub dmesg <<EOF
@@ -412,6 +413,65 @@ at 700
 at 930
 settle
 expect_no_call "wallview-boot reboot" 930
+teardown
+
+setup "failed storage is a display reboot reason from 10 min"
+wifi_ok
+rm "$ROOT/run/wallview/storage-ready"
+echo read > "$ROOT/run/wallview/storage-failed"
+: > "$ROOT/proc/mounts"
+at 100
+at 599
+grep -q "storage failed" "$ROOT/run/wallview/health.log" && fail "storage reason before 10 min"
+at 600
+at 899
+expect_no_call "wallview-boot reboot" 899
+at 900
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries storage failed (read)" 900
+expect_call "wallview-boot confirm" 900
+teardown
+
+setup "missing storage flags alone are not a reboot reason (rcK removes them at shutdown)"
+wifi_ok
+rm "$ROOT/run/wallview/storage-ready"
+at 100
+at 600
+at 900
+settle
+expect_no_call "wallview-boot reboot" 900
+expect_call "wallview-boot confirm" 900
+teardown
+
+setup "boot stall check waits while a young e2fsck runs"
+wifi_ok
+rm "$ROOT/run/wallview/boot-complete"
+touch "$ROOT/stub/e2fsck"
+mkdir -p "$ROOT/proc/4321"
+echo "4321 (e2fsck) D 1 4321 4321 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 75000 0 0" > "$ROOT/proc/4321/stat"
+at 600
+at 900
+settle
+expect_no_call "wallview-boot reboot" 900
+grep -q "boot stall check deferred" "$ROOT/run/wallview/health.log" || fail "deferral not logged"
+rm "$ROOT/stub/e2fsck"
+at 930
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries boot stalled" 930
+teardown
+
+setup "boot stall check does not wait for an e2fsck older than its limit"
+wifi_ok
+rm "$ROOT/run/wallview/boot-complete"
+touch "$ROOT/stub/e2fsck"
+mkdir -p "$ROOT/proc/4321"
+echo "4321 (e2fsck) R 1 4321 4321 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0" > "$ROOT/proc/4321/stat"
+at 100
+at 600
+at 900
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries boot stalled" 900
+grep -q "boot stall check deferred" "$ROOT/run/wallview/health.log" && fail "deferred for an old e2fsck"
 teardown
 
 setup "three stale kills within 30 min: the deferred display reboot is kept"
