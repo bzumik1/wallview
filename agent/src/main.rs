@@ -13,6 +13,7 @@ mod presence;
 mod radio;
 mod storage;
 mod ui;
+mod versions;
 mod voice;
 mod wifi;
 
@@ -41,6 +42,10 @@ fn start_improv_when_needed(device: Device) {
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some("compare-versions") {
+        std::process::exit(versions::command(&arguments[2..]));
+    }
     let device = Device::detect();
     device.voice.apply_volume();
     if storage::ready() {
