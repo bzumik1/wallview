@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Mutex;
@@ -14,6 +14,8 @@ const NTP_SYNCED: &str = "/run/wallview/time-synced";
 const HOME_ASSISTANT_TIME: &str = "/run/wallview/time-ha";
 const HOME_ASSISTANT_TIME_TEMPORARY: &str = "/run/wallview/.time-ha.new";
 const EARLIEST: u64 = 1_767_225_600;
+const LATEST: u64 = 4_102_444_800;
+const MAX_TIME_FILE: u64 = 64;
 const MAX_ROUND_TRIP: Duration = Duration::from_secs(2);
 const KEEP_WITHIN: u64 = 2;
 const WHOLE_SECOND_MIDPOINT: Duration = Duration::from_millis(500);
@@ -56,12 +58,22 @@ pub fn zone() -> Option<String> {
 }
 
 pub fn boot_epoch() -> Option<u64> {
-    let text = fs::read_to_string(HOME_ASSISTANT_TIME).ok()?;
-    let text = text.trim();
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(HOME_ASSISTANT_TIME).ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
-    text.parse().ok()
+    let mut text = String::new();
+    file.take(MAX_TIME_FILE).read_to_string(&mut text).ok()?;
+    parse_boot_epoch(&text, boottime().ok()?.as_secs())
+}
+
+fn parse_boot_epoch(text: &str, uptime: u64) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let boot_epoch: u64 = text.parse().ok()?;
+    (EARLIEST..LATEST).contains(&boot_epoch.checked_add(uptime)?).then_some(boot_epoch)
 }
 
 pub fn source() -> Option<&'static str> {
@@ -101,6 +113,9 @@ fn estimate_boot_epoch(reported: u32, round_trip: Duration, boottime: Duration) 
     let reported = u64::from(reported);
     if reported < EARLIEST {
         return Err(format!("{reported} is before 2026"));
+    }
+    if reported >= LATEST {
+        return Err(format!("{reported} is after 2099"));
     }
     if round_trip > MAX_ROUND_TRIP {
         return Err(format!("answered after {} ms", round_trip.as_millis()));
@@ -418,6 +433,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_only_a_plausible_boot_epoch() {
+        assert_eq!(parse_boot_epoch("1799999900\n", 100), Some(1_799_999_900));
+        for text in ["", "0", "01799999900", "1799999900x", "-1799999900", "1700000000", "4102444800"] {
+            assert_eq!(parse_boot_epoch(text, 100), None, "{text}");
+        }
+        assert_eq!(parse_boot_epoch("18446744073709551615", 100), None);
+    }
+
+    #[test]
     fn rounds_the_boot_epoch_to_whole_seconds() {
         assert_eq!(whole_seconds(Duration::from_millis(1_799_999_900_499)), 1_799_999_900);
         assert_eq!(whole_seconds(Duration::from_millis(1_799_999_900_500)), 1_799_999_901);
@@ -428,6 +452,7 @@ mod tests {
         let boottime = Duration::from_secs(100);
         assert!(estimate_boot_epoch(1_800_000_000, MAX_ROUND_TRIP + Duration::from_millis(1), boottime).is_err());
         assert!(estimate_boot_epoch(1_700_000_000, Duration::ZERO, boottime).is_err());
+        assert!(estimate_boot_epoch(4_102_444_800, Duration::ZERO, boottime).is_err());
         assert!(estimate_boot_epoch(1_767_225_600, Duration::ZERO, Duration::from_secs(1_767_225_601)).is_err());
     }
 }
