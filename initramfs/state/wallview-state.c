@@ -1519,16 +1519,19 @@ static void apply_reconcile(struct state *state)
 {
 	int primary = record_primary(state);
 
-	if (!(state->record[REC_FLAGS] & FLAG_COPY_PENDING))
-		return;
-	if (primary != booted_slot) {
-		if (primary != NO_SLOT) {
-			slot_field(state, primary)[SLOT_STATUS] = STATUS_BAD;
-			slot_field(state, primary)[SLOT_REASON] = REASON_COPY_INTERRUPTED;
+	if (state->record[REC_FLAGS] & FLAG_COPY_PENDING) {
+		if (primary != booted_slot) {
+			if (primary != NO_SLOT) {
+				slot_field(state, primary)[SLOT_STATUS] = STATUS_BAD;
+				slot_field(state, primary)[SLOT_REASON] = REASON_COPY_INTERRUPTED;
+			}
+			set_primary_field(state, booted_slot);
 		}
-		set_primary_field(state, booted_slot);
+		state->record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
+		return;
 	}
-	state->record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
+	if (primary != booted_slot && boot_copy_slot() == booted_slot)
+		set_primary_field(state, booted_slot);
 }
 
 static int mark_good(struct options *options, int requested_slot, const char *command)
@@ -2062,11 +2065,12 @@ static int command_clear(struct options *options)
 	return 0;
 }
 
-static int finish(int code)
+static int finish(int code, int query)
 {
 	if (fflush(stdout) || ferror(stdout)) {
 		fprintf(stderr, "wallview-state: cannot write the output: %s\n", strerror(errno));
-		return code ? code : writes_started ? EXIT_IO : EXIT_REFUSED;
+		if ((query || dry_run) && code == 0)
+			return EXIT_REFUSED;
 	}
 	return code;
 }
@@ -2082,6 +2086,10 @@ int main(int argc, char **argv)
 		;
 	if (fd > 2)
 		close(fd);
+	if (fd < 0)
+		for (int standard = 0; standard <= 2; standard++)
+			if (fcntl(standard, F_GETFD) < 0)
+				exit(EXIT_REFUSED);
 	signal(SIGPIPE, SIG_IGN);
 	positional = calloc((size_t)argc + 1, sizeof(char *));
 	if (!positional)
@@ -2120,40 +2128,40 @@ int main(int argc, char **argv)
 	}
 
 	if (!strcmp(command, "status") && options.count == 1)
-		return finish(command_status());
+		return finish(command_status(), 1);
 	if (!strcmp(command, "get-primary") && options.count == 1)
-		return finish(command_get_primary());
+		return finish(command_get_primary(), 1);
 	if (!strcmp(command, "get-state"))
-		return finish(command_get_state(&options));
+		return finish(command_get_state(&options), 1);
 	if (!strcmp(command, "is-trial") && options.count == 1)
-		return finish(command_is_trial());
+		return finish(command_is_trial(), 1);
 	if (!strcmp(command, "expect"))
-		return finish(command_expect(&options));
+		return finish(command_expect(&options), 0);
 	if (!strcmp(command, "set-state"))
-		return finish(command_set_state(&options));
+		return finish(command_set_state(&options), 0);
 	if (!strcmp(command, "set-primary"))
-		return finish(command_set_primary(&options));
+		return finish(command_set_primary(&options), 0);
 	if (!strcmp(command, "reconcile") && options.count == 1)
-		return finish(command_reconcile());
+		return finish(command_reconcile(), 0);
 	if (!strcmp(command, "mark-good"))
-		return finish(command_mark_good(&options));
+		return finish(command_mark_good(&options), 0);
 	if (!strcmp(command, "userspace-up") && options.count == 1)
-		return finish(command_userspace_up());
+		return finish(command_userspace_up(), 0);
 	if (!strcmp(command, "repair-record"))
-		return finish(command_repair_record(&options));
+		return finish(command_repair_record(&options), 0);
 	if (!strcmp(command, "tries"))
-		return finish(command_tries(&options));
+		return finish(command_tries(&options), options.count == 1);
 	if (!strcmp(command, "manual-good"))
-		return finish(command_manual_good(&options));
+		return finish(command_manual_good(&options), 0);
 	if (!strcmp(command, "init"))
-		return finish(command_init(&options));
+		return finish(command_init(&options), 0);
 	if (!strcmp(command, "slot-set"))
-		return finish(command_slot_set(&options));
+		return finish(command_slot_set(&options), 0);
 	if (!strcmp(command, "slot-adopt"))
-		return finish(command_slot_adopt(&options));
+		return finish(command_slot_adopt(&options), 0);
 	if (!strcmp(command, "golden-adopt"))
-		return finish(command_golden_adopt(&options));
+		return finish(command_golden_adopt(&options), 0);
 	if (!strcmp(command, "clear"))
-		return finish(command_clear(&options));
+		return finish(command_clear(&options), 0);
 	usage();
 }

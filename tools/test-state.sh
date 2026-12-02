@@ -863,6 +863,24 @@ else
 	not_ok "recovery with set-primary of the booted slot" "$recovery_problems"
 fi
 
+fault_env=(WALLVIEW_STATE_TEST_CORRUPT_READBACK=$((full_writes - 1)))
+run 3 "set-primary B fails at the read back of its last record write" set-primary B
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
+run 137 "the recovery set-primary A is cut after its record write" set-primary A
+fault_env=()
+expect_values "record: A primary and good, B on trial, nothing pending" primary=A slot_a_status=good slot_b_status=trial copy_pending=0
+expect_loader "the loader still starts B's complete boot copy" b "rauc.slot=B $CMD_b"
+snapshot window
+cmdline=$CMDLINE_B
+run 0 "B: reconcile" reconcile
+expect_values "reconcile makes the booted slot that the boot copy names primary, statuses kept" primary=B slot_b_status=trial slot_a_status=good
+restore window
+run 0 "B: mark-good without a reconcile before it" mark-good
+expect_values "mark-good applied the rule: primary B, B good" primary=B slot_b_status=good slot_a_status=good
+run 0 "B: expect A is accepted" expect A 2026.12.11 "$(length_of a.slot)" "$(sha_of a.slot)"
+cmdline=$CMDLINE_A
+restore pre-b
+
 fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
 run 137 "set-primary B cut after its first record write" set-primary B
 fault_env=()
@@ -887,6 +905,12 @@ expect_loader "frozen loader boots B" b "rauc.slot=B $CMD_b"
 before=$(fingerprint)
 run_says 0 "set-primary B again: no change" "already the primary" set-primary B
 check "repeated set-primary wrote nothing" [ "$(fingerprint)" = "$before" ]
+status=0
+state set-primary B > /dev/full 2> "$work/err" || status=$?
+check "a lost informational line keeps a writing command's exit status (exit $status)" [ "$status" = 0 ] &&
+	check "and the output error is reported" grep -q "cannot write the output" "$work/err"
+run 0 "A: userspace-up after the switch" userspace-up
+expect_values "a finished boot copy still awaits its reboot: primary stays B" primary=B slot_b_status=trial slot_a_status=good
 run_says 1 "expect from A after the switch: a finished boot copy awaits its reboot" "awaits its reboot" expect B 2026.12.2 "$(length_of b.slot)" "$(sha_of b.slot)"
 run_says 1 "set-state B bad refused (primary)" "primary slot" set-state B bad
 cmdline=$CMDLINE_B
@@ -1096,6 +1120,9 @@ for command in "--admin init" "--admin clear" "--admin tries 7" "mark-good" "use
 	run 0 "--dry-run $command" --dry-run $command
 done
 check "--dry-run wrote nothing" [ "$(fingerprint)" = "$before" ]
+status=0
+state --dry-run --admin tries 7 > /dev/full 2> /dev/null || status=$?
+check "a dry run whose output is lost fails (exit $status)" [ "$status" = 1 ]
 cmdline="rauc.slot=A $CMD_b wallview.slot=primary wallview.test=1"
 run_says 0 "wallview.test=1: set-primary is a dry run" "dry-run: write cache" set-primary B
 for command in "--admin init" "--admin clear" "--admin tries 7" "mark-good" "userspace-up" "manual-good on" "reconcile"; do
