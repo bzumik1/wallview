@@ -164,7 +164,7 @@ Automations attach their triggers only late in Home Assistant's start, so an inc
 | "… overheated" | an incident of kind `overheating` |
 | "… had a kernel crash" | an incident of kind `kernel_crash` |
 
-Each issue goes away 7 days after the last such restart or incident that Home Assistant received. The store `wallview.issues` keeps the counter, the restart times and the incident times, so the window survives restarts of Home Assistant. A rise seen after more than 24 hours without a reading of the counter (the panel or Home Assistant was off) counts as one restart, because when the others happened is unknown. A counter that goes down (the panel's `/data` was reset) starts again from the new value. The sensor is found by its unique id (`<mac>/0/sensor/Fault restarts`, before Home Assistant 2026.11 `<mac>-sensor-fault_restarts`) among the entities of the panel's ESPHome entry.
+Each issue goes away 7 days after the last such restart or incident that Home Assistant received. The store `wallview.issues` keeps the counter, the restart times and the incident times, so the window survives restarts of Home Assistant. A rise seen after more than 24 hours without a reading of the counter (the panel or Home Assistant was off) counts as one restart, because when the others happened is unknown. A counter that goes down (the panel's `/data` was reset) starts again from the new value. The sensor is found by its unique id among the entities of the panel's ESPHome entry: `<mac>/0/sensor/Fault restarts`, or `<mac>-sensor-fault_restarts` from Home Assistant versions before the ESPHome unique id migration.
 
 ### Notification blueprint
 

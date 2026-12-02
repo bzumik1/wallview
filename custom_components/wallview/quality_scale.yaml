@@ -81,7 +81,7 @@ rules:
   devices:
     status: exempt
     comment: The panel is a device of the ESPHome integration; since Home Assistant 2026 a device belongs to one config entry, so this integration adds none.
-  diagnostics: todo
+  diagnostics: done
   discovery: done
   discovery-update-info:
     status: exempt

@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "custom_components/**"
+      - "blueprints/**"
       - "tests/**"
       - "pyproject.toml"
       - "requirements_test.txt"
@@ -14,6 +15,7 @@ on:
   pull_request:
     paths:
       - "custom_components/**"
+      - "blueprints/**"
       - "tests/**"
       - "pyproject.toml"
       - "requirements_test.txt"

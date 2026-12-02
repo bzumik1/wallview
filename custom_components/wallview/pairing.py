@@ -24,6 +24,7 @@ from homeassistant.helpers.http import HomeAssistantView
 from homeassistant.util.hass_dict import HassKey
 
 from .const import (
+    ACTION_PAIR,
     CONF_REFRESH_TOKEN_ID,
     CONF_USER_ID,
     DOMAIN,
@@ -149,12 +150,37 @@ def esphome_entry(hass: HomeAssistant, entry: ConfigEntry) -> ConfigEntry | None
 
 
 @callback
-def service_name(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
-    """Return the name of the panel's ESPHome pairing action."""
+def action_name(hass: HomeAssistant, entry: ConfigEntry, action: str) -> str | None:
+    """Return the name of one of the panel's ESPHome actions."""
     esphome = esphome_entry(hass, entry)
     if esphome is None or not (device_name := esphome.data.get("device_name")):
         return None
-    return f"{device_name.replace('-', '_')}_pair"
+    return f"{device_name.replace('-', '_')}_{action}"
+
+
+@callback
+def entry_for_device(hass: HomeAssistant, device_id: object) -> ConfigEntry | None:
+    """Return the approved WallView entry of an ESPHome device."""
+    if not isinstance(device_id, str):
+        return None
+    device_registry = dr.async_get(hass)
+    device = device_registry.async_get(device_id)
+    if not isinstance(device, dr.DeviceEntry):
+        return None
+    for connection_type, mac in device.connections:
+        if connection_type != dr.CONNECTION_NETWORK_MAC:
+            continue
+        entry = hass.config_entries.async_entry_for_domain_unique_id(
+            DOMAIN, dr.format_mac(mac)
+        )
+        if entry is None or entry.disabled_by is not None:
+            continue
+        esphome = esphome_entry(hass, entry)
+        if esphome is not None and device in dr.async_entries_for_config_entry(
+            device_registry, esphome.entry_id
+        ):
+            return entry
+    return None
 
 
 def _issue_id(entry: ConfigEntry) -> str:
@@ -240,7 +266,7 @@ class Pairings:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="not_onboarded"
             )
-        if (name := service_name(self.hass, entry)) is None:
+        if (name := action_name(self.hass, entry, ACTION_PAIR)) is None:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key=ISSUE_ESPHOME_MISSING,
@@ -271,7 +297,7 @@ class Pairings:
     def async_send_when_available(self, entry: ConfigEntry) -> CALLBACK_TYPE:
         """Send a sign-in code as soon as the panel's pairing action exists."""
         if (
-            name := service_name(self.hass, entry)
+            name := action_name(self.hass, entry, ACTION_PAIR)
         ) is not None and self.hass.services.has_service(ESPHOME_DOMAIN, name):
             entry.async_create_background_task(
                 self.hass, self._async_try_send(entry), f"{DOMAIN} pairing"
@@ -284,7 +310,7 @@ class Pairings:
         def registered(event: Event) -> None:
             if event.data.get("domain") != ESPHOME_DOMAIN or event.data.get(
                 "service"
-            ) != service_name(self.hass, entry):
+            ) != action_name(self.hass, entry, ACTION_PAIR):
                 return
             stop()
             entry.async_create_background_task(
@@ -301,33 +327,11 @@ class Pairings:
         unsubscribe = self.hass.bus.async_listen(EVENT_SERVICE_REGISTERED, registered)
         return stop
 
-    @callback
-    def entry_for_device(self, device_id: object) -> ConfigEntry | None:
-        """Return the approved WallView entry of an ESPHome device."""
-        if not isinstance(device_id, str):
-            return None
-        device_registry = dr.async_get(self.hass)
-        device = device_registry.async_get(device_id)
-        if not isinstance(device, dr.DeviceEntry):
-            return None
-        for connection_type, mac in device.connections:
-            if connection_type != dr.CONNECTION_NETWORK_MAC:
-                continue
-            entry = self.hass.config_entries.async_entry_for_domain_unique_id(
-                DOMAIN, dr.format_mac(mac)
-            )
-            if entry is None or entry.disabled_by is not None:
-                continue
-            esphome = esphome_entry(self.hass, entry)
-            if esphome is not None and device in dr.async_entries_for_config_entry(
-                device_registry, esphome.entry_id
-            ):
-                return entry
-        return None
-
     async def async_handle_sign_in_request(self, event: Event) -> None:
         """Answer a panel's sign-in request with a new code."""
-        if (entry := self.entry_for_device(event.data.get("device_id"))) is not None:
+        if (
+            entry := entry_for_device(self.hass, event.data.get("device_id"))
+        ) is not None:
             await self._async_try_send(entry)
 
     def pending_entry(self, secret: object) -> ConfigEntry | None:

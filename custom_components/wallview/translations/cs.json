@@ -24,6 +24,18 @@
     "esphome_missing": {
       "title": "Přidej {name} v ESPHome",
       "description": "Přihlašování kiosku {name} je schválené, ale panel ještě není nastavený v integraci ESPHome. Přidej nalezený panel v ESPHome; kiosek se přihlásí, jakmile bude připojený."
+    },
+    "fault_restarts": {
+      "title": "{name} se třikrát restartoval po chybě",
+      "description": "{name} se během 24 hodin nejméně třikrát restartoval po chybě (pád jádra, přehřátí, chyba napájení, zaseknutý restart, reset watchdogem nebo neznámá příčina). Co se stalo, ukazují senzory panelu **Last restart reason** a **Last restart detail** a stažení diagnostiky u jeho položky WallView. Tento problém zmizí 7 dní po posledním takovém restartu."
+    },
+    "overheating": {
+      "title": "{name} se přehřál",
+      "description": "{name} se restartoval, protože se přehřál. Zkontroluj, že panel může odvádět teplo (nic ho nezakrývá, není poblíž zdroj tepla), a sleduj jeho senzor **CPU temperature**. Tento problém zmizí 7 dní po posledním přehřátí."
+    },
+    "kernel_crash": {
+      "title": "{name} měl pád jádra",
+      "description": "Jádro panelu {name} spadlo a panel se restartoval. **Last restart detail** ukazuje první řádek pádu a stažení diagnostiky u položky WallView panelu obsahuje záznam o pádu. Pokud se to stane znovu, nahlas to i s diagnostikou. Tento problém zmizí 7 dní po posledním pádu jádra."
     }
   }
 }
