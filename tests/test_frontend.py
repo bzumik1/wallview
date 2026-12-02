@@ -2,7 +2,7 @@
 
 from http import HTTPStatus
 
-from custom_components.wallview.frontend import FRONTEND_DIR, bundle_url
+from custom_components.wallview.frontend import FRONTEND_DIR, bundle_digest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
@@ -20,8 +20,7 @@ async def test_dashboard_is_registered(
     assert await hass.config_entries.async_setup(wallview_entry.entry_id)
     await hass.async_block_till_done()
     version = str((await async_get_integration(hass, "wallview")).version)
-    url = bundle_url(version)
-    assert url == f"/wallview_static/{version}/wallview.js"
+    url = f"/wallview_static/{version}-{bundle_digest()}/wallview.js"
 
     assert url in hass.data[DATA_EXTRA_MODULE_URL].urls
 
