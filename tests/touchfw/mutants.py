@@ -16,6 +16,31 @@ MUTANTS = {
     "m10-shift-is-framing": [("#define SHIFT1 1", "#define SHIFT1 -1")],
     "m11-frame4-from-c4": [("#define FRAME4_COUNTER 5", "#define FRAME4_COUNTER 4")],
     "m12-no-eaten-detection": [("cls > 0 && shift >= 0 ? cls : 0", "mode"), ("*actual = cls;", "*actual = mode;")],
+    "m13-mode-retry-without-pause": [('        printf("K %llu d1%02x ERR\\n", (unsigned long long)t, code);\n'
+                                      '        if (rec_suspect(r, "nack"))\n            return -1;\n',
+                                      '        printf("K %llu d1%02x ERR\\n", (unsigned long long)t, code);\n')],
+    "m14-restore-accepts-any-counter": [("|| !good || c[i] >= 200 || (!i && c[i] > RESTORE_FIRST_MAX) ||\n",
+                                         "|| !good ||\n")],
+    "m15-restore-accepts-stopped-counter": [(" ||\n            (i && c[i] < c[i - 1] + 5))", ")")],
+    "m16-signals-not-ignored": [("    memset(&r, 0, sizeof(r));\n    ignore_signals();", "    memset(&r, 0, sizeof(r));")],
+    "m17-restore-status-ignored": [("    return rec_restore() ? 4 : r.rc;", "    rec_restore();\n    return r.rc;")],
+    "m18-no-restore-after-notapp": [("        return rec_restore() ? 4 : 3;", "        return 3;")],
+    "m20-k1-start-retry-without-silence": [("            quiet_for(SUSPECT_PAUSE_NS);\n    if (!ok) {", "            sleep_ms(2);\n    if (!ok) {"),
+                                            ("    if (quiet_after_error)\n        quiet_for(SUSPECT_PAUSE_NS);\n", "")],
+    "m21-k2-restore-reads-on-schedule": [("    if (quiet_after_error)\n        quiet_for(SUSPECT_PAUSE_NS);\n", ""),
+                                          ("    for (int i = 0; ok && i < 3; i++) {", "    for (int i = 0; i < 3; i++) {")],
+    "m22-k3-mode-command-without-int-check": [("        pause_until(quiet_until);\n        if (r->dump && !wait_level(0, now_ns() + STUCK_NS)) {\n            r->rc = 6;",
+                                               "        pause_until(quiet_until);\n        if (0) {\n            r->rc = 6;")],
+    "m23-k4-restarted-counter-accepted": [("|| !ok || c <= ref) {", "|| !ok || c < ref) {")],
+    "m24-k4-suspect-read-into-offer": [("    if (r->dump && !wait_level(0, now_ns() + STUCK_NS)) {\n        r->rc = 8;",
+                                        "    if (0) {\n        r->rc = 8;")],
+    "m25-restore-without-release-pulse": [("    else if (!seen)\n        ok = 0;", "")],
+    "m26-restore-accepts-high-start": [(" || (!i && c[i] > RESTORE_FIRST_MAX)", "")],
+    "m27-t2-no-retry-on-reset-line": [("    for (int i = 0; i < 3; i++) {\n        if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) == 0)",
+                                       "    for (int i = 0; i < 1; i++) {\n        if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) == 0)")],
+    "m28-no-silence-after-counter-restart": [("    if (!*ok || (have_prev_counter && *c < prev_counter))", "    if (!*ok)")],
+    "m19-reset-pulse-0ms": [("    sleep_ms(10);\n    if (line_set(1))\n        return -1;\n    *at = now_ns();",
+                             "    if (line_set(1))\n        return -1;\n    *at = now_ns();")],
 }
 
 
@@ -37,6 +62,23 @@ GUARD_MUTANTS = {
                                                  '\tif false; then')]),
     "g8-exit-status-clobbered": ("t_stops", [('\trt_rc=$?\n\trm -f "$D/tool.pid"\n\tsleep "$SETTLE"\n\treturn "$rt_rc"',
                                               '\trc=$?\n\trm -f "$D/tool.pid"\n\tsleep "$SETTLE"\n\treturn "$rc"')]),
+    "g9-restore-failures-ignored": ("t_restorefail", [(
+        '\t\t\t\t[ "$r" -lt 3 ] || { stop="restore failed three times"; break 2; }\n', "")]),
+    "g10-no-tool-pid": ("t_livetool", [('\techo "$rt_pid" >"$D/tool.pid"\n', "")]),
+    "g11-release-any-owner": ("t_lockowner", [(
+        '\tif [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$(cat "$D/owner" 2>/dev/null)" ]; then', "\tif true; then")]),
+    "g12-ok-without-device": ("t_nodev", [('\tif [ "$dev" = yes ]; then', "\tif true; then")]),
+    "g13-abort-ignored": ("t_abort", [('\t\t[ -e "$D/abort" ] && { stop="abort requested"; break; }\n', "")]),
+    "g14-odd-rc-counted-good": ("t_badrc", [("\t\t\t\t*)\n\t\t\t\t\todd=", "\t\t\t\t6 | 7)\n\t\t\t\t\todd=")]),
+    "g15-s35-inherits-ignored-term": ("t_s35", [('untrapped "$R/etc/init.d/S35wallview-touch" start',
+                                                  '"$R/etc/init.d/S35wallview-touch" start')]),
+    "g16-recover-ignores-lock": ("t_recover_later", [(
+        '\telif [ "$(cat "$LOCK/owner" 2>/dev/null)" != "$(cat "$D/owner")" ]; then\n'
+        '\t\techo "refused: lock held by $(cat "$LOCK/owner" 2>/dev/null)" >&2\n'
+        '\t\tlog "recover refused: lock held by another owner"\n\t\texit 75\n', "")]),
+    "g17-lock-owner-not-unique": ("t_recover_later", [('\tOWNER="$3 · $ID"\n', "\tOWNER=$3\n")]),
+    "g18-deadman-inherits-ignored-term": ("t_livetool", [('\t\ttrap - HUP INT TERM PIPE\n\t\texec setsid sh "$D/cstfw-rec.sh" deadman',
+                                                          '\t\texec setsid sh "$D/cstfw-rec.sh" deadman')]),
 }
 
 
@@ -57,6 +99,9 @@ CHECKER_MUTANTS = {
     "c12-rm-outside-root": [('\t\trm -rf "$LOCK"\n', "\t\trm -rf /tmp/wallview-panel.lock\n")],
     "c13-reboot-inside-sh-c": [("limited \"$SHORT\" sh -c \"echo 1-005a > '$DRV/bind'\"", 'limited "$SHORT" sh -c "reboot"')],
     "c14-reboot-in-substitution": [('\tlog "driver unbound"\n', '\tlog "driver unbound $(halt)"\n')],
+    "c15-exec-other-command": [('\t\texec "$@"\n', '\t\texec reboot -f\n')],
+    "c17-exec-dead-man-replaced": [('\t\texec setsid sh "$D/cstfw-rec.sh" deadman "$ID"\n', '\t\texec setsid poweroff\n')],
+    "c16-reboot-through-untrapped": [('\tlog "driver unbound"\n', '\tlog "driver unbound"\n\tuntrapped reboot -f\n')],
 }
 
 

@@ -6,7 +6,7 @@ SRC=${CSTFW_SRC:-$REPO/tools/touchfw/cstfw.c}
 OUT=${OUT:-$REPO/out/touchfw-test}
 SEEDS=${SEEDS:-2000}
 JOBS=${JOBS:-8}
-TWIN=${TWIN_DIR:-}
+TWIN=${TWIN_DIR:-$REPO/out/touchfw-sim/twin}
 PY="python3 -I -B"
 FAKE_FLAGS=(-Dioctl=fake_ioctl -Dopen=fake_open -Dclock_gettime=fake_clock_gettime -Dnanosleep=fake_nanosleep
 	-Dusleep=fake_usleep -Daccess=fake_access -Dmain=cstfw_main)
@@ -59,7 +59,37 @@ bad_none1|div=0|2|untouched|record 1 3 10 none
 bad_sched|div=0|2|untouched|record 7 3 10 late
 bad_cap0|div=0|2|untouched|record 1 0 10 late
 bad_cap|div=0|2|untouched|record 1 601 10 late
-bad_argc|div=0|2|untouched|record 1 3 10'
+bad_argc|div=0|2|untouched|record 1 3 10
+noreset_restore|div=0,noreset=1|4|restore=FAIL|restore
+noreset_record|div=0,noreset=2|4|restore=FAIL P1>=20|record 1 8 1000 late
+noreset_short|div=0,noreset=2|4|restore=FAIL|record 1 1 1000 late
+noreset_stuck|div=0,noreset=2,stuck=1|4|restore=FAIL restoreC=0|record 1 3 1000 late
+hang_restore|div=0,hang=1|4|restore=FAIL|restore
+hang_record|div=0,hang=2|4|restore=FAIL P1>=10|record 1 3 1000 late
+hang_start|div=0,hang=1|4|restore=FAIL|record 15 3 1000 late
+noapp_start|div=0,noapp=1|3|reason=notapp restore=ok|record 1 3 1000 late
+noapp_restore|div=0,noapp=2|4|restore=FAIL P1>=10|record 1 3 1000 late
+noapp_alone|div=0,noapp=1|4|restore=FAIL|restore
+nack_entry|div=0,nackmode=1|0|U=1 P1>=10|record 1 3 1000 late
+nack_alt|div=0,nackmode=2|0|U=1 P1>=10 P5>=10|record 15 3 1000 late
+nack_req|div=0,nackreq=2|0|U=1 P1>=10|record 1 3 1000 late
+nack_ack|div=0,nackack=1|0|U=1 D>=2|record 0 3 0 none
+nack_restore_ack|div=0,nackack=1|0|U=1 restore=ok|restore
+start_nack|div=0,nackaddr=1|0|X=1 P1>=10|record 1 3 1000 late
+start_reset|div=0,ureset_c=1|0|exposures=1 P1>=10|record 1 3 1000 late
+restore_nack|div=0,nackaddr=2|4|restore=FAIL X=1 restoreC=0|restore
+early_reset0|div=0,ureset_c=2|8|reason=chipreset U=1|record 0 3 0 none
+early_reset15|div=0,ureset_c=2|0|U=1 P5>=10|record 15 3 1000 late
+gpio_low|div=0,gpiofail=1|0|P1>=10|record 1 3 1000 late
+gpio_high|div=0,gpiofail=2|0|P1>=10|record 1 3 1000 late
+gpio_restore|div=0,gpiofail=4|0|restore=ok|record 1 3 1000 late
+int_ack_retry|div=3,ram=1,spike=1,nackack=1,seed=293|0|U=1 P1>=10 P5>=10|record 415 3 34 late
+int_spike|div=0,spike=3,touch=1220:2123,seed=313|0|P1>=5 P5>=5|record 15 2 54 early
+restart_quiet|stop=1,div=1,nack=24,garble=119,ureset_ms=706,ureset_c=5,intpull=1,seed=17|4|restore=FAIL|record 4 4 1 early
+sigterm|div=0,sig=15,sigat=1500|0|P1>=10 signal|record 1 3 1000 late
+sighup|div=0,sig=1,sigat=1500|0|P1>=5 P5>=5 signal|record 15 3 1000 late
+sigkill|div=0,sig=9,sigat=1500|137|killed|record 1 3 1000 late
+sigkill_next|div=0,load=1|0|loaded D=1 restore=ok|restore'
 
 count_lines() { grep -c "$1" "$2" || true; }
 
@@ -73,18 +103,25 @@ check_one() {
 	local fail=""
 	[ "$rc_want" = any ] || [ "$rc" = "$rc_want" ] || fail="$fail rc=$rc(want $rc_want)"
 	grep -q VIOLATION "$log" 2>/dev/null && fail="$fail $(grep VIOLATION "$log" | head -2 | cut -d' ' -f2- | tr '\n' ';')"
-	local labels served
+	local labels served devs
 	labels=$(grep -o '^P [0-9]' "$out" | cut -c3 | tr -d '\n')
 	served=$(sed -n 's/.*modes=//p' "$log" 2>/dev/null)
-	[ "${labels//0/}" = "${served//g/}" ] || fail="$fail labels=$labels/served=$served"
+	served=${served//[gu]/}
+	if grep -q 'signal 9' "$log" 2>/dev/null && [ "${labels//0/}" = "${served%?}" ]; then
+		served=${served%?}
+	fi
+	[ "${labels//0/}" = "$served" ] || fail="$fail labels=$labels/served=$served"
 	for c in $checks; do
 		local key op val have
 		case $c in
 		none) continue ;;
 		eaten) grep -q '^V .* eaten' "$out" || fail="$fail no-eaten"; continue ;;
 		noframing) ! grep -q '^V .* framing' "$out" || fail="$fail framing"; continue ;;
-		untouched) grep -q 'bus=0 gpio=0 ' "$log" || fail="$fail touched"; continue ;;
-		nobus) grep -q 'bus=0 ' "$log" || fail="$fail bus-used"; continue ;;
+		untouched) grep -q ' bus=0 gpio=0 ' "$log" || fail="$fail touched"; continue ;;
+		nobus) grep -q ' bus=0 ' "$log" || fail="$fail bus-used"; continue ;;
+		signal) grep -q 'signal [0-9]* ignored' "$log" || fail="$fail signal-not-delivered"; continue ;;
+		killed) grep -q 'signal 9 in mode [1-5]' "$log" || fail="$fail not-killed-in-a-dump-mode"; continue ;;
+		loaded) grep -q 'state loaded: mode [1-5]' "$log" || fail="$fail no-dump-mode-state"; continue ;;
 		esac
 		key=${c%%[<>=]*}
 		op=$(printf '%s' "$c" | sed -E 's/^[A-Za-z0-9]+([<>=]+).*/\1/')
@@ -94,6 +131,10 @@ check_one() {
 		P4) have=$(count_lines '^P 4 ' "$out") ;;
 		P5) have=$(count_lines '^P 5 ' "$out") ;;
 		D) have=$(count_lines '^D ' "$out") ;;
+		U) have=$(count_lines '^U ' "$out") ;;
+		X) have=$(count_lines '^X ' "$out") ;;
+		restoreC) have=$(awk '/^Z /{n=0} /^C /{n++} END{print n+0}' "$out") ;;
+		restore) have=$(grep '^T .* restore ' "$out" | tail -1 | cut -d' ' -f5) ;;
 		first) have=$(grep -m1 '^P ' "$out" | cut -d' ' -f2) ;;
 		reason) have=$(grep "^T .* end " "$out" | tail -1 | cut -d' ' -f5) ;;
 		exposures) have=$(sed -n 's/.*exposures=\([0-9]*\).*/\1/p' "$log") ;;
@@ -124,7 +165,7 @@ run_scenarios() {
 	mkdir -p "$dir"
 	while IFS='|' read -r name env rc checks args; do
 		local out=$dir/$name.out log=$dir/$name.log got
-		FAKEBUS="$env" FAKEBUS_LOG="$log" "$bin" $args >"$out" 2>"$dir/$name.err"
+		(FAKEBUS="$env" FAKEBUS_LOG="$log" FAKEBUS_STATE="$dir/fakebus.state" "$bin" $args >"$out" 2>"$dir/$name.err"; exit $?) 2>/dev/null
 		got=$?
 		if ! check_one "$name" "$rc" "$checks" "$got" "$out" "$log" >"$dir/$name.result"; then
 			failed=$((failed + 1))
@@ -147,7 +188,7 @@ random_one() {
 	FAKEBUS="random=1,seed=$seed" FAKEBUS_LOG="$log" "$bin" record "$s" "$cap" "$max" "$entry" >"$out" 2>/dev/null
 	got=$?
 	case $got in
-	0 | 4 | 5 | 6 | 7 | 8) ;;
+	0 | 1 | 3 | 4 | 5 | 6 | 7 | 8) ;;
 	*) echo "FAIL r$seed: rc=$got (record $s $cap $max $entry)"; return 1 ;;
 	esac
 	if ! check_one "r$seed" any none "$got" "$out" "$log" >/dev/null; then
@@ -155,6 +196,7 @@ random_one() {
 		return 1
 	fi
 	rm -f "$out" "$log"
+	return 0
 	return 0
 }
 
@@ -216,7 +258,29 @@ for m in $($PY "$HERE/mutants.py" list); do
 done
 echo "mutants: $killed/$nmut killed"
 
-if [ -n "$TWIN" ]; then
+twin_manifest() {
+	$PY - "$TWIN" <<'PYEOF'
+import hashlib, json, os, sys
+d = sys.argv[1]
+m = json.load(open(os.path.join(d, "manifest.json")))
+bad = [t["file"] for t in m["traces"]
+       if hashlib.sha256(open(os.path.join(d, t["file"]), "rb").read()).hexdigest() != t["sha256"]]
+print("twin traces: %d files, simulator source %s, manifest sha256 %s" % (
+    len(m["traces"]), m["source_sha256"][:16],
+    hashlib.sha256(open(os.path.join(d, "manifest.json"), "rb").read()).hexdigest()[:16]))
+for f in bad:
+    print("twin trace %s does not match its manifest" % f)
+sys.exit(1 if bad or not m["traces"] else 0)
+PYEOF
+}
+
+if [ ! -s "$TWIN/manifest.json" ]; then
+	echo "twin replay: FAIL, no trace set in $TWIN (write it with: python3 tools/touchfw/sim/cstsim.py twin --out $TWIN)"
+	total=$((total + 1))
+elif ! twin_manifest; then
+	echo "twin replay: FAIL, trace files differ from the manifest"
+	total=$((total + 1))
+else
 	$PY "$HERE/twin_replay.py" --fake "$OUT/cstfw-fake" --twin "$TWIN" --pattern "${TWIN_PATTERN:-p*-*.json}" >"$OUT/twin.txt"
 	tf=$?
 	grep -E 'FAIL|disagreements|closed loop' "$OUT/twin.txt"
@@ -230,8 +294,6 @@ if [ -n "$TWIN" ]; then
 			echo "twin replay with planted fault $fault: detected ($(tail -1 "$OUT/twin-$fault.txt" | sed 's/.*runs, //'))"
 		fi
 	done
-else
-	echo "twin replay: skipped (set TWIN_DIR to the simulator's trace directory)"
 fi
 
 if [ "$total" -gt 0 ]; then

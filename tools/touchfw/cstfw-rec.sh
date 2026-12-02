@@ -40,6 +40,7 @@ if [ -n "$R" ]; then
 	WAIT_DEV=${TEST_WAIT_DEV:-$WAIT_DEV}
 	HOLD_POLL=${TEST_HOLD_POLL:-$HOLD_POLL}
 	PAD=${TEST_PAD:-$PAD}
+	POLL=${TEST_POLL:-$POLL}
 fi
 
 trap '' HUP INT TERM PIPE
@@ -86,6 +87,13 @@ finish() {
 
 bound() {
 	[ -e "$DRV/1-005a" ]
+}
+
+untrapped() {
+	(
+		trap - HUP INT TERM PIPE
+		exec "$@"
+	)
 }
 
 limited() {
@@ -199,7 +207,7 @@ end_sequence() {
 		wt=no
 		if [ "$(cat "$R/data/wallview/touch-resampling" 2>/dev/null)" != off ] &&
 			! { [ -s "$R/run/wallview-touch-loop.pid" ] && kill -0 "$(cat "$R/run/wallview-touch-loop.pid")" 2>/dev/null; }; then
-			"$R/etc/init.d/S35wallview-touch" start >>"$LOG" 2>&1
+			untrapped "$R/etc/init.d/S35wallview-touch" start >>"$LOG" 2>&1
 			wt=started
 		fi
 	fi
@@ -301,9 +309,10 @@ run_batch() {
 				done
 				[ "$r" -lt 3 ] || { stop="restore failed three times"; break 2; }
 				case "$rc" in
+				0) ;;
 				5) stop="framing (rc 5)"; break 2 ;;
 				8) stop="unexpected chip reset (rc 8)"; break 2 ;;
-				6 | 7)
+				*)
 					odd=$((odd + 1))
 					[ "$odd" -lt 2 ] || { stop="second run with rc $rc"; break 2; }
 					good=0
@@ -359,7 +368,7 @@ prepare() {
 }
 
 guard_run() {
-	OWNER=$3
+	OWNER="$3 · $ID"
 	SHA=$4
 	KIND=$5
 	case "$KIND" in notouch | touch) ;; *) echo "kind must be notouch or touch" >&2; exit 2 ;; esac
@@ -371,7 +380,7 @@ guard_run() {
 	fi
 	mkdir -p "$D/out"
 	printf '%s\n' "$OWNER" >"$D/owner"
-	log "guard $$ start, owner $OWNER, kind $KIND"
+	log "guard $$ start, owner $OWNER, kind $KIND, root ${R:-/}"
 	why=""
 	[ "$(sha256sum "$BIN" | cut -c1-64)" = "$SHA" ] || why="cstfw-rec sha256 differs"
 	[ -z "$why" ] && [ -e "$MARK" ] && why="failed-flash marker present"
@@ -409,7 +418,10 @@ guard_run() {
 	echo "$DEADLINE" >"$D/deadline"
 	echo "$$" >"$D/guard.pid"
 	log "deadline uptime $DEADLINE"
-	setsid sh "$D/cstfw-rec.sh" deadman "$ID" </dev/null >/dev/null 2>&1 &
+	(
+		trap - HUP INT TERM PIPE
+		exec setsid sh "$D/cstfw-rec.sh" deadman "$ID"
+	) </dev/null >/dev/null 2>&1 &
 	echo "$!" >"$D/deadman.pid"
 	sleep "$SETTLE"
 	if ! ours "$(cat "$D/deadman.pid")"; then
@@ -457,7 +469,15 @@ deadman)
 	deadman
 	;;
 recover)
-	[ -d "$D" ] || { echo "no run directory $D" >&2; exit 2; }
+	[ -s "$D/owner" ] || { echo "no run directory with an owner: $D" >&2; exit 2; }
+	if mkdir "$LOCK" 2>/dev/null; then
+		cat "$D/owner" >"$LOCK/owner"
+		date '+%Y-%m-%dT%H:%M:%S%z' >"$LOCK/since"
+	elif [ "$(cat "$LOCK/owner" 2>/dev/null)" != "$(cat "$D/owner")" ]; then
+		echo "refused: lock held by $(cat "$LOCK/owner" 2>/dev/null)" >&2
+		log "recover refused: lock held by another owner"
+		exit 75
+	fi
 	log "recover by hand"
 	recover_now $(($(up) + END_LIMIT))
 	;;

@@ -6,14 +6,14 @@ DANGEROUS = {
     "reboot", "poweroff", "halt", "shutdown", "init", "telinit", "systemctl", "wallview-boot", "rmmod", "insmod",
     "modprobe", "ip", "ifconfig", "ifup", "ifdown", "route", "iw", "iwconfig", "wpa_cli", "wpa_supplicant", "udhcpc",
     "dhclient", "wget", "curl", "nc", "netcat", "ssh", "scp", "mount", "umount", "swapoff", "mkfs", "dd", "sudo", "su",
-    "doas", "killall", "pkill", "chroot", "nsenter", "unshare", "sysctl", "hwclock", "flash_erase", "exec", "eval",
+    "doas", "killall", "pkill", "chroot", "nsenter", "unshare", "sysctl", "hwclock", "flash_erase", "eval",
 }
 HARMLESS = {
     "echo", "printf", "read", "set", "shift", "return", "exit", "break", "continue", "wait", "sleep", "trap", "true",
     "false", ":", "[", "test", "cat", "grep", "tr", "awk", "sed", "cut", "ls", "sort", "date", "df", "sha256sum",
     "pidof", "ps", "mkdir", "mv", "rm", "cp", "tee", "kill", "setsid", "sh",
 }
-WRAPPERS = {"setsid", "limited"}
+WRAPPERS = {"setsid", "limited", "untrapped", "exec"}
 OPENERS = {"if", "then", "else", "elif", "do", "while", "until", "{", "}", "(", ")", ";", "&&", "||", "|", "&"}
 STOPS = {"(", ")", ";", "&&", "||", "|", "&"}
 CLOSERS = {"fi", "done"}

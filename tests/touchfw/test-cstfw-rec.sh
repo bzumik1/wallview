@@ -6,7 +6,7 @@ GSH=${GUARD_SHELL:-sh}
 WORKDIR=${OUT:-$REPO/out/touchfw-guard-test}
 OWNER="t3-mac · touch raw recording #67 · test"
 export TEST_MARGIN=3 TEST_SHORT=4 TEST_END_LIMIT=20 TEST_DEADMAN_GRACE=3 TEST_DEADMAN_POLL=1 TEST_BIND_PAUSE=1 \
-	TEST_WAIT_DEV=2 TEST_HOLD_POLL=1 TEST_PAD=4
+	TEST_WAIT_DEV=2 TEST_HOLD_POLL=1 TEST_PAD=4 TEST_POLL=0.2
 
 now() {
 	perl -MTime::HiRes -e 'printf "%.3f\n", Time::HiRes::time()'
@@ -24,7 +24,11 @@ setup() {
 	echo 255 >"$ROOT/sys/class/backlight/backlight/max_brightness"
 	: >"$ROOT/sys/bus/i2c/drivers/Hynitron-TS/1-005a"
 	echo "N: Name=\"Hynitron cst3xx Touchscreen\"" >"$ROOT/proc/bus/input/devices"
-	printf '#!/bin/sh\necho "S35 $*" >> "%s/calls.log"\n' "$ROOT" >"$ROOT/etc/init.d/S35wallview-touch"
+	cat >"$ROOT/etc/init.d/S35wallview-touch" <<EOF
+#!/bin/sh
+if sh -c 'kill -TERM \$\$; exit 0' 2>/dev/null; then t=ignored; else t=default; fi
+echo "S35 \$* TERM \$t" >> "$ROOT/calls.log"
+EOF
 	chmod +x "$ROOT/etc/init.d/S35wallview-touch"
 	: >"$ROOT/wt.running"
 	cat >"$ROOT/bin/setsid" <<EOF
@@ -76,11 +80,17 @@ reset)
 	;;
 restore)
 	[ -e "$ROOT/sys/bus/i2c/drivers/Hynitron-TS/1-005a" ] && { echo "cstfw: driver still bound"; exit 2; }
+	if [ -s "$ROOT/hung.pid" ] && kill -0 "\$(cat "$ROOT/hung.pid")" 2>/dev/null; then
+		echo "restore while record alive" >> "$ROOT/calls.log"
+	fi
+	[ "\$mode" = restorefail ] && { echo "T 1 1 restore FAIL"; exit 4; }
 	echo "T 1 1 restore ok"
 	;;
 record)
 	case "\$mode" in
-	hang) trap '' TERM; while :; do sleep 1; done ;;
+	hang) trap '' TERM; echo \$\$ > "$ROOT/hung.pid"; while :; do sleep 1; done ;;
+	crash) kill -SEGV \$\$ ;;
+	rc1 | rc3 | rc4) echo "T 1 1 end cap 0 touch=0 shift1=0 frame4=no"; exit \${mode#rc} ;;
 	flash) echo "attempt 1" ;;
 	touchonce) if [ -e "$ROOT/touched" ]; then t=0; else t=2; : > "$ROOT/touched"; fi; echo "T 1 1 end cap 5 touch=\$t shift1=0 frame4=no" ;;
 	frame4) echo "T 1 1 end cap 5 touch=0 shift1=0 frame4=yes" ;;
@@ -101,7 +111,8 @@ EOF
 	echo "0.00 0.00" >"$ROOT/proc/uptime"
 	(
 		while [ -d "$ROOT" ] && [ ! -e "$ROOT/stop.sim" ]; do
-			echo "$(($(/bin/date +%s) - T0)).00 0.00" >"$ROOT/proc/uptime"
+			echo "$(($(/bin/date +%s) - T0)).00 0.00" >"$ROOT/proc/uptime.new"
+			mv "$ROOT/proc/uptime.new" "$ROOT/proc/uptime"
 			d=$ROOT/sys/bus/i2c/drivers/Hynitron-TS
 			if [ -s "$d/unbind" ]; then
 				rm -f "$d/1-005a" "$ROOT/wt.running"
@@ -111,8 +122,8 @@ EOF
 			if [ -s "$d/bind" ]; then
 				if [ ! -e "$ROOT/bind.fail" ]; then
 					: >"$d/1-005a"
-					echo "N: Name=\"Hynitron cst3xx Touchscreen\"" >"$ROOT/proc/bus/input/devices"
-					: >"$ROOT/wt.running"
+					[ -e "$ROOT/nodev" ] || echo "N: Name=\"Hynitron cst3xx Touchscreen\"" >"$ROOT/proc/bus/input/devices"
+					[ -e "$ROOT/nowt" ] || : >"$ROOT/wt.running"
 				fi
 				echo "bind" >>"$ROOT/calls.log"
 				: >"$d/bind"
@@ -447,6 +458,136 @@ t_nodeadman() {
 	teardown
 }
 
+wait_for() {
+	i=0
+	while ! eval "$1" && [ "$i" -lt 80 ]; do
+		sleep 0.5
+		i=$((i + 1))
+	done
+}
+
+t_restorefail() {
+	TEST_DEADMAN_GRACE=60
+	setup restorefail
+	echo restorefail >"$ROOT/tool.mode"
+	batch "record 1 1 10 late" "reset"
+	start_guard
+	wait_done 60
+	check "stopped after three failed restores" 'res | grep -q "^stopped: restore failed three times; driver bound"'
+	check "next item not run" '[ "$(calls reset)" = 0 ]'
+	check "end sequence tried three more restores" '[ "$(calls restore)" = 6 ]'
+	check "no reboot" '[ ! -e "$ROOT/reboot.log" ]'
+	teardown
+	setup restoreladder
+	echo restorefail >"$ROOT/tool.mode"
+	: >"$ROOT/bind.fail"
+	batch "record 1 1 10 late"
+	start_guard
+	wait_done 60
+	check "ladder: six restores, two binds, reboot without --force" '[ "$(calls restore)" = 6 ] && [ "$(grep -c "^bind" "$ROOT/calls.log")" = 2 ] && grep -q "^wallview-boot reboot touch" "$ROOT/reboot.log" && ! grep -q -- --force "$ROOT/reboot.log"'
+	teardown
+	TEST_DEADMAN_GRACE=3
+}
+
+t_badrc() {
+	for m in crash rc1 rc3 rc4; do
+		setup "bad$m"
+		echo "$m" >"$ROOT/tool.mode"
+		batch "record 1 1 10 late" "record 1 1 10 late" "reset"
+		start_guard
+		wait_done 60
+		check "stopped on the second $m" 'res | grep -q "^stopped: second run with rc "'
+		check "reset after $m not run" '[ "$(calls reset)" = 0 ]'
+		teardown
+	done
+}
+
+t_livetool() {
+	setup livetool
+	echo hang >"$ROOT/tool.mode"
+	: >"$ROOT/nowt"
+	batch "record 1 2 10 late"
+	start_guard
+	wait_for '[ -s "$ROOT/hung.pid" ]'
+	kill -KILL "$GPID" 2>/dev/null
+	wait_done 60
+	check "dead-man acted" 'grep -q "dead-man acting" "$ROOT/tmp/touchrec/run1/guard.log"'
+	check "dead-man killed the live tool" 'grep -q "killed tool.pid" "$ROOT/tmp/touchrec/run1/guard.log"'
+	check "no restore while the tool was alive" '[ "$(calls restore)" -ge 1 ] && ! grep -q "restore while record alive" "$ROOT/calls.log"'
+	check "dead-man started S35 with TERM at its default" 'grep -q "^S35 start TERM default" "$ROOT/calls.log"'
+	check "recovered" 'res | grep -q "^recovered; driver bound"'
+	teardown
+}
+
+t_abort() {
+	setup abort
+	batch "record 1 1 10 late" "record 1 1 10 late" "reset"
+	start_guard
+	wait_for 'grep -q "start record" "$ROOT/calls.log" 2>/dev/null'
+	: >"$ROOT/tmp/touchrec/run1/abort"
+	wait_done 60
+	check "stopped on abort" 'res | grep -q "^stopped: abort requested; driver bound"'
+	check "later items not run" '[ "$(calls record)" = 1 ] && [ "$(calls reset)" = 0 ]'
+	teardown
+}
+
+t_lockowner() {
+	setup lockowner
+	batch "record 1 2 10 late"
+	start_guard
+	wait_for 'grep -q "start record" "$ROOT/calls.log" 2>/dev/null'
+	echo "someone else" >"$ROOT/tmp/wallview-panel.lock/owner"
+	wait_done 60
+	check "lock of another owner kept" '[ "$(cat "$ROOT/tmp/wallview-panel.lock/owner" 2>/dev/null)" = "someone else" ]'
+	check "driver bound" 'res | grep -q "driver bound"'
+	teardown
+}
+
+t_nodev() {
+	setup nodev
+	: >"$ROOT/nodev"
+	batch "reset"
+	start_guard
+	wait_done 60
+	check "no ok without the input device" 'res | grep -q "^fail driver bound but no input device"'
+	check "lock released" '[ ! -d "$ROOT/tmp/wallview-panel.lock" ]'
+	teardown
+}
+
+t_s35() {
+	setup s35
+	: >"$ROOT/nowt"
+	batch "reset"
+	start_guard
+	wait_done 60
+	check "S35 started with TERM at its default" 'grep -q "^S35 start TERM default" "$ROOT/calls.log"'
+	check "result names the start" 'res | grep -q "wallview-touch started"'
+	teardown
+}
+
+t_recover_later() {
+	setup recoverlater
+	batch "reset"
+	start_guard
+	wait_done 60
+	echo hang >"$ROOT/tool.mode"
+	d2=$ROOT/tmp/touchrec/run2
+	mkdir -p "$d2"
+	cp "$ROOT/tmp/touchrec/run1/cstfw-rec" "$ROOT/tmp/touchrec/run1/cstfw-rec.sh" "$d2/"
+	printf '%s\n' "record 1 3 10 late" >"$d2/batch"
+	check_root
+	(ROOT=$ROOT exec $GSH "$d2/cstfw-rec.sh" run run2 "$OWNER" "$SHA" notouch >"$ROOT/guard2.out" 2>&1) &
+	wait_for '[ -s "$ROOT/hung.pid" ]'
+	run_guard recover run1 >"$ROOT/recover.out" 2>&1
+	rrc=$?
+	check "recover of a finished run refused while a later run holds the lock" '[ "$rrc" = 75 ]'
+	check "no restore while the later run records" '! grep -q "restore while record alive" "$ROOT/calls.log"'
+	check "lock still held by the later run" 'grep -q "run2" "$ROOT/tmp/wallview-panel.lock/owner"'
+	wait_for '[ -e "$d2/done" ]'
+	check "later run ended" '[ -e "$d2/done" ] && [ ! -d "$ROOT/tmp/wallview-panel.lock" ]'
+	teardown
+}
+
 t_badsha() {
 	setup badsha
 	batch "reset"
@@ -459,11 +600,11 @@ t_badsha() {
 python3 -I -B "$HERE/check_guard_commands.py" "$GUARD" || { echo "guard command check failed: no guard is run"; exit 1; }
 python3 -I -B "$HERE/mutants.py" checker-selftest "$REPO/tools/touchfw/cstfw-rec.sh" || { echo "checker self-test failed: no guard is run"; exit 1; }
 mkdir -p "$WORKDIR"
-TESTS=${TESTS:-"t_normal t_hung t_deadman t_stale t_lockheld t_changed t_bindfail t_healthoff t_holdends t_holdstays t_floor t_noreboot_sub t_refused_lines t_idempotent t_at_clockstep t_touch_repeat t_frame4 t_stops t_flashmsg t_rows t_nodeadman t_badsha"}
+TESTS=${TESTS:-"t_normal t_hung t_deadman t_stale t_lockheld t_changed t_bindfail t_healthoff t_holdends t_holdstays t_floor t_noreboot_sub t_refused_lines t_idempotent t_at_clockstep t_touch_repeat t_frame4 t_stops t_flashmsg t_rows t_nodeadman t_badsha t_restorefail t_badrc t_livetool t_abort t_lockowner t_nodev t_s35 t_recover_later"}
 for t in $TESTS; do
 	$t
 done
-echo "guard tests: $FAILS failures"
+echo "guard tests (cases run one after another): $FAILS failures"
 [ "$FAILS" = 0 ] || exit 1
 [ "${MUTANTS:-1}" = 1 ] || exit 0
 killed=0
@@ -473,11 +614,12 @@ while read -r name tests; do
 	nmut=$((nmut + 1))
 	mkdir -p "$WORKDIR/mutants"
 	python3 -I -B "$HERE/mutants.py" "$name" "$GUARD" "$WORKDIR/mutants/$name.sh" || { echo "mutant $name: not applied"; continue; }
-	if GUARD="$WORKDIR/mutants/$name.sh" OUT="$WORKDIR/mutants/$name.d" MUTANTS=0 TESTS="$tests" "$GSH" "$0" >"$WORKDIR/mutants/$name.txt" 2>&1; then
-		echo "mutant $name: SURVIVED"
-	else
+	GUARD="$WORKDIR/mutants/$name.sh" OUT="$WORKDIR/mutants/$name.d" MUTANTS=0 TESTS="$tests" "$GSH" "$0" >"$WORKDIR/mutants/$name.txt" 2>&1
+	if grep -q "^FAIL " "$WORKDIR/mutants/$name.txt"; then
 		killed=$((killed + 1))
-		echo "mutant $name: killed ($(grep -m1 '^FAIL' "$WORKDIR/mutants/$name.txt"))"
+		echo "mutant $name: killed by $tests ($(grep -m1 '^FAIL' "$WORKDIR/mutants/$name.txt"))"
+	else
+		echo "mutant $name: SURVIVED ($tests; $(tail -1 "$WORKDIR/mutants/$name.txt"))"
 	fi
 done <"$WORKDIR/guard-mutants.txt"
 echo "guard mutants: $killed/$nmut killed"

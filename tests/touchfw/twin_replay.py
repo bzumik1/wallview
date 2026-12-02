@@ -37,11 +37,45 @@ def counter(hexstr):
     return int.from_bytes(b[0:4], "big")
 
 
-def build(run):
+def host_format2(run):
+    lines = run["lines"]
+    resets = [l[0] for l in lines if l[1] == "Z"]
+    t_z0 = resets[0]
+    edges = [("R" if level else "F", t + t_z0) for t, level in run["int"]]
+    host = [(t, "Z", "10", None) for t in resets]
+    previous, after_dump = None, False
+    for tr in run["transactions"]:
+        t0, kind = tr[0] + t_z0, tr[2]
+        if kind == "w":
+            host.append((t0, "W", tr[3], None))
+            previous = tr[3]
+            continue
+        data = tr[5] if len(tr) > 5 else ""
+        if not tr[4]:
+            expect = ("N",)
+        elif previous == "8001":
+            expect = ("P", None, data)
+            after_dump = True
+        elif previous == "d040":
+            expect = ("C", data, after_dump)
+            after_dump = False
+        elif previous == "d000":
+            expect = ("D", data)
+        else:
+            expect = ("X", data)
+        host.append((t0, "R", str(tr[3]), expect))
+    host.append((lines[-1][0], "END", "", None))
+    return host, edges, t_z0
+
+
+def build(run, fmt=1):
+    if fmt >= 2:
+        host, edges, t_z0 = host_format2(run)
+        return anchor(host, edges, t_z0)
     lines = run["lines"]
     z0 = next(i for i, l in enumerate(lines) if l[1] == "Z")
     t_z0 = lines[z0][0]
-    edges, host, reads = [], [], []
+    edges, host = [], []
     after_dump = False
     for line in lines[z0:]:
         t, tag = line[0], line[1]
@@ -68,12 +102,17 @@ def build(run):
             host.append((t1 + 0.05, "W", "d000ab", None))
         elif tag == "END":
             host.append((t, "END", "", None))
+    return anchor(host, edges, t_z0)
+
+
+def anchor(host, edges, t_z0):
     host.sort(key=lambda h: h[0])
+    reads = []
     actions = []
     nz = 0
     zt = []
     for t, op, arg, kind in host:
-        cands = [("E", i, te) for i, (_, te) in enumerate(edges) if te <= t]
+        cands = [("E", i, te) for i, (_, te) in enumerate(edges) if te < t - 0.01 or (te <= t and op != "Z")]
         cands += [("Z", i, tz) for i, tz in enumerate(zt) if tz <= t]
         name, idx, at = max(cands, key=lambda c: c[2]) if cands else ("T", 0, t_z0 - 100.0)
         actions.append((t, "%s%d" % (name, idx), round(t - at, 4), op, arg))
@@ -125,6 +164,10 @@ def compare(expect_edges, got_edges, expect_reads, got_reads, t_z0, base_shift):
     if len(got_reads) != len(expect_reads):
         problems.append("read count differs: twin %d, fake %d" % (len(expect_reads), len(got_reads)))
     for exp, got_b in zip(expect_reads, got_reads):
+        if exp[0] == "N":
+            if got_b is not None:
+                problems.append("the twin refused a read that the fake served")
+            continue
         if got_b is None:
             problems.append("fake NACKed a %s read" % exp[0])
             continue
@@ -164,9 +207,11 @@ def main():
         if a.fault == "stopflip":
             stop ^= 1
         extra = ",edgeoffer=1" if a.fault == "edgeoffer" else ""
+        if data.get("format", 1) >= 2:
+            extra += ",intpull=1,resetedges=1"
         for run in data["runs"]:
             total += 1
-            actions, expect_edges, expect_reads, t_z0 = build(run)
+            actions, expect_edges, expect_reads, t_z0 = build(run, data.get("format", 1))
             base = t_z0 - 100.0
             shifted = [(t - base, an, off, op, arg) for t, an, off, op, arg in actions]
             divs = [0] if opts.get("ram") == "zero" else [0, 1, 2]
@@ -192,7 +237,7 @@ def main():
     return 1 if failures else 0
 
 
-TOOL_SCHEDULE = {"41": "4"}
+TOOL_SCHEDULE = {"4": "4", "41": "4"}
 
 
 def tool_lines(fake, args, env):
@@ -211,7 +256,8 @@ def closed_loop(fake, files):
             if sched not in TOOL_SCHEDULE:
                 continue
             args = ["record", TOOL_SCHEDULE[sched], str(cap_ms // 1000), str(maxd), entry]
-            env = "stop=%d,div=0,ram=0" % (1 if opts.get("stop_event") else 0)
+            env = "stop=%d,div=0,ram=0%s" % (1 if opts.get("stop_event") else 0,
+                                             ",intpull=1" if data.get("format", 1) >= 2 else "")
             mine = tool_lines(fake, args, env)
             lines = run["lines"]
             twin_k = [l[2] for l in lines if l[1] == "K"]

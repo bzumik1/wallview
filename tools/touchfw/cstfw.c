@@ -33,6 +33,8 @@
 #define STUCK_NS 1000000000ull
 #define SNAP_WAIT_NS 1000000000ull
 #define FAST_FALL_NS 10000000ull
+#define RESTORE_FIRST_MAX 60
+#define POLL_GAP_NS 8000000ull
 #define SHIFT1 1
 #define FRAME4_COUNTER 5
 #ifndef CSTFW_RECORD_ONLY
@@ -45,6 +47,9 @@ static int i2c;
 static int reset_fd = -1;
 static int int_fd = -1;
 static uint64_t quiet_until;
+static int quiet_after_error;
+static uint32_t prev_counter;
+static int have_prev_counter;
 
 #ifndef CSTFW_RECORD_ONLY
 static const uint8_t ident[20] = {
@@ -83,6 +88,15 @@ now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 }
 
+static void
+quiet_for(uint64_t ns)
+{
+    uint64_t t = now_ns() + ns;
+
+    if (t > quiet_until)
+        quiet_until = t;
+}
+
 static uint32_t
 le32(const uint8_t *p)
 {
@@ -97,7 +111,11 @@ xfer(struct i2c_msg *m, int n)
 
     while ((t = now_ns()) < quiet_until)
         sleep_ns(quiet_until - t);
-    return ioctl(i2c, I2C_RDWR, &d) == n ? 0 : -1;
+    if (ioctl(i2c, I2C_RDWR, &d) == n)
+        return 0;
+    if (quiet_after_error)
+        quiet_for(SUSPECT_PAUSE_NS);
+    return -1;
 }
 
 static int
@@ -166,15 +184,27 @@ w3r(uint8_t a, uint8_t b, uint8_t c)
 #endif
 
 static int
+line_set(int level)
+{
+    struct gpiohandle_data v = { .values = { (uint8_t)level } };
+
+    for (int i = 0; i < 3; i++) {
+        if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) == 0)
+            return 0;
+        sleep_ms(1);
+    }
+    return -1;
+}
+
+static int
 reset_pulse(int wait_ms)
 {
-    struct gpiohandle_data v = { 0 };
-
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (line_set(0)) {
+        line_set(1);
         return -1;
+    }
     sleep_ms(10);
-    v.values[0] = 1;
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (line_set(1))
         return -1;
     sleep_ms(wait_ms);
     return 0;
@@ -540,13 +570,12 @@ ignore_signals(void)
 static int
 reset_release(uint64_t *at)
 {
-    struct gpiohandle_data v = { 0 };
-
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (line_set(0)) {
+        line_set(1);
         return -1;
+    }
     sleep_ms(10);
-    v.values[0] = 1;
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (line_set(1))
         return -1;
     *at = now_ns();
     return 0;
@@ -760,6 +789,7 @@ struct rec {
     int shift_logged;
     int frame4;
     int rc;
+    int dump;
     int nbase;
     uint8_t base[10][NODES];
     uint8_t median[NODES];
@@ -848,6 +878,7 @@ rec_reset(struct rec *r, uint64_t quiet)
         return -1;
     printf("Z %llu reset\n", (unsigned long long)r->release);
     quiet_until = r->release + quiet;
+    have_prev_counter = 0;
     r->have_last = 0;
     r->bad = 0;
     return 0;
@@ -866,6 +897,12 @@ rec_counter(uint32_t *c, int *ok)
     t1 = now_ns();
     *c = be32(b);
     *ok = ((0xa5 + b[0] + b[1] + b[2] + b[3]) & 0xffff) == (b[4] << 8 | b[5]);
+    if (!*ok || (have_prev_counter && *c < prev_counter))
+        quiet_for(SUSPECT_PAUSE_NS);
+    if (*ok) {
+        prev_counter = *c;
+        have_prev_counter = 1;
+    }
     printf("C %llu %llu %lu %s %02x %lu\n", (unsigned long long)t0, (unsigned long long)t1, (unsigned long)*c,
            *ok ? "ok" : "BAD", b[6], (unsigned long)le32(b + 7));
     return 0;
@@ -878,9 +915,13 @@ rec_suspect(struct rec *r, const char *why)
     int ok = 0;
 
     printf("U %llu %s\n", (unsigned long long)now_ns(), why);
-    quiet_until = now_ns() + SUSPECT_PAUSE_NS;
+    quiet_for(SUSPECT_PAUSE_NS);
     pause_until(quiet_until);
-    if (rec_counter(&c, &ok) || !ok || c < ref) {
+    if (r->dump && !wait_level(0, now_ns() + STUCK_NS)) {
+        r->rc = 8;
+        return 8;
+    }
+    if (rec_counter(&c, &ok) || !ok || c <= ref) {
         r->rc = 8;
         return 8;
     }
@@ -916,10 +957,17 @@ mode_cmd(struct rec *r, int code)
     uint8_t c[2] = { 0xd1, (uint8_t)code };
 
     for (int i = 0; i < 3; i++) {
-        uint64_t t = now_ns();
+        uint64_t t;
 
+        pause_until(quiet_until);
+        if (r->dump && !wait_level(0, now_ns() + STUCK_NS)) {
+            r->rc = 6;
+            return -1;
+        }
+        t = now_ns();
         if (!wr(c, 2)) {
             printf("K %llu d1%02x sent\n", (unsigned long long)t, code);
+            r->dump = 1;
             return 0;
         }
         printf("K %llu d1%02x ERR\n", (unsigned long long)t, code);
@@ -1023,6 +1071,7 @@ rec_dump(struct rec *r, int mode, int len, int *actual)
 
     memset(b, 0, sizeof(b));
     *actual = 0;
+    pause_until(quiet_until);
     if (int_read() != 1) {
         printf("M %llu\n", (unsigned long long)now_ns());
         if (++r->misses >= 10)
@@ -1114,25 +1163,48 @@ rec_report(struct rec *r, int touch)
 }
 
 static int
+release_seen(const struct rec *q)
+{
+    uint64_t last = now_ns(), gap = 0;
+
+    while (last < q->release + RESTORE_READ_NS) {
+        uint64_t t;
+
+        if (int_read() == 0)
+            return 1;
+        usleep(100);
+        t = now_ns();
+        if (t - last > gap)
+            gap = t - last;
+        last = t;
+    }
+    note("norelease", (int)(gap / 1000000ull));
+    return gap >= POLL_GAP_NS ? -1 : 0;
+}
+
+static int
 rec_restore(void)
 {
     struct rec q;
     uint32_t c[3] = { 0, 0, 0 };
-    int ok = 1;
+    int ok = 1, seen;
 
     memset(&q, 0, sizeof(q));
     if (rec_reset(&q, QUIET_NS))
         return 4;
     pause_until(q.release + REPORT_MIN_NS);
-    if (wait_level(0, q.release + RESTORE_READ_NS))
+    seen = release_seen(&q);
+    if (seen > 0)
         rec_report(&q, 0);
-    else
-        note("norelease", 0);
-    for (int i = 0; i < 3; i++) {
+    else if (!seen)
+        ok = 0;
+    for (int i = 0; ok && i < 3; i++) {
         int good = 0;
 
         pause_until(q.release + RESTORE_READ_NS + (uint64_t)i * 100000000ull);
-        if (rec_counter(&c[i], &good) || !good || c[i] >= 200 || (i && c[i] < c[i - 1] + 5))
+        pause_until(quiet_until);
+        if (rec_counter(&c[i], &good) || !good || c[i] >= 200 || (!i && c[i] > RESTORE_FIRST_MAX) ||
+            (i && c[i] < c[i - 1] + 5))
             ok = 0;
     }
     printf("T %llu %llu restore %s\n", (unsigned long long)now_ns(), (unsigned long long)real_ns(), ok ? "ok" : "FAIL");
@@ -1269,6 +1341,7 @@ record_run(int sched, int cap, int maxd, int entry)
 
     memset(&r, 0, sizeof(r));
     ignore_signals();
+    quiet_after_error = 1;
     if (open_line(INT_LINE, GPIOHANDLE_REQUEST_INPUT, "cstfw-int", &int_fd) || open_reset())
         return 2;
     printf("T %llu %llu start record %s %d %d %s\n", (unsigned long long)now_ns(), (unsigned long long)real_ns(),
@@ -1276,9 +1349,9 @@ record_run(int sched, int cap, int maxd, int entry)
     if (rec_reset(&r, QUIET_NS))
         return 1;
     pause_until(r.release + QUIET_NS);
-    for (int i = 0; i < 5 && !ok; i++)
+    for (int i = 0; i < 3 && !ok; i++)
         if (rec_counter(&c, &ok) || !ok)
-            sleep_ms(2);
+            quiet_for(SUSPECT_PAUSE_NS);
     if (!ok) {
         printf("T %llu %llu end notapp 0 touch=0 shift1=0 frame4=no\n", (unsigned long long)now_ns(),
                (unsigned long long)real_ns());
@@ -1310,6 +1383,7 @@ static int
 restore_run(void)
 {
     ignore_signals();
+    quiet_after_error = 1;
     if (open_line(INT_LINE, GPIOHANDLE_REQUEST_INPUT, "cstfw-int", &int_fd) || open_reset())
         return 2;
     return rec_restore();

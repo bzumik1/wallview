@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,6 +29,7 @@
 #define CALL_NS US
 #define STOP_EARLY_NS (175 * US)
 #define QUIET_NS (60 * MS)
+#define RESET_MIN_NS (5 * MS)
 #define PAUSE_NS (100 * MS)
 #define RESTORE_CHECK_NS (600 * MS)
 #define FD_I2C 901
@@ -42,7 +44,8 @@ enum { IDX_NONE, IDX_D040, IDX_REPORT, IDX_INFO, IDX_SENTINEL, IDX_STALE };
 
 static struct {
     int stop, div, seed, bound, busy, touch_a, touch_b, ureset_c, ureset_ms, nack, spike, stuck, eat, garble, ram, edgeoffer;
-} cfg = { 0, 0, 1, 0, 0, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    int noreset, hang, noapp, nackmode, nackreq, nackack, nackaddr, sig, sigat, load, intpull, resetedges, gpiofail;
+} cfg = { 0, 0, 1, 0, 0, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 static uint64_t vt = 1000000 * MS;
 static FILE *lg;
@@ -52,7 +55,7 @@ static uint64_t edge_times[4096], z_times[256];
 static int edge_count, z_count;
 
 static int in_reset, alive, mode, divider, intl = 1, offer, offer_mode, offer_len, offer_shift, release_pending, idx;
-static int info_row, ureset_active;
+static int info_row, ureset_active, hung, noapp_now;
 static uint64_t app_t, boot_t, publish_t, frame_start, frames_since_cal, offer_end, pulse_end, ureset_t, ureset_boot;
 static uint32_t counter, counter2, snap_c, snap_c2;
 static uint8_t payload[270], report[28];
@@ -60,10 +63,16 @@ static int garbled;
 
 static uint64_t first_release, last_release, last_mode_cmd_t, pause_after;
 static int tool_releases, mode_cmds, nonentry_cmds, tool_int_last = -1, d040_writes, sub_reset;
-static int violations, bus_calls, gpio_calls, eaten, exposures, served, late_checks, nack_armed, nacks;
+static int violations, bus_calls, gpio_calls, eaten, exposures, exposures_now, served, late_checks, nack_armed, nacks;
 static uint32_t last_c_returned;
 static int have_c_returned, reset_since_c;
 static char served_modes[4096];
+static uint64_t last_poll_t, poll_gap, last_chip_reset_t;
+static int resets_since_release, line_low, pulses, sig_sent, k_mode, k_req, k_ack, k_addr, check_n, check_pending;
+static int cur_d040, prev_d040, prev_offer, gpio_sets, eh_n, eh_level0;
+static uint64_t low_t, prev_end, eh_t[512];
+static int eh_v[512];
+static int64_t check_c[8];
 
 static const uint8_t info_rows[7][4] = {
     { 0x0d, 0x00, 0x08, 0x00 }, { 0xe0, 0x01, 0xe0, 0x01 }, { 0xdc, 0x5f, 0xca, 0xca }, { 0x02, 0x03, 0x00, 0x00 },
@@ -108,12 +117,17 @@ violation(const char *what)
     logf_("VIOLATION %s", what);
 }
 
+
 static void
 set_int(int v)
 {
     if (v == intl)
         return;
     intl = v;
+    if (eh_n < 512) {
+        eh_t[eh_n] = vt;
+        eh_v[eh_n++] = v;
+    }
     logf_("edge %c", v ? 'R' : 'F');
     if (replaying && replay_counting && !reset_edge && edge_count < 4096) {
         edge_times[edge_count++] = vt;
@@ -307,6 +321,10 @@ app_start(void)
         report[i] = cfg.ram ? (uint8_t)rnd() : 0;
     set_int(1);
     logf_("app start");
+    if (hung || noapp_now) {
+        publish_t = NEVER;
+        logf_(hung ? "app hung" : "no application");
+    }
 }
 
 static void
@@ -320,9 +338,12 @@ chip_reset_at(uint64_t t, int unexpected)
     app_t = t + BOOT_NS;
     divider = divider_policy();
     idx = IDX_NONE;
+    resets_since_release++;
+    last_chip_reset_t = t;
     if (unexpected) {
         ureset_active = 1;
         ureset_boot = t;
+        exposures_now = 0;
         logf_("unexpected reset");
     }
 }
@@ -364,7 +385,7 @@ advance(uint64_t t)
             break;
         case 2:
             ureset_t = 0;
-            set_int(0);
+            set_int(cfg.intpull);
             chip_reset_at(next, 1);
             break;
         case 3:
@@ -442,6 +463,8 @@ write_msg(const uint8_t *d, int n, uint64_t t0)
         violation("write outside the allowlist");
     if (n >= 1 && d[0] == 0xa0)
         violation("boot loader byte");
+    if (n >= 2 && d[0] == 0xd0 && d[1] == 0x40 && tool_releases && t0 >= last_release + RESTORE_CHECK_NS)
+        check_pending = 1;
     if (n == 2 && d[0] == 0xd1 && (d[1] == 0x0a || d[1] == 0x0c || d[1] == 0x0d)) {
         mode_cmds++;
         if (tool_int_last == 1 && !(mode_cmds == 1 && d[1] != 0x0c))
@@ -451,7 +474,7 @@ write_msg(const uint8_t *d, int n, uint64_t t0)
         last_mode_cmd_t = t0;
     }
     if (offer == 1) {
-        if (cfg.stuck)
+        if (cfg.stuck && !(n >= 2 && d[0] == 0x80 && d[1] == 0x01))
             return;
         if (n >= 2 && d[0] == 0x80 && d[1] == 0x01) {
             offer = 2;
@@ -471,6 +494,10 @@ write_msg(const uint8_t *d, int n, uint64_t t0)
         end_offer(t0);
         if (!replaying)
             return;
+    }
+    if (noapp_now) {
+        idx = IDX_SENTINEL;
+        return;
     }
     if (n == 2 && d[0] == 0xd1) {
         switch (d[1]) {
@@ -528,21 +555,37 @@ write_msg(const uint8_t *d, int n, uint64_t t0)
 static void
 read_msg(uint8_t *b, int n, uint64_t t0, uint64_t t1)
 {
+    if (check_pending) {
+        check_pending = 0;
+        if (check_n < 8)
+            check_c[check_n++] = idx == IDX_D040 && !offer ? (int64_t)snap_c : -1;
+    }
     if (offer == 2) {
         for (int i = 0; i < n; i++)
             b[i] = offer_shift + i < offer_len ? payload[offer_shift + i] : 0xff;
         served++;
         if (strlen(served_modes) + 3 < sizeof(served_modes))
             snprintf(served_modes + strlen(served_modes), sizeof(served_modes) - strlen(served_modes), "%c",
-                     garbled ? 'g' : '0' + offer_mode);
+                     garbled ? 'g' : offer_mode == 5 && n < 208 ? 'u' : '0' + offer_mode);
         logf_("served %d %d %d", offer_mode, n, offer_shift);
         offer = 3;
-        offer_end = cfg.stop ? t1 - STOP_EARLY_NS : t1 + (uint64_t)tail_chunks(offer_len, n) * OFFER_NS;
+        offer_end = cfg.stuck ? NEVER : cfg.stop ? t1 - STOP_EARLY_NS : t1 + (uint64_t)tail_chunks(offer_len, n) * OFFER_NS;
+        return;
+    }
+    if (offer == 1 && !prev_offer && t0 < prev_end + MS) {
+        eaten++;
+        logf_("offer started inside a transaction, read taken as a bad request");
+        for (int i = 0; i < n; i++)
+            b[i] = (uint8_t)rnd();
+        idx = IDX_SENTINEL;
+        end_offer(t1);
         return;
     }
     if (offer) {
         violation("read during an offer");
         memset(b, 0xa5, (size_t)n);
+        if (offer == 1)
+            end_offer(t1);
         return;
     }
     if (idx == IDX_D040) {
@@ -568,8 +611,6 @@ read_msg(uint8_t *b, int n, uint64_t t0, uint64_t t1)
         last_c_returned = snap_c;
         have_c_returned = 1;
         reset_since_c = 0;
-        if (tool_releases && t0 >= last_release + RESTORE_CHECK_NS)
-            late_checks++;
         idx = IDX_SENTINEL;
         return;
     }
@@ -587,6 +628,21 @@ read_msg(uint8_t *b, int n, uint64_t t0, uint64_t t1)
 }
 
 static int
+chosen_nack(const uint8_t *d, int n)
+{
+    if (n == 2 && d[0] == 0xd1 && (d[1] == 0x0a || d[1] == 0x0c || d[1] == 0x0d))
+        return ++k_mode == cfg.nackmode;
+    if (n == 2 && d[0] == 0x80 && d[1] == 0x01)
+        return ++k_req == cfg.nackreq;
+    if (n == 3 && d[0] == 0xd0 && d[1] == 0x00 && d[2] == 0xab)
+        return ++k_ack == cfg.nackack;
+    if (n == 2 && d[0] == 0xd0)
+        return ++k_addr == cfg.nackaddr;
+    return 0;
+}
+
+
+static int
 bus(struct i2c_msg *m)
 {
     int rd = m->flags & I2C_M_RD;
@@ -596,19 +652,26 @@ bus(struct i2c_msg *m)
     t0 = vt;
     t1 = t0 + (uint64_t)(1 + m->len) * BYTE_NS;
     bus_calls++;
+    if (rd)
+        cur_d040 = prev_d040 && t0 < prev_end + MS;
+    else
+        cur_d040 = m->len >= 2 && m->buf[0] == 0xd0 && m->buf[1] == 0x40;
+    if (!rd && cur_d040 && tool_releases && t0 >= last_release + RESTORE_CHECK_NS)
+        late_checks++;
     if (!rd && m->len >= 2 && m->buf[0] == 0xd0 && m->buf[1] == 0x40 && cfg.ureset_c && ++d040_writes == cfg.ureset_c &&
         alive) {
-        set_int(0);
+        set_int(cfg.intpull);
         chip_reset_at(t0 - 10 * MS, 1);
     }
     if (tool_releases && t0 < last_release + QUIET_NS)
         violation("transaction within 60 ms of a reset release");
     if (t0 < pause_after)
-        violation("transaction within 100 ms after a suspected chip reset");
+        violation("transaction within 100 ms after a refused transfer, a bad check sum or a stepped counter");
     if (in_reset || !alive) {
         if (!in_reset && t0 >= boot_t + BOOT_ACK_NS && t0 < app_t) {
             if (ureset_active && boot_t == ureset_boot) {
-                if (++exposures > 1)
+                exposures++;
+                if (++exposures_now > 1)
                     violation("second transaction in the boot window after an unexpected reset");
             } else {
                 violation("transaction in the boot window");
@@ -621,7 +684,7 @@ bus(struct i2c_msg *m)
         errno = EIO;
         return -1;
     }
-    if (nack_armed && chance(cfg.nack)) {
+    if ((!rd && chosen_nack(m->buf, m->len)) || (nack_armed && chance(cfg.nack))) {
         nacks++;
         logf_("nack (injected)");
         vt = t1;
@@ -630,10 +693,14 @@ bus(struct i2c_msg *m)
         errno = EIO;
         return -1;
     }
-    if (rd)
+    if (rd) {
         read_msg(m->buf, m->len, t0, t1);
-    else
+    } else {
+        prev_offer = offer;
         write_msg(m->buf, m->len, t0);
+        prev_d040 = cur_d040;
+        prev_end = t1;
+    }
     nack_armed = 1;
     vt = t1;
     advance(vt);
@@ -646,22 +713,31 @@ gpio_set_reset(int v)
     tick(CALL_NS);
     gpio_calls++;
     if (!v) {
-        if (!in_reset)
-            logf_("reset low");
+        if (line_low)
+            return;
+        line_low = 1;
+        low_t = vt;
+        pulses++;
+        logf_("reset low");
+        if (cfg.noreset && pulses >= cfg.noreset) {
+            logf_("reset ignored by the chip");
+            return;
+        }
         in_reset = 1;
         alive = 0;
         offer = 0;
         pulse_end = 0;
         publish_t = NEVER;
-        reset_edge = 1;
-        set_int(0);
+        reset_edge = !cfg.resetedges;
+        set_int(cfg.intpull);
         reset_edge = 0;
         return;
     }
-    if (!in_reset)
+    if (!line_low)
         return;
-    in_reset = 0;
-    chip_reset_at(vt, 0);
+    line_low = 0;
+    if (vt - low_t < RESET_MIN_NS)
+        violation("reset pulse shorter than 5 ms");
     last_release = vt;
     if (!first_release) {
         first_release = vt;
@@ -671,8 +747,21 @@ gpio_set_reset(int v)
     tool_releases++;
     reset_since_c = 1;
     late_checks = 0;
+    check_n = 0;
+    check_pending = 0;
+    eh_n = 0;
+    eh_level0 = intl;
+    resets_since_release = 0;
+    last_poll_t = 0;
+    poll_gap = 0;
     pause_after = 0;
     logf_("reset release");
+    if (!in_reset)
+        return;
+    in_reset = 0;
+    hung = cfg.hang && pulses >= cfg.hang;
+    noapp_now = cfg.noapp && pulses == cfg.noapp;
+    chip_reset_at(vt, 0);
 }
 
 int
@@ -686,6 +775,7 @@ fake_ioctl(int fd, unsigned long req, ...)
     va_end(ap);
     if (fd == FD_I2C && req == I2C_RDWR) {
         struct i2c_rdwr_ioctl_data *d = arg;
+
 
         for (uint32_t i = 0; i < d->nmsgs; i++)
             if (bus(&d->msgs[i]))
@@ -721,11 +811,22 @@ fake_ioctl(int fd, unsigned long req, ...)
         gpio_calls++;
         v->values[0] = (uint8_t)intl;
         tool_int_last = intl;
+        if (tool_releases && vt >= last_release + 150 * MS && vt <= last_release + RESTORE_CHECK_NS) {
+            if (last_poll_t && vt - last_poll_t > poll_gap)
+                poll_gap = vt - last_poll_t;
+            last_poll_t = vt;
+        }
         return 0;
     }
     if (fd == FD_RESET && req == GPIOHANDLE_SET_LINE_VALUES_IOCTL) {
         struct gpiohandle_data *v = arg;
 
+        if (++gpio_sets == cfg.gpiofail) {
+            tick(CALL_NS);
+            logf_("reset line write %d refused", gpio_sets);
+            errno = EIO;
+            return -1;
+        }
         gpio_set_reset(v->values[0]);
         return 0;
     }
@@ -767,6 +868,90 @@ fake_clock_gettime(clockid_t clk, struct timespec *ts)
     return 0;
 }
 
+static int
+release_pulse(void)
+{
+    uint64_t a = last_release + 150 * MS, b = last_release + RESTORE_CHECK_NS;
+    int level = eh_level0;
+
+    for (int i = 0; i < eh_n; i++) {
+        if (eh_t[i] <= a)
+            level = eh_v[i];
+        else if (eh_t[i] <= b && !eh_v[i])
+            return 1;
+    }
+    return !level;
+}
+
+static int
+check_should_pass(void)
+{
+    if ((!release_pulse() && poll_gap < 8 * MS) || check_n != 3)
+        return 0;
+    for (int i = 0; i < 3; i++)
+        if (check_c[i] < 0 || check_c[i] >= 200 || (!i && check_c[i] > 60) || (i && check_c[i] < check_c[i - 1] + 5))
+            return 0;
+    return 1;
+}
+
+static void
+summary(const char *rc)
+{
+    if (!lg)
+        return;
+    fprintf(lg, "summary rc=%s violations=%d bus=%d gpio=%d served=%d eaten=%d exposures=%d nacks=%d modes=%s\n", rc,
+            violations, bus_calls, gpio_calls, served, eaten, exposures, nacks, served_modes);
+    fclose(lg);
+    lg = NULL;
+}
+
+static int
+state_io(int save)
+{
+    const char *path = getenv("FAKEBUS_STATE");
+    FILE *f = path ? fopen(path, save ? "wb" : "rb") : NULL;
+    struct {
+        void *p;
+        size_t n;
+    } v[] = {
+        { &vt, sizeof(vt) }, { &in_reset, sizeof(in_reset) }, { &alive, sizeof(alive) }, { &mode, sizeof(mode) },
+        { &divider, sizeof(divider) }, { &intl, sizeof(intl) }, { &offer, sizeof(offer) },
+        { &offer_mode, sizeof(offer_mode) }, { &offer_len, sizeof(offer_len) }, { &offer_shift, sizeof(offer_shift) },
+        { &release_pending, sizeof(release_pending) }, { &idx, sizeof(idx) }, { &info_row, sizeof(info_row) },
+        { &app_t, sizeof(app_t) }, { &boot_t, sizeof(boot_t) }, { &publish_t, sizeof(publish_t) },
+        { &frame_start, sizeof(frame_start) }, { &frames_since_cal, sizeof(frames_since_cal) },
+        { &offer_end, sizeof(offer_end) }, { &pulse_end, sizeof(pulse_end) }, { &counter, sizeof(counter) },
+        { &counter2, sizeof(counter2) }, { &snap_c, sizeof(snap_c) }, { &snap_c2, sizeof(snap_c2) },
+        { payload, sizeof(payload) }, { report, sizeof(report) }, { &garbled, sizeof(garbled) },
+        { &rng_state, sizeof(rng_state) },
+    };
+    size_t done = 0, count = sizeof(v) / sizeof(v[0]);
+
+    if (!f)
+        return -1;
+    for (size_t i = 0; i < count; i++)
+        done += save ? fwrite(v[i].p, v[i].n, 1, f) : fread(v[i].p, v[i].n, 1, f);
+    fclose(f);
+    return done == count ? 0 : -1;
+}
+
+static void
+deliver_signal(void)
+{
+    if (!cfg.sig || sig_sent || !first_release || vt < first_release + (uint64_t)cfg.sigat * MS || !offer)
+        return;
+    sig_sent = 1;
+    logf_("signal %d in mode %d, offer state %d", cfg.sig, mode, offer);
+    if (cfg.sig == SIGKILL) {
+        if (state_io(1))
+            violation("chip state not saved");
+        summary("killed");
+    }
+    fflush(NULL);
+    raise(cfg.sig);
+    logf_("signal %d ignored", cfg.sig);
+}
+
 static void
 sleep_virtual(uint64_t ns)
 {
@@ -774,6 +959,7 @@ sleep_virtual(uint64_t ns)
         ns += 45 * MS;
     vt += ns;
     advance(vt);
+    deliver_signal();
 }
 
 int
@@ -793,9 +979,56 @@ fake_usleep(useconds_t us)
 }
 
 static void
+randomize(void)
+{
+    rng_state = (uint32_t)cfg.seed * 2654435761u + 7;
+    cfg.stop = (int)(rnd() % 2);
+    cfg.div = (int)(rnd() % 4);
+    cfg.ram = (int)(rnd() % 2);
+    cfg.nack = (int)(rnd() % 4) == 0 ? (int)(rnd() % 30) : 0;
+    cfg.spike = (int)(rnd() % 3) == 0 ? (int)(rnd() % 5) : 0;
+    cfg.garble = (int)(rnd() % 4) == 0 ? (int)(rnd() % 300) : 0;
+    cfg.eat = (int)(rnd() % 3) == 0 ? 1 + (int)(rnd() % 6) : 0;
+    if ((int)(rnd() % 3) == 0) {
+        cfg.touch_a = 400 + (int)(rnd() % 1500);
+        cfg.touch_b = cfg.touch_a + 200 + (int)(rnd() % 1500);
+    }
+    if ((int)(rnd() % 4) == 0)
+        cfg.ureset_ms = 300 + (int)(rnd() % 2500);
+    if ((int)(rnd() % 5) == 0)
+        cfg.ureset_c = 1 + (int)(rnd() % 12);
+    if ((int)(rnd() % 12) == 0)
+        cfg.stuck = 1;
+    cfg.intpull = (int)(rnd() % 2);
+    if ((int)(rnd() % 20) == 0 && !cfg.stuck)
+        cfg.noreset = 1 + (int)(rnd() % 2);
+    if ((int)(rnd() % 20) == 0)
+        cfg.hang = 1 + (int)(rnd() % 2);
+    if ((int)(rnd() % 20) == 0)
+        cfg.noapp = 1 + (int)(rnd() % 2);
+    if ((int)(rnd() % 30) == 0)
+        cfg.gpiofail = 1 + (int)(rnd() % 6);
+    switch ((int)(rnd() % 24)) {
+    case 0:
+        cfg.nackmode = 1 + (int)(rnd() % 6);
+        break;
+    case 1:
+        cfg.nackreq = 1 + (int)(rnd() % 6);
+        break;
+    case 2:
+        cfg.nackack = 1 + (int)(rnd() % 3);
+        break;
+    case 3:
+        cfg.nackaddr = 2 + (int)(rnd() % 10);
+        break;
+    }
+}
+
+static void
 parse_cfg(const char *s)
 {
     char buf[512];
+    int want_random = 0;
 
     snprintf(buf, sizeof(buf), "%s", s ? s : "");
     for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
@@ -837,27 +1070,37 @@ parse_cfg(const char *s)
             cfg.ram = v;
         else if (!strcmp(tok, "edgeoffer"))
             cfg.edgeoffer = v;
-        else if (!strcmp(tok, "random") && v) {
-            rng_state = (uint32_t)cfg.seed * 2654435761u + 7;
-            cfg.stop = (int)(rnd() % 2);
-            cfg.div = (int)(rnd() % 4);
-            cfg.ram = (int)(rnd() % 2);
-            cfg.nack = (int)(rnd() % 4) == 0 ? (int)(rnd() % 30) : 0;
-            cfg.spike = (int)(rnd() % 3) == 0 ? (int)(rnd() % 5) : 0;
-            cfg.garble = (int)(rnd() % 4) == 0 ? (int)(rnd() % 300) : 0;
-            cfg.eat = (int)(rnd() % 3) == 0 ? 1 + (int)(rnd() % 6) : 0;
-            if ((int)(rnd() % 3) == 0) {
-                cfg.touch_a = 400 + (int)(rnd() % 1500);
-                cfg.touch_b = cfg.touch_a + 200 + (int)(rnd() % 1500);
-            }
-            if ((int)(rnd() % 4) == 0)
-                cfg.ureset_ms = 300 + (int)(rnd() % 2500);
-            if ((int)(rnd() % 5) == 0)
-                cfg.ureset_c = 1 + (int)(rnd() % 12);
-            if ((int)(rnd() % 12) == 0)
-                cfg.stuck = 1;
-        }
+        else if (!strcmp(tok, "noreset"))
+            cfg.noreset = v;
+        else if (!strcmp(tok, "hang"))
+            cfg.hang = v;
+        else if (!strcmp(tok, "noapp"))
+            cfg.noapp = v;
+        else if (!strcmp(tok, "nackmode"))
+            cfg.nackmode = v;
+        else if (!strcmp(tok, "nackreq"))
+            cfg.nackreq = v;
+        else if (!strcmp(tok, "nackack"))
+            cfg.nackack = v;
+        else if (!strcmp(tok, "nackaddr"))
+            cfg.nackaddr = v;
+        else if (!strcmp(tok, "sig"))
+            cfg.sig = v;
+        else if (!strcmp(tok, "sigat"))
+            cfg.sigat = v;
+        else if (!strcmp(tok, "load"))
+            cfg.load = v;
+        else if (!strcmp(tok, "intpull"))
+            cfg.intpull = v;
+        else if (!strcmp(tok, "resetedges"))
+            cfg.resetedges = v;
+        else if (!strcmp(tok, "gpiofail"))
+            cfg.gpiofail = v;
+        else if (!strcmp(tok, "random"))
+            want_random = v;
     }
+    if (want_random)
+        randomize();
     rng_state = (uint32_t)cfg.seed * 2246822519u + 3;
 }
 
@@ -939,7 +1182,8 @@ replay(const char *path)
 int
 main(int argc, char **argv)
 {
-    int rc;
+    char rcs[16];
+    int rc, broken;
 
     parse_cfg(getenv("FAKEBUS"));
     lg = fopen(getenv("FAKEBUS_LOG") ? getenv("FAKEBUS_LOG") : "/dev/null", "w");
@@ -950,25 +1194,46 @@ main(int argc, char **argv)
     frames_since_cal = 500;
     frame_start = vt;
     publish_t = vt + SCAN_ODD_NS;
+    logf_("cfg stop=%d div=%d ram=%d nack=%d spike=%d garble=%d eat=%d touch=%d:%d ureset_ms=%d ureset_c=%d stuck=%d "
+          "intpull=%d noreset=%d hang=%d noapp=%d nackmode=%d nackreq=%d nackack=%d nackaddr=%d",
+          cfg.stop, cfg.div, cfg.ram, cfg.nack, cfg.spike, cfg.garble, cfg.eat, cfg.touch_a, cfg.touch_b, cfg.ureset_ms,
+          cfg.ureset_c, cfg.stuck, cfg.intpull, cfg.noreset, cfg.hang, cfg.noapp, cfg.nackmode, cfg.nackreq, cfg.nackack,
+          cfg.nackaddr);
+    if (cfg.load) {
+        if (state_io(0))
+            violation("no saved chip state");
+        logf_("state loaded: mode %d, offer state %d, counter %u", mode, offer, counter);
+        vt += 1000 * MS;
+        advance(vt);
+    }
     if (argc >= 3 && !strcmp(argv[1], "--replay"))
         return replay(argv[2]);
     sub_reset = argc >= 2 && !strcmp(argv[1], "reset");
     rc = cstfw_main(argc, argv);
+    broken = (cfg.noreset && pulses >= cfg.noreset && !resets_since_release &&
+              !(alive && mode == 0 && last_chip_reset_t + 1000 * MS >= last_release)) ||
+             hung || noapp_now;
     if (!sub_reset && tool_releases) {
         if (last_mode_cmd_t > last_release)
             violation("mode command after the last reset");
-        if (!late_checks)
+        if (!late_checks && release_pulse())
             violation("no restore check after the last reset");
+        ureset_t = 0;
+        if (check_should_pass() && rc == 4)
+            violation("restore check reported failed although the chip answered as restored");
+        if (!check_should_pass() && rc != 4)
+            violation("restore check reported ok although the chip did not answer as restored");
         advance(vt + 1000 * MS);
-        if (!alive || mode != 0)
+        if (broken && check_should_pass())
+            violation("restore check would pass on a chip whose reset had no effect");
+        if (!broken && (!alive || mode != 0))
             violation("chip not back in mode 0 at exit");
     }
     if (!tool_releases && mode_cmds)
         violation("mode command without a reset");
-    if (lg) {
-        fprintf(lg, "summary rc=%d violations=%d bus=%d gpio=%d served=%d eaten=%d exposures=%d nacks=%d modes=%s\n", rc,
-                violations, bus_calls, gpio_calls, served, eaten, exposures, nacks, served_modes);
-        fclose(lg);
-    }
+    if (line_low)
+        violation("reset line left low at exit");
+    snprintf(rcs, sizeof(rcs), "%d", rc);
+    summary(rcs);
     return rc;
 }
