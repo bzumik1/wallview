@@ -138,6 +138,21 @@ describe("colour choice in the dimmer", () => {
     expect(marked(element)).toBe(nearestField(30));
   });
 
+  it("shows one current choice while a command is pending", async () => {
+    const { element } = await setup(light("on", { color_mode: "hs", hs_color: [280, 90], color_temp_kelvin: undefined }));
+    expect(element.shadowRoot.querySelector(".cbtn.on")).not.toBeNull();
+    element.onPress("kelvin:6500");
+    await settle();
+    expect(element.shadowRoot.querySelector(".cbtn.on")).toBeNull();
+    expect(element.shadowRoot.querySelector(".presets .chip.pending")).not.toBeNull();
+    element.onPress("colour");
+    element.onPress("field:8");
+    element.onPress("colour-back");
+    await settle();
+    expect(element.shadowRoot.querySelector(".cbtn.on span")!.getAttribute("style")).toContain("hsl(225");
+    expect(element.shadowRoot.querySelector(".presets .chip.on")).toBeNull();
+  });
+
   it("drops a kept pastel mark when the light turns white through hs", async () => {
     const { element, report, lastContext } = await setup(light("on", { color_mode: "hs", hs_color: [190, 90] }));
     element.onPress("colour");

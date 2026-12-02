@@ -389,18 +389,22 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const presets = modes.includes("color_temp")
       ? KELVIN_PRESETS.map(([key, k]) => [key, Math.max(min, Math.min(max, k))] as [string, number])
       : [];
-    const target = this.expect.has("kelvin") ? this.kelvin : tempMode ? kelvin : undefined;
+    const colourPending = this.expect.has("colour") && !!this.tapped;
+    const whitePending = this.expect.has("white") || this.expect.has("kelvin");
+    const target = this.expect.has("kelvin") ? this.kelvin : tempMode && !colourPending ? kelvin : undefined;
     const closest = target === undefined ? undefined : presets.reduce<[string, number] | undefined>((best, p) => (!best || Math.abs(p[1] - target) < Math.abs(best[1] - target) ? p : best), undefined);
     const colors: Record<string, string> = { warm: "#FDBA74", neutral: "#FEF3C7", cool: "#DBEAFE" };
     const marked = this.markedField(s);
-    const shown = r.showsColour && marked !== undefined ? fieldColour(marked, !vivid(r.saturation)) : undefined;
-    const [hue, lightness] = HUES[marked ?? 10];
-    const halo = shown ? `hsla(${hue}, ${vivid(r.saturation) ? 90 : 70}%, ${vivid(r.saturation) ? lightness : 80}%, ${on ? 0.22 : 0})` : `rgba(251,191,36,${on ? 0.2 : 0})`;
-    const whiteOn = this.expect.has("white") || (showsWhite(r) && !this.tapped);
+    const shownField = colourPending ? this.tapped!.field : !whitePending && r.showsColour ? marked : undefined;
+    const shownPastel = colourPending ? this.tapped!.saturation === PASTEL : !vivid(r.saturation);
+    const shown = shownField !== undefined ? fieldColour(shownField, shownPastel) : undefined;
+    const [hue, lightness] = HUES[shownField ?? 10];
+    const halo = shown ? `hsla(${hue}, ${shownPastel ? 70 : 90}%, ${shownPastel ? 80 : lightness}%, ${on ? 0.22 : 0})` : `rgba(251,191,36,${on ? 0.2 : 0})`;
+    const whiteOn = this.expect.has("white") || (showsWhite(r) && !this.tapped && !colourPending && !this.expect.has("kelvin"));
     const area = this.config.area ?? "";
     const subtitle = r.effect ? `${t(lang, "effect")}: ${r.effect}` : area;
     const power = html`<button class="power${on ? " on" : ""}${this.expect.has("power") ? " pending" : ""}" data-press="power" aria-label="power">${icon("power")}</button>`;
-    const colourButton = colour ? html`<button class="cbtn${r.showsColour ? " on" : ""}" data-press="colour" aria-label=${t(lang, "colour")}><span style=${shown ? `background:${shown}` : ""}></span></button>` : nothing;
+    const colourButton = colour ? html`<button class="cbtn${shown ? " on" : ""}" data-press="colour" aria-label=${t(lang, "colour")}><span style=${shown ? `background:${shown}` : ""}></span></button>` : nothing;
     const pendingField = this.expect.has("colour");
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
       ${this.view === "colour" ? this.bar(t(lang, "colour"), r.effect ? subtitle : [this.headerName(), area].filter(Boolean).join(" · "), power, "back", "colour-back") : this.header(html`${colourButton}${power}`, subtitle)}

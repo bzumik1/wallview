@@ -221,7 +221,7 @@ export const detailStyles = css`
   .pending{opacity:.6}
   .warn{color:var(--wv-warning)}
   [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(255,255,255,.08);pointer-events:none}
-  :host([offline]) :is(.btn,.chip,.round,.power,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint){opacity:.45}
+  :host([offline]) :is(.btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint){opacity:.45}
 `;
 
 const sameTarget = (a: DetailConfig, b: DetailConfig): boolean => a.entity === b.entity && (a.entities ?? []).join() === (b.entities ?? []).join();
