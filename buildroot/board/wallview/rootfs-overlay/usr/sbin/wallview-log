@@ -521,10 +521,11 @@ available_memory() {
 }
 
 check_clock_step() {
-	local epoch base step
+	local epoch base step up rest
 	epoch=$(date -u +%s)
 	is_number "$epoch" || return 0
-	base=$((epoch - NOW))
+	read -r up rest < "$ROOT/proc/uptime"
+	base=$((epoch - ${up%%.*}))
 	if [ -n "$CLOCK_BASE" ]; then
 		step=$((base - CLOCK_BASE))
 		[ "${step#-}" -gt "$CLOCK_STEP" ] && emit_event time_step info "clock stepped by $step s at uptime $NOW"
