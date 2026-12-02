@@ -103,10 +103,13 @@ def main():
     state = wait_for(lambda state: state["boot_epoch_ms"] is not None and state["boot_epoch_ms"] - first_epoch > 3_598_000)
     results.append(("a different time from Home Assistant moves only the boot epoch", abs(state["boot_epoch_ms"] - first_epoch - 3_600_000) < 1500))
     results.append(("the system clock never moved", abs(boot_epoch_ms() - clock_offset) < 2000))
+    moved = state["boot_epoch_ms"]
     open(SYNCED, "w").close()
     asyncio.run(session(key, "America/New_York"))
     state = wait_for(lambda state: state["source"] == "ntp" and state["zone"] == NEW_YORK)
-    results.append(("with NTP synchronised only the zone is taken", state == {"synchronized": True, "source": "ntp", "boot_epoch_ms": None, "zone": NEW_YORK}))
+    with open(HOME_ASSISTANT_TIME) as recorded:
+        kept = int(recorded.read()) == moved
+    results.append(("with NTP synchronised only the zone is taken", kept and state == {"synchronized": True, "source": "ntp", "boot_epoch_ms": None, "zone": NEW_YORK}))
     for name, ok in results:
         print(("PASS " if ok else "FAIL ") + name)
     sys.exit(0 if all(ok for _, ok in results) else 1)
