@@ -160,10 +160,12 @@ setsid APPLET
 env A=1 APPLET
 value=$(APPLET -c x)
 echo "$(APPLET)" | APPLET
+foo) APPLET -c x ;;
 APPLET=1
 APPLET) echo ;;
+a | APPLET)
 EOF
-expected_lines=$(seq 1 20 | tr '\n' ' ')
+expected_lines=$(seq 1 21 | tr '\n' ' ')
 found_lines=$(scan "$work/positions.sh" | cut -d: -f2 | sort -nu | tr '\n' ' ')
 if [ -n "$disabled_applet" ] && [ "$found_lines" = "$expected_lines" ]; then
 	ok "the applet scan finds a disabled applet ($disabled_applet) in every position of its self-test and skips the assignment and the case label"
