@@ -1,8 +1,7 @@
 mod mgmt;
 mod rfkill;
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -14,6 +13,7 @@ use bluer::{Adapter, DiscoveryFilter, DiscoveryTransport, Session};
 use futures::StreamExt;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use crate::storage;
 
 pub use mgmt::Advertisement;
 
@@ -113,13 +113,7 @@ impl Bluetooth {
         if self.proxy_enabled() == enabled {
             return;
         }
-        let temporary = format!("{PROXY_FILE}.new");
-        let stored = File::create(&temporary)
-            .and_then(|mut file| {
-                file.write_all(if enabled { b"on\n" } else { b"off\n" })?;
-                file.sync_all()
-            })
-            .and_then(|_| fs::rename(&temporary, PROXY_FILE));
+        let stored = storage::write_durably(PROXY_FILE, if enabled { b"on\n" } else { b"off\n" });
         match stored {
             Ok(()) => self.shared.state.lock().unwrap().proxy = enabled,
             Err(error) => eprintln!("wallview-agent: bluetooth: cannot store the proxy setting: {error}"),

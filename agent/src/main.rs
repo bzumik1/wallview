@@ -1,6 +1,7 @@
 mod api;
 mod bluetooth;
 mod brightness;
+mod clock;
 mod config;
 mod device;
 mod discovery;
@@ -11,6 +12,8 @@ mod mqtt;
 mod mqtt_discovery;
 mod presence;
 mod radio;
+mod storage;
+mod ui;
 mod voice;
 mod wifi;
 
@@ -27,6 +30,7 @@ const IMPROV_GRACE: Duration = Duration::from_secs(120);
 
 fn start_improv_when_needed(device: Device) {
     thread::spawn(move || {
+        storage::wait_until_ready("Improv");
         if wifi::configured() {
             thread::sleep(IMPROV_GRACE);
             if wifi::address().is_some() {
@@ -40,6 +44,9 @@ fn start_improv_when_needed(device: Device) {
 fn main() {
     let device = Device::detect();
     device.voice.apply_volume();
+    if storage::ready() {
+        storage::remove_leftovers();
+    }
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
@@ -63,5 +70,8 @@ fn main() {
     let radio = device.radio.clone();
     let (node_name, friendly_name, serial_number) = (device.node_name(), device.name.clone(), device.id.clone());
     thread::spawn(move || radio::run(radio, node_name, friendly_name, serial_number));
-    esphome::serve(device, esphome::KeyStore::load(API_KEY));
+    let keys = esphome::KeyStore::load(API_KEY);
+    let (ui_device, ui_keys) = (device.clone(), keys.clone());
+    thread::spawn(move || ui::run(ui_device, ui_keys));
+    esphome::serve(device, keys);
 }

@@ -21,7 +21,7 @@ wait_for_panel() {
 }
 
 reboot_panel() {
-	panel 'sync; (sleep 1; reboot -f) </dev/null >/dev/null 2>&1 &'
+	panel '(sleep 1; sh /tmp/wallview-boot reboot --force install-panel) </dev/null >/dev/null 2>&1 &'
 	sleep 20
 	wait_for_panel
 }

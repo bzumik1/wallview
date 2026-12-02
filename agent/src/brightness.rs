@@ -1,11 +1,11 @@
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use crate::device::Device;
+use crate::storage;
 
 const SETTINGS_FILE: &str = "/data/wallview/brightness";
 const TICK: Duration = Duration::from_millis(50);
@@ -226,11 +226,7 @@ impl Brightness {
 }
 
 fn store(settings: &Settings) -> std::io::Result<()> {
-    let temporary = format!("{SETTINGS_FILE}.new");
-    let mut file = File::create(&temporary)?;
-    file.write_all(settings.render().as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&temporary, SETTINGS_FILE)
+    storage::write_durably(SETTINGS_FILE, settings.render().as_bytes())
 }
 
 pub fn run(device: Device) {

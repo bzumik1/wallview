@@ -1,11 +1,11 @@
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::device::Device;
+use crate::storage;
 
 const SETTINGS_FILE: &str = "/data/wallview/presence";
 const TICK: Duration = Duration::from_millis(100);
@@ -179,17 +179,10 @@ impl Presence {
         if self.sensitivity() == sensitivity {
             return;
         }
-        let temporary = format!("{SETTINGS_FILE}.new");
-        let stored = File::create(&temporary)
-            .and_then(|mut file| {
-                file.write_all(format!("sensitivity={sensitivity}\n").as_bytes())?;
-                file.sync_all()
-            })
-            .and_then(|_| fs::rename(&temporary, SETTINGS_FILE));
+        let stored = storage::write_durably(SETTINGS_FILE, format!("sensitivity={sensitivity}\n").as_bytes());
         match stored {
             Ok(()) => self.shared.state.lock().unwrap().sensitivity = sensitivity,
             Err(error) => {
-                let _ = fs::remove_file(&temporary);
                 eprintln!("wallview-agent: presence: cannot store the sensitivity: {error}");
             }
         }

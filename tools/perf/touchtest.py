@@ -8,6 +8,7 @@ out = subprocess.run(["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownH
 touch, flips = out.split("===")
 marks = [(l.split()[0], float(l.split()[1])) for l in touch.strip().splitlines()]
 flip_times = [float(l.split()[1]) for l in flips.strip().splitlines() if l.startswith("flip")]
+sampling_faults = [float(l.split()[1]) for l in flips.strip().splitlines() if l.startswith(("skip", "late"))]
 results = []
 for i, (kind, t) in enumerate(marks):
     if kind != "down":
@@ -24,7 +25,8 @@ for i, (kind, t) in enumerate(marks):
         "motionFps": round((len(window) - 1) / (window[-1] - window[0]), 1) if len(window) > 2 else None,
         "worstGapMs": round(max(gaps) * 1000) if gaps else None,
         "missed": sum(max(0, round(g / 0.01667) - 1) for g in gaps),
+        "samplingFaults": sum(1 for f in sampling_faults if t <= f <= end + 0.3),
     })
 print(json.dumps(results))
-summary = {k: [r[k] for r in results] for k in ("motionFps", "worstGapMs", "firstFrameMs", "missed")}
+summary = {k: [r[k] for r in results] for k in ("motionFps", "worstGapMs", "firstFrameMs", "missed", "samplingFaults")}
 print(json.dumps(summary))

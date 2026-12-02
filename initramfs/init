@@ -5,7 +5,15 @@ mkdir -p /proc /sys /dev /tmp /run
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
+. /lib/wallview/ab.sh
+
+start_watchdog() {
+	[ -e /dev/watchdog ] && watchdog -T 30 -t 5 /dev/watchdog
+}
+
 exec </dev/console >/dev/console 2>&1
+ab_read_cmdline
+ab_start_feeder
 mkdir -p /dev/pts
 mount -t devpts devpts /dev/pts
 mount -t configfs configfs /sys/kernel/config
@@ -29,16 +37,20 @@ find_partition() {
 	done
 }
 
+wait_partitions() {
+	for attempt in $(seq 1 60); do
+		misc=$(find_partition misc | head -n 1)
+		primary=$(find_partition cache | head -n 1)
+		golden=$(find_partition backup | head -n 1)
+		[ -n "$misc" ] && [ -n "$primary" ] && [ -n "$golden" ] && ab_partitions_found && break
+		sleep 0.5
+	done
+}
+
 misc=""
 primary=""
 golden=""
-for attempt in $(seq 1 60); do
-	misc=$(find_partition misc | head -n 1)
-	primary=$(find_partition cache | head -n 1)
-	golden=$(find_partition backup | head -n 1)
-	[ -n "$misc" ] && [ -n "$primary" ] && [ -n "$golden" ] && break
-	sleep 0.5
-done
+wait_partitions
 
 TRIES_SECTOR=2046
 TRIES_PREFIX=WALLVIEW-TRIES=
@@ -57,10 +69,6 @@ read_tries() {
 write_tries() {
 	printf '%s%s' "$TRIES_PREFIX" "$1" | dd of="/dev/$misc" bs=512 seek=$TRIES_SECTOR count=1 conv=sync,fsync 2>/dev/null
 	sync
-}
-
-start_watchdog() {
-	[ -e /dev/watchdog ] && watchdog -T 30 -t 5 /dev/watchdog
 }
 
 bcb_status="misc not found"
@@ -233,7 +241,7 @@ start_wifi() {
 			reboot -f
 		fi
 	done
-	[ "$slot" = primary ] && (sleep 60 && write_tries 0) &
+	[ "$slot" = primary ] && [ -z "$ab_present" ] && (sleep 60 && write_tries 0) &
 	blink 2 1
 }
 
@@ -317,6 +325,10 @@ switch_to_rootfs() {
 	mkdir -p /newroot
 	mount -t erofs -o ro "$loop" /newroot || { losetup -d "$loop"; return 1; }
 	[ -x /newroot/sbin/init ] || { umount /newroot; losetup -d "$loop"; return 1; }
+	enter_rootfs
+}
+
+enter_rootfs() {
 	save_log basic switch-root 1
 	start_splash
 	if [ -d /lib/firmware ] && [ -d /newroot/lib/firmware ]; then
@@ -328,8 +340,11 @@ switch_to_rootfs() {
 	exec switch_root /newroot /sbin/init
 }
 
-start_watchdog
-switch_to_rootfs
+if [ -n "$ab_present" ]; then
+	ab_boot
+else
+	switch_to_rootfs
+fi
 blink 3 0.4
 configure_devices
 

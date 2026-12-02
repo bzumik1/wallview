@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "buildroot/**"
+      - "!buildroot/board/wallview/chromium/**"
       - "agent/**"
       - "initramfs/wallview-boot"
       - ".github/workflows/rootfs.yml"

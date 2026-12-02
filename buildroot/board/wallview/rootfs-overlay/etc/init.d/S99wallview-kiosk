@@ -1,6 +1,8 @@
 #!/bin/sh
 
 DEFAULT_URL=http://homeassistant.local:8123
+PIDFILE=/run/wallview-kiosk-loop.pid
+BOOT_COMPLETE=/run/wallview/boot-complete
 
 kiosk_loop() {
 	export HOME=/data/home
@@ -34,6 +36,22 @@ kiosk_loop() {
 }
 
 case "$1" in
-start) kiosk_loop </dev/null >/dev/null 2>&1 & ;;
+start)
+	mkdir -p "${BOOT_COMPLETE%/*}"
+	touch "$BOOT_COMPLETE"
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		exit 0
+	fi
+	found=
+	for name in wallview-browser cog; do
+		killall "$name" 2>/dev/null && found=yes
+	done
+	if [ -n "$found" ]; then
+		sleep 2
+		killall -9 wallview-browser cog 2>/dev/null
+	fi
+	kiosk_loop </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+	;;
 stop) killall wallview-browser cog 2>/dev/null ;;
 esac
