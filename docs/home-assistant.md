@@ -101,7 +101,7 @@ response_variable: diagnostics
 ```
 
 - **Answer:** within 10 s. A call within 30 s of the previous answer gets the same answer. A section whose source on `/data` did not answer in time says `unavailable`, and a section cut for size is listed under `truncated`.
-- **Errors:** the call fails on a connection without the panel's API key (a panel that has none yet), while the panel's redaction is still starting, while another call of the same connection runs, and within 5 s of the previous answer on the same connection.
+- **Errors:** the call fails on a connection without the panel's API key (a panel that has none yet), while the panel's redaction is still starting, and while another call of the same connection runs. Answers on one connection are at least 5 s apart; a quicker call waits.
 - **Privacy:** every string is redacted on the panel. Wi-Fi scan results, configuration files from `/data/wallview`, process arguments and environments are never included.
 - **Download:** with the WallView integration, "Download diagnostics" on the panel's entry calls this action.
 
