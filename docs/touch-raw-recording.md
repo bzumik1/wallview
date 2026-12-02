@@ -116,7 +116,8 @@ The binary of `9e75718` (`d45e2741…`) is superseded. Binaries are never commit
 `cstfw-rec record <sched> <cap s> <max dumps> <entry>`: `sched` is `0` or `0t` (mode 0), `1`, `5`, `15` (alternating),
 `4` (one snapshot) or `415` (snapshot first, then alternating); cap 1-600 s; max dumps 0 for `0`/`0t`, 1 for `4`,
 1-5000 otherwise; entry `none` for `0`/`0t`, `early` or `late` otherwise. `cstfw-rec restore`: the restore of step 7
-alone. `cstfw-rec reset`: reset pulse, 60 ms, the seven info rows (unchanged `reset`). All refuse while the kernel
+alone. `cstfw-rec reset`: reset pulse, 60 ms, the seven info rows (unchanged `reset`; it does not arm the 100 ms
+silence of step 6, so a refused info read is followed at once by the next, see 7). All refuse while the kernel
 driver is bound. HUP, INT, TERM, PIPE and QUIT are ignored, so the closing reset always runs; no real-time priority.
 
 1. Open INT line 13 (input, line handle, no line event) and reset line 12 (output high); refuse (rc 2) otherwise.
@@ -128,8 +129,9 @@ driver is bound. HUP, INT, TERM, PIPE and QUIT are ignored, so the closing reset
 3. Entry: `early` sends the mode command at once; `late` (and `0`/`0t`) waits for the post-reset INT low pulse after
    150 ms, reads its report and acknowledges it, and sends the mode command at 400 ms after release.
 4. Schedules:
-   - `0`: on every INT fall read the 28-byte report, acknowledge, read `0xD040`; `0xD040` also every 100 ms without a
-     report. `0t`: `0xD040` only every 200 ms.
+   - `0`: on every INT fall read the 28-byte report, acknowledge it with `D0 00 AB` without looking at its bytes (as
+     the kernel driver does on every fall), read `0xD040`; `0xD040` also every 100 ms without a report. `0t`:
+     `0xD040` only every 200 ms.
    - `1`, `5`, `15`: the entry command (`D1 0A`, `D1 0D` for 5) meets INT high, so the tool first waits for the fall
      that ends the first, edgeless offer. Then on every rising edge: `80 01`, one read of 270 bytes, wait for INT low
      (≤ 400 ms), `0xD040`; for `15` the other mode command right after. No retry inside an offer.
@@ -181,7 +183,9 @@ What remains **[C, fake bus]**:
   counter is 1 or 2, is not recognised when the counter read after it is already higher than the last one; the run
   goes on with the restarted chip (it took the next mode command at INT low). The raw counters show the restart.
 - After an unexpected reset in a dump, the tool can still send one write and one read before it notices (the
-  request `80 01` and the dump read, when INT reads high while the boot loader acknowledges).
+  request `80 01` and the dump read, when INT reads high while the boot loader acknowledges). In schedule 0 the same
+  holds for a report read and its acknowledge `D0 00 AB`, if INT read low while the boot loader answers; probe runs
+  80, 81 and 90 logged no INT edge during a reset, so INT stays high there **[I]**.
 - If the tool's polling stalls for 8 ms or more in the restore window, the reset line has no effect and the chip
   holds an offer for the whole window, the fallback counter read meets that offer (a bad request; the firmware ends
   every offer within about 231 ms, so this needs three faults at once).
@@ -459,9 +463,14 @@ allowlist carry the argument. Both builds of the fixed source passed every check
   across processes (1 s pause); the driver probe waits 60 ms after its reset. After an unexpected chip reset the tool can
   send one write and one read before it notices (the request `80 01` and the dump read, when INT reads high while the
   boot loader acknowledges); after any refused transfer, bad check sum or lower counter the transfer function keeps
-  100 ms of silence, so nothing further reaches that boot window (3.2 steps 2 and 6). Neither carries an `A0` byte;
-  what the boot loader does with them is **[U]**, the same exposure class as the kernel driver's and the vendor ESD
-  check's in normal use. In the dump modes the watchdog reset is off and no HardFault is known. `D1 0E` cannot be
+  100 ms of silence, so nothing further reaches that boot window (3.2 steps 2 and 6). In schedule 0 the pair is the
+  report read and the acknowledge `D0 00 AB`, sent without checking the report, as the kernel driver does. None
+  carries an `A0` byte; what the boot loader does with them is **[U]**, the same exposure class as the kernel
+  driver's and the vendor ESD check's in normal use. The `reset` subcommand does not arm the silence: its seven info
+  reads and `D1 09` run from 60 ms to about 90 ms after its own reset, so only an unexpected second reset inside
+  those 30 ms could put the remaining reads into a boot window. The guard's 1 s pause after every tool exit does not
+  cover that (it lies inside one run); it covers only the step to the next run, which starts with its own reset and
+  60 ms quiet anyway. Accepted for the window; the flag is to be set in `reset` the next time `cstfw.c` changes. In the dump modes the watchdog reset is off and no HardFault is known. `D1 0E` cannot be
   sent.
 - **Chip side.** The commands reach only `0x8a28` and the dump path; neither stores to flash. `80 01` outside an offer
   addresses an unknown register (index sentinel, `0x0e6c`). No data byte follows `0xD1xx`, `0xD1F0` or `0xD220`.
@@ -584,7 +593,8 @@ Start comment (U; adapt duration and owner for I2, I3, F): "Start: development p
 recording, unattended, no finger (issue #67; `docs/touch-raw-recording.md` at <commit>; `cstfw.c` sha256 <…>,
 `cstfw-rec` <…> built without boot-loader or flash code; `cstfw-rec.sh` <…>; predictions: signal <…>, simulator <…>).
 Read-only: no flash write, no boot-loader traffic; debug modes `D1 0A`/`D1 0C`/`D1 0D`; every run ends with a reset
-pulse. A guard on the panel takes and releases the lock itself. Touch driver unbound for about 11 min, kiosk without
+pulse. A guard on the panel takes and releases the lock itself, under the owner `<owner> · <run id>`, which is what
+`panel-lock.sh status` shows. Touch driver unbound for about 11 min, kiosk without
 touch; nobody may touch the panel until Done. Undo: the guard resets the controller, rebinds the driver and releases the
 lock by itself at the latest <UTC>, also if this session or Wi-Fi drops; if the driver does not bind it reboots the
 panel with `wallview-boot reboot`, never against Jakub's `health-off` switch or a slot-write hold. Possible end state:
