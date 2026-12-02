@@ -100,14 +100,14 @@ action: esphome.wallview_xxxxxx_diagnostics
 response_variable: diagnostics
 ```
 
-- **Answer:** within 10 s. A call within 30 s of the previous answer gets the same answer. A section whose source on `/data` did not answer in time says `unavailable`, and a section cut for size is listed under `truncated`.
+- **Answer:** within 10 s. A call within 30 s of the previous answer gets the same answer. A section whose source did not answer in time (a hung `/data`, for example) says `unavailable`, and a section cut for size is listed under `truncated`.
 - **Errors:** the call fails on a connection without the panel's API key (a panel that has none yet), while the panel's redaction is still starting, and while another call of the same connection runs. Answers on one connection are at least 5 s apart; a quicker call waits.
 - **Privacy:** every string is redacted on the panel. Wi-Fi scan results, configuration files from `/data/wallview`, process arguments and environments are never included.
 - **Download:** with the WallView integration, "Download diagnostics" on the panel's entry calls this action.
 
 ### Incident replay
 
-Developer Tools → Actions → `esphome.wallview_xxxxxx_replay_incidents` → Perform action. The action has no response, so a script calls it without `response_variable`.
+Developer Tools → Actions → `esphome.wallview_xxxxxx_replay_incidents` → Perform action does two things (the action has no response, so a script calls it without `response_variable`):
 - incidents still waiting in the grace go out normally, with `repeat: "false"`, the **Incident** event entity and sensors 38 and 39;
 - the incidents delivered in the last 24 hours come again, as `esphome.wallview_incident` with `repeat: "true"` and their original `incident_id`, count and times; the event entity and sensors 38 and 39 do not change.
 
@@ -115,7 +115,7 @@ An automation that should notify once per incident triggers on `repeat: "false"`
 
 ### Time from Home Assistant
 
-While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time on each of its connections that uses the panel's API key. It does not set the panel's clock: it keeps the offset to the uptime clock in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
+While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time whenever Home Assistant connects with the panel's API key. It does not set the panel's clock: it keeps the offset to the uptime clock in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
 
 ## Display brightness
 
