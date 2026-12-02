@@ -53,6 +53,23 @@ impl Zone {
 static ZONE: Mutex<Zone> = Mutex::new(Zone { loaded: false, current: None, stored: None });
 static TIME_WRITE: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Ntp,
+    HomeAssistant,
+    Unknown,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Ntp => "ntp",
+            Source::HomeAssistant => "ha",
+            Source::Unknown => "none",
+        }
+    }
+}
+
 pub fn uptime() -> f64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
@@ -67,8 +84,22 @@ pub fn known_at(seconds: i64, synced_marker: bool) -> bool {
     synced_marker || civil_from_days(seconds.div_euclid(86_400)).0 >= KNOWN_FROM_YEAR
 }
 
-pub fn known() -> bool {
+pub fn system_known() -> bool {
     known_at(now(), Path::new(NTP_SYNCED).exists())
+}
+
+pub fn current() -> (Source, Option<i64>) {
+    if system_known() {
+        return (Source::Ntp, Some(now()));
+    }
+    match boot_epoch() {
+        Some(boot_epoch) => (Source::HomeAssistant, Some(boot_epoch as i64 + uptime().floor() as i64)),
+        None => (Source::Unknown, None),
+    }
+}
+
+pub fn real_now() -> Option<i64> {
+    current().1
 }
 
 pub fn boot_id() -> Option<String> {

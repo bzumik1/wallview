@@ -5,6 +5,7 @@ mod clock;
 mod command;
 mod config;
 mod device;
+mod diagnostics;
 mod discovery;
 mod esphome;
 mod improv;
@@ -83,5 +84,9 @@ fn main() {
     let incidents = incidents::Incidents::new();
     let bluetooth_address = device.bluetooth.clone();
     incidents.start(device.mac.clone(), move || bluetooth_address.address().into_iter().collect());
-    esphome::serve(device, keys, incidents);
+    let logs = esphome::logs::LiveLogs::new();
+    logs.start();
+    let diagnostics = diagnostics::Diagnostics::new(incidents.clone(), logs.clone());
+    diagnostics.start();
+    esphome::serve(device, keys, esphome::Services { incidents, logs, diagnostics });
 }

@@ -1,5 +1,6 @@
 mod entities;
 mod frame;
+pub mod logs;
 mod mdns;
 
 use std::fs;
@@ -15,17 +16,20 @@ use base64::Engine;
 use prost::Message;
 
 use crate::api::{
-    BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, GetTimeRequest, GetTimeResponse, HelloResponse,
-    HomeassistantActionRequest, HomeassistantServiceMap, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest,
-    PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
+    BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, ExecuteServiceRequest, ExecuteServiceResponse,
+    GetTimeRequest, GetTimeResponse, HelloResponse, HomeassistantActionRequest, HomeassistantServiceMap, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest,
+    NoiseEncryptionSetKeyResponse, PingRequest, PingResponse, SubscribeLogsRequest, SubscribeLogsResponse, SubscribeVoiceAssistantRequest,
+    VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
 use crate::device::Device;
+use crate::diagnostics::Diagnostics;
 use crate::incidents::{self, Incidents, Message as IncidentMessage, Session};
 use crate::voice;
 
 use frame::Connection;
 pub use frame::Sender;
+use logs::{LiveLogs, Refusal};
 
 const PORT: u16 = 6053;
 const ESPHOME_VERSION: &str = "2025.9.0";
@@ -43,6 +47,9 @@ const TIME_REQUEST_RETRY: Duration = Duration::from_secs(30);
 
 pub mod message_type {
     pub const HELLO_REQUEST: u16 = 1;
+    pub const SUBSCRIBE_LOGS_REQUEST: u16 = 28;
+    pub const SUBSCRIBE_LOGS_RESPONSE: u16 = 29;
+    pub const EXECUTE_SERVICE_RESPONSE: u16 = 131;
     pub const HELLO_RESPONSE: u16 = 2;
     pub const DISCONNECT_REQUEST: u16 = 5;
     pub const DISCONNECT_RESPONSE: u16 = 6;
@@ -205,7 +212,14 @@ fn key_change(key: &[u8], keyed_session: bool) -> KeyChange {
     }
 }
 
-pub fn serve(device: Device, keys: KeyStore, incidents: Incidents) {
+#[derive(Clone)]
+pub struct Services {
+    pub incidents: Incidents,
+    pub logs: LiveLogs,
+    pub diagnostics: Diagnostics,
+}
+
+pub fn serve(device: Device, keys: KeyStore, services: Services) {
     let advertisement = mdns::Advertisement::start(&device, keys.current().is_some());
     let listener = match TcpListener::bind(("0.0.0.0", PORT)) {
         Ok(listener) => listener,
@@ -219,10 +233,10 @@ pub fn serve(device: Device, keys: KeyStore, incidents: Incidents) {
         let device = device.clone();
         let keys = keys.clone();
         let advertisement = advertisement.clone();
-        let incidents = incidents.clone();
+        let services = services.clone();
         thread::spawn(move || {
             let peer = stream.peer_addr().map(|address| address.to_string()).unwrap_or_default();
-            if let Err(error) = handle_client(stream, &device, &keys, &advertisement, &incidents) {
+            if let Err(error) = handle_client(stream, &device, &keys, &advertisement, &services) {
                 crate::log_notice!("{peer}: {error}");
             }
         });
@@ -237,6 +251,8 @@ struct Subscriptions {
     voice: Option<voice::Session>,
     next_time_request: Option<Instant>,
     pending_time_request: Option<Instant>,
+    logs: Option<logs::Subscription>,
+    logs_refused: bool,
 }
 
 enum Incoming {
@@ -254,8 +270,9 @@ fn handle_client(
     device: &Device,
     keys: &KeyStore,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
-    incidents: &Incidents,
+    services: &Services,
 ) -> io::Result<()> {
+    let incidents = &services.incidents;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let peer = stream.peer_addr().map(|address| address.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
@@ -267,7 +284,7 @@ fn handle_client(
     let _counted = key_session.key.is_some().then(KeyedConnection::open);
     let sender = connection.sender();
     let mut session = incidents.session(peer, Instant::now());
-    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, incidents, &mut session);
+    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session);
     sender.close();
     let timed_out = match &result {
         Ok(Ending::TimedOut) => true,
@@ -310,10 +327,10 @@ fn serve_client(
     keys: &KeyStore,
     key_session: KeySession,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
-    incidents: &Incidents,
+    services: &Services,
     session: &mut Session,
 ) -> io::Result<Ending> {
-
+    let incidents = &services.incidents;
     let (incoming, messages) = mpsc::channel();
     thread::spawn(move || loop {
         match connection.receive() {
@@ -356,7 +373,7 @@ fn serve_client(
                     sender.close();
                     return Ok(Ending::Closed);
                 }
-                let connection = ClientContext { sender, device, keys, key_session, advertisement, incidents };
+                let connection = ClientContext { sender, device, keys, key_session, advertisement, services };
                 if !handle_message(&connection, message_type, &data, &mut subscriptions, session)? {
                     return Ok(Ending::Closed);
                 }
@@ -378,6 +395,11 @@ fn serve_client(
         }
         if subscriptions.next_time_request.is_some_and(|due| Instant::now() >= due) {
             request_time(sender, &mut subscriptions)?;
+        }
+        if let Some(subscription) = &subscriptions.logs {
+            for line in services.logs.take(subscription, Instant::now()) {
+                send_message(sender, message_type::SUBSCRIBE_LOGS_RESPONSE, SubscribeLogsResponse { level: line.level, message: line.text.into_bytes() })?;
+            }
         }
         if device.sign_in_requests() != sign_in_requests {
             sign_in_requests = device.sign_in_requests();
@@ -502,12 +524,118 @@ struct ClientContext<'a> {
     keys: &'a KeyStore,
     key_session: KeySession,
     advertisement: &'a Arc<Mutex<Option<mdns::Advertisement>>>,
-    incidents: &'a Incidents,
+    services: &'a Services,
+}
+
+fn subscribe_logs(context: &ClientContext, data: &[u8], subscriptions: &mut Subscriptions) {
+    let request = SubscribeLogsRequest::decode(data).unwrap_or_default();
+    let live = &context.services.logs;
+    if request.level <= logs::LEVEL_NONE {
+        subscriptions.logs = None;
+        return;
+    }
+    if let Some(subscription) = &subscriptions.logs {
+        live.set_level(subscription, request.level);
+    } else {
+        match live.subscribe(request.level, context.sender.encrypted(), Instant::now()) {
+            Ok(subscription) => subscriptions.logs = Some(subscription),
+            Err(refusal) => {
+                if !subscriptions.logs_refused {
+                    subscriptions.logs_refused = true;
+                    let reason = match refusal {
+                        Refusal::Unencrypted => "the connection is not encrypted",
+                        Refusal::Full => "two connections already follow them",
+                    };
+                    crate::log_notice!("live logs refused: {reason}");
+                }
+            }
+        }
+    }
+    if request.dump_config {
+        if let Some(subscription) = &subscriptions.logs {
+            live.dump_config(subscription);
+        }
+    }
+}
+
+fn service_response(call_id: u32, result: Result<Vec<u8>, String>) -> ExecuteServiceResponse {
+    match result {
+        Ok(response_data) => ExecuteServiceResponse { call_id, success: true, error_message: String::new(), response_data },
+        Err(error_message) => ExecuteServiceResponse { call_id, success: false, error_message, response_data: Vec::new() },
+    }
+}
+
+fn run_diagnostics(context: &ClientContext, request: &ExecuteServiceRequest) -> io::Result<()> {
+    if request.call_id == 0 {
+        return Ok(());
+    }
+    let sender = context.sender;
+    if !sender.encrypted() {
+        let response = service_response(request.call_id, Err("the diagnostics need an encrypted connection".into()));
+        return send_message(sender, message_type::EXECUTE_SERVICE_RESPONSE, response);
+    }
+    let Some(pending) = context.services.diagnostics.reserve() else {
+        let response = service_response(request.call_id, Err("too many diagnostics calls at once".into()));
+        return send_message(sender, message_type::EXECUTE_SERVICE_RESPONSE, response);
+    };
+    let (sender, diagnostics, call_id, with_data) = (sender.clone(), context.services.diagnostics.clone(), request.call_id, request.return_response);
+    thread::spawn(move || {
+        let _pending = pending;
+        let result = diagnostics.answer().map(|bytes| if with_data { bytes.to_vec() } else { Vec::new() });
+        if let Err(error) = &result {
+            crate::log_notice!("diagnostics not answered: {error}");
+        }
+        let _ = send_message(&sender, message_type::EXECUTE_SERVICE_RESPONSE, service_response(call_id, result));
+    });
+    Ok(())
+}
+
+fn replay_incidents(context: &ClientContext, request: &ExecuteServiceRequest, subscriptions: &Subscriptions, session: &mut Session) -> io::Result<()> {
+    let incidents = &context.services.incidents;
+    let now = Instant::now();
+    let resend = if subscriptions.actions {
+        incidents.replay(session, now)
+    } else {
+        incidents.end_grace(session, now);
+        false
+    };
+    if request.call_id != 0 {
+        send_message(context.sender, message_type::EXECUTE_SERVICE_RESPONSE, service_response(request.call_id, Ok(Vec::new())))?;
+    }
+    if resend {
+        let (sender, incidents) = (context.sender.clone(), incidents.clone());
+        thread::spawn(move || {
+            let messages = incidents.replay_messages();
+            let count = messages.len();
+            for message in messages {
+                if send_incident_message(&sender, message).is_err() {
+                    return;
+                }
+            }
+            crate::log_info!("replayed {count} incidents of the last 24 hours");
+        });
+    }
+    Ok(())
+}
+
+fn execute_service(context: &ClientContext, data: &[u8], subscriptions: &Subscriptions, session: &mut Session) -> io::Result<()> {
+    let Ok(request) = ExecuteServiceRequest::decode(data) else {
+        return Ok(());
+    };
+    match request.key {
+        entities::DIAGNOSTICS => run_diagnostics(context, &request),
+        entities::REPLAY_INCIDENTS => replay_incidents(context, &request, subscriptions, session),
+        _ => {
+            entities::handle_service(context.device, &request);
+            Ok(())
+        }
+    }
 }
 
 fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subscriptions: &mut Subscriptions, session: &mut Session) -> io::Result<bool> {
     use message_type::*;
-    let ClientContext { sender, device, keys, key_session, advertisement, incidents } = *context;
+    let ClientContext { sender, device, keys, key_session, advertisement, services } = *context;
+    let incidents = &services.incidents;
     match message_type {
         HELLO_REQUEST => send_message(
             sender,
@@ -618,7 +746,8 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
         VOICE_ASSISTANT_ANNOUNCE_REQUEST => {
             send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?
         }
-        EXECUTE_SERVICE_REQUEST => entities::handle_service(device, data),
+        EXECUTE_SERVICE_REQUEST => execute_service(context, data, subscriptions, session)?,
+        SUBSCRIBE_LOGS_REQUEST => subscribe_logs(context, data, subscriptions),
         TEXT_COMMAND_REQUEST => {
             if let Some((state_type, state)) = entities::handle_text(device, data) {
                 sender.send(state_type, &state)?;

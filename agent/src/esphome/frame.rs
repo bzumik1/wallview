@@ -172,6 +172,10 @@ impl Connection {
 }
 
 impl Sender {
+    pub fn encrypted(&self) -> bool {
+        self.transport.is_some()
+    }
+
     pub fn close(&self) {
         if let Ok(writer) = self.writer.lock() {
             let _ = writer.shutdown(std::net::Shutdown::Both);
