@@ -300,12 +300,16 @@ jobs:
             echo "$newer"
             title="Chromium root: newer Debian packages than pin $SNAPSHOT"
             grep -q '^- `chromium`' <<< "$newer" && title="$title (chromium security update)"
-            body=$(printf 'Packages in the tree of pin %s that have newer versions in trixie or trixie-security:\n\n%s\n\nBump SNAPSHOT in `buildroot/board/wallview/chromium/pin` to a snapshot.debian.org timestamp at least a day old, build, set TAR_SHA256, test on the panel and release (docs/chromium.md, "Building the tree").\n' "$SNAPSHOT" "$newer")
+            list_hash=$(sha256sum <<< "$newer" | cut -d' ' -f1)
+            body=$(printf 'Packages in the tree of pin %s that have newer versions in trixie or trixie-security:\n\n%s\n\nBump SNAPSHOT in `buildroot/board/wallview/chromium/pin` to a snapshot.debian.org timestamp at least a day old, build, set TAR_SHA256, test on the panel and release (docs/chromium.md, "Building the tree").\n\n<!-- list-sha256: %s -->\n' "$SNAPSHOT" "$newer" "$list_hash")
             issue=$(gh issue list --state open --search "\"newer Debian packages than pin $SNAPSHOT\" in:title" --json number -q '.[0].number')
             if [ -z "$issue" ]; then
               gh issue create --title "$title" --body "$body"
-            elif ! gh issue view "$issue" --json body,comments -q '[.body] + [.comments[].body] | last' | grep -qxF -- "$(tail -n 1 <<< "$newer")"; then
-              gh issue comment "$issue" --body "$body"
-              gh issue edit "$issue" --title "$title"
+            else
+              texts=$(gh issue view "$issue" --json body,comments -q '.body, .comments[].body')
+              if ! grep -qF -- "<!-- list-sha256: $list_hash -->" <<< "$texts"; then
+                gh issue comment "$issue" --body "$body"
+                gh issue edit "$issue" --title "$title"
+              fi
             fi
           fi
