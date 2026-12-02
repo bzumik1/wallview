@@ -7,12 +7,14 @@ on:
     paths:
       - "initramfs/state/**"
       - "tools/test-state.sh"
+      - "tools/test-guard.sh"
       - "tools/mkbootimg.py"
       - ".github/workflows/state-tool.yml"
   pull_request:
     paths:
       - "initramfs/state/**"
       - "tools/test-state.sh"
+      - "tools/test-guard.sh"
       - "tools/mkbootimg.py"
       - ".github/workflows/state-tool.yml"
 
@@ -35,3 +37,6 @@ jobs:
 
       - name: Test wallview-state
         run: bash tools/test-state.sh
+
+      - name: Test wallview-guard
+        run: bash tools/test-guard.sh

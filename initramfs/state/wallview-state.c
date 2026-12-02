@@ -5,6 +5,8 @@
 #include <inttypes.h>
 #include <linux/fs.h>
 #include <linux/loop.h>
+#include <linux/watchdog.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -13,6 +15,8 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
@@ -85,6 +89,23 @@
 #define SHA1_SIZE 20
 #define SHA256_SIZE 32
 
+#define GUARD_NAME "wallview-guard"
+#define DEADMAN_ARGUMENT "wallview.deadman=1"
+#define WATCHDOG_DEVICE "/dev/watchdog"
+#define KMSG_DEVICE "/dev/kmsg"
+#define KMSG_PRIORITY "<14>"
+#define MODE_FILE "/run/wallview-guard.mode"
+#define MODE_TEMPORARY "/run/wallview-guard.mode.tmp"
+#define NANOSECONDS 1000000000LL
+#define WATCHDOG_TIMEOUT_SECONDS 20
+#define PING_INTERVAL_SECONDS 5
+#define WATCHDOG_OPEN_SECONDS 30
+#define SEARCH_SECONDS 60
+#define REREAD_INTERVAL_SECONDS 30
+#define TRIAL_DEADLINE_SECONDS 600
+#define TEST_DEADLINE_SECONDS 900
+#define GUARD_TEST_REBOOT_STATUS 100
+
 enum { EXIT_REFUSED = 1, EXIT_USAGE = 2, EXIT_IO = 3 };
 enum { NO_SLOT = -1, SLOT_A, SLOT_B, SLOTS };
 enum { STATUS_EMPTY, STATUS_INSTALLING, STATUS_TRIAL, STATUS_GOOD, STATUS_BAD, STATUSES };
@@ -118,6 +139,7 @@ struct state {
 	uint8_t copies[RECORD_COPIES][RECORD_SIZE];
 	int valid[RECORD_COPIES];
 	int unknown_format[RECORD_COPIES];
+	int read_errors[RECORD_COPIES];
 	int winner;
 	uint8_t record[RECORD_SIZE];
 };
@@ -158,6 +180,7 @@ static const char *const reason_names[REASONS] = { "none", "install-interrupted"
 
 static int dry_run;
 static int test_mode;
+static int deadman;
 static int writes_started;
 static int booted_slot = NO_SLOT;
 static int lock_fd = -1;
@@ -167,6 +190,7 @@ static long corrupt_readback_of_write;
 static struct logged_write logged_writes[MAX_LOGGED_WRITES];
 static uint8_t *bounce;
 static sigset_t previous_signals;
+static char problem_text[512];
 
 __attribute__((noreturn, format(printf, 1, 2))) static void fail(const char *format, ...)
 {
@@ -178,6 +202,16 @@ __attribute__((noreturn, format(printf, 1, 2))) static void fail(const char *for
 	va_end(arguments);
 	fputc('\n', stderr);
 	exit(writes_started ? EXIT_IO : EXIT_REFUSED);
+}
+
+__attribute__((format(printf, 1, 2))) static int problem(const char *format, ...)
+{
+	va_list arguments;
+
+	va_start(arguments, format);
+	vsnprintf(problem_text, sizeof(problem_text), format, arguments);
+	va_end(arguments);
+	return -1;
 }
 
 __attribute__((noreturn)) static void usage(void)
@@ -512,16 +546,17 @@ static void copy_line(char *out, size_t size, const char *value)
 	out[length] = '\0';
 }
 
-static void discover_partitions(void)
+static int try_discover_partitions(void)
 {
 	DIR *directory = opendir("/sys/class/block");
 	int counts[TARGETS] = { 0 };
 	unsigned int majors[TARGETS] = { 0 }, minors[TARGETS] = { 0 };
 	struct dirent *entry;
+	int result = 0;
 
 	if (!directory)
-		fail("cannot list /sys/class/block: %s", strerror(errno));
-	while ((entry = readdir(directory))) {
+		return problem("cannot list /sys/class/block: %s", strerror(errno));
+	while (!result && (entry = readdir(directory))) {
 		char path[512], uevent[TEXT_SIZE], name[256];
 		const char *value;
 
@@ -529,9 +564,9 @@ static void discover_partitions(void)
 			continue;
 		snprintf(path, sizeof(path), "/sys/class/block/%s/uevent", entry->d_name);
 		if (read_text(path, uevent, sizeof(uevent))) {
-			if (errno == ENOENT || errno == ENODEV)
-				continue;
-			fail("cannot read %s: %s", path, strerror(errno));
+			if (errno != ENOENT && errno != ENODEV)
+				result = problem("cannot read %s: %s", path, strerror(errno));
+			continue;
 		}
 		value = text_after(uevent, "PARTNAME=");
 		if (!value)
@@ -547,8 +582,10 @@ static void discover_partitions(void)
 				continue;
 			if (++counts[target] > 1)
 				continue;
-			if (!major_text || !minor_text || !devname)
-				fail("%s has no device name or number", path);
+			if (!major_text || !minor_text || !devname) {
+				result = problem("%s has no device name or number", path);
+				break;
+			}
 			majors[target] = (unsigned int)strtoul(major_text, NULL, 10);
 			minors[target] = (unsigned int)strtoul(minor_text, NULL, 10);
 			snprintf(partition->sysname, sizeof(partition->sysname), "%s", entry->d_name);
@@ -558,6 +595,8 @@ static void discover_partitions(void)
 		}
 	}
 	closedir(directory);
+	if (result)
+		return result;
 
 	for (int target = 0; target < TARGETS; target++) {
 		struct partition *partition = &partitions[target];
@@ -566,28 +605,36 @@ static void discover_partitions(void)
 		struct stat status;
 
 		if (counts[target] != 1)
-			fail("partition %s found %d times, expected exactly once", partition->name, counts[target]);
+			return problem("partition %s found %d times, expected exactly once", partition->name, counts[target]);
 		snprintf(path, sizeof(path), "/sys/class/block/%s/start", partition->sysname);
 		if (read_number(path, &start))
-			fail("cannot read %s", path);
+			return problem("cannot read %s", path);
 		snprintf(path, sizeof(path), "/sys/class/block/%s/size", partition->sysname);
 		if (read_number(path, &sectors))
-			fail("cannot read %s", path);
+			return problem("cannot read %s", path);
 		if (start != partition->start || sectors != partition->sectors)
-			fail("partition %s (%s) starts at sector %" PRIu64 " with %" PRIu64 " sectors, expected %" PRIu64 " with %" PRIu64,
-			     partition->name, partition->sysname, start, sectors, partition->start, partition->sectors);
+			return problem("partition %s (%s) starts at sector %" PRIu64 " with %" PRIu64 " sectors, expected %" PRIu64 " with %" PRIu64,
+				       partition->name, partition->sysname, start, sectors, partition->start, partition->sectors);
 		snprintf(path, sizeof(path), "/sys/class/block/%s/../dev", partition->sysname);
 		if (read_device_number(path, &partition->disk_number))
-			fail("cannot read the disk of partition %s from %s", partition->name, path);
+			return problem("cannot read the disk of partition %s from %s", partition->name, path);
 		partition->device_number = makedev(majors[target], minors[target]);
 		if (stat(partition->device, &status))
-			fail("cannot find %s for partition %s: %s", partition->device, partition->name, strerror(errno));
+			return problem("cannot find %s for partition %s: %s", partition->device, partition->name, strerror(errno));
 		if (!S_ISBLK(status.st_mode) || status.st_rdev != partition->device_number)
-			fail("%s is not the block device %u:%u of partition %s", partition->device, majors[target], minors[target], partition->name);
+			return problem("%s is not the block device %u:%u of partition %s", partition->device, majors[target], minors[target],
+				       partition->name);
 	}
 	for (int target = 0; target < TARGETS; target++)
 		if (partitions[target].disk_number != partitions[MISC].disk_number)
-			fail("partition %s is not on the disk of partition %s", partitions[target].name, partitions[MISC].name);
+			return problem("partition %s is not on the disk of partition %s", partitions[target].name, partitions[MISC].name);
+	return 0;
+}
+
+static void discover_partitions(void)
+{
+	if (try_discover_partitions())
+		fail("%s", problem_text);
 }
 
 static int write_allowed(enum target target, uint64_t offset, uint64_t length)
@@ -773,16 +820,23 @@ static void check_loops(unsigned int targets)
 	closedir(directory);
 }
 
-static void check_opened(int fd, enum target target)
+static int try_check_opened(int fd, enum target target)
 {
 	struct partition *partition = &partitions[target];
 	struct stat status;
 	uint64_t size;
 
 	if (fstat(fd, &status) || !S_ISBLK(status.st_mode) || status.st_rdev != partition->device_number)
-		fail("%s is not the block device of partition %s", partition->device, partition->name);
+		return problem("%s is not the block device of partition %s", partition->device, partition->name);
 	if (ioctl(fd, BLKGETSIZE64, &size) || size != partition_bytes(target))
-		fail("%s does not have the size of partition %s", partition->device, partition->name);
+		return problem("%s does not have the size of partition %s", partition->device, partition->name);
+	return 0;
+}
+
+static void check_opened(int fd, enum target target)
+{
+	if (try_check_opened(fd, target))
+		fail("%s", problem_text);
 }
 
 static void lock_metadata(void)
@@ -808,17 +862,16 @@ static void lock_metadata(void)
 	}
 }
 
-static void read_cmdline(void)
+static void parse_cmdline(char *cmdline)
 {
-	char cmdline[TEXT_SIZE * 2];
 	char *save = NULL;
 	int slot_seen = 0;
 
-	if (read_text("/proc/cmdline", cmdline, sizeof(cmdline)))
-		fail("cannot read /proc/cmdline: %s", strerror(errno));
 	for (char *token = strtok_r(cmdline, " \t\n", &save); token; token = strtok_r(NULL, " \t\n", &save)) {
 		if (!strcmp(token, TEST_ARGUMENT))
 			test_mode = 1;
+		if (!strcmp(token, DEADMAN_ARGUMENT))
+			deadman = 1;
 		if (slot_seen || strncmp(token, SLOT_ARGUMENT, strlen(SLOT_ARGUMENT)))
 			continue;
 		slot_seen = 1;
@@ -827,6 +880,15 @@ static void read_cmdline(void)
 		else if (!strcmp(token + strlen(SLOT_ARGUMENT), "B"))
 			booted_slot = SLOT_B;
 	}
+}
+
+static void read_cmdline(void)
+{
+	char cmdline[TEXT_SIZE * 2];
+
+	if (read_text("/proc/cmdline", cmdline, sizeof(cmdline)))
+		fail("cannot read /proc/cmdline: %s", strerror(errno));
+	parse_cmdline(cmdline);
 }
 
 static long environment_number(const char *name)
@@ -882,9 +944,8 @@ static int open_partition(enum target target, int writable)
 	return *fd;
 }
 
-static int try_read(enum target target, uint64_t offset, void *buffer, uint64_t length)
+static int read_at(int fd, enum target target, uint64_t offset, void *buffer, uint64_t length)
 {
-	int fd = open_partition(target, 0);
 	uint64_t done = 0;
 
 	if (offset % SECTOR_SIZE || length % SECTOR_SIZE || length > partition_bytes(target) ||
@@ -904,6 +965,11 @@ static int try_read(enum target target, uint64_t offset, void *buffer, uint64_t 
 		done += (uint64_t)count;
 	}
 	return 0;
+}
+
+static int try_read(enum target target, uint64_t offset, void *buffer, uint64_t length)
+{
+	return read_at(open_partition(target, 0), target, offset, buffer, length);
 }
 
 static uint8_t *read_region(enum target target, uint64_t offset, uint64_t length)
@@ -1004,15 +1070,19 @@ static int newer_sequence(uint32_t candidate, uint32_t current)
 	return (int32_t)(candidate - current) > 0;
 }
 
-static void load_state(struct state *state)
+static int read_state(int fd, struct state *state)
 {
-	uint8_t *buffer = allocate(RECORD_SIZE);
+	static uint8_t buffer[RECORD_SIZE] __attribute__((aligned(ALIGNMENT)));
+	int readable = 0;
 
 	state->winner = -1;
 	for (int copy = 0; copy < RECORD_COPIES; copy++) {
-		if (try_read(METADATA, (uint64_t)copy * RECORD_COPY_DISTANCE, buffer, RECORD_SIZE)) {
-			fprintf(stderr, "wallview-state: record copy %d cannot be read: %s\n", copy, strerror(errno));
+		state->read_errors[copy] = 0;
+		if (read_at(fd, METADATA, (uint64_t)copy * RECORD_COPY_DISTANCE, buffer, RECORD_SIZE)) {
+			state->read_errors[copy] = errno;
 			memset(buffer, 0, RECORD_SIZE);
+		} else {
+			readable++;
 		}
 		memcpy(state->copies[copy], buffer, RECORD_SIZE);
 		state->valid[copy] = record_valid(state->copies[copy]) && get_u16(state->copies[copy] + REC_FORMAT) == RECORD_FORMAT;
@@ -1021,11 +1091,19 @@ static void load_state(struct state *state)
 		    newer_sequence(get_u32(state->copies[copy] + REC_SEQUENCE), get_u32(state->copies[state->winner] + REC_SEQUENCE))))
 			state->winner = copy;
 	}
-	free(buffer);
 	if (state->winner >= 0)
 		memcpy(state->record, state->copies[state->winner], RECORD_SIZE);
 	else
 		memset(state->record, 0, RECORD_SIZE);
+	return readable;
+}
+
+static void load_state(struct state *state)
+{
+	read_state(open_partition(METADATA, 0), state);
+	for (int copy = 0; copy < RECORD_COPIES; copy++)
+		if (state->read_errors[copy])
+			fprintf(stderr, "wallview-state: record copy %d cannot be read: %s\n", copy, strerror(state->read_errors[copy]));
 }
 
 static void require_valid(const struct state *state)
@@ -1086,6 +1164,13 @@ static int record_primary(const struct state *state)
 static void set_primary_field(struct state *state, int slot)
 {
 	state->record[REC_PRIMARY] = slot == NO_SLOT ? 0 : (uint8_t)(slot + 1);
+}
+
+static int booted_status(struct state *state)
+{
+	if (state->winner < 0 || booted_slot == NO_SLOT)
+		return -1;
+	return slot_field(state, booted_slot)[SLOT_STATUS];
 }
 
 static int read_tries(void)
@@ -1471,7 +1556,7 @@ static int command_is_trial(void)
 
 	prepare(0, 0);
 	load_state(&state);
-	return state.winner >= 0 && booted_slot != NO_SLOT && slot_field(&state, booted_slot)[SLOT_STATUS] == STATUS_TRIAL ? 0 : 1;
+	return booted_status(&state) == STATUS_TRIAL ? 0 : 1;
 }
 
 static int command_expect(struct options *options)
@@ -2065,6 +2150,509 @@ static int command_clear(struct options *options)
 	return 0;
 }
 
+enum guard_mode { GUARD_SEARCHING, GUARD_FEEDER, GUARD_TRIAL, GUARD_TEST };
+
+struct guard {
+	enum guard_mode mode;
+	int watchdog_fd;
+	int keepalive_failing;
+	int64_t next_ping;
+	int64_t next_search;
+	int64_t search_end;
+	int64_t next_reread;
+	int64_t deadline;
+};
+
+static int kmsg_fd = -1;
+static volatile sig_atomic_t usr1_received;
+static volatile sig_atomic_t usr2_received;
+static sigset_t guard_wait_signals;
+
+static int64_t boottime(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_BOOTTIME, &now);
+	return (int64_t)now.tv_sec * NANOSECONDS + now.tv_nsec;
+}
+
+__attribute__((format(printf, 1, 2))) static void guard_log(const char *format, ...)
+{
+	char message[200], line[256];
+	va_list arguments;
+	int length;
+
+	va_start(arguments, format);
+	vsnprintf(message, sizeof(message), format, arguments);
+	va_end(arguments);
+	length = snprintf(line, sizeof(line), KMSG_PRIORITY GUARD_NAME ": %s\n", message);
+	if (kmsg_fd >= 0 && length > 0 && write(kmsg_fd, line, (size_t)length) < 0)
+		return;
+}
+
+#ifdef WALLVIEW_GUARD_TEST
+static int test_pings_fd = -1;
+
+static void test_record(const char *event)
+{
+	char line[96];
+	int64_t now = boottime();
+	int length = snprintf(line, sizeof(line), "%s %lld.%03lld\n", event, (long long)(now / NANOSECONDS),
+			      (long long)(now % NANOSECONDS / 1000000));
+
+	if (write(test_pings_fd, line, (size_t)length) < 0)
+		return;
+}
+
+static int guard_test_setup(void)
+{
+	const char *pings = getenv("WALLVIEW_GUARD_TEST_PINGS");
+
+	if (!getenv("WALLVIEW_GUARD_TEST_WATCHDOG") || !pings)
+		return -1;
+	test_pings_fd = open(pings, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+	return test_pings_fd < 0 ? -1 : 0;
+}
+
+static int watchdog_open(void)
+{
+	int fd = open(getenv("WALLVIEW_GUARD_TEST_WATCHDOG"), O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return -1;
+	if (flock(fd, LOCK_EX | LOCK_NB)) {
+		close(fd);
+		errno = EBUSY;
+		return -1;
+	}
+	test_record("open");
+	return fd;
+}
+
+static int watchdog_set_timeout(int fd, int *seconds)
+{
+	char event[32];
+
+	(void)fd;
+	snprintf(event, sizeof(event), "settimeout %d", *seconds);
+	test_record(event);
+	return 0;
+}
+
+static int watchdog_keepalive(int fd)
+{
+	(void)fd;
+	test_record("keepalive");
+	return 0;
+}
+
+static void system_reboot(void)
+{
+	test_record("reboot");
+	exit(GUARD_TEST_REBOOT_STATUS);
+}
+#else
+static int guard_test_setup(void)
+{
+	return 0;
+}
+
+static int watchdog_open(void)
+{
+	return open(WATCHDOG_DEVICE, O_WRONLY | O_CLOEXEC);
+}
+
+static int watchdog_set_timeout(int fd, int *seconds)
+{
+	return ioctl(fd, WDIOC_SETTIMEOUT, seconds);
+}
+
+static int watchdog_keepalive(int fd)
+{
+	return ioctl(fd, WDIOC_KEEPALIVE, 0);
+}
+
+static void system_reboot(void)
+{
+	reboot(RB_AUTOBOOT);
+}
+#endif
+
+static void on_usr1(int number)
+{
+	(void)number;
+	usr1_received = 1;
+}
+
+static void on_usr2(int number)
+{
+	(void)number;
+	usr2_received = 1;
+}
+
+static int keeps_signal(int number)
+{
+	switch (number) {
+	case SIGKILL:
+	case SIGSTOP:
+	case SIGUSR1:
+	case SIGUSR2:
+	case SIGSEGV:
+	case SIGBUS:
+	case SIGILL:
+	case SIGFPE:
+	case SIGABRT:
+	case SIGTRAP:
+	case SIGSYS:
+	case SIGCONT:
+	case SIGCHLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int above_standard(int fd)
+{
+	int moved;
+
+	if (fd < 0 || fd > 2)
+		return fd;
+	moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+	if (moved < 0)
+		return fd;
+	close(fd);
+	return moved;
+}
+
+static void guard_start(void)
+{
+	struct sigaction action;
+	sigset_t blocked;
+	ssize_t written = -1;
+	int fd;
+
+	sigemptyset(&blocked);
+	sigaddset(&blocked, SIGUSR1);
+	sigaddset(&blocked, SIGUSR2);
+	sigprocmask(SIG_BLOCK, &blocked, &guard_wait_signals);
+	sigdelset(&guard_wait_signals, SIGUSR1);
+	sigdelset(&guard_wait_signals, SIGUSR2);
+	memset(&action, 0, sizeof(action));
+	sigemptyset(&action.sa_mask);
+	action.sa_handler = on_usr1;
+	sigaction(SIGUSR1, &action, NULL);
+	action.sa_handler = on_usr2;
+	sigaction(SIGUSR2, &action, NULL);
+	for (int number = 1; number < NSIG; number++)
+		if (!keeps_signal(number))
+			signal(number, SIG_IGN);
+	setsid();
+	fd = open("/dev/null", O_RDWR);
+	if (fd >= 0) {
+		for (int standard = 0; standard <= 2; standard++)
+			if (fd != standard)
+				dup2(fd, standard);
+		if (fd > 2)
+			close(fd);
+	}
+	kmsg_fd = above_standard(open(KMSG_DEVICE, O_WRONLY | O_CLOEXEC));
+	if (mlockall(MCL_CURRENT | MCL_FUTURE))
+		guard_log("cannot lock the memory: %s", strerror(errno));
+	fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+	if (fd >= 0)
+		written = write(fd, "-1000", 5);
+	if (written != 5)
+		guard_log("cannot set oom_score_adj to -1000: %s", written < 0 ? strerror(errno) : "short write");
+	if (fd >= 0)
+		close(fd);
+}
+
+static void guard_wait(int64_t until)
+{
+	int64_t remaining = until - boottime();
+	struct timespec timeout;
+
+	if (remaining <= 0)
+		return;
+	timeout.tv_sec = remaining / NANOSECONDS;
+	timeout.tv_nsec = remaining % NANOSECONDS;
+	ppoll(NULL, 0, &timeout, &guard_wait_signals);
+}
+
+static int open_watchdog(void)
+{
+	int64_t start = boottime();
+	int waiting = 0;
+
+	for (;;) {
+		int fd = watchdog_open();
+		int error = errno;
+
+		if (fd >= 0) {
+			if (waiting)
+				guard_log("%s opened after %lld s", WATCHDOG_DEVICE, (long long)((boottime() - start) / NANOSECONDS));
+			return above_standard(fd);
+		}
+		if (error != ENOENT && error != ENODEV && error != ENXIO && error != EBUSY) {
+			guard_log("cannot open %s: %s, exiting", WATCHDOG_DEVICE, strerror(error));
+			return -1;
+		}
+		if (boottime() - start >= WATCHDOG_OPEN_SECONDS * NANOSECONDS) {
+			guard_log("cannot open %s for %d s: %s, exiting", WATCHDOG_DEVICE, WATCHDOG_OPEN_SECONDS, strerror(error));
+			return -1;
+		}
+		if (!waiting)
+			guard_log("waiting for %s: %s", WATCHDOG_DEVICE, strerror(error));
+		waiting = 1;
+		guard_wait(boottime() + NANOSECONDS);
+	}
+}
+
+static void ping(struct guard *guard, int64_t now)
+{
+	if (watchdog_keepalive(guard->watchdog_fd)) {
+		if (!guard->keepalive_failing)
+			guard_log("keepalive failed: %s", strerror(errno));
+		guard->keepalive_failing = 1;
+	} else if (guard->keepalive_failing) {
+		guard_log("keepalive works again");
+		guard->keepalive_failing = 0;
+	}
+	guard->next_ping = now + PING_INTERVAL_SECONDS * NANOSECONDS;
+}
+
+static void start_feeding(struct guard *guard)
+{
+	int timeout = WATCHDOG_TIMEOUT_SECONDS;
+
+	if (watchdog_set_timeout(guard->watchdog_fd, &timeout))
+		guard_log("cannot set the watchdog timeout to %d s: %s", WATCHDOG_TIMEOUT_SECONDS, strerror(errno));
+	else
+		guard_log("feeding %s, timeout %d s, a ping every %d s", WATCHDOG_DEVICE, timeout, PING_INTERVAL_SECONDS);
+	ping(guard, boottime());
+}
+
+static const char *status_text(int status)
+{
+	if (status == STATUS_TRIAL)
+		return "on trial";
+	return status >= 0 && status < STATUSES ? status_names[status] : "in an unknown state";
+}
+
+static void become_feeder(struct guard *guard)
+{
+	guard->mode = GUARD_FEEDER;
+	if (partitions[METADATA].read_fd >= 0)
+		close(partitions[METADATA].read_fd);
+	partitions[METADATA].read_fd = -1;
+}
+
+static void report_mode(const char *mode)
+{
+	char line[16];
+	int length = snprintf(line, sizeof(line), "%s\n", mode);
+	int fd = open(MODE_TEMPORARY, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	ssize_t written;
+
+	if (fd < 0) {
+		guard_log("cannot write %s: %s", MODE_TEMPORARY, strerror(errno));
+		return;
+	}
+	written = write(fd, line, (size_t)length);
+	if (written != length) {
+		guard_log("cannot write %s: %s", MODE_TEMPORARY, written < 0 ? strerror(errno) : "short write");
+		close(fd);
+		unlink(MODE_TEMPORARY);
+		return;
+	}
+	if (close(fd) || rename(MODE_TEMPORARY, MODE_FILE)) {
+		guard_log("cannot write %s: %s", MODE_FILE, strerror(errno));
+		unlink(MODE_TEMPORARY);
+	}
+}
+
+static int try_open_metadata(struct state *state)
+{
+	int fd;
+
+	if (try_discover_partitions())
+		return -1;
+	fd = open(partitions[METADATA].device, O_RDONLY | O_DIRECT | O_CLOEXEC);
+	if (fd < 0)
+		return problem("cannot open %s: %s", partitions[METADATA].device, strerror(errno));
+	if (try_check_opened(fd, METADATA)) {
+		close(fd);
+		return -1;
+	}
+	if (read_state(fd, state) == 0) {
+		close(fd);
+		return problem("cannot read the state record in %s: %s", partitions[METADATA].device, strerror(state->read_errors[0]));
+	}
+	partitions[METADATA].read_fd = fd;
+	return 0;
+}
+
+static void choose_mode(struct guard *guard, struct state *state, int64_t now)
+{
+	int status = booted_status(state);
+
+	if (status == STATUS_TRIAL) {
+		guard->mode = GUARD_TRIAL;
+		guard->deadline = TRIAL_DEADLINE_SECONDS * NANOSECONDS;
+		guard->next_reread = now + REREAD_INTERVAL_SECONDS * NANOSECONDS;
+		report_mode("trial");
+		guard_log("slot %c is %s: reboot at %d s of uptime unless it is marked good", slot_letters[booted_slot],
+			  status_text(status), TRIAL_DEADLINE_SECONDS);
+		return;
+	}
+	report_mode("feeder");
+	if (status < 0)
+		guard_log("no valid state record in %s: plain feeder", partitions[METADATA].device);
+	else
+		guard_log("slot %c is %s: plain feeder", slot_letters[booted_slot], status_text(status));
+	become_feeder(guard);
+}
+
+static void search_metadata(struct guard *guard, int64_t now)
+{
+	struct state state;
+
+	if (!try_open_metadata(&state)) {
+		choose_mode(guard, &state, now);
+		return;
+	}
+	if (now >= guard->search_end) {
+		report_mode("feeder");
+		guard_log("metadata not usable for %d s (%s): plain feeder", SEARCH_SECONDS, problem_text);
+		guard->mode = GUARD_FEEDER;
+		return;
+	}
+	guard->next_search = now + NANOSECONDS;
+}
+
+static void reread(struct guard *guard, const char *reason, int periodic)
+{
+	struct state state;
+	int status;
+
+	if (read_state(partitions[METADATA].read_fd, &state) == 0) {
+		guard_log("%s: cannot read the state record: %s, the trial continues", reason, strerror(state.read_errors[0]));
+		return;
+	}
+	status = booted_status(&state);
+	if (status == STATUS_GOOD) {
+		guard_log("%s: slot %c is marked good: plain feeder", reason, slot_letters[booted_slot]);
+		become_feeder(guard);
+	} else if (status < 0) {
+		guard_log("%s: no valid state record, the trial continues", reason);
+	} else if (!periodic || status != STATUS_TRIAL) {
+		guard_log("%s: slot %c is %s, the trial continues", reason, slot_letters[booted_slot], status_text(status));
+	}
+}
+
+static void choose_start_mode(struct guard *guard, int64_t now)
+{
+	if (test_mode) {
+		guard->mode = GUARD_TEST;
+		guard->deadline = TEST_DEADLINE_SECONDS * NANOSECONDS;
+		report_mode("test");
+		guard_log("%s: reboot at %d s of uptime unless SIGUSR2 arrives", TEST_ARGUMENT, TEST_DEADLINE_SECONDS);
+	} else if (booted_slot == NO_SLOT) {
+		guard->mode = GUARD_FEEDER;
+		report_mode("feeder");
+		guard_log("no rauc.slot= on the kernel command line: plain feeder");
+	} else {
+		guard->mode = GUARD_SEARCHING;
+		guard->next_search = now;
+		guard->search_end = now + SEARCH_SECONDS * NANOSECONDS;
+	}
+}
+
+static int64_t next_wakeup(const struct guard *guard)
+{
+	int64_t next = guard->next_ping;
+
+	if (guard->mode == GUARD_SEARCHING && guard->next_search < next)
+		next = guard->next_search;
+	if (guard->mode == GUARD_TRIAL && guard->next_reread < next)
+		next = guard->next_reread;
+	if ((guard->mode == GUARD_TRIAL || guard->mode == GUARD_TEST) && guard->deadline < next)
+		next = guard->deadline;
+	return next;
+}
+
+__attribute__((noreturn)) static void stop_and_reboot(void)
+{
+	sync();
+	system_reboot();
+	guard_log("reboot failed: %s, no more pings", strerror(errno));
+	for (;;)
+		pause();
+}
+
+static int guard_main(void)
+{
+	struct guard guard = { .mode = GUARD_FEEDER, .watchdog_fd = -1 };
+	char cmdline[TEXT_SIZE * 2];
+
+	if (guard_test_setup())
+		return EXIT_USAGE;
+	guard_start();
+	if (read_text("/proc/cmdline", cmdline, sizeof(cmdline))) {
+		guard_log("cannot read /proc/cmdline: %s", strerror(errno));
+		cmdline[0] = '\0';
+	}
+	parse_cmdline(cmdline);
+	if (deadman) {
+		report_mode("deadman");
+		guard_log("%s is on the kernel command line: the watchdog is not opened", DEADMAN_ARGUMENT);
+		return 0;
+	}
+	guard.watchdog_fd = open_watchdog();
+	if (guard.watchdog_fd < 0) {
+		report_mode("no-watchdog");
+		return EXIT_REFUSED;
+	}
+	start_feeding(&guard);
+	choose_start_mode(&guard, boottime());
+	for (;;) {
+		int64_t now = boottime();
+
+		if (now >= guard.next_ping)
+			ping(&guard, now);
+		if (guard.mode == GUARD_SEARCHING && now >= guard.next_search)
+			search_metadata(&guard, now);
+		if (usr1_received) {
+			usr1_received = 0;
+			if (guard.mode == GUARD_TRIAL)
+				reread(&guard, "SIGUSR1", 0);
+		}
+		if (usr2_received) {
+			usr2_received = 0;
+			if (guard.mode == GUARD_TEST) {
+				guard_log("SIGUSR2: the test deadline is cancelled, plain feeder");
+				guard.mode = GUARD_FEEDER;
+			}
+		}
+		if (guard.mode == GUARD_TRIAL && now >= guard.next_reread) {
+			reread(&guard, "re-read", 1);
+			guard.next_reread = now + REREAD_INTERVAL_SECONDS * NANOSECONDS;
+		}
+		if (guard.mode == GUARD_TRIAL && now >= guard.deadline)
+			reread(&guard, "deadline", 0);
+		if (guard.mode == GUARD_TRIAL && now >= guard.deadline) {
+			guard_log("trial deadline: slot %c was not marked good, rebooting", slot_letters[booted_slot]);
+			stop_and_reboot();
+		}
+		if (guard.mode == GUARD_TEST && now >= guard.deadline) {
+			guard_log("test deadline without SIGUSR2, rebooting");
+			stop_and_reboot();
+		}
+		guard_wait(next_wakeup(&guard));
+	}
+}
+
 static int finish(int code, int query)
 {
 	if (fflush(stdout) || ferror(stdout)) {
@@ -2078,10 +2666,17 @@ static int finish(int code, int query)
 int main(int argc, char **argv)
 {
 	struct options options = { 0 };
-	const char *command;
+	const char *command, *name;
 	char **positional;
 	int fd;
 
+	for (int i = 0; i < TARGETS; i++) {
+		partitions[i].read_fd = -1;
+		partitions[i].write_fd = -1;
+	}
+	name = argc > 0 ? strrchr(argv[0], '/') : NULL;
+	if (argc > 0 && !strcmp(name ? name + 1 : argv[0], GUARD_NAME))
+		return guard_main();
 	while ((fd = open("/dev/null", O_RDWR)) >= 0 && fd <= 2)
 		;
 	if (fd > 2)
@@ -2094,10 +2689,6 @@ int main(int argc, char **argv)
 	positional = calloc((size_t)argc + 1, sizeof(char *));
 	if (!positional)
 		fail("out of memory");
-	for (int i = 0; i < TARGETS; i++) {
-		partitions[i].read_fd = -1;
-		partitions[i].write_fd = -1;
-	}
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--dry-run"))
 			dry_run = 1;
