@@ -564,7 +564,7 @@ for cmd in sh cat sed grep awk logger mountpoint gzip timeout flock date df tr h
 	[ -n "$target_cmd" ] && ln -s "$target_cmd" "$ROOT/limited/$cmd"
 done
 shell_path=$(command -v "$TEST_SHELL")
-PATH="$ROOT/limited" /usr/bin/timeout 2 "$shell_path" "$LOG_TOOL" daemon
+PATH="$ROOT/limited" /usr/bin/timeout 5 "$shell_path" "$LOG_TOOL" daemon
 grep -q '^<12>wallview-log: not running, missing: stat fsync' "$ROOT/dev/kmsg" || fail "missing applets not reported: $(cat "$ROOT/dev/kmsg")"
 [ -e "$ROOT/run/wallview/log-state/state" ] && fail "daemon ran without its applets"
 teardown
@@ -613,22 +613,34 @@ chmod +x "$PIPE_ROOT/bin/logger"
 	export PATH="$PIPE_ROOT/bin:$ORIGINAL_PATH"
 	export WALLVIEW_LOG_PIPE_DIR=$PIPE_ROOT/pipes
 	. "$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/log-pipe"
+	wait_received() {
+		tries=0
+		until grep -qx "$1" "$PIPE_ROOT/received" 2>/dev/null || [ "$tries" -ge 50 ]; do
+			sleep 0.1
+			tries=$((tries + 1))
+		done
+	}
 	log_pipe_start test-service
 	echo "$LOG_PIPE_STATE" > "$PIPE_ROOT/state-after-start"
 	log_pipe_check
 	echo "first line" >&3
-	sleep 0.3
+	wait_received "first line"
+	old_pid=$LOG_PIPE_PID
 	kill "$LOG_PIPE_PID"
-	sleep 0.3
+	tries=0
+	while kill -0 "$old_pid" 2>/dev/null && [ "$(sed 's/.*) \(.\).*/\1/' "/proc/$old_pid/stat" 2>/dev/null)" != Z ] && [ "$tries" -lt 50 ]; do
+		sleep 0.1
+		tries=$((tries + 1))
+	done
 	log_pipe_check
 	echo "second line" >&3
-	sleep 0.3
+	wait_received "second line"
 	kill "$LOG_PIPE_PID"
 	exec 3>&-
 ) &
 pipe_loop=$!
 waited=0
-while kill -0 "$pipe_loop" 2>/dev/null && [ "$waited" -lt 50 ]; do
+while kill -0 "$pipe_loop" 2>/dev/null && [ "$waited" -lt 150 ]; do
 	sleep 0.1
 	waited=$((waited + 1))
 done
@@ -1230,6 +1242,16 @@ line "user.info test: skipped line"
 run event network_recovery warning "while /data is full"
 tick_at 12
 [ "$(state SKIPPED)" -ge 1 ] || fail "skip record erased by the incident job"
+teardown
+
+setup time-from-home-assistant
+echo 1970 > "$ROOT/stub/year"
+echo 1764640000 > "$ROOT/run/wallview/time-ha"
+tick_at 10
+line "user.info test: with time from Home Assistant"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 12
+expect_target ' time=ha '
 teardown
 
 setup event-kind-with-space

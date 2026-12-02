@@ -7,6 +7,7 @@ FLUSH_NOW=$RUNLOG/flush-now
 STATE=$ROOT/run/wallview/log-state
 STOPPING=$ROOT/run/wallview/stopping
 TIME_SYNCED=$ROOT/run/wallview/time-synced
+TIME_HA=$ROOT/run/wallview/time-ha
 DATA=$ROOT/data
 DATALOG=$DATA/wallview/log
 TARGET=$DATALOG/messages
@@ -92,17 +93,30 @@ read_boot_id() {
 }
 
 clock() {
-	local year
+	local year base up rest
 	year=$(date -u +%Y)
 	if [ -e "$TIME_SYNCED" ] || { is_number "$year" && [ "$year" -ge "$MIN_YEAR" ]; }; then
 		TIME=ntp
 		UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 		DAY_KEY=${UTC%%T*}
-	else
-		TIME=none
-		UTC=-
-		DAY_KEY=-
+		return
 	fi
+	base=
+	[ -r "$TIME_HA" ] && read -r base < "$TIME_HA"
+	if is_number "$base"; then
+		read -r up rest < "$ROOT/proc/uptime"
+		UTC=$(date -u -d "@$((base + ${up%%.*}))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+		case $UTC in
+		[0-9][0-9][0-9][0-9]-*)
+			TIME=ha
+			DAY_KEY=${UTC%%T*}
+			return
+			;;
+		esac
+	fi
+	TIME=none
+	UTC=-
+	DAY_KEY=-
 }
 
 find_misc() {
