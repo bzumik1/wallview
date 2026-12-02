@@ -47,6 +47,11 @@ const STRINGS = {
     mode_auto: "Auto",
     mode_dry: "Dry",
     mode_fan_only: "Fan",
+    colour: "Colour",
+    white: "White",
+    pastel: "Pastel",
+    vivid: "Vivid",
+    effect: "Effect",
   },
   cs: {
     home: "Domů",
@@ -96,6 +101,11 @@ const STRINGS = {
     mode_auto: "Auto",
     mode_dry: "Sušení",
     mode_fan_only: "Větrání",
+    colour: "Barva",
+    white: "Bílá",
+    pastel: "Pastelová",
+    vivid: "Sytá",
+    effect: "Efekt",
   },
 } as const;
 

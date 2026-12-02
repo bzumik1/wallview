@@ -10,6 +10,7 @@ export interface HassEntity {
   };
   last_changed: string;
   last_updated: string;
+  context?: { id: string };
 }
 
 export interface EntityRegistryDisplayEntry {
