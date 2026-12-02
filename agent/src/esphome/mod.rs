@@ -38,6 +38,7 @@ const PROXY_PASSIVE_SCAN: u32 = 1;
 const PROXY_RAW_ADVERTISEMENTS: u32 = 1 << 5;
 const SIGN_IN_REQUESTED_EVENT: &str = "esphome.wallview_sign_in_requested";
 const TIME_REQUEST_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const TIME_REQUEST_RETRY: Duration = Duration::from_secs(30);
 
 pub mod message_type {
     pub const HELLO_REQUEST: u16 = 1;
@@ -249,7 +250,7 @@ struct Subscriptions {
     actions: bool,
     advertisements: Option<Subscription>,
     voice: Option<voice::Session>,
-    last_time_request: Option<Instant>,
+    next_time_request: Option<Instant>,
     pending_time_request: Option<Instant>,
 }
 
@@ -355,7 +356,7 @@ fn serve_client(
                 }
             }
         }
-        if subscriptions.last_time_request.is_some_and(|requested| requested.elapsed() >= TIME_REQUEST_INTERVAL) {
+        if subscriptions.next_time_request.is_some_and(|due| Instant::now() >= due) {
             request_time(sender, &mut subscriptions)?;
         }
         if device.sign_in_requests() != sign_in_requests {
@@ -470,7 +471,7 @@ fn send_message(sender: &Sender, message_type: u16, message: impl Message) -> io
 
 fn request_time(sender: &Sender, subscriptions: &mut Subscriptions) -> io::Result<()> {
     let now = Instant::now();
-    subscriptions.last_time_request = Some(now);
+    subscriptions.next_time_request = Some(now + TIME_REQUEST_INTERVAL);
     subscriptions.pending_time_request = Some(now);
     send_message(sender, message_type::GET_TIME_REQUEST, GetTimeRequest::default())
 }
@@ -503,6 +504,9 @@ fn handle_message(
             if let Some(requested) = subscriptions.pending_time_request.take() {
                 if let Ok(response) = GetTimeResponse::decode(data) {
                     crate::clock::apply_home_assistant(&response, requested.elapsed());
+                }
+                if crate::clock::source().is_none() {
+                    subscriptions.next_time_request = Some(Instant::now() + TIME_REQUEST_RETRY);
                 }
             }
         }
@@ -538,7 +542,7 @@ fn handle_message(
             for (state_type, state) in entities::all_states(device) {
                 sender.send(state_type, &state)?;
             }
-            if session.key.is_some() && subscriptions.last_time_request.is_none() {
+            if session.key.is_some() && subscriptions.next_time_request.is_none() {
                 request_time(sender, subscriptions)?;
             }
         }

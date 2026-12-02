@@ -59,7 +59,7 @@ async def provision():
     return key.decode()
 
 
-async def session(key, timezone, clock=REAL_TIME, subscribe=True):
+async def session(key, timezone, clock=REAL_TIME, subscribe=True, hold=1.5):
     time.time = clock
     try:
         api = APIClient("127.0.0.1", 6053, None, noise_psk=key, timezone=timezone)
@@ -67,7 +67,7 @@ async def session(key, timezone, clock=REAL_TIME, subscribe=True):
         await api.device_info()
         if subscribe:
             api.subscribe_states(lambda state: None)
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(hold)
         await api.disconnect()
     finally:
         time.time = REAL_TIME
@@ -75,39 +75,38 @@ async def session(key, timezone, clock=REAL_TIME, subscribe=True):
 
 def main():
     results = []
+    clock_offset = boot_epoch_ms()
     results.append(("no time and no zone at start", time_state() == UNKNOWN))
     key = asyncio.run(provision())
     results.append(("no time request on an unencrypted session", time_state() == UNKNOWN and not os.path.exists(ZONE_FILE)))
     asyncio.run(session(key, "America/New_York", subscribe=False))
     results.append(("no time request on a session that does not subscribe to states", time_state() == UNKNOWN))
-    clock_before = REAL_TIME()
-    asyncio.run(session(key, "Europe/Prague"))
-    state = wait_for(lambda state: state["zone"] == PRAGUE and state["source"] == "home_assistant")
-    results.append(("zone and time from Home Assistant", state["synchronized"] is True and state["source"] == "home_assistant" and state["zone"] == PRAGUE))
-    results.append(("boot epoch within 1.5 s", state["boot_epoch_ms"] is not None and abs(state["boot_epoch_ms"] - boot_epoch_ms()) < 1500))
-    results.append(("the system clock is not set", "set the clock" not in agent_log() and REAL_TIME() >= clock_before))
+    asyncio.run(session(key, "Europe/Prague", clock=lambda: 1_700_000_000.0, hold=35))
+    state = time_state()
+    results.append(("a time before 2026 is ignored and asked again after 30 s", agent_log().count("is before 2026") == 2 and state["source"] is None and state["boot_epoch_ms"] is None))
     with open(ZONE_FILE) as zone:
-        results.append(("zone stored as a POSIX string with numeric names", zone.read() == PRAGUE + "\n"))
+        results.append(("its zone counts, stored as a POSIX string with numeric names", state["zone"] == PRAGUE and zone.read() == PRAGUE + "\n"))
     inode = os.stat(ZONE_FILE).st_ino
+    asyncio.run(session(key, "Europe/Prague"))
+    state = wait_for(lambda state: state["source"] == "home_assistant")
+    results.append(("time from Home Assistant", state["synchronized"] is True and state["source"] == "home_assistant" and state["zone"] == PRAGUE))
+    results.append(("boot epoch within 1.5 s", state["boot_epoch_ms"] is not None and abs(state["boot_epoch_ms"] - boot_epoch_ms()) < 1500))
+    results.append(("the same zone is not written again", os.stat(ZONE_FILE).st_ino == inode and agent_log().count("time zone from Home Assistant") == 1))
     first_epoch = state["boot_epoch_ms"]
     asyncio.run(session(key, "Europe/Prague"))
-    state = time_state()
-    results.append(("the same zone is not written again", os.stat(ZONE_FILE).st_ino == inode and agent_log().count("time zone from Home Assistant") == 1))
-    results.append(("a boot epoch within 1 s is kept", state["boot_epoch_ms"] == first_epoch))
+    results.append(("a boot epoch within 1 s is kept", time_state()["boot_epoch_ms"] == first_epoch))
     asyncio.run(session(key, "America/New_York"))
     state = wait_for(lambda state: state["zone"] == NEW_YORK)
     with open(ZONE_FILE) as zone:
         results.append(("a changed zone is stored", state["zone"] == NEW_YORK and zone.read() == NEW_YORK + "\n"))
     asyncio.run(session(key, "Europe/Prague", clock=lambda: REAL_TIME() + 3600))
     state = wait_for(lambda state: state["boot_epoch_ms"] is not None and state["boot_epoch_ms"] - first_epoch > 3_598_000)
-    results.append(("a different time from Home Assistant moves only the boot epoch", abs(state["boot_epoch_ms"] - first_epoch - 3_600_000) < 1500 and abs(REAL_TIME() - clock_before) < 60))
-    moved = state["boot_epoch_ms"]
-    asyncio.run(session(key, "Europe/Prague", clock=lambda: 1_700_000_000.0))
-    results.append(("a time before 2026 is ignored", "is before 2026" in agent_log() and time_state()["boot_epoch_ms"] == moved))
+    results.append(("a different time from Home Assistant moves only the boot epoch", abs(state["boot_epoch_ms"] - first_epoch - 3_600_000) < 1500))
+    results.append(("the system clock never moved", abs(boot_epoch_ms() - clock_offset) < 2000))
     open(SYNCED, "w").close()
     asyncio.run(session(key, "America/New_York"))
     state = wait_for(lambda state: state["source"] == "ntp" and state["zone"] == NEW_YORK)
-    results.append(("with NTP synchronised only the zone is taken", state == {"synchronized": True, "source": "ntp", "boot_epoch_ms": moved, "zone": NEW_YORK}))
+    results.append(("with NTP synchronised only the zone is taken", state == {"synchronized": True, "source": "ntp", "boot_epoch_ms": None, "zone": NEW_YORK}))
     for name, ok in results:
         print(("PASS " if ok else "FAIL ") + name)
     sys.exit(0 if all(ok for _, ok in results) else 1)
