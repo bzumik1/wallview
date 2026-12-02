@@ -68,7 +68,11 @@ const domainIcon = (hass: HomeAssistant, stateObj: HassEntity, state: string): I
     case "water_heater":
       return "thermo";
     case "media_player":
-      return state !== "playing" ? "play" : Number(stateObj.attributes.supported_features ?? 0) & MEDIA_PAUSE ? "pause" : "stopf";
+    {
+      const features = Number(stateObj.attributes.supported_features ?? 0);
+      if (state !== "playing") return "play";
+      return features & MEDIA_PAUSE ? "pause" : features & MEDIA_STOP ? "stopf" : "tv";
+    }
     case "lock":
       return state === "locked" ? "lock" : "unlock";
     case "scene":
