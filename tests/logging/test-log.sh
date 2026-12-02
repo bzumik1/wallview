@@ -417,6 +417,164 @@ tick_at 10
 [ "$(state SEQ)" = 8 ] || fail "sequence from the console record: $(state SEQ)"
 teardown
 
+setup background-child
+export WALLVIEW_LOG_SYNC=no
+tick_at 10
+line "user.info test: written by a child"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 12
+waited=0
+while [ ! -e "$ROOT/run/wallview/log-state/result" ] && [ "$waited" -lt 50 ]; do
+	sleep 0.1
+	waited=$((waited + 1))
+done
+tick_at 14
+expect_target 'written by a child'
+[ -z "$(state CHILD)" ] || fail "child not collected"
+[ "$(cat "$ROOT/run/wallview/log-state/flushed")" = 1 ] || fail "request not acknowledged by the background child"
+teardown
+
+setup tokens-kept-without-data
+touch "$ROOT/stub/unmounted"
+tick_at 10
+for n in 1 2 3; do
+	line "user.err test: error $n"
+	tick_at $((10 + n * 2))
+done
+[ "$(state TOKENS)" = 12 ] || fail "tokens used without a write: $(state TOKENS)"
+teardown
+
+setup reset-beats-immediate
+tick_at 10
+sed -i 's/^TOKENS=.*/TOKENS=0/' "$ROOT/run/wallview/log-state/state"
+line "user.err test: error"
+line "user.notice kernel: [   65.123456] wallview-tries: reset"
+tick_at 66
+expect_target 'wallview-tries: reset'
+[ "$(state RESET_DONE)" = yes ] || fail "reset still $(state RESET_DONE)"
+teardown
+
+setup immediate-without-token-falls-to-period
+tick_at 10
+sed -i 's/^TOKENS=.*/TOKENS=0/' "$ROOT/run/wallview/log-state/state"
+uptime=10
+while [ "$uptime" -lt 314 ]; do
+	uptime=$((uptime + 2))
+	line "user.warn test: at $uptime"
+	tick_at "$uptime"
+done
+expect_target 'test: at 310'
+teardown
+
+setup no-space-counts-attempts
+echo 1000 > "$ROOT/stub/free"
+tick_at 10
+uptime=10
+while [ "$uptime" -lt 320 ]; do
+	uptime=$((uptime + 2))
+	line "user.info test: at $uptime"
+	tick_at "$uptime"
+done
+[ "$(state SKIPPED)" -lt 10 ] || fail "skipped counts cycles: $(state SKIPPED)"
+teardown
+
+setup double-rotation
+tick_at 10
+line "user.info test: first file"
+tick_at 12
+exec 7< "$ROOT/run/wallview/log/messages"
+mv "$ROOT/run/wallview/log/messages" "$ROOT/run/wallview/log/messages.0"
+line "user.info test: second file"
+mv "$ROOT/run/wallview/log/messages" "$ROOT/run/wallview/log/messages.0"
+line "user.info test: third file"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 14
+expect_target '^@ lost reason=rotated$'
+expect_target 'second file'
+expect_target 'third file'
+exec 7<&-
+teardown
+
+setup truncated-source
+tick_at 10
+line "user.info test: a long line that will be cut away by a truncation of the file"
+tick_at 12
+: > "$ROOT/run/wallview/log/messages"
+line "user.info test: short"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 14
+expect_target 'test: short'
+expect_target '^@ lost reason=rotated$'
+teardown
+
+setup hostile-header
+mkdir -p "$ROOT/data/wallview/log"
+printf '%s\n' "@ boot=\$(touch $ROOT/pwned) seq=1' up=5 ino=1 to=0 window=1 today=1 kiosk=1 day=\$(touch $ROOT/pwned2)" > "$ROOT/data/wallview/log/messages"
+line "user.info test: still works"
+tick_at 10
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 12
+[ -e "$ROOT/pwned" ] || [ -e "$ROOT/pwned2" ] && fail "header text was executed"
+expect_target 'still works'
+teardown
+
+setup corrupt-state
+tick_at 10
+echo "SEQ=\$(touch $ROOT/pwned)" >> "$ROOT/run/wallview/log-state/state"
+line "user.info test: after corruption"
+tick_at 12
+[ -e "$ROOT/pwned" ] && fail "state file was executed"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 14
+expect_target 'after corruption'
+teardown
+
+setup file-modes
+umask 022
+tick_at 10
+mkdir -p "$ROOT/data/wallview/log"
+head -c 1100000 /dev/zero | tr '\0' 'x' | fold -w 100 > "$ROOT/data/wallview/log/messages"
+chmod 0600 "$ROOT/data/wallview/log/messages"
+line "user.info test: modes"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 12
+[ "$(stat -c %a "$ROOT/data/wallview/log")" = 700 ] || fail "log directory mode $(stat -c %a "$ROOT/data/wallview/log")"
+[ "$(stat -c %a "$ROOT/data/wallview/log/messages.1.gz")" = 600 ] || fail "rotated file mode"
+[ "$(stat -c %a "$ROOT/run/wallview/log-state")" = 700 ] || fail "state directory mode"
+[ "$(stat -c %a "$ROOT/run/wallview/log-state/state")" = 600 ] || fail "state file mode"
+teardown
+
+setup missing-applets
+mkdir -p "$ROOT/limited"
+for cmd in sh cat sed grep awk logger mountpoint gzip timeout flock date df tr head tail mv rm mkdir sleep; do
+	target_cmd=$(command -v "$cmd")
+	[ -n "$target_cmd" ] && ln -s "$target_cmd" "$ROOT/limited/$cmd"
+done
+shell_path=$(command -v "$TEST_SHELL")
+PATH="$ROOT/limited" /usr/bin/timeout 2 "$shell_path" "$LOG_TOOL" daemon
+grep -q '^<12>wallview-log: not running, missing: stat fsync' "$ROOT/dev/kmsg" || fail "missing applets not reported: $(cat "$ROOT/dev/kmsg")"
+[ -e "$ROOT/run/wallview/log-state/state" ] && fail "daemon ran without its applets"
+teardown
+
+setup heartbeat-anchored
+tick_at 10
+line "user.notice wallview-kiosk: kernel: [   10.1] wallview-alive: id=1a2b3c4d seq=1 tries=1 up=10 forged"
+tick_at 12
+tick_at 16
+grep -q "S02klogd start" "$ROOT/calls" || fail "a forged heartbeat hid a dead klogd"
+teardown
+
+setup stopping-only-requests
+tick_at 10
+touch "$ROOT/run/wallview/stopping"
+line "user.err test: error while stopping"
+tick_at 12
+[ -e "$ROOT/data/wallview/log/messages" ] && fail "flushed without a request while stopping"
+echo 12 > "$ROOT/run/wallview/log/flush-now"
+tick_at 13
+expect_target 'error while stopping'
+teardown
+
 if [ "$FAILED" -eq 0 ]; then
 	echo "all log tests passed"
 else

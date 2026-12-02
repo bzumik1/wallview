@@ -2,9 +2,13 @@
 
 PIDFILE=/run/wallview-touch-loop.pid
 
+. /usr/lib/wallview/log-pipe
+
 touch_loop() {
+	log_pipe_start wallview-touch
 	while [ "$(cat /data/wallview/touch-resampling 2>/dev/null)" != off ]; do
-		wallview-touch 2>&1 | logger -t wallview-touch -p user.notice
+		log_pipe_check
+		wallview-touch >&3 2>&3
 		sleep 2
 	done
 }
