@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::clock;
 use crate::device::Device;
 use crate::esphome::{self, KeyStore};
 use crate::storage;
@@ -21,7 +22,6 @@ const SOCKET: &str = "/run/wallview/ui.sock";
 const PASSWD: &str = "/etc/passwd";
 const GROUP: &str = "/etc/group";
 const UI_USER: &str = "wallview-ui";
-const TIME_SYNCED: &str = "/run/wallview/time-synced";
 const TICK: Duration = Duration::from_secs(1);
 const POLL_MS: i32 = 1000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -324,6 +324,7 @@ fn origin(url: &str) -> Option<String> {
 fn state(device: &Device, keys: &KeyStore, overheating: bool) -> Value {
     let link = device.wifi_link();
     let address = device.ip_address();
+    let time_source = clock::source();
     json!({
         "type": "state",
         "panel": {
@@ -344,7 +345,10 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool) -> Value {
             "connected": esphome::home_assistant_connected(),
         },
         "time": {
-            "synchronized": Path::new(TIME_SYNCED).exists(),
+            "synchronized": time_source.is_some(),
+            "source": time_source,
+            "boot_epoch_ms": (time_source == Some("home_assistant")).then(clock::boot_epoch_ms).flatten(),
+            "zone": clock::zone(),
         },
         "display": {
             "on": device.backlight_on(),

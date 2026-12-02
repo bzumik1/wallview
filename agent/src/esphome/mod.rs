@@ -15,9 +15,9 @@ use base64::Engine;
 use prost::Message;
 
 use crate::api::{
-    BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, HelloResponse, HomeassistantActionRequest, ListEntitiesDoneResponse,
-    NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest, PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished,
-    VoiceAssistantConfigurationResponse,
+    BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, GetTimeRequest, GetTimeResponse, HelloResponse,
+    HomeassistantActionRequest, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest, PingResponse,
+    SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
 use crate::device::Device;
@@ -37,6 +37,8 @@ const ADVERTISEMENT_BATCH: usize = 16;
 const PROXY_PASSIVE_SCAN: u32 = 1;
 const PROXY_RAW_ADVERTISEMENTS: u32 = 1 << 5;
 const SIGN_IN_REQUESTED_EVENT: &str = "esphome.wallview_sign_in_requested";
+const TIME_REQUEST_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const TIME_REQUEST_RETRY: Duration = Duration::from_secs(30);
 
 pub mod message_type {
     pub const HELLO_REQUEST: u16 = 1;
@@ -66,6 +68,8 @@ pub mod message_type {
     pub const SWITCH_COMMAND_REQUEST: u16 = 33;
     pub const SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST: u16 = 34;
     pub const HOMEASSISTANT_ACTION_REQUEST: u16 = 35;
+    pub const GET_TIME_REQUEST: u16 = 36;
+    pub const GET_TIME_RESPONSE: u16 = 37;
     pub const LIST_ENTITIES_NUMBER: u16 = 49;
     pub const NUMBER_STATE: u16 = 50;
     pub const NUMBER_COMMAND_REQUEST: u16 = 51;
@@ -246,6 +250,8 @@ struct Subscriptions {
     actions: bool,
     advertisements: Option<Subscription>,
     voice: Option<voice::Session>,
+    next_time_request: Option<Instant>,
+    pending_time_request: Option<Instant>,
 }
 
 enum Incoming {
@@ -349,6 +355,9 @@ fn serve_client(
                     return Ok(());
                 }
             }
+        }
+        if subscriptions.next_time_request.is_some_and(|due| Instant::now() >= due) {
+            request_time(sender, &mut subscriptions)?;
         }
         if device.sign_in_requests() != sign_in_requests {
             sign_in_requests = device.sign_in_requests();
@@ -460,6 +469,13 @@ fn send_message(sender: &Sender, message_type: u16, message: impl Message) -> io
     sender.send(message_type, &message.encode_to_vec())
 }
 
+fn request_time(sender: &Sender, subscriptions: &mut Subscriptions) -> io::Result<()> {
+    let now = Instant::now();
+    subscriptions.next_time_request = Some(now + TIME_REQUEST_INTERVAL);
+    subscriptions.pending_time_request = Some(now);
+    send_message(sender, message_type::GET_TIME_REQUEST, GetTimeRequest::default())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_message(
     sender: &Sender,
@@ -484,6 +500,16 @@ fn handle_message(
                 ..Default::default()
             },
         )?,
+        GET_TIME_RESPONSE if session.key.is_some() => {
+            if let Some(requested) = subscriptions.pending_time_request.take() {
+                if let Ok(response) = GetTimeResponse::decode(data) {
+                    crate::clock::apply_home_assistant(&response, requested.elapsed());
+                }
+                if crate::clock::source().is_none() {
+                    subscriptions.next_time_request = Some(Instant::now() + TIME_REQUEST_RETRY);
+                }
+            }
+        }
         DEVICE_INFO_REQUEST => send_message(
             sender,
             DEVICE_INFO_RESPONSE,
@@ -515,6 +541,9 @@ fn handle_message(
             subscriptions.states = true;
             for (state_type, state) in entities::all_states(device) {
                 sender.send(state_type, &state)?;
+            }
+            if session.key.is_some() && subscriptions.next_time_request.is_none() {
+                request_time(sender, subscriptions)?;
             }
         }
         PING_REQUEST => send_message(sender, PING_RESPONSE, PingResponse::default())?,

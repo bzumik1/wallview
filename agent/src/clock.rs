@@ -1,0 +1,403 @@
+use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::api::{DstRule, DstRuleType, GetTimeResponse, ParsedTimezone};
+use crate::storage;
+
+const ZONE_FILE: &str = "/data/wallview/timezone";
+const RUN_DIRECTORY: &str = "/run/wallview";
+const NTP_SYNCED: &str = "/run/wallview/time-synced";
+const HOME_ASSISTANT_TIME: &str = "/run/wallview/time-from-home-assistant";
+const EARLIEST: u64 = 1_767_225_600;
+const MAX_ROUND_TRIP: Duration = Duration::from_secs(2);
+const TOLERANCE: Duration = Duration::from_secs(1);
+const WHOLE_SECOND_MIDPOINT: Duration = Duration::from_millis(500);
+const MAX_ZONE: usize = 64;
+const MAX_OFFSET: i64 = 25 * 3600 - 1;
+const MAX_RULE_TIME: i64 = 168 * 3600 - 1;
+const DEFAULT_RULE_TIME: i32 = 2 * 3600;
+
+struct Zone {
+    loaded: bool,
+    current: Option<String>,
+    stored: Option<String>,
+}
+
+impl Zone {
+    fn load(&mut self) {
+        if self.loaded {
+            return;
+        }
+        let ready = storage::ready();
+        let stored = fs::read_to_string(ZONE_FILE).ok().and_then(|text| canonical(text.trim()));
+        if stored.is_none() && !ready {
+            return;
+        }
+        self.loaded = true;
+        self.stored = stored;
+        if self.current.is_none() {
+            self.current = self.stored.clone();
+        }
+    }
+}
+
+static ZONE: Mutex<Zone> = Mutex::new(Zone { loaded: false, current: None, stored: None });
+
+pub fn zone() -> Option<String> {
+    let mut zone = ZONE.lock().unwrap();
+    zone.load();
+    zone.current.clone()
+}
+
+pub fn boot_epoch_ms() -> Option<u64> {
+    fs::read_to_string(HOME_ASSISTANT_TIME).ok()?.trim().parse().ok()
+}
+
+pub fn source() -> Option<&'static str> {
+    if Path::new(NTP_SYNCED).exists() {
+        Some("ntp")
+    } else if boot_epoch_ms().is_some() {
+        Some("home_assistant")
+    } else {
+        None
+    }
+}
+
+pub fn apply_home_assistant(response: &GetTimeResponse, round_trip: Duration) {
+    if !Path::new(NTP_SYNCED).exists() {
+        match boottime().and_then(|boottime| boot_epoch(response.epoch_seconds, round_trip, boottime)) {
+            Ok(boot_epoch) => remember_time(boot_epoch),
+            Err(reason) => eprintln!("wallview-agent: ignoring the time from Home Assistant: {reason}"),
+        }
+    }
+    #[allow(deprecated)]
+    let older_zone = &response.timezone;
+    let zone = response.parsed_timezone.as_ref().and_then(posix_zone).or_else(|| canonical(older_zone));
+    if let Some(zone) = zone {
+        remember_zone(zone);
+    }
+}
+
+fn boottime() -> Result<Duration, String> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) } != 0 {
+        return Err(format!("no boot time: {}", std::io::Error::last_os_error()));
+    }
+    Ok(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+}
+
+fn boot_epoch(reported: u32, round_trip: Duration, boottime: Duration) -> Result<Duration, String> {
+    let reported = u64::from(reported);
+    if reported < EARLIEST {
+        return Err(format!("{reported} is before 2026"));
+    }
+    if round_trip > MAX_ROUND_TRIP {
+        return Err(format!("answered after {} ms", round_trip.as_millis()));
+    }
+    let now = Duration::from_secs(reported) + WHOLE_SECOND_MIDPOINT + round_trip / 2;
+    now.checked_sub(boottime).ok_or_else(|| "earlier than the boot".to_string())
+}
+
+fn remember_time(boot_epoch: Duration) {
+    let known = boot_epoch_ms().map(Duration::from_millis);
+    if known.is_some_and(|known| known.abs_diff(boot_epoch) < TOLERANCE) {
+        return;
+    }
+    let written = fs::create_dir_all(RUN_DIRECTORY)
+        .and_then(|()| storage::write_durably(HOME_ASSISTANT_TIME, format!("{}\n", boot_epoch.as_millis()).as_bytes()));
+    match (written, known) {
+        (Ok(()), Some(known)) => eprintln!("wallview-agent: time from Home Assistant moved by {} ms", known.abs_diff(boot_epoch).as_millis()),
+        (Ok(()), None) => eprintln!("wallview-agent: time from Home Assistant"),
+        (Err(error), _) => eprintln!("wallview-agent: cannot record the time from Home Assistant: {error}"),
+    }
+}
+
+fn remember_zone(new: String) {
+    {
+        let mut zone = ZONE.lock().unwrap();
+        zone.load();
+        zone.current = Some(new.clone());
+        if zone.stored.as_ref() == Some(&new) || !storage::ready() {
+            return;
+        }
+    }
+    match storage::write_durably(ZONE_FILE, format!("{new}\n").as_bytes()) {
+        Ok(()) => {
+            eprintln!("wallview-agent: time zone from Home Assistant: {new}");
+            ZONE.lock().unwrap().stored = Some(new);
+        }
+        Err(error) => eprintln!("wallview-agent: cannot store the time zone: {error}"),
+    }
+}
+
+fn canonical(text: &str) -> Option<String> {
+    parse_zone(text).as_ref().and_then(posix_zone)
+}
+
+fn posix_zone(zone: &ParsedTimezone) -> Option<String> {
+    let standard = i64::from(zone.std_offset_seconds);
+    if standard.abs() > MAX_OFFSET {
+        return None;
+    }
+    let mut text = format!("{}{}", zone_name(standard), offset_text(standard));
+    let start = zone.dst_start.unwrap_or_default();
+    if DstRuleType::try_from(start.r#type).ok()? == DstRuleType::None {
+        return Some(text);
+    }
+    let daylight = i64::from(zone.dst_offset_seconds);
+    if daylight.abs() > MAX_OFFSET {
+        return None;
+    }
+    let end = zone.dst_end.unwrap_or_default();
+    text.push_str(&format!("{}{},{},{}", zone_name(daylight), offset_text(daylight), rule_text(&start)?, rule_text(&end)?));
+    Some(text)
+}
+
+fn rule_text(rule: &DstRule) -> Option<String> {
+    let time = i64::from(rule.time_seconds);
+    if time.abs() > MAX_RULE_TIME {
+        return None;
+    }
+    let day = match DstRuleType::try_from(rule.r#type).ok()? {
+        DstRuleType::MonthWeekDay if (1..=12).contains(&rule.month) && (1..=5).contains(&rule.week) && rule.day_of_week <= 6 => {
+            format!("M{}.{}.{}", rule.month, rule.week, rule.day_of_week)
+        }
+        DstRuleType::JulianNoLeap if (1..=365).contains(&rule.day) => format!("J{}", rule.day),
+        DstRuleType::DayOfYear if rule.day <= 365 => rule.day.to_string(),
+        _ => return None,
+    };
+    Some(format!("{day}/{}", offset_text(time)))
+}
+
+fn split(seconds: u64) -> (u64, u64, u64) {
+    (seconds / 3600, seconds % 3600 / 60, seconds % 60)
+}
+
+fn offset_text(seconds: i64) -> String {
+    let sign = if seconds < 0 { "-" } else { "" };
+    match split(seconds.unsigned_abs()) {
+        (hours, 0, 0) => format!("{sign}{hours}"),
+        (hours, minutes, 0) => format!("{sign}{hours}:{minutes:02}"),
+        (hours, minutes, rest) => format!("{sign}{hours}:{minutes:02}:{rest:02}"),
+    }
+}
+
+fn zone_name(posix_offset: i64) -> String {
+    let sign = if posix_offset > 0 { '-' } else { '+' };
+    match split(posix_offset.unsigned_abs()) {
+        (hours, 0, 0) => format!("<{sign}{hours:02}>"),
+        (hours, minutes, 0) => format!("<{sign}{hours:02}{minutes:02}>"),
+        (hours, minutes, rest) => format!("<{sign}{hours:02}{minutes:02}{rest:02}>"),
+    }
+}
+
+struct Cursor<'a> {
+    text: &'a [u8],
+    at: usize,
+}
+
+impl Cursor<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.text.get(self.at).copied()
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn starts_offset(&self) -> bool {
+        self.peek().is_some_and(|byte| byte.is_ascii_digit() || byte == b'+' || byte == b'-')
+    }
+
+    fn number(&mut self) -> Option<i64> {
+        let start = self.at;
+        let mut value: i64 = 0;
+        while let Some(digit @ b'0'..=b'9') = self.peek() {
+            value = value.checked_mul(10)?.checked_add(i64::from(digit - b'0'))?;
+            self.at += 1;
+        }
+        (self.at > start).then_some(value)
+    }
+
+    fn small(&mut self) -> Option<u32> {
+        u32::try_from(self.number()?).ok()
+    }
+
+    fn offset(&mut self) -> Option<i32> {
+        let negative = self.eat(b'-');
+        if !negative {
+            self.eat(b'+');
+        }
+        let mut seconds = self.number()?.checked_mul(3600)?;
+        if self.eat(b':') {
+            seconds = seconds.checked_add(self.number()?.checked_mul(60)?)?;
+            if self.eat(b':') {
+                seconds = seconds.checked_add(self.number()?)?;
+            }
+        }
+        i32::try_from(if negative { -seconds } else { seconds }).ok()
+    }
+
+    fn name(&mut self) -> Option<()> {
+        if self.eat(b'<') {
+            while self.peek()? != b'>' {
+                self.at += 1;
+            }
+            self.at += 1;
+            return Some(());
+        }
+        let start = self.at;
+        while self.peek().is_some_and(|byte| byte.is_ascii_alphabetic()) {
+            self.at += 1;
+        }
+        (self.at - start >= 3).then_some(())
+    }
+
+    fn rule(&mut self) -> Option<DstRule> {
+        let mut rule = DstRule::default();
+        match self.peek()? {
+            b'M' | b'm' => {
+                self.at += 1;
+                rule.set_type(DstRuleType::MonthWeekDay);
+                rule.month = self.small()?;
+                self.eat(b'.').then_some(())?;
+                rule.week = self.small()?;
+                self.eat(b'.').then_some(())?;
+                rule.day_of_week = self.small()?;
+            }
+            b'J' | b'j' => {
+                self.at += 1;
+                rule.set_type(DstRuleType::JulianNoLeap);
+                rule.day = self.small()?;
+            }
+            b'0'..=b'9' => {
+                rule.set_type(DstRuleType::DayOfYear);
+                rule.day = self.small()?;
+            }
+            _ => return None,
+        }
+        rule.time_seconds = if self.eat(b'/') { self.offset()? } else { DEFAULT_RULE_TIME };
+        Some(rule)
+    }
+}
+
+fn parse_zone(text: &str) -> Option<ParsedTimezone> {
+    if text.is_empty() || text.len() > MAX_ZONE {
+        return None;
+    }
+    let mut cursor = Cursor { text: text.as_bytes(), at: 0 };
+    cursor.name()?;
+    if !cursor.starts_offset() {
+        return None;
+    }
+    let mut zone = ParsedTimezone { std_offset_seconds: cursor.offset()?, ..Default::default() };
+    match cursor.peek() {
+        None => return Some(zone),
+        Some(b',') => return None,
+        Some(byte) if !byte.is_ascii_alphabetic() && byte != b'<' => return Some(zone),
+        Some(_) => {}
+    }
+    cursor.name()?;
+    zone.dst_offset_seconds = if cursor.starts_offset() { cursor.offset()? } else { zone.std_offset_seconds.checked_sub(3600)? };
+    if !cursor.eat(b',') {
+        return Some(zone);
+    }
+    zone.dst_start = Some(cursor.rule()?);
+    if !cursor.eat(b',') {
+        return None;
+    }
+    zone.dst_end = Some(cursor.rule()?);
+    Some(zone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(kind: DstRuleType, month: u32, week: u32, day_of_week: u32, day: u32, time_seconds: i32) -> Option<DstRule> {
+        Some(DstRule { time_seconds, day, r#type: kind as i32, month, week, day_of_week })
+    }
+
+    #[test]
+    fn parses_strings_as_aioesphomeapi_does() {
+        assert_eq!(
+            parse_zone("CET-1CEST,M3.5.0,M10.5.0/3"),
+            Some(ParsedTimezone {
+                std_offset_seconds: -3600,
+                dst_offset_seconds: -7200,
+                dst_start: rule(DstRuleType::MonthWeekDay, 3, 5, 0, 0, 7200),
+                dst_end: rule(DstRuleType::MonthWeekDay, 10, 5, 0, 0, 10800),
+            })
+        );
+        assert_eq!(
+            parse_zone("EST5EDT,J60/-1,300/26"),
+            Some(ParsedTimezone {
+                std_offset_seconds: 18000,
+                dst_offset_seconds: 14400,
+                dst_start: rule(DstRuleType::JulianNoLeap, 0, 0, 0, 60, -3600),
+                dst_end: rule(DstRuleType::DayOfYear, 0, 0, 0, 300, 93600),
+            })
+        );
+        assert_eq!(parse_zone("IST-5:30"), Some(ParsedTimezone { std_offset_seconds: -19800, ..Default::default() }));
+        assert_eq!(parse_zone("CET-1CEST"), Some(ParsedTimezone { std_offset_seconds: -3600, dst_offset_seconds: -7200, ..Default::default() }));
+        assert_eq!(parse_zone("<+0545>-5:45 trailing"), Some(ParsedTimezone { std_offset_seconds: -20700, ..Default::default() }));
+    }
+
+    #[test]
+    fn rejects_what_is_not_a_posix_zone() {
+        for text in ["", "Europe/Prague", ":/etc/passwd", "CET", "CE-1", "CET-1,M3.5.0,M10.5.0", "CET-1CEST,M3.5.0", "CET-1CEST,X3,M10.5.0", "<+01-1", "CET-99999999999999999999"] {
+            assert_eq!(canonical(text), None, "{text}");
+        }
+        assert_eq!(canonical(&format!("CET-1CEST,M3.5.0,M10.5.0/3{}", " ".repeat(40))), None);
+    }
+
+    #[test]
+    fn rejects_values_out_of_range() {
+        for text in ["CET-25", "CET-1CEST,M13.5.0,M10.5.0", "CET-1CEST,M3.6.0,M10.5.0", "CET-1CEST,M3.5.7,M10.5.0", "CET-1CEST,J0,J365", "CET-1CEST,366,1", "CET-1CEST,M3.5.0/168,M10.5.0"] {
+            assert_eq!(canonical(text), None, "{text}");
+        }
+        let unknown_rule = ParsedTimezone { dst_start: Some(DstRule { r#type: 7, ..Default::default() }), ..Default::default() };
+        assert_eq!(posix_zone(&unknown_rule), None);
+        let missing_end = ParsedTimezone { dst_start: rule(DstRuleType::MonthWeekDay, 3, 5, 0, 0, 7200), ..Default::default() };
+        assert_eq!(posix_zone(&missing_end), None);
+    }
+
+    #[test]
+    fn writes_zones_with_numeric_names() {
+        assert_eq!(canonical("CET-1CEST,M3.5.0,M10.5.0/3").as_deref(), Some("<+01>-1<+02>-2,M3.5.0/2,M10.5.0/3"));
+        assert_eq!(canonical("EST5EDT,M3.2.0,M11.1.0").as_deref(), Some("<-05>5<-04>4,M3.2.0/2,M11.1.0/2"));
+        assert_eq!(canonical("IST-1GMT0,M10.5.0,M3.5.0/1").as_deref(), Some("<+01>-1<+00>0,M10.5.0/2,M3.5.0/1"));
+        assert_eq!(canonical("<+0545>-5:45").as_deref(), Some("<+0545>-5:45"));
+        assert_eq!(canonical("LMT-0:19:32").as_deref(), Some("<+001932>-0:19:32"));
+        assert_eq!(canonical("UTC0").as_deref(), Some("<+00>0"));
+        assert_eq!(canonical("EST5EDT,J60/-1,300/26").as_deref(), Some("<-05>5<-04>4,J60/-1,300/26"));
+        assert_eq!(canonical("<-02>2<-01>,M3.5.0/-1,M10.5.0/0").as_deref(), Some("<-02>2<-01>1,M3.5.0/-1,M10.5.0/0"));
+        assert_eq!(canonical("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0").as_deref(), Some("<+1030>-10:30<+11>-11,M10.1.0/2,M4.1.0/2"));
+        for text in ["CET-1CEST,M3.5.0,M10.5.0/3", "IST-5:30", "EST5EDT,J60/-1:30,300/26"] {
+            let once = canonical(text).unwrap();
+            assert_eq!(canonical(&once).as_deref(), Some(once.as_str()));
+        }
+    }
+
+    #[test]
+    fn takes_the_boot_epoch_from_the_middle_of_the_reported_second_and_half_the_round_trip() {
+        let boottime = Duration::from_secs(100);
+        assert_eq!(boot_epoch(1_800_000_000, Duration::ZERO, boottime), Ok(Duration::from_millis(1_799_999_900_500)));
+        assert_eq!(boot_epoch(1_800_000_000, Duration::from_millis(400), boottime), Ok(Duration::from_millis(1_799_999_900_700)));
+        assert_eq!(boot_epoch(1_800_000_000, MAX_ROUND_TRIP, boottime), Ok(Duration::from_millis(1_799_999_901_500)));
+    }
+
+    #[test]
+    fn ignores_late_answers_and_times_before_2026() {
+        let boottime = Duration::from_secs(100);
+        assert!(boot_epoch(1_800_000_000, MAX_ROUND_TRIP + Duration::from_millis(1), boottime).is_err());
+        assert!(boot_epoch(1_700_000_000, Duration::ZERO, boottime).is_err());
+        assert!(boot_epoch(1_767_225_600, Duration::ZERO, Duration::from_secs(1_767_225_601)).is_err());
+    }
+}
