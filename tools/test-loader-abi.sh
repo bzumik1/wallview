@@ -73,5 +73,8 @@ case " $CMDLINE " in
 *" dw_wdt.start_at_boot=1 "*) ;;
 *) fail "command line does not start the watchdog at boot (dw_wdt.start_at_boot=1)" ;;
 esac
+case "$CMDLINE" in
+*"wallview.deadman=1"* | *"wallview.test=1"*) fail "command line contains wallview.deadman=1 or wallview.test=1, which only kexec tests may pass" ;;
+esac
 
 echo "loader $LOADER_COMMIT accepts $(basename "$IMAGE"): $(cat "$work/loader.log")"
