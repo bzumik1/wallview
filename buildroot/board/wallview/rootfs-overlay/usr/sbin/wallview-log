@@ -698,11 +698,8 @@ decide_flush() {
 		return 0
 	fi
 	if [ -s "$STATE/copy-list" ] && { [ "$INCIDENT_FAIL_AT" -eq 0 ] || [ $((NOW - INCIDENT_FAIL_AT)) -ge "$INCIDENT_RETRY" ]; }; then
-		if start_flush ""; then
-			INCIDENT_FAIL_AT=0
-		else
-			INCIDENT_FAIL_AT=$NOW
-		fi
+		INCIDENT_FAIL_AT=$NOW
+		start_flush ""
 		return 0
 	fi
 	if [ "$WANT" = immediate ]; then
@@ -1461,6 +1458,11 @@ console_requester() {
 			health=${line#wallview-health: rebooting: }
 			continue
 			;;
+		"wallview-reboot: by="*) REBOOT_LINE_SEEN=yes ;;
+		"wallview-reboot: "*)
+			REBOOT_LINE_SEEN=yes
+			REBOOT_REASON=$(clean_text "${line#wallview-reboot: }" 120)
+			;;
 		esac
 		if [ -n "$health" ] && [ "$line" = "wallview-reboot: $health" ]; then
 			LINE_BY=wallview-health
@@ -1494,12 +1496,12 @@ choose_requester() {
 		REQUESTER=$CONSOLE_BY
 		REQUEST_REASON=$CONSOLE_REASON
 	fi
-	if [ "$CONSOLE_USED" = no ] && { [ -z "$REQUESTER" ] || [ "$REQUESTER" = rcK ] || [ "$REQUESTER" = wallview-boot ]; } &&
-		is_number "$HEALTH_NOW" && [ "$HEALTH_NOW" -gt 0 ] && [ "$HEALTH_NOW" != "$HEALTH_PREV" ]; then
+	if is_number "$HEALTH_NOW" && [ "$HEALTH_NOW" -gt 0 ] && [ "$HEALTH_NOW" != "$HEALTH_PREV" ] &&
+		{ [ -z "$REQUESTER" ] || [ "$REQUESTER" = rcK ] || [ "$REQUESTER" = wallview-boot ]; } &&
+		{ [ "$REBOOT_LINE_SEEN" = yes ] || [ -n "$MARKER_BY" ] || [ "$CONSOLE_USED" = no ]; }; then
 		REQUESTER=wallview-health
-		[ -n "$REQUEST_REASON" ] || REQUEST_REASON="supervisor counter $HEALTH_NOW"
+		REQUEST_REASON=${REBOOT_REASON:-supervisor counter $HEALTH_NOW}
 	fi
-	[ "$REQUESTER" = wallview-boot ] && is_number "$HEALTH_NOW" && [ "$HEALTH_NOW" -gt 0 ] && [ "$HEALTH_NOW" != "$HEALTH_PREV" ] && REQUESTER=wallview-health
 	return 0
 }
 
@@ -1711,6 +1713,8 @@ boot_record() {
 	fi
 	CONSOLE_BY=
 	CONSOLE_REASON=
+	REBOOT_LINE_SEEN=no
+	REBOOT_REASON=
 	[ "$CONSOLE_USED" = yes ] && [ "$CONSOLE_ID" = "$PREV_ID" ] && console_requester "$console"
 	choose_requester
 	alive=

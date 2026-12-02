@@ -843,6 +843,25 @@ record
 expect_reason "watchdog reset"
 teardown
 
+record_setup record-supervisor-deadman
+previous_boot 1 0
+health_now 1
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1300.0] wallview-health: supervisor stalled for 600 s" "[ 1300.1] wallview-reboot: health supervisor stalled" "[ 1300.5] wallview-shutdown: by=rcK reason=shutdown" "[ 1302.0] reboot: Restarting system"
+record
+expect_reason "restart by supervisor"
+grep -q 'health supervisor stalled' "$ROOT/run/wallview/last-boot" || fail "deadman reason missing: $(last_boot detail)"
+teardown
+
+record_setup record-install-reboot-not-supervisor
+previous_boot 1 1
+health_now 1
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[ 1300.1] wallview-reboot: install-panel" "[ 1302.0] reboot: Restarting system"
+record
+expect_reason "manual restart"
+teardown
+
 record_setup record-refused-attempt-then-forged-line
 previous_boot
 console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[  700.0] wallview-reboot: page allocation failure: order:2" "[  901.0] something ordinary"
