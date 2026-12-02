@@ -24,6 +24,8 @@ The integration also serves the WallView dashboard, designed in [ha-dashboard.md
 - `?panel=<device id>` tells the page which panel it runs on;
 - the cards (`custom:wallview-tile`, `custom:wallview-group`, `custom:wallview-home`), the view `custom:wallview-view` and the strategy are available in every dashboard and in the editor.
 
+Showing it on a panel: the integration's options (Settings → Devices & services → WallView → panel → Configure) have "Show the WallView dashboard". Turning it on writes `<scheme>://<host:port>/wallview?panel=<device id>` to the panel's Dashboard URL, keeping the scheme, host and port of the URL the panel uses now, and stores the previous URL in the entry's options; turning it off writes the stored URL back. The panel's device ID is that of its ESPHome device. The Dashboard URL entity is the ESPHome text entity whose unique ID contains `dashboard_url`, or the panel's only text entity. The form shows an error and changes nothing when the panel is not in ESPHome, is offline, or its current URL is not http or https. Turning it off restores the stored URL only while the panel still shows the kiosk page; a Dashboard URL changed by hand in the meantime is kept.
+
 The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `frontend/` with `npm ci && npm run build`; the font subset with `tools/fonts/subset-inter.sh` (fonttools 4.62.1). CI rebuilds both and fails if the committed files differ.
 
 ## Entities

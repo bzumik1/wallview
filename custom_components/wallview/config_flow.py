@@ -2,11 +2,20 @@
 
 from typing import Any
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+import probatio
+
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .const import DOMAIN
+from .const import CONF_SHOW_DASHBOARD, DOMAIN
+from .dashboard import DashboardUrlError, async_apply_dashboard_option
 
 
 class WallViewConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -50,3 +59,37 @@ class WallViewConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Explain that panels are only added through discovery."""
         return self.async_abort(reason="discovery_only")
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the options flow of a panel."""
+        return WallViewOptionsFlow()
+
+
+class WallViewOptionsFlow(OptionsFlow):
+    """Show the WallView dashboard on a panel, or restore its previous page."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask whether the panel shows the WallView dashboard."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                options = await async_apply_dashboard_option(
+                    self.hass, self.config_entry, user_input[CONF_SHOW_DASHBOARD]
+                )
+            except DashboardUrlError as err:
+                errors["base"] = err.reason
+            else:
+                return self.async_create_entry(data=options)
+        schema = probatio.Schema(
+            {
+                probatio.Required(
+                    CONF_SHOW_DASHBOARD,
+                    default=self.config_entry.options.get(CONF_SHOW_DASHBOARD, False),
+                ): bool
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

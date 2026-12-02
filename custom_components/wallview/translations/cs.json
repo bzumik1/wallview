@@ -18,6 +18,15 @@
     },
     "esphome_missing": {
       "message": "Nejdřív přidej {name} v ESPHome."
+    },
+    "no_dashboard_url": {
+      "message": "Entita Dashboard URL panelu nebyla nalezena."
+    },
+    "dashboard_url_unavailable": {
+      "message": "Dashboard URL panelu není dostupná."
+    },
+    "dashboard_url_invalid": {
+      "message": "Dashboard URL panelu není adresa http ani https."
     }
   },
   "issues": {
@@ -36,6 +45,22 @@
     "kernel_crash": {
       "title": "{name} měl pád jádra",
       "description": "Jádro panelu {name} spadlo a panel se restartoval. **Last restart detail** ukazuje první řádek pádu a stažení diagnostiky u položky WallView panelu obsahuje záznam o pádu. Pokud se to stane znovu, nahlas to i s diagnostikou. Tento problém zmizí 7 dní po posledním pádu jádra."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Dashboard WallView",
+        "description": "Zobrazovat na tomto panelu dashboard WallView. Dashboard URL panelu se změní na kioskovou stránku WallView na stejné adrese; po vypnutí se vrátí původní hodnota.",
+        "data": {
+          "show_dashboard": "Zobrazovat dashboard WallView"
+        }
+      }
+    },
+    "error": {
+      "no_dashboard_url": "Entita Dashboard URL panelu nebyla nalezena. Nejdřív přidej panel v ESPHome.",
+      "dashboard_url_unavailable": "Panel není připojený, Dashboard URL teď nejde změnit.",
+      "dashboard_url_invalid": "Současná Dashboard URL panelu není adresa http ani https."
     }
   }
 }

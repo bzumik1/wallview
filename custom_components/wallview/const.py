@@ -4,6 +4,7 @@ from typing import Final
 
 DOMAIN: Final = "wallview"
 ESPHOME_DOMAIN: Final = "esphome"
+TEXT_DOMAIN: Final = "text"
 
 EVENT_SIGN_IN_REQUESTED: Final = "esphome.wallview_sign_in_requested"
 EVENT_PANEL_INCIDENT: Final = "esphome.wallview_incident"
@@ -44,3 +45,7 @@ PAIR_URL: Final = "/api/wallview/pair"
 
 ISSUE_ESPHOME_MISSING: Final = "esphome_missing"
 ISSUE_FAULT_RESTARTS: Final = "fault_restarts"
+
+CONF_SHOW_DASHBOARD: Final = "show_dashboard"
+CONF_PREVIOUS_URL: Final = "previous_url"
+KIOSK_PATH: Final = "/wallview"
