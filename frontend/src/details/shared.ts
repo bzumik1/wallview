@@ -125,6 +125,13 @@ export class Expect {
     return this.items.has(key);
   }
 
+  drop(...keys: string[]): void {
+    for (const key of keys) {
+      window.clearTimeout(this.items.get(key)?.timer);
+      this.items.delete(key);
+    }
+  }
+
   get failed(): boolean {
     return Date.now() < this.failedUntil;
   }

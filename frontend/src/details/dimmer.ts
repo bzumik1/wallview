@@ -147,6 +147,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const before = s.last_updated;
     const call: Call = {};
     this.tapped = undefined;
+    this.expect.drop("colour", "kelvin", "white");
     this.turningOn(s);
     if (!exact) this.expect.set(key, (h) => !!h.states[id] && ((!!call.ctx && h.states[id].context?.id === call.ctx) || (h.states[id].last_updated !== before && matches(h.states[id]))));
     this.turnOn(data, call, () => this.expect.fail(key));
@@ -183,6 +184,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const kept = !!previous?.confirmed && previous.field === field && vivid(previous.saturation) === vivid(saturation) && !this.expect.has("colour") && read(s).colourMode;
     const tap: Tap = { field, saturation, before: s.last_updated, confirmed: kept, ref: kept ? previous?.ref : undefined };
     this.tapped = tap;
+    this.expect.drop("kelvin", "white");
     this.turningOn(s);
     if (!kept) this.expect.set("colour", (h) => this.colourConfirmed(h.states[id], tap), CONFIRM_MS, () => this.colourUnchanged(tap));
     this.colourThrottle.run(() => this.sendColour());
