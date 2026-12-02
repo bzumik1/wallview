@@ -84,12 +84,14 @@ pub struct Connection {
     reader: TcpStream,
     writer: Arc<Mutex<TcpStream>>,
     transport: Transport,
+    keyed: bool,
 }
 
 #[derive(Clone)]
 pub struct Sender {
     writer: Arc<Mutex<TcpStream>>,
     transport: Transport,
+    keyed: bool,
 }
 
 impl Connection {
@@ -101,6 +103,7 @@ impl Connection {
                 writer: Arc::new(Mutex::new(stream.try_clone()?)),
                 reader: stream,
                 transport: None,
+                keyed: false,
             });
         }
         let psk = key.unwrap_or([0u8; 32]);
@@ -141,6 +144,7 @@ impl Connection {
             writer: Arc::new(Mutex::new(stream.try_clone()?)),
             reader: stream,
             transport: Some(Arc::new(Mutex::new(transport))),
+            keyed: key.is_some(),
         })
     }
 
@@ -148,6 +152,7 @@ impl Connection {
         Sender {
             writer: self.writer.clone(),
             transport: self.transport.clone(),
+            keyed: self.keyed,
         }
     }
 
@@ -172,8 +177,8 @@ impl Connection {
 }
 
 impl Sender {
-    pub fn encrypted(&self) -> bool {
-        self.transport.is_some()
+    pub fn keyed(&self) -> bool {
+        self.keyed && self.transport.is_some()
     }
 
     pub fn close(&self) {

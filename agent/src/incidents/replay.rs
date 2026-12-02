@@ -7,6 +7,7 @@ use crate::clock;
 use crate::redact;
 
 pub const WINDOW: i64 = 86_400;
+const AHEAD: i64 = 300;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Delivered {
@@ -79,7 +80,7 @@ fn recent(entry: &Entry, now: &Now) -> bool {
         return true;
     };
     if let (Some(utc), true) = (utc, now.known) {
-        return now.real - utc <= WINDOW;
+        return (-AHEAD..=WINDOW).contains(&(now.real - utc));
     }
     *boot == now.boot && up.is_some_and(|up| now.up - up <= WINDOW as f64)
 }
@@ -111,7 +112,7 @@ fn incident(entry: &Entry) -> Incident {
 fn replayable(entry: &Entry) -> bool {
     let severity = entry.fields.get("severity").map(|label| Severity::parse(label));
     let sent_as = entry.fields.get(&format!("{}id", spool::SENT_PREFIX));
-    severity != Some(Severity::Info) && sent_as.is_none_or(|id| *id == entry.id)
+    severity != Some(Severity::Info) && sent_as.is_some_and(|id| *id == entry.id)
 }
 
 pub fn events(history: Option<&str>, delivered: Vec<Entry>, now: &Now) -> Vec<Vec<(&'static str, String)>> {
@@ -119,9 +120,10 @@ pub fn events(history: Option<&str>, delivered: Vec<Entry>, now: &Now) -> Vec<Ve
     let mut events = Vec::new();
     let entries = history.unwrap_or_default().lines().filter_map(parse_history_line).chain(delivered);
     for entry in entries {
-        if !seen.insert(entry.id.clone()) || !replayable(&entry) || !recent(&entry, now) {
+        if seen.contains(&entry.id) || !replayable(&entry) || !recent(&entry, now) {
             continue;
         }
+        seen.insert(entry.id.clone());
         let incident = incident(&entry);
         let detail = redact::outgoing(&incident.detail, spool::DETAIL_LIMIT);
         let mut data = event_data(&incident, &detail, now);
@@ -143,6 +145,10 @@ mod tests {
 
     fn now(known: bool) -> Now {
         Now { boot: "1a2b3c4d".into(), real: NOW, up: 5000.0, known }
+    }
+
+    fn sent(id: &str) -> String {
+        format!("sent_id={id} ")
     }
 
     fn history_line(id: &str, extra: &str, detail: &str, delivered: &str) -> String {
@@ -174,10 +180,12 @@ mod tests {
     #[test]
     fn replays_the_last_24_hours_by_utc_else_by_boot_and_uptime() {
         let lines = [
-            history_line("1a2b3c4d-1-1", "", "old by utc", "0a0b0c0d delivered_up=50 delivered_utc=2026-11-30T23:00:00Z"),
-            history_line("1a2b3c4d-2-1", "", "recent by utc", "0a0b0c0d delivered_up=50 delivered_utc=2026-12-01T01:00:00Z"),
-            history_line("1a2b3c4d-3-1", "", "this boot by uptime", "1a2b3c4d delivered_up=4000 delivered_utc=-"),
-            history_line("1a2b3c4d-4-1", "", "earlier boot without time", "0a0b0c0d delivered_up=4000 delivered_utc=-"),
+            history_line("1a2b3c4d-1-1", &sent("1a2b3c4d-1-1"), "old by utc", "0a0b0c0d delivered_up=50 delivered_utc=2026-11-30T23:00:00Z"),
+            history_line("1a2b3c4d-2-1", &sent("1a2b3c4d-2-1"), "recent by utc", "0a0b0c0d delivered_up=50 delivered_utc=2026-12-01T01:00:00Z"),
+            history_line("1a2b3c4d-3-1", &sent("1a2b3c4d-3-1"), "this boot by uptime", "1a2b3c4d delivered_up=4000 delivered_utc=-"),
+            history_line("1a2b3c4d-4-1", &sent("1a2b3c4d-4-1"), "earlier boot without time", "0a0b0c0d delivered_up=4000 delivered_utc=-"),
+            history_line("1a2b3c4d-5-1", &sent("1a2b3c4d-5-1"), "clock ahead", "0a0b0c0d delivered_up=50 delivered_utc=2026-12-02T01:00:00Z"),
+            history_line("1a2b3c4d-6-1", "", "written before the notes", "1a2b3c4d delivered_up=4000 delivered_utc=-"),
         ]
         .join("\n");
         let ids = |events: Vec<Vec<(&'static str, String)>>| events.iter().map(|event| data(event)["incident_id"].clone()).collect::<Vec<_>>();
@@ -204,7 +212,8 @@ mod tests {
         .join("\n");
         let delivered = vec![
             parse_file("1a2b3c4d-300-9", "kind=browser_recovery\nseverity=warning\ndetail=duplicate\n").unwrap(),
-            parse_file("1a2b3c4d-400-9", "kind=out_of_memory\nseverity=warning\nboot=1a2b3c4d\nseq=9\nup=400.00\nutc=-\ndetail=killed cog 192.0.2.77\n").unwrap(),
+            parse_file("1a2b3c4d-400-9", "kind=out_of_memory\nseverity=warning\nboot=1a2b3c4d\nseq=9\nup=400.00\nutc=-\nsent_id=1a2b3c4d-400-9\ndetail=killed cog 192.0.2.77\n").unwrap(),
+            parse_file("1a2b3c4d-500-9", "kind=out_of_memory\nseverity=warning\nboot=1a2b3c4d\nseq=9\nup=500.00\nutc=-\ndetail=moved without notes\n").unwrap(),
         ];
         let events = events(Some(&lines), delivered, &now(true));
         let events: Vec<HashMap<&'static str, String>> = events.iter().map(|event| data(event)).collect();
@@ -228,8 +237,20 @@ mod tests {
 
     #[test]
     fn a_missing_history_still_replays_the_delivered_files() {
-        let delivered = vec![parse_file("1a2b3c4d-400-9", "kind=network_recovery\nseverity=warning\nboot=1a2b3c4d\nup=400.00\nutc=-\ndetail=x\n").unwrap()];
+        let delivered = vec![parse_file("1a2b3c4d-400-9", "kind=network_recovery\nseverity=warning\nboot=1a2b3c4d\nup=400.00\nutc=-\nsent_id=1a2b3c4d-400-9\ndetail=x\n").unwrap()];
         assert_eq!(events(None, delivered, &now(false)).len(), 1);
         assert!(parse_file("../x", "kind=x").is_none());
+    }
+
+    #[test]
+    fn a_stale_line_does_not_hide_a_recent_one_with_the_same_id() {
+        let lines = [
+            history_line("1a2b3c4d-7-1", &sent("1a2b3c4d-7-1"), "first delivery", "0d0d0d0d delivered_up=10 delivered_utc=-"),
+            history_line("1a2b3c4d-7-1", &sent("1a2b3c4d-7-1"), "delivered again", "1a2b3c4d delivered_up=4900 delivered_utc=-"),
+        ]
+        .join("\n");
+        let events = events(Some(&lines), Vec::new(), &now(false));
+        assert_eq!(events.len(), 1);
+        assert_eq!(data(&events[0])["detail"], "delivered again");
     }
 }

@@ -34,6 +34,7 @@ const DATA_SECTIONS: [&[&str]; 9] = [
     &["storage", "data_log"],
 ];
 const MISC_SECTIONS: [&[&str]; 1] = [&["misc"]];
+const LINK_SECTIONS: [&[&str]; 1] = [&["network", "wifi", "signal_dbm"]];
 const TRIM_ORDER: [&[&str]; 7] = [&["log"], &["network", "log"], &["supervisor", "log"], &["crash_records"], &["incidents", "delivered"], &["boots"], &["incidents", "waiting"]];
 const DROP_ORDER: [&str; 12] = ["log", "network", "supervisor", "crash_records", "time", "misc", "storage", "boots", "incidents", "restart", "system", "versions"];
 
@@ -105,6 +106,8 @@ struct Shared {
     thermal: Mutex<Thermal>,
     data_busy: Arc<AtomicBool>,
     misc_busy: Arc<AtomicBool>,
+    link_busy: Arc<AtomicBool>,
+    data_reader: fn(&Path, &SectionSender),
     root: PathBuf,
     incidents: Incidents,
     logs: LiveLogs,
@@ -151,7 +154,15 @@ pub fn redact_strings(value: &mut Value) {
     match value {
         Value::String(text) => *text = redact::outgoing(text, STRING_LIMIT),
         Value::Array(items) => items.iter_mut().for_each(redact_strings),
-        Value::Object(map) => map.values_mut().for_each(redact_strings),
+        Value::Object(map) => {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(key, mut item)| {
+                    redact_strings(&mut item);
+                    (redact::outgoing(&key, STRING_LIMIT), item)
+                })
+                .collect();
+        }
         _ => {}
     }
 }
@@ -242,6 +253,10 @@ fn misc_group(root: &Path, sender: &SectionSender) {
     let _ = sender.send((MISC_SECTIONS[0], sources::misc(root)));
 }
 
+fn link_group(root: &Path, sender: &SectionSender) {
+    let _ = sender.send((LINK_SECTIONS[0], sources::wifi_signal(root)));
+}
+
 fn collect(report: &mut Value, receiver: Option<Receiver<Section>>, expected: &[&'static [&'static str]], deadline: Instant, unavailable: &mut Map<String, Value>) {
     let mut missing: Vec<&'static [&'static str]> = expected.to_vec();
     let reason = if receiver.is_some() { "no answer in time" } else { "an earlier read has not returned" };
@@ -262,10 +277,10 @@ fn collect(report: &mut Value, receiver: Option<Receiver<Section>>, expected: &[
 
 impl Diagnostics {
     pub fn new(incidents: Incidents, logs: LiveLogs) -> Self {
-        Diagnostics::with_root(PathBuf::from("/"), incidents, logs, true, CACHE_FOR, COLLECT_LIMIT)
+        Diagnostics::with_root(PathBuf::from("/"), incidents, logs, true, CACHE_FOR, COLLECT_LIMIT, data_group)
     }
 
-    fn with_root(root: PathBuf, incidents: Incidents, logs: LiveLogs, need_dictionary: bool, cache_for: Duration, collect_limit: Duration) -> Self {
+    fn with_root(root: PathBuf, incidents: Incidents, logs: LiveLogs, need_dictionary: bool, cache_for: Duration, collect_limit: Duration, data_reader: fn(&Path, &SectionSender)) -> Self {
         Diagnostics {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
@@ -273,6 +288,8 @@ impl Diagnostics {
                 thermal: Mutex::new(Thermal::default()),
                 data_busy: Arc::new(AtomicBool::new(false)),
                 misc_busy: Arc::new(AtomicBool::new(false)),
+                link_busy: Arc::new(AtomicBool::new(false)),
+                data_reader,
                 root,
                 incidents,
                 logs,
@@ -351,12 +368,14 @@ impl Diagnostics {
         let shared = &self.shared;
         let root = &shared.root;
         let collect_deadline = (Instant::now() + shared.collect_limit).min(deadline);
-        let data = spawn_group(&shared.data_busy, root, data_group);
+        let data = spawn_group(&shared.data_busy, root, shared.data_reader);
         let misc = spawn_group(&shared.misc_busy, root, misc_group);
+        let link = spawn_group(&shared.link_busy, root, link_group);
         let mut report = self.fast_sections();
         let mut unavailable = Map::new();
         collect(&mut report, data, &DATA_SECTIONS, collect_deadline, &mut unavailable);
         collect(&mut report, misc, &MISC_SECTIONS, collect_deadline, &mut unavailable);
+        collect(&mut report, link, &LINK_SECTIONS, collect_deadline, &mut unavailable);
         report["unavailable"] = Value::Object(unavailable);
         redact_strings(&mut report);
         let truncated = trim(&mut report, TARGET);

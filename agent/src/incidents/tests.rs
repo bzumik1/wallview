@@ -26,7 +26,7 @@ impl Fixture {
         fs::write(paths.wlan.join("ifindex"), "3\n").unwrap();
         fs::write(paths.wlan.join("carrier_changes"), "1\n").unwrap();
         let monitor = Monitor::new(&paths);
-        let incidents = Incidents::with_paths(paths);
+        let incidents = Incidents::with_paths(paths, false);
         incidents.lock().current_boot = "1a2b3c4d".into();
         Fixture { directory, incidents, monitor }
     }
@@ -402,7 +402,7 @@ fn the_restart_sensors_follow_the_boot_record_and_the_counters() {
         power_cuts: fixture.paths().power_cuts.clone(),
         history: fixture.paths().history.clone(),
         wlan: fixture.paths().wlan.clone(),
-    });
+    }, false);
     let sensors = reloaded.lock().sensors.clone();
     assert_eq!(sensors.incident_detail.as_deref(), Some("watchdog reset"));
     assert_eq!(sensors.incident_time.as_deref(), Some("2026-12-02T00:34:56+00:00"));
@@ -502,16 +502,37 @@ fn a_replay_ends_the_grace_and_resends_the_history_once_per_connection_and_ten_m
     let start = Instant::now();
     let mut session = fixture.subscribed(PEER, start);
     assert!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(5)).messages).is_empty());
-    assert!(fixture.incidents.replay(&mut session, start + Duration::from_secs(6)));
+    assert!(fixture.incidents.replay(&mut session, start + Duration::from_secs(6)).is_some());
     let step = fixture.active_poll(&mut session, start + Duration::from_secs(6));
     assert_eq!(bus_events(&step.messages)[0]["repeat"], "false");
     assert!(step.messages.contains(&Message::Event("network_recovery".into())));
-    assert!(!fixture.incidents.replay(&mut session, start + Duration::from_secs(7)));
+    assert!(fixture.incidents.replay(&mut session, start + Duration::from_secs(7)).is_none());
     let mut other = fixture.subscribed(OTHER_PEER, start + Duration::from_secs(8));
-    assert!(!fixture.incidents.replay(&mut other, start + Duration::from_secs(9)));
+    assert!(fixture.incidents.replay(&mut other, start + Duration::from_secs(9)).is_none());
     assert_eq!(other.grace_until, Some(start + Duration::from_secs(9)));
-    assert!(fixture.incidents.replay(&mut other, start + Duration::from_secs(607)));
-    assert!(!fixture.incidents.replay(&mut session, start + Duration::from_secs(700)));
+    let claimed = fixture.incidents.replay(&mut other, start + Duration::from_secs(607)).unwrap();
+    assert!(fixture.incidents.replay(&mut session, start + Duration::from_secs(700)).is_none());
+    fixture.incidents.release_replay(claimed);
+    let mut third = fixture.subscribed(PEER, start + Duration::from_secs(701));
+    assert!(fixture.incidents.replay(&mut third, start + Duration::from_secs(702)).is_some());
+}
+
+#[test]
+fn a_clean_stop_of_home_assistant_lifts_the_ten_minutes() {
+    let fixture = Fixture::new("replay-clean-stop");
+    let start = Instant::now();
+    let mut session = fixture.subscribed(PEER, start);
+    assert!(fixture.incidents.replay(&mut session, start).is_some());
+    let mut tool = fixture.incidents.session(OTHER_PEER.parse().unwrap(), start);
+    fixture.incidents.subscribe(&mut tool, true, false, start);
+    fixture.incidents.disconnect_requested(&mut tool);
+    fixture.incidents.end(tool, false, start + Duration::from_secs(1));
+    let mut early = fixture.subscribed(OTHER_PEER, start + Duration::from_secs(2));
+    assert!(fixture.incidents.replay(&mut early, start + Duration::from_secs(2)).is_none());
+    fixture.incidents.disconnect_requested(&mut session);
+    fixture.incidents.end(session, false, start + Duration::from_secs(60));
+    let mut restarted = fixture.subscribed(PEER, start + Duration::from_secs(120));
+    assert!(fixture.incidents.replay(&mut restarted, start + Duration::from_secs(120)).is_some());
 }
 
 #[test]
@@ -536,12 +557,12 @@ fn the_replay_sends_only_bus_events_and_leaves_the_sensors_alone() {
     fixture.active_poll(&mut session, start + Duration::from_secs(120));
     fixture.incidents.ping_response(&mut session);
     let history = format!(
-        "kind=power_loss severity=critical boot=0a0b0c0d seq=8 up=50.00 utc=- detail=power cut  delivered_boot=1a2b3c4d delivered_up={:.0} delivered_utc=- id=0a0b0c0d-5000-7\n",
+        "kind=power_loss severity=critical boot=0a0b0c0d seq=8 up=50.00 utc=- sent_id=0a0b0c0d-5000-7 detail=power cut  delivered_boot=1a2b3c4d delivered_up={:.0} delivered_utc=- id=0a0b0c0d-5000-7\n",
         clock::uptime()
     );
     fs::write(&fixture.paths().history, history).unwrap();
     let sensors = fixture.incidents.sensors();
-    let messages = fixture.incidents.replay_messages();
+    let messages = fixture.incidents.replay_messages().unwrap();
     assert!(messages.iter().all(|message| matches!(message, Message::BusEvent(_))));
     let events = bus_events(&messages);
     assert_eq!(events.iter().map(|event| event["incident_id"].as_str()).collect::<Vec<_>>(), vec!["0a0b0c0d-5000-7", "1a2b3c4d-100-1"]);
@@ -549,5 +570,5 @@ fn the_replay_sends_only_bus_events_and_leaves_the_sensors_alone() {
     assert_eq!(events[1]["detail"], "restart at <ipv4>");
     assert_eq!(fixture.incidents.sensors(), sensors);
     fs::remove_file(&fixture.paths().history).unwrap();
-    assert_eq!(bus_events(&fixture.incidents.replay_messages()).len(), 1);
+    assert_eq!(bus_events(&fixture.incidents.replay_messages().unwrap()).len(), 1);
 }

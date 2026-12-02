@@ -24,6 +24,7 @@ pub const QUEUE_BYTES: usize = 32_768;
 pub const MAX_SUBSCRIBERS: usize = 2;
 const BURST: f64 = RATE;
 const FRAME_COST: usize = 32;
+const MINIMUM_REDACTION: usize = 8 * 1024;
 const LINE_LIMIT: usize = 1024;
 const READ_LIMIT: u64 = 4 << 20;
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(250);
@@ -124,14 +125,11 @@ fn read_range(path: &PathBuf, from: u64, to: u64, whole: bool) -> (Vec<u8>, u64)
     if file.seek(SeekFrom::Start(start)).is_err() || file.take(to.saturating_sub(start)).read_to_end(&mut bytes).is_err() {
         return (Vec::new(), 0);
     }
-    if start > from {
-        let skip = bytes.iter().position(|byte| *byte == b'\n').map_or(bytes.len(), |position| position + 1);
-        bytes.drain(..skip);
-    }
+    let skip = if start > from { bytes.iter().position(|byte| *byte == b'\n').map_or(bytes.len(), |position| position + 1) } else { 0 };
+    bytes.drain(..skip);
     let end = if whole { bytes.len() } else { bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |position| position + 1) };
-    let consumed = to.saturating_sub(start).saturating_sub(bytes.len() as u64 - end as u64) + start - from;
     bytes.truncate(end);
-    (bytes, consumed.min(to - from))
+    (bytes, start - from + (skip + end) as u64)
 }
 
 impl Follower {
@@ -312,7 +310,7 @@ impl LiveLogs {
         let summary = [
             format!("WallView agent {}: live log of the panel's system log, redacted", env!("CARGO_PKG_VERSION")),
             format!(
-                "Live log: level {}, at most {} bytes a second per connection, at most {MAX_SUBSCRIBERS} encrypted connections, {} lines dropped on this connection",
+                "Live log: level {}, at most {} bytes a second per connection, at most {MAX_SUBSCRIBERS} connections with the API key, {} lines dropped on this connection",
                 level_name(subscriber.level),
                 RATE as u64,
                 subscriber.dropped
@@ -353,7 +351,8 @@ impl LiveLogs {
     }
 
     fn follow_once(&self, follower: &mut Follower) -> bool {
-        let levels: Vec<i32> = self.lock().subscribers.values().map(|subscriber| subscriber.level).collect();
+        let (levels, free): (Vec<i32>, Vec<usize>) = self.lock().subscribers.values().map(|subscriber| (subscriber.level, QUEUE_BYTES.saturating_sub(subscriber.bytes))).unzip();
+        let budget = free.iter().copied().max().unwrap_or(0).max(MINIMUM_REDACTION);
         let Some(highest) = levels.iter().copied().max() else {
             follower.reset();
             return false;
@@ -366,7 +365,7 @@ impl LiveLogs {
         let wanted: Vec<(i32, &str)> = raw.iter().filter_map(|line| parse(line)).filter(|(level, _)| *level <= highest).collect();
         let mut first = wanted.len();
         let mut size = 0;
-        while first > 0 && size + wanted[first - 1].1.len().min(LINE_LIMIT) + FRAME_COST <= QUEUE_BYTES {
+        while first > 0 && size + wanted[first - 1].1.len().min(LINE_LIMIT) + FRAME_COST <= budget {
             first -= 1;
             size += wanted[first].1.len().min(LINE_LIMIT) + FRAME_COST;
         }
@@ -548,6 +547,37 @@ mod tests {
         assert!(!later.is_empty());
         let rest = fixture.logs.take(&subscription, start + Duration::from_secs(10));
         assert!(rest.last().unwrap().text.contains("tag: 0999"));
+    }
+
+    #[test]
+    fn a_full_queue_bounds_the_redaction_per_cycle() {
+        let mut fixture = Fixture::new("logs-budget");
+        let start = Instant::now();
+        let subscription = fixture.logs.subscribe(LEVEL_INFO, true, start).unwrap();
+        fixture.follow();
+        let body = "y".repeat(200);
+        let burst = |from: usize| (from..from + 1000).map(|number| format!("Dec  2 03:00:01 h user.info tag: {number:04} {body}\n")).collect::<String>();
+        fixture.append(&burst(0));
+        fixture.follow();
+        fixture.append(&burst(1000));
+        fixture.follow();
+        let state = fixture.logs.lock();
+        let queue = &state.subscribers.values().next().unwrap().queue;
+        let second = queue.iter().filter(|line| line.text.as_bytes()[5] == b'1').count();
+        assert!((20..=MINIMUM_REDACTION / 242).contains(&second), "{second}");
+        assert!(queue.back().unwrap().text.contains("tag: 1999"));
+        drop(state);
+        drop(subscription);
+    }
+
+    #[test]
+    fn a_shrunk_file_is_read_only_as_far_as_it_goes() {
+        let directory = crate::incidents::temporary_directory("logs-shrunk");
+        let path = directory.join("messages");
+        fs::write(&path, "one\ntwo\nthr").unwrap();
+        assert_eq!(read_range(&path, 0, 100, false), (b"one\ntwo\n".to_vec(), 8));
+        assert_eq!(read_range(&path, 4, 100, true), (b"two\nthr".to_vec(), 7));
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]

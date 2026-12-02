@@ -58,6 +58,7 @@ const REPLAY_INTERVAL: Duration = Duration::from_secs(600);
 const HISTORY_LIMIT: u64 = 256 * 1024;
 const TIME_STEPS: usize = 10;
 const TIME_STEP_KIND: &str = "time_step";
+const DICTIONARY_WAIT: Duration = Duration::from_secs(30);
 
 pub struct Paths {
     pub spool: PathBuf,
@@ -183,6 +184,7 @@ struct Shared {
     epoch: AtomicU64,
     reading_counters: AtomicBool,
     reading_history: Arc<AtomicBool>,
+    need_dictionary: bool,
     paths: Paths,
 }
 
@@ -289,10 +291,19 @@ fn sent_fields(incident: &Incident, data: &[(&'static str, String)]) -> Vec<(&'s
     ]
 }
 
+pub fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(file)
+}
+
 fn read_limited(path: &Path, limit: u64) -> Option<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    fs::File::open(path).ok()?.take(limit).read_to_end(&mut bytes).ok()?;
+    open_regular(path).ok()?.take(limit).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -370,10 +381,10 @@ fn load_last_incident(path: &Path) -> (Option<String>, Option<String>) {
 
 impl Incidents {
     pub fn new() -> Self {
-        Incidents::with_paths(Paths::system())
+        Incidents::with_paths(Paths::system(), true)
     }
 
-    fn with_paths(paths: Paths) -> Self {
+    fn with_paths(paths: Paths, need_dictionary: bool) -> Self {
         let (incident_detail, incident_time) = load_last_incident(&paths.state.join("last-incident"));
         let state = State {
             current_boot: clock::boot_id().unwrap_or_default(),
@@ -386,6 +397,7 @@ impl Incidents {
                 epoch: AtomicU64::new(0),
                 reading_counters: AtomicBool::new(false),
                 reading_history: Arc::new(AtomicBool::new(false)),
+                need_dictionary,
                 paths,
             }),
         }
@@ -575,17 +587,35 @@ impl Incidents {
         }
     }
 
-    pub fn replay(&self, session: &mut Session, now: Instant) -> bool {
+    pub fn replay(&self, session: &mut Session, now: Instant) -> Option<Instant> {
         self.end_grace(session, now);
         if session.replayed {
-            return false;
+            return None;
         }
         let mut state = self.lock();
         if state.last_replay.is_some_and(|at| now.saturating_duration_since(at) < REPLAY_INTERVAL) {
-            return false;
+            return None;
         }
         state.last_replay = Some(now);
         session.replayed = true;
+        Some(now)
+    }
+
+    pub fn release_replay(&self, claimed: Instant) {
+        let mut state = self.lock();
+        if state.last_replay == Some(claimed) {
+            state.last_replay = None;
+        }
+    }
+
+    fn wait_for_dictionary(&self) -> bool {
+        let deadline = Instant::now() + DICTIONARY_WAIT;
+        while self.shared.need_dictionary && !redact::installed() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
         true
     }
 
@@ -612,7 +642,11 @@ impl Incidents {
         }
     }
 
-    pub fn replay_messages(&self) -> Vec<Message> {
+    pub fn replay_messages(&self) -> Option<Vec<Message>> {
+        if !self.wait_for_dictionary() {
+            crate::log_notice!("replay: the redaction dictionary is not in place, nothing re-sent");
+            return None;
+        }
         let history = self.read_history();
         let directory = self.shared.paths.spool.join("delivered");
         let mut names = spool::list(&directory);
@@ -620,7 +654,7 @@ impl Incidents {
         let delivered = names.iter().filter_map(|name| replay::parse_file(name, &read_limited(&directory.join(name), 4096)?)).collect();
         let boot = self.lock().current_boot.clone();
         let now = Now::take(&boot);
-        replay::events(history.as_deref(), delivered, &now).into_iter().map(Message::BusEvent).collect()
+        Some(replay::events(history.as_deref(), delivered, &now).into_iter().map(Message::BusEvent).collect())
     }
 
     pub fn statistics(&self) -> Statistics {
@@ -757,6 +791,9 @@ impl Incidents {
         };
         if session.disconnect_requested {
             state.lost.remove(&session.peer);
+            if session.actions {
+                state.last_replay = None;
+            }
         } else if !open.counted_lost {
             state.lost.insert(session.peer, Lost { at: now, by_timeout: timed_out, epoch: open.epoch.load(Ordering::SeqCst) });
         }
@@ -766,7 +803,8 @@ impl Incidents {
 #[cfg(test)]
 impl Incidents {
     pub(crate) fn for_tests(root: &Path) -> Self {
-        Incidents::with_paths(Paths {
+        Incidents::with_paths(
+            Paths {
             spool: root.join("run/wallview/events"),
             last_boot: root.join("run/wallview/last-boot"),
             state: root.join("run/wallview/agent"),
@@ -774,7 +812,9 @@ impl Incidents {
             power_cuts: root.join("data/wallview/log/power-cuts"),
             history: root.join("data/wallview/log/delivered"),
             wlan: root.join("sys/class/net/wlan0"),
-        })
+            },
+            false,
+        )
     }
 }
 

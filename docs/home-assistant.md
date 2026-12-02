@@ -72,13 +72,13 @@ The panel offers two ESPHome actions besides `pair`. In Home Assistant they are 
 
 | Action | Key | Response | What it does |
 |---|---|---|---|
-| `diagnostics` | 41 | only (a JSON object) | the panel's state, recent boots and incidents, crash summaries, supervisor and network state, storage and the tail of the log, redacted, at most 60 KiB; encrypted connections only |
+| `diagnostics` | 41 | only (a JSON object) | the panel's state, recent boots and incidents, crash summaries, supervisor and network state, storage and the tail of the log, redacted, at most 60 KiB; only on connections with the panel's API key |
 | `replay_incidents` | 42 | status only | ends the connection's 120 s grace, so waiting incidents go out at once, and re-sends the incidents of the last 24 hours as `esphome.wallview_incident` with `repeat: "true"` (at most once per connection and per 10 minutes); the WallView integration calls it when Home Assistant has started |
 
 ### Live logs
 
 - **Switching them on:** in Settings → Devices & services → ESPHome, open the panel's entry, choose Configure and switch on "Subscribe to logs from the device".
-- **The level** follows Home Assistant's logger for `homeassistant.components.esphome`. With the default WARNING, only the panel's warnings and errors come; INFO adds notice and info lines, DEBUG everything. For example, in `configuration.yaml`:
+- **The level** follows the effective level of Home Assistant's logger `homeassistant.components.esphome.manager`, which inherits from `homeassistant.components.esphome`. With the default WARNING, only the panel's warnings and errors come; INFO adds notice and info lines, DEBUG everything. For example, in `configuration.yaml`:
 
   ```yaml
   logger:
@@ -88,7 +88,7 @@ The panel offers two ESPHome actions besides `pair`. In Home Assistant they are 
 
   Without a restart, use Developer Tools → Actions → `logger.set_level` with `homeassistant.components.esphome: info`. Home Assistant then subscribes again with the new level.
 - **The lines** come from the panel's system log (`/run/wallview/log/messages`, kernel and services), redacted, as `<entry title>: <tag>: <message>`. `emerg` to `err` arrive as ERROR, `warning` as WARNING, `notice` and `info` as INFO, `debug` as DEBUG.
-- **Limits:** at most 16 KiB a second per connection. When more arrives, the oldest lines are dropped, and a warning `wallview-agent: N live log lines dropped` says so. At most two encrypted connections get the stream at once.
+- **Limits:** at most 16 KiB a second per connection. When more arrives, the oldest lines are dropped, and a warning `wallview-agent: N live log lines dropped` says so. At most two connections get the stream at once, and only with the panel's API key. A third one gets it as soon as a place is free.
 - **From a computer**, without SSH: `aioesphomeapi-logs <panel address> --noise-psk <API key>`, with the key of the panel's ESPHome entry. It takes one of the two places.
 
 ### Diagnostics
@@ -101,13 +101,13 @@ response_variable: diagnostics
 ```
 
 - **Answer:** within 10 s. A call within 30 s of the previous answer gets the same answer. A section whose source on `/data` did not answer in time says `unavailable`, and a section cut for size is listed under `truncated`.
-- **Errors:** the call fails on a plaintext connection (a panel without an API key) and while the panel's redaction is still starting.
+- **Errors:** the call fails on a connection without the panel's API key (a panel that has none yet), while the panel's redaction is still starting, while another call of the same connection runs, and within 5 s of the previous answer on the same connection.
 - **Privacy:** every string is redacted on the panel. Wi-Fi scan results, configuration files from `/data/wallview`, process arguments and environments are never included.
 - **Download:** with the WallView integration, "Download diagnostics" on the panel's entry calls this action.
 
 ### Incident replay
 
-Developer Tools → Actions → `esphome.wallview_xxxxxx_replay_incidents` → Perform action:
+Developer Tools → Actions → `esphome.wallview_xxxxxx_replay_incidents` → Perform action. The action has no response, so a script calls it without `response_variable`.
 - incidents still waiting in the grace go out normally, with `repeat: "false"`, the **Incident** event entity and sensors 38 and 39;
 - the incidents delivered in the last 24 hours come again, as `esphome.wallview_incident` with `repeat: "true"` and their original `incident_id`, count and times; the event entity and sensors 38 and 39 do not change.
 
@@ -115,7 +115,7 @@ An automation that should notify once per incident triggers on `repeat: "false"`
 
 ### Time from Home Assistant
 
-While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time on every encrypted connection. It does not set the panel's clock: it keeps the offset to the uptime clock in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
+While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time on each of its connections that uses the panel's API key. It does not set the panel's clock: it keeps the offset to the uptime clock in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
 
 ## Display brightness
 

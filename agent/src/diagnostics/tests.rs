@@ -33,6 +33,10 @@ fn misc_image() -> Vec<u8> {
 
 impl Fixture {
     fn new(label: &str, collect_limit: Duration) -> Self {
+        Fixture::with_reader(label, collect_limit, data_group)
+    }
+
+    fn with_reader(label: &str, collect_limit: Duration, reader: fn(&Path, &SectionSender)) -> Self {
         let root = crate::incidents::temporary_directory(label);
         let canary_line = "Dec  2 03:00:01 wallview-panel daemon.notice udhcpc: lease of 192.0.2.77 from 02:00:5e:10:20:30 token=wallviewcanarysecret";
         let files: Vec<(&str, Vec<u8>)> = vec![
@@ -87,7 +91,7 @@ impl Fixture {
         }
         let incidents = crate::incidents::Incidents::for_tests(&root);
         let logs = LiveLogs::new();
-        let diagnostics = Diagnostics::with_root(root.clone(), incidents, logs, false, Duration::from_secs(30), collect_limit);
+        let diagnostics = Diagnostics::with_root(root.clone(), incidents, logs, false, Duration::from_secs(30), collect_limit, reader);
         Fixture { root, diagnostics }
     }
 
@@ -224,13 +228,18 @@ fn concurrent_calls_share_one_build_and_the_pending_calls_are_bounded() {
     assert!(answers.windows(2).all(|pair| Arc::ptr_eq(&pair[0], &pair[1])));
 }
 
+static RELEASE: AtomicBool = AtomicBool::new(false);
+
+fn hanging_data_group(root: &Path, sender: &SectionSender) {
+    while !RELEASE.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    data_group(root, sender);
+}
+
 #[test]
 fn a_hung_data_source_makes_its_sections_unavailable_without_blocking() {
-    let fixture = Fixture::new("diag-hung", Duration::from_millis(500));
-    let fifo = fixture.root.join("data/wallview/log/boots");
-    fs::remove_file(&fifo).unwrap();
-    let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let fixture = Fixture::with_reader("diag-hung", Duration::from_millis(500), hanging_data_group);
     let started = Instant::now();
     let report = fixture.report();
     assert!(started.elapsed() < Duration::from_secs(3));
@@ -240,15 +249,54 @@ fn a_hung_data_source_makes_its_sections_unavailable_without_blocking() {
     fixture.diagnostics.lock().cached = None;
     let report = fixture.report();
     assert_eq!(report["unavailable"]["boots"], "an earlier read has not returned");
-    drop(fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+    RELEASE.store(true, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(5);
     while fixture.diagnostics.shared.data_busy.load(Ordering::SeqCst) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
-    fs::remove_file(&fifo).unwrap();
-    write(&fixture.root, "data/wallview/log/boots", b"boot=1a2b3c4d seq=9\n");
     fixture.diagnostics.lock().cached = None;
     assert_eq!(fixture.report()["unavailable"], json!({}));
+}
+
+#[test]
+fn fifos_and_symbolic_links_on_data_are_not_followed() {
+    let fixture = Fixture::new("diag-links", Duration::from_secs(5));
+    let fifo = fixture.root.join("data/wallview/log/boots");
+    fs::remove_file(&fifo).unwrap();
+    let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let history = fixture.root.join("data/wallview/log/delivered");
+    fs::remove_file(&history).unwrap();
+    std::os::unix::fs::symlink(fixture.root.join("data/wallview/wpa_supplicant.conf"), &history).unwrap();
+    let started = Instant::now();
+    let report = fixture.report();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(report["boots"], Value::Null);
+    assert_eq!(report["incidents"]["delivered"], Value::Null);
+    assert_eq!(report["unavailable"], json!({}));
+    assert!(!report.to_string().contains("psk"));
+}
+
+#[test]
+fn crash_records_are_oldest_first_so_trimming_keeps_the_newest() {
+    let fixture = Fixture::new("diag-crash-order", Duration::from_secs(5));
+    for number in 2..=7 {
+        let content = fs::read(fixture.root.join("data/wallview/pstore/1/dmesg-ramoops-0.gz")).unwrap();
+        write(&fixture.root, &format!("data/wallview/pstore/{number}/dmesg-ramoops-0.gz"), &content);
+    }
+    let report = fixture.report();
+    let records: Vec<&str> = report["crash_records"].as_array().unwrap().iter().map(|record| record["record"].as_str().unwrap()).collect();
+    assert_eq!(records, vec!["3/dmesg-ramoops-0.gz", "4/dmesg-ramoops-0.gz", "5/dmesg-ramoops-0.gz", "6/dmesg-ramoops-0.gz", "7/dmesg-ramoops-0.gz"]);
+}
+
+#[test]
+fn object_keys_are_redacted_too() {
+    let mut value = json!({ "192.0.2.77": { "token=wallviewcanarysecret": "02:00:5e:10:20:30" } });
+    redact_strings(&mut value);
+    let text = value.to_string();
+    for canary in ["192.0.2.77", "wallviewcanarysecret", "02:00:5e:10:20:30"] {
+        assert!(!text.contains(canary), "{text}");
+    }
 }
 
 #[test]

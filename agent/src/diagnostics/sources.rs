@@ -1,6 +1,7 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::command;
 use crate::esphome::logs;
+use crate::incidents::open_regular;
 
 pub const BOOTS: usize = 20;
 pub const INCIDENTS: usize = 30;
@@ -55,7 +57,7 @@ pub fn path(root: &Path, absolute: &str) -> PathBuf {
 
 pub fn read_small(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
-    File::open(path).ok()?.take(SMALL_FILE).read_to_end(&mut bytes).ok()?;
+    open_regular(path).ok()?.take(SMALL_FILE).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
@@ -64,7 +66,7 @@ fn number(path: &Path) -> Option<u64> {
 }
 
 pub fn tail_lines(path: &Path, max_bytes: u64, max_lines: usize) -> Option<Vec<String>> {
-    let mut file = File::open(path).ok()?;
+    let mut file = open_regular(path).ok()?;
     let length = file.metadata().ok()?.len();
     let start = length.saturating_sub(max_bytes);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -135,7 +137,7 @@ pub fn system(root: &Path) -> Value {
 
 fn read_small_large(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
-    File::open(path).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+    open_regular(path).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -187,15 +189,18 @@ pub fn supervisor_state(root: &Path) -> Value {
     json!({ "state": state, "flags": flags })
 }
 
-pub fn wifi(root: &Path) -> Value {
-    let interface = path(root, "/sys/class/net/wlan0");
+pub fn wifi_signal(_root: &Path) -> Value {
     let signal = command::output("iw", &["dev", "wlan0", "link"], COMMAND_LIMIT).and_then(|text| {
         text.lines().find_map(|line| line.trim_start().strip_prefix("signal:")?.split_whitespace().next()?.parse::<f64>().ok())
     });
+    json!(signal)
+}
+
+pub fn wifi(root: &Path) -> Value {
+    let interface = path(root, "/sys/class/net/wlan0");
     json!({
         "present": interface.exists(),
         "operstate": read_small(&interface.join("operstate")),
-        "signal_dbm": signal,
         "carrier_changes": number(&interface.join("carrier_changes")),
         "carrier_up_count": number(&interface.join("carrier_up_count")),
         "carrier_down_count": number(&interface.join("carrier_down_count")),
@@ -361,9 +366,10 @@ pub fn crash_records(root: &Path) -> Value {
         .flatten()
         .filter_map(|entry| Some((entry.file_name().to_str()?.parse::<u64>().ok()?, entry.path())))
         .collect();
-    records.sort_by_key(|record| std::cmp::Reverse(record.0));
+    records.sort_by_key(|record| record.0);
+    let newest = records.len().saturating_sub(CRASH_RECORDS);
     let mut summaries = Vec::new();
-    for (number, record) in records.into_iter().take(CRASH_RECORDS) {
+    for (number, record) in records.into_iter().skip(newest) {
         let saved_by = read_small(&record.join("saved-by-boot-id")).map(|id| id.chars().take(8).collect::<String>());
         let mut dumps: Vec<PathBuf> = fs::read_dir(&record)
             .into_iter()
@@ -371,6 +377,7 @@ pub fn crash_records(root: &Path) -> Value {
             .flatten()
             .map(|entry| entry.path())
             .filter(|file| file.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("dmesg-") && name.ends_with(".gz")))
+            .filter(|file| fs::symlink_metadata(file).is_ok_and(|metadata| metadata.is_file()))
             .collect();
         dumps.sort();
         for dump in dumps {
@@ -415,7 +422,7 @@ pub fn misc(root: &Path) -> Value {
     let Some(device) = find_misc(root) else {
         return Value::Null;
     };
-    let Ok(mut file) = File::open(&device) else {
+    let Ok(mut file) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&device) else {
         return Value::Null;
     };
     let mut values = Map::new();

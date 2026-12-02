@@ -44,6 +44,8 @@ const PROXY_RAW_ADVERTISEMENTS: u32 = 1 << 5;
 const SIGN_IN_REQUESTED_EVENT: &str = "esphome.wallview_sign_in_requested";
 const TIME_REQUEST_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const TIME_REQUEST_RETRY: Duration = Duration::from_secs(30);
+const LOG_RETRY: Duration = Duration::from_secs(5);
+const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(5);
 
 pub mod message_type {
     pub const HELLO_REQUEST: u16 = 1;
@@ -252,7 +254,17 @@ struct Subscriptions {
     next_time_request: Option<Instant>,
     pending_time_request: Option<Instant>,
     logs: Option<logs::Subscription>,
+    logs_wanted: Option<(i32, bool)>,
+    logs_retry: Option<Instant>,
     logs_refused: bool,
+    replay_pending: bool,
+    diagnostics: Arc<DiagnosticsCalls>,
+}
+
+#[derive(Default)]
+struct DiagnosticsCalls {
+    running: std::sync::atomic::AtomicBool,
+    last_answer: Mutex<Option<Instant>>,
 }
 
 enum Incoming {
@@ -396,6 +408,7 @@ fn serve_client(
         if subscriptions.next_time_request.is_some_and(|due| Instant::now() >= due) {
             request_time(sender, &mut subscriptions)?;
         }
+        retry_logs(sender, &services.logs, &mut subscriptions);
         if let Some(subscription) = &subscriptions.logs {
             for line in services.logs.take(subscription, Instant::now()) {
                 send_message(sender, message_type::SUBSCRIBE_LOGS_RESPONSE, SubscribeLogsResponse { level: line.level, message: line.text.into_bytes() })?;
@@ -530,6 +543,7 @@ struct ClientContext<'a> {
 fn subscribe_logs(context: &ClientContext, data: &[u8], subscriptions: &mut Subscriptions) {
     let request = SubscribeLogsRequest::decode(data).unwrap_or_default();
     let live = &context.services.logs;
+    subscriptions.logs_wanted = None;
     if request.level <= logs::LEVEL_NONE {
         subscriptions.logs = None;
         return;
@@ -537,14 +551,18 @@ fn subscribe_logs(context: &ClientContext, data: &[u8], subscriptions: &mut Subs
     if let Some(subscription) = &subscriptions.logs {
         live.set_level(subscription, request.level);
     } else {
-        match live.subscribe(request.level, context.sender.encrypted(), Instant::now()) {
+        match live.subscribe(request.level, context.sender.keyed(), Instant::now()) {
             Ok(subscription) => subscriptions.logs = Some(subscription),
             Err(refusal) => {
+                if refusal == Refusal::Full {
+                    subscriptions.logs_wanted = Some((request.level, request.dump_config));
+                    subscriptions.logs_retry = Some(Instant::now());
+                }
                 if !subscriptions.logs_refused {
                     subscriptions.logs_refused = true;
                     let reason = match refusal {
-                        Refusal::Unencrypted => "the connection is not encrypted",
-                        Refusal::Full => "two connections already follow them",
+                        Refusal::Unencrypted => "the connection does not use the panel's API key",
+                        Refusal::Full => "two connections already follow them, trying again every 5 s",
                     };
                     crate::log_notice!("live logs refused: {reason}");
                 }
@@ -558,6 +576,24 @@ fn subscribe_logs(context: &ClientContext, data: &[u8], subscriptions: &mut Subs
     }
 }
 
+fn retry_logs(sender: &Sender, live: &LiveLogs, subscriptions: &mut Subscriptions) {
+    let Some((level, dump_config)) = subscriptions.logs_wanted else {
+        return;
+    };
+    if subscriptions.logs.is_some() || subscriptions.logs_retry.is_some_and(|at| at.elapsed() < LOG_RETRY) {
+        return;
+    }
+    subscriptions.logs_retry = Some(Instant::now());
+    if let Ok(subscription) = live.subscribe(level, sender.keyed(), Instant::now()) {
+        if dump_config {
+            live.dump_config(&subscription);
+        }
+        subscriptions.logs = Some(subscription);
+        subscriptions.logs_wanted = None;
+        crate::log_info!("live logs: a place became free");
+    }
+}
+
 fn service_response(call_id: u32, result: Result<Vec<u8>, String>) -> ExecuteServiceResponse {
     match result {
         Ok(response_data) => ExecuteServiceResponse { call_id, success: true, error_message: String::new(), response_data },
@@ -565,18 +601,25 @@ fn service_response(call_id: u32, result: Result<Vec<u8>, String>) -> ExecuteSer
     }
 }
 
-fn run_diagnostics(context: &ClientContext, request: &ExecuteServiceRequest) -> io::Result<()> {
+fn refuse(sender: &Sender, call_id: u32, error: &str) -> io::Result<()> {
+    send_message(sender, message_type::EXECUTE_SERVICE_RESPONSE, service_response(call_id, Err(error.into())))
+}
+
+fn run_diagnostics(context: &ClientContext, request: &ExecuteServiceRequest, subscriptions: &Subscriptions) -> io::Result<()> {
     if request.call_id == 0 {
         return Ok(());
     }
     let sender = context.sender;
-    if !sender.encrypted() {
-        let response = service_response(request.call_id, Err("the diagnostics need an encrypted connection".into()));
-        return send_message(sender, message_type::EXECUTE_SERVICE_RESPONSE, response);
+    if !sender.keyed() {
+        return refuse(sender, request.call_id, "the diagnostics need a connection with the panel's API key");
+    }
+    let calls = subscriptions.diagnostics.clone();
+    if calls.running.swap(true, Ordering::SeqCst) {
+        return refuse(sender, request.call_id, "a diagnostics call on this connection is still running");
     }
     let Some(pending) = context.services.diagnostics.reserve() else {
-        let response = service_response(request.call_id, Err("too many diagnostics calls at once".into()));
-        return send_message(sender, message_type::EXECUTE_SERVICE_RESPONSE, response);
+        calls.running.store(false, Ordering::SeqCst);
+        return refuse(sender, request.call_id, "too many diagnostics calls at once");
     };
     let (sender, diagnostics, call_id, with_data) = (sender.clone(), context.services.diagnostics.clone(), request.call_id, request.return_response);
     thread::spawn(move || {
@@ -585,45 +628,69 @@ fn run_diagnostics(context: &ClientContext, request: &ExecuteServiceRequest) -> 
         if let Err(error) = &result {
             crate::log_notice!("diagnostics not answered: {error}");
         }
-        let _ = send_message(&sender, message_type::EXECUTE_SERVICE_RESPONSE, service_response(call_id, result));
+        let mut last_answer = calls.last_answer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(wait) = last_answer.map(|at| DIAGNOSTICS_INTERVAL.saturating_sub(at.elapsed())) {
+            thread::sleep(wait);
+        }
+        if let Err(error) = send_message(&sender, message_type::EXECUTE_SERVICE_RESPONSE, service_response(call_id, result)) {
+            crate::log_notice!("diagnostics not sent, closing the connection: {error}");
+            sender.close();
+        }
+        *last_answer = Some(Instant::now());
+        drop(last_answer);
+        calls.running.store(false, Ordering::SeqCst);
     });
     Ok(())
 }
 
-fn replay_incidents(context: &ClientContext, request: &ExecuteServiceRequest, subscriptions: &Subscriptions, session: &mut Session) -> io::Result<()> {
+fn start_replay(sender: &Sender, incidents: &Incidents, claimed: Instant) {
+    let (sender, incidents) = (sender.clone(), incidents.clone());
+    thread::spawn(move || {
+        let Some(messages) = incidents.replay_messages() else {
+            incidents.release_replay(claimed);
+            return;
+        };
+        let count = messages.len();
+        for message in messages {
+            if let Err(error) = send_incident_message(&sender, message) {
+                crate::log_notice!("replay stopped, closing the connection: {error}");
+                sender.close();
+                incidents.release_replay(claimed);
+                return;
+            }
+        }
+        crate::log_info!("replayed {count} incidents of the last 24 hours");
+    });
+}
+
+fn replay_incidents(context: &ClientContext, request: &ExecuteServiceRequest, subscriptions: &mut Subscriptions, session: &mut Session) -> io::Result<()> {
     let incidents = &context.services.incidents;
     let now = Instant::now();
-    let resend = if subscriptions.actions {
+    let claimed = if !context.sender.keyed() {
+        incidents.end_grace(session, now);
+        None
+    } else if subscriptions.actions {
         incidents.replay(session, now)
     } else {
         incidents.end_grace(session, now);
-        false
+        subscriptions.replay_pending = true;
+        None
     };
     if request.call_id != 0 {
         send_message(context.sender, message_type::EXECUTE_SERVICE_RESPONSE, service_response(request.call_id, Ok(Vec::new())))?;
     }
-    if resend {
-        let (sender, incidents) = (context.sender.clone(), incidents.clone());
-        thread::spawn(move || {
-            let messages = incidents.replay_messages();
-            let count = messages.len();
-            for message in messages {
-                if send_incident_message(&sender, message).is_err() {
-                    return;
-                }
-            }
-            crate::log_info!("replayed {count} incidents of the last 24 hours");
-        });
+    if let Some(claimed) = claimed {
+        start_replay(context.sender, incidents, claimed);
     }
     Ok(())
 }
 
-fn execute_service(context: &ClientContext, data: &[u8], subscriptions: &Subscriptions, session: &mut Session) -> io::Result<()> {
+fn execute_service(context: &ClientContext, data: &[u8], subscriptions: &mut Subscriptions, session: &mut Session) -> io::Result<()> {
     let Ok(request) = ExecuteServiceRequest::decode(data) else {
         return Ok(());
     };
     match request.key {
-        entities::DIAGNOSTICS => run_diagnostics(context, &request),
+        entities::DIAGNOSTICS => run_diagnostics(context, &request, subscriptions),
         entities::REPLAY_INCIDENTS => replay_incidents(context, &request, subscriptions, session),
         _ => {
             entities::handle_service(context.device, &request);
@@ -686,7 +753,14 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
         }
         SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST => {
             subscriptions.actions = true;
-            incidents.subscribe(session, false, true, Instant::now());
+            let now = Instant::now();
+            incidents.subscribe(session, false, true, now);
+            if std::mem::take(&mut subscriptions.replay_pending) {
+                if let Some(claimed) = incidents.replay(session, now) {
+                    start_replay(sender, incidents, claimed);
+                }
+            }
+            request_time(sender, subscriptions)?;
         }
         SUBSCRIBE_STATES_REQUEST => {
             subscriptions.states = true;
