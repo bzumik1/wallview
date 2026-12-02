@@ -23,7 +23,8 @@ export class WallViewView extends LitElement {
       .grid{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:112px;gap:8px;padding:0 12px 36px}
       .home{height:320px}
       .grid>[hidden]{display:none}
-      [data-unsupported]{outline:2px dashed var(--wv-warning);outline-offset:-2px;border-radius:20px}
+      .mark{position:relative;outline:2px dashed var(--wv-warning);outline-offset:-2px;border-radius:20px}
+      .mark>span{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:8px;background:var(--wv-warning);color:#1f1300;font-size:12px;font-weight:600;pointer-events:none}
       .add{display:flex;justify-content:center;margin-top:12px}
       .add button{display:flex;align-items:center;gap:6px;padding:8px 16px;border-radius:18px;border:1px solid var(--wv-card-line);background:var(--wv-card);color:var(--wv-text);font:inherit}
     `,
@@ -44,6 +45,7 @@ export class WallViewView extends LitElement {
   private _hass?: HomeAssistant;
   private config?: ViewConfig;
   private wrappers = new WeakMap<CardElement, OptionsElement>();
+  private marks = new WeakMap<CardElement, HTMLElement>();
   private items: HTMLElement[] = [];
 
   get hass(): HomeAssistant | undefined {
@@ -76,25 +78,33 @@ export class WallViewView extends LitElement {
     const unsupported = t(this._hass?.locale?.language, "not_on_panel");
     this.items = this.cards.map((card, i) => {
       const type = String(card.config?.type ?? "");
-      if (type && !type.startsWith("custom:wallview-")) {
-        card.setAttribute("data-unsupported", "");
-        card.title = unsupported;
+      let item: HTMLElement = card;
+      if (!editing) card.preview = false;
+      else {
+        let options = this.wrappers.get(card);
+        if (!options) {
+          options = document.createElement("hui-card-options") as OptionsElement;
+          this.wrappers.set(card, options);
+        }
+        options.hass = this._hass;
+        options.lovelace = this.lovelace;
+        options.path = [...this.basePath(), "cards", i];
+        card.preview = true;
+        if (card.parentElement !== options) options.appendChild(card);
+        item = options;
       }
-      if (!editing) {
-        card.preview = false;
-        return card;
+      if (!type || type.startsWith("custom:wallview-")) return item;
+      let mark = this.marks.get(card);
+      if (!mark) {
+        mark = document.createElement("div");
+        mark.className = "mark";
+        mark.append(document.createElement("span"));
+        this.marks.set(card, mark);
       }
-      let options = this.wrappers.get(card);
-      if (!options) {
-        options = document.createElement("hui-card-options") as OptionsElement;
-        this.wrappers.set(card, options);
-      }
-      options.hass = this._hass;
-      options.lovelace = this.lovelace;
-      options.path = [...this.basePath(), "cards", i];
-      card.preview = true;
-      if (card.parentElement !== options) options.appendChild(card);
-      return options;
+      mark.lastElementChild!.textContent = unsupported;
+      if (item.parentElement !== mark) mark.insertBefore(item, mark.lastElementChild);
+      mark.hidden = card.hidden;
+      return mark;
     });
   }
 

@@ -79,6 +79,32 @@ describe("wallview panel", () => {
     expect(pages(normalised)).toHaveLength(1);
   });
 
+  it("does not freeze when the browser cancels a touch that never scrolls", async () => {
+    const hass = home();
+    const panel = await mount(hass);
+    panel.jump(1);
+    await settle();
+    panel.shadowRoot!.getElementById("pager")!.dispatchEvent(new Event("pointercancel"));
+    await new Promise((r) => setTimeout(r, 300));
+    const next = { ...hass, states: { ...hass.states, "light.lamp": { ...hass.states["light.lamp"], state: "on" } } };
+    panel.hass = next;
+    await settle();
+    const lamp = [...pages(panel)[1].querySelectorAll("wallview-tile")].find((t) => (t as unknown as { config: { entity: string } }).config.entity === "light.lamp") as unknown as { hass: HomeAssistant };
+    expect(lamp.hass).toBe(next);
+  });
+
+  it("keeps a requested reload across a detach", async () => {
+    const hass = home();
+    const panel = await mount(hass);
+    panel.panel = { component_name: "custom", url_path: "wallview", config: { version: "newer" } };
+    expect((panel as unknown as { wanted?: string }).wanted).toBe("reload");
+    panel.remove();
+    await settle();
+    document.body.append(panel);
+    await settle();
+    expect((panel as unknown as { wanted?: string }).wanted).toBe("reload");
+  });
+
   it("keeps delivering states after Home Assistant detaches and re-attaches it", async () => {
     const hass = home();
     const panel = await mount(hass);

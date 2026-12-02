@@ -34,15 +34,34 @@ export class WallViewPanelShell extends HTMLElement {
     if (this.impl) this.impl[key] = value;
   }
 
+  private reloadOnce(reason: string): boolean {
+    try {
+      if (sessionStorage.getItem("wallview-shell-reload") === reason) return false;
+      sessionStorage.setItem("wallview-shell-reload", reason);
+    } catch {
+      return false;
+    }
+    history.replaceState(history.state, "", location.pathname + location.search);
+    location.reload();
+    return true;
+  }
+
   connectedCallback(): void {
     this.style.display = "block";
     if (this.impl) return;
-    import("./panel").then(() => {
-      if (this.impl) return;
-      const impl = document.createElement("wallview-panel-impl") as Impl;
-      for (const key of ORDER) if (this.props.has(key)) impl[key] = this.props.get(key);
-      this.impl = impl;
-      this.append(impl);
-    });
+    const configured = String((this.props.get("panel") as { config?: { version?: string } } | undefined)?.config?.version ?? "");
+    if (configured && configured !== VERSION && this.reloadOnce(`${VERSION}->${configured}`)) return;
+    import("./panel")
+      .then(() => {
+        if (this.impl) return;
+        const impl = document.createElement("wallview-panel-impl") as Impl;
+        for (const key of ORDER) if (this.props.has(key)) impl[key] = this.props.get(key);
+        this.impl = impl;
+        this.append(impl);
+      })
+      .catch(() => {
+        if (this.reloadOnce(`chunk:${VERSION}`)) return;
+        this.textContent = "WallView could not load. Reload the page.";
+      });
   }
 }

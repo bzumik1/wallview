@@ -83,7 +83,7 @@ export class WallViewPanel extends HTMLElement {
   private loadAgain = false;
   private subscribedPath?: string;
   private unsubscribe?: () => void;
-  private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0 };
+  private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0, cancel: 0 };
   private lastTouch = Date.now();
   private pointerDown = false;
   private waitingSince = 0;
@@ -119,7 +119,14 @@ export class WallViewPanel extends HTMLElement {
       const target = e.target as HTMLElement;
       if (target.classList.contains("zone") || target.closest("[data-index-open]")) this.dispatchEvent(new CustomEvent("wallview-index", { bubbles: true, composed: true }));
     });
-    this.pager.addEventListener("pointercancel", () => (this.swiping = true));
+    this.pager.addEventListener("pointercancel", () => {
+      this.swiping = true;
+      const left = this.pager.scrollLeft;
+      window.clearTimeout(this.timers.cancel);
+      this.timers.cancel = window.setTimeout(() => {
+        if (this.pager.scrollLeft === left) this.settle();
+      }, 200);
+    });
     if ("onscrollend" in window) this.pager.addEventListener("scrollend", () => this.settle());
     else {
       let timer = 0;
@@ -199,14 +206,19 @@ export class WallViewPanel extends HTMLElement {
     this.minuteTick();
     for (const page of this.pages) this.observer?.observe(page.element);
     if (!this._hass) return;
-    if (!this.pages.length) return this.start();
+    if (!this.pages.length) {
+      this.start();
+      if (this.wanted) this.tryWanted();
+      return;
+    }
     this.connection(this._hass.connected);
     const urlPath = this.dashboardPath();
-    if (urlPath && !this.unsubscribe) this.subscribe(urlPath);
+    if (urlPath && !this.unsubscribe) this.subscribe(urlPath).catch(() => undefined);
     const index = this.current;
     this.kept.clear();
     this.activate(index);
     this.touched();
+    if (this.wanted) this.tryWanted();
   }
 
   disconnectedCallback(): void {
@@ -218,8 +230,6 @@ export class WallViewPanel extends HTMLElement {
     this.unsubscribe = undefined;
     this.subscribedPath = undefined;
     for (const key of Object.keys(this.timers) as (keyof typeof this.timers)[]) if (key !== "unmount") window.clearTimeout(this.timers[key]);
-    this.wanted = undefined;
-    this.waitingSince = 0;
     this.index.clear();
     this.kept.clear();
     this.pendingCards.clear();
@@ -343,9 +353,15 @@ export class WallViewPanel extends HTMLElement {
   private async subscribe(urlPath: string): Promise<void> {
     if (this.subscribedPath === urlPath) return;
     this.subscribedPath = urlPath;
-    const unsubscribe = await this._hass!.connection.subscribeEvents((event) => {
-      if ((event as { data?: { url_path?: string } }).data?.url_path === urlPath) this.reloadConfig();
-    }, "lovelace_updated");
+    let unsubscribe: () => void;
+    try {
+      unsubscribe = await this._hass!.connection.subscribeEvents((event) => {
+        if ((event as { data?: { url_path?: string } }).data?.url_path === urlPath) this.reloadConfig();
+      }, "lovelace_updated");
+    } catch (error) {
+      if (this.subscribedPath === urlPath) this.subscribedPath = undefined;
+      throw error;
+    }
     if (!this.isConnected || this.subscribedPath !== urlPath) unsubscribe();
     else this.unsubscribe = unsubscribe;
   }
@@ -611,6 +627,7 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private settle(): void {
+    window.clearTimeout(this.timers.cancel);
     this.swiping = false;
     if (this.pendingPage !== this.current) this.activate(this.pendingPage);
     else if (this.deferredFrom && this._hass) {

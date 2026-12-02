@@ -144,7 +144,7 @@ export const dependencies = (conditions: unknown): Dependencies => {
     const id = entityOf(condition);
     if (id) ids.add(id);
     for (const key of ["above", "below"]) if (typeof condition[key] === "string" && String(condition[key]).includes(".")) ids.add(String(condition[key]));
-    for (const value of list(condition.state) ?? []) if (/^[a-z_]+\.[a-z0-9_]+$/.test(value)) ids.add(value);
+    for (const value of [...(list(condition.state) ?? []), ...(list(condition.state_not) ?? [])]) if (/^[a-z_]+\.[a-z0-9_]+$/.test(value)) ids.add(value);
     walk(condition.conditions);
   };
   walk(conditions);
