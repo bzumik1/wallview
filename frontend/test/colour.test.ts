@@ -138,6 +138,19 @@ describe("colour choice in the dimmer", () => {
     expect(marked(element)).toBe(nearestField(30));
   });
 
+  it("drops a kept pastel mark when the light turns white through hs", async () => {
+    const { element, report, lastContext } = await setup(light("on", { color_mode: "hs", hs_color: [190, 90] }));
+    element.onPress("colour");
+    element.onPress("pastel");
+    await new Promise((r) => setTimeout(r, 300));
+    element.onPress("field:0");
+    await new Promise((r) => setTimeout(r, 300));
+    await report(light("on", { color_mode: "hs", hs_color: [0, 49.8] }, { last_updated: "t1", context: { id: lastContext() } }));
+    expect(marked(element)).toBe(0);
+    await report(light("on", { color_mode: "hs", hs_color: [0, 0] }, { last_updated: "t2", context: { id: "scene" } }));
+    expect(marked(element)).toBe(-1);
+  });
+
   it("re-sends the marked field's hue, never the reported one, when switching saturation", async () => {
     const { element, calls } = await setup(light("on", { color_mode: "xy", hs_color: [241.2, 77] }));
     element.onPress("colour");

@@ -32,6 +32,7 @@ const contextOf = (result: unknown): string | undefined => (result as { context?
 
 interface Call {
   ctx?: string;
+  inFlight?: boolean;
 }
 
 interface Tap extends Call {
@@ -153,11 +154,19 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private turnOn(data: Record<string, unknown>, call: Call, failed: () => void): void {
     const seq = ++this.sent;
-    this.hass?.callService("light", "turn_on", data, { entity_id: this.config.entity }).then((result) => {
-      if (seq !== this.sent) return;
-      call.ctx = contextOf(result);
-      this.requestUpdate();
-    }, failed);
+    call.inFlight = true;
+    this.hass?.callService("light", "turn_on", data, { entity_id: this.config.entity }).then(
+      (result) => {
+        call.inFlight = false;
+        if (seq !== this.sent) return;
+        call.ctx = contextOf(result);
+        this.requestUpdate();
+      },
+      () => {
+        call.inFlight = false;
+        failed();
+      },
+    );
   }
 
   private turningOn(s: HassEntity): void {
@@ -205,6 +214,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
       tap.confirmed = true;
       tap.ref = s;
       tap.ctx = undefined;
+      tap.inFlight = false;
     }
     return unchanged;
   }
@@ -213,7 +223,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     if (!tap.ref) return false;
     const r = read(s);
     const ref = read(tap.ref);
-    return r.colourMode && !r.effect && hueDistance(r.hue, ref.hue) <= KEEP_MARK && vivid(r.saturation) === vivid(ref.saturation);
+    return r.showsColour && hueDistance(r.hue, ref.hue) <= KEEP_MARK && vivid(r.saturation) === vivid(ref.saturation);
   }
 
   private tapWhite(s: HassEntity): void {
@@ -227,7 +237,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     if (tap && this.expect.has("colour")) return tap.field;
     const r = read(s);
     if (!r.on || r.effect) return undefined;
-    if (tap?.confirmed && r.colourMode) return tap.field;
+    if (tap?.confirmed && r.showsColour) return tap.field;
     return r.showsColour ? nearestField(r.hue) : undefined;
   }
 
@@ -279,7 +289,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const s = this.stateObj;
     const tap = this.tapped;
     if (s && tap?.confirmed && !this.expect.has("colour") && s !== tap.ref) {
-      if (tap.ctx && s.context?.id === tap.ctx) tap.ref = s;
+      if ((tap.ctx && s.context?.id === tap.ctx) || (!tap.ctx && tap.inFlight)) tap.ref = s;
       else if (!this.keepsMark(s, tap)) this.tapped = undefined;
     }
     if (!this.drag && Date.now() >= this.ignoreUntil) this.level = this.currentLevel();
