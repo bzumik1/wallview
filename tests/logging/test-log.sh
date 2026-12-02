@@ -626,6 +626,23 @@ grep -qx "second line" "$PIPE_ROOT/received" || fail "logger not restarted"
 [ "$(stat -c %a "$PIPE_ROOT/pipes/test-service")" = 600 ] || fail "fifo mode"
 rm -rf "$PIPE_ROOT"
 
+setup stuck-writer-from-earlier-daemon
+tick_at 10
+exec 8> "$ROOT/run/wallview/log-state/flush.lock"
+flock -n 8
+for n in 1 2 3; do
+	line "user.err test: error $n"
+	tick_at $((10 + n * 2))
+done
+exec 8>&-
+[ "$(state TOKENS)" = 12 ] || fail "tokens used while the lock is held: $(state TOKENS)"
+[ "$(grep -c 'writing to /data is stuck' "$ROOT/run/wallview/log/messages")" = 1 ] || fail "stuck warning not logged once"
+line "user.err test: after the lock"
+tick_at 20
+expect_target 'test: error 1'
+expect_target 'after the lock'
+teardown
+
 if [ "$FAILED" -eq 0 ]; then
 	echo "all log tests passed"
 else

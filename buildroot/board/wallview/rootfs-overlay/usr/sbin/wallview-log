@@ -618,6 +618,14 @@ start_flush() {
 		acknowledge "$request"
 		return 1
 	fi
+	if ! flock -n "$STATE/flush.lock" true 2>/dev/null; then
+		if [ "$STUCK_LOGGED" = no ]; then
+			log_line warning "writing to /data is stuck"
+			STUCK_LOGGED=yes
+		fi
+		return 1
+	fi
+	STUCK_LOGGED=no
 	mode=all
 	[ "$space" -lt "$LOW_SPACE_KB" ] && mode=important
 	clock
