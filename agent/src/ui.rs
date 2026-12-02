@@ -68,9 +68,10 @@ pub fn run(device: Device, keys: KeyStore) {
     let (publisher, watched) = (latest.clone(), clients.clone());
     thread::spawn(move || {
         let mut heat = Heat::default();
+        let mut scanner = wifi::Scanner::default();
         loop {
             let overheating = heat.update(device.frequency_at_minimum(), Instant::now());
-            let line = if watched.lock().unwrap().is_empty() { String::new() } else { state(&device, &keys, overheating).to_string() };
+            let line = if watched.lock().unwrap().is_empty() { String::new() } else { state(&device, &keys, overheating, &mut scanner).to_string() };
             publisher.publish(line);
             thread::sleep(TICK);
         }
@@ -321,9 +322,15 @@ fn origin(url: &str) -> Option<String> {
     (!host.is_empty() && origin.len() <= MAX_ORIGIN).then_some(origin)
 }
 
-fn state(device: &Device, keys: &KeyStore, overheating: bool) -> Value {
+fn state(device: &Device, keys: &KeyStore, overheating: bool, scanner: &mut wifi::Scanner) -> Value {
     let link = device.wifi_link();
     let address = device.ip_address();
+    let connected = link.associated && !address.is_empty();
+    let in_range: Vec<Value> = scanner
+        .in_range(!connected, Instant::now())
+        .iter()
+        .map(|network| json!({"ssid": network.ssid, "signal_dbm": network.signal_dbm}))
+        .collect();
     let time_source = clock::source();
     json!({
         "type": "state",
@@ -334,10 +341,11 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool) -> Value {
         },
         "wifi": {
             "configured": wifi::configured(),
-            "connected": link.associated && !address.is_empty(),
+            "connected": connected,
             "ssid": link.ssid,
             "signal_dbm": link.signal_dbm,
             "address": address,
+            "in_range": in_range,
         },
         "home_assistant": {
             "origin": device.url_configured().then(|| origin(&device.url())).flatten(),
