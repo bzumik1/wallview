@@ -214,7 +214,7 @@ Exit codes: 0 done, 1 refused (with the reason on stderr), 2 usage, 3 I/O or ver
 - `set-primary` blocks `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` from its first record write to the counter write. The tool ignores `SIGPIPE` and opens `/dev/null` for any of the descriptors 0–2 that is closed; without `/dev/null` it exits 1 if one of them is closed. An output error is reported on stderr; it makes a query (`status`, `get-primary`, `get-state`, `is-trial`, `tries`) or a dry run exit 1, while a writing command keeps its own exit status, so a completed `set-primary` stays 0 when its informational line is lost.
 - Peak memory is about twice the boot image plus 1 MiB: the slot's boot image together with its read back or golden, and a 1 MiB I/O buffer; about 85 MB for today's 41 MB image.
 
-**Tests** run in the build VM on a disk image with the same GPT partition names, starts and sizes, attached with `losetup -P` on a file system that supports `O_DIRECT`:
+**Tests** (`tools/test-state.sh`) run in the build VM and in CI (`.github/workflows/state-tool.yml`, on every change to the tool or its tests) on a disk image with the same GPT partition names, starts and sizes, attached with `losetup -P` on a file system that supports `O_DIRECT`:
 - every command, including the admin commands, and every power-cut point of `set-primary` (simulated by stopping after each write);
 - a readback mismatch injected after each write;
 - torn and invalid record copies, and a record with a higher minor version and non-zero reserved bytes;
