@@ -1,0 +1,29 @@
+name: Shell tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
+      - "initramfs/wallview-boot"
+      - "tests/health/**"
+      - "tests/logging/**"
+      - ".github/workflows/shell-tests.yml"
+  pull_request:
+    paths:
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
+      - "initramfs/wallview-boot"
+      - "tests/health/**"
+      - "tests/logging/**"
+      - ".github/workflows/shell-tests.yml"
+
+jobs:
+  shell-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log daemon
+        run: TEST_SHELL=dash sh tests/logging/test-log.sh
+      - name: Health supervisor
+        run: TEST_SHELL=dash sh tests/health/test-health.sh

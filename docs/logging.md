@@ -99,7 +99,7 @@ Every warning line and every heartbeat is also written to `/dev/pmsg0`, the psto
 All flushes run under one lock (`flock -n` in a short retry loop, at most 5 s). A flush writes a header line, the new bytes, then `fsync`s the file:
 
 ```
-@ boot=<first 8 hex of boot_id> seq=<boot sequence> tries=<boot counter> up=<uptime> utc=<ISO time or -> time=<ntp|ha|none> ino=<source inode> to=<source offset> window=<s> today=<bytes>
+@ boot=<first 8 hex of boot_id> seq=<boot sequence> tries=<boot counter> up=<uptime> utc=<ISO time or -> time=<ntp|ha|none> ino=<source inode> to=<source offset> window=<s> today=<bytes> kiosk=<bytes> day=<synced date or ->
 ```
 
 - `ino` and `to` let a restarted daemon resume where the last chunk ended, but only when the header's `boot=` is the current boot: the tmpfs is new at every boot and numbers its inodes from 1 again. Otherwise the daemon starts with `messages.0` (if any) from offset 0, then `messages`. A cut can repeat or lose at most the chunk being written; the reader skips a torn last line.
@@ -380,7 +380,7 @@ Entity keys 33–40 are reserved for this work (announced in #7):
 
 ## Test matrix
 
-Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 in the build VM; Home Assistant tests never use Jakub's Home Assistant, and the test Home Assistant never connects to the development panel. Fixture rows run in `tests/log/`.
+Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 in the build VM; Home Assistant tests never use Jakub's Home Assistant, and the test Home Assistant never connects to the development panel. Fixture rows run in `tests/logging/`.
 
 | # | Scenario | How | Expected |
 |---|---|---|---|
@@ -420,7 +420,7 @@ Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 i
 | T34 | Boot without `/data` | fixture and VM: `/data` not mounted, then mounted | reason from pstore with "history unavailable", never first start; boot line and incident written when `/data` returns |
 | T35 | File modes | after T6, T12 and T34 | `/run/wallview/log`, `/run/wallview/events`, `/run/wallview/last-boot`, `/data/wallview/log`, `/data/wallview/pstore` and their files readable by root only |
 
-Shell parts get stubbed tests in `tests/log/` like `tests/health/`: classifier fixtures for every row of the ending and reason tables (including a pattern in the middle of a line, which must not match), rotation, budgets, guards, the order S06 → `boot-record`. The agent gets Rust tests for spool parsing, merging, delivery confirmation, replay, level mapping and the redaction vectors. CI scans the whole tree and the commits of each PR for addresses other than loopback, unspecified and documentation ranges, MAC addresses that are not locally administered, and `wallview-[0-9a-f]{6}`.
+Shell parts get stubbed tests in `tests/logging/` like `tests/health/`: classifier fixtures for every row of the ending and reason tables (including a pattern in the middle of a line, which must not match), rotation, budgets, guards, the order S06 → `boot-record`. The agent gets Rust tests for spool parsing, merging, delivery confirmation, replay, level mapping and the redaction vectors. CI scans the whole tree and the commits of each PR for addresses other than loopback, unspecified and documentation ranges, MAC addresses that are not locally administered, and `wallview-[0-9a-f]{6}`.
 
 ## Pull requests
 

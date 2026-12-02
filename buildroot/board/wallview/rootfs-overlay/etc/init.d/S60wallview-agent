@@ -4,7 +4,7 @@ PIDFILE=/run/wallview-agent-loop.pid
 
 agent_loop() {
 	while true; do
-		wallview-agent >> /tmp/wallview-agent.log 2>&1
+		wallview-agent 2>&1 | logger -t wallview-agent -p user.notice
 		sleep 5
 	done
 }
