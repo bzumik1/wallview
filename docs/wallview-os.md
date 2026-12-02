@@ -247,7 +247,7 @@ The kernel keeps its log in a RAM region that survives a panic reboot and a watc
 - **Detectors and timing:**
   - A soft lockup panics after 20 s.
   - Hard lockups use the buddy detector, because the PX30 has no pseudo-NMI. It detects after 12–24 s, then waits 10 s for a backtrace IPI, so the panic comes at 22–34 s. If the stuck CPU is the one feeding the 30 s hardware watchdog, the reset comes first and only the console record shows `Watchdog detected hard LOCKUP`. A lockup of all CPUs is caught only by the hardware watchdog.
-  - Hung tasks (120 s) are only reported. For unattended stress tests, run `sysctl kernel.hung_task_panic=1`.
+  - The kernel only reports hung tasks (120 s); the health supervisor uses their counter (see [Unattended recovery](#unattended-recovery)). For unattended stress tests, run `sysctl kernel.hung_task_panic=1`.
   - Each panic reboot goes through the loader and counts as a boot try, outside the backoff of the health supervisor. Three boots in a row that panic before the boot counter is reset end in golden.
 - **Saving:** `S06wallview-pstore` runs after `/data` is mounted.
   - It saves when there is a dmesg dump. It also saves when the previous console log does not end with `reboot: Restarting system`, `Power down`, `System halted` or `kexec_core: Starting new kernel`, or when it contains `HARDWARE PROTECTION` or `critical temperature reached` (thermal critical reboot or power-off).
