@@ -10,6 +10,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, EVENT_PANEL_INCIDENT, EVENT_SIGN_IN_REQUESTED
+from .dashboard import async_restore_on_remove
 from .frontend import async_setup_frontend
 from .incidents import DATA_INCIDENTS, Incidents
 from .issues import DATA_ISSUES, PanelIssues
@@ -59,7 +60,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: WallViewConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: WallViewConfigEntry) -> None:
-    """Revoke the kiosk credentials of a removed panel and forget its incidents."""
+    """Restore the panel's previous page, revoke its kiosk credentials and forget its incidents."""
+    await async_restore_on_remove(hass, entry)
     async_remove_issue(hass, entry)
     if (issues := hass.data.get(DATA_ISSUES)) is not None:
         issues.async_remove_entry(entry.entry_id)
