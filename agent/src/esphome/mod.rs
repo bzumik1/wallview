@@ -226,7 +226,7 @@ pub fn serve(device: Device, keys: KeyStore) {
     let listener = match TcpListener::bind(("0.0.0.0", PORT)) {
         Ok(listener) => listener,
         Err(error) => {
-            eprintln!("wallview-agent: cannot listen on port {PORT}: {error}");
+            crate::log_err!("cannot listen on port {PORT}: {error}");
             std::process::exit(1);
         }
     };
@@ -238,7 +238,7 @@ pub fn serve(device: Device, keys: KeyStore) {
         thread::spawn(move || {
             let peer = stream.peer_addr().map(|address| address.to_string()).unwrap_or_default();
             if let Err(error) = handle_client(stream, &device, &keys, &advertisement) {
-                eprintln!("wallview-agent: {peer}: {error}");
+                crate::log_notice!("{peer}: {error}");
             }
         });
     }

@@ -7,6 +7,7 @@ mod device;
 mod discovery;
 mod esphome;
 mod improv;
+mod log;
 mod mdns;
 mod mqtt;
 mod mqtt_discovery;
@@ -54,7 +55,7 @@ fn main() {
                 let mqtt_device = device.clone();
                 thread::spawn(move || mqtt::run(config, mqtt_device));
             }
-            Err(error) => eprintln!("wallview-agent: {error}"),
+            Err(error) => crate::log_warning!("{error}"),
         }
     }
 

@@ -33,13 +33,13 @@ impl Advertisement {
             properties.push(("api_provisioning", "zero-psk".to_string()));
         }
         let service = ServiceInfo::new(SERVICE_TYPE, &node, &format!("{node}.local."), "", PORT, &properties[..])
-            .map_err(|error| eprintln!("wallview-agent: mdns: {error}"))
+            .map_err(|error| crate::log_warning!("mdns: {error}"))
             .ok()?
             .enable_addr_auto();
         let fullname = service.get_fullname().to_string();
         daemon
             .register(service)
-            .map_err(|error| eprintln!("wallview-agent: mdns: {error}"))
+            .map_err(|error| crate::log_warning!("mdns: {error}"))
             .ok()?;
         Some(Advertisement { daemon, fullname })
     }

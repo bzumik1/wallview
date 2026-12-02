@@ -87,7 +87,7 @@ impl Radio {
         }
         let stored = storage::write_durably(MODE_FILE, format!("{}\n", mode.id()).as_bytes());
         if let Err(error) = stored {
-            eprintln!("wallview-agent: radio: cannot store mode, keeping {}: {error}", self.mode().label());
+            crate::log_warning!("radio: cannot store mode, keeping {}: {error}", self.mode().label());
             self.changes.fetch_add(1, Ordering::SeqCst);
             return;
         }
@@ -128,7 +128,7 @@ pub fn run(radio: Radio, node_name: String, friendly_name: String, serial_number
                 Err(error) => {
                     let message = error.to_string();
                     if message != last_error {
-                        eprintln!("wallview-agent: radio: {message} (retrying)");
+                        crate::log_notice!("radio: {message} (retrying)");
                         last_error = message;
                     }
                     let deadline = Instant::now() + retry;
@@ -153,11 +153,11 @@ impl Advertisement {
         let properties = [("radio_type", "ezsp"), ("serial_number", serial_number), ("name", friendly_name)];
         let service =
             ServiceInfo::new(SERVICE_TYPE, friendly_name, &format!("{node_name}.local."), "", BRIDGE_PORT, &properties[..])
-                .map_err(|error| eprintln!("wallview-agent: radio mdns: {error}"))
+                .map_err(|error| crate::log_warning!("radio mdns: {error}"))
                 .ok()?
                 .enable_addr_auto();
         let fullname = service.get_fullname().to_string();
-        daemon.register(service).map_err(|error| eprintln!("wallview-agent: radio mdns: {error}")).ok()?;
+        daemon.register(service).map_err(|error| crate::log_warning!("radio mdns: {error}")).ok()?;
         Some(Advertisement { daemon, fullname })
     }
 }
@@ -183,7 +183,7 @@ fn hardware_flow_control() -> bool {
 fn open_serial() -> io::Result<File> {
     let path = std::env::var(SERIAL_ENV).unwrap_or_else(|_| SERIAL.to_string());
     let hardware_flow = hardware_flow_control();
-    eprintln!("wallview-agent: radio: {path}, flow control {}", if hardware_flow { "hardware" } else { "none" });
+    crate::log_info!("radio: {path}, flow control {}", if hardware_flow { "hardware" } else { "none" });
     let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(&path)?;
     let fd = file.as_raw_fd();
     unsafe {
@@ -204,7 +204,7 @@ fn open_serial() -> io::Result<File> {
         check(libc::tcsetattr(fd, libc::TCSANOW, &termios))?;
         let rts: libc::c_int = libc::TIOCM_RTS;
         if libc::ioctl(fd, libc::TIOCMBIS, &rts) < 0 {
-            eprintln!("wallview-agent: radio: cannot raise RTS: {}", io::Error::last_os_error());
+            crate::log_warning!("radio: cannot raise RTS: {}", io::Error::last_os_error());
         }
         let flags = libc::fcntl(fd, libc::F_GETFL);
         check(flags)?;
@@ -242,14 +242,14 @@ fn bridge(radio: &Radio, node_name: &str, friendly_name: &str, serial_number: &s
     listener.set_nonblocking(true)?;
     let serial = open_serial()?;
     let _advertisement = Advertisement::start(node_name, friendly_name, serial_number);
-    eprintln!("wallview-agent: radio: Zigbee bridge on port {BRIDGE_PORT}");
+    crate::log_info!("radio: Zigbee bridge on port {BRIDGE_PORT}");
     let mut session: Option<Session> = None;
     let mut refused_logged: Vec<std::net::IpAddr> = Vec::new();
     let reap = |session: &mut Option<Session>, refused_logged: &mut Vec<std::net::IpAddr>| {
         if session.as_ref().is_some_and(Session::finished) {
             session.take().unwrap().stop(&serial);
             refused_logged.clear();
-            eprintln!("wallview-agent: radio: Zigbee host disconnected");
+            crate::log_info!("radio: Zigbee host disconnected");
         }
     };
 
@@ -260,7 +260,7 @@ fn bridge(radio: &Radio, node_name: &str, friendly_name: &str, serial_number: &s
                 reap(&mut session, &mut refused_logged);
                 if session.is_some() {
                     if !refused_logged.contains(&peer.ip()) && refused_logged.len() < 16 {
-                        eprintln!("wallview-agent: radio: refusing {}, another Zigbee host is connected", peer.ip());
+                        crate::log_notice!("radio: refusing {}, another Zigbee host is connected", peer.ip());
                         refused_logged.push(peer.ip());
                     }
                     let _ = stream.shutdown(Shutdown::Both);
@@ -268,15 +268,15 @@ fn bridge(radio: &Radio, node_name: &str, friendly_name: &str, serial_number: &s
                 }
                 match Session::start(stream, &serial, radio.clone()) {
                     Ok(started) => {
-                        eprintln!("wallview-agent: radio: Zigbee host {peer} connected");
+                        crate::log_info!("radio: Zigbee host {peer} connected");
                         session = Some(started);
                     }
-                    Err(error) => eprintln!("wallview-agent: radio: {peer}: {error}"),
+                    Err(error) => crate::log_notice!("radio: {peer}: {error}"),
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(IDLE),
             Err(error) => {
-                eprintln!("wallview-agent: radio: accept: {error}");
+                crate::log_notice!("radio: accept: {error}");
                 thread::sleep(IDLE);
             }
         }
@@ -321,7 +321,7 @@ impl Session {
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(error) => {
-                        eprintln!("wallview-agent: radio: serial read: {error}");
+                        crate::log_notice!("radio: serial read: {error}");
                         break;
                     }
                 }
@@ -337,7 +337,7 @@ impl Session {
                     Ok(0) => break,
                     Ok(count) => {
                         if let Err(error) = to_serial.write_all(&buffer[..count]) {
-                            eprintln!("wallview-agent: radio: serial write: {error}");
+                            crate::log_notice!("radio: serial write: {error}");
                             break;
                         }
                     }

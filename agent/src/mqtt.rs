@@ -52,7 +52,7 @@ pub fn run(config: Config, device: Device) {
             }
             Ok(_) => {}
             Err(error) => {
-                eprintln!("wallview-agent: mqtt connection: {error}");
+                crate::log_notice!("mqtt connection: {error}");
                 thread::sleep(Duration::from_secs(5));
             }
         }
@@ -61,7 +61,7 @@ pub fn run(config: Config, device: Device) {
 
 fn publish(client: &Client, topic: &str, payload: String, retain: bool) {
     if let Err(error) = client.try_publish(topic, QoS::AtLeastOnce, retain, payload) {
-        eprintln!("wallview-agent: mqtt publish {topic}: {error}");
+        crate::log_notice!("mqtt publish {topic}: {error}");
     }
 }
 
@@ -71,7 +71,7 @@ fn announce(client: &Client, device: &Device, topics: &Topics) {
     }
     for topic in [&topics.backlight_set, &topics.restart_press, &topics.url_set] {
         if let Err(error) = client.try_subscribe(topic.as_str(), QoS::AtLeastOnce) {
-            eprintln!("wallview-agent: mqtt subscribe {topic}: {error}");
+            crate::log_notice!("mqtt subscribe {topic}: {error}");
         }
     }
     publish(client, &topics.availability, "online".into(), true);

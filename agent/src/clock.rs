@@ -90,7 +90,7 @@ pub fn apply_home_assistant(response: &GetTimeResponse, round_trip: Duration) {
     if !Path::new(NTP_SYNCED).exists() {
         match boottime().and_then(|boottime| estimate_boot_epoch(response.epoch_seconds, round_trip, boottime)) {
             Ok(estimate) => remember_time(whole_seconds(estimate)),
-            Err(reason) => eprintln!("wallview-agent: ignoring the time from Home Assistant: {reason}"),
+            Err(reason) => crate::log_notice!("ignoring the time from Home Assistant: {reason}"),
         }
     }
     #[allow(deprecated)]
@@ -135,9 +135,9 @@ fn remember_time(boot_epoch: u64) {
         return;
     }
     match (write_time(boot_epoch), known) {
-        (Ok(()), Some(known)) => eprintln!("wallview-agent: time from Home Assistant moved by {} s", known.abs_diff(boot_epoch)),
-        (Ok(()), None) => eprintln!("wallview-agent: time from Home Assistant"),
-        (Err(error), _) => eprintln!("wallview-agent: cannot record the time from Home Assistant: {error}"),
+        (Ok(()), Some(known)) => crate::log_info!("time from Home Assistant moved by {} s", known.abs_diff(boot_epoch)),
+        (Ok(()), None) => crate::log_info!("time from Home Assistant"),
+        (Err(error), _) => crate::log_warning!("cannot record the time from Home Assistant: {error}"),
     }
 }
 
@@ -164,10 +164,10 @@ fn remember_zone(new: String) {
     }
     match storage::write_durably(ZONE_FILE, format!("{new}\n").as_bytes()) {
         Ok(()) => {
-            eprintln!("wallview-agent: time zone from Home Assistant: {new}");
+            crate::log_info!("time zone from Home Assistant: {new}");
             ZONE.lock().unwrap().stored = Some(new);
         }
-        Err(error) => eprintln!("wallview-agent: cannot store the time zone: {error}"),
+        Err(error) => crate::log_warning!("cannot store the time zone: {error}"),
     }
 }
 

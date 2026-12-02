@@ -116,7 +116,7 @@ impl Bluetooth {
         let stored = storage::write_durably(PROXY_FILE, if enabled { b"on\n" } else { b"off\n" });
         match stored {
             Ok(()) => self.shared.state.lock().unwrap().proxy = enabled,
-            Err(error) => eprintln!("wallview-agent: bluetooth: cannot store the proxy setting: {error}"),
+            Err(error) => crate::log_warning!("bluetooth: cannot store the proxy setting: {error}"),
         }
         self.shared.changes.fetch_add(1, Ordering::SeqCst);
         self.shared.wake.notify_one();
@@ -164,7 +164,7 @@ impl Bluetooth {
 
 fn report(last: &mut String, message: String) {
     if *last != message {
-        eprintln!("wallview-agent: bluetooth: {message}");
+        crate::log_notice!("bluetooth: {message}");
         *last = message;
     }
 }
@@ -264,7 +264,7 @@ async fn set_blocked(blocked: bool) -> std::io::Result<usize> {
 
 async fn power_on(session: &Session) -> bluer::Result<Adapter> {
     if let Err(error) = set_blocked(false).await {
-        eprintln!("wallview-agent: bluetooth: cannot unblock: {error}");
+        crate::log_warning!("bluetooth: cannot unblock: {error}");
     }
     let mut last = None;
     for _ in 0..POWER_ATTEMPTS {
@@ -297,7 +297,7 @@ async fn power_off(session: &Session) -> bool {
         Ok(0) => false,
         Ok(_) => true,
         Err(error) => {
-            eprintln!("wallview-agent: bluetooth: cannot block: {error}");
+            crate::log_warning!("bluetooth: cannot block: {error}");
             false
         }
     }
@@ -392,7 +392,7 @@ pub fn run(bluetooth: Bluetooth) {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("wallview-agent: bluetooth: {error}");
+            crate::log_warning!("bluetooth: {error}");
             return;
         }
     };
