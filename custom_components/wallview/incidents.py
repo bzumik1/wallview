@@ -14,7 +14,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import (
     CALLBACK_TYPE,
-    CoreState,
     Event,
     HomeAssistant,
     SupportsResponse,
@@ -45,7 +44,6 @@ KEEP_PER_PANEL: Final = 500
 FIELD_LENGTH: Final = 255
 REPLAY_TIMEOUT: Final = 25
 INCIDENT_ID: Final = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}")
-STARTING: Final = (CoreState.not_running, CoreState.starting)
 RUNS_AFTER_STOP: Final = 55
 
 
@@ -80,7 +78,10 @@ class Incidents:
         self._store: Store[IncidentLog] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._log = IncidentLog(panels=[], incidents={})
         self._replayed: set[str] = set()
+        self._started = False
         self._stopped_at: float | None = None
+        self._unsaved = False
+        self._writing = False
 
     async def async_load(self) -> None:
         """Load the stored incidents and fire the waiting ones once started."""
@@ -109,12 +110,13 @@ class Incidents:
     def _automations_listening(self) -> bool:
         """Return whether automations can catch an incident now.
 
-        Home Assistant starts no automation runs from 60 s after it began to
-        stop, and none before its start has armed them.
+        Home Assistant arms automations only at the end of its start and
+        starts no automation runs from 60 s after it began to stop.
         """
-        if self._stopped_at is not None:
-            return time.monotonic() - self._stopped_at < RUNS_AFTER_STOP
-        return self.hass.state not in STARTING
+        return self._started and (
+            self._stopped_at is None
+            or time.monotonic() - self._stopped_at < RUNS_AFTER_STOP
+        )
 
     def _data_to_save(self) -> IncidentLog:
         """Return the state to store."""
@@ -134,18 +136,28 @@ class Incidents:
                 or now - incident["received"] >= KEEP_SECONDS
             ):
                 del incidents[incident_id]
-        if self._stopped_at is not None:
-            self.hass.async_create_task(
-                self._store.async_save(self._log), f"{DOMAIN} save incidents"
-            )
+        if self._stopped_at is None:
+            self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
             return
-        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+        self._unsaved = True
+        if not self._writing:
+            self._writing = True
+            self.hass.async_create_task(self._async_write(), f"{DOMAIN} save incidents")
+
+    async def _async_write(self) -> None:
+        """Save the incidents without delay until no change is left."""
+        try:
+            while self._unsaved:
+                self._unsaved = False
+                await self._store.async_save(self._log)
+        finally:
+            self._writing = False
 
     @callback
     def async_setup_entry(self, entry: ConfigEntry) -> CALLBACK_TYPE:
         """Replay a panel's incidents once Home Assistant has started."""
         panels = self._log["panels"]
-        if self.hass.state in STARTING and entry.entry_id in panels:
+        if not self._started and entry.entry_id in panels:
             self._replayed.add(entry.entry_id)
         if entry.entry_id not in panels:
             panels.append(entry.entry_id)
@@ -212,6 +224,7 @@ class Incidents:
     @callback
     def _async_fire_waiting(self, hass: HomeAssistant) -> None:
         """Fire every incident that arrived before Home Assistant was running."""
+        self._started = True
         waiting = False
         for incident in self._log["incidents"].values():
             if (data := incident.pop("data", None)) is not None:

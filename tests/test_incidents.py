@@ -172,6 +172,28 @@ async def test_incident_after_start(
 
 
 @pytest.mark.usefixtures("replay_calls")
+async def test_stop_during_start(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    wallview_entry: MockConfigEntry,
+    panel_device: dr.DeviceEntry,
+) -> None:
+    """Test an incident while a start that never finished is stopped waits."""
+    hass.set_state(CoreState.not_running)
+    await _setup(hass, wallview_entry)
+    hass.set_state(CoreState.stopping)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await _fire(
+        hass,
+        _incident(panel_device, "a", "false"),
+        _incident(panel_device, "b", "false"),
+    )
+    incidents = (await _saved(hass, hass_storage))["incidents"]
+    assert incidents["a"]["caught"] is False
+    assert incidents["b"]["caught"] is False
+
+
+@pytest.mark.usefixtures("replay_calls")
 async def test_incident_while_stopping(
     hass: HomeAssistant,
     hass_storage: dict[str, Any],
