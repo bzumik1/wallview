@@ -153,7 +153,7 @@ pub fn write(directory: &Path, kind: &str, severity: Severity, detail: &str) -> 
     let content = format(kind, severity, &boot, &current_seq(), up, utc, detail);
     let centiseconds = (up * 100.0) as u64;
     for step in 0..100 {
-        let name = format!("{boot}-{}-{}", centiseconds + step, std::process::id());
+        let name = format!("{boot}-{:010}-{}", centiseconds + step, std::process::id());
         if directory.join(&name).exists() {
             continue;
         }
@@ -215,6 +215,11 @@ mod tests {
     fn writes_lists_reads_and_delivers() {
         let directory = temporary_directory("spool");
         let name = write(&directory, "out_of_memory", Severity::Warning, "killed cog (1234)\nsecond line").unwrap();
+        let parts: Vec<&str> = name.split('-').collect();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[1].len(), 10);
+        assert!(parts[1].bytes().all(|byte| byte.is_ascii_digit()));
+        assert_eq!(parts[2], std::process::id().to_string());
         fs::write(directory.join(".1a2b3c4d-1-1"), "kind=x").unwrap();
         fs::create_dir_all(directory.join("delivered")).unwrap();
         assert_eq!(list(&directory), vec![name.clone()]);
