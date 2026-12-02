@@ -178,6 +178,29 @@ The slot initramfs `init` (not the frozen loader) decides between the legacy lay
 - no counter write anywhere on the A/B path;
 - `reconcile` forced to a dry run under `wallview.test=1`.
 
+**Implementation decisions** where the specification left a choice (2026-12-02):
+- `ab.sh` sets its paths (`/proc/cmdline`, the device tree model, `/proc/uptime`, `/run`, `/dev`, `/newroot`, `/dev/kmsg`, the guard and the state tool) as plain assignments and does not read them from the environment, because the kernel passes unknown command line parameters to `init` as environment variables. The tests assign other paths after sourcing it and replace commands with shell functions.
+- `init` reads the command line and starts the feeder where the BusyBox daemon starts today, right after the console redirection: `start_watchdog` without `rauc.slot=`, otherwise the guard. The guard starts for any `rauc.slot=` value, also an invalid one. An invalid value and a missing guard binary are only recorded there; they become a failed start once the partition wait has found `misc` for the log. `wallview.rescue=1` does not change that; it only applies to the rootfs step.
+- `rauc.slot=` is read like `wallview-state` reads it: the first token that starts with it counts, and only `A` and `B` are valid (an empty value is invalid). `wallview.test=1` is an exact token, as in the tool; `wallview.rescue=1` is matched as `init` matches it today (`grep -w`).
+- The partition wait is today's loop, moved into the function `wait_partitions` with one more condition, `ab_partitions_found`, which is always true on the legacy path; the bound stays 60 × 0.5 s. When the bound runs out the boot continues as today, and a missing slot partition becomes a failed start at the rootfs step.
+- The adopted legacy image is recognised for the booted slot in any status. Its rootfs step is the legacy `switch_to_rootfs` (with `wallview.slot=primary`); a failed mount there falls into the rescue system as on the legacy path, not into a failed start. The counter reset stays skipped, because `rauc.slot=` is present.
+- `reconcile` gets `--dry-run` from `init` under `wallview.test=1`, in addition to the tool forcing it.
+- The 95 s of the mode wait are counted from the guard's start, where its own 30 s and 60 s begin, so the polling never lasts more than 95 s. The time is read from `/proc/uptime`, and the mode is the first line of the file. If no guard was started (the device tree is not the panel's), `init` does not wait and the mode counts as no file.
+- The reboot rule logs the mode. On a slot that is not on trial, a mode of `no-watchdog` or no file is logged with the note that the boot continues.
+- On the A/B path the rootfs is the slot named by `rauc.slot=`, whatever `wallview.slot=` says. With `wallview.rescue=1` no mount is attempted, as today. A failed start saves `save_log basic failed-start` into log slot 3 of `misc` (slot 1 is overwritten by the loader at the next start); the reason is a `wallview-init:` line in the kernel log, which the saved log contains.
+- `init` logs to `/dev/kmsg` with `<14>wallview-init: `.
+- The second half of `switch_to_rootfs` (the `switch-root` log, splash, firmware copy, mount moves, `switch_root`) is the function `enter_rootfs`, shared by both paths and unchanged.
+- The loader interface test reads the model with `fdtget` (package `device-tree-compiler`, already installed in the boot image workflow).
+
+`tools/test-init-ab.sh` implements the test list in the build VM and in CI (`.github/workflows/state-tool.yml`, after the state tool and guard tests). Run it from the Mac with `limactl shell wallview -- bash <repo>/tools/test-init-ab.sh` (about a minute). It needs sudo and the six partition names free. Each case is a BusyBox `sh` process in its own mount namespace, with `/proc/cmdline` bind-mounted from a file. It sources `ab.sh` and the real `find_partition`, `wait_partitions` and `start_watchdog` taken from `initramfs/init`. Stubbed are `reboot`, `enter_rootfs` (which runs `switch_root`), the legacy `switch_to_rootfs`, `losetup`, `mount`, `umount`, `save_log` and the BusyBox `watchdog`. The guard is a script that writes the mode file after a delay, and the records are written with the production state tool. How the cases are set up:
+- the pauses of the partition wait are stubbed and counted;
+- an EROFS is only its magic at 64 MiB, because the VM has no `mkfs.erofs`; `mount` decides whether the mount fails or `/sbin/init` exists;
+- the 95 s timeout runs in a time namespace: the guard is taken to have started at 100 s of uptime, and the case starts at 193 s;
+- the legacy feeder case gets a tmpfs over `/dev` with a `watchdog` file;
+- "no counter write" means two checks: the counter sector in `misc` is unchanged after all A/B cases, and the only counter writes in `init` are the loader stage's and the legacy rescue reset's.
+
+`enter_rootfs` itself and a complete run of `init` are not part of the test.
+
 On the panel the A/B path first runs in migration step M3. Before that, M2 can only start once the health supervisor kills `wallview-guard` too, and once that change is also in the legacy rootfs in `cache`: from M2 on, a boot of the adopted legacy image as slot B starts the guard (step 1 runs before the record can be read) and then the legacy rootfs with its supervisor.
 
 ### Mark-good

@@ -8,6 +8,9 @@ on:
       - "initramfs/state/**"
       - "tools/test-state.sh"
       - "tools/test-guard.sh"
+      - "initramfs/ab.sh"
+      - "initramfs/init"
+      - "tools/test-init-ab.sh"
       - "tools/mkbootimg.py"
       - ".github/workflows/state-tool.yml"
   pull_request:
@@ -15,6 +18,9 @@ on:
       - "initramfs/state/**"
       - "tools/test-state.sh"
       - "tools/test-guard.sh"
+      - "initramfs/ab.sh"
+      - "initramfs/init"
+      - "tools/test-init-ab.sh"
       - "tools/mkbootimg.py"
       - ".github/workflows/state-tool.yml"
 
@@ -40,3 +46,6 @@ jobs:
 
       - name: Test wallview-guard
         run: bash tools/test-guard.sh
+
+      - name: Test the slot init
+        run: bash tools/test-init-ab.sh
