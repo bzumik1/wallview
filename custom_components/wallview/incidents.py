@@ -1,10 +1,14 @@
 """Panel incidents: replay after Home Assistant's start and the integration's event."""
 
 import asyncio
+from collections import Counter
 from functools import partial
 import logging
+import re
 import time
 from typing import Final, NotRequired, TypedDict
+
+import probatio
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import (
@@ -20,7 +24,13 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util.hass_dict import HassKey
 
-from .const import ACTION_REPLAY_INCIDENTS, DOMAIN, ESPHOME_DOMAIN, EVENT_INCIDENT
+from .const import (
+    ACTION_REPLAY_INCIDENTS,
+    DOMAIN,
+    ESPHOME_DOMAIN,
+    EVENT_INCIDENT,
+    INCIDENT_FIELDS,
+)
 from .issues import PanelIssues
 from .pairing import action_name, entry_for_device
 
@@ -30,19 +40,23 @@ STORAGE_KEY: Final = f"{DOMAIN}.incidents"
 STORAGE_VERSION: Final = 1
 SAVE_DELAY: Final = 1
 KEEP_SECONDS: Final = 7 * 24 * 3600
-KEEP_COUNT: Final = 500
+KEEP_PER_PANEL: Final = 500
+FIELD_LENGTH: Final = 255
 REPLAY_TIMEOUT: Final = 25
+INCIDENT_ID: Final = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}")
+STARTING: Final = (CoreState.not_running, CoreState.starting)
 
 
 class Incident(TypedDict):
     """What the integration remembers of one incident.
 
-    `data` is kept only while the incident waits to be fired at the start.
+    `started` tells whether Home Assistant had started when the incident
+    arrived; `data` is kept only while the incident waits to be fired.
     """
 
     entry_id: str
     received: float
-    running: bool
+    started: bool
     fired: bool
     data: NotRequired[dict[str, str]]
 
@@ -82,28 +96,30 @@ class Incidents:
 
     @callback
     def _async_save(self) -> None:
-        """Drop old incidents and store the rest."""
+        """Keep each panel's newest incidents of the last 7 days and store them."""
         incidents = self._log["incidents"]
         now = time.time()
-        for incident_id in list(incidents):
+        counts: Counter[str] = Counter()
+        for incident_id in reversed(list(incidents)):
+            incident = incidents[incident_id]
+            counts[incident["entry_id"]] += 1
             if (
-                len(incidents) <= KEEP_COUNT
-                and now - incidents[incident_id]["received"] < KEEP_SECONDS
+                counts[incident["entry_id"]] > KEEP_PER_PANEL
+                or now - incident["received"] >= KEEP_SECONDS
             ):
-                break
-            del incidents[incident_id]
+                del incidents[incident_id]
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
 
     @callback
     def async_setup_entry(self, entry: ConfigEntry) -> CALLBACK_TYPE:
         """Replay a panel's incidents once Home Assistant has started."""
         panels = self._log["panels"]
-        if self.hass.state is not CoreState.running and entry.entry_id in panels:
+        if self.hass.state in STARTING and entry.entry_id in panels:
             self._replayed.add(entry.entry_id)
         if entry.entry_id not in panels:
             panels.append(entry.entry_id)
             self._async_save()
-        cancel = async_at_started(self.hass, partial(self._async_replay, entry))
+        cancel = async_at_started(self.hass, partial(self._async_start_replay, entry))
 
         @callback
         def unload() -> None:
@@ -114,40 +130,47 @@ class Incidents:
 
     @callback
     def async_remove_entry(self, entry_id: str) -> None:
-        """Forget a removed panel."""
-        if entry_id in self._log["panels"]:
-            self._log["panels"].remove(entry_id)
-            self._async_save()
+        """Forget a removed panel and its incidents."""
+        self._log["panels"] = [
+            panel for panel in self._log["panels"] if panel != entry_id
+        ]
+        self._log["incidents"] = {
+            incident_id: incident
+            for incident_id, incident in self._log["incidents"].items()
+            if incident["entry_id"] != entry_id
+        }
+        self._async_save()
 
     @callback
     def async_handle_incident(self, event: Event) -> None:
         """Remember an incident and pass it on if no automation could catch it."""
         incident_id = event.data.get("incident_id")
-        if not isinstance(incident_id, str) or not incident_id:
+        if not isinstance(incident_id, str) or not INCIDENT_ID.fullmatch(incident_id):
             return
         if (entry := entry_for_device(self.hass, event.data.get("device_id"))) is None:
             return
-        running = self.hass.state is CoreState.running
-        repeat = event.data.get("repeat") == "true"
         incidents = self._log["incidents"]
-        if (known := incidents.get(incident_id)) is not None:
-            if running and not repeat and known.pop("data", None) is not None:
-                known["running"] = True
-                self._async_save()
+        if incident_id in incidents:
             return
-        data = {
-            key: value for key, value in event.data.items() if isinstance(value, str)
-        }
+        started = self.hass.state not in STARTING
+        repeat = event.data.get("repeat") == "true"
+        replay_only = started and repeat and entry.entry_id not in self._replayed
         incident = Incident(
-            entry_id=entry.entry_id, received=time.time(), running=running, fired=False
+            entry_id=entry.entry_id, received=time.time(), started=started, fired=False
         )
-        if not running:
+        data = {
+            key: value[:FIELD_LENGTH]
+            for key in INCIDENT_FIELDS
+            if isinstance(value := event.data.get(key), str)
+        }
+        if not started:
             incident["data"] = data
         elif repeat and entry.entry_id in self._replayed:
             self._async_fire(data)
             incident["fired"] = True
         incidents[incident_id] = incident
-        self._issues.async_incident(entry, event.data.get("kind"))
+        if not replay_only:
+            self._issues.async_incident(entry, event.data.get("kind"))
         self._async_save()
 
     @callback
@@ -167,8 +190,16 @@ class Incidents:
         if waiting:
             self._async_save()
 
-    async def _async_replay(self, entry: ConfigEntry, hass: HomeAssistant) -> None:
+    @callback
+    def _async_start_replay(self, entry: ConfigEntry, hass: HomeAssistant) -> None:
+        """Start the replay of a panel as a task of its entry."""
+        entry.async_create_background_task(
+            hass, self._async_replay(entry), f"{DOMAIN} replay incidents"
+        )
+
+    async def _async_replay(self, entry: ConfigEntry) -> None:
         """Ask a panel to send its queued incidents and re-send its history."""
+        hass = self.hass
         name = action_name(hass, entry, ACTION_REPLAY_INCIDENTS)
         if name is None or not hass.services.has_service(ESPHOME_DOMAIN, name):
             _LOGGER.debug("%s cannot replay incidents", entry.title)
@@ -184,7 +215,7 @@ class Incidents:
                     )
                     is SupportsResponse.ONLY,
                 )
-        except (HomeAssistantError, TimeoutError) as error:
+        except (HomeAssistantError, TimeoutError, probatio.Invalid) as error:
             _LOGGER.info("Could not replay the incidents of %s: %s", entry.title, error)
 
 

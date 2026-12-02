@@ -138,23 +138,23 @@ Incidents (crashes, power cuts, overheating, recoveries; design in [logging.md](
 
 ### Diagnostics download
 
-"Download diagnostics" on a panel's WallView entry calls the panel's ESPHome action `esphome.<device_name>_diagnostics` with `return_response` (device name from the ESPHome config entry of the same MAC address, at most 25 s) and puts its JSON answer under `panel`. The panel redacts its text itself. The integration adds its own entry under `entry` with `unique_id`, `user_id` and `refresh_token_id` replaced by `**REDACTED**` (`async_redact_data` works on key names). The entry title is left out, because it ends in two bytes of the MAC address. When there is no answer, `panel` holds `error` and `message` instead:
+"Download diagnostics" on a panel's WallView entry calls the panel's ESPHome action `esphome.<device_name>_diagnostics` with `return_response` (device name from the ESPHome config entry of the same MAC address, at most 25 s) and puts its JSON answer under `panel`. The panel redacts its text itself. The integration adds its own entry under `entry` with `unique_id`, `user_id` and `refresh_token_id` replaced by `**REDACTED**` (`async_redact_data` works on key names). The entry title is left out, because it ends in two bytes of the MAC address and the download is meant to be shared. When there is no answer, `panel` holds `error` and `message` instead:
 
 | `error` | Meaning |
 |---|---|
 | `not_in_esphome` | the panel is not set up in the ESPHome integration |
 | `action_missing` | the panel's firmware has no `diagnostics` action with a response, or the panel has not connected since it was added |
 | `timeout` | no answer within 25 s |
-| `call_failed` | the panel is offline or the call failed; the message gives no details, because Home Assistant's error text names the panel's host |
+| `call_failed` | the panel is offline, the call failed or the action expects arguments; the message gives no details, because Home Assistant's error text names the panel's host |
 
 ### Replay at start
 
-Automations attach their triggers only late in Home Assistant's start, so an incident the panel delivers while Home Assistant is starting reaches no automation. The integration listens to `esphome.wallview_incident` from its setup on and keeps, in its store `wallview.incidents`, every `incident_id` of the last 7 days (at most 500) with whether Home Assistant was running (`CoreState.running`) when it arrived.
+Automations attach their triggers only late in Home Assistant's start, so an incident the panel delivers while Home Assistant is starting reaches no automation. The integration listens to `esphome.wallview_incident` from its setup on and keeps, in its store `wallview.incidents`, every `incident_id` of the last 7 days (at most 500 per panel) with whether Home Assistant had started when it arrived: an incident that arrives while Home Assistant stops still reaches the automations, which stay attached until the end. It accepts an `incident_id` only in the panel's spool file name format (letters, digits, `-`, `_`, `.`, at most 80) and keeps only the documented fields, each cut at 255 characters.
 
 - Once Home Assistant has started, it calls `esphome.<device_name>_replay_incidents` of every panel (25 s at most; a panel that is offline or has older firmware is skipped and logged). The panel then sends what it still has queued and re-sends the incidents of the last 24 hours with `repeat: "true"`.
-- It fires its own event `wallview_incident` (the same data, `device_id` copied, `repeat: "false"`) exactly once for every incident that arrived before Home Assistant was running, and for every replayed `incident_id` it has never seen.
-- A replayed incident counts as missed only for a panel whose entry was set up when Home Assistant started and already in the store, so installing the integration, adding a panel or enabling its entry again does not repeat the last day's incidents. A panel set up while Home Assistant runs gets a replay at once, which only fills the store.
-- Duplicates stay possible where the panel's delivery is at least once (a connection lost before the ping response) and when Home Assistant stops without writing its store (power loss).
+- It fires its own event `wallview_incident` (the same data, `device_id` copied, `repeat: "false"`) exactly once for every incident that arrived while Home Assistant was starting, and for every replayed `incident_id` it has never seen.
+- A replayed incident counts as missed only for a panel whose entry was set up when Home Assistant started and already in the store, so installing the integration, adding a panel or enabling its entry again does not repeat the last day's incidents. A panel set up while Home Assistant runs gets a replay at once, which only fills the store and raises no repair issue.
+- Duplicates stay possible where the panel's delivery is at least once (a connection lost before the ping response), when Home Assistant stops without writing its store (power loss), and for an incident delivered while Home Assistant arms its automations at the very end of its start: an automation armed already sees it, and it is passed on at the start as well.
 
 ### Repair issues
 
@@ -164,7 +164,7 @@ Automations attach their triggers only late in Home Assistant's start, so an inc
 | "… overheated" | an incident of kind `overheating` |
 | "… had a kernel crash" | an incident of kind `kernel_crash` |
 
-Each issue goes away 7 days after the last such restart or incident that Home Assistant received. The store `wallview.issues` keeps the counter, the restart times and the incident times, so the window survives restarts of Home Assistant. A rise seen after more than 24 hours without a reading of the counter (the panel or Home Assistant was off) counts as one restart, because when the others happened is unknown. A counter that goes down (the panel's `/data` was reset) starts again from the new value. The sensor is found by its unique id among the entities of the panel's ESPHome entry: `<mac>/0/sensor/Fault restarts`, or `<mac>-sensor-fault_restarts` from Home Assistant versions before the ESPHome unique id migration.
+Each issue goes away 7 days after the last such restart or incident that Home Assistant received. Reloading the entry keeps the issues, and whether they were ignored; disabling or removing it removes them. The store `wallview.issues` keeps the counter, the restart times and the incident times, so the window survives restarts of Home Assistant. A rise seen after more than 24 hours without a reading of the counter (the panel or Home Assistant was off) counts as one restart, because when the others happened is unknown. A counter that goes down (the panel's `/data` was reset) starts again from the new value. The sensor is found by its unique id among the entities of the panel's ESPHome entry: `<mac>/0/sensor/Fault restarts`, or `<mac>-sensor-fault_restarts` from Home Assistant versions before the ESPHome unique id migration.
 
 ### Notification blueprint
 
@@ -174,7 +174,9 @@ To import it: Settings → Automations & scenes → Blueprints → Import bluepr
 
 - Incidents: the event `esphome.wallview_incident` with `repeat: "false"` (quoted, an unquoted `false` would be a boolean and never match the string) and the integration's `wallview_incident`, both for the chosen device. Each incident notifies once, apart from the rare duplicates of an at-least-once delivery.
 - Unavailable: every entity of the panel unavailable for the chosen minutes; for a panel that is already down when Home Assistant starts, a `homeassistant: start` trigger waits the same time and checks again.
-- The message names the kind and gives the redacted detail and, for a merged incident, the count.
+- The title names the panel and the kind (a kind the blueprint does not know reads "Incident"); the message starts with the severity and gives the redacted detail and, for a merged incident, the count. It runs up to 100 notifications at once, so a backlog delivered after an outage is not cut off.
+
+Home Assistant accepts `esphome.*` events from every ESPHome device it has adopted, and a device can put any `device_id` into the event's data. An incident, its repair issue and its notification are therefore only as trustworthy as the ESPHome devices in Home Assistant.
 
 ## Protocol details
 

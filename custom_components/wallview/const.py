@@ -18,6 +18,20 @@ FAULT_RESTARTS_UNIQUE_ID_SUFFIXES: Final = (
     "-sensor-fault_restarts",
 )
 
+INCIDENT_FIELDS: Final = (
+    "device_id",
+    "incident_id",
+    "kind",
+    "severity",
+    "detail",
+    "occurred_utc",
+    "occurred_uptime",
+    "first_utc",
+    "first_uptime",
+    "boot_seq",
+    "count",
+)
+
 KIND_OVERHEATING: Final = "overheating"
 KIND_KERNEL_CRASH: Final = "kernel_crash"
 

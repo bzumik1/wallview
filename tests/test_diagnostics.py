@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import patch
 
 from custom_components.wallview.const import CONF_REFRESH_TOKEN_ID, CONF_USER_ID
+import probatio
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.diagnostics import (
@@ -164,6 +165,26 @@ async def test_answer_without_data(
 ) -> None:
     """Test an action that answers without data."""
     _register(hass, lambda call: None, SupportsResponse.OPTIONAL)
+    await _setup(hass, wallview_entry)
+    download = await get_diagnostics_for_config_entry(hass, hass_client, wallview_entry)
+    assert isinstance(download["panel"], dict)
+    assert download["panel"]["error"] == "call_failed"
+
+
+@pytest.mark.usefixtures("esphome_entry")
+async def test_action_with_arguments(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    wallview_entry: MockConfigEntry,
+) -> None:
+    """Test an action of a newer firmware that expects arguments."""
+    hass.services.async_register(
+        "esphome",
+        DIAGNOSTICS_ACTION,
+        lambda call: {},
+        schema=probatio.Schema({probatio.Required("sections"): str}),
+        supports_response=SupportsResponse.ONLY,
+    )
     await _setup(hass, wallview_entry)
     download = await get_diagnostics_for_config_entry(hass, hass_client, wallview_entry)
     assert isinstance(download["panel"], dict)

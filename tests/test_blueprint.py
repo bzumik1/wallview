@@ -20,7 +20,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import yaml as yaml_util
 
-from .conftest import TITLE
+from .conftest import REPLAY_ACTION, TITLE
 
 BLUEPRINT = (
     Path(__file__).parent.parent
@@ -164,7 +164,7 @@ async def test_incidents_notify_once(
     assert [call.data for call in notify_calls] == [
         {
             "title": f"{TITLE}: Kernel crash",
-            "message": "Kernel panic - not syncing: Attempted to kill init!",
+            "message": "Critical: Kernel panic - not syncing: Attempted to kill init!",
         }
     ]
 
@@ -184,10 +184,13 @@ async def test_incidents_notify_once(
     )
     await _incident(hass, "wallview_incident", panel_device.id, kind="new_kind")
     assert [call.data for call in notify_calls[1:]] == [
-        {"title": f"{TITLE}: Browser recovered", "message": "No details. (3 times)"},
         {
-            "title": f"{TITLE}: New kind",
-            "message": "Kernel panic - not syncing: Attempted to kill init!",
+            "title": f"{TITLE}: Browser recovered",
+            "message": "Warning: no details (3 times)",
+        },
+        {
+            "title": f"{TITLE}: Incident",
+            "message": "Critical: Kernel panic - not syncing: Attempted to kill init!",
         },
     ]
 
@@ -277,3 +280,28 @@ async def test_panel_down_at_start(
         hass.states.async_set(entity_id, state)
     await _tick(hass, freezer, timedelta(minutes=6))
     assert len(notify_calls) == expected
+
+
+@pytest.mark.usefixtures("esphome_entry")
+async def test_incident_during_start_with_integration(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    panel_device: dr.DeviceEntry,
+    notify_calls: list[ServiceCall],
+) -> None:
+    """Test an incident delivered while Home Assistant starts notifies once."""
+    async_mock_service(hass, "esphome", REPLAY_ACTION)
+    hass.set_state(CoreState.not_running)
+    assert await hass.config_entries.async_setup(wallview_entry.entry_id)
+    await _automation(hass, panel_device, notify_action=NOTIFY)
+
+    await _incident(hass, "esphome.wallview_incident", panel_device.id)
+    assert notify_calls == []
+
+    await hass.async_start()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(notify_calls) == 1
+
+    await _incident(hass, "esphome.wallview_incident", panel_device.id, repeat="true")
+    await _incident(hass, "esphome.wallview_incident", panel_device.id, incident_id="b")
+    assert len(notify_calls) == 2

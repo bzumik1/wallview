@@ -141,7 +141,8 @@ class PanelIssues:
             stop_tracking()
             self._entries.pop(entry.entry_id, None)
             self._sensors.pop(entry.entry_id, None)
-            self._async_delete_issues(entry.entry_id)
+            if entry.disabled_by is not None:
+                self._async_delete_issues(entry.entry_id)
 
         return unload
 

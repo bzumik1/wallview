@@ -12,6 +12,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
@@ -275,6 +276,23 @@ async def test_sensor_found_later_and_renamed(
     assert _issue(issue_registry, "fault_restarts", wallview_entry) is not None
 
 
+async def _incidents(
+    hass: HomeAssistant, device: dr.DeviceEntry, *kinds: str, prefix: str = "a"
+) -> None:
+    """Fire one incident of each kind."""
+    for number, kind in enumerate(kinds):
+        hass.bus.async_fire(
+            EVENT_PANEL_INCIDENT,
+            {
+                "device_id": device.id,
+                "incident_id": f"{prefix}-{number}",
+                "kind": kind,
+                "repeat": "false",
+            },
+        )
+    await hass.async_block_till_done()
+
+
 async def test_incident_issues(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
@@ -284,41 +302,58 @@ async def test_incident_issues(
 ) -> None:
     """Test overheating and kernel crashes raise issues that clear after 7 days."""
     await _setup(hass, wallview_entry)
-    for number, kind in enumerate(("overheating", "kernel_crash", "power_loss")):
-        hass.bus.async_fire(
-            EVENT_PANEL_INCIDENT,
-            {
-                "device_id": panel_device.id,
-                "incident_id": f"incident-{number}",
-                "kind": kind,
-                "repeat": "false",
-            },
-        )
-    await hass.async_block_till_done()
+    await _incidents(hass, panel_device, "overheating", "kernel_crash", "power_loss")
     assert {issue_id for _, issue_id in issue_registry.issues} == {
         f"overheating_{wallview_entry.entry_id}",
         f"kernel_crash_{wallview_entry.entry_id}",
     }
-
-    assert await hass.config_entries.async_unload(wallview_entry.entry_id)
-    await hass.async_block_till_done()
+    await _tick(hass, freezer, 7 * DAY - HOUR)
+    assert len(issue_registry.issues) == 2
+    await _tick(hass, freezer, 2 * HOUR)
     assert issue_registry.issues == {}
-    hass.bus.async_fire(
-        EVENT_PANEL_INCIDENT,
-        {
-            "device_id": panel_device.id,
-            "incident_id": "while-unloaded",
-            "kind": "overheating",
-            "repeat": "false",
-        },
+
+
+async def test_incident_while_unloaded(
+    hass: HomeAssistant,
+    issue_registry: ir.IssueRegistry,
+    wallview_entry: MockConfigEntry,
+    panel_device: dr.DeviceEntry,
+) -> None:
+    """Test an incident of an unloaded panel raises no issue."""
+    await _setup(hass, wallview_entry)
+    assert await hass.config_entries.async_unload(wallview_entry.entry_id)
+    await _incidents(hass, panel_device, "overheating")
+    await _setup(hass, wallview_entry)
+    assert issue_registry.issues == {}
+
+
+async def test_issues_on_reload_and_disable(
+    hass: HomeAssistant,
+    issue_registry: ir.IssueRegistry,
+    wallview_entry: MockConfigEntry,
+    panel_device: dr.DeviceEntry,
+) -> None:
+    """Test a reload keeps ignored issues, disabling the entry removes them."""
+    await _setup(hass, wallview_entry)
+    await _incidents(hass, panel_device, "overheating")
+    issue_id = f"overheating_{wallview_entry.entry_id}"
+    issue_registry.async_ignore(DOMAIN, issue_id, True)
+
+    assert await hass.config_entries.async_reload(wallview_entry.entry_id)
+    await hass.async_block_till_done()
+    issue = issue_registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.dismissed_version is not None
+
+    await hass.config_entries.async_set_disabled_by(
+        wallview_entry.entry_id, ConfigEntryDisabler.USER
     )
     await hass.async_block_till_done()
     assert issue_registry.issues == {}
 
-    await _setup(hass, wallview_entry)
-    assert len(issue_registry.issues) == 2
-    await _tick(hass, freezer, 7 * DAY + HOUR)
-    assert issue_registry.issues == {}
+    await hass.config_entries.async_set_disabled_by(wallview_entry.entry_id, None)
+    await hass.async_block_till_done()
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is not None
 
 
 async def test_removed_panel(

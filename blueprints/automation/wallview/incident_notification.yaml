@@ -63,7 +63,7 @@ blueprint:
           unit_of_measurement: min
 
 mode: parallel
-max: 10
+max: 100
 
 trigger_variables:
   panel_id: !input panel
@@ -127,10 +127,10 @@ actions:
                 storage_problem: Storage problem
                 update_failed: Update failed
                 update_rolled_back: Update rolled back
-              title: >-
-                {{ panel_name }}: {{ kind_names.get(kind, kind | replace('_', ' ') | capitalize) }}
+              title: "{{ panel_name }}: {{ kind_names.get(kind, 'Incident') }}"
               message: >-
-                {{ trigger.event.data.detail | default('') or 'No details.' }}{% if trigger.event.data.count | default('1') | int(1) > 1 %} ({{ trigger.event.data.count }} times){% endif %}
+                {{ trigger.event.data.severity | capitalize }}:
+                {{ trigger.event.data.detail | default('') or 'no details' }}{% if trigger.event.data.count | default('1') | int(1) > 1 %} ({{ trigger.event.data.count | int }} times){% endif %}
           - sequence: !input notify_action
       - conditions:
           - condition: template

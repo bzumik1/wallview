@@ -3,6 +3,8 @@
 import asyncio
 from typing import Any, Final
 
+import probatio
+
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, SupportsResponse
@@ -52,7 +54,7 @@ async def async_panel_diagnostics(
             )
     except TimeoutError:
         return panel_error("timeout")
-    except HomeAssistantError:
+    except (HomeAssistantError, probatio.Invalid):
         return panel_error("call_failed")
     return dict(response or {})
 
