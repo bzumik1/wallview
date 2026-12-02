@@ -687,6 +687,10 @@ decide_flush() {
 		pending && start_flush ""
 		return 0
 	fi
+	if [ -s "$STATE/copy-list" ]; then
+		start_flush ""
+		return 0
+	fi
 	if [ "$WANT" = immediate ]; then
 		WANT=
 		if [ "$TOKENS" -gt 0 ] && pending; then
@@ -694,7 +698,7 @@ decide_flush() {
 			return 0
 		fi
 	fi
-	[ $((NOW - LAST_FLUSH)) -ge "$PERIOD" ] && pending && start_flush ""
+	[ $((NOW - LAST_FLUSH)) -ge "$PERIOD" ] && { pending || incident_work; } && start_flush ""
 	return 0
 }
 
@@ -703,6 +707,8 @@ cycle() {
 	collect_result
 	check_child
 	scan_source
+	collect_incidents
+	delivered_waiting && ! data_ready && drop_delivered_without_data
 	if [ ! -e "$STOPPING" ]; then
 		check_liveness
 		heartbeat
@@ -905,16 +911,21 @@ flush_job() {
 	HEADER_LINE="@ boot=$JOB_BOOT seq=$JOB_SEQ tries=$JOB_TRIES up=$JOB_UP utc=$JOB_UTC time=$JOB_TIME ino=$JOB_SCAN_INO to=$JOB_SCAN_OFF window=$JOB_WINDOW today=$FILTER_TODAY kiosk=$FILTER_KIOSK day=$JOB_DAY"
 	mkdir -p "$DATALOG" || exit 1
 	chmod 0700 "$DATALOG"
-	{
-		echo "$HEADER_LINE"
-		[ "$JOB_LOST" = yes ] && echo "@ lost reason=rotated"
-		[ "$JOB_SKIPPED" -gt 0 ] && echo "@ skipped=$JOB_SKIPPED reason=$JOB_SKIP_REASON"
-		[ "$FILTER_DROPPED" -gt 0 ] && echo "@ dropped=$FILTER_DROPPED reason=$FILTER_REASON"
-		cat "$chunk"
-	} >> "$TARGET" || exit 1
-	write_result
-	fsync "$TARGET" || exit 1
-	rotate
+	if [ -s "$stage" ] || [ "$JOB_LOST" = yes ] || [ "$JOB_SKIPPED" -gt 0 ]; then
+		{
+			echo "$HEADER_LINE"
+			[ "$JOB_LOST" = yes ] && echo "@ lost reason=rotated"
+			[ "$JOB_SKIPPED" -gt 0 ] && echo "@ skipped=$JOB_SKIPPED reason=$JOB_SKIP_REASON"
+			[ "$FILTER_DROPPED" -gt 0 ] && echo "@ dropped=$FILTER_DROPPED reason=$FILTER_REASON"
+			cat "$chunk"
+		} >> "$TARGET" || exit 1
+		write_result
+		fsync "$TARGET"
+		rotate
+	else
+		write_result
+	fi
+	incident_job
 }
 
 request_flush() {
@@ -942,15 +953,817 @@ announce_boot() {
 	kmsg "wallview-boot: id=$BOOT slot=${slot:--} version=${version:--}"
 }
 
+EVENTS=$ROOT/run/wallview/events
+DELIVERED=$EVENTS/delivered
+INCIDENTS=$DATALOG/incidents
+HISTORY=$DATALOG/delivered
+BOOTS=$DATALOG/boots
+MARKER=$DATALOG/shutdown
+FAULT_COUNTER=$DATALOG/fault-restarts
+POWER_COUNTER=$DATALOG/power-cuts
+REPORTED=$DATALOG/reported
+LAST_BOOT=$ROOT/run/wallview/last-boot
+BOOT_RECORDED=$ROOT/run/wallview/boot-recorded
+SHUTDOWN_REQUESTED=$ROOT/run/wallview/shutdown-requested
+PSTORE=$ROOT/sys/fs/pstore
+PSTORE_SAVED=$DATA/wallview/pstore
+PSTORE_DONE=$ROOT/run/wallview/pstore-saved
+STORAGE_RESET=$DATA/wallview/storage-reset
+FULL_BOOT_ID=$ROOT/proc/sys/kernel/random/boot_id
+KINDS="kernel_crash overheating pmic_fault hung_shutdown supervisor_restart watchdog_reset power_loss rescue_boot unknown_restart network_recovery browser_recovery out_of_memory storage_problem update_failed update_rolled_back time_step"
+SPOOL_LIMIT=100
+INCIDENTS_LIMIT=100
+SPOOL_KEEP_OLDEST=10
+MERGE_SECONDS=600
+BOOTS_KEEP=100
+HISTORY_KEEP=100
+DETAIL_BYTES=240
+PSTORE_WAIT=60
+SEQ_WAIT=10
+DATA_WAIT_ROUNDS=${WALLVIEW_LOG_DATA_WAIT:-240}
+HEALTH_SECTOR=2045
+HEALTH_PREFIX=WALLVIEW-HEALTH=
+LOG_SLOT_BYTES=1048576
+CRU_RST_ST=0xff2b00b4
+CRU_RST_CON=0xff2b00c0
+PMIC_BUS=0
+PMIC_ADDRESS=0x20
+PMIC_ON_SOURCE=0xf5
+PMIC_OFF_SOURCE=0xf6
+KERNEL_LINE='^\[ *[0-9.]+\] '
+
+clean_text() {
+	printf '%s' "$1" | tr -d '\000-\037\177' | head -c "$2"
+}
+
+safe_word() {
+	printf '%s' "$1" | tr -cd 'A-Za-z0-9_-' | head -c 32
+}
+
+uptime_centiseconds() {
+	local up rest seconds fraction
+	read -r up rest < "$ROOT/proc/uptime"
+	seconds=${up%%.*}
+	fraction=${up#*.}
+	fraction=$(printf '%s00' "$fraction" | head -c 2)
+	echo "$seconds$fraction"
+}
+
+current_seq() {
+	local value
+	value=
+	[ -r "$STATE/seq" ] && read -r value < "$STATE/seq"
+	is_number "$value" && echo "$value" || echo -
+}
+
+spool_names() {
+	local file
+	for file in "$EVENTS"/*; do
+		[ -f "$file" ] || continue
+		echo "${file##*/}"
+	done
+}
+
+trim_spool() {
+	local count dropped victim
+	count=$(spool_names | wc -l)
+	[ "$count" -lt "$SPOOL_LIMIT" ] && return 0
+	victim=$(spool_names | sort | sed -n "$((SPOOL_KEEP_OLDEST + 1))p")
+	[ -n "$victim" ] && rm -f "$EVENTS/$victim"
+	dropped=0
+	[ -r "$EVENTS/.dropped" ] && read -r dropped < "$EVENTS/.dropped"
+	is_number "$dropped" || dropped=0
+	echo $((dropped + 1)) > "$EVENTS/.dropped"
+}
+
+emit_event() {
+	local kind severity detail priority name
+	kind=$1
+	severity=$2
+	detail=$(clean_text "$3" "$DETAIL_BYTES")
+	case " $KINDS " in
+	*" $kind "*) ;;
+	*) return 1 ;;
+	esac
+	case $severity in
+	info) priority=info ;;
+	warning) priority=warning ;;
+	critical) priority=crit ;;
+	*) return 1 ;;
+	esac
+	timeout 2 logger -t wallview-event -p "user.$priority" "$kind: $detail" 2>/dev/null
+	read_boot_id
+	mkdir -p "$DELIVERED"
+	chmod 0700 "$EVENTS"
+	trim_spool
+	clock
+	name=$BOOT-$(uptime_centiseconds)-$$
+	{
+		echo "kind=$kind"
+		echo "severity=$severity"
+		echo "boot=$BOOT"
+		echo "seq=$(current_seq)"
+		echo "up=$(cut -d' ' -f1 "$ROOT/proc/uptime")"
+		echo "utc=$UTC"
+		echo "detail=$detail"
+	} > "$EVENTS/.$name"
+	mv "$EVENTS/.$name" "$EVENTS/$name"
+	if [ "$severity" = critical ]; then
+		uptime_now
+		echo "$NOW" > "$FLUSH_NOW"
+	fi
+	return 0
+}
+
+event_command() {
+	[ $# -ge 2 ] || return 0
+	kind=$1
+	severity=$2
+	shift 2
+	emit_event "$kind" "$severity" "$*" || echo "wallview-event: unknown kind or severity" >&2
+	return 0
+}
+
+event_field() {
+	sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1
+}
+
+merge_key() {
+	printf '%s %s' "$(event_field "$1" kind)" "$(event_field "$1" detail | tr -d '0-9')" | cksum | cut -d' ' -f1
+}
+
+collect_incidents() {
+	local name file severity key stamp found
+	found=no
+	for file in "$EVENTS"/*; do
+		[ -f "$file" ] || continue
+		name=${file##*/}
+		[ -e "$STATE/copied/$name" ] && continue
+		if [ "$found" = no ]; then
+			: > "$STATE/copy-list"
+			mkdir -p "$STATE/copied" "$STATE/merge"
+			found=yes
+		fi
+		severity=$(event_field "$file" severity)
+		case $severity in
+		warning | critical) ;;
+		*)
+			touch "$STATE/copied/$name"
+			continue
+			;;
+		esac
+		key=$(merge_key "$file")
+		stamp=
+		[ -r "$STATE/merge/$key" ] && read -r stamp < "$STATE/merge/$key"
+		if is_number "$stamp" && [ $((NOW - stamp)) -lt "$MERGE_SECONDS" ]; then
+			touch "$STATE/copied/$name"
+			continue
+		fi
+		echo "$NOW" > "$STATE/merge/$key"
+		echo "$name" >> "$STATE/copy-list"
+	done
+	[ "$found" = no ] && [ -s "$STATE/copy-list" ] && : > "$STATE/copy-list"
+	return 0
+}
+
+delivered_waiting() {
+	local file
+	for file in "$DELIVERED"/*; do
+		[ -f "$file" ] && return 0
+	done
+	return 1
+}
+
+delivered_names() {
+	local file
+	for file in "$DELIVERED"/*; do
+		[ -f "$file" ] || continue
+		echo "${file##*/}"
+	done
+}
+
+drop_delivered_without_data() {
+	local name
+	for name in $(delivered_names); do
+		rm -f "$DELIVERED/$name" "$STATE/copied/$name"
+	done
+}
+
+incident_work() {
+	[ -s "$STATE/copy-list" ] && return 0
+	delivered_waiting
+}
+
+sync_file_into() {
+	local source target
+	source=$1
+	target=$2
+	cp "$source" "$target.tmp" || return 1
+	fsync "$target.tmp" || return 1
+	mv "$target.tmp" "$target"
+}
+
+incident_job() {
+	local name copied
+	mkdir -p "$INCIDENTS"
+	chmod 0700 "$INCIDENTS"
+	copied=no
+	while read -r name; do
+		[ -n "$name" ] && [ -f "$EVENTS/$name" ] || continue
+		if sync_file_into "$EVENTS/$name" "$INCIDENTS/$name"; then
+			touch "$STATE/copied/$name"
+			copied=yes
+		fi
+	done < "$STATE/copy-list"
+	if [ -d "$INCIDENTS" ]; then
+		while [ "$(ls "$INCIDENTS" | wc -l)" -gt "$INCIDENTS_LIMIT" ]; do
+			rm -f "$INCIDENTS/$(ls "$INCIDENTS" | sort | sed -n "$((SPOOL_KEEP_OLDEST + 1))p")"
+			copied=yes
+		done
+	fi
+	for name in $(delivered_names); do
+		{
+			cat "$HISTORY" 2>/dev/null
+			tr '\n' ' ' < "$DELIVERED/$name"
+			echo "id=$name"
+		} | tail -n "$HISTORY_KEEP" > "$HISTORY.tmp" && fsync "$HISTORY.tmp" && mv "$HISTORY.tmp" "$HISTORY" || continue
+		rm -f "$INCIDENTS/$name" "$DELIVERED/$name" "$STATE/copied/$name"
+		copied=yes
+	done
+	[ "$copied" = yes ] && fsync "$INCIDENTS"
+	return 0
+}
+
+requeue_incidents() {
+	local file name
+	[ -d "$INCIDENTS" ] || return 0
+	mkdir -p "$EVENTS" "$STATE/copied"
+	for file in "$INCIDENTS"/*; do
+		[ -f "$file" ] || continue
+		name=${file##*/}
+		[ -e "$EVENTS/$name" ] && continue
+		cp "$file" "$EVENTS/.$name" && mv "$EVENTS/.$name" "$EVENTS/$name" && touch "$STATE/copied/$name"
+	done
+}
+
+read_sector_value() {
+	local value
+	[ -n "$MISC" ] || find_misc
+	value=
+	[ -n "$MISC" ] && value=$(timeout 5 dd if="$ROOT/dev/$MISC" bs=512 skip="$1" count=1 2>/dev/null | tr -d '\000')
+	case $value in
+	"$2"*) value=${value#"$2"} ;;
+	*) value= ;;
+	esac
+	is_number "$value" && echo "$value" || echo -
+}
+
+slot_hash() {
+	[ -n "$MISC" ] || find_misc
+	[ -n "$MISC" ] || { echo -; return; }
+	timeout 5 dd if="$ROOT/dev/$MISC" bs=512 skip=$(($1 * LOG_SLOT_BYTES / 512)) count=1 2>/dev/null | head -n 1 | tr -d '\000' | cksum | cut -d' ' -f1
+}
+
+line_field() {
+	local word
+	set -f
+	for word in $1; do
+		case $word in
+		"$2"=*)
+			set +f
+			echo "${word#"$2"=}"
+			return
+			;;
+		esac
+	done
+	set +f
+}
+
+register_read() {
+	local value
+	case $1 in
+	cru) value=$(devmem "$CRU_RST_ST" 32 2>/dev/null) ;;
+	con) value=$(devmem "$CRU_RST_CON" 32 2>/dev/null) ;;
+	on) value=$(i2cget -f -y "$PMIC_BUS" "$PMIC_ADDRESS" "$PMIC_ON_SOURCE" b 2>/dev/null) ;;
+	off) value=$(i2cget -f -y "$PMIC_BUS" "$PMIC_ADDRESS" "$PMIC_OFF_SOURCE" b 2>/dev/null) ;;
+	esac
+	case $value in
+	0x[0-9A-Fa-f]*) echo "$value" | tr -cd '0-9A-Fax' ;;
+	*) echo - ;;
+	esac
+}
+
+kernel_lines() {
+	grep -E "$KERNEL_LINE" "$1" 2>/dev/null
+}
+
+tagged_ids() {
+	kernel_lines "$1" | sed -nE 's/^\[ *[0-9.]*\] wallview-(boot|alive): id=([0-9a-f]{8}) .*/\2/p'
+}
+
+last_tagged_id() {
+	tagged_ids "$1" | tail -n 1
+}
+
+last_alive() {
+	kernel_lines "$1" | grep -E "^\[ *[0-9.]+\] wallview-alive: id=$2 " | tail -n 1
+}
+
+pmsg_alive() {
+	grep -E "^wallview-alive: id=$2 " "$1" 2>/dev/null | tail -n 1
+}
+
+ending_of() {
+	local console last
+	console=$1
+	if kernel_lines "$console" | grep -qE '^\[ *[0-9.]+\] Kernel panic - not syncing'; then
+		ENDING=kernel_crash
+		ENDING_DETAIL=$(kernel_lines "$console" | grep -E '^\[ *[0-9.]+\] Kernel panic - not syncing' | head -n 1 | sed 's/^\[ *[0-9.]*\] //')
+		return
+	fi
+	if kernel_lines "$console" | grep -qE '^\[ *[0-9.]+\] .*Watchdog detected hard LOCKUP'; then
+		ENDING=kernel_crash
+		ENDING_DETAIL="hard lockup"
+		return
+	fi
+	if kernel_lines "$console" | grep -qE '^\[ *[0-9.]+\] .*(critical temperature reached|HARDWARE PROTECTION)'; then
+		ENDING=overheating
+		ENDING_DETAIL=$(kernel_lines "$console" | grep -E '(critical temperature reached|HARDWARE PROTECTION)' | head -n 1 | sed 's/^\[ *[0-9.]*\] //')
+		return
+	fi
+	last=$(kernel_lines "$console" | tail -n 1 | sed 's/^\[ *[0-9.]*\] //')
+	case $last in
+	"reboot: Restarting system"*) ENDING=clean ;;
+	"reboot: Power down"*) ENDING=power_off ;;
+	"kexec_core: Starting new kernel"*) ENDING=kexec ;;
+	"sysrq: Resetting"*) ENDING=forced ;;
+	*)
+		ENDING=sudden
+		ENDING_DETAIL="last line: $(clean_text "$last" 120)"
+		;;
+	esac
+}
+
+dump_crash() {
+	local dir file text
+	CRASH_DETAIL=
+	for dir in "$PSTORE_SAVED"/*; do
+		[ -r "$dir/saved-by-boot-id" ] || continue
+		[ "$(cat "$dir/saved-by-boot-id")" = "$(cat "$FULL_BOOT_ID")" ] || continue
+		for file in "$dir"/dmesg-*.gz; do
+			[ -r "$file" ] || continue
+			text=$(zcat "$file" 2>/dev/null)
+			crash_from_text "$text" "$1" && return 0
+		done
+	done
+	for file in "$PSTORE"/dmesg-*; do
+		[ -r "$file" ] || continue
+		text=$(cat "$file")
+		crash_from_text "$text" "$1" && return 0
+	done
+	return 1
+}
+
+crash_from_text() {
+	local header ids
+	header=$(printf '%s\n' "$1" | head -n 1)
+	ids=$(printf '%s\n' "$1" | sed -nE 's/.*\] wallview-(boot|alive): id=([0-9a-f]{8}) .*/\2/p' | tail -n 1)
+	if [ -n "$ids" ]; then
+		[ "$ids" = "$2" ] || return 1
+	elif [ "$UNRECORDED" -gt 0 ] && [ "$2" != "$PREV_RECORDED" ]; then
+		:
+	elif [ "$2" != "$PREV_RECORDED" ]; then
+		return 1
+	fi
+	case $header in
+	Panic*) ;;
+	Oops*) [ "$CONSOLE_CLEAN" = yes ] && return 1 ;;
+	*) return 1 ;;
+	esac
+	CRASH_DETAIL=$(printf '%s\n' "$1" | grep -E 'Kernel panic - not syncing|Internal error|Unable to handle|BUG:' | head -n 1 | sed 's/^.*\] //' | sed 's/ at [0-9a-fx]*//g')
+	[ -n "$CRASH_DETAIL" ] || CRASH_DETAIL=$header
+	return 0
+}
+
+requester_from_console() {
+	local line
+	REQUESTER=
+	REQUEST_REASON=
+	line=$(kernel_lines "$1" | grep -E '^\[ *[0-9.]+\] wallview-(shutdown|reboot): ' | tail -n 1 | sed 's/^\[ *[0-9.]*\] wallview-[a-z]*: //')
+	[ -n "$line" ] || return 1
+	case $line in
+	by=*)
+		REQUESTER=$(safe_word "$(line_field "$line" by)")
+		REQUEST_REASON=$(clean_text "${line#*reason=}" 120)
+		;;
+	*)
+		REQUESTER=wallview-boot
+		REQUEST_REASON=$(clean_text "$line" 120)
+		;;
+	esac
+	return 0
+}
+
+classify() {
+	REASON=
+	KIND=
+	SEVERITY=warning
+	case $ENDING in
+	kernel_crash)
+		REASON="kernel crash"
+		KIND=kernel_crash
+		SEVERITY=critical
+		;;
+	overheating)
+		REASON=overheating
+		KIND=overheating
+		SEVERITY=critical
+		;;
+	esac
+	[ -n "$REASON" ] && return
+	if [ "$ENDING" = sudden ] && is_number "$LAST_TEMP" && [ "$LAST_TEMP" -ge 100 ]; then
+		REASON=overheating
+		KIND=overheating
+		SEVERITY=critical
+		DETAIL="probable, last temperature $LAST_TEMP °C; $DETAIL"
+		return
+	fi
+	if [ -n "$REQUESTER" ]; then
+		case $ENDING in
+		sudden | forced)
+			REASON="restart hung"
+			KIND=hung_shutdown
+			return
+			;;
+		cold)
+			REASON="power cut during restart"
+			KIND=power_loss
+			return
+			;;
+		esac
+		case $REQUESTER in
+		wallview-health)
+			REASON="restart by supervisor"
+			KIND=supervisor_restart
+			;;
+		update | ota-guard | golden) REASON="restart for update" ;;
+		home-assistant) REASON="restart from Home Assistant" ;;
+		*) REASON="manual restart" ;;
+		esac
+		return
+	fi
+	case $ENDING in
+	clean | power_off | forced) REASON="manual restart" ;;
+	kexec) REASON="test kexec" ;;
+	sudden)
+		REASON="watchdog reset"
+		KIND=watchdog_reset
+		;;
+	cold)
+		REASON="power cut"
+		KIND=power_loss
+		;;
+	*)
+		REASON=unknown
+		KIND=unknown_restart
+		;;
+	esac
+}
+
+write_safely() {
+	fsync "$1.tmp" && mv "$1.tmp" "$1" && fsync "${1%/*}"
+}
+
+increment_counter() {
+	local value
+	value=
+	[ -r "$1" ] && read -r value < "$1"
+	is_number "$value" || value=0
+	echo $((value + 1)) > "$1.tmp" && write_safely "$1"
+}
+
+ramoops_present() {
+	local backend
+	backend=
+	read -r backend 2>/dev/null < "$ROOT/sys/module/pstore/parameters/backend"
+	[ "$backend" = ramoops ] || [ -e "$PSTORE/console-ramoops-0" ]
+}
+
+boot_record() {
+	local console pmsg tries health last_line prev_tries prev_health prev_slots slots waited round line alive \
+		header_tries reset_seen first ids lines
+	[ -e "$BOOT_RECORDED" ] && return 0
+	touch "$BOOT_RECORDED"
+	read_boot_id
+	if [ -x "$INIT/S06wallview-pstore" ]; then
+		waited=0
+		while [ ! -e "$PSTORE_DONE" ] && [ "$waited" -lt "$PSTORE_WAIT" ]; do
+			sleep 1
+			waited=$((waited + 1))
+		done
+	fi
+	mountpoint -q "$PSTORE" || mount -t pstore pstore "$PSTORE" 2>/dev/null
+	waited=0
+	while [ "$(current_seq)" = - ] && [ "$waited" -lt "$SEQ_WAIT" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	SEQ=$(current_seq)
+	console=$PSTORE/console-ramoops-0
+	pmsg=$PSTORE/pmsg-ramoops-0
+	tries=$(read_sector_value "$TRIES_SECTOR" "$TRIES_PREFIX")
+	health=$(read_sector_value "$HEALTH_SECTOR" "$HEALTH_PREFIX")
+	slots="$(slot_hash 2),$(slot_hash 3)"
+	DATA_OK=no
+	data_ready && DATA_OK=yes
+	last_line=
+	[ "$DATA_OK" = yes ] && last_line=$(tail -n 1 "$BOOTS" 2>/dev/null)
+	PREV_RECORDED=$(line_field "$last_line" boot)
+	is_boot "$PREV_RECORDED" || PREV_RECORDED=
+	prev_tries=$(line_field "$last_line" tries)
+	prev_health=$(line_field "$last_line" health)
+	prev_slots=$(line_field "$last_line" slots)
+	CONSOLE_ID=
+	[ -r "$console" ] && CONSOLE_ID=$(last_tagged_id "$console")
+	header_tries=
+	if [ -n "$PREV_RECORDED" ]; then
+		header_tries=$(grep "^@ boot=$PREV_RECORDED " "$TARGET" 2>/dev/null | tail -n 1 | sed -n 's/.* tries=\([0-9-]*\) .*/\1/p')
+	fi
+	reset_seen=no
+	[ "$header_tries" = 0 ] && reset_seen=yes
+	[ -r "$console" ] && [ "$CONSOLE_ID" = "$PREV_RECORDED" ] && kernel_lines "$console" | grep -qE '^\[ *[0-9.]+\] wallview-tries: reset' && reset_seen=yes
+	UNRECORDED=0
+	if is_number "$tries" && [ "$tries" -lt 90 ] && [ -n "$PREV_RECORDED" ]; then
+		if [ "$reset_seen" = yes ]; then
+			UNRECORDED=$((tries - 1))
+		elif is_number "$prev_tries"; then
+			UNRECORDED=$((tries - prev_tries - 1))
+		fi
+		[ "$UNRECORDED" -ge 0 ] || UNRECORDED=0
+	fi
+	if [ -n "$CONSOLE_ID" ] && [ "$CONSOLE_ID" != "$PREV_RECORDED" ] && ! grep -q " boot=$CONSOLE_ID " "$BOOTS" 2>/dev/null && [ "$UNRECORDED" -eq 0 ] && [ -n "$PREV_RECORDED" ]; then
+		UNRECORDED=1
+	fi
+	if [ -n "$CONSOLE_ID" ]; then
+		PREV_ID=$CONSOLE_ID
+	elif [ "$UNRECORDED" -eq 0 ] && [ -n "$PREV_RECORDED" ]; then
+		PREV_ID=$PREV_RECORDED
+	else
+		PREV_ID=-
+	fi
+	RESCUE=no
+	[ -n "$prev_slots" ] && [ "$prev_slots" != "$slots" ] && RESCUE=yes
+	ENDING=
+	ENDING_DETAIL=
+	CONSOLE_CLEAN=no
+	if [ -r "$console" ] && { [ -n "$CONSOLE_ID" ] || [ "$UNRECORDED" -gt 0 ] || [ "$RESCUE" = no ]; }; then
+		ending_of "$console"
+		[ "$ENDING" = clean ] && CONSOLE_CLEAN=yes
+		[ -n "$CONSOLE_ID" ] || ENDING_DETAIL="untagged console record${ENDING_DETAIL:+; $ENDING_DETAIL}"
+	elif ramoops_present; then
+		ENDING=cold
+		[ "$RESCUE" = yes ] && ENDING=unknown
+	else
+		ENDING=unknown
+		ENDING_DETAIL="no crash records on this kernel"
+	fi
+	if dump_crash "$PREV_ID"; then
+		ENDING=kernel_crash
+		ENDING_DETAIL=$CRASH_DETAIL
+	fi
+	REQUESTER=
+	REQUEST_REASON=
+	if [ "$DATA_OK" = yes ] && [ -r "$MARKER" ]; then
+		line=$(cat "$MARKER")
+		if [ "$(line_field "$line" boot)" = "$PREV_ID" ] || { [ "$PREV_ID" = - ] && [ "$UNRECORDED" -eq 0 ] && [ "$(line_field "$line" boot)" = "$PREV_RECORDED" ]; }; then
+			REQUESTER=$(safe_word "$(line_field "$line" by)")
+			REQUEST_REASON=$(clean_text "${line#*reason=}" 120)
+		fi
+		mv "$MARKER" "$MARKER.used" 2>/dev/null
+	fi
+	if [ -z "$REQUESTER" ] && [ -r "$console" ] && [ "$CONSOLE_ID" = "$PREV_ID" ]; then
+		requester_from_console "$console"
+	fi
+	if [ "$REQUESTER" = wallview-boot ] && is_number "$health" && [ "$health" -gt 0 ] && { ! is_number "$prev_health" || [ "$health" -gt "$prev_health" ]; }; then
+		REQUESTER=wallview-health
+	fi
+	alive=
+	[ -r "$console" ] && [ "$PREV_ID" != - ] && alive=$(last_alive "$console" "$PREV_ID")
+	[ -z "$alive" ] && [ -r "$pmsg" ] && [ "$PREV_ID" != - ] && alive=$(pmsg_alive "$pmsg" "$PREV_ID")
+	ALIVE_UTC=$(line_field "$alive" utc)
+	ALIVE_UP=$(line_field "$alive" up)
+	LAST_TEMP=$(line_field "$alive" temp)
+	if [ -z "$alive" ] && [ "$PREV_ID" != - ]; then
+		line=$(grep "^@ boot=$PREV_ID " "$TARGET" 2>/dev/null | tail -n 1)
+		ALIVE_UTC=$(line_field "$line" utc)
+		ALIVE_UP=$(line_field "$line" up)
+	fi
+	[ -n "$ALIVE_UTC" ] || ALIVE_UTC=-
+	[ -n "$ALIVE_UP" ] || ALIVE_UP=-
+	DETAIL=$ENDING_DETAIL
+	[ -n "$REQUEST_REASON" ] && DETAIL="$REQUESTER: $REQUEST_REASON${DETAIL:+; $DETAIL}"
+	[ "$ENDING" = cold ] && DETAIL="power was off after $ALIVE_UTC (inferred: no console record)${DETAIL:+; $DETAIL}"
+	classify
+	first=no
+	if [ "$DATA_OK" = yes ] && [ ! -e "$BOOTS" ]; then
+		if [ -e "$STORAGE_RESET" ] || [ -n "$CONSOLE_ID" ]; then
+			REASON="log history lost"
+			KIND=storage_problem
+			SEVERITY=warning
+			DETAIL="no earlier boot records on /data${DETAIL:+; $DETAIL}"
+		else
+			REASON="first start"
+			KIND=
+			first=yes
+		fi
+	fi
+	if [ "$DATA_OK" = no ] && [ "$REASON" = "first start" ]; then
+		REASON=unknown
+		KIND=unknown_restart
+	fi
+	[ "$DATA_OK" = no ] && DETAIL="history unavailable${DETAIL:+; $DETAIL}"
+	[ "$UNRECORDED" -gt 0 ] && DETAIL="at least $UNRECORDED boots ended before they were recorded${DETAIL:+; $DETAIL}"
+	[ "$RESCUE" = yes ] && DETAIL="after the rescue system${DETAIL:+; $DETAIL}"
+	RAW="cru=$(register_read cru) con=$(register_read con) on=$(register_read on) off=$(register_read off)"
+	[ "$KIND" = unknown_restart ] && DETAIL="${DETAIL:+$DETAIL; }raw $RAW"
+	DETAIL=$(clean_text "$DETAIL" "$DETAIL_BYTES")
+	clock
+	lines="boot=$BOOT seq=$SEQ prev=$PREV_ID reason=$(echo "$REASON" | tr ' ' '_') by=${REQUESTER:--} ending=${ENDING:--} tries=$tries health=$health slots=$slots raw_$(echo "$RAW" | sed 's/ / raw_/g') alive_utc=$ALIVE_UTC alive_up=$ALIVE_UP utc=$UTC detail=$DETAIL"
+	{
+		echo "boot=$BOOT"
+		echo "seq=$SEQ"
+		echo "prev=$PREV_ID"
+		echo "reason=$REASON"
+		echo "by=${REQUESTER:--}"
+		echo "ending=${ENDING:--}"
+		echo "detail=$DETAIL"
+		echo "alive_utc=$ALIVE_UTC"
+		echo "alive_up=$ALIVE_UP"
+	} > "$LAST_BOOT.tmp"
+	mv "$LAST_BOOT.tmp" "$LAST_BOOT"
+	[ -n "$KIND" ] && emit_event "$KIND" "$SEVERITY" "$REASON: $DETAIL"
+	[ "$RESCUE" = yes ] && emit_event rescue_boot warning "the loader started the rescue system since the previous record"
+	round=0
+	while [ "$DATA_OK" = no ] && [ "$round" -lt "$DATA_WAIT_ROUNDS" ]; do
+		sleep 30
+		round=$((round + 1))
+		data_ready && DATA_OK=yes
+	done
+	[ "$DATA_OK" = yes ] || return 0
+	mkdir -p "$DATALOG"
+	chmod 0700 "$DATALOG"
+	{
+		tail -n $((BOOTS_KEEP - 1)) "$BOOTS" 2>/dev/null
+		echo "$lines"
+	} > "$BOOTS.tmp" && write_safely "$BOOTS"
+	case $KIND in
+	kernel_crash | overheating | pmic_fault | hung_shutdown | watchdog_reset | unknown_restart) increment_counter "$FAULT_COUNTER" ;;
+	power_loss) increment_counter "$POWER_COUNTER" ;;
+	esac
+	requeue_incidents
+	return 0
+}
+
+shutdown_marker() {
+	read_boot_id
+	clock
+	uptime_now
+	data_ready || return 0
+	if [ "$1" = rcK ] && [ -r "$MARKER" ] && [ "$(line_field "$(cat "$MARKER")" boot)" = "$BOOT" ]; then
+		return 0
+	fi
+	mkdir -p "$DATALOG"
+	echo "boot=$BOOT by=$1 up=$NOW utc=$UTC reason=$2" > "$MARKER.tmp" && write_safely "$MARKER"
+}
+
+shutdown_command() {
+	local who reason child
+	[ "$1" = --by ] && [ $# -ge 2 ] || { echo "usage: wallview-log shutdown --by <who> <reason>" >&2; return 0; }
+	who=$(safe_word "$2")
+	shift 2
+	reason=$(clean_text "$*" 120)
+	[ -n "$reason" ] || reason=-
+	if [ "$who" = rcK ] && [ -e "$SHUTDOWN_REQUESTED" ]; then
+		request_flush
+		return 0
+	fi
+	[ "$who" = rcK ] || touch "$SHUTDOWN_REQUESTED" 2>/dev/null
+	kmsg "wallview-shutdown: by=$who reason=$reason"
+	shutdown_marker "$who" "$reason" </dev/null >/dev/null 2>&1 &
+	child=$!
+	wait_child "$child" 5
+	request_flush
+	return 0
+}
+
+shutdown_begin() {
+	[ -e "$SHUTDOWN_REQUESTED" ] && return 0
+	kmsg "wallview-shutdown: by=rcK reason=shutdown"
+	return 0
+}
+
+time_step() {
+	case $1 in
+	step)
+		mkdir -p "${TIME_SYNCED%/*}"
+		touch "$TIME_SYNCED"
+		emit_event time_step info "clock stepped by ${offset:-?} s at uptime $(cut -d' ' -f1 "$ROOT/proc/uptime")"
+		;;
+	periodic | stratum)
+		mkdir -p "${TIME_SYNCED%/*}"
+		touch "$TIME_SYNCED"
+		;;
+	esac
+	return 0
+}
+
+diag_report() {
+	local file
+	echo "== wallview-diag"
+	echo "boot $(cut -c1-8 "$FULL_BOOT_ID") uptime $(cut -d' ' -f1 "$ROOT/proc/uptime") seq $(current_seq)"
+	sed -n 's/.*wallview\.slot=\([a-z]*\).*/slot \1/p' "$ROOT/proc/cmdline"
+	echo "== last boot"
+	cat "$LAST_BOOT" 2>/dev/null
+	echo "== boot records"
+	tail -n 20 "$BOOTS" 2>/dev/null
+	echo "== counters"
+	echo "fault-restarts $(cat "$FAULT_COUNTER" 2>/dev/null) power-cuts $(cat "$POWER_COUNTER" 2>/dev/null)"
+	echo "tries $(read_sector_value "$TRIES_SECTOR" "$TRIES_PREFIX") health $(read_sector_value "$HEALTH_SECTOR" "$HEALTH_PREFIX")"
+	echo "== incidents waiting"
+	for file in "$EVENTS"/*; do
+		[ -f "$file" ] && tr '\n' ' ' < "$file" && echo
+	done | tail -n 30
+	echo "spool dropped $(cat "$EVENTS/.dropped" 2>/dev/null || echo 0)"
+	echo "== incidents delivered"
+	tail -n 30 "$HISTORY" 2>/dev/null
+	echo "== crash records"
+	for file in "$PSTORE_SAVED"/*/dmesg-*.gz; do
+		[ -r "$file" ] && echo "$file: $(zcat "$file" 2>/dev/null | grep -E 'Kernel panic|Internal error|BUG:' | head -n 1 | sed 's/ at [0-9a-fx]*//g')"
+	done
+	echo "== storage"
+	df -k "$DATA" 2>/dev/null | tail -n 1
+	for file in "$ROOT"/sys/fs/ext4/*/errors_count; do
+		[ -r "$file" ] && echo "${file%/errors_count}: errors $(cat "$file")"
+	done
+	for file in "$ROOT"/sys/block/mmcblk*/device/life_time "$ROOT"/sys/block/mmcblk*/device/pre_eol_info; do
+		[ -r "$file" ] && echo "${file#"$ROOT"/sys/block/}: $(cat "$file")"
+	done
+	echo "== system"
+	echo "temperature $(temperature) memory $(available_memory) MiB oom_kill $(sed -n 's/^oom_kill //p' "$ROOT/proc/vmstat" 2>/dev/null) taint $(cat "$ROOT/proc/sys/kernel/tainted" 2>/dev/null)"
+	echo "== supervisor"
+	tail -n 50 "$DATA/wallview/health.log" 2>/dev/null
+	echo "== network"
+	tail -n 30 "$DATA/wallview/network.log" 2>/dev/null
+	echo "== log"
+	tail -n 200 "$SOURCE" 2>/dev/null
+}
+
+diag_command() {
+	if [ "$1" = --raw ]; then
+		diag_report
+		return 0
+	fi
+	if ! command -v wallview-agent >/dev/null 2>&1 || ! echo test | wallview-agent redact >/dev/null 2>&1; then
+		echo "wallview-diag: redaction is not available (wallview-agent redact); use --raw to see the raw report" >&2
+		return 1
+	fi
+	diag_report | wallview-agent redact
+}
+
 umask 077
-case "$1" in
+case ${0##*/} in
+wallview-event)
+	event_command "$@"
+	exit 0
+	;;
+wallview-diag)
+	diag_command "$@"
+	exit $?
+	;;
+wallview-time-step)
+	time_step "$@"
+	exit 0
+	;;
+esac
+command=$1
+[ $# -gt 0 ] && shift
+case $command in
 boot-id) announce_boot ;;
+boot-record) boot_record ;;
 daemon) daemon ;;
 tick) tick ;;
 flush) request_flush ;;
 flush-job) flush_job ;;
+shutdown) shutdown_command "$@" ;;
+shutdown-begin) shutdown_begin ;;
+event) event_command "$@" ;;
+diag)
+	diag_command "$@"
+	exit $?
+	;;
+time-step) time_step "$@" ;;
 *)
-	echo "usage: wallview-log boot-id|daemon|flush" >&2
+	echo "usage: wallview-log boot-id|boot-record|daemon|flush|shutdown --by <who> <reason>|shutdown-begin|event|diag|time-step" >&2
 	exit 2
 	;;
 esac
