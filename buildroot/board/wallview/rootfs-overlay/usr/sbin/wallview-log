@@ -1511,7 +1511,7 @@ choose_requester() {
 		REQUESTER=$CONSOLE_BY
 		REQUEST_REASON=$CONSOLE_REASON
 	fi
-	if is_number "$HEALTH_NOW" && [ "$HEALTH_NOW" -gt 0 ] && [ "$HEALTH_NOW" != "$HEALTH_PREV" ] &&
+	if is_number "$HEALTH_NOW" && [ "$HEALTH_NOW" -gt 0 ] && [ "$HEALTH_NOW" != "$HEALTH_PREV" ] && [ "$UNRECORDED" -eq 0 ] &&
 		{ [ -z "$REQUESTER" ] || [ "$REQUESTER" = rcK ] || [ "$REQUESTER" = wallview-boot ]; } &&
 		{ [ "$REBOOT_LINE_SEEN" = yes ] || [ -n "$MARKER_BY" ] || [ "$CONSOLE_USED" = no ]; }; then
 		REQUESTER=wallview-health
@@ -1774,7 +1774,11 @@ boot_record() {
 	DETAIL=$(clean_text "$DETAIL" "$DETAIL_BYTES")
 	clock
 	unrecorded_line=
-	[ "$UNRECORDED" -gt 0 ] && unrecorded_line="boot=- seq=- prev=${PREV_RECORDED:--} reason=unrecorded by=- ending=- tries=- health=- slots=- utc=- detail=at least $UNRECORDED boots ended before they were recorded"
+	if [ "$UNRECORDED" -gt 0 ]; then
+		unrecorded_line="boot=- seq=- prev=${PREV_RECORDED:--} reason=unrecorded by=- ending=- tries=- health=- slots=- utc=- detail=at least $UNRECORDED boots ended before they were recorded"
+		is_number "$HEALTH_NOW" && [ "$HEALTH_NOW" -gt 0 ] && [ "$HEALTH_NOW" != "$HEALTH_PREV" ] &&
+			unrecorded_line="$unrecorded_line; supervisor counter $HEALTH_NOW since the last record"
+	fi
 	line="boot=$BOOT seq=$SEQ prev=$PREV_ID reason=$(echo "$REASON" | tr ' ' '_') by=${REQUESTER:--} ending=${ENDING:--} tries=$tries health=$HEALTH_NOW slots=$slots slot=$(sed -n 's/.*wallview\.slot=\([a-z]*\).*/\1/p' "$ROOT/proc/cmdline") version=${version:--} ecc=$(ecc_summary "$console") raw_$(echo "$RAW" | sed 's/ / raw_/g') alive_utc=$ALIVE_UTC alive_up=$ALIVE_UP utc=$UTC detail=$DETAIL"
 	{
 		printf 'boot=%s\n' "$BOOT"
