@@ -58,7 +58,7 @@ Each decision lists the options and the recommendation. Jakub left the decisions
 - Security updates: a weekly scheduled workflow compares every package of the pinned tree with trixie and trixie-security and opens an issue to bump the pin (GitHub disables scheduled workflows of a public repository after 60 days without activity; the OTA work's update checks are the second line); the bump goes through the build, a panel test and an OTA release. Accepted cost: one to two weeks of lag and a full bundle per Chromium update. If Debian ends Chromium security support for trixie early (as it did for bullseye), the suite moves to the next stable with a full re-run of acceptance and the performance matrix.
 - Licensing (public repository, Debian binaries in release bundles): each pin's corresponding sources (`apt-get source --download-only` for the manifest) are archived as release assets, split to stay under GitHub's 2 GiB per asset.
 - Retention and integrity: workflow artifacts expire after 30 days, so the tarball, manifest and sources of a pin are release assets keyed on the pin hash; the pin file in the repository carries the tarball's SHA-256, and everything that consumes it verifies it.
-- Size: report per package; CI fails above 550 MiB of EROFS for the tree (431 MiB with Inter, 2026-12-02) and, with OTA, gates on the slot EROFS and bundle size.
+- Size: report per package; CI fails above 550 MiB of EROFS for the tree (425 MiB with Inter, 2026-12-02) and, with OTA, gates on the slot EROFS and bundle size.
 
 ### Building the tree (implemented)
 
