@@ -574,7 +574,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
             }
         }
         PING_REQUEST => send_message(sender, PING_RESPONSE, PingResponse::default())?,
-        PING_RESPONSE => incidents.ping_response(session, Instant::now()),
+        PING_RESPONSE => incidents.ping_response(session),
         DISCONNECT_REQUEST => {
             incidents.disconnect_requested(session);
             send_message(sender, DISCONNECT_RESPONSE, DisconnectResponse::default())?;

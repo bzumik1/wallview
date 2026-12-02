@@ -42,7 +42,6 @@ pub const BUS_EVENT: &str = "esphome.wallview_incident";
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
-const REQUEUE_WINDOW: Duration = Duration::from_secs(170);
 const STORAGE_EVERY: u64 = 5;
 const GRACE: Duration = Duration::from_secs(120);
 const LOST_WINDOW: Duration = Duration::from_secs(300);
@@ -148,16 +147,9 @@ struct Lost {
     epoch: u64,
 }
 
-struct Confirmed {
-    at: Instant,
-    session: u64,
-    incident: Incident,
-}
-
 #[derive(Default)]
 struct State {
     queue: Vec<Queued>,
-    recent: Vec<Confirmed>,
     next_number: u64,
     next_session: u64,
     open: HashMap<u64, Open>,
@@ -511,19 +503,17 @@ impl Incidents {
         session.disconnect_requested = true;
     }
 
-    pub fn ping_response(&self, session: &mut Session, now: Instant) {
+    pub fn ping_response(&self, session: &mut Session) {
         if let Some(Ping::Confirm(numbers)) = session.pings.pop_front() {
-            self.confirm(&numbers, session.id, now);
+            self.confirm(&numbers);
         }
     }
 
-    fn confirm(&self, numbers: &[u64], session: u64, now: Instant) {
+    fn confirm(&self, numbers: &[u64]) {
         let confirmed: Vec<Queued> = {
             let mut state = self.lock();
             let (confirmed, waiting): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut state.queue).into_iter().partition(|queued| numbers.contains(&queued.number));
             state.queue = waiting;
-            state.recent.retain(|recent| now.saturating_duration_since(recent.at) <= REQUEUE_WINDOW);
-            state.recent.extend(confirmed.iter().map(|queued| Confirmed { at: now, session, incident: queued.incident.clone() }));
             confirmed
         };
         for queued in confirmed {
@@ -545,21 +535,6 @@ impl Incidents {
         }
     }
 
-    fn requeue_recent(state: &mut State, session: u64, now: Instant) {
-        let (again, kept): (Vec<Confirmed>, Vec<Confirmed>) =
-            std::mem::take(&mut state.recent).into_iter().partition(|recent| recent.session == session && now.saturating_duration_since(recent.at) <= REQUEUE_WINDOW);
-        state.recent = kept;
-        for recent in again {
-            if state.queue.iter().all(|queued| queued.incident.id != recent.incident.id) {
-                state.next_number += 1;
-                let number = state.next_number;
-                crate::log_info!("incident {} sent again, Home Assistant stopped right after it", recent.incident.id);
-                state.queue.push(Queued { number, incident: recent.incident, sent_on: HashSet::new() });
-            }
-        }
-        state.queue.sort_by_key(|queued| queued.number);
-    }
-
     pub fn poll(&self, session: &mut Session, now: Instant) -> Step {
         let mut messages = Vec::new();
         let silent = now.saturating_duration_since(session.last_incoming);
@@ -571,33 +546,41 @@ impl Incidents {
             session.pings.push_back(Ping::Idle);
             messages.push(Message::Ping);
         }
-        let mut confirm = Vec::new();
-        let mut frames = Vec::new();
-        let mut state = self.lock();
-        let ready = session.subscribed() && session.grace_until.is_some_and(|until| now >= until);
-        if ready && state.queue.iter().any(|queued| !queued.sent_on.contains(&session.id)) {
-            let clock_now = Now::take(&state.current_boot);
-            let State { queue, sensors, last_incident, last_boot, .. } = &mut *state;
-            let mut remembered = None;
-            for queued in queue.iter_mut().filter(|queued| !queued.sent_on.contains(&session.id)) {
-                queued.sent_on.insert(session.id);
-                confirm.push(queued.number);
-                let detail = redact::outgoing(&queued.incident.detail, spool::DETAIL_LIMIT);
-                if KINDS.contains(&queued.incident.kind.as_str()) {
-                    frames.push(Message::Event(queued.incident.kind.clone()));
-                }
-                frames.push(Message::BusEvent(event_data(&queued.incident, &detail, &clock_now)));
-                if queued.number > *last_incident {
-                    *last_incident = queued.number;
-                    let time = incident_time(&queued.incident, last_boot.as_ref(), &clock_now);
-                    sensors.incident_detail = non_empty(redact::clean(&detail, SENSOR_LIMIT));
-                    sensors.incident_time = time.map(clock::format);
-                    remembered = Some(time);
+        let (batch, clock_now) = {
+            let mut state = self.lock();
+            let ready = session.subscribed() && session.grace_until.is_some_and(|until| now >= until);
+            let mut batch = Vec::new();
+            if ready {
+                for queued in state.queue.iter_mut().filter(|queued| !queued.sent_on.contains(&session.id)) {
+                    queued.sent_on.insert(session.id);
+                    batch.push((queued.number, queued.incident.clone()));
                 }
             }
-            if let Some(time) = remembered {
-                let sensors = sensors.clone();
-                self.remember_incident(&sensors, time);
+            let clock_now = (!batch.is_empty()).then(|| Now::take(&state.current_boot));
+            (batch, clock_now)
+        };
+        let mut confirm = Vec::new();
+        let mut frames = Vec::new();
+        let mut newest = None;
+        if let Some(clock_now) = &clock_now {
+            for (number, incident) in &batch {
+                let detail = redact::outgoing(&incident.detail, spool::DETAIL_LIMIT);
+                confirm.push(*number);
+                if KINDS.contains(&incident.kind.as_str()) {
+                    frames.push(Message::Event(incident.kind.clone()));
+                }
+                frames.push(Message::BusEvent(event_data(incident, &detail, clock_now)));
+                newest = Some((*number, incident, detail));
+            }
+        }
+        let mut state = self.lock();
+        if let (Some((number, incident, detail)), Some(clock_now)) = (newest, &clock_now) {
+            if number > state.last_incident {
+                state.last_incident = number;
+                let time = incident_time(incident, state.last_boot.as_ref(), clock_now);
+                state.sensors.incident_detail = non_empty(redact::clean(&detail, SENSOR_LIMIT));
+                state.sensors.incident_time = time.map(clock::format);
+                self.remember_incident(&state.sensors, time);
             }
         }
         if session.states {
@@ -630,7 +613,6 @@ impl Incidents {
         };
         if session.disconnect_requested {
             state.lost.remove(&session.peer);
-            Incidents::requeue_recent(&mut state, session.id, now);
         } else if !open.counted_lost {
             state.lost.insert(session.peer, Lost { at: now, by_timeout: timed_out, epoch: open.epoch.load(Ordering::SeqCst) });
         }
