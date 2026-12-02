@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,13 +37,15 @@ pub fn run(program: &str, arguments: &[&str], limit: Duration) -> bool {
 pub fn output(program: &str, arguments: &[&str], limit: Duration) -> Option<String> {
     let mut child = Command::new(program).args(arguments).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = stdout.take(MAX_OUTPUT).read_to_end(&mut bytes);
-        bytes
+        let _ = sender.send(bytes);
     });
+    let started = Instant::now();
     let status = wait(child, limit)?;
-    let bytes = reader.join().ok()?;
+    let bytes = receiver.recv_timeout(limit.saturating_sub(started.elapsed()).max(POLL)).ok()?;
     status.success().then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -59,5 +62,8 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(run("true", &[], Duration::from_secs(5)));
         assert!(!run("/nonexistent/program", &[], Duration::from_secs(1)));
+        let start = Instant::now();
+        assert!(output("sh", &["-c", "sleep 10 & echo started"], Duration::from_millis(300)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

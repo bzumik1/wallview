@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,7 +42,7 @@ pub const BUS_EVENT: &str = "esphome.wallview_incident";
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
-const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
+const REQUEUE_WINDOW: Duration = Duration::from_secs(170);
 const STORAGE_EVERY: u64 = 5;
 const GRACE: Duration = Duration::from_secs(120);
 const LOST_WINDOW: Duration = Duration::from_secs(300);
@@ -148,9 +148,16 @@ struct Lost {
     epoch: u64,
 }
 
+struct Confirmed {
+    at: Instant,
+    session: u64,
+    incident: Incident,
+}
+
 #[derive(Default)]
 struct State {
     queue: Vec<Queued>,
+    recent: Vec<Confirmed>,
     next_number: u64,
     next_session: u64,
     open: HashMap<u64, Open>,
@@ -159,6 +166,7 @@ struct State {
     last_incident: u64,
     last_boot: Option<LastBoot>,
     last_boot_text: Option<String>,
+    last_generation: u64,
     boot_time: Option<i64>,
     current_boot: String,
 }
@@ -166,7 +174,6 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     epoch: AtomicU64,
-    refreshed: AtomicBool,
     paths: Paths,
 }
 
@@ -233,12 +240,12 @@ fn uptime_text(up: Option<f64>) -> String {
     up.map(|up| format!("{up:.2}")).unwrap_or_default()
 }
 
-fn event_data(incident: &Incident, now: &Now) -> Vec<(&'static str, String)> {
+fn event_data(incident: &Incident, detail: &str, now: &Now) -> Vec<(&'static str, String)> {
     vec![
         ("incident_id", incident.id.clone()),
         ("kind", incident.kind.clone()),
         ("severity", incident.severity.label().to_string()),
-        ("detail", incident.detail.clone()),
+        ("detail", detail.to_string()),
         ("occurred_utc", time_text(now.occurred(&incident.last))),
         ("occurred_uptime", uptime_text(incident.last.up)),
         ("first_utc", time_text(now.occurred(&incident.first))),
@@ -333,25 +340,23 @@ impl Incidents {
             sensors: Sensors { incident_detail, incident_time, ..Sensors::default() },
             ..State::default()
         };
-        Incidents { shared: Arc::new(Shared { state: Mutex::new(state), epoch: AtomicU64::new(0), refreshed: AtomicBool::new(false), paths }) }
+        Incidents { shared: Arc::new(Shared { state: Mutex::new(state), epoch: AtomicU64::new(0), paths }) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn start(&self, extra_macs: impl Fn() -> Vec<String> + Send + 'static) {
+    pub fn start(&self, device_mac: String, extra_macs: impl Fn() -> Vec<String> + Send + 'static) {
         let refresher = self.clone();
         thread::spawn(move || loop {
-            redact::refresh(&extra_macs());
-            refresher.shared.refreshed.store(true, Ordering::SeqCst);
+            redact::refresh(&extra_macs(), Some(&device_mac));
             refresher.read_counters();
             thread::sleep(REFRESH_INTERVAL);
         });
         let monitor = self.clone();
         thread::spawn(move || {
-            let deadline = Instant::now() + FIRST_REFRESH_WAIT;
-            while !monitor.shared.refreshed.load(Ordering::SeqCst) && Instant::now() < deadline {
+            while !redact::installed() {
                 thread::sleep(Duration::from_millis(100));
             }
             let mut state = Monitor::new(&monitor.shared.paths);
@@ -385,9 +390,11 @@ impl Incidents {
             state.boot_time = Some(boot_time);
             state.sensors.restart_time = Some(clock::format(boot_time));
         }
-        if state.last_boot_text == text {
+        let generation = redact::generation();
+        if state.last_boot_text == text && state.last_generation == generation {
             return;
         }
+        state.last_generation = generation;
         let record = text.as_deref().map(restart::parse);
         state.sensors.restart_reason = record.as_ref().and_then(|record| non_empty(redact::outgoing(&record.reason, SENSOR_LIMIT)));
         state.sensors.restart_detail = record.as_ref().and_then(|record| non_empty(redact::outgoing(&record.detail, SENSOR_LIMIT)));
@@ -426,7 +433,7 @@ impl Incidents {
                 }
                 continue;
             }
-            let detail = redact::outgoing(&event.detail, spool::DETAIL_LIMIT);
+            let detail = event.detail.clone();
             let moment = at(&event);
             if let Some(incident) = monitor.merger.add(event, detail, moment) {
                 self.queue(incident);
@@ -504,17 +511,19 @@ impl Incidents {
         session.disconnect_requested = true;
     }
 
-    pub fn ping_response(&self, session: &mut Session) {
+    pub fn ping_response(&self, session: &mut Session, now: Instant) {
         if let Some(Ping::Confirm(numbers)) = session.pings.pop_front() {
-            self.confirm(&numbers);
+            self.confirm(&numbers, session.id, now);
         }
     }
 
-    fn confirm(&self, numbers: &[u64]) {
+    fn confirm(&self, numbers: &[u64], session: u64, now: Instant) {
         let confirmed: Vec<Queued> = {
             let mut state = self.lock();
-            let (confirmed, waiting) = std::mem::take(&mut state.queue).into_iter().partition(|queued| numbers.contains(&queued.number));
+            let (confirmed, waiting): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut state.queue).into_iter().partition(|queued| numbers.contains(&queued.number));
             state.queue = waiting;
+            state.recent.retain(|recent| now.saturating_duration_since(recent.at) <= REQUEUE_WINDOW);
+            state.recent.extend(confirmed.iter().map(|queued| Confirmed { at: now, session, incident: queued.incident.clone() }));
             confirmed
         };
         for queued in confirmed {
@@ -536,6 +545,21 @@ impl Incidents {
         }
     }
 
+    fn requeue_recent(state: &mut State, session: u64, now: Instant) {
+        let (again, kept): (Vec<Confirmed>, Vec<Confirmed>) =
+            std::mem::take(&mut state.recent).into_iter().partition(|recent| recent.session == session && now.saturating_duration_since(recent.at) <= REQUEUE_WINDOW);
+        state.recent = kept;
+        for recent in again {
+            if state.queue.iter().all(|queued| queued.incident.id != recent.incident.id) {
+                state.next_number += 1;
+                let number = state.next_number;
+                crate::log_info!("incident {} sent again, Home Assistant stopped right after it", recent.incident.id);
+                state.queue.push(Queued { number, incident: recent.incident, sent_on: HashSet::new() });
+            }
+        }
+        state.queue.sort_by_key(|queued| queued.number);
+    }
+
     pub fn poll(&self, session: &mut Session, now: Instant) -> Step {
         let mut messages = Vec::new();
         let silent = now.saturating_duration_since(session.last_incoming);
@@ -548,26 +572,32 @@ impl Incidents {
             messages.push(Message::Ping);
         }
         let mut confirm = Vec::new();
-        let mut remembered = None;
+        let mut frames = Vec::new();
         let mut state = self.lock();
         let ready = session.subscribed() && session.grace_until.is_some_and(|until| now >= until);
         if ready && state.queue.iter().any(|queued| !queued.sent_on.contains(&session.id)) {
             let clock_now = Now::take(&state.current_boot);
             let State { queue, sensors, last_incident, last_boot, .. } = &mut *state;
+            let mut remembered = None;
             for queued in queue.iter_mut().filter(|queued| !queued.sent_on.contains(&session.id)) {
                 queued.sent_on.insert(session.id);
                 confirm.push(queued.number);
+                let detail = redact::outgoing(&queued.incident.detail, spool::DETAIL_LIMIT);
                 if KINDS.contains(&queued.incident.kind.as_str()) {
-                    messages.push(Message::Event(queued.incident.kind.clone()));
+                    frames.push(Message::Event(queued.incident.kind.clone()));
                 }
-                messages.push(Message::BusEvent(event_data(&queued.incident, &clock_now)));
+                frames.push(Message::BusEvent(event_data(&queued.incident, &detail, &clock_now)));
                 if queued.number > *last_incident {
                     *last_incident = queued.number;
                     let time = incident_time(&queued.incident, last_boot.as_ref(), &clock_now);
-                    sensors.incident_detail = non_empty(redact::clean(&queued.incident.detail, SENSOR_LIMIT));
+                    sensors.incident_detail = non_empty(redact::clean(&detail, SENSOR_LIMIT));
                     sensors.incident_time = time.map(clock::format);
                     remembered = Some(time);
                 }
+            }
+            if let Some(time) = remembered {
+                let sensors = sensors.clone();
+                self.remember_incident(&sensors, time);
             }
         }
         if session.states {
@@ -581,11 +611,8 @@ impl Incidents {
                 *published = state.sensors.clone();
             }
         }
-        let sensors = state.sensors.clone();
         drop(state);
-        if let Some(time) = remembered {
-            self.remember_incident(&sensors, time);
-        }
+        messages.extend(frames);
         if !confirm.is_empty() {
             messages.push(Message::Ping);
             session.pings.push_back(Ping::Confirm(confirm));
@@ -603,6 +630,7 @@ impl Incidents {
         };
         if session.disconnect_requested {
             state.lost.remove(&session.peer);
+            Incidents::requeue_recent(&mut state, session.id, now);
         } else if !open.counted_lost {
             state.lost.insert(session.peer, Lost { at: now, by_timeout: timed_out, epoch: open.epoch.load(Ordering::SeqCst) });
         }

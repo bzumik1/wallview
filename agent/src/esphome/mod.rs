@@ -269,7 +269,12 @@ fn handle_client(
     let mut session = incidents.session(peer, Instant::now());
     let result = serve_client(connection, &sender, device, keys, key_session, advertisement, incidents, &mut session);
     sender.close();
-    incidents.end(session, matches!(result, Ok(Ending::TimedOut)), Instant::now());
+    let timed_out = match &result {
+        Ok(Ending::TimedOut) => true,
+        Err(error) => matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+        Ok(Ending::Closed) => false,
+    };
+    incidents.end(session, timed_out, Instant::now());
     result.map(|_| ())
 }
 
@@ -569,7 +574,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
             }
         }
         PING_REQUEST => send_message(sender, PING_RESPONSE, PingResponse::default())?,
-        PING_RESPONSE => incidents.ping_response(session),
+        PING_RESPONSE => incidents.ping_response(session, Instant::now()),
         DISCONNECT_REQUEST => {
             incidents.disconnect_requested(session);
             send_message(sender, DISCONNECT_RESPONSE, DisconnectResponse::default())?;

@@ -1,7 +1,11 @@
-use std::fs;
-use std::io::{self, BufRead, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
+use std::thread;
 use std::time::Duration;
 
 use base64::Engine;
@@ -10,10 +14,16 @@ use regex::{Captures, Regex};
 use crate::command;
 
 const MINIMUM_VALUE: usize = 3;
-const MINIMUM_PREFIX: usize = 3;
+const SHORT_CUT: usize = 3;
+const LONG_CUT: usize = 6;
+const DEVICE_CUT: usize = 10;
+const DEVICE_TAIL: usize = 4;
 const BOUNDED_BELOW: usize = 8;
-const MINIMUM_BASE64: usize = 8;
+const MINIMUM_BASE64: usize = 6;
+const MAX_PER_KIND: usize = 64;
+const LINE_LIMIT: u64 = 64 * 1024;
 const COMMAND_LIMIT: Duration = Duration::from_secs(2);
+const DATA_LIMIT: Duration = Duration::from_secs(5);
 
 const MAC: &str = "<mac>";
 const SSID: &str = "<ssid>";
@@ -30,12 +40,16 @@ const JWT: &str = "<jwt>";
 const HEX: &str = "<hex>";
 const FINGERPRINT: &str = "<fingerprint>";
 const MARKERS: [&str; 14] = [MAC, SSID, ADDRESS, HOST, DOMAIN, SERIAL, SECRET, DEVICE, IPV4, IPV6, TOKEN, JWT, HEX, FINGERPRINT];
+const HARMLESS_CODES: [&str; 20] = [
+    "status", "exit", "error", "err", "http", "country", "return", "response", "result", "reason", "lang", "language", "zip", "post", "postal", "area", "color", "key", "char", "event",
+];
 
 const NETWORK_CONFIGS: [&str; 2] = ["/data/wallview/wpa_supplicant.conf", "/etc/wpa_supplicant.conf"];
 const URL_FILE: &str = "/data/wallview/url";
 const API_KEY: &str = "/data/wallview/api.key";
 const PAIRING_FILE: &str = "/data/wallview/pairing";
 const MQTT_CONFIG: &str = "/data/wallview/mqtt.conf";
+const CACHE: &str = "/run/wallview/agent/redact-values";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
@@ -43,7 +57,7 @@ enum Case {
     Folded,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Needle {
     text: Vec<u8>,
     case: Case,
@@ -51,7 +65,7 @@ struct Needle {
     label: &'static str,
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct Values {
     pub macs: Vec<[u8; 6]>,
     pub device_mac: Option<[u8; 6]>,
@@ -62,6 +76,70 @@ pub struct Values {
     pub serials: Vec<String>,
     pub secrets: Vec<String>,
     pub api_keys: Vec<String>,
+}
+
+fn merge_list<T: PartialEq + Clone>(into: &mut Vec<T>, from: &[T]) {
+    for value in from {
+        if let Some(position) = into.iter().position(|known| known == value) {
+            into.remove(position);
+        }
+        into.push(value.clone());
+    }
+    if into.len() > MAX_PER_KIND {
+        into.drain(..into.len() - MAX_PER_KIND);
+    }
+}
+
+impl Values {
+    pub fn merge(&mut self, other: &Values) {
+        merge_list(&mut self.macs, &other.macs);
+        merge_list(&mut self.ssids, &other.ssids);
+        merge_list(&mut self.addresses, &other.addresses);
+        merge_list(&mut self.hosts, &other.hosts);
+        merge_list(&mut self.domains, &other.domains);
+        merge_list(&mut self.serials, &other.serials);
+        merge_list(&mut self.secrets, &other.secrets);
+        merge_list(&mut self.api_keys, &other.api_keys);
+        if other.device_mac.is_some() {
+            self.device_mac = other.device_mac;
+        }
+    }
+
+    fn serialize(&self) -> String {
+        let mut lines = Vec::new();
+        lines.extend(self.device_mac.iter().map(|mac| format!("device={}", hex(mac))));
+        lines.extend(self.macs.iter().map(|mac| format!("mac={}", hex(mac))));
+        lines.extend(self.ssids.iter().map(|ssid| format!("ssid={}", hex(ssid))));
+        lines.extend(self.addresses.iter().map(|address| format!("address={address}")));
+        for (key, list) in [("host", &self.hosts), ("domain", &self.domains), ("serial", &self.serials), ("secret", &self.secrets), ("api_key", &self.api_keys)] {
+            lines.extend(list.iter().map(|value| format!("{key}={}", hex(value.as_bytes()))));
+        }
+        lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    fn deserialize(text: &str) -> Values {
+        let mut values = Values::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let bytes = unhex(value);
+            let text = bytes.as_ref().map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+            match key {
+                "device" => values.device_mac = parse_mac(value),
+                "mac" => values.macs.extend(parse_mac(value)),
+                "ssid" => values.ssids.extend(bytes),
+                "address" => values.addresses.extend(value.parse::<IpAddr>().ok()),
+                "host" => values.hosts.extend(text),
+                "domain" => values.domains.extend(text),
+                "serial" => values.serials.extend(text),
+                "secret" => values.secrets.extend(text),
+                "api_key" => values.api_keys.extend(text),
+                _ => {}
+            }
+        }
+        values
+    }
 }
 
 pub struct Dictionary {
@@ -97,7 +175,13 @@ fn mac_forms(mac: &[u8; 6]) -> Vec<String> {
 
 fn device_forms(mac: &[u8; 6]) -> Vec<String> {
     let id = hex(mac);
-    vec![format!("wallview-{}", &id[6..]), format!("wallview {}", &id[8..])]
+    let mut forms = Vec::new();
+    for suffix in [&id[6..], &id[8..]] {
+        for separator in ["-", "_", " ", ""] {
+            forms.push(format!("wallview{separator}{suffix}"));
+        }
+    }
+    forms
 }
 
 fn printf_encode(bytes: &[u8]) -> String {
@@ -135,15 +219,24 @@ fn printable_or_underscore(bytes: &[u8]) -> String {
     bytes.iter().map(|&byte| if (0x20..=0x7e).contains(&byte) { byte as char } else { '_' }).collect()
 }
 
+fn unquoted(text: String) -> String {
+    text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).map(str::to_string).unwrap_or(text)
+}
+
 fn ssid_forms(ssid: &[u8]) -> Vec<(String, Case)> {
+    let text = String::from_utf8_lossy(ssid).into_owned();
     let mut forms = vec![
-        (String::from_utf8_lossy(ssid).into_owned(), Case::Exact),
+        (text.clone(), Case::Exact),
         (hex(ssid), Case::Folded),
         (printf_encode(ssid), Case::Exact),
         (iw_encode(ssid), Case::Exact),
-        (printable_or_underscore(ssid), Case::Exact),
+        (unquoted(serde_json::to_string(&text).unwrap_or_default()), Case::Exact),
+        (unquoted(format!("{text:?}")), Case::Exact),
     ];
-    forms.retain(|(form, _)| !form.chars().all(|character| character == '_'));
+    let sanitized = printable_or_underscore(ssid);
+    if sanitized.chars().any(|character| character != '_') {
+        forms.push((sanitized, Case::Exact));
+    }
     forms
 }
 
@@ -181,12 +274,6 @@ fn base64_forms(bytes: &[u8]) -> Vec<String> {
     forms
 }
 
-fn host_forms(host: &str) -> Vec<(String, Case)> {
-    let mut forms = vec![(host.to_string(), Case::Folded), (percent_encode(host), Case::Folded)];
-    forms.extend(base64_forms(host.as_bytes()).into_iter().map(|form| (form, Case::Exact)));
-    forms
-}
-
 fn serial_forms(serial: &str) -> Vec<String> {
     let serial = serial.trim();
     let bare = serial.strip_prefix("0x").or_else(|| serial.strip_prefix("0X")).unwrap_or(serial);
@@ -211,6 +298,24 @@ fn equal(candidate: &[u8], expected: &[u8], case: Case) -> bool {
     match case {
         Case::Exact => candidate == expected,
         Case::Folded => candidate.eq_ignore_ascii_case(expected),
+    }
+}
+
+fn same_first(byte: u8, needle: &Needle) -> bool {
+    match needle.case {
+        Case::Exact => byte == needle.text[0],
+        Case::Folded => byte.eq_ignore_ascii_case(&needle.text[0]),
+    }
+}
+
+fn cut_counts(needle: &Needle, part: &[u8], at_boundary: bool, tail: bool) -> bool {
+    let length = part.len();
+    match needle.label {
+        ADDRESS => part.iter().any(|byte| matches!(byte, b'.' | b':')) && (at_boundary || length >= LONG_CUT),
+        DEVICE if tail => length >= DEVICE_TAIL,
+        DEVICE => length >= DEVICE_CUT,
+        _ if needle.text.iter().all(u8::is_ascii_hexdigit) => length >= LONG_CUT,
+        _ => (at_boundary && length >= SHORT_CUT) || length >= LONG_CUT,
     }
 }
 
@@ -241,54 +346,58 @@ impl Dictionary {
 
     pub fn from_values(values: &Values) -> Self {
         let mut needles = Vec::new();
-        let mut add = |text: String, case: Case, label: &'static str| {
-            let bounded = label == ADDRESS || text.len() < BOUNDED_BELOW;
+        let mut add = |text: String, case: Case, label: &'static str, bounded: bool| {
             if !text.trim().is_empty() {
                 needles.push(Needle { text: text.into_bytes(), case, bounded, label });
             }
         };
+        let short = |text: &str| text.len() < BOUNDED_BELOW;
         for mac in &values.macs {
             for form in mac_forms(mac) {
-                add(form, Case::Folded, MAC);
+                add(form, Case::Folded, MAC, false);
             }
         }
         if let Some(mac) = &values.device_mac {
             for form in device_forms(mac) {
-                add(form, Case::Folded, DEVICE);
+                add(form, Case::Folded, DEVICE, false);
             }
         }
         for ssid in &values.ssids {
             for (form, case) in ssid_forms(ssid) {
-                add(form, case, SSID);
+                let bounded = short(&form);
+                add(form, case, SSID, bounded);
             }
         }
         for address in &values.addresses {
             for form in address_forms(address) {
-                add(form, Case::Folded, ADDRESS);
+                add(form, Case::Folded, ADDRESS, true);
             }
         }
         for host in &values.hosts {
-            for (form, case) in host_forms(host) {
-                add(form, case, HOST);
+            add(host.clone(), Case::Folded, HOST, true);
+            add(percent_encode(host), Case::Folded, HOST, true);
+            for form in base64_forms(host.as_bytes()) {
+                add(form, Case::Exact, HOST, false);
             }
         }
         for domain in &values.domains {
-            add(domain.clone(), Case::Folded, DOMAIN);
+            add(domain.clone(), Case::Folded, DOMAIN, true);
         }
         for serial in &values.serials {
             for form in serial_forms(serial) {
-                add(form, Case::Folded, SERIAL);
+                let bounded = short(&form);
+                add(form, Case::Folded, SERIAL, bounded);
             }
         }
         for key in &values.api_keys {
-            add(key.clone(), Case::Exact, SECRET);
+            add(key.clone(), Case::Exact, SECRET, false);
             if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(key.trim()) {
-                add(hex(&decoded), Case::Folded, SECRET);
+                add(hex(&decoded), Case::Folded, SECRET, false);
             }
         }
         for secret in &values.secrets {
             let case = if secret.bytes().all(|byte| byte.is_ascii_hexdigit()) { Case::Folded } else { Case::Exact };
-            add(secret.clone(), case, SECRET);
+            add(secret.clone(), case, SECRET, short(secret));
         }
         Dictionary::new(needles)
     }
@@ -308,13 +417,13 @@ impl Dictionary {
         let mut copied = 0;
         let mut index = 0;
         while index < bytes.len() {
-            if let Some(marker) = MARKERS.iter().find(|marker| bytes[index..].starts_with(marker.as_bytes())) {
-                index += marker.len();
-            } else if let Some(needle) = self.longest_at(bytes, index) {
+            if let Some(needle) = self.longest_at(bytes, index) {
                 output.push_str(&text[copied..index]);
                 output.push_str(needle.label);
                 index += needle.text.len();
                 copied = index;
+            } else if let Some(marker) = MARKERS.iter().find(|marker| bytes[index..].starts_with(marker.as_bytes())) {
+                index += marker.len();
             } else {
                 index += 1;
             }
@@ -323,19 +432,21 @@ impl Dictionary {
         output
     }
 
-    fn cut_value_start(&self, line: &str) -> Option<(usize, &'static str)> {
+    fn cut_at_end(&self, line: &str) -> Option<(usize, &'static str)> {
         let bytes = line.as_bytes();
         let mut best: Option<(usize, &'static str)> = None;
         for needle in &self.needles {
             let longest = (needle.text.len() - 1).min(bytes.len());
-            for length in (MINIMUM_PREFIX..=longest).rev() {
+            for length in (SHORT_CUT..=longest).rev() {
                 let start = bytes.len() - length;
                 if best.is_some_and(|(found, _)| found <= start) {
                     break;
                 }
+                if !same_first(bytes[start], needle) || !line.is_char_boundary(start) {
+                    continue;
+                }
                 let prefix = &needle.text[..length];
-                let structured = needle.label != ADDRESS || prefix.iter().any(|byte| matches!(byte, b'.' | b':'));
-                if structured && line.is_char_boundary(start) && boundary_before(bytes, start) && equal(&bytes[start..], prefix, needle.case) {
+                if equal(&bytes[start..], prefix, needle.case) && cut_counts(needle, prefix, boundary_before(bytes, start), false) {
                     best = Some((start, needle.label));
                     break;
                 }
@@ -344,19 +455,43 @@ impl Dictionary {
         best
     }
 
-    fn replace_cut_value(&self, line: &str) -> String {
-        let (body, ending) = match line.strip_suffix('\r') {
-            Some(body) => (body, "\r"),
-            None => (line, ""),
-        };
-        match self.cut_value_start(body) {
-            Some((start, label)) => format!("{}{label}{ending}", &body[..start]),
-            None => line.to_string(),
+    fn cut_at_start(&self, line: &str) -> Option<(usize, &'static str)> {
+        let bytes = line.as_bytes();
+        let mut best: Option<(usize, &'static str)> = None;
+        for needle in &self.needles {
+            let longest = (needle.text.len() - 1).min(bytes.len());
+            for length in (SHORT_CUT..=longest).rev() {
+                if best.is_some_and(|(found, _)| found >= length) {
+                    break;
+                }
+                if !line.is_char_boundary(length) {
+                    continue;
+                }
+                let suffix = &needle.text[needle.text.len() - length..];
+                if equal(&bytes[..length], suffix, needle.case) && cut_counts(needle, suffix, boundary_after(bytes, length), true) {
+                    best = Some((length, needle.label));
+                    break;
+                }
+            }
         }
+        best
+    }
+
+    fn replace_cut_values(&self, line: &str) -> String {
+        let (end, tail) = match self.cut_at_end(line) {
+            Some((start, label)) => (start, label),
+            None => (line.len(), ""),
+        };
+        let head = &line[..end];
+        let (start, lead) = match self.cut_at_start(head) {
+            Some((length, label)) => (length, label),
+            None => (0, ""),
+        };
+        format!("{lead}{}{tail}", &head[start..])
     }
 
     pub fn redact(&self, text: &str) -> String {
-        let lines: Vec<String> = text.split('\n').map(|line| self.replace_values(&self.replace_cut_value(line))).collect();
+        let lines: Vec<String> = text.split('\n').map(|line| self.replace_values(&self.replace_cut_values(line))).collect();
         patterns().apply(&lines.join("\n"))
     }
 }
@@ -376,6 +511,8 @@ struct Patterns {
     dotted_mac: Regex,
     ipv6: Regex,
     ipv4: Regex,
+    cut_jwt: Regex,
+    cut_hex: Regex,
 }
 
 fn patterns() -> &'static Patterns {
@@ -385,12 +522,17 @@ fn patterns() -> &'static Patterns {
         Patterns {
             url: compile(r#"([A-Za-z][A-Za-z0-9+.-]{0,15})://([^/?#\x00-\x20"'\\]*)([^?#\x00-\x20"'\\]*)(\?[^#\x00-\x20"'\\]*)?(#[^\x00-\x20"'\\]*)?"#),
             ingress_path: compile(r#"/(?:webhook|hassio_ingress|ingress)/([^/?#\x00-\x20"'\\]+)"#),
-            authorization: compile(r#"((?i-u:authorization)"?[ \t]*[:=][ \t]*"?)[A-Za-z]+[ \t]+[^\x00-\x20,;&"'}\])]+"#),
+            authorization: compile(r#"((?i-u:authorization)\\?["']?[ \t]*[:=][ \t]*\\?["']?)[A-Za-z]+[ \t]+[^\x00-\x20,;&"'}\])\\]+"#),
             bearer: compile(r"(?i-u:bearer)[ \t]+[A-Za-z0-9._~+/=-]+"),
             jwt: compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"),
-            named_secret: compile(
-                r#"((?i-u:[a-z0-9]+[_-])*(?i-u:token|password|passwd|passphrase|psk|key|secret|pairing|code))("?[ \t]*[:=][ \t]*)("[^"\n]*"|'[^'\n]*'|[^\x00-\x20,;&"'}\])]+)"#,
-            ),
+            named_secret: compile(concat!(
+                r#"((?:[A-Za-z0-9]+[_-])*"#,
+                r#"(?:[A-Za-z0-9]*(?i-u:token|password|passwd|passphrase|secret|psk)"#,
+                r#"|[A-Za-z0-9]*[a-z0-9]Key|(?i-u:api|private|secret|access|auth|client|session|master|encryption|noise|wpa)?(?i-u:key)"#,
+                r#"|(?i-u:pairing)|[A-Za-z]*(?i-u:code)))"#,
+                r#"((?:\\?["'])?[ \t]*[:=][ \t]*)"#,
+                r#"("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\"[^"\n]*?\\"|[^\x00-\x20,;&"'}\])\\]+)"#,
+            )),
             long_hex: compile(r"[0-9A-Fa-f]{65,}"),
             sha256_fingerprint: compile(r"SHA256:[A-Za-z0-9+/]{43}=?"),
             colon_fingerprint: compile(r"(?:MD5:)?[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){15}"),
@@ -399,6 +541,8 @@ fn patterns() -> &'static Patterns {
             dotted_mac: compile(r"[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}"),
             ipv6: compile(r"(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,3}(?:%[0-9A-Za-z_.-]+)?"),
             ipv4: compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}"),
+            cut_jwt: compile(r"(?m)eyJ[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?$"),
+            cut_hex: compile(r"(?m)[0-9A-Fa-f]{32,}$"),
         }
     })
 }
@@ -473,6 +617,12 @@ fn ipv4_octets(candidate: &str) -> Option<[u8; 4]> {
     Some(octets)
 }
 
+fn port_follows(bytes: &[u8], end: usize) -> bool {
+    let digits = bytes[end + 1..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let next = bytes.get(end + 1 + digits);
+    digits >= 2 && digits <= 5 && !next.is_some_and(|byte| *byte == b'.' || byte.is_ascii_digit())
+}
+
 fn redact_ipv4(text: &str, captures: &Captures) -> Option<String> {
     let whole = captures.get(0)?;
     let bytes = text.as_bytes();
@@ -480,7 +630,7 @@ fn redact_ipv4(text: &str, captures: &Captures) -> Option<String> {
     if byte_before(text, start).is_some_and(|byte| byte.is_ascii_digit())
         || (start >= 2 && bytes[start - 1] == b'.' && bytes[start - 2].is_ascii_digit())
         || byte_after(text, end).is_some_and(|byte| byte.is_ascii_digit())
-        || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit))
+        || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) && !port_follows(bytes, end))
     {
         return None;
     }
@@ -491,10 +641,9 @@ fn redact_ipv4(text: &str, captures: &Captures) -> Option<String> {
     Some(IPV4.to_string())
 }
 
-fn redact_ipv6(text: &str, captures: &Captures) -> Option<String> {
-    let whole = captures.get(0)?;
-    let candidate = whole.as_str();
-    let (address, zone) = candidate.split_once('%').map_or((candidate, ""), |(address, zone)| (address, zone));
+fn ipv6_from(text: &str, offset: usize, candidate: &str, start: usize) -> Option<String> {
+    let part = &candidate[start..];
+    let (address, zone) = part.split_once('%').map_or((part, ""), |(address, zone)| (address, zone));
     let mut length = address.len();
     let parsed = loop {
         if let Ok(parsed) = address[..length].parse::<Ipv6Addr>() {
@@ -505,24 +654,76 @@ fn redact_ipv6(text: &str, captures: &Captures) -> Option<String> {
         }
         length -= 1;
     };
-    let consumed = if length == address.len() && !zone.is_empty() { candidate.len() } else { length };
-    if word_byte(byte_before(text, whole.start())) || word_byte(byte_after(text, whole.start() + consumed)) {
+    let consumed = start + if length == address.len() && !zone.is_empty() { part.len() } else { length };
+    let bytes = text.as_bytes();
+    let chain_continues = bytes.get(offset + consumed) == Some(&b':') && bytes.get(offset + consumed + 1).is_some_and(u8::is_ascii_hexdigit);
+    if word_byte(byte_before(text, offset + start)) || word_byte(byte_after(text, offset + consumed)) || chain_continues {
         return None;
     }
     if parsed.is_unspecified() || parsed.is_loopback() {
         return None;
     }
-    Some(format!("{IPV6}{}", &candidate[consumed..]))
+    Some(format!("{}{IPV6}{}", &candidate[..start], &candidate[consumed..]))
+}
+
+fn redact_ipv6(text: &str, captures: &Captures) -> Option<String> {
+    let whole = captures.get(0)?;
+    let candidate = whole.as_str();
+    let mut starts = vec![0];
+    for (index, byte) in candidate.bytes().enumerate() {
+        if byte == b':' {
+            starts.extend([index, index + 1]);
+        }
+    }
+    starts.dedup();
+    starts.into_iter().filter(|start| *start < candidate.len()).find_map(|start| ipv6_from(text, whole.start(), candidate, start))
 }
 
 fn hex_chain_around(text: &str, start: usize, end: usize, separators: &[u8]) -> bool {
     let bytes = text.as_bytes();
-    let before = byte_before(text, start);
-    let after = byte_after(text, end);
-    before.is_some_and(|byte| byte.is_ascii_hexdigit())
-        || after.is_some_and(|byte| byte.is_ascii_hexdigit())
-        || (before.is_some_and(|byte| separators.contains(&byte)) && start >= 2 && bytes[start - 2].is_ascii_hexdigit())
-        || (after.is_some_and(|byte| separators.contains(&byte)) && bytes.get(end + 1).is_some_and(u8::is_ascii_hexdigit))
+    let pair_before = start >= 3
+        && separators.contains(&bytes[start - 1])
+        && bytes[start - 2].is_ascii_hexdigit()
+        && bytes[start - 3].is_ascii_hexdigit()
+        && (start == 3 || !bytes[start - 4].is_ascii_alphanumeric());
+    let pair_after = bytes.get(end).is_some_and(|byte| separators.contains(byte))
+        && bytes.get(end + 1).is_some_and(u8::is_ascii_hexdigit)
+        && bytes.get(end + 2).is_some_and(u8::is_ascii_hexdigit)
+        && !bytes.get(end + 3).is_some_and(u8::is_ascii_alphanumeric);
+    byte_before(text, start).is_some_and(|byte| byte.is_ascii_hexdigit()) || byte_after(text, end).is_some_and(|byte| byte.is_ascii_hexdigit()) || pair_before || pair_after
+}
+
+fn quote_of(value: &str) -> &'static str {
+    if value.starts_with("\\\"") {
+        "\\\""
+    } else if value.starts_with('"') {
+        "\""
+    } else if value.starts_with('\'') {
+        "'"
+    } else {
+        ""
+    }
+}
+
+fn redact_named_secret(text: &str, captures: &Captures) -> Option<String> {
+    let whole = captures.get(0)?;
+    if word_byte(byte_before(text, whole.start())) {
+        return None;
+    }
+    let (key, separator, value) = (&captures[1], &captures[2], &captures[3]);
+    let quote = quote_of(value);
+    let bare = value.get(quote.len()..value.len().saturating_sub(quote.len())).unwrap_or("");
+    if bare.is_empty() || MARKERS.contains(&bare) {
+        return None;
+    }
+    let lowered = key.to_ascii_lowercase();
+    if let Some(prefix) = lowered.strip_suffix("code") {
+        let prefix = prefix.trim_end_matches(['_', '-']);
+        if HARMLESS_CODES.contains(&prefix) || (prefix.is_empty() && bare.len() < 8 && !bare.bytes().any(|byte| byte.is_ascii_alphabetic())) {
+            return None;
+        }
+    }
+    Some(format!("{key}{separator}{quote}{SECRET}{quote}"))
 }
 
 impl Patterns {
@@ -542,26 +743,7 @@ impl Patterns {
             (!word_byte(byte_before(text, whole.start()))).then(|| format!("{} {TOKEN}", &whole.as_str()[..6]))
         });
         let text = substitute(&text, &self.jwt, |_, _| Some(JWT.to_string()));
-        let text = substitute(&text, &self.named_secret, |text, captures| {
-            let whole = captures.get(0)?;
-            if byte_before(text, whole.start()).is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
-                return None;
-            }
-            let (key, separator, value) = (&captures[1], &captures[2], &captures[3]);
-            let quote = match value.as_bytes()[0] {
-                b'"' => "\"",
-                b'\'' => "'",
-                _ => "",
-            };
-            let bare = &value[quote.len()..value.len() - quote.len()];
-            if bare.is_empty() || bare == SECRET {
-                return None;
-            }
-            if key.to_ascii_lowercase().ends_with("code") && (!key.eq_ignore_ascii_case("code") || bare.len() < 8) {
-                return None;
-            }
-            Some(format!("{key}{separator}{quote}{SECRET}{quote}"))
-        });
+        let text = substitute(&text, &self.named_secret, redact_named_secret);
         let text = substitute(&text, &self.long_hex, |_, _| Some(HEX.to_string()));
         let text = substitute(&text, &self.sha256_fingerprint, |_, _| Some(format!("SHA256:{FINGERPRINT}")));
         let text = substitute(&text, &self.colon_fingerprint, |text, captures| {
@@ -582,8 +764,29 @@ impl Patterns {
             (!hex_chain_around(text, whole.start(), whole.end(), b".")).then(|| MAC.to_string())
         });
         let text = substitute(&text, &self.ipv6, redact_ipv6);
-        substitute(&text, &self.ipv4, redact_ipv4)
+        let text = substitute(&text, &self.ipv4, redact_ipv4);
+        let text = substitute(&text, &self.cut_jwt, |_, _| Some(JWT.to_string()));
+        substitute(&text, &self.cut_hex, |text, captures| {
+            let whole = captures.get(0)?;
+            let length = whole.as_str().len();
+            (!word_byte(byte_before(text, whole.start())) && length != 40 && length != 64).then(|| HEX.to_string())
+        })
     }
+}
+
+fn invisible(character: char) -> bool {
+    matches!(character, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+pub fn strip(text: &str) -> String {
+    text.chars()
+        .filter_map(|character| match character {
+            '\n' => Some('\n'),
+            '\t' => Some(' '),
+            character if character.is_control() || invisible(character) => None,
+            character => Some(character),
+        })
+        .collect()
 }
 
 pub fn clean(text: &str, limit: usize) -> String {
@@ -591,8 +794,7 @@ pub fn clean(text: &str, limit: usize) -> String {
     for character in text.chars() {
         let character = match character {
             '\t' | '\n' | '\r' => ' ',
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => continue,
-            character if character.is_control() => continue,
+            character if character.is_control() || invisible(character) => continue,
             character => character,
         };
         if cleaned.len() + character.len_utf8() > limit {
@@ -603,13 +805,29 @@ pub fn clean(text: &str, limit: usize) -> String {
     cleaned
 }
 
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
 fn dictionary() -> &'static RwLock<Arc<Dictionary>> {
     static DICTIONARY: OnceLock<RwLock<Arc<Dictionary>>> = OnceLock::new();
     DICTIONARY.get_or_init(|| RwLock::new(Arc::new(Dictionary::empty())))
 }
 
 pub fn install(new: Dictionary) {
-    *dictionary().write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(new);
+    let mut current = dictionary().write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if current.needles != new.needles {
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+        *current = Arc::new(new);
+    }
+    INSTALLED.store(true, Ordering::SeqCst);
+}
+
+pub fn installed() -> bool {
+    INSTALLED.load(Ordering::SeqCst)
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
 }
 
 fn current() -> Arc<Dictionary> {
@@ -617,11 +835,48 @@ fn current() -> Arc<Dictionary> {
 }
 
 pub fn outgoing(text: &str, limit: usize) -> String {
-    clean(&current().redact(text), limit)
+    clean(&current().redact(&strip(text)), limit)
 }
 
-pub fn refresh(extra_macs: &[String]) {
-    install(Dictionary::from_values(&gather(extra_macs)));
+fn sticky() -> &'static Mutex<Values> {
+    static STICKY: OnceLock<Mutex<Values>> = OnceLock::new();
+    STICKY.get_or_init(|| Mutex::new(Values::deserialize(&fs::read_to_string(CACHE).unwrap_or_default())))
+}
+
+fn save_cache(values: &Values) -> io::Result<()> {
+    let path = Path::new(CACHE);
+    if let Some(directory) = path.parent() {
+        if !directory.is_dir() {
+            fs::DirBuilder::new().mode(0o700).recursive(true).create(directory)?;
+        }
+    }
+    let temporary = path.with_extension("new");
+    let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
+    file.write_all(values.serialize().as_bytes())?;
+    drop(file);
+    fs::rename(&temporary, path)
+}
+
+pub fn refresh(extra_macs: &[String], device_mac: Option<&str>) {
+    let mut found = gather_system(extra_macs);
+    if found.device_mac.is_none() {
+        found.device_mac = device_mac.and_then(parse_mac);
+    }
+    if let Some(data) = gather_data_bounded() {
+        found.merge(&data);
+    }
+    let values = {
+        let mut known = sticky().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = known.clone();
+        known.merge(&found);
+        if *known != before {
+            if let Err(error) = save_cache(&known) {
+                crate::log_notice!("redaction: cannot keep the values: {error}");
+            }
+        }
+        known.clone()
+    };
+    install(Dictionary::from_values(&values));
 }
 
 pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
@@ -763,12 +1018,14 @@ pub fn parse_url_host(url: &str, values: &mut Values) {
     }
     if let Ok(address) = bare.split('%').next().unwrap_or(bare).parse::<IpAddr>() {
         values.addresses.push(address);
+        values.hosts.push(bare.to_string());
         return;
     }
     values.hosts.push(bare.to_string());
     let mut parent = bare;
     while let Some((_, rest)) = parent.split_once('.') {
-        if rest.contains('.') {
+        let public_suffix = rest.matches('.').count() == 1 && rest.split('.').next().is_some_and(|label| label.len() <= 3);
+        if rest.contains('.') && !public_suffix {
             values.hosts.push(rest.to_string());
         }
         parent = rest;
@@ -834,7 +1091,7 @@ fn directory(path: &str) -> Vec<std::path::PathBuf> {
     fs::read_dir(path).map(|entries| entries.flatten().map(|entry| entry.path()).collect()).unwrap_or_default()
 }
 
-pub fn gather(extra_macs: &[String]) -> Values {
+pub fn gather_system(extra_macs: &[String]) -> Values {
     let mut values = Values::default();
     for path in directory("/sys/class/net") {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_string();
@@ -888,10 +1145,30 @@ pub fn gather(extra_macs: &[String]) -> Values {
             }
         }
     }
-    for path in NETWORK_CONFIGS {
-        if let Some(text) = read(path) {
-            parse_network_config(&text, &mut values);
+    if let Some(text) = read(NETWORK_CONFIGS[1]) {
+        parse_network_config(&text, &mut values);
+    }
+    values
+}
+
+pub fn parse_mqtt_config(text: &str, values: &mut Values) {
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "password" | "username" if !value.is_empty() => values.secrets.push(value.to_string()),
+            "host" if !value.is_empty() => parse_url_host(&format!("mqtt://{value}"), values),
+            _ => {}
         }
+    }
+}
+
+pub fn gather_data() -> Values {
+    let mut values = Values::default();
+    if let Some(text) = read(NETWORK_CONFIGS[0]) {
+        parse_network_config(&text, &mut values);
     }
     if let Some(url) = read(URL_FILE) {
         parse_url_host(&url, &mut values);
@@ -899,30 +1176,66 @@ pub fn gather(extra_macs: &[String]) -> Values {
     values.api_keys.extend(read(API_KEY).filter(|key| !key.is_empty()));
     values.secrets.extend(read(PAIRING_FILE).filter(|secret| !secret.is_empty()));
     if let Some(config) = read(MQTT_CONFIG) {
-        for line in config.lines() {
-            if let Some(("password", value)) = line.split_once('=').map(|(key, value)| (key.trim(), value.trim())) {
-                values.secrets.push(value.to_string());
-            }
-        }
+        parse_mqtt_config(&config, &mut values);
     }
     values
 }
 
+fn gather_data_bounded() -> Option<Values> {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let values = gather_data();
+        BUSY.store(false, Ordering::SeqCst);
+        let _ = sender.send(values);
+    });
+    let values = receiver.recv_timeout(DATA_LIMIT).ok();
+    if values.is_none() {
+        crate::log_notice!("redaction: /data did not answer within {} s, keeping the known values", DATA_LIMIT.as_secs());
+    }
+    values
+}
+
+fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
+    loop {
+        let buffer = input.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(());
+        }
+        if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+            input.consume(position + 1);
+            return Ok(());
+        }
+        let length = buffer.len();
+        input.consume(length);
+    }
+}
+
 pub fn cli() -> i32 {
-    let dictionary = Dictionary::from_values(&gather(&[]));
+    let mut values = Values::deserialize(&fs::read_to_string(CACHE).unwrap_or_default());
+    values.merge(&gather_system(&[]));
+    if let Some(data) = gather_data_bounded() {
+        values.merge(&data);
+    }
+    let dictionary = Dictionary::from_values(&values);
     let mut input = io::stdin().lock();
     let mut output = io::BufWriter::new(io::stdout().lock());
     let mut line = Vec::new();
     loop {
         line.clear();
-        match input.read_until(b'\n', &mut line) {
+        match (&mut input).take(LINE_LIMIT).read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(_) => {
                 let ended = line.last() == Some(&b'\n');
+                if !ended && line.len() as u64 == LINE_LIMIT && skip_line(&mut input).is_err() {
+                    return 1;
+                }
                 let text = String::from_utf8_lossy(if ended { &line[..line.len() - 1] } else { &line });
-                let redacted = clean(&dictionary.redact(&text), usize::MAX);
-                let written = if ended { writeln!(output, "{redacted}") } else { write!(output, "{redacted}") };
-                if written.is_err() {
+                let redacted = clean(&dictionary.redact(&strip(&text)), usize::MAX);
+                if writeln!(output, "{redacted}").is_err() {
                     return 1;
                 }
             }
@@ -1139,12 +1452,14 @@ mod tests {
         ];
         for (lead, canary) in &canaries {
             let address = canary.parse::<IpAddr>().is_ok();
-            for cut in MINIMUM_PREFIX..=canary.len() {
+            let hex_only = canary.bytes().all(|byte| byte.is_ascii_hexdigit());
+            let device = canary.starts_with("wallview");
+            for cut in SHORT_CUT..=canary.len() {
                 if !canary.is_char_boundary(cut) {
                     continue;
                 }
                 let part = &canary[..cut];
-                if address && !part.contains(['.', ':']) {
+                if (address && !part.contains(['.', ':'])) || (hex_only && cut < LONG_CUT) || (device && cut < DEVICE_CUT) {
                     continue;
                 }
                 let output = redactor.redact(&format!("value {lead}{part}\nnext line"));
@@ -1167,6 +1482,96 @@ mod tests {
                 assert!(!output.contains(forbidden), "cut {cut}: {output:?}");
             }
         }
+    }
+
+    #[test]
+    fn entity_ids_with_the_node_suffix_are_replaced() {
+        let output = assert_redacted("sensor.wallview_4d5e_uptime esphome.wallview_3c4d5e_diagnostics wallview3c4d5e WallView-4D5E", &["3c4d5e", "4d5e"]);
+        assert_eq!(output, "sensor.<device>_uptime esphome.<device>_diagnostics <device> <device>");
+    }
+
+    #[test]
+    fn generic_values_right_after_a_word_and_a_colon_are_replaced() {
+        let redactor = Dictionary::empty();
+        assert_eq!(redactor.redact("bssid:0e:00:00:00:12:34 STA:0e-00-00-00-12-35"), "bssid:<mac> STA:<mac>");
+        assert_eq!(redactor.redact("src:fe80::1 eth0:fe80::2 host:2001:db8::5"), "src:<ipv6> eth0:<ipv6> host:<ipv6>");
+        assert_eq!(redactor.redact("IP 203.0.113.9.443 > 198.51.100.7.55123: Flags"), "IP <ipv4>.443 > <ipv4>.55123: Flags");
+        let chain = format!("x {}", ["0e"; 10].join(":"));
+        assert_eq!(redactor.redact(&chain), chain);
+    }
+
+    #[test]
+    fn more_secret_forms_are_replaced() {
+        let redactor = Dictionary::empty();
+        assert_eq!(redactor.redact("--password=hunter2 --api-key=x apiKey: y accessToken=z clientSecret=w PrivateKey: v"), "--password=<secret> --api-key=<secret> apiKey: <secret> accessToken=<secret> clientSecret=<secret> PrivateKey: <secret>");
+        assert_eq!(redactor.redact(r#"{\"password\": \"x y\"} {'password': 'q'} "password": "ab\"cd""#), r#"{\"password\": \"<secret>\"} {'password': '<secret>'} "password": "<secret>""#);
+        assert_eq!(redactor.redact("auth_code=abc device_code: 12 status_code=500 code=E42"), "auth_code=<secret> device_code: <secret> status_code=500 code=<secret>");
+        assert_eq!(redactor.redact("token=<jwt> key: <hex>"), "token=<jwt> key: <hex>");
+    }
+
+    #[test]
+    fn a_value_split_over_two_lines_and_cut_tokens_are_replaced() {
+        let redactor = redactor();
+        assert_eq!(redactor.redact("secret Pa1r1ngS3\ncretXYZ next"), "secret <secret>\n<secret> next");
+        assert_eq!(redactor.redact("blob xYZ061a2b3c"), "blob xYZ<mac>");
+        let refresh = "ab".repeat(24);
+        assert_eq!(redactor.redact(&format!("token {refresh}\nok")), "token <hex>\nok");
+        assert_eq!(redactor.redact(&format!("sha {}", "cd".repeat(32))), format!("sha {}", "cd".repeat(32)));
+        assert_eq!(redactor.redact("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIi"), "jwt <jwt>");
+    }
+
+    #[test]
+    fn more_ssid_forms_and_edge_cases_are_replaced() {
+        let values = Values { ssids: vec![b"Caf\xc3\xa9 \"x\\y".to_vec(), b"___".to_vec(), b"<ip>Net".to_vec()], ..Values::default() };
+        let redactor = Dictionary::from_values(&values);
+        assert_eq!(redactor.redact(r#"json "Café \"x\\y" debug "Café \"x\\y""#), r#"json "<ssid>" debug "<ssid>""#);
+        assert_eq!(redactor.redact("joined ___ and <ip>Net"), "joined <ssid> and <ssid>");
+    }
+
+    #[test]
+    fn control_characters_cannot_hide_a_value() {
+        let redactor = redactor();
+        assert_eq!(clean(&redactor.redact(&strip("pairing Pa1r1ngS3cret\u{7f}XYZ\u{202e}")), 100), "pairing <secret>");
+        assert_eq!(strip("a\tb\r\nc\u{feff}d\u{2028}e"), "a b\ncde");
+    }
+
+    #[test]
+    fn values_merge_keep_and_survive_a_restart() {
+        let mut known = values();
+        let mut later = Values { addresses: vec!["198.51.100.99".parse().unwrap()], ..Values::default() };
+        later.device_mac = None;
+        known.merge(&later);
+        assert_eq!(known.device_mac, Some(WIFI_MAC));
+        assert!(known.addresses.contains(&"192.0.2.17".parse().unwrap()));
+        assert!(known.addresses.contains(&"198.51.100.99".parse().unwrap()));
+        assert_eq!(Values::deserialize(&known.serialize()), known);
+        let mut many = Values::default();
+        for index in 0..100u8 {
+            many.merge(&Values { macs: vec![[0x02, 0, 0, 0, 0, index]], ..Values::default() });
+        }
+        assert_eq!(many.macs.len(), MAX_PER_KIND);
+        assert_eq!(many.macs.last(), Some(&[0x02, 0, 0, 0, 0, 99]));
+    }
+
+    #[test]
+    fn short_hosts_are_found_inside_base64_at_every_alignment() {
+        let values = Values { hosts: vec!["ha.lan".into()], ..Values::default() };
+        let redactor = Dictionary::from_values(&values);
+        for lead in ["", "x", "xy"] {
+            let blob = base64::engine::general_purpose::STANDARD.encode(format!("{lead}ha.lanQQQQ"));
+            assert!(redactor.redact(&blob).contains("<host>"), "{lead:?} {blob}");
+        }
+    }
+
+    #[test]
+    fn mqtt_settings_and_public_suffixes() {
+        let mut values = Values::default();
+        parse_mqtt_config("host=broker.example.org\nport=1883\nusername=panel\npassword=s3cr3t\n", &mut values);
+        assert_eq!(values.hosts, vec!["broker.example.org", "example.org"]);
+        assert_eq!(values.secrets, vec!["panel", "s3cr3t"]);
+        let mut values = Values::default();
+        parse_url_host("https://ha.example.co.uk/", &mut values);
+        assert_eq!(values.hosts, vec!["ha.example.co.uk", "example.co.uk"]);
     }
 
     #[test]

@@ -111,7 +111,7 @@ fn nothing_is_sent_in_the_grace_then_everything_with_one_confirming_ping() {
     assert_eq!(pings(&step.messages), 1);
     assert!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(121)).messages).is_empty());
     assert!(fixture.delivered().is_empty());
-    fixture.incidents.ping_response(&mut session);
+    fixture.incidents.ping_response(&mut session, Instant::now());
     assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string(), "1a2b3c4d-200-1".to_string()]);
     assert!(fixture.incidents.lock().queue.is_empty());
 }
@@ -127,7 +127,7 @@ fn an_unanswered_idle_ping_takes_the_first_response_and_a_cut_connection_resends
     fixture.scan(3.0);
     let step = fixture.active_poll(&mut session, start + Duration::from_secs(121));
     assert_eq!(bus_events(&step.messages).len(), 1);
-    fixture.incidents.ping_response(&mut session);
+    fixture.incidents.ping_response(&mut session, Instant::now());
     assert!(fixture.delivered().is_empty());
     fixture.incidents.end(session, false, start + Duration::from_secs(122));
 
@@ -137,7 +137,7 @@ fn an_unanswered_idle_ping_takes_the_first_response_and_a_cut_connection_resends
     let events = bus_events(&step.messages);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["incident_id"], "1a2b3c4d-100-1");
-    fixture.incidents.ping_response(&mut session);
+    fixture.incidents.ping_response(&mut session, Instant::now());
     assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
 }
 
@@ -233,9 +233,9 @@ fn a_new_subscribed_connection_from_the_same_peer_counts_the_old_one_as_lost() {
     let old_step = fixture.incidents.poll(&mut old, reconnect);
     assert!(!old_step.close);
     assert_eq!(bus_events(&old_step.messages).len(), 1);
-    fixture.incidents.ping_response(&mut old);
+    fixture.incidents.ping_response(&mut old, Instant::now());
     assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
-    fixture.incidents.ping_response(&mut new);
+    fixture.incidents.ping_response(&mut new, Instant::now());
     fixture.incidents.end(old, true, reconnect + Duration::from_secs(60));
     assert!(fixture.incidents.lock().lost[&PEER.parse::<IpAddr>().unwrap()].at == reconnect);
 }
@@ -274,7 +274,7 @@ fn equal_incidents_merge_into_one_summary_at_the_window_end() {
     let step = fixture.active_poll(&mut session, start + Duration::from_secs(120));
     let events = bus_events(&step.messages);
     assert_eq!(events.iter().map(|event| event["incident_id"].as_str()).collect::<Vec<_>>(), vec!["1a2b3c4d-1000-1", "1a2b3c4d-4000-1"]);
-    fixture.incidents.ping_response(&mut session);
+    fixture.incidents.ping_response(&mut session, Instant::now());
     fixture.scan(609.0);
     assert!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(121)).messages).is_empty());
     fixture.scan(610.0);
@@ -285,7 +285,7 @@ fn equal_incidents_merge_into_one_summary_at_the_window_end() {
     assert_eq!(events[0]["count"], "3");
     assert_eq!(events[0]["first_uptime"], "10.00");
     assert_eq!(events[0]["occurred_uptime"], "30.00");
-    fixture.incidents.ping_response(&mut session);
+    fixture.incidents.ping_response(&mut session, Instant::now());
     assert_eq!(fixture.delivered().len(), 4);
 }
 
@@ -372,4 +372,55 @@ fn ending_the_grace_sends_the_backlog_at_once() {
     assert!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(5)).messages).is_empty());
     fixture.incidents.end_grace(&mut session, start + Duration::from_secs(6));
     assert_eq!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(6)).messages).len(), 1);
+}
+
+#[test]
+fn the_sensor_readings_go_out_before_the_event_frames() {
+    let mut fixture = Fixture::new("order");
+    fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");
+    fixture.scan(2.0);
+    let start = Instant::now();
+    let mut session = fixture.subscribed(PEER, start);
+    let step = fixture.active_poll(&mut session, start + Duration::from_secs(120));
+    let reading = step.messages.iter().position(|message| matches!(message, Message::Reading(Sensor::IncidentDetail, _))).unwrap();
+    let event = step.messages.iter().position(|message| matches!(message, Message::Event(_))).unwrap();
+    let bus = step.messages.iter().position(|message| matches!(message, Message::BusEvent(_))).unwrap();
+    assert!(reading < event && event < bus);
+}
+
+#[test]
+fn incidents_confirmed_just_before_a_clean_stop_are_sent_again() {
+    let mut fixture = Fixture::new("requeue");
+    fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");
+    fixture.scan(2.0);
+    let start = Instant::now();
+    let mut session = fixture.subscribed(PEER, start);
+    fixture.active_poll(&mut session, start + Duration::from_secs(120));
+    fixture.incidents.ping_response(&mut session, start + Duration::from_secs(121));
+    assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
+    fixture.incidents.disconnect_requested(&mut session);
+    fixture.incidents.end(session, false, start + Duration::from_secs(200));
+    let restarted = start + Duration::from_secs(400);
+    let mut session = fixture.subscribed(PEER, restarted);
+    assert!(bus_events(&fixture.active_poll(&mut session, restarted + Duration::from_secs(119)).messages).is_empty());
+    let events = bus_events(&fixture.active_poll(&mut session, restarted + Duration::from_secs(120)).messages);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["incident_id"], "1a2b3c4d-100-1");
+    fixture.incidents.ping_response(&mut session, restarted + Duration::from_secs(121));
+    fixture.incidents.disconnect_requested(&mut session);
+    fixture.incidents.end(session, false, restarted + Duration::from_secs(121 + 171));
+    assert!(fixture.incidents.lock().queue.is_empty());
+}
+
+#[test]
+fn a_lost_connection_does_not_send_confirmed_incidents_again() {
+    let mut fixture = Fixture::new("no-requeue");
+    fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");
+    fixture.scan(2.0);
+    let start = Instant::now();
+    let mut session = fixture.subscribed(PEER, start);
+    fixture.active_poll(&mut session, start + Duration::from_secs(120));
+    fixture.incidents.ping_response(&mut session, start + Duration::from_secs(121));
+    fixture.incidents.end(session, false, start + Duration::from_secs(130));
+    assert!(fixture.incidents.lock().queue.is_empty());
 }

@@ -437,7 +437,7 @@ fn offset_seconds(text: &str) -> Option<i64> {
         _ => return None,
     };
     let digits: String = text[1..].chars().filter(|character| *character != ':').collect();
-    if digits.len() != 4 {
+    if digits.len() != 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     Some(sign * (number(&digits[..2], 0..=23)? * 3600 + number(&digits[2..], 0..=59)? * 60))
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(parse("2026-12-01T22:34:56-0200"), Some(1_796_171_696));
         assert_eq!(parse("2026-12-02 00:34:56.123456Z"), Some(1_796_171_696));
         assert_eq!(parse("2026-12-02T00:34:56"), Some(1_796_171_696));
-        for invalid in ["-", "", "2026-02-30T00:00:00Z", "2026-12-02T24:00:00Z", "2026-12-02X00:34:56Z", "2026-12-02T00:34:56+5", "2026-1-02T00:34:56Z", "žžžžžžžžžžž"] {
+        for invalid in ["-", "", "2026-02-30T00:00:00Z", "2026-12-02T24:00:00Z", "2026-12-02X00:34:56Z", "2026-12-02T00:34:56+5", "2026-1-02T00:34:56Z", "žžžžžžžžžžž", "2026-12-02T00:34:56+1\u{fffd}", "2026-12-02T00:34:56+ž1"] {
             assert_eq!(parse(invalid), None, "{invalid}");
         }
     }

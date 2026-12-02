@@ -82,6 +82,6 @@ fn main() {
     thread::spawn(move || ui::run(ui_device, ui_keys));
     let incidents = incidents::Incidents::new();
     let bluetooth_address = device.bluetooth.clone();
-    incidents.start(move || bluetooth_address.address().into_iter().collect());
+    incidents.start(device.mac.clone(), move || bluetooth_address.address().into_iter().collect());
     esphome::serve(device, keys, incidents);
 }

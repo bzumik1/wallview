@@ -92,7 +92,7 @@ impl Writer {
             return Outcome::Sent;
         }
         match std::io::Error::last_os_error().raw_os_error() {
-            Some(libc::ENOENT | libc::ECONNREFUSED | libc::ENOTSOCK | libc::EPROTOTYPE | libc::EACCES | libc::ENOTDIR) => Outcome::Unavailable,
+            Some(libc::ENOENT | libc::ENOTDIR) => Outcome::Unavailable,
             _ => Outcome::Dropped,
         }
     }

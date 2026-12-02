@@ -100,11 +100,12 @@ pub struct OomCheck {
     state: PathBuf,
     spool: PathBuf,
     baseline: Option<(u64, u64)>,
+    failing: bool,
 }
 
 impl OomCheck {
     pub fn new(vmstat: PathBuf, kmsg: PathBuf, state: PathBuf, spool: PathBuf) -> Self {
-        OomCheck { vmstat, kmsg, state, spool, baseline: None }
+        OomCheck { vmstat, kmsg, state, spool, baseline: None, failing: false }
     }
 
     pub fn run(&mut self) {
@@ -124,9 +125,14 @@ impl OomCheck {
         if current > count {
             let (victims, last) = read_victims(&self.kmsg, sequence);
             match spool::write(&self.spool, "out_of_memory", Severity::Warning, &describe_kills(current - count, &victims)) {
-                Ok(name) => crate::log_notice!("out of memory: incident {name}"),
+                Ok(name) => {
+                    self.failing = false;
+                    crate::log_notice!("out of memory: incident {name}");
+                }
                 Err(error) => {
-                    crate::log_warning!("out of memory: cannot write the incident: {error}");
+                    if !std::mem::replace(&mut self.failing, true) {
+                        crate::log_warning!("out of memory: cannot write the incident: {error}");
+                    }
                     return;
                 }
             }
@@ -180,11 +186,12 @@ pub struct StorageCheck {
     spool: PathBuf,
     baseline: Option<(String, u64)>,
     loaded: bool,
+    failing: bool,
 }
 
 impl StorageCheck {
     pub fn new(mountinfo: PathBuf, ext4: PathBuf, mount_point: &str, state: PathBuf, spool: PathBuf) -> Self {
-        StorageCheck { mountinfo, ext4, mount_point: mount_point.to_string(), state, spool, baseline: None, loaded: false }
+        StorageCheck { mountinfo, ext4, mount_point: mount_point.to_string(), state, spool, baseline: None, loaded: false, failing: false }
     }
 
     pub fn run(&mut self) {
@@ -205,9 +212,14 @@ impl StorageCheck {
             Some((known, before)) if *known == device && errors > *before => {
                 let detail = format!("the ext4 error count of {} rose from {before} to {errors}", self.mount_point);
                 match spool::write(&self.spool, "storage_problem", Severity::Warning, &detail) {
-                    Ok(name) => crate::log_notice!("storage problem: incident {name}"),
+                    Ok(name) => {
+                        self.failing = false;
+                        crate::log_notice!("storage problem: incident {name}");
+                    }
                     Err(error) => {
-                        crate::log_warning!("storage problem: cannot write the incident: {error}");
+                        if !std::mem::replace(&mut self.failing, true) {
+                            crate::log_warning!("storage problem: cannot write the incident: {error}");
+                        }
                         return;
                     }
                 }
