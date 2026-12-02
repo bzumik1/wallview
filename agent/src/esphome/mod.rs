@@ -16,8 +16,8 @@ use prost::Message;
 
 use crate::api::{
     BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, GetTimeRequest, GetTimeResponse, HelloResponse,
-    HomeassistantActionRequest, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest, PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished,
-    VoiceAssistantConfigurationResponse,
+    HomeassistantActionRequest, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest, PingResponse,
+    SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
 use crate::device::Device;
@@ -249,7 +249,8 @@ struct Subscriptions {
     actions: bool,
     advertisements: Option<Subscription>,
     voice: Option<voice::Session>,
-    time_requested: Option<Instant>,
+    last_time_request: Option<Instant>,
+    pending_time_request: Option<Instant>,
 }
 
 enum Incoming {
@@ -354,7 +355,7 @@ fn serve_client(
                 }
             }
         }
-        if subscriptions.time_requested.is_some_and(|requested| requested.elapsed() >= TIME_REQUEST_INTERVAL) {
+        if subscriptions.last_time_request.is_some_and(|requested| requested.elapsed() >= TIME_REQUEST_INTERVAL) {
             request_time(sender, &mut subscriptions)?;
         }
         if device.sign_in_requests() != sign_in_requests {
@@ -468,7 +469,9 @@ fn send_message(sender: &Sender, message_type: u16, message: impl Message) -> io
 }
 
 fn request_time(sender: &Sender, subscriptions: &mut Subscriptions) -> io::Result<()> {
-    subscriptions.time_requested = Some(Instant::now());
+    let now = Instant::now();
+    subscriptions.last_time_request = Some(now);
+    subscriptions.pending_time_request = Some(now);
     send_message(sender, message_type::GET_TIME_REQUEST, GetTimeRequest::default())
 }
 
@@ -485,25 +488,22 @@ fn handle_message(
 ) -> io::Result<bool> {
     use message_type::*;
     match message_type {
-        HELLO_REQUEST => {
-            send_message(
-                sender,
-                HELLO_RESPONSE,
-                HelloResponse {
-                    api_version_major: 1,
-                    api_version_minor: 10,
-                    server_info: format!("WallView {}", env!("CARGO_PKG_VERSION")),
-                    name: device.node_name(),
-                    ..Default::default()
-                },
-            )?;
-            if session.key.is_some() && subscriptions.time_requested.is_none() {
-                request_time(sender, subscriptions)?;
-            }
-        }
-        GET_TIME_RESPONSE if session.key.is_some() && subscriptions.time_requested.is_some() => {
-            if let Ok(response) = GetTimeResponse::decode(data) {
-                crate::clock::apply_home_assistant(&response);
+        HELLO_REQUEST => send_message(
+            sender,
+            HELLO_RESPONSE,
+            HelloResponse {
+                api_version_major: 1,
+                api_version_minor: 10,
+                server_info: format!("WallView {}", env!("CARGO_PKG_VERSION")),
+                name: device.node_name(),
+                ..Default::default()
+            },
+        )?,
+        GET_TIME_RESPONSE if session.key.is_some() => {
+            if let Some(requested) = subscriptions.pending_time_request.take() {
+                if let Ok(response) = GetTimeResponse::decode(data) {
+                    crate::clock::apply_home_assistant(&response, requested.elapsed());
+                }
             }
         }
         DEVICE_INFO_REQUEST => send_message(
@@ -537,6 +537,9 @@ fn handle_message(
             subscriptions.states = true;
             for (state_type, state) in entities::all_states(device) {
                 sender.send(state_type, &state)?;
+            }
+            if session.key.is_some() && subscriptions.last_time_request.is_none() {
+                request_time(sender, subscriptions)?;
             }
         }
         PING_REQUEST => send_message(sender, PING_RESPONSE, PingResponse::default())?,

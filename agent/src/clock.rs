@@ -1,8 +1,7 @@
 use std::fs;
-use std::io;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::api::{DstRule, DstRuleType, GetTimeResponse, ParsedTimezone};
 use crate::storage;
@@ -10,9 +9,10 @@ use crate::storage;
 const ZONE_FILE: &str = "/data/wallview/timezone";
 const RUN_DIRECTORY: &str = "/run/wallview";
 const NTP_SYNCED: &str = "/run/wallview/time-synced";
-const FROM_HOME_ASSISTANT: &str = "/run/wallview/time-from-home-assistant";
+const HOME_ASSISTANT_TIME: &str = "/run/wallview/time-from-home-assistant";
 const EARLIEST: u64 = 1_767_225_600;
-const TOLERANCE: Duration = Duration::from_secs(2);
+const MAX_ROUND_TRIP: Duration = Duration::from_secs(2);
+const TOLERANCE: Duration = Duration::from_secs(1);
 const WHOLE_SECOND_MIDPOINT: Duration = Duration::from_millis(500);
 const MAX_ZONE: usize = 64;
 const MAX_OFFSET: i64 = 25 * 3600 - 1;
@@ -27,11 +27,16 @@ struct Zone {
 
 impl Zone {
     fn load(&mut self) {
-        if self.loaded || !storage::ready() {
+        if self.loaded {
+            return;
+        }
+        let ready = storage::ready();
+        let stored = fs::read_to_string(ZONE_FILE).ok().and_then(|text| canonical(text.trim()));
+        if stored.is_none() && !ready {
             return;
         }
         self.loaded = true;
-        self.stored = fs::read_to_string(ZONE_FILE).ok().and_then(|text| canonical(text.trim()));
+        self.stored = stored;
         if self.current.is_none() {
             self.current = self.stored.clone();
         }
@@ -46,93 +51,84 @@ pub fn zone() -> Option<String> {
     zone.current.clone()
 }
 
+pub fn boot_epoch_ms() -> Option<u64> {
+    fs::read_to_string(HOME_ASSISTANT_TIME).ok()?.trim().parse().ok()
+}
+
 pub fn source() -> Option<&'static str> {
     if Path::new(NTP_SYNCED).exists() {
         Some("ntp")
-    } else if Path::new(FROM_HOME_ASSISTANT).exists() {
+    } else if boot_epoch_ms().is_some() {
         Some("home_assistant")
     } else {
         None
     }
 }
 
-pub fn apply_home_assistant(response: &GetTimeResponse) {
+pub fn apply_home_assistant(response: &GetTimeResponse, round_trip: Duration) {
+    if !Path::new(NTP_SYNCED).exists() {
+        match boottime().and_then(|boottime| boot_epoch(response.epoch_seconds, round_trip, boottime)) {
+            Ok(boot_epoch) => remember_time(boot_epoch),
+            Err(reason) => eprintln!("wallview-agent: ignoring the time from Home Assistant: {reason}"),
+        }
+    }
     #[allow(deprecated)]
     let older_zone = &response.timezone;
     let zone = response.parsed_timezone.as_ref().and_then(posix_zone).or_else(|| canonical(older_zone));
     if let Some(zone) = zone {
         remember_zone(zone);
     }
-    if Path::new(NTP_SYNCED).exists() {
+}
+
+fn boottime() -> Result<Duration, String> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) } != 0 {
+        return Err(format!("no boot time: {}", std::io::Error::last_os_error()));
+    }
+    Ok(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+}
+
+fn boot_epoch(reported: u32, round_trip: Duration, boottime: Duration) -> Result<Duration, String> {
+    let reported = u64::from(reported);
+    if reported < EARLIEST {
+        return Err(format!("{reported} is before 2026"));
+    }
+    if round_trip > MAX_ROUND_TRIP {
+        return Err(format!("answered after {} ms", round_trip.as_millis()));
+    }
+    let now = Duration::from_secs(reported) + WHOLE_SECOND_MIDPOINT + round_trip / 2;
+    now.checked_sub(boottime).ok_or_else(|| "earlier than the boot".to_string())
+}
+
+fn remember_time(boot_epoch: Duration) {
+    let known = boot_epoch_ms().map(Duration::from_millis);
+    if known.is_some_and(|known| known.abs_diff(boot_epoch) < TOLERANCE) {
         return;
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let applied = match correction(now, response.epoch_seconds) {
-        Correction::Reject => {
-            eprintln!("wallview-agent: ignoring a time from Home Assistant before 2026");
-            false
-        }
-        Correction::Keep => true,
-        Correction::Set(time) => match set_clock(time) {
-            Ok(()) => {
-                eprintln!("wallview-agent: set the clock from Home Assistant");
-                true
-            }
-            Err(error) => {
-                eprintln!("wallview-agent: cannot set the clock from Home Assistant: {error}");
-                false
-            }
-        },
-    };
-    if applied && !Path::new(FROM_HOME_ASSISTANT).exists() {
-        if let Err(error) = fs::create_dir_all(RUN_DIRECTORY).and_then(|()| fs::write(FROM_HOME_ASSISTANT, b"")) {
-            eprintln!("wallview-agent: cannot mark the time from Home Assistant: {error}");
-        }
+    let written = fs::create_dir_all(RUN_DIRECTORY)
+        .and_then(|()| storage::write_durably(HOME_ASSISTANT_TIME, format!("{}\n", boot_epoch.as_millis()).as_bytes()));
+    match (written, known) {
+        (Ok(()), Some(known)) => eprintln!("wallview-agent: time from Home Assistant moved by {} ms", known.abs_diff(boot_epoch).as_millis()),
+        (Ok(()), None) => eprintln!("wallview-agent: time from Home Assistant"),
+        (Err(error), _) => eprintln!("wallview-agent: cannot record the time from Home Assistant: {error}"),
     }
 }
 
 fn remember_zone(new: String) {
-    let mut zone = ZONE.lock().unwrap();
-    zone.load();
-    zone.current = Some(new.clone());
-    if !zone.loaded || zone.stored.as_ref() == Some(&new) {
-        return;
+    {
+        let mut zone = ZONE.lock().unwrap();
+        zone.load();
+        zone.current = Some(new.clone());
+        if zone.stored.as_ref() == Some(&new) || !storage::ready() {
+            return;
+        }
     }
     match storage::write_durably(ZONE_FILE, format!("{new}\n").as_bytes()) {
         Ok(()) => {
             eprintln!("wallview-agent: time zone from Home Assistant: {new}");
-            zone.stored = Some(new);
+            ZONE.lock().unwrap().stored = Some(new);
         }
         Err(error) => eprintln!("wallview-agent: cannot store the time zone: {error}"),
-    }
-}
-
-#[derive(Debug, PartialEq)]
-enum Correction {
-    Reject,
-    Keep,
-    Set(Duration),
-}
-
-fn correction(now: Duration, reported: u32) -> Correction {
-    let reported = u64::from(reported);
-    if reported < EARLIEST {
-        return Correction::Reject;
-    }
-    let estimate = Duration::from_secs(reported) + WHOLE_SECOND_MIDPOINT;
-    if now.abs_diff(estimate) < TOLERANCE {
-        Correction::Keep
-    } else {
-        Correction::Set(estimate)
-    }
-}
-
-fn set_clock(time: Duration) -> io::Result<()> {
-    let time = libc::timespec { tv_sec: time.as_secs() as libc::time_t, tv_nsec: time.subsec_nanos() as libc::c_long };
-    if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &time) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
     }
 }
 
@@ -390,13 +386,18 @@ mod tests {
     }
 
     #[test]
-    fn corrects_the_clock_only_when_it_is_off_by_two_seconds() {
-        let reported = 1_800_000_000;
-        let at = |seconds: u64, millis: u64| Duration::from_secs(seconds) + Duration::from_millis(millis);
-        assert_eq!(correction(at(1_800_000_001, 0), reported), Correction::Keep);
-        assert_eq!(correction(at(1_799_999_999, 0), reported), Correction::Keep);
-        assert_eq!(correction(at(1_800_000_002, 500), reported), Correction::Set(at(1_800_000_000, 500)));
-        assert_eq!(correction(at(1_000, 0), reported), Correction::Set(at(1_800_000_000, 500)));
-        assert_eq!(correction(at(1_800_000_000, 0), 1_700_000_000), Correction::Reject);
+    fn takes_the_boot_epoch_from_the_middle_of_the_reported_second_and_half_the_round_trip() {
+        let boottime = Duration::from_secs(100);
+        assert_eq!(boot_epoch(1_800_000_000, Duration::ZERO, boottime), Ok(Duration::from_millis(1_799_999_900_500)));
+        assert_eq!(boot_epoch(1_800_000_000, Duration::from_millis(400), boottime), Ok(Duration::from_millis(1_799_999_900_700)));
+        assert_eq!(boot_epoch(1_800_000_000, MAX_ROUND_TRIP, boottime), Ok(Duration::from_millis(1_799_999_901_500)));
+    }
+
+    #[test]
+    fn ignores_late_answers_and_times_before_2026() {
+        let boottime = Duration::from_secs(100);
+        assert!(boot_epoch(1_800_000_000, MAX_ROUND_TRIP + Duration::from_millis(1), boottime).is_err());
+        assert!(boot_epoch(1_700_000_000, Duration::ZERO, boottime).is_err());
+        assert!(boot_epoch(1_767_225_600, Duration::ZERO, Duration::from_secs(1_767_225_601)).is_err());
     }
 }

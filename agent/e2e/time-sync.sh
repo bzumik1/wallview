@@ -21,17 +21,11 @@ mount --bind '$WORK/data' /data
 mount -t tmpfs tmpfs /run
 mkdir -p /data/wallview /run/wallview
 touch /run/wallview/storage-ready
-setpriv --inh-caps=-sys_time --bounding-set=-sys_time '$AGENT' > '$WORK/agent.log' 2>&1 &
+'$AGENT' > '$WORK/agent.log' 2>&1 &
 agent=\$!
 for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 6053 2>/dev/null && break; done
-effective=\$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/\$agent/status)
-if [ \$(( 0x\$effective >> 25 & 1 )) -ne 0 ]; then
-	echo 'the agent can still set the clock; not testing a skewed time' >&2
-	kill \$agent
-	exit 1
-fi
 status=0
-AGENT_PID=\$agent AGENT_LOG='$WORK/agent.log' '$PYTHON' '$HERE/time_sync.py' || status=\$?
+AGENT_LOG='$WORK/agent.log' '$PYTHON' '$HERE/time_sync.py' || status=\$?
 kill \$agent 2>/dev/null || true
 wait \$agent 2>/dev/null || true
 exit \$status
