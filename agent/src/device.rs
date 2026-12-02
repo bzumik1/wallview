@@ -120,11 +120,15 @@ impl Device {
         let _ = Command::new("killall").args(["wallview-browser", "cog"]).status();
     }
 
-    pub fn request_sign_in(&self) {
+    pub fn forget_sign_in(&self) {
         let generation = read_number(SIGN_IN_FILE).unwrap_or(0.0) as u64 + 1;
         if write_durably(SIGN_IN_FILE, format!("{generation}\n").as_bytes()).is_ok() {
             self.restart_kiosk();
         }
+    }
+
+    pub fn request_sign_in(&self) {
+        self.forget_sign_in();
         self.sign_in_requests.fetch_add(1, Ordering::SeqCst);
     }
 

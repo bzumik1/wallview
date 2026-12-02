@@ -122,8 +122,32 @@ impl KeyStore {
         Ok(())
     }
 
+    fn clear(&self) -> io::Result<()> {
+        crate::storage::remove_durably(&self.path)?;
+        *self.key.lock().unwrap() = None;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum KeyChange {
+    Store([u8; 32]),
+    Clear,
+    Reject,
+}
+
+fn key_change(key: &[u8], keyed_session: bool) -> KeyChange {
+    if key.is_empty() {
+        return if keyed_session { KeyChange::Clear } else { KeyChange::Reject };
+    }
+    match <[u8; 32]>::try_from(key) {
+        Ok(key) if key != [0u8; 32] => KeyChange::Store(key),
+        _ => KeyChange::Reject,
     }
 }
 
@@ -171,9 +195,10 @@ fn handle_client(
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    let connection = Connection::accept(stream, keys.current(), &device.node_name(), &device.id)?;
+    let key = keys.current();
+    let connection = Connection::accept(stream, key, &device.node_name(), &device.id)?;
     let sender = connection.sender();
-    let result = serve_client(connection, &sender, device, keys, advertisement);
+    let result = serve_client(connection, &sender, device, keys, key.is_some(), advertisement);
     sender.close();
     result
 }
@@ -183,6 +208,7 @@ fn serve_client(
     sender: &Sender,
     device: &Device,
     keys: &KeyStore,
+    keyed_session: bool,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
 ) -> io::Result<()> {
 
@@ -221,7 +247,7 @@ fn serve_client(
         let interval = if subscriptions.advertisements.is_some() { ADVERTISEMENT_INTERVAL } else { POLL_INTERVAL };
         match messages.recv_timeout(interval) {
             Ok(Incoming::Message(message_type, data)) => {
-                if !handle_message(sender, device, keys, advertisement, message_type, &data, &mut subscriptions)? {
+                if !handle_message(sender, device, keys, keyed_session, advertisement, message_type, &data, &mut subscriptions)? {
                     return Ok(());
                 }
             }
@@ -341,10 +367,12 @@ fn send_message(sender: &Sender, message_type: u16, message: impl Message) -> io
     sender.send(message_type, &message.encode_to_vec())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_message(
     sender: &Sender,
     device: &Device,
     keys: &KeyStore,
+    keyed_session: bool,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
     message_type: u16,
     data: &[u8],
@@ -446,18 +474,24 @@ fn handle_message(
             }
         }
         NOISE_ENCRYPTION_SET_KEY_REQUEST => {
-            let success = NoiseEncryptionSetKeyRequest::decode(data)
+            let change = NoiseEncryptionSetKeyRequest::decode(data)
                 .ok()
                 .and_then(|request| base64::engine::general_purpose::STANDARD.decode(&request.key).ok())
-                .and_then(|key| <[u8; 32]>::try_from(key.as_slice()).ok())
-                .filter(|key| *key != [0u8; 32])
-                .map(|key| keys.store(key).is_ok())
-                .unwrap_or(false);
+                .map_or(KeyChange::Reject, |key| key_change(&key, keyed_session));
+            let success = match change {
+                KeyChange::Store(key) => keys.store(key).is_ok(),
+                KeyChange::Clear => keys.clear().is_ok(),
+                KeyChange::Reject => false,
+            };
             send_message(sender, NOISE_ENCRYPTION_SET_KEY_RESPONSE, NoiseEncryptionSetKeyResponse { success })?;
             if success {
+                let keyed = keys.current().is_some();
                 let mut advertisement = advertisement.lock().unwrap();
                 *advertisement = None;
-                *advertisement = mdns::Advertisement::start(device, true);
+                *advertisement = mdns::Advertisement::start(device, keyed);
+                if !keyed {
+                    device.forget_sign_in();
+                }
             }
         }
         _ => {}
@@ -484,5 +518,38 @@ mod tests {
     fn reports_proxy_features_only_when_enabled() {
         assert_eq!(proxy_feature_flags(false), 0);
         assert_eq!(proxy_feature_flags(true), 0b10_0001);
+    }
+
+    #[test]
+    fn empty_key_clears_only_on_a_session_with_the_stored_key() {
+        assert_eq!(key_change(&[], true), KeyChange::Clear);
+        assert_eq!(key_change(&[], false), KeyChange::Reject);
+    }
+
+    #[test]
+    fn stores_only_32_non_zero_bytes() {
+        assert_eq!(key_change(&[7u8; 32], false), KeyChange::Store([7u8; 32]));
+        assert_eq!(key_change(&[7u8; 32], true), KeyChange::Store([7u8; 32]));
+        assert_eq!(key_change(&[0u8; 32], true), KeyChange::Reject);
+        assert_eq!(key_change(&[7u8; 31], true), KeyChange::Reject);
+        assert_eq!(key_change(&[7u8; 33], true), KeyChange::Reject);
+    }
+
+    #[test]
+    fn clearing_deletes_the_key_file_and_closes_sessions() {
+        let directory = std::env::temp_dir().join(format!("wallview-keystore-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("api.key");
+        let keys = KeyStore::load(path.to_str().unwrap());
+        keys.store([9u8; 32]).unwrap();
+        assert_eq!(KeyStore::load(path.to_str().unwrap()).current(), Some([9u8; 32]));
+        let generation = keys.generation();
+        keys.clear().unwrap();
+        assert_eq!(keys.current(), None);
+        assert!(!path.exists());
+        assert_ne!(keys.generation(), generation);
+        assert_eq!(KeyStore::load(path.to_str().unwrap()).current(), None);
+        keys.clear().unwrap();
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

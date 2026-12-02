@@ -174,6 +174,8 @@ One device per panel: since Home Assistant 2026 a device belongs to exactly one 
 
 After the panel stores its encryption key, the agent closes every open API connection, including unencrypted ones opened before, as ESPHome firmware does.
 
+Removing the panel's ESPHome device in Home Assistant clears its key: Home Assistant sends an empty key over the encrypted connection. The agent accepts an empty key only on a connection encrypted with the stored key, deletes `/data/wallview/api.key` (and syncs the directory), closes every API connection, announces itself without a key again (`api_provisioning=zero-psk`) and signs the kiosk out, so the panel can be added again from scratch. Before, it rejected the empty key and stayed keyed until `api.key` was deleted over SSH. If Home Assistant cannot reach the panel when the device is removed, it keeps the key and uses it when the panel is added again.
+
 Tested 2026-11-26 with Home Assistant 2026.11.3 in the build VM: migration from 0.1 (button and second device removed, only the ESPHome device left), "Sign in again" on the ESPHome device delivering a new code to `/data/wallview/pairing`, an event with an unknown device ID ignored. Earlier the same day with the agent and the start page in Chrome. Covered: discovery, approval before and after adding in ESPHome, key provisioning with a single encrypted connection left, code delivery, rejection from another IP address with fallback to the keyboard, success from the panel address, reuse rejected, token expiry, the token page signing the frontend in as "WallView", token replaced on re-pairing. An earlier version was reviewed by Fable 5.2; its findings are fixed in this design.
 
 ### Development and quality
