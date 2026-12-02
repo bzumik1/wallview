@@ -1,0 +1,2 @@
+kiosk 1100 kiosk 1100 * - - wayland Chromium kiosk
+compositor 1102 wayland 1101 * - - seat Kiosk compositor
