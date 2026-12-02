@@ -194,15 +194,22 @@ def frozen_host(results):
     client = subprocess.Popen([sys.executable, "-c", FROZEN_CLIENT, key()], stdout=subprocess.PIPE, text=True)
     try:
         ready = client.stdout.readline().strip() == "ready"
-        results.append(("a second keyed client counts as connected", ready and wait_until(ui_connected, 5)))
+        results.append(("a keyed client counts as connected", ready and wait_until(ui_connected, 5)))
+        open_before = established()
         os.kill(client.pid, signal.SIGSTOP)
         stopped = time.monotonic()
         dropped = wait_until(lambda: not ui_connected(), 90, 1)
         elapsed = time.monotonic() - stopped
         results.append((f"a frozen Home Assistant stops counting after about 60 s ({elapsed:.0f} s)", dropped and 55 <= elapsed <= 75))
+        results.append(("the agent closed the frozen connection", open_before and wait_until(lambda: not established(), 10)))
     finally:
         os.kill(client.pid, signal.SIGKILL)
         client.wait()
+
+
+def established():
+    output = subprocess.run(["ss", "-Htn", "state", "established", "( sport = :6053 )"], capture_output=True, text=True).stdout
+    return bool(output.strip())
 
 
 def redact_cli(results):
@@ -216,6 +223,7 @@ def run():
     asyncio.run(incident_session(results))
     frozen_host(results)
     redact_cli(results)
+    results = [(name, bool(ok)) for name, ok in results]
     for name, ok in results:
         print(("PASS " if ok else "FAIL ") + name)
     print(f"{sum(ok for _, ok in results)}/{len(results)} checks pass")

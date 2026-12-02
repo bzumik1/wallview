@@ -150,11 +150,26 @@ fn an_unanswered_idle_ping_takes_the_first_response_and_a_cut_connection_resends
 }
 
 #[test]
+fn a_ping_response_with_nothing_outstanding_is_not_kept_for_later() {
+    let mut fixture = Fixture::new("unasked-response");
+    let start = Instant::now();
+    let mut session = fixture.subscribed(PEER, start);
+    fixture.incidents.ping_response(&mut session);
+    fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");
+    fixture.scan(2.0);
+    let step = fixture.active_poll(&mut session, start + Duration::from_secs(120));
+    assert_eq!(bus_events(&step.messages).len(), 1);
+    fixture.answer(&mut session, 1);
+    assert!(fixture.delivered().is_empty());
+    fixture.answer(&mut session, 1);
+    assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
+}
+
+#[test]
 fn a_single_extra_ping_response_cannot_confirm_an_incident() {
     let mut fixture = Fixture::new("extra-response");
     let start = Instant::now();
     let mut session = fixture.subscribed(PEER, start);
-    fixture.incidents.ping_response(&mut session);
     assert_eq!(fixture.incidents.poll(&mut session, start + Duration::from_secs(20)).messages, vec![Message::Ping]);
     fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");
     fixture.scan(2.0);
