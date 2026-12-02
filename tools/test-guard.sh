@@ -531,7 +531,7 @@ dm_table linear | sudo dmsetup create "$dm_name"
 attach_top
 check "the test disk reads metadata with direct I/O" [ "$(cat "/sys/block/${top#/dev/}/loop/dio")" = 1 ]
 trial_record
-check "the record names A on trial" bash -c 'sudo python3 -I "$1" 3600 "$2" - - "$3" is-trial' sh "$work/run.py" "$work/tool-cmdline" "$work/wallview-state"
+check "the record names A on trial" bash -c 'sudo python3 -I "$1" 3600 "$2" - - - - "$3" is-trial' sh "$work/run.py" "$work/tool-cmdline" "$work/wallview-state"
 sleep 3
 check "metadata with a trial record appearing after the 60 s search: no trial" bash -c '! grep -q "on trial" "$1"' sh "$work/guard-wrong/kmsg"
 expect_feeding wrong "wrong partition table, then metadata after the search: pinging past 600 s of uptime, no reboot"
@@ -566,7 +566,7 @@ expect_plain_feeder norecord "no record" "no valid state record in $P_METADATA: 
 trial_record
 flip_byte "$P_METADATA" 100
 flip_byte "$P_METADATA" 4196
-check "both record copies of the trial have a wrong CRC" bash -c 'sudo python3 -I "$1" 3600 "$2" - - "$3" status | grep -qx record=invalid' \
+check "both record copies of the trial have a wrong CRC" bash -c 'sudo python3 -I "$1" 3600 "$2" - - - - "$3" status | grep -qx record=invalid' \
 	sh "$work/run.py" "$work/tool-cmdline" "$work/wallview-state"
 expect_plain_feeder invalid "invalid record naming A on trial" "no valid state record in $P_METADATA: plain feeder"
 records --admin init
