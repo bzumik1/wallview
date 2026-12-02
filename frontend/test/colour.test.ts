@@ -164,6 +164,21 @@ describe("colour choice in the dimmer", () => {
     expect(element.shadowRoot.querySelector(".cbtn.on")).toBeNull();
   });
 
+  it("counts Warm as done when a failed colour left the light at Warm", async () => {
+    const { element, hass } = await setup(light("on", { color_mode: "color_temp", color_temp_kelvin: 2700, hs_color: [28, 65] }));
+    vi.useFakeTimers();
+    hass.callService = async () => Promise.reject(new Error("failed"));
+    element.onPress("colour");
+    element.onPress("field:8");
+    element.onPress("colour-back");
+    hass.callService = async () => ({ context: { id: "warm" } });
+    element.onPress("kelvin:2700");
+    await vi.advanceTimersByTimeAsync(5100);
+    vi.useRealTimers();
+    await settle();
+    expect(element.shadowRoot.querySelector(".st.warn")).toBeNull();
+  });
+
   it("drops a kept pastel mark when the light turns white through hs", async () => {
     const { element, report, lastContext } = await setup(light("on", { color_mode: "hs", hs_color: [190, 90] }));
     element.onPress("colour");

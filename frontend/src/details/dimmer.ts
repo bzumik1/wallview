@@ -137,9 +137,8 @@ export class WallViewDimmerDetail extends WallViewDetail {
     }
     if (action.startsWith("kelvin:")) {
       const kelvin = Number(action.slice(7));
-      const r = read(s);
       this.kelvin = kelvin;
-      this.whiteCommand(s, "kelvin", { color_temp_kelvin: kelvin }, r.on && r.mode === "color_temp" && nearKelvin(s.attributes.color_temp_kelvin, kelvin), (st) => nearKelvin(st.attributes.color_temp_kelvin, kelvin));
+      this.whiteCommand(s, "kelvin", { color_temp_kelvin: kelvin }, (st) => read(st).on && read(st).mode === "color_temp" && nearKelvin(st.attributes.color_temp_kelvin, kelvin), (st) => nearKelvin(st.attributes.color_temp_kelvin, kelvin));
     }
   }
 
@@ -147,16 +146,17 @@ export class WallViewDimmerDetail extends WallViewDetail {
     return this.expect.has("colour") || this.expect.has("kelvin") || this.expect.has("white") || !!this.tapped?.inFlight || !!this.whiteCall?.inFlight;
   }
 
-  private whiteCommand(s: HassEntity, key: string, data: Record<string, unknown>, shown: boolean, matches: (st: HassEntity) => boolean): void {
+  private whiteCommand(s: HassEntity, key: string, data: Record<string, unknown>, exactly: (st: HassEntity) => boolean, matches: (st: HassEntity) => boolean): void {
     const id = s.entity_id;
     const before = s.last_updated;
     const call: Call = {};
-    const exact = shown && !this.busy();
+    const exact = exactly(s) && !this.busy();
+    const unchanged = () => !!this.stateObj && this.stateObj.last_updated === before && exactly(this.stateObj);
     this.whiteCall = call;
     this.tapped = undefined;
     this.expect.drop("colour", "kelvin", "white");
     this.turningOn(s);
-    if (!exact) this.expect.set(key, (h) => !!h.states[id] && ((!!call.ctx && h.states[id].context?.id === call.ctx) || (h.states[id].last_updated !== before && matches(h.states[id]))));
+    if (!exact) this.expect.set(key, (h) => !!h.states[id] && ((!!call.ctx && h.states[id].context?.id === call.ctx) || (h.states[id].last_updated !== before && matches(h.states[id]))), CONFIRM_MS, unchanged);
     this.turnOn(data, call, () => this.expect.fail(key));
   }
 
@@ -238,7 +238,10 @@ export class WallViewDimmerDetail extends WallViewDetail {
   private tapWhite(s: HassEntity): void {
     const r = read(s);
     const data = hasWhiteMode(this.hass!, s) ? { white: true, ...(r.on ? {} : { brightness_pct: this.lastLevel || 50 }) } : { hs_color: [0, 0] };
-    this.whiteCommand(s, "white", data, r.on && (r.mode === "white" || (r.colourMode && r.saturation <= WHITE_EXACT)), (st) => showsWhite(read(st)));
+    this.whiteCommand(s, "white", data, (st) => {
+      const now = read(st);
+      return now.on && (now.mode === "white" || (now.colourMode && now.saturation <= WHITE_EXACT));
+    }, (st) => showsWhite(read(st)));
   }
 
   private markedField(s: HassEntity): number | undefined {
