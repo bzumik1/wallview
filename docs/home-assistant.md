@@ -16,6 +16,16 @@ To hand the panel to another Home Assistant, delete `/data/wallview/api.key` and
 
 The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSPanel Pro", project "WallView.WallView OS" with the agent version, platform `HOST`. ESPHome firmware updates do not apply to it; WallView OS updates will be offered through an `update` entity of the same API (phase 6).
 
+## Dashboard
+
+The integration also serves the WallView dashboard, designed in [ha-dashboard.md](ha-dashboard.md) (in development):
+- the kiosk page `/wallview` (a custom panel without a sidebar entry, visible to every user) shows the dashboard full screen without Home Assistant's toolbar;
+- `/wallview/<dashboard>` shows a given storage dashboard; without one, the `custom:wallview` strategy builds pages from the areas;
+- `?panel=<device id>` tells the page which panel it runs on;
+- the cards (`custom:wallview-tile`, `custom:wallview-group`, `custom:wallview-home`), the view `custom:wallview-view` and the strategy are available in every dashboard and in the editor.
+
+The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `frontend/` with `npm ci && npm run build`; the font subset with `tools/fonts/subset-inter.sh` (fonttools 4.62.1). CI rebuilds both and fails if the committed files differ.
+
 ## Entities
 
 | Entity | Type | Source / action |

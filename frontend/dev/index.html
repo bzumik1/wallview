@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WallView panel harness</title>
+<style>html, body { margin: 0; background: #000; }</style>
+</head>
+<body>
+<script type="module">
+import "../../custom_components/wallview/frontend/wallview.js";
+
+const params = new URLSearchParams(location.search);
+const language = params.get("lang") ?? "cs";
+const areas = [["living_room", language === "cs" ? "Obývací pokoj" : "Living room"], ["bathroom", language === "cs" ? "Koupelna" : "Bathroom"], ["hallway", language === "cs" ? "Chodba" : "Hallway"], ["bedroom", language === "cs" ? "Ložnice" : "Bedroom"]];
+const cs = language === "cs";
+const entities = [
+  ["light.ceiling", cs ? "Strop" : "Ceiling", "living_room", "on", { brightness: 153, supported_color_modes: ["color_temp"], color_mode: "color_temp", color_temp_kelvin: 3500 }],
+  ["light.floor_lamp", cs ? "Lampa" : "Floor lamp", "living_room", "off", { supported_color_modes: ["onoff"] }],
+  ["cover.blinds", cs ? "Žaluzie" : "Blinds", "living_room", "open", { current_position: 75, device_class: "blind" }],
+  ["media_player.tv", "TV", "living_room", "playing", { media_title: "Bohemian Rhapsody", media_artist: "Queen" }],
+  ["sensor.living_temperature", "Temperature", "living_room", "22.4", { device_class: "temperature", unit_of_measurement: "°C" }],
+  ["light.bath_ceiling", cs ? "Strop" : "Ceiling", "bathroom", "on", { brightness: 204, supported_color_modes: ["brightness"], color_mode: "brightness" }],
+  ["light.mirror", cs ? "Zrcadlo" : "Mirror", "bathroom", "on", { brightness: 255, supported_color_modes: ["brightness"] }],
+  ["light.bath_led_strip", cs ? "LED pásek vana" : "Bath LED strip", "bathroom", "on", { brightness: 90, supported_color_modes: ["brightness"] }],
+  ["light.shower", cs ? "Sprcha" : "Shower", "bathroom", "off", { supported_color_modes: ["onoff"] }],
+  ["light.night", cs ? "Noční světlo" : "Night light", "bathroom", "off", { supported_color_modes: ["brightness"] }],
+  ["climate.floor", cs ? "Podlaha" : "Floor heating", "bathroom", "heat", { current_temperature: 24, temperature: 26, hvac_action: "heating" }],
+  ["fan.bathroom", cs ? "Ventilátor" : "Fan", "bathroom", "off", {}],
+  ["sensor.bath_humidity", "Humidity", "bathroom", "64", { device_class: "humidity", unit_of_measurement: "%" }],
+  ["cover.hall_blinds", cs ? "Žaluzie" : "Blinds", "hallway", "closing", { current_position: 40, device_class: "blind" }],
+  ["cover.garage", cs ? "Garáž" : "Garage", "hallway", "closed", { device_class: "garage" }],
+  ["script.leaving", cs ? "Odchod" : "Leaving", "hallway", "off", {}],
+  ["switch.socket", cs ? "Zásuvka" : "Socket", "hallway", "unavailable", {}],
+  ["light.bedroom", cs ? "Strop" : "Ceiling", "bedroom", "off", { supported_color_modes: ["brightness"] }],
+  ["climate.bedroom", cs ? "Termostat" : "Thermostat", "bedroom", "heat", { current_temperature: 21.8, temperature: 22.5, hvac_action: "idle" }],
+  ["weather.home", "Home", null, "cloudy", { temperature: 7 }],
+  ["scene.home", cs ? "Doma" : "Home", null, "2026-12-02T08:00:00Z", {}],
+  ["scene.evening", cs ? "Večer" : "Evening", null, "2026-12-02T08:00:00Z", {}],
+  ["scene.movie", cs ? "Film" : "Movie", null, "2026-12-02T08:00:00Z", {}],
+  ["scene.away", cs ? "Pryč" : "Away", null, "2026-12-02T08:00:00Z", {}],
+  ["binary_sensor.bedroom_window", cs ? "Okno ložnice" : "Bedroom window", "bedroom", params.has("open") ? "on" : "off", { device_class: "window" }],
+];
+const now = new Date().toISOString();
+let states = Object.fromEntries(entities.map(([id, name, , state, attributes]) => [id, { entity_id: id, state, attributes: { friendly_name: name, ...attributes }, last_changed: now, last_updated: now }]));
+const registry = Object.fromEntries(entities.map(([id, name, area]) => [id, { entity_id: id, name, area_id: area ?? undefined }]));
+const formatEntityState = (s) => {
+  const unit = s.attributes.unit_of_measurement;
+  if (unit) return `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(Number(s.state))} ${unit}`;
+  const words = { on: cs ? "Zapnuto" : "On", off: cs ? "Vypnuto" : "Off", open: cs ? "Otevřeno" : "Open", closed: cs ? "Zavřeno" : "Closed", heat: cs ? "Topení" : "Heat", playing: cs ? "Hraje" : "Playing" };
+  return words[s.state] ?? s.state;
+};
+const areaMap = Object.fromEntries(areas.map(([area_id, name]) => [area_id, { area_id, name }]));
+const locale = { language, time_format: "24" };
+const localize = (k) => k;
+const config = {};
+const connection = {
+  sendMessagePromise: async () => {
+    if (params.has("six")) return { strategy: { type: "custom:wallview", tiles_per_page: 6 } };
+    throw { code: "config_not_found" };
+  },
+  subscribeEvents: async () => () => {},
+};
+const user = { id: "kiosk", is_admin: false, name: "WallView" };
+let connected = !params.has("offline");
+const hass = () => ({
+  states, entities: registry, devices: {}, areas: areaMap,
+  panels: {}, connected, language, locale, localize, config,
+  user,
+  connection,
+  callService: async (domain, service, data, target) => {
+    const ids = [].concat(target?.entity_id ?? []);
+    window.calls = [...(window.calls ?? []), { domain, service, data, ids }];
+    setTimeout(() => {
+      const next = { ...states };
+      for (const id of ids) {
+        const s = next[id];
+        const state = service === "turn_off" ? "off" : service === "turn_on" ? (domain === "scene" || domain === "script" ? s.state : "on") : service === "media_play_pause" ? (s.state === "playing" ? "paused" : "playing") : service === "open_cover" ? "opening" : service === "close_cover" ? "closing" : s.state;
+        next[id] = { ...s, state, attributes: { ...s.attributes, ...(data ?? {}) } };
+      }
+      states = next;
+      panel.hass = hass();
+    }, params.has("slow") ? 6000 : params.has("never") ? 1e9 : 150);
+  },
+  formatEntityState,
+});
+const panel = document.createElement("wallview-panel");
+panel.panel = { component_name: "custom", url_path: "wallview", config: { version: customElements.get("wallview-panel").version, ...(params.has("six") ? { dashboard: "dashboard-test" } : {}) } };
+document.body.append(panel);
+panel.hass = hass();
+window.panel = panel;
+window.setState = (id, state, attributes = {}) => { states = { ...states, [id]: { ...states[id], state, attributes: { ...states[id].attributes, ...attributes } } }; panel.hass = hass(); };
+window.setConnected = (value) => { connected = value; panel.hass = hass(); };
+</script>
+</body>
+</html>
