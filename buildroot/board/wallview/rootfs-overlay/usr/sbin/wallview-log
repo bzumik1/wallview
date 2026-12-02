@@ -42,7 +42,7 @@ TRIES_PREFIX=WALLVIEW-TRIES=
 
 STAMP='^[A-Z][a-z][a-z] [ 0-9][0-9] [0-9:][0-9:][0-9:][0-9:][0-9:][0-9:][0-9:][0-9:] [^ ]+ [a-z0-9]+[.]'
 
-STATE_KEYS="SCAN_INO SCAN_OFF DONE_INO DONE_OFF TOKENS REFILL_AT LAST_FLUSH LAST_GROWTH PROBE_AT HB_AT HB_UP HB_DEADLINE RESET_DONE WANT CHILD CHILD_AT CHILD_REQUEST STUCK_LOGGED SKIPPED SKIP_REASON LOST WINDOW TODAY KIOSK DAY BUDGET_BOOT BUDGET_UP SEQ"
+STATE_KEYS="SCAN_INO SCAN_OFF DONE_INO DONE_OFF TOKENS REFILL_AT LAST_FLUSH LAST_GROWTH PROBE_AT HB_AT HB_UP HB_DEADLINE RESET_DONE WANT CHILD CHILD_AT CHILD_REQUEST STUCK_LOGGED SKIPPED SKIP_REASON LOST WINDOW TODAY KIOSK DAY BUDGET_BOOT BUDGET_UP SEQ TRIES"
 
 is_number() {
 	case $1 in
@@ -74,6 +74,7 @@ valid_value() {
 	SKIP_REASON) case $2 in '' | space) ;; *) return 1 ;; esac ;;
 	DAY) is_day "$2" ;;
 	BUDGET_BOOT) [ -z "$2" ] || is_boot "$2" ;;
+	TRIES) [ "$2" = - ] || is_number "$2" ;;
 	*) return 1 ;;
 	esac
 }
@@ -154,7 +155,7 @@ proc_state() {
 own_child_running() {
 	is_number "$1" || return 1
 	proc_state /proc "$1" || return 1
-	[ "$PROC_STATE" != Z ]
+	[ "$PROC_NAME" = wallview-log ] && [ "$PROC_STATE" != Z ]
 }
 
 reap() {
@@ -209,14 +210,17 @@ save_state() {
 
 header_word() {
 	local word
+	set -f
 	for word in $1; do
 		case $word in
 		"$2"=*)
+			set +f
 			echo "${word#"$2"=}"
 			return
 			;;
 		esac
 	done
+	set +f
 }
 
 last_header() {
@@ -232,6 +236,7 @@ resume_job() {
 	{
 		last_header
 		echo "${console:-0}"
+		read_tries
 	} > "$STATE/resume.tmp"
 	mv "$STATE/resume.tmp" "$STATE/resume"
 }
@@ -254,9 +259,10 @@ data_ready() {
 }
 
 initial_state() {
-	local header console boot last_seq info
+	local header console boot last_seq info tries
 	header=
 	console=0
+	tries=-
 	rm -f "$STATE/resume"
 	if data_ready; then
 		if [ "$SYNC_CHILD" = yes ]; then
@@ -269,10 +275,13 @@ initial_state() {
 			{
 				read -r header
 				read -r console
+				read -r tries
 			} < "$STATE/resume"
 		fi
 	fi
 	is_number "$console" || console=0
+	is_number "$tries" || tries=-
+	TRIES=$tries
 	boot=$(header_word "$header" boot)
 	is_boot "$boot" || boot=
 	last_seq=$(header_word "$header" seq)
@@ -491,7 +500,7 @@ heartbeat() {
 	local line
 	[ -n "$HB_AT" ] && [ $((NOW - HB_AT)) -lt "$HEARTBEAT" ] && return 0
 	clock
-	line="wallview-alive: id=$BOOT seq=$SEQ tries=$(read_tries) up=$NOW utc=$UTC temp=$(temperature) mem=$(available_memory)"
+	line="wallview-alive: id=$BOOT seq=$SEQ tries=$TRIES up=$NOW utc=$UTC temp=$(temperature) mem=$(available_memory)"
 	kmsg "$line"
 	[ -w "$PMSG" ] && echo "$line" >> "$PMSG" 2>/dev/null
 	HB_AT=$NOW
@@ -507,14 +516,14 @@ refill_tokens() {
 }
 
 collect_result() {
-	local RESULT RESULT_INO RESULT_OFF RESULT_WINDOW RESULT_TODAY RESULT_KIOSK RESULT_DAY RESULT_UP
+	local RESULT RESULT_INO RESULT_OFF RESULT_WINDOW RESULT_TODAY RESULT_KIOSK RESULT_DAY RESULT_UP RESULT_TRIES
 	[ -n "$CHILD" ] || return 0
 	if [ "$CHILD" != 0 ]; then
 		own_child_running "$CHILD" && return 0
 		reap "$CHILD"
 	fi
 	RESULT=
-	read_settings "$STATE/result" RESULT RESULT_INO RESULT_OFF RESULT_WINDOW RESULT_TODAY RESULT_KIOSK RESULT_DAY RESULT_UP
+	read_settings "$STATE/result" RESULT RESULT_INO RESULT_OFF RESULT_WINDOW RESULT_TODAY RESULT_KIOSK RESULT_DAY RESULT_UP RESULT_TRIES
 	rm -f "$STATE/result"
 	if [ "$RESULT" = ok ] && is_number "$RESULT_INO" && is_number "$RESULT_OFF" && is_number "$RESULT_WINDOW" \
 		&& is_number "$RESULT_TODAY" && is_number "$RESULT_KIOSK" && is_day "$RESULT_DAY" && is_number "$RESULT_UP"; then
@@ -529,8 +538,9 @@ collect_result() {
 		SKIPPED=0
 		SKIP_REASON=
 		LOST=no
+		{ [ "$RESULT_TRIES" = - ] || is_number "$RESULT_TRIES"; } && TRIES=$RESULT_TRIES
 	fi
-	[ -n "$CHILD_REQUEST" ] && echo "$CHILD_REQUEST" > "$STATE/flushed"
+	acknowledge "$CHILD_REQUEST"
 	CHILD=
 	CHILD_REQUEST=
 	STUCK_LOGGED=no
@@ -573,7 +583,13 @@ pending() {
 }
 
 acknowledge() {
-	[ -n "$1" ] && echo "$1" > "$STATE/flushed"
+	[ -n "$1" ] && ACK=$1
+	return 0
+}
+
+send_acknowledgement() {
+	[ -n "$ACK" ] && echo "$ACK" > "$STATE/flushed"
+	ACK=
 	return 0
 }
 
@@ -684,6 +700,7 @@ prepare() {
 	mkdir -p "$STATE"
 	read_boot_id
 	uptime_now
+	ACK=
 	SAVED_STATE=
 	load_state || initial_state
 }
@@ -692,6 +709,7 @@ tick() {
 	prepare
 	cycle
 	save_state force
+	send_acknowledgement
 }
 
 missing_commands() {
@@ -717,6 +735,7 @@ daemon() {
 	while true; do
 		cycle
 		save_state
+		send_acknowledgement
 		sleep "$CYCLE"
 	done
 }
@@ -835,6 +854,7 @@ RESULT_TODAY=$FILTER_TODAY
 RESULT_KIOSK=$FILTER_KIOSK
 RESULT_DAY=$JOB_DAY
 RESULT_UP=$JOB_UP
+RESULT_TRIES=$JOB_TRIES
 EOF
 	mv "$STATE/result.tmp" "$STATE/result"
 }
@@ -866,7 +886,8 @@ flush_job() {
 	is_number "$FILTER_TODAY" || FILTER_TODAY=$JOB_TODAY
 	is_number "$FILTER_KIOSK" || FILTER_KIOSK=$JOB_KIOSK
 	is_number "$FILTER_DROPPED" || FILTER_DROPPED=0
-	HEADER_LINE="@ boot=$JOB_BOOT seq=$JOB_SEQ tries=$(read_tries) up=$JOB_UP utc=$JOB_UTC time=$JOB_TIME ino=$JOB_SCAN_INO to=$JOB_SCAN_OFF window=$JOB_WINDOW today=$FILTER_TODAY kiosk=$FILTER_KIOSK day=$JOB_DAY"
+	JOB_TRIES=$(read_tries)
+	HEADER_LINE="@ boot=$JOB_BOOT seq=$JOB_SEQ tries=$JOB_TRIES up=$JOB_UP utc=$JOB_UTC time=$JOB_TIME ino=$JOB_SCAN_INO to=$JOB_SCAN_OFF window=$JOB_WINDOW today=$FILTER_TODAY kiosk=$FILTER_KIOSK day=$JOB_DAY"
 	mkdir -p "$DATALOG" || exit 1
 	chmod 0700 "$DATALOG"
 	{

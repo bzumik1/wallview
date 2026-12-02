@@ -26,8 +26,12 @@ log_pipe_check() {
 	local line
 	line=
 	if read -r line 2>/dev/null < "/proc/$LOG_PIPE_PID/stat"; then
-		set -- ${line##*") "}
-		[ "$1" != Z ] && return 0
+		case $line in
+		*" (logger) "*)
+			set -- ${line##*") "}
+			[ "$1" != Z ] && return 0
+			;;
+		esac
 	fi
 	wait "$LOG_PIPE_PID" 2>/dev/null
 	log_pipe_start "$LOG_PIPE_TAG" "$LOG_PIPE_FILTER"
