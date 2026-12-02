@@ -1,7 +1,9 @@
 import { html, render } from "lit";
 import type { WallViewCard } from "./cards/base";
+import { hasDetails } from "./cards/tile";
+import { loadDetails } from "./lazy";
 import { formatTime, numberFormat } from "./fmt";
-import type { HomeAssistant, PanelInfo } from "./hass";
+import { domainOf, type HomeAssistant, type PanelInfo } from "./hass";
 import { t } from "./i18n";
 import { icon } from "./icons";
 import { panelStyles } from "./panel-styles";
@@ -24,6 +26,16 @@ const DEFAULT_SETTINGS: PanelSettings = { rest_page: "home", return_home_after: 
 
 let firstVersion: string | undefined;
 let firstBuild: string | undefined;
+
+type Overlay = HTMLElement & Watcher & { setConfig(config: unknown): void; hass?: HomeAssistant };
+
+interface OpenOverlay {
+  kind: string;
+  wrap: HTMLElement;
+  element: Overlay;
+}
+
+const DETAIL_KINDS: Record<string, string> = { light: "dimmer", cover: "cover", climate: "climate", water_heater: "climate", media_player: "media", lock: "lock" };
 
 interface Slot {
   slot: HTMLElement;
@@ -66,6 +78,10 @@ export class WallViewPanel extends HTMLElement {
   private root: ShadowRoot;
   private pager: HTMLElement;
   private dots: HTMLElement;
+  private overlays: HTMLElement;
+  private stack: OpenOverlay[] = [];
+  private overlayCache = new Map<string, OpenOverlay>();
+  private overlayIndex = new UpdateIndex<Watcher>();
   private pages: Page[] = [];
   private index = new UpdateIndex<Watcher>();
   private kept = new Set<number>();
@@ -106,11 +122,24 @@ export class WallViewPanel extends HTMLElement {
       html`<style>${panelStyles}</style>
         <div class="wv-bg bg"></div>
         <div class="pager" id="pager"></div>
-        <div class="dots" id="dots"></div>`,
+        <div class="dots" id="dots"></div>
+        <div class="overlays" id="overlays"></div>`,
       this.root,
     );
     this.pager = this.root.getElementById("pager")!;
     this.dots = this.root.getElementById("dots")!;
+    this.overlays = this.root.getElementById("overlays")!;
+    this.addEventListener("wallview-details", (e) => this.onDetails(e as CustomEvent));
+    this.addEventListener("wallview-index", () => this.openRooms());
+    this.addEventListener("wallview-jump", (e) => {
+      this.closeOverlays();
+      this.jump((e as CustomEvent<{ page: number }>).detail.page);
+    });
+    this.addEventListener("wallview-close", (e) => {
+      e.stopPropagation();
+      this.closeTop();
+    });
+    this.addEventListener("wallview-close-overlays", () => this.closeOverlays());
     this.addEventListener("contextmenu", (e) => e.preventDefault());
     this.addEventListener("wallview-pending", (e) => {
       const detail = (e as CustomEvent<{ card: WallViewCard; on: boolean }>).detail;
@@ -168,6 +197,11 @@ export class WallViewPanel extends HTMLElement {
     if (this.source?.strategy && registriesChanged(previous, hass)) this.scheduleRegenerate();
     for (const card of this.pendingCards) card.confirm(hass);
     for (const card of this.latestCards) card.latest = hass;
+    if (this.stack.length) {
+      for (const watcher of this.overlayIndex.changed(previous, hass)) watcher.receive(hass);
+      this.deferredFrom ??= previous;
+      return;
+    }
     if (this.swiping) {
       this.deferredFrom ??= previous;
       return;
@@ -483,7 +517,7 @@ export class WallViewPanel extends HTMLElement {
       now: Date.now(),
       lastTouch: this.lastTouch,
       pointerDown: this.pointerDown,
-      overlayOpen: !!this.root.querySelector(".overlay.open") || !!history.state?.dialog,
+      overlayOpen: this.stack.length > 0 || !!history.state?.dialog,
       intercomOpen: false,
       pendingCommands: this.pendingCards.size,
       displayOff: this.displayOff,
@@ -536,6 +570,7 @@ export class WallViewPanel extends HTMLElement {
     this.kept.clear();
     this.pendingCards.clear();
     this.latestCards.clear();
+    this.closeOverlays();
     for (const page of this.pages) for (const card of page.cards) card.setActive(false);
     this.pages = [];
     this.pager.replaceChildren();
@@ -571,11 +606,90 @@ export class WallViewPanel extends HTMLElement {
       if (generation !== this.generation || !this.isConnected) return;
       if (this.pointerDown || this.swiping) return void window.setTimeout(() => idle(next), 500);
       const i = queue.shift();
-      if (i === undefined) return;
+      if (i === undefined) return void idle(() => loadDetails().catch(() => undefined));
       if (!this.kept.has(i)) for (const card of this.pages[i].cards) if (!card.hass) card.receive(this._hass!);
       idle(next);
     };
     requestAnimationFrame(() => idle(next));
+  }
+
+  private onDetails(event: CustomEvent<{ config: { type?: string; entity?: string; entities?: string[]; kind?: string; name?: string }; areaName?: string }>): void {
+    const { config, areaName } = event.detail;
+    const hass = this._hass;
+    if (!hass) return;
+    if (config.type === "custom:wallview-group" && config.entities) {
+      event.preventDefault();
+      this.openOverlay("list", { entity: config.entities[0], entities: config.entities, kind: config.kind, name: config.name, area: areaName });
+      return;
+    }
+    const entity = config.entity;
+    const stateObj = entity ? hass.states[entity] : undefined;
+    if (!entity || !stateObj) return;
+    const domain = domainOf(entity);
+    const kind = DETAIL_KINDS[domain];
+    if (!kind || (domain === "light" && !hasDetails(stateObj))) return;
+    event.preventDefault();
+    this.openOverlay(kind, { entity, name: undefined, area: areaName });
+  }
+
+  private openRooms(): void {
+    const rooms: { page: number; name: string; area?: string }[] = [];
+    const seen = new Set<string>();
+    this.pages.forEach((page, i) => {
+      if (page.home) rooms.push({ page: i, name: t(this._hass?.locale?.language, "home") });
+      else if (page.view.area && !seen.has(page.view.area)) {
+        seen.add(page.view.area);
+        rooms.push({ page: i, name: page.view.title, area: page.view.area });
+      }
+    });
+    const current = this.pages[this.current]?.view.area;
+    const currentPage = rooms.find((r) => (current ? r.area === current : r.page === this.current))?.page ?? this.current;
+    this.openOverlay("rooms", { entity: "", rooms, current: currentPage });
+  }
+
+  private async openOverlay(kind: string, config: Record<string, unknown>): Promise<void> {
+    await loadDetails();
+    const hass = this._hass;
+    if (!hass || !this.isConnected) return;
+    let entry = this.overlayCache.get(kind);
+    if (!entry) {
+      const wrap = document.createElement("div");
+      wrap.className = "ov";
+      const element = document.createElement(`wallview-${kind}-impl`) as Overlay;
+      wrap.append(element);
+      this.overlays.append(wrap);
+      entry = { kind, wrap, element };
+      this.overlayCache.set(kind, entry);
+    }
+    const open = this.stack.indexOf(entry);
+    if (open >= 0) this.stack.splice(open, 1);
+    entry.element.setConfig(config);
+    entry.element.hass = hass;
+    this.overlayIndex.watch(entry.element);
+    this.overlays.append(entry.wrap);
+    entry.wrap.classList.add("open");
+    this.stack.push(entry);
+    this.touched();
+  }
+
+  private closeTop(): void {
+    const entry = this.stack.pop();
+    if (!entry) return;
+    entry.wrap.classList.remove("open");
+    this.overlayIndex.unwatch(entry.element);
+    if (!this.stack.length) this.overlaysClosed();
+  }
+
+  private closeOverlays(): void {
+    if (!this.stack.length) return;
+    while (this.stack.length) this.closeTop();
+  }
+
+  private overlaysClosed(): void {
+    if (this.deferredFrom && this._hass && !this.swiping) {
+      this.handOut(this.deferredFrom, this._hass);
+      this.deferredFrom = undefined;
+    }
   }
 
   private viewVisible(hass: HomeAssistant, view: ViewConfig & { visible?: unknown }): boolean {

@@ -1,0 +1,167 @@
+import { css, html, nothing } from "lit";
+import { degrees, numberFormat } from "../fmt";
+import type { HassEntity, HomeAssistant } from "../hass";
+import { t } from "../i18n";
+import { icon, type IconName } from "../icons";
+import { WallViewDetail } from "./shared";
+
+const SEND_AFTER_MS = 800;
+const CONFIRM_MS = 5000;
+const MODE_ORDER = ["off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"];
+const MODE_ICONS: Record<string, IconName> = { off: "power", heat: "flame", cool: "snow", heat_cool: "auto", auto: "auto", dry: "drop", fan_only: "fan" };
+
+export const orderedModes = (modes: string[]): string[] => [...modes].sort((a, b) => (MODE_ORDER.indexOf(a) + 100) % 100 - (MODE_ORDER.indexOf(b) + 100) % 100);
+
+export const stepTarget = (value: number, step: number, direction: 1 | -1, min: number, max: number): number =>
+  Math.max(min, Math.min(max, Math.round((value + direction * step) / step) * step));
+
+export class WallViewClimateDetail extends WallViewDetail {
+  static styles = [
+    ...WallViewDetail.styles,
+    css`
+      .round{position:absolute;top:96px;width:64px;height:64px;border-radius:32px;background:rgba(148,163,184,.16);border:1px solid var(--wv-card-line)}
+      .minus{left:16px}
+      .plus{right:16px}
+      .target{position:absolute;left:80px;right:80px;top:60px;text-align:center}
+      .target .label{font-size:14px;color:var(--wv-text-2)}
+      .target .num{font-size:60px;font-weight:300;letter-spacing:-2px;line-height:72px}
+      .target .action{display:flex;align-items:center;justify-content:center;gap:4px;font-size:14px;color:#fdba74}
+      .vals{position:absolute;left:16px;right:16px;top:190px;height:36px;display:flex;justify-content:center;align-items:center;gap:20px}
+      .modes{position:absolute;left:12px;right:12px;top:244px;height:56px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+      .mode{position:relative;overflow:hidden;border-radius:16px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:13px;font-weight:500;color:var(--wv-text)}
+      .mode span{max-width:62px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .mode svg{color:var(--wv-text-2)}
+      .mode.on{border:1.5px solid var(--wv-heat);background:rgba(249,115,22,.16)}
+      .mode.on svg{color:#fdba74}
+      .list{position:absolute;left:0;right:0;top:52px;bottom:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y;will-change:transform;background:var(--wv-surface)}
+      .row{position:relative;height:60px;display:flex;align-items:center;gap:12px;padding:0 16px;border-top:1px solid rgba(46,58,77,.6);font-size:16px;font-weight:500}
+      .row.on{color:#fdba74}
+    `,
+  ];
+
+  private target?: number;
+  private sendTimer = 0;
+  private pendingMode?: string;
+  private modeTimer = 0;
+  private failed = false;
+  private showModes = false;
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.clearTimeout(this.sendTimer);
+    window.clearTimeout(this.modeTimer);
+  }
+
+  private limits(s: HassEntity): { step: number; min: number; max: number } {
+    const step = Number(s.attributes.target_temp_step ?? 0) || (this.hass?.config?.unit_system?.temperature === "°F" ? 1 : 0.5);
+    return { step, min: Number(s.attributes.min_temp ?? 7), max: Number(s.attributes.max_temp ?? 35) };
+  }
+
+  protected onPress(action: string): void {
+    const s = this.stateObj;
+    const hass = this.hass;
+    if (!s || !hass || this.disconnected) return;
+    if (action === "minus" || action === "plus") {
+      const current = this.target ?? Number(s.attributes.temperature);
+      if (!Number.isFinite(current)) return;
+      const { step, min, max } = this.limits(s);
+      this.target = stepTarget(current, step, action === "plus" ? 1 : -1, min, max);
+      this.failed = false;
+      window.clearTimeout(this.sendTimer);
+      this.sendTimer = window.setTimeout(() => this.sendTarget(), SEND_AFTER_MS);
+      this.requestUpdate();
+      return;
+    }
+    if (action === "more") {
+      this.showModes = true;
+      this.requestUpdate();
+      return;
+    }
+    if (action === "modes-back") {
+      this.showModes = false;
+      this.requestUpdate();
+      return;
+    }
+    if (action.startsWith("mode:")) {
+      const mode = action.slice(5);
+      this.pendingMode = mode;
+      this.showModes = false;
+      window.clearTimeout(this.modeTimer);
+      this.modeTimer = window.setTimeout(() => {
+        this.pendingMode = undefined;
+        this.failed = true;
+        this.requestUpdate();
+      }, CONFIRM_MS);
+      hass.callService("climate", "set_hvac_mode", { hvac_mode: mode }, { entity_id: s.entity_id }).catch(() => undefined);
+      this.requestUpdate();
+    }
+  }
+
+  private sendTarget(): void {
+    const s = this.stateObj;
+    const target = this.target;
+    if (!s || !this.hass || target === undefined) return;
+    this.hass.callService("climate", "set_temperature", { temperature: target }, { entity_id: s.entity_id }).catch(() => undefined);
+    window.clearTimeout(this.sendTimer);
+    this.sendTimer = window.setTimeout(() => {
+      if (this.target !== undefined) {
+        this.target = undefined;
+        this.failed = true;
+        this.requestUpdate();
+      }
+    }, CONFIRM_MS);
+  }
+
+  willUpdate(): void {
+    const s = this.stateObj;
+    if (!s) return;
+    if (this.target !== undefined && Number(s.attributes.temperature) === this.target) {
+      this.target = undefined;
+      window.clearTimeout(this.sendTimer);
+    }
+    if (this.pendingMode && s.state === this.pendingMode) {
+      this.pendingMode = undefined;
+      window.clearTimeout(this.modeTimer);
+    }
+  }
+
+  private modeLabel(hass: HomeAssistant, s: HassEntity, mode: string): string {
+    return hass.formatEntityState ? hass.formatEntityState(s, mode) : mode;
+  }
+
+  render() {
+    const s = this.stateObj;
+    const hass = this.hass;
+    if (!s || !hass) return nothing;
+    const lang = hass.locale?.language;
+    const modes = orderedModes((s.attributes.hvac_modes as string[] | undefined) ?? []);
+    const current = this.pendingMode ?? s.state;
+    if (this.showModes) {
+      return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
+        <div class="bar"><button class="back" data-press="modes-back" aria-label="back">${icon("back")}</button><div class="t2"><span class="title">${t(lang, "modes")}</span></div></div>
+        <div class="list">${modes.map((m) => html`<div class="row${m === current ? " on" : ""}" data-press=${`mode:${m}`}>${icon(MODE_ICONS[m] ?? "auto", 20)}<span>${this.modeLabel(hass, s, m)}</span></div>`)}</div>`;
+    }
+    const temp = Number(s.attributes.temperature);
+    const shown = this.target ?? temp;
+    const hasTarget = Number.isFinite(shown);
+    const action = s.attributes.hvac_action;
+    const actionText = action !== undefined && hass.formatEntityAttributeValue ? hass.formatEntityAttributeValue(s, "hvac_action") : "";
+    const visible = modes.length > 4 ? [...modes.slice(0, 3)] : modes;
+    if (modes.length > 4 && !visible.includes(current) && modes.includes(current)) visible[2] = current;
+    const unavailable = s.state === "unavailable" || this.disconnected;
+    return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
+      ${this.header()}
+      ${hasTarget
+        ? html`<button class="round minus" data-press="minus" ?disabled=${unavailable} aria-label="−">${icon("minus", 26)}</button>
+            <button class="round plus" data-press="plus" ?disabled=${unavailable} aria-label="+">${icon("plus", 26)}</button>
+            <div class="target"><div class="label">${t(lang, "target")}</div><div class="num${this.target !== undefined ? " pending" : ""}">${degrees(hass, shown, 1)}</div><div class="action${this.failed ? " warn" : ""}">${this.failed ? html`${icon("alert", 14)}${t(lang, "not_responding")}` : action === "heating" ? html`${icon("flame", 14)}${actionText}` : html`<span style="color:var(--wv-text-2)">${actionText}</span>`}</div></div>`
+        : html`<div class="target"><div class="label">${t(lang, "now")}</div><div class="num">${degrees(hass, Number(s.attributes.current_temperature), 1)}</div></div>`}
+      <div class="vals">
+        ${typeof s.attributes.current_temperature === "number" && hasTarget ? html`<div class="v">${icon("thermo", 18)}<span>${t(lang, "now")} ${degrees(hass, s.attributes.current_temperature, 1)}</span></div>` : nothing}
+        ${typeof s.attributes.current_humidity === "number" ? html`<div class="v">${icon("drop", 18)}<span>${numberFormat(lang, { maximumFractionDigits: 0 }).format(s.attributes.current_humidity)} %</span></div>` : nothing}
+      </div>
+      ${modes.length
+        ? html`<div class="modes">${visible.map((m) => html`<div class="mode${m === current ? " on" : ""}${m === this.pendingMode ? " pending" : ""}" data-press=${`mode:${m}`}>${icon(MODE_ICONS[m] ?? "auto", 18)}<span>${this.modeLabel(hass, s, m)}</span></div>`)}${modes.length > 4 ? html`<div class="mode" data-press="more">${icon("more", 18)}<span>${t(lang, "more")}</span></div>` : nothing}</div>`
+        : nothing}`;
+  }
+}

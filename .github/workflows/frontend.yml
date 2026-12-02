@@ -46,13 +46,7 @@ jobs:
           git diff --exit-code -- ../custom_components/wallview/frontend
           test -z "$(git status --porcelain -- ../custom_components/wallview/frontend)"
       - name: Bundle size
-        run: |
-          cd ../custom_components/wallview/frontend
-          eager=$(cat wallview.js wallview-chunk-*.js | wc -c)
-          total=$(cat wallview*.js | wc -c)
-          echo "eager $eager bytes, total $total bytes"
-          test "$eager" -le 81920
-          test "$total" -le 112640
+        run: node size.mjs
 
   font:
     runs-on: ubuntu-latest
