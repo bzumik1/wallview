@@ -27,7 +27,7 @@ GAP_FRAME_BOUND_MS = 25
 GAP_A_VALUE = 80.0
 GAP_C_SHIFT = (200.0, 150.0)
 GAP_D_RHO, GAP_D_AMP = 220.0, 120.0
-GAP_RESTING = ("a", "c", "d")
+GAP_RESTING = ("a", "b", "c", "d")
 
 
 def mm_s(v, params=None):
@@ -517,6 +517,9 @@ def s13(params, variant, reps=20):
     if variant == "b":
         sc.notes.append("variant b starts at k = 3: the hit sits in frame first + k // 2, so k = 1 and 2 have no missed "
                         "frame on one side")
+        sc.notes.append("variant b: resting finger at T1, so the hit gives a candidate in either scan parity (row 5, or "
+                        "rows 4 and 6 only); on the moving finger a rows-4-and-6 hit 3 units from a column boundary "
+                        "stayed at 34 counts, below the 37 of detect_thr, and that gap was no variant-b gap")
     sc.notes.append(f"the finger stays until {GAP_FRAME_BOUND_MS} ms per frame (vendor image 15.6 ms, S 12.9 ms); the runner "
                     f"stops after the last gap plus {GAP_TAIL_FRAMES} frames and checks the finger before and after every gap")
     return sc

@@ -10,7 +10,7 @@ import stimulus as st
 
 MS = scn.MS
 S = scn.S
-GOLDEN_TRUTH = "9d123e0a86b7ec7c"
+GOLDEN_TRUTH = "b5dfeea9d19483fe"
 
 
 def speed_at(track, t, dt=1 * MS):
@@ -147,7 +147,8 @@ class Catalogue(unittest.TestCase):
             self.assertEqual((n2[0] - n1[0], n2[1] - n1[1]), (1, -1))
 
     def test_resting_variants_keep_their_nodes(self):
-        for v in "acd":
+        self.assertEqual(scn.GAP_RESTING, ("a", "b", "c", "d"))
+        for v in "abcd":
             sc, t, firsts = self.gap_probe("S13." + v)
             pos = {tuple(round(q) for q in (f["x"], f["y"])) for first in firsts[::40]
                    for f in sc.fingers_at(t + first * 7 * MS, first - 1)[0]}

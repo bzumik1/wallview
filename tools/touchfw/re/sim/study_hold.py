@@ -228,6 +228,7 @@ def run_gaps(name, flash, variant, reps, seed, params):
     rows = {}
     mism = []
     unpredicted = 0
+    excluded = []
     finger_missing = [g.first for g in sc.gap_list if not (truth.get(g.first - 1) and truth.get(g.first + g.k))]
     for g in sc.gap_list:
         before = by_frame.get(g.first - 1, [])
@@ -237,6 +238,7 @@ def run_gaps(name, flash, variant, reps, seed, params):
                                     "predicted_count0": 0, "no_prediction": 0})
         row["gaps"] += 1
         if not valid:
+            excluded.append(g.first)
             continue
         old = ids.pop()
         window = [r for f in range(g.first, g.first + g.k + 3) for r in by_frame.get(f, [])]
@@ -256,11 +258,13 @@ def run_gaps(name, flash, variant, reps, seed, params):
             mism.append({"k": g.k, "first": g.first, "visible": visible, "count0": count0, "predicted": pred,
                          "seen": [kinds(by_frame.get(f, [])) for f in range(g.first, g.first + g.k + 3)]})
     empty_k = [k for k, v in rows.items() if not v["valid"]]
+    strict = variant in scenarios.GAP_RESTING
     return {"image": name, "variant": variant, "hold": hold, "frames_reached": reached, "frames_needed": last,
             "finger_missing_around_gap": finger_missing[:20], "n_finger_missing": len(finger_missing),
-            "k_without_valid_gap": empty_k, "no_prediction": unpredicted,
+            "k_without_valid_gap": empty_k, "no_prediction": unpredicted, "excluded_gaps": excluded[:20],
+            "n_excluded": len(excluded), "excluded_count_as_mismatch": strict,
             "by_k": {str(k): v for k, v in sorted(rows.items())}, "mismatches": mism[:20],
-            "n_mismatch": len(mism) + len(finger_missing) + len(empty_k)}
+            "n_mismatch": len(mism) + len(finger_missing) + len(empty_k) + (len(excluded) if strict else 0)}
 
 
 RELEASE_AFTER = {5: 2, 6: 1, 7: 200}
@@ -534,7 +538,8 @@ def main(argv=None):
                 r = run_gaps(name, imgs[name], v, args.reps, args.seed, params)
                 bad += r["n_mismatch"]
                 print(json.dumps({k: r[k] for k in ("image", "variant", "hold", "n_mismatch", "n_finger_missing",
-                                                    "k_without_valid_gap", "no_prediction", "frames_reached",
+                                                    "k_without_valid_gap", "n_excluded", "excluded_count_as_mismatch",
+                                                    "no_prediction", "frames_reached",
                                                     "frames_needed")}))
                 for k, row in r["by_k"].items():
                     print(f"   k={k:>2} gaps {row['gaps']} valid {row['valid']} visible {row['visible']}/{row['predicted_visible']} "

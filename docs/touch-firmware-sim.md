@@ -289,8 +289,8 @@ wiring table.
 `S13.b`, `S13.c`, `S13.d`, `S14`-`S17`. Every scenario except `S14` keeps the glass free during calibration and the
 reference frames (first finger at 600 ms). `S13.*` are frame-keyed: gaps of k = 1-12 frames (variant b: 3-12) start
 at `frame_seq` 120, one every 53 frames (odd, so the scan parity alternates), noise off; the finger stays long enough
-for 25 ms frames (vendor image 15.6 ms, S 12.9 ms). Variants 0 and b use a finger moving along row 5; a, c and d a
-finger resting at T1. Variant a sets two anti-diagonal nodes to 80 counts (above both the 74 of the row common mode
+for 25 ms frames (vendor image 15.6 ms, S 12.9 ms). Variant 0 uses a finger moving along row 5; a-d a finger resting
+at T1 (variant b so that its single hit gives a candidate in either scan parity). Variant a sets two anti-diagonal nodes to 80 counts (above both the 74 of the row common mode
 and the 60 of the flash correction), variant c moves the finger 350 units (L1, beyond the 300 of the continuation
 rule), variant d shows one flat palm frame (disc of 220 units at 120 counts) in the middle of the gap, with gaps 101
 frames apart so the 60-frame palm hold-off ends before the next one. `S00.m3` and `S10` set
@@ -351,8 +351,12 @@ changes before changing them.
   gap with a prediction from the tracker and `publish` code. Visibility is judged for the tracked id over all points
   of a read (in two-slot cases the dying slot is not always point 0). A gap counts only if the frame trace shows the
   variant's condition and a candidate in the frame after the gap (otherwise the miss run is longer than k); the run
-  fails if the truth has no finger before or after any gap, or if a k has no valid gap. Predictions, with hold =
-  `cfg[0x2d]`:
+  fails if the truth has no finger before or after any gap, or if a k has no valid gap. On the resting finger
+  (a-d) every gap must count, and an excluded gap is a mismatch. Variant 0 on the moving finger excludes gaps whose
+  return frame is a half-row parity frame (rows 4 and 6 only) with the finger near a column boundary: the signal
+  stays at 33-34 counts, below `detect_thr` 37, so the miss run is longer than k. The gap layout depends on the
+  repetition count, so a run with one repetition fails (the k is listed under `k_without_valid_gap`) if this hits the
+  only gap of a k; on S and S7 it does not. Predictions, with hold = `cfg[0x2d]`:
   - 0 and a: visible iff k ≥ hold − 1; count-0 inside the gap iff k ≥ 6 and hold ≤ 6 (variant a: never, because a
     node above 60 keeps `quiet_frames` down);
   - b: visible iff the longer side of the hit (k // 2 or k − k // 2 − 1) ≥ hold − 1;
@@ -363,16 +367,24 @@ changes before changing them.
     runs;
   - d: always visible; a count-0 read (the empty palm report) iff the old slot is still alive in the palm frame
     (k // 2 ≤ hold − 2), or k // 2 ≥ 6 and hold ≤ 6 (the release at `quiet_frames` = 6 before the palm). The count-0
-    rule was written after a first run and confirmed on a fresh one (seed 2).
+    rule was derived after a first run; the confirming run with seed 2 is a weak check, because `S13` runs without
+    noise and the seed changes only the baseline map. Hypothesis (G-TIME-7): one large-object frame, with more than
+    30 nodes above 30, starts the palm hold-off and silences every report for up to 60 frames (0.5-0.9 s) apart from
+    the empty palm reports at its start and end, a candidate for the 0.45-1.3 s gaps of the guided captures; testable
+    from the 28-byte logs of the F3 runs through the empty palm report (`D000` = `0xAB`, count 0) at the start of a
+    gap.
   Development runs (20 repetitions, d 10): no mismatch on S, S6 and S7 in any variant, nor on the vendor image in
-  variant 0; valid gaps 0: 224-231 of 240, a and c: 240 of 240, b: 175-182 of 200, d: 120 of 120.
+  variant 0; valid gaps 0: 224-231 of 240, a and c: 240 of 240, b: 200 of 200 on the resting finger (seed 0; 175-182 on the moving finger), d: 120 of 120. With one and two repetitions on S and S7 every variant passes, and only variant 0 excludes gaps (0 and 2 per image).
 - `h3`: three lifts from rest and three from motion (100, 200, 400 mm/s) with lift phases drawn over the frame
   grid, each followed by 3 s idle. Count-0 report exactly 2 frames after the event-0 read on S, 1 on S6 and 200 on
   S7, in all six lifts; the fault images give 1 and 199 and must fail.
-- `w5b`: `S13.0` with a host that reads the frame counter after every report (`counter_driver`). On S and S7 with
-  2 repetitions: the v4 step rule matches the true frame step in all 2456 steps; hidden-type events appear exactly at
-  the k = 4 and 5 gaps on S7 and never at k = 6; event-0 patterns (1, 3) on S and (1, 5) on S7. The v3 window had
-  turned 9 of 1367 steps wrong.
+- `w5b`: `S13.0` with a host that reads the frame counter after every report (`counter_driver`). With 2 repetitions on
+  S and S7 the v4 step rule matches the true frame step in all 2456 steps; hidden-type events appear exactly at the
+  k = 4 and 5 gaps on S7 and never at k = 6; event-0 patterns (1, 3) on S and (1, 5) on S7. In an earlier run with 1
+  repetition (1367 steps) the v3 window had turned 9 steps wrong. The v4 window corrects only gross disagreements, so
+  a result rests on the counter itself: before any F3 entry is scored, the counter's error rate is measured on
+  stretches where every frame reports (consecutive pressed reads one frame apart by time must differ by exactly 1);
+  unless that rate is 0, a single violation of a step entry is "to inspect", not "miss".
 - `simdeep.py`: frame records at `publish` (candidates, slots, touch count, `quiet_frames`, `detect_thr`,
   `noise_mask`, palm hold-off, period, and the largest difference before detection), miss-run attribution against
   the truth, and frame anatomy. Deep profile, vendor-internal.
@@ -605,8 +617,7 @@ source tests, the engine mutants, the vendor parameter check, V2 with and withou
 against S, the matrix rows for the trigger, K, the reload restart, mode 6, probe 72 and the timer after a wake, and the calibration
 mutants. Full tier: also the whole matrix, the flash mutant sample (gate), the recording twin and the QEMU
 cross-check. The quick tier also runs the S7 study's checks `study_hold.py h3`, `gaps` (S and S7, two
-repetitions, as the verification review ran it) and `w5b` (one repetition) as development runs. With one repetition
-`gaps` reports one mismatch (variant b, k = 6, on S and S7), passed to the signal-processing expert. The attestation holds tier, date, source hash, image and ROM sha256,
+repetitions, as the verification review ran it) and `w5b` (one repetition) as development runs. The attestation holds tier, date, source hash, image and ROM sha256,
 tool versions, operating system and architecture, per-step pass/fail and output hashes (V2 call counts, null-test
 and vendor/S digests); no paths, host or user names. What it is: an honesty record between agents that detects a
 stale tree, not a forged one. In a public repository without the vendor files in CI there is no secret, so a
