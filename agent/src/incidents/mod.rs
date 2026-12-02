@@ -669,11 +669,11 @@ impl Incidents {
         while self.shared.need_dictionary && clock::real_now().is_none() && Instant::now() < time_deadline {
             thread::sleep(Duration::from_millis(100));
         }
-        let history = self.read_history();
         let directory = self.shared.paths.spool.join("delivered");
         let mut names = spool::list(&directory);
         names.sort();
         let delivered = names.iter().filter_map(|name| replay::parse_file(name, &read_limited(&directory.join(name), 4096)?)).collect();
+        let history = self.read_history();
         let boot = self.lock().current_boot.clone();
         let now = Now::take(&boot);
         Some(replay::events(history.as_deref(), delivered, &now).into_iter().map(Message::BusEvent).collect())
