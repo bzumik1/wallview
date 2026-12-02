@@ -7,6 +7,7 @@ on:
     paths:
       - "buildroot/board/wallview/rootfs-overlay/etc/rauc/**"
       - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/busybox.fragment"
       - "initramfs/wallview-boot"
       - "initramfs/state/**"
       - "agent/Cargo.lock"
@@ -21,6 +22,7 @@ on:
     paths:
       - "buildroot/board/wallview/rootfs-overlay/etc/rauc/**"
       - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/busybox.fragment"
       - "initramfs/wallview-boot"
       - "initramfs/state/**"
       - "agent/Cargo.lock"
@@ -78,7 +80,6 @@ jobs:
           key: host-rauc-1.15.2-buildroot-${{ env.BUILDROOT_VERSION }}-v1
 
       - name: Fetch Buildroot
-        if: steps.host-rauc.outputs.cache-hit != 'true'
         run: git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
 
       - name: Test the RAUC integration

@@ -30,8 +30,16 @@ ini_values() {
 		}' "$1" 2>/dev/null
 }
 
-count() {
-	printf '%s' "$1" | grep -c '^'
+ini_count() {
+	awk -v group="$2" -v key="$3" '
+		/^[[:space:]]*\[/ {
+			current = $0
+			sub(/^[[:space:]]*\[/, "", current)
+			sub(/\][[:space:]]*$/, "", current)
+			next
+		}
+		current == group && match($0, "^[[:space:]]*" key "[[:space:]]*=") { found++ }
+		END { print found + 0 }' "$1" 2>/dev/null
 }
 
 rm -f "$REFUSAL"
@@ -56,10 +64,12 @@ eval "digest=\${RAUC_IMAGE_DIGEST_$1:-}"
 [ -f "${RAUC_BUNDLE_MOUNT_POINT:-}/$image" ] || refuse "the image '$image' is not a file in the bundle"
 
 manifest=${RAUC_BUNDLE_MOUNT_POINT:-}/manifest.raucm
+compatibles=$(ini_count "$manifest" update compatible)
+versions=$(ini_count "$manifest" update version)
+[ "${compatibles:-0}" -le 1 ] || refuse "the manifest gives the compatible more than once in [update]"
+[ "${versions:-0}" -le 1 ] || refuse "the manifest gives the version more than once in [update]"
 compatible=$(ini_values "$manifest" update compatible)
 version=$(ini_values "$manifest" update version)
-[ "$(count "$compatible")" -le 1 ] || refuse "the manifest gives the compatible more than once in [update]"
-[ "$(count "$version")" -le 1 ] || refuse "the manifest gives the version more than once in [update]"
 system_compatible=$(ini_values "${RAUC_SYSTEM_CONFIG:-}" system compatible | tail -n 1)
 
 if [ -z "$compatible" ] || [ "$compatible" != "$system_compatible" ]; then

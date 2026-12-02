@@ -13,6 +13,8 @@ MIB=1048576
 DISK_SECTORS=15269888
 COMPATIBLE=wallview-nspanel-pro-86
 SERVICE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TARGET_APPLETS="awk cat cut dd grep head kill mkdir mv od pidof readlink reboot rm sed sha256sum sleep stat sync tail tr wc"
+TARGET_OPTIONS="ASH SH_IS_ASH ASH_ECHO ASH_PRINTF ASH_TEST FEATURE_STAT_FORMAT FEATURE_READLINK_FOLLOW FEATURE_FANCY_HEAD"
 RUNNING=2026.12.1
 LAYOUT="uboot 16384 8192
 trust 24576 8192
@@ -79,6 +81,40 @@ for name in misc backup cache system metadata stback; do
 	fi
 done
 
+section "target BusyBox"
+[ -f "$BUILDROOT/package/busybox/busybox.config" ] || { echo "Buildroot not found at $BUILDROOT (set BUILDROOT)" >&2; exit 1; }
+awk 'function name_of(line) { sub(/^# /, "", line); sub(/[= ].*/, "", line); return line }
+	FNR == NR { if ($0 ~ /^(# )?CONFIG_[A-Z0-9_]+[= ]/) override[name_of($0)] = $0; next }
+	$0 ~ /^(# )?CONFIG_[A-Z0-9_]+[= ]/ { name = name_of($0); if (name in override) { print override[name]; used[name] = 1; next } }
+	{ print }
+	END { for (name in override) if (!(name in used)) print override[name] }' \
+	"$WALLVIEW/buildroot/board/wallview/busybox.fragment" "$BUILDROOT/package/busybox/busybox.config" > "$work/busybox.config"
+missing=""
+for applet in $TARGET_APPLETS; do
+	grep -qx "CONFIG_$(printf '%s' "$applet" | tr 'a-z' 'A-Z')=y" "$work/busybox.config" || missing="$missing $applet"
+done
+for option in $TARGET_OPTIONS; do
+	grep -qx "CONFIG_$option=y" "$work/busybox.config" || missing="$missing CONFIG_$option"
+done
+if [ -z "$missing" ]; then
+	ok "the target BusyBox (Buildroot's busybox.config with busybox.fragment) has every applet and option rauc-pre-install, wallview-ab and wallview-boot use"
+else
+	not_ok "the target BusyBox lacks what the scripts use:$missing"
+fi
+mkdir "$work/target-bin" "$work/empty"
+cp "$BUSYBOX" "$work/target-bin/busybox"
+for applet in $("$BUSYBOX" --list); do
+	case $applet in
+	'[' | '[[' | busybox) continue ;;
+	sh) symbol=SH_IS_ASH ;;
+	*) symbol=$(printf '%s' "$applet" | tr 'a-z-' 'A-Z_') ;;
+	esac
+	if grep -qx "CONFIG_$symbol=y" "$work/busybox.config"; then
+		ln -s busybox "$work/target-bin/$applet"
+	fi
+done
+ok "the handlers run with only the applets the target BusyBox enables ($(find "$work/target-bin" -type l | wc -l) of $("$BUSYBOX" --list | wc -l))"
+
 section "build"
 export BR2_DL_DIR=${BR2_DL_DIR:-$CACHE/dl}
 if ! "$CACHE/host/bin/rauc" --version 2>/dev/null | grep -qx "rauc $RAUC_VERSION"; then
@@ -108,10 +144,10 @@ ln -s "$AGENT" "$work/bin/wallview-agent"
 cat > "$work/bin/wallview-state" <<EOF
 #!$BUSYBOX sh
 echo "\$*" >> "$work/calls"
-if [ "\$1" = set-primary ] && [ -s "$work/fault" ] && [ "\$2" = "\$(cut -d' ' -f1 "$work/fault")" ]; then
-	fault=\$(cut -d' ' -f2- "$work/fault")
-	rm -f "$work/fault"
-	exec env \$fault "$work/wallview-state" "\$@"
+if [ "\$1" = set-primary ] && [ -s "$work/fault" ] && [ "\$2" = "\$("$BUSYBOX" cut -d' ' -f1 "$work/fault")" ]; then
+	fault=\$("$BUSYBOX" cut -d' ' -f2- "$work/fault")
+	"$BUSYBOX" rm -f "$work/fault"
+	exec "$BUSYBOX" env \$fault "$work/wallview-state" "\$@"
 fi
 exec "$work/wallview-state" "\$@"
 EOF
@@ -148,7 +184,7 @@ cat > "$work/run.py" <<'EOF'
 import os
 import sys
 
-cmdline, run, os_release, kmsg, tools, applets, service_path, *command = sys.argv[1:]
+cmdline, run, os_release, kmsg, tools, empty, applets, service_path, *command = sys.argv[1:]
 script = '''
 /bin/mount --bind "$1" /proc/cmdline || exit 125
 /bin/mount --bind "$2" /run || exit 125
@@ -156,12 +192,14 @@ script = '''
 /bin/mount --bind "$4" /dev/kmsg || exit 125
 /bin/mount --bind "$5" /usr/local/sbin || exit 125
 /bin/mount --bind "$6" /usr/local/bin || exit 125
+/bin/mount --bind "$6" /usr/sbin || exit 125
 /bin/mount --bind /mnt /mnt && /bin/mount -o remount,bind,ro /mnt || exit 125
-service_path=$7
-shift 7
-exec /usr/bin/env -i PATH="$service_path" "$@"
+/bin/mount --bind "$7" /usr/bin || exit 125
+service_path=$8
+shift 8
+exec /usr/bin/busybox env -i PATH="$service_path" "$@"
 '''
-os.execv("/usr/bin/unshare", ["unshare", "-m", "/bin/sh", "-c", script, "sh", cmdline, run, os_release, kmsg, tools, applets, service_path] + command)
+os.execv("/usr/bin/unshare", ["unshare", "-m", "/bin/sh", "-c", script, "sh", cmdline, run, os_release, kmsg, tools, empty, applets, service_path] + command)
 EOF
 mkdir "$work/run" "$work/mnt-rauc"
 : > "$work/kmsg"
@@ -171,7 +209,7 @@ in_namespace() {
 	local cmdline=$CMD_A
 	[ "$booted" = A ] || cmdline=$CMD_B
 	printf 'rauc.slot=%s %s wallview.slot=primary\n' "$booted" "$cmdline" > "$work/cmdline"
-	sudo python3 -I "$work/run.py" "$work/cmdline" "$work/run" "$work/os-release" "$work/kmsg" "$work/bin" "$work/busybox" "$SERVICE_PATH" "$@"
+	sudo python3 -I "$work/run.py" "$work/cmdline" "$work/run" "$work/os-release" "$work/kmsg" "$work/bin" "$work/empty" "$work/target-bin" "$SERVICE_PATH" "$@"
 }
 state() { in_namespace "$work/wallview-state" "$@"; }
 records() {
@@ -350,7 +388,7 @@ in_namespace wallview-boot release > /dev/null 2>&1
 check "wallview-boot release removes the hold" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/no-reboot"
 check "no refusal recorded" [ -z "$(refusal)" ]
 check "an unreadable eMMC health does not block, the handler says so" grep -q "Debug: pre_eol_info of ${disk#/dev/} cannot be read, it does not block the install" "$work/install.out"
-check "RAUC and the handlers ran with only PATH=$SERVICE_PATH, as under D-Bus activation" true
+check "RAUC and the handlers ran with only PATH=$SERVICE_PATH, as under D-Bus activation, and only the target's applets" true
 hold_status=0
 in_namespace wallview-boot hold 0900 > /dev/null 2> "$work/hold.err" || hold_status=$?
 check "wallview-boot hold 0900: usage, exit 2" bash -c '[ "$1" = 2 ] && grep -q "usage: wallview-boot hold <seconds>" "$2"' sh "$hold_status" "$work/hold.err"
@@ -439,7 +477,7 @@ handler_case() {
 	printf '%s' "$manifest" > "$fake/manifest.raucm"
 	rm -f "$work/calls"
 	sudo rm -f "$work/run/wallview/update-refusal" "$work/run/wallview/no-reboot"
-	in_namespace env RAUC_SYSTEM_CONFIG="$work/system.conf" RAUC_BUNDLE_MOUNT_POINT="$fake" RAUC_TARGET_SLOTS=2 \
+	in_namespace "$BUSYBOX" env RAUC_SYSTEM_CONFIG="$work/system.conf" RAUC_BUNDLE_MOUNT_POINT="$fake" RAUC_TARGET_SLOTS=2 \
 		RAUC_SLOT_BOOTNAME_2=B RAUC_SLOT_DEVICE_2="$P_SYSTEM" RAUC_IMAGE_NAME_2=slot.img RAUC_IMAGE_DIGEST_2="$fake_digest" \
 		"$@" "$work/handlers/rauc-pre-install" > "$work/handler.out" 2>&1 || status=$?
 	if [ "$status" = 1 ] && grep -qxF "<< error $reason" "$work/handler.out" && [ "$(refusal)" = "$reason" ] &&
@@ -464,6 +502,11 @@ handler_case "a duplicated version" "[update]
 compatible=$COMPATIBLE
 version=2026.12.2
 version=2026.12.9
+" "the manifest gives the version more than once in [update]"
+handler_case "a duplicated version whose last value is empty" "[update]
+compatible=$COMPATIBLE
+version=2026.12.2
+version=
 " "the manifest gives the version more than once in [update]"
 handler_case "a repeated [update] group" "[update]
 compatible=$COMPATIBLE
