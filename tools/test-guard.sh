@@ -352,7 +352,7 @@ case_deadman() {
 	check "deadman: says why" logged deadman "wallview.deadman=1 is on the kernel command line: the watchdog is not opened"
 	check "deadman: never opens the watchdog" no_event deadman open
 	check "deadman: never pings" [ "$(keepalives deadman)" = 0 ]
-	check "deadman: no mode file" mode_is deadman none
+	expect_mode deadman deadman "deadman"
 }
 
 case_missing() {
@@ -371,7 +371,7 @@ case_missing() {
 	check "missing /dev/watchdog: logged the wait" logged missing "waiting for /dev/watchdog: No such file or directory"
 	check "missing /dev/watchdog: logged the exit" logged missing "cannot open /dev/watchdog for 30 s: No such file or directory, exiting"
 	check "missing /dev/watchdog: never pinged" [ "$(keepalives missing)" = 0 ]
-	check "missing /dev/watchdog: no mode file" mode_is missing none
+	expect_mode missing no-watchdog "missing /dev/watchdog"
 }
 
 case_late() {
@@ -411,9 +411,21 @@ case_busy() {
 	check "busy /dev/watchdog: logged the wait" logged busy "waiting for /dev/watchdog: Device or resource busy"
 	check "busy /dev/watchdog: logged the exit" logged busy "cannot open /dev/watchdog for 30 s: Device or resource busy, exiting"
 	check "busy /dev/watchdog: the second guard never pinged" [ "$(keepalives busy)" = 0 ]
-	check "busy /dev/watchdog: the second guard wrote no mode file" mode_is busy none
+	expect_mode busy no-watchdog "busy /dev/watchdog, the second guard"
+	expect_mode holder feeder "busy /dev/watchdog, the first guard"
 	expect_feeding holder "busy /dev/watchdog: the first guard kept feeding"
 	stop_guard holder
+}
+
+case_open_error() {
+	new_guard eisdir no-device
+	mkdir "$(device_of eisdir)"
+	start_guard eisdir 100 "$CMDLINE_LEGACY" || return
+	if wait_exit eisdir 5; then ok "other open error: exits at once"; else not_ok "other open error: exits at once"; stop_guard eisdir; return; fi
+	reap eisdir
+	check "other open error: exit status 1 (got $status)" [ "$status" = 1 ]
+	check "other open error: logged" logged eisdir "cannot open /dev/watchdog: Is a directory, exiting"
+	expect_mode eisdir no-watchdog "other open error"
 }
 
 case_legacy() {
@@ -508,6 +520,7 @@ in_background deadman case_deadman
 in_background missing case_missing
 in_background late case_late
 in_background busy case_busy
+in_background eisdir case_open_error
 new_guard wrong
 start_guard wrong 590 "$CMDLINE_A"
 sleep 10

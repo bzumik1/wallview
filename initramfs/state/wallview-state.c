@@ -2605,12 +2605,15 @@ static int guard_main(void)
 	}
 	parse_cmdline(cmdline);
 	if (deadman) {
+		report_mode("deadman");
 		guard_log("%s is on the kernel command line: the watchdog is not opened", DEADMAN_ARGUMENT);
 		return 0;
 	}
 	guard.watchdog_fd = open_watchdog();
-	if (guard.watchdog_fd < 0)
+	if (guard.watchdog_fd < 0) {
+		report_mode("no-watchdog");
 		return EXIT_REFUSED;
+	}
 	start_feeding(&guard);
 	choose_start_mode(&guard, boottime());
 	for (;;) {
