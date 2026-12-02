@@ -85,6 +85,7 @@ export class WallViewPanel extends HTMLElement {
   private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0, cancel: 0, swipe: 0 };
   private displayOff = false;
   private display?: Watcher;
+  private displaySearched?: unknown;
   private lastTouch = Date.now();
   private pointerDown = false;
   private waitingSince = 0;
@@ -208,6 +209,7 @@ export class WallViewPanel extends HTMLElement {
     window.addEventListener("pointerdown", this.windowDown, { capture: true, passive: true });
     window.addEventListener("pointerup", this.windowUp, { capture: true, passive: true });
     window.addEventListener("pointercancel", this.windowUp, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", this.visibility);
     document.fonts?.load(FONT).catch(() => undefined);
     this.minuteTick();
     for (const page of this.pages) this.observer?.observe(page.element);
@@ -231,6 +233,7 @@ export class WallViewPanel extends HTMLElement {
     window.removeEventListener("pointerdown", this.windowDown, { capture: true });
     window.removeEventListener("pointerup", this.windowUp, { capture: true });
     window.removeEventListener("pointercancel", this.windowUp, { capture: true });
+    document.removeEventListener("visibilitychange", this.visibility);
     this.observer?.disconnect();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -260,6 +263,13 @@ export class WallViewPanel extends HTMLElement {
     };
     this.timers.unmount = window.setTimeout(check, RETURN_AFTER_UNMOUNT_MS);
   }
+
+  private visibility = (): void => {
+    if (!document.hidden && !this.swiping) {
+      this.resume();
+      for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+    }
+  };
 
   private windowDown = (): void => {
     this.pointerDown = true;
@@ -523,6 +533,7 @@ export class WallViewPanel extends HTMLElement {
     this.pager.replaceChildren();
     this.generation++;
     this.display = undefined;
+    this.displaySearched = undefined;
     this.generatedJson = JSON.stringify(result);
     this.settings = { ...DEFAULT_SETTINGS, ...result.wallview };
     const views = result.views.filter((view) => this.viewVisible(hass, view));
@@ -669,7 +680,8 @@ export class WallViewPanel extends HTMLElement {
     this.display = undefined;
     const hass = this._hass;
     const device = this.settings.panel;
-    if (!hass || !device) return;
+    if (!hass || !device || this.displaySearched === hass.entities) return;
+    this.displaySearched = hass.entities;
     const entry = Object.values(hass.entities).find((e) => e.device_id === device && e.entity_id.startsWith("light."));
     if (!entry) return;
     const id = entry.entity_id;
@@ -722,7 +734,7 @@ export class WallViewPanel extends HTMLElement {
     }
     this.pages.forEach((page, i) => {
       for (const card of page.cards) {
-        card.setActive(i === index);
+        card.setActive(i === index || (page.home && Math.abs(i - index) === 1));
         if (page.home && i !== index && keep.has(i) && !this.kept.has(i)) card.refresh();
       }
     });
