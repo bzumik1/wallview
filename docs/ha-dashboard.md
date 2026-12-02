@@ -47,7 +47,7 @@ Technical (settled by the review rounds):
 
 ### Shared design tokens
 
-The offline screen of `wallview-ui` and the Home page replace each other without a jump: the same background picture, the same clock (88 dp Light, centred, top edge at 4 dp), date line and value chips in the same places. One token file `docs/design/tokens.json` (colours, type scale, radii, spacing, clock block, background picture) is read by `wallview-ui` at build time and turned into the dashboard's CSS custom properties at build time. Proposed in #7 to the on-panel UI thread; agreed before implementation.
+The offline screen of `wallview-ui` and the Home page replace each other without a jump: the same background picture, the same clock (88 dp Light, centred, top edge at 4 dp), date line and value chips in the same places. One token file, [`design/tokens.json`](design/tokens.json) (colours, type scale, radii, spacing, clock block, background picture), is read by `wallview-ui` at build time and turned into the dashboard's CSS custom properties at build time. Agreed in #7 with the on-panel UI thread, which follows the file where the two differ. Positions and sizes are in dp; the background is described by its gradient and glows, from which both sides render the same dithered 480×480 picture.
 
 ## Screens
 
