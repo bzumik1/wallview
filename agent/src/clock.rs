@@ -1,4 +1,6 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -9,10 +11,13 @@ use crate::storage;
 const ZONE_FILE: &str = "/data/wallview/timezone";
 const RUN_DIRECTORY: &str = "/run/wallview";
 const NTP_SYNCED: &str = "/run/wallview/time-synced";
-const HOME_ASSISTANT_TIME: &str = "/run/wallview/time-from-home-assistant";
+const HOME_ASSISTANT_TIME: &str = "/run/wallview/time-ha";
+const HOME_ASSISTANT_TIME_TEMPORARY: &str = "/run/wallview/.time-ha.new";
 const EARLIEST: u64 = 1_767_225_600;
+const LATEST: u64 = 4_102_444_800;
+const MAX_TIME_FILE: u64 = 64;
 const MAX_ROUND_TRIP: Duration = Duration::from_secs(2);
-const TOLERANCE: Duration = Duration::from_secs(1);
+const KEEP_WITHIN: u64 = 2;
 const WHOLE_SECOND_MIDPOINT: Duration = Duration::from_millis(500);
 const MAX_ZONE: usize = 64;
 const MAX_OFFSET: i64 = 25 * 3600 - 1;
@@ -44,6 +49,7 @@ impl Zone {
 }
 
 static ZONE: Mutex<Zone> = Mutex::new(Zone { loaded: false, current: None, stored: None });
+static TIME_WRITE: Mutex<()> = Mutex::new(());
 
 pub fn zone() -> Option<String> {
     let mut zone = ZONE.lock().unwrap();
@@ -51,14 +57,29 @@ pub fn zone() -> Option<String> {
     zone.current.clone()
 }
 
-pub fn boot_epoch_ms() -> Option<u64> {
-    fs::read_to_string(HOME_ASSISTANT_TIME).ok()?.trim().parse().ok()
+pub fn boot_epoch() -> Option<u64> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(HOME_ASSISTANT_TIME).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_TIME_FILE).read_to_string(&mut text).ok()?;
+    parse_boot_epoch(&text, boottime().ok()?.as_secs())
+}
+
+fn parse_boot_epoch(text: &str, uptime: u64) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let boot_epoch: u64 = text.parse().ok()?;
+    (EARLIEST..LATEST).contains(&boot_epoch.checked_add(uptime)?).then_some(boot_epoch)
 }
 
 pub fn source() -> Option<&'static str> {
     if Path::new(NTP_SYNCED).exists() {
         Some("ntp")
-    } else if boot_epoch_ms().is_some() {
+    } else if boot_epoch().is_some() {
         Some("home_assistant")
     } else {
         None
@@ -67,8 +88,8 @@ pub fn source() -> Option<&'static str> {
 
 pub fn apply_home_assistant(response: &GetTimeResponse, round_trip: Duration) {
     if !Path::new(NTP_SYNCED).exists() {
-        match boottime().and_then(|boottime| boot_epoch(response.epoch_seconds, round_trip, boottime)) {
-            Ok(boot_epoch) => remember_time(boot_epoch),
+        match boottime().and_then(|boottime| estimate_boot_epoch(response.epoch_seconds, round_trip, boottime)) {
+            Ok(estimate) => remember_time(whole_seconds(estimate)),
             Err(reason) => eprintln!("wallview-agent: ignoring the time from Home Assistant: {reason}"),
         }
     }
@@ -88,10 +109,13 @@ fn boottime() -> Result<Duration, String> {
     Ok(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
 }
 
-fn boot_epoch(reported: u32, round_trip: Duration, boottime: Duration) -> Result<Duration, String> {
+fn estimate_boot_epoch(reported: u32, round_trip: Duration, boottime: Duration) -> Result<Duration, String> {
     let reported = u64::from(reported);
     if reported < EARLIEST {
         return Err(format!("{reported} is before 2026"));
+    }
+    if reported >= LATEST {
+        return Err(format!("{reported} is after 2099"));
     }
     if round_trip > MAX_ROUND_TRIP {
         return Err(format!("answered after {} ms", round_trip.as_millis()));
@@ -100,18 +124,33 @@ fn boot_epoch(reported: u32, round_trip: Duration, boottime: Duration) -> Result
     now.checked_sub(boottime).ok_or_else(|| "earlier than the boot".to_string())
 }
 
-fn remember_time(boot_epoch: Duration) {
-    let known = boot_epoch_ms().map(Duration::from_millis);
-    if known.is_some_and(|known| known.abs_diff(boot_epoch) < TOLERANCE) {
+fn whole_seconds(estimate: Duration) -> u64 {
+    (estimate + WHOLE_SECOND_MIDPOINT).as_secs()
+}
+
+fn remember_time(boot_epoch: u64) {
+    let _writing = TIME_WRITE.lock().unwrap();
+    let known = self::boot_epoch();
+    if known.is_some_and(|known| known.abs_diff(boot_epoch) <= KEEP_WITHIN) {
         return;
     }
-    let written = fs::create_dir_all(RUN_DIRECTORY)
-        .and_then(|()| storage::write_durably(HOME_ASSISTANT_TIME, format!("{}\n", boot_epoch.as_millis()).as_bytes()));
-    match (written, known) {
-        (Ok(()), Some(known)) => eprintln!("wallview-agent: time from Home Assistant moved by {} ms", known.abs_diff(boot_epoch).as_millis()),
+    match (write_time(boot_epoch), known) {
+        (Ok(()), Some(known)) => eprintln!("wallview-agent: time from Home Assistant moved by {} s", known.abs_diff(boot_epoch)),
         (Ok(()), None) => eprintln!("wallview-agent: time from Home Assistant"),
         (Err(error), _) => eprintln!("wallview-agent: cannot record the time from Home Assistant: {error}"),
     }
+}
+
+fn write_time(boot_epoch: u64) -> io::Result<()> {
+    fs::create_dir_all(RUN_DIRECTORY)?;
+    match fs::remove_file(HOME_ASSISTANT_TIME_TEMPORARY) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(HOME_ASSISTANT_TIME_TEMPORARY)?;
+    file.write_all(format!("{boot_epoch}\n").as_bytes())?;
+    drop(file);
+    fs::rename(HOME_ASSISTANT_TIME_TEMPORARY, HOME_ASSISTANT_TIME)
 }
 
 fn remember_zone(new: String) {
@@ -388,16 +427,32 @@ mod tests {
     #[test]
     fn takes_the_boot_epoch_from_the_middle_of_the_reported_second_and_half_the_round_trip() {
         let boottime = Duration::from_secs(100);
-        assert_eq!(boot_epoch(1_800_000_000, Duration::ZERO, boottime), Ok(Duration::from_millis(1_799_999_900_500)));
-        assert_eq!(boot_epoch(1_800_000_000, Duration::from_millis(400), boottime), Ok(Duration::from_millis(1_799_999_900_700)));
-        assert_eq!(boot_epoch(1_800_000_000, MAX_ROUND_TRIP, boottime), Ok(Duration::from_millis(1_799_999_901_500)));
+        assert_eq!(estimate_boot_epoch(1_800_000_000, Duration::ZERO, boottime), Ok(Duration::from_millis(1_799_999_900_500)));
+        assert_eq!(estimate_boot_epoch(1_800_000_000, Duration::from_millis(400), boottime), Ok(Duration::from_millis(1_799_999_900_700)));
+        assert_eq!(estimate_boot_epoch(1_800_000_000, MAX_ROUND_TRIP, boottime), Ok(Duration::from_millis(1_799_999_901_500)));
+    }
+
+    #[test]
+    fn reads_only_a_plausible_boot_epoch() {
+        assert_eq!(parse_boot_epoch("1799999900\n", 100), Some(1_799_999_900));
+        for text in ["", "0", "01799999900", "1799999900x", "-1799999900", "1700000000", "4102444800"] {
+            assert_eq!(parse_boot_epoch(text, 100), None, "{text}");
+        }
+        assert_eq!(parse_boot_epoch("18446744073709551615", 100), None);
+    }
+
+    #[test]
+    fn rounds_the_boot_epoch_to_whole_seconds() {
+        assert_eq!(whole_seconds(Duration::from_millis(1_799_999_900_499)), 1_799_999_900);
+        assert_eq!(whole_seconds(Duration::from_millis(1_799_999_900_500)), 1_799_999_901);
     }
 
     #[test]
     fn ignores_late_answers_and_times_before_2026() {
         let boottime = Duration::from_secs(100);
-        assert!(boot_epoch(1_800_000_000, MAX_ROUND_TRIP + Duration::from_millis(1), boottime).is_err());
-        assert!(boot_epoch(1_700_000_000, Duration::ZERO, boottime).is_err());
-        assert!(boot_epoch(1_767_225_600, Duration::ZERO, Duration::from_secs(1_767_225_601)).is_err());
+        assert!(estimate_boot_epoch(1_800_000_000, MAX_ROUND_TRIP + Duration::from_millis(1), boottime).is_err());
+        assert!(estimate_boot_epoch(1_700_000_000, Duration::ZERO, boottime).is_err());
+        assert!(estimate_boot_epoch(4_102_444_800, Duration::ZERO, boottime).is_err());
+        assert!(estimate_boot_epoch(1_767_225_600, Duration::ZERO, Duration::from_secs(1_767_225_601)).is_err());
     }
 }
