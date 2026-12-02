@@ -394,7 +394,7 @@ def analyse_file(path, mm_per_unit=0.16):
 
 
 QUIET_FRAME_NS = 9_080_000
-STEP_LO_NS, STEP_HI_NS = 7_000_000, 26_000_000
+STEP_LO_NS, STEP_HI_NS = -8_000_000, 30_000_000
 NEAR_UNITS = 80.0
 SPEED_BINS = (0.0, 50.0, 150.0, 300.0)
 FLING_NS = 80_000_000
@@ -407,6 +407,59 @@ def step_rule(dc, dt_ns, tq_ns=QUIET_FRAME_NS):
         return dc
     hits = [s for s in (dc - 1, dc + 1) if inside(s)]
     return hits[0] if len(hits) == 1 else None
+
+
+def counter_after_reads(reads, counts, window_ns=10_000_000):
+    times = [c[0] for c in counts]
+    out = []
+    for r in reads:
+        k = bisect.bisect_left(times, r.t)
+        hit = None
+        if k < len(counts) and counts[k][0] - r.t <= window_ns and counts[k][2]:
+            hit = counts[k][1]
+        out.append(hit)
+    return out
+
+
+def frame_steps(reads, counts, falls):
+    ctr = counter_after_reads(reads, counts)
+    pub = []
+    for r in reads:
+        k = bisect.bisect_right(falls, r.t) - 1
+        pub.append(falls[k] if k >= 0 else None)
+    steps = [None]
+    for i in range(1, len(reads)):
+        a, b = ctr[i - 1], ctr[i]
+        if a is None or b is None or pub[i - 1] is None or pub[i] is None:
+            steps.append(None)
+            continue
+        steps.append(step_rule((b - a) % WRAP, pub[i] - pub[i - 1]))
+    return steps, sum(1 for c in ctr if c is not None) / len(reads) if reads else 0.0
+
+
+def is_event0(r):
+    return r.points > 0 and r.status == 0
+
+
+def hold_events(reads, steps, dropout_ns=DROPOUT_NS):
+    hidden, visible, long_steps, patterns = [], [], [], []
+    for i in range(1, len(reads)):
+        a, b = reads[i - 1], reads[i]
+        s = steps[i]
+        if a.pressed and b.pressed and s is not None:
+            if s > 3:
+                long_steps.append((i, s))
+            nxt = reads[i + 1] if i + 1 < len(reads) else None
+            if s == 5 and nxt is not None and nxt.pressed:
+                hidden.append(i)
+        if is_event0(b) and a.pressed:
+            back = next((j for j in range(i + 1, len(reads)) if reads[j].pressed), None)
+            if back is not None and reads[back].t - b.t < dropout_ns:
+                visible.append(i)
+            prev = steps[i - 1] if i >= 2 and reads[i - 2].pressed else None
+            patterns.append((steps[i], prev))
+    return {"hidden_type": hidden, "visible_dropouts": visible, "steps_above_3": long_steps,
+            "event0_patterns": patterns}
 
 
 def report_points(raw):
@@ -501,14 +554,19 @@ def interior(x, y):
     return GRID_X <= x <= 480 - GRID_X and GRID_Y <= y <= 480 - GRID_Y
 
 
-def host_metrics(path, scenario):
-    reads, falls, _ = load_host(path)
+TRUTH_AT = "INT fall (publish) minus truth_offset_ns; the scan mid time is earlier by about half a scan plus detection, so a moving finger shows a speed-proportional lag in the position error unless an offset from the frame trace is given"
+
+
+def host_metrics(path, scenario, truth_offset_ns=0):
+    reads, falls, counts = load_host(path)
     contacts = [TrueContact(tr) for tr in scenario.tracks]
     by_fid = {c.fid: c for c in contacts}
+    steps, counter_share = frame_steps(reads, counts, falls)
+    counter_mode = counter_share >= 0.9
 
     def t_pub(r):
         k = bisect.bisect_right(falls, r.t) - 1
-        return falls[k] if k >= 0 else r.t
+        return (falls[k] if k >= 0 else r.t) - truth_offset_ns
 
     def pressed_points(r):
         return [p for p in report_points(r.raw) if p["event"] == 3] if r.raw else (
@@ -576,7 +634,7 @@ def host_metrics(path, scenario):
     intervals = [b.t - a.t for a, b in zip(reads, reads[1:]) if a.pressed and b.pressed]
     typical = quantile(intervals, 0.5) or 15_000_000
     prev = None
-    for r in reads:
+    for idx, r in enumerate(reads):
         pts = pressed_points(r)
         tp = t_pub(r)
         for p in pts:
@@ -600,7 +658,10 @@ def host_metrics(path, scenario):
                 snaps_truth += 1
             vx, vy = c.vel(tp)
             b = speed_bin(math.hypot(vx, vy))
-            gap = prev is not None and prev.pressed and r.t - prev.t > max(2.5 * typical, 25_000_000)
+            if counter_mode:
+                gap = prev is not None and prev.pressed and steps[idx] is not None and steps[idx] >= 3
+            else:
+                gap = prev is not None and prev.pressed and r.t - prev.t > max(2.5 * typical, 25_000_000)
             if gap:
                 gap_steps.append((d, b))
             else:
@@ -681,6 +742,10 @@ def host_metrics(path, scenario):
 
     return {
         "scenario": getattr(scenario, "sid", None),
+        "truth_time": TRUTH_AT,
+        "truth_offset_ns": truth_offset_ns,
+        "silent_gap_rule": "step_rule >= 3 frames (counter after every report)" if counter_mode else
+                           "time rule: interval > 2.5 x median and >= 25 ms (no counter after every report)",
         "true_contacts": len(contacts),
         "touch_down_ms": summary_stats(down),
         "touch_down_missing": missing_down,
@@ -829,6 +894,7 @@ def main(argv=None):
     h = sub.add_parser("host")
     h.add_argument("file")
     h.add_argument("--scenario", required=True)
+    h.add_argument("--truth-offset-ms", type=float, default=0.0)
     e = sub.add_parser("equivalence")
     e.add_argument("--branch", default=PR24_BRANCH)
     e.add_argument("--out", default=None)
@@ -856,7 +922,7 @@ def main(argv=None):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import scenarios
         row = analyse_file(args.file)
-        row["host"] = host_metrics(args.file, scenarios.build(args.scenario))
+        row["host"] = host_metrics(args.file, scenarios.build(args.scenario), int(args.truth_offset_ms * 1e6))
         print(json.dumps(row))
         return 0
     if args.cmd == "convert":

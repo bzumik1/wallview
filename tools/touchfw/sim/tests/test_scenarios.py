@@ -10,7 +10,7 @@ import stimulus as st
 
 MS = scn.MS
 S = scn.S
-GOLDEN_TRUTH = "4ef4cd7261e19938"
+GOLDEN_TRUTH = "9d123e0a86b7ec7c"
 
 
 def speed_at(track, t, dt=1 * MS):
@@ -116,9 +116,11 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(got[-20:], [12] * 20)
 
     def test_gap_slots_alternate_parity(self):
-        sc, t, firsts = self.gap_probe("S13.0")
-        self.assertEqual({b - a for a, b in zip(firsts, firsts[1:])}, {53})
-        self.assertEqual(len({f % 2 for f in firsts}), 2)
+        for v, slot in (("0", 53), ("d", 101)):
+            sc, t, firsts = self.gap_probe("S13." + v)
+            self.assertEqual({b - a for a, b in zip(firsts, firsts[1:])}, {slot})
+            self.assertEqual(len({f % 2 for f in firsts}), 2)
+        self.assertGreater(scn.GAP_SLOT_PALM, 60 + max(scn.GAP_KS) + 20)
 
     def test_variant_b_one_hit_in_the_middle(self):
         sc, t, firsts = self.gap_probe("S13.b")
@@ -144,6 +146,16 @@ class Catalogue(unittest.TestCase):
             self.assertGreaterEqual(v1, 2 * 37)
             self.assertEqual((n2[0] - n1[0], n2[1] - n1[1]), (1, -1))
 
+    def test_resting_variants_keep_their_nodes(self):
+        for v in "acd":
+            sc, t, firsts = self.gap_probe("S13." + v)
+            pos = {tuple(round(q) for q in (f["x"], f["y"])) for first in firsts[::40]
+                   for f in sc.fingers_at(t + first * 7 * MS, first - 1)[0]}
+            self.assertEqual(pos, {(210, 203)}, v)
+        sc, t, firsts = self.gap_probe("S13.a")
+        pats = {tuple(sorted(sc.fingers_at(t, f)[1])) for f in firsts[::30]}
+        self.assertEqual(pats, {((5, 4), (6, 3))})
+
     def test_variant_c_beyond_the_rule_distance(self):
         sc, t, firsts = self.gap_probe("S13.c")
         for first in firsts[::23]:
@@ -161,9 +173,10 @@ class Catalogue(unittest.TestCase):
         mid = sc.fingers_at(t, first + k // 2)[0]
         self.assertEqual(len(mid), 1)
         f = mid[0]
-        nodes = sum(1 for r in range(13) for c in range(8)
-                    if f["amp"] * math.exp(-((st.node_x(c) - f["x"]) ** 2 + (st.node_y(r) - f["y"]) ** 2) / (2 * f["sigma"] ** 2)) >= 12)
-        self.assertGreaterEqual(nodes, 28)
+        fp = st.Footprint()
+        vals = [f["amp"] * fp.weight(f, r, c) for r in range(13) for c in range(8)]
+        self.assertGreaterEqual(sum(1 for v in vals[::2] if v >= 74), 28)
+        self.assertGreater(sum(1 for v in vals if v > 30), 30)
         others = [x for x in range(first, first + k) if x != first + k // 2]
         self.assertTrue(all(not sc.fingers_at(t, x)[0] for x in others))
 

@@ -27,10 +27,10 @@ def find_clang():
     return path
 
 
-def compile_source(source, name):
+def compile_source(source, name, defines=()):
     BUILD.mkdir(parents=True, exist_ok=True)
     obj = BUILD / f"{name}.o"
-    subprocess.run([find_clang(), *CFLAGS, str(source), "-o", str(obj)], check=True)
+    subprocess.run([find_clang(), *CFLAGS, *(f"-D{d}" for d in defines), str(source), "-o", str(obj)], check=True)
     return obj
 
 
@@ -57,7 +57,7 @@ def parse_elf(data):
     return sections, symbols
 
 
-def link(obj_path):
+def link(obj_path, symbol_map=None):
     data = obj_path.read_bytes()
     sections, symbols = parse_elf(data)
     placed = {}
@@ -102,11 +102,16 @@ def link(obj_path):
                 struct.pack_into("<HH", image, where, hi, lo)
             else:
                 raise BuildError(f"unsupported relocation type {kind} against {sym['name']!r}")
+    if symbol_map is not None:
+        for sym in symbols:
+            if sym["type"] == 2 and sym["shndx"] in placed and sym["name"]:
+                symbol_map[sym["name"]] = (placed[sym["shndx"]] + sym["value"]) & ~1
     return bytes(image)
 
 
-def build(name="testfw"):
+def build(name="testfw", defines=(), symbol_map=None):
     source = HERE / "fw" / f"{name}.c"
-    image = link(compile_source(source, name))
-    (BUILD / f"{name}.bin").write_bytes(image)
+    tag = name + "".join("-" + d.replace("=", "_") for d in defines)
+    image = link(compile_source(source, tag, defines), symbol_map)
+    (BUILD / f"{tag}.bin").write_bytes(image)
     return image, bytes(ROM_SIZE)

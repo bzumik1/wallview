@@ -19,13 +19,15 @@ T3 = (node_x(3), 6 * PITCH_Y)
 T4 = (4 * PITCH_X, 6 * PITCH_Y)
 T5 = (node_x(7), ROW5)
 GAP_SLOT = 53
+GAP_SLOT_PALM = 101
 GAP_FIRST_FRAME = 120
 GAP_KS = tuple(range(1, 13))
 GAP_TAIL_FRAMES = 40
 GAP_FRAME_BOUND_MS = 25
 GAP_A_VALUE = 80.0
 GAP_C_SHIFT = (200.0, 150.0)
-GAP_D_SIGMA, GAP_D_AMP = 110.0, 60.0
+GAP_D_RHO, GAP_D_AMP = 220.0, 120.0
+GAP_RESTING = ("a", "c", "d")
 
 
 def mm_s(v, params=None):
@@ -218,7 +220,7 @@ def apply_gap(gap, f, frame_seq):
         if frame_seq != mid:
             return None, None
         g = dict(f)
-        g.update({"sigma": GAP_D_SIGMA, "amp": GAP_D_AMP, "shape": "gaussian"})
+        g.update({"rho": GAP_D_RHO, "amp": GAP_D_AMP, "shape": "disc"})
         return g, None
     raise ValueError(v)
 
@@ -483,10 +485,11 @@ def s13(params, variant, reps=20):
     noise_off = {"sigma_w": 0.0, "sigma_row": 0.0, "sigma_fc": 0.0, "m_listen": 0.0, "m_scan": 0.0}
     sc.noise_fns.append(lambda t: dict(noise_off))
     ks = gap_ks(variant)
+    slot = GAP_SLOT_PALM if variant == "d" else GAP_SLOT
     slots = len(ks) * reps
-    frames = GAP_FIRST_FRAME + slots * GAP_SLOT + GAP_TAIL_FRAMES
+    frames = GAP_FIRST_FRAME + slots * slot + GAP_TAIL_FRAMES
     dur = int(frames * GAP_FRAME_BOUND_MS * MS)
-    if variant == "c":
+    if variant in GAP_RESTING:
         path = Path(*T1).hold(dur)
     else:
         path = Path(60.0, ROW5)
@@ -496,10 +499,18 @@ def s13(params, variant, reps=20):
     i = 0
     for k in ks:
         for rep in range(reps):
-            sc.add_gap(Gap(1, GAP_FIRST_FRAME + i * GAP_SLOT, k, variant))
+            sc.add_gap(Gap(1, GAP_FIRST_FRAME + i * slot, k, variant))
             i += 1
     sc.notes.append(f"noise off; finger from {SETTLE_NS // MS} ms (calibration and reference frames finger-free); gaps keyed "
                     f"on frame_seq from frame {GAP_FIRST_FRAME}, slot {GAP_SLOT} frames (odd, so the scan parity alternates)")
+    if variant == "a":
+        sc.notes.append("variant a: resting finger at T1, so the equal pair stays on the same two nodes (5, 4) and (6, 3), "
+                        "both in rows the finger forced, at 80 counts (above 74 and 60, untouched by both row corrections)")
+    if variant == "d":
+        sc.notes.append(f"variant d: slot {GAP_SLOT_PALM} frames, so the 60-frame palm hold-off ends before the next gap")
+        sc.notes.append(f"variant d: resting finger at T1; the middle frame of the gap shows a flat palm (disc of radius "
+                        f"{GAP_D_RHO:.0f} units at {GAP_D_AMP:.0f} counts): enough nodes for the large-object rule even in a "
+                        f"half-row parity frame, and more than 30 nodes above 30, so the palm hold-off starts")
     if variant == "c":
         sc.notes.append("variant c: resting finger (still on its touch-down point); in the gap frames it appears 350 units "
                         "(L1) away, beyond the 2 x cfg[0x1c] = 300 limit of trk_rule, so the live slot is not matched")

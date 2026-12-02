@@ -176,6 +176,10 @@ def parse(path):
         return parse_lines(f)
 
 
+class ReferenceRefused(ValueError):
+    pass
+
+
 class Reference:
     def __init__(self, values, source):
         self.values = values
@@ -205,6 +209,12 @@ class Reference:
             return None
         vals = [[statistics.fmean([h[i][j] for h in quiet if h[i][j] is not None] or [top[i][j]])
                  if top[i][j] is not None else None for j in range(COLS)] for i in range(ROWS)]
+        above = sum(1 for h in cands if any(h[i][j] is not None and vals[i][j] is not None and
+                                            h[i][j] >= vals[i][j] + touch_limit for i in range(ROWS) for j in range(COLS)))
+        if above:
+            raise ReferenceRefused(f"{above} of {len(cands)} dumps have a node {touch_limit} or more above the chosen level: "
+                                   f"a finger covered a node in more than {int(quantile * 100)} % of the dumps; use the "
+                                   f"frame-4 dump or an idle run")
         return cls(vals, f"quiet-dump rule: per node the {int(quantile * 100)}th percentile of {len(cands)} mode-1 dumps "
                          f"(frames >= {min_frame}) as the untouched level (a finger only lowers raw), then the mean of the "
                          f"{len(quiet)} dumps with no node {touch_limit} or more below it; valid while a finger covers a "

@@ -34,6 +34,11 @@ DEFAULTS = {
     "timer_unit_us": 993,
     "timer_fixed_us": 150,
     "host_latency_us": 150,
+    "bus_timeout_ms": 1000,
+    "irq_lines": "level",
+    "wake_nack": False,
+    "d81_us": 0,
+    "timer_after_wake": "reload",
 }
 
 
@@ -41,7 +46,19 @@ def load_vendor_params():
     path = RE_SIM / "vendor_params.json"
     if not path.is_file():
         raise SystemExit(f"{path}: vendor parameters missing; vendor-image runs need tools/touchfw/re/sim/")
-    return json.loads(path.read_text())
+    params = json.loads(path.read_text())
+    params["wiring"] = parse_hex(params["wiring"])
+    return params
+
+
+def parse_hex(value):
+    if isinstance(value, str) and value.startswith("0x"):
+        return int(value, 16)
+    if isinstance(value, list):
+        return [parse_hex(v) for v in value]
+    if isinstance(value, dict):
+        return {k: parse_hex(v) for k, v in value.items()}
+    return value
 
 
 def load_image(name):
@@ -70,6 +87,7 @@ class System:
         opts.update(options)
         self.options = opts
         self.flash, self.rom = flash, rom
+        self.wiring = wiring
         cfg = Config(f_cpu_hz=opts["f_cpu_hz"], take_point=opts["take_point"],
                      alignment_check=opts["alignment_check"], ram_policy=opts["ram_policy"],
                      ram_seed=opts["ram_seed"], flash_fetch_ws=opts["flash_fetch_ws"])
@@ -77,14 +95,24 @@ class System:
         self.panel = panel or AffinePanel()
         self.sysblock = chip.attach(SystemBlock())
         self.timer = chip.attach(Timer(unit_ps=opts["timer_unit_us"] * 10 ** 6, fixed_ps=opts["timer_fixed_us"] * 10 ** 6,
-                                       watchdog_k=opts["watchdog_k"], reload_restarts=opts["reload_restarts"]))
+                                       watchdog_k=opts["watchdog_k"], reload_restarts=opts["reload_restarts"],
+                                       after_wake=opts["timer_after_wake"]))
         self.gpio = chip.attach(Gpio(int_bit=wiring["int_bit"]))
         self.afe = chip.attach(Afe(wiring, self.panel, trigger=opts["trigger"], busy=opts["busy"],
                                    q_listen_ps=opts["q_listen_us"] * 10 ** 6,
                                    frame_counter=lambda: self.timer.reload_count))
-        self.i2c = chip.attach(I2cSlave(stop_event=opts["stop_event"], timing=opts["i2c_timing"], gpio=self.gpio))
+        if opts["d81_us"]:
+            self.afe.durations[0x81] = round(opts["d81_us"] * 10 ** 6)
+        self.i2c = chip.attach(I2cSlave(stop_event=opts["stop_event"], timing=opts["i2c_timing"], gpio=self.gpio,
+                                        wake_nack=opts["wake_nack"]))
+        if opts["irq_lines"] == "level":
+            chip.irq_line(1, self.timer.irq_level)
+            chip.irq_line(3, self.afe.irq_level)
+            chip.irq_line(4, self.i2c.irq_level)
+        elif opts["irq_lines"] != "pulse":
+            raise ValueError("irq_lines is level or pulse")
         self.host = HostRunner(chip, self.i2c, self.gpio, latency_ps=opts["host_latency_us"] * 10 ** 6,
-                               address=wiring["i2c_address"])
+                               address=wiring["i2c_address"], bus_timeout_ps=opts["bus_timeout_ms"] * MS)
         self.frame_starts = []
         self.int_edges = []
         self.gpio.int_watchers.append(lambda level, t: self.int_edges.append((t, level)))

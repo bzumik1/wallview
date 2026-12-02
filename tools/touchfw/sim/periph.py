@@ -48,7 +48,10 @@ class SystemBlock(Peripheral):
 class Timer(Peripheral):
     regions = ((TIMER_BASE, TIMER_BASE + 0x10),)
 
-    def __init__(self, unit_ps=993 * US, fixed_ps=150 * US, watchdog_k=1, reload_restarts=True):
+    def __init__(self, unit_ps=993 * US, fixed_ps=150 * US, watchdog_k=1, reload_restarts=True, after_wake="reload"):
+        if after_wake not in ("reload", "resume"):
+            raise ValueError("after_wake is reload or resume")
+        self.after_wake = after_wake
         self.unit_ps, self.fixed_ps = unit_ps, fixed_ps
         self.watchdog_k, self.reload_restarts = watchdog_k, reload_restarts
         self.reload_count = 0
@@ -85,7 +88,9 @@ class Timer(Peripheral):
         self.put(address, size, value)
         if off == 0x0A:
             self.reload_count += 1
+            self.chip.frame_boundary()
             if self.reload_restarts or self.handle is None:
+                self.paused = None
                 self._arm(self.chip.now() + self.period_ps())
 
     def _arm(self, t):
@@ -96,7 +101,7 @@ class Timer(Peripheral):
     def _expire(self):
         self.handle = None
         self.expiries += 1
-        self._arm(self.chip.t + self.period_ps())
+        self._arm(self.chip.event_now() + self.period_ps())
         if self.get(TIMER_BASE, 2) & 0x20:
             if self.wdt >= self.watchdog_k:
                 self.chip.request_reset("watchdog")
@@ -105,12 +110,15 @@ class Timer(Peripheral):
         self.status |= 1
         self.chip.pend_irq(1)
 
+    def irq_level(self):
+        return bool(self.status & 1)
+
     def sleep_changed(self, deep):
         if deep and self.handle is not None:
             self.paused = self.next_t - self.chip.t
             self.chip.cancel(self.handle)
             self.handle = None
-        elif not deep and self.paused is not None:
+        elif not deep and self.paused is not None and self.after_wake == "resume":
             self._arm(self.chip.t + self.paused)
             self.paused = None
 
@@ -139,7 +147,7 @@ class Gpio(Peripheral):
         if level != self.int_level:
             self.int_level = level
             if self.chip is not None:
-                t = self.chip.now()
+                t = self.chip.event_now()
                 self.chip.notify("int", level=level)
                 for fn in self.int_watchers:
                     fn(level, t)
@@ -182,6 +190,9 @@ class Afe(Peripheral):
             regs[even] = self.get(even, 2)
         regs["channels"] = tuple(self.wiring["channels"])
         return regs
+
+    def irq_level(self):
+        return bool(self.get(AFE_STATUS, 2) & 0x80 and self.get(AFE_CTRL, 2) & 0x100)
 
     def tx_rows(self):
         rows = []
@@ -278,7 +289,7 @@ class Afe(Peripheral):
             return
         self.running = None
         frame_seq = self.frame_counter() if self.frame_counter else 0
-        results = self.panel.convert(t0 // 1000, self.chip.t // 1000, kind, rows, afe, frame_seq)
+        results = self.panel.convert(t0 // 1000, self.chip.event_now() // 1000, kind, rows, afe, frame_seq)
         for address, r in zip(self.wiring["channels"], results):
             self.put(address + 2, 2, int(r) & 0xFFFF)
         for tap in self.taps:
@@ -295,8 +306,9 @@ class Afe(Peripheral):
 class I2cSlave(Peripheral):
     regions = ((I2C_BASE, I2C_BASE + 0x50),)
 
-    def __init__(self, stop_event=False, timing="stretch", byte_ps=90 * US, answer_ps=5 * US, gpio=None):
-        self.stop_event, self.timing = stop_event, timing
+    def __init__(self, stop_event=False, timing="stretch", byte_ps=90 * US, answer_ps=5 * US, gpio=None,
+                 wake_nack=False):
+        self.stop_event, self.timing, self.wake_nack = stop_event, timing, wake_nack
         self.byte_ps, self.answer_ps = byte_ps, answer_ps
         self.gpio = gpio
         self.queue = []
@@ -320,15 +332,23 @@ class I2cSlave(Peripheral):
 
     def begin(self, address, messages, on_done):
         tr = {"address": address, "messages": messages, "on_done": on_done, "reads": [], "ok": True, "error": None,
-              "t_request": self.chip.now()}
+              "t_request": self.chip.event_now()}
         if self.transfer is None:
             self._start_transfer(tr)
         else:
             self.queue.append(tr)
+        return tr
 
     def _start_transfer(self, tr):
         chip = self.chip
-        tr["t0"] = chip.now()
+        tr["t0"] = chip.event_now()
+        if chip.sleeping and chip.deep and self.wake_nack:
+            if self.gpio is not None:
+                self.gpio.bus_activity()
+            tr["ok"] = False
+            tr["error"] = "NACK: waking transaction"
+            self._finish(tr)
+            return
         if not chip.app_running:
             tr["ok"] = False
             tr["error"] = "NACK: chip in reset or boot"
@@ -364,20 +384,41 @@ class I2cSlave(Peripheral):
             return
         if not tr["events"]:
             self.transfer = None
-            tr["t1"] = self.chip.now()
+            tr["t1"] = self.chip.event_now()
             self._finish(tr)
-            if self.queue:
-                self._start_transfer(self.queue.pop(0))
+            self._start_queued()
             return
         status, data, read_msg = tr["events"].pop(0)
-        self.event = {"status": status, "data": data, "read": read_msg, "t": self.chip.now(), "sent": None}
+        self.event = {"status": status, "data": data, "read": read_msg, "t": self.chip.event_now(), "sent": None}
         if status == 9 and self.gpio is not None:
             self.gpio.bus_activity()
         if self.get(I2C_BASE + 2, 2) & 0x80:
             self.chip.pend_irq(4)
 
+    def _start_queued(self):
+        if self.queue and self.transfer is None:
+            self._start_transfer(self.queue.pop(0))
+
+    def abort(self, tr, reason):
+        if tr is self.transfer:
+            self.transfer = None
+            self.event = None
+            if tr.get("next") is not None:
+                self.chip.cancel(tr["next"])
+        elif tr in self.queue:
+            self.queue.remove(tr)
+        else:
+            return
+        tr["ok"] = False
+        tr["error"] = reason
+        self._finish(tr)
+        self._start_queued()
+
+    def irq_level(self):
+        return bool(self.event is not None and self.get(I2C_BASE + 2, 2) & 0x80)
+
     def _finish(self, tr):
-        tr.setdefault("t1", self.chip.now())
+        tr.setdefault("t1", self.chip.event_now())
         if tr["on_done"]:
             tr["on_done"](tr)
 
@@ -413,7 +454,9 @@ class I2cSlave(Peripheral):
             if self.timing == "deadline" and now > due:
                 self.overruns += 1
                 self.chip.finding("i2c_overrun", f"answer {(now - due) / US:.1f} us after the deadline")
-            self.chip.schedule(max(due, now + self.answer_ps), self._next_event)
+            handle = self.chip.schedule(max(due, now + self.answer_ps), self._next_event)
+            if tr is not None:
+                tr["next"] = handle
 
     def _read_slot(self, tr, msg_index):
         slots = tr["read_index"]

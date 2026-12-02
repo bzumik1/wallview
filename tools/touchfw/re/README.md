@@ -184,8 +184,10 @@ extra peripheral read) all fail.
 ## Simulator material (`sim/`)
 
 `sim/` holds the parts of the touch firmware simulator that describe the vendor firmware: `vendor_params.json`
-(panel wiring and interface constants from `docs/touch-firmware-config.md`) and `insitu.py` (adapters that run the
-`emu/` models at every call of the corresponding function inside a whole simulated run). The engine itself is in
+(panel wiring and interface constants from `docs/touch-firmware-config.md`) with its local check
+`test_vendor_params.py`, `insitu.py` (adapters that run the `emu/` models at every call of the corresponding
+function inside a whole simulated run, with one planted fault each), `mutants.py` (the mutation population and the
+calibration images of the vendor image), and the signal expert's `study_hold.py` and `simdeep.py`. The engine itself is in
 `tools/touchfw/sim/` and runs without this directory on the open test firmware; usage and validation are in
 [docs/touch-firmware-sim.md](../../../docs/touch-firmware-sim.md).
 

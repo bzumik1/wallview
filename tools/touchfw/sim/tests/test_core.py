@@ -14,13 +14,16 @@ sys.path.insert(0, str(HERE))
 import fwbuild
 from chip import MS, US
 from frontend import PanelModel
-from host import write_bytes
+from host import mainline_driver, write_bytes
 from system import System
 
 DONE = 0xD0E
 RES = 0x20000300
 MODE = 0x20000400
 BOOTS = 0x20000404
+PROBE = 0x20000408
+RESF = 0x20000340
+DELAYS = 0x20000700
 LOG = 0x20000380
 LOGN = 0x2000037C
 TEST_WIRING = {
@@ -155,12 +158,86 @@ class Faults(unittest.TestCase):
         s.run_ms(35)
         self.assertEqual(words(s, RES, 1)[0], DONE)
 
-    def test_thumb2_instruction_is_rejected(self):
+    def test_thumb2_instruction_is_rejected_at_its_own_address(self):
+        addresses = set()
         for take_point in ("block", "instr"):
             s = system(6, take_point=take_point)
             s.run_ms(35)
             self.assertEqual(words(s, RES + 12, 1)[0], 0xFA17, take_point)
-            self.assertTrue(any("outside ARMv6-M" in f["detail"] for f in s.chip.findings), take_point)
+            self.assertEqual(words(s, RES + 8, 1)[0], 0x77, take_point)
+            details = [f["detail"] for f in s.chip.findings if "outside ARMv6-M" in f["detail"]]
+            self.assertEqual(len(details), 1, take_point)
+            addresses.add(re.search(r"at (0x[0-9a-f]+)", details[0]).group(1))
+        self.assertEqual(len(addresses), 1)
+
+    def test_store_to_code_memory_faults(self):
+        s = system(12)
+        s.run_ms(35)
+        self.assertEqual(words(s, RES + 12, 1)[0], 0xFA17)
+        self.assertNotEqual(words(s, RES, 1)[0], DONE)
+        self.assertEqual(s.chip.read_ram(0x1000, 4), s.chip.flash[0x1000:0x1004])
+        self.assertTrue(any(f["kind"] == "code_write" for f in s.chip.findings))
+
+
+class ExceptionFrame(unittest.TestCase):
+    def test_frame_flags_lr_and_realignment_across_an_interrupt(self):
+        for take_point in ("block", "instr"):
+            s = system(13, take_point=take_point)
+            s.run_ms(40)
+            self.assertEqual(words(s, RES, 1)[0], DONE, take_point)
+            handler_sp, stacked_xpsr, stacked_lr, exc_return, apsr, lr, sp, odd_sp = words(s, RESF, 8)
+            self.assertEqual(odd_sp & 7, 4, take_point)
+            self.assertEqual(handler_sp, odd_sp - 32 - 4, take_point)
+            self.assertEqual(stacked_xpsr, 0xF1000200, take_point)
+            self.assertEqual(stacked_lr, 0x13579BDF, take_point)
+            self.assertEqual(exc_return, 0xFFFFFFF9, take_point)
+            self.assertEqual(apsr & 0xF0000000, 0xF0000000, take_point)
+            self.assertEqual(lr, 0x13579BDF, take_point)
+            self.assertEqual(sp, odd_sp, take_point)
+
+
+class Priorities(unittest.TestCase):
+    EXPECTED = [0x41, 0x51, 0x43, 0x53, 0x44, 0x54, 0xA1, 0x60, 0x43, 0x53, 0xA2, 0x61, 0x41, 0x51, 0xA3]
+
+    def test_equal_priority_order_primask_and_wfi_under_primask(self):
+        for take_point in ("block", "instr"):
+            s = system(14, take_point=take_point)
+            s.run_ms(40)
+            self.assertEqual(words(s, RES, 1)[0], DONE, take_point)
+            n = words(s, LOGN, 1)[0]
+            self.assertEqual(list(s.chip.read_ram(LOG, n)), self.EXPECTED, take_point)
+
+    def test_timer_status_is_write_one_to_clear(self):
+        s = system(14)
+        s.run_ms(40)
+        self.assertEqual(words(s, RESF + 8, 3), [1, 1, 0])
+
+
+class CycleClasses(unittest.TestCase):
+    EXPECTED = [12, 10, 12, 9, 5, 14, 13, 5, 4, 6, 39, 48]
+
+    def test_cycles_per_instruction_class_and_exception_entry(self):
+        for take_point in ("block", "instr"):
+            s = system(15, take_point=take_point)
+            s.run_ms(40)
+            self.assertEqual(words(s, RES, 1)[0], DONE, take_point)
+            e = edges(s)
+            low = [(a, b) for a, b in zip(e, e[1:]) if a[1] == 0 and b[1] == 1]
+            self.assertEqual([round((b[0] - a[0]) / s.chip.cycle_ps) for a, b in low], self.EXPECTED, take_point)
+
+
+class InterruptLines(unittest.TestCase):
+    def entries(self, irq_lines):
+        s = system(11, irq_lines=irq_lines)
+        s.run_ms(60)
+        self.assertEqual(words(s, RES, 1)[0], DONE)
+        return words(s, RES + 4, 1)[0]
+
+    def test_unacknowledged_level_line_reenters_until_acknowledged(self):
+        self.assertEqual(self.entries("level"), 3)
+
+    def test_pulse_line_enters_once(self):
+        self.assertEqual(self.entries("pulse"), 1)
 
 
 class Afe(unittest.TestCase):
@@ -206,6 +283,58 @@ class I2c(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.run_ms(50)
 
+    def probe(self, answer, run_ms=200):
+        s = system(8)
+        s.chip.write_ram(PROBE, struct.pack("<I", answer))
+        s.host.start("driver", mainline_driver)
+        s.run_ms(run_ms)
+        failed = [f["detail"] for f in s.chip.findings if f["kind"] == "probe_failed"]
+        requested = any(line[:2] == ("I", "irq_requested") for line in s.host.lines)
+        return s, failed, requested
+
+    def test_probe_passes_with_the_check_code(self):
+        s, failed, requested = self.probe(0xCACA)
+        self.assertEqual(failed, [])
+        self.assertTrue(requested)
+
+    def test_probe_fails_on_a_wrong_check_code(self):
+        s, failed, requested = self.probe(0)
+        self.assertEqual(failed, ["check code 0xa5a4a3a2"])
+        self.assertFalse(requested)
+
+    def test_unanswered_transfer_times_out_and_fails_the_probe(self):
+        s, failed, requested = self.probe(0xDEAD, run_ms=2300)
+        self.assertEqual(failed, ["D1 01: timeout"])
+        self.assertEqual(len([f for f in s.chip.findings if f["kind"] == "bus_timeout"]), 2)
+        self.assertFalse(requested)
+
+    def polled(self, i2c_timing):
+        s = system(16, i2c_timing=i2c_timing)
+        s.chip.write_ram(DELAYS, struct.pack("<16I", 0, 400, 800, *([0] * 13)))
+        prog = s.host.start("bus", program([("until", 40 * MS), write_bytes(0x02, 0xAA),
+                                            ("xfer", [("w", [0x02]), ("r", 2)])]))
+        s.run_ms(50)
+        return s, prog.results
+
+    def test_polled_slave_without_interrupts(self):
+        s, results = self.polled("stretch")
+        self.assertTrue(all(r["ok"] for r in results))
+        self.assertEqual(results[1]["reads"][0], [0xAA, 0xB3])
+        self.assertEqual(words(s, RESF + 20, 1)[0], 0)
+
+    def test_deadline_reports_only_the_answer_later_than_one_byte_time(self):
+        s, results = self.polled("deadline")
+        self.assertEqual(s.i2c.overruns, 1)
+
+    def test_reset_line_releases_int_at_assertion(self):
+        s = system(8)
+        s.host.start("bus", program([("until", 40 * MS), write_bytes(0x00, 0x55), ("until", 45 * MS),
+                                     ("reset", 10 * MS)]))
+        s.run_ms(50)
+        falls = [t for t, lv in s.int_edges if lv == 0]
+        rises = [t for t, lv in s.int_edges if lv == 1 and t > falls[-1]]
+        self.assertTrue(rises and abs(rises[0] - 45 * MS) < 50 * US)
+
     def test_deadline_variant_reports_no_overrun_for_a_short_handler(self):
         s = system(8, i2c_timing="deadline")
         s.host.start("bus", program([("until", 40 * MS), write_bytes(0x02, 0xAA, 0xBB)]))
@@ -240,6 +369,48 @@ def digest_run():
     return s.host_digest(True)
 
 
+GOLDEN = "ff49d08ac9eae9b4"
+
+
+def golden_observables():
+    out = []
+    for mode, ms, host in ((1, 40, None), (2, 60, None), (3, 80, None), (4, 90, None), (7, 40, None), (9, 35, None),
+                           (11, 60, None), (13, 40, None), (14, 40, None), (15, 40, None),
+                           (8, 60, [("until", 40 * MS), write_bytes(0x02, 0xAA, 0xBB), ("xfer", [("w", [0x02]), ("r", 2)]),
+                                    write_bytes(0x00, 0x55)])):
+        for take_point in ("block", "instr"):
+            s = system(mode, take_point=take_point)
+            prog = s.host.start("bus", program(host)) if host else None
+            s.run_ms(ms)
+            res = words(s, RES, 16)
+            if mode == 1:
+                res = res[:9] + [res[10] - res[9]] + res[11:]
+            if mode == 13:
+                f = words(s, RESF, 8)
+                res = res + [f[0] - f[7], f[1], f[2], f[3], f[4], f[5], f[6] - f[7]]
+            if mode == 14:
+                res = res + words(s, RESF + 8, 3)
+            n = min(words(s, LOGN, 1)[0], 64)
+            e = edges(s)
+            entry = {"mode": mode, "take_point": take_point, "res": res, "log": list(s.chip.read_ram(LOG, n)),
+                     "resets": [c for _, c in s.chip.resets], "findings": sorted({f["kind"] for f in s.chip.findings}),
+                     "edges": len(e)}
+            if mode in (9, 15):
+                entry["cycles"] = [round((b[0] - a[0]) / s.chip.cycle_ps) for a, b in zip(e, e[1:])]
+            if prog is not None:
+                entry["host"] = [(r["ok"], r["reads"]) for r in prog.results]
+            out.append(entry)
+    return out
+
+
+class Golden(unittest.TestCase):
+    def test_open_firmware_observables_match_the_committed_digest(self):
+        import hashlib
+        import json
+        digest = hashlib.sha256(json.dumps(golden_observables()).encode()).hexdigest()[:16]
+        self.assertEqual(digest, GOLDEN)
+
+
 class Determinism(unittest.TestCase):
     def test_same_digest_in_two_processes_with_different_hash_seeds(self):
         code = DIGEST_CODE.format(sim=str(SIM), tests=str(HERE))
@@ -252,8 +423,12 @@ class Determinism(unittest.TestCase):
         self.assertEqual(out[0], digest_run())
 
 
-ENGINE = ["chip.py", "periph.py", "host.py", "frontend.py", "core_scenarios.py", "matrix.py"]
-OWN_TESTS = ["tests/fwbuild.py", "tests/fw/testfw.c"]
+ENGINE = ["chip.py", "periph.py", "host.py", "frontend.py", "core_scenarios.py", "matrix.py", "recording.py",
+          "lockstep.py", "mutate.py", "sweep.py"]
+OWN_TESTS = ["tests/fwbuild.py", "tests/fw/testfw.c", "tests/engine_mutants.py", "tests/qemu_cross.py",
+             "tests/test_lockstep.py"]
+SIGNAL = ["stimulus.py", "scenarios.py", "replay.py", "simmetrics.py", "params-default.json",
+          "tests/test_stimulus.py", "tests/test_scenarios.py", "tests/test_replay.py", "tests/test_simmetrics.py"]
 FORBIDDEN = "|".join(["re" + "[/.]sim", "touchfw" + "[/.]re", "touch-firmware" + r"\.md", "in" + "situ",
                       "check" + "_signal", "signal" + "_models"])
 
@@ -263,17 +438,21 @@ class SourceRules(unittest.TestCase):
         for name in ENGINE + OWN_TESTS + ["tests/test_core.py"]:
             self.assertNotRegex((SIM / name).read_text(), FORBIDDEN, name)
 
+    def test_signal_files_do_not_import_vendor_derived_material(self):
+        for name in SIGNAL:
+            self.assertNotRegex((SIM / name).read_text(), FORBIDDEN, name)
+
     def test_engine_has_no_wall_clock_or_unseeded_randomness(self):
-        for name in ENGINE + ["system.py"]:
+        for name in ENGINE + ["system.py", "attest.py"]:
             text = (SIM / name).read_text()
             self.assertNotRegex(text, r"\btime\.time\(|os\.urandom|random\.random\(|import time\b", name)
 
     def test_no_comments_in_code(self):
-        for name in ENGINE + OWN_TESTS + ["system.py", "cstsim.py", "tests/test_core.py"]:
+        for name in ENGINE + OWN_TESTS + ["system.py", "cstsim.py", "attest.py", "tests/test_core.py"]:
             for line in (SIM / name).read_text().splitlines():
                 stripped = line.strip()
-                self.assertFalse(stripped.startswith("#") and not stripped.startswith(("#include", "#define")),
-                                 f"{name}: {line}")
+                self.assertFalse(stripped.startswith("#") and not stripped.startswith(
+                    ("#include", "#define", "#ifdef", "#ifndef", "#endif")), f"{name}: {line}")
                 self.assertFalse(stripped.startswith(("//", "/*")), f"{name}: {line}")
 
 

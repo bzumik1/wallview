@@ -2,6 +2,8 @@ from chip import MS, US
 
 ADDRESS = 0x5A
 FORBIDDEN_HIGH_BYTE = 0xA0
+CHECKCODE_HIGH = 0xCACA0000
+VERSION_INVALID = 0xA5A5A5A5
 
 
 class Program:
@@ -15,9 +17,10 @@ class Program:
 
 
 class HostRunner:
-    def __init__(self, chip, slave, gpio, latency_ps=150 * US, address=ADDRESS):
+    def __init__(self, chip, slave, gpio, latency_ps=150 * US, address=ADDRESS, bus_timeout_ps=1000 * MS):
         self.chip, self.slave, self.gpio = chip, slave, gpio
         self.latency_ps = latency_ps
+        self.bus_timeout_ps = bus_timeout_ps
         self.address = address
         self.programs = []
         self.lines = []
@@ -29,7 +32,7 @@ class HostRunner:
         prog = Program(self, name, None)
         prog.gen = gen_fn(self, prog, **kwargs)
         self.programs.append(prog)
-        self.chip.schedule(max(at_ps, self.chip.t), self._resume, prog, prog.token, None, owner="host")
+        self.chip.schedule(at_ps, self._resume, prog, prog.token, None, owner="host")
         return prog
 
     def level(self):
@@ -51,7 +54,7 @@ class HostRunner:
     def _wake(self, prog, t, value):
         prog.wait = None
         prog.token += 1
-        self.chip.schedule(max(t, self.chip.now()), self._resume, prog, prog.token, value, owner="host")
+        self.chip.schedule(t, self._resume, prog, prog.token, value, owner="host")
 
     def _resume(self, prog, token, value):
         if token != prog.token or prog.done:
@@ -65,7 +68,7 @@ class HostRunner:
 
     def _arm(self, prog, cond):
         kind = cond[0]
-        now = self.chip.t
+        now = self.chip.event_now()
         if kind == "sleep":
             self._wake(prog, now + cond[1], None)
         elif kind == "until":
@@ -89,13 +92,26 @@ class HostRunner:
             prog.wait = ("xfer",)
             prog.token += 1
             token = prog.token
-            self.slave.begin(self.address, messages, lambda tr: self._xfer_done(prog, token, tr))
+            box = {}
+            box["tr"] = self.slave.begin(self.address, messages, lambda tr: self._xfer_done(prog, token, tr, box))
+            if not box.get("done") and self.bus_timeout_ps:
+                box["timeout"] = self.chip.schedule(now + self.bus_timeout_ps, self._bus_timeout, prog, box,
+                                                    owner="host")
         elif kind == "reset":
             self.log("Z", now // 1000)
             self.chip.set_reset_line(True)
             self.chip.schedule(now + cond[1], self._release, prog, owner="host")
         else:
             raise ValueError(f"unknown host condition {cond!r}")
+
+    def _bus_timeout(self, prog, box):
+        if box.get("done"):
+            return
+        tr = box["tr"]
+        self.chip.finding("bus_timeout", f"{prog.name}: transfer {tr['messages'][0][0]} "
+                                         f"{bytes(tr['messages'][0][1] if tr['messages'][0][0] == 'w' else b'').hex()} "
+                                         f"not finished after {self.bus_timeout_ps / MS:.0f} ms")
+        self.slave.abort(tr, "timeout")
 
     def _timeout(self, prog, token):
         if token == prog.token and prog.wait and prog.wait[0] == "edge":
@@ -105,9 +121,11 @@ class HostRunner:
 
     def _release(self, prog):
         self.chip.set_reset_line(False)
-        self._wake(prog, self.chip.t, None)
+        self._wake(prog, self.chip.event_now(), None)
 
-    def _xfer_done(self, prog, token, tr):
+    def _xfer_done(self, prog, token, tr, box):
+        box["done"] = True
+        self.chip.cancel(box.get("timeout"))
         self.transactions.append({"program": prog.name, "messages": [(k, list(d) if k == "w" else d)
                                                                      for k, d in tr["messages"]],
                                   "ok": tr["ok"], "error": tr["error"], "reads": [list(r) for r in tr["reads"]],
@@ -115,7 +133,7 @@ class HostRunner:
         if not tr["ok"]:
             self.errors.append((prog.name, tr["error"]))
         if token == prog.token:
-            self._wake(prog, self.chip.now() + self.latency_ps // 5, tr)
+            self._wake(prog, self.chip.event_now() + self.latency_ps // 5, tr)
 
 
 def read_reg(reg, n):
@@ -138,20 +156,45 @@ def report_line(tr, runner):
     return buf
 
 
+def probe_failed(runner, why):
+    runner.log("I", "probe_failed", why)
+    runner.chip.finding("probe_failed", why)
+
+
 def mainline_driver(runner, prog, reset_ms=20, probe_wait_ms=60, irq_latency_ps=200 * US, patch_0004=True,
                     latch=True, write_retries=2):
     yield ("reset", reset_ms * MS)
     yield ("sleep", probe_wait_ms * MS)
-    yield from _write_retry(runner, [0xD1, 0x01], write_retries)
+    tr = yield from _write_retry(runner, [0xD1, 0x01], write_retries)
+    if not tr["ok"]:
+        probe_failed(runner, f"D1 01: {tr['error']}")
+        return
     yield ("sleep", 10_500 * US)
     tr = yield read_reg(0xD1FC, 4)
     runner.log("I", "chkcode", bytes(tr["reads"][0]).hex() if tr["ok"] else "error")
+    if not tr["ok"]:
+        probe_failed(runner, f"check code read: {tr['error']}")
+        return
+    chk = int.from_bytes(bytes(tr["reads"][0]), "little")
+    if chk & 0xFFFF0000 != CHECKCODE_HIGH:
+        probe_failed(runner, f"check code {chk:#010x}")
+        return
     yield ("sleep", 10_500 * US)
     tr = yield read_reg(0xD208, 4)
     runner.log("I", "version", bytes(tr["reads"][0]).hex() if tr["ok"] else "error")
-    yield from _write_retry(runner, [0xD1, 0x09], write_retries)
+    if not tr["ok"]:
+        probe_failed(runner, f"version read: {tr['error']}")
+        return
+    if int.from_bytes(bytes(tr["reads"][0]), "little") == VERSION_INVALID:
+        probe_failed(runner, "version 0xa5a5a5a5")
+        return
+    tr = yield from _write_retry(runner, [0xD1, 0x09], write_retries)
+    if not tr["ok"]:
+        probe_failed(runner, f"D1 09: {tr['error']}")
+        return
     yield ("sleep", 5_500 * US)
     runner.log("I", "irq_requested")
+    prog.consumed["fall"] = len(prog.edges["fall"])
     while True:
         res = yield ("edge", "fall", None, latch)
         if res != "edge":

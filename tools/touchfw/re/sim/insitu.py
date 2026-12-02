@@ -22,15 +22,19 @@ class Stats:
     def __init__(self, name, what):
         self.name, self.what = name, what
         self.calls = self.compared = self.mismatches = self.preempted = self.preempted_mismatch = self.skipped = 0
+        self.replayed = 0
         self.examples = []
+        self.excluded = []
 
-    def record(self, diffs, preempted, chip, detail=None):
+    def record(self, diffs, preempted, chip, detail=None, replayed=False):
         self.calls += 1
         if preempted:
             self.preempted += 1
             if diffs:
                 self.preempted_mismatch += 1
+            self.excluded.append({"t_ms": chip.t / 1e9, "changed_by_interrupt": preempted, "fields": diffs})
             return
+        self.replayed += replayed
         self.compared += 1
         if diffs:
             self.mismatches += 1
@@ -41,7 +45,7 @@ class Stats:
         return {"check": self.name, "function": self.what, "calls": self.calls, "compared": self.compared,
                 "mismatches": self.mismatches, "preempted": self.preempted,
                 "preempted_with_difference": self.preempted_mismatch, "skipped": self.skipped,
-                "examples": self.examples}
+                "replayed": self.replayed, "examples": self.examples, "excluded": self.excluded}
 
 
 def read_fields(chip, fields):
@@ -60,14 +64,64 @@ def relocated(fields, overrides):
     return out
 
 
+def plant_keep_weak(before, after, cfg):
+    for k in ("cand_count", "cands", "peaks"):
+        after[k] = copy.deepcopy(before[k])
+
+
+def plant_hold(before, after, cfg):
+    if after["hold"] == 20:
+        after["hold"] = 19
+
+
+def plant_comp_shift(before, after, cfg):
+    mode, row = after["args"]
+    if mode != 2:
+        return
+    key = after["key_select"] == 1
+    count = cfg[0x07] if key else cfg[0x04]
+    table = 0x188 if key else 0x150
+    page = bytearray(after["page"])
+    for c in range(count):
+        v = ((after["comp"][row * cfg[0x04] + c] << 3) | 0xF00) & 0xFFFF
+        struct.pack_into("<H", page, cfg.u32(table + 4 * c) - 0x40001000, v)
+    after["page"] = list(page)
+
+
+def plant_last_rx_pin(before, after, cfg):
+    (mode,) = after["args"]
+    if mode not in sm.RX_PINS_BYTES:
+        return
+    ptr, mask = sm._pins(cfg, False, after["key_select"] == 1, True)[-1]
+    page = bytearray(after["page"])
+    for k in (-1, 0, 1, 2):
+        a = ptr + k - 0x40001000
+        page[a] = (page[a] & ~mask & 0xFF) | (before["page"][a] & mask)
+    after["page"] = list(page)
+
+
+def plant_smooth(before, after, cfg):
+    st = copy.deepcopy(before)
+    if st["k"] == 9:
+        st["k"] = 8
+    sm.smooth_one(st, cfg, True)
+    after["slot"] = st["slot"]
+
+
+PLANTS = {"drop_weak_cands": plant_keep_weak, "proximity": plant_hold, "rx_comp_load": plant_comp_shift,
+          "rx_pins_mode": plant_last_rx_pin, "smooth": plant_smooth}
+
+
 class FieldWatch:
     def __init__(self, name, check_cls, flash, rom, fault, ignore=(), entry=None, args=None, fields=None):
-        self.check = check_cls(flash, rom, random.Random(0), fault)
+        self.plant = PLANTS.get(name) if fault else None
+        self.check = check_cls(flash, rom, random.Random(0), fault and self.plant is None)
         self.cfg = sm.Cfg(flash)
         self.fault = fault
         self.entry = entry if entry is not None else check_cls.entry
         self.fields = fields if fields is not None else check_cls.fields
         self.ignore = set(ignore)
+        self.name = name
         self.args = args
         self.active = []
         self.stats = Stats(name, f"{self.entry:#06x}")
@@ -97,15 +151,19 @@ class FieldWatch:
         for token in self.active:
             if token["isr"]:
                 before = token["isr"].pop()
-                if read_fields(chip, token["fields"]) != before:
-                    token["preempted"] = True
+                now = read_fields(chip, token["fields"])
+                changed = [k for k in now if now[k] != before[k]]
+                if changed:
+                    token["preempted"] = sorted(set(token["preempted"] or []) | set(changed))
 
     def on_return(self, chip, token):
         if token in self.active:
             self.active.remove(token)
         st, fields = token["st"], token["fields"]
         model_st = copy.deepcopy(st)
-        self.check.model(model_st, self.cfg, self.fault)
+        self.check.model(model_st, self.cfg, self.fault and self.plant is None)
+        if self.plant is not None:
+            self.plant(st, model_st, self.cfg)
         got = read_fields(chip, fields)
         diffs = [f.name for f in fields if f.name not in self.ignore
                  and not self.check.same(f.name, got[f.name], model_st[f.name], model_st)]
@@ -153,8 +211,9 @@ class NoiseListenWatch(FieldWatch):
             if token["isr"]:
                 before = token["isr"].pop()
                 now = read_fields(chip, token["fields"])
-                if any(now[k] != before[k] for k in now if k not in ("page", "flags2")):
-                    token["preempted"] = True
+                changed = [k for k in now if k not in ("page", "flags2") and now[k] != before[k]]
+                if changed:
+                    token["preempted"] = sorted(set(token["preempted"] or []) | set(changed))
 
     def on_return(self, chip, token):
         st = token["st"]
@@ -163,11 +222,36 @@ class NoiseListenWatch(FieldWatch):
         super().on_return(chip, token)
 
 
+DETECT_RANGES = ((0x20000668, 208), (0x200007D0, 104), (0x20000A1A, 1), (0x20000AD0, 4), (0x20000ABC, 4),
+                 (0x20000A1D, 1), (0x20000A5D, 1), (0x20000A2C, 2), (0x20000A1F, 1), (0x2000090E, 12),
+                 (0x2000091A, 36))
+
+
+def snapshot_ranges(chip, ranges):
+    out = {f"{a:#010x}": chip.read_ram(a, n) for a, n in ranges}
+    out["flags.2"] = chip.read_ram(0x20000AB0, 1)[0] & 4
+    return out
+
+
 class DetectWatch:
     def __init__(self, flash, rom, fault):
         self.cfg = dm.Cfg(flash)
         self.fault = fault
         self.stats = Stats("detect_core", "0xae7c")
+        self.active = []
+
+    def isr_enter(self, chip):
+        for token in self.active:
+            token["isr"].append(snapshot_ranges(chip, DETECT_RANGES))
+
+    def isr_leave(self, chip):
+        for token in self.active:
+            if token["isr"]:
+                before = token["isr"].pop()
+                now = snapshot_ranges(chip, DETECT_RANGES)
+                changed = [k for k in now if now[k] != before[k]]
+                if changed:
+                    token["preempted"] = sorted(set(token["preempted"] or []) | set(changed))
 
     def on_entry(self, chip):
         if chip.reg("r0") != 0:
@@ -190,10 +274,14 @@ class DetectWatch:
             for i in st.cands:
                 x, y, amp = st.cands[i]
                 st.cands[i] = (x + 1, y, amp)
-        return (st, cm, rows, cols, chip.exc_entries)
+        token = {"model": (st, cm, rows, cols), "isr": [], "preempted": None}
+        self.active.append(token)
+        return token
 
     def on_return(self, chip, token):
-        st, cm, rows, cols, exc0 = token
+        if token in self.active:
+            self.active.remove(token)
+        st, cm, rows, cols = token["model"]
         flags = chip.read_ram(0x20000AB0, 1)[0] & 4
         count = chip.read_ram(0x20000A1F, 1)[0]
         quiet = chip.read_ram(0x20000A1D, 1)[0]
@@ -212,7 +300,7 @@ class DetectWatch:
                 diffs.append(f"cand{i}")
             if tuple(chip.read_ram(0x2000090E + 2 * i, 2)) != tuple(st.peaks[i]):
                 diffs.append(f"peak{i}")
-        self.stats.record(diffs, chip.exc_entries != exc0, chip)
+        self.stats.record(diffs, token["preempted"], chip)
 
 
 class I2cWatch:
@@ -222,6 +310,22 @@ class I2cWatch:
         self.fault = fault
         self.lay = ci.Layout(0x20000010, 0x2000000C, 0x2000006C)
         self.stats = Stats("i2c_slave", "irq4 0x014a, 0x0d58 per event")
+        self.active = []
+
+    def isr_enter(self, chip):
+        for token in self.active:
+            token["isr"].append((chip.read_ram(RAM_BASE, RAM_SIZE), len(chip.io_trace or [])))
+
+    def isr_leave(self, chip):
+        for token in self.active:
+            if token["isr"]:
+                ram0, io0 = token["isr"].pop()
+                ram1 = chip.read_ram(RAM_BASE, RAM_SIZE)
+                lo, hi = STACK_LOW - RAM_BASE, token["sp"] - RAM_BASE
+                for i, (x, y) in enumerate(zip(ram0, ram1)):
+                    if x != y and not lo <= i < hi:
+                        token["delta"][i] = y
+                token["io_skip"].append((io0, len(chip.io_trace or [])))
 
     def on_entry(self, chip):
         ev = self.system.i2c.event
@@ -236,20 +340,41 @@ class I2cWatch:
         path = []
         result = ci.irq4_i2c(mem, self.lay, True, "seed" if self.fault else None, path)
         chip.io_trace = []
-        return (mem, result, chip.reg("sp"), chip.exc_entries, path)
+        token = {"mem": mem, "result": result, "sp": chip.reg("sp"), "path": path, "isr": [], "delta": {},
+                 "io_skip": []}
+        self.active.append(token)
+        return token
 
     def on_return(self, chip, token):
-        mem, result, sp, exc0, path = token
+        if token in self.active:
+            self.active.remove(token)
+        mem, result, sp, path = token["mem"], token["result"], token["sp"], token["path"]
         trace, chip.io_trace = chip.io_trace or [], None
         if result == "reset":
             self.stats.skipped += 1
             return
+        expected = bytearray(mem.ram)
+        conflict = []
+        if token["delta"]:
+            touched = set()
+            for e in mem.log:
+                if RAM_BASE <= e[1] < RAM_BASE + RAM_SIZE:
+                    touched.update(range(e[1] - RAM_BASE, e[1] - RAM_BASE + e[2]))
+            for i, v in token["delta"].items():
+                if i in touched:
+                    conflict.append(hex(RAM_BASE + i))
+                else:
+                    expected[i] = v
+            skip = set()
+            for a, b in token["io_skip"]:
+                skip.update(range(a, b))
+            trace = [w for k, w in enumerate(trace) if k not in skip]
         got_ram = chip.read_ram(RAM_BASE, RAM_SIZE)
         lo = STACK_LOW - RAM_BASE
         hi = sp - RAM_BASE
         diffs = []
         ram_a = got_ram[:lo] + got_ram[hi:]
-        ram_b = bytes(mem.ram[:lo]) + bytes(mem.ram[hi:])
+        ram_b = bytes(expected[:lo]) + bytes(expected[hi:])
         if ram_a != ram_b:
             at = [hex(RAM_BASE + (i if i < lo else i - lo + hi)) for i, (x, y) in enumerate(zip(ram_a, ram_b))
                   if x != y][:6]
@@ -257,7 +382,7 @@ class I2cWatch:
         want = [(e[1], e[2], e[3]) for e in mem.log if e[0] == "W" and e[1] >= 0x40000000]
         if trace != want:
             diffs.append(f"io writes {trace[:6]} != {want[:6]}")
-        self.stats.record(diffs, chip.exc_entries != exc0, chip, detail="/".join(path))
+        self.stats.record(diffs, conflict or None, chip, detail="/".join(path), replayed=bool(token["delta"]))
 
 
 FIELD_CHECKS = [
@@ -287,8 +412,10 @@ def attach(system, fault=False, only=None):
     watches = []
 
     def on_event(kind, t, data):
-        if kind == "exception" and not data.get("tail_chain"):
+        if kind == "exception":
             for w in watches:
+                if data.get("tail_chain") and hasattr(w, "isr_leave"):
+                    w.isr_leave(chip)
                 if hasattr(w, "isr_enter"):
                     w.isr_enter(chip)
         elif kind == "exception_return":

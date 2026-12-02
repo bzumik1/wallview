@@ -240,11 +240,13 @@ class HostMetrics(unittest.TestCase):
     def test_step_rule(self):
         tq = sm.QUIET_FRAME_NS
         self.assertEqual(sm.step_rule(1, 12 * MS), 1)
-        self.assertEqual(sm.step_rule(3, int(2 * tq + 10 * MS)), 3)
-        self.assertEqual(sm.step_rule(4, int(2 * tq + 10 * MS)), 3)
-        self.assertEqual(sm.step_rule(4, int(3 * tq + 10 * MS)), 4)
-        self.assertEqual(sm.step_rule(6, int(2 * tq + 9 * MS)), None)
-        self.assertEqual(sm.step_rule(2, 4 * tq + 20 * MS), None)
+        self.assertEqual(sm.step_rule(3, 25 * MS), 3)
+        self.assertEqual(sm.step_rule(3, int(2 * tq - 8 * MS)), 3)
+        self.assertEqual(sm.step_rule(3, int(2 * tq - 8 * MS) - 1), 2)
+        self.assertEqual(sm.step_rule(4, int(3 * tq + 30 * MS)), 4)
+        self.assertEqual(sm.step_rule(4, int(3 * tq + 30 * MS) + 1), 5)
+        self.assertIsNone(sm.step_rule(5, 15 * MS))
+        self.assertEqual(sm.step_rule(2, 45 * MS), 3)
 
     def test_report_points(self):
         pts = sm.report_points(full_report([(1, 3, 100, 200, 30), (2, 3, 300, 400, 20)]))
@@ -369,10 +371,67 @@ class Definitions(unittest.TestCase):
 
     def test_step_rule_neighbours(self):
         tq = sm.QUIET_FRAME_NS
-        self.assertEqual(sm.step_rule(2, 40 * MS), 3)
-        self.assertEqual(sm.step_rule(2, int(2 * tq + 8 * MS)), 2)
-        self.assertEqual(sm.step_rule(5, int(3 * tq + 8 * MS)), 4)
-        self.assertIsNone(sm.step_rule(5, int(1 * tq + 8 * MS)))
+        self.assertEqual(sm.step_rule(2, 44 * MS), 3)
+        self.assertEqual(sm.step_rule(6, 30 * MS), 5)
+        self.assertIsNone(sm.step_rule(9, int(3 * tq)))
+
+
+def f3_capture(frames):
+    tq = sm.QUIET_FRAME_NS
+    lines = []
+    for f, kind in frames:
+        t = int(f * tq)
+        lines.append(f"F {t}")
+        pts, st = {"P": (1, 3), "E": (1, 0), "C": (0, 0)}[kind]
+        lines.append(f"D {t + 200_000} {t + 3_800_000} {pts} {st} 200 200 171")
+        lines.append(f"C {t + 4_200_000} {f + 1} 1")
+    return lines
+
+
+class HoldEvents(unittest.TestCase):
+    def events(self, frames):
+        p = write(f3_capture(frames))
+        try:
+            reads, falls, counts = sm.load_host(p)
+        finally:
+            os.unlink(p)
+        steps, share = sm.frame_steps(reads, counts, falls)
+        self.assertEqual(share, 1.0)
+        return reads, steps, sm.hold_events(reads, steps)
+
+    def test_s7_hidden_and_visible(self):
+        seq = [(f, "P") for f in range(10, 20)] + [(f, "P") for f in range(24, 40)]
+        seq += [(f, "P") for f in range(44, 60)]
+        seq += [(64, "P"), (65, "E"), (67, "P")] + [(f, "P") for f in range(68, 80)]
+        reads, steps, ev = self.events(seq)
+        self.assertEqual(len(ev["hidden_type"]), 2)
+        self.assertEqual(len(ev["visible_dropouts"]), 1)
+        self.assertEqual(ev["event0_patterns"], [(1, 5)])
+        self.assertEqual(sorted(s for _, s in ev["steps_above_3"]), [5, 5, 5])
+
+    def test_s_pattern(self):
+        seq = [(f, "P") for f in range(10, 20)] + [(22, "P"), (23, "E"), (25, "P")] + [(f, "P") for f in range(26, 30)]
+        reads, steps, ev = self.events(seq)
+        self.assertEqual(ev["hidden_type"], [])
+        self.assertEqual(ev["steps_above_3"], [])
+        self.assertEqual(ev["event0_patterns"], [(1, 3)])
+        self.assertEqual(len(ev["visible_dropouts"]), 1)
+
+    def test_lift_is_not_a_dropout(self):
+        seq = [(f, "P") for f in range(10, 20)] + [(24, "P"), (25, "E"), (27, "C"), (200, "P"), (201, "P")]
+        reads, steps, ev = self.events(seq)
+        self.assertEqual(ev["visible_dropouts"], [])
+
+    def test_counter_needed_after_each_read(self):
+        lines = [l for l in f3_capture([(f, "P") for f in range(10, 20)]) if not l.startswith("C ")]
+        p = write(lines)
+        try:
+            reads, falls, counts = sm.load_host(p)
+        finally:
+            os.unlink(p)
+        steps, share = sm.frame_steps(reads, counts, falls)
+        self.assertEqual(share, 0.0)
+        self.assertEqual(set(steps), {None})
 
 
 class HostEdges(unittest.TestCase):

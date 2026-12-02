@@ -384,9 +384,11 @@ class ParserMore(unittest.TestCase):
             if k < 16:
                 h[10] = 90
             dumps.append((1, mode1_payload(h)))
-        ref = rp.Reference.from_run(self.parse(recording(dumps))[0])
-        self.assertIsNotNone(ref)
-        self.assertAlmostEqual(ref.values[1][2], (15 * 90 + 4 * 190) / 19, delta=0.01)
+        with self.assertRaises(rp.ReferenceRefused):
+            rp.Reference.from_run(self.parse(recording(dumps))[0])
+        dumps = [(1, mode1_payload([190 if (k % 20 > 16 or i != 10) else 90 for i in range(104)])) for k in range(20)]
+        with self.assertRaises(rp.ReferenceRefused):
+            rp.Reference.from_run(self.parse(recording(dumps))[0])
 
     def test_plausibility_bounds(self):
         self.assertTrue(rp.plausible([[250] * 8] * 13))

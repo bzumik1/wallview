@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE,
-                     UC_MODE_MCLASS, UC_MODE_THUMB, Uc, UcError)
+                     UC_HOOK_MEM_WRITE_PROT, UC_MODE_MCLASS, UC_MODE_THUMB, UC_PROT_EXEC, UC_PROT_READ, Uc, UcError)
 from unicorn import arm_const as A
 
 
@@ -41,6 +41,7 @@ AIRCR = 0xE000ED0C
 SCR = 0xE000ED10
 
 LOADS_STORES = frozenset(["ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "str", "strb", "strh"])
+SINGLE_STORES = frozenset(["str", "strb", "strh"])
 MULTI = frozenset(["push", "pop", "ldm", "stm", "ldmia", "stmia", "ldmfd", "stmea"])
 CONDITIONAL = frozenset(["beq", "bne", "bhs", "bcs", "blo", "bcc", "bmi", "bpl", "bvs", "bvc", "bhi", "bls", "bge",
                          "blt", "bgt", "ble"])
@@ -122,6 +123,15 @@ class Chip:
         self.rom = bytes(rom)
         self.cycle_ps = round(PS / self.config.f_cpu_hz)
         self.t = 0
+        self.event_t = 0
+        self.lines = {}
+        self.bad_hooks = set()
+        self.boundary_listeners = []
+        self.mmio_listeners = []
+        self.insn_listeners = []
+        self.stop_at_boundaries = False
+        self.boundary_pending = False
+        self.boundary_hit = False
         self.events = []
         self.seq = 0
         self.cancelled = set()
@@ -164,11 +174,12 @@ class Chip:
         image[ROM_BASE:ROM_BASE + ROM_SIZE] = self.rom
         self.image = bytes(image)
         mu.mem_write(0, self.image)
+        mu.mem_protect(0, CODE_SIZE, UC_PROT_READ | UC_PROT_EXEC)
         mu.hook_add(UC_HOOK_MEM_READ, self._on_io_read, begin=MMIO_BASE, end=MMIO_BASE + MMIO_SIZE - 1)
         mu.hook_add(UC_HOOK_MEM_WRITE, self._on_io_write, begin=MMIO_BASE, end=MMIO_BASE + MMIO_SIZE - 1)
         mu.hook_add(UC_HOOK_MEM_READ, self._on_scs_read, begin=SCS_BASE, end=SCS_BASE + SCS_SIZE - 1)
         mu.hook_add(UC_HOOK_MEM_WRITE, self._on_scs_write, begin=SCS_BASE, end=SCS_BASE + SCS_SIZE - 1)
-        mu.hook_add(UC_HOOK_MEM_WRITE, self._on_code_write, begin=0, end=CODE_SIZE - 1)
+        mu.hook_add(UC_HOOK_MEM_WRITE_PROT, self._on_code_write, begin=0, end=CODE_SIZE - 1)
         mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._on_ram_guard, begin=RAM_USED_END,
                     end=RAM_BASE + RAM_SIZE - 1)
         mu.hook_add(UC_HOOK_INTR, self._on_intr)
@@ -196,7 +207,6 @@ class Chip:
         self.cur_t0 = 0
         self.cur_block = None
         self.cur_block_last = None
-        self.code_dirty = []
 
     def attach(self, peripheral):
         self.peripherals.append(peripheral)
@@ -230,9 +240,13 @@ class Chip:
             return self.cur_t0 + round(block.offsets[pc] * self.cycle_ps)
         return self.cur_t0
 
+    def event_now(self):
+        return self.now() if self.in_emulation else self.event_t
+
     def schedule(self, t_ps, fn, *args, owner="chip"):
         self.seq += 1
-        heapq.heappush(self.events, (int(t_ps), self.seq, owner, fn, args))
+        t_ps = max(int(t_ps), self.event_now())
+        heapq.heappush(self.events, (t_ps, self.seq, owner, fn, args))
         if self.in_emulation and t_ps < self.horizon:
             self.horizon = int(t_ps)
         return self.seq
@@ -252,7 +266,23 @@ class Chip:
             if nxt is None or nxt > self.t:
                 return
             t, seq, owner, fn, args = heapq.heappop(self.events)
+            self.event_t = t
             fn(*args)
+
+    def frame_boundary(self):
+        for fn in self.boundary_listeners:
+            fn()
+        if self.stop_at_boundaries:
+            self.boundary_pending = True
+
+    def irq_line(self, n, level_fn):
+        self.lines[n] = level_fn
+
+    def sample_lines(self):
+        active = {exc - IRQ_BASE for exc, p in self.active}
+        for n, level_fn in self.lines.items():
+            if n not in active and not self.pending >> n & 1 and level_fn():
+                self.pending |= 1 << n
 
     def pend_irq(self, n):
         self.pending |= 1 << n
@@ -266,7 +296,10 @@ class Chip:
         pc = self.mu.reg_read(A.UC_ARM_REG_PC)
         if pc not in self.cur_block.offsets:
             return
-        self.stop_req = ("resume_at", pc + self._decode_insn(pc).size)
+        ins = self._decode_insn(pc)
+        if ins.mnemonic not in SINGLE_STORES:
+            return
+        self.stop_req = ("resume_at", pc + ins.size)
         self.mu.emu_stop()
 
     def clear_irq(self, n):
@@ -282,8 +315,7 @@ class Chip:
     def set_reset_line(self, asserted):
         if asserted and not self.reset_held:
             self.reset_held = True
-            self.app_running = False
-            self.sleeping = False
+            self._reset_state()
             self.notify("reset_asserted")
         elif not asserted and self.reset_held:
             self.reset_held = False
@@ -296,10 +328,7 @@ class Chip:
         elif policy == "random":
             self.mu.mem_write(RAM_BASE, bytes(self.ram_rng.getrandbits(8) for _ in range(RAM_SIZE)))
 
-    def _reset(self, cause):
-        self.reset_count += 1
-        self.resets.append((self.t, cause))
-        self._apply_ram_policy()
+    def _reset_state(self):
         self._clear_core()
         self.events = [e for e in self.events if e[2] != "chip"]
         heapq.heapify(self.events)
@@ -308,6 +337,12 @@ class Chip:
         for p in self.peripherals:
             p.reset()
         self.app_running = False
+
+    def _reset(self, cause):
+        self.reset_count += 1
+        self.resets.append((self.t, cause))
+        self._apply_ram_policy()
+        self._reset_state()
         self.halted_until = self.t + self.config.boot_delay_ps
         self.notify("reset", cause=cause)
 
@@ -327,7 +362,7 @@ class Chip:
 
     def run(self, until_ps):
         until_ps = int(until_ps)
-        while self.t < until_ps and not self.stopped:
+        while self.t < until_ps and not self.stopped and not self.boundary_hit:
             self._fire_due()
             if self.stopped:
                 break
@@ -372,10 +407,6 @@ class Chip:
             error = err
         self.in_emulation = False
         self.cur_block = None
-        if self.code_dirty:
-            for lo, hi in self.code_dirty:
-                mu.mem_write(lo, self.image[lo:hi])
-            self.code_dirty = []
         req = self.stop_req
         self.stop_req = None
         if error is not None and req is None:
@@ -383,7 +414,7 @@ class Chip:
             return
         if req is None:
             pc = mu.reg_read(A.UC_ARM_REG_PC)
-            if self._is_wfi_stop(pc):
+            if not self.boundary_hit and self._is_wfi_stop(pc):
                 self._enter_sleep()
             return
         kind = req[0]
@@ -474,10 +505,20 @@ class Chip:
                                                                    and self._takeable() is not None):
             uc.emu_stop()
             return
+        if self.boundary_pending:
+            self.boundary_pending = False
+            self.boundary_hit = True
+            uc.emu_stop()
+            return
         block = self._decode_block(address, size)
-        if block.bad is not None:
-            self.stop_req = ("fault", address, f"instruction outside ARMv6-M: {block.bad.mnemonic} at "
-                                               f"{block.bad.address:#06x}")
+        if block.bad is not None and block.bad.address not in self.bad_hooks:
+            bad = block.bad
+            if bad.address == address:
+                self.stop_req = ("fault", address, f"instruction outside ARMv6-M: {bad.mnemonic} at {address:#06x}")
+            else:
+                self.bad_hooks.add(bad.address)
+                uc.hook_add(UC_HOOK_CODE, self._on_bad, begin=bad.address, end=bad.address)
+                uc.ctl_remove_cache(address, address + size)
             uc.emu_stop()
             return
         if self.prev_cond is not None and address == self.prev_cond:
@@ -491,8 +532,23 @@ class Chip:
         if address in self.watch_entry or address in self.watch_return:
             self._watch(address)
 
+    def _on_bad(self, uc, address, size, user):
+        if self.stop_req is not None:
+            return
+        block = self.cur_block
+        if block is not None and address in block.offsets:
+            self.t = self.cur_t0 + round(block.offsets[address] * self.cycle_ps)
+        ins = self._decode_insn(address)
+        self.stop_req = ("fault", address, f"instruction outside ARMv6-M: {ins.mnemonic} at {address:#06x}")
+        uc.emu_stop()
+
     def _on_insn(self, uc, address, size, user):
         if self.stop_req is not None or self.t >= self.horizon or self._takeable() is not None:
+            uc.emu_stop()
+            return
+        if self.boundary_pending:
+            self.boundary_pending = False
+            self.boundary_hit = True
             uc.emu_stop()
             return
         ins = self._decode_insn(address)
@@ -512,6 +568,8 @@ class Chip:
         self.coverage.add(address)
         if address in self.watch_entry or address in self.watch_return:
             self._watch(address)
+        for fn in self.insn_listeners:
+            fn(address)
 
     def add_call_watch(self, entry, watcher):
         self.watch_entry.setdefault(entry, []).append(watcher)
@@ -560,7 +618,9 @@ class Chip:
     def _on_code_write(self, uc, access, address, size, value, user):
         pc = uc.reg_read(A.UC_ARM_REG_PC)
         self.finding("code_write", f"store of {value:#x} ({size} bytes) to {address:#06x} at pc {pc:#06x}")
-        self.code_dirty.append((address, address + size))
+        if self.stop_req is None:
+            self.stop_req = ("fault", pc, f"store to code memory at {address:#06x}")
+        return False
 
     def _on_ram_guard(self, uc, access, address, size, value, user):
         if address not in self.guard_seen:
@@ -598,6 +658,8 @@ class Chip:
         self._log_io("W", address, size, value)
         if self.io_trace is not None:
             self.io_trace.append((address, size, value))
+        for fn in self.mmio_listeners:
+            fn(address, size, value)
         p = self._find_region(address)
         if p is not None:
             p.write(address, size, value)
@@ -637,12 +699,14 @@ class Chip:
             self.io_trace.append((address, size, value))
         if address == ISER:
             self.enabled |= value
+            self.sample_lines()
         elif address == ICER:
             self.enabled &= ~value
         elif address == ISPR:
             self.pending |= value
         elif address == ICPR:
             self.pending &= ~value
+            self.sample_lines()
         elif IPR <= address < IPR + 32:
             for i in range(size):
                 if address - IPR + i < 32:
@@ -768,6 +832,7 @@ class Chip:
             if d == depth:
                 watcher.on_return(self, token)
         returning = self.active.pop()
+        self.sample_lines()
         level = THREAD_PRIORITY
         for exc, p in self.active:
             level = min(level, p)
