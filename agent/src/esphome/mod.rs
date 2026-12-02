@@ -298,11 +298,12 @@ fn handle_client(
     let mut session = incidents.session(peer, Instant::now());
     let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session);
     sender.close();
-    let timed_out = match &result {
-        Ok(Ending::TimedOut) => true,
-        Err(error) => matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
-        Ok(Ending::Closed) => false,
-    };
+    let timed_out = sender.write_timed_out()
+        || match &result {
+            Ok(Ending::TimedOut) => true,
+            Err(error) => matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+            Ok(Ending::Closed) => false,
+        };
     incidents.end(session, timed_out, Instant::now());
     result.map(|_| ())
 }

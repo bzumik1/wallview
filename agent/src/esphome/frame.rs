@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use snow::TransportState;
@@ -85,6 +86,7 @@ pub struct Connection {
     writer: Arc<Mutex<TcpStream>>,
     transport: Transport,
     keyed: bool,
+    write_timed_out: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -92,6 +94,7 @@ pub struct Sender {
     writer: Arc<Mutex<TcpStream>>,
     transport: Transport,
     keyed: bool,
+    write_timed_out: Arc<AtomicBool>,
 }
 
 impl Connection {
@@ -104,6 +107,7 @@ impl Connection {
                 reader: stream,
                 transport: None,
                 keyed: false,
+                write_timed_out: Arc::default(),
             });
         }
         let psk = key.unwrap_or([0u8; 32]);
@@ -145,6 +149,7 @@ impl Connection {
             reader: stream,
             transport: Some(Arc::new(Mutex::new(transport))),
             keyed: key.is_some(),
+            write_timed_out: Arc::default(),
         })
     }
 
@@ -153,6 +158,7 @@ impl Connection {
             writer: self.writer.clone(),
             transport: self.transport.clone(),
             keyed: self.keyed,
+            write_timed_out: self.write_timed_out.clone(),
         }
     }
 
@@ -187,7 +193,19 @@ impl Sender {
         }
     }
 
+    pub fn write_timed_out(&self) -> bool {
+        self.write_timed_out.load(Ordering::SeqCst)
+    }
+
     pub fn send(&self, message_type: u16, data: &[u8]) -> io::Result<()> {
+        let result = self.write(message_type, data);
+        if result.as_ref().is_err_and(|error| matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)) {
+            self.write_timed_out.store(true, Ordering::SeqCst);
+        }
+        result
+    }
+
+    fn write(&self, message_type: u16, data: &[u8]) -> io::Result<()> {
         let Some(transport) = &self.transport else {
             let mut frame = vec![PLAINTEXT_PREAMBLE];
             write_varint(&mut frame, data.len());
@@ -213,6 +231,23 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_that_times_out_is_remembered_for_every_sender() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(&[PLAINTEXT_PREAMBLE]).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_write_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
+        let connection = Connection::accept(server, None, "panel", "mac").unwrap();
+        let (sender, other) = (connection.sender(), connection.sender());
+        assert!(!other.write_timed_out());
+        let frame = vec![0u8; 60_000];
+        let error = (0..2_000).find_map(|_| sender.send(1, &frame).err()).unwrap();
+        assert!(matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+        assert!(other.write_timed_out());
+        drop(client);
+    }
 
     #[test]
     fn varint_round_trip() {

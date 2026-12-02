@@ -277,7 +277,7 @@ async def diagnostics_phase(home):
     started = time.monotonic()
     first = await home.diagnostics()
     elapsed = time.monotonic() - started
-    check(f"diagnostics answer within 9 s ({elapsed:.1f} s)", first is not None and first.success and elapsed <= 10)
+    check(f"diagnostics answer within 9 s ({elapsed:.1f} s)", first is not None and first.success and elapsed <= 9)
     if not (first and first.success):
         return
     data = first.response_data
@@ -319,7 +319,7 @@ async def refused(psk, label):
     response = await home.diagnostics()
     check(f"diagnostics are refused {label}", response is not None and not response.success and response.error_message)
     check(f"replay_incidents still answers success {label}", await home.replay())
-    await asyncio.sleep(3)
+    await asyncio.sleep(7)
     check(f"the replay re-sends nothing {label}", not home.bus("true"))
     check(f"no time from Home Assistant {label}", not os.path.exists(TIME_HA))
     await api.disconnect()
