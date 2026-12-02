@@ -34,6 +34,7 @@ trim_options=(
 	--dpkgopt='path-exclude=/usr/lib/chromium/locales/*'
 	--dpkgopt='path-include=/usr/lib/chromium/locales/en-US*.pak'
 	--dpkgopt='path-include=/usr/lib/chromium/locales/cs*.pak'
+	--dpkgopt='path-exclude=/usr/share/fonts/opentype/inter/InterDisplay-*'
 )
 cache_options=()
 mkdir -p "$OUT"
