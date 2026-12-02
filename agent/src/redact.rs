@@ -339,6 +339,7 @@ fn cut_counts(needle: &Needle, part: &[u8], at_boundary: bool, tail: bool) -> bo
         ADDRESS => part.iter().any(|byte| matches!(byte, b'.' | b':')) && (at_boundary || length >= LONG_CUT),
         DEVICE if tail => at_boundary && length >= DEVICE_TAIL,
         DEVICE => length >= DEVICE_CUT,
+        HOST if tail && !needle.bounded && needle.case == Case::Exact => length >= LONG_CUT,
         _ if tail => at_boundary && length >= LONG_CUT,
         _ if needle.text.len() >= LONG_HEX && hex_digits(&needle.text) => length >= LONG_CUT,
         _ => (at_boundary && length >= SHORT_CUT) || length >= LONG_CUT,
@@ -555,7 +556,7 @@ fn patterns() -> &'static Patterns {
             jwt: compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"),
             named_secret: compile(concat!(
                 r#"((?:[A-Za-z0-9]+[_-])*"#,
-                r#"(?:[A-Za-z0-9]*(?i-u:token|password|passwd|passphrase|secret|psk|pin)"#,
+                r#"(?:[A-Za-z0-9]*(?i-u:token|password|passwd|passphrase|secret|psk)|(?i-u:pin)"#,
                 r#"|[A-Za-z0-9]*[a-z0-9]Key|(?i-u:api|private|secret|access|auth|client|session|master|encryption|noise|wpa)?(?i-u:key)"#,
                 r#"|(?i-u:pairing)|[A-Za-z]*(?i-u:code))[0-9]*)"#,
                 r#"((?:\\?["'])?[ \t]*[:=][ \t]*)"#,
@@ -1590,6 +1591,7 @@ mod tests {
             redactor.redact("\"code\":\"1234\" access_code=12345678 passcode: 123456 otp_code=123456 pin_code=0000 pin=1234 pin: 1234 gpio_pin=17"),
             "\"code\":\"<secret>\" access_code=<secret> passcode: <secret> otp_code=<secret> pin_code=<secret> pin=<secret> pin: <secret> gpio_pin=17"
         );
+        assert_eq!(redactor.redact("spin: 1200 user_pin=4321"), "spin: 1200 user_pin=<secret>");
         assert_eq!(redactor.redact("\"password\": \"abc\\"), "\"password\": \"<secret>");
         assert_eq!(redactor.redact("self._password=x __Secure-token=y password2=z wep_key0=w --password hunter2 -key abc --verbose"), "self._password=<secret> __Secure-token=<secret> password2=<secret> wep_key0=<secret> --password <secret> -key <secret> --verbose");
         assert_eq!(redactor.redact("cut \"refresh_token\": \"abab12\nnext password='hun\nend"), "cut \"refresh_token\": \"<secret>\nnext password='<secret>\nend");
@@ -1638,6 +1640,22 @@ mod tests {
         }
         assert_eq!(many.macs.len(), MAX_PER_KIND);
         assert_eq!(many.macs.last(), Some(&[0x02, 0, 0, 0, 0, 99]));
+    }
+
+    #[test]
+    fn a_host_in_wrapped_base64_is_replaced_on_both_lines() {
+        let blob = base64::engine::general_purpose::STANDARD.encode(format!("{{\"hassUrl\":\"https://{HOST}:8123\"}}"));
+        let forms = base64_forms(HOST.as_bytes());
+        let redactor = redactor();
+        for column in 1..blob.len() {
+            let output = redactor.redact(&format!("{}\n{}", &blob[..column], &blob[column..]));
+            for form in &forms {
+                for start in 0..=form.len() - LONG_CUT {
+                    let window = &form[start..start + LONG_CUT];
+                    assert!(output.split('\n').all(|line| !line.contains(window)), "column {column}: {window} in {output:?}");
+                }
+            }
+        }
     }
 
     #[test]
