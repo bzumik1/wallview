@@ -6,8 +6,8 @@ import type { CardConfig } from "../strategy";
 export const CONFIRM_TIMEOUT_MS = 5000;
 export const FAILED_SHOWN_MS = 4000;
 
-export interface Pending {
-  entities: string[];
+export interface Pending<S = string> {
+  shown?: S;
   expected: (hass: HomeAssistant) => boolean;
   timer: number;
 }
@@ -16,18 +16,22 @@ export const fire = (node: HTMLElement, type: string, detail?: unknown): void =>
   node.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
 };
 
-export abstract class WallViewCard<C extends CardConfig = CardConfig> extends LitElement {
+export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string> extends LitElement {
   config!: C;
   areaName?: string;
   active = false;
-  protected pending?: Pending;
+  managed = false;
+  compact = false;
+  latest?: HomeAssistant;
+  protected pending?: Pending<S>;
   protected failedUntil = 0;
+  private failedExpected?: (hass: HomeAssistant) => boolean;
   private failTimer = 0;
   private _hass?: HomeAssistant;
   private press = new PressController(this, {
     tap: (target) => this.onTap(target),
     longPress: (target) => this.onLongPress(target),
-    pressed: (target, on) => target.classList.toggle("pressed", on),
+    pressed: (target, on) => target.toggleAttribute("data-pressed", on),
   });
 
   get hass(): HomeAssistant | undefined {
@@ -36,8 +40,16 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig> extends Li
 
   set hass(hass: HomeAssistant | undefined) {
     this._hass = hass;
-    if (hass && this.pending && this.pending.expected(hass)) this.settle();
+    if (hass && this.pending?.expected(hass)) this.settle();
+    if (hass && this.failedExpected?.(hass)) {
+      this.failedExpected = undefined;
+      this.failedUntil = 0;
+    }
     this.requestUpdate();
+  }
+
+  receive(hass: HomeAssistant): void {
+    if (this._hass !== hass) this.hass = hass;
   }
 
   setConfig(config: C): void {
@@ -93,26 +105,30 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig> extends Li
     return this._hass?.connected === false;
   }
 
-  protected command(entities: string[], expected: (hass: HomeAssistant) => boolean, call: () => Promise<unknown>): void {
-    if (!this._hass || this.disconnected) return;
+  protected command(expected: (hass: HomeAssistant) => boolean, call: () => Promise<unknown>, shown?: S): boolean {
+    if (!this._hass || this.disconnected) return false;
     window.clearTimeout(this.pending?.timer);
     const timer = window.setTimeout(() => this.fail(), CONFIRM_TIMEOUT_MS);
-    this.pending = { entities, expected, timer };
-    fire(this, "wallview-pending", { delta: 1 });
+    this.pending = { expected, timer, shown };
+    this.failedUntil = 0;
+    fire(this, "wallview-pending", { card: this, on: true });
     this.requestUpdate();
     call().catch(() => this.fail());
+    return true;
   }
 
   private settle(): void {
     if (!this.pending) return;
     window.clearTimeout(this.pending.timer);
     this.pending = undefined;
-    fire(this, "wallview-pending", { delta: -1 });
+    fire(this, "wallview-pending", { card: this, on: false });
   }
 
   private fail(): void {
     if (!this.pending) return;
+    const expected = this.pending.expected;
     this.settle();
+    this.failedExpected = expected;
     this.failedUntil = Date.now() + FAILED_SHOWN_MS;
     window.clearTimeout(this.failTimer);
     this.failTimer = window.setTimeout(() => this.requestUpdate(), FAILED_SHOWN_MS);

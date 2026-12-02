@@ -1,6 +1,6 @@
 import type { HassEntity, HomeAssistant } from "./hass";
 
-const STRIP_WORDS = ["led", "strip", "pásek", "pasek", "stripe"];
+const STRIP = new RegExp(`(^|[^\\p{L}])(${["led", "strip", "pásek", "pasek", "stripe"].join("|")})([^\\p{L}]|$)`, "u");
 
 export const baseName = (hass: HomeAssistant, stateObj: HassEntity): string => {
   const formatted = hass.formatEntityName?.(stateObj, { type: "entity" });
@@ -26,5 +26,5 @@ export const isStrip = (hass: HomeAssistant, entityId: string): boolean => {
   if (icon.includes("led-strip")) return true;
   const stateObj = hass.states[entityId];
   const name = `${entityId} ${stateObj ? baseName(hass, stateObj) : ""}`.toLocaleLowerCase();
-  return STRIP_WORDS.some((word) => new RegExp(`(^|[^\\p{L}])${word}([^\\p{L}]|$)`, "u").test(name));
+  return STRIP.test(name);
 };

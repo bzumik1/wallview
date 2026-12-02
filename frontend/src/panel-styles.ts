@@ -32,9 +32,12 @@ ${css`
   .pager::-webkit-scrollbar {
     display: none;
   }
-  .pager.dim .page > :not(.zone) {
+  :host([offline]) .grid {
     opacity: 0.42;
     pointer-events: none;
+  }
+  :host([offline]:not([on-home])) .bar {
+    visibility: hidden;
   }
   .page {
     position: relative;
@@ -90,9 +93,15 @@ ${css`
     flex: none;
   }
   .bar .temp {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     font-size: 18px;
     font-weight: 600;
     line-height: 52px;
+  }
+  .bar .temp svg {
+    color: var(--wv-primary-light);
   }
   .bar .time {
     font-size: 16px;
@@ -173,19 +182,19 @@ ${css`
     right: 0;
     top: 0;
     height: 52px;
-    display: flex;
+    display: none;
     align-items: center;
     gap: 10px;
     padding: 0 16px;
-    background: rgba(245, 158, 11, 0.14);
+    background: linear-gradient(rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.14)), var(--wv-surface);
     border-bottom: 1px solid rgba(245, 158, 11, 0.35);
     font-size: 14px;
     font-weight: 500;
     color: #fde68a;
     pointer-events: none;
   }
-  .strip[hidden] {
-    display: none;
+  :host([offline]:not([on-home])) .strip {
+    display: flex;
   }
 `.cssText}`,
 );

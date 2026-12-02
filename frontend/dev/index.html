@@ -50,11 +50,24 @@ const formatEntityState = (s) => {
   const words = { on: cs ? "Zapnuto" : "On", off: cs ? "Vypnuto" : "Off", open: cs ? "Otevřeno" : "Open", closed: cs ? "Zavřeno" : "Closed", heat: cs ? "Topení" : "Heat", playing: cs ? "Hraje" : "Playing" };
   return words[s.state] ?? s.state;
 };
+const areaMap = Object.fromEntries(areas.map(([area_id, name]) => [area_id, { area_id, name }]));
+const locale = { language, time_format: "24" };
+const localize = (k) => k;
+const config = {};
+const connection = {
+  sendMessagePromise: async () => {
+    if (params.has("six")) return { strategy: { type: "custom:wallview", tiles_per_page: 6 } };
+    throw { code: "config_not_found" };
+  },
+  subscribeEvents: async () => () => {},
+};
+const user = { id: "kiosk", is_admin: false, name: "WallView" };
+let connected = !params.has("offline");
 const hass = () => ({
-  states, entities: registry, devices: {}, areas: Object.fromEntries(areas.map(([area_id, name]) => [area_id, { area_id, name }])),
-  panels: {}, connected: !params.has("offline"), language, locale: { language, time_format: "24" }, localize: (k) => k, config: {},
-  user: { id: "kiosk", is_admin: false, name: "WallView" },
-  connection: { sendMessagePromise: async () => { throw { code: "config_not_found" }; }, subscribeEvents: async () => () => {} },
+  states, entities: registry, devices: {}, areas: areaMap,
+  panels: {}, connected, language, locale, localize, config,
+  user,
+  connection,
   callService: async (domain, service, data, target) => {
     const ids = [].concat(target?.entity_id ?? []);
     window.calls = [...(window.calls ?? []), { domain, service, data, ids }];
@@ -67,16 +80,17 @@ const hass = () => ({
       }
       states = next;
       panel.hass = hass();
-    }, params.has("slow") ? 6000 : 150);
+    }, params.has("slow") ? 6000 : params.has("never") ? 1e9 : 150);
   },
   formatEntityState,
 });
 const panel = document.createElement("wallview-panel");
-panel.panel = { component_name: "custom", url_path: "wallview", config: { version: "dev" } };
+panel.panel = { component_name: "custom", url_path: "wallview", config: { version: customElements.get("wallview-panel").version, ...(params.has("six") ? { dashboard: "dashboard-test" } : {}) } };
 document.body.append(panel);
 panel.hass = hass();
 window.panel = panel;
-window.setHass = (patch) => { panel.hass = { ...hass(), ...patch }; };
+window.setState = (id, state, attributes = {}) => { states = { ...states, [id]: { ...states[id], state, attributes: { ...states[id].attributes, ...attributes } } }; panel.hass = hass(); };
+window.setConnected = (value) => { connected = value; panel.hass = hass(); };
 </script>
 </body>
 </html>

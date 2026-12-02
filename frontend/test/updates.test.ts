@@ -3,7 +3,7 @@ import { atRest, FORCE_AFTER_MS, reloadReason, guardKey, withoutReadyHash, type 
 import { FormatCache, UpdateIndex, registriesChanged } from "../src/updates";
 import { fakeHass } from "./fake-hass";
 
-const card = (...ids: string[]) => ({ entities: () => ids });
+const card = (...ids: string[]) => ({ entities: () => ids, receive: () => undefined });
 
 const next = (hass: ReturnType<typeof fakeHass>, id: string, state: string) => ({
   ...hass,

@@ -51,6 +51,7 @@ export interface HassLocale {
   language: string;
   number_format?: string;
   time_format?: string;
+  time_zone?: string;
 }
 
 export interface HassConnection {

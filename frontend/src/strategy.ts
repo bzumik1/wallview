@@ -92,17 +92,30 @@ const allowed = (domain: string, config: StrategyConfig): boolean => {
   return ORDER.includes(domain);
 };
 
-const findSensor = (hass: HomeAssistant, areaId: string, deviceClass: string): string | undefined =>
-  Object.keys(hass.entities)
-    .filter((id) => domainOf(id) === "sensor" && shown(hass, id) && entityArea(hass, id) === areaId)
-    .find((id) => hass.states[id].attributes.device_class === deviceClass);
+interface AreaBucket {
+  things: Thing[];
+  temperature?: string;
+  humidity?: string;
+}
 
-const areaThings = (hass: HomeAssistant, areaId: string, config: StrategyConfig): Thing[] =>
-  Object.keys(hass.entities)
-    .filter((id) => shown(hass, id) && entityArea(hass, id) === areaId)
-    .map((entity) => ({ entity, domain: domainOf(entity) }))
-    .filter((thing) => allowed(thing.domain, config))
-    .sort((a, b) => ORDER.indexOf(a.domain) - ORDER.indexOf(b.domain));
+const bucketize = (hass: HomeAssistant, config: StrategyConfig): Map<string, AreaBucket> => {
+  const buckets = new Map<string, AreaBucket>();
+  for (const id of Object.keys(hass.entities)) {
+    if (!shown(hass, id)) continue;
+    const area = entityArea(hass, id);
+    if (!area) continue;
+    let bucket = buckets.get(area);
+    if (!bucket) buckets.set(area, (bucket = { things: [] }));
+    const domain = domainOf(id);
+    if (domain === "sensor") {
+      const deviceClass = hass.states[id].attributes.device_class;
+      if (deviceClass === "temperature") bucket.temperature ??= id;
+      if (deviceClass === "humidity") bucket.humidity ??= id;
+    } else if (allowed(domain, config)) bucket.things.push({ entity: id, domain });
+  }
+  for (const bucket of buckets.values()) bucket.things.sort((a, b) => ORDER.indexOf(a.domain) - ORDER.indexOf(b.domain));
+  return buckets;
+};
 
 const tile = (thing: Thing): CardConfig => ({ type: TILE, entity: thing.entity });
 
@@ -153,34 +166,36 @@ const orderedAreas = (hass: HomeAssistant, config: StrategyConfig, panelArea: st
   return order;
 };
 
-const homeCard = (hass: HomeAssistant, config: StrategyConfig, panelArea: string | undefined): CardConfig => {
+const homeCard = (hass: HomeAssistant, config: StrategyConfig, panelBucket: AreaBucket | undefined): CardConfig => {
   const home = config.home ?? {};
   const weather = home.weather ?? Object.keys(hass.states).find((id) => domainOf(id) === "weather");
-  const temperature = home.temperature ?? (panelArea ? findSensor(hass, panelArea, "temperature") : undefined);
-  const humidity = home.humidity ?? (panelArea ? findSensor(hass, panelArea, "humidity") : undefined);
+  const temperature = home.temperature ?? panelBucket?.temperature;
+  const humidity = home.humidity ?? panelBucket?.humidity;
   const scenes = home.scenes ?? Object.keys(hass.states).filter((id) => domainOf(id) === "scene" && shown(hass, id) && !entityArea(hass, id)).slice(0, 4);
   const card: CardConfig = { type: HOME, scenes };
   if (weather) card.weather = weather;
   if (temperature) card.temperature = temperature;
   if (humidity) card.humidity = humidity;
   if (home.mode) card.mode = home.mode;
+  if (config.hold_scenes?.length) card.hold_scenes = config.hold_scenes;
   return card;
 };
 
 export const generateDashboard = (config: StrategyConfig, hass: HomeAssistant): DashboardConfig => {
   const perPage = config.tiles_per_page === 6 ? 6 : 4;
   const panelArea = config.panel ? deviceArea(hass, config.panel) : undefined;
-  const views: ViewConfig[] = [{ type: VIEW, path: "home", title: t(hass.locale?.language, "home"), cards: [homeCard(hass, config, panelArea)] }];
+  const buckets = bucketize(hass, config);
+  const views: ViewConfig[] = [{ type: VIEW, path: "home", title: t(hass.locale?.language, "home"), cards: [homeCard(hass, config, panelArea ? buckets.get(panelArea) : undefined)] }];
   for (const areaId of orderedAreas(hass, config, panelArea)) {
-    const things = areaThings(hass, areaId, config);
-    if (!things.length) continue;
-    const cards = fit(hass, things, perPage);
-    const temperature = findSensor(hass, areaId, "temperature");
-    const humidity = findSensor(hass, areaId, "humidity");
+    const bucket = buckets.get(areaId);
+    if (!bucket?.things.length) continue;
+    const cards = fit(hass, bucket.things, perPage);
+    const { temperature, humidity } = bucket;
+    const base = areaId === "home" ? "area-home" : areaId;
     for (let page = 0; page * perPage < cards.length; page++) {
       const view: ViewConfig = {
         type: VIEW,
-        path: page ? `${areaId}-${page + 1}` : areaId,
+        path: page ? `${base}-${page + 1}` : base,
         title: hass.areas[areaId].name,
         area: areaId,
         cards: cards.slice(page * perPage, (page + 1) * perPage),

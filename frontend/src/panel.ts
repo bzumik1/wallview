@@ -1,66 +1,138 @@
 import { html, render } from "lit";
 import type { WallViewCard } from "./cards/base";
+import { formatTime, numberFormat } from "./fmt";
 import type { HomeAssistant, PanelInfo } from "./hass";
 import { t } from "./i18n";
 import { icon } from "./icons";
+import { panelStyles } from "./panel-styles";
 import { atRest, guardKey, READY_HASH, reloadReason, withoutReadyHash } from "./rest";
 import { generateDashboard, type CardConfig, type DashboardConfig, type PanelSettings, type ViewConfig } from "./strategy";
-import { panelStyles } from "./panel-styles";
-import { registriesChanged, UpdateIndex } from "./updates";
-import { conditionEntities, visible } from "./visibility";
+import { registriesChanged, UpdateIndex, type Watcher } from "./updates";
 import { VERSION } from "./version";
+import { dependencies, visible, type Dependencies } from "./visibility";
 
 const STRATEGY = "custom:wallview";
+const VIEW = "custom:wallview-view";
+const HOME = "custom:wallview-home";
+const FONT = '16px "WallView Inter"';
 const FONT_WAIT_MS = 3000;
 const REGENERATE_MS = 2000;
+const RETRY_MS = 5000;
 const RETURN_AFTER_UNMOUNT_MS = 30_000;
+const OFFLINE_DELAY_MS = 2000;
 const DEFAULT_SETTINGS: PanelSettings = { rest_page: "home", return_home_after: 120, hold_scenes: [] };
+
+let firstVersion: string | undefined;
+
+interface Slot {
+  slot: HTMLElement;
+  card: WallViewCard;
+  visibility?: unknown;
+  deps?: Dependencies;
+}
 
 interface Page {
   view: ViewConfig;
   element: HTMLElement;
   cards: WallViewCard[];
-  slots: { slot: HTMLElement; card: WallViewCard; visibility?: unknown }[];
+  slots: Slot[];
+  bar?: Watcher & { render(): void };
+  home: boolean;
 }
 
-type LovelaceConfig = { strategy?: Record<string, unknown>; views?: ViewConfig[]; wallview?: Partial<PanelSettings> };
+type LovelaceConfig = { strategy?: Record<string, unknown>; views?: (ViewConfig & { subview?: boolean; strategy?: unknown; visible?: unknown })[]; wallview?: Partial<PanelSettings> };
 
 const tagOf = (type: string): string | undefined => (type.startsWith("custom:wallview-") ? type.slice(7) : undefined);
 
+const idle = (callback: () => void): void => {
+  const request = (window as unknown as { requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
+  if (request) request(callback, { timeout: 2000 });
+  else window.setTimeout(callback, 50);
+};
+
+const normalizeStrategy = (strategy: Record<string, unknown>): Record<string, unknown> => {
+  const keys = Object.keys(strategy);
+  if (keys.length === 2 && "type" in strategy && "options" in strategy && strategy.options && typeof strategy.options === "object") {
+    return { type: strategy.type, ...(strategy.options as Record<string, unknown>) };
+  }
+  return strategy;
+};
+
 export class WallViewPanel extends HTMLElement {
+  static readonly version = VERSION;
   private _hass?: HomeAssistant;
   private _panel?: PanelInfo;
   private root: ShadowRoot;
-  private pager!: HTMLElement;
-  private dots!: HTMLElement;
-  private strip!: HTMLElement;
+  private pager: HTMLElement;
+  private dots: HTMLElement;
+  private strip: HTMLElement;
   private pages: Page[] = [];
-  private index = new UpdateIndex<WallViewCard>();
+  private index = new UpdateIndex<Watcher>();
+  private kept = new Set<number>();
+  private pendingCards = new Set<WallViewCard>();
+  private latestCards = new Set<WallViewCard>();
   private current = 0;
   private pendingPage = 0;
+  private swiping = false;
+  private deferredFrom?: HomeAssistant;
   private observer?: IntersectionObserver;
   private settings: PanelSettings = DEFAULT_SETTINGS;
   private source?: LovelaceConfig;
   private generatedJson = "";
-  private loading?: Promise<void>;
+  private loading = false;
+  private loadAgain = false;
+  private subscribedPath?: string;
   private unsubscribe?: () => void;
-  private regenerateTimer = 0;
-  private returnTimer = 0;
-  private disconnectTimer = 0;
+  private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0 };
   private lastTouch = Date.now();
   private pointerDown = false;
-  private pendingCommands = 0;
-  private versionAtLoad?: string;
   private waitingSince = 0;
   private wanted?: "rebuild" | "reload";
   private ready = false;
   private savedUrl = "";
   private themed = false;
-  private unmountListener?: () => void;
+  private offline = false;
+  private generation = 0;
+  private unmountTouch?: () => void;
 
   constructor() {
     super();
     this.root = this.attachShadow({ mode: "open" });
+    render(
+      html`<style>${panelStyles}</style>
+        <div class="wv-bg bg"></div>
+        <div class="pager" id="pager"></div>
+        <div class="dots" id="dots"></div>
+        <div class="strip" id="strip">${icon("unlink", 18)}<span></span></div>`,
+      this.root,
+    );
+    this.pager = this.root.getElementById("pager")!;
+    this.dots = this.root.getElementById("dots")!;
+    this.strip = this.root.getElementById("strip")!;
+    this.addEventListener("contextmenu", (e) => e.preventDefault());
+    this.addEventListener("wallview-pending", (e) => {
+      const detail = (e as CustomEvent<{ card: WallViewCard; on: boolean }>).detail;
+      if (detail.on) this.pendingCards.add(detail.card);
+      else this.pendingCards.delete(detail.card);
+    });
+    this.pager.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      if (target.classList.contains("zone") || target.closest("[data-index-open]")) this.dispatchEvent(new CustomEvent("wallview-index", { bubbles: true, composed: true }));
+    });
+    this.pager.addEventListener("pointercancel", () => (this.swiping = true));
+    if ("onscrollend" in window) this.pager.addEventListener("scrollend", () => this.settle());
+    else {
+      let timer = 0;
+      this.pager.addEventListener(
+        "scroll",
+        () => {
+          this.swiping = true;
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => this.settle(), 120);
+        },
+        { passive: true },
+      );
+    }
   }
 
   get hass(): HomeAssistant | undefined {
@@ -70,39 +142,45 @@ export class WallViewPanel extends HTMLElement {
   set hass(hass: HomeAssistant) {
     const previous = this._hass;
     this._hass = hass;
-    if (!this.pager) return;
+    if (!this.isConnected) return;
     if (!previous) {
-      this.load();
-      this.theme();
+      this.start();
+      return;
     }
-    this.connection(hass.connected);
+    if (hass.connected !== previous.connected) this.connection(hass.connected);
+    if (!this.pages.length) return;
     if (this.source?.strategy && registriesChanged(previous, hass)) this.scheduleRegenerate();
-    for (const card of this.index.changed(previous, hass)) card.hass = hass;
-    this.updateVisibility(previous);
+    for (const card of this.pendingCards) card.receive(hass);
+    for (const card of this.latestCards) card.latest = hass;
+    if (this.swiping) {
+      this.deferredFrom ??= previous;
+      return;
+    }
+    this.handOut(this.deferredFrom ?? previous, hass);
+    this.deferredFrom = undefined;
   }
 
   set panel(panel: PanelInfo) {
     this._panel = panel;
     const version = String(panel?.config?.version ?? "");
     if (!version) return;
-    if (this.versionAtLoad === undefined) this.versionAtLoad = version;
+    firstVersion ??= version;
     let guard: string | null = null;
     try {
       guard = sessionStorage.getItem("wallview-reload");
     } catch {
       guard = null;
     }
-    const reason = reloadReason({ builtIn: VERSION, atLoad: this.versionAtLoad, current: version, guard });
-    if (reason) {
-      if (reason === "stale-bundle") {
-        try {
-          sessionStorage.setItem("wallview-reload", guardKey(VERSION, this.versionAtLoad));
-        } catch {
-          return;
-        }
+    const reason = reloadReason({ builtIn: VERSION, atLoad: firstVersion, current: version, guard });
+    if (!reason) return;
+    if (reason === "stale-bundle") {
+      try {
+        sessionStorage.setItem("wallview-reload", guardKey(VERSION, firstVersion));
+      } catch {
+        return;
       }
-      this.want("reload");
     }
+    this.want("reload");
   }
 
   set route(_route: unknown) {}
@@ -110,99 +188,118 @@ export class WallViewPanel extends HTMLElement {
   set narrow(_narrow: boolean) {}
 
   connectedCallback(): void {
-    window.clearTimeout(this.disconnectTimer);
-    this.unmountListener?.();
-    this.unmountListener = undefined;
-    if (this.pager) return;
+    window.clearTimeout(this.timers.unmount);
+    this.unmountTouch?.();
+    this.unmountTouch = undefined;
     this.savedUrl = withoutReadyHash(location.pathname + location.search);
-    render(
-      html`<style>${panelStyles}</style>
-        <div class="wv-bg bg"></div>
-        <div class="pager" id="pager"></div>
-        <div class="dots" id="dots"></div>
-        <div class="strip" id="strip" hidden>${icon("unlink", 18)}<span></span></div>`,
-      this.root,
-    );
-    this.pager = this.root.getElementById("pager")!;
-    this.dots = this.root.getElementById("dots")!;
-    this.strip = this.root.getElementById("strip")!;
-    this.addEventListener("contextmenu", (e) => e.preventDefault());
-    this.addEventListener("pointerdown", () => {
-      this.pointerDown = true;
-      this.touched();
-    });
-    window.addEventListener("pointerup", this.pointerUp);
-    window.addEventListener("pointercancel", this.pointerUp);
-    this.addEventListener("wallview-pending", (e) => {
-      this.pendingCommands = Math.max(0, this.pendingCommands + ((e as CustomEvent).detail?.delta ?? 0));
-    });
-    this.pager.addEventListener("click", (e) => {
-      if ((e.target as HTMLElement).classList.contains("zone")) this.dispatchEvent(new CustomEvent("wallview-index", { bubbles: true, composed: true }));
-    });
-    if ("onscrollend" in window) this.pager.addEventListener("scrollend", () => this.settle());
-    else {
-      let timer = 0;
-      this.pager.addEventListener("scroll", () => {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(() => this.settle(), 120);
-      }, { passive: true });
-    }
-    if (this._hass) {
-      this.load();
-      this.theme();
-    }
+    window.addEventListener("pointerdown", this.windowDown, { capture: true, passive: true });
+    window.addEventListener("pointerup", this.windowUp, { capture: true, passive: true });
+    window.addEventListener("pointercancel", this.windowUp, { capture: true, passive: true });
+    document.fonts?.load(FONT).catch(() => undefined);
+    this.minuteTick();
+    for (const page of this.pages) this.observer?.observe(page.element);
+    if (!this._hass) return;
+    if (!this.pages.length) return this.start();
+    this.connection(this._hass.connected);
+    const urlPath = this.dashboardPath();
+    if (urlPath && !this.unsubscribe) this.subscribe(urlPath);
+    const index = this.current;
+    this.kept.clear();
+    this.activate(index);
+    this.touched();
   }
 
   disconnectedCallback(): void {
+    window.removeEventListener("pointerdown", this.windowDown, { capture: true });
+    window.removeEventListener("pointerup", this.windowUp, { capture: true });
+    window.removeEventListener("pointercancel", this.windowUp, { capture: true });
     this.observer?.disconnect();
-    window.clearTimeout(this.regenerateTimer);
-    window.clearTimeout(this.returnTimer);
-    window.removeEventListener("pointerup", this.pointerUp);
-    window.removeEventListener("pointercancel", this.pointerUp);
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.subscribedPath = undefined;
+    for (const key of Object.keys(this.timers) as (keyof typeof this.timers)[]) if (key !== "unmount") window.clearTimeout(this.timers[key]);
+    this.wanted = undefined;
+    this.waitingSince = 0;
     this.index.clear();
+    this.kept.clear();
+    this.pendingCards.clear();
+    this.pointerDown = false;
+    this.swiping = false;
     for (const page of this.pages) for (const card of page.cards) card.setActive(false);
     if (!this.settings.panel || location.pathname.startsWith("/wallview")) return;
     let last = Date.now();
     const touch = () => (last = Date.now());
-    window.addEventListener("pointerdown", touch, { passive: true });
-    this.unmountListener = () => window.removeEventListener("pointerdown", touch);
+    window.addEventListener("pointerdown", touch, { passive: true, capture: true });
+    this.unmountTouch = () => window.removeEventListener("pointerdown", touch, { capture: true });
     const check = () => {
-      if (location.pathname.startsWith("/wallview")) return this.unmountListener?.();
-      if (Date.now() - last < RETURN_AFTER_UNMOUNT_MS) {
-        this.disconnectTimer = window.setTimeout(check, RETURN_AFTER_UNMOUNT_MS - (Date.now() - last));
+      if (this.isConnected || location.pathname.startsWith("/wallview")) return this.unmountTouch?.();
+      const wait = RETURN_AFTER_UNMOUNT_MS - (Date.now() - last);
+      if (wait > 0) {
+        this.timers.unmount = window.setTimeout(check, wait);
         return;
       }
-      this.unmountListener?.();
+      this.unmountTouch?.();
       history.pushState(null, "", this.savedUrl);
       window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
     };
-    this.disconnectTimer = window.setTimeout(check, RETURN_AFTER_UNMOUNT_MS);
+    this.timers.unmount = window.setTimeout(check, RETURN_AFTER_UNMOUNT_MS);
   }
 
-  private pointerUp = (): void => {
+  private windowDown = (): void => {
+    this.pointerDown = true;
+    this.touched();
+    if (this._hass && !this._hass.connected) this.showOffline();
+  };
+
+  private windowUp = (): void => {
     this.pointerDown = false;
     this.touched();
     if (this.wanted) this.tryWanted();
   };
 
-  private touched(): void {
-    this.lastTouch = Date.now();
-    window.clearTimeout(this.returnTimer);
-    const after = this.settings.return_home_after;
-    if (after > 0) this.returnTimer = window.setTimeout(() => this.returnToRest(), after * 1000);
+  private start(): void {
+    this.connection(this._hass!.connected);
+    this.theme();
+    this.load();
+    this.touched();
   }
 
-  private returnToRest(): void {
-    if (this.pointerDown || this.pendingCommands) {
-      this.returnTimer = window.setTimeout(() => this.returnToRest(), 5000);
+  private handOut(from: HomeAssistant | undefined, hass: HomeAssistant): void {
+    for (const watcher of this.index.changed(from, hass)) watcher.receive(hass);
+    this.updateVisibility(from, false);
+  }
+
+  private touched(): void {
+    this.lastTouch = Date.now();
+    window.clearTimeout(this.timers.rest);
+    const after = this.settings.return_home_after;
+    if (after > 0 && this.isConnected) this.timers.rest = window.setTimeout(() => this.returnToRest(), after * 1000);
+  }
+
+  private restIndex(): number {
+    if (this.settings.rest_page !== "panel") return 0;
+    return Math.max(0, this.pages.findIndex((p) => p.view.area === this.settings.panel_area));
+  }
+
+  private async closeDialogs(): Promise<void> {
+    for (let i = 0; i < 3 && history.state?.dialog; i++) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 500);
+        window.addEventListener("popstate", () => (window.clearTimeout(timer), resolve()), { once: true });
+        history.back();
+      });
+    }
+  }
+
+  private async returnToRest(): Promise<void> {
+    if (this.pointerDown || this.pendingCards.size) {
+      this.timers.rest = window.setTimeout(() => this.returnToRest(), RETRY_MS);
       return;
     }
-    if (history.state?.dialog) history.back();
+    await this.closeDialogs();
     this.dispatchEvent(new CustomEvent("wallview-close-overlays", { bubbles: true, composed: true }));
-    const rest = this.settings.rest_page === "panel" ? this.pages.findIndex((p) => p.view.area === this.settings.panel_area) : 0;
-    this.jump(Math.max(0, rest));
+    const rest = this.restIndex();
+    if (rest !== this.current) this.jump(rest);
   }
 
   jump(page: number): void {
@@ -211,19 +308,23 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private connection(connected: boolean): void {
-    window.clearTimeout(this.strip.dataset.timer ? Number(this.strip.dataset.timer) : 0);
+    window.clearTimeout(this.timers.offline);
     if (connected) {
-      this.strip.hidden = true;
-      this.pager.classList.remove("dim");
+      if (this.offline) {
+        this.offline = false;
+        this.removeAttribute("offline");
+      }
       return;
     }
+    this.timers.offline = window.setTimeout(() => this.showOffline(), OFFLINE_DELAY_MS);
+  }
+
+  private showOffline(): void {
+    if (this.offline || this._hass?.connected !== false) return;
+    window.clearTimeout(this.timers.offline);
+    this.offline = true;
     this.strip.querySelector("span")!.textContent = t(this._hass?.locale?.language, "connecting");
-    this.strip.dataset.timer = String(
-      window.setTimeout(() => {
-        this.strip.hidden = false;
-        this.pager.classList.add("dim");
-      }, 2000),
-    );
+    this.setAttribute("offline", "");
   }
 
   private theme(): void {
@@ -239,27 +340,50 @@ export class WallViewPanel extends HTMLElement {
     return parts[0] === "wallview" && parts[1] ? parts[1] : (this._panel?.config?.dashboard as string | undefined);
   }
 
-  private load(): void {
-    if (this.loading || !this._hass) return;
-    const hass = this._hass;
-    const urlPath = this.dashboardPath();
-    this.loading = (async () => {
+  private async subscribe(urlPath: string): Promise<void> {
+    if (this.subscribedPath === urlPath) return;
+    this.subscribedPath = urlPath;
+    const unsubscribe = await this._hass!.connection.subscribeEvents((event) => {
+      if ((event as { data?: { url_path?: string } }).data?.url_path === urlPath) this.reloadConfig();
+    }, "lovelace_updated");
+    if (!this.isConnected || this.subscribedPath !== urlPath) unsubscribe();
+    else this.unsubscribe = unsubscribe;
+  }
+
+  private async load(): Promise<void> {
+    if (!this._hass || !this.isConnected) return;
+    if (this.loading) {
+      this.loadAgain = true;
+      return;
+    }
+    this.loading = true;
+    try {
+      const hass = this._hass;
+      const urlPath = this.dashboardPath();
       let config: LovelaceConfig = { strategy: { type: STRATEGY } };
       if (urlPath) {
+        await this.subscribe(urlPath).catch(() => undefined);
         try {
           config = await hass.connection.sendMessagePromise<LovelaceConfig>({ type: "lovelace/config", url_path: urlPath, force: false });
-        } catch {
-          config = { strategy: { type: STRATEGY } };
-        }
-        if (!this.unsubscribe) {
-          this.unsubscribe = await hass.connection.subscribeEvents((event) => {
-            if ((event as { data?: { url_path?: string } }).data?.url_path === urlPath) this.reloadConfig();
-          }, "lovelace_updated");
+        } catch (error) {
+          if ((error as { code?: string })?.code !== "config_not_found") {
+            this.message(t(hass.locale?.language, "load_failed"));
+            window.clearTimeout(this.timers.retry);
+            this.timers.retry = window.setTimeout(() => this.load(), RETRY_MS);
+            return;
+          }
         }
       }
-      this.source = config;
+      if (!this.isConnected) return;
+      this.source = config.strategy ? { ...config, strategy: normalizeStrategy(config.strategy) } : config;
       this.build(this.generate());
-    })().finally(() => (this.loading = undefined));
+    } finally {
+      this.loading = false;
+      if (this.loadAgain) {
+        this.loadAgain = false;
+        this.load();
+      }
+    }
   }
 
   private reloadConfig(): void {
@@ -268,24 +392,34 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private generate(): DashboardConfig | { message: string } {
-    const hass = this._hass!;
-    const config = this.source ?? { strategy: { type: STRATEGY } };
-    const panel = new URLSearchParams(location.search).get("panel") ?? undefined;
-    if (config.strategy) {
-      if (config.strategy.type !== STRATEGY) return { message: `Strategy ${String(config.strategy.type)} is not supported on the panel` };
-      return generateDashboard({ ...config.strategy, ...(panel ? { panel } : {}) }, hass);
+    try {
+      const hass = this._hass!;
+      const config = this.source ?? { strategy: { type: STRATEGY } };
+      const panel = new URLSearchParams(location.search).get("panel") ?? undefined;
+      if (config.strategy) {
+        if (config.strategy.type !== STRATEGY) return { message: `Strategy ${String(config.strategy.type)} is not supported on the panel` };
+        return generateDashboard({ ...config.strategy, ...(panel ? { panel } : {}) }, hass);
+      }
+      const views = (config.views ?? []).filter((view) => (view.type === VIEW || Array.isArray(view.cards)) && !view.subview && !view.strategy).map((view) => ({ ...view, cards: view.cards ?? [] }));
+      return { title: "WallView", views, wallview: { ...DEFAULT_SETTINGS, ...(config.wallview ?? {}), ...(panel ? { panel } : {}) } };
+    } catch (error) {
+      return { message: String((error as Error)?.message ?? error) };
     }
-    return { title: "WallView", views: config.views ?? [], wallview: { ...DEFAULT_SETTINGS, ...(config.wallview ?? {}), ...(panel ? { panel } : {}) } };
   }
 
   private scheduleRegenerate(): void {
-    window.clearTimeout(this.regenerateTimer);
-    this.regenerateTimer = window.setTimeout(() => {
-      const idle = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 0));
-      idle(() => {
+    window.clearTimeout(this.timers.regenerate);
+    this.timers.regenerate = window.setTimeout(() => {
+      const run = () => {
+        if (!this.isConnected) return;
+        if (this.pointerDown) {
+          this.timers.regenerate = window.setTimeout(run, RETRY_MS);
+          return;
+        }
         const next = this.generate();
         if (JSON.stringify(next) !== this.generatedJson) this.want("rebuild");
-      });
+      };
+      idle(run);
     }, REGENERATE_MS);
   }
 
@@ -296,65 +430,103 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private tryWanted(): void {
-    if (!this.wanted) return;
+    window.clearTimeout(this.timers.wanted);
+    if (!this.wanted || !this.isConnected) return;
     const rest = atRest({
       now: Date.now(),
       lastTouch: this.lastTouch,
       pointerDown: this.pointerDown,
-      overlayOpen: !!this.root.querySelector(".overlay.open"),
+      overlayOpen: !!this.root.querySelector(".overlay.open") || !!history.state?.dialog,
       intercomOpen: false,
-      pendingCommands: this.pendingCommands,
+      pendingCommands: this.pendingCards.size,
       displayOff: false,
       waitingSince: this.waitingSince,
     });
     if (!rest) {
-      window.setTimeout(() => this.tryWanted(), 5000);
+      this.timers.wanted = window.setTimeout(() => this.tryWanted(), RETRY_MS);
       return;
     }
     const what = this.wanted;
     this.wanted = undefined;
     this.waitingSince = 0;
     if (what === "reload") {
-      if (history.state?.dialog) history.back();
-      history.replaceState(history.state, "", withoutReadyHash(location.pathname + location.search + location.hash));
-      location.reload();
+      this.closeDialogs().then(() => {
+        history.replaceState(history.state, "", withoutReadyHash(location.pathname + location.search + location.hash));
+        location.reload();
+      });
       return;
     }
-    if (!this.source) return this.load();
+    if (!this.source) return void this.load();
     this.build(this.generate());
   }
 
+  private message(text: string): void {
+    this.index.clear();
+    this.kept.clear();
+    this.pages = [];
+    this.pager.replaceChildren();
+    const page = document.createElement("section");
+    page.className = "page message";
+    page.textContent = text;
+    this.pager.append(page);
+    this.signalReady();
+  }
+
   private build(result: DashboardConfig | { message: string }): void {
+    if ("message" in result) return this.message(result.message);
+    try {
+      this.buildPages(result);
+    } catch (error) {
+      this.message(String((error as Error)?.message ?? error));
+    }
+  }
+
+  private buildPages(result: DashboardConfig): void {
     const hass = this._hass!;
     const area = this.pages[this.current]?.view.area;
     this.observer?.disconnect();
     this.index.clear();
+    this.kept.clear();
+    this.pendingCards.clear();
+    this.latestCards.clear();
+    for (const page of this.pages) for (const card of page.cards) card.setActive(false);
     this.pages = [];
     this.pager.replaceChildren();
-    if ("message" in result) {
-      this.pager.innerHTML = `<section class="page message"></section>`;
-      this.pager.firstElementChild!.textContent = result.message;
-      this.signalReady();
-      return;
-    }
+    this.generation++;
     this.generatedJson = JSON.stringify(result);
     this.settings = { ...DEFAULT_SETTINGS, ...result.wallview };
     const views = result.views.filter((view) => this.viewVisible(hass, view));
-    this.observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) if (entry.isIntersecting && entry.intersectionRatio >= 0.5) this.pendingPage = Number((entry.target as HTMLElement).dataset.index);
-    }, { root: this.pager, threshold: [0.5] });
+    this.observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) if (entry.isIntersecting && entry.intersectionRatio >= 0.5) this.pendingPage = Number((entry.target as HTMLElement).dataset.index);
+      },
+      { root: this.pager, threshold: [0.5] },
+    );
     views.forEach((view, i) => {
       const page = this.createPage(view, i);
       this.pages.push(page);
       this.pager.append(page.element);
       this.observer!.observe(page.element);
     });
-    this.renderDots();
-    const restore = area ? this.pages.findIndex((p) => p.view.area === area) : 0;
+    const restore = area ? this.pages.findIndex((p) => p.view.area === area) : this.restIndex();
     this.current = -1;
     this.jump(Math.max(0, restore));
     this.touched();
+    this.prerender(this.generation);
     this.signalReady();
+  }
+
+  private prerender(generation: number): void {
+    const queue = this.pages.map((_, i) => i);
+    const next = () => {
+      if (generation !== this.generation || !this.isConnected) return;
+      if (this.pointerDown || this.swiping) return void window.setTimeout(() => idle(next), 500);
+      const i = queue.shift();
+      if (i === undefined) return;
+      if (!this.kept.has(i)) for (const card of this.pages[i].cards) if (!card.hass) card.receive(this._hass!);
+      idle(next);
+    };
+    requestAnimationFrame(() => idle(next));
   }
 
   private viewVisible(hass: HomeAssistant, view: ViewConfig & { visible?: unknown }): boolean {
@@ -370,23 +542,35 @@ export class WallViewPanel extends HTMLElement {
     const element = document.createElement("section");
     element.className = "page";
     element.dataset.index = String(i);
-    const isHome = view.cards.length === 1 && view.cards[0].type === "custom:wallview-home";
+    const home = view.cards.length === 1 && view.cards[0].type === HOME;
     const cards: WallViewCard[] = [];
-    const slots: Page["slots"] = [];
-    if (!isHome) {
-      const bar = document.createElement("div");
-      bar.className = "bar";
-      render(this.barTemplate(view), bar);
-      element.append(bar);
+    const slots: Slot[] = [];
+    let bar: Page["bar"];
+    if (!home) {
+      const barElement = document.createElement("div");
+      barElement.className = "bar";
+      const ids = [view.temperature, view.humidity].filter((id): id is string => !!id);
+      bar = {
+        entities: () => ids,
+        receive: () => bar!.render(),
+        render: () => render(this.barTemplate(view), barElement),
+      };
+      bar.render();
+      element.append(barElement);
     }
+    const six = view.cards.length > 4;
     const grid = document.createElement("div");
-    grid.className = isHome ? "home" : `grid${view.cards.length > 4 ? " six" : ""}`;
+    grid.className = home ? "home" : `grid${six ? " six" : ""}`;
     for (const config of view.cards) {
       const slot = document.createElement("div");
       slot.className = "slot";
       const card = this.createCard(config, view);
+      card.managed = true;
+      card.compact = six;
+      if (config.type === HOME) this.latestCards.add(card);
       cards.push(card);
-      slots.push({ slot, card, visibility: (config as CardConfig & { visibility?: unknown }).visibility });
+      const visibility = (config as CardConfig & { visibility?: unknown }).visibility;
+      slots.push({ slot, card, visibility, deps: visibility ? dependencies(visibility) : undefined });
       slot.append(card);
       grid.append(slot);
     }
@@ -394,19 +578,22 @@ export class WallViewPanel extends HTMLElement {
     const zone = document.createElement("div");
     zone.className = "zone";
     element.append(zone);
-    for (const s of slots) s.slot.hidden = !visible(hass, s.visibility);
-    return { view, element, cards, slots };
+    for (const s of slots) if (s.visibility) s.slot.hidden = !visible(hass, s.visibility);
+    return { view, element, cards, slots, bar, home };
   }
 
   private barTemplate(view: ViewConfig) {
     const hass = this._hass!;
+    const lang = hass.locale?.language;
     const temp = view.temperature ? hass.states[view.temperature] : undefined;
     const humidity = view.humidity ? hass.states[view.humidity] : undefined;
-    const number = (value: string, digits: number) => new Intl.NumberFormat(hass.locale.language, { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(Number(value));
-    const tempText =
-      temp && Number.isFinite(Number(temp.state)) ? `${number(temp.state, 1)}°` : humidity && Number.isFinite(Number(humidity.state)) ? `${number(humidity.state, 0)} %` : "";
-    const time = new Intl.DateTimeFormat(hass.locale.language, { hour: "numeric", minute: "2-digit", hour12: hass.locale.time_format === "12" }).format(new Date());
-    return html`<button class="title" data-index-open>${view.title}${icon("chevdown", 16)}</button><span class="temp">${tempText}</span><span class="time">${time}</span>`;
+    const value =
+      temp && Number.isFinite(Number(temp.state))
+        ? html`<span class="temp">${numberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Number(temp.state))}°</span>`
+        : humidity && Number.isFinite(Number(humidity.state))
+          ? html`<span class="temp">${icon("drop", 16)}${numberFormat(lang, { maximumFractionDigits: 0 }).format(Number(humidity.state))} %</span>`
+          : "";
+    return html`<button class="title" data-index-open>${view.title}${icon("chevdown", 16)}</button>${value}<span class="time">${formatTime(hass)}</span>`;
   }
 
   private createCard(config: CardConfig, view: ViewConfig): WallViewCard {
@@ -417,49 +604,82 @@ export class WallViewPanel extends HTMLElement {
       element.setConfig(config);
     } catch (error) {
       const fallback = document.createElement("wallview-unsupported") as WallViewCard;
-      fallback.setConfig({ type: "error", message: String((error as Error).message ?? error) });
+      fallback.setConfig({ type: String(config.type ?? "error"), message: String((error as Error).message ?? error) });
       return fallback;
     }
     return element;
   }
 
   private settle(): void {
+    this.swiping = false;
     if (this.pendingPage !== this.current) this.activate(this.pendingPage);
+    else if (this.deferredFrom && this._hass) {
+      this.handOut(this.deferredFrom, this._hass);
+      this.deferredFrom = undefined;
+    }
   }
 
   private activate(index: number): void {
     const hass = this._hass;
     if (!hass || !this.pages.length) return;
-    const keep = new Set([index - 1, index, index + 1]);
-    if (this.settings.rest_page === "home") keep.add(0);
-    this.index.clear();
+    index = Math.max(0, Math.min(index, this.pages.length - 1));
+    const keep = new Set([index - 1, index, index + 1, this.restIndex()]);
     this.pages.forEach((page, i) => {
-      const active = keep.has(i);
-      for (const card of page.cards) {
-        card.setActive(i === index);
-        if (!active) continue;
-        this.index.watch(card);
-        if (card.hass !== hass) card.hass = hass;
+      const entering = keep.has(i) && !this.kept.has(i);
+      const leaving = !keep.has(i) && this.kept.has(i);
+      if (entering) {
+        for (const card of page.cards) {
+          this.index.watch(card);
+          card.receive(hass);
+        }
+        if (page.bar) {
+          this.index.watch(page.bar);
+          page.bar.render();
+        }
+        this.updatePageVisibility(page);
       }
-      if (active && page.view.cards[0]?.type !== "custom:wallview-home") {
-        const bar = page.element.querySelector(".bar");
-        if (bar) render(this.barTemplate(page.view), bar as HTMLElement);
+      if (leaving) {
+        for (const card of page.cards) this.index.unwatch(card);
+        if (page.bar) this.index.unwatch(page.bar);
       }
     });
+    if (this.deferredFrom) {
+      this.handOut(this.deferredFrom, hass);
+      this.deferredFrom = undefined;
+    }
+    this.pages.forEach((page, i) => {
+      for (const card of page.cards) card.setActive(i === index);
+    });
+    this.kept = keep;
     this.current = index;
     this.pendingPage = index;
+    this.toggleAttribute("on-home", !!this.pages[index]?.home);
     this.renderDots();
   }
 
-  private updateVisibility(previous: HomeAssistant | undefined): void {
+  private updatePageVisibility(page: Page): void {
+    for (const s of page.slots) if (s.visibility) s.slot.hidden = !visible(this._hass!, s.visibility);
+  }
+
+  private updateVisibility(previous: HomeAssistant | undefined, timedOnly: boolean): void {
     const hass = this._hass!;
     for (const page of this.pages)
       for (const s of page.slots) {
-        if (!s.visibility) continue;
-        const ids = conditionEntities(s.visibility);
-        if (previous && ids.every((id) => previous.states[id] === hass.states[id])) continue;
-        s.slot.hidden = !visible(hass, s.visibility);
+        if (!s.visibility || !s.deps) continue;
+        const changed = timedOnly ? s.deps.timed : !previous || s.deps.entities.some((id) => previous.states[id] !== hass.states[id]);
+        if (changed) s.slot.hidden = !visible(hass, s.visibility);
       }
+  }
+
+  private minuteTick(): void {
+    window.clearTimeout(this.timers.minute);
+    const now = new Date();
+    this.timers.minute = window.setTimeout(() => {
+      if (!this.isConnected) return;
+      for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+      if (this._hass) this.updateVisibility(undefined, true);
+      this.minuteTick();
+    }, 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 20);
   }
 
   private renderDots(): void {
@@ -475,10 +695,11 @@ export class WallViewPanel extends HTMLElement {
   private signalReady(): void {
     if (this.ready) return;
     this.ready = true;
-    const font = Promise.race([document.fonts.load('16px "WallView Inter"'), new Promise((r) => window.setTimeout(r, FONT_WAIT_MS))]).catch(() => undefined);
+    const font = Promise.race([document.fonts?.load(FONT), new Promise((r) => window.setTimeout(r, FONT_WAIT_MS))]).catch(() => undefined);
     font.then(() =>
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
+          if (!this.isConnected) return;
           const url = withoutReadyHash(location.pathname + location.search + location.hash);
           history.replaceState(history.state, "", url + READY_HASH);
         }),
@@ -486,3 +707,5 @@ export class WallViewPanel extends HTMLElement {
     );
   }
 }
+
+if (!customElements.get("wallview-panel-impl")) customElements.define("wallview-panel-impl", WallViewPanel);

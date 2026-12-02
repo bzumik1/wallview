@@ -20,6 +20,11 @@ const STRINGS = {
     closing: "Closing",
     lights_on_short: "on",
     of: "of",
+    done: "Done",
+    load_failed: "The dashboard could not be loaded. Retrying…",
+    connecting_short: "Connecting…",
+    open_count: "Open",
+    closed_all: "Closed",
   },
   cs: {
     home: "Domů",
@@ -42,6 +47,11 @@ const STRINGS = {
     closing: "Zavírá se",
     lights_on_short: "svítí",
     of: "z",
+    done: "Spuštěno",
+    load_failed: "Dashboard se nepodařilo načíst. Zkouším znovu…",
+    connecting_short: "Připojování…",
+    open_count: "Otevřeno",
+    closed_all: "Zavřeno",
   },
 } as const;
 
@@ -59,13 +69,22 @@ const LIGHTS_ON: Record<Language, Partial<Record<Intl.LDMLPluralRule, string>> &
 
 const pluralRules = new Map<string, Intl.PluralRules>();
 
-export const lightsOn = (language: string | undefined, count: number): string => {
+const LIGHTS: Record<Language, Partial<Record<Intl.LDMLPluralRule, string>> & { other: string }> = {
+  en: { one: "light", other: "lights" },
+  cs: { one: "světlo", few: "světla", many: "světla", other: "světel" },
+};
+
+const plural = (language: string | undefined, count: number, table: typeof LIGHTS): string => {
   const lang = languageOf(language);
   let rules = pluralRules.get(lang);
   if (!rules) {
     rules = new Intl.PluralRules(lang);
     pluralRules.set(lang, rules);
   }
-  const forms = LIGHTS_ON[lang];
+  const forms = table[lang];
   return forms[rules.select(count)] ?? forms.other;
 };
+
+export const lightsOn = (language: string | undefined, count: number): string => plural(language, count, LIGHTS_ON);
+
+export const lights = (language: string | undefined, count: number): string => `${count} ${plural(language, count, LIGHTS)}`;

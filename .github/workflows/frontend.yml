@@ -40,9 +40,17 @@ jobs:
       - name: Build
         run: npm run build
       - name: Committed bundle matches the source
-        run: git diff --exit-code -- ../custom_components/wallview/frontend/wallview.js
+        run: |
+          git diff --exit-code -- ../custom_components/wallview/frontend
+          test -z "$(git status --porcelain -- ../custom_components/wallview/frontend)"
       - name: Bundle size
-        run: test "$(stat -c %s ../custom_components/wallview/frontend/wallview.js)" -le 81920
+        run: |
+          cd ../custom_components/wallview/frontend
+          eager=$(cat wallview.js wallview-chunk-*.js | wc -c)
+          total=$(cat wallview*.js | wc -c)
+          echo "eager $eager bytes, total $total bytes"
+          test "$eager" -le 81920
+          test "$total" -le 112640
 
   font:
     runs-on: ubuntu-latest

@@ -3,7 +3,7 @@ import { WallViewHome } from "./cards/home";
 import { WallViewTile } from "./cards/tile";
 import { WallViewUnsupported } from "./cards/unsupported";
 import { registerFont } from "./font";
-import { WallViewPanel } from "./panel";
+import { WallViewPanelShell } from "./panel-shell";
 import { WallViewStrategy } from "./strategy-element";
 import { VERSION } from "./version";
 import { WallViewView } from "./view";
@@ -17,7 +17,7 @@ define("wallview-group", WallViewGroup);
 define("wallview-home", WallViewHome);
 define("wallview-unsupported", WallViewUnsupported);
 define("wallview-view", WallViewView);
-define("wallview-panel", WallViewPanel);
+define("wallview-panel", WallViewPanelShell);
 define("ll-strategy-dashboard-wallview", WallViewStrategy);
 
 interface Registry {

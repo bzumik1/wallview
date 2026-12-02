@@ -48,6 +48,9 @@ export const tileStyles = css`
     min-height: 104px;
     contain: content;
   }
+  :host([compact]) {
+    min-height: 0;
+  }
   .tile {
     position: relative;
     box-sizing: border-box;
@@ -66,12 +69,50 @@ export const tileStyles = css`
     border-style: dashed;
     cursor: default;
   }
-  .tile.pressed::after {
+  [data-pressed]::after {
     content: "";
     position: absolute;
     inset: 0;
+    border-radius: inherit;
     background: rgba(255, 255, 255, 0.08);
     pointer-events: none;
+  }
+  .more[data-pressed]::after {
+    display: none;
+  }
+  .more[data-pressed] span {
+    background: rgba(148, 163, 184, 0.3);
+  }
+  .tile.compact {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 16px;
+  }
+  .compact .txt {
+    min-width: 0;
+    flex: 1;
+  }
+  .compact .name {
+    margin: 0;
+    font-size: 14px;
+    line-height: 18px;
+  }
+  .compact .val {
+    font-size: 18px;
+    line-height: 22px;
+  }
+  .compact .val.txt,
+  .compact .val.warn {
+    font-size: 14px;
+  }
+  .meta {
+    margin-left: auto;
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--wv-text-2);
+    white-space: nowrap;
   }
   .ico {
     width: 36px;
@@ -149,6 +190,20 @@ export const tileStyles = css`
     align-items: center;
     gap: 6px;
   }
+  .l2.warn {
+    color: var(--wv-warning);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .l2.pending {
+    opacity: 0.6;
+  }
+  .row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
   .l2 {
     font-size: 14px;
     line-height: 18px;
@@ -181,6 +236,8 @@ export const tileStyles = css`
     gap: 12px;
   }
   .btns button {
+    position: relative;
+    overflow: hidden;
     flex: 1;
     height: 44px;
     border-radius: 14px;

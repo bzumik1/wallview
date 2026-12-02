@@ -2,6 +2,7 @@ import type { HomeAssistant } from "./hass";
 
 export interface Watcher {
   entities(): readonly string[];
+  receive(hass: HomeAssistant): void;
 }
 
 const GLOBAL_KEYS = ["connected", "localize", "locale", "formatEntityState", "formatEntityAttributeValue", "formatEntityName"] as const;

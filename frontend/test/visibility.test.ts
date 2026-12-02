@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { check, conditionEntities, visible } from "../src/visibility";
+import { check, dependencies, visible } from "../src/visibility";
 import { fakeHass } from "./fake-hass";
 
 const hass = fakeHass({
@@ -24,12 +24,17 @@ describe("visibility", () => {
     expect(check(hass, { condition: "state", entity_id: "light.a", attribute: "brightness", state: "200" })).toBe(true);
     expect(check(hass, { condition: "state", entity: "sensor.t", state: "input_number.limit" })).toBe(false);
     expect(check(hass, { condition: "state", entity: "light.missing", state: "on" })).toBe(false);
+    expect(check(hass, { condition: "state", entity: "light.missing", state_not: "on" })).toBe(true);
+    expect(check(hass, { condition: "state", entity: "light.missing", state: "unavailable" })).toBe(true);
   });
 
   it("evaluates numeric_state with numbers and entities", () => {
     expect(check(hass, { condition: "numeric_state", entity: "sensor.t", above: 20, below: 22 })).toBe(true);
     expect(check(hass, { condition: "numeric_state", entity: "sensor.t", above: "input_number.limit" })).toBe(true);
     expect(check(hass, { condition: "numeric_state", entity: "sensor.t", below: 21 })).toBe(false);
+    expect(check(hass, { condition: "numeric_state", entity: "sensor.t" })).toBe(true);
+    expect(check(hass, { condition: "numeric_state", entity: "sensor.t", above: "not_a_number" })).toBe(true);
+    expect(check(hass, { condition: "numeric_state", entity: "light.a" })).toBe(false);
   });
 
   it("evaluates user, time and location for the kiosk user", () => {
@@ -39,6 +44,8 @@ describe("visibility", () => {
     expect(check(hass, { condition: "time", after: "08:00", before: "20:00" }, evening)).toBe(false);
     expect(check(hass, { condition: "time", weekdays: ["wed"] }, evening)).toBe(true);
     expect(check(hass, { condition: "location", locations: ["home"] })).toBe(true);
+    expect(check(hass, { condition: "location", away: true })).toBe(false);
+    expect(check(hass, { condition: "view_columns", min: 2 })).toBe(true);
   });
 
   it("combines with and, or and not", () => {
@@ -47,19 +54,25 @@ describe("visibility", () => {
     expect(check(hass, { condition: "and", conditions: [on, off] })).toBe(false);
     expect(check(hass, { condition: "or", conditions: [on, off] })).toBe(true);
     expect(check(hass, { condition: "not", conditions: [off] })).toBe(true);
+    expect(check(hass, { condition: "not", conditions: [on, off] })).toBe(true);
+    expect(check(hass, { condition: "not", conditions: [on] })).toBe(false);
+    expect(check(hass, { condition: "or" })).toBe(true);
+    expect(check(hass, { condition: "and" })).toBe(true);
     expect(visible(hass, [on, { condition: "not", conditions: [off] }])).toBe(true);
     expect(visible(hass, undefined)).toBe(true);
   });
 
   it("hides cards with unknown conditions and warns once", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    expect(check(hass, { condition: "view_columns", min: 2 })).toBe(false);
-    expect(check(hass, { condition: "view_columns", min: 2 })).toBe(false);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(check(hass, { condition: "template", value_template: "{{ true }}" })).toBe(false);
+    expect(check(hass, { condition: "template", value_template: "{{ true }}" })).toBe(false);
+    expect(check(hass, { condition: "state", entity: "light.a", state: "on", for: "00:05:00" })).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(2);
     warn.mockRestore();
   });
 
-  it("lists the entities a condition depends on", () => {
-    expect(conditionEntities([{ condition: "numeric_state", entity: "sensor.t", above: "input_number.limit" }, { condition: "or", conditions: [{ entity: "light.a", state: "on" }] }])).toEqual(["sensor.t", "input_number.limit", "light.a"]);
+  it("lists what a condition depends on", () => {
+    expect(dependencies([{ condition: "numeric_state", entity: "sensor.t", above: "input_number.limit" }, { condition: "or", conditions: [{ entity: "light.a", state: "on" }] }])).toEqual({ entities: ["sensor.t", "input_number.limit", "light.a"], timed: false });
+    expect(dependencies({ condition: "time", after: "08:00" }).timed).toBe(true);
   });
 });

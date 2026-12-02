@@ -51,6 +51,12 @@ export const ICONS = {
   shirt: "M8 3l-5 3 2 4 3-1v12h8V9l3 1 2-4-5-3a4 4 0 0 1-8 0z",
   table: "M3 9h18M6 9v11M18 9v11M8 9V6h8v3",
   grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  sparkle: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+  cloud: "M17 19H8a5 5 0 1 1 1-9.9A6 6 0 0 1 20.5 12 3.5 3.5 0 0 1 17 19z",
+  rain: "M16 14H8a4 4 0 1 1 .9-7.9A5 5 0 0 1 18.5 9 3 3 0 0 1 16 14zM8 17l-1 3M12 17l-1 3M16 17l-1 3",
+  window: "M4 3h16v18H4zM12 3v18M4 12h16",
+  unlock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2",
 } as const;
 
 export type IconName = keyof typeof ICONS;
