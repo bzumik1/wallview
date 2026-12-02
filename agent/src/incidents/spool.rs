@@ -154,7 +154,8 @@ fn rewrite_sent(directory: &Path, name: &str, sent: &[(&str, String)]) -> io::Re
     fs::File::open(&path)?.take(MAX_FILE).read_to_end(&mut bytes)?;
     let content = with_sent(&String::from_utf8_lossy(&bytes), sent);
     let temporary = directory.join(format!(".{name}.sent"));
-    let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
+    let _ = fs::remove_file(&temporary);
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
     let written = file.write_all(content.as_bytes());
     drop(file);
     if let Err(error) = written.and_then(|_| fs::rename(&temporary, &path)) {
