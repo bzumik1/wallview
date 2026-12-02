@@ -75,6 +75,7 @@ pub struct Values {
     pub serials: Vec<String>,
     pub secrets: Vec<String>,
     pub api_keys: Vec<String>,
+    pub data_read: bool,
 }
 
 fn merge_list<T: PartialEq + Clone>(into: &mut Vec<T>, from: &[T]) {
@@ -102,10 +103,14 @@ impl Values {
         if other.device_mac.is_some() {
             self.device_mac = other.device_mac;
         }
+        self.data_read |= other.data_read;
     }
 
     fn serialize(&self) -> String {
         let mut lines = Vec::new();
+        if self.data_read {
+            lines.push("data=1".to_string());
+        }
         lines.extend(self.device_mac.iter().map(|mac| format!("device={}", hex(mac))));
         lines.extend(self.macs.iter().map(|mac| format!("mac={}", hex(mac))));
         lines.extend(self.ssids.iter().map(|ssid| format!("ssid={}", hex(ssid))));
@@ -125,6 +130,7 @@ impl Values {
             let bytes = unhex(value);
             let text = bytes.as_ref().map(|bytes| String::from_utf8_lossy(bytes).into_owned());
             match key {
+                "data" => values.data_read = value == "1",
                 "device" => values.device_mac = parse_mac(value),
                 "mac" => values.macs.extend(parse_mac(value)),
                 "ssid" => values.ssids.extend(bytes),
@@ -900,7 +906,8 @@ pub fn refresh(extra_macs: &[String], device_mac: Option<&str>) {
     if found.device_mac.is_none() {
         found.device_mac = device_mac.and_then(parse_mac);
     }
-    if let Some(data) = gather_data_bounded() {
+    if let Some(mut data) = gather_data_bounded() {
+        data.data_read = true;
         found.merge(&data);
     }
     let values = {
@@ -1261,7 +1268,7 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 
 pub fn cli() -> i32 {
     let mut values = Values::deserialize(&fs::read_to_string(CACHE).unwrap_or_default());
-    let cached = values != Values::default();
+    let cached = values.data_read;
     values.merge(&gather_system(&[]));
     if !cached {
         if let Some(data) = gather_data_bounded() {
@@ -1321,6 +1328,7 @@ mod tests {
             serials: vec![CID.into(), "0xdeadbeef".into()],
             secrets: vec![PSK.into(), PAIRING.into()],
             api_keys: vec![API_KEY_TEXT.into()],
+            data_read: true,
         }
     }
 
