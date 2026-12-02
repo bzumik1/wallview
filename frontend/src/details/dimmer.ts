@@ -56,6 +56,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
   private power?: "on" | "off";
   private kelvin?: number;
   private lastLevel = 0;
+  private levelUnknown = false;
 
   protected onPress(action: string): void {
     const s = this.stateObj;
@@ -99,10 +100,13 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private currentLevel(): number {
     const s = this.stateObj;
+    this.levelUnknown = false;
     if (!s || !this.shownOn(s.state)) return 0;
     const b = s.attributes.brightness;
-    if (typeof b === "number" && s.state === "on") this.lastLevel = Math.max(1, Math.round((b / 255) * 100));
-    return this.lastLevel || 100;
+    if (s.state === "on") this.lastLevel = typeof b === "number" ? Math.max(1, Math.round((b / 255) * 100)) : 100;
+    if (this.lastLevel) return this.lastLevel;
+    this.levelUnknown = true;
+    return 0;
   }
 
   protected willUpdate(changed: PropertyValues): void {
@@ -176,7 +180,8 @@ export class WallViewDimmerDetail extends WallViewDetail {
       arc.style.visibility = this.level ? "" : "hidden";
     }
     if (knob) knob.style.transform = `rotate(${levelToAngle(Math.max(1, this.level))}deg) translateX(92px)`;
-    const text = this.level ? `${Math.round(this.level)} %` : t(this.hass?.locale?.language, "off");
+    const lang = this.hass?.locale?.language;
+    const text = this.level ? `${Math.round(this.level)} %` : t(lang, this.levelUnknown ? "on" : "off");
     if (value && value.textContent !== text) value.textContent = text;
     value?.classList.toggle("pending", this.expect.has("power"));
     value?.classList.toggle("word", !this.level);

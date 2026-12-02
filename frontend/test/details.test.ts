@@ -315,6 +315,35 @@ describe("overlays in the panel", () => {
 });
 
 describe("detail screens on their own", () => {
+  const standalone = async (tag: string, hass: HomeAssistant, entity: string) => {
+    const element = document.createElement(tag) as Detail & { setConfig(c: unknown): void };
+    element.setConfig({ entity });
+    element.hass = hass;
+    document.body.append(element);
+    await settle();
+    return element;
+  };
+
+  it("shows On without a level it has seen while turning a light on", async () => {
+    const hass = home();
+    hass.states["light.ceiling"] = { ...hass.states["light.ceiling"], state: "off", attributes: { supported_color_modes: ["brightness"] } };
+    const element = await standalone("wallview-dimmer-impl", hass, "light.ceiling");
+    element.onPress("power");
+    await settle();
+    expect(element.shadowRoot.querySelector(".value")!.textContent).toBe("On");
+  });
+
+  it("stops a playing player that cannot pause", async () => {
+    const hass = home();
+    const calls = recording(hass);
+    hass.states["media_player.speaker"] = { ...hass.states["media_player.speaker"], attributes: { supported_features: 4096 | 16384 } };
+    const element = await standalone("wallview-media-impl", hass, "media_player.speaker");
+    expect(element.shadowRoot.querySelector<HTMLButtonElement>("button.p")!.disabled).toBe(false);
+    element.onPress("play");
+    await settle();
+    expect(calls.map((c) => c.service)).toEqual(["media_stop"]);
+  });
+
   it("have no back arrow outside the panel", async () => {
     const element = document.createElement("wallview-dimmer-impl") as Detail & { setConfig(c: unknown): void };
     element.setConfig({ entity: "light.ceiling" });

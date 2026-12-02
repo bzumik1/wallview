@@ -21,6 +21,7 @@ const DOOR_CLASSES = new Set(["garage", "gate", "door"]);
 const OFF_STATES = new Set(["off", "closed", "idle", "standby", "paused", "unavailable", "unknown"]);
 const MEDIA_TURN_ON = 128;
 const MEDIA_PAUSE = 1;
+const MEDIA_STOP = 4096;
 const MEDIA_PLAY = 16384;
 const DONE_SHOWN_MS = 1500;
 const formats = new FormatCache();
@@ -67,7 +68,7 @@ const domainIcon = (hass: HomeAssistant, stateObj: HassEntity, state: string): I
     case "water_heater":
       return "thermo";
     case "media_player":
-      return state === "playing" ? "pause" : "play";
+      return state !== "playing" ? "play" : Number(stateObj.attributes.supported_features ?? 0) & MEDIA_PAUSE ? "pause" : "stopf";
     case "lock":
       return state === "locked" ? "lock" : "unlock";
     case "scene":
@@ -142,11 +143,13 @@ export class WallViewTile extends WallViewCard<TileConfig> {
         }
         const playing = (this.pending?.shown ?? stateObj.state) === "playing";
         const next = playing ? "paused" : "playing";
-        if (!(Number(stateObj.attributes.supported_features ?? 0) & (playing ? MEDIA_PAUSE : MEDIA_PLAY))) {
+        const features = Number(stateObj.attributes.supported_features ?? 0);
+        if (!(features & (playing ? MEDIA_PAUSE | MEDIA_STOP : MEDIA_PLAY))) {
           this.openDetails();
           return;
         }
-        this.command((h) => (h.states[id]?.state === "playing") === !playing, () => hass.callService("media_player", playing ? "media_pause" : "media_play", {}, { entity_id: id }), next);
+        const service = !playing ? "media_play" : features & MEDIA_PAUSE ? "media_pause" : "media_stop";
+        this.command((h) => (h.states[id]?.state === "playing") === !playing, () => hass.callService("media_player", service, {}, { entity_id: id }), next);
         return;
       }
       case "run": {

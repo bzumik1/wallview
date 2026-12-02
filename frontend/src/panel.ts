@@ -743,6 +743,8 @@ export class WallViewPanel extends HTMLElement {
     this.overlayIndex.watch(entry.element);
     this.stack.push(entry);
     this.stack.forEach((e, i) => (e.wrap.style.zIndex = String(i + 1)));
+    entry.wrap.style.display = "";
+    entry.wrap.style.visibility = "";
     entry.wrap.classList.add("open");
     entry.element.setActive(!this.displayOff);
     if (first) for (const card of this.latestCards) card.paused = true;
@@ -896,7 +898,7 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private resume(): void {
-    const paused = this.displayOff || this.stack.length > 0;
+    const paused = this.displayOff || this.swiping || this.stack.length > 0;
     for (const card of this.latestCards) {
       card.paused = paused;
       if (!paused) card.refresh();
@@ -921,8 +923,11 @@ export class WallViewPanel extends HTMLElement {
         this.stack.at(-1)?.element.setActive(!off);
         if (off) for (const card of this.latestCards) card.paused = true;
         else {
-          this.resume();
-          for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+          if (this.swiping) this.tickSkipped = true;
+          else {
+            this.resume();
+            for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+          }
           if (this.wanted) this.tryWanted();
         }
       },
