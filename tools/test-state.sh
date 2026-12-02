@@ -390,7 +390,7 @@ wait_partitions() {
 }
 
 cmdline=$CMDLINE_LEGACY
-boottime=-
+boottime=3600
 fault_env=()
 cmdline_file() {
 	local file
@@ -683,13 +683,13 @@ run_says 1 "A: mark-good refused at 30 s of uptime" "before 60 s" mark-good --ma
 boottime=59
 run_says 1 "A: mark-good refused at 59 s of uptime" "before 60 s" mark-good --manual
 run 0 "A: is-trial works before 60 s" is-trial
-boottime=-
+boottime=3600
 run_says 1 "A: mark-good refused while the manual flag is set" "manual mark-good flag" mark-good
 run_says 1 "A: set-state A good refused while the manual flag is set" "manual mark-good flag" set-state A good
 run_says 1 "A: set-state B good refused (not booted)" "only the booted slot" set-state B good --manual
 boottime=61
 run 0 "A: mark-good --manual at 61 s" mark-good --manual
-boottime=-
+boottime=3600
 expect_values "A good, tries 0" slot_a_status=good copy_pending=0 tries=0 primary=A
 run 1 "A: is-trial now no" is-trial
 state status > "$work/status" 2>&1
@@ -1008,7 +1008,7 @@ record_copies cleared.copies
 check "clear invalidated both copies" [ "$(python3 -I "$work/record.py" show "$work/cleared.copies")" = "invalid invalid winner None" ]
 boottime=30
 run_says 1 "repair-record refused at 30 s of uptime" "before 60 s" repair-record
-boottime=-
+boottime=3600
 cmdline=$CMDLINE_B
 run_says 1 "repair-record refused when the boot copy names another slot" "booted slot's rauc.slot=" repair-record
 cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
