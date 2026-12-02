@@ -284,7 +284,11 @@ Callers:
 ### Incident files
 
 - The daemon copies each `warning` and `critical` spool file to `/data/wallview/log/incidents/` within one cycle (temporary file, `fsync`, rename, `fsync` of the directory), at most 100 files (oldest 10 and newest 90 kept). Of equal incidents (kind and cause) within 10 minutes only the first is copied; the later ones stay in RAM for the agent's merge count.
-- The agent never deletes. After a confirmed delivery it moves the spool file to `/run/wallview/events/delivered/`, which counts towards the spool's cap of 100. An `info` file is moved there as soon as the agent has logged it, so the daemon cleans it up too; the delivered history and the replay skip `severity=info`. The daemon, under its lock, deletes the spool file and the copy, and with the next periodic flush rewrites `/data/wallview/log/delivered`, the history of the last 24 hours (at most 100 entries, 0600). When `/data` cannot be written, it still deletes the file in `/run`; the copy on `/data` is then delivered again after the next boot, with the same `incident_id`.
+- The agent never deletes. After a confirmed delivery it moves the spool file to `/run/wallview/events/delivered/`, which counts towards the spool's cap of 100. Before the move it notes what was sent, as `sent_` lines in front of the `detail=` line (written to `.<name>.sent` in the spool and renamed over the file, so the daemon never sees a half-written file or two copies):
+  - `sent_id`: the `incident_id` the file was delivered under; for a file merged into a summary, the summary's id;
+  - on the file whose name is that id, also `sent_count`, `sent_severity` (the highest of a summary), `sent_utc` (`occurred_utc` as sent, `-` when empty), `sent_first_boot`, `sent_first_up` and `sent_first_utc` (the first incident of a summary).
+
+  The daemon needs no change: the history line joins all lines, so it carries them. If the notes cannot be written, the file is moved without them. An `info` file is moved there as soon as the agent has logged it, so the daemon cleans it up too; the delivered history and the replay skip `severity=info`. The daemon, under its lock, deletes the spool file and the copy, and with the next periodic flush rewrites `/data/wallview/log/delivered`, the history of the last 24 hours (at most 100 entries, 0600). When `/data` cannot be written, it still deletes the file in `/run`; the copy on `/data` is then delivered again after the next boot, with the same `incident_id`.
 - At boot, `boot-record` puts every copy left in `incidents/` back into the spool. `incident_id` is the file's name (boot id, uptime, pid), so a re-queued incident keeps its id.
 
 ### Delivery to Home Assistant
@@ -304,11 +308,16 @@ Rules:
 - **Merging:** the first incident of a kind and cause (the detail with digits removed) is sent at once. Equal incidents in the next 10 minutes (uptime clock) are counted; if the count is above 1, one summary with `count`, the first and the last time follows at the end of the window. The summary's `incident_id` is the name of the last merged file, and its confirmation moves the merged files. Incidents of an earlier boot (re-queued from `/data`) merge on the time the agent first reads them.
 - **Restart without delivery:** incidents copied to `/data` are sent after the next boot, including the restart incident of a boot that never reached Home Assistant, because the boot record raises it as a copied incident too.
 - **States:** key 33 is never part of the state dump on subscription, because Home Assistant does not deduplicate event states.
-- **Replay** (`replay_incidents` action, used by the WallView integration): the call ends the connection's grace, so incidents still queued go out normally (key 33 fires, `repeat: "false"`). Then the agent re-sends the bus event `esphome.wallview_incident` with `repeat: "true"` for every incident already delivered in the last 24 hours (the history on `/data` and `/run/wallview/events/delivered/`). A replay never fires key 33 and never changes sensors 38 and 39. The history is re-sent at most once per connection and per 10 minutes; further calls still end the grace and return success without re-sending it.
+- **Replay** (`replay_incidents` action, used by the WallView integration): the call ends the connection's grace, so incidents still queued go out normally (key 33 fires, `repeat: "false"`). Then the agent re-sends the bus event `esphome.wallview_incident` with `repeat: "true"` for every incident already delivered in the last 24 hours (the history on `/data` and `/run/wallview/events/delivered/`). A replay never fires key 33 and never changes sensors 38 and 39. The history is re-sent at most once per connection and per 10 minutes; further calls still end the grace and return success without re-sending it. In detail:
+  - The action answers success at once. Its response type is status only, so Home Assistant waits for that answer but gets no data, and the caller does not use `return_response`.
+  - The re-send runs in a worker thread, never in the connection's loop. It reads the history on `/data` with a 5 s limit (a missing or hung history leaves only `delivered/`) and the files still in `delivered/`, skips `severity=info` and every entry whose `sent_id` names another incident (a file merged into a summary), and sends each `incident_id` once, history first.
+  - An entry is within 24 hours by its `delivered_utc` when that and the current time are known, else by its `delivered_up` when `delivered_boot` is this boot. Entries of an earlier boot without a time are skipped, because their age is unknown. Files still in `delivered/` are always of this boot and are sent.
+  - The event carries the data as first sent, taken from the `sent_` lines: `count`, `severity`, the first occurrence and `occurred_utc`. The detail is redacted again with the current dictionary. History lines written before this change have no `sent_` lines and are replayed as single incidents, so a summary merged just before the update can repeat its middle ids once.
+  - Only a connection subscribed to Home Assistant actions gets the re-send; a call on another connection only ends its grace. The 10 minutes count for all connections together.
 
 ## Home Assistant
 
-Entity keys 33–40 are reserved for this work (announced in #7):
+Entity keys 33–40 are reserved for this work (announced in #7), and the actions use keys 41 (`diagnostics`) and 42 (`replay_incidents`):
 
 | Key | Entity | Type | Content |
 |---|---|---|---|
@@ -329,8 +338,17 @@ Entity keys 33–40 are reserved for this work (announced in #7):
   - The agent follows `/run/wallview/log/messages` by inode and offset, redacts every line, and sends at most 16 KiB a second from a bounded queue that drops the oldest lines and counts them.
   - At most two subscribed connections, and only encrypted ones.
   - The same stream works from a Mac with `aioesphomeapi-logs` and the API key, without SSH.
+  - Lines go out as `<tag>: <message>`: the syslog time stamp, the host and `facility.priority` are dropped, because Home Assistant adds its own time and the level carries the priority. A line without the syslog prefix goes out whole as INFO.
+  - The stream starts at the end of the file when the first connection subscribes; nothing is sent from before. Without a subscriber nothing is read, and nothing is read before the redaction dictionary is in place.
+  - The limit is per connection, counting each line plus 32 bytes of framing. Each connection's queue holds 32 KiB. The follower reads every 250 ms and redacts only the newest lines that fit in a queue, so a log storm costs bounded CPU. Lines dropped on the way are counted per connection and in the diagnostics, and the next free token sends a WARN line `wallview-agent: N live log lines dropped, …` to that connection.
+  - A third subscribing connection and a plaintext one get nothing; the agent logs that once per connection at `notice`. The connection loop only takes lines that are already redacted from the queue, so following the file never blocks it, voice or the Bluetooth proxy.
+  - `dump_config` adds three CONFIG lines: the agent version, the limits with this connection's drops, and the time source. As on ESPHome, they are sent only when the requested level includes CONFIG.
 - **Diagnostics:** an ESPHome action `diagnostics` with a JSON-object response (`SupportsResponseType` ONLY). In Home Assistant it is `esphome.wallview_xxxxxx_diagnostics` (the node name with `_` for `-`) and works from Developer Tools with `return_response` even without the integration.
-  - It answers from data the agent keeps cached, within 10 s (Home Assistant waits 30 s), only on encrypted connections. A call within 30 s of the previous one returns the same cached answer.
+  - It answers from data the agent keeps cached, within 10 s (Home Assistant waits 30 s), only on encrypted connections. A call within 30 s of the previous one returns the same cached answer. In detail:
+    - The connection's loop never waits: the call is answered from a worker thread, and at most 4 calls wait at once (a fifth gets an error).
+    - An answer is built at most every 30 s, and calls that arrive while it is built share it. The RAM sources (`/proc`, `/sys`, `/run`) are read directly. `/data` and the `misc` sectors have bounded readers of their own. A section whose reader has not answered within 6 s, or whose earlier reader is still stuck, holds `{"unavailable": "<reason>"}` and is listed under `unavailable`.
+    - Temperatures come from a sampler that runs every 10 s from the agent's start: the current value, the maximum and its uptime, and the seconds with a CPU cooling device active.
+    - A call that gets no answer within 9 s fails with an error, as does a call before the redaction dictionary is in place and a call on a plaintext connection.
   - The response is at most 60 KiB, because one encrypted frame holds 65535 bytes. Sections, all redacted:
     - versions, uptime, memory, temperatures (current, maximum since boot, time throttled), `oom_kill`;
     - the last 20 boot records and the last 30 incidents, with the drop counters of the spool, `incidents/` and the live log queue;
@@ -339,6 +357,10 @@ Entity keys 33–40 are reserved for this work (announced in #7):
     - `/data` state (free space, ext4 `errors_count` with first and last error time), eMMC `life_time` and `pre_eol_info`;
     - Wi-Fi signal and reconnect count, time-step history, kernel taint, the raw `misc` counters;
     - the tail of the log as far as the size allows.
+
+    The JSON object has `format` (1), `generated`, `versions`, `system`, `restart` (the boot line's fields from `/run/wallview/last-boot`, the sensors 34–40, the counters on `/data`), `boots`, `incidents` (`waiting` in the spool, `delivered` from the history, `data_copies` with the files in `incidents/` and the count in `/data/wallview/log/incidents-dropped` when the daemon keeps one, `dropped` for the spool, the agent's queue and the live log), `crash_records`, `supervisor` (allowlisted numeric values from `/run/wallview/health`, its flag files, the tail of `health.log`), `network` (Wi-Fi link counters and signal, the tail of `network.log`), `storage` (the `/data` file system, the log files' sizes, ext4 errors, eMMC wear), `time` (source and the last 10 `time_step` events), `misc`, `log`, `unavailable` and `truncated`. Every string is redacted.
+
+    Over the size limit, the oldest entries go first, in this order: the log, `network.log`, `health.log`, the crash records, the delivered incidents, the boot records, then the waiting incidents. After that whole sections go, least important first. Every cut section is listed under `truncated`.
   - Never included: process arguments, environments, files from `/data/wallview` other than the logs above, Wi-Fi scan results.
 - **WallView integration** (one config entry per panel, unique id from the MAC):
   - "Download diagnostics" on a panel's entry calls that panel's action through its ESPHome entry. It also removes the integration's own identifiers (`unique_id`, user and token ids) with `async_redact_data`, which works on key names only; the text redaction happens on the panel.
@@ -352,6 +374,11 @@ Entity keys 33–40 are reserved for this work (announced in #7):
 
 - Every record carries the boot id, the boot sequence, the uptime, and UTC if known. Windows (flush rate, merging, budgets) use the uptime clock.
 - **Time known** means synced by NTP (`time=ntp`) or taken from Home Assistant (`time=ha`). When NTP has not synced, the agent asks Home Assistant with `GetTimeRequest` (only on encrypted connections) and keeps the offset to the uptime clock (the boot's Unix time in whole seconds in `/run/wallview/time-ha`, see `docs/wallview-os.md`). It does not set the system clock; after a shared power cut Home Assistant's clock may be unsynced too, hence the separate marking.
+- **From Home Assistant**, in detail: the request, what the agent accepts and the file `/run/wallview/time-ha` (the boot's Unix time in whole seconds, mode 0600) are described in `docs/wallview-os.md`. In addition:
+  - **Unsynced** means the system clock's year is below 2026 and `/run/wallview/time-synced` does not exist. UTC is then the boot time from the file plus the uptime, labelled `ha`.
+  - **Only Home Assistant's own connection** asks, the encrypted one that subscribes to states, so a tool such as `aioesphomeapi-logs` never sets the time.
+  - **The log daemon** reads the same file for `time=ha`.
+  - **Where it is used:** sensors 36 and 39, `occurred_utc`, `utc=` in the agent's own incidents and the diagnostics. The replay waits up to 3 s for a time when there is none yet.
 - **Steps:** `S30wallview-time` starts `ntpd` with `-S /usr/sbin/wallview-time-step`. BusyBox calls it with `step`, `stratum`, `periodic` or `unsync`; it acts only on `step`, logging a `time_step` event with the uptime and the offset from the environment. The next chunk header carries the new mapping.
 - The boot record runs before NTP, so its times start unknown. The agent fills `Last restart` (sync time minus uptime at sync) and `occurred_utc` once the time is known. For a previous-boot incident the time is "between the last sign of life and this boot", both given in the detail.
 
@@ -379,7 +406,8 @@ Entity keys 33–40 are reserved for this work (announced in #7):
   - incidents come only from the root-only spool and the boot record;
   - console and dump patterns are anchored;
   - live log lines are plain text, rate-limited and bounded.
-- **Access:** the diagnostics and replay actions can be called by any Home Assistant user or automation (ESPHome actions have no admin restriction). They return only redacted, cached data, are limited as described above, and a replay never fires the event entity. The world-readable API key on `/data` is #80.
+- **Access:** the diagnostics and replay actions can be called by any Home Assistant user or automation (ESPHome actions have no admin restriction). They return only redacted, cached data, are limited as described above, and a replay never fires the event entity. The live logs and the diagnostics need an encrypted connection.
+- **Allowlist of the diagnostics:** the kernel command line only gives the slot, `/etc/os-release` only `VERSION_ID`, the boot line only its known fields, and the supervisor state only named numeric values. The diagnostics never contain `/run/wallview/health/ssids-*` and `config` (Wi-Fi scan results and the network configuration), `wpa_supplicant.conf`, `api.key`, `url`, `pairing`, `mqtt.conf`, or the environment and command line of any process. The redaction reads some of these files, only to know what to remove. The world-readable API key on `/data` is #80.
 
 ## Test matrix
 

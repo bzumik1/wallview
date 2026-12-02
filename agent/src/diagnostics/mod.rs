@@ -37,6 +37,10 @@ const MISC_SECTIONS: [&[&str]; 1] = [&["misc"]];
 const TRIM_ORDER: [&[&str]; 7] = [&["log"], &["network", "log"], &["supervisor", "log"], &["crash_records"], &["incidents", "delivered"], &["boots"], &["incidents", "waiting"]];
 const DROP_ORDER: [&str; 12] = ["log", "network", "supervisor", "crash_records", "time", "misc", "storage", "boots", "incidents", "restart", "system", "versions"];
 
+type Section = (&'static [&'static str], Value);
+type SectionSender = ChannelSender<Section>;
+type Reader = fn(&Path) -> Value;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Thermal {
     since: Option<f64>,
@@ -187,7 +191,7 @@ pub fn trim(report: &mut Value, target: usize) -> Vec<String> {
     truncated
 }
 
-fn spawn_group(busy: &Arc<AtomicBool>, root: &Path, work: fn(&Path, &ChannelSender<(&'static [&'static str], Value)>)) -> Option<Receiver<(&'static [&'static str], Value)>> {
+fn spawn_group(busy: &Arc<AtomicBool>, root: &Path, work: fn(&Path, &SectionSender)) -> Option<Receiver<Section>> {
     if busy.swap(true, Ordering::SeqCst) {
         return None;
     }
@@ -201,8 +205,8 @@ fn spawn_group(busy: &Arc<AtomicBool>, root: &Path, work: fn(&Path, &ChannelSend
     Some(receiver)
 }
 
-fn data_group(root: &Path, sender: &ChannelSender<(&'static [&'static str], Value)>) {
-    let sections: [(&'static [&'static str], fn(&Path) -> Value); 9] = [
+fn data_group(root: &Path, sender: &SectionSender) {
+    let sections: [(&'static [&'static str], Reader); 9] = [
         (DATA_SECTIONS[0], sources::boots),
         (DATA_SECTIONS[1], sources::delivered),
         (DATA_SECTIONS[2], sources::incident_copies),
@@ -234,11 +238,11 @@ fn data_log_size(root: &Path) -> Value {
     Value::Array(files)
 }
 
-fn misc_group(root: &Path, sender: &ChannelSender<(&'static [&'static str], Value)>) {
+fn misc_group(root: &Path, sender: &SectionSender) {
     let _ = sender.send((MISC_SECTIONS[0], sources::misc(root)));
 }
 
-fn collect(report: &mut Value, receiver: Option<Receiver<(&'static [&'static str], Value)>>, expected: &[&'static [&'static str]], deadline: Instant, unavailable: &mut Map<String, Value>) {
+fn collect(report: &mut Value, receiver: Option<Receiver<Section>>, expected: &[&'static [&'static str]], deadline: Instant, unavailable: &mut Map<String, Value>) {
     let mut missing: Vec<&'static [&'static str]> = expected.to_vec();
     let reason = if receiver.is_some() { "no answer in time" } else { "an earlier read has not returned" };
     if let Some(receiver) = receiver {

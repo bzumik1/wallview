@@ -342,7 +342,7 @@ pub fn without_addresses(text: &str) -> String {
 }
 
 pub fn crash_summary(text: &str) -> Value {
-    let header = text.lines().next().filter(|line| !dump_prefix().is_match(line)).map(|line| without_addresses(line));
+    let header = text.lines().next().filter(|line| !dump_prefix().is_match(line)).map(without_addresses);
     let lines: Vec<&str> = text.lines().filter_map(|line| dump_prefix().find(line).map(|prefix| &line[prefix.end()..])).collect();
     let panic = lines.iter().find(|line| PANIC_PATTERNS.iter().any(|pattern| line.contains(pattern))).map(|line| without_addresses(line));
     let backtrace: Vec<Value> = lines
@@ -361,7 +361,7 @@ pub fn crash_records(root: &Path) -> Value {
         .flatten()
         .filter_map(|entry| Some((entry.file_name().to_str()?.parse::<u64>().ok()?, entry.path())))
         .collect();
-    records.sort_by(|a, b| b.0.cmp(&a.0));
+    records.sort_by_key(|record| std::cmp::Reverse(record.0));
     let mut summaries = Vec::new();
     for (number, record) in records.into_iter().take(CRASH_RECORDS) {
         let saved_by = read_small(&record.join("saved-by-boot-id")).map(|id| id.chars().take(8).collect::<String>());
