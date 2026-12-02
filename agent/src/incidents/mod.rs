@@ -128,6 +128,7 @@ pub enum Message {
 #[derive(Debug, PartialEq)]
 enum Ping {
     Idle,
+    Barrier,
     Confirm(Vec<u64>),
 }
 
@@ -610,6 +611,8 @@ impl Incidents {
         drop(state);
         messages.extend(frames);
         if !confirm.is_empty() {
+            messages.push(Message::Ping);
+            session.pings.push_back(Ping::Barrier);
             messages.push(Message::Ping);
             session.pings.push_back(Ping::Confirm(confirm));
         }

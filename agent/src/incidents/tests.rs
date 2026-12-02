@@ -54,6 +54,12 @@ impl Fixture {
         self.incidents.poll(session, now)
     }
 
+    fn answer(&self, session: &mut Session, pings: usize) {
+        for _ in 0..pings {
+            self.incidents.ping_response(session);
+        }
+    }
+
     fn subscribed(&self, peer: &str, now: Instant) -> Session {
         let mut session = self.incidents.session(peer.parse().unwrap(), now);
         self.incidents.subscribe(&mut session, true, false, now);
@@ -84,7 +90,7 @@ fn pings(messages: &[Message]) -> usize {
 }
 
 #[test]
-fn nothing_is_sent_in_the_grace_then_everything_with_one_confirming_ping() {
+fn nothing_is_sent_in_the_grace_then_everything_with_a_barrier_and_a_confirming_ping() {
     let mut fixture = Fixture::new("grace");
     fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "wpa_supplicant restarted");
     fixture.spool("1a2b3c4d-200-1", "browser_recovery", "critical", 2.0, "cage failed");
@@ -108,8 +114,10 @@ fn nothing_is_sent_in_the_grace_then_everything_with_one_confirming_ping() {
     assert!(step.messages.contains(&Message::Event("network_recovery".into())));
     assert!(step.messages.contains(&Message::Reading(Sensor::IncidentDetail, Reading::Text(Some("cage failed".into())))));
     assert_eq!(step.messages.last(), Some(&Message::Ping));
-    assert_eq!(pings(&step.messages), 1);
+    assert_eq!(pings(&step.messages), 2);
     assert!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(121)).messages).is_empty());
+    assert!(fixture.delivered().is_empty());
+    fixture.incidents.ping_response(&mut session);
     assert!(fixture.delivered().is_empty());
     fixture.incidents.ping_response(&mut session);
     assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string(), "1a2b3c4d-200-1".to_string()]);
@@ -137,8 +145,36 @@ fn an_unanswered_idle_ping_takes_the_first_response_and_a_cut_connection_resends
     let events = bus_events(&step.messages);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["incident_id"], "1a2b3c4d-100-1");
-    fixture.incidents.ping_response(&mut session);
+    fixture.answer(&mut session, 2);
     assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
+}
+
+#[test]
+fn a_single_extra_ping_response_cannot_confirm_an_incident() {
+    let mut fixture = Fixture::new("extra-response");
+    let start = Instant::now();
+    let mut session = fixture.subscribed(PEER, start);
+    fixture.incidents.ping_response(&mut session);
+    assert_eq!(fixture.incidents.poll(&mut session, start + Duration::from_secs(20)).messages, vec![Message::Ping]);
+    fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");
+    fixture.scan(2.0);
+    let step = fixture.active_poll(&mut session, start + Duration::from_secs(120));
+    assert_eq!(bus_events(&step.messages).len(), 1);
+    assert_eq!(pings(&step.messages), 2);
+    fixture.answer(&mut session, 2);
+    assert!(fixture.delivered().is_empty());
+    fixture.answer(&mut session, 1);
+    assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
+    fixture.answer(&mut session, 1);
+
+    fixture.spool("1a2b3c4d-300-1", "browser_recovery", "warning", 3.0, "cage failed");
+    fixture.scan(4.0);
+    let step = fixture.active_poll(&mut session, start + Duration::from_secs(130));
+    assert_eq!(bus_events(&step.messages).len(), 1);
+    fixture.answer(&mut session, 1);
+    assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
+    fixture.answer(&mut session, 1);
+    assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string(), "1a2b3c4d-300-1".to_string()]);
 }
 
 #[test]
@@ -233,9 +269,9 @@ fn a_new_subscribed_connection_from_the_same_peer_counts_the_old_one_as_lost() {
     let old_step = fixture.incidents.poll(&mut old, reconnect);
     assert!(!old_step.close);
     assert_eq!(bus_events(&old_step.messages).len(), 1);
-    fixture.incidents.ping_response(&mut old);
+    fixture.answer(&mut old, 2);
     assert_eq!(fixture.delivered(), vec!["1a2b3c4d-100-1".to_string()]);
-    fixture.incidents.ping_response(&mut new);
+    fixture.answer(&mut new, 2);
     fixture.incidents.end(old, true, reconnect + Duration::from_secs(60));
     assert!(fixture.incidents.lock().lost[&PEER.parse::<IpAddr>().unwrap()].at == reconnect);
 }
@@ -274,7 +310,7 @@ fn equal_incidents_merge_into_one_summary_at_the_window_end() {
     let step = fixture.active_poll(&mut session, start + Duration::from_secs(120));
     let events = bus_events(&step.messages);
     assert_eq!(events.iter().map(|event| event["incident_id"].as_str()).collect::<Vec<_>>(), vec!["1a2b3c4d-1000-1", "1a2b3c4d-4000-1"]);
-    fixture.incidents.ping_response(&mut session);
+    fixture.answer(&mut session, 2);
     fixture.scan(609.0);
     assert!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(121)).messages).is_empty());
     fixture.scan(610.0);
@@ -285,7 +321,7 @@ fn equal_incidents_merge_into_one_summary_at_the_window_end() {
     assert_eq!(events[0]["count"], "3");
     assert_eq!(events[0]["first_uptime"], "10.00");
     assert_eq!(events[0]["occurred_uptime"], "30.00");
-    fixture.incidents.ping_response(&mut session);
+    fixture.answer(&mut session, 2);
     assert_eq!(fixture.delivered().len(), 4);
 }
 
@@ -396,7 +432,7 @@ fn confirmed_incidents_are_not_sent_again_after_a_clean_stop() {
     let start = Instant::now();
     let mut session = fixture.subscribed(PEER, start);
     fixture.active_poll(&mut session, start + Duration::from_secs(120));
-    fixture.incidents.ping_response(&mut session);
+    fixture.answer(&mut session, 2);
     fixture.incidents.disconnect_requested(&mut session);
     fixture.incidents.end(session, false, start + Duration::from_secs(130));
     assert!(fixture.incidents.lock().queue.is_empty());
