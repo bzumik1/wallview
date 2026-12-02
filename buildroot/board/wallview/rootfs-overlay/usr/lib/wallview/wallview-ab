@@ -20,6 +20,7 @@ set-state)
 	exec wallview-state set-state "${2:-}" "${3:-}"
 	;;
 set-primary)
+	trap '' TERM INT HUP QUIT
 	wallview-state set-primary "${2:-}"
 	status=$?
 	case $status in

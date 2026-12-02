@@ -12,6 +12,7 @@ BUSYBOX=$(command -v busybox)
 MIB=1048576
 DISK_SECTORS=15269888
 COMPATIBLE=wallview-nspanel-pro-86
+SERVICE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUNNING=2026.12.1
 LAYOUT="uboot 16384 8192
 trust 24576 8192
@@ -117,6 +118,9 @@ EOF
 cat > "$work/bin/wallview-boot" <<EOF
 #!$BUSYBOX sh
 echo "boot \$*" >> "$work/calls"
+if [ "\$1" = hold ] && [ -e "$work/hold-fails" ]; then
+	exit 1
+fi
 exec "$BUSYBOX" sh "$work/wallview-boot" "\$@"
 EOF
 chmod 0755 "$work/bin/wallview-state" "$work/bin/wallview-boot"
@@ -144,17 +148,20 @@ cat > "$work/run.py" <<'EOF'
 import os
 import sys
 
-cmdline, run, os_release, kmsg, *command = sys.argv[1:]
+cmdline, run, os_release, kmsg, tools, applets, service_path, *command = sys.argv[1:]
 script = '''
 /bin/mount --bind "$1" /proc/cmdline || exit 125
 /bin/mount --bind "$2" /run || exit 125
 /bin/mount --bind "$3" /etc/os-release || exit 125
 /bin/mount --bind "$4" /dev/kmsg || exit 125
+/bin/mount --bind "$5" /usr/local/sbin || exit 125
+/bin/mount --bind "$6" /usr/local/bin || exit 125
 /bin/mount --bind /mnt /mnt && /bin/mount -o remount,bind,ro /mnt || exit 125
-shift 4
-exec "$@"
+service_path=$7
+shift 7
+exec /usr/bin/env -i PATH="$service_path" "$@"
 '''
-os.execv("/usr/bin/unshare", ["unshare", "-m", "/bin/sh", "-c", script, "sh", cmdline, run, os_release, kmsg] + command)
+os.execv("/usr/bin/unshare", ["unshare", "-m", "/bin/sh", "-c", script, "sh", cmdline, run, os_release, kmsg, tools, applets, service_path] + command)
 EOF
 mkdir "$work/run" "$work/mnt-rauc"
 : > "$work/kmsg"
@@ -164,7 +171,7 @@ in_namespace() {
 	local cmdline=$CMD_A
 	[ "$booted" = A ] || cmdline=$CMD_B
 	printf 'rauc.slot=%s %s wallview.slot=primary\n' "$booted" "$cmdline" > "$work/cmdline"
-	sudo env PATH="$work/bin:$work/busybox:/usr/sbin:/usr/bin:/sbin:/bin" python3 -I "$work/run.py" "$work/cmdline" "$work/run" "$work/os-release" "$work/kmsg" "$@"
+	sudo python3 -I "$work/run.py" "$work/cmdline" "$work/run" "$work/os-release" "$work/kmsg" "$work/bin" "$work/busybox" "$SERVICE_PATH" "$@"
 }
 state() { in_namespace "$work/wallview-state" "$@"; }
 records() {
@@ -293,7 +300,7 @@ reset_state() {
 	records --admin slot-set A status=good primary version="$RUNNING"
 	records --admin golden-adopt
 	records set-primary A
-	sudo rm -rf "$work/run/wallview" "$work/data/rauc" "$work/fault"
+	sudo rm -rf "$work/run/wallview" "$work/data/rauc" "$work/fault" "$work/hold-fails"
 	rm -f "$work/calls"
 }
 install_bundle() {
@@ -342,6 +349,14 @@ check "the reboot hold is set to about 900 s from now ($hold, uptime $now)" bash
 in_namespace wallview-boot release > /dev/null 2>&1
 check "wallview-boot release removes the hold" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/no-reboot"
 check "no refusal recorded" [ -z "$(refusal)" ]
+check "an unreadable eMMC health does not block, the handler says so" grep -q "Debug: pre_eol_info of ${disk#/dev/} cannot be read, it does not block the install" "$work/install.out"
+check "RAUC and the handlers ran with only PATH=$SERVICE_PATH, as under D-Bus activation" true
+hold_status=0
+in_namespace wallview-boot hold 0900 > /dev/null 2> "$work/hold.err" || hold_status=$?
+check "wallview-boot hold 0900: usage, exit 2" bash -c '[ "$1" = 2 ] && grep -q "usage: wallview-boot hold <seconds>" "$2"' sh "$hold_status" "$work/hold.err"
+hold_status=0
+in_namespace wallview-boot hold soon > /dev/null 2> "$work/hold.err" || hold_status=$?
+check "wallview-boot hold soon: usage, exit 2" bash -c '[ "$1" = 2 ] && grep -q "usage: wallview-boot hold <seconds>" "$2"' sh "$hold_status" "$work/hold.err"
 
 section "refusals by the pre-install handler"
 for case_name in other older long; do
@@ -387,6 +402,102 @@ else
 fi
 check "allow-downgrade: the handler removed the file" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/allow-downgrade"
 expect_values "allow-downgrade: B on trial with 2026.12.0" primary=B slot_b_status=trial slot_b_version=2026.12.0
+
+reset_state
+sudo mkdir -p "$work/run/wallview"
+sudo touch "$work/run/wallview/allow-downgrade"
+install_bundle other
+check "allow-downgrade is removed also when an earlier check refuses" bash -c '[ "$1" != 0 ] && ! sudo test -e "$2"' sh "$install_status" "$work/run/wallview/allow-downgrade"
+
+reset_state
+before_metadata=$(metadata_hash)
+before_b=$(slot_hash "$P_SYSTEM")
+touch "$work/hold-fails"
+install_bundle newer
+if [ "$install_status" != 0 ] && [ "$(refusal)" = "cannot hold the reboots of the health supervisor" ] && [ -z "$(calls_of '^(expect|set-state|set-primary)')" ] &&
+	[ "$(metadata_hash)" = "$before_metadata" ] && [ "$(slot_hash "$P_SYSTEM")" = "$before_b" ]; then
+	ok "a failed hold refuses before expect, nothing written"
+else
+	not_ok "a failed hold refuses" "exit $install_status, refusal '$(refusal)', calls $(calls_of .), output: $(tail -c 600 "$work/install.out")"
+fi
+rm -f "$work/hold-fails"
+
+section "the pre-install handler on its own (cases RAUC cannot produce)"
+reset_state
+fake=$work/fake-bundle
+mkdir -p "$fake" "$work/emmc"
+head -c 4096 /dev/urandom > "$fake/slot.img"
+fake_digest=$(sha256sum < "$fake/slot.img" | cut -d' ' -f1)
+good_manifest="[update]
+compatible=$COMPATIBLE
+version=2026.12.2
+"
+before_metadata=$(metadata_hash)
+handler_case() {
+	local label=$1 manifest=$2 reason=$3 status=0
+	shift 3
+	printf '%s' "$manifest" > "$fake/manifest.raucm"
+	rm -f "$work/calls"
+	sudo rm -f "$work/run/wallview/update-refusal" "$work/run/wallview/no-reboot"
+	in_namespace env RAUC_SYSTEM_CONFIG="$work/system.conf" RAUC_BUNDLE_MOUNT_POINT="$fake" RAUC_TARGET_SLOTS=2 \
+		RAUC_SLOT_BOOTNAME_2=B RAUC_SLOT_DEVICE_2="$P_SYSTEM" RAUC_IMAGE_NAME_2=slot.img RAUC_IMAGE_DIGEST_2="$fake_digest" \
+		"$@" "$work/handlers/rauc-pre-install" > "$work/handler.out" 2>&1 || status=$?
+	if [ "$status" = 1 ] && grep -qxF "<< error $reason" "$work/handler.out" && [ "$(refusal)" = "$reason" ] &&
+		[ -z "$(calls_of '^expect')" ] && ! sudo test -e "$work/run/wallview/no-reboot" && [ "$(metadata_hash)" = "$before_metadata" ]; then
+		ok "$label: refused ($reason)"
+	else
+		not_ok "$label: refused" "exit $status, refusal '$(refusal)', calls $(calls_of .), output: $(tr '\n' '|' < "$work/handler.out" | head -c 600)"
+	fi
+}
+handler_case "no target slot" "$good_manifest" "expected one target slot, RAUC chose ''" RAUC_TARGET_SLOTS=
+handler_case "two target slots" "$good_manifest" "expected one target slot, RAUC chose '1 2'" RAUC_TARGET_SLOTS="1 2"
+handler_case "an empty bootname" "$good_manifest" "the target slot 2 has no bootname" RAUC_SLOT_BOOTNAME_2=
+handler_case "no image name" "$good_manifest" "the bundle has no image for the target slot B" RAUC_IMAGE_NAME_2=
+handler_case "no digest" "$good_manifest" "the bundle gives no digest for the image 'slot.img'" RAUC_IMAGE_DIGEST_2=
+handler_case "an image that is not a file" "$good_manifest" "the image 'missing.img' is not a file in the bundle" RAUC_IMAGE_NAME_2=missing.img
+handler_case "a duplicated compatible" "[update]
+compatible=$COMPATIBLE
+compatible=other-product
+version=2026.12.2
+" "the manifest gives the compatible more than once in [update]"
+handler_case "a duplicated version" "[update]
+compatible=$COMPATIBLE
+version=2026.12.2
+version=2026.12.9
+" "the manifest gives the version more than once in [update]"
+handler_case "a repeated [update] group" "[update]
+compatible=$COMPATIBLE
+version=2026.12.2
+
+[image.system]
+filename=slot.img
+
+[update]
+version=2026.12.9
+" "the manifest gives the version more than once in [update]"
+printf '0x03\n' > "$work/emmc/pre_eol_info"
+printf '0x01 0x01\n' > "$work/emmc/life_time"
+handler_case "eMMC pre_eol_info 0x03" "$good_manifest" "the eMMC health is critical (pre_eol_info 0x03)" WALLVIEW_PRE_INSTALL_TEST_EMMC="$work/emmc"
+printf '0x01\n' > "$work/emmc/pre_eol_info"
+printf '0x01 0x0b\n' > "$work/emmc/life_time"
+handler_case "eMMC life_time 0x0b" "$good_manifest" "the eMMC health is critical (life_time 0x0b)" WALLVIEW_PRE_INSTALL_TEST_EMMC="$work/emmc"
+real_partition=""
+for entry in /sys/class/block/*; do
+	name=${entry##*/}
+	case $name in loop* | ram* | zram* | dm-* | nbd* | sr*) continue ;; esac
+	if [ -e "$entry/partition" ] && [ -b "/dev/$name" ]; then
+		real_partition=/dev/$name
+		break
+	fi
+done
+if [ -n "$real_partition" ]; then
+	touch "$work/hold-fails"
+	handler_case "the eMMC test override on a disk that is not a loop device ($real_partition): ignored, the hold is reached" \
+		"$good_manifest" "cannot hold the reboots of the health supervisor" WALLVIEW_PRE_INSTALL_TEST_EMMC="$work/emmc" RAUC_SLOT_DEVICE_2="$real_partition"
+	rm -f "$work/hold-fails"
+else
+	echo "note: no partition outside loop devices found, the check that the eMMC override stays inert there is skipped"
+fi
 
 section "corrupt bundle and missing keyring"
 reset_state

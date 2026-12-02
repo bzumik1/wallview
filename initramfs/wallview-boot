@@ -147,7 +147,7 @@ fi
 case "${1:-}" in
 hold)
 	case "${2:-}" in
-	'' | *[!0-9]*) echo "usage: wallview-boot hold <seconds>" >&2; exit 2 ;;
+	'' | *[!0-9]* | 0?*) echo "usage: wallview-boot hold <seconds>" >&2; exit 2 ;;
 	esac
 	hold_reboots "$2"
 	exit 0
