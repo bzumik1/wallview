@@ -16,7 +16,8 @@ COMPATIBLE=wallview-nspanel-pro-86
 SERVICE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 TARGET_APPLETS="awk cat cut dd grep head kill mkdir mv od pidof readlink reboot rm sed sha256sum sleep stat sync tail tr wc"
 TARGET_OPTIONS="ASH SH_IS_ASH ASH_ECHO ASH_PRINTF ASH_TEST FEATURE_SH_MATH FEATURE_STAT_FORMAT FEATURE_READLINK_FOLLOW FEATURE_FANCY_HEAD FEATURE_FANCY_SLEEP FEATURE_DD_IBS_OBS"
-NOT_COMMANDS="echo printf test reset"
+ASH_BUILTINS="echo printf test"
+TEXT_ONLY=""
 RUNNING=2026.12.1
 LAYOUT="uboot 16384 8192
 trust 24576 8192
@@ -103,37 +104,77 @@ if [ -z "$missing" ]; then
 else
 	not_ok "the target BusyBox lacks listed applets or options:$missing"
 fi
-cat > "$work/command-words.py" <<'EOF'
+cat > "$work/scan.py" <<'EOF'
 import re
 import sys
 
-starts = r"(?:^|[|;&(`!]|\bthen\b|\bdo\b|\belse\b|\bif\b|\bwhile\b|\buntil\b)"
-pattern = re.compile(starts + r"[ \t]*(?:exec[ \t]+)?([a-z][a-z0-9_.-]*)")
-for path in sys.argv[1:]:
+config, applets_file, builtins, text_only, *files = sys.argv[1:]
+enabled = {m.group(1) for m in (re.match(r"CONFIG_([A-Z0-9_]+)=y$", line.strip()) for line in open(config)) if m}
+applets = {line.strip() for line in open(applets_file) if line.strip()} - set(builtins.split())
+allowed = set(text_only.split())
+case_arm = re.compile(r"^\s*((?:[^\s|()]+\s*\|\s*)*[^\s|()]+)\s*\)")
+words = re.compile(r"[A-Za-z0-9_.-]+")
+for path in files:
     name = path.rsplit("/", 1)[-1]
     for number, line in enumerate(open(path), 1):
-        for word in pattern.findall(line):
-            print(word, f"{name}:{number}")
+        arm = case_arm.match(line)
+        for found in words.finditer(line):
+            word = found.group()
+            if word not in applets or ("SH_IS_ASH" if word == "sh" else word.upper().replace("-", "_")) in enabled:
+                continue
+            if line[found.end():found.end() + 1] == "=":
+                continue
+            if arm and arm.start(1) <= found.start() < arm.end(1):
+                continue
+            if f"{name}:{word}" in allowed:
+                continue
+            print(f"{name}:{number}:{word}")
 EOF
 "$BUSYBOX" --list > "$work/host-applets"
-python3 -I "$work/command-words.py" "$OVERLAY/usr/lib/wallview/rauc-pre-install" "$OVERLAY/usr/lib/wallview/wallview-ab" \
-	"$WALLVIEW/initramfs/wallview-boot" > "$work/command-words"
-disabled=""
-used=""
-while read -r word where; do
-	grep -qxF "$word" "$work/host-applets" || continue
-	case " $NOT_COMMANDS " in *" $word "*) continue ;; esac
-	case " $used " in *" $word "*) ;; *) used="$used $word" ;; esac
-	case $word in
-	sh) symbol=SH_IS_ASH ;;
-	*) symbol=$(printf '%s' "$word" | tr 'a-z-' 'A-Z_') ;;
-	esac
-	grep -qx "CONFIG_$symbol=y" "$work/busybox.config" || disabled="$disabled $word ($where)"
-done < "$work/command-words"
-if [ -z "$disabled" ]; then
-	ok "no BusyBox applet the target disables appears as a command in rauc-pre-install, wallview-ab or wallview-boot (they use:$used)"
+scan() { python3 -I "$work/scan.py" "$work/busybox.config" "$work/host-applets" "$ASH_BUILTINS" "$TEXT_ONLY" "$@"; }
+disabled_applet=""
+while read -r applet; do
+	case $applet in *[!a-z0-9]*) continue ;; esac
+	grep -qx "CONFIG_$(printf '%s' "$applet" | tr 'a-z' 'A-Z')=y" "$work/busybox.config" && continue
+	disabled_applet=$applet
+	break
+done < <(sort "$work/host-applets")
+sed "s/APPLET/$disabled_applet/g" > "$work/positions.sh" <<'EOF'
+if APPLET -c x; then :; fi
+while APPLET; do :; done
+until APPLET; do :; done
+if true; then APPLET; fi
+for i in 1; do APPLET; done
+if false; then :; else APPLET; fi
+if false; then :; elif APPLET; then :; fi
+case x in x) APPLET ;; esac
+{ APPLET; }
+LC_ALL=C APPLET -c x
+> /dev/null APPLET -c x
+command APPLET -c x
+trap 'APPLET -c x' EXIT
+sh -c 'APPLET -c x'
+bounded 10 APPLET
+timeout 5 APPLET
+setsid APPLET
+env A=1 APPLET
+value=$(APPLET -c x)
+echo "$(APPLET)" | APPLET
+APPLET=1
+APPLET) echo ;;
+EOF
+expected_lines=$(seq 1 20 | tr '\n' ' ')
+found_lines=$(scan "$work/positions.sh" | cut -d: -f2 | sort -nu | tr '\n' ' ')
+if [ -n "$disabled_applet" ] && [ "$found_lines" = "$expected_lines" ]; then
+	ok "the applet scan finds a disabled applet ($disabled_applet) in every position of its self-test and skips the assignment and the case label"
 else
-	not_ok "applets the target BusyBox disables are used as commands:$disabled"
+	not_ok "the applet scan self-test with $disabled_applet" "reported lines: $found_lines, expected: $expected_lines"
+fi
+scan "$OVERLAY/usr/lib/wallview/rauc-pre-install" "$OVERLAY/usr/lib/wallview/wallview-ab" "$WALLVIEW/initramfs/wallview-boot" > "$work/disabled-words"
+if [ ! -s "$work/disabled-words" ]; then
+	ok "no word of rauc-pre-install, wallview-ab or wallview-boot is a BusyBox applet the target disables (assignments and case labels aside)"
+else
+	not_ok "words that are BusyBox applets the target disables: $(tr '\n' ' ' < "$work/disabled-words")"
 fi
 mkdir "$work/target-bin" "$work/empty"
 cp "$BUSYBOX" "$work/target-bin/busybox"
