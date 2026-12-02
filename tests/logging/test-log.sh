@@ -43,6 +43,7 @@ setup() {
 	: > messages
 	cp /dev/null run/wallview/log/messages
 	echo 2026 > stub/year
+	echo 1764640000 > stub/epoch
 	echo 50000 > stub/free
 	: > calls
 	stub logger <<EOF
@@ -65,6 +66,7 @@ EOF
 #!/bin/sh
 case "\$*" in
 *%Y-%m-%dT*) echo "\$(cat "$ROOT/stub/year")-12-02T01:02:03Z" ;;
+*%s*) cat "$ROOT/stub/epoch" ;;
 *%Y*) cat "$ROOT/stub/year" ;;
 *) /bin/date "\$@" ;;
 esac
@@ -1030,11 +1032,33 @@ run shutdown-begin
 [ -s "$ROOT/dev/kmsg" ] && fail "shutdown-begin after a requested restart"
 teardown
 
-setup time-step
-offset=1.5 run time-step step
-[ -e "$ROOT/run/wallview/time-synced" ] || fail "time not marked synced"
-grep -qx 'kind=time_step' "$ROOT"/run/wallview/events/* || fail "no time_step event"
-grep -qx 'severity=info' "$ROOT"/run/wallview/events/* || fail "time_step not info"
+setup clock-step
+tick_at 10
+echo 1764640400 > "$ROOT/stub/epoch"
+tick_at 320
+grep -qx 'kind=time_step' "$ROOT"/run/wallview/events/* 2>/dev/null || fail "clock step not reported"
+grep -qs 'detail=clock stepped by 90 s' "$ROOT"/run/wallview/events/* || fail "step size wrong: $(grep -hs '^detail=' "$ROOT"/run/wallview/events/*)"
+teardown
+
+setup clock-without-step
+tick_at 10
+echo 1764640310 > "$ROOT/stub/epoch"
+tick_at 320
+[ -z "$(ls "$ROOT/run/wallview/events" 2>/dev/null | grep -v delivered)" ] || fail "a steady clock reported a step"
+teardown
+
+setup incidents-trimmed-are-counted
+mkdir -p "$ROOT/data/wallview/log/incidents"
+n=0
+while [ "$n" -lt 101 ]; do
+	printf 'kind=x\nseverity=warning\n' > "$ROOT/data/wallview/log/incidents/zzzzzzzz-$(printf '%010d' "$n")-1"
+	touch -d "2026-01-01 0$((n / 60)):$(printf '%02d' $((n % 60))):00" "$ROOT/data/wallview/log/incidents/zzzzzzzz-$(printf '%010d' "$n")-1"
+	n=$((n + 1))
+done
+tick_at 10
+run event network_recovery warning "one more copy"
+tick_at 12
+[ "$(cat "$ROOT/data/wallview/log/incidents-dropped" 2>/dev/null)" = 2 ] || fail "trimmed copies not counted: $(cat "$ROOT/data/wallview/log/incidents-dropped" 2>/dev/null)"
 teardown
 
 setup diag-raw
@@ -1199,7 +1223,7 @@ teardown
 
 setup info-events-removed
 tick_at 10
-offset=0.5 run time-step step
+run event time_step info "test step"
 tick_at 12
 [ -n "$(ls "$ROOT/run/wallview/events" | grep -v delivered)" ] || fail "info event removed before the agent could read it"
 tick_at 80
