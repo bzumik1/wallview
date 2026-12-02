@@ -525,8 +525,11 @@ No rebuild for the window; a rebuild must give the same sha256, or the binary go
 
 **P3. Pilot batch** under the guard as for every batch (8.3 steps 2-7; run id `P-<UTC minute>`, kind `notouch`): `reset`,
 `record 0 5 0 none`, `record 1 10 5 late`; under a minute with the driver unbound. Its output is copied to the Mac and
-read against the frozen predictions (`predictions-U2.json`, sha256 `af06d7c3…`; signal `predictions-signal-v3.json`,
-`c09e9ead…`) before batch U starts. Batch U starts only if none of these holds:
+read against the frozen predictions (`predictions-U2.json`, sha256 `af06d7c3…`; signal `predictions-signal-v4.json`,
+`39bad8fe…`, which supersedes v3 and changes only the step rule) before batch U starts. `tests/touchfw/check_pilot.py
+<copied run directory> --dmesg clean|errors` checks the five criteria below mechanically and prints the
+prediction-related values as results (`tests/touchfw/test-check-pilot.sh` trips each criterion on fake-bus output).
+Batch U starts only if none of these holds:
 
 1. `guard.result` does not begin with `ok; driver bound, input device yes`; the first line of `guard.log` does not end
    with `root /`; the lock is still held after `done`; `dmesg` shows touch errors.
@@ -547,7 +550,8 @@ written into the pilot's Done note and compared before U, and U runs as planned.
 - Reviews of this document, the `cstfw.c` diff, `cstfw-rec.sh` and the tests closed without findings; sources frozen
   by sha256 and committed; `cstfw-rec` is the pinned binary (8.0, P2); 6.1-6.3 pass on the frozen sources, 6.1 with the
   twin trace set and its manifest hash named in the Start comment; the guard cases ran one after another on an idle
-  machine.
+  machine (a case that fails is rerun alone; if it then passes it is recorded as flaky by name, not as a pass of the
+  first run).
 - Frozen predictions: the signal expert's and the simulator engineer's prediction files for the batch exist and their
   sha256 values are posted in issue #67; no batch without both. Both hashes go into the Start comment.
 - Jakub's go in the coordinator's thread. Batch F needs him at the panel and blocks nothing.
