@@ -196,7 +196,11 @@ export class WallViewTile extends WallViewCard<TileConfig> {
     if (kind === "run") return Date.now() < this.doneUntil ? html`<div class="val txt" style="color: var(--wv-success)">${t(lang, "done")}</div>` : html`<div class="val txt${this.running ? " pending" : ""}">&nbsp;</div>`;
     if (kind === "blinds" && typeof stateObj.attributes.current_position === "number") return html`<div class="val${pending}">${percent(hass, stateObj.attributes.current_position)}</div>`;
     if (kind === "climate" && typeof stateObj.attributes.current_temperature === "number") return html`<div class="val">${degrees(hass, stateObj.attributes.current_temperature, 1)}</div>`;
-    if (this.pending && (kind === "toggle" || kind === "media")) return html`<div class="val txt bright${pending}">${t(lang, isOn(state) ? "on" : "off")}</div>`;
+    if (this.pending && kind === "toggle") return html`<div class="val txt bright${pending}">${t(lang, isOn(state) ? "on" : "off")}</div>`;
+    if (this.pending && kind === "media") {
+      const expected = state === "on" || state === "off" ? t(lang, state) : hass.formatEntityState ? hass.formatEntityState(stateObj, state) : state;
+      return html`<div class="val txt bright${pending}">${expected}</div>`;
+    }
     if (kind === "toggle" && domainOf(stateObj.entity_id) === "light" && state === "on" && typeof stateObj.attributes.brightness === "number") {
       return html`<div class="val${pending}">${percent(hass, (stateObj.attributes.brightness / 255) * 100)}</div>`;
     }
@@ -264,7 +268,7 @@ export class WallViewTile extends WallViewCard<TileConfig> {
       : icon(kind === "run" && Date.now() < this.doneUntil ? "check" : dormant ? "tv" : domainIcon(hass, stateObj, state));
     const body = kind === "readonly" || stateObj.state === "unavailable" ? nothing : this.compact && kind === "blinds" ? "more" : "body";
     const more = !this.compact && !dormant && (kind === "toggle" || kind === "media") && hasDetails(stateObj) && stateObj.state !== "unavailable";
-    const media = kind === "media" && stateObj.state !== "off" && state !== "off";
+    const media = kind === "media" && stateObj.state !== "off" && state !== "off" && !!stateObj.attributes.media_title;
     const target = kind === "climate" && typeof stateObj.attributes.temperature === "number" ? html`<span class="meta">→ ${degrees(hass, stateObj.attributes.temperature, 0)}</span>` : nothing;
     const lines = media
       ? html`<div class="l2${this.pending ? " pending" : ""}">${String(stateObj.attributes.media_title ?? "")}</div><div class="l3${this.pending ? " pending" : ""}">${String(stateObj.attributes.media_artist ?? "")}</div>`
