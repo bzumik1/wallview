@@ -1,0 +1,621 @@
+mod checks;
+mod merge;
+mod restart;
+mod spool;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::clock;
+use crate::redact;
+
+use checks::{OomCheck, StorageCheck};
+use merge::{Incident, Merger, Occurrence};
+use restart::LastBoot;
+use spool::{Event, Severity};
+
+pub const KINDS: [&str; 15] = [
+    "kernel_crash",
+    "overheating",
+    "pmic_fault",
+    "hung_shutdown",
+    "supervisor_restart",
+    "watchdog_reset",
+    "power_loss",
+    "rescue_boot",
+    "unknown_restart",
+    "network_recovery",
+    "browser_recovery",
+    "out_of_memory",
+    "storage_problem",
+    "update_failed",
+    "update_rolled_back",
+];
+const RESTART_KINDS: usize = 9;
+pub const BUS_EVENT: &str = "esphome.wallview_incident";
+
+const SCAN_INTERVAL: Duration = Duration::from_secs(2);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
+const STORAGE_EVERY: u64 = 5;
+const GRACE: Duration = Duration::from_secs(120);
+const LOST_WINDOW: Duration = Duration::from_secs(300);
+const IDLE_PING: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(60);
+const SENSOR_LIMIT: usize = 250;
+const MAX_QUEUE: usize = 200;
+const BOOT_TIME_TOLERANCE: i64 = 2;
+
+pub struct Paths {
+    pub spool: PathBuf,
+    pub last_boot: PathBuf,
+    pub state: PathBuf,
+    pub fault_restarts: PathBuf,
+    pub power_cuts: PathBuf,
+    pub wlan: PathBuf,
+}
+
+impl Paths {
+    fn system() -> Self {
+        Paths {
+            spool: "/run/wallview/events".into(),
+            last_boot: "/run/wallview/last-boot".into(),
+            state: "/run/wallview/agent".into(),
+            fault_restarts: "/data/wallview/log/fault-restarts".into(),
+            power_cuts: "/data/wallview/log/power-cuts".into(),
+            wlan: "/sys/class/net/wlan0".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sensor {
+    RestartReason,
+    RestartDetail,
+    RestartTime,
+    FaultRestarts,
+    IncidentDetail,
+    IncidentTime,
+    PowerCuts,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reading {
+    Text(Option<String>),
+    Count(Option<u64>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sensors {
+    pub restart_reason: Option<String>,
+    pub restart_detail: Option<String>,
+    pub restart_time: Option<String>,
+    pub fault_restarts: Option<u64>,
+    pub incident_detail: Option<String>,
+    pub incident_time: Option<String>,
+    pub power_cuts: Option<u64>,
+}
+
+impl Sensors {
+    pub fn readings(&self) -> [(Sensor, Reading); 7] {
+        [
+            (Sensor::RestartReason, Reading::Text(self.restart_reason.clone())),
+            (Sensor::RestartDetail, Reading::Text(self.restart_detail.clone())),
+            (Sensor::RestartTime, Reading::Text(self.restart_time.clone())),
+            (Sensor::FaultRestarts, Reading::Count(self.fault_restarts)),
+            (Sensor::IncidentDetail, Reading::Text(self.incident_detail.clone())),
+            (Sensor::IncidentTime, Reading::Text(self.incident_time.clone())),
+            (Sensor::PowerCuts, Reading::Count(self.power_cuts)),
+        ]
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Message {
+    Ping,
+    Event(String),
+    BusEvent(Vec<(&'static str, String)>),
+    Reading(Sensor, Reading),
+}
+
+#[derive(Debug, PartialEq)]
+enum Ping {
+    Idle,
+    Confirm(Vec<u64>),
+}
+
+struct Queued {
+    number: u64,
+    incident: Incident,
+    sent_on: HashSet<u64>,
+}
+
+struct Open {
+    peer: IpAddr,
+    epoch: Arc<AtomicU64>,
+    counted_lost: bool,
+}
+
+struct Lost {
+    at: Instant,
+    by_timeout: bool,
+    epoch: u64,
+}
+
+#[derive(Default)]
+struct State {
+    queue: Vec<Queued>,
+    next_number: u64,
+    next_session: u64,
+    open: HashMap<u64, Open>,
+    lost: HashMap<IpAddr, Lost>,
+    sensors: Sensors,
+    last_incident: u64,
+    last_boot: Option<LastBoot>,
+    last_boot_text: Option<String>,
+    boot_time: Option<i64>,
+    current_boot: String,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    epoch: AtomicU64,
+    refreshed: AtomicBool,
+    paths: Paths,
+}
+
+#[derive(Clone)]
+pub struct Incidents {
+    shared: Arc<Shared>,
+}
+
+pub struct Session {
+    id: u64,
+    peer: IpAddr,
+    started: Instant,
+    last_incoming: Instant,
+    last_ping: Option<Instant>,
+    pings: VecDeque<Ping>,
+    states: bool,
+    actions: bool,
+    grace_until: Option<Instant>,
+    disconnect_requested: bool,
+    epoch: Arc<AtomicU64>,
+    published: Option<Sensors>,
+}
+
+impl Session {
+    pub fn peer(&self) -> IpAddr {
+        self.peer
+    }
+
+    fn subscribed(&self) -> bool {
+        self.states && self.actions
+    }
+}
+
+pub struct Step {
+    pub messages: Vec<Message>,
+    pub close: bool,
+}
+
+struct Now {
+    boot: String,
+    real: i64,
+    up: f64,
+    known: bool,
+}
+
+impl Now {
+    fn take(boot: &str) -> Self {
+        Now { boot: boot.to_string(), real: clock::now(), up: clock::uptime(), known: clock::known() }
+    }
+
+    fn occurred(&self, occurrence: &Occurrence) -> Option<i64> {
+        occurrence.utc.or_else(|| {
+            let up = occurrence.up?;
+            (self.known && occurrence.boot == self.boot && up <= self.up).then(|| self.real - (self.up - up).round() as i64)
+        })
+    }
+}
+
+fn time_text(seconds: Option<i64>) -> String {
+    seconds.map(clock::format).unwrap_or_default()
+}
+
+fn uptime_text(up: Option<f64>) -> String {
+    up.map(|up| format!("{up:.2}")).unwrap_or_default()
+}
+
+fn event_data(incident: &Incident, now: &Now) -> Vec<(&'static str, String)> {
+    vec![
+        ("incident_id", incident.id.clone()),
+        ("kind", incident.kind.clone()),
+        ("severity", incident.severity.label().to_string()),
+        ("detail", incident.detail.clone()),
+        ("occurred_utc", time_text(now.occurred(&incident.last))),
+        ("occurred_uptime", uptime_text(incident.last.up)),
+        ("first_utc", time_text(now.occurred(&incident.first))),
+        ("first_uptime", uptime_text(incident.first.up)),
+        ("boot_seq", incident.seq.clone()),
+        ("count", incident.count.to_string()),
+        ("repeat", "false".to_string()),
+    ]
+}
+
+fn incident_time(incident: &Incident, last_boot: Option<&LastBoot>, now: &Now) -> Option<i64> {
+    let restart = KINDS[..RESTART_KINDS].contains(&incident.kind.as_str());
+    let alive = last_boot.filter(|record| restart && !record.boot.is_empty() && record.boot == incident.first.boot).and_then(|record| record.alive_utc);
+    alive.or_else(|| now.occurred(&incident.last))
+}
+
+fn non_empty(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+#[derive(Default)]
+struct LinkMonitor {
+    present: Option<bool>,
+    ifindex: Option<u64>,
+    carrier_changes: Option<u64>,
+}
+
+fn read_number(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+impl LinkMonitor {
+    fn changed(&mut self, interface: &Path) -> bool {
+        let ifindex = read_number(&interface.join("ifindex"));
+        let carrier_changes = read_number(&interface.join("carrier_changes"));
+        let present = ifindex.is_some();
+        let changed = match self.present {
+            None => false,
+            Some(was) => {
+                (was && !present)
+                    || (present && ifindex != self.ifindex)
+                    || (present && matches!((carrier_changes, self.carrier_changes), (Some(now), Some(before)) if now > before))
+            }
+        };
+        self.present = Some(present);
+        if present {
+            self.ifindex = ifindex;
+            self.carrier_changes = carrier_changes;
+        }
+        changed
+    }
+}
+
+struct Monitor {
+    known: HashSet<String>,
+    merger: Merger,
+    link: LinkMonitor,
+    oom: OomCheck,
+    storage: StorageCheck,
+    cycle: u64,
+}
+
+impl Monitor {
+    fn new(paths: &Paths) -> Self {
+        Monitor {
+            known: HashSet::new(),
+            merger: Merger::default(),
+            link: LinkMonitor::default(),
+            oom: OomCheck::new("/proc/vmstat".into(), "/dev/kmsg".into(), paths.state.join("oom"), paths.spool.clone()),
+            storage: StorageCheck::new("/proc/self/mountinfo".into(), "/sys/fs/ext4".into(), "/data", paths.state.join("storage"), paths.spool.clone()),
+            cycle: 0,
+        }
+    }
+}
+
+fn load_last_incident(path: &Path) -> (Option<String>, Option<String>) {
+    let saved = checks::load_state(path);
+    let detail = saved.get("detail").cloned().filter(|detail| !detail.is_empty());
+    let time = saved.get("time").and_then(|time| clock::parse(time)).map(clock::format);
+    (detail, time)
+}
+
+impl Incidents {
+    pub fn new() -> Self {
+        Incidents::with_paths(Paths::system())
+    }
+
+    fn with_paths(paths: Paths) -> Self {
+        let (incident_detail, incident_time) = load_last_incident(&paths.state.join("last-incident"));
+        let state = State {
+            current_boot: clock::boot_id().unwrap_or_default(),
+            sensors: Sensors { incident_detail, incident_time, ..Sensors::default() },
+            ..State::default()
+        };
+        Incidents { shared: Arc::new(Shared { state: Mutex::new(state), epoch: AtomicU64::new(0), refreshed: AtomicBool::new(false), paths }) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn start(&self, extra_macs: impl Fn() -> Vec<String> + Send + 'static) {
+        let refresher = self.clone();
+        thread::spawn(move || loop {
+            redact::refresh(&extra_macs());
+            refresher.shared.refreshed.store(true, Ordering::SeqCst);
+            refresher.read_counters();
+            thread::sleep(REFRESH_INTERVAL);
+        });
+        let monitor = self.clone();
+        thread::spawn(move || {
+            let deadline = Instant::now() + FIRST_REFRESH_WAIT;
+            while !monitor.shared.refreshed.load(Ordering::SeqCst) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(100));
+            }
+            let mut state = Monitor::new(&monitor.shared.paths);
+            loop {
+                monitor.scan(&mut state, clock::uptime());
+                state.oom.run();
+                if state.cycle % STORAGE_EVERY == 0 {
+                    state.storage.run();
+                }
+                state.cycle += 1;
+                thread::sleep(SCAN_INTERVAL);
+            }
+        });
+    }
+
+    fn read_counters(&self) {
+        let paths = &self.shared.paths;
+        let fault_restarts = restart::read_counter(&paths.fault_restarts);
+        let power_cuts = restart::read_counter(&paths.power_cuts);
+        let mut state = self.lock();
+        state.sensors.fault_restarts = fault_restarts;
+        state.sensors.power_cuts = power_cuts;
+    }
+
+    fn read_restart(&self) {
+        let text = fs::read_to_string(&self.shared.paths.last_boot).ok();
+        let known = clock::known();
+        let boot_time = clock::now() - clock::uptime().round() as i64;
+        let mut state = self.lock();
+        if known && state.boot_time.is_none_or(|cached| (cached - boot_time).abs() > BOOT_TIME_TOLERANCE) {
+            state.boot_time = Some(boot_time);
+            state.sensors.restart_time = Some(clock::format(boot_time));
+        }
+        if state.last_boot_text == text {
+            return;
+        }
+        let record = text.as_deref().map(restart::parse);
+        state.sensors.restart_reason = record.as_ref().and_then(|record| non_empty(redact::outgoing(&record.reason, SENSOR_LIMIT)));
+        state.sensors.restart_detail = record.as_ref().and_then(|record| non_empty(redact::outgoing(&record.detail, SENSOR_LIMIT)));
+        state.last_boot = record;
+        state.last_boot_text = text;
+    }
+
+    fn queue(&self, incident: Incident) {
+        let mut state = self.lock();
+        state.next_number += 1;
+        let number = state.next_number;
+        state.queue.push(Queued { number, incident, sent_on: HashSet::new() });
+        if state.queue.len() > MAX_QUEUE {
+            let dropped = state.queue.remove(0);
+            crate::log_warning!("incident {} dropped, more than {MAX_QUEUE} waiting", dropped.incident.id);
+        }
+    }
+
+    fn scan(&self, monitor: &mut Monitor, now_up: f64) {
+        let paths = &self.shared.paths;
+        if monitor.link.changed(&paths.wlan) {
+            self.shared.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        self.read_restart();
+        let boot = self.lock().current_boot.clone();
+        let names = spool::list(&paths.spool);
+        let mut events: Vec<Event> = names.iter().filter(|name| !monitor.known.contains(*name)).filter_map(|name| spool::read(&paths.spool, name)).collect();
+        monitor.known = names.into_iter().collect();
+        let at = |event: &Event| if event.boot == boot { event.up.unwrap_or(now_up) } else { now_up };
+        events.sort_by(|a, b| (a.boot == boot).cmp(&(b.boot == boot)).then(at(a).total_cmp(&at(b))).then_with(|| a.name.cmp(&b.name)));
+        for event in events {
+            if event.severity == Severity::Info {
+                crate::log_info!("event {} (info): {}", event.kind, event.detail);
+                if let Err(error) = spool::deliver(&paths.spool, &event.name) {
+                    crate::log_notice!("cannot move event {}: {error}", event.name);
+                }
+                continue;
+            }
+            let detail = redact::outgoing(&event.detail, spool::DETAIL_LIMIT);
+            let moment = at(&event);
+            if let Some(incident) = monitor.merger.add(event, detail, moment) {
+                self.queue(incident);
+            }
+        }
+        for summary in monitor.merger.expire(now_up) {
+            self.queue(summary);
+        }
+    }
+
+    pub fn session(&self, peer: IpAddr, now: Instant) -> Session {
+        let mut state = self.lock();
+        state.next_session += 1;
+        Session {
+            id: state.next_session,
+            peer,
+            started: now,
+            last_incoming: now,
+            last_ping: None,
+            pings: VecDeque::new(),
+            states: false,
+            actions: false,
+            grace_until: None,
+            disconnect_requested: false,
+            epoch: Arc::new(AtomicU64::new(self.shared.epoch.load(Ordering::SeqCst))),
+            published: None,
+        }
+    }
+
+    pub fn received(&self, session: &mut Session, now: Instant) {
+        session.last_incoming = now;
+        session.epoch.store(self.shared.epoch.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    pub fn sensor_dump(&self, session: &mut Session) -> Vec<Message> {
+        let sensors = self.lock().sensors.clone();
+        let messages = sensors.readings().into_iter().map(|(sensor, reading)| Message::Reading(sensor, reading)).collect();
+        session.published = Some(sensors);
+        messages
+    }
+
+    pub fn subscribe(&self, session: &mut Session, states: bool, actions: bool, now: Instant) {
+        let before = session.subscribed();
+        session.states |= states;
+        session.actions |= actions;
+        if before || !session.subscribed() {
+            return;
+        }
+        let epoch = self.shared.epoch.load(Ordering::SeqCst);
+        let mut state = self.lock();
+        let mut replaced = Vec::new();
+        for open in state.open.values_mut().filter(|open| open.peer == session.peer && !open.counted_lost) {
+            open.counted_lost = true;
+            replaced.push(open.epoch.load(Ordering::SeqCst));
+        }
+        if let Some(older_epoch) = replaced.into_iter().min() {
+            state.lost.insert(session.peer, Lost { at: now, by_timeout: true, epoch: older_epoch });
+        }
+        let exception = state
+            .lost
+            .get(&session.peer)
+            .is_some_and(|lost| now.saturating_duration_since(lost.at) < LOST_WINDOW && (lost.by_timeout || lost.epoch != epoch));
+        session.grace_until = Some(if exception { now } else { session.started + GRACE });
+        state.open.insert(session.id, Open { peer: session.peer, epoch: session.epoch.clone(), counted_lost: false });
+    }
+
+    #[allow(dead_code)]
+    pub fn end_grace(&self, session: &mut Session, now: Instant) {
+        if session.subscribed() {
+            session.grace_until = Some(now);
+        }
+    }
+
+    pub fn disconnect_requested(&self, session: &mut Session) {
+        session.disconnect_requested = true;
+    }
+
+    pub fn ping_response(&self, session: &mut Session) {
+        if let Some(Ping::Confirm(numbers)) = session.pings.pop_front() {
+            self.confirm(&numbers);
+        }
+    }
+
+    fn confirm(&self, numbers: &[u64]) {
+        let confirmed: Vec<Queued> = {
+            let mut state = self.lock();
+            let (confirmed, waiting) = std::mem::take(&mut state.queue).into_iter().partition(|queued| numbers.contains(&queued.number));
+            state.queue = waiting;
+            confirmed
+        };
+        for queued in confirmed {
+            crate::log_info!("incident {} delivered", queued.incident.id);
+            for name in &queued.incident.files {
+                if let Err(error) = spool::deliver(&self.shared.paths.spool, name) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        crate::log_notice!("cannot move incident {name}: {error}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn remember_incident(&self, sensors: &Sensors, time: Option<i64>) {
+        let pairs = [("detail", sensors.incident_detail.clone().unwrap_or_default()), ("time", time.map(clock::format).unwrap_or_default())];
+        if let Err(error) = checks::save_state(&self.shared.paths.state.join("last-incident"), &pairs) {
+            crate::log_notice!("cannot keep the last incident: {error}");
+        }
+    }
+
+    pub fn poll(&self, session: &mut Session, now: Instant) -> Step {
+        let mut messages = Vec::new();
+        let silent = now.saturating_duration_since(session.last_incoming);
+        if silent >= TIMEOUT {
+            return Step { messages, close: true };
+        }
+        if silent >= IDLE_PING && session.last_ping.is_none_or(|at| at < session.last_incoming || now.saturating_duration_since(at) >= IDLE_PING) {
+            session.last_ping = Some(now);
+            session.pings.push_back(Ping::Idle);
+            messages.push(Message::Ping);
+        }
+        let mut confirm = Vec::new();
+        let mut remembered = None;
+        let mut state = self.lock();
+        let ready = session.subscribed() && session.grace_until.is_some_and(|until| now >= until);
+        if ready && state.queue.iter().any(|queued| !queued.sent_on.contains(&session.id)) {
+            let clock_now = Now::take(&state.current_boot);
+            let State { queue, sensors, last_incident, last_boot, .. } = &mut *state;
+            for queued in queue.iter_mut().filter(|queued| !queued.sent_on.contains(&session.id)) {
+                queued.sent_on.insert(session.id);
+                confirm.push(queued.number);
+                if KINDS.contains(&queued.incident.kind.as_str()) {
+                    messages.push(Message::Event(queued.incident.kind.clone()));
+                }
+                messages.push(Message::BusEvent(event_data(&queued.incident, &clock_now)));
+                if queued.number > *last_incident {
+                    *last_incident = queued.number;
+                    let time = incident_time(&queued.incident, last_boot.as_ref(), &clock_now);
+                    sensors.incident_detail = non_empty(redact::clean(&queued.incident.detail, SENSOR_LIMIT));
+                    sensors.incident_time = time.map(clock::format);
+                    remembered = Some(time);
+                }
+            }
+        }
+        if session.states {
+            let published = session.published.get_or_insert_with(Sensors::default);
+            if *published != state.sensors {
+                for ((sensor, reading), (_, before)) in state.sensors.readings().into_iter().zip(published.readings()) {
+                    if reading != before {
+                        messages.push(Message::Reading(sensor, reading));
+                    }
+                }
+                *published = state.sensors.clone();
+            }
+        }
+        let sensors = state.sensors.clone();
+        drop(state);
+        if let Some(time) = remembered {
+            self.remember_incident(&sensors, time);
+        }
+        if !confirm.is_empty() {
+            messages.push(Message::Ping);
+            session.pings.push_back(Ping::Confirm(confirm));
+        }
+        Step { messages, close: false }
+    }
+
+    pub fn end(&self, session: Session, timed_out: bool, now: Instant) {
+        let mut state = self.lock();
+        for queued in state.queue.iter_mut() {
+            queued.sent_on.remove(&session.id);
+        }
+        let Some(open) = state.open.remove(&session.id) else {
+            return;
+        };
+        if session.disconnect_requested {
+            state.lost.remove(&session.peer);
+        } else if !open.counted_lost {
+            state.lost.insert(session.peer, Lost { at: now, by_timeout: timed_out, epoch: open.epoch.load(Ordering::SeqCst) });
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn temporary_directory(label: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("wallview-{label}-{}-{:?}", std::process::id(), thread::current().id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+#[cfg(test)]
+mod tests;

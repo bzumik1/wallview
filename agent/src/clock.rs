@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::api::{DstRule, DstRuleType, GetTimeResponse, ParsedTimezone};
 use crate::storage;
@@ -13,6 +13,8 @@ const RUN_DIRECTORY: &str = "/run/wallview";
 const NTP_SYNCED: &str = "/run/wallview/time-synced";
 const HOME_ASSISTANT_TIME: &str = "/run/wallview/time-ha";
 const HOME_ASSISTANT_TIME_TEMPORARY: &str = "/run/wallview/.time-ha.new";
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+const KNOWN_FROM_YEAR: i64 = 2026;
 const EARLIEST: u64 = 1_767_225_600;
 const LATEST: u64 = 4_102_444_800;
 const MAX_TIME_FILE: u64 = 64;
@@ -50,6 +52,30 @@ impl Zone {
 
 static ZONE: Mutex<Zone> = Mutex::new(Zone { loaded: false, current: None, stored: None });
 static TIME_WRITE: Mutex<()> = Mutex::new(());
+
+pub fn uptime() -> f64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+}
+
+pub fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn known_at(seconds: i64, synced_marker: bool) -> bool {
+    synced_marker || civil_from_days(seconds.div_euclid(86_400)).0 >= KNOWN_FROM_YEAR
+}
+
+pub fn known() -> bool {
+    known_at(now(), Path::new(NTP_SYNCED).exists())
+}
+
+pub fn boot_id() -> Option<String> {
+    let text = fs::read_to_string(BOOT_ID).ok()?;
+    let id: String = text.trim().chars().take(8).collect();
+    (id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+}
 
 pub fn zone() -> Option<String> {
     let mut zone = ZONE.lock().unwrap();
@@ -355,6 +381,101 @@ fn parse_zone(text: &str) -> Option<ParsedTimezone> {
     Some(zone)
 }
 
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 } as u32;
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month = i64::from(month);
+    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn fields(seconds: i64) -> (i64, u32, u32, i64, i64, i64) {
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let time = seconds.rem_euclid(86_400);
+    (year, month, day, time / 3600, time % 3600 / 60, time % 60)
+}
+
+pub fn format(seconds: i64) -> String {
+    let (year, month, day, hour, minute, second) = fields(seconds);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00")
+}
+
+pub fn format_compact(seconds: i64) -> String {
+    let (year, month, day, hour, minute, second) = fields(seconds);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn number(text: &str, range: std::ops::RangeInclusive<i64>) -> Option<i64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|value| range.contains(value))
+}
+
+fn offset_seconds(text: &str) -> Option<i64> {
+    if text.is_empty() || text == "Z" || text == "z" {
+        return Some(0);
+    }
+    let sign = match text.as_bytes()[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let digits: String = text[1..].chars().filter(|character| *character != ':').collect();
+    if digits.len() != 4 {
+        return None;
+    }
+    Some(sign * (number(&digits[..2], 0..=23)? * 3600 + number(&digits[2..], 0..=59)? * 60))
+}
+
+pub fn parse(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.len() < 19 || !text.is_char_boundary(10) || !text.is_char_boundary(19) {
+        return None;
+    }
+    let (date, rest) = text.split_at(10);
+    let separator = rest.as_bytes()[0];
+    if separator != b'T' && separator != b't' && separator != b' ' {
+        return None;
+    }
+    let (time, mut zone) = rest[1..].split_at(8);
+    if let Some(fraction) = zone.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        zone = &fraction[digits..];
+    }
+    let date: Vec<&str> = date.split('-').collect();
+    let time: Vec<&str> = time.split(':').collect();
+    if date.len() != 3 || time.len() != 3 || date[0].len() != 4 || date[1].len() != 2 || date[2].len() != 2 {
+        return None;
+    }
+    let year = number(date[0], 1970..=9999)?;
+    let month = number(date[1], 1..=12)? as u32;
+    let day = number(date[2], 1..=31)? as u32;
+    let seconds = number(time[0], 0..=23)? * 3600 + number(time[1], 0..=59)? * 60 + number(time[2], 0..=60)?;
+    if civil_from_days(days_from_civil(year, month, day)) != (year, month, day) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day) * 86_400 + seconds - offset_seconds(zone)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +575,34 @@ mod tests {
         assert!(estimate_boot_epoch(1_700_000_000, Duration::ZERO, boottime).is_err());
         assert!(estimate_boot_epoch(4_102_444_800, Duration::ZERO, boottime).is_err());
         assert!(estimate_boot_epoch(1_767_225_600, Duration::ZERO, Duration::from_secs(1_767_225_601)).is_err());
+    }
+
+    #[test]
+    fn formats_utc_with_an_offset() {
+        assert_eq!(format(0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(format(1_796_171_696), "2026-12-02T00:34:56+00:00");
+        assert_eq!(format_compact(1_796_171_696), "2026-12-02T00:34:56Z");
+        assert_eq!(format(951_782_400), "2000-02-29T00:00:00+00:00");
+    }
+
+    #[test]
+    fn parses_iso_8601_with_and_without_an_offset() {
+        assert_eq!(parse("2026-12-02T00:34:56Z"), Some(1_796_171_696));
+        assert_eq!(parse("2026-12-02T00:34:56+00:00"), Some(1_796_171_696));
+        assert_eq!(parse("2026-12-02T01:34:56+01:00"), Some(1_796_171_696));
+        assert_eq!(parse("2026-12-01T22:34:56-0200"), Some(1_796_171_696));
+        assert_eq!(parse("2026-12-02 00:34:56.123456Z"), Some(1_796_171_696));
+        assert_eq!(parse("2026-12-02T00:34:56"), Some(1_796_171_696));
+        for invalid in ["-", "", "2026-02-30T00:00:00Z", "2026-12-02T24:00:00Z", "2026-12-02X00:34:56Z", "2026-12-02T00:34:56+5", "2026-1-02T00:34:56Z", "žžžžžžžžžžž"] {
+            assert_eq!(parse(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn the_time_is_known_from_2026_or_with_the_sync_marker() {
+        assert!(!known_at(0, false));
+        assert!(known_at(0, true));
+        assert!(!known_at(parse("2025-12-31T23:59:59Z").unwrap(), false));
+        assert!(known_at(parse("2026-01-01T00:00:00Z").unwrap(), false));
     }
 }

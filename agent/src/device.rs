@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::bluetooth::Bluetooth;
+use crate::command;
 use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
@@ -20,6 +21,7 @@ const PAIRING_SECRET_LENGTH: std::ops::RangeInclusive<usize> = 16..=128;
 const DEFAULT_URL: &str = "http://homeassistant.local:8123";
 const BL_POWER_ON: &str = "0";
 const BL_POWER_OFF: &str = "4";
+const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Default, PartialEq)]
 pub struct WifiLink {
@@ -191,6 +193,7 @@ impl Device {
     }
 
     pub fn reboot(&self) {
+        command::run("wallview-log", &["shutdown", "--by", "home-assistant", "Restart button"], SHUTDOWN_LIMIT);
         let _ = Command::new("reboot").status();
     }
 

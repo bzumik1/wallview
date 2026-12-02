@@ -4,7 +4,7 @@ mod mdns;
 
 use std::fs;
 use std::io;
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,11 +16,12 @@ use prost::Message;
 
 use crate::api::{
     BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, GetTimeRequest, GetTimeResponse, HelloResponse,
-    HomeassistantActionRequest, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest, PingResponse,
-    SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
+    HomeassistantActionRequest, HomeassistantServiceMap, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest,
+    PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
 use crate::device::Device;
+use crate::incidents::{self, Incidents, Message as IncidentMessage, Session};
 use crate::voice;
 
 use frame::Connection;
@@ -81,6 +82,8 @@ pub mod message_type {
     pub const SUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST: u16 = 66;
     pub const UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST: u16 = 87;
     pub const BLUETOOTH_LE_RAW_ADVERTISEMENTS_RESPONSE: u16 = 93;
+    pub const LIST_ENTITIES_EVENT: u16 = 107;
+    pub const EVENT_RESPONSE: u16 = 108;
     pub const LIST_ENTITIES_TEXT: u16 = 97;
     pub const TEXT_STATE: u16 = 98;
     pub const TEXT_COMMAND_REQUEST: u16 = 99;
@@ -117,12 +120,12 @@ impl KeyStore {
         *self.key.lock().unwrap()
     }
 
-    fn snapshot(&self) -> Session {
+    fn snapshot(&self) -> KeySession {
         let key = self.key.lock().unwrap();
-        Session { key: *key, generation: self.generation.load(Ordering::SeqCst) }
+        KeySession { key: *key, generation: self.generation.load(Ordering::SeqCst) }
     }
 
-    fn store(&self, session: Session, key: [u8; 32]) -> io::Result<()> {
+    fn store(&self, session: KeySession, key: [u8; 32]) -> io::Result<()> {
         let encoded = base64::engine::general_purpose::STANDARD.encode(key);
         let mut current = self.key.lock().unwrap();
         self.check(session)?;
@@ -132,7 +135,7 @@ impl KeyStore {
         Ok(())
     }
 
-    fn clear(&self, session: Session) -> io::Result<()> {
+    fn clear(&self, session: KeySession) -> io::Result<()> {
         let mut current = self.key.lock().unwrap();
         self.check(session)?;
         crate::storage::remove_durably(&self.path)?;
@@ -141,7 +144,7 @@ impl KeyStore {
         Ok(())
     }
 
-    fn check(&self, session: Session) -> io::Result<()> {
+    fn check(&self, session: KeySession) -> io::Result<()> {
         if self.generation.load(Ordering::SeqCst) == session.generation {
             Ok(())
         } else {
@@ -158,25 +161,6 @@ static KEYED_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 
 static LAST_KEYED_MESSAGE: Mutex<Option<Instant>> = Mutex::new(None);
 const KEYED_SILENCE: Duration = Duration::from_secs(60);
-const KEEPALIVE_PING: Duration = Duration::from_secs(20);
-const KEEPALIVE_CLOSE: Duration = Duration::from_secs(60);
-
-#[derive(Debug, PartialEq)]
-enum Keepalive {
-    Wait,
-    Ping,
-    Close,
-}
-
-fn keepalive(silent: Duration, pinged: bool) -> Keepalive {
-    if silent >= KEEPALIVE_CLOSE {
-        Keepalive::Close
-    } else if silent >= KEEPALIVE_PING && !pinged {
-        Keepalive::Ping
-    } else {
-        Keepalive::Wait
-    }
-}
 
 pub fn home_assistant_connected() -> bool {
     KEYED_CONNECTIONS.load(Ordering::SeqCst) > 0
@@ -199,7 +183,7 @@ impl Drop for KeyedConnection {
 }
 
 #[derive(Clone, Copy)]
-struct Session {
+struct KeySession {
     key: Option<[u8; 32]>,
     generation: u64,
 }
@@ -221,7 +205,7 @@ fn key_change(key: &[u8], keyed_session: bool) -> KeyChange {
     }
 }
 
-pub fn serve(device: Device, keys: KeyStore) {
+pub fn serve(device: Device, keys: KeyStore, incidents: Incidents) {
     let advertisement = mdns::Advertisement::start(&device, keys.current().is_some());
     let listener = match TcpListener::bind(("0.0.0.0", PORT)) {
         Ok(listener) => listener,
@@ -235,9 +219,10 @@ pub fn serve(device: Device, keys: KeyStore) {
         let device = device.clone();
         let keys = keys.clone();
         let advertisement = advertisement.clone();
+        let incidents = incidents.clone();
         thread::spawn(move || {
             let peer = stream.peer_addr().map(|address| address.to_string()).unwrap_or_default();
-            if let Err(error) = handle_client(stream, &device, &keys, &advertisement) {
+            if let Err(error) = handle_client(stream, &device, &keys, &advertisement, &incidents) {
                 crate::log_notice!("{peer}: {error}");
             }
         });
@@ -259,34 +244,70 @@ enum Incoming {
     Closed(io::Error),
 }
 
+enum Ending {
+    Closed,
+    TimedOut,
+}
+
 fn handle_client(
     stream: TcpStream,
     device: &Device,
     keys: &KeyStore,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
+    incidents: &Incidents,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let peer = stream.peer_addr().map(|address| address.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let socket = stream.try_clone()?;
     socket.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let session = keys.snapshot();
-    let connection = Connection::accept(stream, session.key, &device.node_name(), &device.id)?;
+    let key_session = keys.snapshot();
+    let connection = Connection::accept(stream, key_session.key, &device.node_name(), &device.id)?;
     socket.set_read_timeout(None)?;
-    let _counted = session.key.is_some().then(KeyedConnection::open);
+    let _counted = key_session.key.is_some().then(KeyedConnection::open);
     let sender = connection.sender();
-    let result = serve_client(connection, &sender, device, keys, session, advertisement);
+    let mut session = incidents.session(peer, Instant::now());
+    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, incidents, &mut session);
     sender.close();
-    result
+    incidents.end(session, matches!(result, Ok(Ending::TimedOut)), Instant::now());
+    result.map(|_| ())
 }
 
+fn send_incident_message(sender: &Sender, message: IncidentMessage) -> io::Result<()> {
+    match message {
+        IncidentMessage::Ping => send_message(sender, message_type::PING_REQUEST, PingRequest {}),
+        IncidentMessage::Event(kind) => {
+            let (message_type, data) = entities::incident_event(&kind);
+            sender.send(message_type, &data)
+        }
+        IncidentMessage::BusEvent(data) => send_message(
+            sender,
+            message_type::HOMEASSISTANT_ACTION_REQUEST,
+            HomeassistantActionRequest {
+                service: incidents::BUS_EVENT.into(),
+                is_event: true,
+                data: data.into_iter().map(|(key, value)| HomeassistantServiceMap { key: key.into(), value }).collect(),
+                ..Default::default()
+            },
+        ),
+        IncidentMessage::Reading(sensor, reading) => {
+            let (message_type, data) = entities::reading_state(sensor, &reading);
+            sender.send(message_type, &data)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn serve_client(
     mut connection: Connection,
     sender: &Sender,
     device: &Device,
     keys: &KeyStore,
-    session: Session,
+    key_session: KeySession,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
-) -> io::Result<()> {
+    incidents: &Incidents,
+    session: &mut Session,
+) -> io::Result<Ending> {
 
     let (incoming, messages) = mpsc::channel();
     thread::spawn(move || loop {
@@ -314,47 +335,41 @@ fn serve_client(
     let mut voice_changes = device.voice.changes();
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
-    let mut last_received = Instant::now();
-    let mut pinged = false;
     loop {
-        if keys.generation() != session.generation {
+        if keys.generation() != key_session.generation {
             sender.close();
-            return Ok(());
+            return Ok(Ending::Closed);
         }
         let interval = if subscriptions.advertisements.is_some() { ADVERTISEMENT_INTERVAL } else { POLL_INTERVAL };
         match messages.recv_timeout(interval) {
             Ok(Incoming::Message(message_type, data)) => {
-                last_received = Instant::now();
-                pinged = false;
-                if session.key.is_some() {
-                    *LAST_KEYED_MESSAGE.lock().unwrap() = Some(last_received);
+                incidents.received(session, Instant::now());
+                if key_session.key.is_some() {
+                    *LAST_KEYED_MESSAGE.lock().unwrap() = Some(Instant::now());
                 }
-                if keys.generation() != session.generation {
+                if keys.generation() != key_session.generation {
                     sender.close();
-                    return Ok(());
+                    return Ok(Ending::Closed);
                 }
-                if !handle_message(sender, device, keys, session, advertisement, message_type, &data, &mut subscriptions)? {
-                    return Ok(());
+                let connection = ClientContext { sender, device, keys, key_session, advertisement, incidents };
+                if !handle_message(&connection, message_type, &data, &mut subscriptions, session)? {
+                    return Ok(Ending::Closed);
                 }
             }
             Ok(Incoming::Closed(error)) => {
-                return if error.kind() == io::ErrorKind::UnexpectedEof { Ok(()) } else { Err(error) };
+                return if error.kind() == io::ErrorKind::UnexpectedEof { Ok(Ending::Closed) } else { Err(error) };
             }
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Disconnected) => return Ok(Ending::Closed),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        if session.key.is_some() {
-            match keepalive(last_received.elapsed(), pinged) {
-                Keepalive::Wait => {}
-                Keepalive::Ping => {
-                    send_message(sender, message_type::PING_REQUEST, PingRequest::default())?;
-                    pinged = true;
-                }
-                Keepalive::Close => {
-                    sender.close();
-                    return Ok(());
-                }
-            }
+        let step = incidents.poll(session, Instant::now());
+        for message in step.messages {
+            send_incident_message(sender, message)?;
+        }
+        if step.close {
+            crate::log_info!("no frame from {} for 60 s, closing the connection", session.peer());
+            sender.close();
+            return Ok(Ending::TimedOut);
         }
         if subscriptions.next_time_request.is_some_and(|due| Instant::now() >= due) {
             request_time(sender, &mut subscriptions)?;
@@ -392,7 +407,7 @@ fn serve_client(
             }
             if device.bluetooth.proxy_enabled() != proxy_at_connect {
                 sender.close();
-                return Ok(());
+                return Ok(Ending::Closed);
             }
         }
         if device.voice.changes() != voice_changes {
@@ -476,18 +491,18 @@ fn request_time(sender: &Sender, subscriptions: &mut Subscriptions) -> io::Resul
     send_message(sender, message_type::GET_TIME_REQUEST, GetTimeRequest::default())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_message(
-    sender: &Sender,
-    device: &Device,
-    keys: &KeyStore,
-    session: Session,
-    advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
-    message_type: u16,
-    data: &[u8],
-    subscriptions: &mut Subscriptions,
-) -> io::Result<bool> {
+struct ClientContext<'a> {
+    sender: &'a Sender,
+    device: &'a Device,
+    keys: &'a KeyStore,
+    key_session: KeySession,
+    advertisement: &'a Arc<Mutex<Option<mdns::Advertisement>>>,
+    incidents: &'a Incidents,
+}
+
+fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subscriptions: &mut Subscriptions, session: &mut Session) -> io::Result<bool> {
     use message_type::*;
+    let ClientContext { sender, device, keys, key_session, advertisement, incidents } = *context;
     match message_type {
         HELLO_REQUEST => send_message(
             sender,
@@ -500,7 +515,7 @@ fn handle_message(
                 ..Default::default()
             },
         )?,
-        GET_TIME_RESPONSE if session.key.is_some() => {
+        GET_TIME_RESPONSE if key_session.key.is_some() => {
             if let Some(requested) = subscriptions.pending_time_request.take() {
                 if let Ok(response) = GetTimeResponse::decode(data) {
                     crate::clock::apply_home_assistant(&response, requested.elapsed());
@@ -536,18 +551,27 @@ fn handle_message(
             }
             send_message(sender, LIST_ENTITIES_DONE, ListEntitiesDoneResponse::default())?;
         }
-        SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST => subscriptions.actions = true,
+        SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST => {
+            subscriptions.actions = true;
+            incidents.subscribe(session, false, true, Instant::now());
+        }
         SUBSCRIBE_STATES_REQUEST => {
             subscriptions.states = true;
             for (state_type, state) in entities::all_states(device) {
                 sender.send(state_type, &state)?;
             }
-            if session.key.is_some() && subscriptions.next_time_request.is_none() {
+            for message in incidents.sensor_dump(session) {
+                send_incident_message(sender, message)?;
+            }
+            incidents.subscribe(session, true, false, Instant::now());
+            if key_session.key.is_some() && subscriptions.next_time_request.is_none() {
                 request_time(sender, subscriptions)?;
             }
         }
         PING_REQUEST => send_message(sender, PING_RESPONSE, PingResponse::default())?,
+        PING_RESPONSE => incidents.ping_response(session),
         DISCONNECT_REQUEST => {
+            incidents.disconnect_requested(session);
             send_message(sender, DISCONNECT_RESPONSE, DisconnectResponse::default())?;
             return Ok(false);
         }
@@ -599,10 +623,10 @@ fn handle_message(
             let change = NoiseEncryptionSetKeyRequest::decode(data)
                 .ok()
                 .and_then(|request| base64::engine::general_purpose::STANDARD.decode(&request.key).ok())
-                .map_or(KeyChange::Reject, |key| key_change(&key, session.key.is_some()));
+                .map_or(KeyChange::Reject, |key| key_change(&key, key_session.key.is_some()));
             let success = match change {
-                KeyChange::Store(key) => keys.store(session, key).is_ok(),
-                KeyChange::Clear => device.invalidate_sign_in().and_then(|()| keys.clear(session)).is_ok(),
+                KeyChange::Store(key) => keys.store(key_session, key).is_ok(),
+                KeyChange::Clear => device.invalidate_sign_in().and_then(|()| keys.clear(key_session)).is_ok(),
                 KeyChange::Reject => false,
             };
             send_message(sender, NOISE_ENCRYPTION_SET_KEY_RESPONSE, NoiseEncryptionSetKeyResponse { success })?;
@@ -641,15 +665,6 @@ mod tests {
     fn reports_proxy_features_only_when_enabled() {
         assert_eq!(proxy_feature_flags(false), 0);
         assert_eq!(proxy_feature_flags(true), 0b10_0001);
-    }
-
-    #[test]
-    fn pings_after_twenty_seconds_and_closes_after_sixty() {
-        assert_eq!(keepalive(Duration::from_secs(19), false), Keepalive::Wait);
-        assert_eq!(keepalive(Duration::from_secs(20), false), Keepalive::Ping);
-        assert_eq!(keepalive(Duration::from_secs(30), true), Keepalive::Wait);
-        assert_eq!(keepalive(Duration::from_secs(60), true), Keepalive::Close);
-        assert_eq!(keepalive(Duration::from_secs(60), false), Keepalive::Close);
     }
 
     #[test]
