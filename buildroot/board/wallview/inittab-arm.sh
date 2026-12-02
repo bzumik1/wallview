@@ -13,8 +13,8 @@ if ! awk -v line="$LINE" '!done && /^::shutdown:/ { print line; done = 1 } { pri
 	exit 1
 fi
 rm -f "$INITTAB.new"
-first=$(grep -m 1 '^::shutdown:' "$INITTAB.arm")
-count=$(grep -cxF "$LINE" "$INITTAB.arm")
+first=$(grep -m 1 '^::shutdown:' "$INITTAB.arm" || true)
+count=$(grep -cxF "$LINE" "$INITTAB.arm" || true)
 if [ "$first" != "$LINE" ] || [ "$count" != 1 ]; then
 	rm -f "$INITTAB.arm"
 	echo "inittab-arm: the arm line is not the first and only one" >&2

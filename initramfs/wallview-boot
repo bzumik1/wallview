@@ -100,30 +100,32 @@ arm_watchdog() {
 		pid=${comm_file#/proc/}
 		pid=${pid%/comm}
 		feeder_running "$pid" || continue
-		kill -9 "$pid" 2>/dev/null && outcome="$outcome killed $comm $pid"
+		kill -9 "$pid" 2>/dev/null && outcome="${outcome:+$outcome, }killed $comm $pid"
 	done
 	if [ -z "$outcome" ]; then
 		if [ -e "$ARMED" ]; then
-			outcome=" already armed"
+			message="already armed"
 		elif [ ! -c /dev/watchdog ]; then
-			outcome=" not armed: no device"
+			message="not armed, no device"
 		else
 			sh -c 'exec 3>/dev/watchdog && kill -9 $$' 2>/dev/null &
 			wait $!
 			if [ $? = 137 ]; then
-				outcome=" opened and closed"
+				message="armed, opened and closed"
 			else
-				outcome=" not armed: device busy"
+				message="not armed, open failed"
 			fi
 		fi
+	else
+		message="armed, $outcome"
 	fi
-	case $outcome in
-	" killed"* | " opened and closed")
+	case $message in
+	armed,*)
 		mkdir -p "${ARMED%/*}" 2>/dev/null
 		uptime_seconds > "$ARMED" 2>/dev/null
 		;;
 	esac
-	echo "<14>wallview-watchdog: armed:$outcome by $1" > /dev/kmsg 2>/dev/null
+	echo "<14>wallview-watchdog: $message ($1)" > /dev/kmsg 2>/dev/null
 	return 0
 }
 
