@@ -70,7 +70,7 @@ const domainIcon = (hass: HomeAssistant, stateObj: HassEntity, state: string): I
     case "media_player":
     {
       const features = Number(stateObj.attributes.supported_features ?? 0);
-      if (state !== "playing") return "play";
+      if (state !== "playing") return features & MEDIA_PLAY ? "play" : "tv";
       return features & MEDIA_PAUSE ? "pause" : features & MEDIA_STOP ? "stopf" : "tv";
     }
     case "lock":
