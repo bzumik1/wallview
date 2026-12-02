@@ -91,9 +91,13 @@ async def keyed_connection(reader, key):
     await api.connect(login=True)
     await api.device_info()
     during = wait_for(reader, lambda state: state["home_assistant"]["connected"])
+    await asyncio.sleep(75)
+    fresh, _, state = first_state()
+    fresh.close()
+    idle = state["home_assistant"]["connected"]
     await api.disconnect()
     after = wait_for(reader, lambda state: not state["home_assistant"]["connected"])
-    return during is not None, after is not None
+    return during is not None, idle, after is not None
 
 
 async def provision_and_watch():
@@ -127,6 +131,8 @@ def main():
     results.append(("a fifth client closes the oldest", oldest_closed_beyond_four_clients()))
     results.append(("only the dashboard's origin is sent", "url" not in state["home_assistant"] and state["home_assistant"]["origin"] in (None, "http://homeassistant.local:8123")))
     results.append(("time event ignores periodic and stratum 16", not time_event("periodic", "2") and not time_event("stratum", "16")))
+    results.append(("time event marks a step", time_event("step", "16")))
+    os.remove("/run/wallview/time-synced")
     results.append(("time event marks stratum 2", time_event("stratum", "2")))
     client, reader, _ = first_state()
     synced = wait_for(reader, lambda state: state["time"]["synchronized"])
@@ -136,9 +142,10 @@ def main():
     results.append(("no key before provisioning", before["api_key"] is False))
     results.append(("state pushed when a key is stored", keyed is not None))
     client, reader, _ = first_state()
-    during, after = asyncio.run(keyed_connection(reader, key))
+    during, idle, after = asyncio.run(keyed_connection(reader, key))
     client.close()
     results.append(("connected while a keyed session is open", during))
+    results.append(("still connected after 75 s without commands", idle))
     results.append(("not connected after it closes", after))
     for name, ok in results:
         print(("PASS " if ok else "FAIL ") + name)

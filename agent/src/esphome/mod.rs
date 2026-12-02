@@ -16,7 +16,7 @@ use prost::Message;
 
 use crate::api::{
     BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, HelloResponse, HomeassistantActionRequest, ListEntitiesDoneResponse,
-    NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished,
+    NoiseEncryptionSetKeyRequest, NoiseEncryptionSetKeyResponse, PingRequest, PingResponse, SubscribeVoiceAssistantRequest, VoiceAssistantAnnounceFinished,
     VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
@@ -154,6 +154,25 @@ static KEYED_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 
 static LAST_KEYED_MESSAGE: Mutex<Option<Instant>> = Mutex::new(None);
 const KEYED_SILENCE: Duration = Duration::from_secs(60);
+const KEEPALIVE_PING: Duration = Duration::from_secs(20);
+const KEEPALIVE_CLOSE: Duration = Duration::from_secs(60);
+
+#[derive(Debug, PartialEq)]
+enum Keepalive {
+    Wait,
+    Ping,
+    Close,
+}
+
+fn keepalive(silent: Duration, pinged: bool) -> Keepalive {
+    if silent >= KEEPALIVE_CLOSE {
+        Keepalive::Close
+    } else if silent >= KEEPALIVE_PING && !pinged {
+        Keepalive::Ping
+    } else {
+        Keepalive::Wait
+    }
+}
 
 pub fn home_assistant_connected() -> bool {
     KEYED_CONNECTIONS.load(Ordering::SeqCst) > 0
@@ -289,6 +308,8 @@ fn serve_client(
     let mut voice_changes = device.voice.changes();
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
+    let mut last_received = Instant::now();
+    let mut pinged = false;
     loop {
         if keys.generation() != session.generation {
             sender.close();
@@ -297,8 +318,10 @@ fn serve_client(
         let interval = if subscriptions.advertisements.is_some() { ADVERTISEMENT_INTERVAL } else { POLL_INTERVAL };
         match messages.recv_timeout(interval) {
             Ok(Incoming::Message(message_type, data)) => {
+                last_received = Instant::now();
+                pinged = false;
                 if session.key.is_some() {
-                    *LAST_KEYED_MESSAGE.lock().unwrap() = Some(Instant::now());
+                    *LAST_KEYED_MESSAGE.lock().unwrap() = Some(last_received);
                 }
                 if keys.generation() != session.generation {
                     sender.close();
@@ -313,6 +336,19 @@ fn serve_client(
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        if session.key.is_some() {
+            match keepalive(last_received.elapsed(), pinged) {
+                Keepalive::Wait => {}
+                Keepalive::Ping => {
+                    send_message(sender, message_type::PING_REQUEST, PingRequest::default())?;
+                    pinged = true;
+                }
+                Keepalive::Close => {
+                    sender.close();
+                    return Ok(());
+                }
+            }
         }
         if device.sign_in_requests() != sign_in_requests {
             sign_in_requests = device.sign_in_requests();
@@ -576,6 +612,15 @@ mod tests {
     fn reports_proxy_features_only_when_enabled() {
         assert_eq!(proxy_feature_flags(false), 0);
         assert_eq!(proxy_feature_flags(true), 0b10_0001);
+    }
+
+    #[test]
+    fn pings_after_twenty_seconds_and_closes_after_sixty() {
+        assert_eq!(keepalive(Duration::from_secs(19), false), Keepalive::Wait);
+        assert_eq!(keepalive(Duration::from_secs(20), false), Keepalive::Ping);
+        assert_eq!(keepalive(Duration::from_secs(30), true), Keepalive::Wait);
+        assert_eq!(keepalive(Duration::from_secs(60), true), Keepalive::Close);
+        assert_eq!(keepalive(Duration::from_secs(60), false), Keepalive::Close);
     }
 
     #[test]

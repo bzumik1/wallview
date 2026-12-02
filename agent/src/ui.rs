@@ -64,16 +64,17 @@ pub fn run(device: Device, keys: KeyStore) {
         }
     };
     let latest = Arc::new(Latest::default());
-    let publisher = latest.clone();
+    let clients: Clients = Arc::default();
+    let (publisher, watched) = (latest.clone(), clients.clone());
     thread::spawn(move || {
         let mut heat = Heat::default();
         loop {
             let overheating = heat.update(device.frequency_at_minimum(), Instant::now());
-            publisher.publish(state(&device, &keys, overheating).to_string());
+            let line = if watched.lock().unwrap().is_empty() { String::new() } else { state(&device, &keys, overheating).to_string() };
+            publisher.publish(line);
             thread::sleep(TICK);
         }
     });
-    let clients: Clients = Arc::default();
     let mut next_id = 0u64;
     loop {
         let stream = match listener.accept() {

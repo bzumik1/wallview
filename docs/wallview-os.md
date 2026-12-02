@@ -59,7 +59,7 @@ The agent serves the facts for the on-panel UI (`docs/panel-ui.md`, "UI and agen
 One thread computes the state once a second, and each client gets one JSON line on connect and whenever it changes: `{"type": "state", ...}` with
 - `panel`: name, node name, agent version;
 - `wifi`: configured, connected (associated per `iw` and an IPv4 address), SSID (with `iw`'s `\xNN` escapes decoded), signal and address;
-- `home_assistant`: the dashboard's origin only (scheme, host and port, at most 255 bytes, never a path, a query or credentials), whether an API key exists, and whether Home Assistant is connected: a connection encrypted with that key is open and sent a message in the last 60 s (Home Assistant pings every 20 s), so a host that lost power stops counting after a minute instead of after TCP gives up;
+- `home_assistant`: the dashboard's origin only (scheme, host and port, at most 255 bytes, never a path, a query or credentials), whether an API key exists, and whether Home Assistant is connected: a connection encrypted with that key is open and sent a message in the last 60 s. As ESPHome firmware does, the agent pings such a connection after 20 s without a message and closes it after 60 s of silence, so a Home Assistant host that lost power stops counting after a minute instead of after TCP gives up;
 - `time`: synchronised (`/run/wallview/time-synced`);
 - `display`: backlight on;
 - `problems`: temperature sensor unreadable, overheating (the thermal governor has held the CPU at its lowest frequency for 60 s; limits above that are normal in the box), `/data` not ready.
