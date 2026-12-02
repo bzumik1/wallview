@@ -11,7 +11,7 @@ A "virtual chip" for the Hynitron CST226SE touch controller:
 - feeds the analog front end from synthetic touch scenarios or from raw frames recorded read-only on the panel;
 - runs two images in lockstep on the same input and reports every difference the host can see.
 
-Most firmware development and tuning then happens offline, and the single development panel is used only for final validation. Vendor images and the ROM are read from the git-ignored `local/` at run time; nothing derived from them is committed.
+Most firmware development and tuning then happens offline, and the single development panel is used only for final validation. Vendor images and the ROM are read from the git-ignored `local/` at run time. No vendor binary, dump, listing or data table is committed; models written from the disassembly of vendor code live under `tools/touchfw/re/sim/` and are marked as such. The simulator engine in `tools/touchfw/sim/` runs without them on the open test firmware; runs of vendor images use them.
 
 ## Related documents
 
