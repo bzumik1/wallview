@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -93,6 +94,8 @@
 #define WATCHDOG_DEVICE "/dev/watchdog"
 #define KMSG_DEVICE "/dev/kmsg"
 #define KMSG_PRIORITY "<14>"
+#define MODE_FILE "/run/wallview-guard.mode"
+#define MODE_TEMPORARY "/run/wallview-guard.mode.tmp"
 #define NANOSECONDS 1000000000LL
 #define WATCHDOG_TIMEOUT_SECONDS 20
 #define PING_INTERVAL_SECONDS 5
@@ -2287,10 +2290,46 @@ static void on_usr2(int number)
 	usr2_received = 1;
 }
 
+static int keeps_signal(int number)
+{
+	switch (number) {
+	case SIGKILL:
+	case SIGSTOP:
+	case SIGUSR1:
+	case SIGUSR2:
+	case SIGSEGV:
+	case SIGBUS:
+	case SIGILL:
+	case SIGFPE:
+	case SIGABRT:
+	case SIGTRAP:
+	case SIGSYS:
+	case SIGCONT:
+	case SIGCHLD:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int above_standard(int fd)
+{
+	int moved;
+
+	if (fd < 0 || fd > 2)
+		return fd;
+	moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+	if (moved < 0)
+		return fd;
+	close(fd);
+	return moved;
+}
+
 static void guard_start(void)
 {
 	struct sigaction action;
 	sigset_t blocked;
+	ssize_t written = -1;
 	int fd;
 
 	sigemptyset(&blocked);
@@ -2305,10 +2344,9 @@ static void guard_start(void)
 	sigaction(SIGUSR1, &action, NULL);
 	action.sa_handler = on_usr2;
 	sigaction(SIGUSR2, &action, NULL);
-	signal(SIGTERM, SIG_IGN);
-	signal(SIGINT, SIG_IGN);
-	signal(SIGHUP, SIG_IGN);
-	signal(SIGPIPE, SIG_IGN);
+	for (int number = 1; number < NSIG; number++)
+		if (!keeps_signal(number))
+			signal(number, SIG_IGN);
 	setsid();
 	fd = open("/dev/null", O_RDWR);
 	if (fd >= 0) {
@@ -2318,10 +2356,14 @@ static void guard_start(void)
 		if (fd > 2)
 			close(fd);
 	}
-	kmsg_fd = open(KMSG_DEVICE, O_WRONLY | O_CLOEXEC);
+	kmsg_fd = above_standard(open(KMSG_DEVICE, O_WRONLY | O_CLOEXEC));
+	if (mlockall(MCL_CURRENT | MCL_FUTURE))
+		guard_log("cannot lock the memory: %s", strerror(errno));
 	fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
-	if (fd < 0 || write(fd, "-1000", 5) != 5)
-		guard_log("cannot set oom_score_adj to -1000: %s", strerror(errno));
+	if (fd >= 0)
+		written = write(fd, "-1000", 5);
+	if (written != 5)
+		guard_log("cannot set oom_score_adj to -1000: %s", written < 0 ? strerror(errno) : "short write");
 	if (fd >= 0)
 		close(fd);
 }
@@ -2350,7 +2392,7 @@ static int open_watchdog(void)
 		if (fd >= 0) {
 			if (waiting)
 				guard_log("%s opened after %lld s", WATCHDOG_DEVICE, (long long)((boottime() - start) / NANOSECONDS));
-			return fd;
+			return above_standard(fd);
 		}
 		if (error != ENOENT && error != ENODEV && error != ENXIO && error != EBUSY) {
 			guard_log("cannot open %s: %s, exiting", WATCHDOG_DEVICE, strerror(error));
@@ -2406,6 +2448,30 @@ static void become_feeder(struct guard *guard)
 	partitions[METADATA].read_fd = -1;
 }
 
+static void report_mode(const char *mode)
+{
+	char line[16];
+	int length = snprintf(line, sizeof(line), "%s\n", mode);
+	int fd = open(MODE_TEMPORARY, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	ssize_t written;
+
+	if (fd < 0) {
+		guard_log("cannot write %s: %s", MODE_TEMPORARY, strerror(errno));
+		return;
+	}
+	written = write(fd, line, (size_t)length);
+	if (written != length) {
+		guard_log("cannot write %s: %s", MODE_TEMPORARY, written < 0 ? strerror(errno) : "short write");
+		close(fd);
+		unlink(MODE_TEMPORARY);
+		return;
+	}
+	if (close(fd) || rename(MODE_TEMPORARY, MODE_FILE)) {
+		guard_log("cannot write %s: %s", MODE_FILE, strerror(errno));
+		unlink(MODE_TEMPORARY);
+	}
+}
+
 static int try_open_metadata(struct state *state)
 {
 	int fd;
@@ -2435,10 +2501,12 @@ static void choose_mode(struct guard *guard, struct state *state, int64_t now)
 		guard->mode = GUARD_TRIAL;
 		guard->deadline = TRIAL_DEADLINE_SECONDS * NANOSECONDS;
 		guard->next_reread = now + REREAD_INTERVAL_SECONDS * NANOSECONDS;
+		report_mode("trial");
 		guard_log("slot %c is %s: reboot at %d s of uptime unless it is marked good", slot_letters[booted_slot],
 			  status_text(status), TRIAL_DEADLINE_SECONDS);
 		return;
 	}
+	report_mode("feeder");
 	if (status < 0)
 		guard_log("no valid state record in %s: plain feeder", partitions[METADATA].device);
 	else
@@ -2455,6 +2523,7 @@ static void search_metadata(struct guard *guard, int64_t now)
 		return;
 	}
 	if (now >= guard->search_end) {
+		report_mode("feeder");
 		guard_log("metadata not usable for %d s (%s): plain feeder", SEARCH_SECONDS, problem_text);
 		guard->mode = GUARD_FEEDER;
 		return;
@@ -2487,9 +2556,11 @@ static void choose_start_mode(struct guard *guard, int64_t now)
 	if (test_mode) {
 		guard->mode = GUARD_TEST;
 		guard->deadline = TEST_DEADLINE_SECONDS * NANOSECONDS;
+		report_mode("test");
 		guard_log("%s: reboot at %d s of uptime unless SIGUSR2 arrives", TEST_ARGUMENT, TEST_DEADLINE_SECONDS);
 	} else if (booted_slot == NO_SLOT) {
 		guard->mode = GUARD_FEEDER;
+		report_mode("feeder");
 		guard_log("no rauc.slot= on the kernel command line: plain feeder");
 	} else {
 		guard->mode = GUARD_SEARCHING;

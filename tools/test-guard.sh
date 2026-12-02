@@ -123,19 +123,29 @@ import os
 import sys
 import time
 
-boottime, cmdline, kmsg, pidfile, *command = sys.argv[1:]
+boottime, cmdline, kmsg, pidfile, run, null, *command = sys.argv[1:]
 if boottime != "-":
     os.unshare(os.CLONE_NEWTIME)
     seconds, nanoseconds = divmod(int(boottime) * 10**9 - time.clock_gettime_ns(time.CLOCK_BOOTTIME), 10**9)
     with open("/proc/self/timens_offsets", "w") as offsets:
         offsets.write(f"boottime {seconds} {nanoseconds}")
-script = 'mount --bind "$1" /proc/cmdline && { [ "$2" = - ] || mount --bind "$2" /dev/kmsg; } && { [ "$3" = - ] || echo $$ > "$3"; } && shift 3 && exec "$@"'
-os.execvp("unshare", ["unshare", "-m", "sh", "-c", script, "sh", cmdline, kmsg, pidfile] + command)
+script = '''
+mount --bind "$1" /proc/cmdline || exit 125
+[ "$2" = - ] || mount --bind "$2" /dev/kmsg || exit 125
+[ "$4" = - ] || mount --bind "$4" /run || exit 125
+[ "$3" = - ] || echo $$ > "$3"
+null=$5
+shift 5
+[ "$null" = - ] && exec "$@"
+mount --bind "$null" /dev/null || exit 125
+exec "$@" 0<&- 1>&- 2>&-
+'''
+os.execvp("unshare", ["unshare", "-m", "sh", "-c", script, "sh", cmdline, kmsg, pidfile, run, null] + command)
 EOF
 printf '%s\n' "$CMDLINE_A" > "$work/tool-cmdline"
 
 tool() {
-	sudo python3 -I "$work/run.py" 3600 "$work/tool-cmdline" - - "$work/wallview-state" "$@"
+	sudo python3 -I "$work/run.py" 3600 "$work/tool-cmdline" - - - - "$work/wallview-state" "$@"
 }
 records() {
 	if ! tool "$@" > "$work/tool.out" 2>&1; then
@@ -154,17 +164,17 @@ between() { awk -v value="$1" -v low="$2" -v high="$3" 'BEGIN { exit !(value != 
 seconds_since() { awk -v start="$(cat "$1")" -v end="$2" 'BEGIN { printf "%.1f", (end - start) / 1e9 }'; }
 
 new_guard() {
-	mkdir "$work/guard-$1"
+	mkdir "$work/guard-$1" "$work/guard-$1/run"
 	: > "$work/guard-$1/kmsg"
 	[ "${2:-}" = no-device ] || : > "$work/guard-$1/watchdog"
 }
 device_of() { echo "$work/guard-$1/watchdog"; }
 start_guard() {
-	local name=$1 boottime=$2 cmdline=$3 device=${4:-$work/guard-$1/watchdog} dir=$work/guard-$1 pid
+	local name=$1 boottime=$2 cmdline=$3 device=${4:-$work/guard-$1/watchdog} null=${5:--} dir=$work/guard-$1 pid
 	printf '%s\n' "$cmdline" > "$dir/cmdline"
 	now_ns > "$dir/started"
 	setsid sudo env WALLVIEW_GUARD_TEST_WATCHDOG="$device" WALLVIEW_GUARD_TEST_PINGS="$dir/pings" \
-		python3 -I "$work/run.py" "$boottime" "$dir/cmdline" "$dir/kmsg" "$dir/pid" "$work/wallview-guard" \
+		python3 -I "$work/run.py" "$boottime" "$dir/cmdline" "$dir/kmsg" "$dir/pid" "$dir/run" "$null" "$work/wallview-guard" \
 		< /dev/null > "$dir/output" 2>&1 &
 	echo $! > "$dir/sudo"
 	for _ in $(seq 1 100); do
@@ -187,7 +197,7 @@ running() {
 	pid=$(guard_pid "$1")
 	[ "$(cat "/proc/$pid/comm" 2>/dev/null)" = wallview-guard ] || return 1
 	state=$(awk '/^State:/ { print $2 }' "/proc/$pid/status" 2>/dev/null)
-	[ -n "$state" ] && [ "$state" != Z ]
+	[ -n "$state" ] && [ "$state" != Z ] && [ "$state" != T ]
 }
 signal_guard() {
 	if running "$1"; then
@@ -230,6 +240,27 @@ regular_pings() {
 		END { exit !(count >= 2 && !bad) }' "$work/guard-$1/pings" 2>/dev/null
 }
 never_written() { [ ! -s "$(device_of "$1")" ]; }
+mode_of() {
+	local file=$work/guard-$1/run/wallview-guard.mode
+	if [ -e "$file" ]; then cat "$file"; else echo none; fi
+}
+mode_is() { [ "$(mode_of "$1")" = "$2" ] && [ ! -e "$work/guard-$1/run/wallview-guard.mode.tmp" ]; }
+expect_mode() {
+	if mode_is "$1" "$2"; then ok "$3: mode file says $2"; else not_ok "$3: mode file says $2" "it says $(mode_of "$1")"; fi
+}
+fds_of() {
+	local pid=$1 want fd
+	want=$(stat -c %d:%i "$2")
+	for fd in $(sudo ls "/proc/$pid/fd"); do
+		[ "$(sudo stat -L -c %d:%i "/proc/$pid/fd/$fd" 2>/dev/null)" != "$want" ] || echo "$fd"
+	done
+}
+all_above_standard() {
+	[ -n "$1" ] || return 1
+	for fd in $1; do
+		[ "$fd" -ge 3 ] || return 1
+	done
+}
 expect_logged() {
 	if wait_logged "$1" "$3" "${4:-5}"; then ok "$2"; else not_ok "$2" "kmsg: $(kmsg_of "$1")"; fi
 }
@@ -321,6 +352,7 @@ case_deadman() {
 	check "deadman: says why" logged deadman "wallview.deadman=1 is on the kernel command line: the watchdog is not opened"
 	check "deadman: never opens the watchdog" no_event deadman open
 	check "deadman: never pings" [ "$(keepalives deadman)" = 0 ]
+	check "deadman: no mode file" mode_is deadman none
 }
 
 case_missing() {
@@ -339,6 +371,7 @@ case_missing() {
 	check "missing /dev/watchdog: logged the wait" logged missing "waiting for /dev/watchdog: No such file or directory"
 	check "missing /dev/watchdog: logged the exit" logged missing "cannot open /dev/watchdog for 30 s: No such file or directory, exiting"
 	check "missing /dev/watchdog: never pinged" [ "$(keepalives missing)" = 0 ]
+	check "missing /dev/watchdog: no mode file" mode_is missing none
 }
 
 case_late() {
@@ -346,8 +379,10 @@ case_late() {
 	new_guard late no-device
 	start_guard late 100 "$CMDLINE_LEGACY" || return
 	sleep 5
+	check "watchdog appearing after 5 s: no mode file before it is open" mode_is late none
 	: > "$(device_of late)"
 	sleep 7
+	expect_mode late feeder "watchdog appearing after 5 s"
 	opened=$(event_time late open)
 	check "watchdog appearing after 5 s: opened at $opened s of uptime" between "$opened" 105 107.5
 	check "watchdog appearing after 5 s: logged" grep -qE "<14>wallview-guard: /dev/watchdog opened after [5-7] s" "$work/guard-late/kmsg"
@@ -376,6 +411,7 @@ case_busy() {
 	check "busy /dev/watchdog: logged the wait" logged busy "waiting for /dev/watchdog: Device or resource busy"
 	check "busy /dev/watchdog: logged the exit" logged busy "cannot open /dev/watchdog for 30 s: Device or resource busy, exiting"
 	check "busy /dev/watchdog: the second guard never pinged" [ "$(keepalives busy)" = 0 ]
+	check "busy /dev/watchdog: the second guard wrote no mode file" mode_is busy none
 	expect_feeding holder "busy /dev/watchdog: the first guard kept feeding"
 	stop_guard holder
 }
@@ -390,16 +426,19 @@ case_legacy() {
 	check "start: in its own session" [ "$(awk '{ print $6 }' "/proc/$pid/stat" 2>/dev/null)" = "$pid" ]
 	check "start: stdio is /dev/null" bash -c 'for fd in 0 1 2; do [ "$(sudo readlink "/proc/$1/fd/$fd")" = /dev/null ] || exit 1; done' sh "$pid"
 	check "start: the process is called wallview-guard" [ "$(cat "/proc/$pid/comm")" = wallview-guard ]
+	check "start: memory locked ($(awk '/^VmLck:/ { print $2 }' "/proc/$pid/status") kB)" \
+		bash -c '[ "$(awk "/^VmLck:/ { print \$2 }" "/proc/$1/status")" -gt 0 ]' sh "$pid"
 	check "legacy (no rauc.slot=): plain feeder" logged legacy "no rauc.slot= on the kernel command line: plain feeder"
+	expect_mode legacy feeder "legacy (no rauc.slot=)"
 	check "feeding: logged with the timeout" logged legacy "feeding /dev/watchdog, timeout 20 s, a ping every 5 s"
 	check "feeding: open, then the timeout set to 20 s, then a ping" \
 		[ "$(awk 'NR <= 3 { printf "%s%s ", $1, ($1 == "settimeout" ? $2 : "") }' "$work/guard-legacy/pings")" = "open settimeout20 keepalive " ]
 	sleep 5
-	signal_guard legacy TERM
-	signal_guard legacy INT
-	signal_guard legacy HUP
+	for signal in TERM INT HUP PIPE QUIT ALRM TSTP TTIN TTOU XCPU XFSZ VTALRM PROF WINCH URG 29 30 40 64; do
+		signal_guard legacy "$signal" || not_ok "cannot send signal $signal to the guard"
+	done
 	sleep 9
-	check "SIGTERM, SIGINT and SIGHUP are ignored" running legacy
+	check "SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGQUIT, SIGALRM, the stop signals and real-time signals are ignored" running legacy
 	check "pings every 5 s ($(keepalives legacy) pings in 15 s)" bash -c '[ "$1" -ge 3 ]' sh "$(keepalives legacy)"
 	expect_feeding legacy "plain feeder: regular pings past 600 s of uptime, no reboot, nothing written to the device"
 	count=$(keepalives legacy)
@@ -415,6 +454,7 @@ case_test_deadline() {
 	new_guard test
 	start_guard test 891 "$CMDLINE_A wallview.test=1" || return
 	check "test mode: logged" logged test "wallview.test=1: reboot at 900 s of uptime unless SIGUSR2 arrives"
+	expect_mode test test "test mode"
 	expect_reboot test "test mode without SIGUSR2" 900 901.5 15
 	check "test mode without SIGUSR2: logged the reason" logged test "test deadline without SIGUSR2, rebooting"
 	check "test mode: nothing written to the device" never_written test
@@ -428,7 +468,25 @@ case_test_stay() {
 	expect_logged stay "test mode with SIGUSR2: cancelled" "SIGUSR2: the test deadline is cancelled, plain feeder" 3
 	sleep 10
 	expect_feeding stay "test mode with SIGUSR2: still feeding past 900 s of uptime"
+	expect_mode stay test "test mode with SIGUSR2 (written once, at the decision)"
 	stop_guard stay
+}
+
+case_closed_stdio() {
+	local pid
+	new_guard closed
+	python3 -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$work/guard-closed/null"
+	start_guard closed 590 "$CMDLINE_LEGACY" "$(device_of closed)" "$work/guard-closed/null" || return
+	pid=$(guard_pid closed)
+	sleep 7
+	check "closed stdio, no /dev/null: logged" logged closed "feeding /dev/watchdog, timeout 20 s, a ping every 5 s"
+	check "closed stdio, no /dev/null: /dev/kmsg kept above descriptor 2 ($(fds_of "$pid" "$work/guard-closed/kmsg" | tr '\n' ' '))" \
+		all_above_standard "$(fds_of "$pid" "$work/guard-closed/kmsg")"
+	check "closed stdio, no /dev/null: the watchdog kept above descriptor 2 ($(fds_of "$pid" "$(device_of closed)" | tr '\n' ' '))" \
+		all_above_standard "$(fds_of "$pid" "$(device_of closed)")"
+	expect_feeding closed "closed stdio, no /dev/null: still feeding"
+	expect_mode closed feeder "closed stdio, no /dev/null"
+	stop_guard closed
 }
 
 expect_plain_feeder() {
@@ -436,6 +494,7 @@ expect_plain_feeder() {
 	new_guard "$name"
 	start_guard "$name" 595 "$CMDLINE_A" || return
 	expect_logged "$name" "$label: $text" "$text"
+	expect_mode "$name" feeder "$label"
 	sleep 8
 	expect_feeding "$name" "$label: pinging past 600 s of uptime, no reboot"
 	stop_guard "$name"
@@ -451,12 +510,15 @@ in_background late case_late
 in_background busy case_busy
 new_guard wrong
 start_guard wrong 590 "$CMDLINE_A"
+sleep 10
+check "wrong partition table: no mode file while searching" mode_is wrong none
 if wait_logged wrong "metadata not usable for 60 s (partition misc (${other#/dev/}p1) starts at sector 32776" 70; then
 	ok "wrong partition table: plain feeder after 60 s ($(seconds_since "$work/guard-wrong/started" "$(cat "$work/guard-wrong/found")") s)"
 else
 	not_ok "wrong partition table: plain feeder after 60 s" "kmsg: $(kmsg_of wrong)"
 fi
 check "wrong partition table: pinged while searching ($(keepalives wrong) pings)" bash -c '[ "$1" -ge 12 ]' sh "$(keepalives wrong)"
+expect_mode wrong feeder "wrong partition table, after the 60 s search"
 collect
 sudo losetup -d "$other"
 other=""
@@ -473,6 +535,7 @@ check "the record names A on trial" bash -c 'sudo python3 -I "$1" 3600 "$2" - - 
 sleep 3
 check "metadata with a trial record appearing after the 60 s search: no trial" bash -c '! grep -q "on trial" "$1"' sh "$work/guard-wrong/kmsg"
 expect_feeding wrong "wrong partition table, then metadata after the search: pinging past 600 s of uptime, no reboot"
+expect_mode wrong feeder "wrong partition table, then metadata after the search"
 stop_guard wrong
 
 section "unreadable metadata; pings, signals and test mode (in parallel)"
@@ -480,8 +543,11 @@ metadata_reads error
 in_background legacy case_legacy
 in_background test case_test_deadline
 in_background stay case_test_stay
+in_background closed case_closed_stdio
 new_guard unreadable
 start_guard unreadable 590 "$CMDLINE_A"
+sleep 10
+check "unreadable metadata: no mode file while searching" mode_is unreadable none
 if wait_logged unreadable "metadata not usable for 60 s (cannot read the state record in $P_METADATA: Input/output error)" 70; then
 	ok "unreadable metadata: plain feeder after 60 s ($(seconds_since "$work/guard-unreadable/started" "$(cat "$work/guard-unreadable/found")") s)"
 else
@@ -489,6 +555,7 @@ else
 fi
 sleep 6
 expect_feeding unreadable "unreadable metadata: pinging past 600 s of uptime, no reboot"
+expect_mode unreadable feeder "unreadable metadata, after the 60 s search"
 stop_guard unreadable
 collect
 metadata_reads linear
@@ -514,6 +581,7 @@ trial_record
 new_guard trial
 start_guard trial 591 "$CMDLINE_A"
 expect_logged trial "trial: entered on a valid record" "slot A is on trial: reboot at 600 s of uptime unless it is marked good" 3
+expect_mode trial trial "trial"
 signal_guard trial USR1
 expect_logged trial "trial: SIGUSR1 without mark-good keeps the trial" "SIGUSR1: slot A is on trial, the trial continues" 3
 expect_reboot trial "trial deadline" 600 601.5 14
@@ -530,6 +598,7 @@ signal_guard usr1 USR1
 expect_logged usr1 "SIGUSR1 after mark-good: plain feeder" "SIGUSR1: slot A is marked good: plain feeder" 3
 sleep 11
 expect_feeding usr1 "SIGUSR1 after mark-good: pinging past 600 s of uptime, no reboot"
+expect_mode usr1 trial "SIGUSR1 after mark-good (written once, at the decision)"
 stop_guard usr1
 
 trial_record
@@ -574,7 +643,9 @@ trial_record
 detach_top
 new_guard appears
 start_guard appears 584 "$CMDLINE_A"
-sleep 5
+sleep 4.5
+check "metadata appearing after 5 s: no mode file before it is found" mode_is appears none
+sleep 0.5
 attach_top
 if wait_logged appears "slot A is on trial: reboot at 600 s of uptime unless it is marked good" 5; then
 	ok "metadata appearing after 5 s: trial entered after $(seconds_since "$work/guard-appears/started" "$(cat "$work/guard-appears/found")") s"
@@ -583,6 +654,7 @@ else
 fi
 check "metadata appearing after 5 s: pinged while searching" bash -c '[ "$1" -ge 2 ]' sh "$(keepalives appears)"
 check "metadata appearing after 5 s: not a plain feeder" bash -c '! grep -q "plain feeder" "$1"' sh "$work/guard-appears/kmsg"
+expect_mode appears trial "metadata appearing after 5 s"
 expect_reboot appears "metadata appearing after 5 s: trial deadline" 600 601.5 16
 
 section "summary"
