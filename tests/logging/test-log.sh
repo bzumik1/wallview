@@ -586,6 +586,46 @@ echo "$filtered" | grep -qE 'S3CRET|R3FRESH|C0DE|pairing|tokens|state=' && fail 
 [ "$(echo "$filtered" | grep -c 'Load started.$')" = 2 ] || fail "filter removed the message text: $filtered"
 echo "$filtered" | grep -q '<https://h/api/wallview/pair> Loading...' || fail "address path lost: $filtered"
 
+CURRENT=log-pipe-loop
+PIPE_ROOT=$(mktemp -d)
+mkdir -p "$PIPE_ROOT/bin" "$PIPE_ROOT/pipes"
+cat > "$PIPE_ROOT/bin/logger" <<EOF
+#!/bin/sh
+while read -r line; do
+	echo "\$line" >> "$PIPE_ROOT/received"
+done
+EOF
+chmod +x "$PIPE_ROOT/bin/logger"
+(
+	export PATH="$PIPE_ROOT/bin:$ORIGINAL_PATH"
+	export WALLVIEW_LOG_PIPE_DIR=$PIPE_ROOT/pipes
+	. "$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/log-pipe"
+	log_pipe_start test-service
+	echo "$LOG_PIPE_STATE" > "$PIPE_ROOT/state-after-start"
+	log_pipe_check
+	echo "first line" >&3
+	sleep 0.3
+	kill "$LOG_PIPE_PID"
+	sleep 0.3
+	log_pipe_check
+	echo "second line" >&3
+	sleep 0.3
+	kill "$LOG_PIPE_PID"
+	exec 3>&-
+) &
+pipe_loop=$!
+waited=0
+while kill -0 "$pipe_loop" 2>/dev/null && [ "$waited" -lt 50 ]; do
+	sleep 0.1
+	waited=$((waited + 1))
+done
+kill -0 "$pipe_loop" 2>/dev/null && { fail "log pipe loop hung"; kill "$pipe_loop"; }
+[ "$(cat "$PIPE_ROOT/state-after-start" 2>/dev/null)" = logger ] || fail "logger not running after start: $(cat "$PIPE_ROOT/state-after-start" 2>/dev/null)"
+grep -qx "first line" "$PIPE_ROOT/received" || fail "first line not logged"
+grep -qx "second line" "$PIPE_ROOT/received" || fail "logger not restarted"
+[ "$(stat -c %a "$PIPE_ROOT/pipes/test-service")" = 600 ] || fail "fifo mode"
+rm -rf "$PIPE_ROOT"
+
 if [ "$FAILED" -eq 0 ]; then
 	echo "all log tests passed"
 else

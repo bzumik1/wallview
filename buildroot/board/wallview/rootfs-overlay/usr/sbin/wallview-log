@@ -389,7 +389,10 @@ scan_bytes() {
 	consumed=${1:-0}
 	[ "$consumed" -gt 0 ] || return 0
 	[ "$2" = 1 ] && WANT=immediate
-	[ "$3" = 1 ] && [ "$RESET_DONE" = no ] && RESET_DONE=pending
+	if [ "$3" = 1 ]; then
+		TRIES=0
+		[ "$RESET_DONE" = no ] && RESET_DONE=pending
+	fi
 	[ "$4" = 1 ] && PROBE_AT=0
 	[ "$5" = 1 ] && HB_DEADLINE=0
 	LAST_GROWTH=$NOW
