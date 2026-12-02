@@ -265,7 +265,9 @@ Callers:
 - `wallview-health` (PR #51): network restart and SDIO reset with their outcome (`network_recovery`), browser killed (`browser_recovery`). Its reboots are reported by the boot record from the requester, not by an event, so one restart is one incident.
 - the boot record: the reason of each ended boot;
 - the agent: `out_of_memory` when `oom_kill` in `/proc/vmstat` grows (baseline kept in `/run`, so an agent restart does not hide one; the victim from the kernel's anchored `Out of memory: Killed process` line in `/dev/kmsg`), `storage_problem` when the `/data` file system's `errors_count` grows, OTA results (`update_failed`, `update_rolled_back`); all without the command;
-- the Chromium supervisor (PR #18): a crash loop, the fallback to WebKit (`browser_recovery`);
+- the Chromium supervisor (`docs/chromium.md` D6), all as `browser_recovery` with a fixed detail text, one incident per episode, and nothing for restarts that `wallview-health` caused:
+  - `critical`: cage failing, the fallback to WebKit;
+  - `warning`: crash reload, hang kill, restart for software compositing, fresh profile, browser restart after failed starts, ready-signal episode, URL-guard episode;
 - the `/data` checks (#36, #69): a failed mount, a repair from backup (`storage_problem`);
 - `wallview-time-step`, called by `ntpd -S` (`time_step`, see [Time](#time)).
 
