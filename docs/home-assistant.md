@@ -174,6 +174,19 @@ One device per panel: since Home Assistant 2026 a device belongs to exactly one 
 
 After the panel stores its encryption key, the agent closes every open API connection, including unencrypted ones opened before, as ESPHome firmware does.
 
+Removing the panel's ESPHome device in Home Assistant clears its key: Home Assistant sends an empty key over the encrypted connection, and forgets its own copy only when the panel answers with success. The agent accepts an empty key only on a connection encrypted with the stored key and opened after the last key change. It then:
+- raises the kiosk's sign-in generation (written first, so a power cut cannot leave the panel unkeyed with the kiosk still on the dashboard);
+- deletes `/data/wallview/api.key` and syncs the directory;
+- closes every API connection;
+- announces itself without a key again (`api_provisioning=zero-psk`);
+- restarts the kiosk, which then shows the sign-in page instead of the dashboard.
+
+The panel can then be added again from scratch. Before, it rejected the empty key and stayed keyed until `api.key` was deleted over SSH. If Home Assistant cannot reach the panel when the device is removed, it keeps the key and uses it when the panel is added again.
+
+What stays: the browser profile keeps the old Home Assistant tokens. Pairing again with the same Home Assistant replaces and revokes them. When the panel goes to another Home Assistant, also remove its WallView entry in the old one; otherwise the old token stays valid until it expires after 90 days without use. While the panel has no key, the first device on the network that provisions one controls the API, as on a first start; such a device can also point the kiosk at another origin with "Dashboard URL". The rule in `docs/panel-ui.md` that only pairing sets the dashboard's origin closes that (#92).
+
+Every key change applies only on connections opened after it: a connection whose handshake started before the change can neither store nor clear a key, and is closed at its next message. During the handshake each read waits at most 10 s. `agent/e2e/key-clear.sh` checks storing, refusing and clearing the key end to end in the build VM: it runs the agent in a private mount namespace against `aioesphomeapi`, the client library Home Assistant uses. A unit test covers connections opened before a key change.
+
 Tested 2026-11-26 with Home Assistant 2026.11.3 in the build VM: migration from 0.1 (button and second device removed, only the ESPHome device left), "Sign in again" on the ESPHome device delivering a new code to `/data/wallview/pairing`, an event with an unknown device ID ignored. Earlier the same day with the agent and the start page in Chrome. Covered: discovery, approval before and after adding in ESPHome, key provisioning with a single encrypted connection left, code delivery, rejection from another IP address with fallback to the keyboard, success from the panel address, reuse rejected, token expiry, the token page signing the frontend in as "WallView", token replaced on re-pairing. An earlier version was reviewed by Fable 5.2; its findings are fixed in this design.
 
 ### Development and quality

@@ -72,6 +72,23 @@ pub fn write_durably(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> 
     Ok(())
 }
 
+pub fn remove_durably(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    let lock = lock_for(path);
+    let _guard = lock.lock().unwrap();
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    if let Some(directory) = path.parent() {
+        if let Err(error) = File::open(directory).and_then(|directory| directory.sync_all()) {
+            eprintln!("wallview-agent: cannot sync {}: {error}", directory.display());
+        }
+    }
+    Ok(())
+}
+
 pub fn remove_leftovers() {
     remove_leftovers_in(Path::new(DATA_DIRECTORY));
 }
@@ -120,6 +137,17 @@ mod tests {
         write_durably(&path, b"two\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "two\n");
         assert!(!directory.join("setting.new").exists());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn removes_durably_and_tolerates_a_missing_file() {
+        let directory = scratch("remove");
+        let path = directory.join("api.key");
+        write_durably(&path, b"key\n").unwrap();
+        remove_durably(&path).unwrap();
+        assert!(!path.exists());
+        remove_durably(&path).unwrap();
         fs::remove_dir_all(&directory).unwrap();
     }
 

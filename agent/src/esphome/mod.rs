@@ -30,6 +30,7 @@ const PORT: u16 = 6053;
 const ESPHOME_VERSION: &str = "2025.9.0";
 const SENSOR_INTERVAL: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const ADVERTISEMENT_INTERVAL: Duration = Duration::from_millis(100);
 const ADVERTISEMENT_BATCH: usize = 16;
@@ -112,18 +113,63 @@ impl KeyStore {
         *self.key.lock().unwrap()
     }
 
-    fn store(&self, key: [u8; 32]) -> io::Result<()> {
+    fn snapshot(&self) -> Session {
+        let key = self.key.lock().unwrap();
+        Session { key: *key, generation: self.generation.load(Ordering::SeqCst) }
+    }
+
+    fn store(&self, session: Session, key: [u8; 32]) -> io::Result<()> {
         let encoded = base64::engine::general_purpose::STANDARD.encode(key);
-        let temporary = format!("{}.new", self.path);
-        fs::write(&temporary, format!("{encoded}\n"))?;
-        fs::rename(&temporary, &self.path)?;
-        *self.key.lock().unwrap() = Some(key);
+        let mut current = self.key.lock().unwrap();
+        self.check(session)?;
+        crate::storage::write_durably(&self.path, format!("{encoded}\n").as_bytes())?;
+        *current = Some(key);
         self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
+    fn clear(&self, session: Session) -> io::Result<()> {
+        let mut current = self.key.lock().unwrap();
+        self.check(session)?;
+        crate::storage::remove_durably(&self.path)?;
+        *current = None;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn check(&self, session: Session) -> io::Result<()> {
+        if self.generation.load(Ordering::SeqCst) == session.generation {
+            Ok(())
+        } else {
+            Err(io::Error::other("the key changed since this connection was opened"))
+        }
+    }
+
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Session {
+    key: Option<[u8; 32]>,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeyChange {
+    Store([u8; 32]),
+    Clear,
+    Reject,
+}
+
+fn key_change(key: &[u8], keyed_session: bool) -> KeyChange {
+    if key.is_empty() {
+        return if keyed_session { KeyChange::Clear } else { KeyChange::Reject };
+    }
+    match <[u8; 32]>::try_from(key) {
+        Ok(key) if key != [0u8; 32] => KeyChange::Store(key),
+        _ => KeyChange::Reject,
     }
 }
 
@@ -171,9 +217,13 @@ fn handle_client(
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    let connection = Connection::accept(stream, keys.current(), &device.node_name(), &device.id)?;
+    let socket = stream.try_clone()?;
+    socket.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let session = keys.snapshot();
+    let connection = Connection::accept(stream, session.key, &device.node_name(), &device.id)?;
+    socket.set_read_timeout(None)?;
     let sender = connection.sender();
-    let result = serve_client(connection, &sender, device, keys, advertisement);
+    let result = serve_client(connection, &sender, device, keys, session, advertisement);
     sender.close();
     result
 }
@@ -183,6 +233,7 @@ fn serve_client(
     sender: &Sender,
     device: &Device,
     keys: &KeyStore,
+    session: Session,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
 ) -> io::Result<()> {
 
@@ -201,7 +252,6 @@ fn serve_client(
         }
     });
 
-    let generation = keys.generation();
     let mut subscriptions = Subscriptions::default();
     let mut sign_in_requests = device.sign_in_requests();
     let mut last_presence = None;
@@ -214,14 +264,18 @@ fn serve_client(
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
     loop {
-        if keys.generation() != generation {
+        if keys.generation() != session.generation {
             sender.close();
             return Ok(());
         }
         let interval = if subscriptions.advertisements.is_some() { ADVERTISEMENT_INTERVAL } else { POLL_INTERVAL };
         match messages.recv_timeout(interval) {
             Ok(Incoming::Message(message_type, data)) => {
-                if !handle_message(sender, device, keys, advertisement, message_type, &data, &mut subscriptions)? {
+                if keys.generation() != session.generation {
+                    sender.close();
+                    return Ok(());
+                }
+                if !handle_message(sender, device, keys, session, advertisement, message_type, &data, &mut subscriptions)? {
                     return Ok(());
                 }
             }
@@ -341,10 +395,12 @@ fn send_message(sender: &Sender, message_type: u16, message: impl Message) -> io
     sender.send(message_type, &message.encode_to_vec())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_message(
     sender: &Sender,
     device: &Device,
     keys: &KeyStore,
+    session: Session,
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
     message_type: u16,
     data: &[u8],
@@ -446,18 +502,25 @@ fn handle_message(
             }
         }
         NOISE_ENCRYPTION_SET_KEY_REQUEST => {
-            let success = NoiseEncryptionSetKeyRequest::decode(data)
+            let change = NoiseEncryptionSetKeyRequest::decode(data)
                 .ok()
                 .and_then(|request| base64::engine::general_purpose::STANDARD.decode(&request.key).ok())
-                .and_then(|key| <[u8; 32]>::try_from(key.as_slice()).ok())
-                .filter(|key| *key != [0u8; 32])
-                .map(|key| keys.store(key).is_ok())
-                .unwrap_or(false);
+                .map_or(KeyChange::Reject, |key| key_change(&key, session.key.is_some()));
+            let success = match change {
+                KeyChange::Store(key) => keys.store(session, key).is_ok(),
+                KeyChange::Clear => device.invalidate_sign_in().and_then(|()| keys.clear(session)).is_ok(),
+                KeyChange::Reject => false,
+            };
             send_message(sender, NOISE_ENCRYPTION_SET_KEY_RESPONSE, NoiseEncryptionSetKeyResponse { success })?;
             if success {
                 let mut advertisement = advertisement.lock().unwrap();
+                let keyed = keys.current().is_some();
                 *advertisement = None;
-                *advertisement = mdns::Advertisement::start(device, true);
+                *advertisement = mdns::Advertisement::start(device, keyed);
+                drop(advertisement);
+                if change == KeyChange::Clear {
+                    device.restart_kiosk();
+                }
             }
         }
         _ => {}
@@ -484,5 +547,53 @@ mod tests {
     fn reports_proxy_features_only_when_enabled() {
         assert_eq!(proxy_feature_flags(false), 0);
         assert_eq!(proxy_feature_flags(true), 0b10_0001);
+    }
+
+    #[test]
+    fn empty_key_clears_only_on_a_session_with_the_stored_key() {
+        assert_eq!(key_change(&[], true), KeyChange::Clear);
+        assert_eq!(key_change(&[], false), KeyChange::Reject);
+    }
+
+    #[test]
+    fn stores_only_32_non_zero_bytes() {
+        assert_eq!(key_change(&[7u8; 32], false), KeyChange::Store([7u8; 32]));
+        assert_eq!(key_change(&[7u8; 32], true), KeyChange::Store([7u8; 32]));
+        assert_eq!(key_change(&[0u8; 32], true), KeyChange::Reject);
+        assert_eq!(key_change(&[7u8; 31], true), KeyChange::Reject);
+        assert_eq!(key_change(&[7u8; 33], true), KeyChange::Reject);
+    }
+
+    #[test]
+    fn clearing_deletes_the_key_file_and_bumps_the_generation() {
+        let directory = std::env::temp_dir().join(format!("wallview-keystore-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("api.key");
+        let keys = KeyStore::load(path.to_str().unwrap());
+        keys.store(keys.snapshot(), [9u8; 32]).unwrap();
+        assert_eq!(KeyStore::load(path.to_str().unwrap()).current(), Some([9u8; 32]));
+        let session = keys.snapshot();
+        keys.clear(session).unwrap();
+        assert_eq!(keys.current(), None);
+        assert!(!path.exists());
+        assert_ne!(keys.generation(), session.generation);
+        assert_eq!(KeyStore::load(path.to_str().unwrap()).current(), None);
+        keys.clear(keys.snapshot()).unwrap();
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_connection_opened_before_a_key_change_can_neither_store_nor_clear() {
+        let directory = std::env::temp_dir().join(format!("wallview-keystore-stale-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("api.key");
+        let keys = KeyStore::load(path.to_str().unwrap());
+        let stale = keys.snapshot();
+        keys.store(keys.snapshot(), [5u8; 32]).unwrap();
+        assert!(keys.store(stale, [6u8; 32]).is_err());
+        assert!(keys.clear(stale).is_err());
+        assert_eq!(keys.current(), Some([5u8; 32]));
+        assert_eq!(KeyStore::load(path.to_str().unwrap()).current(), Some([5u8; 32]));
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

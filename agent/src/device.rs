@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -120,9 +121,13 @@ impl Device {
         let _ = Command::new("killall").args(["wallview-browser", "cog"]).status();
     }
 
-    pub fn request_sign_in(&self) {
+    pub fn invalidate_sign_in(&self) -> io::Result<()> {
         let generation = read_number(SIGN_IN_FILE).unwrap_or(0.0) as u64 + 1;
-        if write_durably(SIGN_IN_FILE, format!("{generation}\n").as_bytes()).is_ok() {
+        write_durably(SIGN_IN_FILE, format!("{generation}\n").as_bytes())
+    }
+
+    pub fn request_sign_in(&self) {
+        if self.invalidate_sign_in().is_ok() {
             self.restart_kiosk();
         }
         self.sign_in_requests.fetch_add(1, Ordering::SeqCst);
