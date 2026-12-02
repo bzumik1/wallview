@@ -74,4 +74,9 @@ describe("home aggregates and undo", () => {
     const twins = restoreCalls([...shot, { entity_id: "light.other", data: { brightness: 255 } }]);
     expect(twins.find((c) => c.entity_id.includes("light.mirror"))?.entity_id).toEqual(["light.mirror", "light.other"]);
   });
+
+  it("restores a light in white mode with white and its brightness", () => {
+    const white = { ...hass, states: { ...hass.states, "light.white": { entity_id: "light.white", state: "on", attributes: { color_mode: "white", brightness: 120 }, last_changed: "", last_updated: "" } } };
+    expect(snapshot(white, ["light.white"])).toEqual([{ entity_id: "light.white", data: { white: 120 } }]);
+  });
 });

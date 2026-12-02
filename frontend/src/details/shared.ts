@@ -68,6 +68,7 @@ interface Expected {
   expected: (hass: HomeAssistant) => boolean;
   timer: number;
   ms: number;
+  unchanged?: () => boolean;
 }
 
 export class Expect {
@@ -78,10 +79,10 @@ export class Expect {
 
   constructor(private readonly update: () => void) {}
 
-  set(key: string, expected: (hass: HomeAssistant) => boolean, ms = CONFIRM_MS): void {
+  set(key: string, expected: (hass: HomeAssistant) => boolean, ms = CONFIRM_MS, unchanged?: () => boolean): void {
     window.clearTimeout(this.items.get(key)?.timer);
     this.clearFailure();
-    this.items.set(key, { expected, ms, timer: window.setTimeout(() => this.fail(key), ms) });
+    this.items.set(key, { expected, ms, unchanged, timer: window.setTimeout(() => this.expire(key), ms) });
     this.update();
   }
 
@@ -89,7 +90,14 @@ export class Expect {
     const item = this.items.get(key);
     if (!item) return;
     window.clearTimeout(item.timer);
-    item.timer = window.setTimeout(() => this.fail(key), item.ms);
+    item.timer = window.setTimeout(() => this.expire(key), item.ms);
+  }
+
+  private expire(key: string): void {
+    const item = this.items.get(key);
+    if (!item?.unchanged?.()) return this.fail(key);
+    this.items.delete(key);
+    this.update();
   }
 
   fail(key: string): void {
@@ -327,11 +335,11 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     this.dispatchEvent(new CustomEvent("wallview-close", { bubbles: true, composed: true }));
   }
 
-  protected bar(title: unknown, subtitle: unknown, extra: TemplateResult | typeof nothing = nothing, glyph: IconName = "back"): TemplateResult {
+  protected bar(title: unknown, subtitle: unknown, extra: TemplateResult | typeof nothing = nothing, glyph: IconName = "back", action: string | undefined = this.overlay ? "back" : undefined): TemplateResult {
     const lang = this.hass?.locale?.language;
     const warning = this.offline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
-    const back = this.overlay ? html`<button class="back" data-press="back" aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
-    return html`<div class="bar${this.overlay ? "" : " solo"}">${back}<div class="t2"><span class="title">${title}</span><div class="st${warning ? " warn" : ""}">${warning ?? subtitle}</div></div>${extra}</div>`;
+    const back = action ? html`<button class="back" data-press=${action} aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
+    return html`<div class="bar${action ? "" : " solo"}">${back}<div class="t2"><span class="title">${title}</span><div class="st${warning ? " warn" : ""}">${warning ?? subtitle}</div></div>${extra}</div>`;
   }
 
   protected header(extra: TemplateResult | typeof nothing = nothing, subtitle?: string): TemplateResult {

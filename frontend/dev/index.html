@@ -17,6 +17,7 @@ const cs = language === "cs";
 const entities = [
   ["light.ceiling", cs ? "Strop" : "Ceiling", "living_room", "on", { brightness: 153, supported_color_modes: ["color_temp"], color_mode: "color_temp", color_temp_kelvin: 3500 }],
   ["light.floor_lamp", cs ? "Lampa" : "Floor lamp", "living_room", "off", { supported_color_modes: ["onoff"] }],
+  ["light.strip", cs ? "Pásek" : "Strip", "living_room", "on", { brightness: 128, supported_color_modes: ["hs", "color_temp"], color_mode: "hs", hs_color: [280, 90] }],
   ["cover.blinds", cs ? "Žaluzie" : "Blinds", "living_room", "open", { current_position: 75, device_class: "blind", supported_features: 15 | 16 | 32 }],
   ["media_player.tv", "TV", "living_room", "playing", { media_title: "Bohemian Rhapsody", media_artist: "Queen" }],
   ["sensor.living_temperature", "Temperature", "living_room", "22.4", { device_class: "temperature", unit_of_measurement: "°C" }],
@@ -33,6 +34,7 @@ const entities = [
   ["script.leaving", cs ? "Odchod" : "Leaving", "hallway", "off", {}],
   ["switch.socket", cs ? "Zásuvka" : "Socket", "hallway", "unavailable", {}],
   ["light.bedroom", cs ? "Strop" : "Ceiling", "bedroom", "off", { supported_color_modes: ["brightness"] }],
+  ["light.lamp", cs ? "Lampička" : "Lamp", "bedroom", "on", { brightness: 128, supported_color_modes: ["rgbw", "white"], color_mode: "white" }],
   ["climate.bedroom", cs ? "Termostat" : "Thermostat", "bedroom", "heat", { current_temperature: 21.8, temperature: 22.5, hvac_action: "idle", hvac_modes: ["off", "heat", "cool", "auto", "dry", "fan_only"], target_temp_step: 0.5, current_humidity: 45 }],
   ["lock.front", cs ? "Vchodové dveře" : "Front door", "bedroom", "locked", {}],
   ["media_player.kitchen", cs ? "Kuchyně" : "Kitchen speaker", "bedroom", "playing", { media_title: "Clair de lune", media_artist: "Debussy", media_duration: 320, media_position: 95, media_position_updated_at: new Date().toISOString(), volume_level: 0.4, supported_features: 1 | 16 | 32 | 4 | 128 | 256 | 16384 }],
@@ -78,7 +80,8 @@ const hass = () => ({
       for (const id of ids) {
         const s = next[id];
         const state = service === "turn_off" ? "off" : service === "turn_on" ? (domain === "scene" || domain === "script" ? s.state : "on") : service === "media_play_pause" ? (s.state === "playing" ? "paused" : "playing") : service === "media_play" ? "playing" : service === "media_pause" ? "paused" : service === "open_cover" ? "opening" : service === "close_cover" ? "closing" : s.state;
-        next[id] = { ...s, state, attributes: { ...s.attributes, ...(data ?? {}) } };
+        const mode = data?.hs_color ? { color_mode: "hs" } : data?.color_temp_kelvin ? { color_mode: "color_temp" } : data?.white ? { color_mode: "white" } : {};
+        next[id] = { ...s, state, last_updated: new Date().toISOString(), attributes: { ...s.attributes, ...(data ?? {}), ...mode } };
       }
       states = next;
       panel.hass = hass();
