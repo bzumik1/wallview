@@ -20,7 +20,8 @@ async def test_dashboard_is_registered(
     assert await hass.config_entries.async_setup(wallview_entry.entry_id)
     await hass.async_block_till_done()
     version = str((await async_get_integration(hass, "wallview")).version)
-    url = f"/wallview_static/{version}-{bundle_digest()}/wallview.js"
+    digest = bundle_digest()
+    url = f"/wallview_static/{version}-{digest}/wallview.js"
 
     assert url in hass.data[DATA_EXTRA_MODULE_URL].urls
 
@@ -37,6 +38,7 @@ async def test_dashboard_is_registered(
             "module_url": url,
         },
         "version": version,
+        "build": digest,
     }
 
     client = await hass_client()

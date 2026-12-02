@@ -23,6 +23,7 @@ const OFFLINE_DELAY_MS = 2000;
 const DEFAULT_SETTINGS: PanelSettings = { rest_page: "home", return_home_after: 120, hold_scenes: [] };
 
 let firstVersion: string | undefined;
+let firstBuild: string | undefined;
 
 interface Slot {
   slot: HTMLElement;
@@ -180,6 +181,12 @@ export class WallViewPanel extends HTMLElement {
     const version = String(panel?.config?.version ?? "");
     if (!version) return;
     firstVersion ??= version;
+    const build = String(panel?.config?.build ?? "");
+    if (build) firstBuild ??= build;
+    if (build && firstBuild !== build) {
+      this.want("reload");
+      return;
+    }
     let guard: string | null = null;
     try {
       guard = sessionStorage.getItem("wallview-reload");

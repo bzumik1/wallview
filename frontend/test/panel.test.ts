@@ -93,6 +93,13 @@ describe("wallview panel", () => {
     expect(lamp.hass).toBe(next);
   });
 
+  it("reloads at rest after a rebuild with the same version", async () => {
+    const hass = home();
+    const panel = await mount(hass, { build: "aaaa" });
+    panel.panel = { component_name: "custom", url_path: "wallview", config: { version: "test", build: "bbbb" } };
+    expect((panel as unknown as { wanted?: string }).wanted).toBe("reload");
+  });
+
   it("keeps a requested reload across a detach", async () => {
     const hass = home();
     const panel = await mount(hass);

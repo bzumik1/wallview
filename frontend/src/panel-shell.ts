@@ -51,8 +51,11 @@ export class WallViewPanelShell extends HTMLElement {
   connectedCallback(): void {
     this.style.display = "block";
     if (this.impl) return;
-    const configured = String((this.props.get("panel") as { config?: { version?: string } } | undefined)?.config?.version ?? "");
-    if (configured && configured !== VERSION && !implLoaded && this.reloadOnce(`${VERSION}->${configured}`)) return;
+    const config = (this.props.get("panel") as { config?: { version?: string; _panel_custom?: { module_url?: string } } } | undefined)?.config;
+    const configured = String(config?.version ?? "");
+    const moduleUrl = config?._panel_custom?.module_url ? new URL(config._panel_custom.module_url, location.href).href : undefined;
+    const stale = (configured && configured !== VERSION) || (moduleUrl && moduleUrl !== import.meta.url);
+    if (stale && !implLoaded && this.reloadOnce(`${import.meta.url}->${moduleUrl ?? configured}`)) return;
     import("./panel")
       .then(() => {
         implLoaded = true;

@@ -31,7 +31,8 @@ def bundle_digest() -> str:
 async def async_setup_frontend(hass: HomeAssistant) -> None:
     """Register the static files, the global module and the kiosk panel once."""
     version = str((await async_get_integration(hass, DOMAIN)).version)
-    path = static_path(version, await hass.async_add_executor_job(bundle_digest))
+    digest = await hass.async_add_executor_job(bundle_digest)
+    path = static_path(version, digest)
     await hass.http.async_register_static_paths(
         [StaticPathConfig(path, str(FRONTEND_DIR), True)]
     )
@@ -43,5 +44,5 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
         webcomponent_name=PANEL_ELEMENT,
         module_url=url,
         require_admin=False,
-        config={"version": version},
+        config={"version": version, "build": digest},
     )
