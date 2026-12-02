@@ -843,6 +843,13 @@ record
 expect_reason "watchdog reset"
 teardown
 
+record_setup record-refused-attempt-then-forged-line
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[  700.0] wallview-reboot: page allocation failure: order:2" "[  901.0] something ordinary"
+record
+expect_reason "watchdog reset"
+teardown
+
 record_setup record-forged-old-reboot-line
 previous_boot
 console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-reboot: page allocation failure: order:2" "[  901.0] something ordinary"

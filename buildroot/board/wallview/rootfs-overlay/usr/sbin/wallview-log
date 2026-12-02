@@ -1462,7 +1462,7 @@ console_requester() {
 			continue
 			;;
 		esac
-		if [ -n "$health" ] && [ "${line#wallview-reboot: }" != "$line" ]; then
+		if [ -n "$health" ] && [ "$line" = "wallview-reboot: $health" ]; then
 			LINE_BY=wallview-health
 			LINE_REASON=$(clean_text "$health" 120)
 			health=
