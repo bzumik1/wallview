@@ -41,6 +41,10 @@ const JWT: &str = "<jwt>";
 const HEX: &str = "<hex>";
 const FINGERPRINT: &str = "<fingerprint>";
 const MARKERS: [&str; 14] = [MAC, SSID, ADDRESS, HOST, DOMAIN, SERIAL, SECRET, DEVICE, IPV4, IPV6, TOKEN, JWT, HEX, FINGERPRINT];
+const HARMLESS_CODES: [&str; 21] = [
+    "status", "exit", "error", "err", "http", "return", "ret", "response", "result", "reason", "op", "scan", "r", "country", "lang", "language", "key", "char", "event", "color", "colour",
+];
+const CREDENTIAL_CODES: [&str; 13] = ["pass", "pin", "pair", "auth", "access", "otp", "verification", "security", "alarm", "user", "device", "unlock", "confirmation"];
 const SECOND_LEVEL: [&str; 15] = ["co", "com", "net", "org", "gov", "ac", "edu", "ne", "or", "go", "gob", "mil", "nom", "ltd", "plc"];
 
 const NETWORK_CONFIGS: [&str; 2] = ["/data/wallview/wpa_supplicant.conf", "/etc/wpa_supplicant.conf"];
@@ -333,9 +337,9 @@ fn cut_counts(needle: &Needle, part: &[u8], at_boundary: bool, tail: bool) -> bo
     let length = part.len();
     match needle.label {
         ADDRESS => part.iter().any(|byte| matches!(byte, b'.' | b':')) && (at_boundary || length >= LONG_CUT),
-        DEVICE if tail => length >= DEVICE_TAIL,
+        DEVICE if tail => at_boundary && length >= DEVICE_TAIL,
         DEVICE => length >= DEVICE_CUT,
-        _ if tail => length >= LONG_CUT,
+        _ if tail => at_boundary && length >= LONG_CUT,
         _ if needle.text.len() >= LONG_HEX && hex_digits(&needle.text) => length >= LONG_CUT,
         _ => (at_boundary && length >= SHORT_CUT) || length >= LONG_CUT,
     }
@@ -551,11 +555,11 @@ fn patterns() -> &'static Patterns {
             jwt: compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"),
             named_secret: compile(concat!(
                 r#"((?:[A-Za-z0-9]+[_-])*"#,
-                r#"(?:[A-Za-z0-9]*(?i-u:token|password|passwd|passphrase|secret|psk)"#,
+                r#"(?:[A-Za-z0-9]*(?i-u:token|password|passwd|passphrase|secret|psk|pin)"#,
                 r#"|[A-Za-z0-9]*[a-z0-9]Key|(?i-u:api|private|secret|access|auth|client|session|master|encryption|noise|wpa)?(?i-u:key)"#,
                 r#"|(?i-u:pairing)|[A-Za-z]*(?i-u:code))[0-9]*)"#,
                 r#"((?:\\?["'])?[ \t]*[:=][ \t]*)"#,
-                r#"("(?:[^"\\\n]|\\.)*(?:"|(?m:$))|'(?:[^'\\\n]|\\.)*(?:'|(?m:$))|\\"[^"\n]*?(?:\\"|(?m:$))|[^\x00-\x20,;&"'}\])\\]+)"#,
+                r#"("(?:[^"\\\n]|\\(?:.|(?m:$)))*(?:"|(?m:$))|'(?:[^'\\\n]|\\(?:.|(?m:$)))*(?:'|(?m:$))|\\"[^"\n]*?(?:\\"|(?m:$))|[^\x00-\x20,;&"'}\])\\]+)"#,
             )),
             flag_secret: compile(r"(?m:^|[ \t])(--?(?:[A-Za-z0-9]+[_-])*(?i-u:password|passwd|passphrase|token|secret|psk|key|pin)[ \t]+)([^\x00-\x20-][^\x00-\x20]*)"),
             long_hex: compile(r"[0-9A-Fa-f]{65,}"),
@@ -652,7 +656,7 @@ fn redact_ipv4(text: &str, captures: &Captures) -> Option<String> {
     let whole = captures.get(0)?;
     let bytes = text.as_bytes();
     let (start, end) = (whole.start(), whole.end());
-    if byte_before(text, start).is_some_and(|byte| byte.is_ascii_digit())
+    if (byte_before(text, start).is_some_and(|byte| byte.is_ascii_digit()) && !escape_before(bytes, start))
         || (start >= 2 && bytes[start - 1] == b'.' && bytes[start - 2].is_ascii_digit())
         || byte_after(text, end).is_some_and(|byte| byte.is_ascii_digit())
         || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) && !port_follows(bytes, end))
@@ -724,7 +728,8 @@ fn hex_chain_around(text: &str, start: usize, end: usize, separators: &[u8]) -> 
         && bytes.get(end + 1).is_some_and(u8::is_ascii_hexdigit)
         && bytes.get(end + 2).is_some_and(u8::is_ascii_hexdigit)
         && !bytes.get(end + 3).is_some_and(u8::is_ascii_alphanumeric);
-    byte_before(text, start).is_some_and(|byte| byte.is_ascii_hexdigit()) || byte_after(text, end).is_some_and(|byte| byte.is_ascii_hexdigit()) || pair_before || pair_after
+    let hex_before = byte_before(text, start).is_some_and(|byte| byte.is_ascii_hexdigit()) && !escape_before(bytes, start);
+    hex_before || byte_after(text, end).is_some_and(|byte| byte.is_ascii_hexdigit()) || pair_before || pair_after
 }
 
 fn quote_of(value: &str) -> &'static str {
@@ -737,10 +742,6 @@ fn quote_of(value: &str) -> &'static str {
     } else {
         ""
     }
-}
-
-fn token_like_value(value: &str) -> bool {
-    value.len() >= 16 || (value.len() >= 8 && value.bytes().any(|byte| byte.is_ascii_alphabetic()) && value.bytes().any(|byte| byte.is_ascii_digit()))
 }
 
 fn redact_named_secret(text: &str, captures: &Captures) -> Option<String> {
@@ -756,7 +757,26 @@ fn redact_named_secret(text: &str, captures: &Captures) -> Option<String> {
     if bare.is_empty() || MARKERS.contains(&bare) {
         return None;
     }
-    if key.to_ascii_lowercase().trim_end_matches(|character: char| character.is_ascii_digit()).ends_with("code") && !token_like_value(bare) {
+    let lowered = key.to_ascii_lowercase();
+    let name = lowered.trim_end_matches(|character: char| character.is_ascii_digit());
+    if let Some(prefix) = name.strip_suffix("code") {
+        let prefix = prefix.trim_end_matches(['_', '-']);
+        let last = prefix.rsplit(['_', '-']).next().unwrap_or("");
+        let credential = CREDENTIAL_CODES.iter().any(|word| prefix.ends_with(word));
+        let small_number = (1..=3).contains(&bare.len()) && bare.bytes().all(|byte| byte.is_ascii_digit());
+        let snake_word = bare.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_') && bare.bytes().any(|byte| byte.is_ascii_lowercase());
+        let keep = if credential {
+            false
+        } else if prefix.is_empty() {
+            small_number || snake_word
+        } else {
+            HARMLESS_CODES.contains(&last) || HARMLESS_CODES.contains(&prefix)
+        };
+        if keep {
+            return None;
+        }
+    }
+    if name.ends_with("pin") && (1..=3).contains(&bare.len()) && bare.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     Some(format!("{key}{separator}{quote}{SECRET}{closing}"))
@@ -1552,6 +1572,7 @@ mod tests {
         assert_eq!(redactor.redact("bssid:0e:00:00:00:12:34 STA:0e-00-00-00-12-35"), "bssid:<mac> STA:<mac>");
         assert_eq!(redactor.redact("src:fe80::1 eth0:fe80::2 host:2001:db8::5"), "src:<ipv6> eth0:<ipv6> host:<ipv6>");
         assert_eq!(redactor.redact("IP 203.0.113.9.443 > 198.51.100.7.55123: Flags"), "IP <ipv4>.443 > <ipv4>.55123: Flags");
+        assert_eq!(redactor.redact("from%20203.0.113.9 user%40192.0.2.5 x=%200e:00:00:00:12:34 \\x2f0e:00:00:00:12:35"), "from%20<ipv4> user%40<ipv4> x=%20<mac> \\x2f<mac>");
         let chain = format!("x {}", ["0e"; 10].join(":"));
         assert_eq!(redactor.redact(&chain), chain);
     }
@@ -1561,7 +1582,15 @@ mod tests {
         let redactor = Dictionary::empty();
         assert_eq!(redactor.redact("--password=hunter2 --api-key=x apiKey: y accessToken=z clientSecret=w PrivateKey: v"), "--password=<secret> --api-key=<secret> apiKey: <secret> accessToken=<secret> clientSecret=<secret> PrivateKey: <secret>");
         assert_eq!(redactor.redact(r#"{\"password\": \"x y\"} {'password': 'q'} "password": "ab\"cd""#), r#"{\"password\": \"<secret>\"} {'password': '<secret>'} "password": "<secret>""#);
-        assert_eq!(redactor.redact("auth_code=3f2a9b8c7d6e5f4a device_code: AB12CD34 status_code=500 code=E42 \"code\":\"unknown_error\" opcode=0x0c03"), "auth_code=<secret> device_code: <secret> status_code=500 code=E42 \"code\":\"unknown_error\" opcode=0x0c03");
+        assert_eq!(
+            redactor.redact("auth_code=3f2a9b8c7d6e5f4a device_code: AB12CD34 status_code=500 http_status_code=404 code=E42 \"code\":\"unknown_error\" opcode=0x0c03 exit code: 1"),
+            "auth_code=<secret> device_code: <secret> status_code=500 http_status_code=404 code=<secret> \"code\":\"unknown_error\" opcode=0x0c03 exit code: 1"
+        );
+        assert_eq!(
+            redactor.redact("\"code\":\"1234\" access_code=12345678 passcode: 123456 otp_code=123456 pin_code=0000 pin=1234 pin: 1234 gpio_pin=17"),
+            "\"code\":\"<secret>\" access_code=<secret> passcode: <secret> otp_code=<secret> pin_code=<secret> pin=<secret> pin: <secret> gpio_pin=17"
+        );
+        assert_eq!(redactor.redact("\"password\": \"abc\\"), "\"password\": \"<secret>");
         assert_eq!(redactor.redact("self._password=x __Secure-token=y password2=z wep_key0=w --password hunter2 -key abc --verbose"), "self._password=<secret> __Secure-token=<secret> password2=<secret> wep_key0=<secret> --password <secret> -key <secret> --verbose");
         assert_eq!(redactor.redact("cut \"refresh_token\": \"abab12\nnext password='hun\nend"), "cut \"refresh_token\": \"<secret>\nnext password='<secret>\nend");
         assert_eq!(redactor.redact("token=<jwt> key: <hex>"), "token=<jwt> key: <hex>");
@@ -1664,6 +1693,8 @@ mod tests {
         assert_eq!(redactor.redact("WiFi link lost"), "WiFi link lost");
         assert_eq!(redactor.redact("org.bluez.Error.Failed"), "org.bluez.Error.Failed");
         assert_eq!(redactor.redact("me-WiFi link lost"), "<ssid> link lost");
+        let values = Values { ssids: vec![b"Home Network".to_vec()], ..Values::default() };
+        assert_eq!(Dictionary::from_values(&values).redact("Networking stack up"), "Networking stack up");
     }
 
     #[test]
