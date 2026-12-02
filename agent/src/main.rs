@@ -11,6 +11,7 @@ mod mqtt;
 mod mqtt_discovery;
 mod presence;
 mod radio;
+mod storage;
 mod voice;
 mod wifi;
 
@@ -27,6 +28,7 @@ const IMPROV_GRACE: Duration = Duration::from_secs(120);
 
 fn start_improv_when_needed(device: Device) {
     thread::spawn(move || {
+        storage::wait_until_ready("Improv");
         if wifi::configured() {
             thread::sleep(IMPROV_GRACE);
             if wifi::address().is_some() {
@@ -40,6 +42,9 @@ fn start_improv_when_needed(device: Device) {
 fn main() {
     let device = Device::detect();
     device.voice.apply_volume();
+    if storage::ready() {
+        storage::remove_leftovers();
+    }
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
 use crate::device::Device;
+use crate::storage;
 
 const SERVICE_TYPE: &str = "_home-assistant._tcp.local.";
 const BROWSE_TIME: Duration = Duration::from_secs(10);
@@ -42,6 +43,7 @@ fn find_home_assistant() -> Option<String> {
 }
 
 pub fn run(device: Device) {
+    storage::wait_until_ready("discovery");
     while !device.url_configured() {
         if let Some(url) = find_home_assistant() {
             device.set_url(&url);
