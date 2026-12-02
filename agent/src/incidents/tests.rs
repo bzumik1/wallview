@@ -424,6 +424,24 @@ fn sensor_changes_are_published_once_and_the_dump_never_contains_the_event() {
 }
 
 #[test]
+fn delivery_waits_for_the_time_answer_for_at_most_the_hold() {
+    let mut fixture = Fixture::new("held");
+    fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");
+    fixture.scan(2.0);
+    let start = Instant::now();
+    let mut session = fixture.subscribed(PEER, start);
+    fixture.incidents.hold(&mut session, Some(start + Duration::from_secs(122)));
+    assert!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(120)).messages).is_empty());
+    assert_eq!(bus_events(&fixture.active_poll(&mut session, start + Duration::from_secs(122)).messages).len(), 1);
+
+    let mut answered = fixture.subscribed(OTHER_PEER, start);
+    fixture.incidents.hold(&mut answered, Some(start + Duration::from_secs(200)));
+    assert!(bus_events(&fixture.active_poll(&mut answered, start + Duration::from_secs(120)).messages).is_empty());
+    fixture.incidents.hold(&mut answered, None);
+    assert_eq!(bus_events(&fixture.active_poll(&mut answered, start + Duration::from_secs(121)).messages).len(), 1);
+}
+
+#[test]
 fn ending_the_grace_sends_the_backlog_at_once() {
     let mut fixture = Fixture::new("end-grace");
     fixture.spool("1a2b3c4d-100-1", "network_recovery", "warning", 1.0, "restart");

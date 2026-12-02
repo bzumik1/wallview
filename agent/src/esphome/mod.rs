@@ -22,6 +22,7 @@ use crate::api::{
     VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
 };
 use crate::bluetooth::Subscription;
+use crate::clock;
 use crate::device::Device;
 use crate::diagnostics::Diagnostics;
 use crate::incidents::{self, Incidents, Message as IncidentMessage, ReplayClaim, Session};
@@ -44,6 +45,7 @@ const PROXY_RAW_ADVERTISEMENTS: u32 = 1 << 5;
 const SIGN_IN_REQUESTED_EVENT: &str = "esphome.wallview_sign_in_requested";
 const TIME_REQUEST_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const TIME_REQUEST_RETRY: Duration = Duration::from_secs(30);
+const TIME_ANSWER_WAIT: Duration = Duration::from_secs(2);
 const LOG_RETRY: Duration = Duration::from_secs(5);
 const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -724,6 +726,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 if crate::clock::source().is_none() {
                     subscriptions.next_time_request = Some(Instant::now() + TIME_REQUEST_RETRY);
                 }
+                incidents.hold(session, None);
             }
         }
         DEVICE_INFO_REQUEST => send_message(
@@ -773,6 +776,9 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
             incidents.subscribe(session, true, false, Instant::now());
             if key_session.key.is_some() && subscriptions.next_time_request.is_none() {
                 request_time(sender, subscriptions)?;
+                if clock::real_now().is_none() {
+                    incidents.hold(session, Some(Instant::now() + TIME_ANSWER_WAIT));
+                }
             }
         }
         PING_REQUEST => send_message(sender, PING_RESPONSE, PingResponse::default())?,

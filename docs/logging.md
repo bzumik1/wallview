@@ -381,7 +381,7 @@ Entity keys 33–40 are reserved for this work (announced in #7), and the action
   - **Unsynced** means the system clock's year is below 2026 and `/run/wallview/time-synced` does not exist. UTC is then the boot time from the file plus the uptime, labelled `ha`.
   - **Only Home Assistant's own connection** asks, the encrypted one that subscribes to states, so a tool such as `aioesphomeapi-logs` never sets the time.
   - **The log daemon** reads the same file for `time=ha`.
-  - **Where it is used:** sensors 36 and 39, `occurred_utc`, `utc=` in the agent's own incidents and the diagnostics. The replay waits up to 3 s for a time when there is none yet.
+  - **Where it is used:** sensors 36 and 39, `occurred_utc`, `utc=` in the agent's own incidents and the diagnostics. While there is no time yet, deliveries on the connection that asked wait up to 2 s for the answer (a later answer is ignored), and the replay waits up to 3 s for a time.
 - **Steps:** `S30wallview-time` starts `ntpd` with `-S /usr/sbin/wallview-time-step`. BusyBox calls it with `step`, `stratum`, `periodic` or `unsync`; it acts only on `step`, logging a `time_step` event with the uptime and the offset from the environment. The next chunk header carries the new mapping.
 - The boot record runs before NTP, so its times start unknown. The agent fills `Last restart` (sync time minus uptime at sync) and `occurred_utc` once the time is known. For a previous-boot incident the time is "between the last sign of life and this boot", both given in the detail.
 

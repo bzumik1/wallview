@@ -206,6 +206,7 @@ pub struct Session {
     states: bool,
     actions: bool,
     grace_until: Option<Instant>,
+    held_until: Option<Instant>,
     disconnect_requested: bool,
     epoch: Arc<AtomicU64>,
     published: Option<Sensors>,
@@ -550,6 +551,7 @@ impl Incidents {
             states: false,
             actions: false,
             grace_until: None,
+            held_until: None,
             disconnect_requested: false,
             epoch: Arc::new(AtomicU64::new(self.shared.epoch.load(Ordering::SeqCst))),
             published: None,
@@ -593,6 +595,10 @@ impl Incidents {
             .is_some_and(|lost| now.saturating_duration_since(lost.at) < LOST_WINDOW && (lost.by_timeout || lost.epoch != epoch));
         session.grace_until = Some(if exception || session.replay_requested { now } else { session.started + GRACE });
         state.open.insert(session.id, Open { peer: session.peer, epoch: session.epoch.clone(), counted_lost: false });
+    }
+
+    pub fn hold(&self, session: &mut Session, until: Option<Instant>) {
+        session.held_until = until;
     }
 
     pub fn end_grace(&self, session: &mut Session, now: Instant) {
@@ -738,7 +744,7 @@ impl Incidents {
         }
         let (batch, clock_now) = {
             let mut state = self.lock();
-            let ready = session.subscribed() && session.grace_until.is_some_and(|until| now >= until);
+            let ready = session.subscribed() && session.grace_until.is_some_and(|until| now >= until) && session.held_until.is_none_or(|until| now >= until);
             let mut batch = Vec::new();
             if ready {
                 for queued in state.queue.iter_mut().filter(|queued| !queued.sent_on.contains(&session.id)) {
