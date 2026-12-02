@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import sys
@@ -9,6 +10,7 @@ import stimulus as st
 
 MS = scn.MS
 S = scn.S
+GOLDEN_TRUTH = "4ef4cd7261e19938"
 
 
 def speed_at(track, t, dt=1 * MS):
@@ -64,45 +66,146 @@ class Catalogue(unittest.TestCase):
         self.assertTrue(all(80 <= a <= 150 for a in amps))
         self.assertGreater(len(amps), 3)
 
-    def test_gap_schedule(self):
+    def test_no_finger_before_settling_except_s14(self):
+        for sid in scn.CATALOGUE:
+            sc = scn.build(sid, self.params)
+            early = any(sc.fingers_at(t, None)[0] for t in range(0, scn.SETTLE_NS, 10 * MS))
+            self.assertEqual(early, sid == "S14", sid)
+        sc = scn.build("S13.0", self.params)
+        self.assertEqual(sc.fingers_at(0, 0), ([], None))
+
+    def test_amplitude_below_cap_unless_labelled(self):
+        for sid in scn.CATALOGUE:
+            sc = scn.build(sid, self.params)
+            for tr in sc.tracks:
+                if tr.clamp_ok:
+                    continue
+                times = [tr.start + (tr.end - tr.start) * k // 50 for k in range(51)]
+                top = max((tr.state(t)["amp"] for t in times if tr.state(t)), default=0)
+                self.assertLessEqual(top, 185, (sid, tr.fid))
+
+    def test_noise_scenarios_are_absolute(self):
+        n = scn.build("S00.m3", self.params).noise_at(0)
+        self.assertEqual(n["m_ambient"], 3.0)
+        sc = scn.build("S10", self.params)
+        self.assertGreater(sc.noise_at(sc.tracks[0].start + 9 * S)["m_listen"], 6.0)
+
+    def gap_probe(self, sid):
+        sc = scn.build(sid, self.params)
+        t = scn.SETTLE_NS + 2 * S
+        firsts = sorted({g.first for g in sc.gap_list})
+        return sc, t, firsts
+
+    def frames_without_finger(self, sc, t, lo, hi):
+        return [f for f in range(lo, hi) if not sc.fingers_at(t, f)[0]]
+
+    def test_gap_lengths_counted_through_fingers_at(self):
+        for v, ks in (("0", list(range(1, 13))), ("a", list(range(1, 13)))):
+            sc, t, firsts = self.gap_probe("S13." + v)
+            self.assertEqual(firsts[0], scn.GAP_FIRST_FRAME)
+            got = []
+            for i, first in enumerate(firsts):
+                missing = self.frames_without_finger(sc, t, first - 3, first + 16)
+                self.assertTrue(missing, (v, first))
+                self.assertEqual(missing[0], first, (v, first))
+                self.assertEqual(missing, list(range(first, first + len(missing))), (v, first))
+                got.append(len(missing))
+            self.assertEqual(sorted(set(got)), ks)
+            self.assertEqual([got.count(k) for k in ks], [20] * len(ks))
+            self.assertEqual(got[:20], [1] * 20)
+            self.assertEqual(got[-20:], [12] * 20)
+
+    def test_gap_slots_alternate_parity(self):
+        sc, t, firsts = self.gap_probe("S13.0")
+        self.assertEqual({b - a for a, b in zip(firsts, firsts[1:])}, {53})
+        self.assertEqual(len({f % 2 for f in firsts}), 2)
+
+    def test_variant_b_one_hit_in_the_middle(self):
+        sc, t, firsts = self.gap_probe("S13.b")
+        ks = []
+        for first in firsts:
+            seen = [bool(sc.fingers_at(t, f)[0]) for f in range(first, first + 16)]
+            end = next(i for i in range(len(seen) - 1, -1, -1) if not seen[i]) + 1
+            k = end
+            hits = [i for i in range(k) if seen[i]]
+            self.assertEqual(hits, [k // 2], first)
+            ks.append(k)
+        self.assertEqual(min(ks), 3)
+        self.assertEqual(max(ks), 12)
+
+    def test_variant_a_crosses_60_without_a_finger(self):
+        sc, t, firsts = self.gap_probe("S13.a")
+        for first in firsts[::37]:
+            fingers, pat = sc.fingers_at(t, first)
+            self.assertEqual(fingers, [])
+            (n1, v1), (n2, v2) = sorted(pat.items())
+            self.assertEqual(v1, v2)
+            self.assertGreater(v1, 60.0)
+            self.assertGreaterEqual(v1, 2 * 37)
+            self.assertEqual((n2[0] - n1[0], n2[1] - n1[1]), (1, -1))
+
+    def test_variant_c_beyond_the_rule_distance(self):
+        sc, t, firsts = self.gap_probe("S13.c")
+        for first in firsts[::23]:
+            moved = sc.fingers_at(t, first)[0][0]
+            base = sc.fingers_at(t, first - 1)[0][0]
+            l1 = abs(moved["x"] - base["x"]) + abs(moved["y"] - base["y"])
+            self.assertGreaterEqual(l1, 300)
+            self.assertTrue(0 <= moved["x"] <= 480 and 0 <= moved["y"] <= 480)
+            self.assertEqual(moved["amp"], base["amp"])
+
+    def test_variant_d_reaches_the_large_object_count(self):
+        sc, t, firsts = self.gap_probe("S13.d")
+        first = firsts[200]
+        k = next(g.k for g in sc.gap_list if g.first == first)
+        mid = sc.fingers_at(t, first + k // 2)[0]
+        self.assertEqual(len(mid), 1)
+        f = mid[0]
+        nodes = sum(1 for r in range(13) for c in range(8)
+                    if f["amp"] * math.exp(-((st.node_x(c) - f["x"]) ** 2 + (st.node_y(r) - f["y"]) ** 2) / (2 * f["sigma"] ** 2)) >= 12)
+        self.assertGreaterEqual(nodes, 28)
+        others = [x for x in range(first, first + k) if x != first + k // 2]
+        self.assertTrue(all(not sc.fingers_at(t, x)[0] for x in others))
+
+    def test_finger_covers_every_gap_at_the_slowest_frame(self):
         for v in "0abcd":
             sc = scn.build("S13." + v, self.params)
-            self.assertEqual(len(sc.gap_list), len(scn.GAP_KS) * 20)
-            seen = set()
-            for g in sc.gap_list:
-                fr = set(g.frames())
-                self.assertFalse(fr & seen)
-                seen |= fr
-            starts = sorted(g.first for g in sc.gap_list)
-            self.assertEqual({b - a for a, b in zip(starts, starts[1:])}, {scn.GAP_SLOT})
-            self.assertEqual(scn.GAP_SLOT % 2, 1)
+            tr = sc.tracks[0]
+            last = max(g.first + g.k for g in sc.gap_list) + scn.GAP_TAIL_FRAMES
+            self.assertGreaterEqual(tr.end, int(last * 16 * MS) + scn.SETTLE_NS)
+            self.assertEqual(tr.amp, 150)
 
-    def test_gap_variants(self):
-        t = 2 * S
-        g = scn.build("S13.0", self.params).gap_list[30]
-        sc = scn.build("S13.0", self.params)
-        self.assertEqual(sc.fingers_at(t, g.first), ([], None))
-        self.assertEqual(len(sc.fingers_at(t, g.first - 1)[0]), 1)
-        sc = scn.build("S13.a", self.params)
-        g = sc.gap_list[30]
-        fingers, pat = sc.fingers_at(t, g.first)
-        self.assertEqual(fingers, [])
-        (a, va), (b, vb) = sorted(pat.items())
-        self.assertEqual(va, vb)
-        self.assertEqual((b[0] - a[0], b[1] - a[1]), (1, -1))
-        sc = scn.build("S13.b", self.params)
-        g = sc.gap_list[200]
-        hits = [f for f in g.frames() if sc.fingers_at(t, f)[0]]
-        self.assertEqual(hits, [g.first + g.k // 2])
-        sc = scn.build("S13.c", self.params)
-        g = sc.gap_list[30]
-        moved = sc.fingers_at(t, g.first)[0][0]
-        base = sc.fingers_at(t, g.first - 1)[0][0]
-        self.assertGreaterEqual(abs(moved["x"] - base["x"]), 150)
-        sc = scn.build("S13.d", self.params)
-        g = sc.gap_list[200]
-        mid = sc.fingers_at(t, g.first + g.k // 2)[0][0]
-        self.assertGreater(mid["sigma"], 100)
+    def test_ramps(self):
+        tr = scn.build("S12", self.params).tracks[0]
+        self.assertAlmostEqual(tr.state(tr.start + tr.on // 2)["amp"], 70.0, delta=1.0)
+        self.assertIsNone(tr.state(tr.start - 1))
+        self.assertAlmostEqual(tr.state(tr.end - tr.off // 2)["amp"], 70.0, delta=1.0)
+        self.assertIsNone(tr.state(tr.end + 1))
+        self.assertEqual(tr.state(tr.start + 200 * MS)["amp"], 140)
+
+    def test_circle_turns_counter_clockwise_in_report_units(self):
+        tr = scn.build("S03", self.params).tracks[0]
+        (x0, y0), (x1, y1) = tr.path.at(0), tr.path.at(50 * MS)
+        a0 = math.atan2(y0 - 240, x0 - 240)
+        a1 = math.atan2(y1 - 240, x1 - 240)
+        self.assertGreater((a1 - a0) % (2 * math.pi), 0)
+        self.assertLess((a1 - a0) % (2 * math.pi), math.pi)
+
+    def test_golden_truth(self):
+        import hashlib
+        h = hashlib.sha256()
+        for sid in scn.CATALOGUE:
+            sc = scn.build(sid, self.params)
+            h.update(json.dumps(sc.describe(), sort_keys=True).encode())
+            if sc.requires:
+                continue
+            step = max(5.0, sc.duration_ns / scn.MS / 3000)
+            for line in scn.truth_lines(sc, step):
+                h.update(line.encode())
+            for t in range(0, sc.duration_ns, sc.duration_ns // 50):
+                h.update(json.dumps(sc.noise_at(t), sort_keys=True).encode())
+            h.update(repr([round(sc.drift_rate(r, c, 1), 9) for r in range(13) for c in range(8)]).encode())
+        self.assertEqual(h.hexdigest()[:16], GOLDEN_TRUTH)
 
     def test_double_tap_off_times(self):
         sc = scn.build("S01.double", self.params)

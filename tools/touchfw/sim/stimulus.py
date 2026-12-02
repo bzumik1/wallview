@@ -127,6 +127,7 @@ class PanelModel:
                     for c in range(COLS)] for r in range(ROWS)]
         self.truth_log = []
         self.logged_frames = set()
+        self.capped = 0
 
     def solve_k0(self, line_cal, comp_map, baseline):
         a, b = self.p["transfer"]["a"], self.p["transfer"]["b"]
@@ -144,6 +145,7 @@ class PanelModel:
 
     def _noise_cfg(self, t_ns):
         n = dict(self.p["noise"])
+        n.setdefault("m_ambient", 0.0)
         hook = getattr(self.scenario, "noise_at", None)
         if hook:
             for k, v in hook(t_ns).items():
@@ -157,7 +159,7 @@ class PanelModel:
 
     def _fingers(self, t_ns, frame_seq):
         fingers, pattern = self.scenario.fingers_at(t_ns, frame_seq)
-        sig_trem = self.p["noise"].get("sigma_trem_units", 0.0)
+        sig_trem = self._noise_cfg(t_ns).get("sigma_trem_units", 0.0)
         out = []
         for f in fingers:
             g = dict(f)
@@ -257,21 +259,23 @@ class PanelModel:
         margin = self.p["finger"]["cap_margin"]
         chans = self.channel_regs(afe)
         clamp_ok = any(f.get("clamp_ok") for f in fingers)
-        m = self.mains_window(t0_ns, t1_ns, n) if n["m_scan"] else 0.0
+        m = self.mains_window(t0_ns, t1_ns, n) if (n["m_scan"] or n["m_ambient"]) else 0.0
         row_off = n["sigma_row"] * gauss(self.seed, "row", t0_ns, r) if n["sigma_row"] else 0.0
+        row_off += n["m_ambient"] * m
         out = []
         for c in range(COLS):
             comp = comp_code(afe.get(chans[c], 0))
             base = self.raw0(r, c, line, comp)
             d = s[c] * g
-            if not clamp_ok:
-                d = min(d, base - margin)
+            if not clamp_ok and d > 0 and d > base - margin:
+                d = max(0.0, base - margin)
+                self.capped += 1
             noise = row_off
             if n["sigma_w"]:
                 noise += n["sigma_w"] * gauss(self.seed, "w", t0_ns, r, c)
             if n["sigma_fc"] and frac[c] > 0:
                 noise += n["sigma_fc"] * frac[c] * gauss(self.seed, "fc", t0_ns, r, c)
-            if m:
+            if m and n["m_scan"]:
                 noise += n["m_scan"] * frac[c] * m
             raw = base - d + noise * g + self.drift(r, c, t0_ns)
             out.append(self._register(raw, t0_ns, r, c))
@@ -282,10 +286,10 @@ class PanelModel:
         gain = (afe.get(GAIN_REG, 0) >> 8) & 0xFF
         scale = gain / lp["gain_ref"] if lp["e_scales_with_gain"] else 1.0
         w = self.column_coupling(fingers)
-        m = self.mains_window(t0_ns, t1_ns, n) if n["m_listen"] else 0.0
+        m = self.mains_window(t0_ns, t1_ns, n) if (n["m_listen"] or n["m_ambient"]) else 0.0
         out = []
         for c in range(COLS):
-            e = lp["sigma"] * gauss(self.seed, "listen", t0_ns, c) + n["m_listen"] * w[c] * m
+            e = lp["sigma"] * gauss(self.seed, "listen", t0_ns, c) + (n["m_listen"] * w[c] + n["m_ambient"]) * m
             out.append(self._register(lp["lambda"] * gain + scale * e, t0_ns, "listen", c))
         return out
 

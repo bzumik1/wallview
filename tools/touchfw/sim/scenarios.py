@@ -21,6 +21,11 @@ T5 = (node_x(7), ROW5)
 GAP_SLOT = 53
 GAP_FIRST_FRAME = 120
 GAP_KS = tuple(range(1, 13))
+GAP_TAIL_FRAMES = 40
+GAP_FRAME_BOUND_MS = 25
+GAP_A_VALUE = 80.0
+GAP_C_SHIFT = (200.0, 150.0)
+GAP_D_SIGMA, GAP_D_AMP = 110.0, 60.0
 
 
 def mm_s(v, params=None):
@@ -128,6 +133,7 @@ class Scenario:
         self.requires = None
         self.duration_ns = SETTLE_NS + TAIL_NS
         self.notes = []
+        self.pairs = []
 
     def add(self, track):
         self.tracks.append(track)
@@ -200,18 +206,19 @@ def apply_gap(gap, f, frame_seq):
         r, c = nearest_node(f["x"], f["y"])
         r = min(r, 11)
         c = min(c, 6)
-        return None, {(r, c + 1): 80.0, (r + 1, c): 80.0}
+        return None, {(r, c + 1): GAP_A_VALUE, (r + 1, c): GAP_A_VALUE}
     if v == "b":
         return (f if frame_seq == mid else None), None
     if v == "c":
         g = dict(f)
-        g["x"] = f["x"] + 200.0 if f["x"] < 240 else f["x"] - 200.0
+        g["x"] = f["x"] + GAP_C_SHIFT[0] if f["x"] < 240 else f["x"] - GAP_C_SHIFT[0]
+        g["y"] = f["y"] + GAP_C_SHIFT[1] if f["y"] < 240 else f["y"] - GAP_C_SHIFT[1]
         return g, None
     if v == "d":
         if frame_seq != mid:
             return None, None
         g = dict(f)
-        g.update({"sigma": 110.0, "amp": 60.0, "shape": "gaussian"})
+        g.update({"sigma": GAP_D_SIGMA, "amp": GAP_D_AMP, "shape": "gaussian"})
         return g, None
     raise ValueError(v)
 
@@ -220,12 +227,14 @@ def tap_track(fid, t, x, y, contact_ms, amp=140, on_ms=8, off_ms=8):
     return Track(fid, t, Path(x, y).hold(int(contact_ms * MS)), amp, on_ms, off_ms)
 
 
-def s00(params, mains=1.0):
-    sc = Scenario("S00" if mains == 1.0 else "S00.m3", "idle", "false touches (gate 0), idle period, listen statistics")
+def s00(params, noisy=False):
+    sc = Scenario("S00.m3" if noisy else "S00", "idle" + (", ambient mains and white noise raised" if noisy else ""),
+                  "false touches (gate 0), idle period, listen statistics")
     sc.duration_ns = SETTLE_NS + 10 * S
-    if mains != 1.0:
-        sc.noise_fns.append(lambda t: {"m_listen_scale": mains, "m_scan_scale": mains})
-        sc.notes.append("mains amplitudes x3 against the parameter file")
+    if noisy:
+        sc.noise_fns.append(lambda t: {"m_ambient": 3.0, "sigma_w_scale": 2.0})
+        sc.notes.append("absolute values, independent of the priors: ambient mains 3 counts in every node and listen "
+                        "column, white noise x2; finger-coupled mains needs a finger and has no effect in idle")
     return sc
 
 
@@ -250,8 +259,9 @@ def s01_double(params, apart=0.0, offs=range(20, 125, 5), phases=20, sid="S01.do
         for p in range(phases):
             jitter = int(12 * MS * uniform(7, sid, off, p))
             t0 = t + jitter
-            sc.add(tap_track(fid, t0, T1[0], T1[1], 60))
-            sc.add(tap_track(fid + 1, t0 + int((60 + off) * MS), T1[0] + apart, T1[1], 60))
+            a = sc.add(tap_track(fid, t0, T1[0], T1[1], 60))
+            b = sc.add(tap_track(fid + 1, t0 + int((60 + off) * MS), T1[0] + apart, T1[1], 60))
+            sc.pairs.append((a, b, off))
             fid += 2
             t = t0 + int((120 + off + 350) * MS)
     sc.notes.append("off-time = time between the end of the first contact and the start of the second; lift phase drawn uniformly over 0-12 ms")
@@ -407,7 +417,7 @@ def s10(params):
     span = 10 * S
 
     def fn(tn, start=start, span=span):
-        out = {"m_listen_scale": 1.0 + 3.0 * min(1.0, max(0.0, (tn - start) / span))}
+        out = {"m_listen": 8.0 * min(1.0, max(0.0, (tn - start) / span))}
         for k in range(3):
             b0 = start + (2 + 3 * k) * S
             if b0 <= tn < b0 + 200 * MS:
@@ -417,7 +427,8 @@ def s10(params):
 
     sc.noise_fns.append(fn)
     sc.duration_ns = max(sc.duration_ns, start + span + TAIL_NS)
-    sc.notes.append("m_listen ramps from x1 to x4 over 10 s; three white and row bursts of 200 ms")
+    sc.notes.append("m_listen set absolutely, ramping from 0 to 8 counts over 10 s (independent of the prior, which is "
+                    "0 until W6); three white and row bursts of 200 ms")
     return sc
 
 
@@ -462,28 +473,41 @@ def s12(params):
     return sc
 
 
+def gap_ks(variant):
+    return tuple(k for k in GAP_KS if variant != "b" or k >= 3)
+
+
 def s13(params, variant, reps=20):
     sc = Scenario(f"S13.{variant}", f"gap injection, variant {variant}",
                   "visibility function V(k), physics-free, frame-keyed")
     noise_off = {"sigma_w": 0.0, "sigma_row": 0.0, "sigma_fc": 0.0, "m_listen": 0.0, "m_scan": 0.0}
     sc.noise_fns.append(lambda t: dict(noise_off))
-    slots = len(GAP_KS) * reps
-    frames = GAP_FIRST_FRAME + slots * GAP_SLOT + 40
-    dur = int(frames * 13 * MS)
+    ks = gap_ks(variant)
+    slots = len(ks) * reps
+    frames = GAP_FIRST_FRAME + slots * GAP_SLOT + GAP_TAIL_FRAMES
+    dur = int(frames * GAP_FRAME_BOUND_MS * MS)
     if variant == "c":
         path = Path(*T1).hold(dur)
     else:
         path = Path(60.0, ROW5)
         while path.dur < dur:
             path.line(420.0, ROW5, mm_s(50, params)).line(60.0, ROW5, mm_s(50, params))
-    sc.add(Track(1, 0, path, 150, 0, 0))
+    sc.add(Track(1, SETTLE_NS, path, 150, 10, 0))
     i = 0
-    for k in GAP_KS:
+    for k in ks:
         for rep in range(reps):
             sc.add_gap(Gap(1, GAP_FIRST_FRAME + i * GAP_SLOT, k, variant))
             i += 1
-    sc.notes.append(f"noise off; finger present from t = 0; gaps keyed on frame_seq, slot {GAP_SLOT} frames (odd, so the scan parity alternates)")
-    sc.notes.append("duration is an upper bound at 13 ms per frame; the runner stops after the last gap plus 40 frames")
+    sc.notes.append(f"noise off; finger from {SETTLE_NS // MS} ms (calibration and reference frames finger-free); gaps keyed "
+                    f"on frame_seq from frame {GAP_FIRST_FRAME}, slot {GAP_SLOT} frames (odd, so the scan parity alternates)")
+    if variant == "c":
+        sc.notes.append("variant c: resting finger (still on its touch-down point); in the gap frames it appears 350 units "
+                        "(L1) away, beyond the 2 x cfg[0x1c] = 300 limit of trk_rule, so the live slot is not matched")
+    if variant == "b":
+        sc.notes.append("variant b starts at k = 3: the hit sits in frame first + k // 2, so k = 1 and 2 have no missed "
+                        "frame on one side")
+    sc.notes.append(f"the finger stays until {GAP_FRAME_BOUND_MS} ms per frame (vendor image 15.6 ms, S 12.9 ms); the runner "
+                    f"stops after the last gap plus {GAP_TAIL_FRAMES} frames and checks the finger before and after every gap")
     return sc
 
 
@@ -524,7 +548,7 @@ def s17(params):
 
 CATALOGUE = {
     "S00": lambda p: s00(p),
-    "S00.m3": lambda p: s00(p, 3.0),
+    "S00.m3": lambda p: s00(p, True),
     "S01.single": s01_single,
     "S01.double": lambda p: s01_double(p),
     "S01.apart100": lambda p: s01_double(p, 100.0, range(20, 125, 10), 5, "S01.apart100"),

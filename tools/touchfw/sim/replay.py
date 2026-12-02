@@ -15,13 +15,19 @@ SNAPSHOT_HEAD = bytes((0xB4, 0x00, 0x40))
 
 class Dump:
     __slots__ = ("mode", "req_start", "req_end", "read_end", "fall", "length", "raw", "data", "shifted",
-                 "aligned", "counter", "frame", "run")
+                 "aligned", "counter", "frame", "run", "problem")
 
     def __init__(self, mode, req_start, req_end, read_end, fall, length, raw, run):
         self.mode, self.req_start, self.req_end, self.read_end = mode, req_start, req_end, read_end
         self.fall, self.length, self.raw, self.run = fall, length, raw, run
         self.counter = self.frame = None
-        self.aligned, self.shifted, self.data = align(mode, raw)
+        self.problem = check_payload(mode, length, raw)
+        if self.problem:
+            self.aligned, self.shifted, self.data = False, False, None
+        else:
+            self.aligned, self.shifted, self.data = align(mode, raw)
+            if not self.aligned:
+                self.problem = "matches neither frame"
 
 
 class Run:
@@ -33,11 +39,34 @@ class Run:
         self.counters = []
         self.edges = []
         self.events = []
+        self.reset_t = None
+        self.pending = []
 
     @property
     def schedule(self):
         f = self.start
-        return f[4] if len(f) > 4 else None
+        return f[5] if len(f) > 5 and f[4] == "record" else None
+
+    @property
+    def tool_frame4(self):
+        if not self.end:
+            return None
+        for item in self.end:
+            if item.startswith("frame4="):
+                return item.split("=", 1)[1] == "yes"
+        return None
+
+
+def check_payload(mode, length, raw):
+    if mode not in DUMP_LEN:
+        return f"unknown mode {mode}"
+    if length != len(raw):
+        return f"length field {length}, payload {len(raw)} bytes"
+    if len(raw) != DUMP_LEN[mode]:
+        return f"payload {len(raw)} bytes, mode {mode} needs {DUMP_LEN[mode]}"
+    if len(set(raw)) == 1:
+        return f"all bytes {raw[0]:#04x}"
+    return None
 
 
 def zeros(data, a, b):
@@ -97,42 +126,49 @@ def open_text(path):
 
 def parse_lines(lines):
     runs = []
-    run = None
-    pending = []
-    for line in lines:
-        f = line.split()
-        if not f:
-            continue
-        tag = f[0]
-        if tag == "T" and len(f) > 3 and f[3] == "start":
-            run = Run(f)
-            runs.append(run)
-            pending = []
-            continue
-        if run is None:
-            run = Run(["T", "0", "0", "start", "unknown"])
-            runs.append(run)
-        if tag == "T" and len(f) > 3 and f[3] == "end":
-            run.end = f
-        elif tag == "P" and len(f) >= 8:
-            d = Dump(int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), bytes.fromhex(f[7]), run)
-            run.dumps.append(d)
-            pending.append(d)
-        elif tag == "C" and len(f) >= 5:
-            ok = f[4] == "ok"
-            run.counters.append((int(f[1]), int(f[3]), ok))
-            if ok:
-                for d in pending:
-                    d.counter = int(f[3])
-                    d.frame = d.counter - 1
-            pending = []
-        elif tag == "D" and len(f) >= 4:
-            run.reports.append((int(f[1]), int(f[2]), bytes.fromhex(f[3])))
-        elif tag in ("R", "F") and len(f) >= 2:
-            run.edges.append((tag, int(f[1])))
-        else:
-            run.events.append(f)
+    for n, line in enumerate(lines, 1):
+        try:
+            _parse_line(line, runs)
+        except (ValueError, IndexError) as e:
+            raise ValueError(f"line {n}: {e}") from None
     return runs
+
+
+def _parse_line(line, runs):
+    f = line.split()
+    if not f:
+        return
+    tag = f[0]
+    if tag == "T" and len(f) > 3 and f[3] == "start":
+        runs.append(Run(f))
+        return
+    if not runs:
+        runs.append(Run(["T", "0", "0", "start", "unknown"]))
+    run = runs[-1]
+    if tag == "T" and len(f) > 3 and f[3] == "end":
+        run.end = f
+    elif tag == "P" and len(f) >= 8:
+        d = Dump(int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), bytes.fromhex(f[7]), run)
+        run.dumps.append(d)
+        run.pending.append(d)
+    elif tag == "C" and len(f) >= 5:
+        ok = f[4] == "ok"
+        run.counters.append((int(f[1]), int(f[3]), ok))
+        if ok and run.pending:
+            d = run.pending[-1]
+            d.counter = int(f[3])
+            d.frame = d.counter - 1
+        run.pending.clear()
+    elif tag == "D" and len(f) >= 4:
+        run.reports.append((int(f[1]), int(f[2]), bytes.fromhex(f[3])))
+    elif tag in ("R", "F") and len(f) >= 2:
+        run.edges.append((tag, int(f[1])))
+    elif tag == "Z" and len(f) >= 2:
+        if run.reset_t is None:
+            run.reset_t = int(f[1])
+        run.events.append(f)
+    else:
+        run.events.append(f)
 
 
 def parse(path):
@@ -146,25 +182,38 @@ class Reference:
         self.source = source
 
     @classmethod
-    def from_runs(cls, runs, min_frame=5, touch_limit=24):
-        frame4 = [d for r in runs for d in r.dumps if d.mode == 1 and d.aligned and d.frame == 4]
+    def from_run(cls, run, min_frame=5, touch_limit=24, quantile=0.8, min_quiet=3):
+        frame4 = [d for d in run.dumps if d.mode == 1 and d.aligned and d.frame == 4]
         if frame4:
             dec = decode(frame4[0])
             return cls([[float(v) if v is not None else None for v in row] for row in dec["hist1"]], "frame 4 dump")
-        cands = [decode(d)["hist1"] for r in runs for d in r.dumps
-                 if d.mode == 1 and d.aligned and d.frame is not None and d.frame >= min_frame]
+        cands = [h for h in (decode(d)["hist1"] for d in run.dumps
+                             if d.mode == 1 and d.aligned and d.frame is not None and d.frame >= min_frame)
+                 if plausible(h)]
         if not cands:
             return None
-        med = [[statistics.median([h[i][j] for h in cands if h[i][j] is not None] or [0]) for j in range(COLS)]
-               for i in range(ROWS)]
-        idle = [h for h in cands if all(h[i][j] is None or abs(h[i][j] - med[i][j]) < touch_limit
-                                        for i in range(ROWS) for j in range(COLS))]
-        if not idle:
+        top = []
+        for i in range(ROWS):
+            row = []
+            for j in range(COLS):
+                vals = sorted(h[i][j] for h in cands if h[i][j] is not None)
+                row.append(vals[min(len(vals) - 1, int(quantile * (len(vals) - 1) + 0.5))] if vals else None)
+            top.append(row)
+        quiet = [h for h in cands if all(h[i][j] is None or top[i][j] is None or h[i][j] > top[i][j] - touch_limit
+                                         for i in range(ROWS) for j in range(COLS))]
+        if len(quiet) < min_quiet:
             return None
-        vals = [[statistics.fmean([h[i][j] for h in idle if h[i][j] is not None] or [med[i][j]]) for j in range(COLS)]
-                for i in range(ROWS)]
-        return cls(vals, f"mean of {len(idle)} idle mode-1 dumps (frames >= {min_frame}, {len(cands) - len(idle)} "
-                         f"with a node {touch_limit} or more off the median left out); one conversion of noise per node")
+        vals = [[statistics.fmean([h[i][j] for h in quiet if h[i][j] is not None] or [top[i][j]])
+                 if top[i][j] is not None else None for j in range(COLS)] for i in range(ROWS)]
+        return cls(vals, f"quiet-dump rule: per node the {int(quantile * 100)}th percentile of {len(cands)} mode-1 dumps "
+                         f"(frames >= {min_frame}) as the untouched level (a finger only lowers raw), then the mean of the "
+                         f"{len(quiet)} dumps with no node {touch_limit} or more below it; valid while a finger covers a "
+                         f"node in less than {int(quantile * 100)} % of the dumps; one conversion of noise per node")
+
+
+def plausible(hist, lo=100, hi=250):
+    vals = sorted(v for row in hist for v in row if v is not None)
+    return bool(vals) and lo <= vals[len(vals) // 2] <= hi
 
 
 def difference(ref, dec):
@@ -173,16 +222,20 @@ def difference(ref, dec):
 
 
 class ReplayScenario:
-    def __init__(self, runs, ref, t_origin=None):
+    def __init__(self, run, ref=None):
+        if isinstance(run, (list, tuple)):
+            if len(run) != 1:
+                raise ValueError("a replay uses one run: each run has its own reset, calibration and reference")
+            run = run[0]
         self.sid = "S17"
-        self.frames = []
-        for r in runs:
-            for d in r.dumps:
-                if d.mode == 1 and d.aligned:
-                    self.frames.append((d.read_end, difference(ref, decode(d))))
-        self.frames.sort(key=lambda x: x[0])
-        self.t0 = t_origin if t_origin is not None else (self.frames[0][0] if self.frames else 0)
-        self.times = [t - self.t0 for t, _ in self.frames]
+        self.run = run
+        self.ref = ref or Reference.from_run(run)
+        if self.ref is None:
+            raise ValueError("no reference for this run (no frame-4 dump and fewer than 3 quiet dumps)")
+        origin = run.reset_t if run.reset_t is not None else min((d.req_start for d in run.dumps), default=0)
+        self.frames = sorted((d.req_start - origin, difference(self.ref, decode(d)))
+                             for d in run.dumps if d.mode == 1 and d.aligned)
+        self.times = [t for t, _ in self.frames]
 
     def frame_at(self, t_ns):
         k = bisect.bisect_right(self.times, t_ns) - 1
@@ -194,6 +247,9 @@ class ReplayScenario:
             return [], None
         return [], {(i, j): v for i, row in enumerate(d) for j, v in enumerate(row) if v}
 
+    def noise_at(self, t_ns):
+        return {"sigma_w": 0.0, "sigma_row": 0.0, "sigma_fc": 0.0, "m_listen": 0.0, "m_scan": 0.0, "m_ambient": 0.0}
+
 
 def summary(runs):
     out = []
@@ -203,12 +259,22 @@ def summary(runs):
             modes[d.mode] = modes.get(d.mode, 0) + 1
         dec = [decode(d) for d in r.dumps]
         thr = [x["detect_thr"] for x in dec if x and "detect_thr" in x]
+        frame4 = any(d.frame == 4 for d in r.dumps if d.mode == 1)
+        warnings = []
+        if r.tool_frame4 is not None and r.tool_frame4 != frame4:
+            warnings.append(f"frame-4 rule (counter - 1) says {frame4}, the tool's end line says {r.tool_frame4} (G-SIM-21)")
+        shifted = sum(1 for d in r.dumps if d.shifted)
+        if shifted:
+            warnings.append(f"node (0, 0) unknown in {shifted} shifted dumps: no stimulus there in a replay, and a mode-4 "
+                            "snapshot gives no code for it (the calibration override keeps the simulated code)")
         out.append({
             "schedule": r.schedule,
             "dumps": modes,
             "misaligned": sum(1 for d in r.dumps if not d.aligned),
-            "shift1": sum(1 for d in r.dumps if d.shifted),
-            "frame4": any(d.frame == 4 for d in r.dumps if d.mode == 1),
+            "problems": sorted({d.problem for d in r.dumps if d.problem}),
+            "shift1": shifted,
+            "frame4": frame4,
+            "warnings": warnings,
             "reports": len(r.reports),
             "counters": len(r.counters),
             "detect_thr": {str(v): thr.count(v) for v in sorted(set(thr))},

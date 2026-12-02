@@ -24,6 +24,7 @@
   "sigma_trem_units": 0.0,
   "m_listen": 0.0,
   "m_scan": 0.0,
+  "m_ambient": 0.0,
   "mains_hz": 50.0,
   "h3": 0.3,
   "phase_drift_hz": 0.01
@@ -41,9 +42,10 @@
   "sigma_w": {"role": "fit", "target": "R2 idle, batch U mode 1", "status": "guess"},
   "sigma_row": {"role": "fit", "target": "R2 idle, batch U mode 1", "status": "guess"},
   "sigma_fc": {"role": "fit", "target": "S rest jitter, split by F1 slug against finger holds", "status": "prior 0"},
-  "sigma_trem_units": {"role": "fit", "target": "S rest jitter, split by F1 slug against finger holds", "status": "prior 0"},
   "m_listen": {"role": "fit", "target": "S mean extra-pass share 13-20 %", "status": "prior 0"},
   "m_scan": {"role": "bounded", "target": "rest jitter and F1, default 0", "status": "0"},
+  "m_ambient": {"role": "fit", "target": "R2 idle row-mean spectrum", "status": "prior 0"},
+  "sigma_trem_units": {"role": "fit", "target": "S rest jitter minus slug-hold jitter (F1); shape: sum of three sines at 1-8 Hz, not a random walk", "status": "prior 0"},
   "transfer": {"role": "override after R1", "target": "R1 codes loaded, K0 solved from the R2 idle baseline", "status": "guess"}
  }
 }

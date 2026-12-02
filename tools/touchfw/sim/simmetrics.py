@@ -35,6 +35,7 @@ WRAP = 1 << 32
 PR24_BRANCH = "origin/claude/project-thread-3bjdnn"
 PR24_TOOL = "tools/perf/touchmetrics.py"
 PR24_CAPTURES = "tools/perf/captures"
+EXPECTED_CAPTURES = 157
 PUBLISHED = {
     "F": (["016b6-65496-u16-finger-214806", "016b6-65496-u16-finger-215340", "016b6-65496-u16-finger-215920",
            "016b6-65496-u16-finger-220459"], [18, 2, 4, 0]),
@@ -392,6 +393,324 @@ def analyse_file(path, mm_per_unit=0.16):
     return analyse_reads(reads, counts, path, mm_per_unit)
 
 
+QUIET_FRAME_NS = 9_080_000
+STEP_LO_NS, STEP_HI_NS = 7_000_000, 26_000_000
+NEAR_UNITS = 80.0
+SPEED_BINS = (0.0, 50.0, 150.0, 300.0)
+FLING_NS = 80_000_000
+
+
+def step_rule(dc, dt_ns, tq_ns=QUIET_FRAME_NS):
+    def inside(s):
+        return s >= 1 and (s - 1) * tq_ns + STEP_LO_NS <= dt_ns <= (s - 1) * tq_ns + STEP_HI_NS
+    if inside(dc):
+        return dc
+    hits = [s for s in (dc - 1, dc + 1) if inside(s)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def report_points(raw):
+    if raw is None or len(raw) < 7:
+        return []
+    n = raw[5] & 0x7F
+    out = []
+    for i in range(min(n, 4)):
+        o = 0 if i == 0 else 7 + 5 * (i - 1)
+        b = raw[o:o + 5]
+        if len(b) < 5:
+            break
+        out.append({"id": b[0] >> 4, "event": (b[0] & 0x0F) >> 1, "x": (b[1] << 4) | (b[3] >> 4),
+                    "y": (b[2] << 4) | (b[3] & 0x0F), "amp": b[4]})
+    return out
+
+
+def unwrap_amplitudes(values, stale=None):
+    out = []
+    prev = None
+    for k, v in enumerate(values):
+        if stale and stale[k]:
+            out.append(None)
+            continue
+        if prev is None:
+            u = v
+        else:
+            d = (v - prev) % 256
+            if d > 127:
+                d -= 256
+            u = prev + d
+        out.append(u)
+        prev = u
+    return out
+
+
+def load_host(path):
+    reads, falls, counts = [], [], []
+    for f in text_lines(path):
+        if not f:
+            continue
+        if f[0] == "D" and len(f) >= 8:
+            raw = bytes.fromhex(f[8]) if len(f) > 8 and len(f[8]) >= 14 else None
+            reads.append(Read(int(f[1]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), raw))
+        elif f[0] == "F" and len(f) >= 2:
+            falls.append(int(f[1]))
+        elif f[0] == "C" and len(f) >= 4:
+            counts.append((int(f[1]), int(f[2]), f[3] == "1"))
+    reads.sort(key=lambda r: r.t)
+    falls.sort()
+    return reads, falls, counts
+
+
+class TrueContact:
+    def __init__(self, track):
+        self.track = track
+        self.fid = track.fid
+        self.t_on = track.start + track.on // 2
+        self.t_off = track.end - track.off // 2
+        self.static = all(seg[0] == "hold" for seg in track.path.segs)
+
+    def pos(self, t):
+        t = min(max(t, self.track.start), self.track.end)
+        return self.track.path.at(t - self.track.start)
+
+    def vel(self, t, h=1_000_000):
+        (x0, y0), (x1, y1) = self.pos(t - h), self.pos(t + h)
+        return (x1 - x0) / (2 * h / 1e9), (y1 - y0) / (2 * h / 1e9)
+
+    def active(self, t, before=0, after=0):
+        return self.t_on - before <= t <= self.t_off + after
+
+
+def summary_stats(values):
+    v = [x for x in values if x is not None]
+    if not v:
+        return {"n": 0}
+    rms = math.sqrt(sum(x * x for x in v) / len(v))
+    return {"n": len(v), "p50": round_or_none(quantile(v, 0.5), 2), "p95": round_or_none(quantile(v, 0.95), 2),
+            "max": round_or_none(max(v), 2), "rms": round(rms, 2)}
+
+
+def speed_bin(v):
+    k = 0
+    for i, lo in enumerate(SPEED_BINS):
+        if v >= lo:
+            k = i
+    return k
+
+
+def interior(x, y):
+    return GRID_X <= x <= 480 - GRID_X and GRID_Y <= y <= 480 - GRID_Y
+
+
+def host_metrics(path, scenario):
+    reads, falls, _ = load_host(path)
+    contacts = [TrueContact(tr) for tr in scenario.tracks]
+    by_fid = {c.fid: c for c in contacts}
+
+    def t_pub(r):
+        k = bisect.bisect_right(falls, r.t) - 1
+        return falls[k] if k >= 0 else r.t
+
+    def pressed_points(r):
+        return [p for p in report_points(r.raw) if p["event"] == 3] if r.raw else (
+            [{"id": 0, "event": 3, "x": r.x, "y": r.y, "amp": None}] if r.pressed else [])
+
+    def nearest(t, x, y, after=50_000_000):
+        best = None
+        for c in contacts:
+            if not c.active(t, 20_000_000, after):
+                continue
+            cx, cy = c.pos(t)
+            d = math.hypot(x - cx, y - cy)
+            if best is None or d < best[0]:
+                best = (d, c)
+        return best
+
+    down, lift_ev, lift_c0, last_move, vel50, vel100, missing_down = [], [], [], [], [], [], 0
+    lift_events = []
+    for i, c in enumerate(contacts):
+        nxt = min((d.t_on for d in contacts if d.t_on > c.t_on), default=None)
+        first = None
+        for r in reads:
+            if r.t < c.t_on or r.t > c.t_off + 300_000_000:
+                continue
+            tp = t_pub(r)
+            if any(math.hypot(p["x"] - c.pos(tp)[0], p["y"] - c.pos(tp)[1]) <= NEAR_UNITS for p in pressed_points(r)):
+                first = r
+                break
+        if first is None:
+            missing_down += 1
+            continue
+        down.append((first.t - c.t_on) / 1e6)
+        others = [d for d in contacts if d is not c and d.active(c.t_off, 0, 300_000_000)]
+        if others:
+            continue
+        limit = nxt if nxt is not None else c.t_off + 3 * NS
+        rel = next((r for r in reads if c.t_off <= r.t < limit and not pressed_points(r)), None)
+        c0 = next((r for r in reads if c.t_off <= r.t < limit and r.points == 0), None)
+        if rel is None:
+            continue
+        lift_ev.append((rel.t - c.t_off) / 1e6)
+        if c0 is not None:
+            lift_c0.append((c0.t - c.t_off) / 1e6)
+        before = [r for r in reads if c.t_on <= r.t < rel.t and pressed_points(r)]
+        moved = None
+        for a, b in zip(before, before[1:]):
+            if (a.x, a.y) != (b.x, b.y):
+                moved = b
+        if moved is not None:
+            last_move.append((rel.t - moved.t) / 1e6)
+        lift_events.append((c, rel))
+        vx, vy = c.vel(c.t_off - 2_000_000)
+        vt = math.hypot(vx, vy)
+        if vt > 50:
+            for w, acc in ((50_000_000, vel50), (100_000_000, vel100)):
+                win = [r for r in before if r.t >= rel.t - w]
+                if len(win) >= 2 and win[-1].t > win[0].t:
+                    vh = math.hypot(win[-1].x - win[0].x, win[-1].y - win[0].y) / ((win[-1].t - win[0].t) / 1e9)
+                    acc.append(vh / vt)
+
+    errors, err_read, err_int, err_edge, jitter, snaps_truth = [], [], [], [], [], 0
+    ghosts = stale = 0
+    ordinary = {k: [] for k in range(len(SPEED_BINS))}
+    gap_steps = []
+    intervals = [b.t - a.t for a, b in zip(reads, reads[1:]) if a.pressed and b.pressed]
+    typical = quantile(intervals, 0.5) or 15_000_000
+    prev = None
+    for r in reads:
+        pts = pressed_points(r)
+        tp = t_pub(r)
+        for p in pts:
+            hit = nearest(tp, p["x"], p["y"])
+            if hit is None or hit[0] > NEAR_UNITS:
+                ended = any(c.t_off < tp <= c.t_off + 2 * NS for c in contacts)
+                if ended and not any(c.active(tp) for c in contacts):
+                    stale += 1
+                else:
+                    ghosts += 1
+                continue
+            d, c = hit
+            errors.append(d)
+            cx, cy = c.pos(r.t)
+            err_read.append(math.hypot(p["x"] - cx, p["y"] - cy))
+            tx, ty = c.pos(tp)
+            (err_int if interior(tx, ty) else err_edge).append(d)
+            if c.static and c.t_on + 200_000_000 <= tp <= c.t_off - 100_000_000:
+                jitter.append(d)
+            if prev is not None and prev.pressed and d > BIG_STEP:
+                snaps_truth += 1
+            vx, vy = c.vel(tp)
+            b = speed_bin(math.hypot(vx, vy))
+            gap = prev is not None and prev.pressed and r.t - prev.t > max(2.5 * typical, 25_000_000)
+            if gap:
+                gap_steps.append((d, b))
+            else:
+                ordinary[b].append(d)
+        prev = r
+    ref95 = {k: quantile(v, 0.95) for k, v in ordinary.items()}
+    norm = [d / max(ref95[b] or 1.0, 1.0) for d, b in gap_steps]
+    extrap = []
+    for c, rel in lift_events:
+        before = [r for r in reads if r.t < rel.t and pressed_points(r)]
+        if len(before) >= 2 and before[-1].t - before[-2].t > max(2.5 * typical, 25_000_000):
+            r = before[-1]
+            tx, ty = c.pos(t_pub(r))
+            vx, vy = c.vel(c.t_off - 2_000_000)
+            b = speed_bin(math.hypot(vx, vy))
+            extrap.append(math.hypot(r.x - tx, r.y - ty) / max(ref95[b] or 1.0, 1.0))
+
+    switches = 0
+    for c in contacts:
+        ids = []
+        for r in reads:
+            if not c.active(r.t):
+                continue
+            tp = t_pub(r)
+            cx, cy = c.pos(tp)
+            near = [p for p in pressed_points(r) if math.hypot(p["x"] - cx, p["y"] - cy) <= NEAR_UNITS]
+            if near:
+                ids.append(min(near, key=lambda p: math.hypot(p["x"] - cx, p["y"] - cy))["id"])
+        switches += sum(1 for a, b in zip(ids, ids[1:]) if a != b)
+    min_two = None
+    for r in reads:
+        if len(pressed_points(r)) < 2:
+            continue
+        act = [c for c in contacts if c.active(t_pub(r))]
+        for i in range(len(act)):
+            for j in range(i + 1, len(act)):
+                (ax, ay), (bx, by) = act[i].pos(t_pub(r)), act[j].pos(t_pub(r))
+                d = math.hypot(ax - bx, ay - by)
+                min_two = d if min_two is None else min(min_two, d)
+
+    pairs = []
+    for a, b, off in getattr(scenario, "pairs", []):
+        ca, cb = by_fid[a.fid], by_fid[b.fid]
+        lifted = next((r for r in reads if ca.t_off <= r.t <= cb.t_on + 200_000_000 and not pressed_points(r)), None)
+        again = lifted is not None and any(lifted.t < r.t <= cb.t_off + 200_000_000 and pressed_points(r) for r in reads)
+        pairs.append((off, bool(again)))
+    share = {}
+    for off, ok in pairs:
+        n, k = share.get(off, (0, 0))
+        share[off] = (n + 1, k + ok)
+    separation = None
+    for off in sorted(share, reverse=True):
+        n, k = share[off]
+        if k / n >= 0.95:
+            separation = off
+        else:
+            break
+
+    amps = {}
+    stale_amp = wraps = 0
+    for r in reads:
+        for p in report_points(r.raw) if r.raw else []:
+            if p["event"] == 3:
+                amps.setdefault(p["id"], []).append((r.t, p["amp"]))
+    for seq in amps.values():
+        flags = [k > 0 and seq[k][0] - seq[k - 1][0] > max(2.5 * typical, 25_000_000) and seq[k][1] == seq[k - 1][1]
+                 for k in range(len(seq))]
+        stale_amp += sum(flags)
+        u = unwrap_amplitudes([v for _, v in seq], flags)
+        raw = [v for _, v in seq]
+        wraps += sum(1 for a, b in zip(u, raw) if a is not None and a != b)
+
+    path_units, crossings = 0.0, 0
+    for c in contacts:
+        pts = [c.pos(t) for t in range(c.t_on, c.t_off, 2_000_000)]
+        path_units += sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+        crossings += count_crossings(pts) if len(pts) > 1 else 0
+
+    return {
+        "scenario": getattr(scenario, "sid", None),
+        "true_contacts": len(contacts),
+        "touch_down_ms": summary_stats(down),
+        "touch_down_missing": missing_down,
+        "lift_event0_ms": summary_stats(lift_ev),
+        "lift_count0_ms": summary_stats(lift_c0),
+        "last_move_to_release_ms": summary_stats(last_move),
+        "last_move_under_80ms_share": round_or_none(div_or_none(sum(1 for v in last_move if v < FLING_NS / 1e6), len(last_move)), 3),
+        "release_velocity_ratio_50ms": summary_stats(vel50),
+        "release_velocity_ratio_100ms": summary_stats(vel100),
+        "position_error": summary_stats(errors),
+        "position_error_read_time": summary_stats(err_read),
+        "position_error_interior": summary_stats(err_int),
+        "position_error_edge": summary_stats(err_edge),
+        "truth_jitter": summary_stats(jitter),
+        "truth_snaps": snaps_truth,
+        "step_error_after_gap_normalised": summary_stats(norm),
+        "extrapolated_error_normalised": summary_stats(extrap),
+        "double_tap_share": {str(k): round(v[1] / v[0], 3) for k, v in sorted(share.items())},
+        "double_tap_separation_ms": separation,
+        "ghost_points": ghosts,
+        "stale_points": stale,
+        "id_switches": switches,
+        "min_separation_reported_as_two": round_or_none(min_two, 1),
+        "amplitude_stale_reports": stale_amp,
+        "amplitude_wraps": wraps,
+        "true_path_units": round(path_units, 1),
+        "true_corner_crossings": crossings,
+    }
+
+
 def repo_root():
     return os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 
@@ -415,7 +734,7 @@ def is_touchprobe(data, name):
     return seen
 
 
-def extract_pr24(root, branch, dest):
+def extract_pr24(root, branch, dest, skipped=None):
     os.makedirs(os.path.join(dest, "captures"), exist_ok=True)
     tool = os.path.join(dest, "touchmetrics.py")
     with open(tool, "wb") as f:
@@ -426,6 +745,8 @@ def extract_pr24(root, branch, dest):
             continue
         data = git(["show", f"{branch}:{p}"], root, binary=True)
         if not is_touchprobe(data, p):
+            if skipped is not None:
+                skipped.append(p)
             continue
         out = os.path.join(dest, "captures", p[len(PR24_CAPTURES) + 1:])
         os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -452,15 +773,22 @@ def equivalence(root, branch, dest, quiet=False, fault=False):
     global DROPOUT_NS
     if fault:
         DROPOUT_NS = 300_000_000
-    tool, files = extract_pr24(root, branch, dest)
+    skipped = []
+    tool, files = extract_pr24(root, branch, dest, skipped)
+    commit = git(["rev-parse", branch], root).strip()
     jl = os.path.join(dest, "touchmetrics.jsonl")
     subprocess.run([sys.executable, "-B", "-I", tool, "--no-table", "--jsonl", jl] + files, check=True,
                    cwd=dest, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     with open(jl) as f:
         theirs = [json.loads(line) for line in f]
     failures = []
+    if len(files) != EXPECTED_CAPTURES:
+        failures.append(f"{len(files)} touchprobe captures on {branch} ({commit[:12]}), expected {EXPECTED_CAPTURES}")
     if len(theirs) != len(files):
         failures.append(f"row count {len(theirs)} against {len(files)} files")
+    statuses = set()
+    for path in files:
+        statuses |= {r.status for r in load_capture(path)[0]}
     by_name = {}
     for path, row in zip(files, theirs):
         ours = analyse_file(path)
@@ -479,7 +807,11 @@ def equivalence(root, branch, dest, quiet=False, fault=False):
             print(f"published {label}: {got}")
     if not quiet:
         fields = len(theirs[0]) if theirs else 0
-        print(f"captures {len(files)}, fields per capture {fields}, mismatching captures {len(failures)}")
+        print(f"branch {branch} at {commit[:12]}; captures {len(files)} (expected {EXPECTED_CAPTURES}), skipped "
+              f"{len(skipped)} non-capture text files; fields per capture {fields}; mismatches {len(failures)}")
+        print(f"statuses present in the captures: {sorted(statuses)}; never present: every other status, the "
+              f"recording format (D lines with hex only), counter reads after every report, more than one point "
+              f"(touchprobe logs point 0 only); those paths are covered by the unit tests, not by this check")
         for line in failures:
             print("MISMATCH " + line)
     return failures
@@ -494,6 +826,9 @@ def main(argv=None):
     a.add_argument("--mm-per-unit", type=float, default=0.16)
     c = sub.add_parser("convert")
     c.add_argument("file")
+    h = sub.add_parser("host")
+    h.add_argument("file")
+    h.add_argument("--scenario", required=True)
     e = sub.add_parser("equivalence")
     e.add_argument("--branch", default=PR24_BRANCH)
     e.add_argument("--out", default=None)
@@ -504,14 +839,25 @@ def main(argv=None):
     if args.cmd == "analyse":
         for p in args.files:
             if args.record:
-                with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as tmp:
+                out_dir = os.path.join(repo_root(), "out", "touchfw-sim")
+                os.makedirs(out_dir, exist_ok=True)
+                with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, dir=out_dir) as tmp:
                     tmp.write("\n".join(record_to_touchprobe(text_lines(p))) + "\n")
-                row = analyse_file(tmp.name, args.mm_per_unit)
-                os.unlink(tmp.name)
+                try:
+                    row = analyse_file(tmp.name, args.mm_per_unit)
+                finally:
+                    os.unlink(tmp.name)
                 row["name"] = capture_names(p)[0]
             else:
                 row = analyse_file(p, args.mm_per_unit)
             print(json.dumps(row))
+        return 0
+    if args.cmd == "host":
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import scenarios
+        row = analyse_file(args.file)
+        row["host"] = host_metrics(args.file, scenarios.build(args.scenario))
+        print(json.dumps(row))
         return 0
     if args.cmd == "convert":
         for line in record_to_touchprobe(text_lines(args.file)):
