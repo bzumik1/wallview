@@ -232,7 +232,7 @@ It is called through `bounded`:
 - by `wallview-boot reboot` (PR #51) after its refusal checks and before it arms the watchdog, so a refused reboot leaves no marker and a forced reboot keeps its requester;
 - by the agent's Restart button (`--by home-assistant`) and by the OTA install (`--by update`).
 
-`wallview-log shutdown-begin` (first `::shutdown:` action) only writes `wallview-shutdown: by=rcK` to `/dev/kmsg`, unless this boot already has a requester line, so a hang in the stop scripts before `S07` still has a requester. Arming the hardware watchdog at that point, so a plain `reboot` that hangs is reset, is the reliability thread's decision (PR #51); until then a hung plain `reboot` waits for the breaker and reads as "power cut during restart".
+`wallview-log shutdown-begin` writes `wallview-shutdown: by=rcK` to `/dev/kmsg` before any stop script runs, unless this boot already has a requester line, so a hang in the stop scripts before `S07` still has a requester. In `/etc/inittab` it comes after `wallview-boot arm` (#86, which arms the hardware watchdog for every orderly shutdown, so a hung plain `reboot` is reset) and before `rcK`. The whole shutdown must then finish within the feeder's timeout (20 s with the OTA guard), so `S07wallview-log stop` waits at most about 8 s: 3 s for the marker, 3 s for the last flush, 2 s for a running flush child.
 
 The OTA guard's `reboot(2)` and golden's repair reboots write `wallview-reboot: by=ota-guard|golden reason=<text>` to `/dev/kmsg` (OTA thread).
 
@@ -440,7 +440,7 @@ One problem each:
   - `wallview-boot confirm` and `reset` log `<13>wallview-tries: reset` after the reset of the boot counter has been written with `fsync` (the rescue initramfs and the OTA state tool too), so the boot record can count unrecorded boots;
   - `wallview-event` for network restarts, SDIO resets and killed browsers; no event for its reboots;
   - `wallview-health` watches the log daemon's loop like the kiosk and agent loops and leaves it alone once `/run/wallview/stopping` exists;
-  - optional: arm the hardware watchdog in `shutdown-begin`, so a hung plain `reboot` is reset.
+  - #86 arms the hardware watchdog as the first `::shutdown:` action (`wallview-boot arm`); `shutdown-begin` follows it.
 - **Crash records (PR #26):** `S06wallview-pstore` stays the only writer of `/data/wallview/pstore`. The boot record reads the saved directory of this boot and the console and pmsg records that S06 leaves in pstore. The pmsg zone gets its first writer. One change is needed: `umask 077` in S06 and `/data/wallview/pstore` with mode 0700, because the copies hold raw log lines.
 - **OTA (#54):**
   - keeps its `esphome.wallview_update_result` and "Last update" sensors, whose details go through the agent's redaction;

@@ -947,13 +947,14 @@ flush_job() {
 }
 
 request_flush() {
-	local stamp waited flushed
+	local stamp waited flushed limit
+	limit=${1:-60}
 	uptime_now
 	mkdir -p "$STATE" "$RUNLOG" 2>/dev/null
 	stamp=$NOW
 	echo "$stamp" > "$FLUSH_NOW"
 	waited=0
-	while [ "$waited" -lt 60 ]; do
+	while [ "$waited" -lt "$limit" ]; do
 		flushed=
 		[ -r "$STATE/flushed" ] && read -r flushed < "$STATE/flushed"
 		[ ! -e "$FLUSH_NOW" ] && is_number "$flushed" && [ "$flushed" -ge "$stamp" ] && return 0
@@ -1785,15 +1786,15 @@ shutdown_command() {
 	[ -n "$reason" ] || reason=-
 	root_dir "$STATE" 0700 || return 0
 	if [ "$who" = rcK ] && [ -e "$SHUTDOWN_REQUESTED" ]; then
-		request_flush
+		request_flush 30
 		return 0
 	fi
 	[ "$who" = rcK ] || touch "$SHUTDOWN_REQUESTED"
 	kmsg "wallview-shutdown: by=$who reason=$reason"
 	shutdown_marker "$who" "$reason" </dev/null >/dev/null 2>&1 &
 	child=$!
-	wait_child "$child" 5
-	request_flush
+	wait_child "$child" 3
+	request_flush 30
 	return 0
 }
 
