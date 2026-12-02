@@ -11,6 +11,7 @@ from typing import Final, NotRequired, TypedDict
 import probatio
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import (
     CALLBACK_TYPE,
     CoreState,
@@ -45,18 +46,19 @@ FIELD_LENGTH: Final = 255
 REPLAY_TIMEOUT: Final = 25
 INCIDENT_ID: Final = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}")
 STARTING: Final = (CoreState.not_running, CoreState.starting)
+RUNS_AFTER_STOP: Final = 55
 
 
 class Incident(TypedDict):
     """What the integration remembers of one incident.
 
-    `started` tells whether Home Assistant had started when the incident
+    `caught` tells whether automations could catch the incident when it
     arrived; `data` is kept only while the incident waits to be fired.
     """
 
     entry_id: str
     received: float
-    started: bool
+    caught: bool
     fired: bool
     data: NotRequired[dict[str, str]]
 
@@ -78,6 +80,7 @@ class Incidents:
         self._store: Store[IncidentLog] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._log = IncidentLog(panels=[], incidents={})
         self._replayed: set[str] = set()
+        self._stopped_at: float | None = None
 
     async def async_load(self) -> None:
         """Load the stored incidents and fire the waiting ones once started."""
@@ -95,6 +98,23 @@ class Incidents:
             if entries.async_get_entry(incident["entry_id"]) is not None
         }
         async_at_started(self.hass, self._async_fire_waiting)
+        self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._async_stopping)
+
+    @callback
+    def _async_stopping(self, event: Event) -> None:
+        """Note when Home Assistant began to stop."""
+        self._stopped_at = time.monotonic()
+
+    @callback
+    def _automations_listening(self) -> bool:
+        """Return whether automations can catch an incident now.
+
+        Home Assistant starts no automation runs from 60 s after it began to
+        stop, and none before its start has armed them.
+        """
+        if self._stopped_at is not None:
+            return time.monotonic() - self._stopped_at < RUNS_AFTER_STOP
+        return self.hass.state not in STARTING
 
     def _data_to_save(self) -> IncidentLog:
         """Return the state to store."""
@@ -114,6 +134,11 @@ class Incidents:
                 or now - incident["received"] >= KEEP_SECONDS
             ):
                 del incidents[incident_id]
+        if self._stopped_at is not None:
+            self.hass.async_create_task(
+                self._store.async_save(self._log), f"{DOMAIN} save incidents"
+            )
+            return
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
 
     @callback
@@ -158,18 +183,18 @@ class Incidents:
         incidents = self._log["incidents"]
         if incident_id in incidents:
             return
-        started = self.hass.state not in STARTING
+        caught = self._automations_listening()
         repeat = event.data.get("repeat") == "true"
-        replay_only = started and repeat and entry.entry_id not in self._replayed
+        replay_only = caught and repeat and entry.entry_id not in self._replayed
         incident = Incident(
-            entry_id=entry.entry_id, received=time.time(), started=started, fired=False
+            entry_id=entry.entry_id, received=time.time(), caught=caught, fired=False
         )
         data = {
             key: value[:FIELD_LENGTH]
             for key in INCIDENT_FIELDS
             if isinstance(value := event.data.get(key), str)
         }
-        if not started:
+        if not caught:
             incident["data"] = data
         elif repeat and entry.entry_id in self._replayed:
             self._async_fire(data)

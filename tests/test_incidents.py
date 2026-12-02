@@ -1,6 +1,7 @@
 """Test the replay of incidents after Home Assistant's start."""
 
 import asyncio
+from datetime import timedelta
 import logging
 import time
 from typing import Any
@@ -11,6 +12,7 @@ from custom_components.wallview.const import (
     EVENT_INCIDENT,
     EVENT_PANEL_INCIDENT,
 )
+from freezegun.api import FrozenDateTimeFactory
 import probatio
 import pytest
 from pytest_homeassistant_custom_component.common import (
@@ -19,7 +21,10 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 
-from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_FINAL_WRITE,
+    EVENT_HOMEASSISTANT_STOP,
+)
 from homeassistant.core import CoreState, HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
@@ -54,7 +59,7 @@ def _record(entry_id: str, age: float, **values: Any) -> dict[str, Any]:
     return {
         "entry_id": entry_id,
         "received": time.time() - age,
-        "started": True,
+        "caught": True,
         "fired": False,
         **values,
     }
@@ -138,7 +143,7 @@ async def test_incident_during_start(
     assert saved["panels"] == [wallview_entry.entry_id]
     incident = saved["incidents"]["a"]
     assert incident["entry_id"] == wallview_entry.entry_id
-    assert incident["started"] is False
+    assert incident["caught"] is False
     assert incident["fired"] is True
     assert "data" not in incident
 
@@ -161,9 +166,33 @@ async def test_incident_after_start(
 
     assert events == []
     incident = (await _saved(hass, hass_storage))["incidents"]["a"]
-    assert incident["started"] is True
+    assert incident["caught"] is True
     assert incident["fired"] is False
     assert "data" not in incident
+
+
+@pytest.mark.usefixtures("replay_calls")
+async def test_incident_while_stopping(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+    wallview_entry: MockConfigEntry,
+    panel_device: dr.DeviceEntry,
+) -> None:
+    """Test automations catch incidents for 55 s after the stop, later ones wait."""
+    await _setup(hass, wallview_entry)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+
+    freezer.tick(timedelta(seconds=50))
+    await _fire(hass, _incident(panel_device, "early", "false"))
+    assert hass_storage[KEY]["data"]["incidents"]["early"]["caught"] is True
+
+    freezer.tick(timedelta(seconds=10))
+    await _fire(hass, _incident(panel_device, "late", "false"))
+    late = hass_storage[KEY]["data"]["incidents"]["late"]
+    assert late["caught"] is False
+    assert late["data"]["incident_id"] == "late"
 
 
 async def test_replayed_incident(
@@ -196,7 +225,7 @@ async def test_replayed_incident(
         _incident(panel_device, "new", "false", "overheating")
     ]
     incident = (await _saved(hass, hass_storage))["incidents"]["new"]
-    assert incident["started"] is True
+    assert incident["caught"] is True
     assert incident["fired"] is True
     assert issue_registry.async_get_issue(
         DOMAIN, f"overheating_{wallview_entry.entry_id}"
@@ -253,7 +282,7 @@ async def test_waiting_incident_of_earlier_run(
     data = {"device_id": "device", "incident_id": "a", "kind": "power_loss"}
     hass_storage[KEY] = _stored(
         [wallview_entry.entry_id],
-        {"a": _record(wallview_entry.entry_id, 60, started=False, data=data)},
+        {"a": _record(wallview_entry.entry_id, 60, caught=False, data=data)},
     )
     events = async_capture_events(hass, EVENT_INCIDENT)
     hass.set_state(CoreState.not_running)
@@ -401,7 +430,7 @@ async def test_store_limits(
     incidents = {
         "week-old": _record(entry_id, 8 * 86400),
         "other-panel": _record(other_panel.entry_id, 7200),
-        "removed-panel": _record("removed", 7200, started=False, data={}),
+        "removed-panel": _record("removed", 7200, caught=False, data={}),
     }
     incidents.update(
         {f"recent-{number}": _record(entry_id, 3600 - number) for number in range(500)}
