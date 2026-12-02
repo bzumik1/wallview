@@ -447,6 +447,49 @@ Beyond the list the test covers the refusal of `set-primary` from a booted slot 
   - the frozen loader starting the new boot copy.
   The host RAUC has no D-Bus service (`-Dservice=false`). D-Bus activation is first checked on the panel in M3 (`rauc status` answers over D-Bus on the kexec'd slot).
 
+**Implementation decisions** where the specification left a choice (2026-12-02):
+- **Variables RAUC really passes.** RAUC 1.15.2 gives a pre-install handler neither `RAUC_MF_COMPATIBLE`, `RAUC_MF_VERSION` nor `RAUC_SYSTEM_COMPATIBLE`; those exist only for bundle hooks (RAUC's handler reference and `src/install.c`).
+  - The handler therefore reads the bundle's compatible and version from `manifest.raucm` under `RAUC_BUNDLE_MOUNT_POINT`. That copy is authenticated: through the signature over the whole squashfs in a plain bundle, and through dm-verity, whose root hash is in the signed manifest, in a verity bundle.
+  - It reads the system's compatible from `RAUC_SYSTEM_CONFIG`.
+  - `RAUC_TARGET_SLOTS`, `RAUC_SLOT_BOOTNAME_<n>`, `RAUC_IMAGE_NAME_<n>` and `RAUC_IMAGE_DIGEST_<n>` are passed as the specification says. The handler refuses unless there is exactly one target slot.
+- **Running version.** The running version is `VERSION_ID` from `/etc/os-release`. Buildroot writes its own release there (`2026.02.3`), which has a leading zero and so is not a version of ours. Until step 6 writes our version there, every comparison fails and an install needs `/run/wallview/allow-downgrade`.
+- **Refusal file.** The handler removes an old `/run/wallview/update-refusal` when it starts, and writes a new one through a temporary file and a rename.
+- **Allow-downgrade.** `/run/wallview/allow-downgrade` is removed whenever the handler finds it, also when the version is newer anyway, and its use is logged as a `<< debug` line.
+- **eMMC health** is read from `/sys/block/mmcblk0/device`: `pre_eol_info` and both values of `life_time`.
+- **Status directory.** It is the directory of `statusfile=` in `RAUC_SYSTEM_CONFIG`, which is `/data/rauc` on the panel. A failed `mkdir` does not refuse, because RAUC only logs a failed status file write.
+- **Reboot hold.** The handler holds for 900 s, the hold `wallview-boot` uses for its own slot writes, and refuses if the hold cannot be set. When `expect` refuses, the handler releases the hold itself.
+  - `wallview-boot hold <seconds>` writes the uptime plus the seconds to `/run/wallview/no-reboot`, in the format the file already has; `wallview-boot release` removes the file.
+  - Both commands run before `wallview-boot` looks for `misc`, and print nothing.
+- **`wallview-ab`.** It takes the booted slot for the recovery from `rauc.slot=` on `/proc/cmdline` (the first token, `A` or `B`). It logs to stderr and to `/dev/kmsg` (`<14>wallview-ab: `) and exits 1 after the recovery. Any other command is a usage error (2), also `get-current`, which RAUC calls only without `rauc.slot=`. RAUC marks the written slot active with `set-primary` alone; it does not call `set-state <slot> good`.
+- **D-Bus activation needs nothing beyond the three options.**
+  - With `BR2_PACKAGE_RAUC_DBUS=y`, Buildroot builds RAUC with `-Dservice=true`. RAUC's own `meson.build` then installs the activation file `/usr/share/dbus-1/system-services/de.pengutronix.rauc.service` (`Exec=/usr/libexec/rauc-service.sh`, `User=root`), that wrapper and the bus policy, also without systemd. An unused systemd unit is installed as well.
+  - Buildroot's `dbus` package installs `dbus-daemon-launch-helper` setuid root, which activation as root needs, and BlueZ already starts the system bus.
+- **`compare-versions`.**
+  - It accepts exactly `YYYY.MM.N`, `YYYY.MM.NbN` and `YYYY.MM.N.devN`, with a four-digit year, a month of one or two digits and numbers without leading zeros, and orders dev < beta < release for the same `N`. Anything else exits 1; a usage error exits 2.
+  - `awesomeversion` 25.8.0 orders numbers with leading zeros neither way (`2026.01.1` against `2026.1.1`). For an `N` of two digits it drops the beta modifier, so `2026.12.10b1` counts as `2026.12.10` and is neither below nor above it. Versions must therefore not be zero-padded, and betas of a release with an `N` of 10 or more should be avoided, because Home Assistant would not offer them as an update.
+  - The vectors (`agent/version-vectors.txt`, 1752 pairs of 42 versions) leave out the 12 pairs `awesomeversion` cannot order. Regenerate them with `python3 -m venv /tmp/av && /tmp/av/bin/pip install awesomeversion==25.8.0 && /tmp/av/bin/python tools/version-vectors.py > agent/version-vectors.txt`.
+  - A Cargo test checks every vector; `.github/workflows/rauc.yml` runs it.
+- **Development root.** `tools/build-slot.sh` with `DEV_FILES=1` appends `local/keys/dev-ca.crt` to `/etc/rauc/keyring.pem` when that file exists.
+
+`tools/test-rauc.sh` implements the test list in the build VM and in CI (`.github/workflows/rauc.yml`). Run it from the Mac with `limactl shell wallview -- bash <repo>/tools/test-rauc.sh`. It needs sudo, the six partition names free, and Buildroot (`BUILDROOT`, by default `~/src/buildroot`).
+- **What it builds.**
+  - Host RAUC 1.15.2 with Buildroot, into a cache that is kept between runs (`RAUC_TEST_CACHE`, by default `/var/tmp/wallview-rauc-host`, downloads in its `dl`). The first build takes a while; later runs reuse it.
+  - The agent (debug) and `wallview-state`.
+  - A throwaway root and signing certificate, made with `openssl`.
+  - Bundles of a raw slot image, made with `--mksquashfs-args="-comp gzip"`. The image is a boot image from `tools/mkbootimg.py` with a random kernel, padded to 64 MiB, followed by 512 KiB that stand in for the EROFS.
+- **Setup.**
+  - The disk is a loop device with the panel's partition table.
+  - The test `system.conf` is the overlay's file with only paths changed: the mount prefix, the status file, the keyring, the handlers taken from the overlay, and the loop partitions.
+  - `rauc install` runs as root in a mount namespace with `/proc/cmdline` (`rauc.slot=`), `/run`, `/etc/os-release` and `/dev/kmsg` bind-mounted from files, and `/mnt` read only.
+  - A `wallview-state` wrapper logs every call. It injects a one-shot fault (`WALLVIEW_STATE_TEST_CORRUPT_READBACK` or `WALLVIEW_STATE_TEST_CUT_AFTER_WRITE`) into the `set-primary` of the target only, so the recovery call runs without it.
+- **dm-verity.** Installing a verity bundle needs the kernel's dm-verity target. In the build VM it is a module that is not loaded, and the shared VM must not load modules. The test therefore uses plain bundles there, with plain bundles allowed in the test configuration, and says so. CI loads dm-verity (`RAUC_TEST_LOAD_DM_VERITY=1`) and runs the same cases with verity bundles.
+- **No keyring.** "The service starts" is checked as `rauc status` answering with a configuration whose keyring file is missing, because the host RAUC has no service.
+- **Beyond the list**, the test checks:
+  - that RAUC writes its status file into the directory the handler creates;
+  - that slot A is untouched;
+  - that `expect` gets the image's size and SHA-256;
+  - that the frozen loader starts A before the install.
+
 ## Signing and keys
 
 - Every agent writes to GitHub as `bzumik1`, so approvals on GitHub protect nothing against an agent session. **No release key on GitHub.**

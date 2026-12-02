@@ -1,0 +1,438 @@
+#!/bin/bash
+set -euo pipefail
+
+WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
+OVERLAY=$WALLVIEW/buildroot/board/wallview/rootfs-overlay
+BUILDROOT=${BUILDROOT:-$HOME/src/buildroot}
+CACHE=${RAUC_TEST_CACHE:-/var/tmp/wallview-rauc-host}
+JOBS=${BR2_JLEVEL:-4}
+RAUC_VERSION=1.15.2
+LOADER_COMMIT=402160a2c3bcef488cae00e50ee26ca9b9680865
+BUSYBOX=$(command -v busybox)
+MIB=1048576
+DISK_SECTORS=15269888
+COMPATIBLE=wallview-nspanel-pro-86
+RUNNING=2026.12.1
+LAYOUT="uboot 16384 8192
+trust 24576 8192
+misc 32768 8192
+resource 40960 32768
+kernel 73728 65536
+boot 139264 65536
+recovery 204800 131072
+backup 335872 229376
+security 565248 8192
+cache 573440 786432
+system 1359872 3145728
+metadata 4505600 32768
+vendor 4538368 786432
+oem 5324800 524288
+frp 5849088 1024
+smatek 5850112 32768
+keypart 5882880 512
+STSN 5883392 512
+stback 5883904 2097152
+userdata 7981056 7288799"
+CMD_A="console=ttyS2,1500000n8 rdinit=/init panic=5 watchdog.open_timeout=60 release=a"
+CMD_B="console=ttyS2,1500000n8 rdinit=/init panic=5 watchdog.open_timeout=60 release=b"
+CMD_GOLDEN="console=ttyS2,1500000n8 rdinit=/init panic=5 golden"
+
+work=$(mktemp -d -p /var/tmp wallview-rauc-test.XXXXXX)
+loops=()
+cleanup() {
+	set +e
+	for ((i = ${#loops[@]} - 1; i >= 0; i--)); do
+		sudo losetup -d "${loops[i]}"
+	done
+	sudo rm -rf "$work"
+}
+trap cleanup EXIT
+
+passed=0
+failed=0
+failures=()
+ok() {
+	passed=$((passed + 1))
+	echo "ok   $1"
+}
+not_ok() {
+	failed=$((failed + 1))
+	failures+=("$1")
+	echo "FAIL $1"
+	[ -z "${2:-}" ] || echo "     $2"
+}
+check() {
+	local label=$1
+	shift
+	if "$@"; then ok "$label"; else not_ok "$label"; fi
+}
+section() {
+	echo
+	echo "== $1"
+}
+
+for name in misc backup cache system metadata stback; do
+	if grep -qsx "PARTNAME=$name" /sys/class/block/*/uevent; then
+		echo "a block device with PARTNAME=$name already exists in this VM, the test needs the names to itself" >&2
+		exit 1
+	fi
+done
+
+section "build"
+export BR2_DL_DIR=${BR2_DL_DIR:-$CACHE/dl}
+if ! "$CACHE/host/bin/rauc" --version 2>/dev/null | grep -qx "rauc $RAUC_VERSION"; then
+	[ -f "$BUILDROOT/Makefile" ] || { echo "Buildroot not found at $BUILDROOT (set BUILDROOT)" >&2; exit 1; }
+	mkdir -p "$CACHE" "$BR2_DL_DIR"
+	printf 'BR2_PACKAGE_HOST_RAUC=y\n' > "$CACHE/host-rauc.defconfig"
+	make -s -C "$BUILDROOT" O="$CACHE" defconfig BR2_DEFCONFIG="$CACHE/host-rauc.defconfig" > /dev/null
+	if ! make -C "$BUILDROOT" O="$CACHE" BR2_JLEVEL="$JOBS" host-rauc > "$CACHE/build.log" 2>&1; then
+		tail -40 "$CACHE/build.log"
+		exit 1
+	fi
+fi
+RAUC=$CACHE/host/bin/rauc
+check "host RAUC $RAUC_VERSION from Buildroot in $CACHE" bash -c '"$1" --version | grep -qx "rauc $2"' sh "$RAUC" "$RAUC_VERSION"
+
+CARGO=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$CACHE/agent-target}
+"$CARGO" build -q -j "$JOBS" --manifest-path "$WALLVIEW/agent/Cargo.toml"
+AGENT=$CARGO_TARGET_DIR/debug/wallview-agent
+check "wallview-agent compare-versions works" [ "$("$AGENT" compare-versions 2026.12.2 "$RUNNING")" = gt ]
+
+cc -O2 -s -static -Wall -Wextra -Werror -o "$work/wallview-state" "$WALLVIEW/initramfs/state/wallview-state.c"
+mkdir "$work/bin" "$work/busybox"
+cp "$WALLVIEW/initramfs/wallview-boot" "$work/wallview-boot"
+chmod 0755 "$work/wallview-boot"
+ln -s "$AGENT" "$work/bin/wallview-agent"
+cat > "$work/bin/wallview-state" <<EOF
+#!$BUSYBOX sh
+echo "\$*" >> "$work/calls"
+if [ "\$1" = set-primary ] && [ -s "$work/fault" ] && [ "\$2" = "\$(cut -d' ' -f1 "$work/fault")" ]; then
+	fault=\$(cut -d' ' -f2- "$work/fault")
+	rm -f "$work/fault"
+	exec env \$fault "$work/wallview-state" "\$@"
+fi
+exec "$work/wallview-state" "\$@"
+EOF
+cat > "$work/bin/wallview-boot" <<EOF
+#!$BUSYBOX sh
+echo "boot \$*" >> "$work/calls"
+exec "$BUSYBOX" sh "$work/wallview-boot" "\$@"
+EOF
+chmod 0755 "$work/bin/wallview-state" "$work/bin/wallview-boot"
+mkdir "$work/handlers"
+for handler in wallview-ab rauc-pre-install; do
+	printf '#!%s sh\nexec "%s" sh "%s" "$@"\n' "$BUSYBOX" "$BUSYBOX" "$OVERLAY/usr/lib/wallview/$handler" > "$work/handlers/$handler"
+	chmod 0755 "$work/handlers/$handler"
+done
+"$BUSYBOX" --install -s "$work/busybox"
+ok "wallview-state, wallview-boot and the agent ready"
+
+if sudo dmsetup targets 2>/dev/null | grep -q '^verity'; then
+	FORMAT=verity
+elif [ "${RAUC_TEST_LOAD_DM_VERITY:-0}" = 1 ]; then
+	sudo modprobe dm-verity
+	FORMAT=verity
+else
+	FORMAT=plain
+	echo "note: the kernel has no dm-verity target loaded and loading modules is not allowed here (RAUC_TEST_LOAD_DM_VERITY=1 allows it):"
+	echo "      the bundles are plain and the test configuration allows plain bundles; CI runs the same cases with verity bundles"
+fi
+ok "bundle format: $FORMAT"
+
+cat > "$work/run.py" <<'EOF'
+import os
+import sys
+
+cmdline, run, os_release, kmsg, *command = sys.argv[1:]
+script = '''
+/bin/mount --bind "$1" /proc/cmdline || exit 125
+/bin/mount --bind "$2" /run || exit 125
+/bin/mount --bind "$3" /etc/os-release || exit 125
+/bin/mount --bind "$4" /dev/kmsg || exit 125
+/bin/mount --bind /mnt /mnt && /bin/mount -o remount,bind,ro /mnt || exit 125
+shift 4
+exec "$@"
+'''
+os.execv("/usr/bin/unshare", ["unshare", "-m", "/bin/sh", "-c", script, "sh", cmdline, run, os_release, kmsg] + command)
+EOF
+mkdir "$work/run" "$work/mnt-rauc"
+: > "$work/kmsg"
+printf 'NAME="WallView OS"\nVERSION_ID=%s\n' "$RUNNING" > "$work/os-release"
+booted=A
+in_namespace() {
+	local cmdline=$CMD_A
+	[ "$booted" = A ] || cmdline=$CMD_B
+	printf 'rauc.slot=%s %s wallview.slot=primary\n' "$booted" "$cmdline" > "$work/cmdline"
+	sudo env PATH="$work/bin:$work/busybox:/usr/sbin:/usr/bin:/sbin:/bin" python3 -I "$work/run.py" "$work/cmdline" "$work/run" "$work/os-release" "$work/kmsg" "$@"
+}
+state() { in_namespace "$work/wallview-state" "$@"; }
+records() {
+	if ! state "$@" > "$work/tool.out" 2>&1; then
+		echo "wallview-state $* failed: $(cat "$work/tool.out")" >&2
+		exit 1
+	fi
+}
+value() { sed -n "s/^$1=//p" "$work/status"; }
+expect_values() {
+	local label=$1 pair key mismatch=""
+	shift
+	state status > "$work/status" 2>&1 || true
+	for pair in "$@"; do
+		key=${pair%%=*}
+		[ "$(value "$key")" = "${pair#*=}" ] || mismatch="$mismatch $key=$(value "$key") (want ${pair#*=})"
+	done
+	if [ -z "$mismatch" ]; then ok "$label"; else not_ok "$label" "$mismatch"; fi
+}
+
+section "keys, images and bundles"
+mkdir "$work/keys"
+(
+	cd "$work/keys"
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.crt -days 30 \
+		-subj "/CN=WallView test root" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout signing.key -out signing.csr -subj "/CN=WallView test signing" 2> /dev/null
+	printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n' > signing.ext
+	openssl x509 -req -in signing.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -extfile signing.ext -out signing.crt 2> /dev/null
+)
+ok "throwaway test root and signing certificate"
+
+make_boot() {
+	local dir=$work/img-$1
+	mkdir -p "$dir/ramdisk/boot"
+	head -c 3000 /dev/urandom > "$dir/ramdisk/boot/wallview.dtb"
+	(cd "$dir/ramdisk" && find . | cpio -o -H newc --owner=0:0 --quiet | gzip -9) > "$dir/initrd"
+	head -c "$2" /dev/urandom > "$dir/kernel"
+	head -c 2000 /dev/urandom > "$dir/vendor.dtb"
+	python3 -I "$WALLVIEW/tools/mkbootimg.py" --kernel "$dir/kernel" --ramdisk "$dir/initrd" --dtb "$dir/vendor.dtb" \
+		--cmdline "$3" --output "$work/$1.img" > /dev/null
+}
+make_slot() {
+	truncate -s $((64 * MIB)) "$work/$1.slot"
+	dd if="$work/$1.img" of="$work/$1.slot" conv=notrunc status=none
+	head -c $((512 * 1024)) /dev/urandom >> "$work/$1.slot"
+}
+make_bundle() {
+	local name=$1 version=$2 compatible=${3:-$COMPATIBLE} dir=$work/bundle-$1
+	mkdir -p "$dir"
+	cp "$work/b.slot" "$dir/slot.img"
+	printf '[update]\ncompatible=%s\nversion=%s\n\n[bundle]\nformat=%s\n\n[image.system]\nfilename=slot.img\n' \
+		"$compatible" "$version" "$FORMAT" > "$dir/manifest.raucm"
+	PATH="$CACHE/host/bin:$PATH" "$RAUC" bundle --cert="$work/keys/signing.crt" --key="$work/keys/signing.key" \
+		--mksquashfs-args="-comp gzip" "$dir" "$work/$name.raucb" > "$work/bundle-$name.log" 2>&1
+}
+make_boot a 2500000 "$CMD_A"
+make_boot b 2700000 "$CMD_B"
+make_boot golden 1800000 "$CMD_GOLDEN"
+make_slot a
+make_slot b
+make_bundle newer 2026.12.2
+make_bundle older 2026.12.0
+make_bundle other 2026.12.2 other-product
+make_bundle long 2026.12.2.dev12345678901234
+make_bundle trial 2026.12.3
+cp "$work/newer.raucb" "$work/corrupt.raucb"
+size=$(stat -c %s "$work/corrupt.raucb")
+python3 -I -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(int(sys.argv[2])); b = f.read(1); f.seek(int(sys.argv[2])); f.write(bytes([b[0] ^ 0xFF]))' "$work/corrupt.raucb" $((size - 200))
+check "the bundle's squashfs uses gzip" bash -c '"$1" -s "$2" 2>/dev/null | grep -q "Compression gzip"' sh "$CACHE/host/bin/unsquashfs" "$work/newer.raucb"
+
+section "test disk and configuration"
+make_disk() {
+	truncate -s $((DISK_SECTORS * 512)) "$1"
+	{
+		echo "label: gpt"
+		while read -r name start size; do
+			echo "start=$start, size=$size, name=$name"
+		done <<< "$2"
+	} | sfdisk --quiet "$1"
+}
+make_disk "$work/disk.img" "$LAYOUT"
+disk=$(sudo losetup -f --show -P "$work/disk.img")
+loops+=("$disk")
+for _ in $(seq 1 100); do
+	[ -b "${disk}p20" ] && break
+	sleep 0.1
+done
+udevadm settle -t 10 2>/dev/null || true
+P_MISC=${disk}p3
+P_BACKUP=${disk}p8
+P_CACHE=${disk}p10
+P_SYSTEM=${disk}p11
+P_METADATA=${disk}p12
+P_STBACK=${disk}p19
+mkdir -p "$work/data"
+make_config() {
+	local keyring=${1:-$work/keys/ca.crt}
+	sed -e "s|^mountprefix=.*|mountprefix=$work/mnt-rauc|" \
+		-e "s|^statusfile=.*|statusfile=$work/data/rauc/status|" \
+		-e "s|^path=/etc/rauc/keyring.pem|path=$keyring|" \
+		-e "s|=/usr/lib/wallview/|=$work/handlers/|" \
+		-e "s|^device=/dev/disk/by-partlabel/stback|device=$P_STBACK|" \
+		-e "s|^device=/dev/disk/by-partlabel/system|device=$P_SYSTEM|" \
+		"$OVERLAY/etc/rauc/system.conf"
+}
+make_config > "$work/system.conf"
+[ "$FORMAT" = verity ] || sed -i 's/^bundle-formats=-plain$/bundle-formats=plain verity/' "$work/system.conf"
+make_config "$work/keys/missing.pem" > "$work/system-nokeyring.conf"
+[ "$FORMAT" = verity ] || sed -i 's/^bundle-formats=-plain$/bundle-formats=plain verity/' "$work/system-nokeyring.conf"
+check "the bundles are signed by the test root, format $FORMAT" bash -c '"$1" --conf="$2" info "$3" 2>/dev/null | grep -qi "format.*'"$FORMAT"'"' sh "$RAUC" "$work/system.conf" "$work/newer.raucb"
+check "test system.conf: the overlay's file with test paths only" \
+	bash -c 'diff <(grep -vE "^(mountprefix|statusfile|path|device|bootloader-custom-backend|pre-install|bundle-formats)=" "$1") <(grep -vE "^(mountprefix|statusfile|path|device|bootloader-custom-backend|pre-install|bundle-formats)=" "$2") > /dev/null' \
+	sh "$OVERLAY/etc/rauc/system.conf" "$work/system.conf"
+
+write_image() { sudo dd if="$1" of="$2" bs=1M conv=notrunc,fsync status=none; }
+slot_hash() { sudo dd if="$1" bs=1M count=66 status=none | sha256sum | cut -d' ' -f1; }
+metadata_hash() { sudo dd if="$P_METADATA" bs=4096 count=2 status=none | sha256sum | cut -d' ' -f1; }
+reset_state() {
+	booted=A
+	write_image "$work/a.slot" "$P_STBACK"
+	sudo dd if=/dev/zero of="$P_SYSTEM" bs=1M count=66 conv=fsync status=none
+	write_image "$work/golden.img" "$P_BACKUP"
+	records --admin init
+	records --admin slot-adopt A
+	records --admin slot-set A status=good primary version="$RUNNING"
+	records --admin golden-adopt
+	records set-primary A
+	sudo rm -rf "$work/run/wallview" "$work/data/rauc" "$work/fault"
+	rm -f "$work/calls"
+}
+install_bundle() {
+	local config=${2:-$work/system.conf}
+	install_status=0
+	rm -f "$work/calls"
+	in_namespace "$RAUC" --conf="$config" install "$work/$1.raucb" > "$work/install.out" 2>&1 || install_status=$?
+}
+refusal() { sudo cat "$work/run/wallview/update-refusal" 2>/dev/null; }
+calls_of() { grep -E "$1" "$work/calls" 2>/dev/null | tr '\n' '|'; }
+reset_state
+expect_values "start: A good, primary, booted, boot copy naming A" booted=A primary=A slot_a_status=good slot_a_version="$RUNNING" slot_b_status=empty
+ok "disk $disk with the panel's partition table, test configuration from the overlay's system.conf"
+
+section "frozen loader $LOADER_COMMIT"
+git -C "$WALLVIEW" show "$LOADER_COMMIT:initramfs/init" | sed -n '/^partition_u32() {/,/^slot_partition() {/p' | sed '$d' > "$work/loader.sh"
+grep -q '^load_image() {' "$work/loader.sh" || { echo "load_image not found in $LOADER_COMMIT:initramfs/init" >&2; exit 1; }
+printf '#!%s sh\nprintf "%%s\\n" "$@" > %s/kexec.args\n' "$BUSYBOX" "$work" > "$work/busybox/kexec"
+chmod 0755 "$work/busybox/kexec"
+loader_starts() {
+	sudo rm -f "$work/kexec.args" "$work/loaded-Image"
+	printf 'mount -t tmpfs tmpfs /tmp || exit 2\n. %s/loader.sh\nload_image %s primary || exit 1\ncp /tmp/Image %s/loaded-Image\n' \
+		"$work" "${P_CACHE#/dev/}" "$work" > "$work/loader-run.sh"
+	sudo unshare -m env PATH="$work/busybox" "$BUSYBOX" sh "$work/loader-run.sh" > /dev/null 2>&1 || return 1
+	[ "$(tail -n 1 "$work/kexec.args")" = "--command-line=rauc.slot=$2 $3 wallview.slot=primary" ] && cmp -s "$work/loaded-Image" "$work/img-$1/kernel"
+}
+check "the frozen loader starts A before the install" loader_starts a A "$CMD_A"
+
+section "install of a newer bundle into B"
+before_a=$(slot_hash "$P_STBACK")
+install_bundle newer
+if [ "$install_status" = 0 ]; then ok "rauc install of 2026.12.2 succeeds"; else not_ok "rauc install of 2026.12.2 succeeds" "$(tail -c 1500 "$work/install.out")"; fi
+order=$(calls_of '^(boot hold|expect|set-state|set-primary)')
+expected_order="boot hold 900|expect B 2026.12.2 $(stat -c %s "$work/b.slot") $(sha256sum < "$work/b.slot" | cut -d' ' -f1)|set-state B bad|set-primary B|"
+check "the call order: hold, expect (pre-install handler), set-state B bad, write, set-primary B" [ "$order" = "$expected_order" ]
+expect_values "record: B on trial and primary with the signed version and image, A good, tries 0" primary=B slot_b_status=trial slot_b_version=2026.12.2 \
+	slot_b_expected_length="$(stat -c %s "$work/b.slot")" slot_b_expected_sha256="$(sha256sum < "$work/b.slot" | cut -d' ' -f1)" \
+	slot_b_boot_length="$(stat -c %s "$work/b.img")" slot_a_status=good copy_pending=0 tries=0
+check "slot B holds the image" [ "$(sudo dd if="$P_SYSTEM" bs=1M count=65 status=none | head -c "$(stat -c %s "$work/b.slot")" | sha256sum | cut -d' ' -f1)" = "$(sha256sum < "$work/b.slot" | cut -d' ' -f1)" ]
+check "slot A is untouched" [ "$(slot_hash "$P_STBACK")" = "$before_a" ]
+check "the frozen loader starts B's new boot copy with rauc.slot=B" loader_starts b B "$CMD_B"
+check "RAUC wrote its status file below the configured directory" sudo test -s "$work/data/rauc/status"
+hold=$(sudo cat "$work/run/wallview/no-reboot" 2>/dev/null || true)
+now=$(cut -d' ' -f1 /proc/uptime | cut -d. -f1)
+check "the reboot hold is set to about 900 s from now ($hold, uptime $now)" bash -c '[ -n "$1" ] && [ "$1" -ge $(($2 + 800)) ] && [ "$1" -le $(($2 + 901)) ]' sh "$hold" "$now"
+in_namespace wallview-boot release > /dev/null 2>&1
+check "wallview-boot release removes the hold" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/no-reboot"
+check "no refusal recorded" [ -z "$(refusal)" ]
+
+section "refusals by the pre-install handler"
+for case_name in other older long; do
+	reset_state
+	before_metadata=$(metadata_hash)
+	before_b=$(slot_hash "$P_SYSTEM")
+	install_bundle "$case_name"
+	case $case_name in
+	other) reason="the bundle is for 'other-product', this system is '$COMPATIBLE'" ;;
+	older) reason="the version 2026.12.0 is not newer than the running $RUNNING" ;;
+	long) reason="the version '2026.12.2.dev12345678901234' is longer than 24 characters" ;;
+	esac
+	if [ "$install_status" != 0 ] && grep -qF "Error: $reason" "$work/install.out" && [ "$(refusal)" = "$reason" ] &&
+		[ "$(metadata_hash)" = "$before_metadata" ] && [ "$(slot_hash "$P_SYSTEM")" = "$before_b" ] && [ -z "$(calls_of '^(expect|set-state|set-primary|boot hold)')" ]; then
+		ok "$case_name: refused ($reason), record and slot unchanged, no hold"
+	else
+		not_ok "$case_name: refused" "exit $install_status, refusal '$(refusal)', calls $(calls_of .), output: $(tail -c 800 "$work/install.out")"
+	fi
+done
+
+reset_state
+install_bundle newer
+booted=B
+before_metadata=$(metadata_hash)
+before_a=$(slot_hash "$P_STBACK")
+install_bundle trial
+if [ "$install_status" != 0 ] && refusal | grep -q "the booted slot B is not good" && [ "$(metadata_hash)" = "$before_metadata" ] &&
+	[ "$(slot_hash "$P_STBACK")" = "$before_a" ] && [ "$(calls_of '^(boot|expect|set-state|set-primary)')" = "boot hold 900|expect A 2026.12.3 $(stat -c %s "$work/b.slot") $(sha256sum < "$work/b.slot" | cut -d' ' -f1)|boot release|" ]; then
+	ok "booted B on trial: wallview-state expect refuses as the last step, the hold is released, nothing written"
+else
+	not_ok "booted B on trial: refused" "exit $install_status, refusal '$(refusal)', calls $(calls_of .), output: $(tail -c 800 "$work/install.out")"
+fi
+check "booted B on trial: no hold left" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/no-reboot"
+
+reset_state
+sudo mkdir -p "$work/run/wallview"
+sudo touch "$work/run/wallview/allow-downgrade"
+install_bundle older
+if [ "$install_status" = 0 ] && grep -q "Debug: .*allow-downgrade" "$work/install.out"; then
+	ok "allow-downgrade: the older bundle is installed"
+else
+	not_ok "allow-downgrade: the older bundle is installed" "exit $install_status, output: $(tail -c 800 "$work/install.out")"
+fi
+check "allow-downgrade: the handler removed the file" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/allow-downgrade"
+expect_values "allow-downgrade: B on trial with 2026.12.0" primary=B slot_b_status=trial slot_b_version=2026.12.0
+
+section "corrupt bundle and missing keyring"
+reset_state
+before_metadata=$(metadata_hash)
+before_b=$(slot_hash "$P_SYSTEM")
+install_bundle corrupt
+reason=$(grep -m1 -iE "signature|verif|cms" "$work/install.out" | head -c 160 || true)
+if [ "$install_status" != 0 ] && [ -n "$reason" ] && [ -z "$(calls_of '^(boot|expect|set-state|set-primary)')" ] && [ "$(metadata_hash)" = "$before_metadata" ] && [ "$(slot_hash "$P_SYSTEM")" = "$before_b" ]; then
+	ok "a corrupt bundle is refused by the signature check, before the handler and any write ($reason)"
+else
+	not_ok "a corrupt bundle is refused before any write" "exit $install_status, calls $(calls_of .), output: $(tail -c 800 "$work/install.out")"
+fi
+status_ok=0
+in_namespace "$RAUC" --conf="$work/system-nokeyring.conf" status > "$work/nokeyring-status.out" 2>&1 || status_ok=$?
+check "no keyring: RAUC loads the configuration and answers status" [ "$status_ok" = 0 ]
+install_bundle newer "$work/system-nokeyring.conf"
+reason=$(grep -m1 -oE "failed to load CA file '[^']*'" "$work/install.out" || true)
+if [ "$install_status" != 0 ] && [ -n "$reason" ] && [ -z "$(calls_of '^(boot|expect|set-state|set-primary)')" ] && [ "$(metadata_hash)" = "$before_metadata" ] && [ "$(slot_hash "$P_SYSTEM")" = "$before_b" ]; then
+	ok "no keyring: the bundle is refused, nothing written ($reason)"
+else
+	not_ok "no keyring: the bundle is refused" "exit $install_status, calls $(calls_of .), output: $(tail -c 800 "$work/install.out")"
+fi
+
+section "a failing set-primary and the recovery to the booted slot"
+for fault in "WALLVIEW_STATE_TEST_CORRUPT_READBACK=2" "WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=3"; do
+	reset_state
+	echo "B $fault" > "$work/fault"
+	: > "$work/kmsg"
+	install_bundle newer
+	case $fault in
+	*CORRUPT*) label="set-primary B exits 3" want=3 ;;
+	*) label="set-primary B is killed" want=137 ;;
+	esac
+	if [ "$install_status" != 0 ] && grep -q "wallview-ab: set-primary B failed with exit status $want, restoring the booted slot A" "$work/kmsg" &&
+		grep -q "wallview-ab: set-primary A exited with status 0" "$work/kmsg"; then
+		ok "$label: the install fails, wallview-ab logs both results"
+	else
+		not_ok "$label: the install fails and wallview-ab recovers" "exit $install_status, kmsg: $(tr '\n' '|' < "$work/kmsg"), output: $(tail -c 600 "$work/install.out")"
+	fi
+	expect_values "$label: A primary and good, B bad (copy interrupted), tries 0" primary=A slot_a_status=good slot_b_status=bad slot_b_reason=copy-interrupted copy_pending=0 tries=0
+	check "$label: the frozen loader starts A" loader_starts a A "$CMD_A"
+done
+
+section "summary"
+echo "$passed passed, $failed failed (bundle format $FORMAT)"
+if [ "$failed" -gt 0 ]; then
+	printf 'failed: %s\n' "${failures[@]}"
+	exit 1
+fi
