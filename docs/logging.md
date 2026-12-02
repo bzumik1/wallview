@@ -13,11 +13,11 @@ Decisions taken (Jakub, 2026-12-02):
 Each criterion names the [test matrix](#test-matrix) rows that prove it.
 
 1. **Right reason.** Every restart and every runtime fault in the matrix ends with the expected reason on the panel and in Home Assistant, at most 3 minutes after the panel is connected again (2 minutes of that is the connection grace, see [Delivery](#delivery-to-home-assistant)). Rows T1–T16, T30.
-2. **No incident lost.** An incident logged at least 5 seconds before a reboot, a power cut, a Home Assistant restart or days without Home Assistant reaches Home Assistant later. Delivery is at least once and confirmed by a ping round trip; a duplicate keeps its `incident_id`. Losses are limited to two cases, both counted in the diagnostics: incidents beyond the caps (100 waiting in RAM, 100 on `/data`), and runtime incidents of a boot that ends while `/data` is unavailable (the restart itself is still classified from pstore at the next boot). Rows T17–T21, T29, T33, T34.
+2. **No incident lost.** An incident logged at least 5 seconds before a reboot, a power cut, a Home Assistant restart or days without Home Assistant reaches Home Assistant later. Delivery is at least once and confirmed by a ping round trip; a duplicate keeps its `incident_id`. Losses are limited to three cases, counted in the diagnostics: incidents beyond the caps (100 waiting in RAM, 100 on `/data`); runtime incidents of a boot that ends while `/data` is unavailable (the restart itself is still classified from pstore at the next boot); and the repeat count of a merge window cut short by a restart (its first incident is delivered). Rows T17–T21, T29, T33, T34.
 3. **Power cut.** A power cut loses at most the last 5 minutes of ordinary log lines. A line at `warning` or above reaches `/data` within about 8 seconds (one 2-second cycle, at most 5 seconds waiting for the lock behind a rotation, then `fsync`) while the immediate-flush budget lasts (12 an hour), otherwise with the next periodic flush; in either case it also survives a warm reset in pmsg. A boot record, once written, is never lost. Rows T8, T22, T23, T33.
-4. **Logging cannot take the panel down.** Hard caps in RAM and on `/data`; no step of the boot, the shutdown, the reboot path or the log daemon's own loop waits for a hung `/data`; a stopped `syslogd` is detected and restarted; everything works without `/data` and with `/data` full. Rows T24–T26.
+4. **Logging cannot take the panel down.** Hard caps in RAM and on `/data`; no step of the boot, the shutdown, the reboot path or the log daemon's own loop waits for a hung `/data`; a stopped `syslogd` or `klogd` is detected and restarted; everything works without `/data` and with `/data` full. Rows T24–T26.
 5. **eMMC.** The log writes, measured from the second hour of uptime against a run with logging to `/data` switched off and from the daemon's own counters, stay under 10 MiB a day in normal operation. Row T27.
-6. **No secrets, no network data leaving the panel.** No log contains a secret (list in [Privacy and security](#privacy-and-security)). Log lines, incident details, OTA details and diagnostics leave the panel only redacted. Excluded on purpose, because they exist to show these values to the panel's own Home Assistant: the IP address and Dashboard URL entities, the MAC addresses in the ESPHome device info, and the node and friendly names, which Home Assistant also puts in front of every forwarded log line. Rows T31, T32 and the CI scan.
+6. **No secrets, no network data leaving the panel.** No log contains a secret (list in [Privacy and security](#privacy-and-security)). Log lines, incident details, OTA details and diagnostics leave the panel only redacted. Excluded on purpose, because they exist to show these values to the panel's own Home Assistant: the IP address and Dashboard URL entities, the MAC addresses in the ESPHome device info, and the node and friendly names, which Home Assistant also puts in front of every forwarded log line. Rows T31, T32, T35 and the CI scan.
 7. **One command, one download.** `wallview-diag` on the panel and the diagnostics download in Home Assistant contain every section listed under [Diagnostics](#home-assistant) and stay within 60 KiB. Row T28.
 
 ## Today
@@ -57,7 +57,7 @@ One shell script, `/usr/sbin/wallview-log`, with the entry points `boot-id`, `da
 - `S07wallview-log`, after `/data` (S05) and the crash records (S06, PR #26):
   - `start` computes the boot sequence, starts `boot-record` in the background and the daemon in a restart loop (pid file, like the other loops);
   - `stop` creates `/run/wallview/stopping` and runs `wallview-log shutdown --by rcK` before `S05wallview-data` unmounts `/data`.
-- `/etc/inittab`: `wallview-log shutdown-begin` is the first `::shutdown:` action, before `rcK`. `post-build.sh` inserts the line with `sed` before the `rcK` line and fails the build if it is missing; an overlay copy of `inittab` would silently drop the edits Buildroot makes to the file.
+- `/etc/inittab`: `wallview-log shutdown-begin` is the first `::shutdown:` action, before `rcK`. `post-build.sh` inserts the line with `sed` before the `rcK` line only if it is not there yet (a cached CI target or a local rebuild runs `post-build.sh` again on an edited `inittab`) and fails the build if the `rcK` line or the inserted line is missing; an overlay copy of `inittab` would silently drop the edits Buildroot makes to the file.
 
 Redaction lives in the agent (Rust) and is used by `wallview-diag` through `wallview-agent redact`, so there is one implementation.
 
@@ -99,7 +99,7 @@ Every warning line and every heartbeat is also written to `/dev/pmsg0`, the psto
 All flushes run under one lock (`flock -n` in a short retry loop, at most 5 s). A flush writes a header line, the new bytes, then `fsync`s the file:
 
 ```
-@ boot=<first 8 hex of boot_id> seq=<boot sequence> up=<uptime> utc=<ISO time or -> time=<ntp|ha|none> ino=<source inode> to=<source offset> window=<s> today=<bytes>
+@ boot=<first 8 hex of boot_id> seq=<boot sequence> tries=<boot counter> up=<uptime> utc=<ISO time or -> time=<ntp|ha|none> ino=<source inode> to=<source offset> window=<s> today=<bytes>
 ```
 
 - `ino` and `to` let a restarted daemon resume where the last chunk ended, but only when the header's `boot=` is the current boot: the tmpfs is new at every boot and numbers its inodes from 1 again. Otherwise the daemon starts with `messages.0` (if any) from offset 0, then `messages`. A cut can repeat or lose at most the chunk being written; the reader skips a torn last line.
@@ -129,7 +129,7 @@ Ordinary operation logs about 10–20 KiB an hour (to be measured without SSH se
 
 - `S00wallview-log` writes `<14>wallview-boot: id=<first 8 hex of boot_id> slot=<slot> version=<version>` to `/dev/kmsg` as the first `rcS` action, before `/data` exists. Golden and the OTA guard are asked to write the same line (OTA thread).
 - `S07wallview-log start` computes the boot sequence: one more than the highest of the last boot record, the last chunk header and the previous console record. It is written with the first chunk header and the boot record.
-- Every 5 minutes the daemon writes `<14>wallview-alive: id=<8 hex> seq=<n> up=<uptime> utc=<time or -> temp=<°C> mem=<MiB available>`. It costs no eMMC write of its own (it travels with the next periodic flush). Because every heartbeat carries the id, a console record still belongs to its boot after the ring wrapped, and the last heartbeat is the last sign of life after a warm reset.
+- Every 5 minutes the daemon writes `<14>wallview-alive: id=<8 hex> seq=<n> tries=<boot counter> up=<uptime> utc=<time or -> temp=<°C> mem=<MiB available>`. It costs no eMMC write of its own (it travels with the next periodic flush). Because every heartbeat carries the id, a console record still belongs to its boot after the ring wrapped, and the last heartbeat is the last sign of life after a warm reset.
 - Only root writes `/dev/kmsg`. Every console and dump pattern is anchored as `^\[ *[0-9.]+\] <exact prefix>`, so text a user process smuggles into the kernel log (a process or file name) cannot fake a line.
 
 ## Boot record
@@ -146,7 +146,7 @@ Ordinary operation logs about 10–20 KiB an hour (to be measured without SSH se
 | Shutdown marker | `/data/wallview/log/shutdown` (`boot=<id> by=<who> reason=<text> up= utc=`), renamed to `shutdown.used` after reading | its `boot=` equals the previous boot's id: from the console tag, or, without a console record and with no boot unrecorded, the `boot=` of the boot ring's last line (the previous boot wrote that line about the boot before it) |
 | Requester lines | `wallview-shutdown: by=<who> reason=<text>` and PR #51's `wallview-reboot:` line, which gets the same `by=` field | in the tagged console record |
 | RK809 `ON_SOURCE`, `OFF_SOURCE` | `i2cget -f -y 0 0x20 0xf5 b`, `0xf6`, read only | only values that changed since the previous record count, and only after calibration |
-| `CRU_GLB_RST_ST` | `devmem 0xff2b00b4 32`, bits 5:0 | only after calibration; bits newly set since the previous record, or a bit that stays set if calibration shows it stays set across repeated resets and the ending is a sudden reset. Nothing writes the register |
+| `CRU_GLB_RST_ST` | `devmem 0xff2b00b4 32`, bits 5:0 | only after calibration; bits newly set since the previous record, or a bit that stayed set if calibration shows it stays set across repeated resets, the ending is a sudden reset and no other bit is newly set. Nothing writes the register |
 | `CRU_GLB_RST_CON` | `devmem 0xff2b00c0 32` | recorded, because calibration holds for one reset configuration |
 | Boot counter, supervisor counter, proven slot | `wallview-boot status` (`misc` 2044–2046) | see unrecorded boots below |
 | Rescue boots in between | header lines of `misc` log slots 2 and 3, compared with the hashes in the previous record | shows that at least one rescue boot happened, not how many |
@@ -157,9 +157,12 @@ Ordinary operation logs about 10–20 KiB an hour (to be measured without SSH se
 
 Only root-owned sources count. `/dev/log` lines never decide a reason.
 
-**Unrecorded boots.** The loader increments the boot counter on every boot, and it is reset only 60 s after the network is up. Each boot record stores the counter it saw, and the reset logs `wallview-tries: reset` to `/dev/kmsg` (asked of PR #51's `wallview-boot confirm`). Boots that ended without a record = the counter now minus 1 if the previous boot's console shows the reset, else the counter now minus the counter stored in the previous record minus 1. Values of 90 and above (the rescue hold) are ignored.
+**Unrecorded boots.** The loader increments the boot counter on every boot, and it is reset only 60 s after the network is up. Each boot record stores the counter it saw, the heartbeat and every chunk header carry the current counter (`tries=`), and every writer of a 0 logs `wallview-tries: reset` to `/dev/kmsg` (asked of PR #51's `wallview-boot confirm` and `reset`, the rescue initramfs and the OTA state tool). Boots that ended without a record:
+- the counter now minus 1 if the previous boot reset the counter (its last chunk header or heartbeat shows `tries=0`, or its console shows the reset), else the counter now minus the counter stored in the previous record minus 1;
+- at least 1 whenever a console record or dump is tagged with an id that is neither the previous boot's nor in the boot ring;
+- clamped at 0 and reported as "at least N", because a reset by an older writer can be missing; values of 90 and above (the rescue hold) are ignored.
 
-**Without `/data`** (not mounted, or `/run/wallview/storage-ready` missing), the boot record classifies from the console record, pmsg, requester lines and the PMIC only, says "history unavailable" in the detail and never uses the first-start or log-history-lost rows. It keeps the boot line and the incident in `/run` and writes them to `/data` when it returns.
+**Without `/data`** (not mounted, or `/run/wallview/storage-ready` missing), the boot record classifies from the console record, pmsg and requester lines only (the PMIC and CRU rules need the previous record, so their raw values only go into the detail), says "history unavailable" in the detail and never uses the first-start or log-history-lost rows. It keeps the boot line and the incident in `/run` and writes them to `/data` when it returns.
 
 ### How it ended
 
@@ -178,7 +181,7 @@ Only root-owned sources count. `/dev/log` lines never decide a reason.
 
 Refinements once calibration has measured the patterns:
 - a CRU watchdog bit together with a clean restart: the restart hung after its last line;
-- a sudden reset with `ON_SOURCE` changed to the cold-start pattern: a short power cut or brownout that left the DRAM readable, so a power cut, not a watchdog reset;
+- a sudden reset with `ON_SOURCE` changed to the cold-start pattern: a short power cut or brownout that left the DRAM readable, so a power cut, not a watchdog reset. If calibration shows that the CRU watchdog bit reaches Linux, a sudden reset with the cold-start pattern (changed or not) and no newly set watchdog bit is a power cut too; otherwise a brownout ending a boot that itself began with a cold start reads as a watchdog reset (documented limit);
 - a requester, no console record and `ON_SOURCE` showing the PMIC restart pattern: a requested restart whose record decayed, not a power cut.
 
 ### Who asked
@@ -214,7 +217,7 @@ The first matching row wins:
 
 - A rescue boot in between adds "after the rescue system" to the detail and raises a `rescue_boot` incident as well.
 - Unrecorded boots add "N boots ended before they were recorded". A console record or crash dump of such a boot gets its own boot line and incident (for example the kernel crash of a boot loop that ended in golden).
-- Each boot record appends one line to `/data/wallview/log/boots`: boot id, sequence, previous boot id, reason, requester, ending, detail, raw register values, pstore summary, counters, slot, version, last sign of life, the `misc` slot hashes. The file is rewritten through a temporary file, `fsync`, rename and `fsync` of the directory, and keeps the newest 100 lines (about 20 KiB). `/run/wallview/last-boot` holds the same line for the agent.
+- Each boot record appends to `/data/wallview/log/boots` the lines of unrecorded boots first and its own line last, one line per boot: boot id, sequence, previous boot id, reason, requester, ending, detail, raw register values, pstore summary, counters, slot, version, last sign of life, the `misc` slot hashes. The file is rewritten through a temporary file, `fsync`, rename and `fsync` of the directory, and keeps the newest 100 lines (about 20 KiB). `/run/wallview/last-boot` holds the same line for the agent.
 - Two counters in `/data/wallview/log/`, written the same safe way: `fault-restarts` (kernel crash, overheating, PMIC fault, restart hung, watchdog reset, unknown) and `power-cuts`. Supervisor restarts are counted by the supervisor (`misc` 2045).
 
 ### Shutdown marker
@@ -294,13 +297,13 @@ The agent reads the spool every 2 seconds. Files are decoded lossily as UTF-8 an
 Rules:
 - **Confirmation:** after the incident's frames the agent sends a `PingRequest`. aioesphomeapi handles messages in order and Home Assistant fires the event synchronously, so the `PingResponse` means the event was fired. A connection that breaks before the response leads to a resend with the same `incident_id`: at least once.
 - **Connection grace:** in the first 120 s of a connection no incident is sent. Automations attach their triggers only late in Home Assistant's start, after the ESPHome connection is up. Two exceptions:
-  - the previous connection was lost (no `DisconnectRequest`, which Home Assistant sends when it stops) less than 5 minutes earlier: a flapping link must not starve the backlog, and Home Assistant did not restart;
+  - the previous connection was lost less than 5 minutes earlier without a `DisconnectRequest` (which Home Assistant sends when it stops) and the panel's own Wi-Fi link dropped in between (`/sys/class/net/wlan0/carrier_changes` grew): a flapping link must not starve the backlog. A Home Assistant crash also sends no `DisconnectRequest`, but leaves the panel's link up, so it keeps the grace;
   - a `replay_incidents` call on the connection (the WallView integration makes it once Home Assistant has started) ends the grace at once.
 - **Several connections:** incidents go to every connection that subscribed to states and actions; a confirmation from any of them counts.
 - **Merging:** the first incident of a kind and cause (the detail with digits removed) is sent at once. Equal incidents in the next 10 minutes (uptime clock) are counted; if the count is above 1, one summary with `count`, the first and the last time follows at the end of the window.
 - **Restart without delivery:** incidents copied to `/data` are sent after the next boot. A boot without any connection to Home Assistant still leaves its boot record; the next delivered restart incident says how many restarts went unreported (`/data/wallview/log/reported` holds the last reported boot sequence, written once per boot, safely).
 - **States:** key 33 is never part of the state dump on subscription, because Home Assistant does not deduplicate event states.
-- **Replay** (`replay_incidents` action, used by the WallView integration): the call ends the connection's grace, so incidents still queued go out normally (key 33 fires, `repeat: "false"`). Then the agent re-sends the bus event `esphome.wallview_incident` with `repeat: "true"` for every incident already delivered in the last 24 hours (the history on `/data` and `/run/wallview/events/delivered/`). A replay never fires key 33 and never changes sensors 38 and 39. At most one replay per connection and per 10 minutes; further calls return the same success without sending.
+- **Replay** (`replay_incidents` action, used by the WallView integration): the call ends the connection's grace, so incidents still queued go out normally (key 33 fires, `repeat: "false"`). Then the agent re-sends the bus event `esphome.wallview_incident` with `repeat: "true"` for every incident already delivered in the last 24 hours (the history on `/data` and `/run/wallview/events/delivered/`). A replay never fires key 33 and never changes sensors 38 and 39. The history is re-sent at most once per connection and per 10 minutes; further calls still end the grace and return success without re-sending it.
 
 ## Home Assistant
 
@@ -338,10 +341,10 @@ Entity keys 33–40 are reserved for this work (announced in #7):
   - Never included: process arguments, environments, files from `/data/wallview` other than the logs above, Wi-Fi scan results.
 - **WallView integration** (one config entry per panel, unique id from the MAC):
   - "Download diagnostics" on a panel's entry calls that panel's action through its ESPHome entry. It also removes the integration's own identifiers (`unique_id`, user and token ids) with `async_redact_data`, which works on key names only; the text redaction happens on the panel.
-  - It listens to `esphome.wallview_incident` from setup on and keeps, in a `Store`, every `incident_id` it has seen and whether Home Assistant was already running (`hass.is_running`) when it arrived. With `async_at_started` it calls each panel's `replay_incidents` (catching `HomeAssistantError` when a panel is offline). It then fires its own event `wallview_incident` (same data, `device_id` copied, `repeat: "false"`) once for every incident that arrived before Home Assistant was running and for every replayed id it has never seen: those are the incidents no automation could catch.
+  - It listens to `esphome.wallview_incident` from setup on and keeps, in a `Store`, every `incident_id` it has seen and whether Home Assistant had fully started (`hass.state is CoreState.running`; `hass.is_running` is already true while automations are still being attached) when it arrived. With `async_at_started` it calls each panel's `replay_incidents` (catching `HomeAssistantError` when a panel is offline). It then fires its own event `wallview_incident` (same data, `device_id` copied, `repeat: "false"`) once for every incident that arrived before Home Assistant was running and for every replayed id it has never seen: those are the incidents no automation could catch.
   - A repair issue on three fault restarts within 24 hours (from sensor 37, window kept in a `Store`), on overheating and on a kernel crash; it clears after 7 days without one.
 - **Blueprint** "WallView incident notification" (`blueprints/automation/wallview/`) for a chosen panel, with a minimum severity and a notify target:
-  - triggers on `esphome.wallview_incident` with `repeat: "false"` (quoted: unquoted YAML would make it a boolean that never matches the string), and on the integration's `wallview_incident` (an incident missed during Home Assistant's start), so each incident notifies once;
+  - triggers on `esphome.wallview_incident` with `repeat: "false"` (quoted: unquoted YAML would make it a boolean that never matches the string), and on the integration's `wallview_incident` (an incident missed during Home Assistant's start), so each incident notifies once, apart from the rare duplicates that at-least-once delivery allows (a connection lost before the ping response, a copy re-sent after a boot because `/data` could not be written);
   - an optional trigger notifies when the panel has been unavailable for N minutes, the only sign of a panel stuck in the rescue system. For a panel that is already down when Home Assistant starts: a `homeassistant: start` trigger, a delay of N minutes, then the condition that it is still unavailable.
 
 ## Time
@@ -393,7 +396,7 @@ Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 i
 | T10 | Rescue boot, rollback through golden | fixtures of `misc` slots and requester lines | rescue boot added; restart for update with trial failure |
 | T11 | `/data` reformatted | fixture with `storage-reset`; fixture with a tagged console and an empty `/data` | log history lost |
 | T12 | Out of memory | a memory hog with `oom_score_adj` 1000 under the lock | `out_of_memory` with the hog's name |
-| T13 | Unrecorded boots | fixture: boot counter 2, a console record of the unrecorded boot | its own boot line, "N boots ended before they were recorded" |
+| T13 | Unrecorded boots | fixtures: the recorded boot confirmed (`tries=0` in its last header), then one boot that died before `S07` with a tagged console record, counter now 2; the same with an untagged record; the same ending in a power cut | one unrecorded boot with its own boot line and ending; the recorded boot keeps its own reason |
 | T14 | Power cut during a restart | fixture: marker matching the boot ring's last line, no console record | power cut during restart |
 | T15 | Hard lockup, PMIC fault | fixtures | kernel crash; PMIC power fault only with a calibrated pattern, otherwise raw value in the detail |
 | T16 | First boot after the upgrade | fixture: PR #51 counters, no boot ring, no tagged console | first start |
@@ -401,12 +404,12 @@ Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 i
 | T18 | Browser stuck | SIGSTOP of the browser | `browser_recovery` |
 | T19 | Home Assistant offline, then back | VM: stop Home Assistant, raise incidents, start it | each incident once, after the grace |
 | T20 | Incident, then a reset | VM: raise an incident, `sysrq-b` 5 s later, Home Assistant reachable after the boot | the incident delivered after the boot |
-| T21 | Flapping connection | VM: link loss (no `DisconnectRequest`) every 60 s with 30 s gaps | the backlog delivered |
+| T21 | Flapping connection, Home Assistant crash | VM: Wi-Fi link loss every 60 s with 30 s gaps; Home Assistant killed and restarted within 5 minutes | the backlog delivered; after the crash the grace is kept |
 | T22 | Power cut during writes | VM with `cache=none`: `sysrq-b` at random points over 50 cycles of flush, rotation, marker, boot ring and counter rewrites | every synced chunk present, files parse, no stale marker accepted, no boot record lost |
 | T23 | Warning just before a hang | `logger -p user.err`, then `sysrq-b` 4 s later; and 20 warnings in a burst, then `sysrq-b` | the line on `/data`; the burst on `/data` or in the next boot's pmsg record |
 | T24 | Log storm | `logger` in a loop, 10 000 lines a second for 60 s | RAM at most 2 MiB, immediate flushes within the bucket, budget kept |
 | T25 | `/data` full, missing, hung | a small ext4 in RAM over `/data/wallview/log`; unmounted; `fsfreeze -f` in the VM | guards hold, boot and shutdown not delayed, the daemon keeps its heartbeat, `storage_problem` once |
-| T26 | `syslogd` stopped | SIGSTOP of `syslogd` | detected and restarted within 60 s plus one cycle, no service blocked |
+| T26 | `syslogd` or `klogd` stopped | SIGSTOP of `syslogd`; SIGSTOP of `klogd` | detected and restarted within 60 s plus one cycle (`klogd`: one cycle after the next heartbeat), no service blocked, no kernel line lost |
 | T27 | eMMC writes | `/sys/block/mmcblk*/stat` from hour 2 to 26, against a run with `/data/wallview/log-off` | under 10 MiB a day |
 | T28 | Diagnostics | after T6, T12 and T25: the download and `wallview-diag` | every section present, at most 60 KiB, redacted |
 | T29 | Home Assistant restart | VM, with and without the integration: an incident right before the restart; an incident raised while Home Assistant is stopped; a slow start (STARTED more than 120 s after the connection) | at most one duplicate with the same `incident_id`; with the integration the blueprint notifies once in every case; without it, once whenever Home Assistant started within the grace |
@@ -415,9 +418,7 @@ Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 i
 | T32 | Truncation and UTF-8 | the redaction vectors cut at every offset; a detail with multibyte characters at the 240-byte limit | no partial canary survives; no panic, the connection stays up |
 | T33 | Daemon or agent killed mid-flush; daemon start in a new boot | VM | at most the torn chunk repeated, no incident lost; a new boot's log read from its start |
 | T34 | Boot without `/data` | fixture and VM: `/data` not mounted, then mounted | reason from pstore with "history unavailable", never first start; boot line and incident written when `/data` returns |
-| T35 | File modes | after T6 and T12 | `/run/wallview/log`, `/data/wallview/log`, `/data/wallview/pstore` and their files readable by root only |
-
-Done 2 is also proven by T33 and T34, Done 3 by T33, Done 6 by T35.
+| T35 | File modes | after T6, T12 and T34 | `/run/wallview/log`, `/run/wallview/events`, `/run/wallview/last-boot`, `/data/wallview/log`, `/data/wallview/pstore` and their files readable by root only |
 
 Shell parts get stubbed tests in `tests/log/` like `tests/health/`: classifier fixtures for every row of the ending and reason tables (including a pattern in the middle of a line, which must not match), rotation, budgets, guards, the order S06 → `boot-record`. The agent gets Rust tests for spool parsing, merging, delivery confirmation, replay, level mapping and the redaction vectors. CI scans the whole tree and the commits of each PR for addresses other than loopback, unspecified and documentation ranges, MAC addresses that are not locally administered, and `wallview-[0-9a-f]{6}`.
 
@@ -436,7 +437,7 @@ One problem each:
 - **Reliability (PR #51):**
   - in `wallview-boot reboot <reason>`, `bounded 5 wallview-log shutdown --by <wallview-health with --health, else wallview-boot> "<reason>"` after the refusal checks and before arming the watchdog; the `wallview-reboot:` line gets the same `by=` field;
   - kmsg announcements with `<13>`, so they are not warnings;
-  - `wallview-boot confirm` logs `<13>wallview-tries: reset` when it resets the boot counter, so the boot record can count unrecorded boots;
+  - `wallview-boot confirm` and `reset` log `<13>wallview-tries: reset` when they reset the boot counter (the rescue initramfs and the OTA state tool too), so the boot record can count unrecorded boots;
   - `wallview-event` for network restarts, SDIO resets and killed browsers; no event for its reboots;
   - `wallview-health` watches the log daemon's loop like the kiosk and agent loops and leaves it alone once `/run/wallview/stopping` exists;
   - optional: arm the hardware watchdog in `shutdown-begin`, so a hung plain `reboot` is reset.
