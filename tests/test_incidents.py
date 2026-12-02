@@ -396,9 +396,12 @@ async def test_store_limits(
 ) -> None:
     """Test incidents older than 7 days and beyond a panel's newest 500 are dropped."""
     entry_id = wallview_entry.entry_id
+    other_panel = MockConfigEntry(domain=DOMAIN, unique_id="02:00:aa:bb:cc:01")
+    other_panel.add_to_hass(hass)
     incidents = {
         "week-old": _record(entry_id, 8 * 86400),
-        "other-panel": _record("other-entry", 7200),
+        "other-panel": _record(other_panel.entry_id, 7200),
+        "removed-panel": _record("removed", 7200, started=False, data={}),
     }
     incidents.update(
         {f"recent-{number}": _record(entry_id, 3600 - number) for number in range(500)}
@@ -408,13 +411,14 @@ async def test_store_limits(
     await _fire(hass, _incident(panel_device, "new", "false"))
 
     stored = await _saved(hass, hass_storage)
-    assert stored["panels"] == [entry_id]
+    assert set(stored["panels"]) == {entry_id, other_panel.entry_id}
     saved = stored["incidents"]
     assert len(saved) == 501
     assert "week-old" not in saved
     assert "recent-0" not in saved
     assert "recent-1" in saved
     assert "other-panel" in saved
+    assert "removed-panel" not in saved
     assert "new" in saved
 
 

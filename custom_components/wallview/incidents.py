@@ -83,11 +83,17 @@ class Incidents:
         """Load the stored incidents and fire the waiting ones once started."""
         if (stored := await self._store.async_load()) is not None:
             self._log = stored
+        entries = self.hass.config_entries
         self._log["panels"] = [
             entry_id
             for entry_id in self._log["panels"]
-            if self.hass.config_entries.async_get_entry(entry_id) is not None
+            if entries.async_get_entry(entry_id) is not None
         ]
+        self._log["incidents"] = {
+            incident_id: incident
+            for incident_id, incident in self._log["incidents"].items()
+            if entries.async_get_entry(incident["entry_id"]) is not None
+        }
         async_at_started(self.hass, self._async_fire_waiting)
 
     def _data_to_save(self) -> IncidentLog:
