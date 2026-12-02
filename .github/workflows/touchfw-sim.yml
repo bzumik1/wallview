@@ -1,0 +1,32 @@
+name: Touch firmware simulator
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/touchfw/sim/**"
+      - "tools/touchfw/re/sim/**"
+      - ".github/workflows/touchfw-sim.yml"
+  pull_request:
+    paths:
+      - "tools/touchfw/sim/**"
+      - "tools/touchfw/re/sim/**"
+      - ".github/workflows/touchfw-sim.yml"
+
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install the pinned simulator requirements
+        run: pip install --require-hashes -r tools/touchfw/sim/requirements.txt
+      - name: Show the compiler for the open test firmware
+        run: clang --version
+      - name: Simulator self-tests (open test firmware, no vendor files)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s tools/touchfw/sim/tests -t tools/touchfw/sim/tests -v
