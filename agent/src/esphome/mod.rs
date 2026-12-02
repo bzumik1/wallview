@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -150,6 +150,27 @@ impl KeyStore {
     }
 }
 
+static KEYED_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn keyed_connections() -> usize {
+    KEYED_CONNECTIONS.load(Ordering::SeqCst)
+}
+
+struct KeyedConnection;
+
+impl KeyedConnection {
+    fn open() -> Self {
+        KEYED_CONNECTIONS.fetch_add(1, Ordering::SeqCst);
+        KeyedConnection
+    }
+}
+
+impl Drop for KeyedConnection {
+    fn drop(&mut self) {
+        KEYED_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Session {
     key: Option<[u8; 32]>,
@@ -222,6 +243,7 @@ fn handle_client(
     let session = keys.snapshot();
     let connection = Connection::accept(stream, session.key, &device.node_name(), &device.id)?;
     socket.set_read_timeout(None)?;
+    let _counted = session.key.is_some().then(KeyedConnection::open);
     let sender = connection.sender();
     let result = serve_client(connection, &sender, device, keys, session, advertisement);
     sender.close();

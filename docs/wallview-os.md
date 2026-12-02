@@ -18,7 +18,7 @@ All other partitions (Android `boot`, `system`, `vendor`, `userdata`, ITEAD `oem
 1. The vendor U-Boot reads BCB `boot-recovery` and boots `recovery` with the vendor DTB.
 2. Loader stage (`initramfs/init`, vendor DTB detected): increments the boot counter, picks `primary` or `golden`, extracts kernel, ramdisk and our DTB from the slot and `kexec`s into it with `wallview.slot=<slot>`.
 3. WallView stage of the initramfs (our DTB): starts the watchdog daemon. In the `primary` slot it looks for an EROFS super block at 64 MiB of `cache`; if found it mounts it read-only, starts the boot animation (below), moves `/dev`, `/proc`, `/sys` and `switch_root`s into the Buildroot system. Otherwise (and always in `golden`, or with `wallview.rescue=1`) it stays in the **rescue system**: Wi-Fi, SSH, logs.
-4. Buildroot system (busybox init, eudev): `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
+4. Buildroot system (busybox init, eudev): `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out; `-S /usr/sbin/wallview-time-event` writes `/run/wallview/time-synced` on the first synchronisation, a `step` or a `stratum` below 16, so the on-panel UI shows a clock only with a known time), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
 
 `wpa_supplicant` is built with the Unix socket control interface (`BR2_PACKAGE_WPA_SUPPLICANT_CLI`, which also installs `wpa_cli`). Without it, it rejects every configuration with a `ctrl_interface` line (the files from `local/`, `DEV_FILES=1` and Improv all have one) and Wi-Fi never connects; that stopped the first boot on the panel.
 
@@ -53,6 +53,16 @@ Known harmless message: when Cog exits (kiosk restart), libepoxy aborts with "No
 The watchdog daemon started by the initramfs keeps running after `switch_root`.
 
 Firmware (Wi-Fi, Bluetooth) is not part of the root file system, so a rootfs built in CI contains no blobs. Before `switch_root` the initramfs mounts a tmpfs on `/lib/firmware` of the new root and copies its own firmware there; drivers that load firmware later (Bluetooth on first power-up, Wi-Fi after an SDIO reset) find it.
+
+The agent serves the facts for the on-panel UI (`docs/panel-ui.md`, "UI and agent") on `/run/wallview/ui.sock`: a Unix stream socket, mode 0660 with the group of the `wallview-ui` user once that user exists, otherwise 0600, and only root or `wallview-ui` (checked with `SO_PEERCRED`) may connect. On connect and whenever it changes (checked once a second) the agent writes one JSON line: `{"type": "state", ...}` with
+- `panel`: name, node name, agent version;
+- `wifi`: configured, connected, SSID, signal and address;
+- `home_assistant`: dashboard URL, whether one is configured, whether an API key exists, whether a connection encrypted with it is open;
+- `time`: synchronised (`/run/wallview/time-synced`);
+- `display`: backlight on;
+- `problems`: temperature sensor unreadable, CPU frequency limited by the thermal governor, `/data` not ready.
+
+Lines from the UI must be JSON objects with a string `type`. They are capped at 64 KiB and 20 per second, and a connection that breaks either limit is closed. The agent does not act on them yet; prompt answers come with the prompts. `agent/e2e/ui-socket.sh` checks the socket end to end in the build VM: its permissions, root and `wallview-ui` getting the state, another user in the same group refused, the line limit, and the state pushed after a time sync and after a key is provisioned.
 
 ## Unattended recovery
 

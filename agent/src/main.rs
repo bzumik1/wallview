@@ -12,6 +12,7 @@ mod mqtt_discovery;
 mod presence;
 mod radio;
 mod storage;
+mod ui;
 mod voice;
 mod wifi;
 
@@ -68,5 +69,8 @@ fn main() {
     let radio = device.radio.clone();
     let (node_name, friendly_name, serial_number) = (device.node_name(), device.name.clone(), device.id.clone());
     thread::spawn(move || radio::run(radio, node_name, friendly_name, serial_number));
-    esphome::serve(device, esphome::KeyStore::load(API_KEY));
+    let keys = esphome::KeyStore::load(API_KEY);
+    let (ui_device, ui_keys) = (device.clone(), keys.clone());
+    thread::spawn(move || ui::run(ui_device, ui_keys));
+    esphome::serve(device, keys);
 }

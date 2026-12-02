@@ -21,6 +21,24 @@ const DEFAULT_URL: &str = "http://homeassistant.local:8123";
 const BL_POWER_ON: &str = "0";
 const BL_POWER_OFF: &str = "4";
 
+#[derive(Debug, Default, PartialEq)]
+pub struct WifiLink {
+    pub ssid: Option<String>,
+    pub signal_dbm: Option<f64>,
+}
+
+impl WifiLink {
+    fn parse(text: &str) -> Self {
+        let field = |name: &str| {
+            text.lines().find_map(|line| line.trim_start().strip_prefix(name).map(|value| value.trim().to_string()))
+        };
+        WifiLink {
+            ssid: field("SSID:").filter(|ssid| !ssid.is_empty()),
+            signal_dbm: field("signal:").and_then(|value| value.split_whitespace().next()?.parse().ok()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Device {
     pub id: String,
@@ -86,10 +104,15 @@ impl Device {
     }
 
     pub fn wifi_signal_dbm(&self) -> Option<f64> {
-        let output = Command::new("iw").args(["dev", "wlan0", "link"]).output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let line = text.lines().find(|line| line.trim_start().starts_with("signal:"))?;
-        line.split_whitespace().nth(1)?.parse().ok()
+        self.wifi_link().signal_dbm
+    }
+
+    pub fn wifi_link(&self) -> WifiLink {
+        Command::new("iw")
+            .args(["dev", "wlan0", "link"])
+            .output()
+            .map(|output| WifiLink::parse(&String::from_utf8_lossy(&output.stdout)))
+            .unwrap_or_default()
     }
 
     pub fn ip_address(&self) -> String {
@@ -196,6 +219,11 @@ impl Device {
         Some(read_number("/sys/class/thermal/thermal_zone0/temp")? / 1000.0)
     }
 
+    pub fn throttled(&self) -> bool {
+        let maximum = read_number("/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq").map(|value| value / 1000.0);
+        matches!((self.cpu_frequency_limit(), maximum), (Some(limit), Some(maximum)) if limit < maximum)
+    }
+
     pub fn cpu_frequency(&self) -> Option<f64> {
         Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")? / 1000.0)
     }
@@ -219,5 +247,17 @@ impl Device {
         if write_durably(URL_FILE, format!("{url}\n").as_bytes()).is_ok() {
             self.restart_kiosk();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_link_of_iw() {
+        let connected = "Connected to 00:00:5e:00:53:01 (on wlan0)\n\tSSID: Home Net\n\tfreq: 2437\n\tsignal: -58 dBm\n\ttx bitrate: 72.2 MBit/s\n";
+        assert_eq!(WifiLink::parse(connected), WifiLink { ssid: Some("Home Net".into()), signal_dbm: Some(-58.0) });
+        assert_eq!(WifiLink::parse("Not connected.\n"), WifiLink::default());
     }
 }
