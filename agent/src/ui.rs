@@ -347,7 +347,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool) -> Value {
         "time": {
             "synchronized": time_source.is_some(),
             "source": time_source,
-            "boot_epoch_ms": (time_source == Some("home_assistant")).then(clock::boot_epoch_ms).flatten(),
+            "boot_epoch": (time_source == Some("home_assistant")).then(clock::boot_epoch).flatten(),
             "zone": clock::zone(),
         },
         "display": {
