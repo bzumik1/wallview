@@ -9,6 +9,7 @@ PROVEN_SECTOR=2044
 PROVEN_PREFIX=WALLVIEW-PROVEN=
 NO_REBOOT=/run/wallview/no-reboot
 PERSISTENT_OFF=/run/wallview/health-off-persistent
+ARMED=/run/wallview/watchdog-armed
 REBOOT_FLOOR=900
 HOLD_SECONDS=900
 
@@ -80,17 +81,49 @@ bounded() {
 	done
 }
 
+feeder_running() {
+	stat=
+	read -r stat 2>/dev/null < "/proc/$1/stat" || return 1
+	set -- ${stat##*") "}
+	[ "$1" != Z ] && [ "$1" != X ]
+}
+
 arm_watchdog() {
-	armed=no
-	for pid in $(pidof watchdog); do
+	outcome=
+	for comm_file in /proc/[0-9]*/comm; do
 		comm=
-		read -r comm 2>/dev/null < "/proc/$pid/comm"
-		[ "$comm" = watchdog ] && kill -9 "$pid" && armed=yes
+		read -r comm 2>/dev/null < "$comm_file" || continue
+		case $comm in
+		watchdog | wallview-guard) ;;
+		*) continue ;;
+		esac
+		pid=${comm_file#/proc/}
+		pid=${pid%/comm}
+		feeder_running "$pid" || continue
+		kill -9 "$pid" 2>/dev/null && outcome="$outcome killed $comm $pid"
 	done
-	[ "$armed" = yes ] && return 0
-	[ -c /dev/watchdog ] || return 0
-	sh -c 'exec 3>/dev/watchdog && kill -9 $$' &
-	wait $!
+	if [ -z "$outcome" ]; then
+		if [ -e "$ARMED" ]; then
+			outcome=" already armed"
+		elif [ ! -c /dev/watchdog ]; then
+			outcome=" not armed: no device"
+		else
+			sh -c 'exec 3>/dev/watchdog && kill -9 $$' 2>/dev/null &
+			wait $!
+			if [ $? = 137 ]; then
+				outcome=" opened and closed"
+			else
+				outcome=" not armed: device busy"
+			fi
+		fi
+	fi
+	case $outcome in
+	" killed"* | " opened and closed")
+		mkdir -p "${ARMED%/*}" 2>/dev/null
+		uptime_seconds > "$ARMED" 2>/dev/null
+		;;
+	esac
+	echo "<14>wallview-watchdog: armed:$outcome by $1" > /dev/kmsg 2>/dev/null
 	return 0
 }
 
@@ -126,7 +159,7 @@ reboot_panel() {
 	kmsg "wallview-reboot: by=$by reason=$reason"
 	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
 	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
-	arm_watchdog
+	arm_watchdog wallview-boot
 	misc=$(find_partition misc | head -n 1)
 	if [ -n "$misc" ]; then
 		[ "$reset" = yes ] && bounded 5 confirm_boot "$misc"
@@ -148,6 +181,18 @@ hold_reboots() {
 	echo $(($(uptime_seconds) + ${1:-$HOLD_SECONDS})) > "$NO_REBOOT"
 }
 
+arm_at_shutdown() {
+	set +e
+	trap '' HUP INT TERM PIPE
+	if [ "$PPID" != 1 ]; then
+		echo "wallview-boot arm is run by init at shutdown only" >&2
+		exit 2
+	fi
+	exec </dev/null >/dev/null 2>&1
+	arm_watchdog shutdown
+	exit 0
+}
+
 if [ "${1:-}" = reboot ]; then
 	shift
 	reboot_panel "$@"
@@ -164,6 +209,9 @@ hold)
 release)
 	rm -f "$NO_REBOOT"
 	exit 0
+	;;
+arm)
+	arm_at_shutdown
 	;;
 esac
 
