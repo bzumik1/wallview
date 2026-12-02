@@ -623,6 +623,7 @@ start_flush() {
 			log_line warning "writing to /data is stuck"
 			STUCK_LOGGED=yes
 		fi
+		acknowledge "$request"
 		return 1
 	fi
 	STUCK_LOGGED=no
