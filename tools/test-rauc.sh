@@ -4,6 +4,7 @@ set -euo pipefail
 WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
 OVERLAY=$WALLVIEW/buildroot/board/wallview/rootfs-overlay
 BUILDROOT=${BUILDROOT:-$HOME/src/buildroot}
+BUSYBOX_FRAGMENT=${BUSYBOX_FRAGMENT:-$WALLVIEW/buildroot/board/wallview/busybox.fragment}
 CACHE=${RAUC_TEST_CACHE:-/var/tmp/wallview-rauc-host}
 JOBS=${BR2_JLEVEL:-4}
 RAUC_VERSION=1.15.2
@@ -14,7 +15,8 @@ DISK_SECTORS=15269888
 COMPATIBLE=wallview-nspanel-pro-86
 SERVICE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 TARGET_APPLETS="awk cat cut dd grep head kill mkdir mv od pidof readlink reboot rm sed sha256sum sleep stat sync tail tr wc"
-TARGET_OPTIONS="ASH SH_IS_ASH ASH_ECHO ASH_PRINTF ASH_TEST FEATURE_STAT_FORMAT FEATURE_READLINK_FOLLOW FEATURE_FANCY_HEAD"
+TARGET_OPTIONS="ASH SH_IS_ASH ASH_ECHO ASH_PRINTF ASH_TEST FEATURE_SH_MATH FEATURE_STAT_FORMAT FEATURE_READLINK_FOLLOW FEATURE_FANCY_HEAD FEATURE_FANCY_SLEEP FEATURE_DD_IBS_OBS"
+NOT_COMMANDS="echo printf test reset"
 RUNNING=2026.12.1
 LAYOUT="uboot 16384 8192
 trust 24576 8192
@@ -88,7 +90,7 @@ awk 'function name_of(line) { sub(/^# /, "", line); sub(/[= ].*/, "", line); ret
 	$0 ~ /^(# )?CONFIG_[A-Z0-9_]+[= ]/ { name = name_of($0); if (name in override) { print override[name]; used[name] = 1; next } }
 	{ print }
 	END { for (name in override) if (!(name in used)) print override[name] }' \
-	"$WALLVIEW/buildroot/board/wallview/busybox.fragment" "$BUILDROOT/package/busybox/busybox.config" > "$work/busybox.config"
+	"$BUSYBOX_FRAGMENT" "$BUILDROOT/package/busybox/busybox.config" > "$work/busybox.config"
 missing=""
 for applet in $TARGET_APPLETS; do
 	grep -qx "CONFIG_$(printf '%s' "$applet" | tr 'a-z' 'A-Z')=y" "$work/busybox.config" || missing="$missing $applet"
@@ -97,9 +99,41 @@ for option in $TARGET_OPTIONS; do
 	grep -qx "CONFIG_$option=y" "$work/busybox.config" || missing="$missing CONFIG_$option"
 done
 if [ -z "$missing" ]; then
-	ok "the target BusyBox (Buildroot's busybox.config with busybox.fragment) has every applet and option rauc-pre-install, wallview-ab and wallview-boot use"
+	ok "the target BusyBox (Buildroot's busybox.config with busybox.fragment) enables the listed applets and options"
 else
-	not_ok "the target BusyBox lacks what the scripts use:$missing"
+	not_ok "the target BusyBox lacks listed applets or options:$missing"
+fi
+cat > "$work/command-words.py" <<'EOF'
+import re
+import sys
+
+starts = r"(?:^|[|;&(`!]|\bthen\b|\bdo\b|\belse\b|\bif\b|\bwhile\b|\buntil\b)"
+pattern = re.compile(starts + r"[ \t]*(?:exec[ \t]+)?([a-z][a-z0-9_.-]*)")
+for path in sys.argv[1:]:
+    name = path.rsplit("/", 1)[-1]
+    for number, line in enumerate(open(path), 1):
+        for word in pattern.findall(line):
+            print(word, f"{name}:{number}")
+EOF
+"$BUSYBOX" --list > "$work/host-applets"
+python3 -I "$work/command-words.py" "$OVERLAY/usr/lib/wallview/rauc-pre-install" "$OVERLAY/usr/lib/wallview/wallview-ab" \
+	"$WALLVIEW/initramfs/wallview-boot" > "$work/command-words"
+disabled=""
+used=""
+while read -r word where; do
+	grep -qxF "$word" "$work/host-applets" || continue
+	case " $NOT_COMMANDS " in *" $word "*) continue ;; esac
+	case " $used " in *" $word "*) ;; *) used="$used $word" ;; esac
+	case $word in
+	sh) symbol=SH_IS_ASH ;;
+	*) symbol=$(printf '%s' "$word" | tr 'a-z-' 'A-Z_') ;;
+	esac
+	grep -qx "CONFIG_$symbol=y" "$work/busybox.config" || disabled="$disabled $word ($where)"
+done < "$work/command-words"
+if [ -z "$disabled" ]; then
+	ok "no BusyBox applet the target disables appears as a command in rauc-pre-install, wallview-ab or wallview-boot (they use:$used)"
+else
+	not_ok "applets the target BusyBox disables are used as commands:$disabled"
 fi
 mkdir "$work/target-bin" "$work/empty"
 cp "$BUSYBOX" "$work/target-bin/busybox"
@@ -113,7 +147,7 @@ for applet in $("$BUSYBOX" --list); do
 		ln -s busybox "$work/target-bin/$applet"
 	fi
 done
-ok "the handlers run with only the applets the target BusyBox enables ($(find "$work/target-bin" -type l | wc -l) of $("$BUSYBOX" --list | wc -l))"
+ok "the scripts run with no host tool outside BusyBox: /usr/bin holds only the target's applets ($(find "$work/target-bin" -type l | wc -l) of $("$BUSYBOX" --list | wc -l)), /usr/sbin and /usr/local/bin are empty"
 
 section "build"
 export BR2_DL_DIR=${BR2_DL_DIR:-$CACHE/dl}
@@ -388,7 +422,7 @@ in_namespace wallview-boot release > /dev/null 2>&1
 check "wallview-boot release removes the hold" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/no-reboot"
 check "no refusal recorded" [ -z "$(refusal)" ]
 check "an unreadable eMMC health does not block, the handler says so" grep -q "Debug: pre_eol_info of ${disk#/dev/} cannot be read, it does not block the install" "$work/install.out"
-check "RAUC and the handlers ran with only PATH=$SERVICE_PATH, as under D-Bus activation, and only the target's applets" true
+check "RAUC and the handlers ran with only PATH=$SERVICE_PATH, as under D-Bus activation, and no host tool outside BusyBox" true
 hold_status=0
 in_namespace wallview-boot hold 0900 > /dev/null 2> "$work/hold.err" || hold_status=$?
 check "wallview-boot hold 0900: usage, exit 2" bash -c '[ "$1" = 2 ] && grep -q "usage: wallview-boot hold <seconds>" "$2"' sh "$hold_status" "$work/hold.err"
