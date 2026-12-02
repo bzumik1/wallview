@@ -276,6 +276,19 @@ tick_at 14
 expect_target 'error while /data is away'
 teardown
 
+setup storage-not-ready
+printf '#!/bin/sh\ntouch /run/wallview/storage-ready\n' > "$ROOT/etc/init.d/S05wallview-data"
+tick_at 10
+line "user.err test: before storage is ready"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 12
+[ -e "$ROOT/data/wallview/log/messages" ] && fail "wrote before S05 reported storage ready"
+touch "$ROOT/run/wallview/storage-ready"
+echo 2 > "$ROOT/run/wallview/log/flush-now"
+tick_at 14
+expect_target 'before storage is ready'
+teardown
+
 setup log-off
 touch "$ROOT/data/wallview/log-off"
 tick_at 10
