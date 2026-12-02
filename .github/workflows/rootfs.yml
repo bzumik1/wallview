@@ -8,6 +8,7 @@ on:
       - "buildroot/**"
       - "!buildroot/configs/wallview_initramfs_defconfig"
       - "!buildroot/board/wallview/initramfs/**"
+      - "!buildroot/board/wallview/chromium/**"
       - "agent/**"
       - "initramfs/wallview-boot"
       - ".github/workflows/rootfs.yml"
