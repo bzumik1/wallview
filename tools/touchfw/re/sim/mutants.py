@@ -192,6 +192,8 @@ def run(args, out_path):
 
 
 DEAD_WORDS = ("unreachable", "unreferenced", "never enabled", "no caller", "never used")
+GATED = [(0x0978, 0x09E8, "gesture path: gesture_state 0x20000a71 is never set in this firmware "
+                          "(touch-firmware-config.md section 2, alg section 15)")]
 
 
 def dead_ranges():
@@ -278,6 +280,9 @@ def triage_one(row, covered, vendor):
     dead = next((name for lo, hi, name in dead_ranges() if lo <= address < hi), None)
     if dead:
         return {**row, "triage": "equivalent: dead code", "where": dead}
+    gated = next((why for lo, hi, why in GATED if lo <= address < hi), None)
+    if gated and address not in covered:
+        return {**row, "triage": "equivalent: unreachable in this firmware", "where": gated}
     if address not in covered:
         return {**row, "triage": "not reached by the scenarios"}
     mutant = bytearray(vendor)

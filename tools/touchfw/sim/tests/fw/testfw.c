@@ -13,12 +13,16 @@
 #define WINDOW ((volatile uint8_t *)0x20000500)
 #define I2C_INDEX R32(0x20000600)
 #define I2C_COUNT R32(0x20000604)
+#define I2C_FIRST R32(0x20000608)
+#define I2C_VMODE R32(0x2000060C)
+#define TWDT R16(0x40000204)
 
 #define RESF ((volatile uint32_t *)0x20000340)
 #define DELAYS ((volatile uint32_t *)0x20000700)
 #define ISER R32(0xE000E100)
 #define ICER R32(0xE000E180)
 #define ISPR R32(0xE000E200)
+#define ICPR R32(0xE000E280)
 #define IPR0 R32(0xE000E400)
 #define IPR1 R32(0xE000E404)
 #define AIRCR R32(0xE000ED0C)
@@ -78,6 +82,13 @@ __attribute__((naked)) static void irq_return(void)
 __attribute__((naked)) static void irq_frame(void)
 {
     __asm__ volatile(
+        "ldr r0, =0x20000400\n"
+        "ldr r0, [r0]\n"
+        "cmp r0, #21\n"
+        "bne 1f\n"
+        "ldr r0, =0xFFFFFFF9\n"
+        "bx r0\n"
+        "1:\n"
         "mov r0, sp\n"
         "ldr r1, =0x20000340\n"
         "str r0, [r1]\n"
@@ -101,12 +112,20 @@ static void delay(uint32_t n)
     }
 }
 
+static uint8_t window_byte(void)
+{
+    return I2C_VMODE ? 0xA5 : WINDOW[I2C_INDEX & 15];
+}
+
 static void i2c_event(uint32_t st, uint32_t d)
 {
     if (st == 9) {
         I2C_COUNT = 0;
+        if (!(d & 1)) {
+            I2C_VMODE = 0;
+        }
         if (d & 1) {
-            I2C_DATA = WINDOW[I2C_INDEX & 15];
+            I2C_DATA = window_byte();
             I2C_INDEX = I2C_INDEX + 1;
             I2C_STAT = 0x14;
         } else {
@@ -115,6 +134,10 @@ static void i2c_event(uint32_t st, uint32_t d)
     } else if (st == 1) {
         if (I2C_COUNT == 0) {
             I2C_INDEX = d;
+            I2C_FIRST = d;
+        } else if (I2C_COUNT == 1 && I2C_FIRST == 0xD2 && d == 0x08 && PROBE == 0xA5A5) {
+            I2C_VMODE = 1;
+            I2C_INDEX = I2C_INDEX + 1;
         } else {
             WINDOW[I2C_INDEX & 15] = (uint8_t)d;
             if ((I2C_INDEX & 15) == 0 && d == 0x55) {
@@ -125,7 +148,7 @@ static void i2c_event(uint32_t st, uint32_t d)
         I2C_COUNT = I2C_COUNT + 1;
         I2C_STAT = 0x10;
     } else if (st == 5) {
-        I2C_DATA = WINDOW[I2C_INDEX & 15];
+        I2C_DATA = window_byte();
         I2C_INDEX = I2C_INDEX + 1;
         I2C_STAT = 0x14;
     } else {
@@ -143,6 +166,30 @@ static void hardfault(void)
 
 static void irq1_timer(void)
 {
+    if (MODE == 20) {
+        log_event(0x41);
+        return;
+    }
+    if (MODE == 23) {
+        RES[1] = RES[1] + 1;
+        TCTRL = TCTRL;
+        uint16_t s = TSTAT;
+        TSTAT = s;
+        return;
+    }
+    if (MODE == 24) {
+        uint16_t s = TSTAT;
+        TSTAT = s;
+        TWDT = 0;
+        RES[1] = RES[1] + 1;
+        return;
+    }
+    if (MODE == 25) {
+        uint16_t s = TSTAT;
+        TSTAT = s;
+        RES[1] = RES[1] + 1;
+        return;
+    }
     if (MODE == 11) {
         uint32_t n = RES[1] + 1;
         RES[1] = n;
@@ -182,6 +229,28 @@ static void irq2_wake(void)
 
 static void irq3_afe(void)
 {
+    if (MODE == 20) {
+        uint32_t ipsr;
+        log_event(0x43);
+        ISPR = 1u << 4;
+        __asm__ volatile("nop\n nop" ::: "memory");
+        __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
+        RESF[12] = ipsr;
+        ISPR = 1u << 1;
+        __asm__ volatile("cpsid i" ::: "memory");
+        return;
+    }
+    if (MODE == 21) {
+        ISPR = 1u << 6;
+        __asm__ volatile("nop\n nop" ::: "memory");
+        RESF[14] = 0x77;
+        return;
+    }
+    if (MODE == 19) {
+        RESF[9] = RESF[9] + 1;
+        AFESTAT = AFESTAT | 0x80;
+        return;
+    }
     if (MODE == 18) {
         log_event(0x33);
         return;
@@ -227,6 +296,10 @@ static void irq4_i2c(void)
     if (MODE == 14) {
         log_event(0x44);
         log_event(0x54);
+        return;
+    }
+    if (MODE == 20) {
+        log_event(0x44);
         return;
     }
     if (MODE == 16) {
@@ -303,6 +376,10 @@ static void mode_reset(void)
 {
     BOOTS = BOOTS + 1;
     if (BOOTS == 1) {
+        RESF[13] = 1;
+        AIRCR = 0x00000004;
+        __asm__ volatile("dsb\n b 1f\n 1:" ::: "memory");
+        RESF[13] = 2;
         AIRCR = 0x05FA0004;
         for (;;) {
         }
@@ -372,7 +449,7 @@ static void mode_i2c(void)
     for (uint32_t k = 0; k < 16; k++) {
         WINDOW[k] = (uint8_t)(0xA0 + k);
     }
-    if (PROBE == 0xCACA) {
+    if (PROBE == 0xCACA || PROBE == 0xA5A5) {
         WINDOW[4] = 0xCA;
         WINDOW[5] = 0xCA;
     }
@@ -485,7 +562,11 @@ static void mode_frame(void)
 static void mode_priority(void)
 {
     IPR0 = (0x40u << 8) | (0x40u << 24);
+#ifdef SWAP_PRIO
+    IPR1 = 0;
+#else
     IPR1 = 0x40u;
+#endif
     ISER = (1u << 1) | (1u << 3) | (1u << 4);
     RESF[1] = 1;
     __asm__ volatile("cpsid i" ::: "memory");
@@ -572,6 +653,23 @@ static void mode_cycle_classes(void)
         "strb r5, [r4]\n"
         "str r2, [r1]\n"
         "strb r6, [r4]\n"
+        "ldr r0, =0x20000700\n"
+        "strb r5, [r4]\n"
+        "ldmia r0!, {r1, r2}\n"
+        "strb r6, [r4]\n"
+        "subs r0, #8\n"
+        "strb r5, [r4]\n"
+        "stmia r0!, {r1, r2}\n"
+        "strb r6, [r4]\n"
+        "ldr r1, =0xE000E200\n"
+        "movs r2, #32\n"
+        "cpsid i\n"
+        "str r2, [r1]\n"
+        "strb r5, [r4]\n"
+        "wfi\n"
+        "strb r6, [r4]\n"
+        "cpsie i\n"
+        "nop\n"
         "b 7f\n"
         "3:\n"
         "b 3b\n"
@@ -643,14 +741,112 @@ __attribute__((noinline)) static void mode_log_race(void)
     RES[0] = DONE;
 }
 
+static void mode_line_on_write(void)
+{
+    IPR0 = 0x40u << 24;
+    ISER = 1u << 3;
+    DRIVE = DRIVE | 6;
+    AFELEN = 339;
+    R8(0x40001010) = 1;
+    R8(0x40001011) = 1;
+    AFESTAT = 8;
+    AFECTRL = 0x001;
+    AFECTRL = 0x003;
+    while (!(AFESTAT & 0x80)) {
+    }
+    RESF[10] = RESF[9];
+    AFECTRL = 0x100;
+    __asm__ volatile("nop" ::: "memory");
+    RESF[11] = RESF[9];
+    RES[0] = DONE;
+}
+
+static void mode_nested(void)
+{
+    IPR0 = (0x80u << 8) | (0x80u << 24);
+    IPR1 = 0x40u;
+    ISER = (1u << 1) | (1u << 3) | (1u << 4);
+    __asm__ volatile("cpsid i" ::: "memory");
+    ISPR = 1u << 3;
+    ICPR = 1u << 3;
+    __asm__ volatile("cpsie i\n nop\n nop" ::: "memory");
+    log_event(0x6C);
+    ISPR = 1u << 3;
+    __asm__ volatile("nop\n nop" ::: "memory");
+    log_event(0x70);
+    __asm__ volatile("cpsie i\n nop\n nop" ::: "memory");
+    log_event(0x71);
+    RES[0] = DONE;
+}
+
+static void mode_bad_return(void)
+{
+    IPR0 = 0x80u << 24;
+    IPR1 = 0x40u << 16;
+    ISER = (1u << 3) | (1u << 6);
+    ISPR = 1u << 3;
+    __asm__ volatile("nop\n nop" ::: "memory");
+    RES[0] = DONE;
+}
+
+static void mode_level_active(void)
+{
+    ISER = 1u << 1;
+    TRELOAD = 0x8000 | (20 << 5);
+    while (RES[1] < 1) {
+        wait_irq();
+    }
+    RES[0] = DONE;
+    for (;;) {
+        wait_irq();
+    }
+}
+
+static void mode_feed(void)
+{
+    TCTRL = TCTRL | 0x20;
+    ISER = 1u << 1;
+    TRELOAD = 0x8000 | (1 << 5);
+    while (RES[1] < 20) {
+        wait_irq();
+    }
+    RES[0] = DONE;
+    for (;;) {
+        wait_irq();
+    }
+}
+
+static void mode_reload_spin(void)
+{
+    ISER = 1u << 1;
+    for (uint32_t k = 0; k < 40; k++) {
+        TRELOAD = 0x8000 | (1 << 5);
+        delay(3000);
+    }
+    RES[0] = DONE;
+}
+
+static void mode_start_without_enable(void)
+{
+    DRIVE = DRIVE | 6;
+    AFELEN = 339;
+    AFESTAT = 8;
+    AFECTRL = 0x102;
+    delay(20000);
+    RESF[15] = AFESTAT;
+    RES[0] = DONE;
+}
+
 static void (*const modes[])(void) = {
     0, mode_exceptions, mode_timer, mode_reset, mode_watchdog, mode_unaligned, mode_thumb2, mode_afe, mode_i2c,
     mode_cycles, mode_deep_sleep, mode_level_irq, mode_code_store, mode_frame, mode_priority, mode_cycle_classes,
-    mode_i2c_polled, mode_frames, mode_log_race,
+    mode_i2c_polled, mode_frames, mode_log_race, mode_line_on_write, mode_nested, mode_bad_return, 0,
+    mode_level_active, mode_feed, mode_reload_spin, mode_start_without_enable,
 };
 
 static void reset_handler(void)
 {
+    GPIO_WAKE = 0;
     GPIO = INT_BIT;
 #ifdef FIXED_MODE
     MODE = FIXED_MODE;

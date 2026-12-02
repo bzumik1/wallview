@@ -219,19 +219,20 @@ def wilson_lower(k, n, z=1.96):
     return (centre - spread) / denom
 
 
-def gate(counts, equivalents=0):
-    gated = {k: v for k, v in counts.items() if k != "timing"}
-    n = sum(gated.values())
-    host = gated.get("host", 0)
-    deep = gated.get("deep", 0)
+def gate(counts, equivalents=0, timing_operators=0):
+    n = sum(counts.values()) - timing_operators
+    host = counts.get("host", 0)
+    deep = counts.get("deep", 0)
+    timing = counts.get("timing", 0)
     return {
         "population": sum(counts.values()),
         "gated": n,
         "host_kill": round(host / n, 4) if n else None,
         "host_kill_wilson_lower": round(wilson_lower(host, n), 4),
         "host_plus_deep": round((host + deep) / n, 4) if n else None,
+        "host_kill_without_timing_only": round(host / (n - timing), 4) if n - timing else None,
         "equivalents": equivalents,
-        "timing_only": counts.get("timing", 0),
+        "timing_only": timing,
         "pass": bool(n) and host / n >= 0.90 and wilson_lower(host, n) >= 0.85 and (host + deep) / n >= 0.97
         and equivalents <= 0.05 * n,
     }

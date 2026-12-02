@@ -214,7 +214,7 @@ class Priorities(unittest.TestCase):
 
 
 class CycleClasses(unittest.TestCase):
-    EXPECTED = [12, 10, 12, 9, 5, 14, 13, 5, 4, 6, 39, 48]
+    EXPECTED = [12, 10, 12, 9, 5, 14, 13, 5, 4, 6, 39, 48, 5, 5, 4]
 
     def test_cycles_per_instruction_class_and_exception_entry(self):
         for take_point in ("block", "instr"):
@@ -226,7 +226,58 @@ class CycleClasses(unittest.TestCase):
             self.assertEqual([round((b[0] - a[0]) / s.chip.cycle_ps) for a, b in low], self.EXPECTED, take_point)
 
 
+class NestingAndControl(unittest.TestCase):
+    def test_ipsr_after_nested_return_icpr_and_no_tail_chain_under_primask(self):
+        for take_point in ("block", "instr"):
+            s = system(20, take_point=take_point)
+            s.run_ms(40)
+            self.assertEqual(words(s, RES, 1)[0], DONE, take_point)
+            n = words(s, LOGN, 1)[0]
+            self.assertEqual(list(s.chip.read_ram(LOG, n)), [0x6C, 0x43, 0x44, 0x70, 0x41, 0x71], take_point)
+            self.assertEqual(words(s, RESF + 48, 1)[0], 16 + 3, take_point)
+
+    def test_nested_return_to_thread_value_faults(self):
+        s = system(21)
+        s.run_ms(40)
+        self.assertEqual(words(s, RES + 12, 1)[0], 0xFA17)
+        self.assertEqual(words(s, RESF + 56, 1)[0], 0)
+        self.assertTrue(any("does not match the active exception stack" in f["detail"] for f in s.chip.findings))
+
+    def test_sysresetreq_needs_the_key(self):
+        s = system(3)
+        s.run_ms(80)
+        self.assertEqual(words(s, RESF + 52, 1)[0], 2)
+        self.assertEqual([c for _, c in s.chip.resets], ["SYSRESETREQ"])
+
+
+class TimerFeedAndReload(unittest.TestCase):
+    def test_fed_watchdog_does_not_reset(self):
+        s = system(24)
+        s.run_ms(60)
+        self.assertEqual(s.chip.resets, [])
+        self.assertEqual(words(s, RES, 1)[0], DONE)
+
+    def test_reload_restart_option(self):
+        counts = {}
+        for restarts in (True, False):
+            s = system(25, reload_restarts=restarts)
+            s.run_ms(80)
+            self.assertEqual(words(s, RES, 1)[0], DONE)
+            counts[restarts] = words(s, RES + 4, 1)[0]
+        self.assertLess(counts[True], counts[False])
+
+    def test_int_is_pulled_up_until_the_first_write(self):
+        s = system(2)
+        s.run_ms(60)
+        self.assertGreater(s.int_edges[0][0], 29 * MS)
+
+
 class InterruptLines(unittest.TestCase):
+    def test_active_handler_does_not_repend_its_own_line(self):
+        s = system(23)
+        s.run_ms(60)
+        self.assertEqual(words(s, RES + 4, 1)[0], 1)
+
     def entries(self, irq_lines):
         s = system(11, irq_lines=irq_lines)
         s.run_ms(60)
@@ -239,8 +290,24 @@ class InterruptLines(unittest.TestCase):
     def test_pulse_line_enters_once(self):
         self.assertEqual(self.entries("pulse"), 1)
 
+    def test_line_enabled_by_a_peripheral_write_pends_at_once(self):
+        for take_point in ("block", "instr"):
+            s = system(19, take_point=take_point)
+            s.run_ms(40)
+            self.assertEqual(words(s, RES, 1)[0], DONE, take_point)
+            self.assertEqual(words(s, RESF + 40, 2), [0, 1], take_point)
+
 
 class Afe(unittest.TestCase):
+    def test_start_without_enable_converts_only_under_h_c(self):
+        results = {}
+        for trigger in ("H-a", "H-c"):
+            s = system(26, trigger=trigger)
+            s.run_ms(40)
+            self.assertEqual(words(s, RES, 1)[0], DONE, trigger)
+            results[trigger] = s.afe.conversions
+        self.assertEqual(results, {"H-a": 0, "H-c": 1})
+
     def test_trigger_hypotheses_agree_for_enable_then_start(self):
         results = {}
         for trigger in ("H-a", "H-b", "H-c"):
@@ -268,6 +335,7 @@ class I2c(unittest.TestCase):
         results = prog.results
         self.assertTrue(all(r["ok"] for r in results))
         self.assertEqual(results[1]["reads"][0], [0xAA, 0xBB])
+        self.assertEqual(results[1]["t0"] - results[0]["t1"], s.host.latency_ps // 5)
         self.assertIn(0, [lv for t, lv in s.int_edges])
 
     def test_transaction_in_boot_window_is_refused_and_reported(self):
@@ -297,6 +365,11 @@ class I2c(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(requested)
 
+    def test_probe_fails_on_the_invalid_version(self):
+        s, failed, requested = self.probe(0xA5A5)
+        self.assertEqual(failed, ["version 0xa5a5a5a5"])
+        self.assertFalse(requested)
+
     def test_probe_fails_on_a_wrong_check_code(self):
         s, failed, requested = self.probe(0)
         self.assertEqual(failed, ["check code 0xa5a4a3a2"])
@@ -325,6 +398,15 @@ class I2c(unittest.TestCase):
     def test_deadline_reports_only_the_answer_later_than_one_byte_time(self):
         s, results = self.polled("deadline")
         self.assertEqual(s.i2c.overruns, 1)
+
+    def test_stop_event_follows_the_last_byte_by_a_ninth_of_a_byte_time(self):
+        durations = {}
+        for stop in (False, True):
+            s = system(8, stop_event=stop)
+            prog = s.host.start("bus", program([("until", 40 * MS), write_bytes(0x02, 0xAA)]))
+            s.run_ms(45)
+            durations[stop] = prog.results[0]["t1"] - prog.results[0]["t0"]
+        self.assertLess(abs(durations[True] - durations[False] - 10 * US), 5 * US)
 
     def test_reset_line_releases_int_at_assertion(self):
         s = system(8)
@@ -369,7 +451,7 @@ def digest_run():
     return s.host_digest(True)
 
 
-GOLDEN = "ff49d08ac9eae9b4"
+GOLDEN = "53db801be9643179"
 
 
 def golden_observables():
@@ -452,7 +534,7 @@ class SourceRules(unittest.TestCase):
             for line in (SIM / name).read_text().splitlines():
                 stripped = line.strip()
                 self.assertFalse(stripped.startswith("#") and not stripped.startswith(
-                    ("#include", "#define", "#ifdef", "#ifndef", "#endif")), f"{name}: {line}")
+                    ("#include", "#define", "#ifdef", "#ifndef", "#else", "#endif")), f"{name}: {line}")
                 self.assertFalse(stripped.startswith(("//", "/*")), f"{name}: {line}")
 
 

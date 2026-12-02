@@ -86,10 +86,8 @@ def gen_position(gen):
     return tuple(pos)
 
 
-CHIP_FIELDS = ("t", "event_t", "seq", "enabled", "pending", "svc_prio", "scr", "sleeping", "deep", "prev_cond",
-               "halted_until", "app_running", "reset_held")
-REGS = ("XPSR", "IPSR", "PRIMASK", "CONTROL", "MSP", "PSP", "SP", "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8",
-        "R9", "R10", "R11", "R12", "LR", "PC")
+REGS = ("IPSR", "PRIMASK", "CONTROL", "MSP", "PSP", "SP", "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8",
+        "R9", "R10", "R11", "R12", "LR", "PC", "XPSR")
 PERIPHERAL_FIELDS = {
     "SystemBlock": ("mem",),
     "Timer": ("mem", "status", "wdt", "handle", "next_t", "paused", "expiries", "reload_count"),
@@ -140,39 +138,87 @@ def check_quiescent(src, dst):
         for prog in s.host.programs:
             if not prog.done and prog.wait is not None and prog.wait[0] == "xfer":
                 raise NotQuiescent("host transfer in flight")
+        for t, seq, owner, fn, args in s.chip.events:
+            if owner == "host" and seq not in s.chip.cancelled and any(isinstance(a, dict) for a in args):
+                raise NotQuiescent("host program holds an unconsumed transfer result")
     for p, q in zip(src.host.programs, dst.host.programs):
         if p.done != q.done or (not p.done and gen_position(p.gen) != gen_position(q.gen)):
             raise NotQuiescent("host programs at different positions")
 
 
-def transfer_state(src, dst):
+COMPONENTS = ("chip", "events", "nvic", "exceptions", "registers", "ram", "mmio", "peripherals", "host")
+CHIP_ONLY = ("t", "event_t", "seq", "scr", "sleeping", "deep", "prev_cond", "halted_until", "app_running",
+             "reset_held")
+
+
+def transfer_state(src, dst, skip=frozenset()):
     check_quiescent(src, dst)
     m = object_map(src, dst)
     a, b = src.chip, dst.chip
-    events = [(t, seq, owner, translate(fn, m), translate(args, m)) for t, seq, owner, fn, args in a.events
-              if seq not in a.cancelled]
-    for name in CHIP_FIELDS:
-        setattr(b, name, getattr(a, name))
-    b.cancelled = set()
-    b.irq_prio = list(a.irq_prio)
-    b.active = list(a.active)
-    b.io_store = dict(a.io_store)
-    b.events = events
+    if "events" not in skip:
+        b.events = [(t, seq, owner, translate(fn, m), translate(args, m)) for t, seq, owner, fn, args in a.events
+                    if seq not in a.cancelled]
+        b.cancelled = set()
+    if "chip" not in skip:
+        for name in CHIP_ONLY:
+            setattr(b, name, getattr(a, name))
+    if "nvic" not in skip:
+        b.enabled, b.pending, b.svc_prio = a.enabled, a.pending, a.svc_prio
+        b.irq_prio = list(a.irq_prio)
+    if "exceptions" not in skip:
+        b.active = list(a.active)
     b.stop_req = None
     b.boundary_pending = False
     b.boundary_hit = False
     b.stopped = False
-    for name in REGS:
-        reg = getattr(arm_const, f"UC_ARM_REG_{name}")
-        b.mu.reg_write(reg, a.mu.reg_read(reg))
-    b.mu.mem_write(RAM_BASE, bytes(a.mu.mem_read(RAM_BASE, 0x1000)))
-    b.mu.mem_write(0x40000000, bytes(a.mu.mem_read(0x40000000, 0x3000)))
-    for p, q in zip(a.peripherals, b.peripherals):
-        for name in PERIPHERAL_FIELDS[type(p).__name__]:
-            setattr(q, name, translate(_copy(getattr(p, name)), m))
-    for p, q in zip(src.host.programs, dst.host.programs):
-        for name in PROGRAM_FIELDS:
-            setattr(q, name, _copy(getattr(p, name)))
+    if "registers" not in skip:
+        for name in REGS:
+            reg = getattr(arm_const, f"UC_ARM_REG_{name}")
+            b.mu.reg_write(reg, a.mu.reg_read(reg))
+    if "ram" not in skip:
+        b.mu.mem_write(RAM_BASE, bytes(a.mu.mem_read(RAM_BASE, 0x1000)))
+    if "mmio" not in skip:
+        b.mu.mem_write(0x40000000, bytes(a.mu.mem_read(0x40000000, 0x3000)))
+        b.io_store = dict(a.io_store)
+    if "peripherals" not in skip:
+        for p, q in zip(a.peripherals, b.peripherals):
+            for name in PERIPHERAL_FIELDS[type(p).__name__]:
+                setattr(q, name, translate(_copy(getattr(p, name)), m))
+    if "host" not in skip:
+        for p, q in zip(src.host.programs, dst.host.programs):
+            for name in PROGRAM_FIELDS:
+                setattr(q, name, _copy(getattr(p, name)))
+
+
+def state_digest(system):
+    chip = system.chip
+    parts = {
+        "chip": [getattr(chip, n) for n in CHIP_ONLY],
+        "events": [(t, seq, owner, getattr(fn, "__name__", str(fn)), _describe_args(args))
+                   for t, seq, owner, fn, args in sorted(chip.events) if seq not in chip.cancelled],
+        "nvic": [chip.enabled, chip.pending, chip.svc_prio, list(chip.irq_prio)],
+        "exceptions": list(chip.active),
+        "registers": [chip.mu.reg_read(getattr(arm_const, f"UC_ARM_REG_{n}")) for n in REGS],
+        "ram": hashlib.sha256(bytes(chip.mu.mem_read(RAM_BASE, 0x1000))).hexdigest(),
+        "mmio": [hashlib.sha256(bytes(chip.mu.mem_read(0x40000000, 0x3000))).hexdigest(), sorted(chip.io_store.items())],
+        "peripherals": [[_describe_args(getattr(p, n)) for n in PERIPHERAL_FIELDS[type(p).__name__]]
+                        for p in chip.peripherals],
+        "host": [[_describe_args(getattr(p, n)) for n in PROGRAM_FIELDS] + [gen_position(p.gen) if not p.done else None]
+                 for p in system.host.programs],
+    }
+    return {k: hashlib.sha256(json.dumps(v, default=str).encode()).hexdigest()[:16] for k, v in parts.items()}
+
+
+def _describe_args(v):
+    if isinstance(v, SIMPLE):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [_describe_args(x) for x in v]
+    if isinstance(v, set):
+        return sorted(_describe_args(x) for x in v)
+    if isinstance(v, dict):
+        return {str(k): _describe_args(x) for k, x in sorted(v.items(), key=lambda kv: str(kv[0]))}
+    return type(v).__name__
 
 
 def _copy(v):

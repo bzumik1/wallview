@@ -186,7 +186,7 @@ def i2c_tour(runner, prog):
 
 def sleep_reads(runner, prog):
     yield ("reset", 10 * MS)
-    yield ("sleep", 600 * MS)
+    yield ("sleep", 1780 * MS)
     yield ("xfer", [("w", [0xD1, 0x05])])
     yield ("sleep", 300 * MS)
     for _ in range(20):
@@ -194,15 +194,15 @@ def sleep_reads(runner, prog):
         runner.log("C", tr["t0"] // 1000, bytes(tr["reads"][0]).hex() if tr["ok"] else "error")
         yield ("sleep", 100 * MS)
     yield ("xfer", [("w", [0xD1, 0x06])])
-    for _ in range(5):
-        yield ("sleep", 100 * MS)
+    for _ in range(31):
         tr = yield ("xfer", [("w", [0xD0, 0x40]), ("r", 6)])
         runner.log("C", tr["t0"] // 1000, bytes(tr["reads"][0]).hex() if tr["ok"] else "error")
+        yield ("sleep", 100 * MS)
 
 
 @scenario("sleepreads")
 def sleepreads(seed=1):
-    return AffinePanel(seed=seed), [("tool", sleep_reads, {})], 3600
+    return AffinePanel(seed=seed), [("tool", sleep_reads, {})], 7400
 
 
 @scenario("i2c")

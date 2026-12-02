@@ -246,6 +246,10 @@ def cmd_verify_all(args):
          work / "matrix.json"),
         ("V4 calibration mutants", [f"{sim}/cstsim.py", "mutate", "--population", "calibration", "--json",
                                     str(work / "calibration.json")], work / "calibration.json"),
+        ("study h3 (S, S6, S7, two fault images)", ["tools/touchfw/re/sim/study_hold.py", "--dev", "h3"]),
+        ("study gaps (S, S7, two repetitions)", ["tools/touchfw/re/sim/study_hold.py", "--dev", "gaps", "--images",
+                                                 "S,S7", "--reps", "2"]),
+        ("study w5b (S, S7, one repetition)", ["tools/touchfw/re/sim/study_hold.py", "--dev", "w5b", "--reps", "1"]),
     ]
     if args.tier == "full":
         steps += [

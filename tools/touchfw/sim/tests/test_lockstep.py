@@ -136,3 +136,51 @@ class Sweep(unittest.TestCase):
         self.assertTrue(lost)
         self.assertTrue(whole)
         self.assertTrue(all(lo <= p["pc"] < lo + 32 for p in lost))
+
+
+SCRAMBLE = {
+    "chip": lambda s: setattr(s.chip, "t", s.chip.t + 3 * 10 ** 6),
+    "events": lambda s: setattr(s.chip, "events", []),
+    "nvic": lambda s: setattr(s.chip, "enabled", 0),
+    "exceptions": lambda s: setattr(s.chip, "active", [(16 + 5, 0)]),
+    "registers": lambda s: [s.chip.mu.reg_write(getattr(__import__("unicorn").arm_const, f"UC_ARM_REG_R{k}"),
+                                                0x5A5A0000 + k) for k in range(8)],
+    "ram": lambda s: s.chip.write_ram(0x20000300, bytes([0x5A]) * 0x80),
+    "mmio": lambda s: s.chip.io_store.update({0x40000F00: 0x12}),
+    "peripherals": lambda s: (setattr(s.timer, "status", 1), setattr(s.timer, "reload_count", 99)),
+    "host": lambda s: [setattr(p, "token", p.token + 5) for p in s.host.programs],
+}
+
+
+class Resync(unittest.TestCase):
+    def case(self, component, skip):
+        arms = []
+        for _ in range(2):
+            s = system()
+            s.host.start("reader", reader)
+            arms.append(s)
+        a, b = arms
+        a.chip.stop_at_boundaries = True
+        hits = 0
+        while hits < 4:
+            a.chip.run(80 * MS)
+            self.assertTrue(a.chip.boundary_hit)
+            a.chip.boundary_hit = False
+            hits += 1
+        b.chip.run(a.chip.t)
+        SCRAMBLE[component](b)
+        lockstep.transfer_state(a, b, skip)
+        same_state = lockstep.state_digest(a) == lockstep.state_digest(b)
+        t_sync = a.chip.t
+        a.chip.stop_at_boundaries = False
+        a.run_ms(70)
+        b.run_ms(70)
+        same_run = (lockstep.host_events(a, t_sync) == lockstep.host_events(b, t_sync)
+                    and a.chip.read_ram(0x20000000, 0x1000) == b.chip.read_ram(0x20000000, 0x1000))
+        return same_state, same_run
+
+    def test_every_component_is_transferred_and_each_omission_is_seen(self):
+        for component in lockstep.COMPONENTS:
+            self.assertEqual(self.case(component, frozenset()), (True, True), component)
+            same_state, same_run = self.case(component, frozenset([component]))
+            self.assertFalse(same_state and same_run, f"omitting {component} is not detected")

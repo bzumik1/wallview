@@ -12,7 +12,7 @@ ROWS = [
     ("0x40001080 trigger", "standard", [({"trigger": "H-a"}, "base"), ({"trigger": "H-b"}, "identical"),
                                         ({"trigger": "H-c"}, "identical"), ({"trigger": "H-d"}, "hang")]),
     ("start while busy (H-b)", "standard", [({"trigger": "H-b", "busy": "restart"}, "base"),
-                                            ({"trigger": "H-b", "busy": "ignore"}, "differ"),
+                                            ({"trigger": "H-b", "busy": "ignore"}, "slow-frames"),
                                             ({"trigger": "H-b", "busy": "ignore", "irq_lines": "pulse"}, "hang"),
                                             ({"trigger": "H-b", "busy": "queue"}, "differ")]),
     ("watchdog count K", "watchdog", [({"watchdog_k": 1}, "base"), ({"watchdog_k": 0}, "early-reset"),
@@ -60,6 +60,8 @@ def metrics(system):
     rises = [(r, f) for (r, lr), (f, lf) in zip(edges, edges[1:]) if lr == 1 and lf == 0]
     rest = [f - r for r, f in rises if 750 * MS < r < 1500 * MS]
     first_low = next(((round(f / MS, 3), round((r - f) / MS, 3)) for f, r in lows if f > 100 * MS), None)
+    starts = [t for t in system.frame_starts if 300 * MS <= t <= 650 * MS]
+    idle = [(b - a) / MS for a, b in zip(starts, starts[1:])]
     return {
         "content": system.host_digest(False),
         "times": system.host_digest(True),
@@ -68,6 +70,7 @@ def metrics(system):
         "resets": [(round(t / MS, 2), c) for t, c in system.chip.resets],
         "first_low_ms": first_low,
         "rise_to_fall_ms": round(statistics.median(rest) / MS, 4) if rest else None,
+        "idle_period_ms": round(statistics.median(idle), 3) if idle else None,
         "frames": system.timer.reload_count,
         "findings": sorted({f["kind"] for f in system.chip.findings}),
         "overruns": system.i2c.overruns,
@@ -104,6 +107,7 @@ def dump_metrics(system, tool):
         "resets": [(round(t / MS, 2), c) for t, c in system.chip.resets if c != "reset line"],
         "first_low_ms": None,
         "rise_to_fall_ms": None,
+        "idle_period_ms": None,
         "frames": system.timer.reload_count,
         "findings": sorted({f["kind"] for f in system.chip.findings}),
         "overruns": system.i2c.overruns,
@@ -142,6 +146,8 @@ def expected(kind, base, m, verdict_text):
     if kind == "shifted":
         return verdict_text.startswith("host bytes differ") and all(
             r["shift1"] == r["dumps"] + r["snapshots"] and r["fall_ms"] < 1 for r in m["runs"])
+    if kind == "slow-frames":
+        return bool(m["idle_period_ms"]) and m["idle_period_ms"] > 1.2 * base["idle_period_ms"]
     if kind == "watchdog-reset":
         return bool(watchdog)
     if kind == "no-watchdog":
@@ -197,7 +203,7 @@ def main(args, factory):
             continue
         print(f"{name:<34} {json.dumps(opts):<44} {v:<30} reports {m['reports']:<4} pressed {m['pressed']:<4} "
               f"resets {m['resets']} first_low {m['first_low_ms']} rise_to_fall {m['rise_to_fall_ms']} "
-              f"frames {m['frames']} findings {m['findings']}")
+              f"idle_period {m['idle_period_ms']} frames {m['frames']} findings {m['findings']}")
     if args.json:
         with open(args.json, "w") as f:
             json.dump(table, f, indent=1)

@@ -53,8 +53,8 @@ named by `TOUCHFW_LOCAL`. All outputs go to `out/touchfw-sim/` (git-ignored).
 | Command | What it does |
 |---|---|
 | `tools/touchfw/sim/cstsim.py selftest` | V1: core tests on the open test firmware (no vendor files; needs clang with the ARM target) |
-| `tools/touchfw/sim/tests/engine_mutants.py` | V1: 33 engine mutants, each must fail a core test |
-| `tools/touchfw/sim/tests/qemu_cross.py` | V1: the open test programs on `qemu-system-arm -M microbit` against the simulator (development tool) |
+| `tools/touchfw/sim/tests/engine_mutants.py [--set listed\|fresh\|review2\|resync\|all]` | V1: engine mutants; the unmutated copy must pass, a no-op control must survive, each mutant must fail a core or lockstep test |
+| `tools/touchfw/sim/tests/qemu_cross.py` | V1: the open test programs on `qemu-system-arm -M microbit` against the simulator, with a negative control (development tool) |
 | `tools/touchfw/sim/cstsim.py run --image S --scenario standard [--opt key=value ...]` | one run; writes `capture.txt` (touchprobe format plus the 28 report bytes), `mmio.txt` and `summary.json` |
 | `tools/touchfw/sim/cstsim.py check --images vendor S [--scenarios standard targeted] [--fault]` | V2: the per-function models inside whole runs; `--fault` plants each adapter's error and exits 0 only if all are caught |
 | `tools/touchfw/sim/cstsim.py record --image S --batch short\|U [--runs 'reset;1,10,300,early'] [--opt ...]` | twin of the recording tool: `record.txt` (the tool's output), `trace.json` (format 2, below), `summary.json` |
@@ -99,7 +99,9 @@ unicorn runs the instructions; everything around them is written in Python [C, s
 - **Interrupt lines.** IRQ1, IRQ3 and IRQ4 are level lines by default (`irq_lines=level`, G-SIM-25): timer status
   bit 0; AFE status bit 7 while bit 8 of `0x40001080` is set; an I²C event outstanding while bit 7 of `0x40002002`
   is set. As on ARMv6-M the NVIC latches: a line pends when its source asserts, and is sampled again at exception
-  return, at ISER and at ICPR writes, so a handler that does not acknowledge is entered again; a pending bit stays
+  return, at ISER and at ICPR writes and after every write to a peripheral register (so enabling bit 8 of
+  `0x40001080` while status bit 7 is set pends IRQ3 at once), so a handler that does not acknowledge is entered
+  again; a pending bit stays
   set when the source goes away before the handler runs. `irq_lines=pulse` pends once per event. IRQ2 (deep-sleep
   wake) is a pulse.
 - **Take point.** `block` (default, fast): an interrupt raised by a timed event is taken at the next
@@ -113,8 +115,9 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   before it. Peripheral events and host programs work on the scheduled time of their event (`chip.event_now()`), not
   on the CPU time of the block in which it fired, so the timer re-arms without drift and conversion end times are
   exact.
-- **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault (what the chip does is
-  [U]).
+- **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
+  model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
+  one through the trailer windows.
 - **Sleep.** `wfi` sleeps until an enabled interrupt is pending (also with PRIMASK set); with SCR.SLEEPDEEP the
   timer stops (no watchdog in deep sleep, as measured) and an I²C address phase can raise IRQ2. The waking
   transaction is served like any other; what the chip does with it is [U]; `wake_nack` NACKs it instead.
@@ -126,7 +129,8 @@ unicorn runs the instructions; everything around them is written in Python [C, s
 - **Not modelled.** The I²C pin and pad set-up (`0x40001001-0x40001005`, `0x40002048`): the slave answers once its
   address register is written and INT follows bit 2 of `0x40001000` from the first write of that register, so a
   wrong pad configuration in own firmware (for example in an `int_pin_init` like `0x0918`) is not detected; the
-  read side effect variant of `0x40000202`; a clock change through `0x40000000` (T2); SVCall.
+  read side effect variant of `0x40000202`; a clock change through `0x40000000` (T2); SVCall; the effect of a store
+  to flash (a HardFault here, [U] on the chip).
 
 ### Peripherals
 
@@ -198,8 +202,15 @@ list), every peripheral's state including a running conversion and the timer pha
 (events bound to A's objects are rebound to B's by name; cancelled events are dropped) and the host programs' wait
 state, tokens and edge history. Host programs are generators and are not copied: a boundary is used only when it is
 quiescent (no I²C transfer in flight, no host transfer pending) and both arms' programs stand at the same yield
-point; their local variables are taken as dead there, which holds for the mainline driver's report loop and the
-timed programs. Other boundaries are skipped and counted.
+point, with no transfer result waiting to be consumed; their local variables are not copied and are taken as dead
+there, which holds for the mainline driver's report loop and the timed programs at those points. Other boundaries
+are skipped and counted; a difference that arises in a skipped frame is carried into the next compared frame, so
+attribution is to the span between two transfers. The transfer is split into nine components (simulator fields and
+time, event queue, NVIC enable/pending/priorities, active exception list, CPU registers, RAM, MMIO page and store,
+peripheral state, host program state); a test scrambles each component in the candidate just before a boundary,
+transfers, and requires identical state digests and identical runs afterwards, and requires that leaving that one
+component out of the transfer is detected. The plain null test (A against A) cannot see an incomplete transfer,
+since both arms already hold the same state; the component test is what gates `--resync` results.
 
 ### Mutation framework (`mutate.py`, `re/sim/mutants.py`)
 
@@ -209,23 +220,26 @@ Operators on Thumb-1 code: condition inversion and boundary neighbour, immediate
 single bit. Population (vendor image): the live flash functions, defined from the image at run time as the vector
 handlers, `bl` targets and callback pointers, live when the reference run covers them (27 functions); 15 mutants per
 function drawn evenly over the operators (fewer where a function has fewer candidates), 359 in total. Code that the
-symbol map marks as unreachable or unreferenced is excluded from the population; the first sample (table below)
-was drawn before that rule and has dead code in it, because the range of `cb_edge` ran over the unreferenced
-functions at `0x0b1e` and `0x0c32`. `--triage` sorts the mutants that were not killed at host level into dead code,
+symbol map marks as unreachable or unreferenced is excluded from the population; the first sample was drawn before
+that rule and had dead code in it, because the range of `cb_edge` ran over the unreferenced functions at `0x0b1e`
+and `0x0c32`; `cb_edge` was redrawn for the corrected population. `--triage` sorts the mutants that were not killed at host level into dead code,
 not reached by the scenarios (instruction coverage of the reference runs), reached but never infected (the state
 after the mutated instruction equals the reference's at every execution, `instr` mode) and infected but masked. Calibration:
 Δ1 `cfg[0xae]`, Δ2 `cfg[0xb2]`, Δ3 the two branch bytes `0x0f71`, `0x0f8b`, Δ4 the hook at `0x1980-0x19a3` with its
 call site `0x126a-0x126d`, taken from `diff(vendor, S)` at run time (vendor + Δ1-Δ4 + the checksum trailer = S,
 checked), and every local one-byte sweep image. Each mutant runs alone against a cached reference run of the vendor
-image per scenario (`standard`, then `targeted`), stops at the first host-level difference, and gets one verdict:
-host-level kill, deep-only kill (host identical, RAM or MMIO writes differ at a frame boundary), timing-only kill,
-crash/timeout, survived. Gate (plan V4): host-level kills ≥ 90 % with a Wilson 95 % lower bound ≥ 85 %, host plus deep
-≥ 97 %, equivalents ≤ 5 %, timing-only kills reported outside.
+image per scenario (`standard`, `targeted`, `edges`, `palm`, `recal`, `i2c`), stops at the first host-level
+difference, and gets one verdict: host-level kill, deep-only kill (host identical, RAM or MMIO writes differ at a frame
+boundary), timing-only kill, crash/timeout, survived. Gate (plan V4): host-level kills ≥ 90 % with a Wilson 95 % lower
+bound ≥ 85 %, host plus deep ≥ 97 %, equivalents ≤ 5 %. The denominator is the whole population: a timing-only kill
+counts as not killed (only the timing operators, of which this operator set has none, stay outside).
 
 ### Interrupt sweep (`sweep.py`)
 
 In `instr` mode an interrupt is forced at the boundary after the k-th execution of an instruction in an address
-range, for every k of a reference run, and an observation function is evaluated per run.
+range, for every k of a reference run, and an observation function is evaluated per run. Limits: it runs on the open
+test firmware only (no sweep yet over the vendor I²C handler or `publish`), and it forces one interrupt per run at
+thread level, so positions inside handlers (nesting, tail-chain) are not swept.
 
 ### Frame source interface
 
@@ -400,33 +414,50 @@ are fixed in the plan (§4); held-out misses stay here as "not reproduced". Not 
 Every number below was measured on the worktree of this milestone (macOS arm64, Python 3.15.2); "calls" are
 function entries seen by the call watches.
 
-**V1, core self-tests** (`test_core.py`, 36 tests, and `test_lockstep.py`, 8 tests, both in CI without vendor files):
+**V1, core self-tests** (`test_core.py`, 47 tests, and `test_lockstep.py`, 9 tests, both in CI without vendor files):
 priorities, nesting (IRQ1 inside IRQ4 inside IRQ3) and tail-chaining in both take-point modes; the stacked frame
 inside a handler (SP realigned from an odd-word thread stack, stacked xPSR with N, Z, C, V and bit 9, stacked LR,
 EXC_RETURN), and LR, flags and SP after the return; equal-priority order (lowest number first, no preemption),
 PRIMASK holding a pending IRQ, `wfi` waking under PRIMASK; one cycle count per instruction class and for exception
-entry, return and tail-chain (12 loops, exact); level against pulse lines (an unacknowledged timer IRQ is entered
-three times or once); timer period, write-one-to-clear status and `wfi`; SYSRESETREQ; watchdog reset at the second
+entry, return and tail-chain, `ldm`, `stm` and `wfi` (15 loops, exact); IPSR after a nested return, ICPR clearing a
+pending interrupt, no tail-chain while the returning handler set PRIMASK, a nested handler returning with the thread
+value faulting, SYSRESETREQ only with the key; level against pulse lines (an unacknowledged timer IRQ is entered
+three times or once; a line enabled by a peripheral write pends at once); timer period, write-one-to-clear status and `wfi`; a fed watchdog never resetting; the reload-restart option; INT
+pulled up until the first write; an active handler not re-pending its own line; a start without enable converting
+only under H-c; the probe failing on version `0xa5a5a5a5`; the host's gap after a transfer; the STOP event one
+ninth of a byte time after the last byte; SYSRESETREQ; watchdog reset at the second
 (K = 1) and third (K = 2) expiry; unaligned access, a Thumb-2 instruction at its own address and a store to code
 memory ending in HardFault; AFE conversions identical under H-a, H-b, H-c; I²C with an interrupt-driven and a polled
 slave (no IRQ4 from a control write without bit 7; `deadline` reports exactly the one answer later than a byte time);
 the probe passing with the check code, failing on a wrong one, and failing by bus timeout on an unanswered transfer;
 the reset line releasing INT at assertion; boot-window traffic refused and reported; `0xA0xx` refused; deep sleep
 stops the watchdog and bus activity wakes the chip; the same output hash in two processes with different
-`PYTHONHASHSEED`; a golden digest of the layout-independent observables of 11 test modes in both take points
-(`ff49d08ac9eae9b4`, the same with the test firmware built at `-Os`, `-O1` and `-O2`); source rules (no
+`PYTHONHASHSEED`; a golden digest of 11 test modes in both take points over observables that do not depend on the
+code layout (the result words except absolute stack addresses, the handler log, the reset causes, the finding
+kinds, the number of INT edges, the cycle counts of the two assembler modes and the bytes the host read;
+`53db801be9643179`, the same with the test firmware built at `-Os` and `-O2`); a change of the constant needs a
+reviewer's sign-off, since updating it is the easy way out of a failing test; source rules (no
 vendor-derived imports in the engine and in the signal expert's files, no wall clock or unseeded randomness, no
-comments). **Engine mutants** (`engine_mutants.py`, 33 single errors in `chip.py`, `periph.py` and `host.py`, among
-them the 25 of the milestone-1 review): 33 killed by the core tests, each by a named test. **Lockstep tests** (open
+comments). **Engine mutants** (`engine_mutants.py`): the unmutated copy must pass and a no-op control must survive,
+otherwise there is no verdict (the first version could not report a survivor: its copy lacked a file two source-rule
+tests read). Sets: the listed 34 (the milestone-1 review's 25 and 9 written with the fixes), a fresh set of 14
+written before any new test (7 killed by the tests as they were; one is equivalent and is listed with its argument),
+the milestone-2 review's 9 (1 killed before the new tests) and 9 re-sync omissions; after the tests above, 65 of 65
+are killed, each by a named test. The fresh-set figure (7 of 13 non-equivalent, 54 %) is the measure of the test
+suite against errors it was not written for; the 65 of 65 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host
 program and I²C traffic; an extra INT pulse in frame 5 is located at its first event; a RAM difference without host
 effect is reported only by `deep`, at frame 1 and its address; a two-cycle code shift is "timing"; the early stop and
-the per-frame report work. **Interrupt sweep:** IRQ3 forced at each of 77 instruction boundaries of a thread loop that
+the per-frame report work; every component of the re-sync transfer is shown to be transferred and its omission seen. **Interrupt sweep:** IRQ3 forced at each of 77 instruction boundaries of a thread loop that
 logs through a read-modify-write helper: 24 boundaries lose the interrupt's log entry, all between the load and the
 store of the log count; the other 53 keep all five entries. **QEMU cross-check** (`qemu_cross.py`, QEMU 11.1.0
-`-M microbit`): the result RAM (512 bytes) of four test programs (exceptions, nesting, tail-chain and stacking;
-frame, flags, LR and realignment; equal priority and PRIMASK; SYSRESETREQ) is identical to the simulator's. The
-peripheral-dependent programs (timer, AFE, I²C, cycle counts) do not run on that board and are not compared.
+`-M microbit`): each program declares the values it produces (the end marker, the registers and stack values it
+stores, the handler log), 22, 9, 12 and 2 values, all non-zero, for exceptions, nesting, tail-chain and stacking;
+frame, flags, LR and realignment; equal priority and PRIMASK; SYSRESETREQ. QEMU is read once the end marker is
+set. All four are identical to the simulator's; a negative control (the priority program built with IRQ4 above
+IRQ3 for the simulator only) must differ and does. The peripheral-dependent programs (timer, AFE, I²C, cycle
+counts) do not run on that board and are not compared; IPSR after a nested return and an invalid EXC_RETURN are not
+in these four programs and are covered by the self-tests only.
 
 **V2, per-function models inside whole runs** (`check`, scenarios `standard` (7.6 s: calibration, a resting finger,
 a moving finger, three fingers with a weak one, a palm-sized blob, a corner touch, a negative image, `D1 05`/`D1 06`
@@ -453,46 +484,77 @@ boundaries skipped (I²C transfer in flight), both arms and a single run of S gi
 against S (`host`): host-level difference.
 
 **V4, mutation** (vendor image): calibration: Δ1-Δ4 and the 32 local one-byte sweep images are all host-level kills.
-Flash sample, first run with the scenarios `standard` and `targeted` only (the run over all six default scenarios,
-the corrected population and the triage of the survivors are in progress and not quoted here):
+Flash sample over the six scenarios, corrected population (359 mutants; `cb_edge` redrawn without the dead code):
 
-| Function | Mutants | Host-level kill | Deep only | Timing only | Crash | Survived |
-|---|---|---|---|---|---|---|
-| `irq1_tick` | 15 | 7 | 1 | 0 | 0 | 7 |
-| `irq2_gpio_wake` | 15 | 3 | 8 | 0 | 0 | 4 |
-| `irq3_afe` | 10 | 6 | 4 | 0 | 0 | 0 |
-| `irq4_i2c` | 15 | 4 | 0 | 0 | 0 | 11 |
-| `cb_afe_loader` | 15 | 5 | 6 | 0 | 0 | 4 |
-| `app_init` | 15 | 6 | 6 | 0 | 0 | 3 |
-| `row_spread_stat` | 15 | 11 | 0 | 1 | 0 | 3 |
-| `frame_loop` | 15 | 6 | 0 | 0 | 0 | 9 |
-| `main` | 15 | 9 | 0 | 0 | 0 | 6 |
-| `reset_handler` | 1 | 1 | 0 | 0 | 0 | 0 |
-| `cb_div` | 1 | 1 | 0 | 0 | 0 | 0 |
-| `cb_mod` | 2 | 1 | 0 | 0 | 0 | 1 |
-| `frame_wait` | 15 | 7 | 6 | 0 | 0 | 2 |
-| `raised_map_counter` | 15 | 10 | 1 | 0 | 0 | 4 |
-| `publish` | 15 | 8 | 0 | 0 | 0 | 7 |
-| `noise_stat_cm` | 15 | 6 | 3 | 0 | 0 | 6 |
-| `int_pin_init` | 15 | 7 | 5 | 0 | 0 | 3 |
-| `gesture_post` | 15 | 0 | 0 | 0 | 0 | 15 |
-| `i2c_vars_init` | 15 | 6 | 1 | 0 | 0 | 8 |
-| `proximity` | 15 | 13 | 0 | 1 | 0 | 1 |
-| `cb_edge` | 15 | 1 | 0 | 0 | 0 | 14 |
-| `i2c_slave` | 15 | 9 | 1 | 0 | 0 | 5 |
-| `cb_row` | 15 | 11 | 1 | 0 | 0 | 3 |
-| `trk_smooth_post` | 15 | 10 | 0 | 1 | 0 | 4 |
-| `trk_rule` | 15 | 4 | 0 | 2 | 0 | 9 |
-| `tracker` | 15 | 10 | 0 | 2 | 0 | 3 |
-| `aeabi_idivmod` | 15 | 11 | 0 | 0 | 0 | 4 |
-| **all** | **359** | **173** | **43** | **7** | **0** | **136** |
+| Function | Mutants | Host-level kill | Deep only | Timing only | Survived |
+|---|---|---|---|---|---|
+| `irq1_tick` | 15 | 9 | 1 | 0 | 5 |
+| `irq2_gpio_wake` | 15 | 3 | 8 | 0 | 4 |
+| `irq3_afe` | 10 | 6 | 4 | 0 | 0 |
+| `irq4_i2c` | 15 | 13 | 2 | 0 | 0 |
+| `cb_afe_loader` | 15 | 9 | 2 | 0 | 4 |
+| `app_init` | 15 | 9 | 3 | 0 | 3 |
+| `row_spread_stat` | 15 | 12 | 0 | 0 | 3 |
+| `frame_loop` | 15 | 7 | 0 | 0 | 8 |
+| `main` | 15 | 9 | 0 | 0 | 6 |
+| `reset_handler` | 1 | 1 | 0 | 0 | 0 |
+| `cb_div` | 1 | 1 | 0 | 0 | 0 |
+| `cb_mod` | 2 | 1 | 0 | 0 | 1 |
+| `frame_wait` | 15 | 8 | 5 | 0 | 2 |
+| `raised_map_counter` | 15 | 10 | 1 | 0 | 4 |
+| `publish` | 15 | 10 | 0 | 0 | 5 |
+| `noise_stat_cm` | 15 | 7 | 2 | 0 | 6 |
+| `int_pin_init` | 15 | 7 | 5 | 0 | 3 |
+| `gesture_post` | 15 | 0 | 0 | 0 | 15 |
+| `i2c_vars_init` | 15 | 7 | 0 | 0 | 8 |
+| `proximity` | 15 | 13 | 0 | 1 | 1 |
+| `i2c_slave` | 15 | 11 | 1 | 0 | 3 |
+| `cb_row` | 15 | 11 | 1 | 0 | 3 |
+| `trk_smooth_post` | 15 | 10 | 0 | 1 | 4 |
+| `trk_rule` | 15 | 5 | 0 | 1 | 9 |
+| `tracker` | 15 | 11 | 0 | 1 | 3 |
+| `aeabi_idivmod` | 15 | 11 | 0 | 0 | 4 |
+| `cb_edge` | 15 | 12 | 0 | 0 | 3 |
+| **all** | **359** | **213** | **35** | **4** | **107** |
 
-Gate (timing-only kills outside): host-level kills 173 of 352 = 49.2 % (Wilson lower bound 44.0 %), host plus
-deep 61.4 %: **the V4 gate is not met.** The survivors are not triaged yet; many sit in code the two scenarios
-never reach (`gesture_post` runs only the gesture-off path, `cb_edge` and the key and secondary paths are off in
-this configuration, I²C error paths, the frame loop's mode branches, `D1` commands the scenarios do not send). The
-next steps are dump-mode and command scenarios in the V4 run, a written triage of every survivor (equivalent,
-unreached, or a missing observation) and a rerun; no V4 result is claimed before that.
+Gate: host-level kills 213 of 359 = 59.3 % (Wilson lower bound 54.2 %), host plus deep 248 of 359 = 69.1 %; with the
+4 timing-only kills taken out of the denominator, as the first version of the gate did, 213 of 355 = 60.0 %. The
+first run with two scenarios and the uncorrected population gave 49.2 % (173 of 352). **The V4 gate is not met.**
+
+Triage of the 146 mutants without a host-level kill (`mutate --triage`):
+
+| Class | Survived | Deep only | Timing only |
+|---|---|---|---|
+| equivalent: dead code (the symbol map's unreachable or unreferenced code) | 1 | 0 | 0 |
+| equivalent: unreachable in this firmware (`gesture_post` beyond `0x0978`: `gesture_state` is never set) | 14 | 0 | 0 |
+| not reached by the six scenarios | 29 | 1 | 0 |
+| reached, never infected (the state after the mutated instruction equals the reference's at every one of up to 300 executions) | 47 | 14 | 1 |
+| reached, infected, masked (the state differed, but no RAM, MMIO write or host byte did at any frame boundary) | 16 | 20 | 3 |
+
+Equivalents are 15 of 359 (4.2 %, inside the 5 % limit); without them the host-level rate is 213 of 344 = 61.9 %.
+Instruction coverage of the live flash code (dead code excluded) over the six scenarios is 82.7 % (1877 of 2269
+instructions; `standard` alone 79.8 %); the least covered are `gesture_post` (7 of 61, the rest is the unreachable
+gesture path), `main` (7 of 52) and `irq4_i2c` (17 of 26). The "not reached" class sits in the frame loop's mode
+branches, `main`, `publish`, `noise_stat_cm`, `trk_rule` and `cb_afe_loader`; "never infected" means the inputs never
+produced the value the mutation changes (a counter limit not reached in seconds, a boundary value of a compare that
+never occurs, an offset that reads the same byte), which is a missing input unless the value cannot occur;
+"infected, masked" mutants change a register or a branch that later code overwrites or rejoins, which is either an
+equivalent or an observation the comparison lacks. Each of these 92 survivors still needs a written argument; the
+table above is the automatic part.
+
+**Why the gate is not met in phase 1, and what that means.** The population is vendor code that the vendor
+configuration and the hosts of phase 1 only partly exercise; the gate counts unreached code as survived. With six
+scenarios 17 % of the live instructions never run, and a further 61 mutants run but never see the value that would
+change their result. More scenarios close part of this (mode commands, I²C error paths, long runs for counters and
+tracker corner cases), but for code that only an unusual host or hours of operation reach the gate is not reachable
+in phase 1 with the vendor image as population. For own-firmware sign-off this means: (1) a lockstep or host-level
+agreement between our firmware and a reference is evidence only for the code and the values the scenarios reach, so
+every sign-off states its instruction coverage and lists uncovered code as unverified; (2) phase 2 applies the
+mutation gate to all first-order mutants of our own code, measured on executed code, with unreached mutants reported
+against a coverage target instead of being argued away; (3) for code reached but not observable at host level (the
+deep-only class, 35 mutants here) the deep profile against the specification is required; (4) behaviour outside the
+scenario set (long-duration counters, error paths, host behaviour the recording tool and the kernel driver do not
+show) still needs panel validation.
 
 **V8, fault-injection matrix** (`matrix`, image S; each row has an expected outcome and the command exits 1 on any
 other):
@@ -500,7 +562,7 @@ other):
 | Choice | Result | Consequence |
 |---|---|---|
 | `0x40001080` trigger | H-a, H-b, H-c: identical host bytes and times; H-b also reports a first-frame `= 5` start before `0x40001086` is loaded; H-d: no conversion completes, no report, watchdog resets | H-d rejected; H-a/H-b/H-c indistinguishable with S; own firmware must start conversions identically under all three |
-| start while busy (H-b) | with level interrupt lines: ignore and queue both run (186 and 216 reports, post-reset pulse 12.72 and 12.73 instead of 12.11 ms); ignore with pulse lines: no report, watchdog resets | ignore is no longer rejected by the model alone: it depends on the line semantics (G-SIM-25); restart against ignore/queue is decided by the post-reset pulse (held out) |
+| start while busy (H-b) | ignore: with level lines the image runs, but its idle frames are scan-bound and take 15.7 ms in the fast phase (18.7 ms after it) instead of 9.094 ms (12.07); with pulse lines no report and watchdog resets; queue: idle period 9.094 ms, post-reset pulse 12.73 instead of 12.11 ms | ignore rejected by the measured idle frame rate (9.09 and 12.07 ms, measured many times; no timer parameter changes a scan-bound frame); queue against restart stays open, decided by the post-reset pulse (held out). The matrix prints the idle period of every run |
 | watchdog K | K = 0 resets 88 ms after release and every 88 ms; K = 2 moves the `D1 0E` reset by about 1 ms | K = 1 (measured 1.3-2.5 ms) |
 | timer reload restart | without restart the `D1 0E` reset moves | restart |
 | STOP event | 209 instead of 211 reports in `standard`; in dump mode every dump and snapshot shifted by one byte, spacing 25.05 instead of 58.15 ms, read end to fall 0 instead of 33.12 ms | decided by the recordings (`predictions-U2.json`) |
@@ -512,7 +574,7 @@ other):
 | interrupt lines level or pulse | identical with H-a and restart | constraint on own firmware: it must acknowledge every interrupt it takes |
 | mode-6 conversion duration `0x81` | unknown (0.771 ms fallback): watchdog reset after `D1 20` … `D1 09`; 60 µs: no reset | S5 below |
 | mode 1, then `D1 09` (probe runs 72, 73) | no reset, 100 `ok` reads | matches the chip |
-| timer after a deep-sleep wake (probe runs 100-102) | `D1 05`, then 20 counter reads, `D1 06`: with `reload` the reads are answered, the counter stays frozen, no reset, and it counts on after `D1 06`; with `resume` the first read wakes the chip, the frame loop waits for `D1 06` while the tick counter climbs, and the watchdog resets it about 215 ms later | `reload`, as on the chip; the same wake through a report read right after `D1 05` (a host that keeps serving INT) resets the vendor image under `resume` only |
+| timer after a deep-sleep wake (probe runs 100-102) | `D1 05`, then 20 counter reads, `D1 06`: with `reload` the reads are answered, the counter stays frozen, no reset, and it counts on after `D1 06`; with `resume` the first read wakes the chip, the frame loop waits for `D1 06` while the tick counter climbs, and the watchdog resets it about 215 ms later | `reload`, as on the chip; held out: after `D1 06` the counter advances 281 frames in 3.03 s (about 279 in 3 s) against 274 on the chip (199/200 to 473/474); the same wake through a report read right after `D1 05` (a host that keeps serving INT) resets the vendor image under `resume` only |
 
 **S5, the watchdog reset after the mode-6 stay** (E8b: `D1 20`, 130 ms, `D1 09`, reset about 100 ms later under
 H-a, H-b, H-c) [C, sim; code C]: the mode-6 loop `0x8452` reloads the timer, feeds the watchdog (`0x8486`) and clears
@@ -532,7 +594,8 @@ reproduced).
 
 **Run time** (macOS arm64, Python 3.15.2): image S with a finger and the kernel host about 1.6 s wall per
 simulated second; with the in-situ checks about 2.1 s; `instr` mode about ×3; the short recording batch (24 s
-simulated) about 55 s; the flash mutation sample (359 mutants, two scenarios) 816 s on six workers.
+simulated) about 55 s; the flash mutation sample (359 mutants, six scenarios) 47 min on seven workers; the triage
+about 30 min on eight.
 
 **CI and attestation.** The workflow runs the self-tests, the engine mutants and `attest.py check quick`, which
 requires `tools/touchfw/sim/attestation/quick.json` written by `cstsim.py verify-all --tier quick` with the vendor
@@ -541,8 +604,16 @@ attestation directory, caches and dot-files) differs from the tree or a step fai
 source tests, the engine mutants, the vendor parameter check, V2 with and without faults, the null test and vendor
 against S, the matrix rows for the trigger, K, the reload restart, mode 6, probe 72 and the timer after a wake, and the calibration
 mutants. Full tier: also the whole matrix, the flash mutant sample (gate), the recording twin and the QEMU
-cross-check. The attestation holds tier, date, source hash, image and ROM sha256, tool versions, operating system and
-architecture, per-step pass/fail and output hashes; no paths, host or user names.
+cross-check. The quick tier also runs the S7 study's checks `study_hold.py h3`, `gaps` (S and S7, two
+repetitions, as the verification review ran it) and `w5b` (one repetition) as development runs. With one repetition
+`gaps` reports one mismatch (variant b, k = 6, on S and S7), passed to the signal-processing expert. The attestation holds tier, date, source hash, image and ROM sha256,
+tool versions, operating system and architecture, per-step pass/fail and output hashes (V2 call counts, null-test
+and vendor/S digests); no paths, host or user names. What it is: an honesty record between agents that detects a
+stale tree, not a forged one. In a public repository without the vendor files in CI there is no secret, so a
+hand-edited file passes the check; CI recomputes what it can without vendor files (self-tests, golden digest, engine
+mutants), and the vendor-run digests it records must be reproduced by anyone who reruns the tier, so a hand edit
+shows at the next run. `verify-all` runs on the uncommitted tree by design (the attestation is committed with the
+change it attests) and does not record a commit.
 
 ## Open questions (provisional IDs)
 
@@ -553,7 +624,7 @@ architecture, per-step pass/fail and output hashes; no paths, host or user names
 | G-SIM-22 | `0x40001080` bit semantics (H-a, H-b, H-c remain) |
 | G-SIM-23 | register state at application start (left by the boot loader) |
 | G-SIM-24 | CPU clock per mode and wait states (T1-T4) |
-| G-SIM-25 | interrupt line semantics and acknowledges (level by default; with pulse lines busy=ignore hangs the image) |
+| G-SIM-25 | interrupt line semantics and acknowledges (level by default; vendor and S behave the same under both) |
 | G-SIM-26 | I²C peripheral between events (STOP event, prefetch, deadline, the waking transaction) |
 | G-SIM-27 | RAM at reset |
 | G-SIM-28 | AFE register envelope |

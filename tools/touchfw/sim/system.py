@@ -114,6 +114,7 @@ class System:
         self.host = HostRunner(chip, self.i2c, self.gpio, latency_ps=opts["host_latency_us"] * 10 ** 6,
                                address=wiring["i2c_address"], bus_timeout_ps=opts["bus_timeout_ms"] * MS)
         self.frame_starts = []
+        chip.boundary_listeners.append(lambda: self.frame_starts.append(chip.now()))
         self.int_edges = []
         self.gpio.int_watchers.append(lambda level, t: self.int_edges.append((t, level)))
 

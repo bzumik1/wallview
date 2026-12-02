@@ -557,6 +557,11 @@ class Chip:
             uc.emu_stop()
             return
         if ins.mnemonic == "wfi":
+            if self.prev_cond is not None and address == self.prev_cond:
+                self.t += 2 * self.cycle_ps
+            self.t += round(ins.cycles * self.cycle_ps)
+            self.prev_cond = None
+            self.coverage.add(address)
             self.stop_req = ("wfi", address)
             uc.emu_stop()
             return
@@ -663,6 +668,10 @@ class Chip:
         p = self._find_region(address)
         if p is not None:
             p.write(address, size, value)
+            if self.lines:
+                self.sample_lines()
+                if self.in_emulation and self._takeable() is not None:
+                    self._stop_after_current()
         else:
             for i in range(size):
                 self.io_store[address + i] = (value >> (8 * i)) & 0xFF
