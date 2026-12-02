@@ -117,6 +117,7 @@ Golden starts Wi-Fi and SSH first and runs any repair in parallel, as a child wi
 | Boot copy without magic, copy pending | mark X bad (copy interrupted), copy the previous good slot (none good: rescue with a message), tries 0, reboot |
 | Boot copy without magic, nothing pending | copy the slot the state calls primary, tries 0, reboot |
 | Boot copy names X, X on trial | mark X bad (trial failed), copy the previous good slot (none good: rescue with a message), tries 0, reboot |
+| Boot copy names a bad slot | treat as trial failed: copy the previous good slot (none good: rescue with a message), tries 0, reboot |
 | Boot copy names a good slot that failed twice | `id` mismatch: copy it again from its slot; else the first time retry it (tries 0, retry flag set; cleared by the good slot's userspace-up reset, mark-good or `set-primary`), the second time copy the other good slot, then rescue with a message |
 | Source slot fails verification | try the other good slot, else rescue with a message |
 
@@ -125,6 +126,115 @@ The rescue screen is golden's own drawing; there is no browser in golden. The le
 ### State record unreadable
 
 The initramfs boots the slot named in `rauc.slot=`, and the guard stays a plain feeder. The backend reports the booted slot as primary and good and the other one as bad, so RAUC keeps working. The health service checks the local conditions only (rootfs up, agent running for at least 60 s, browser up, API loopback self-test; network and Home Assistant are checked only in a trial), without a deadline. On success it writes a fresh record (booted slot good with its boot image references, the other slot bad) and tries 0. Until then nothing resets the counter, so a broken slot still reaches golden. The agent reports "Last update" = unknown, and "Previous version" refuses with that reason.
+
+### State record and `wallview-state`
+
+One static C program, `wallview-state` (`initramfs/state/wallview-state.c`), owns the state record, the loader counter and the boot copy. The initramfs (`tools/build-recovery.sh`) and the rootfs (`board/wallview/post-build.sh`) both build it from that source. Everything else (the RAUC backend `wallview-ab`, the guard, the health service, golden, the agent) calls it and never writes these areas itself. Every command that writes holds an exclusive `flock` on the `metadata` device for its whole run, including the boot copy; a caller that does not get it within 120 s exits 1 (a `set-primary` hashes the slot and copies 41 MB under the lock). `status`, `get-primary`, `get-state` and `is-trial` take no lock: a read is consistent through the CRC and the sequence number. The lock is taken on the devtmpfs node `/dev/<DEVNAME>` of `metadata`; a `flock` belongs to an inode, so anything else that takes it must open that node (a `/dev/disk/by-partlabel` link resolves to it), never a node made elsewhere with `mknod`.
+
+**Record.** 512 bytes, little-endian, two copies in `metadata` at byte 0 and byte 4096 (different 4 KiB blocks):
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `WVAB` |
+| 4 | 2 | format, 1 |
+| 6 | 2 | minor version, 0 |
+| 8 | 4 | sequence number |
+| 12 | 1 | primary slot: 0 none, 1 A, 2 B |
+| 13 | 1 | flags: bit 0 manual mark-good, bit 1 retry, bit 2 copy pending, bit 3 switched by golden |
+| 14 | 1 | repair counter |
+| 15 | 1 | reserved |
+| 16 | 104 | slot A |
+| 120 | 104 | slot B |
+| 224 | 36 | golden: boot image length (4), boot image SHA-256 (32) |
+| 260 | 248 | reserved |
+| 508 | 4 | CRC-32 (IEEE 802.3) of bytes 0–507 |
+
+A slot is 104 bytes: status (1: 0 empty, 1 installing, 2 trial, 3 good, 4 bad), bad reason (1: 0 none, 1 install interrupted, 2 copy interrupted, 3 trial failed), reserved (2), version (24, NUL-padded), boot image length (4), boot image SHA-256 (32), expected image length (8), expected image SHA-256 (32). The expected image fields hold the signed manifest's values from the pre-install handler; the boot image fields are derived from the written slot by `set-primary`, or adopted by the admin commands.
+
+- **Read:** both copies; a copy is valid with the magic, format 1 and a matching CRC. Any minor version is accepted; reserved bytes and unknown flag bits are ignored and kept unchanged when the record is rewritten, so a newer writer never makes an older reader (golden) see an invalid record. A different format is unknown. The valid copy with the newer sequence number wins, compared in serial arithmetic (`(int32_t)(a - b) > 0`), so 0 follows 0xFFFFFFFF. The copies are read separately; a copy that cannot be read counts as invalid.
+- **Write:** the new record gets the winning sequence number plus one and goes to the other copy (the older or invalid one), never over the winning copy; `O_DIRECT|O_DSYNC`, one 512-byte write, then an `O_DIRECT` read back and compare.
+- **Counter:** misc sector 2046, exactly `WALLVIEW-TRIES=<n>` padded with NUL bytes to 512, `O_DIRECT|O_DSYNC`, read back.
+- **Booted slot:** `rauc.slot=` on `/proc/cmdline`, else none (the legacy system and today's golden).
+- **Primary** is the slot the boot copy names or is about to name: `set-primary X` sets it to X together with copy pending (step 2). The previous good slot is the other slot with status good.
+
+**Targets.** A built-in table of partitions by `PARTNAME`, start sector and size in sectors (`docs/phase0-findings.md`): `misc` 32768/8192, `backup` 335872/229376, `cache` 573440/786432, `system` 1359872/3145728, `metadata` 4505600/32768, `stback` 5883904/2097152. Each name must exist exactly once with that start and size, all six on the same disk, or the tool refuses to run; a block device that disappears while the tool lists them is skipped. After every open of a partition the tool checks with `fstat` that the descriptor is the discovered block device and with `BLKGETSIZE64` that its size is the table's, and refuses otherwise. It writes only: `metadata` bytes 0–8191; `misc` sector 2046; `cache` bytes 0–67108863; `backup` only through `write-golden`. Before any write it refuses if the target partition is mounted, has entries under `holders/`, or if the target range overlaps a loop device: every loop device in `/sys/block` that is configured (has `loop/backing_file`) is opened as `/dev/loopN`, checked to be that device, and queried with `LOOP_GET_STATUS64` (backing device number, offset, size limit with 0 meaning the end), converted to absolute disk sectors, so a loop on the whole disk is caught too. A configured loop without such a node means refuse; `ENXIO` means the loop was detached meanwhile and is skipped; a loop whose backing file is not a block device (`lo_rdevice` 0, such as a RAUC bundle on tmpfs or a test disk image) cannot overlap and is skipped; any other error means refuse. Slots `stback` and `system` are written by RAUC, never by the tool.
+
+**Boot images.** Android boot image v0. The tool refuses a page size other than 2048, a kernel size of 0, a length above 64 MiB, a header `id` that does not match the content, and a command line that already contains `rauc.slot=`. Length = page size × (1 + pages of kernel + ramdisk + second); `id` = SHA-1 over kernel, its length (u32), ramdisk, its length, second, its length, as `tools/mkbootimg.py` computes it. The boot copy's command line is `rauc.slot=<X> ` followed by the slot's own command line; it must fit 511 bytes with `rauc.slot=` inside bytes 0–447. The sector-0-only path of `set-primary` is taken when the current content of `cache` equals the new boot copy everywhere except bytes 64–511 (the part of the command line field in sector 0); the field's last 64 bytes lie in sector 1, and if they differ (a release that changed only the end of a long command line), the full copy runs. SHA-1, SHA-256 and CRC-32 are implemented in the program and checked against published test vectors.
+
+**Modes.** `--dry-run` (global) prints every planned write as partition, offset and length and writes nothing; `wallview.test=1` on the kernel command line forces it. `mark-good`, `userspace-up` and `repair-record` refuse before 60 s of `CLOCK_BOOTTIME`.
+
+**Commands for RAUC and the system.**
+
+| Command | Effect |
+|---|---|
+| `status` | `key=value` lines: booted slot, primary, both slots, golden references, flags, repair counter, tries, record validity and minor version |
+| `get-primary` | prints `A` or `B` (the `bootname` of `system.conf`); with no valid record the booted slot |
+| `get-state <A\|B>` | prints `good` for trial and good, `bad` for empty, installing and bad; with no valid record the booted slot is `good`, the other `bad` |
+| `expect <A\|B> <version> <image length> <image SHA-256>` | pre-install handler: refuses when the record is invalid, the booted slot is not good, the primary is not the booted slot (a finished boot copy awaits its reboot) or the target is the booted slot; else stores the values, status installing |
+| `set-state <A\|B> bad` | refused for the primary and the booted slot; after `expect` keeps installing and the expected values; otherwise status bad |
+| `set-state <A\|B> good` | as `mark-good`, for the booted slot only |
+| `set-primary <A\|B> [--manual-good] [--admin]` | exits 0 without changes when the slot is already the primary, copy pending is clear and the boot copy names it (so `rauc status mark-active booted` does not turn a good slot into a trial); otherwise refused when a slot is booted and is not good (`--admin` overrides); accepts a slot that is installing with expected values that the written slot matches, on trial, or good; refuses empty and bad. Then the sequence of [`set-primary X`](#set-primary-x): verify the slot and golden; record trial, primary X, copy pending (and the manual flag); boot copy; record copy done; tries 0. The booted slot, when it is good, stays good: record (primary, copy pending cleared, and the previous primary bad with reason copy interrupted if copy pending was set), boot copy, tries 0. After exit 3 from `set-primary X` the backend immediately runs `set-primary <booted slot>` and reports the failure; from the legacy system the operator runs `set-primary B` (there is no booted slot, so no `--admin` is needed), or the M-step equivalent, and sets B good by hand |
+| `reconcile` | once per boot, before the health service; refused with no booted slot. If copy pending is set and the primary is not the booted slot, the primary is marked bad (copy interrupted), the booted slot becomes primary and the flag is cleared; if the primary is the booted slot, the copy evidently completed and only the flag is cleared. Without copy pending, if the boot copy names the booted slot and the record's primary is the other slot (a cut in the recovery `set-primary <booted slot>` after its record write), the booted slot becomes primary and both statuses stay; a boot copy that names the other slot (a finished copy awaiting its reboot) is left alone |
+| `mark-good` | applies the `reconcile` rule first, so an interrupted `set-primary` is resolved even if `reconcile` did not run; booted slot trial → good; clears retry, repair counter and copy pending; tries 0; refused while the manual flag is set unless `--manual` is given |
+| `userspace-up` | booted slot good in a valid record: applies the `reconcile` rule, tries 0; clears retry and repair counter, skipping the record write when nothing changes. On a slot that is not good it refuses (exit 1), which the health service treats as nothing to do |
+| `repair-record [<version>]` | no valid record and no copy of an unknown format (a record a newer system wrote is left alone: rescue only): booted slot good with references from the current boot copy and the version given (the health service passes `VERSION_ID` from `/etc/os-release`), other slot bad, golden adopted from `backup` when its `id` verifies, tries 0 |
+| `is-trial` | exit 0 when the booted slot is on trial in a valid record, 1 otherwise (for the guard) |
+| `tries` | reads the counter (writing it is the admin command `tries <n>`) |
+| `manual-good <on\|off>` | sets or clears the manual mark-good flag |
+
+**Admin commands** (migration and manual repairs only; they need `--admin`, and RAUC and the services never call them; they also work with no booted slot):
+
+| Command | Effect |
+|---|---|
+| `init` | writes an empty valid record (both slots empty, primary none) |
+| `expect --admin <A\|B> <version> <image length> <image SHA-256>` | `expect` without the booted-slot checks, for the migration from the legacy system; still needs a valid record |
+| `tries <n>` | writes the counter |
+| `slot-set <A\|B> [status=…] [reason=…] [version=…] [primary]` | sets fields of a slot by hand, for example M2 (B good) or the repair from today's golden (A bad, trial failed) |
+| `slot-adopt <A\|B>` | derives the boot image references from the slot's boot image after its `id` verifies |
+| `golden-adopt` | derives golden's references from `backup` (read only) after its `id` verifies |
+| `clear` | invalidates both copies (the way back to the legacy layout) |
+
+Migration M2 with these commands: `init`; `slot-adopt B` and `slot-set B status=good primary` (B holds the legacy boot image); `golden-adopt`; `expect --admin A <version> <length> <SHA-256>` with the values of the image written to `stback`. M4's `set-primary A` then runs the same verification as a real install.
+
+Golden's decisions (`golden-decide`, `golden-repair`) and `write-golden` come with golden later in step 4; they use the same record, lock and target table.
+
+Exit codes: 0 done, 1 refused (with the reason on stderr), 2 usage, 3 I/O or verification error after a write was started.
+
+**Implementation decisions** where the specification left a choice (2026-12-02):
+- Options may stand anywhere on the command line. An admin command without `--admin` is a usage error (2). `status` prints `booted`, `record` (`valid`, `invalid`, or `unknown-format` when a copy has the magic and a matching CRC but another format), `record_minor`, `record_sequence`, `primary`, the four flags, `repair_counter`, per slot `slot_a_status`, `_reason`, `_version`, `_boot_length`, `_boot_sha256`, `_expected_length`, `_expected_sha256` (the same for `slot_b_`), `golden_length`, `golden_sha256` and `tries`. Status and reason names are those of `slot-set`: `empty`, `installing`, `trial`, `good`, `bad`; `none`, `install-interrupted`, `copy-interrupted`, `trial-failed`.
+- A record write is skipped when it would change nothing but the sequence number; `init` and `repair-record` always write. With no valid copy the new record has sequence 1 and goes to copy 0; of two valid copies with the same sequence number copy 0 wins. `clear` zeroes the older copy first, so a cut leaves the current record in place.
+- `get-primary` with a valid record that names no primary (after `init`) prints the booted slot too; with neither it refuses. `reconcile` refuses without a valid record.
+- `expect` also clears the target's bad reason and boot image references (`set-primary` derives them again). `set-state X bad` leaves a slot that is already bad unchanged; otherwise the reason is `none`. `mark-good` on a slot that is already good only clears the flags and writes tries 0, so `rauc status mark-good` is idempotent; `set-state X good` takes `--manual` like `mark-good`.
+- `set-primary` exits 0 without changes only when copy pending is also clear: after a failed `set-primary X` in the same boot, X is on trial with copy pending, and a second `set-primary X` redoes verification and copy (resumable). A slot with expected image values is verified against them (the whole image, also for a good slot); a slot without them (adopted with `slot-adopt`) against its boot image references. For the booted good slot no copy pending is set during the copy: a cut there leaves an unloadable boot copy with nothing pending, and golden copies the primary, which is the booted slot.
+- A slot's command line is its header field up to the first NUL byte; the rest of the field must be NUL bytes, or the image is refused. The `rauc.slot=X ` prefix can then be removed again exactly, which is how `repair-record` derives the booted slot's references from the boot copy (the boot copy must start with the booted slot's `rauc.slot=`).
+- The full copy's read back also checks that sector 0 is still zero.
+- `--dry-run` and `wallview.test=1` still take the lock and run the target checks, so a dry run refuses where the real run would; read backs are skipped. A read error before the first write exits 1; a failed write counts as started (3).
+- Mounted means the partition's device number appears in `/proc/self/mountinfo`, as the mount's device or as its source. The loop check resolves only a loop's immediate backing device (partition start plus `lo_offset`); a device-mapper target on a partition shows under `holders/`, a loop stacked on another loop is not followed.
+- The counter is read as the loader reads it: NUL bytes removed, anything but `WALLVIEW-TRIES=` with 0 or 1–9999 without a leading zero is 0. `tries <n>` accepts only those values.
+- `set-primary` blocks `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` from its first record write to the counter write. The tool ignores `SIGPIPE` and opens `/dev/null` for any of the descriptors 0–2 that is closed; without `/dev/null` it exits 1 if one of them is closed. An output error is reported on stderr; it makes a query (`status`, `get-primary`, `get-state`, `is-trial`, `tries`) or a dry run exit 1, while a writing command keeps its own exit status, so a completed `set-primary` stays 0 when its informational line is lost.
+- Peak memory is about twice the boot image plus 1 MiB: the slot's boot image together with its read back or golden, and a 1 MiB I/O buffer; about 85 MB for today's 41 MB image.
+
+**Tests** (`tools/test-state.sh`) run in the build VM and in CI (`.github/workflows/state-tool.yml`, on every change to the tool or its tests) on a disk image with the same GPT partition names, starts and sizes, attached with `losetup -P` on a file system that supports `O_DIRECT`:
+- every command, including the admin commands, and every power-cut point of `set-primary` (simulated by stopping after each write);
+- a readback mismatch injected after each write;
+- torn and invalid record copies, and a record with a higher minor version and non-zero reserved bytes;
+- two commands at the same time;
+- `repair-record` with and without a valid golden;
+- refusals: wrong start sector, duplicated `PARTNAME`, a loop on a target range, a loop on the whole disk, a directly mounted target; and no refusal for unconfigured loops or a loop backed by a regular file;
+- the migration sequence M2 and M4 with the admin commands, from a legacy system without `rauc.slot=`;
+- `--dry-run` and `wallview.test=1` writing nothing;
+- the frozen loader's `read_tries` and `load_image` reading what the tool wrote;
+- a real `rauc install` in the VM with the backend, checking the call order and the resulting record.
+
+`tools/test-state.sh` implements this list except the `rauc install`, which needs RAUC and the backend `wallview-ab` and is deferred to the RAUC step (RAUC is not installed in the VM). Run it from the Mac with `limactl shell wallview -- bash <repo>/tools/test-state.sh`, `<repo>` being the checkout's absolute path on the Mac, for example `/Users/jakub/WallView` (the VM mounts it at the same path), or a worktree below it (about 3 minutes; `LOCK_TIMEOUT_TEST=0` skips the 120 s lock timeout case). It needs sudo in the VM and the names `misc`, `backup`, `cache`, `system`, `metadata` and `stback` free in `/sys/class/block`. It builds the tool with the flags of `build-recovery.sh`, creates a sparse 7.8 GB disk image with all 20 partitions of the phase 0 table in a private directory under `/var/tmp`, attaches it with `losetup -P`, and detaches every loop device and deletes the directory on exit. Boot images are built with `tools/mkbootimg.py` from random kernels and a gzip newc ramdisk with `boot/wallview.dtb`. The frozen loader's `read_tries`, `write_tries` and `load_image` come from `git show 402160a:initramfs/init` and run with BusyBox in a private mount namespace, `kexec` stubbed, as in `tools/test-loader-abi.sh`. SHA-1, SHA-256 and CRC-32 are checked against the FIPS 180 examples and the CRC-32 check value, and against `sha1sum`, `sha256sum` and Python's `zlib` with irregular update sizes, by a harness that includes the tool's source.
+
+The tool reads `/proc/cmdline`, the real sysfs and `/dev`; the test gives each call its own command line by bind-mounting a file over `/proc/cmdline` in a private mount namespace, and an uptime below 60 s through a time namespace with a `boottime` offset. Two environment variables exist only for the test. The tool honours them only when the disk of `metadata` is a loop device (major 7), so they are inert on the eMMC, and each only makes the tool fail as a power cut or an I/O error would:
+- `WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=<n>`: the tool kills itself with `SIGKILL` right after its n-th write system call (a boot copy body is written in 1 MiB writes), the power-cut points;
+- `WALLVIEW_STATE_TEST_CORRUPT_READBACK=<n>`: the read back that covers the n-th write sees that write's first byte inverted, so the tool must stop with exit code 3.
+
+After every power-cut point and every injected mismatch of a full and of a sector-0-only `set-primary`, the test checks that the record is valid and names the new slot, that the frozen loader either rejects `cache` or starts exactly the old or the new slot's kernel, DTB and command line, and that `reconcile` in the slot that would boot leaves the record the specification describes. After exit 3 at every write of `set-primary B`, `set-primary A` from the booted good slot A must leave the loader starting A, A good and primary, and B bad (copy interrupted) when copy pending was set. A cut right after the record write of that recovery, with B's complete boot copy still in `cache`, boots B on trial; its `reconcile` or `mark-good` must make B primary, after which `expect A` is accepted.
+
+Beyond the list the test covers the refusal of `set-primary` from a booted slot that is not good, the sequence number wrap, the `reconcile` rule in `mark-good` and `userspace-up`, `repair-record` with a version and its refusal of an unknown format, a partition on another disk, a kernel size of 0, a configured loop device without a usable node, and an output error. A non-loop disk cannot be simulated in the VM without loading a kernel module such as `scsi_debug` or `nbd`, a change to the shared build VM; a harness that includes the tool's source therefore checks that the hooks stay off for the disk numbers of an eMMC (179:0) and a virtio disk (253:0), and checks the post-open device and size checks, which discovery's own `stat` check otherwise passes first. A read error on one record copy and a device that disappears during discovery are not simulated.
 
 ### Power cut or failure at each step
 
