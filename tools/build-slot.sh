@@ -33,6 +33,11 @@ add_dev_files() {
 		sudo install -d -m 0700 "$root/root/.ssh"
 		sudo install -m 0600 "$LOCAL/ssh/authorized_keys" "$root/root/.ssh/authorized_keys"
 	fi
+	if [ -f "$LOCAL/keys/dev-ca.crt" ]; then
+		sudo install -d -m 0755 "$root/etc/rauc"
+		sudo tee -a "$root/etc/rauc/keyring.pem" < "$LOCAL/keys/dev-ca.crt" > /dev/null
+		sudo chmod 0644 "$root/etc/rauc/keyring.pem"
+	fi
 	sudo "$(erofs_tool mkfs.erofs)" -zlz4hc,9 "$work/rootfs.erofs" "$root" >/dev/null
 	sudo rm -rf "$root"
 	ROOTFS=$work/rootfs.erofs

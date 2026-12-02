@@ -1,0 +1,42 @@
+#!/bin/sh
+
+log() {
+	echo "wallview-ab: $*" >&2
+	echo "<14>wallview-ab: $*" 2>/dev/null >> /dev/kmsg
+}
+
+booted_slot() {
+	tr -s ' \t\n' '\n\n\n' < /proc/cmdline | sed -n 's/^rauc\.slot=//p' | head -n 1
+}
+
+case "${1:-}" in
+get-primary)
+	exec wallview-state get-primary
+	;;
+get-state)
+	exec wallview-state get-state "${2:-}"
+	;;
+set-state)
+	exec wallview-state set-state "${2:-}" "${3:-}"
+	;;
+set-primary)
+	wallview-state set-primary "${2:-}"
+	status=$?
+	case $status in
+	0 | 1 | 2) exit $status ;;
+	esac
+	booted=$(booted_slot)
+	log "set-primary ${2:-} failed with exit status $status, restoring the booted slot ${booted:-(none)}"
+	case $booted in
+	A | B)
+		wallview-state set-primary "$booted"
+		log "set-primary $booted exited with status $?"
+		;;
+	esac
+	exit 1
+	;;
+*)
+	echo "usage: wallview-ab get-primary | set-primary <A|B> | get-state <A|B> | set-state <A|B> <good|bad>" >&2
+	exit 2
+	;;
+esac

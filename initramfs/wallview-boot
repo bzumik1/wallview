@@ -136,13 +136,27 @@ reboot_panel() {
 
 hold_reboots() {
 	mkdir -p "${NO_REBOOT%/*}"
-	echo $(($(uptime_seconds) + HOLD_SECONDS)) > "$NO_REBOOT"
+	echo $(($(uptime_seconds) + ${1:-$HOLD_SECONDS})) > "$NO_REBOOT"
 }
 
 if [ "${1:-}" = reboot ]; then
 	shift
 	reboot_panel "$@"
 fi
+
+case "${1:-}" in
+hold)
+	case "${2:-}" in
+	'' | *[!0-9]*) echo "usage: wallview-boot hold <seconds>" >&2; exit 2 ;;
+	esac
+	hold_reboots "$2"
+	exit 0
+	;;
+release)
+	rm -f "$NO_REBOOT"
+	exit 0
+	;;
+esac
 
 misc=$(find_partition misc | head -n 1)
 [ -n "$misc" ] || { echo "misc partition not found" >&2; exit 1; }
@@ -265,7 +279,7 @@ status)
 	done
 	;;
 *)
-	echo "usage: wallview-boot linux|android|reset|confirm|rescue|status|promote|health <count>|proven <identity>|install <loader|primary|golden> <image> <sha256>|reboot [--force] [--reset-tries] [--health <count>] <reason>" >&2
+	echo "usage: wallview-boot linux|android|reset|confirm|rescue|status|promote|health <count>|proven <identity>|install <loader|primary|golden> <image> <sha256>|hold <seconds>|release|reboot [--force] [--reset-tries] [--health <count>] <reason>" >&2
 	exit 2
 	;;
 esac

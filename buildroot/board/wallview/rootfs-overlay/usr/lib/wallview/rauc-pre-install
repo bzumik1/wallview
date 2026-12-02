@@ -1,0 +1,76 @@
+#!/bin/sh
+
+REFUSAL=/run/wallview/update-refusal
+ALLOW_DOWNGRADE=/run/wallview/allow-downgrade
+OS_RELEASE=/etc/os-release
+EMMC=/sys/block/mmcblk0/device
+VERSION_LIMIT=24
+HOLD_SECONDS=900
+
+refuse() {
+	echo "<< error $1"
+	mkdir -p "${REFUSAL%/*}"
+	printf '%s\n' "$1" > "$REFUSAL.tmp" && mv "$REFUSAL.tmp" "$REFUSAL"
+	exit 1
+}
+
+ini_value() {
+	sed -n "/^\[$2\]/,/^\[/s/^[[:space:]]*$3[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*$//'
+}
+
+rm -f "$REFUSAL"
+
+set -- ${RAUC_TARGET_SLOTS:-}
+[ $# -eq 1 ] || refuse "expected one target slot, RAUC chose '${RAUC_TARGET_SLOTS:-}'"
+case $1 in
+'' | *[!0-9]*) refuse "invalid target slot number '$1'" ;;
+esac
+eval "bootname=\${RAUC_SLOT_BOOTNAME_$1:-}"
+eval "image=\${RAUC_IMAGE_NAME_$1:-}"
+eval "digest=\${RAUC_IMAGE_DIGEST_$1:-}"
+
+manifest=${RAUC_BUNDLE_MOUNT_POINT:-}/manifest.raucm
+compatible=$(ini_value "$manifest" update compatible)
+version=$(ini_value "$manifest" update version)
+system_compatible=$(ini_value "${RAUC_SYSTEM_CONFIG:-}" system compatible)
+
+if [ -z "$compatible" ] || [ "$compatible" != "$system_compatible" ]; then
+	refuse "the bundle is for '$compatible', this system is '$system_compatible'"
+fi
+
+[ ${#version} -le $VERSION_LIMIT ] || refuse "the version '$version' is longer than $VERSION_LIMIT characters"
+
+running=$(sed -n 's/^VERSION_ID=//p' "$OS_RELEASE" 2>/dev/null | head -n 1 | tr -d "\"'")
+relation=$(wallview-agent compare-versions "$version" "$running" 2>/dev/null)
+if [ -e "$ALLOW_DOWNGRADE" ]; then
+	rm -f "$ALLOW_DOWNGRADE"
+	echo "<< debug $ALLOW_DOWNGRADE: version $version allowed over the running ${running:-(unknown)} (${relation:-not comparable})"
+else
+	case $relation in
+	gt) ;;
+	lt | eq) refuse "the version $version is not newer than the running $running" ;;
+	*) refuse "the version '$version' cannot be compared with the running '$running'" ;;
+	esac
+fi
+
+pre_eol=$(cat "$EMMC/pre_eol_info" 2>/dev/null)
+[ "$pre_eol" != 0x03 ] || refuse "the eMMC health is critical (pre_eol_info $pre_eol)"
+for estimate in $(cat "$EMMC/life_time" 2>/dev/null); do
+	[ "$estimate" != 0x0b ] || refuse "the eMMC health is critical (life_time $estimate)"
+done
+
+size=$(stat -c %s "${RAUC_BUNDLE_MOUNT_POINT:-}/$image" 2>/dev/null)
+case $size in
+'' | *[!0-9]*) refuse "cannot read the size of the image '$image'" ;;
+esac
+
+statusfile=$(ini_value "${RAUC_SYSTEM_CONFIG:-}" system statusfile)
+[ -z "$statusfile" ] || mkdir -p "${statusfile%/*}" 2>/dev/null
+
+wallview-boot hold $HOLD_SECONDS || refuse "cannot hold the reboots of the health supervisor"
+
+if ! output=$(wallview-state expect "$bootname" "$version" "$size" "$digest" 2>&1); then
+	wallview-boot release
+	refuse "$(printf '%s' "$output" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+fi
+exit 0
