@@ -1246,6 +1246,7 @@ incident_job() {
 			cat "$HISTORY" 2>/dev/null
 			for name in $delivered; do
 				[ -f "$DELIVERED/$name" ] || continue
+				grep -qx 'severity=info' "$DELIVERED/$name" && continue
 				printf '%s delivered_boot=%s delivered_up=%s delivered_utc=%s id=%s\n' \
 					"$(tr '\n' ' ' < "$DELIVERED/$name")" "$JOB_BOOT" "$JOB_UP" "$JOB_UTC" "$name"
 			done
