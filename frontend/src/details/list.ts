@@ -27,6 +27,7 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
       .n{font-size:16px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .s{font-size:13px;color:var(--wv-text-2)}
       .r.on .s{color:#fde68a}
+      .r .s.warn{color:var(--wv-warning)}
       .mz{width:48px;height:60px;display:grid;place-items:center;color:var(--wv-text-2);flex:none;border-left:1px solid rgba(46,58,77,.6);position:relative}
       .mz.none{border-left-color:transparent}
       .pill{position:relative;overflow:hidden;height:44px;padding:0 14px;border-radius:22px;display:flex;align-items:center;font:inherit;font-size:14px;font-weight:600;color:var(--wv-text);background:rgba(148,163,184,.16);border:1px solid var(--wv-card-line);flex:none}

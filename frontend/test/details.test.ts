@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "../src/index";
 import "../src/panel";
 import "../src/details/index";
-import { orderedModes, stepTarget } from "../src/details/climate";
+import { orderedModes, sameTarget, stepTarget } from "../src/details/climate";
 import { angleToLevel, levelToAngle, tapStep } from "../src/details/dimmer";
 import { mediaPosition } from "../src/details/media";
 import { Expect } from "../src/details/shared";
@@ -103,6 +103,17 @@ describe("climate steps and modes", () => {
     expect(stepTarget(21, 0.5, 1, 7, 35)).toBe(21.5);
     expect(stepTarget(21.3, 0.5, -1, 7, 35)).toBe(21);
     expect(stepTarget(35, 0.5, 1, 7, 35)).toBe(35);
+  });
+
+  it("keeps tenth steps free of float noise and confirms within half a step", () => {
+    for (let tenths = 150; tenths < 280; tenths++) {
+      const value = tenths / 10;
+      expect(stepTarget(value, 0.1, 1, 7, 35)).toBe((tenths + 1) / 10);
+      expect(stepTarget(value, 0.1, -1, 7, 35)).toBe((tenths - 1) / 10);
+    }
+    expect(sameTarget(16.4, 16.4, 0.1)).toBe(true);
+    expect(sameTarget("21.5", 21.5, 0.5)).toBe(true);
+    expect(sameTarget(16.5, 16.4, 0.1)).toBe(false);
   });
 
   it("orders modes with unknown ones last", () => {
@@ -231,6 +242,25 @@ describe("overlays in the panel", () => {
     await settle();
     expect(homeCard.paused).toBe(false);
     expect(media.ticker).toBe(0);
+  });
+
+  it("notices the display turning off while an overlay is open", async () => {
+    const hass = home();
+    hass.states["light.display"] = { entity_id: "light.display", state: "on", attributes: {}, last_changed: "", last_updated: "" };
+    hass.entities["light.display"] = { entity_id: "light.display", name: "Display", device_id: "panel", hidden: true };
+    history.replaceState(null, "", "/wallview?panel=panel");
+    try {
+      const panel = await mount(hass);
+      details(panel, { entity: "media_player.speaker" });
+      await settle();
+      const media = top(panel) as unknown as { ticker: number };
+      expect(media.ticker).not.toBe(0);
+      panel.hass = { ...hass, states: { ...hass.states, "light.display": { ...hass.states["light.display"], state: "off" } } };
+      await settle();
+      expect(media.ticker).toBe(0);
+    } finally {
+      history.replaceState(null, "", "/");
+    }
   });
 
   it("refreshes the room index while it is open", async () => {

@@ -89,7 +89,7 @@ const STRINGS = {
     closed_all: "Zavřeno",
     locking: "Zamyká se…",
     unlocking: "Odemyká se…",
-    mode_off: "Vyp.",
+    mode_off: "Vypnuto",
     mode_heat: "Topení",
     mode_cool: "Chlazení",
     mode_heat_cool: "Top./Chl.",

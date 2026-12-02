@@ -35,7 +35,7 @@ const entities = [
   ["light.bedroom", cs ? "Strop" : "Ceiling", "bedroom", "off", { supported_color_modes: ["brightness"] }],
   ["climate.bedroom", cs ? "Termostat" : "Thermostat", "bedroom", "heat", { current_temperature: 21.8, temperature: 22.5, hvac_action: "idle", hvac_modes: ["off", "heat", "cool", "auto", "dry", "fan_only"], target_temp_step: 0.5, current_humidity: 45 }],
   ["lock.front", cs ? "Vchodové dveře" : "Front door", "bedroom", "locked", {}],
-  ["media_player.kitchen", cs ? "Kuchyně" : "Kitchen speaker", "bedroom", "playing", { media_title: "Clair de lune", media_artist: "Debussy", media_duration: 320, media_position: 95, media_position_updated_at: new Date().toISOString(), volume_level: 0.4, supported_features: 16 | 32 | 4 | 128 | 256 | 16384 }],
+  ["media_player.kitchen", cs ? "Kuchyně" : "Kitchen speaker", "bedroom", "playing", { media_title: "Clair de lune", media_artist: "Debussy", media_duration: 320, media_position: 95, media_position_updated_at: new Date().toISOString(), volume_level: 0.4, supported_features: 1 | 16 | 32 | 4 | 128 | 256 | 16384 }],
   ["weather.home", "Home", null, "cloudy", { temperature: 7 }],
   ["scene.home", cs ? "Doma" : "Home", null, "2026-12-02T08:00:00Z", {}],
   ["scene.evening", cs ? "Večer" : "Evening", null, "2026-12-02T08:00:00Z", {}],
@@ -77,7 +77,7 @@ const hass = () => ({
       const next = { ...states };
       for (const id of ids) {
         const s = next[id];
-        const state = service === "turn_off" ? "off" : service === "turn_on" ? (domain === "scene" || domain === "script" ? s.state : "on") : service === "media_play_pause" ? (s.state === "playing" ? "paused" : "playing") : service === "open_cover" ? "opening" : service === "close_cover" ? "closing" : s.state;
+        const state = service === "turn_off" ? "off" : service === "turn_on" ? (domain === "scene" || domain === "script" ? s.state : "on") : service === "media_play_pause" ? (s.state === "playing" ? "paused" : "playing") : service === "media_play" ? "playing" : service === "media_pause" ? "paused" : service === "open_cover" ? "opening" : service === "close_cover" ? "closing" : s.state;
         next[id] = { ...s, state, attributes: { ...s.attributes, ...(data ?? {}) } };
       }
       states = next;

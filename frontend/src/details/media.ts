@@ -128,7 +128,7 @@ export class WallViewMediaDetail extends WallViewDetail {
       const next = this.shownPlaying(s.state) ? "paused" : "playing";
       this.play = next;
       this.expect.set("play", (h) => (next === "playing" ? h.states[id]?.state === "playing" : h.states[id]?.state !== "playing"));
-      call("media_play_pause", "play");
+      call(next === "playing" ? "media_play" : "media_pause", "play");
     }
     if (action === "prev") call("media_previous_track");
     if (action === "next") call("media_next_track");
@@ -236,7 +236,7 @@ export class WallViewMediaDetail extends WallViewDetail {
       ${Number.isFinite(duration) && duration > 0 ? html`<div class="prog"><div class="b"><i style="transform:scaleX(0)"></i></div><div class="tm"><span class="now"></span><span>${clock(duration)}</span></div></div>` : nothing}
       <div class="ctl">
         <button class="s" data-press="prev" ?disabled=${!(features & PREVIOUS)} aria-label="previous">${icon("prev")}</button>
-        <button class="p${this.expect.has("play") ? " pending" : ""}" data-press="play" ?disabled=${!(features & (PLAY | PAUSE))} aria-label="play">${icon(playing ? "pause" : "play", 30)}</button>
+        <button class="p${this.expect.has("play") ? " pending" : ""}" data-press="play" ?disabled=${!(features & (playing ? PAUSE : PLAY))} aria-label="play">${icon(playing ? "pause" : "play", 30)}</button>
         <button class="s" data-press="next" ?disabled=${!(features & NEXT)} aria-label="next">${icon("next")}</button>
       </div>
       ${features & VOLUME_SET

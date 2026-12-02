@@ -209,6 +209,7 @@ export class WallViewPanel extends HTMLElement {
     }
     if (hass.connected !== previous.connected) this.connection(hass.connected);
     if (!this.pages.length) return;
+    if (this.display?.entities().some((id) => previous.states[id] !== hass.states[id])) this.display.receive(hass);
     if (this.source?.strategy && registriesChanged(previous, hass)) this.scheduleRegenerate();
     for (const card of this.pendingCards) card.confirm(hass);
     for (const card of this.latestCards) card.latest = hass;
@@ -645,11 +646,31 @@ export class WallViewPanel extends HTMLElement {
         const sample = domain ? Object.keys(hass.states).find((id) => domainOf(id) === domain) : undefined;
         if (kind === "rooms") entry.element.setConfig({ entity: "", rooms: [], current: 0 });
         else if (sample) entry.element.setConfig(kind === "list" ? { entity: sample, entities: [sample] } : { entity: sample });
-        if (kind === "rooms" || sample) entry.element.hass = hass;
+        if (kind === "rooms" || sample) {
+          entry.element.hass = hass;
+          return void this.warm(entry, () => idle(next));
+        }
       }
       idle(next);
     };
     idle(next);
+  }
+
+  private warm(entry: OpenOverlay, done: () => void): void {
+    const ready = (entry.element as Overlay & { updateComplete?: Promise<unknown> }).updateComplete ?? Promise.resolve();
+    ready.then(() => {
+      const style = entry.wrap.style;
+      if (entry.wrap.classList.contains("open") || !this.isConnected) return done();
+      style.display = "block";
+      style.visibility = "hidden";
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          style.display = "";
+          style.visibility = "";
+          done();
+        }),
+      );
+    });
   }
 
   private ensureOverlay(kind: string): OpenOverlay {
@@ -883,7 +904,6 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private watchDisplay(): void {
-    if (this.display) this.index.unwatch(this.display);
     this.display = undefined;
     const hass = this._hass;
     const device = this.settings.panel;
@@ -908,7 +928,6 @@ export class WallViewPanel extends HTMLElement {
       },
     };
     this.display = watcher;
-    this.index.watch(watcher);
     watcher.receive(hass);
   }
 
@@ -947,7 +966,6 @@ export class WallViewPanel extends HTMLElement {
       }
     });
     if (!this.display && this.settings.panel) this.watchDisplay();
-    else if (this.display) this.index.watch(this.display);
     if (index !== this.current && this.kept.has(index)) this.pages[index]?.bar?.render();
     this.kept = keep;
     this.current = index;

@@ -13,6 +13,7 @@ export class WallViewLockDetail extends WallViewDetail {
       .state .word{font-size:22px;font-weight:600}
       .act{position:absolute;left:40px;right:40px;top:236px;height:60px}
       .hint{position:absolute;left:0;right:0;top:300px;text-align:center;font-size:13px;color:var(--wv-text-2)}
+      .hint.warn{color:var(--wv-warning)}
     `,
   ];
 

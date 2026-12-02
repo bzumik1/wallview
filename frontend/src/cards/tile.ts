@@ -20,6 +20,8 @@ const TOGGLE = new Set(["light", "switch", "fan", "input_boolean"]);
 const DOOR_CLASSES = new Set(["garage", "gate", "door"]);
 const OFF_STATES = new Set(["off", "closed", "idle", "standby", "paused", "unavailable", "unknown"]);
 const MEDIA_TURN_ON = 128;
+const MEDIA_PAUSE = 1;
+const MEDIA_PLAY = 16384;
 const DONE_SHOWN_MS = 1500;
 const formats = new FormatCache();
 
@@ -140,7 +142,11 @@ export class WallViewTile extends WallViewCard<TileConfig> {
         }
         const playing = (this.pending?.shown ?? stateObj.state) === "playing";
         const next = playing ? "paused" : "playing";
-        this.command((h) => (h.states[id]?.state === "playing") === !playing, () => hass.callService("media_player", "media_play_pause", {}, { entity_id: id }), next);
+        if (!(Number(stateObj.attributes.supported_features ?? 0) & (playing ? MEDIA_PAUSE : MEDIA_PLAY))) {
+          this.openDetails();
+          return;
+        }
+        this.command((h) => (h.states[id]?.state === "playing") === !playing, () => hass.callService("media_player", playing ? "media_pause" : "media_play", {}, { entity_id: id }), next);
         return;
       }
       case "run": {

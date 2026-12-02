@@ -38,7 +38,8 @@ export class WallViewDimmerDetail extends WallViewDetail {
       .dial{position:absolute;left:50px;top:48px;width:220px;height:216px;contain:strict;touch-action:none}
       .dial svg{position:absolute;inset:0}
       .knob{position:absolute;left:94px;top:96px;width:32px;height:32px;border-radius:16px;background:#fff;will-change:transform;box-shadow:0 0 0 4px rgba(10,132,255,.5)}
-      .value{position:absolute;left:0;right:0;top:86px;height:52px;text-align:center;font-size:44px;font-weight:600;letter-spacing:-1px;contain:layout paint}
+      .value{position:absolute;left:0;right:0;top:86px;height:52px;line-height:52px;text-align:center;font-size:44px;font-weight:600;letter-spacing:-1px;contain:layout paint}
+      .value.word{font-size:28px;letter-spacing:0}
       .label{position:absolute;left:0;right:0;top:138px;text-align:center;font-size:13px;color:var(--wv-text-2)}
       .bulb{position:absolute;left:97px;top:56px;color:var(--wv-warm)}
       .off .bulb{color:var(--wv-text-2)}
@@ -54,6 +55,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
   private throttle = new Throttle();
   private power?: "on" | "off";
   private kelvin?: number;
+  private lastLevel = 0;
 
   protected onPress(action: string): void {
     const s = this.stateObj;
@@ -92,13 +94,15 @@ export class WallViewDimmerDetail extends WallViewDetail {
     this.ignoreUntil = 0;
     this.power = undefined;
     this.kelvin = undefined;
+    this.lastLevel = 0;
   }
 
   private currentLevel(): number {
     const s = this.stateObj;
-    if (!s || s.state !== "on") return 0;
+    if (!s || !this.shownOn(s.state)) return 0;
     const b = s.attributes.brightness;
-    return typeof b === "number" ? Math.max(1, Math.round((b / 255) * 100)) : 100;
+    if (typeof b === "number" && s.state === "on") this.lastLevel = Math.max(1, Math.round((b / 255) * 100));
+    return this.lastLevel || 100;
   }
 
   protected willUpdate(changed: PropertyValues): void {
@@ -167,10 +171,15 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const arc = root.querySelector<SVGPathElement>("#arc");
     const knob = root.querySelector<HTMLElement>(".knob");
     const value = root.querySelector<HTMLElement>(".value");
-    if (arc) arc.style.strokeDashoffset = String(100 - this.level);
+    if (arc) {
+      arc.style.strokeDashoffset = String(100 - this.level);
+      arc.style.visibility = this.level ? "" : "hidden";
+    }
     if (knob) knob.style.transform = `rotate(${levelToAngle(Math.max(1, this.level))}deg) translateX(92px)`;
     const text = this.level ? `${Math.round(this.level)} %` : t(this.hass?.locale?.language, "off");
     if (value && value.textContent !== text) value.textContent = text;
+    value?.classList.toggle("pending", this.expect.has("power"));
+    value?.classList.toggle("word", !this.level);
   }
 
   updated(): void {

@@ -1,4 +1,5 @@
 import { css, html, nothing } from "lit";
+import type { HomeAssistant } from "../hass";
 import { t } from "../i18n";
 import { WallViewDetail, type DetailConfig } from "./shared";
 
@@ -42,25 +43,37 @@ export class WallViewRoomsDetail extends WallViewDetail<RoomsConfig> {
     this.dispatchEvent(new CustomEvent("wallview-jump", { bubbles: true, composed: true, detail: { page: Number(action.slice(5)) } }));
   }
 
-  private counts?: { states: unknown; byArea: Map<string, number>; total: number };
+  private lights?: { entities: unknown; devices: unknown; list: [string, string | undefined][] };
+  private counts?: { states: unknown; lights: unknown; byArea: Map<string, number>; total: number };
 
-  private lightsOn(area: string | undefined): number {
-    const hass = this.hass;
-    if (!hass) return 0;
-    if (this.counts?.states !== hass.states) {
-      const byArea = new Map<string, number>();
-      let total = 0;
+  private lightList(hass: HomeAssistant): [string, string | undefined][] {
+    if (this.lights?.entities !== hass.entities || this.lights.devices !== hass.devices) {
+      const list: [string, string | undefined][] = [];
       for (const id of Object.keys(hass.entities)) {
         if (!id.startsWith("light.")) continue;
         const entry = hass.entities[id];
         if (entry.hidden || entry.entity_category) continue;
+        list.push([id, entry.area_id ?? (entry.device_id ? (hass.devices[entry.device_id]?.area_id ?? undefined) : undefined)]);
+      }
+      this.lights = { entities: hass.entities, devices: hass.devices, list };
+    }
+    return this.lights.list;
+  }
+
+  private lightsOn(area: string | undefined): number {
+    const hass = this.hass;
+    if (!hass) return 0;
+    const lights = this.lightList(hass);
+    if (this.counts?.states !== hass.states || this.counts.lights !== lights) {
+      const byArea = new Map<string, number>();
+      let total = 0;
+      for (const [id, lightArea] of lights) {
         const s = hass.states[id];
         if (s?.state !== "on" || Array.isArray(s.attributes.entity_id)) continue;
         total++;
-        const entityArea = entry.area_id ?? (entry.device_id ? hass.devices[entry.device_id]?.area_id ?? undefined : undefined);
-        if (entityArea) byArea.set(entityArea, (byArea.get(entityArea) ?? 0) + 1);
+        if (lightArea) byArea.set(lightArea, (byArea.get(lightArea) ?? 0) + 1);
       }
-      this.counts = { states: hass.states, byArea, total };
+      this.counts = { states: hass.states, lights, byArea, total };
     }
     return area ? (this.counts.byArea.get(area) ?? 0) : this.counts.total;
   }

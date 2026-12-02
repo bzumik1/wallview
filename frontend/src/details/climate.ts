@@ -11,8 +11,12 @@ const MODE_ICONS: Record<string, IconName> = { off: "power", heat: "flame", cool
 
 export const orderedModes = (modes: string[]): string[] => [...modes].sort((a, b) => (MODE_ORDER.indexOf(a) + 100) % 100 - (MODE_ORDER.indexOf(b) + 100) % 100);
 
+const decimals = (step: number): number => (String(step).split(".")[1] ?? "").length;
+
 export const stepTarget = (value: number, step: number, direction: 1 | -1, min: number, max: number): number =>
-  Math.max(min, Math.min(max, Math.round((value + direction * step) / step) * step));
+  Math.max(min, Math.min(max, Number((Math.round((value + direction * step) / step) * step).toFixed(decimals(step)))));
+
+export const sameTarget = (reported: unknown, target: number, step: number): boolean => Math.abs(Number(reported) - target) < step / 2;
 
 export class WallViewClimateDetail extends WallViewDetail {
   static styles = [
@@ -92,7 +96,8 @@ export class WallViewClimateDetail extends WallViewDetail {
     this.unsent = false;
     if (!s || !this.hass || target === undefined) return;
     const id = s.entity_id;
-    this.expect.set("target", (h) => Number(h.states[id]?.attributes.temperature) === target);
+    const { step } = this.limits(s);
+    this.expect.set("target", (h) => sameTarget(h.states[id]?.attributes.temperature, target, step));
     this.hass.callService("climate", "set_temperature", { temperature: target }, { entity_id: id }).catch(() => this.expect.fail("target"));
   }
 
