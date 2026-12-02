@@ -132,6 +132,50 @@ Tested 2026-11-27 on the development panel (kernel 6.18.63, BlueZ 5.79, agent fr
 
 Way back on the panel: `echo 0 > /sys/class/rfkill/rfkillN/soft` (the Bluetooth one) and `rm /data/wallview/bluetooth-proxy`; nothing keeps the rfkill state across a reboot.
 
+## Incidents, diagnostics and repairs
+
+Incidents (crashes, power cuts, overheating, recoveries; design in [logging.md](logging.md#delivery-to-home-assistant)) reach Home Assistant through the panel's ESPHome connection: the event entity **Incident** and the bus event `esphome.wallview_incident`. Both work without the WallView integration. The integration adds a diagnostics download, a replay of incidents missed during Home Assistant's start, and repair issues, for every approved panel (WallView config entry).
+
+### Diagnostics download
+
+"Download diagnostics" on a panel's WallView entry calls the panel's ESPHome action `esphome.<device_name>_diagnostics` with `return_response` (device name from the ESPHome config entry of the same MAC address, at most 25 s) and puts its JSON answer under `panel`. The panel redacts its text itself. The integration adds its own entry under `entry` with `unique_id`, `user_id` and `refresh_token_id` replaced by `**REDACTED**` (`async_redact_data` works on key names). The entry title is left out, because it ends in two bytes of the MAC address. When there is no answer, `panel` holds `error` and `message` instead:
+
+| `error` | Meaning |
+|---|---|
+| `not_in_esphome` | the panel is not set up in the ESPHome integration |
+| `action_missing` | the panel's firmware has no `diagnostics` action with a response, or the panel has not connected since it was added |
+| `timeout` | no answer within 25 s |
+| `call_failed` | the panel is offline or the call failed; the message gives no details, because Home Assistant's error text names the panel's host |
+
+### Replay at start
+
+Automations attach their triggers only late in Home Assistant's start, so an incident the panel delivers while Home Assistant is starting reaches no automation. The integration listens to `esphome.wallview_incident` from its setup on and keeps, in its store `wallview.incidents`, every `incident_id` of the last 7 days (at most 500) with whether Home Assistant was running (`CoreState.running`) when it arrived.
+
+- Once Home Assistant has started, it calls `esphome.<device_name>_replay_incidents` of every panel (25 s at most; a panel that is offline or has older firmware is skipped and logged). The panel then sends what it still has queued and re-sends the incidents of the last 24 hours with `repeat: "true"`.
+- It fires its own event `wallview_incident` (the same data, `device_id` copied, `repeat: "false"`) exactly once for every incident that arrived before Home Assistant was running, and for every replayed `incident_id` it has never seen.
+- A replayed incident counts as missed only for a panel whose entry was set up when Home Assistant started and already in the store, so installing the integration, adding a panel or enabling its entry again does not repeat the last day's incidents. A panel set up while Home Assistant runs gets a replay at once, which only fills the store.
+- Duplicates stay possible where the panel's delivery is at least once (a connection lost before the ping response) and when Home Assistant stops without writing its store (power loss).
+
+### Repair issues
+
+| Issue | When |
+|---|---|
+| "… restarted after a fault three times" | the panel's **Fault restarts** sensor rose by 3 within 24 hours |
+| "… overheated" | an incident of kind `overheating` |
+| "… had a kernel crash" | an incident of kind `kernel_crash` |
+
+Each issue goes away 7 days after the last such restart or incident that Home Assistant received. The store `wallview.issues` keeps the counter, the restart times and the incident times, so the window survives restarts of Home Assistant. A rise seen after more than 24 hours without a reading of the counter (the panel or Home Assistant was off) counts as one restart, because when the others happened is unknown. A counter that goes down (the panel's `/data` was reset) starts again from the new value. The sensor is found by its unique id (`<mac>/0/sensor/Fault restarts`, before Home Assistant 2026.11 `<mac>-sensor-fault_restarts`) among the entities of the panel's ESPHome entry.
+
+### Notification blueprint
+
+[`blueprints/automation/wallview/incident_notification.yaml`](../blueprints/automation/wallview/incident_notification.yaml) sends a notification for every incident of a chosen panel at or above a minimum severity, and optionally when the panel has been unavailable for a number of minutes (the only sign of a panel stuck in the rescue system). It works without the WallView integration; with it, incidents delivered during Home Assistant's start notify too.
+
+To import it: Settings → Automations & scenes → Blueprints → Import blueprint, with the URL `https://github.com/bzumik1/wallview/blob/main/blueprints/automation/wallview/incident_notification.yaml`. Then create an automation from it, choose the panel's ESPHome device and the notification action. The default action creates a persistent notification; any other action can use the variables `title` and `message`, for example `notify.mobile_app_<phone>` with `title: "{{ title }}"` and `message: "{{ message }}"`.
+
+- Incidents: the event `esphome.wallview_incident` with `repeat: "false"` (quoted, an unquoted `false` would be a boolean and never match the string) and the integration's `wallview_incident`, both for the chosen device. Each incident notifies once, apart from the rare duplicates of an at-least-once delivery.
+- Unavailable: every entity of the panel unavailable for the chosen minutes; for a panel that is already down when Home Assistant starts, a `homeassistant: start` trigger waits the same time and checks again.
+- The message names the kind and gives the redacted detail and, for a merged incident, the count.
+
 ## Protocol details
 
 - `agent/proto/api.proto` and `api_options.proto` come unchanged from aioesphomeapi (MIT); Rust code is generated at build time with `prost` and `protox` (no `protoc` needed).
