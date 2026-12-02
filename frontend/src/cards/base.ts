@@ -5,6 +5,7 @@ import type { CardConfig } from "../strategy";
 
 export const CONFIRM_TIMEOUT_MS = 5000;
 export const FAILED_SHOWN_MS = 4000;
+export const STOP_ARM_MS = 600;
 
 export interface Pending<S = string> {
   shown?: S;
@@ -22,6 +23,8 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   active = false;
   managed = false;
   compact = false;
+  paused = false;
+  offline = false;
   latest?: HomeAssistant;
   protected pending?: Pending<S>;
   protected failedUntil = 0;
@@ -50,6 +53,14 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
 
   receive(hass: HomeAssistant): void {
     if (this._hass !== hass) this.hass = hass;
+  }
+
+  confirm(hass: HomeAssistant): void {
+    if (this.pending?.expected(hass)) this.hass = hass;
+  }
+
+  refresh(): void {
+    this.requestUpdate();
   }
 
   setConfig(config: C): void {
@@ -122,6 +133,25 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
     window.clearTimeout(this.pending.timer);
     this.pending = undefined;
     fire(this, "wallview-pending", { card: this, on: false });
+    this.settled();
+  }
+
+  protected settled(): void {}
+
+  private stopSeen = new Map<string, number>();
+
+  protected stopArmed(key: string, moving: boolean): boolean {
+    if (!moving) {
+      this.stopSeen.delete(key);
+      return true;
+    }
+    const seen = this.stopSeen.get(key);
+    if (seen === undefined) {
+      this.stopSeen.set(key, Date.now());
+      window.setTimeout(() => this.requestUpdate(), STOP_ARM_MS);
+      return false;
+    }
+    return Date.now() - seen >= STOP_ARM_MS;
   }
 
   private fail(): void {

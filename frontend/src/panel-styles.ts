@@ -36,7 +36,7 @@ ${css`
     opacity: 0.42;
     pointer-events: none;
   }
-  :host([offline]:not([on-home])) .bar {
+  :host([offline]) .bar {
     visibility: hidden;
   }
   .page {
@@ -176,7 +176,7 @@ ${css`
     top: 8px;
     color: var(--wv-text-2);
   }
-  .strip {
+  .pstrip {
     position: absolute;
     left: 0;
     right: 0;
@@ -193,7 +193,7 @@ ${css`
     color: #fde68a;
     pointer-events: none;
   }
-  :host([offline]:not([on-home])) .strip {
+  :host([offline]) .pstrip {
     display: flex;
   }
 `.cssText}`,

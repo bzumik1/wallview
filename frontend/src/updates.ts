@@ -62,6 +62,7 @@ export class UpdateIndex<T extends Watcher> {
 
 export class FormatCache {
   private cache = new WeakMap<object, string>();
+  private attributes = new WeakMap<object, Map<string, string>>();
   private formatter: unknown;
 
   state(hass: HomeAssistant, entityId: string): string {
@@ -70,12 +71,24 @@ export class FormatCache {
     if (this.formatter !== hass.formatEntityState) {
       this.formatter = hass.formatEntityState;
       this.cache = new WeakMap();
+      this.attributes = new WeakMap();
     }
     let text = this.cache.get(stateObj);
     if (text === undefined) {
       text = hass.formatEntityState ? hass.formatEntityState(stateObj) : stateObj.state;
       this.cache.set(stateObj, text);
     }
+    return text;
+  }
+
+  attribute(hass: HomeAssistant, entityId: string, attribute: string): string | undefined {
+    const stateObj = hass.states[entityId];
+    if (!stateObj || !hass.formatEntityAttributeValue) return undefined;
+    if (this.formatter !== hass.formatEntityState) this.state(hass, entityId);
+    let map = this.attributes.get(stateObj);
+    if (!map) this.attributes.set(stateObj, (map = new Map()));
+    let text = map.get(attribute);
+    if (text === undefined) map.set(attribute, (text = hass.formatEntityAttributeValue(stateObj, attribute)));
     return text;
   }
 }

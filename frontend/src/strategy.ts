@@ -36,6 +36,7 @@ export interface ViewConfig {
   area?: string;
   temperature?: string;
   humidity?: string;
+  tiles?: number;
   cards: CardConfig[];
 }
 
@@ -202,6 +203,7 @@ export const generateDashboard = (config: StrategyConfig, hass: HomeAssistant): 
       };
       if (temperature) view.temperature = temperature;
       if (humidity) view.humidity = humidity;
+      if (perPage === 6) view.tiles = 6;
       views.push(view);
     }
   }

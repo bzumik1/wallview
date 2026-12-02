@@ -56,6 +56,7 @@ export const ICONS = {
   cloud: "M17 19H8a5 5 0 1 1 1-9.9A6 6 0 0 1 20.5 12 3.5 3.5 0 0 1 17 19z",
   rain: "M16 14H8a4 4 0 1 1 .9-7.9A5 5 0 0 1 18.5 9 3 3 0 0 1 16 14zM8 17l-1 3M12 17l-1 3M16 17l-1 3",
   window: "M4 3h16v18H4zM12 3v18M4 12h16",
+  tv: "M3 5h18v12H3zM8 21h8M12 17v4",
   unlock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2",
 } as const;
 

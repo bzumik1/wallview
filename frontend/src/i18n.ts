@@ -24,6 +24,7 @@ const STRINGS = {
     load_failed: "The dashboard could not be loaded. Retrying…",
     connecting_short: "Connecting…",
     open_count: "Open",
+    to_home_assistant: "to Home Assistant",
     closed_all: "Closed",
   },
   cs: {
@@ -51,6 +52,7 @@ const STRINGS = {
     load_failed: "Dashboard se nepodařilo načíst. Zkouším znovu…",
     connecting_short: "Připojování…",
     open_count: "Otevřeno",
+    to_home_assistant: "k Home Assistantu",
     closed_all: "Zavřeno",
   },
 } as const;

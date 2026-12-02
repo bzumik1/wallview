@@ -65,7 +65,6 @@ export class WallViewPanel extends HTMLElement {
   private root: ShadowRoot;
   private pager: HTMLElement;
   private dots: HTMLElement;
-  private strip: HTMLElement;
   private pages: Page[] = [];
   private index = new UpdateIndex<Watcher>();
   private kept = new Set<number>();
@@ -83,7 +82,9 @@ export class WallViewPanel extends HTMLElement {
   private loadAgain = false;
   private subscribedPath?: string;
   private unsubscribe?: () => void;
-  private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0, cancel: 0 };
+  private timers = { regenerate: 0, rest: 0, wanted: 0, offline: 0, minute: 0, unmount: 0, retry: 0, cancel: 0, swipe: 0 };
+  private displayOff = false;
+  private display?: Watcher;
   private lastTouch = Date.now();
   private pointerDown = false;
   private waitingSince = 0;
@@ -102,13 +103,11 @@ export class WallViewPanel extends HTMLElement {
       html`<style>${panelStyles}</style>
         <div class="wv-bg bg"></div>
         <div class="pager" id="pager"></div>
-        <div class="dots" id="dots"></div>
-        <div class="strip" id="strip">${icon("unlink", 18)}<span></span></div>`,
+        <div class="dots" id="dots"></div>`,
       this.root,
     );
     this.pager = this.root.getElementById("pager")!;
     this.dots = this.root.getElementById("dots")!;
-    this.strip = this.root.getElementById("strip")!;
     this.addEventListener("contextmenu", (e) => e.preventDefault());
     this.addEventListener("wallview-pending", (e) => {
       const detail = (e as CustomEvent<{ card: WallViewCard; on: boolean }>).detail;
@@ -120,7 +119,7 @@ export class WallViewPanel extends HTMLElement {
       if (target.classList.contains("zone") || target.closest("[data-index-open]")) this.dispatchEvent(new CustomEvent("wallview-index", { bubbles: true, composed: true }));
     });
     this.pager.addEventListener("pointercancel", () => {
-      this.swiping = true;
+      this.startSwipe();
       const left = this.pager.scrollLeft;
       window.clearTimeout(this.timers.cancel);
       this.timers.cancel = window.setTimeout(() => {
@@ -133,13 +132,20 @@ export class WallViewPanel extends HTMLElement {
       this.pager.addEventListener(
         "scroll",
         () => {
-          this.swiping = true;
+          if (!this.swiping) this.startSwipe();
           window.clearTimeout(timer);
           timer = window.setTimeout(() => this.settle(), 120);
         },
         { passive: true },
       );
     }
+  }
+
+  private startSwipe(): void {
+    this.swiping = true;
+    for (const card of this.latestCards) card.paused = true;
+    window.clearTimeout(this.timers.swipe);
+    this.timers.swipe = window.setTimeout(() => this.settle(), 2000);
   }
 
   get hass(): HomeAssistant | undefined {
@@ -157,7 +163,7 @@ export class WallViewPanel extends HTMLElement {
     if (hass.connected !== previous.connected) this.connection(hass.connected);
     if (!this.pages.length) return;
     if (this.source?.strategy && registriesChanged(previous, hass)) this.scheduleRegenerate();
-    for (const card of this.pendingCards) card.receive(hass);
+    for (const card of this.pendingCards) card.confirm(hass);
     for (const card of this.latestCards) card.latest = hass;
     if (this.swiping) {
       this.deferredFrom ??= previous;
@@ -323,6 +329,10 @@ export class WallViewPanel extends HTMLElement {
       if (this.offline) {
         this.offline = false;
         this.removeAttribute("offline");
+        for (const card of this.latestCards) {
+          card.offline = false;
+          card.refresh();
+        }
       }
       return;
     }
@@ -333,8 +343,11 @@ export class WallViewPanel extends HTMLElement {
     if (this.offline || this._hass?.connected !== false) return;
     window.clearTimeout(this.timers.offline);
     this.offline = true;
-    this.strip.querySelector("span")!.textContent = t(this._hass?.locale?.language, "connecting");
     this.setAttribute("offline", "");
+    for (const card of this.latestCards) {
+      card.offline = true;
+      card.refresh();
+    }
   }
 
   private theme(): void {
@@ -455,7 +468,7 @@ export class WallViewPanel extends HTMLElement {
       overlayOpen: !!this.root.querySelector(".overlay.open") || !!history.state?.dialog,
       intercomOpen: false,
       pendingCommands: this.pendingCards.size,
-      displayOff: false,
+      displayOff: this.displayOff,
       waitingSince: this.waitingSince,
     });
     if (!rest) {
@@ -509,6 +522,7 @@ export class WallViewPanel extends HTMLElement {
     this.pages = [];
     this.pager.replaceChildren();
     this.generation++;
+    this.display = undefined;
     this.generatedJson = JSON.stringify(result);
     this.settings = { ...DEFAULT_SETTINGS, ...result.wallview };
     const views = result.views.filter((view) => this.viewVisible(hass, view));
@@ -573,8 +587,12 @@ export class WallViewPanel extends HTMLElement {
       };
       bar.render();
       element.append(barElement);
+      const strip = document.createElement("div");
+      strip.className = "pstrip";
+      render(html`${icon("unlink", 18)}<span>${t(hass.locale?.language, "connecting")}</span>`, strip);
+      element.append(strip);
     }
-    const six = view.cards.length > 4;
+    const six = view.tiles === 6 || view.cards.length > 4;
     const grid = document.createElement("div");
     grid.className = home ? "home" : `grid${six ? " six" : ""}`;
     for (const config of view.cards) {
@@ -628,12 +646,50 @@ export class WallViewPanel extends HTMLElement {
 
   private settle(): void {
     window.clearTimeout(this.timers.cancel);
+    window.clearTimeout(this.timers.swipe);
+    const was = this.swiping;
     this.swiping = false;
+    if (was) this.resume();
     if (this.pendingPage !== this.current) this.activate(this.pendingPage);
     else if (this.deferredFrom && this._hass) {
       this.handOut(this.deferredFrom, this._hass);
       this.deferredFrom = undefined;
     }
+  }
+
+  private resume(): void {
+    for (const card of this.latestCards) {
+      card.paused = this.displayOff;
+      if (!this.displayOff) card.refresh();
+    }
+  }
+
+  private watchDisplay(): void {
+    if (this.display) this.index.unwatch(this.display);
+    this.display = undefined;
+    const hass = this._hass;
+    const device = this.settings.panel;
+    if (!hass || !device) return;
+    const entry = Object.values(hass.entities).find((e) => e.device_id === device && e.entity_id.startsWith("light."));
+    if (!entry) return;
+    const id = entry.entity_id;
+    const watcher: Watcher = {
+      entities: () => [id],
+      receive: (h) => {
+        const off = h.states[id]?.state === "off";
+        if (off === this.displayOff) return;
+        this.displayOff = off;
+        if (off) for (const card of this.latestCards) card.paused = true;
+        else {
+          this.resume();
+          for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
+          if (this.wanted) this.tryWanted();
+        }
+      },
+    };
+    this.display = watcher;
+    this.index.watch(watcher);
+    watcher.receive(hass);
   }
 
   private activate(index: number): void {
@@ -665,8 +721,14 @@ export class WallViewPanel extends HTMLElement {
       this.deferredFrom = undefined;
     }
     this.pages.forEach((page, i) => {
-      for (const card of page.cards) card.setActive(i === index);
+      for (const card of page.cards) {
+        card.setActive(i === index);
+        if (page.home && i !== index && keep.has(i) && !this.kept.has(i)) card.refresh();
+      }
     });
+    if (!this.display && this.settings.panel) this.watchDisplay();
+    else if (this.display) this.index.watch(this.display);
+    if (index !== this.current && this.kept.has(index)) this.pages[index]?.bar?.render();
     this.kept = keep;
     this.current = index;
     this.pendingPage = index;
@@ -693,8 +755,14 @@ export class WallViewPanel extends HTMLElement {
     const now = new Date();
     this.timers.minute = window.setTimeout(() => {
       if (!this.isConnected) return;
-      for (const i of [this.current, this.restIndex()]) this.pages[i]?.bar?.render();
-      if (this._hass) this.updateVisibility(undefined, true);
+      if (!this.swiping && !this.displayOff) {
+        for (const i of [this.current, this.restIndex()]) {
+          const page = this.pages[i];
+          page?.bar?.render();
+          if (page?.home && i !== this.current) for (const card of page.cards) card.refresh();
+        }
+        if (this._hass) this.updateVisibility(undefined, true);
+      }
       this.minuteTick();
     }, 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 20);
   }

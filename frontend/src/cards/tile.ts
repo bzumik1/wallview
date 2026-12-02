@@ -84,6 +84,7 @@ const domainIcon = (hass: HomeAssistant, stateObj: HassEntity, state: string): I
 export class WallViewTile extends WallViewCard<TileConfig> {
   static styles = [tokens, tileStyles];
   private doneUntil = 0;
+  private running = 0;
 
   static getStubConfig(hass: HomeAssistant): TileConfig {
     const ids = Object.keys(hass.states);
@@ -142,21 +143,30 @@ export class WallViewTile extends WallViewCard<TileConfig> {
         this.command((h) => (h.states[id]?.state === "playing") === !playing, () => hass.callService("media_player", "media_play_pause", {}, { entity_id: id }), next);
         return;
       }
-      case "run":
-        if (this.disconnected) return;
+      case "run": {
+        if (this.disconnected || this.running) return;
+        const fail = () => {
+          window.clearTimeout(this.running);
+          this.running = 0;
+          this.failedUntil = Date.now() + 4000;
+          window.setTimeout(() => this.requestUpdate(), 4000);
+          this.requestUpdate();
+        };
+        this.running = window.setTimeout(fail, 5000);
+        this.requestUpdate();
         hass
           .callService(domain, domain === "button" ? "press" : "turn_on", {}, { entity_id: id })
           .then(() => {
+            if (!this.running) return;
+            window.clearTimeout(this.running);
+            this.running = 0;
             this.doneUntil = Date.now() + DONE_SHOWN_MS;
             window.setTimeout(() => this.requestUpdate(), DONE_SHOWN_MS);
             this.requestUpdate();
           })
-          .catch(() => {
-            this.failedUntil = Date.now() + 4000;
-            window.setTimeout(() => this.requestUpdate(), 4000);
-            this.requestUpdate();
-          });
+          .catch(fail);
         return;
+      }
       case "readonly":
         return;
       default:
@@ -169,7 +179,8 @@ export class WallViewTile extends WallViewCard<TileConfig> {
     if (state === "unavailable") return html`<div class="val txt">${t(lang, "unavailable")}</div>`;
     if (this.failed) return html`<div class="val warn">${icon("alert", 18)}${t(lang, "not_responding")}</div>`;
     const pending = this.pending ? " pending" : "";
-    if (kind === "run") return Date.now() < this.doneUntil ? html`<div class="val txt" style="color: var(--wv-success)">${t(lang, "done")}</div>` : html`<div class="val txt">&nbsp;</div>`;
+    if (kind === "run") return Date.now() < this.doneUntil ? html`<div class="val txt" style="color: var(--wv-success)">${t(lang, "done")}</div>` : html`<div class="val txt${this.running ? " pending" : ""}">&nbsp;</div>`;
+    if (kind === "blinds" && typeof stateObj.attributes.current_position === "number") return html`<div class="val${pending}">${percent(hass, stateObj.attributes.current_position)}</div>`;
     if (kind === "climate" && typeof stateObj.attributes.current_temperature === "number") return html`<div class="val">${degrees(hass, stateObj.attributes.current_temperature, 1)}</div>`;
     if (this.pending && kind === "toggle") return html`<div class="val txt bright${pending}">${t(lang, isOn(state) ? "on" : "off")}</div>`;
     if (kind === "toggle" && domainOf(stateObj.entity_id) === "light" && state === "on" && typeof stateObj.attributes.brightness === "number") {
@@ -212,8 +223,8 @@ export class WallViewTile extends WallViewCard<TileConfig> {
       <div class="hd">${icon(stateObj.state === "unavailable" ? "offc" : "blinds", 18)}<div class="name">${name}</div></div>
       ${status}
       <div class="btns">
-        <button data-press=${opening ? "stop" : "open"} class=${opening ? "stop" : ""} ?disabled=${unavailable} aria-label="open">${icon(opening ? "stopf" : "up", opening ? 18 : 22)}</button>
-        <button data-press=${closing ? "stop" : "close"} class=${closing ? "stop" : ""} ?disabled=${unavailable} aria-label="close">${icon(closing ? "stopf" : "down", closing ? 18 : 22)}</button>
+        <button data-press=${opening ? "stop" : "open"} class=${opening ? "stop" : ""} ?disabled=${unavailable || !this.stopArmed("open", opening)} aria-label="open">${icon(opening ? "stopf" : "up", opening ? 18 : 22)}</button>
+        <button data-press=${closing ? "stop" : "close"} class=${closing ? "stop" : ""} ?disabled=${unavailable || !this.stopArmed("close", closing)} aria-label="close">${icon(closing ? "stopf" : "down", closing ? 18 : 22)}</button>
       </div>
     </div>`;
   }
@@ -233,11 +244,12 @@ export class WallViewTile extends WallViewCard<TileConfig> {
     const name = this.config.name ?? entityName(hass, stateObj, this.areaName);
     if (kind === "blinds" && !this.compact) return this.blinds(hass, stateObj, name, state, unavailable);
     const userIcon = stateObj.state !== "unavailable" ? hass.entities[stateObj.entity_id]?.icon : undefined;
+    const dormant = kind === "media" && stateObj.state === "off" && !(Number(stateObj.attributes.supported_features ?? 0) & MEDIA_TURN_ON);
     const glyph = userIcon
       ? html`<ha-icon .icon=${userIcon} style="--mdc-icon-size: 22px; width: 22px; height: 22px; display: block"></ha-icon>`
-      : icon(kind === "run" && Date.now() < this.doneUntil ? "check" : domainIcon(hass, stateObj, state));
+      : icon(kind === "run" && Date.now() < this.doneUntil ? "check" : dormant ? "tv" : domainIcon(hass, stateObj, state));
     const body = kind === "readonly" || stateObj.state === "unavailable" ? nothing : this.compact && kind === "blinds" ? "more" : "body";
-    const more = !this.compact && (kind === "toggle" || kind === "media") && hasDetails(stateObj) && stateObj.state !== "unavailable";
+    const more = !this.compact && !dormant && (kind === "toggle" || kind === "media") && hasDetails(stateObj) && stateObj.state !== "unavailable";
     const media = kind === "media" && stateObj.state !== "off" && !this.pending;
     const target = kind === "climate" && typeof stateObj.attributes.temperature === "number" ? html`<span class="meta">→ ${degrees(hass, stateObj.attributes.temperature, 0)}</span>` : nothing;
     const lines = media
