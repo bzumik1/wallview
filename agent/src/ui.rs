@@ -1,9 +1,12 @@
+use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,11 +19,41 @@ use crate::wifi;
 
 const SOCKET: &str = "/run/wallview/ui.sock";
 const PASSWD: &str = "/etc/passwd";
+const GROUP: &str = "/etc/group";
 const UI_USER: &str = "wallview-ui";
 const TIME_SYNCED: &str = "/run/wallview/time-synced";
 const TICK: Duration = Duration::from_secs(1);
+const POLL_MS: i32 = 1000;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_CLIENTS: usize = 4;
 const MAX_LINE: usize = 64 * 1024;
 const MAX_LINES_PER_SECOND: u32 = 20;
+const MAX_ORIGIN: usize = 255;
+const HEAT_HOLD: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Latest {
+    line: Mutex<String>,
+    version: AtomicU64,
+}
+
+impl Latest {
+    fn publish(&self, line: String) {
+        let mut current = self.line.lock().unwrap();
+        if *current != line {
+            *current = line;
+            self.version.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn get(&self) -> (u64, String) {
+        let current = self.line.lock().unwrap();
+        (self.version.load(Ordering::SeqCst), current.clone())
+    }
+}
+
+type Clients = Arc<Mutex<VecDeque<(u64, UnixStream)>>>;
 
 pub fn run(device: Device, keys: KeyStore) {
     let listener = match bind() {
@@ -30,13 +63,77 @@ pub fn run(device: Device, keys: KeyStore) {
             return;
         }
     };
-    for stream in listener.incoming().flatten() {
-        let (device, keys) = (device.clone(), keys.clone());
-        thread::spawn(move || {
-            if let Err(error) = serve(stream, &device, &keys) {
+    let latest = Arc::new(Latest::default());
+    let publisher = latest.clone();
+    thread::spawn(move || {
+        let mut heat = Heat::default();
+        loop {
+            let overheating = heat.update(device.frequency_at_minimum(), Instant::now());
+            publisher.publish(state(&device, &keys, overheating).to_string());
+            thread::sleep(TICK);
+        }
+    });
+    let clients: Clients = Arc::default();
+    let mut next_id = 0u64;
+    loop {
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                eprintln!("wallview-agent: ui: accept: {error}");
+                thread::sleep(ACCEPT_BACKOFF);
+                continue;
+            }
+        };
+        match peer_uid(&stream) {
+            Ok(uid) if allowed(uid, ui_user().map(|(uid, _)| uid)) => {}
+            Ok(uid) => {
+                eprintln!("wallview-agent: ui: refused uid {uid}");
+                continue;
+            }
+            Err(error) => {
+                eprintln!("wallview-agent: ui: peer credentials: {error}");
+                continue;
+            }
+        }
+        next_id += 1;
+        let id = next_id;
+        if !register(&clients, id, &stream) {
+            continue;
+        }
+        let (latest, clients_for_thread) = (latest.clone(), clients.clone());
+        let spawned = thread::Builder::new().name("ui-client".into()).spawn(move || {
+            if let Err(error) = serve(&stream, &latest) {
                 eprintln!("wallview-agent: ui: {error}");
             }
+            unregister(&clients_for_thread, id);
         });
+        if let Err(error) = spawned {
+            eprintln!("wallview-agent: ui: cannot start a client thread: {error}");
+            unregister(&clients, id);
+        }
+    }
+}
+
+fn register(clients: &Clients, id: u64, stream: &UnixStream) -> bool {
+    let Ok(handle) = stream.try_clone() else {
+        return false;
+    };
+    let mut clients = clients.lock().unwrap();
+    while clients.len() >= MAX_CLIENTS {
+        if let Some((_, oldest)) = clients.pop_front() {
+            let _ = oldest.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    clients.push_back((id, handle));
+    true
+}
+
+fn unregister(clients: &Clients, id: u64) {
+    let mut clients = clients.lock().unwrap();
+    if let Some(index) = clients.iter().position(|(client, _)| *client == id) {
+        if let Some((_, stream)) = clients.remove(index) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -44,14 +141,18 @@ fn bind() -> io::Result<UnixListener> {
     if let Some(directory) = Path::new(SOCKET).parent() {
         fs::create_dir_all(directory)?;
     }
+    if UnixStream::connect(SOCKET).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AddrInUse, "another agent serves the socket"));
+    }
     match fs::remove_file(SOCKET) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     let listener = UnixListener::bind(SOCKET)?;
-    let mode = match ui_identity() {
-        Some((_, group)) => {
+    let group = fs::read_to_string(PASSWD).ok().zip(fs::read_to_string(GROUP).ok()).and_then(|(passwd, group)| socket_group(&passwd, &group));
+    let mode = match group {
+        Some(group) => {
             std::os::unix::fs::chown(SOCKET, None, Some(group))?;
             0o660
         }
@@ -61,7 +162,7 @@ fn bind() -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-fn ui_identity() -> Option<(u32, u32)> {
+fn ui_user() -> Option<(u32, u32)> {
     passwd_entry(&fs::read_to_string(PASSWD).ok()?, UI_USER)
 }
 
@@ -73,6 +174,22 @@ fn passwd_entry(passwd: &str, user: &str) -> Option<(u32, u32)> {
         }
         Some((fields[2].parse().ok()?, fields[3].parse().ok()?))
     })
+}
+
+fn socket_group(passwd: &str, group: &str) -> Option<u32> {
+    let (gid, members) = group.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() < 4 || fields[0] != UI_USER {
+            return None;
+        }
+        Some((fields[2].parse::<u32>().ok()?, fields[3].to_string()))
+    })?;
+    let others_are_members = members.split(',').any(|member| !member.is_empty() && member != UI_USER);
+    let others_have_it_as_primary = passwd.lines().any(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        fields.len() >= 4 && fields[0] != UI_USER && fields[3].parse::<u32>().ok() == Some(gid)
+    });
+    (!others_are_members && !others_have_it_as_primary).then_some(gid)
 }
 
 fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
@@ -98,71 +215,112 @@ fn allowed(uid: u32, ui_uid: Option<u32>) -> bool {
     uid == 0 || Some(uid) == ui_uid
 }
 
-fn serve(stream: UnixStream, device: &Device, keys: &KeyStore) -> io::Result<()> {
-    let uid = peer_uid(&stream)?;
-    if !allowed(uid, ui_identity().map(|(uid, _)| uid)) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refused uid {uid}")));
-    }
-    let reader = stream.try_clone()?;
-    thread::spawn(move || drain(reader));
+fn serve(stream: &UnixStream, latest: &Latest) -> io::Result<()> {
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut writer = stream;
-    let mut last = String::new();
+    let mut reader = stream;
+    let mut incoming = Incoming::default();
+    let mut sent = None;
+    let mut buffer = [0u8; 8192];
     loop {
-        let line = state(device, keys).to_string();
-        if line != last {
+        let (version, line) = latest.get();
+        if sent != Some(version) && !line.is_empty() {
             writer.write_all(line.as_bytes())?;
             writer.write_all(b"\n")?;
-            last = line;
+            sent = Some(version);
         }
-        thread::sleep(TICK);
+        let mut poll = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN | libc::POLLRDHUP, revents: 0 };
+        let ready = unsafe { libc::poll(&mut poll, 1, POLL_MS) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+            return Ok(());
+        }
+        if poll.revents & (libc::POLLIN | libc::POLLRDHUP) != 0 {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(());
+            }
+            incoming.push(&buffer[..count], Instant::now())?;
+        }
     }
 }
 
-fn drain(stream: UnixStream) {
-    let mut reader = BufReader::new(&stream);
-    let mut window = Instant::now();
-    let mut lines = 0;
-    while let Ok(Some(_)) = read_line(&mut reader) {
-        if window.elapsed() >= Duration::from_secs(1) {
-            window = Instant::now();
-            lines = 0;
-        }
-        lines += 1;
-        if lines > MAX_LINES_PER_SECOND {
-            break;
-        }
-    }
-    let _ = stream.shutdown(std::net::Shutdown::Both);
+#[derive(Default)]
+struct Incoming {
+    partial: Vec<u8>,
+    window: Option<Instant>,
+    lines: u32,
 }
 
-fn read_line(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
-    let mut line = Vec::new();
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok(None);
+impl Incoming {
+    fn push(&mut self, bytes: &[u8], now: Instant) -> io::Result<Vec<Value>> {
+        let mut messages = Vec::new();
+        for byte in bytes {
+            if *byte != b'\n' {
+                self.partial.push(*byte);
+                if self.partial.len() > MAX_LINE {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
+                }
+                continue;
+            }
+            if self.window.is_none_or(|window| now.duration_since(window) >= Duration::from_secs(1)) {
+                self.window = Some(now);
+                self.lines = 0;
+            }
+            self.lines += 1;
+            if self.lines > MAX_LINES_PER_SECOND {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "too many lines"));
+            }
+            let message = serde_json::from_slice::<Value>(&self.partial)
+                .ok()
+                .filter(|value| value.get("type").is_some_and(Value::is_string))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a message"))?;
+            messages.push(message);
+            self.partial.clear();
         }
-        let (taken, done) = match available.iter().position(|byte| *byte == b'\n') {
-            Some(end) => (end + 1, true),
-            None => (available.len(), false),
-        };
-        line.extend_from_slice(&available[..taken]);
-        reader.consume(taken);
-        if line.len() > MAX_LINE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
-        }
-        if done {
-            break;
-        }
+        Ok(messages)
     }
-    serde_json::from_slice::<Value>(&line)
-        .ok()
-        .filter(|value| value.get("type").is_some_and(Value::is_string))
-        .map(Some)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a message"))
 }
 
-fn state(device: &Device, keys: &KeyStore) -> Value {
+#[derive(Default)]
+struct Heat {
+    hot: bool,
+    changing_since: Option<Instant>,
+}
+
+impl Heat {
+    fn update(&mut self, at_minimum: bool, now: Instant) -> bool {
+        if at_minimum == self.hot {
+            self.changing_since = None;
+        } else {
+            let since = *self.changing_since.get_or_insert(now);
+            if now.duration_since(since) >= HEAT_HOLD {
+                self.hot = at_minimum;
+                self.changing_since = None;
+            }
+        }
+        self.hot
+    }
+}
+
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let origin = format!("{scheme}://{host}");
+    (!host.is_empty() && origin.len() <= MAX_ORIGIN).then_some(origin)
+}
+
+fn state(device: &Device, keys: &KeyStore, overheating: bool) -> Value {
     let link = device.wifi_link();
     let address = device.ip_address();
     json!({
@@ -174,16 +332,15 @@ fn state(device: &Device, keys: &KeyStore) -> Value {
         },
         "wifi": {
             "configured": wifi::configured(),
-            "connected": !address.is_empty(),
+            "connected": link.associated && !address.is_empty(),
             "ssid": link.ssid,
             "signal_dbm": link.signal_dbm,
             "address": address,
         },
         "home_assistant": {
-            "url": device.url(),
-            "url_configured": device.url_configured(),
+            "origin": device.url_configured().then(|| origin(&device.url())).flatten(),
             "api_key": keys.current().is_some(),
-            "connected": esphome::keyed_connections() > 0,
+            "connected": esphome::home_assistant_connected(),
         },
         "time": {
             "synchronized": Path::new(TIME_SYNCED).exists(),
@@ -193,7 +350,7 @@ fn state(device: &Device, keys: &KeyStore) -> Value {
         },
         "problems": {
             "temperature_sensor": device.cpu_temperature().is_none(),
-            "throttled": device.throttled(),
+            "overheating": overheating,
             "storage": !storage::ready(),
         },
     })
@@ -203,30 +360,90 @@ fn state(device: &Device, keys: &KeyStore) -> Value {
 mod tests {
     use super::*;
 
+    const PASSWD_TEXT: &str = "root:x:0:0:root:/root:/bin/sh\nkiosk:x:1100:1100::/home/kiosk:/bin/false\ncompositor:x:1102:1101::/nonexistent:/bin/false\nwallview-ui:x:1104:1104::/nonexistent:/bin/false\n";
+
     #[test]
     fn finds_the_ui_user_in_passwd() {
-        let passwd = "root:x:0:0:root:/root:/bin/sh\nwallview-ui:x:1103:1103::/nonexistent:/bin/false\n";
-        assert_eq!(passwd_entry(passwd, "wallview-ui"), Some((1103, 1103)));
-        assert_eq!(passwd_entry(passwd, "wallview"), None);
+        assert_eq!(passwd_entry(PASSWD_TEXT, "wallview-ui"), Some((1104, 1104)));
+        assert_eq!(passwd_entry(PASSWD_TEXT, "wallview"), None);
         assert_eq!(passwd_entry("wallview-ui:x:abc:1\n", "wallview-ui"), None);
+    }
+
+    #[test]
+    fn uses_only_a_group_of_the_ui_user_alone() {
+        assert_eq!(socket_group(PASSWD_TEXT, "wayland:x:1101:kiosk,wallview-ui\nwallview-ui:x:1104:\n"), Some(1104));
+        assert_eq!(socket_group(PASSWD_TEXT, "wallview-ui:x:1104:wallview-ui\n"), Some(1104));
+        assert_eq!(socket_group(PASSWD_TEXT, "wallview-ui:x:1104:kiosk\n"), None);
+        assert_eq!(socket_group(PASSWD_TEXT, "wallview-ui:x:1101:\n"), None);
+        assert_eq!(socket_group(PASSWD_TEXT, "wayland:x:1101:\n"), None);
     }
 
     #[test]
     fn accepts_only_root_and_the_ui_user() {
         assert!(allowed(0, None));
-        assert!(allowed(1103, Some(1103)));
-        assert!(!allowed(1100, Some(1103)));
+        assert!(allowed(1104, Some(1104)));
+        assert!(!allowed(1100, Some(1104)));
         assert!(!allowed(1100, None));
     }
 
     #[test]
-    fn reads_messages_and_rejects_long_or_untyped_lines() {
-        let mut input = BufReader::new(&b"{\"type\":\"screen\",\"name\":\"setup\"}\n{\"name\":1}\n"[..]);
-        assert_eq!(read_line(&mut input).unwrap().unwrap()["name"], "setup");
-        assert!(read_line(&mut input).is_err());
-        assert!(read_line(&mut input).unwrap().is_none());
-        let long = format!("{{\"type\":\"{}\"}}\n", "x".repeat(MAX_LINE));
-        let mut input = BufReader::new(long.as_bytes());
-        assert!(read_line(&mut input).is_err());
+    fn reads_messages_and_rejects_long_untyped_or_flooding_lines() {
+        let start = Instant::now();
+        let mut incoming = Incoming::default();
+        let messages = incoming.push(b"{\"type\":\"screen\",\"name\":\"setup\"}\n{\"type\":\"he", start).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["name"], "setup");
+        assert_eq!(incoming.push(b"artbeat\"}\n", start).unwrap()[0]["type"], "heartbeat");
+        assert!(Incoming::default().push(b"{\"name\":1}\n", start).is_err());
+        assert!(Incoming::default().push(&vec![b'x'; MAX_LINE + 1], start).is_err());
+        let flood = b"{\"type\":\"x\"}\n".repeat(MAX_LINES_PER_SECOND as usize + 1);
+        assert!(Incoming::default().push(&flood, start).is_err());
+        let mut paced = Incoming::default();
+        for second in 0..3 {
+            let now = start + Duration::from_secs(second);
+            assert!(paced.push(&b"{\"type\":\"x\"}\n".repeat(MAX_LINES_PER_SECOND as usize), now).is_ok());
+        }
+    }
+
+    #[test]
+    fn overheating_changes_only_after_a_minute() {
+        let start = Instant::now();
+        let mut heat = Heat::default();
+        assert!(!heat.update(true, start));
+        assert!(!heat.update(true, start + Duration::from_secs(59)));
+        assert!(heat.update(true, start + Duration::from_secs(60)));
+        assert!(heat.update(false, start + Duration::from_secs(61)));
+        assert!(heat.update(true, start + Duration::from_secs(62)));
+        assert!(heat.update(false, start + Duration::from_secs(63)));
+        assert!(!heat.update(false, start + Duration::from_secs(123)));
+    }
+
+    #[test]
+    fn a_client_thread_ends_when_the_client_leaves() {
+        let (server, client) = UnixStream::pair().unwrap();
+        let latest = Arc::new(Latest::default());
+        latest.publish("{\"type\":\"state\"}".into());
+        let worker = {
+            let latest = latest.clone();
+            thread::spawn(move || serve(&server, &latest))
+        };
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(&client), &mut line).unwrap();
+        assert_eq!(line, "{\"type\":\"state\"}\n");
+        drop(client);
+        let start = Instant::now();
+        while !worker.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn passes_only_the_origin_of_the_dashboard() {
+        assert_eq!(origin("https://user:secret@ha.example:8123/lovelace/0?token=x#y"), Some("https://ha.example:8123".into()));
+        assert_eq!(origin("http://homeassistant.local:8123"), Some("http://homeassistant.local:8123".into()));
+        assert_eq!(origin("file:///etc/passwd"), None);
+        assert_eq!(origin("https:///path"), None);
+        assert_eq!(origin(&format!("https://{}", "a".repeat(300))), None);
     }
 }

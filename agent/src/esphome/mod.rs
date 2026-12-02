@@ -152,8 +152,12 @@ impl KeyStore {
 
 static KEYED_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 
-pub fn keyed_connections() -> usize {
-    KEYED_CONNECTIONS.load(Ordering::SeqCst)
+static LAST_KEYED_MESSAGE: Mutex<Option<Instant>> = Mutex::new(None);
+const KEYED_SILENCE: Duration = Duration::from_secs(60);
+
+pub fn home_assistant_connected() -> bool {
+    KEYED_CONNECTIONS.load(Ordering::SeqCst) > 0
+        && LAST_KEYED_MESSAGE.lock().unwrap().is_some_and(|last| last.elapsed() < KEYED_SILENCE)
 }
 
 struct KeyedConnection;
@@ -293,6 +297,9 @@ fn serve_client(
         let interval = if subscriptions.advertisements.is_some() { ADVERTISEMENT_INTERVAL } else { POLL_INTERVAL };
         match messages.recv_timeout(interval) {
             Ok(Incoming::Message(message_type, data)) => {
+                if session.key.is_some() {
+                    *LAST_KEYED_MESSAGE.lock().unwrap() = Some(Instant::now());
+                }
                 if keys.generation() != session.generation {
                     sender.close();
                     return Ok(());

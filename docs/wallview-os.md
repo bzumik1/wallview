@@ -54,15 +54,17 @@ The watchdog daemon started by the initramfs keeps running after `switch_root`.
 
 Firmware (Wi-Fi, Bluetooth) is not part of the root file system, so a rootfs built in CI contains no blobs. Before `switch_root` the initramfs mounts a tmpfs on `/lib/firmware` of the new root and copies its own firmware there; drivers that load firmware later (Bluetooth on first power-up, Wi-Fi after an SDIO reset) find it.
 
-The agent serves the facts for the on-panel UI (`docs/panel-ui.md`, "UI and agent") on `/run/wallview/ui.sock`: a Unix stream socket, mode 0660 with the group of the `wallview-ui` user once that user exists, otherwise 0600, and only root or `wallview-ui` (checked with `SO_PEERCRED`) may connect. On connect and whenever it changes (checked once a second) the agent writes one JSON line: `{"type": "state", ...}` with
+The agent serves the facts for the on-panel UI (`docs/panel-ui.md`, "UI and agent") on `/run/wallview/ui.sock`. It is a Unix stream socket. Its mode is 0660 with the group `wallview-ui` only when that group exists, has no other members and is no other user's primary group; otherwise it is 0600. If another agent already answers on the socket, a second one leaves it alone. Only root or the `wallview-ui` user may connect, which is checked with `SO_PEERCRED` before anything else, and at most four clients are served at once: a fifth closes the oldest. Prompt answers will be accepted only from `wallview-ui`.
+
+One thread computes the state once a second, and each client gets one JSON line on connect and whenever it changes: `{"type": "state", ...}` with
 - `panel`: name, node name, agent version;
-- `wifi`: configured, connected, SSID, signal and address;
-- `home_assistant`: dashboard URL, whether one is configured, whether an API key exists, whether a connection encrypted with it is open;
+- `wifi`: configured, connected (associated per `iw` and an IPv4 address), SSID (with `iw`'s `\xNN` escapes decoded), signal and address;
+- `home_assistant`: the dashboard's origin only (scheme, host and port, at most 255 bytes, never a path, a query or credentials), whether an API key exists, and whether Home Assistant is connected: a connection encrypted with that key is open and sent a message in the last 60 s (Home Assistant pings every 20 s), so a host that lost power stops counting after a minute instead of after TCP gives up;
 - `time`: synchronised (`/run/wallview/time-synced`);
 - `display`: backlight on;
-- `problems`: temperature sensor unreadable, CPU frequency limited by the thermal governor, `/data` not ready.
+- `problems`: temperature sensor unreadable, overheating (the thermal governor has held the CPU at its lowest frequency for 60 s; limits above that are normal in the box), `/data` not ready.
 
-Lines from the UI must be JSON objects with a string `type`. They are capped at 64 KiB and 20 per second, and a connection that breaks either limit is closed. The agent does not act on them yet; prompt answers come with the prompts. `agent/e2e/ui-socket.sh` checks the socket end to end in the build VM: its permissions, root and `wallview-ui` getting the state, another user in the same group refused, the line limit, and the state pushed after a time sync and after a key is provisioned.
+Lines from the UI must be JSON objects with a string `type`. They are capped at 64 KiB and 20 per second, and a connection that breaks either limit is closed, as is one that does not take a state line within 2 s. The agent does not act on them yet; prompt answers come with the prompts. `agent/e2e/ui-socket.sh` checks the socket end to end in the build VM: its permissions, root and `wallview-ui` getting the state, another user in the same group refused, the line and client limits, the origin, and the state pushed after a time sync and after a key is provisioned.
 
 ## Unattended recovery
 

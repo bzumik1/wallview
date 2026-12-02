@@ -36,6 +36,23 @@ def state_as(uid, gid):
     return result.returncode == 0 and '"type":"state"' in result.stdout
 
 
+def oldest_closed_beyond_four_clients():
+    clients = []
+    for _ in range(4):
+        client, reader, _ = first_state()
+        clients.append((client, reader))
+    extra, _, _ = first_state()
+    clients[0][0].settimeout(3)
+    try:
+        closed = clients[0][1].readline() == b""
+    except OSError:
+        closed = True
+    for client, _ in clients[1:]:
+        client.close()
+    extra.close()
+    return closed
+
+
 def closes_on_long_line():
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(5)
@@ -52,24 +69,47 @@ def closes_on_long_line():
     return False
 
 
+def wait_for(reader, condition, timeout=4.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        line = reader.readline()
+        if not line:
+            return None
+        state = json.loads(line)
+        if condition(state):
+            return state
+    return None
+
+
+def time_event(action, stratum):
+    subprocess.run(["sh", os.environ["TIME_EVENT"], action], env={**os.environ, "stratum": stratum}, check=False)
+    return os.path.exists("/run/wallview/time-synced")
+
+
+async def keyed_connection(reader, key):
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=key.decode())
+    await api.connect(login=True)
+    await api.device_info()
+    during = wait_for(reader, lambda state: state["home_assistant"]["connected"])
+    await api.disconnect()
+    after = wait_for(reader, lambda state: not state["home_assistant"]["connected"])
+    return during is not None, after is not None
+
+
 async def provision_and_watch():
     client, reader, state = first_state()
     before = state["home_assistant"]
     api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
     await api.connect(login=True)
-    await api.noise_encryption_set_key(base64.b64encode(os.urandom(32)))
+    key = base64.b64encode(os.urandom(32))
+    await api.noise_encryption_set_key(key)
     try:
         await api.disconnect()
     except Exception:
         pass
-    key = None
-    for line in iter(reader.readline, b""):
-        state = json.loads(line)
-        if state["home_assistant"]["api_key"]:
-            key = state
-            break
+    keyed = wait_for(reader, lambda state: state["home_assistant"]["api_key"])
     client.close()
-    return before, key
+    return before, keyed, key
 
 
 def main():
@@ -84,13 +124,22 @@ def main():
     results.append(("a user outside the group is refused", not state_as(65534, 65534)))
     results.append(("time not synchronised without the event", state["time"]["synchronized"] is False))
     results.append(("a line over 64 KiB closes the connection", closes_on_long_line()))
-    open("/run/wallview/time-synced", "w").close()
-    client, reader, state = first_state()
+    results.append(("a fifth client closes the oldest", oldest_closed_beyond_four_clients()))
+    results.append(("only the dashboard's origin is sent", "url" not in state["home_assistant"] and state["home_assistant"]["origin"] in (None, "http://homeassistant.local:8123")))
+    results.append(("time event ignores periodic and stratum 16", not time_event("periodic", "2") and not time_event("stratum", "16")))
+    results.append(("time event marks stratum 2", time_event("stratum", "2")))
+    client, reader, _ = first_state()
+    synced = wait_for(reader, lambda state: state["time"]["synchronized"])
     client.close()
-    results.append(("time synchronised after the event", state["time"]["synchronized"] is True))
-    before, after = asyncio.run(provision_and_watch())
+    results.append(("state pushed after the time event", synced is not None))
+    before, keyed, key = asyncio.run(provision_and_watch())
     results.append(("no key before provisioning", before["api_key"] is False))
-    results.append(("state pushed when a key is stored", after is not None and after["home_assistant"]["api_key"] is True))
+    results.append(("state pushed when a key is stored", keyed is not None))
+    client, reader, _ = first_state()
+    during, after = asyncio.run(keyed_connection(reader, key))
+    client.close()
+    results.append(("connected while a keyed session is open", during))
+    results.append(("not connected after it closes", after))
     for name, ok in results:
         print(("PASS " if ok else "FAIL ") + name)
     sys.exit(0 if all(ok for _, ok in results) else 1)

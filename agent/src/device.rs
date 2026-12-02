@@ -23,6 +23,7 @@ const BL_POWER_OFF: &str = "4";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct WifiLink {
+    pub associated: bool,
     pub ssid: Option<String>,
     pub signal_dbm: Option<f64>,
 }
@@ -33,10 +34,31 @@ impl WifiLink {
             text.lines().find_map(|line| line.trim_start().strip_prefix(name).map(|value| value.trim().to_string()))
         };
         WifiLink {
-            ssid: field("SSID:").filter(|ssid| !ssid.is_empty()),
+            associated: text.lines().any(|line| line.starts_with("Connected to")),
+            ssid: field("SSID:").map(|ssid| unescape_ssid(&ssid)).filter(|ssid| !ssid.is_empty()),
             signal_dbm: field("signal:").and_then(|value| value.split_whitespace().next()?.parse().ok()),
         }
     }
+}
+
+fn unescape_ssid(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = bytes.get(index..index + 4).filter(|chunk| chunk[0] == b'\\' && chunk[1] == b'x');
+        match escaped.and_then(|chunk| u8::from_str_radix(std::str::from_utf8(&chunk[2..]).ok()?, 16).ok()) {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 4;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 #[derive(Clone)]
@@ -219,9 +241,9 @@ impl Device {
         Some(read_number("/sys/class/thermal/thermal_zone0/temp")? / 1000.0)
     }
 
-    pub fn throttled(&self) -> bool {
-        let maximum = read_number("/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq").map(|value| value / 1000.0);
-        matches!((self.cpu_frequency_limit(), maximum), (Some(limit), Some(maximum)) if limit < maximum)
+    pub fn frequency_at_minimum(&self) -> bool {
+        let minimum = read_number("/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_min_freq").map(|value| value / 1000.0);
+        matches!((self.cpu_frequency_limit(), minimum), (Some(limit), Some(minimum)) if limit <= minimum)
     }
 
     pub fn cpu_frequency(&self) -> Option<f64> {
@@ -257,7 +279,14 @@ mod tests {
     #[test]
     fn parses_the_link_of_iw() {
         let connected = "Connected to 00:00:5e:00:53:01 (on wlan0)\n\tSSID: Home Net\n\tfreq: 2437\n\tsignal: -58 dBm\n\ttx bitrate: 72.2 MBit/s\n";
-        assert_eq!(WifiLink::parse(connected), WifiLink { ssid: Some("Home Net".into()), signal_dbm: Some(-58.0) });
+        assert_eq!(WifiLink::parse(connected), WifiLink { associated: true, ssid: Some("Home Net".into()), signal_dbm: Some(-58.0) });
         assert_eq!(WifiLink::parse("Not connected.\n"), WifiLink::default());
+    }
+
+    #[test]
+    fn decodes_the_escapes_of_iw_in_ssids() {
+        assert_eq!(unescape_ssid("Dom\\xc3\\xa1c\\xc3\\xad s\\xc3\\xad\\xc5\\xa5"), "Domácí síť");
+        assert_eq!(unescape_ssid("\\x20lead\\x5cslash"), " lead\\slash");
+        assert_eq!(unescape_ssid("plain\\xzz"), "plain\\xzz");
     }
 }
