@@ -831,9 +831,35 @@ teardown
 record_setup record-old-reboot-line-with-health
 previous_boot 1 0
 health_now 1
-console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1300.0] wallview-reboot: Wi-Fi bad for 1225 s" "[ 1301.0] reboot: Restarting system"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1299.0] wallview-health: rebooting: Wi-Fi bad for 1225 s" "[ 1300.0] wallview-reboot: Wi-Fi bad for 1225 s" "[ 1301.0] reboot: Restarting system"
 record
 expect_reason "restart by supervisor"
+teardown
+
+record_setup record-refused-supervisor-attempt
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[  900.0] wallview-alive: id=$PREV seq=4 tries=0 up=900 utc=- temp=50 mem=900" "[  901.0] something ordinary"
+record
+expect_reason "watchdog reset"
+teardown
+
+record_setup record-forged-old-reboot-line
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-reboot: page allocation failure: order:2" "[  901.0] something ordinary"
+record
+expect_reason "watchdog reset"
+teardown
+
+record_setup record-foreign-crash-dump
+previous_boot 1
+mkdir -p "$ROOT/data/wallview/pstore/1"
+cat "$ROOT/proc/sys/kernel/random/boot_id" > "$ROOT/data/wallview/pstore/1/saved-by-boot-id"
+printf 'Panic#1 Part1\n<6>[    1.000000] wallview-boot: id=ffffffff slot=primary version=x\n<0>[   30.000000] Kernel panic - not syncing: VFS: Unable to mount root fs\n' | gzip > "$ROOT/data/wallview/pstore/1/dmesg-ramoops-0.gz"
+console "[    1.0] wallview-boot: id=cccccccc slot=primary version=x" "[   20.0] something ordinary"
+record
+[ "$(events_of kernel_crash)" = 1 ] || fail "foreign crash incident missing"
+[ "$(events_of watchdog_reset)" = 1 ] || fail "previous boot's incident missing"
+[ "$(cat "$ROOT/data/wallview/log/fault-restarts")" = 2 ] || fail "fault counter $(cat "$ROOT/data/wallview/log/fault-restarts")"
 teardown
 
 record_setup record-unrecorded-boot
@@ -1081,7 +1107,8 @@ mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/modul
 console "[    1.0] wallview-boot: id=dddddddd slot=primary version=x" "[   50.0] reboot: Restarting system"
 record
 grep -q 'boots ended before' "$ROOT/run/wallview/last-boot" && fail "stale console counted as an unrecorded boot"
-expect_reason "power cut"
+expect_reason "unknown"
+grep -q 'power stayed on' "$ROOT/run/wallview/last-boot" || fail "stale record not explained"
 teardown
 
 record_setup record-rollout-not-history-lost
@@ -1152,6 +1179,31 @@ done
 run event network_recovery warning "one more"
 [ -e "$ROOT/run/wallview/events/zzzzzzzz-0000000100-1" ] || fail "oldest by time dropped"
 [ ! -e "$ROOT/run/wallview/events/zzzzzzzz-0000000090-1" ] || fail "eleventh oldest by time kept"
+teardown
+
+setup incident-copy-failure-backoff
+tick_at 10
+stub fsync <<EOF
+#!/bin/sh
+case "\$1" in
+*/incidents/.*) exit 1 ;;
+esac
+echo "fsync \$*" >> "$ROOT/calls"
+EOF
+run event network_recovery warning "copy will fail"
+tick_at 12
+tick_at 14
+tick_at 16
+[ "$(grep -c '^@ boot=' "$ROOT/data/wallview/log/messages")" -le 1 ] || fail "flush every cycle while copies fail"
+teardown
+
+setup incident-job-keeps-skip-record
+echo 1000 > "$ROOT/stub/free"
+tick_at 10
+line "user.info test: skipped line"
+run event network_recovery warning "while /data is full"
+tick_at 12
+[ "$(state SKIPPED)" -ge 1 ] || fail "skip record erased by the incident job"
 teardown
 
 setup event-kind-with-space
