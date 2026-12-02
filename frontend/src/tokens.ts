@@ -1,25 +1,14 @@
-import { css } from "lit";
+import { css, unsafeCSS } from "lit";
+import { color, font } from "../../docs/design/tokens.json";
+
+const vars = Object.entries(color)
+  .map(([name, value]) => `--wv-${name}:${value};`)
+  .join("");
 
 export const tokens = css`
   :host {
-    --wv-primary: #0a84ff;
-    --wv-primary-light: #5ac8ff;
-    --wv-primary-dark: #003dff;
-    --wv-surface: #0f172a;
-    --wv-elevated: #1e293b;
-    --wv-border: #2e3a4d;
-    --wv-text: #f8fafc;
-    --wv-text-2: #94a3b8;
-    --wv-accent: #22d3ee;
-    --wv-success: #22c55e;
-    --wv-warning: #f59e0b;
-    --wv-error: #ef4444;
-    --wv-warm: #fbbf24;
-    --wv-heat: #f97316;
-    --wv-media: #8b5cf6;
-    --wv-card: rgba(30, 41, 59, 0.66);
-    --wv-card-line: rgba(148, 163, 184, 0.22);
-    --wv-font: "WallView Inter", "Inter", system-ui, sans-serif;
+    ${unsafeCSS(vars)}
+    --wv-font: "WallView Inter", "${unsafeCSS(font.family)}", system-ui, sans-serif;
     font-family: var(--wv-font);
     font-variant-numeric: tabular-nums;
     color: var(--wv-text);

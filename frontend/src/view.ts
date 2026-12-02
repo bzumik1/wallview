@@ -22,7 +22,7 @@ export class WallViewView extends LitElement {
       .bar{height:52px;display:flex;align-items:center;padding:0 14px;font-size:18px;font-weight:600}
       .grid{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:112px;gap:8px;padding:0 12px 36px}
       .home{height:320px}
-      .grid>[hidden]{display:none}
+      .grid>[hidden],.grid>.mark:has(>[hidden]),.grid>.mark:has(>*>[hidden]){display:none}
       .mark{position:relative;outline:2px dashed var(--wv-warning);outline-offset:-2px;border-radius:20px}
       .mark>span{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:8px;background:var(--wv-warning);color:#1f1300;font-size:12px;font-weight:600;pointer-events:none}
       .add{display:flex;justify-content:center;margin-top:12px}
@@ -103,7 +103,6 @@ export class WallViewView extends LitElement {
       }
       mark.lastElementChild!.textContent = unsupported;
       if (item.parentElement !== mark) mark.insertBefore(item, mark.lastElementChild);
-      mark.hidden = card.hidden;
       return mark;
     });
   }

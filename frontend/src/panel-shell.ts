@@ -4,6 +4,8 @@ type Impl = HTMLElement & Record<string, unknown>;
 
 const ORDER = ["panel", "narrow", "route", "hass"];
 
+let implLoaded = false;
+
 export class WallViewPanelShell extends HTMLElement {
   static readonly version = VERSION;
   private impl?: Impl;
@@ -50,9 +52,10 @@ export class WallViewPanelShell extends HTMLElement {
     this.style.display = "block";
     if (this.impl) return;
     const configured = String((this.props.get("panel") as { config?: { version?: string } } | undefined)?.config?.version ?? "");
-    if (configured && configured !== VERSION && this.reloadOnce(`${VERSION}->${configured}`)) return;
+    if (configured && configured !== VERSION && !implLoaded && this.reloadOnce(`${VERSION}->${configured}`)) return;
     import("./panel")
       .then(() => {
+        implLoaded = true;
         if (this.impl) return;
         const impl = document.createElement("wallview-panel-impl") as Impl;
         for (const key of ORDER) if (this.props.has(key)) impl[key] = this.props.get(key);

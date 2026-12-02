@@ -9,6 +9,7 @@ on:
       - "custom_components/wallview/frontend/**"
       - "custom_components/wallview/manifest.json"
       - "tools/fonts/**"
+      - "docs/design/tokens.json"
       - ".github/workflows/frontend.yml"
   pull_request:
     paths:
@@ -16,6 +17,7 @@ on:
       - "custom_components/wallview/frontend/**"
       - "custom_components/wallview/manifest.json"
       - "tools/fonts/**"
+      - "docs/design/tokens.json"
       - ".github/workflows/frontend.yml"
 
 jobs:
