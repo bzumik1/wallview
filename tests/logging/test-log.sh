@@ -575,6 +575,17 @@ tick_at 13
 expect_target 'error while stopping'
 teardown
 
+CURRENT=kiosk-url-filter
+. "$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/log-pipe"
+filtered=$(printf '%s\n' \
+	'** Message: 01:02:03.456: <file:///usr/share/wallview/launcher.html?sign-in=1&pairing=S3CRET#https://h:8123> Load started.' \
+	'<https://h/api/wallview/pair#tokens=%7B%22refresh_token%22%3A%22R3FRESH%22%7D&next=x> Loading...' \
+	'<https://h/?auth_callback=1&code=C0DE&state=e30> Load started.' \
+	"URI 'https://h/?code=C0DE2' is invalid" | log_pipe_filter)
+echo "$filtered" | grep -qE 'S3CRET|R3FRESH|C0DE|pairing|tokens|state=' && fail "secret survived the filter: $filtered"
+[ "$(echo "$filtered" | grep -c 'Load started.$')" = 2 ] || fail "filter removed the message text: $filtered"
+echo "$filtered" | grep -q '<https://h/api/wallview/pair> Loading...' || fail "address path lost: $filtered"
+
 if [ "$FAILED" -eq 0 ]; then
 	echo "all log tests passed"
 else

@@ -1,5 +1,9 @@
 LOG_PIPE_DIR=/run/wallview/log-pipes
 
+log_pipe_filter() {
+	LC_ALL=C awk '{ gsub(/[?#][^ "<>]*/, ""); print; fflush() }'
+}
+
 log_pipe_start() {
 	LOG_PIPE_TAG=$1
 	LOG_PIPE_FILTER=$2
@@ -10,7 +14,7 @@ log_pipe_start() {
 	rm -f "$LOG_PIPE_FIFO"
 	mkfifo -m 0600 "$LOG_PIPE_FIFO"
 	if [ "$LOG_PIPE_FILTER" = urls ]; then
-		LC_ALL=C awk '{ gsub(/[?#][^ "<>]*/, ""); print; fflush() }' < "$LOG_PIPE_FIFO" | logger -t "$1" -p user.notice &
+		log_pipe_filter < "$LOG_PIPE_FIFO" | logger -t "$1" -p user.notice &
 	else
 		logger -t "$1" -p user.notice < "$LOG_PIPE_FIFO" &
 	fi

@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
       - "initramfs/wallview-boot"
       - "tests/health/**"
       - "tests/logging/**"
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
       - "initramfs/wallview-boot"
       - "tests/health/**"
       - "tests/logging/**"
