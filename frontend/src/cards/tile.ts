@@ -70,6 +70,7 @@ const domainIcon = (hass: HomeAssistant, stateObj: HassEntity, state: string): I
     case "media_player":
     {
       const features = Number(stateObj.attributes.supported_features ?? 0);
+      if (state === "off") return features & MEDIA_TURN_ON ? "power" : "tv";
       if (state !== "playing") return features & MEDIA_PLAY ? "play" : "tv";
       return features & MEDIA_PAUSE ? "pause" : features & MEDIA_STOP ? "stopf" : "tv";
     }
@@ -195,7 +196,7 @@ export class WallViewTile extends WallViewCard<TileConfig> {
     if (kind === "run") return Date.now() < this.doneUntil ? html`<div class="val txt" style="color: var(--wv-success)">${t(lang, "done")}</div>` : html`<div class="val txt${this.running ? " pending" : ""}">&nbsp;</div>`;
     if (kind === "blinds" && typeof stateObj.attributes.current_position === "number") return html`<div class="val${pending}">${percent(hass, stateObj.attributes.current_position)}</div>`;
     if (kind === "climate" && typeof stateObj.attributes.current_temperature === "number") return html`<div class="val">${degrees(hass, stateObj.attributes.current_temperature, 1)}</div>`;
-    if (this.pending && kind === "toggle") return html`<div class="val txt bright${pending}">${t(lang, isOn(state) ? "on" : "off")}</div>`;
+    if (this.pending && (kind === "toggle" || kind === "media")) return html`<div class="val txt bright${pending}">${t(lang, isOn(state) ? "on" : "off")}</div>`;
     if (kind === "toggle" && domainOf(stateObj.entity_id) === "light" && state === "on" && typeof stateObj.attributes.brightness === "number") {
       return html`<div class="val${pending}">${percent(hass, (stateObj.attributes.brightness / 255) * 100)}</div>`;
     }
@@ -263,10 +264,10 @@ export class WallViewTile extends WallViewCard<TileConfig> {
       : icon(kind === "run" && Date.now() < this.doneUntil ? "check" : dormant ? "tv" : domainIcon(hass, stateObj, state));
     const body = kind === "readonly" || stateObj.state === "unavailable" ? nothing : this.compact && kind === "blinds" ? "more" : "body";
     const more = !this.compact && !dormant && (kind === "toggle" || kind === "media") && hasDetails(stateObj) && stateObj.state !== "unavailable";
-    const media = kind === "media" && stateObj.state !== "off" && !this.pending;
+    const media = kind === "media" && stateObj.state !== "off" && state !== "off";
     const target = kind === "climate" && typeof stateObj.attributes.temperature === "number" ? html`<span class="meta">→ ${degrees(hass, stateObj.attributes.temperature, 0)}</span>` : nothing;
     const lines = media
-      ? html`<div class="l2">${String(stateObj.attributes.media_title ?? "")}</div><div class="l3">${String(stateObj.attributes.media_artist ?? "")}</div>`
+      ? html`<div class="l2${this.pending ? " pending" : ""}">${String(stateObj.attributes.media_title ?? "")}</div><div class="l3${this.pending ? " pending" : ""}">${String(stateObj.attributes.media_artist ?? "")}</div>`
       : this.value(hass, stateObj, kind, state);
     if (this.compact) {
       return html`<div class="tile compact ${this.tone(stateObj, kind, state)}" data-press=${body} ?data-long=${more || kind === "blinds"}>
