@@ -87,12 +87,22 @@ ok "wallview-state built; find_partition, wait_partitions and start_watchdog tak
 cat > "$work/guard" <<EOF
 #!$BUSYBOX sh
 echo "guard started" >> "\$GUARD_EVENTS"
-[ -n "\$GUARD_MODE" ] || exit 0
-sleep "\${GUARD_DELAY:-0}"
-printf '%s\n' "\$GUARD_MODE" > "\$GUARD_RUN/wallview-guard.mode.tmp"
-mv "\$GUARD_RUN/wallview-guard.mode.tmp" "\$GUARD_RUN/wallview-guard.mode"
+echo \$\$ > "\$GUARD_RUN/../guard.pid"
+if [ -n "\$GUARD_MODE" ]; then
+	sleep "\${GUARD_DELAY:-0}"
+	printf '%s\n' "\$GUARD_MODE" > "\$GUARD_RUN/wallview-guard.mode.tmp"
+	mv "\$GUARD_RUN/wallview-guard.mode.tmp" "\$GUARD_RUN/wallview-guard.mode"
+fi
+exec sleep 10
 EOF
 chmod 0755 "$work/guard"
+
+cat > "$work/state-noisy" <<EOF
+#!$BUSYBOX sh
+head -c 2000 /dev/zero | tr '\\0' x
+exit 1
+EOF
+chmod 0755 "$work/state-noisy"
 
 cat > "$work/prelude.sh" <<'EOF'
 . "$WALLVIEW/initramfs/ab.sh"
@@ -103,12 +113,16 @@ AB_NEWROOT=$CASE/newroot
 AB_KMSG=$CASE/kmsg
 AB_GUARD=$WORK/guard
 AB_STATE=$WORK/wallview-state
+AB_SYSRQ=$CASE/sysrq
 EVENTS=$CASE/events
 GUARD_EVENTS=$EVENTS
 GUARD_RUN=$AB_RUN
 export GUARD_EVENTS GUARD_RUN
 reboot() {
 	echo "reboot $*" >> "$EVENTS"
+}
+ab_halt() {
+	echo "halt" >> "$EVENTS"
 	exit 0
 }
 save_log() {
@@ -256,8 +270,23 @@ all() {
 		eval "$condition" || return 1
 	done
 }
+rebooted() {
+	[ "$(grep -xE "save_log basic failed-start 3|reboot -f|halt" "$case_dir/events" | tr '\n' ' ')" = "save_log basic failed-start 3 reboot -f halt " ] &&
+		[ "$(cat "$case_dir/sysrq" 2>/dev/null)" = b ] && logged "rebooting: $1" && no_event "stays in the rescue system"
+}
+guard_killed() {
+	local pid
+	pid=$(cat "$case_dir/guard.pid" 2>/dev/null) || return 1
+	sleep 0.2
+	[ ! -d "/proc/$pid" ] || grep -q '^State:.*Z' "/proc/$pid/status" 2>/dev/null
+}
+guard_alive() {
+	local pid
+	pid=$(cat "$case_dir/guard.pid" 2>/dev/null) || return 1
+	[ -d "/proc/$pid" ] && ! grep -q '^State:.*Z' "/proc/$pid/status" 2>/dev/null
+}
 failed_start() {
-	has_event "save_log basic failed-start 3" && has_event "reboot -f" && logged "failed start: $1"
+	rebooted "failed start: $1"
 }
 
 make_disk() {
@@ -439,7 +468,7 @@ export GUARD_MODE=feeder
 boot
 EOF
 expect "adopted legacy image on trial with the mode feeder: the reboot rule applies before the legacy path" \
-	all 'has_event "reboot -f"' 'no_event "switch_to_rootfs"' 'logged "slot B is on trial and the guard mode is feeder"'
+	all 'has_event "reboot -f"' 'no_event "switch_to_rootfs"' 'rebooted "slot B is on trial and the guard mode is feeder"'
 records --admin slot-set B status=good version=2026.11.1
 run_case versioned - "$CMDLINE_B" <<'EOF'
 export GUARD_MODE=feeder
@@ -485,7 +514,7 @@ EOF
 		expect "A on trial, mode $mode (after 0.5 s): the boot continues" all 'logged "guard mode: $mode"' 'has_event "enter_rootfs"' 'no_event "^reboot"' ;;
 	*)
 		expect "A on trial, mode $mode: reboot -f before the rootfs" \
-			all 'has_event "reboot -f"' 'no_event "mount "' 'logged "slot A is on trial and the guard mode is $mode: rebooting"' ;;
+			all 'rebooted "slot A is on trial and the guard mode is $mode, a trial never runs without its deadline"' 'no_event "mount "' 'guard_killed' ;;
 	esac
 done
 records --admin slot-set A status=good
@@ -522,7 +551,7 @@ EOF
 	case $record in
 	trial) expect "time namespace, guard started at 100 s, no mode: the wait ends at 195 s ($until_time), A on trial reboots" \
 		all 'awk -v t="$until_time" "BEGIN { exit !(t >= 195 && t < 195.6) }"' 'grep -q " mode none$" "$case_dir/events"' \
-		'logged "no guard mode 95 s after the guard started"' 'has_event "reboot -f"' 'no_event continues' ;;
+		'logged "no guard mode 95 s after the guard started"' 'rebooted "slot A is on trial and the guard mode is none"' 'no_event continues' ;;
 	good) expect "time namespace, no mode within 95 s, A good: the boot continues and logs it ($until_time)" \
 		all 'awk -v t="$until_time" "BEGIN { exit !(t >= 195 && t < 195.6) }"' 'has_event continues' \
 		'logged "the guard does not feed the watchdog (mode none) and slot A is not on trial"' ;;
@@ -530,6 +559,49 @@ EOF
 		all 'awk -v t="$until_time" "BEGIN { exit !(t < 195) }"' 'grep -q " mode trial$" "$case_dir/events"' 'has_event continues' ;;
 	esac
 done
+
+run_case poll-cap - "$CMDLINE_A" <<'EOF'
+printf '100.00 0.00\n' > "$CASE/uptime"
+AB_UPTIME=$CASE/uptime
+AB_MODE_POLLS=5
+ab_read_cmdline
+ab_start_feeder
+ab_wait_mode
+echo "mode $ab_mode" >> "$EVENTS"
+EOF
+expect "a clock that stands still: the poll cap ends the wait (cap 5 in the test, 1000 in init)" \
+	all 'has_event "mode none"' 'logged "no guard mode after 5 polls"'
+run_case poll-no-clock - "$CMDLINE_A" <<'EOF'
+AB_UPTIME=$CASE/no-uptime
+AB_MODE_POLLS=5
+ab_read_cmdline
+ab_start_feeder
+echo "guard started at '$ab_guard_started'" >> "$EVENTS"
+ab_wait_mode
+echo "mode $ab_mode" >> "$EVENTS"
+EOF
+expect "no readable clock: the guard counts as started by its flag, the wait still runs and ends at the cap" \
+	all "has_event \"guard started at ''\"" 'has_event "mode none"' 'logged "no guard mode after 5 polls"' 'not_logged "no guard was started"'
+grep -q '^AB_MODE_POLLS=1000$' "$AB" && ok "init's poll cap is 1000 polls of 0.1 s" || not_ok "init's poll cap is 1000 polls of 0.1 s"
+
+section "the reboot helper"
+run_case reboot-helper - "$CMDLINE_A" <<'EOF'
+export GUARD_MODE=trial
+ab_read_cmdline
+ab_start_feeder
+sleep 0.3
+ab_reboot "the helper on its own"
+echo "after the reboot" >> "$EVENTS"
+EOF
+expect "ab_reboot: kills the guard, saves the log, reboot -f, sysrq b, then never returns" \
+	all 'rebooted "the helper on its own"' 'no_event "after the reboot"' 'guard_killed'
+run_case reconcile-noisy - "$CMDLINE_A" <<'EOF'
+AB_STATE=$WORK/state-noisy
+ab_read_cmdline
+ab_reconcile
+EOF
+expect "a long tool message is cut to 400 bytes in the kernel log" \
+	all '[ "$(awk -F "continues: " "/reconcile failed/ { print length(\$2) }" "$case_dir/kmsg")" = 400 ]'
 
 section "slot rootfs"
 records --admin slot-set A status=good
@@ -560,9 +632,9 @@ export GUARD_MODE=feeder
 MOUNT=ok
 boot
 EOF
-expect "a good rootfs: stback at 64 MiB mounted read only, then the switch" \
+expect "a good rootfs: stback at 64 MiB mounted read only, then the switch; the guard keeps running" \
 	all 'has_event "losetup -r -o 67108864 /dev/loop-stub /dev/${D}p19"' 'has_event "mount -t erofs -o ro /dev/loop-stub $case_dir/newroot"' \
-	'has_event "enter_rootfs"' 'no_event "save_log"'
+	'has_event "enter_rootfs"' 'no_event "save_log"' 'guard_alive'
 drop_erofs "$P_STBACK"
 run_case rescue-broken - "$CMDLINE_A wallview.rescue=1" <<'EOF'
 export GUARD_MODE=feeder

@@ -5,10 +5,12 @@ AB_RUN=/run
 AB_DEV=/dev
 AB_NEWROOT=/newroot
 AB_KMSG=/dev/kmsg
+AB_SYSRQ=/proc/sysrq-trigger
 AB_GUARD=/bin/wallview-guard
 AB_STATE=/bin/wallview-state
 AB_PANEL_MODEL="Sonoff NSPanel Pro"
 AB_MODE_WAIT=95
+AB_MODE_POLLS=1000
 AB_ROOTFS_OFFSET=$((64 * 1048576))
 AB_EROFS_MAGIC=e0f5e1e2
 
@@ -19,7 +21,9 @@ ab_rescue=""
 ab_failure=""
 ab_partition=""
 ab_metadata=""
+ab_guard_running=""
 ab_guard_started=""
+ab_guard_pid=""
 ab_mode=none
 ab_problem=""
 
@@ -65,6 +69,8 @@ ab_start_guard() {
 	fi
 	ab_guard_started=$(cut -d' ' -f1 "$AB_UPTIME")
 	"$AB_GUARD" &
+	ab_guard_pid=$!
+	ab_guard_running=yes
 }
 
 ab_start_feeder() {
@@ -103,26 +109,36 @@ ab_reconcile() {
 	if ab_output=$("$AB_STATE" $ab_dry_run reconcile 2>&1); then
 		ab_log "reconcile done${ab_dry_run:+ as a dry run (wallview.test=1)}"
 	else
-		ab_log "reconcile failed, the boot continues: $(printf '%s' "$ab_output" | tr '\n' ' ')"
+		ab_log "reconcile failed, the boot continues: $(printf '%s' "$ab_output" | tr '\n' ' ' | head -c 400)"
 	fi
 }
 
 ab_wait_mode() {
 	ab_mode=none
-	if [ -z "$ab_guard_started" ]; then
+	if [ -z "$ab_guard_running" ]; then
 		ab_log "no guard was started: not waiting for its mode"
 		return 0
 	fi
 	ab_deadline=$(awk -v start="$ab_guard_started" -v wait="$AB_MODE_WAIT" 'BEGIN { printf "%.2f", start + wait }')
+	ab_polls=0
+	ab_why=""
 	while [ ! -s "$AB_RUN/wallview-guard.mode" ]; do
-		awk -v now="$(cut -d' ' -f1 "$AB_UPTIME")" -v deadline="$ab_deadline" 'BEGIN { exit !(now < deadline) }' || break
+		if [ "$ab_polls" -ge "$AB_MODE_POLLS" ]; then
+			ab_why="after $AB_MODE_POLLS polls"
+			break
+		fi
+		if ! awk -v now="$(cut -d' ' -f1 "$AB_UPTIME")" -v deadline="$ab_deadline" 'BEGIN { exit !(now < deadline) }'; then
+			ab_why="$AB_MODE_WAIT s after the guard started"
+			break
+		fi
 		sleep 0.1
+		ab_polls=$((ab_polls + 1))
 	done
 	if [ -s "$AB_RUN/wallview-guard.mode" ]; then
 		ab_mode=$(head -n 1 "$AB_RUN/wallview-guard.mode")
 		ab_log "guard mode: $ab_mode"
 	else
-		ab_log "no guard mode $AB_MODE_WAIT s after the guard started"
+		ab_log "no guard mode $ab_why"
 	fi
 }
 
@@ -131,9 +147,7 @@ ab_reboot_rule() {
 		case "$ab_mode" in
 		trial | test | deadman) return 0 ;;
 		esac
-		ab_log "slot $ab_slot is on trial and the guard mode is $ab_mode: rebooting, a trial never runs without its deadline"
-		reboot -f
-		return 0
+		ab_reboot "slot $ab_slot is on trial and the guard mode is $ab_mode, a trial never runs without its deadline"
 	fi
 	case "$ab_mode" in
 	feeder | trial | test | deadman) ;;
@@ -141,10 +155,23 @@ ab_reboot_rule() {
 	esac
 }
 
-ab_failed_start() {
-	ab_log "failed start: $1"
+ab_halt() {
+	while :; do
+		sleep 1
+	done
+}
+
+ab_reboot() {
+	ab_log "rebooting: $1"
+	[ -z "$ab_guard_pid" ] || kill -9 "$ab_guard_pid" 2>/dev/null
 	save_log basic failed-start 3
 	reboot -f
+	echo b 2>/dev/null > "$AB_SYSRQ"
+	ab_halt
+}
+
+ab_failed_start() {
+	ab_reboot "failed start: $1"
 }
 
 ab_mount_rootfs() {
