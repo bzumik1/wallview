@@ -391,6 +391,62 @@ Beyond the list the test covers the refusal of `set-primary` from a booted slot 
 - **Download into RAM for every source**: a dedicated tmpfs with an explicit size, free memory checked first, a hard byte cap enforced by the downloader independently of the manifest and `Content-Length`. Cross-host https redirects are allowed (GitHub Releases redirect to another host), redirects to another scheme are not. Then `rauc install` from the file; the bundle is deleted before the reboot. RAUC's HTTP streaming keeps the redirect target for all later range requests, and GitHub's asset URLs are short-lived, so streaming comes later and only from sources without expiring redirects.
 - Alternatives: SWUpdate (its A/B logic assumes a bootloader environment, so the same backend would be needed) or an own client in the agent (we would own the security-critical code). RAUC is maintained (1.15.1 in January 2026), packaged in Buildroot and named in the plan.
 
+### Integration (step 5)
+
+- **Buildroot (rootfs):** `BR2_PACKAGE_RAUC=y` (1.15.2 in Buildroot 2026.02.3) with `BR2_PACKAGE_RAUC_DBUS=y`; the D-Bus service is started on demand by D-Bus activation through the system bus that BlueZ already uses, so no init script. No `RAUC_NETWORK`, `RAUC_STREAMING` or `RAUC_GPT` (the agent downloads into RAM, the slots are raw; streaming comes later). `BR2_PACKAGE_RAUC_JSON=y` for `rauc status --output-format=json`, which the agent reads. The defconfig change rebuilds the rootfs in CI in full once.
+- **`/etc/rauc/system.conf`:**
+  ```
+  [system]
+  compatible=wallview-nspanel-pro-86
+  bootloader=custom
+  mountprefix=/run/rauc
+  statusfile=/data/rauc/status
+  bundle-formats=-plain
+
+  [keyring]
+  path=/etc/rauc/keyring.pem
+  use-bundle-signing-time=true
+
+  [handlers]
+  bootloader-custom-backend=/usr/lib/wallview/wallview-ab
+  pre-install=/usr/lib/wallview/rauc-pre-install
+
+  [slot.system.0]
+  device=/dev/disk/by-partlabel/stback
+  type=raw
+  bootname=A
+
+  [slot.system.1]
+  device=/dev/disk/by-partlabel/system
+  type=raw
+  bootname=B
+  ```
+  `mountprefix` is needed because the default `/mnt/rauc` is on the read-only rootfs. RAUC finds the booted slot from `rauc.slot=` on the command line. `/dev/disk/by-partlabel/*` exist on the panel (eudev, checked read only on 2026-12-02). `/data/rauc` is created where `/data` is mounted (`S05wallview-data`, coordinated with the owner of #36) and again by the pre-install handler.
+- **`wallview-ab`** (shell, `buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/wallview-ab`) maps RAUC's calls one to one onto `wallview-state`: `get-primary`, `set-primary <A|B>`, `get-state <A|B>`, `set-state <A|B> <good|bad>`, passing output and exit status through (RAUC only distinguishes zero from non-zero). After any exit status of `set-primary X` other than 0, 1 and 2 (an I/O error after a write, or a kill by a signal), it immediately runs `wallview-state set-primary <booted slot>`, logs both results, and exits non-zero, so RAUC reports the failed install.
+- **`rauc-pre-install`** (shell, same directory) runs after RAUC has verified the signature and mounted the bundle, and before RAUC's own compatible and version checks and before any write. It takes the compatible (`RAUC_MF_COMPATIBLE`), the version (`RAUC_MF_VERSION`), the target slot's bootname (`RAUC_TARGET_SLOTS`, `RAUC_SLOT_BOOTNAME_<n>`), and the image's digest (`RAUC_IMAGE_DIGEST_<n>`); the size is read from the image file under `RAUC_BUNDLE_MOUNT_POINT`, since a pre-install handler gets no size variable. In this order it:
+  - refuses unless `RAUC_MF_COMPATIBLE` equals `RAUC_SYSTEM_COMPATIBLE`;
+  - refuses a version longer than 24 characters;
+  - refuses unless `wallview-agent compare-versions` says the version is newer than the running one; a failing comparison refuses too. `/run/wallview/allow-downgrade` (created by hand over SSH, removed by the handler) overrides both;
+  - refuses on a critical eMMC health estimate (`pre_eol_info` 0x03, or a `life_time` value of 0x0b); an unreadable health file does not block;
+  - holds reboots of the health supervisor for the whole install with `wallview-boot hold <seconds>` (the format of `/run/wallview/no-reboot`, which `wallview-boot` already uses for its own slot writes; the `hold` and `release` commands are added with the reliability thread). The agent releases the hold when the install ends; the hold also expires by itself;
+  - runs `wallview-state expect <slot> <version> <size> <sha256>` as its very last step. It refuses on an invalid record, a booted slot that is not good, a pending boot copy, or the booted slot as target. From here on, a later refusal by RAUC or a failed write leaves the slot "installing" (install interrupted), which is right once anything may have been written.
+  Each refusal is printed as a `<< error <reason>` line, which RAUC turns into a user-visible message, and written to `/run/wallview/update-refusal`, which the agent reads (the D-Bus error only says that the handler failed). The minimum version comes with the bundle format in step 6 (`[meta.wallview] min-version`, exported to handlers as `RAUC_META_WALLVIEW_MIN_VERSION`). Golden is verified later by `set-primary`.
+- **Bundle identity:** the agent calls `InspectBundle`, checks that the signed version equals the channel file's hint, and passes the returned manifest hash to `InstallBundle` as `require-manifest-hash`. RAUC then installs exactly the bundle that was inspected; no hint file is needed. A manual `rauc install` over SSH has no hint.
+- **Version ordering:** a subcommand of the agent, `wallview-agent compare-versions <a> <b>`, prints `lt`, `eq` or `gt` with `awesomeversion`'s ordering. The pre-install handler and the agent share it, and CI checks it against a vector file generated with `awesomeversion`.
+- **Keyrings:** `/etc/rauc/keyring.pem` in the rootfs overlay holds the release root once it exists. Until then a production rootfs has none: the service starts and refuses every bundle (RAUC does not check the keyring path when it loads the configuration; tested). `DEV_FILES=1` (`tools/build-slot.sh`) appends the development root, so development images trust both roots. The development root CA and its CI signing certificate are generated in step 6.
+- **Bundles** are squashfs with gzip, the only compressor in the kernel (step 6).
+- **Mark-good:** the health service runs `wallview-state mark-good` and then sends `SIGUSR1` to `wallview-guard` (the reliability thread's part, see "Guard").
+- **Tests** (`tools/test-rauc.sh`, VM and CI): a host RAUC built by Buildroot in the test's own output directory installs a development-signed verity bundle into loop partitions with the panel's names, using `wallview-ab`, `rauc-pre-install` and `wallview-state`, with `mountprefix` on a writable path and a read-only `/mnt`. Cases:
+  - the call order and the resulting record;
+  - a refused other compatible (with the record unchanged), a refused older version, a refused version longer than 24 characters, a refused install while on trial;
+  - the allow-downgrade override;
+  - a corrupt bundle refused before any write;
+  - a failing `set-primary` (exit 3 and a kill) followed by the recovery to the booted slot;
+  - the reboot hold set and released;
+  - no keyring: the service starts and refuses the bundle;
+  - the frozen loader starting the new boot copy.
+  The host RAUC has no D-Bus service (`-Dservice=false`). D-Bus activation is first checked on the panel in M3 (`rauc status` answers over D-Bus on the kexec'd slot).
+
 ## Signing and keys
 
 - Every agent writes to GitHub as `bzumik1`, so approvals on GitHub protect nothing against an agent session. **No release key on GitHub.**
@@ -465,7 +521,7 @@ Preconditions: #36 is fixed (`S05wallview-data` runs `mke2fs` whenever `/data` f
 - **M0** (read only): save `recovery`, `backup`, `cache`, `misc`, `stback`, `system`, `vendor` and `metadata` to the Mac with SHA-256. Which unit the full backup in [phase 0 findings](phase0-findings.md) came from is unclear, so this is the backup that matters.
 - **M1**: copy the Wi-Fi configuration and Jakub's key to `/data/wallview` as a persistent key, reboot normally, and prove that Wi-Fi and SSH come from `/data`. Way back: delete the files. Then measure the breaker procedure's timing on the legacy system: one cycle of power on, wait, off, on, and read the counter over SSH before the 60 s reset; it must be 2. The procedure then uses the measured wait with a margin.
 - **M2**: write the first A/B release into slot A (`stback`), and the legacy boot image into slot B (`system`); verify both by readback. Neither is booted. The state record is created with A installed, B good and the boot image references of today's golden: B is the current system, whose init ignores `rauc.slot=` and mounts the legacy rootfs at `cache` 64 MiB, which stays untouched. This is the first write to `system`: from here on the loader's Android fallback and `wallview-boot android` no longer lead to a working Android, so Jakub confirms this step; the way back is the M0 copy of `system`.
-- **M3**: kexec smoke test of slot A from the running legacy system (`rauc.slot=A wallview.test=1`): rootfs, agent, browser, Wi-Fi, SSH, the guard in test mode (`/run/wallview-guard.mode` says `test`; it reboots at 900 s unless it gets `SIGUSR2`), and the guard's log line with the timeout the kernel actually set (`feeding /dev/watchdog, timeout <n> s`). A second kexec of slot A with `wallview.deadman=1` must end in a watchdog reset. A hang resets through the running watchdog and the loader starts the legacy system. Nothing writes the counter or the state record (the state tool is a dry run under `wallview.test=1`), but `init` still writes its own log slots in `misc`: slot 1 on the switch to the rootfs (`enter_rootfs`), slot 3 on a failed start.
+- **M3**: kexec smoke test of slot A from the running legacy system (`rauc.slot=A wallview.test=1`): rootfs, agent, browser, Wi-Fi, SSH, the guard in test mode (`/run/wallview-guard.mode` says `test`; it reboots at 900 s unless it gets `SIGUSR2`), and the guard's log line with the timeout the kernel actually set (`feeding /dev/watchdog, timeout <n> s`), and `rauc status` answering over D-Bus. A second kexec of slot A with `wallview.deadman=1` must end in a watchdog reset. A hang resets through the running watchdog and the loader starts the legacy system. Nothing writes the counter or the state record (the state tool is a dry run under `wallview.test=1`), but `init` still writes its own log slots in `misc`: slot 1 on the switch to the rootfs (`enter_rootfs`), slot 3 on a failed start.
 - **M4**: `wallview-ab set-primary A` from the legacy system, reboot, trial on the real path. If A fails (guard or watchdog reset twice; a hang before the probe needs the power cut twice), the loader starts today's golden; over SSH the saved legacy boot image goes back into `cache` 0–64 MiB, the uploaded state tool marks A bad with reason "trial failed" (so the agent later reports rolled back and holds the version), tries 0, reboot: the panel runs exactly as today. When A is good, `cache` 0–64 MiB (A's boot copy) is read back to the Mac.
 - **M5**: A is good. Then a real update from a development-signed bundle into B, followed by deliberate failures that all end in today's golden: a bundle that never becomes healthy, and a trial kernel that hangs after the watchdog probe. Way back from A before that update: `wallview-ab set-primary B`. B holds the adopted legacy image; with an `init` from step 4c on, it starts the guard, and after `set-primary B` the record shows B on trial, so the guard reboots at 600 s unless B is set good: either `wallview-state --admin slot-set B status=good` before the reboot, or `wallview-state mark-good --manual` over SSH within the 10 minutes. A legacy image from before step 4c has no guard and cannot mark itself good, so the record is set to B good by hand. The update into B overwrites the legacy boot image; from then on the way back is `set-primary` between the two A/B releases, or from today's golden over SSH: `install-panel.sh` writes A's saved boot copy (or the saved legacy image; the legacy rootfs at `cache` 64 MiB stays untouched), the uploaded state tool corrects the record, tries 0, reboot.
 - **M6, the new golden**, only after M5 has passed. Golden is always a boot image that has already run as the boot copy through the loader at least 5 times (the same kernel and initramfs as a slot, so the direct boot path up to the golden branch is proven), whose golden decisions passed in the build VM for every row of the table, whose rescue branch passed a kexec test with `wallview.test=1` (Wi-Fi, SSH, the decision it would take, the guard's log line with the timeout the kernel actually set), which reset in a kexec test with `wallview.deadman=1`, and which passed a kexec test without `wallview.test=1` in the row "boot copy names a good slot" (real state and counter writes; a hang there ends in the intact primary because tries is below 3). Then it is written into `backup` like the boot copy: zero sector 0, body, readback, sector 0, only from a good slot at tries 0, with the references in the state record updated after the readback. A torn write leaves golden unloadable, and the loader falls through to `cache`. It is never sent into by force. Residual risk, accepted by Jakub on 2026-12-01: golden's copy path first runs on the real path at the first failed trial after M6. Because golden starts SSH before and in parallel with the repair, and repairs are bounded by the repair counter, a bug there ends in the rescue system over SSH; only a hang before golden's SSH starts would need Loader mode, and that part of the boot is the one proven by the 5 loader boots. The image of today's golden stays on the Mac.
