@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+shopt -s inherit_errexit
 
 usage() {
 	echo "usage: github-release.sh status <tag> <manifest asset>" >&2
@@ -10,7 +11,10 @@ usage() {
 REPO=${GH_REPO:?GH_REPO must name the repository}
 
 find_release() {
-	gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$1\")"
+	local found
+	found=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$1\") | @json")
+	[ "$(grep -c . <<< "$found")" -le 1 ] || { echo "more than one release has tag $1; fix it by hand" >&2; exit 1; }
+	echo "$found"
 }
 
 status() {
@@ -38,14 +42,17 @@ status() {
 }
 
 publish() {
-	local tag=$1 target=$2 title=$3 notes=$4 manifest=$5
+	local tag=$1 target=$2 title=$3 notes=$4 manifest=$5 state
 	shift 5
-	case "$(status "$tag" "$(basename "$manifest")")" in
+	state=$(status "$tag" "$(basename "$manifest")")
+	case "$state" in
 	complete) echo "release $tag is complete"; return ;;
 	absent) ;;
+	*) echo "release $tag: unexpected state $state" >&2; exit 1 ;;
 	esac
 	gh release create "$tag" -R "$REPO" --prerelease --target "$target" --title "$title" --notes "$notes" "$manifest" "$@"
-	[ "$(status "$tag" "$(basename "$manifest")")" = complete ] || { echo "release $tag is not complete after publishing" >&2; exit 1; }
+	state=$(status "$tag" "$(basename "$manifest")")
+	[ "$state" = complete ] || { echo "release $tag is not complete after publishing" >&2; exit 1; }
 	echo "published $tag"
 }
 

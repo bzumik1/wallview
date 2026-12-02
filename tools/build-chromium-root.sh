@@ -133,7 +133,7 @@ echo "$tar_sha256" > "$OUT/$NAME.tar.sha256"
 echo "tar (uncompressed) sha256: $tar_sha256"
 (cd "$OUT" && sha256sum "$NAME.tar.zst" "$NAME.erofs")
 echo "chromium $(cat "$TREE/usr/share/wallview/chromium-version"), tree $(sudo du -sm "$TREE" | cut -f1) MiB, erofs $(($(stat -c %s "$OUT/$NAME.erofs") / 1048576)) MiB"
-erofs_mib=$(($(stat -c %s "$OUT/$NAME.erofs") / 1048576))
-[ "$erofs_mib" -le "$EROFS_LIMIT_MIB" ] || { echo "EROFS is $erofs_mib MiB, over the limit of $EROFS_LIMIT_MIB MiB" >&2; exit 1; }
 echo "largest packages (KiB installed):"
 sort -k5 -n -r "$OUT/$NAME.packages.txt" | head -n 15 | awk '{print "  " $5 " " $1}'
+erofs_mib=$(($(stat -c %s "$OUT/$NAME.erofs") / 1048576))
+[ "$erofs_mib" -le "$EROFS_LIMIT_MIB" ] || { echo "EROFS is $erofs_mib MiB, over the limit of $EROFS_LIMIT_MIB MiB" >&2; exit 1; }
