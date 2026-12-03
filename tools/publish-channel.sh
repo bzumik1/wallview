@@ -82,7 +82,12 @@ sha256=$(shasum -a 256 "$bundle" | cut -d' ' -f1)
 size=$(wc -c < "$bundle" | tr -d ' ')
 
 release_exists() {
-	gh release view "$1" --repo "$repo" > /dev/null 2>&1
+	local out
+	out=$(gh release view "$1" --repo "$repo" --json tagName 2>&1) && return 0
+	case $out in
+	*"release not found"*) return 1 ;;
+	esac
+	fail "cannot query the release $1: $out"
 }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/publish-channel.XXXXXX")
