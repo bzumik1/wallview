@@ -2,16 +2,20 @@ mod api;
 mod bluetooth;
 mod brightness;
 mod clock;
+mod command;
 mod config;
 mod device;
 mod discovery;
 mod esphome;
 mod improv;
+mod incidents;
+mod log;
 mod mdns;
 mod mqtt;
 mod mqtt_discovery;
 mod presence;
 mod radio;
+mod redact;
 mod storage;
 mod ui;
 mod voice;
@@ -42,6 +46,9 @@ fn start_improv_when_needed(device: Device) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("redact") {
+        std::process::exit(redact::cli());
+    }
     let device = Device::detect();
     device.voice.apply_volume();
     if storage::ready() {
@@ -54,7 +61,7 @@ fn main() {
                 let mqtt_device = device.clone();
                 thread::spawn(move || mqtt::run(config, mqtt_device));
             }
-            Err(error) => eprintln!("wallview-agent: {error}"),
+            Err(error) => crate::log_warning!("{error}"),
         }
     }
 
@@ -73,5 +80,8 @@ fn main() {
     let keys = esphome::KeyStore::load(API_KEY);
     let (ui_device, ui_keys) = (device.clone(), keys.clone());
     thread::spawn(move || ui::run(ui_device, ui_keys));
-    esphome::serve(device, keys);
+    let incidents = incidents::Incidents::new();
+    let bluetooth_address = device.bluetooth.clone();
+    incidents.start(device.mac.clone(), move || bluetooth_address.address().into_iter().collect());
+    esphome::serve(device, keys, incidents);
 }

@@ -178,7 +178,7 @@ impl Brightness {
     fn persist(&self) {
         let _store = self.shared.store.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(error) = store(&self.settings()) {
-            eprintln!("wallview-agent: brightness: cannot store settings: {error}");
+            crate::log_warning!("brightness: cannot store settings: {error}");
         }
     }
 

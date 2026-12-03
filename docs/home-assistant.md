@@ -45,7 +45,7 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Uptime | sensor, s, diagnostic | `/proc/uptime` |
 | Wi-Fi signal | sensor, dBm, diagnostic | `iw dev wlan0 link` |
 | IP address, WallView version | text sensors, diagnostic | |
-| Restart | button | `reboot` |
+| Restart | button | `wallview-log shutdown --by home-assistant "Restart button"` (at most 5 s, failure ignored), then `reboot` |
 | Restart kiosk | button | restarts Cog |
 | Sign in again | button, config | signs the kiosk in again: with the WallView integration a new automatic sign-in, otherwise the sign-in screen with the keyboard |
 | `esphome.wallview_xxxxxx_pair` | action (`secret`) | used by the WallView integration, starts the automatic sign-in |
@@ -58,8 +58,13 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Speaker volume | number (%) | speaker volume of answers and chimes, in `/data/wallview/voice` |
 | Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
 | Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
+| Incident | event, no category | fires with the incident kind as its event type; with it comes the bus event `esphome.wallview_incident`, see [Incidents](logging.md#delivery-to-home-assistant) |
+| Last restart reason, Last restart detail | text sensors, diagnostic | the reason and detail of `/run/wallview/last-boot` (the boot record), redacted; unknown without it |
+| Last restart | text sensor (timestamp), diagnostic | when this boot started; unknown until the time is known |
+| Fault restarts, Power cuts | sensors (total increasing), diagnostic | `/data/wallview/log/fault-restarts` and `power-cuts`; unknown when they cannot be read |
+| Last incident detail, Last incident | text sensor, text sensor (timestamp); diagnostic | the last incident sent to Home Assistant and when it happened (for a restart, the last sign of life of the ended boot) |
 
-Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
+Presence changes are sent immediately, sensors every 15 s, commands answer with the new state, the restart and incident entities when they change.
 
 ## Display brightness
 

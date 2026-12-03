@@ -261,14 +261,14 @@ pub fn run(device: Device) {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("wallview-agent: improv: {error}");
+            crate::log_warning!("improv: {error}");
             return;
         }
     };
     loop {
         match runtime.block_on(serve(device.clone())) {
             Ok(()) => return,
-            Err(error) => eprintln!("wallview-agent: improv: {error}, retrying"),
+            Err(error) => crate::log_notice!("improv: {error}, retrying"),
         }
         std::thread::sleep(RETRY);
         if wifi::address().is_some() {
