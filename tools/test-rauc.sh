@@ -212,6 +212,7 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$CACHE/agent-target}
 "$CARGO" build -q -j "$JOBS" --manifest-path "$WALLVIEW/agent/Cargo.toml"
 AGENT=$CARGO_TARGET_DIR/debug/wallview-agent
 check "wallview-agent compare-versions works" [ "$("$AGENT" compare-versions 2026.12.2 "$RUNNING")" = gt ]
+check "wallview-agent compare-versions: 2026.12.1.dev1 is newer than 2026.12.1.dev0" [ "$("$AGENT" compare-versions 2026.12.1.dev1 2026.12.1.dev0)" = gt ]
 
 cc -O2 -s -static -Wall -Wextra -Werror -o "$work/wallview-state" "$WALLVIEW/initramfs/state/wallview-state.c"
 mkdir "$work/bin" "$work/busybox"
@@ -280,7 +281,8 @@ os.execv("/usr/bin/unshare", ["unshare", "-m", "/bin/sh", "-c", script, "sh", cm
 EOF
 mkdir "$work/run" "$work/mnt-rauc"
 : > "$work/kmsg"
-printf 'NAME="WallView OS"\nVERSION_ID=%s\n' "$RUNNING" > "$work/os-release"
+write_os_release() { printf '%s\n' "$@" > "$work/os-release"; }
+write_os_release 'NAME="WallView OS"' ID=wallview "VERSION_ID=$RUNNING"
 booted=A
 in_namespace() {
 	local cmdline=$CMD_A
@@ -318,6 +320,19 @@ mkdir "$work/keys"
 	openssl x509 -req -in signing.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -extfile signing.ext -out signing.crt 2> /dev/null
 )
 ok "throwaway test root and signing certificate"
+make_keys() {
+	mkdir "$1"
+	(
+		cd "$1"
+		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.crt -days 30 \
+			-subj "/CN=$2 root" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
+		openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout signing.key -out signing.csr -subj "/CN=$2 signing" 2> /dev/null
+		printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n' > signing.ext
+		openssl x509 -req -in signing.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -extfile signing.ext -out signing.crt 2> /dev/null
+	)
+}
+make_keys "$work/keys-second" "WallView second test"
+ok "second throwaway test root and signing certificate"
 
 make_boot() {
 	local dir=$work/img-$1
@@ -335,11 +350,11 @@ make_slot() {
 	head -c $((512 * 1024)) /dev/urandom >> "$work/$1.slot"
 }
 make_bundle() {
-	local name=$1 version=$2 compatible=${3:-$COMPATIBLE} dir=$work/bundle-$1
+	local name=$1 version=$2 compatible=${3:-$COMPATIBLE} extra=${4:-} dir=$work/bundle-$1
 	mkdir -p "$dir"
 	cp "$work/b.slot" "$dir/slot.img"
-	printf '[update]\ncompatible=%s\nversion=%s\n\n[bundle]\nformat=%s\n\n[image.system]\nfilename=slot.img\n' \
-		"$compatible" "$version" "$FORMAT" > "$dir/manifest.raucm"
+	printf '[update]\ncompatible=%s\nversion=%s\n\n[bundle]\nformat=%s\n\n[image.system]\nfilename=slot.img\n%s' \
+		"$compatible" "$version" "$FORMAT" "$extra" > "$dir/manifest.raucm"
 	PATH="$CACHE/host/bin:$PATH" "$RAUC" bundle --cert="$work/keys/signing.crt" --key="$work/keys/signing.key" \
 		--mksquashfs-args="-comp gzip" "$dir" "$work/$name.raucb" > "$work/bundle-$name.log" 2>&1
 }
@@ -353,6 +368,14 @@ make_bundle older 2026.12.0
 make_bundle other 2026.12.2 other-product
 make_bundle long 2026.12.2.dev12345678901234
 make_bundle trial 2026.12.3
+make_bundle needs-newer 2026.12.9 "$COMPATIBLE" "
+[meta.wallview]
+min-version=2026.12.5
+"
+make_bundle needs-older 2026.12.9 "$COMPATIBLE" "
+[meta.wallview]
+min-version=2026.12.0
+"
 cp "$work/newer.raucb" "$work/corrupt.raucb"
 size=$(stat -c %s "$work/corrupt.raucb")
 python3 -I -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(int(sys.argv[2])); b = f.read(1); f.seek(int(sys.argv[2])); f.write(bytes([b[0] ^ 0xFF]))' "$work/corrupt.raucb" $((size - 200))
@@ -537,6 +560,71 @@ else
 fi
 rm -f "$work/hold-fails"
 
+section "minimum version, os-release identity and re-signing"
+install_refused() {
+	local label=$1 reason=$2
+	if [ "$install_status" != 0 ] && grep -qF "Error: $reason" "$work/install.out" && [ "$(refusal)" = "$reason" ] &&
+		[ "$(metadata_hash)" = "$before_metadata" ] && [ "$(slot_hash "$P_SYSTEM")" = "$before_b" ] && [ -z "$(calls_of '^(expect|set-state|set-primary|boot hold)')" ]; then
+		ok "$label: refused ($reason), record and slot unchanged, no hold"
+	else
+		not_ok "$label: refused" "exit $install_status, refusal '$(refusal)', calls $(calls_of .), output: $(tail -c 800 "$work/install.out")"
+	fi
+}
+
+reset_state
+before_metadata=$(metadata_hash)
+before_b=$(slot_hash "$P_SYSTEM")
+install_bundle needs-newer
+install_refused "min-version above the running version" "the bundle needs at least version 2026.12.5, this system runs $RUNNING"
+
+reset_state
+sudo mkdir -p "$work/run/wallview"
+sudo touch "$work/run/wallview/allow-downgrade"
+before_metadata=$(metadata_hash)
+before_b=$(slot_hash "$P_SYSTEM")
+install_bundle needs-newer
+install_refused "min-version above the running version, allow-downgrade set" "the bundle needs at least version 2026.12.5, this system runs $RUNNING"
+
+reset_state
+install_bundle needs-older
+if [ "$install_status" = 0 ]; then ok "min-version not above the running version: installed"; else not_ok "min-version not above the running version: installed" "$(tail -c 800 "$work/install.out")"; fi
+
+write_os_release 'NAME="Buildroot"' ID=buildroot VERSION_ID=2025.02
+reset_state
+before_metadata=$(metadata_hash)
+before_b=$(slot_hash "$P_SYSTEM")
+install_bundle newer
+install_refused "ID=buildroot without WALLVIEW_VERSION" "this system does not state a WallView version in /etc/os-release"
+
+write_os_release 'NAME="Buildroot"' ID=buildroot VERSION_ID=2025.02 "WALLVIEW_VERSION=$RUNNING"
+reset_state
+install_bundle newer
+if [ "$install_status" = 0 ]; then ok "ID=buildroot with WALLVIEW_VERSION=$RUNNING: installed"; else not_ok "ID=buildroot with WALLVIEW_VERSION: installed" "$(tail -c 800 "$work/install.out")"; fi
+write_os_release 'NAME="WallView OS"' ID=wallview "VERSION_ID=$RUNNING"
+
+if [ "$FORMAT" = verity ]; then
+	resign_status=0
+	OPENSSL=openssl "$WALLVIEW/tools/resign-bundle.sh" "$work/newer.raucb" "$work/resigned.raucb" "$work/keys/ca.crt" \
+		"$work/keys-second/signing.crt" "$work/keys-second/signing.key" > "$work/resign.out" 2>&1 || resign_status=$?
+	check "resign-bundle.sh re-signs a bundle with a second signing certificate" [ "$resign_status" = 0 ]
+	check "the resigned bundle verifies against the second root" bash -c '"$1" info --keyring="$2" "$3" > /dev/null 2>&1' sh "$RAUC" "$work/keys-second/ca.crt" "$work/resigned.raucb"
+	check "the resigned bundle does not verify against the first root" bash -c '! "$1" info --keyring="$2" "$3" > /dev/null 2>&1' sh "$RAUC" "$work/keys/ca.crt" "$work/resigned.raucb"
+	check "the resigned bundle keeps the manifest" bash -c 'diff <(sed -n "s/^compatible=//p;s/^version=//p" "$1") <(printf "%s\n%s\n" "$2" 2026.12.2) > /dev/null' sh "$work/resigned.raucb.manifest" "$COMPATIBLE"
+	make_config "$work/keys-second/ca.crt" > "$work/system-second.conf"
+	reset_state
+	install_bundle resigned "$work/system-second.conf"
+	if [ "$install_status" = 0 ]; then ok "the resigned bundle installs with the second root as keyring"; else not_ok "the resigned bundle installs with the second root as keyring" "$(tail -c 800 "$work/install.out")"; fi
+	reset_state
+	install_bundle resigned
+	check "the resigned bundle is refused with the first root as keyring" [ "$install_status" != 0 ]
+	wrong_status=0
+	"$WALLVIEW/tools/resign-bundle.sh" "$work/newer.raucb" "$work/wrong.raucb" "$work/keys-second/ca.crt" \
+		"$work/keys-second/signing.crt" "$work/keys-second/signing.key" > "$work/resign-wrong.out" 2>&1 || wrong_status=$?
+	check "resign-bundle.sh refuses a bundle that does not verify against the given old root" bash -c '[ "$1" != 0 ] && [ ! -e "$2" ]' sh "$wrong_status" "$work/wrong.raucb"
+else
+	echo "note: bundle format is $FORMAT, the re-signing checks are skipped"
+fi
+
 section "the pre-install handler on its own (cases RAUC cannot produce)"
 reset_state
 fake=$work/fake-bundle
@@ -595,6 +683,14 @@ filename=slot.img
 [update]
 version=2026.12.9
 " "the manifest gives the version more than once in [update]"
+handler_case "a duplicated minimum version" "[update]
+compatible=$COMPATIBLE
+version=2026.12.2
+
+[meta.wallview]
+min-version=2026.12.0
+min-version=2026.12.1
+" "the manifest gives the minimum version more than once in [meta.wallview]"
 printf '0x03\n' > "$work/emmc/pre_eol_info"
 printf '0x01 0x01\n' > "$work/emmc/life_time"
 handler_case "eMMC pre_eol_info 0x03" "$good_manifest" "the eMMC health is critical (pre_eol_info 0x03)" WALLVIEW_PRE_INSTALL_TEST_EMMC="$work/emmc"

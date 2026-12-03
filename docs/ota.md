@@ -440,6 +440,9 @@ Beyond the list the test covers the refusal of `set-primary` from a booted slot 
   - the call order and the resulting record;
   - a refused other compatible (with the record unchanged), a refused older version, a refused version longer than 24 characters, a refused install while on trial;
   - the allow-downgrade override;
+  - a refused bundle whose `[meta.wallview] min-version` is above the running version, also with allow-downgrade, and a refused duplicated `min-version`;
+  - `ID=buildroot` in os-release without `WALLVIEW_VERSION` refused, with `WALLVIEW_VERSION` older than the bundle installed;
+  - a bundle re-signed with `tools/resign-bundle.sh`: verifies only against the new root and installs with it as keyring; a bundle that does not verify against the given old root is not re-signed;
   - a corrupt bundle refused before any write;
   - a failing `set-primary` (exit 3 and a kill) followed by the recovery to the booted slot;
   - the reboot hold set and released;
@@ -514,7 +517,7 @@ Beyond the list the test covers the refusal of `set-primary` from a booted slot 
 - Every agent writes to GitHub as `bzumik1`, so approvals on GitHub protect nothing against an agent session. **No release key on GitHub.**
 - **Root CA** "WallView Release Root" (EC P-384, 20 years): generated offline, stored encrypted in two places Jakub chooses, passphrase also on paper. Never in CI or in the repository.
 - **Release signing key**: a passphrase-protected key on the Mac, issued by the root CA.
-- **Release builds are a separate, tag-triggered variant** whose rootfs trusts only the release root; CI fails a release build if the development certificate is in the image. Jakub re-signs (`rauc resign`) only a bundle built from a tag he reviewed, after it ran on the development panel, and checks its SHA-256 against the CI run. The signature proves who released a bundle, not what CI built.
+- **Release builds are a separate, tag-triggered variant** whose rootfs trusts only the release root; CI fails a release build if the development certificate is in the image. Jakub re-signs (`tools/sign-release.sh`) only a bundle built from a tag he reviewed, after it ran on the development panel, and checks its SHA-256 against the CI run. The signature proves who released a bundle, not what CI built.
 - **Development builds** from `main` are signed in CI with the development key (repository secret) and trust both the release and the development root; only development panels accept them. Development versions are `<next release>.devN`, which sort below that release; versions never contain `_` (Home Assistant drops everything after it when comparing).
 - The development panel moves to the production keyring only together with a persistent SSH key in `/data`, or it stays a development panel. A release-variant image on the development panel refuses development bundles, also through `rauc install`. Way back to development builds: over SSH, write a development slot image raw into the inactive slot and run `wallview-ab set-primary`, or use `install-panel.sh` through golden. A development-keyring image is never re-signed with the release key.
 - Keyrings live in the signed rootfs, never on `/data`. A new signing certificate needs no change on the panels; the root is rotated through a release that trusts both roots. Validity is checked against the signing time.
@@ -535,6 +538,33 @@ Beyond the list the test covers the refusal of `set-primary` from a booted slot 
 Versions `YYYY.MM.N` in `/etc/os-release`, betas `YYYY.MM.NbN`, development builds `YYYY.MM.N.devN`. Home Assistant compares with `awesomeversion`, which orders `2026.12.1.dev3` < `2026.12.1b1` < `2026.12.1` and `2026.12.1.dev3` > `2026.12.0`. The ordering is implemented once, as a subcommand of the agent binary that both the agent and the pre-install handler use, and CI runs it against a vector file checked with `awesomeversion`. The agent reports the OS version as the ESPHome `project_version` (today it reports its own Cargo version), so the device page and the update entity agree.
 
 Channels are fixed files, `stable.json`, `beta.json` and `dev.json`, as assets of one rolling `channels` release (as Home Assistant does with `version.home-assistant.io`), not GitHub's `latest` (which skips pre-releases) or the REST API (60 requests per hour per address). Beta to Stable is a downgrade and is refused until Stable overtakes; there is no automatic downgrade.
+
+### Bundles, signing and channels (step 6)
+
+**Versions.** `VERSION` holds the next release, `MIN_VERSION` the oldest running version a new bundle accepts (`[meta.wallview] min-version`). A tag `vX` builds release X (`YYYY.M.N` or `YYYY.M.NbK`; X without `bK` must equal `VERSION`). Every other build is `<VERSION>.dev<run number of bundle.yml>`. A push to `main` fails while a tag `v<VERSION>` exists, so `VERSION` is bumped right after a release and development builds never sort below a released version. Local Buildroot builds are `<VERSION>.dev0`.
+
+**Image.** `post-build.sh` writes `/usr/lib/os-release` (`ID=wallview`, `VERSION_ID`, `WALLVIEW_VARIANT=dev|release`) from `WALLVIEW_VERSION` and `WALLVIEW_VARIANT`, and `/etc/rauc/keyring.pem`: `keys/release-root.crt`, plus `keys/dev-root.crt` in the `dev` variant. A release keyring that contains the development root fails the build; the rootfs job and `tools/build-bundle.sh` check the built EROFS again. The pre-install handler takes `VERSION_ID` only with `ID=wallview`, else `WALLVIEW_VERSION`; without either it refuses (allow-downgrade overrides that). A running version below the bundle's `min-version` is refused, also with allow-downgrade.
+
+**Workflows.** `.github/workflows/bundle.yml` ("WallView OS bundle") runs on pushes to `main` that touch the rootfs or the boot image, on tags `v*` and by hand. It calls `rootfs.yml` and `boot-image.yml`, which are no longer started by pushes themselves (`boot-image.yml` still checks pull requests), so the `wallview-rootfs` and `wallview-boot-image` artifacts of `main` are in the bundle runs. The rootfs job's concurrency group is per ref, so a branch or tag build never cancels the pending build of `main`. The bundle job builds the slot image (boot image padded to 64 MiB, then the EROFS, at most 1 GiB), a verity bundle with `-comp gzip`, signed with the development key (secret `RAUC_DEV_SIGNING_KEY`, written to the runner's temp directory and deleted), and checks that `rauc info` and the squashfs `manifest.raucm` give the same version and compatible, and that the EROFS has the expected os-release and keyring. It prints `bundle sha256 <hex>` in the log and the job summary and uploads `wallview-bundle` (90 days for tags).
+
+**Publishing.** Builds of `main` go to the Dev channel: `tools/publish-channel.sh` uploads the bundle to the rolling pre-release `dev` (older bundles are deleted once `dev.json` points at the new one) and `dev.json` to the rolling release `channels`. A channel file:
+```
+{"format": 1, "channel": "stable", "version": "2026.12.1", "min_version": "2026.12.1.dev0",
+ "bundle": "https://github.com/bzumik1/wallview/releases/download/v2026.12.1/wallview-2026.12.1.raucb",
+ "size": 170000000, "sha256": "<hex>", "title": "WallView OS 2026.12.1",
+ "release_url": "https://github.com/bzumik1/wallview/releases/tag/v2026.12.1",
+ "notes": "<markdown, at most 4000 bytes>", "published": "2026-12-04T10:00:00Z"}
+```
+The update source base for GitHub is `https://github.com/bzumik1/wallview/releases/download/channels`.
+
+**Release.** Push the tag, let CI build the release variant, test its bundle on the development panel (a release-variant image there refuses development bundles afterwards, see above), then on the Mac: `tools/sign-release.sh vX [notes]`. It finds the successful bundle run of the tag's commit, checks the bundle's SHA-256 against the artifact and the run log, checks the development signature and the manifest (version, `variant=release`, commit), re-signs the embedded manifest with the release key (`tools/resign-bundle.sh`, OpenSSL CMS, since RAUC does not run on macOS), verifies the result with RAUC 1.15.2 in the build VM against the release root (and that the development root rejects it), and after Jakub types the version publishes the release, `SHA256SUMS` and `stable.json` or `beta.json`. `--dry-run` stops before publishing.
+
+**Keys** (`tools/rauc-keys.sh`). Roots have `CA:true, pathlen:0`, signing certificates `keyUsage=digitalSignature` and no extended key usage, which RAUC's default purpose check accepts. Private keys are only in `~/WallView/local/keys/` on the Mac: `dev-root` and `dev-signing` (unencrypted; the signing key is also the CI secret), and since 2026-12-04 the stand-ins `release-root-TEMPORARY` and `release-signing-TEMPORARY` (encrypted, passphrase in `release-TEMPORARY.pass`; valid until 2028-12). The committed `keys/release-root.crt` is that temporary root (CN "WallView Release Root TEMPORARY"). Only public certificates are in the repository.
+
+**Replacing the temporary release root (with Jakub).**
+1. On an offline machine: `tools/rauc-keys.sh release-root <dir>` (P-384, 20 years; Jakub's passphrase, also on paper), then `tools/rauc-keys.sh release-signing ~/WallView/local/keys <dir>` on the Mac with the root's directory attached (`ROOT_PASS_FILE` unset, so OpenSSL asks for both passphrases). The root key goes to the two places Jakub chooses and nowhere else.
+2. Before any release-variant image is installed anywhere (the state until the first release): replace `keys/release-root.crt` with the new root in one PR, then delete the `-TEMPORARY` files. Development images trust both roots; development panels pick the new root up with the next development bundle.
+3. After a release-variant image that trusts the temporary root is in use: release N carries both roots in `keys/release-root.crt` and is signed with the temporary key; from release N+1 on, bundles are signed with the new key, `MIN_VERSION` is at least N, and `keys/release-root.crt` holds only the new root. Release N stays in the channel files until every panel runs it; a panel below the minimum version is not offered N+1 and is told why.
 
 ## Agent and Home Assistant
 

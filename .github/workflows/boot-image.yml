@@ -2,22 +2,7 @@ name: WallView boot image
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "kernel/**"
-      - "initramfs/**"
-      - "reference/vendor/**"
-      - "tools/build-recovery.sh"
-      - "tools/mkbootimg.py"
-      - "tools/test-loader-abi.sh"
-      - "tools/check-initramfs.sh"
-      - "buildroot/configs/wallview_initramfs_defconfig"
-      - "buildroot/board/wallview/initramfs/**"
-      - "buildroot/Config.in"
-      - "buildroot/external.mk"
-      - "buildroot/external.desc"
-      - ".github/workflows/boot-image.yml"
+  workflow_call:
   pull_request:
     paths:
       - "kernel/**"
