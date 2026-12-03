@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - "buildroot/**"
+      - "!buildroot/configs/wallview_initramfs_defconfig"
+      - "!buildroot/board/wallview/initramfs/**"
       - "!buildroot/board/wallview/chromium/**"
       - "agent/**"
       - "initramfs/wallview-boot"
@@ -58,7 +60,7 @@ jobs:
 
       - name: Compute Buildroot output cache key
         id: key
-        run: echo "output=br-output-v2-$BUILDROOT_VERSION-${{ hashFiles('buildroot/configs/**', 'buildroot/board/wallview/busybox.fragment', 'buildroot/patches/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}" >> "$GITHUB_OUTPUT"
+        run: echo "output=br-output-v2-$BUILDROOT_VERSION-${{ hashFiles('buildroot/configs/wallview_defconfig', 'buildroot/board/wallview/busybox.fragment', 'buildroot/patches/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Buildroot output
         id: output

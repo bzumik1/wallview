@@ -11,6 +11,12 @@ on:
       - "tools/build-recovery.sh"
       - "tools/mkbootimg.py"
       - "tools/test-loader-abi.sh"
+      - "tools/check-initramfs.sh"
+      - "buildroot/configs/wallview_initramfs_defconfig"
+      - "buildroot/board/wallview/initramfs/**"
+      - "buildroot/Config.in"
+      - "buildroot/external.mk"
+      - "buildroot/external.desc"
       - ".github/workflows/boot-image.yml"
   pull_request:
     paths:
@@ -20,12 +26,20 @@ on:
       - "tools/build-recovery.sh"
       - "tools/mkbootimg.py"
       - "tools/test-loader-abi.sh"
+      - "tools/check-initramfs.sh"
+      - "buildroot/configs/wallview_initramfs_defconfig"
+      - "buildroot/board/wallview/initramfs/**"
+      - "buildroot/Config.in"
+      - "buildroot/external.mk"
+      - "buildroot/external.desc"
       - ".github/workflows/boot-image.yml"
 
 permissions:
   contents: read
 
 env:
+  BUILDROOT_VERSION: 2026.02.3
+  BUILDROOT_COMMIT: 679b9ead7620bbf193620d1ebf56f53c1764d37a
   LINUX_VERSION: 6.18.63
   LINUX_SHA256: 81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71
   LINUX_FIRMWARE_TAG: "20251111"
@@ -43,7 +57,7 @@ jobs:
       - name: Install host packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev device-tree-compiler cpio python3 busybox-static alsa-utils
+          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev device-tree-compiler cpio file rsync unzip wget python3 busybox-static alsa-utils
 
       - name: Restore downloads
         uses: actions/cache@v4
@@ -67,11 +81,49 @@ jobs:
           fetch rtw8723d_fw.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8723d_fw.bin?h=$LINUX_FIRMWARE_TAG" "$RTW8723D_FW_SHA256"
           tar -xf "linux-$LINUX_VERSION.tar.xz" -C "$HOME"
 
+      - name: Restore initramfs base
+        id: initramfs
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/initramfs-base
+          key: initramfs-base-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('buildroot/configs/wallview_initramfs_defconfig', 'buildroot/board/wallview/initramfs/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}
+
+      - name: Build initramfs base with Buildroot
+        if: steps.initramfs.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+          [ "$(git -C "$HOME/buildroot" rev-parse HEAD)" = "$BUILDROOT_COMMIT" ] || { echo "Buildroot $BUILDROOT_VERSION is not commit $BUILDROOT_COMMIT" >&2; exit 1; }
+          make -s -C "$HOME/buildroot" O="$HOME/br-initramfs" BR2_EXTERNAL="$GITHUB_WORKSPACE/buildroot" wallview_initramfs_defconfig
+          make -C "$HOME/buildroot" O="$HOME/br-initramfs" BR2_EXTERNAL="$GITHUB_WORKSPACE/buildroot" BR2_JLEVEL=4 2>&1 | tee br-initramfs.log | grep --line-buffered '^>>>' || {
+            status=$?
+            tail -60 br-initramfs.log
+            exit $status
+          }
+          mkdir -p "$HOME/initramfs-base"
+          cp "$HOME/br-initramfs/images/rootfs.tar" "$HOME/initramfs-base/rootfs.tar"
+
+      - name: Save initramfs base
+        if: steps.initramfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/initramfs-base
+          key: ${{ steps.initramfs.outputs.cache-primary-key }}
+
+      - name: Upload Buildroot log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: br-initramfs-log
+          path: br-initramfs.log
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Build
         env:
           SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          export LINUX="$HOME/linux-$LINUX_VERSION" OUT="$HOME/out" RTW88_FIRMWARE="$HOME/dl/rtw8723d_fw.bin"
+          export LINUX="$HOME/linux-$LINUX_VERSION" OUT="$HOME/out" RTW88_FIRMWARE="$HOME/dl/rtw8723d_fw.bin" INITRAMFS_BASE="$HOME/initramfs-base/rootfs.tar"
           export KBUILD_BUILD_USER=wallview KBUILD_BUILD_HOST=github KBUILD_BUILD_TIMESTAMP="$(git log -1 --format=%cd --date=rfc2822)"
           bash tools/build-recovery.sh
           cp "$LINUX/.config" "$OUT/kernel.config"
@@ -80,8 +132,11 @@ jobs:
       - name: Check the boot image with the installed loader
         run: |
           set -o pipefail
-          zcat "$HOME/out/initramfs.cpio.gz" | cpio -t --quiet | grep -x lib/firmware/rtw88/rtw8723d_fw.bin > /dev/null
+          bash tools/check-initramfs.sh "$HOME/out/initramfs.cpio.gz"
           bash tools/test-loader-abi.sh "$HOME/out/recovery-wallview.img" "$HOME/out/px30-itead-nspanel-pro.dtb" "$HOME/out/cmdline"
+          mkdir -p "$RUNNER_TEMP/initramfs-busybox"
+          (cd "$RUNNER_TEMP/initramfs-busybox" && zcat "$HOME/out/initramfs.cpio.gz" | cpio -i -d --quiet bin/busybox)
+          BUSYBOX="$RUNNER_TEMP/initramfs-busybox/bin/busybox" bash tools/test-loader-abi.sh "$HOME/out/recovery-wallview.img" "$HOME/out/px30-itead-nspanel-pro.dtb" "$HOME/out/cmdline"
           cd "$HOME/out"
           sha256sum recovery-wallview.img Image px30-itead-nspanel-pro.dtb initramfs.cpio.gz cmdline kernel.config commit > SHA256SUMS
 

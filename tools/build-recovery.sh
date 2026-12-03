@@ -5,6 +5,7 @@ WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 LINUX=${LINUX:-$HOME/src/linux}
 RTW88_FIRMWARE_REQUIRED=${RTW88_FIRMWARE:+1}
 RTW88_FIRMWARE=${RTW88_FIRMWARE:-$HOME/src/firmware/rtw88/rtw8723d_fw.bin}
+INITRAMFS_BASE=${INITRAMFS_BASE:-}
 OUT=${OUT:-$WALLVIEW/out}
 DTS_NAME=px30-itead-nspanel-pro
 ROCKCHIP_DTS=$LINUX/arch/arm64/boot/dts/rockchip
@@ -39,8 +40,12 @@ dtc -q -I dts -O dtb -o "$OUT/vendor.dtb" "$WALLVIEW/reference/vendor/px30-evb-d
 
 rootfs=$(mktemp -d)
 trap 'rm -rf "$rootfs"' EXIT
-mkdir -p "$rootfs/bin"
-cp /bin/busybox "$rootfs/bin/busybox"
+if [ -n "$INITRAMFS_BASE" ]; then
+	tar -xf "$INITRAMFS_BASE" -C "$rootfs" --exclude='./dev/*'
+else
+	mkdir -p "$rootfs/bin"
+	cp /bin/busybox "$rootfs/bin/busybox"
+fi
 install -m 0755 "$WALLVIEW/initramfs/init" "$rootfs/init"
 install -D -m 0644 "$WALLVIEW/initramfs/ab.sh" "$rootfs/lib/wallview/ab.sh"
 install -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$rootfs/bin/wallview-boot"
@@ -56,12 +61,14 @@ copy_with_libs() {
 	done
 }
 
-for binary in /usr/bin/aplay /usr/bin/amixer; do
-	copy_with_libs "$binary"
-done
-ln -s aplay "$rootfs/usr/bin/arecord"
-mkdir -p "$rootfs/usr/share/alsa"
-(cd /usr/share/alsa && tar -cf - --exclude=ucm2 --exclude=ucm .) | tar -xf - -C "$rootfs/usr/share/alsa"
+if [ -z "$INITRAMFS_BASE" ]; then
+	for binary in /usr/bin/aplay /usr/bin/amixer; do
+		copy_with_libs "$binary"
+	done
+	ln -s aplay "$rootfs/usr/bin/arecord"
+	mkdir -p "$rootfs/usr/share/alsa"
+	(cd /usr/share/alsa && tar -cf - --exclude=ucm2 --exclude=ucm .) | tar -xf - -C "$rootfs/usr/share/alsa"
+fi
 
 included=""
 if [ -d "$WALLVIEW/local/firmware" ]; then
@@ -80,9 +87,11 @@ fi
 
 if [ -d "$WIFI_DIR" ]; then
 	included="$included wifi ssh"
-	for binary in /usr/sbin/wpa_supplicant /usr/sbin/wpa_cli /usr/sbin/dropbear /usr/sbin/kexec; do
-		copy_with_libs "$binary"
-	done
+	if [ -z "$INITRAMFS_BASE" ]; then
+		for binary in /usr/sbin/wpa_supplicant /usr/sbin/wpa_cli /usr/sbin/dropbear /usr/sbin/kexec; do
+			copy_with_libs "$binary"
+		done
+	fi
 	install -D -m 0755 "$WALLVIEW/initramfs/udhcpc.script" "$rootfs/etc/udhcpc.script"
 	ssid=$(tr -d '\r\n' < "$WIFI_DIR/ssid")
 	{
@@ -106,4 +115,5 @@ python3 -I "$WALLVIEW/tools/mkbootimg.py" \
 printf '%s' "$CMDLINE" > "$OUT/cmdline"
 
 ls -lh "$OUT"
+echo "initramfs base: ${INITRAMFS_BASE:-binaries of the build host}"
 echo "from $WALLVIEW/local:${included:- nothing (no Wi-Fi credentials, no SSH key, no vendor firmware)}"
