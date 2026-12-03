@@ -71,10 +71,10 @@ jobs:
             variant=release
           else
             if [ "$EVENT" = push ]; then
-              released=$(git ls-remote --tags origin "refs/tags/v$base" "refs/tags/v${base}b*") ||
+              released=$(git ls-remote --tags origin "refs/tags/v$base") ||
                 { echo "cannot list the tags on origin" >&2; exit 1; }
               if [ -n "$released" ]; then
-                echo "VERSION $base already has a release or beta tag; bump VERSION" >&2
+                echo "VERSION $base already has a release tag; bump VERSION" >&2
                 exit 1
               fi
             fi

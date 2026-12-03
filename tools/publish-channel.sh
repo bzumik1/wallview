@@ -2,11 +2,17 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: publish-channel.sh <stable|beta|dev> <release tag> <bundle> <version> <min-version> [notes file]" >&2
+	echo "usage: publish-channel.sh [--check] <stable|beta|dev> <release tag> <bundle> <version> <min-version> [notes file]" >&2
 	echo "The min-version is empty for the dev channel (null in dev.json) and required for stable and beta." >&2
+	echo "--check runs every check and publishes nothing." >&2
 	exit 2
 }
 
+check_only=0
+if [ "${1:-}" = --check ]; then
+	check_only=1
+	shift
+fi
 [ $# -ge 5 ] && [ $# -le 6 ] || usage
 channel=$1
 tag=$2
@@ -90,6 +96,11 @@ if release_exists "$channels_tag"; then
 		printf '%s\n' "$current" | grep -Eqx "$version_re" || fail "the current $channel.json has an invalid version '$current'"
 		newer_than "$version" "$current" || fail "$version is not newer than $current in $channel.json"
 	fi
+fi
+
+if [ "$check_only" = 1 ]; then
+	echo "publish-channel: $version can go to the $channel channel"
+	exit 0
 fi
 
 if ! release_exists "$tag"; then

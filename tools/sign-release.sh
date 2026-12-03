@@ -68,7 +68,8 @@ key=$KEYS/$RELEASE_KEY.key
 [ -f "$cert" ] && [ -f "$key" ] || die "$cert and $key are required"
 [ -z "${PASS_FILE:-}" ] || [ -f "$PASS_FILE" ] || die "PASS_FILE $PASS_FILE is not a file"
 if [ "$dry_run" = 0 ]; then
-	case "$RELEASE_KEY $("$OPENSSL" x509 -in "$cert" -noout -subject -issuer)" in
+	names=$("$OPENSSL" x509 -in "$cert" -noout -subject -issuer) || die "cannot read $cert"
+	case "$RELEASE_KEY $names" in
 	*TEMPORARY*) die "$RELEASE_KEY is a temporary key: use it only with --dry-run" ;;
 	esac
 fi
@@ -97,7 +98,10 @@ run=""
 for candidate in $runs; do
 	job=$(gh run view "$candidate" -R "$GH_REPO" --json jobs --jq "[.jobs[] | select(.name == \"$BUNDLE_JOB\")] | .[0].databaseId // empty")
 	[ -n "$job" ] || continue
-	logged=$(gh run view "$candidate" -R "$GH_REPO" --log --job "$job" | sed -n 's/.*bundle sha256 \([0-9a-f]\{64\}\).*/\1/p')
+	logged=$(gh run view "$candidate" -R "$GH_REPO" --log --job "$job" | sed -n 's/.*bundle sha256 \([0-9a-f]\{64\}\).*/\1/p') || {
+		echo "sign-release: cannot read the log of run $candidate, skipping it" >&2
+		continue
+	}
 	if [ "$(first_line "$logged")" = "$expected_sha" ]; then
 		run=$candidate
 		break
@@ -107,7 +111,8 @@ done
 
 published=0
 if [ "$dry_run" = 1 ]; then
-	dir=$(mktemp -d "${TMPDIR:-/tmp}/sign-release.XXXXXX")
+	mkdir -p "$RELEASES"
+	dir=$(mktemp -d "$RELEASES/dry-run.XXXXXX")
 else
 	dir=$RELEASES/$version
 	[ ! -e "$dir" ] || die "$dir exists"
@@ -163,6 +168,17 @@ if [ -z "$notes_file" ]; then
 	[ "$(wc -c < "$notes_file" | tr -d ' ')" -le "$NOTES_LIMIT" ] || die "the message of $tag is longer than $NOTES_LIMIT bytes; give a notes file"
 fi
 
+channel=stable
+prerelease=()
+case $version in
+*b*)
+	channel=beta
+	prerelease=(--prerelease)
+	;;
+esac
+"$here/tools/publish-channel.sh" --check "$channel" "$tag" "$bundle" "$version" "$min_version" "$notes_file" ||
+	die "the $channel channel refuses $version"
+
 echo "version:      $version"
 echo "commit:       $commit"
 echo "CI run:       $run"
@@ -181,15 +197,6 @@ echo "files:        $dir"
 printf 'Type the version %s to publish it: ' "$version"
 read -r answer
 [ "$answer" = "$version" ] || die "not confirmed"
-
-channel=stable
-prerelease=()
-case $version in
-*b*)
-	channel=beta
-	prerelease=(--prerelease)
-	;;
-esac
 
 published=1
 gh release create "$tag" -R "$GH_REPO" --verify-tag --title "$tag" --notes-file "$notes_file" ${prerelease[@]+"${prerelease[@]}"} \
