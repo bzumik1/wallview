@@ -11,6 +11,7 @@ const MAX_FILE: u64 = 4096;
 const MAX_NAME: usize = 80;
 const MAX_KIND: usize = 40;
 const SEQUENCE_FILE: &str = "/run/wallview/log-state/seq";
+pub const SENT_PREFIX: &str = "sent_";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -128,6 +129,50 @@ pub fn deliver(directory: &Path, name: &str) -> io::Result<()> {
     fs::rename(directory.join(name), delivered.join(name))
 }
 
+pub fn sent_value(text: &str) -> String {
+    let value: String = text.chars().filter(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '+' | '-')).take(MAX_NAME).collect();
+    if value.is_empty() {
+        "-".to_string()
+    } else {
+        value
+    }
+}
+
+pub fn with_sent(content: &str, sent: &[(&str, String)]) -> String {
+    let mut lines: Vec<String> = content.lines().filter(|line| !line.starts_with(SENT_PREFIX)).map(str::to_string).collect();
+    let at = lines.iter().position(|line| line.starts_with("detail=")).unwrap_or(lines.len());
+    let added = sent.iter().map(|(key, value)| format!("{SENT_PREFIX}{key}={}", sent_value(value)));
+    lines.splice(at..at, added);
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+fn rewrite_sent(directory: &Path, name: &str, sent: &[(&str, String)]) -> io::Result<()> {
+    let path = directory.join(name);
+    let content = with_sent(&super::read_regular(&path, MAX_FILE)?, sent);
+    let temporary = directory.join(format!(".{name}.sent"));
+    let _ = fs::remove_file(&temporary);
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+    let written = file.write_all(content.as_bytes());
+    drop(file);
+    if let Err(error) = written.and_then(|_| fs::rename(&temporary, &path)) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn deliver_sent(directory: &Path, name: &str, sent: &[(&str, String)]) -> io::Result<()> {
+    if let Err(error) = rewrite_sent(directory, name, sent) {
+        if error.kind() == io::ErrorKind::NotFound {
+            return Err(error);
+        }
+        crate::log_notice!("cannot note the delivery in incident {name}: {error}");
+    }
+    deliver(directory, name)
+}
+
 pub fn format(kind: &str, severity: Severity, boot: &str, seq: &str, up: f64, utc: Option<i64>, detail: &str) -> String {
     let seq = if seq.is_empty() { "-" } else { seq };
     let utc = utc.map(clock::format_compact).unwrap_or_else(|| "-".to_string());
@@ -149,7 +194,7 @@ pub fn write(directory: &Path, kind: &str, severity: Severity, detail: &str) -> 
     }
     let boot = clock::boot_id().unwrap_or_else(|| "00000000".to_string());
     let up = clock::uptime();
-    let utc = clock::known().then(clock::now);
+    let utc = clock::real_now();
     let content = format(kind, severity, &boot, &current_seq(), up, utc, detail);
     let centiseconds = (up * 100.0) as u64;
     for step in 0..100 {
@@ -232,6 +277,26 @@ mod tests {
         deliver(&directory, &name).unwrap();
         assert!(list(&directory).is_empty());
         assert!(directory.join("delivered").join(&name).exists());
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn notes_the_delivery_before_the_detail_line() {
+        let content = "kind=browser_recovery\nseverity=warning\nboot=1a2b3c4d\nseq=9\nup=1.00\nutc=-\nsent_id=old\ndetail=crash reload 2\n";
+        let sent = [("id", "1a2b3c4d-300-9".to_string()), ("count", "3".to_string()), ("first_utc", "".to_string()), ("bad", "a b\nc=d".to_string())];
+        assert_eq!(
+            with_sent(content, &sent),
+            "kind=browser_recovery\nseverity=warning\nboot=1a2b3c4d\nseq=9\nup=1.00\nutc=-\nsent_id=1a2b3c4d-300-9\nsent_count=3\nsent_first_utc=-\nsent_bad=abcd\ndetail=crash reload 2\n"
+        );
+        assert_eq!(with_sent("kind=x", &[("id", "y".to_string())]), "kind=x\nsent_id=y\n");
+        let directory = temporary_directory("spool-sent");
+        fs::write(directory.join("1a2b3c4d-1-1"), content).unwrap();
+        deliver_sent(&directory, "1a2b3c4d-1-1", &[("id", "1a2b3c4d-1-1".to_string())]).unwrap();
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        let moved = fs::read_to_string(directory.join("delivered").join("1a2b3c4d-1-1")).unwrap();
+        assert!(moved.contains("sent_id=1a2b3c4d-1-1\ndetail=crash reload 2\n"));
+        assert!(!moved.contains("sent_id=old"));
+        assert_eq!(deliver_sent(&directory, "missing", &[]).unwrap_err().kind(), io::ErrorKind::NotFound);
         let _ = fs::remove_dir_all(&directory);
     }
 

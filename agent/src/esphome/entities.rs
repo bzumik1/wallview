@@ -5,8 +5,8 @@ use crate::api::{
     LightCommandRequest, LightStateResponse, ListEntitiesBinarySensorResponse, ListEntitiesButtonResponse, ListEntitiesEventResponse,
     ListEntitiesLightResponse, ListEntitiesNumberResponse, ListEntitiesSelectResponse, ListEntitiesSensorResponse, ListEntitiesServicesArgument, ListEntitiesSwitchResponse,
     ListEntitiesServicesResponse, ListEntitiesTextResponse, ListEntitiesTextSensorResponse, NumberCommandRequest, NumberMode, NumberStateResponse, SensorStateClass,
-    SelectCommandRequest, SelectStateResponse, SensorStateResponse, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode, TextSensorStateResponse,
-    TextStateResponse,
+    SelectCommandRequest, SelectStateResponse, SensorStateResponse, SupportsResponseType, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode,
+    TextSensorStateResponse, TextStateResponse,
 };
 use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
@@ -60,6 +60,8 @@ pub const FAULT_RESTARTS: u32 = 37;
 pub const LAST_INCIDENT_DETAIL: u32 = 38;
 pub const LAST_INCIDENT: u32 = 39;
 pub const POWER_CUTS: u32 = 40;
+pub const DIAGNOSTICS: u32 = 41;
+pub const REPLAY_INCIDENTS: u32 = 42;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -291,6 +293,12 @@ pub fn list() -> Vec<Encoded> {
             ..Default::default()
         },
     ));
+    for (name, key, supports_response) in [("diagnostics", DIAGNOSTICS, SupportsResponseType::SupportsResponseOnly), ("replay_incidents", REPLAY_INCIDENTS, SupportsResponseType::SupportsResponseStatus)] {
+        messages.push(encode(
+            message_type::LIST_ENTITIES_SERVICES,
+            ListEntitiesServicesResponse { name: name.into(), key, args: Vec::new(), supports_response: supports_response as i32, ..Default::default() },
+        ));
+    }
     messages
 }
 
@@ -733,10 +741,7 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
     }
 }
 
-pub fn handle_service(device: &Device, data: &[u8]) {
-    let Ok(request) = ExecuteServiceRequest::decode(data) else {
-        return;
-    };
+pub fn handle_service(device: &Device, request: &ExecuteServiceRequest) {
     if request.key == PAIR {
         if let Some(argument) = request.args.first() {
             device.start_pairing(&argument.string);
