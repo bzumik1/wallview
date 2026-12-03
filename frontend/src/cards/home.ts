@@ -169,7 +169,8 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   private modePending?: { option: string; timer: number };
   private modeFailed?: { option: string; until: number };
   private running = new Map<string, number>();
-  private periodFit?: { period: string; tight: boolean };
+  private clockKey = "";
+  private periodFit?: { key: string; tight: boolean };
 
   static getStubConfig(hass: HomeAssistant): HomeConfig {
     const ids = Object.keys(hass.states);
@@ -492,16 +493,23 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   private clock(hass: HomeAssistant) {
     const { time, period, periodFirst } = formatTimeParts(hass);
     if (!period) return time;
-    const tight = this.periodFit?.period === period && this.periodFit.tight ? " tight" : "";
+    this.clockKey = `${time.length}|${period}`;
+    const tight = this.periodFit?.key === this.clockKey && this.periodFit.tight ? " tight" : "";
     return periodFirst ? html`<small class=${`first${tight}`}>${period}</small>${time}` : html`${time}<small class=${tight.trim()}>${period}</small>`;
   }
 
+  protected firstUpdated(): void {
+    void document.fonts?.ready.then(() => {
+      this.periodFit = undefined;
+      this.requestUpdate();
+    });
+  }
+
   protected updated(): void {
-    const period = this.renderRoot.querySelector<HTMLElement>(".clock small");
-    const text = period?.textContent ?? "";
-    if (!period?.parentElement || this.periodFit?.period === text) return;
-    const tight = period.parentElement.scrollWidth > period.parentElement.clientWidth;
-    this.periodFit = { period: text, tight };
+    const clock = this.renderRoot.querySelector<HTMLElement>(".clock");
+    if (!clock?.querySelector("small") || !clock.clientWidth || this.periodFit?.key === this.clockKey) return;
+    const tight = clock.scrollWidth > clock.clientWidth;
+    this.periodFit = { key: this.clockKey, tight };
     if (tight) this.requestUpdate();
   }
 
