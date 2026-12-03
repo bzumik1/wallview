@@ -4,6 +4,12 @@ if (!port) {
   process.exit(2);
 }
 
+const fail = (message) => {
+  console.error(message);
+  process.exit(1);
+};
+setTimeout(() => fail(`no result within ${Number(seconds) + 60} s`), Number(seconds) * 1000 + 60000);
+
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const page = targets.find((t) => t.type === "page");
 const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -12,12 +18,18 @@ const pending = new Map();
 let latest = null;
 let changed = null;
 let counting = null;
-const send = (method, params = {}) =>
+const send = (method, params = {}, ms = 30000) =>
   new Promise((resolve) => {
     const i = ++id;
-    pending.set(i, resolve);
+    const timer = setTimeout(() => fail(`${method}: no reply within ${ms / 1000} s`), ms);
+    pending.set(i, (m) => {
+      clearTimeout(timer);
+      resolve(m);
+    });
     ws.send(JSON.stringify({ id: i, method, params }));
   });
+ws.onerror = (e) => fail(e.message || "devtools connection error");
+ws.onclose = () => fail("devtools connection closed");
 ws.onmessage = (e) => {
   const m = JSON.parse(e.data);
   if (m.id && pending.has(m.id)) {
@@ -34,7 +46,8 @@ ws.onmessage = (e) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function snapshot() {
-  await send("Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))", awaitPromise: true });
+  const r = await send("Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))", awaitPromise: true, timeout: 5000 });
+  if (r.error) console.error(JSON.stringify(r.error));
   if (!latest) await Promise.race([new Promise((r) => (changed = r)), sleep(2000)]);
   return latest ? latest.map((l) => ({ ...l })) : [];
 }
@@ -57,7 +70,8 @@ async function describe(layer) {
 }
 
 ws.onopen = async () => {
-  await send("LayerTree.enable");
+  const enabled = await send("LayerTree.enable");
+  if (enabled.error) fail(JSON.stringify(enabled.error));
   const before = await snapshot();
   const layers = [];
   for (const l of before) layers.push(await describe(l));
