@@ -81,6 +81,7 @@ EOF
 echo "wallview-boot \$*" >> "$ROOT/calls"
 exit 0
 EOF
+	init_script S07wallview-log
 	init_script S40wallview-network
 	init_script S60wallview-agent
 	init_script S99wallview-kiosk
@@ -351,6 +352,20 @@ echo 9999998 > "$ROOT/run/wallview-kiosk-loop.pid"
 at 100
 expect_call "S99wallview-kiosk start" 100
 expect_no_call "S60wallview-agent" 100
+expect_no_call "S07wallview-log" 100
+teardown
+
+setup "a dead log loop is respawned, but not once the system is stopping"
+wifi_ok
+echo 9999998 > "$ROOT/run/wallview-log-loop.pid"
+at 100
+expect_call "S07wallview-log respawn" 100
+grep -qx "<13>wallview-health: log loop gone, starting it again" "$ROOT/dev/kmsg" || fail "log loop restart not announced"
+grep -v "^<13>wallview-health: " "$ROOT/dev/kmsg" && fail "kernel log lines without the notice priority"
+: > "$ROOT/calls"
+touch "$ROOT/run/wallview/stopping"
+at 130
+expect_no_call "S07wallview-log" 130
 teardown
 
 setup "a hanging probe is abandoned and recorded"

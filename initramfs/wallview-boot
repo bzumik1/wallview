@@ -49,6 +49,10 @@ write_sector() {
 	printf '%s' "$3" | dd of="/dev/$1" bs=512 seek="$2" count=1 conv=sync,fsync 2>/dev/null
 }
 
+kmsg() {
+	printf '<13>%s\n' "$1" 2>/dev/null > /dev/kmsg || :
+}
+
 confirm_boot() {
 	value=$(read_sector "$1" $TRIES_SECTOR)
 	count=${value#"$TRIES_PREFIX"}
@@ -56,7 +60,8 @@ confirm_boot() {
 		echo "boot counter is $count, a rescue boot is pending, not reset" >&2
 		return 0
 	fi
-	write_sector "$1" $TRIES_SECTOR "${TRIES_PREFIX}0"
+	write_sector "$1" $TRIES_SECTOR "${TRIES_PREFIX}0" || return
+	kmsg "wallview-tries: reset"
 }
 
 bounded() {
@@ -104,10 +109,13 @@ reboot_panel() {
 		esac
 		shift
 	done
-	reason=${*:-manual}
+	reason=$(printf '%s' "${*:-manual}" | tr -d '\000-\037\177')
+	reason=${reason:-manual}
 	case $health in
 	*[!0-9]*) echo "--health needs a number" >&2; exit 2 ;;
 	esac
+	by=wallview-boot
+	[ -z "$health" ] || by=wallview-health
 	if [ "$force" = no ]; then
 		up=$(uptime_seconds)
 		[ "$up" -ge $REBOOT_FLOOR ] || { echo "uptime $up s is below $REBOOT_FLOOR s, not rebooting (--force overrides)" >&2; exit 75; }
@@ -115,9 +123,10 @@ reboot_panel() {
 		[ -e "$PERSISTENT_OFF" ] && { echo "automatic reboots are switched off (/data/wallview/health-off)" >&2; exit 75; }
 	fi
 	exec </dev/null >/dev/null 2>&1
-	echo "wallview-reboot: $reason" > /dev/kmsg
-	arm_watchdog
+	kmsg "wallview-reboot: by=$by reason=$reason"
 	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
+	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
+	arm_watchdog
 	misc=$(find_partition misc | head -n 1)
 	if [ -n "$misc" ]; then
 		[ "$reset" = yes ] && bounded 5 confirm_boot "$misc"
@@ -247,6 +256,7 @@ android)
 	;;
 reset)
 	write_tries 0
+	kmsg "wallview-tries: reset"
 	;;
 confirm)
 	confirm_boot "$misc"

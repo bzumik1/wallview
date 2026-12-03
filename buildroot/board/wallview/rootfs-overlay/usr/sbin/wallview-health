@@ -16,6 +16,8 @@ STORAGE_FAILED=$RUNDIR/storage-failed
 NETWORK_STARTED=$RUNDIR/network-started
 KIOSK_PIDFILE=$ROOT/run/wallview-kiosk-loop.pid
 AGENT_PIDFILE=$ROOT/run/wallview-agent-loop.pid
+LOG_PIDFILE=$ROOT/run/wallview-log-loop.pid
+STOPPING=$RUNDIR/stopping
 INIT=$ROOT/etc/init.d
 WPA="wpa_cli -p /run/wpa_supplicant -i wlan0"
 
@@ -108,7 +110,7 @@ log() {
 
 announce() {
 	log "$*"
-	echo "wallview-health: $*" > "$ROOT/dev/kmsg" 2>/dev/null
+	echo "<13>wallview-health: $*" > "$ROOT/dev/kmsg" 2>/dev/null
 }
 
 transition() {
@@ -735,16 +737,17 @@ restart_loop() {
 	kill -0 "$pid" 2>/dev/null && return
 	announce "$2 loop gone, starting it again"
 	if [ "$DRY_RUN" = yes ]; then
-		log "dry run: would run $3 start"
+		log "dry run: would run $3 ${4:-start}"
 		return
 	fi
-	probe loop "$PROBE_SECONDS" "$INIT/$3" start || log "$3 start failed"
+	probe loop "$PROBE_SECONDS" "$INIT/$3" "${4:-start}" || log "$3 ${4:-start} failed"
 }
 
 check_services() {
 	[ "$SOFT" = no ] && [ "$PERSISTENT" = no ] || return
 	restart_loop "$KIOSK_PIDFILE" kiosk S99wallview-kiosk
 	restart_loop "$AGENT_PIDFILE" agent S60wallview-agent
+	[ -e "$STOPPING" ] || restart_loop "$LOG_PIDFILE" log S07wallview-log respawn
 }
 
 confirm_boot() {
