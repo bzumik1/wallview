@@ -1,10 +1,12 @@
 """Test the option that points a panel's Dashboard URL at the WallView kiosk page."""
 
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from custom_components.wallview import dashboard
 from custom_components.wallview.const import CONF_PREVIOUS_URL, CONF_SHOW_DASHBOARD
+from custom_components.wallview.incidents import DATA_INCIDENTS
+from custom_components.wallview.issues import DATA_ISSUES
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -456,12 +458,20 @@ async def test_removing_the_panel_revokes_its_sign_in_when_restoring_fails(
     panel_device: str,
     panel: Panel,
 ) -> None:
-    """Test an unexpected error while restoring still revokes the sign-in."""
+    """Test an unexpected error while restoring still revokes the sign-in and forgets issues and incidents."""
     await _submit(hass, wallview_entry, True)
     panel.error = RuntimeError("unexpected")
-    with patch("custom_components.wallview.async_remove_kiosk_credentials") as revoke:
+    issues = hass.data[DATA_ISSUES] = MagicMock()
+    incidents = hass.data[DATA_INCIDENTS] = MagicMock()
+    with (
+        patch("custom_components.wallview.async_remove_kiosk_credentials") as revoke,
+        patch("custom_components.wallview.async_remove_issue") as remove_issue,
+    ):
         await hass.config_entries.async_remove(wallview_entry.entry_id)
     revoke.assert_awaited_once()
+    remove_issue.assert_called_once()
+    issues.async_remove_entry.assert_called_once_with(wallview_entry.entry_id)
+    incidents.async_remove_entry.assert_called_once_with(wallview_entry.entry_id)
 
 
 @pytest.mark.parametrize(
