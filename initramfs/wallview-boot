@@ -124,9 +124,9 @@ reboot_panel() {
 	fi
 	exec </dev/null >/dev/null 2>&1
 	kmsg "wallview-reboot: by=$by reason=$reason"
+	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
 	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
 	arm_watchdog
-	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
 	misc=$(find_partition misc | head -n 1)
 	if [ -n "$misc" ]; then
 		[ "$reset" = yes ] && bounded 5 confirm_boot "$misc"

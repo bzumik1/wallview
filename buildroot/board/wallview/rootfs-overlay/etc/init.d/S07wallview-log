@@ -45,6 +45,7 @@ respawn)
 	[ -e "$STOPPING" ] && exit 0
 	loop_running && exit 0
 	stop_pid "$STATE/daemon.pid" wallview-log
+	timeout 2 flock "$STATE/flush.lock" true 2>/dev/null
 	start_loop
 	;;
 stop)

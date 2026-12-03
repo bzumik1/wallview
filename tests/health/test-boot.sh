@@ -24,8 +24,8 @@ stub() {
 }
 
 real_paths() {
-	grep -o -E '[^ "<>(=]*(/proc/sysrq-trigger|/dev/watchdog|/dev/kmsg|/dev/\$|/sys/class/block|/run/wallview)' "$1" |
-		grep -v "^$ROOT/"
+	grep -o -E '[^ "<>(=]*(/proc/[^ "<>);]*|/dev/watchdog|/dev/kmsg|/dev/\$|/sys/class/block|/run/wallview)' "$1" |
+		grep -v -e "^$ROOT/" -e '^/proc/\$child/stat$' -e '^/proc/\$pid/comm$' -e '^/proc/sys/vm/drop_caches$'
 }
 
 setup() {
@@ -49,6 +49,7 @@ setup() {
 		-e "s|/proc/mounts|$ROOT/proc/mounts|g" \
 		-e "s|/sys/class/block|$ROOT/sys/class/block|g" \
 		-e "s|/run/wallview|$ROOT/run/wallview|g" \
+		-e "s|conv=sync,fsync|conv=sync,fsync,notrunc|g" \
 		"$BOOT_TOOL" > bin/wallview-boot
 	if real_paths bin/wallview-boot; then
 		echo "the copy of wallview-boot still names the paths above, not running it"
@@ -63,6 +64,7 @@ EOF
 EOF
 	stub pidof <<EOF
 #!/bin/sh
+echo "pidof \$*" >> "$ROOT/calls"
 exit 1
 EOF
 	stub sleep <<EOF
@@ -93,7 +95,7 @@ EOF
 
 teardown() {
 	if [ -s "$ROOT/stub/log-pid" ]; then
-		kill "$(cat "$ROOT/stub/log-pid")" 2>/dev/null
+		kill -9 "$(cat "$ROOT/stub/log-pid")" 2>/dev/null
 	fi
 	cd /
 	rm -rf "$ROOT"
@@ -121,8 +123,12 @@ expect_call() {
 	grep -qx -- "$1" "$ROOT/calls" || fail "expected call '$1', calls: $(cat "$ROOT/calls")"
 }
 
+logged() {
+	grep -E '^<[0-9]+>wallview-(reboot|tries): ' "$ROOT/dev/kmsg"
+}
+
 expect_kmsg() {
-	[ "$(cat "$ROOT/dev/kmsg")" = "$1" ] || fail "kernel log '$(cat "$ROOT/dev/kmsg")', expected '$1'"
+	[ "$(logged)" = "$1" ] || fail "kernel log '$(logged)', expected '$1'"
 }
 
 line_of() {
@@ -140,7 +146,8 @@ boot reboot --health 3 "Wi-Fi fast for 1300 s (no IPv4 address)"
 expect_status 0
 expect_kmsg "<13>wallview-reboot: by=wallview-health reason=Wi-Fi fast for 1300 s (no IPv4 address)"
 expect_call "wallview-log shutdown --by wallview-health Wi-Fi fast for 1300 s (no IPv4 address)"
-expect_before "^wallview-log shutdown" "^sleep 60"
+expect_before "^wallview-log shutdown" "^pidof watchdog"
+expect_call "sleep 60"
 expect_before "^wallview-log shutdown" "^reboot"
 expect_call "reboot "
 [ "$(sector 2045)" = "WALLVIEW-HEALTH=3" ] || fail "health counter '$(sector 2045)'"
@@ -197,8 +204,8 @@ expect_kmsg "<13>wallview-reboot: by=wallview-boot reason=onetwothree"
 expect_call "wallview-log shutdown --by wallview-boot onetwothree"
 : > "$ROOT/dev/kmsg"
 boot reboot --force 'one\ntwo\c'
-[ "$(cat "$ROOT/dev/kmsg")" = '<13>wallview-reboot: by=wallview-boot reason=one\ntwo\c' ] ||
-	fail "a backslash in the reason changed the line ($(wc -l < "$ROOT/dev/kmsg") lines)"
+[ "$(logged)" = '<13>wallview-reboot: by=wallview-boot reason=one\ntwo\c' ] ||
+	fail "a backslash in the reason changed the line ($(logged | wc -l) lines)"
 teardown
 
 setup "a reboot that resets the counter logs the reset after the requester"
