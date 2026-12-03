@@ -1,5 +1,6 @@
 import { css, html, nothing } from "lit";
 import { formatDate, formatTimeParts, numberFormat } from "../fmt";
+import { FONT_FAMILY } from "../font";
 import { domainOf, type HassEntity, type HomeAssistant } from "../hass";
 import { lights, lightsOn, t } from "../i18n";
 import { icon, type IconName } from "../icons";
@@ -499,10 +500,11 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   }
 
   protected firstUpdated(): void {
-    void document.fonts?.ready.then(() => {
+    const measureAgain = () => {
       this.periodFit = undefined;
       this.requestUpdate();
-    });
+    };
+    void document.fonts?.load(`300 88px "${FONT_FAMILY}"`).then(measureAgain, measureAgain);
   }
 
   protected updated(): void {
