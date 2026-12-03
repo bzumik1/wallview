@@ -4,6 +4,8 @@ DEFAULT_URL=http://homeassistant.local:8123
 PIDFILE=/run/wallview-kiosk-loop.pid
 BOOT_COMPLETE=/run/wallview/boot-complete
 
+. /usr/lib/wallview/log-pipe
+
 kiosk_loop() {
 	export HOME=/data/home
 	export XDG_RUNTIME_DIR=/run/cog
@@ -16,7 +18,9 @@ kiosk_loop() {
 	mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$MESA_SHADER_CACHE_DIR"
 	chmod 0700 "$XDG_RUNTIME_DIR"
 	splash=$(pidof wallview-splash) && kill -USR1 $splash
+	log_pipe_start wallview-kiosk urls
 	while true; do
+		log_pipe_check
 		url=$(cat /data/wallview/url 2>/dev/null || echo "$DEFAULT_URL")
 		extra=$(cat /data/wallview/cog-args 2>/dev/null)
 		generation=$(cat /data/wallview/sign-in 2>/dev/null || echo 0)
@@ -25,11 +29,11 @@ kiosk_loop() {
 		export LANG=$(cat /data/wallview/language 2>/dev/null || echo en_US.UTF-8)
 		start="file:///usr/share/wallview/launcher.html?sign-in=$generation&pairing=$pairing#$url"
 		if [ -x /usr/bin/wallview-browser ] && [ "$(cat /data/wallview/browser 2>/dev/null)" != cog ]; then
-			WPE_DRM_SCALE=1.5 wallview-browser "$start" >> /tmp/cog.log 2>&1
+			WPE_DRM_SCALE=1.5 wallview-browser "$start" >&3 2>&3
 		else
 			cog --platform=drm --platform-params=renderer=gles --cookie-store=always --device-scale=1.5 \
 				--allow-file-access-from-file-urls=true --allow-universal-access-from-file-urls=true \
-				$extra "$start" >> /tmp/cog.log 2>&1
+				$extra "$start" >&3 2>&3
 		fi
 		sleep 2
 	done

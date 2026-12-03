@@ -1,0 +1,45 @@
+#!/bin/sh
+
+PIDFILE=/run/wallview-log-loop.pid
+STATE=/run/wallview/log-state
+STOPPING=/run/wallview/stopping
+
+log_loop() {
+	while [ ! -e "$STOPPING" ]; do
+		wallview-log daemon
+		sleep 5
+	done
+}
+
+stop_pid() {
+	pid=
+	[ -r "$1" ] && read -r pid < "$1"
+	rm -f "$1"
+	case $pid in
+	'' | *[!0-9]*) return ;;
+	esac
+	line=
+	read -r line 2>/dev/null < "/proc/$pid/stat" || return
+	case $line in
+	*" ($2) "*) kill "$pid" 2>/dev/null ;;
+	esac
+}
+
+case "$1" in
+start)
+	rm -f "$STOPPING"
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		exit 0
+	fi
+	log_loop </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+	;;
+stop)
+	mkdir -p "${STOPPING%/*}"
+	touch "$STOPPING"
+	wallview-log flush
+	timeout 5 flock "$STATE/flush.lock" true 2>/dev/null
+	stop_pid "$PIDFILE" S07wallview-log
+	stop_pid "$STATE/daemon.pid" wallview-log
+	;;
+esac
