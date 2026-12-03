@@ -118,8 +118,9 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
     css`
       :host{display:block;position:relative;height:288px}
       .clock{position:absolute;left:0;right:0;top:4px;text-align:center;font-size:88px;font-weight:300;letter-spacing:-3px;line-height:88px;white-space:nowrap}
-      .clock small{font-size:26px;font-weight:400;letter-spacing:0;margin-left:6px}
-      .clock small.first{margin:0 6px 0 0}
+      .clock small{font-size:26px;font-weight:400;letter-spacing:0;margin-inline-start:6px}
+      .clock small.first{margin-inline-start:0;margin-inline-end:6px}
+      .clock small.tight{font-size:16px}
       .date{position:absolute;left:0;right:0;top:94px;text-align:center;font-size:16px;color:var(--wv-text-2)}
       .vals{position:absolute;left:12px;right:12px;top:122px;height:36px;display:flex;justify-content:center;gap:18px}
       .v{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:500;color:var(--wv-primary-light)}
@@ -168,6 +169,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   private modePending?: { option: string; timer: number };
   private modeFailed?: { option: string; until: number };
   private running = new Map<string, number>();
+  private periodFit?: { period: string; tight: boolean };
 
   static getStubConfig(hass: HomeAssistant): HomeConfig {
     const ids = Object.keys(hass.states);
@@ -490,7 +492,17 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   private clock(hass: HomeAssistant) {
     const { time, period, periodFirst } = formatTimeParts(hass);
     if (!period) return time;
-    return periodFirst ? html`<small class="first">${period}</small>${time}` : html`${time}<small>${period}</small>`;
+    const tight = this.periodFit?.period === period && this.periodFit.tight ? " tight" : "";
+    return periodFirst ? html`<small class=${`first${tight}`}>${period}</small>${time}` : html`${time}<small class=${tight.trim()}>${period}</small>`;
+  }
+
+  protected updated(): void {
+    const period = this.renderRoot.querySelector<HTMLElement>(".clock small");
+    const text = period?.textContent ?? "";
+    if (!period?.parentElement || this.periodFit?.period === text) return;
+    const tight = period.parentElement.scrollWidth > period.parentElement.clientWidth;
+    this.periodFit = { period: text, tight };
+    if (tight) this.requestUpdate();
   }
 
   render() {

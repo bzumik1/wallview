@@ -19,6 +19,7 @@ describe("formatTimeParts", () => {
 
   it("keeps the day period in front where the language puts it there", () => {
     expect(formatTimeParts(hass("ko", "12"), morning)).toEqual({ time: "9:05", period: "오전", periodFirst: true });
+    expect(formatTimeParts(hass("zh", "12"), morning)).toEqual({ time: "9:05", period: "上午", periodFirst: true });
   });
 
   it("has no day period in a 24-hour time", () => {
