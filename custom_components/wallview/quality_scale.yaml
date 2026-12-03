@@ -56,9 +56,7 @@ rules:
     status: exempt
     comment: The integration registers no actions.
   config-entry-unloading: done
-  docs-configuration-parameters:
-    status: exempt
-    comment: The integration has no options.
+  docs-configuration-parameters: done
   docs-installation-parameters:
     status: exempt
     comment: The config flow has no fields; it only asks for approval.

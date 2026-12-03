@@ -10,6 +10,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, EVENT_PANEL_INCIDENT, EVENT_SIGN_IN_REQUESTED
+from .dashboard import async_restore_on_remove
 from .frontend import async_setup_frontend
 from .incidents import DATA_INCIDENTS, Incidents
 from .issues import DATA_ISSUES, PanelIssues
@@ -59,13 +60,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: WallViewConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: WallViewConfigEntry) -> None:
-    """Revoke the kiosk credentials of a removed panel and forget its incidents."""
-    async_remove_issue(hass, entry)
-    if (issues := hass.data.get(DATA_ISSUES)) is not None:
-        issues.async_remove_entry(entry.entry_id)
-    if (incidents := hass.data.get(DATA_INCIDENTS)) is not None:
-        incidents.async_remove_entry(entry.entry_id)
-    await async_remove_kiosk_credentials(hass, entry)
+    """Restore the panel's previous page, revoke its kiosk credentials and forget its incidents."""
+    try:
+        await async_restore_on_remove(hass, entry)
+    finally:
+        async_remove_issue(hass, entry)
+        if (issues := hass.data.get(DATA_ISSUES)) is not None:
+            issues.async_remove_entry(entry.entry_id)
+        if (incidents := hass.data.get(DATA_INCIDENTS)) is not None:
+            incidents.async_remove_entry(entry.entry_id)
+        await async_remove_kiosk_credentials(hass, entry)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: WallViewConfigEntry) -> bool:

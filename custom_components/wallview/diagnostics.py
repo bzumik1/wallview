@@ -12,6 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
     ACTION_DIAGNOSTICS,
+    CONF_PREVIOUS_URL,
     CONF_REFRESH_TOKEN_ID,
     CONF_USER_ID,
     ESPHOME_DOMAIN,
@@ -19,7 +20,12 @@ from .const import (
 from .pairing import action_name
 
 DIAGNOSTICS_TIMEOUT: Final = 25
-TO_REDACT: Final = {"unique_id", CONF_USER_ID, CONF_REFRESH_TOKEN_ID}
+TO_REDACT: Final = {
+    "unique_id",
+    CONF_USER_ID,
+    CONF_REFRESH_TOKEN_ID,
+    CONF_PREVIOUS_URL,
+}
 
 ERRORS: Final = {
     "not_in_esphome": "The panel is not set up in the ESPHome integration.",

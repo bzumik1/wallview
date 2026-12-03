@@ -24,6 +24,13 @@ The integration also serves the WallView dashboard, designed in [ha-dashboard.md
 - `?panel=<device id>` tells the page which panel it runs on;
 - the cards (`custom:wallview-tile`, `custom:wallview-group`, `custom:wallview-home`), the view `custom:wallview-view` and the strategy are available in every dashboard and in the editor.
 
+Showing it on a panel: the integration's options (Settings → Devices & services → WallView → panel → Configure) have "Show the WallView dashboard". The form names the panel, its current Dashboard URL, the URL it will get and the URL that turning it off restores; the switch shows whether the panel shows the kiosk page now.
+- On: writes `<scheme>://<host:port>/wallview?panel=<device id>` to the panel's Dashboard URL, keeping the scheme, host and port the panel uses now, waits up to 10 s until the panel reports the new value (the kiosk restarts), and stores the previous URL in the entry's options. A panel that already shows a kiosk page (for example `/wallview/<dashboard>`) keeps its path and only gets the device ID.
+- Off: while the panel still shows the kiosk page, restores the stored page on the scheme, host and port the panel uses now; a Dashboard URL changed by hand in the meantime is kept. Without a stored URL the form says so; the Dashboard URL is then set by hand on the panel's ESPHome device. Turned off while the panel is not in ESPHome, the option changes nothing on the panel and the log names the stored URL.
+- Removing the panel from the WallView integration restores the stored page the same way; when the panel cannot be reached, the log names the URL to set by hand. Without a stored page (the panel already showed a kiosk page when the option was turned on) the panel stays on the dashboard, which then asks for a sign-in, and its Dashboard URL is set by hand.
+- The Dashboard URL entity is the ESPHome text entity "Dashboard URL" of the panel, matched by the end of its unique ID in each of aioesphomeapi's unique-ID versions (`-text-dashboard_url`, `-text-Dashboard URL`, `/text/Dashboard URL`); the device ID is that entity's device.
+- Turning it on shows an error and stores nothing when the panel is not in ESPHome, the entity is missing or disabled, the panel is offline, its URL is not http or https, or the panel does not accept or confirm the new value; when the panel does not confirm, the log names the previous URL in case it switches later.
+
 The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `frontend/` with `npm ci && npm run build`; the font subset with `tools/fonts/subset-inter.sh` (fonttools 4.62.1). CI rebuilds both and fails if the committed files differ.
 
 ## Entities
@@ -49,7 +56,7 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Restart kiosk | button | restarts Cog |
 | Sign in again | button, config | signs the kiosk in again: with the WallView integration a new automatic sign-in, otherwise the sign-in screen with the keyboard |
 | `esphome.wallview_xxxxxx_pair` | action (`secret`) | used by the WallView integration, starts the automatic sign-in |
-| Dashboard URL | text, config | `/data/wallview/url`, the kiosk restarts with the new URL |
+| Dashboard URL | text, config | `/data/wallview/url`, the kiosk restarts with the new URL; the WallView integration's option can set it to the WallView dashboard (see Dashboard) |
 | Radio mode | select, config | `/data/wallview/radio-mode`: Off (default) or Zigbee coordinator, see [Zigbee and Thread](#zigbee-and-thread) |
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
