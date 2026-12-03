@@ -15,10 +15,17 @@ VBLANK = 1 / 60
 GESTURES = {"tap": (2, 30, 1.5, 1), "hswipe": (2, 200, 1.2, 2), "arc": (4, 250, 1.2, 2), "scroll": (2, 250, 1.2, 2)}
 
 
+def number(text, default):
+    try:
+        return int(text)
+    except ValueError:
+        return default
+
+
 def touchplay_seconds():
     ms_index, default_ms, pause, strokes = GESTURES.get(MODE, GESTURES["scroll"])
-    ms = int(ARGS[ms_index]) if len(ARGS) > ms_index and ARGS[ms_index].isdigit() else default_ms
-    repeat = int(REPEAT) if REPEAT.isdigit() else 0
+    ms = number(ARGS[ms_index], default_ms) if len(ARGS) > ms_index else default_ms
+    repeat = number(REPEAT, 0)
     return 3 + repeat * strokes * (ms / 1000 + pause)
 
 
@@ -28,7 +35,8 @@ REMOTE = (
     "rm -f /tmp/flip.log /tmp/touch.log; "
     f"FLIPMON_TIMES=1 /tmp/flipmon {FLIPMON_SECONDS} > /dev/null 2> /tmp/flip.log & FLIPMON=$!; sleep 0.5; "
     f"nice -n -10 /tmp/touchplay {shlex.quote(MODE)} {shlex.quote(REPEAT)} {EXTRA} 2> /tmp/touch.log; rc=$?; sleep 1.5; "
-    "kill $FLIPMON; wait $FLIPMON 2> /dev/null; cat /tmp/touch.log; echo ===; cat /tmp/flip.log; exit $rc"
+    "kill $FLIPMON 2> /dev/null || { [ $rc = 0 ] && rc=3; }; wait $FLIPMON 2> /dev/null; "
+    "cat /tmp/touch.log; echo ===; cat /tmp/flip.log; exit $rc"
 )
 SSH = [
     "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "IPQoS=none",
@@ -37,6 +45,8 @@ SSH = [
 try:
     out = subprocess.run([*SSH, PANEL, REMOTE], capture_output=True, text=True, check=True, timeout=RUN_SECONDS + 60).stdout
 except subprocess.CalledProcessError as e:
+    if e.returncode == 3:
+        sys.exit(f"touchtest: flipmon stopped before the end of the run\n{e.stdout.split('===')[-1][-2000:]}{e.stderr}")
     sys.exit(f"touchtest: remote run failed with status {e.returncode}\n{e.stdout.split('===')[0]}{e.stderr}")
 except subprocess.TimeoutExpired as e:
     sys.exit(f"touchtest: no result from {PANEL} after {e.timeout:.0f} s")
@@ -47,6 +57,9 @@ sampling_faults = [float(l.split()[1]) for l in flips.strip().splitlines() if l.
 downs = [i for i, (kind, _) in enumerate(marks) if kind == "down"]
 if not downs:
     sys.exit(f"touchtest: touchplay reported no touch-down\n{touch}")
+if not flip_times:
+    sys.exit(f"touchtest: flipmon recorded no flips\n{flips[-2000:]}")
+
 
 
 def window_end(up, limit):
