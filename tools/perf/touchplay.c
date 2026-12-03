@@ -1,4 +1,6 @@
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/uinput.h>
 #include <math.h>
 #include <stdio.h>
@@ -47,9 +49,17 @@ setup_abs(int code, int max)
     ioctl(fd, UI_ABS_SETUP, &abs);
 }
 
+static int
+clamp(int v)
+{
+    return v < 0 ? 0 : v > 479 ? 479 : v;
+}
+
 static void
 contact(int x, int y, int down)
 {
+    x = clamp(x);
+    y = clamp(y);
     if (down) {
         emit(EV_ABS, ABS_MT_SLOT, 0);
         emit(EV_ABS, ABS_MT_TRACKING_ID, 1);
@@ -126,12 +136,6 @@ tap(int x, int y, int hold_ms)
 }
 
 static int
-arg(int argc, char **argv, int i, int fallback)
-{
-    return argc > i ? atoi(argv[i]) : fallback;
-}
-
-static int
 usage(void)
 {
     fprintf(stderr,
@@ -142,11 +146,26 @@ usage(void)
     return 2;
 }
 
+static int
+arg(int argc, char **argv, int i, int fallback, int min, int max)
+{
+    char *end;
+    long value;
+
+    if (argc <= i)
+        return fallback;
+    errno = 0;
+    value = strtol(argv[i], &end, 10);
+    if (errno || end == argv[i] || *end || value < min || value > max)
+        exit(usage());
+    return (int)value;
+}
+
 int
 main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "scroll";
-    int repeat = arg(argc, argv, 2, 4);
+    int repeat = arg(argc, argv, 2, 4, 1, INT_MAX);
     struct uinput_setup setup = { .id = { .bustype = BUS_VIRTUAL, .vendor = 0x1, .product = 0x1 } };
 
     if (strcmp(mode, "scroll") && strcmp(mode, "tap") && strcmp(mode, "hswipe") && strcmp(mode, "arc"))
@@ -171,24 +190,26 @@ main(int argc, char **argv)
 
     for (int i = 0; i < repeat; i++) {
         if (!strcmp(mode, "tap")) {
-            tap(arg(argc, argv, 3, 240), arg(argc, argv, 4, 240), arg(argc, argv, 5, 30));
+            tap(arg(argc, argv, 3, 240, 0, 479), arg(argc, argv, 4, 240, 0, 479), arg(argc, argv, 5, 30, 0, INT_MAX));
             sleep_ms(1500);
         } else if (!strcmp(mode, "hswipe")) {
-            int y = arg(argc, argv, 3, 240), distance = arg(argc, argv, 4, 240), duration = arg(argc, argv, 5, 200);
+            int y = arg(argc, argv, 3, 240, 0, 479), distance = arg(argc, argv, 4, 240, 0, 479);
+            int duration = arg(argc, argv, 5, 200, 0, INT_MAX);
             int left = (480 - distance) / 2, right = left + distance;
             line(right, y, left, y, duration);
             sleep_ms(1200);
             line(left, y, right, y, duration);
             sleep_ms(1200);
         } else if (!strcmp(mode, "arc")) {
-            int cx = arg(argc, argv, 3, 240), cy = arg(argc, argv, 4, 240), r = arg(argc, argv, 5, 138);
-            int sweep = arg(argc, argv, 6, 90), duration = arg(argc, argv, 7, 250);
+            int cx = arg(argc, argv, 3, 240, 0, 479), cy = arg(argc, argv, 4, 240, 0, 479), r = arg(argc, argv, 5, 138, 1, 479);
+            int sweep = arg(argc, argv, 6, 90, 1, 360), duration = arg(argc, argv, 7, 250, 0, INT_MAX);
             arc(cx, cy, r, 270 - sweep / 2.0, 270 + sweep / 2.0, duration);
             sleep_ms(1200);
             arc(cx, cy, r, 270 + sweep / 2.0, 270 - sweep / 2.0, duration);
             sleep_ms(1200);
         } else {
-            int x = arg(argc, argv, 3, 240), distance = arg(argc, argv, 4, 280), duration = arg(argc, argv, 5, 250);
+            int x = arg(argc, argv, 3, 240, 0, 479), distance = arg(argc, argv, 4, 280, 0, 479);
+            int duration = arg(argc, argv, 5, 250, 0, INT_MAX);
             int bottom = 260 + distance / 2, top = 260 - distance / 2;
             line(x, bottom, x, top, duration);
             sleep_ms(1200);
