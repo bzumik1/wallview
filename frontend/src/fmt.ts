@@ -26,13 +26,31 @@ const hour12 = (hass: HomeAssistant): boolean | undefined => {
 
 const timeZone = (hass: HomeAssistant): string | undefined => (hass.locale?.time_zone === "server" ? hass.config?.time_zone : undefined);
 
-export const formatTime = (hass: HomeAssistant, date = new Date()): string => {
+const timeFormat = (hass: HomeAssistant): Intl.DateTimeFormat => {
   const options: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
   const h12 = hour12(hass);
   if (h12 !== undefined) options.hour12 = h12;
   const zone = timeZone(hass);
   if (zone) options.timeZone = zone;
-  return dateFormat(hass.locale?.language, options).format(date);
+  return dateFormat(hass.locale?.language, options);
+};
+
+export const formatTime = (hass: HomeAssistant, date = new Date()): string => timeFormat(hass).format(date);
+
+export interface TimeParts {
+  time: string;
+  period: string;
+  periodFirst: boolean;
+}
+
+export const formatTimeParts = (hass: HomeAssistant, date = new Date()): TimeParts => {
+  const parts = timeFormat(hass).formatToParts(date);
+  const hour = parts.findIndex((part) => part.type === "hour");
+  const minute = parts.findIndex((part) => part.type === "minute");
+  const period = parts.findIndex((part) => part.type === "dayPeriod");
+  if (hour < 0 || minute < hour || period < 0) return { time: parts.map((part) => part.value).join(""), period: "", periodFirst: false };
+  const time = parts.slice(hour, minute + 1).map((part) => part.value).join("");
+  return { time, period: parts[period].value, periodFirst: period < hour };
 };
 
 export const formatDate = (hass: HomeAssistant, date = new Date()): string => {

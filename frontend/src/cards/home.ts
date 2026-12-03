@@ -1,5 +1,5 @@
 import { css, html, nothing } from "lit";
-import { formatDate, formatTime, numberFormat } from "../fmt";
+import { formatDate, formatTimeParts, numberFormat } from "../fmt";
 import { domainOf, type HassEntity, type HomeAssistant } from "../hass";
 import { lights, lightsOn, t } from "../i18n";
 import { icon, type IconName } from "../icons";
@@ -117,7 +117,9 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
     tokens,
     css`
       :host{display:block;position:relative;height:288px}
-      .clock{position:absolute;left:0;right:0;top:4px;text-align:center;font-size:88px;font-weight:300;letter-spacing:-3px;line-height:88px}
+      .clock{position:absolute;left:0;right:0;top:4px;text-align:center;font-size:88px;font-weight:300;letter-spacing:-3px;line-height:88px;white-space:nowrap}
+      .clock small{font-size:26px;font-weight:400;letter-spacing:0;margin-left:6px}
+      .clock small.first{margin:0 6px 0 0}
       .date{position:absolute;left:0;right:0;top:94px;text-align:center;font-size:16px;color:var(--wv-text-2)}
       .vals{position:absolute;left:12px;right:12px;top:122px;height:36px;display:flex;justify-content:center;gap:18px}
       .v{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:500;color:var(--wv-primary-light)}
@@ -485,11 +487,17 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       });
   }
 
+  private clock(hass: HomeAssistant) {
+    const { time, period, periodFirst } = formatTimeParts(hass);
+    if (!period) return time;
+    return periodFirst ? html`<small class="first">${period}</small>${time}` : html`${time}<small>${period}</small>`;
+  }
+
   render() {
     const hass = this.hass;
     if (!hass || !this.config) return nothing;
     return html`
-      <div class="clock">${formatTime(hass)}</div>
+      <div class="clock">${this.clock(hass)}</div>
       <div class="date">${formatDate(hass)}</div>
       <div class="vals">${this.value(hass, this.config.weather, "cloudsun")}${this.value(hass, this.config.temperature, "thermo")}${this.value(hass, this.config.humidity, "drop")}</div>
       <div class="slot">${this.statusSlot(hass)}</div>
