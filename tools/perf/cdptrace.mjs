@@ -6,11 +6,22 @@ if (!port) {
   process.exit(2);
 }
 
+const events = [];
+let tracing = false;
 const fail = (message) => {
   console.error(message);
+  if (tracing && out) {
+    writeFileSync(out, JSON.stringify({ traceEvents: events }));
+    console.error(`partial trace (${events.length} events) written to ${out}`);
+  }
   process.exit(1);
 };
-setTimeout(() => fail(`no result within ${Number(seconds) + 60} s`), Number(seconds) * 1000 + 60000);
+const overall = setTimeout(() => fail(`no result within ${Number(seconds) + 60} s`), Number(seconds) * 1000 + 60000);
+let flushTimer = null;
+const armFlush = () => {
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => fail("Tracing.tracingComplete: no trace data for 30 s"), 30000);
+};
 
 const CATEGORIES = [
   "devtools.timeline",
@@ -36,13 +47,39 @@ const WATCHED = {
   draw: ["Display::DrawAndSwap"],
 };
 const TASKS = ["RunTask", "ThreadControllerImpl::RunTask"];
+const TIMING_MARKS = new Set([
+  "navigationStart",
+  "unloadEventStart",
+  "unloadEventEnd",
+  "redirectStart",
+  "redirectEnd",
+  "fetchStart",
+  "domainLookupStart",
+  "domainLookupEnd",
+  "connectStart",
+  "connectEnd",
+  "secureConnectionStart",
+  "requestStart",
+  "responseStart",
+  "responseEnd",
+  "domLoading",
+  "domInteractive",
+  "domContentLoadedEventStart",
+  "domContentLoadedEventEnd",
+  "domComplete",
+  "loadEventStart",
+  "loadEventEnd",
+  "commitNavigationEnd",
+  "first-paint",
+  "first-contentful-paint",
+  "largest-contentful-paint",
+]);
 
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const page = targets.find((t) => t.type === "page");
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 let id = 0;
 const pending = new Map();
-const events = [];
 let traceComplete = null;
 let dataLossOccurred = null;
 const send = (method, params = {}, ms = 30000) =>
@@ -63,15 +100,18 @@ ws.onmessage = (e) => {
     pending.get(m.id)(m);
     pending.delete(m.id);
   }
-  if (m.method === "Tracing.dataCollected") events.push(...m.params.value);
+  if (m.method === "Tracing.dataCollected") {
+    events.push(...m.params.value);
+    if (flushTimer) armFlush();
+  }
   if (m.method === "Tracing.tracingComplete") {
     dataLossOccurred = m.params?.dataLossOccurred ?? null;
     traceComplete?.();
   }
 };
 
-const isMark = (e) =>
-  e.cat?.includes("blink.user_timing") && (e.ph === "R" || e.ph === "I" || e.ph === "n" || e.ph === "b") && !e.name.startsWith("navigation");
+const isUserTiming = (e) => e.cat?.includes("blink.user_timing") && ["R", "I", "n", "b"].includes(e.ph);
+const isMark = (e) => isUserTiming(e) && e.ph !== "b" && !TIMING_MARKS.has(e.name);
 
 function busyByThread(list, from = -Infinity, to = Infinity) {
   const intervals = new Map();
@@ -155,6 +195,10 @@ function summarize() {
       mainBusyMs: +total(busyByThread(mainTaskEvents, e.ts, until)).toFixed(1),
     };
   });
+  const ignoredMarks = events
+    .filter((e) => isUserTiming(e) && !isMark(e) && inRenderer(e))
+    .sort((a, b) => a.ts - b.ts)
+    .map((e) => e.name);
   return {
     seconds: Number(seconds),
     events: events.length,
@@ -170,6 +214,7 @@ function summarize() {
     },
     ...groups,
     marks,
+    ignoredMarks,
   };
 }
 
@@ -179,6 +224,7 @@ ws.onopen = async () => {
     transferMode: "ReportEvents",
   });
   if (started.error) fail(JSON.stringify(started.error));
+  tracing = true;
   const waited = new Promise((r) => setTimeout(r, Number(seconds) * 1000));
   if (expression) {
     const limit = Number(seconds) * 1000 + 30000;
@@ -188,9 +234,10 @@ ws.onopen = async () => {
   }
   await waited;
   const done = new Promise((r) => (traceComplete = r));
+  clearTimeout(overall);
+  armFlush();
   const ended = await send("Tracing.end");
   if (ended.error) fail(JSON.stringify(ended.error));
-  const flushTimer = setTimeout(() => fail("Tracing.tracingComplete: not received within 30 s"), 30000);
   await done;
   clearTimeout(flushTimer);
   if (out) writeFileSync(out, JSON.stringify({ traceEvents: events }));
