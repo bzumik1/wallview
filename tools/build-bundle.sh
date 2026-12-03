@@ -25,7 +25,8 @@ fail() {
 	exit 1
 }
 
-printf '%s\n' "$version" | grep -Eqx '[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*|\.dev(0|[1-9][0-9]*))?' || fail "invalid version '$version'"
+version_re='[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*|\.dev(0|[1-9][0-9]*))?'
+printf '%s\n' "$version" | grep -Eqx "$version_re" || fail "invalid version '$version'"
 case "$variant" in
 dev | release) ;;
 *) fail "variant must be dev or release, not '$variant'" ;;
@@ -38,7 +39,11 @@ file_size() {
 [ "$(file_size "$boot")" -le "$boot_area" ] || fail "the boot image is larger than 64 MiB"
 [ $((boot_area + $(file_size "$rootfs"))) -le "$slot_limit" ] || fail "the slot image would be larger than 1024 MiB"
 
-min_version=$(tr -d '[:space:]' < "$here/MIN_VERSION")
+min_version=""
+if [ "$variant" = release ]; then
+	min_version=$(tr -d '[:space:]' < "$here/MIN_VERSION")
+	printf '%s\n' "$min_version" | grep -Eqx "$version_re" || fail "invalid MIN_VERSION '$min_version'"
+fi
 
 mkdir -p "$out"
 work=$(mktemp -d "${TMPDIR:-/tmp}/build-bundle.XXXXXX")
@@ -50,7 +55,8 @@ cp "$boot" "$work/content/wallview-slot.img"
 truncate -s "$boot_area" "$work/content/wallview-slot.img"
 cat "$rootfs" >> "$work/content/wallview-slot.img"
 
-cat > "$work/content/manifest.raucm" <<MANIFEST
+{
+	cat <<MANIFEST
 [update]
 compatible=$compatible
 version=$version
@@ -64,10 +70,11 @@ format=verity
 filename=wallview-slot.img
 
 [meta.wallview]
-min-version=$min_version
 variant=$variant
 commit=$commit
 MANIFEST
+	[ -z "$min_version" ] || echo "min-version=$min_version"
+} > "$work/content/manifest.raucm"
 
 bundle=$out/wallview-$version.raucb
 rm -f "$bundle"

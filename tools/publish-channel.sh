@@ -3,6 +3,7 @@ set -euo pipefail
 
 usage() {
 	echo "usage: publish-channel.sh <stable|beta|dev> <release tag> <bundle> <version> <min-version> [notes file]" >&2
+	echo "The min-version is empty for the dev channel (null in dev.json) and required for stable and beta." >&2
 	exit 2
 }
 
@@ -30,7 +31,34 @@ stable | beta | dev) ;;
 esac
 [ -f "$bundle" ] || fail "no bundle $bundle"
 printf '%s\n' "$version" | grep -Eqx "$version_re" || fail "invalid version '$version'"
-printf '%s\n' "$min_version" | grep -Eqx "$version_re" || fail "invalid min-version '$min_version'"
+if [ -n "$min_version" ]; then
+	printf '%s\n' "$min_version" | grep -Eqx "$version_re" || fail "invalid min-version '$min_version'"
+else
+	[ "$channel" = dev ] || fail "the $channel channel needs a min-version"
+fi
+
+version_key() {
+	local main kind=2 number=0 year month patch
+	case $1 in
+	*.dev*) main=${1%.dev*} kind=0 number=${1##*.dev} ;;
+	*b*) main=${1%b*} kind=1 number=${1##*b} ;;
+	*) main=$1 ;;
+	esac
+	IFS=. read -r year month patch <<< "$main"
+	echo "$year $month $patch $kind $number"
+}
+
+newer_than() {
+	local -a a b
+	local i
+	read -r -a a <<< "$(version_key "$1")"
+	read -r -a b <<< "$(version_key "$2")"
+	for i in 0 1 2 3 4; do
+		[ "${a[i]}" -gt "${b[i]}" ] && return 0
+		[ "${a[i]}" -lt "${b[i]}" ] && return 1
+	done
+	return 1
+}
 
 if [ -n "$notes_file" ]; then
 	[ -f "$notes_file" ] || fail "no notes file $notes_file"
@@ -51,6 +79,19 @@ release_exists() {
 	gh release view "$1" --repo "$repo" > /dev/null 2>&1
 }
 
+work=$(mktemp -d "${TMPDIR:-/tmp}/publish-channel.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+if release_exists "$channels_tag"; then
+	assets=$(gh release view "$channels_tag" --repo "$repo" --json assets --jq '.assets[].name')
+	if printf '%s\n' "$assets" | grep -qxF "$channel.json"; then
+		gh release download "$channels_tag" --repo "$repo" --pattern "$channel.json" --dir "$work/current"
+		current=$(jq -r '.version // empty' "$work/current/$channel.json")
+		printf '%s\n' "$current" | grep -Eqx "$version_re" || fail "the current $channel.json has an invalid version '$current'"
+		newer_than "$version" "$current" || fail "$version is not newer than $current in $channel.json"
+	fi
+fi
+
 if ! release_exists "$tag"; then
 	[ "$channel" = dev ] || fail "release $tag does not exist"
 	gh release create "$tag" --repo "$repo" --prerelease --latest=false --title "WallView OS development builds" \
@@ -64,9 +105,6 @@ fi
 
 gh release upload "$tag" "$bundle" --repo "$repo" --clobber
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/publish-channel.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-
 jq -n \
 	--arg channel "$channel" \
 	--arg version "$version" \
@@ -78,7 +116,7 @@ jq -n \
 	--arg release_url "https://github.com/$repo/releases/tag/$tag" \
 	--arg notes "$notes" \
 	--arg published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-	'{format: 1, channel: $channel, version: $version, min_version: $min_version, bundle: $bundle, size: $size, sha256: $sha256, title: $title, release_url: $release_url, notes: $notes, published: $published}' \
+	'{format: 1, channel: $channel, version: $version, min_version: (if $min_version == "" then null else $min_version end), bundle: $bundle, size: $size, sha256: $sha256, title: $title, release_url: $release_url, notes: $notes, published: $published}' \
 	> "$work/$channel.json"
 
 gh release upload "$channels_tag" "$work/$channel.json" --repo "$repo" --clobber

@@ -68,6 +68,7 @@ jobs:
 
       - name: Restore Buildroot output
         id: output
+        if: inputs.variant != 'release'
         uses: actions/cache/restore@v4
         with:
           path: /home/runner/br
@@ -139,7 +140,7 @@ jobs:
           key: buildroot-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}
 
       - name: Keep only installed results and stamps
-        if: steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         run: |
           mv "$HOME/br/images" "$HOME/images"
           find "$HOME/br/build" -mindepth 2 -maxdepth 2 ! -name '.*' ! -path "$HOME/br/build/buildroot-config/*" -exec rm -rf {} +
@@ -147,14 +148,14 @@ jobs:
           du -sh "$HOME/br"
 
       - name: Save Buildroot output
-        if: steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: /home/runner/br
           key: ${{ steps.key.outputs.output }}
 
       - name: Put images back
-        if: steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         run: mv "$HOME/images" "$HOME/br/images"
 
       - name: Upload root file system

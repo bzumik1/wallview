@@ -48,6 +48,8 @@ jobs:
       variant: ${{ steps.version.outputs.variant }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Work out the version
         id: version
@@ -68,9 +70,13 @@ jobs:
             version=$tag_version
             variant=release
           else
-            if [ "$EVENT" = push ] && git ls-remote --exit-code --tags origin "refs/tags/v$base" >/dev/null 2>&1; then
-              echo "VERSION $base is already released; bump VERSION" >&2
-              exit 1
+            if [ "$EVENT" = push ]; then
+              released=$(git ls-remote --tags origin "refs/tags/v$base" "refs/tags/v${base}b*") ||
+                { echo "cannot list the tags on origin" >&2; exit 1; }
+              if [ -n "$released" ]; then
+                echo "VERSION $base already has a release or beta tag; bump VERSION" >&2
+                exit 1
+              fi
             fi
             version=$base.dev$RUN_NUMBER
             variant=dev
@@ -93,13 +99,13 @@ jobs:
     needs: [version, rootfs, boot]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
-    permissions:
-      contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
       VARIANT: ${{ needs.version.outputs.variant }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Download the root file system
         uses: actions/download-artifact@v4
@@ -174,8 +180,32 @@ jobs:
             ${{ runner.temp }}/bundle/rauc-info.json
           retention-days: ${{ github.ref_type == 'tag' && 90 || 30 }}
 
+  publish:
+    needs: [version, bundle]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.variant == 'dev'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: wallview-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq
+
       - name: Publish to the dev channel
-        if: github.event_name == 'push' && github.ref_type == 'branch' && env.VARIANT == 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/publish-channel.sh dev dev "$RUNNER_TEMP/bundle/wallview-$VERSION.raucb" "$VERSION" "$(cat MIN_VERSION)"
+        run: bash tools/publish-channel.sh dev dev "$RUNNER_TEMP/bundle/wallview-$VERSION.raucb" "$VERSION" ""

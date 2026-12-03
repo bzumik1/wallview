@@ -37,7 +37,7 @@ payload_size=$((total - 8 - cms_size))
 head -c "$payload_size" "$in" > "$tmp/payload"
 tail -c $((cms_size + 8)) "$in" | head -c "$cms_size" > "$tmp/old.cms"
 
-if ! "$OPENSSL" cms -verify -binary -inform DER -in "$tmp/old.cms" -CAfile "$old_root" -out "$tmp/manifest.raucm" 2> "$tmp/verify.err"; then
+if ! "$OPENSSL" cms -verify -binary -inform DER -in "$tmp/old.cms" -CAfile "$old_root" -no-CApath -no-CAstore -out "$tmp/manifest.raucm" 2> "$tmp/verify.err"; then
 	echo "resign-bundle: the signature of $in does not verify against $old_root" >&2
 	cat "$tmp/verify.err" >&2
 	exit 1

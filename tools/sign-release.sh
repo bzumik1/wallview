@@ -2,7 +2,8 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: sign-release.sh [--dry-run] <tag> [notes file]" >&2
+	echo "usage: sign-release.sh [--dry-run] <tag> <bundle sha256> [notes file]" >&2
+	echo "The bundle SHA-256 is that of the CI bundle tested on the development panel." >&2
 	exit 2
 }
 
@@ -14,9 +15,10 @@ for arg in "$@"; do
 	*) args+=("$arg") ;;
 	esac
 done
-[ ${#args[@]} -ge 1 ] && [ ${#args[@]} -le 2 ] || usage
+[ ${#args[@]} -ge 2 ] && [ ${#args[@]} -le 3 ] || usage
 tag=${args[0]}
-notes=${args[1]:-}
+expected_sha=${args[1]}
+notes=${args[2]:-}
 
 GH_REPO=${GH_REPO:-bzumik1/wallview}
 OPENSSL=${OPENSSL:-/opt/homebrew/bin/openssl}
@@ -30,6 +32,7 @@ BUNDLE_JOB=bundle
 ARTIFACT=wallview-bundle
 KEYS_IN_TREE=buildroot/board/wallview/keys
 COMPATIBLE=wallview-nspanel-pro-86
+NOTES_LIMIT=4000
 export OPENSSL PASS_FILE
 
 die() {
@@ -51,15 +54,28 @@ manifest_value() {
 		}' "$1"
 }
 
+first_line() {
+	printf '%s\n' "${1%%$'\n'*}"
+}
+
 version=${tag#v}
 [ "$tag" != "$version" ] || die "the tag '$tag' does not start with v"
 printf '%s\n' "$version" | grep -Eq '^[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*)?$' || die "'$version' is not a release version"
+printf '%s\n' "$expected_sha" | grep -Eqx '[0-9a-f]{64}' || die "'$expected_sha' is not a SHA-256 in lower-case hex"
 
 cert=$KEYS/$RELEASE_KEY.crt
 key=$KEYS/$RELEASE_KEY.key
 [ -f "$cert" ] && [ -f "$key" ] || die "$cert and $key are required"
 [ -z "${PASS_FILE:-}" ] || [ -f "$PASS_FILE" ] || die "PASS_FILE $PASS_FILE is not a file"
-[ -z "$notes" ] || [ -f "$notes" ] || die "$notes is not a file"
+if [ "$dry_run" = 0 ]; then
+	case "$RELEASE_KEY $("$OPENSSL" x509 -in "$cert" -noout -subject -issuer)" in
+	*TEMPORARY*) die "$RELEASE_KEY is a temporary key: use it only with --dry-run" ;;
+	esac
+fi
+if [ -n "$notes" ]; then
+	[ -f "$notes" ] || die "$notes is not a file"
+	[ "$(wc -c < "$notes" | tr -d ' ')" -le "$NOTES_LIMIT" ] || die "$notes is longer than $NOTES_LIMIT bytes"
+fi
 [ "$dry_run" = 1 ] || [ ! -e "${RELEASES:?}/$version" ] || die "${RELEASES}/$version exists"
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -70,15 +86,34 @@ commit=$(git rev-parse "$tag^{commit}")
 remote_commit=$(git ls-remote origin "refs/tags/$tag^{}" | cut -f1)
 [ -n "$remote_commit" ] || die "the tag $tag is not on origin (or is not annotated)"
 [ "$remote_commit" = "$commit" ] || die "the tag $tag points to $commit locally and to $remote_commit on origin"
+git fetch -q origin main
+git merge-base --is-ancestor "$commit" origin/main || die "the commit $commit of $tag is not on origin/main"
 
-run=$(gh run list -R "$GH_REPO" --workflow "$BUNDLE_WORKFLOW" --event push --status success --branch "$tag" --limit 50 \
+runs=$(gh run list -R "$GH_REPO" --workflow "$BUNDLE_WORKFLOW" --event push --status success --branch "$tag" --limit 50 \
 	--json databaseId,headSha,headBranch,conclusion \
-	--jq "[.[] | select(.headBranch == \"$tag\" and .headSha == \"$commit\" and .conclusion == \"success\")] | .[0].databaseId // empty")
-[ -n "$run" ] || die "no successful push run of $BUNDLE_WORKFLOW for $tag at $commit"
+	--jq ".[] | select(.headBranch == \"$tag\" and .headSha == \"$commit\" and .conclusion == \"success\") | .databaseId")
+[ -n "$runs" ] || die "no successful push run of $BUNDLE_WORKFLOW for $tag at $commit"
+run=""
+for candidate in $runs; do
+	job=$(gh run view "$candidate" -R "$GH_REPO" --json jobs --jq "[.jobs[] | select(.name == \"$BUNDLE_JOB\")] | .[0].databaseId // empty")
+	[ -n "$job" ] || continue
+	logged=$(gh run view "$candidate" -R "$GH_REPO" --log --job "$job" | sed -n 's/.*bundle sha256 \([0-9a-f]\{64\}\).*/\1/p')
+	if [ "$(first_line "$logged")" = "$expected_sha" ]; then
+		run=$candidate
+		break
+	fi
+done
+[ -n "$run" ] || die "no successful push run of $BUNDLE_WORKFLOW for $tag at $commit logged the bundle SHA-256 $expected_sha"
 
-dir=$RELEASES/$version
-[ ! -e "$dir" ] || die "$dir exists"
-mkdir -p "$dir"
+published=0
+if [ "$dry_run" = 1 ]; then
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/sign-release.XXXXXX")
+else
+	dir=$RELEASES/$version
+	[ ! -e "$dir" ] || die "$dir exists"
+	mkdir -p "$dir"
+fi
+trap '[ "$published" = 1 ] || rm -rf "$dir"' EXIT
 gh run download "$run" -R "$GH_REPO" -n "$ARTIFACT" -D "$dir/artifact"
 
 ci_bundle=
@@ -90,12 +125,9 @@ done
 [ -f "$dir/artifact/SHA256SUMS" ] || die "the artifact has no SHA256SUMS"
 
 ci_sha=$(sha256_of "$ci_bundle")
+[ "$ci_sha" = "$expected_sha" ] || die "SHA-256 of the artifact $ci_sha differs from the tested bundle $expected_sha"
 sums_sha=$(awk -v name="${ci_bundle##*/}" '$2 == name || $2 == "*" name { print $1 }' "$dir/artifact/SHA256SUMS")
 [ "$ci_sha" = "$sums_sha" ] || die "SHA-256 of the artifact $ci_sha differs from its SHA256SUMS ($sums_sha)"
-job=$(gh run view "$run" -R "$GH_REPO" --json jobs --jq "[.jobs[] | select(.name == \"$BUNDLE_JOB\")] | .[0].databaseId // empty")
-[ -n "$job" ] || die "run $run has no job named $BUNDLE_JOB"
-log_sha=$(gh run view "$run" -R "$GH_REPO" --log --job "$job" | sed -n 's/.*bundle sha256 \([0-9a-f]\{64\}\).*/\1/p' | head -n 1)
-[ "$ci_sha" = "$log_sha" ] || die "SHA-256 of the artifact $ci_sha differs from the CI log ($log_sha)"
 
 git show "$tag:$KEYS_IN_TREE/dev-root.crt" > "$dir/dev-root.crt"
 git show "$tag:$KEYS_IN_TREE/release-root.crt" > "$dir/release-root.crt"
@@ -124,6 +156,13 @@ fi
 bundle_sha=$(sha256_of "$bundle")
 (cd "$dir" && shasum -a 256 "wallview-$version.raucb" > SHA256SUMS)
 
+notes_file=$notes
+if [ -z "$notes_file" ]; then
+	notes_file=$dir/notes.txt
+	git tag -l --format='%(contents)' "$tag" > "$notes_file"
+	[ "$(wc -c < "$notes_file" | tr -d ' ')" -le "$NOTES_LIMIT" ] || die "the message of $tag is longer than $NOTES_LIMIT bytes; give a notes file"
+fi
+
 echo "version:      $version"
 echo "commit:       $commit"
 echo "CI run:       $run"
@@ -131,22 +170,17 @@ echo "CI SHA-256:   $ci_sha"
 echo "release SHA:  $bundle_sha"
 echo "min-version:  $min_version"
 echo "signer:       $("$OPENSSL" x509 -in "$cert" -noout -subject)"
-echo "files:        $dir"
+echo "notes:        $notes_file"
 
 if [ "$dry_run" = 1 ]; then
-	echo "dry run: nothing published"
+	echo "dry run: nothing published, $dir removed"
 	exit 0
 fi
 
+echo "files:        $dir"
 printf 'Type the version %s to publish it: ' "$version"
 read -r answer
 [ "$answer" = "$version" ] || die "not confirmed"
-
-notes_file=$notes
-if [ -z "$notes_file" ]; then
-	notes_file=$dir/notes.txt
-	git tag -l --format='%(contents)' "$tag" > "$notes_file"
-fi
 
 channel=stable
 prerelease=()
@@ -157,6 +191,7 @@ case $version in
 	;;
 esac
 
+published=1
 gh release create "$tag" -R "$GH_REPO" --verify-tag --title "$tag" --notes-file "$notes_file" ${prerelease[@]+"${prerelease[@]}"} \
 	"$bundle" "$dir/SHA256SUMS"
 "$here/tools/publish-channel.sh" "$channel" "$tag" "$bundle" "$version" "$min_version" "$notes_file"
