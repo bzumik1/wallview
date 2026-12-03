@@ -1,0 +1,53 @@
+LOG_PIPE_DIR=${WALLVIEW_LOG_PIPE_DIR:-/run/wallview/log-pipes}
+
+log_pipe_filter() {
+	LC_ALL=C awk '{ gsub(/[?#][^ "<>]*/, ""); print; fflush() }'
+}
+
+log_pipe_state() {
+	local line
+	LOG_PIPE_STATE=gone
+	line=
+	read -r line 2>/dev/null < "/proc/$LOG_PIPE_PID/stat" || return 0
+	set -- ${line##*") "}
+	case $line in
+	*" (logger) "*) LOG_PIPE_STATE=logger ;;
+	*) LOG_PIPE_STATE=other ;;
+	esac
+	[ "$1" = Z ] && LOG_PIPE_STATE=zombie
+}
+
+log_pipe_start() {
+	local waited
+	LOG_PIPE_TAG=$1
+	LOG_PIPE_FILTER=$2
+	LOG_PIPE_FIFO=$LOG_PIPE_DIR/$1
+	exec 3>&-
+	mkdir -p "$LOG_PIPE_DIR"
+	chmod 0700 "$LOG_PIPE_DIR"
+	rm -f "$LOG_PIPE_FIFO"
+	mkfifo -m 0600 "$LOG_PIPE_FIFO"
+	if [ "$LOG_PIPE_FILTER" = urls ]; then
+		log_pipe_filter < "$LOG_PIPE_FIFO" | logger -t "$1" -p user.notice &
+	else
+		logger -t "$1" -p user.notice < "$LOG_PIPE_FIFO" &
+	fi
+	LOG_PIPE_PID=$!
+	exec 3> "$LOG_PIPE_FIFO"
+	waited=0
+	while [ "$waited" -lt 10 ]; do
+		log_pipe_state
+		[ "$LOG_PIPE_STATE" = other ] || break
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+}
+
+log_pipe_check() {
+	log_pipe_state
+	case $LOG_PIPE_STATE in
+	logger) return 0 ;;
+	zombie) wait "$LOG_PIPE_PID" 2>/dev/null ;;
+	esac
+	log_pipe_start "$LOG_PIPE_TAG" "$LOG_PIPE_FILTER"
+}
