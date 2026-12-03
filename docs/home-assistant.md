@@ -44,7 +44,7 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Free memory | sensor, MB, diagnostic | `MemAvailable` |
 | Uptime | sensor, s, diagnostic | `/proc/uptime` |
 | Wi-Fi signal | sensor, dBm, diagnostic | `iw dev wlan0 link` |
-| IP address, WallView version | text sensors, diagnostic | |
+| IP address, WallView version | text sensors, diagnostic | the version is the OS version from `/etc/os-release` (`VERSION_ID` with `ID=wallview`, else `WALLVIEW_VERSION`), unknown without one; it is also the device's `project_version` |
 | Restart | button | `wallview-log shutdown --by home-assistant "Restart button"` (at most 5 s, failure ignored), then `reboot` |
 | Restart kiosk | button | restarts Cog |
 | Sign in again | button, config | signs the kiosk in again: with the WallView integration a new automatic sign-in, otherwise the sign-in screen with the keyboard |
@@ -63,6 +63,11 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Last restart | text sensor (timestamp), diagnostic | when this boot started; unknown until the time is known |
 | Fault restarts, Power cuts | sensors (total increasing), diagnostic | `/data/wallview/log/fault-restarts` and `power-cuts`; unknown when they cannot be read |
 | Last incident detail, Last incident | text sensor, text sensor (timestamp); diagnostic | the last incident sent to Home Assistant and when it happened (for a restart, the last sign of life of the ended boot) |
+| WallView OS | update (firmware), config | the running and the offered OS version, see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant); installing comes with OTA step 7b |
+| Update channel | select, config | `/data/wallview/update`: Stable, Beta, and Dev on development images (default Dev there, Stable on release images) |
+| Update source URL | text, config | `/data/wallview/update`: the base URL of the channel files, http(s) with an IP address or a DNS name; empty restores the default |
+| Check for updates automatically | switch, config | `/data/wallview/update`: on by default |
+| Check for updates | button, config | checks now and releases a hold |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state, the restart and incident entities when they change.
 

@@ -110,6 +110,9 @@ pub mod message_type {
     pub const VOICE_ASSISTANT_CONFIGURATION_RESPONSE: u16 = 122;
     pub const NOISE_ENCRYPTION_SET_KEY_REQUEST: u16 = 124;
     pub const NOISE_ENCRYPTION_SET_KEY_RESPONSE: u16 = 125;
+    pub const LIST_ENTITIES_UPDATE: u16 = 116;
+    pub const UPDATE_STATE: u16 = 117;
+    pub const UPDATE_COMMAND_REQUEST: u16 = 118;
 }
 
 #[derive(Clone)]
@@ -370,6 +373,7 @@ fn serve_client(
     let mut brightness_changes = device.brightness_control.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
     let mut voice_changes = device.voice.changes();
+    let mut update_changes = device.update.changes();
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
     loop {
@@ -457,6 +461,14 @@ fn serve_client(
             voice_changes = device.voice.changes();
             if subscriptions.states {
                 for (message_type, data) in entities::voice_states(device) {
+                    sender.send(message_type, &data)?;
+                }
+            }
+        }
+        if device.update.changes() != update_changes {
+            update_changes = device.update.changes();
+            if subscriptions.states {
+                for (message_type, data) in entities::update_states(device) {
                     sender.send(message_type, &data)?;
                 }
             }
@@ -740,7 +752,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 model: "Sonoff NSPanel Pro".into(),
                 manufacturer: "WallView".into(),
                 project_name: "WallView.WallView OS".into(),
-                project_version: env!("CARGO_PKG_VERSION").into(),
+                project_version: crate::os_release::version_or_unknown().into(),
                 api_encryption_supported: true,
                 api_encryption_provisionable: keys.current().is_none(),
                 bluetooth_proxy_feature_flags: proxy_feature_flags(device.bluetooth.proxy_enabled()),
@@ -750,7 +762,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
             },
         )?,
         LIST_ENTITIES_REQUEST => {
-            for (entity_type, entity) in entities::list() {
+            for (entity_type, entity) in entities::list(device) {
                 sender.send(entity_type, &entity)?;
             }
             send_message(sender, LIST_ENTITIES_DONE, ListEntitiesDoneResponse::default())?;
@@ -807,6 +819,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
         }
         UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST => subscriptions.advertisements = None,
         BUTTON_COMMAND_REQUEST => entities::handle_button(device, data),
+        UPDATE_COMMAND_REQUEST => entities::handle_update(device, data),
         SUBSCRIBE_VOICE_ASSISTANT_REQUEST => {
             subscriptions.voice = None;
             if SubscribeVoiceAssistantRequest::decode(data).is_ok_and(|request| request.subscribe) {
