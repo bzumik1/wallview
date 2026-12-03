@@ -2,7 +2,7 @@ name: WallView OS bundle
 
 on:
   push:
-    branches: [main, t3-mac/ota-ci-bundle]
+    branches: [main]
     tags: ["v*"]
     paths:
       - "buildroot/**"
