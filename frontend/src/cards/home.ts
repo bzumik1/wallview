@@ -84,6 +84,10 @@ export const snapshot = (hass: HomeAssistant, ids: string[]): LightSnapshot[] =>
   ids.map((id) => {
     const s = hass.states[id];
     const data: Record<string, unknown> = {};
+    if (s.attributes.color_mode === "white") {
+      data.white = typeof s.attributes.brightness === "number" ? s.attributes.brightness : true;
+      return { entity_id: id, data };
+    }
     if (typeof s.attributes.brightness === "number") data.brightness = s.attributes.brightness;
     const key = COLOR_KEYS[String(s.attributes.color_mode ?? "")];
     if (key && s.attributes[key] !== undefined && s.attributes[key] !== null) data[key] = s.attributes[key];
