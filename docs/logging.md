@@ -68,22 +68,22 @@ Redaction lives in the agent (Rust) and is used by `wallview-diag` through `wall
 `/etc/default/syslogd` is sourced by `S01syslogd` for every action. It:
 - sets `umask 077`;
 - mounts a tmpfs of 8 MiB with mode 0700 on `/run/wallview/log` if it is not mounted;
-- links `/dev/log` to `/run/wallview/log/dev-log`, so the socket that `syslogd` creates (and sets to 0666) sits in a directory only root can enter;
+- links `/dev/log` to `/run/wallview/log/dev-log`, so the socket that `syslogd` creates (and sets to 0666) sits in a directory only root and the `dbus` group can enter (mode 0710, group `dbus`, because `dbus-daemon` runs as user `dbus` and logs to syslog; the log files stay 0600 root);
 - writes 512 to `/proc/sys/net/unix/max_dgram_qlen` before the socket exists (the value is copied into a socket when it is created), so a short stall does not block senders;
 - sets `SYSLOGD_ARGS="-O /run/wallview/log/messages -s 1024 -b 1"`: at most 2 MiB in RAM, readable by root only, never squeezed by a full `/tmp`. `/var/log/messages` becomes a link to it for habit.
 
 Other settings:
-- `busybox.fragment` raises `CONFIG_FEATURE_SYSLOGD_READ_BUFFER_SIZE` to 1024 and enables `CONFIG_FSYNC`. The fragment is part of the CI cache key, so this costs one uncached rootfs build.
+- `busybox.fragment` raises `CONFIG_FEATURE_SYSLOGD_READ_BUFFER_SIZE` to 1024 and enables `CONFIG_FSYNC`, `CONFIG_STAT` and `CONFIG_FEATURE_STAT_FORMAT`. Without `stat`, `fsync`, `timeout`, `flock`, `awk`, `logger`, `mountpoint` or `gzip` the daemon writes one line to the kernel log and does nothing else. The fragment is part of the CI cache key, so this costs one uncached rootfs build.
 - `/etc/sysctl.d/wallview-log.conf` sets `kernel.dmesg_restrict = 1`: the kernel log holds BSSIDs and the boot identity, and the unprivileged users of the Chromium design (#60) and of `wallview-ui` (#63) have no reason to read it.
 - Every line our tools write to `/dev/kmsg` starts with `<14>` (`user.info`), so it does not count as a warning; PR #51 is asked to do the same with `<13>` for its announcements.
 
 ### Sources
 
-- The kiosk, the touch daemon and the network script write through `logger -t <name> -p user.notice` instead of files in `/tmp` (fixes #58). stderr is not mapped to `err`: programs print errors and chatter on the same stream, and an `err` would trigger immediate flushes.
+- The kiosk, the touch daemon and the agent write into a FIFO in `/run/wallview/log-pipes/` that a long-lived `logger -t <name> -p user.notice` started by their loop reads (fixes #58). The loop waits only for the service itself, so a child that inherited the service's output (such as `udhcpc` started through Improv) cannot hold the loop up, and a `logger` that died is restarted before the next start. The kiosk's stream is stripped of URL query strings and fragments before `logger`, because cog logs every page address. stderr is not mapped to `err`: programs print errors and chatter on the same stream, and an `err` would trigger immediate flushes. Until the agent logs by itself (PR 4), a `syslogd` that stalls without dying fills the FIFO and blocks the writing service until the daemon restarts `syslogd` (at most about 64 s).
 - The agent logs to `/dev/log` itself with real priorities, non-blocking (`MSG_DONTWAIT`), counting what it drops, so a stalled `syslogd` can never stop it.
 - Unprivileged components (Chromium, cage, `wallview-ui`) cannot reach `/dev/log`. They write to a pipe of their root parent, which logs with a fixed tag and at most `notice`. The Chromium supervisor (PR #18) logs as `wallview-kiosk`, never with URL queries or fragments.
 - `network.log` stays until the network script moves to `logger`; `health.log` stays as PR #51 has it.
-- **Liveness:** the heartbeat (below) is also the probe. If no new line has reached the file for 60 s, the daemon sends a probe line through `timeout 2 logger`. If the probe does not appear within the next cycle, or `syslogd`'s `/proc/<pid>/stat` state is `T`, the daemon kills it with SIGKILL, starts `S01syslogd` again and logs that. If a probe arrives but the heartbeat, which travels through `/dev/kmsg` and `klogd`, does not appear within the next cycle after it was written, or `klogd`'s state is `T`, the daemon restarts `S02klogd` the same way; a new `klogd` continues where the old one stopped reading. Neither is restarted once `/run/wallview/stopping` exists. Probe lines are dropped before `/data` and before the live logs.
+- **Liveness:** the heartbeat (below) is also the probe. If no new line has reached the file for 60 s, the daemon sends a probe line through `timeout 2 logger`. If the probe does not appear within two cycles, or `syslogd`'s `/proc/<pid>/stat` state is `T`, the daemon kills it with SIGKILL, starts `S01syslogd` again and logs that. If a probe arrives but the heartbeat, which travels through `/dev/kmsg` and `klogd`, does not appear within the next cycle after it was written, or `klogd`'s state is `T`, the daemon restarts `S02klogd` the same way; a new `klogd` continues where the old one stopped reading. Neither is restarted once `/run/wallview/stopping` exists. Probe lines are dropped before `/data` and before the live logs.
 
 ### Persisting
 
@@ -96,10 +96,10 @@ New bytes are appended to `/data/wallview/log/messages`:
 
 Every warning line and every heartbeat is also written to `/dev/pmsg0`, the pstore zone in RAM (PR #26, 128 KiB, no writer so far). It costs no eMMC write and survives a warm reset, so warnings that were still waiting for a token, and the last sign of life, are on the next boot's record.
 
-All flushes run under one lock (`flock -n` in a short retry loop, at most 5 s). A flush writes a header line, the new bytes, then `fsync`s the file:
+The daemon is the only writer: other callers ask it to flush (`wallview-log flush` waits at most 6 s for the acknowledgement), and its flush child takes a lock (`flock -n`) and gives up if another flush child still holds it. A flush writes a header line, the new bytes, then `fsync`s the file:
 
 ```
-@ boot=<first 8 hex of boot_id> seq=<boot sequence> tries=<boot counter> up=<uptime> utc=<ISO time or -> time=<ntp|ha|none> ino=<source inode> to=<source offset> window=<s> today=<bytes>
+@ boot=<first 8 hex of boot_id> seq=<boot sequence> tries=<boot counter> up=<uptime> utc=<ISO time or -> time=<ntp|ha|none> ino=<source inode> to=<source offset> window=<s> today=<bytes> kiosk=<bytes> day=<synced date or ->
 ```
 
 - `ino` and `to` let a restarted daemon resume where the last chunk ended, but only when the header's `boot=` is the current boot: the tmpfs is new at every boot and numbers its inodes from 1 again. Otherwise the daemon starts with `messages.0` (if any) from offset 0, then `messages`. A cut can repeat or lose at most the chunk being written; the reader skips a torn last line.
@@ -350,7 +350,7 @@ Entity keys 33–40 are reserved for this work (announced in #7):
 ## Time
 
 - Every record carries the boot id, the boot sequence, the uptime, and UTC if known. Windows (flush rate, merging, budgets) use the uptime clock.
-- **Time known** means synced by NTP (`time=ntp`) or taken from Home Assistant (`time=ha`). When NTP has not synced, the agent asks Home Assistant with `GetTimeRequest` (only on encrypted connections) and keeps the offset to the uptime clock. It does not set the system clock; after a shared power cut Home Assistant's clock may be unsynced too, hence the separate marking.
+- **Time known** means synced by NTP (`time=ntp`) or taken from Home Assistant (`time=ha`). When NTP has not synced, the agent asks Home Assistant with `GetTimeRequest` (only on encrypted connections) and keeps the offset to the uptime clock (the boot's Unix time in whole seconds in `/run/wallview/time-ha`, see `docs/wallview-os.md`). It does not set the system clock; after a shared power cut Home Assistant's clock may be unsynced too, hence the separate marking.
 - **Steps:** `S30wallview-time` starts `ntpd` with `-S /usr/sbin/wallview-time-step`. BusyBox calls it with `step`, `stratum`, `periodic` or `unsync`; it acts only on `step`, logging a `time_step` event with the uptime and the offset from the environment. The next chunk header carries the new mapping.
 - The boot record runs before NTP, so its times start unknown. The agent fills `Last restart` (sync time minus uptime at sync) and `occurred_utc` once the time is known. For a previous-boot incident the time is "between the last sign of life and this boot", both given in the detail.
 
@@ -380,7 +380,7 @@ Entity keys 33–40 are reserved for this work (announced in #7):
 
 ## Test matrix
 
-Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 in the build VM; Home Assistant tests never use Jakub's Home Assistant, and the test Home Assistant never connects to the development panel. Fixture rows run in `tests/log/`.
+Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 in the build VM; Home Assistant tests never use Jakub's Home Assistant, and the test Home Assistant never connects to the development panel. Fixture rows run in `tests/logging/`.
 
 | # | Scenario | How | Expected |
 |---|---|---|---|
@@ -420,7 +420,7 @@ Software only unless marked. "VM" means the agent and Home Assistant 2026.11.3 i
 | T34 | Boot without `/data` | fixture and VM: `/data` not mounted, then mounted | reason from pstore with "history unavailable", never first start; boot line and incident written when `/data` returns |
 | T35 | File modes | after T6, T12 and T34 | `/run/wallview/log`, `/run/wallview/events`, `/run/wallview/last-boot`, `/data/wallview/log`, `/data/wallview/pstore` and their files readable by root only |
 
-Shell parts get stubbed tests in `tests/log/` like `tests/health/`: classifier fixtures for every row of the ending and reason tables (including a pattern in the middle of a line, which must not match), rotation, budgets, guards, the order S06 → `boot-record`. The agent gets Rust tests for spool parsing, merging, delivery confirmation, replay, level mapping and the redaction vectors. CI scans the whole tree and the commits of each PR for addresses other than loopback, unspecified and documentation ranges, MAC addresses that are not locally administered, and `wallview-[0-9a-f]{6}`.
+Shell parts get stubbed tests in `tests/logging/` like `tests/health/`: classifier fixtures for every row of the ending and reason tables (including a pattern in the middle of a line, which must not match), rotation, budgets, guards, the order S06 → `boot-record`. The agent gets Rust tests for spool parsing, merging, delivery confirmation, replay, level mapping and the redaction vectors. CI scans the whole tree and the commits of each PR for addresses other than loopback, unspecified and documentation ranges, MAC addresses that are not locally administered, and `wallview-[0-9a-f]{6}`.
 
 ## Pull requests
 

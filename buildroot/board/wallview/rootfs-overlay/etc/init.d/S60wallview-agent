@@ -2,9 +2,13 @@
 
 PIDFILE=/run/wallview-agent-loop.pid
 
+. /usr/lib/wallview/log-pipe
+
 agent_loop() {
+	log_pipe_start wallview-agent
 	while true; do
-		wallview-agent >> /tmp/wallview-agent.log 2>&1
+		log_pipe_check
+		wallview-agent >&3 2>&3
 		sleep 5
 	done
 }

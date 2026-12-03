@@ -1,0 +1,81 @@
+#!/bin/sh
+
+PSTORE=/sys/fs/pstore
+SAVED=/data/wallview/pstore
+MARKER=/run/wallview/pstore-saved
+KEEP=10
+CLEAN_END="reboot: (Restarting system|Power down|System halted)|kexec_core: Starting new kernel"
+THERMAL_END="HARDWARE PROTECTION|critical temperature reached"
+
+log() {
+	echo "pstore: $1" > /dev/kmsg
+}
+
+saved_dirs() {
+	for path in "$SAVED"/*; do
+		name=${path##*/}
+		case "$name" in
+		0* | *[!0-9]* | '') ;;
+		*) echo "$name" ;;
+		esac
+	done | sort -n
+}
+
+ended_uncleanly() {
+	console=$PSTORE/console-ramoops-0
+	[ -e "$console" ] || return 1
+	grep -q -E "$THERMAL_END" "$console" && return 0
+	! grep -q -E "$CLEAN_END" "$console"
+}
+
+mark_done() {
+	mkdir -p "${MARKER%/*}" && touch "$MARKER"
+}
+
+save() {
+	mkdir -p "$SAVED" || return 1
+	saved_dirs | head -n -$((KEEP - 1)) | sed "s#^#$SAVED/#" | xargs -r rm -rf
+	last=$(saved_dirs | tail -n 1)
+	dir=$SAVED/$((${last:-0} + 1))
+	tmp=$SAVED/.new
+	rm -rf "$tmp"
+	mkdir "$tmp" || return 1
+	for record in "$PSTORE"/*; do
+		gzip -c < "$record" > "$tmp/${record##*/}.gz" || return 1
+	done
+	cat /proc/sys/kernel/random/boot_id > "$tmp/saved-by-boot-id" &&
+		sync &&
+		mv "$tmp" "$dir" &&
+		sync
+}
+
+start() {
+	[ -e "$MARKER" ] && return 0
+	mountpoint -q "$PSTORE" || mount -t pstore pstore "$PSTORE" 2>/dev/null || return 0
+	set -- "$PSTORE"/dmesg-*
+	crash=no
+	[ -e "$1" ] && crash=yes
+	unclean=no
+	ended_uncleanly && unclean=yes
+	if [ "$crash" = no ] && [ "$unclean" = no ]; then
+		mark_done
+		return 0
+	fi
+	reason="dmesg records: $crash, previous boot ended uncleanly: $unclean"
+	if ! mountpoint -q /data; then
+		log "records not saved, /data is not mounted ($reason)"
+		return 0
+	fi
+	if save; then
+		[ "$crash" = yes ] && rm -f "$PSTORE"/dmesg-*
+		log "records saved to $dir ($reason)"
+	else
+		rm -rf "$SAVED/.new"
+		log "saving records to $SAVED failed ($reason)"
+	fi
+	mark_done
+}
+
+case "$1" in
+start) start ;;
+esac

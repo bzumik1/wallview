@@ -1,0 +1,957 @@
+#!/bin/sh
+
+ROOT=${WALLVIEW_LOG_ROOT:-}
+RUNLOG=$ROOT/run/wallview/log
+SOURCE=$RUNLOG/messages
+FLUSH_NOW=$RUNLOG/flush-now
+STATE=$ROOT/run/wallview/log-state
+STOPPING=$ROOT/run/wallview/stopping
+TIME_SYNCED=$ROOT/run/wallview/time-synced
+DATA=$ROOT/data
+DATALOG=$DATA/wallview/log
+TARGET=$DATALOG/messages
+LOG_OFF=$DATA/wallview/log-off
+KMSG=$ROOT/dev/kmsg
+PMSG=$ROOT/dev/pmsg0
+CONSOLE_RECORD=$ROOT/sys/fs/pstore/console-ramoops-0
+INIT=$ROOT/etc/init.d
+SYNC_CHILD=${WALLVIEW_LOG_SYNC:-no}
+REQUIRED="stat fsync timeout flock awk logger mountpoint gzip"
+
+CYCLE=2
+PERIOD=300
+HEARTBEAT=300
+SILENCE=60
+STUCK_SECONDS=30
+RESUME_SECONDS=5
+RESTART_SECONDS=60
+TOKENS_MAX=12
+TOKEN_REFILL=300
+PMSG_BYTES=4096
+ROTATE_BYTES=1048576
+ROTATED_LIMIT=5242880
+ROTATED_KEEP=9
+DAY_SECONDS=86400
+DAY_BUDGET=3145728
+KIOSK_BUDGET=1048576
+LOW_SPACE_KB=8192
+NO_SPACE_KB=2048
+MIN_YEAR=2026
+TRIES_SECTOR=2046
+TRIES_PREFIX=WALLVIEW-TRIES=
+
+STAMP='^[A-Z][a-z][a-z] [ 0-9][0-9] [0-9:][0-9:][0-9:][0-9:][0-9:][0-9:][0-9:][0-9:] [^ ]+ [a-z0-9]+[.]'
+
+STATE_KEYS="SCAN_INO SCAN_OFF DONE_INO DONE_OFF TOKENS REFILL_AT LAST_FLUSH LAST_GROWTH PROBE_AT HB_AT HB_UP HB_DEADLINE RESET_DONE WANT CHILD CHILD_AT CHILD_REQUEST STUCK_LOGGED SKIPPED SKIP_REASON LOST WINDOW TODAY KIOSK DAY BUDGET_BOOT BUDGET_UP SEQ TRIES"
+
+is_number() {
+	case $1 in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+}
+
+is_boot() {
+	case $1 in
+	'' | *[!0-9a-f]*) return 1 ;;
+	esac
+	[ ${#1} -eq 8 ]
+}
+
+is_day() {
+	case $1 in
+	- | [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) return 0 ;;
+	esac
+	return 1
+}
+
+valid_value() {
+	case $1 in
+	SCAN_INO | DONE_INO | HB_AT | CHILD | CHILD_REQUEST) [ -z "$2" ] || is_number "$2" ;;
+	SCAN_OFF | DONE_OFF | TOKENS | REFILL_AT | LAST_FLUSH | LAST_GROWTH | PROBE_AT | HB_UP | HB_DEADLINE | CHILD_AT | SKIPPED | WINDOW | TODAY | KIOSK | BUDGET_UP | SEQ) is_number "$2" ;;
+	RESET_DONE) case $2 in no | pending | yes) ;; *) return 1 ;; esac ;;
+	WANT) case $2 in '' | immediate) ;; *) return 1 ;; esac ;;
+	STUCK_LOGGED | LOST) case $2 in yes | no) ;; *) return 1 ;; esac ;;
+	SKIP_REASON) case $2 in '' | space) ;; *) return 1 ;; esac ;;
+	DAY) is_day "$2" ;;
+	BUDGET_BOOT) [ -z "$2" ] || is_boot "$2" ;;
+	TRIES) [ "$2" = - ] || is_number "$2" ;;
+	*) return 1 ;;
+	esac
+}
+
+uptime_now() {
+	local up rest
+	read -r up rest < "$ROOT/proc/uptime"
+	NOW=${up%%.*}
+}
+
+read_boot_id() {
+	local id
+	read -r id < "$ROOT/proc/sys/kernel/random/boot_id"
+	BOOT=${id%%-*}
+}
+
+clock() {
+	local year
+	year=$(date -u +%Y)
+	if [ -e "$TIME_SYNCED" ] || { is_number "$year" && [ "$year" -ge "$MIN_YEAR" ]; }; then
+		TIME=ntp
+		UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		DAY_KEY=${UTC%%T*}
+	else
+		TIME=none
+		UTC=-
+		DAY_KEY=-
+	fi
+}
+
+find_misc() {
+	local uevent line name found
+	MISC=
+	for uevent in "$ROOT"/sys/class/block/*/uevent; do
+		name=
+		found=no
+		while read -r line; do
+			case $line in
+			PARTNAME=misc) found=yes ;;
+			DEVNAME=*) name=${line#DEVNAME=} ;;
+			esac
+		done < "$uevent"
+		if [ "$found" = yes ]; then
+			MISC=$name
+			return 0
+		fi
+	done
+}
+
+read_tries() {
+	local value
+	[ -n "$MISC" ] || find_misc
+	value=
+	[ -n "$MISC" ] && value=$(timeout 5 dd if="$ROOT/dev/$MISC" bs=512 skip=$TRIES_SECTOR count=1 2>/dev/null | tr -d '\000')
+	case $value in
+	"$TRIES_PREFIX"*) value=${value#"$TRIES_PREFIX"} ;;
+	*) value= ;;
+	esac
+	is_number "$value" && echo "$value" || echo -
+}
+
+file_info() {
+	stat -c '%i %s' "$1" 2>/dev/null
+}
+
+proc_state() {
+	local line
+	PROC_NAME=
+	PROC_STATE=
+	PROC_PARENT=
+	line=
+	read -r line 2>/dev/null < "$1/$2/stat" || return 1
+	PROC_NAME=${line#* (}
+	PROC_NAME=${PROC_NAME%%) *}
+	set -- ${line##*") "}
+	PROC_STATE=$1
+	PROC_PARENT=$2
+}
+
+own_child_running() {
+	is_number "$1" || return 1
+	proc_state /proc "$1" || return 1
+	[ "$PROC_PARENT" = "$$" ] && [ "$PROC_STATE" != Z ]
+}
+
+reap() {
+	is_number "$1" && wait "$1" 2>/dev/null
+	return 0
+}
+
+log_line() {
+	timeout 2 logger -t wallview-log -p "user.$1" "$2"
+}
+
+kmsg() {
+	echo "<14>$1" >> "$KMSG" 2>/dev/null
+}
+
+read_settings() {
+	local file key value allowed
+	file=$1
+	shift
+	[ -r "$file" ] || return 1
+	while IFS='=' read -r key value; do
+		for allowed in "$@"; do
+			[ "$key" = "$allowed" ] && eval "$key=\$value"
+		done
+	done < "$file"
+	return 0
+}
+
+load_state() {
+	local key value
+	[ -r "$STATE/state" ] || return 1
+	while IFS='=' read -r key value; do
+		valid_value "$key" "$value" || return 1
+		eval "$key=\$value"
+	done < "$STATE/state"
+}
+
+state_text() {
+	local key
+	for key in $STATE_KEYS; do
+		eval "printf '%s=%s\n' $key \"\$$key\""
+	done
+}
+
+save_state() {
+	local text
+	text=$(state_text)
+	[ "$text" = "$SAVED_STATE" ] && [ "$1" != force ] && return 0
+	printf '%s\n' "$text" > "$STATE/state.tmp" && mv "$STATE/state.tmp" "$STATE/state"
+	SAVED_STATE=$text
+}
+
+header_word() {
+	local word
+	set -f
+	for word in $1; do
+		case $word in
+		"$2"=*)
+			set +f
+			echo "${word#"$2"=}"
+			return
+			;;
+		esac
+	done
+	set +f
+}
+
+last_header() {
+	local line
+	line=$(grep '^@ boot=' "$TARGET" 2>/dev/null | tail -n 1)
+	[ -z "$line" ] && [ -e "$TARGET.1.gz" ] && line=$(zcat "$TARGET.1.gz" 2>/dev/null | grep '^@ boot=' | tail -n 1)
+	printf '%s\n' "$line"
+}
+
+resume_job() {
+	local console
+	data_ready || TARGET=/nonexistent
+	console=$(grep -o 'wallview-alive: id=[0-9a-f]* seq=[0-9]*' "$CONSOLE_RECORD" 2>/dev/null | sed 's/.*seq=//' | sort -n | tail -n 1)
+	{
+		last_header
+		echo "${console:-0}"
+		read_tries
+	} > "$STATE/resume.tmp"
+	mv "$STATE/resume.tmp" "$STATE/resume"
+}
+
+wait_child() {
+	local waited
+	waited=0
+	while own_child_running "$1"; do
+		[ "$waited" -ge $(($2 * 10)) ] && return 1
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	reap "$1"
+}
+
+data_ready() {
+	[ -e "$LOG_OFF" ] && return 1
+	[ -e "$ROOT/run/wallview/storage-ready" ] || ! grep -q storage-ready "$INIT/S05wallview-data" 2>/dev/null || return 1
+	mountpoint -q "$DATA" || return 1
+	grep -qE '^[^ ]+ /data [^ ]+ rw[, ]' "$ROOT/proc/mounts"
+}
+
+initial_state() {
+	local header console boot last_seq info tries
+	header=
+	console=0
+	tries=-
+	rm -f "$STATE/resume"
+	if [ "$SYNC_CHILD" = yes ]; then
+		resume_job
+	else
+		resume_job </dev/null >/dev/null 2>&1 &
+		wait_child $! "$RESUME_SECONDS"
+	fi
+	if [ -r "$STATE/resume" ]; then
+		{
+			read -r header
+			read -r console
+			read -r tries
+		} < "$STATE/resume"
+	fi
+	data_ready || header=
+	is_number "$console" || console=0
+	is_number "$tries" || tries=-
+	TRIES=$tries
+	boot=$(header_word "$header" boot)
+	is_boot "$boot" || boot=
+	last_seq=$(header_word "$header" seq)
+	is_number "$last_seq" || last_seq=0
+	[ "$console" -gt "$last_seq" ] && last_seq=$console
+	SEQ=
+	[ -r "$STATE/seq" ] && read -r SEQ < "$STATE/seq"
+	if ! is_number "$SEQ"; then
+		SEQ=$((last_seq + 1))
+		echo "$SEQ" > "$STATE/seq"
+	fi
+	DONE_INO=
+	DONE_OFF=0
+	if [ -n "$boot" ] && [ "$boot" = "$BOOT" ]; then
+		DONE_INO=$(header_word "$header" ino)
+		DONE_OFF=$(header_word "$header" to)
+		is_number "$DONE_INO" || DONE_INO=
+		is_number "$DONE_OFF" || DONE_OFF=0
+	fi
+	if [ -z "$DONE_INO" ]; then
+		DONE_OFF=0
+		info=$(file_info "$SOURCE.0")
+		[ -n "$info" ] || info=$(file_info "$SOURCE")
+		[ -n "$info" ] && DONE_INO=${info%% *}
+	fi
+	SCAN_INO=$DONE_INO
+	SCAN_OFF=$DONE_OFF
+	WINDOW=$(header_word "$header" window)
+	TODAY=$(header_word "$header" today)
+	KIOSK=$(header_word "$header" kiosk)
+	DAY=$(header_word "$header" day)
+	BUDGET_UP=$(header_word "$header" up)
+	is_number "$WINDOW" || WINDOW=0
+	is_number "$TODAY" || TODAY=0
+	is_number "$KIOSK" || KIOSK=0
+	is_number "$BUDGET_UP" || BUDGET_UP=0
+	is_day "$DAY" || DAY=-
+	BUDGET_BOOT=$boot
+	TOKENS=$TOKENS_MAX
+	REFILL_AT=$NOW
+	LAST_FLUSH=$NOW
+	LAST_GROWTH=$NOW
+	PROBE_AT=0
+	HB_AT=
+	HB_UP=0
+	HB_DEADLINE=0
+	RESET_DONE=no
+	WANT=
+	CHILD=
+	CHILD_AT=0
+	CHILD_REQUEST=
+	STUCK_LOGGED=no
+	SKIPPED=0
+	SKIP_REASON=
+	LOST=no
+}
+
+scan_bytes() {
+	local file from size result consumed pmsg
+	file=$1
+	from=$2
+	size=$3
+	[ "$size" -gt "$from" ] || return 0
+	pmsg=
+	[ -w "$PMSG" ] && pmsg=$PMSG
+	result=$(tail -c +$((from + 1)) "$file" 2>/dev/null | head -c $((size - from)) | LC_ALL=C awk \
+		-v available=$((size - from)) -v stamp="$STAMP" -v pmsg="$pmsg" -v pmsg_limit=$PMSG_BYTES \
+		-v beat_tail="wallview-alive: id=$BOOT seq=$SEQ tries=[^ ]* up=$HB_UP " '
+	function handle(line) {
+		consumed += length(line) + 1
+		if (line ~ warn_re) {
+			warn = 1
+			if (pmsg != "" && written < pmsg_limit) {
+				print line >> pmsg
+				written += length(line) + 1
+			}
+		}
+		if (line ~ reset_re)
+			reset = 1
+		if (line ~ probe_re)
+			probe = 1
+		if (line ~ beat_re)
+			beat = 1
+	}
+	BEGIN {
+		warn_re = stamp "(emerg|alert|crit|err|warn) "
+		reset_re = stamp "[a-z]+ kernel: [[] *[0-9.]+[]] wallview-tries: reset"
+		probe_re = stamp "[a-z]+ wallview-log: probe$"
+		beat_re = stamp "[a-z]+ kernel: [[] *[0-9.]+[]] " beat_tail
+	}
+	{
+		if (NR > 1)
+			handle(previous)
+		previous = $0
+		total += length($0) + 1
+	}
+	END {
+		if (NR > 0 && total <= available)
+			handle(previous)
+		if (pmsg != "")
+			close(pmsg)
+		printf "%d %d %d %d %d\n", consumed, warn, reset, probe, beat
+	}')
+	set -- $result
+	consumed=${1:-0}
+	[ "$consumed" -gt 0 ] || return 0
+	[ "$2" = 1 ] && WANT=immediate
+	if [ "$3" = 1 ]; then
+		TRIES=0
+		[ "$RESET_DONE" = no ] && RESET_DONE=pending
+	fi
+	[ "$4" = 1 ] && PROBE_AT=0
+	[ "$5" = 1 ] && HB_DEADLINE=0
+	LAST_GROWTH=$NOW
+	SCAN_OFF=$((from + consumed))
+}
+
+scan_source() {
+	local info ino size old
+	info=$(file_info "$SOURCE")
+	[ -n "$info" ] || return 0
+	ino=${info%% *}
+	size=${info##* }
+	if [ "$SCAN_INO" = "$ino" ] && [ "$size" -lt "$SCAN_OFF" ]; then
+		LOST=yes
+		SCAN_OFF=0
+		[ "$DONE_INO" = "$ino" ] && DONE_OFF=0
+	fi
+	if [ "$SCAN_INO" != "$ino" ]; then
+		old=$(file_info "$SOURCE.0")
+		if [ -n "$SCAN_INO" ] && [ "${old%% *}" = "$SCAN_INO" ]; then
+			scan_bytes "$SOURCE.0" "$SCAN_OFF" "${old##* }"
+		elif [ -n "$SCAN_INO" ]; then
+			LOST=yes
+		fi
+		SCAN_INO=$ino
+		SCAN_OFF=0
+	fi
+	scan_bytes "$SOURCE" "$SCAN_OFF" "$size"
+}
+
+daemon_state() {
+	local pid
+	pid=
+	[ -r "$ROOT/run/$1.pid" ] && read -r pid < "$ROOT/run/$1.pid"
+	DAEMON_PID=$pid
+	DAEMON_STATE=gone
+	is_number "$pid" && proc_state "$ROOT/proc" "$pid" && [ "$PROC_NAME" = "$1" ] && DAEMON_STATE=$PROC_STATE
+}
+
+restart_daemon() {
+	local last
+	[ -e "$STOPPING" ] && return 0
+	last=
+	[ -r "$STATE/restarted-$1" ] && read -r last < "$STATE/restarted-$1"
+	is_number "$last" && [ $((NOW - last)) -lt "$RESTART_SECONDS" ] && return 0
+	echo "$NOW" > "$STATE/restarted-$1"
+	daemon_state "$1"
+	[ "$DAEMON_STATE" != gone ] && kill -9 "$DAEMON_PID" 2>/dev/null
+	rm -f "$ROOT/run/$1.pid"
+	timeout 10 "$INIT/$2" start >/dev/null 2>&1
+	log_line warning "$1 restarted ($3)"
+}
+
+check_liveness() {
+	daemon_state syslogd
+	case $DAEMON_STATE in
+	gone | Z | X | T)
+		restart_daemon syslogd S01syslogd "state $DAEMON_STATE"
+		PROBE_AT=0
+		LAST_GROWTH=$NOW
+		return
+		;;
+	esac
+	if [ "$PROBE_AT" -gt 0 ]; then
+		if [ $((NOW - PROBE_AT)) -gt $((2 * CYCLE)) ]; then
+			restart_daemon syslogd S01syslogd "probe not logged"
+			PROBE_AT=0
+			LAST_GROWTH=$NOW
+		fi
+	elif [ $((NOW - LAST_GROWTH)) -ge "$SILENCE" ]; then
+		log_line info probe
+		PROBE_AT=$NOW
+	fi
+	daemon_state klogd
+	case $DAEMON_STATE in
+	gone | Z | X | T)
+		restart_daemon klogd S02klogd "state $DAEMON_STATE"
+		HB_DEADLINE=0
+		;;
+	*)
+		if [ "$HB_DEADLINE" -gt 0 ] && [ "$NOW" -gt "$HB_DEADLINE" ] && [ "$PROBE_AT" -eq 0 ]; then
+			restart_daemon klogd S02klogd "heartbeat not logged"
+			HB_DEADLINE=0
+		fi
+		;;
+	esac
+}
+
+temperature() {
+	local value
+	value=
+	read -r value 2>/dev/null < "$ROOT/sys/class/thermal/thermal_zone0/temp"
+	is_number "$value" && echo $((value / 1000)) || echo -
+}
+
+available_memory() {
+	local key value unit
+	while read -r key value unit; do
+		if [ "$key" = MemAvailable: ] && is_number "$value"; then
+			echo $((value / 1024))
+			return
+		fi
+	done < "$ROOT/proc/meminfo"
+	echo -
+}
+
+heartbeat() {
+	local line
+	[ -n "$HB_AT" ] && [ $((NOW - HB_AT)) -lt "$HEARTBEAT" ] && return 0
+	clock
+	line="wallview-alive: id=$BOOT seq=$SEQ tries=$TRIES up=$NOW utc=$UTC temp=$(temperature) mem=$(available_memory)"
+	kmsg "$line"
+	[ -w "$PMSG" ] && echo "$line" >> "$PMSG" 2>/dev/null
+	HB_AT=$NOW
+	HB_UP=$NOW
+	HB_DEADLINE=$((NOW + 2 * CYCLE))
+}
+
+refill_tokens() {
+	while [ $((NOW - REFILL_AT)) -ge "$TOKEN_REFILL" ]; do
+		REFILL_AT=$((REFILL_AT + TOKEN_REFILL))
+		[ "$TOKENS" -lt "$TOKENS_MAX" ] && TOKENS=$((TOKENS + 1))
+	done
+}
+
+collect_result() {
+	local RESULT RESULT_INO RESULT_OFF RESULT_WINDOW RESULT_TODAY RESULT_KIOSK RESULT_DAY RESULT_UP RESULT_TRIES
+	[ -n "$CHILD" ] || return 0
+	if [ "$CHILD" != 0 ]; then
+		own_child_running "$CHILD" && return 0
+		reap "$CHILD"
+	fi
+	RESULT=
+	read_settings "$STATE/result" RESULT RESULT_INO RESULT_OFF RESULT_WINDOW RESULT_TODAY RESULT_KIOSK RESULT_DAY RESULT_UP RESULT_TRIES
+	rm -f "$STATE/result"
+	if [ "$RESULT" = ok ] && is_number "$RESULT_INO" && is_number "$RESULT_OFF" && is_number "$RESULT_WINDOW" \
+		&& is_number "$RESULT_TODAY" && is_number "$RESULT_KIOSK" && is_day "$RESULT_DAY" && is_number "$RESULT_UP"; then
+		DONE_INO=$RESULT_INO
+		DONE_OFF=$RESULT_OFF
+		WINDOW=$RESULT_WINDOW
+		TODAY=$RESULT_TODAY
+		KIOSK=$RESULT_KIOSK
+		DAY=$RESULT_DAY
+		BUDGET_BOOT=$BOOT
+		BUDGET_UP=$RESULT_UP
+		SKIPPED=0
+		SKIP_REASON=
+		LOST=no
+		{ [ "$RESULT_TRIES" = - ] || is_number "$RESULT_TRIES"; } && TRIES=$RESULT_TRIES
+	fi
+	acknowledge "$CHILD_REQUEST"
+	CHILD=
+	CHILD_REQUEST=
+	STUCK_LOGGED=no
+}
+
+check_child() {
+	[ -n "$CHILD" ] || return 0
+	if [ $((NOW - CHILD_AT)) -ge "$STUCK_SECONDS" ] && [ "$STUCK_LOGGED" = no ]; then
+		log_line warning "writing to /data is stuck"
+		STUCK_LOGGED=yes
+	fi
+}
+
+budget_window() {
+	local elapsed
+	if [ -n "$BUDGET_BOOT" ] && [ "$BUDGET_BOOT" = "$BOOT" ]; then
+		elapsed=$((NOW - BUDGET_UP))
+	else
+		elapsed=$NOW
+	fi
+	[ "$elapsed" -ge 0 ] || elapsed=0
+	JOB_WINDOW=$((WINDOW + elapsed))
+	JOB_TODAY=$TODAY
+	JOB_KIOSK=$KIOSK
+	JOB_DAY=$DAY
+	if [ "$JOB_WINDOW" -ge "$DAY_SECONDS" ] || { [ "$DAY_KEY" != - ] && [ "$DAY" != - ] && [ "$DAY_KEY" != "$DAY" ]; }; then
+		JOB_WINDOW=0
+		JOB_TODAY=0
+		JOB_KIOSK=0
+	fi
+	[ "$DAY_KEY" != - ] && JOB_DAY=$DAY_KEY
+}
+
+free_kb() {
+	df -k "$DATA" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+pending() {
+	[ "$DONE_INO" != "$SCAN_INO" ] || [ "$DONE_OFF" != "$SCAN_OFF" ]
+}
+
+acknowledge() {
+	[ -n "$1" ] && ACK=$1
+	return 0
+}
+
+send_acknowledgement() {
+	[ -n "$ACK" ] && echo "$ACK" > "$STATE/flushed"
+	ACK=
+	return 0
+}
+
+start_flush() {
+	local request space mode
+	request=$1
+	LAST_FLUSH=$NOW
+	if ! data_ready; then
+		acknowledge "$request"
+		return 1
+	fi
+	space=$(free_kb)
+	is_number "$space" || space=0
+	if [ "$space" -lt "$NO_SPACE_KB" ]; then
+		if pending; then
+			SKIPPED=$((SKIPPED + 1))
+			SKIP_REASON=space
+			DONE_INO=$SCAN_INO
+			DONE_OFF=$SCAN_OFF
+		fi
+		acknowledge "$request"
+		return 1
+	fi
+	if ! flock -n "$STATE/flush.lock" true 2>/dev/null; then
+		if [ "$STUCK_LOGGED" = no ]; then
+			log_line warning "writing to /data is stuck"
+			STUCK_LOGGED=yes
+		fi
+		acknowledge "$request"
+		return 1
+	fi
+	STUCK_LOGGED=no
+	mode=all
+	[ "$space" -lt "$LOW_SPACE_KB" ] && mode=important
+	clock
+	budget_window
+	cat > "$STATE/job" <<EOF
+JOB_BOOT=$BOOT
+JOB_SEQ=$SEQ
+JOB_UP=$NOW
+JOB_UTC=$UTC
+JOB_TIME=$TIME
+JOB_DONE_INO=$DONE_INO
+JOB_DONE_OFF=$DONE_OFF
+JOB_SCAN_INO=$SCAN_INO
+JOB_SCAN_OFF=$SCAN_OFF
+JOB_MODE=$mode
+JOB_SKIPPED=$SKIPPED
+JOB_SKIP_REASON=$SKIP_REASON
+JOB_LOST=$LOST
+JOB_WINDOW=$JOB_WINDOW
+JOB_TODAY=$JOB_TODAY
+JOB_KIOSK=$JOB_KIOSK
+JOB_DAY=$JOB_DAY
+EOF
+	rm -f "$STATE/result"
+	CHILD_AT=$NOW
+	CHILD_REQUEST=$request
+	[ "$RESET_DONE" = pending ] && RESET_DONE=yes
+	if [ "$SYNC_CHILD" = yes ]; then
+		"$0" flush-job </dev/null >/dev/null 2>&1
+		CHILD=0
+		collect_result
+		return 0
+	fi
+	"$0" flush-job </dev/null >/dev/null 2>&1 &
+	CHILD=$!
+	return 0
+}
+
+decide_flush() {
+	local request
+	request=
+	if [ -e "$FLUSH_NOW" ]; then
+		read -r request < "$FLUSH_NOW"
+		is_number "$request" || request=$NOW
+	fi
+	[ -n "$CHILD" ] && return 0
+	if [ -n "$request" ]; then
+		rm -f "$FLUSH_NOW"
+		WANT=
+		start_flush "$request"
+		return 0
+	fi
+	[ -e "$STOPPING" ] && return 0
+	if [ "$RESET_DONE" = pending ]; then
+		WANT=
+		RESET_DONE=yes
+		pending && start_flush ""
+		return 0
+	fi
+	if [ "$WANT" = immediate ]; then
+		WANT=
+		if [ "$TOKENS" -gt 0 ] && pending; then
+			start_flush "" && TOKENS=$((TOKENS - 1))
+			return 0
+		fi
+	fi
+	[ $((NOW - LAST_FLUSH)) -ge "$PERIOD" ] && pending && start_flush ""
+	return 0
+}
+
+cycle() {
+	uptime_now
+	collect_result
+	check_child
+	scan_source
+	if [ ! -e "$STOPPING" ]; then
+		check_liveness
+		heartbeat
+	fi
+	refill_tokens
+	decide_flush
+}
+
+prepare() {
+	mkdir -p "$STATE"
+	read_boot_id
+	uptime_now
+	ACK=
+	SAVED_STATE=
+	load_state || initial_state
+}
+
+tick() {
+	prepare
+	cycle
+	save_state force
+	send_acknowledgement
+}
+
+missing_commands() {
+	local cmd missing
+	missing=
+	for cmd in $REQUIRED; do
+		command -v "$cmd" >/dev/null 2>&1 || missing="$missing $cmd"
+	done
+	echo "${missing# }"
+}
+
+daemon() {
+	local missing
+	missing=$(missing_commands)
+	if [ -n "$missing" ]; then
+		echo "<12>wallview-log: not running, missing: $missing" >> "$KMSG" 2>/dev/null
+		while true; do
+			sleep 3600
+		done
+	fi
+	prepare
+	echo $$ > "$STATE/daemon.pid"
+	while true; do
+		cycle
+		save_state
+		send_acknowledgement
+		sleep "$CYCLE"
+	done
+}
+
+open_source() {
+	exec 3<&-
+	[ -r "$1" ] || return 1
+	command exec 3< "$1" 2>/dev/null || return 1
+	OPEN_INFO=$(stat -L -c '%i %s' /proc/self/fd/3 2>/dev/null)
+	[ -n "$OPEN_INFO" ]
+}
+
+portion() {
+	local ino size from to
+	open_source "$1" || return 0
+	ino=${OPEN_INFO%% *}
+	size=${OPEN_INFO##* }
+	from=
+	to=
+	if [ "$ino" = "$JOB_DONE_INO" ] && [ "$ino" = "$JOB_SCAN_INO" ]; then
+		from=$JOB_DONE_OFF
+		to=$JOB_SCAN_OFF
+	elif [ "$ino" = "$JOB_DONE_INO" ]; then
+		from=$JOB_DONE_OFF
+		to=$size
+	elif [ "$ino" = "$JOB_SCAN_INO" ]; then
+		from=0
+		to=$JOB_SCAN_OFF
+		[ "$DONE_PRESENT" = no ] && [ -n "$JOB_DONE_INO" ] && JOB_LOST=yes
+	elif [ "$2" = between ] && [ "$DONE_PRESENT" = no ] && [ -n "$JOB_DONE_INO" ]; then
+		from=0
+		to=$size
+		JOB_LOST=yes
+	fi
+	if [ -n "$from" ]; then
+		[ "$to" -le "$size" ] || to=$size
+		[ "$to" -gt "$from" ] && tail -c +$((from + 1)) <&3 | head -c $((to - from))
+		[ "$ino" = "$JOB_SCAN_INO" ] && FOUND_SCAN=yes
+	fi
+	exec 3<&-
+}
+
+filter_chunk() {
+	LC_ALL=C awk -v mode="$JOB_MODE" -v today="$JOB_TODAY" -v kiosk="$JOB_KIOSK" -v stamp="$STAMP" \
+		-v budget="$DAY_BUDGET" -v kiosk_budget="$KIOSK_BUDGET" -v meta="$STATE/chunk.meta" '
+	BEGIN {
+		important_re = stamp "(emerg|alert|crit|err|warn) "
+		probe_re = stamp "[a-z]+ wallview-log: probe$"
+	}
+	{
+		if ($0 ~ probe_re)
+			next
+		size = length($0) + 1
+		from_kiosk = ($6 ~ /^wallview-kiosk(\[[0-9]+\])?:$/)
+		keep = ($0 ~ important_re)
+		if (!keep && mode == "all") {
+			if (today + size <= budget && (!from_kiosk || kiosk + size <= kiosk_budget))
+				keep = 1
+		}
+		if (!keep) {
+			dropped++
+			next
+		}
+		today += size
+		if (from_kiosk)
+			kiosk += size
+		print
+	}
+	END {
+		reason = (mode == "all") ? "budget" : "space"
+		printf "FILTER_TODAY=%d\nFILTER_KIOSK=%d\nFILTER_DROPPED=%d\nFILTER_REASON=%s\n", today, kiosk, dropped, reason > meta
+	}'
+}
+
+rotate() {
+	local size index total file limit_reached
+	size=$(file_info "$TARGET")
+	size=${size##* }
+	is_number "$size" && [ "$size" -gt "$ROTATE_BYTES" ] || return 0
+	gzip -c "$TARGET" > "$TARGET.1.gz.tmp" || return 1
+	fsync "$TARGET.1.gz.tmp" || return 1
+	index=$ROTATED_KEEP
+	while [ "$index" -gt 1 ]; do
+		[ -e "$TARGET.$((index - 1)).gz" ] && mv "$TARGET.$((index - 1)).gz" "$TARGET.$index.gz"
+		index=$((index - 1))
+	done
+	mv "$TARGET.1.gz.tmp" "$TARGET.1.gz" || return 1
+	total=0
+	limit_reached=no
+	for index in $(seq 1 "$ROTATED_KEEP"); do
+		file=$TARGET.$index.gz
+		[ -e "$file" ] || continue
+		if [ "$limit_reached" = yes ]; then
+			rm -f "$file"
+			continue
+		fi
+		size=$(file_info "$file")
+		total=$((total + ${size##* }))
+		if [ "$total" -gt "$ROTATED_LIMIT" ] && [ "$index" -gt 1 ]; then
+			rm -f "$file"
+			limit_reached=yes
+		fi
+	done
+	fsync "$DATALOG"
+	echo "$HEADER_LINE" > "$TARGET"
+	fsync "$TARGET"
+}
+
+write_result() {
+	cat > "$STATE/result.tmp" <<EOF
+RESULT=ok
+RESULT_INO=$JOB_SCAN_INO
+RESULT_OFF=$JOB_SCAN_OFF
+RESULT_WINDOW=$JOB_WINDOW
+RESULT_TODAY=$FILTER_TODAY
+RESULT_KIOSK=$FILTER_KIOSK
+RESULT_DAY=$JOB_DAY
+RESULT_UP=$JOB_UP
+RESULT_TRIES=$JOB_TRIES
+EOF
+	mv "$STATE/result.tmp" "$STATE/result"
+}
+
+flush_job() {
+	local stage chunk file info value FILTER_TODAY FILTER_KIOSK FILTER_DROPPED FILTER_REASON
+	read_settings "$STATE/job" JOB_BOOT JOB_SEQ JOB_UP JOB_UTC JOB_TIME JOB_DONE_INO JOB_DONE_OFF JOB_SCAN_INO \
+		JOB_SCAN_OFF JOB_MODE JOB_SKIPPED JOB_SKIP_REASON JOB_LOST JOB_WINDOW JOB_TODAY JOB_KIOSK JOB_DAY || exit 1
+	for value in "$JOB_SEQ" "$JOB_UP" "$JOB_DONE_OFF" "$JOB_SCAN_OFF" "$JOB_SKIPPED" "$JOB_WINDOW" "$JOB_TODAY" "$JOB_KIOSK"; do
+		is_number "$value" || exit 1
+	done
+	exec 9> "$STATE/flush.lock"
+	flock -n 9 || exit 1
+	stage=$STATE/stage
+	chunk=$STATE/chunk
+	DONE_PRESENT=no
+	for file in "$SOURCE.0" "$SOURCE"; do
+		info=$(file_info "$file")
+		[ -n "$info" ] && [ "${info%% *}" = "$JOB_DONE_INO" ] && DONE_PRESENT=yes
+	done
+	FOUND_SCAN=no
+	{
+		portion "$SOURCE.0" between
+		portion "$SOURCE" last
+	} > "$stage"
+	[ "$FOUND_SCAN" = yes ] || [ -z "$JOB_SCAN_INO" ] || JOB_LOST=yes
+	filter_chunk < "$stage" > "$chunk"
+	read_settings "$STATE/chunk.meta" FILTER_TODAY FILTER_KIOSK FILTER_DROPPED FILTER_REASON
+	is_number "$FILTER_TODAY" || FILTER_TODAY=$JOB_TODAY
+	is_number "$FILTER_KIOSK" || FILTER_KIOSK=$JOB_KIOSK
+	is_number "$FILTER_DROPPED" || FILTER_DROPPED=0
+	JOB_TRIES=$(read_tries)
+	HEADER_LINE="@ boot=$JOB_BOOT seq=$JOB_SEQ tries=$JOB_TRIES up=$JOB_UP utc=$JOB_UTC time=$JOB_TIME ino=$JOB_SCAN_INO to=$JOB_SCAN_OFF window=$JOB_WINDOW today=$FILTER_TODAY kiosk=$FILTER_KIOSK day=$JOB_DAY"
+	mkdir -p "$DATALOG" || exit 1
+	chmod 0700 "$DATALOG"
+	{
+		echo "$HEADER_LINE"
+		[ "$JOB_LOST" = yes ] && echo "@ lost reason=rotated"
+		[ "$JOB_SKIPPED" -gt 0 ] && echo "@ skipped=$JOB_SKIPPED reason=$JOB_SKIP_REASON"
+		[ "$FILTER_DROPPED" -gt 0 ] && echo "@ dropped=$FILTER_DROPPED reason=$FILTER_REASON"
+		cat "$chunk"
+	} >> "$TARGET" || exit 1
+	write_result
+	fsync "$TARGET" || exit 1
+	rotate
+}
+
+request_flush() {
+	local stamp waited flushed
+	uptime_now
+	mkdir -p "$STATE" "$RUNLOG" 2>/dev/null
+	stamp=$NOW
+	echo "$stamp" > "$FLUSH_NOW"
+	waited=0
+	while [ "$waited" -lt 60 ]; do
+		flushed=
+		[ -r "$STATE/flushed" ] && read -r flushed < "$STATE/flushed"
+		[ ! -e "$FLUSH_NOW" ] && is_number "$flushed" && [ "$flushed" -ge "$stamp" ] && return 0
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	return 0
+}
+
+announce_boot() {
+	local slot version
+	read_boot_id
+	slot=$(sed -n 's/.*wallview\.slot=\([a-z]*\).*/\1/p' "$ROOT/proc/cmdline")
+	version=$(sed -n 's/^VERSION_ID=//p' "$ROOT/etc/os-release" 2>/dev/null | tr -cd 'A-Za-z0-9._-')
+	kmsg "wallview-boot: id=$BOOT slot=${slot:--} version=${version:--}"
+}
+
+umask 077
+case "$1" in
+boot-id) announce_boot ;;
+daemon) daemon ;;
+tick) tick ;;
+flush) request_flush ;;
+flush-job) flush_job ;;
+*)
+	echo "usage: wallview-log boot-id|daemon|flush" >&2
+	exit 2
+	;;
+esac
+exit 0

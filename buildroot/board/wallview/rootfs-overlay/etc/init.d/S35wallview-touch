@@ -1,14 +1,14 @@
 #!/bin/sh
 
 PIDFILE=/run/wallview-touch-loop.pid
-LOG=/tmp/wallview-touch.log
+
+. /usr/lib/wallview/log-pipe
 
 touch_loop() {
+	log_pipe_start wallview-touch
 	while [ "$(cat /data/wallview/touch-resampling 2>/dev/null)" != off ]; do
-		if [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 65536 ]; then
-			tail -c 16384 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
-		fi
-		wallview-touch >> "$LOG" 2>&1
+		log_pipe_check
+		wallview-touch >&3 2>&3
 		sleep 2
 	done
 }

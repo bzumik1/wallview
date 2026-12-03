@@ -195,6 +195,21 @@ svg.i.s30 { width: 30px; height: 30px; }
 .presets div { border-radius: 22px; background: var(--card); border: 1px solid var(--card-line); display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 500; white-space: nowrap; }
 .presets div.on { border: 1.5px solid var(--primary); background: rgba(10, 132, 255, 0.16); }
 .presets i { width: 12px; height: 12px; border-radius: 6px; flex: none; }
+.ib.colour { margin-right: 8px; background: rgba(148, 163, 184, 0.12); border: 1px solid var(--card-line); }
+.ib.colour span { width: 28px; height: 28px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.25); }
+.ib.colour.on { border: 1.5px solid var(--primary); background: rgba(10, 132, 255, 0.16); }
+.ib.colour span.rb { background: conic-gradient(hsl(0 90% 58%), hsl(60 90% 55%), hsl(120 90% 50%), hsl(180 90% 50%), hsl(240 90% 62%), hsl(300 90% 60%), hsl(360 90% 58%)); }
+.presets.one { grid-template-columns: 144px; justify-content: center; }
+.swatches { left: 12px; right: 12px; top: 60px; display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 56px; gap: 8px; }
+.swatches div { border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.10); display: grid; place-items: center; background: hsl(var(--h) 90% var(--l)); }
+.swatches.pastel div { background: hsl(var(--h) 70% 80%); }
+.swatches div.on { outline: 2px solid var(--text); outline-offset: 2px; }
+.swatches b { width: 24px; height: 24px; border-radius: 12px; background: rgba(15, 23, 42, 0.55); color: #fff; display: grid; place-items: center; visibility: hidden; }
+.swatches div.on b { visibility: visible; }
+.sat { left: 12px; right: 12px; top: 256px; height: 44px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sat div { border-radius: 22px; background: var(--card); border: 1px solid var(--card-line); display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; font-weight: 500; }
+.sat div.on { border: 1.5px solid var(--primary); background: rgba(10, 132, 255, 0.16); }
+.sat i { width: 12px; height: 12px; border-radius: 6px; flex: none; }
 
 .win { left: 16px; top: 60px; width: 128px; height: 240px; border-radius: 16px; border: 1px solid var(--card-line); background: linear-gradient(180deg, #1E3A5F, #2563EB 140%); overflow: hidden; }
 .win .slats { position: absolute; left: 0; right: 0; top: 0; height: 25%; background: repeating-linear-gradient(180deg, #CBD5E1 0 7px, #94A3B8 7px 9px); }
@@ -345,6 +360,84 @@ svg.i.s30 { width: 30px; height: 30px; }
 	<div class="presets"><div><i style="background: #FDBA74"></i><span data-cs="Teplá">Warm</span></div><div class="on"><i style="background: #FEF3C7"></i><span data-cs="Neutrální">Neutral</span></div><div><i style="background: #DBEAFE"></i><span data-cs="Studená">Cool</span></div></div>
 </div>
 <figcaption><b data-cs="Kruhový stmívač">Circular dimmer</b><span data-cs="Oblouk 270° v pásu 44 dp; táhne se za knoflík nebo kdekoli v pásu relativně od místa dotyku, klepnutí posune jen o krok, takže nechtěný dotyk v noci nerozsvítí naplno. Rozsah 1–100 %, vypnutí jen vypínačem vpravo nahoře. Během tahu nejvýš 4 příkazy za sekundu, po puštění přesně. Dole teplota barvy, jen když ji světlo umí.">A 270° arc in a 44 dp band; drag the knob or anywhere in the band relative to where the finger landed, a tap moves only one step, so a stray touch at night never turns it to full. Range 1–100 %, off only with the power button at the top right. At most 4 commands a second while dragging, the exact value on release. Colour temperature below, only when the light has it.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Pásek">Strip</span><div class="st" data-cs="Obývací pokoj">Living room</div></div><div class="ib colour on"><span style="background: hsl(280 90% 60%)"></span></div><div class="ib ring warm"><svg class="i" data-i="power"></svg></div></div>
+	<svg class="dial" viewBox="0 0 220 200">
+		<defs><linearGradient id="arc2" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#003DFF"/><stop offset="0.5" stop-color="#0A84FF"/><stop offset="1" stop-color="#5AC8FF"/></linearGradient>
+		<radialGradient id="halo2"><stop offset="0" stop-color="hsla(280, 90%, 60%, 0.22)"/><stop offset="1" stop-color="rgba(0,0,0,0)"/></radialGradient></defs>
+		<circle cx="110" cy="104" r="70" fill="url(#halo2)"/>
+		<path d="M 44.9 169.1 A 92 92 0 1 1 175.1 169.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/>
+		<path d="M 44.9 169.1 A 92 92 0 0 1 110 12" fill="none" stroke="url(#arc2)" stroke-width="20" stroke-linecap="round"/>
+		<circle cx="110" cy="12" r="16" fill="#fff" stroke="rgba(10,132,255,0.5)" stroke-width="4"/>
+	</svg>
+	<div class="dial-c"><svg class="i s26" data-i="bulb" style="color: hsl(280 90% 66%)"></svg><div class="v2">50 %</div><div class="l" data-cs="Jas">Brightness</div></div>
+	<div class="presets"><div><i style="background: #FDBA74"></i><span data-cs="Teplá">Warm</span></div><div><i style="background: #FEF3C7"></i><span data-cs="Neutrální">Neutral</span></div><div><i style="background: #DBEAFE"></i><span data-cs="Studená">Cool</span></div></div>
+</div>
+<figcaption><b data-cs="Stmívač barevného světla">Dimmer of a colour light</b><span data-cs="Stejný oblouk jasu a stejné tři teploty dole jako u každého stmívače. V liště přibude kulaté tlačítko Barva 44 dp vlevo od vypínače: vyplněné aktuální barvou a orámované, když světlo svítí barvou, jinak duha. Otevře výběr barvy ve stejném překryvu. Teploty jsou zvýrazněné jen v režimu teploty barvy.">The same brightness arc and the same three temperatures below as on any dimmer. The bar gains a round 44 dp Colour button left of the power button: filled with the current colour and ringed while the light shows a colour, a rainbow otherwise. It opens the colour choice in the same overlay. The temperatures are highlighted only in colour temperature mode.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Barva">Colour</span><div class="st" data-cs="Pásek · Obývací pokoj">Strip · Living room</div></div><div class="ib ring warm"><svg class="i" data-i="power"></svg></div></div>
+	<div class="swatches">
+		<div style="--h:0;--l:58%" aria-label="Red" data-cs-label="Červená"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:25;--l:58%" aria-label="Orange" data-cs-label="Oranžová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:42;--l:58%" aria-label="Amber" data-cs-label="Jantarová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:55;--l:58%" aria-label="Yellow" data-cs-label="Žlutá"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:90;--l:50%" aria-label="Lime" data-cs-label="Limetková"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:125;--l:50%" aria-label="Green" data-cs-label="Zelená"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:165;--l:50%" aria-label="Teal" data-cs-label="Tyrkysová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:190;--l:50%" aria-label="Cyan" data-cs-label="Azurová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:225;--l:58%" aria-label="Blue" data-cs-label="Modrá"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:255;--l:58%" aria-label="Indigo" data-cs-label="Indigová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div class="on" style="--h:280;--l:58%" aria-label="Purple" data-cs-label="Fialová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:320;--l:58%" aria-label="Pink" data-cs-label="Růžová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+	</div>
+	<div class="sat"><div><i style="background: hsl(280 70% 80%)"></i><span data-cs="Pastelová">Pastel</span></div><div class="on"><i style="background: hsl(280 90% 60%)"></i><span data-cs="Sytá">Vivid</span></div></div>
+</div>
+<figcaption><b data-cs="Výběr barvy">Colour choice</b><span data-cs="Dvanáct barev jako pole 68×56 dp ve čtyřech sloupcích, žádné kolo ani tažení: jedno klepnutí pošle odstín. Klepnuté pole má bílý rámeček a fajfku v tmavém kroužku, během čekání s 60% krytím; barva pole se nemění. Dole volba Pastelová (50 %) nebo Sytá (100 %), která zůstává: platí pro každé klepnutí a pole se podle ní kreslí. Vypínač zůstává v liště, šipka zpět vrací na stmívač. Je-li světlo vypnuté, klepnutí na barvu ho rozsvítí v této barvě.">Twelve colours as 68×56 dp fields in four columns, no wheel and no dragging: one tap sends the hue. The tapped field has a white ring and a check in a dark circle, at 60 % alpha while pending; the field's colour never changes. Below, a choice of Pastel (50 %) or Vivid (100 %) that stays: every tap uses it and the fields are drawn by it. The power button stays in the bar, and back returns to the dimmer. If the light is off, a tap on a colour turns it on in that colour.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Barva">Colour</span><div class="st" data-cs="Pásek · Obývací pokoj">Strip · Living room</div></div><div class="ib ring warm"><svg class="i" data-i="power"></svg></div></div>
+	<div class="swatches pastel">
+		<div style="--h:0;--l:58%" aria-label="Red" data-cs-label="Červená"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:25;--l:58%" aria-label="Orange" data-cs-label="Oranžová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:42;--l:58%" aria-label="Amber" data-cs-label="Jantarová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:55;--l:58%" aria-label="Yellow" data-cs-label="Žlutá"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:90;--l:50%" aria-label="Lime" data-cs-label="Limetková"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:125;--l:50%" aria-label="Green" data-cs-label="Zelená"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:165;--l:50%" aria-label="Teal" data-cs-label="Tyrkysová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div class="on" style="--h:190;--l:50%" aria-label="Cyan" data-cs-label="Azurová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:225;--l:58%" aria-label="Blue" data-cs-label="Modrá"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:255;--l:58%" aria-label="Indigo" data-cs-label="Indigová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:280;--l:58%" aria-label="Purple" data-cs-label="Fialová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+		<div style="--h:320;--l:58%" aria-label="Pink" data-cs-label="Růžová"><b><svg class="i s16" data-i="check" style="stroke-width: 3"></svg></b></div>
+	</div>
+	<div class="sat"><div class="on"><i style="background: hsl(190 70% 80%)"></i><span data-cs="Pastelová">Pastel</span></div><div><i style="background: hsl(190 90% 50%)"></i><span data-cs="Sytá">Vivid</span></div></div>
+</div>
+<figcaption><b data-cs="Výběr barvy, pastelové">Colour choice, pastel</b><span data-cs="Je-li zvolená Pastelová, všech dvanáct polí se kreslí v pastelových tónech, tak jak je klepnutí pošle (sytost 50 %). Tečky voleb mají odstín označeného pole.">With Pastel chosen, all twelve fields are drawn in pastel tones, as a tap will send them (saturation 50 %). The chips' dots take the hue of the marked field.</span></figcaption>
+</figure>
+
+<figure>
+<div class="screen glass">
+	<div class="bar sub"><div class="ib"><svg class="i" data-i="back"></svg></div><div class="t2"><span class="title" data-cs="Lampička">Lamp</span><div class="st" data-cs="Ložnice">Bedroom</div></div><div class="ib colour"><span class="rb"></span></div><div class="ib ring warm"><svg class="i" data-i="power"></svg></div></div>
+	<svg class="dial" viewBox="0 0 220 200">
+		<defs><linearGradient id="arc3" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#003DFF"/><stop offset="0.5" stop-color="#0A84FF"/><stop offset="1" stop-color="#5AC8FF"/></linearGradient>
+		<radialGradient id="halo3"><stop offset="0" stop-color="rgba(251,191,36,0.20)"/><stop offset="1" stop-color="rgba(0,0,0,0)"/></radialGradient></defs>
+		<circle cx="110" cy="104" r="70" fill="url(#halo3)"/>
+		<path d="M 44.9 169.1 A 92 92 0 1 1 175.1 169.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/>
+		<path d="M 44.9 169.1 A 92 92 0 0 1 110 12" fill="none" stroke="url(#arc3)" stroke-width="20" stroke-linecap="round"/>
+		<circle cx="110" cy="12" r="16" fill="#fff" stroke="rgba(10,132,255,0.5)" stroke-width="4"/>
+	</svg>
+	<div class="dial-c"><svg class="i s26" data-i="bulb"></svg><div class="v2">50 %</div><div class="l" data-cs="Jas">Brightness</div></div>
+	<div class="presets one"><div class="on"><i style="background: #F8FAFC"></i><span data-cs="Bílá">White</span></div></div>
+</div>
+<figcaption><b data-cs="Světlo jen s barvou">Colour-only light</b><span data-cs="Světlo bez teploty barvy má dole jediný čip Bílá 144 dp: pošle bílý režim, když ho světlo má, jinak barvu se sytostí 0, kterou Home Assistant u světel RGBW a RGBWW pošle do bílých kanálů a u ostatních složí z RGB. Tlačítko Barva ukazuje duhu, dokud světlo nesvítí barvou.">A light without colour temperature has a single 144 dp White chip below: it sends the white mode when the light has one, otherwise a hue at saturation 0, which Home Assistant turns into the white channel(s) on RGBW and RGBWW lights and an RGB mix on others. The Colour button shows a rainbow while the light shows no colour.</span></figcaption>
 </figure>
 
 <figure>

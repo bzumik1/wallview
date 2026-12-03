@@ -1,0 +1,9 @@
+mkdir -p -m 0755 /run/wallview
+umask 077
+mkdir -p /run/wallview/log
+mountpoint -q /run/wallview/log || mount -t tmpfs -o size=8m,mode=0700,nosuid,nodev,noexec tmpfs /run/wallview/log
+chown root:dbus /run/wallview/log 2>/dev/null && chmod 0710 /run/wallview/log
+ln -sfn /run/wallview/log/dev-log /dev/log
+echo 512 > /proc/sys/net/unix/max_dgram_qlen
+ln -sfn /run/wallview/log/messages /tmp/messages
+SYSLOGD_ARGS="-O /run/wallview/log/messages -s 1024 -b 1"
