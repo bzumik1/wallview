@@ -1,0 +1,5 @@
+{
+  "subagentPromptCacheTtl": "1h",
+  "autoCompactWindow": 200000,
+  "disableClaudeAiConnectors": true
+}
