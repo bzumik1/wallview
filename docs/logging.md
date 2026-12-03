@@ -350,7 +350,7 @@ Entity keys 33–40 are reserved for this work (announced in #7):
 ## Time
 
 - Every record carries the boot id, the boot sequence, the uptime, and UTC if known. Windows (flush rate, merging, budgets) use the uptime clock.
-- **Time known** means synced by NTP (`time=ntp`) or taken from Home Assistant (`time=ha`). When NTP has not synced, the agent asks Home Assistant with `GetTimeRequest` (only on encrypted connections) and keeps the offset to the uptime clock. It does not set the system clock; after a shared power cut Home Assistant's clock may be unsynced too, hence the separate marking.
+- **Time known** means synced by NTP (`time=ntp`) or taken from Home Assistant (`time=ha`). When NTP has not synced, the agent asks Home Assistant with `GetTimeRequest` (only on encrypted connections) and keeps the offset to the uptime clock (the boot's Unix time in whole seconds in `/run/wallview/time-ha`, see `docs/wallview-os.md`). It does not set the system clock; after a shared power cut Home Assistant's clock may be unsynced too, hence the separate marking.
 - **Steps:** at every heartbeat the log daemon compares the wall clock minus the uptime with the value of the previous heartbeat. A change of more than 2 s logs a `time_step` event with the step and the uptime, and the next chunk header carries the new mapping. `/run/wallview/time-synced` is written by `wallview-time-event`, the `ntpd -S` hook of the on-panel UI work (#96), on a `step` or a `stratum` below 16.
 - The boot record runs before NTP, so its times start unknown. The agent fills `Last restart` (sync time minus uptime at sync) and `occurred_utc` once the time is known. For a previous-boot incident the time is "between the last sign of life and this boot", both given in the detail.
 

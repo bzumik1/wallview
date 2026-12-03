@@ -1,6 +1,7 @@
 mod api;
 mod bluetooth;
 mod brightness;
+mod clock;
 mod config;
 mod device;
 mod discovery;
