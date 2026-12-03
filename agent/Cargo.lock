@@ -1413,6 +1413,7 @@ dependencies = [
  "prost",
  "prost-build",
  "protox",
+ "regex",
  "rumqttc",
  "serde_json",
  "sha1",

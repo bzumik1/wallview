@@ -20,6 +20,10 @@ mount --make-rprivate /
 mount -o loop '$WORK/data.img' '$WORK/data'
 mount --bind '$WORK/data' /data
 mount -t tmpfs tmpfs /run
+if [ -e /dev/log ]; then
+	echo 'the agent logs to stderr only without /dev/log, and this test reads its stderr' >&2
+	exit 2
+fi
 mkdir -p /data/wallview /run/wallview
 touch /run/wallview/storage-ready
 '$AGENT' > '$WORK/agent.log' 2>&1 &

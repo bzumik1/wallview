@@ -58,7 +58,7 @@ impl Session {
         match worker {
             Ok(worker) => Some(Session { inbox, worker: Some(worker) }),
             Err(error) => {
-                eprintln!("wallview-agent: voice: cannot start: {error}");
+                crate::log_notice!("voice: cannot start: {error}");
                 None
             }
         }
@@ -190,7 +190,7 @@ impl Worker {
                 if started.iter().any(|action| matches!(action, Action::Start { .. })) {
                     self.chime_held = false;
                 } else {
-                    eprintln!("wallview-agent: voice: Listen ignored while {}", if mode == Mode::Off { "off" } else { "busy" });
+                    crate::log_info!("voice: Listen ignored while {}", if mode == Mode::Off { "off" } else { "busy" });
                 }
                 actions.extend(started);
             }
@@ -211,7 +211,7 @@ impl Worker {
             failed = self.request(false, 0, String::new()).is_err();
         }
         if failed {
-            eprintln!("wallview-agent: voice: cannot reach Home Assistant, closing the connection");
+            crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
             self.sender.close();
         }
         self.device.voice.set_status(STATUS_DISCONNECTED);
@@ -246,7 +246,7 @@ impl Worker {
         if now < deadline + PLAYBACK_GRACE {
             return Vec::new();
         }
-        eprintln!("wallview-agent: voice: the speaker does not finish, stopping it");
+        crate::log_notice!("voice: the speaker does not finish, stopping it");
         self.playback_ended(now)
     }
 
@@ -274,7 +274,7 @@ impl Worker {
                     self.capture = None;
                     self.microphone_failed = true;
                     self.capture_retry = now + MICROPHONE_RETRY;
-                    eprintln!("wallview-agent: voice: the microphone stopped");
+                    crate::log_notice!("voice: the microphone stopped");
                     return self.pipeline.microphone_failed(now);
                 }
                 Vec::new()
@@ -319,7 +319,7 @@ impl Worker {
                 Ok(response) => {
                     let event = event_from(&response);
                     if let Event::Error { code } = &event {
-                        eprintln!("wallview-agent: voice: Home Assistant reports {code}");
+                        crate::log_notice!("voice: Home Assistant reports {code}");
                     }
                     self.pipeline.event(now, event)
                 }
@@ -389,7 +389,7 @@ impl Worker {
         match Playback::start(move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
             Ok(playback) => Some(playback),
             Err(error) => {
-                eprintln!("wallview-agent: voice: cannot start the speaker: {error}");
+                crate::log_notice!("voice: cannot start the speaker: {error}");
                 None
             }
         }
@@ -500,7 +500,7 @@ impl Worker {
                 Vec::new()
             }
             Err(error) => {
-                eprintln!("wallview-agent: voice: cannot open the microphone: {error}");
+                crate::log_warning!("voice: cannot open the microphone: {error}");
                 self.microphone_failed = true;
                 self.capture_retry = now + MICROPHONE_RETRY;
                 self.pipeline.microphone_failed(now)

@@ -8,11 +8,14 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUs
 
 from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, UrlManager
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 MAC = "02:00:aa:bb:cc:00"
 DEVICE_NAME = "wallview-bbcc00"
 PAIR_ACTION = "wallview_bbcc00_pair"
+DIAGNOSTICS_ACTION = "wallview_bbcc00_diagnostics"
+REPLAY_ACTION = "wallview_bbcc00_replay_incidents"
 TITLE = "WallView CC00"
 
 
@@ -70,3 +73,18 @@ def wallview_entry(hass: HomeAssistant) -> MockConfigEntry:
     entry = MockConfigEntry(domain=DOMAIN, unique_id=MAC, title=TITLE, version=2)
     entry.add_to_hass(hass)
     return entry
+
+
+@pytest.fixture
+def panel_device(
+    device_registry: dr.DeviceRegistry, esphome_entry: MockConfigEntry
+) -> dr.DeviceEntry:
+    """Add the panel's ESPHome device."""
+    return device_registry.async_get_or_create(
+        config_entry_id=esphome_entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, MAC)},
+        identifiers={("esphome", MAC)},
+        manufacturer="WallView",
+        model="WallView OS",
+        name=TITLE,
+    )

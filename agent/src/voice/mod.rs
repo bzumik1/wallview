@@ -173,8 +173,8 @@ impl Voice {
         let level = (self.volume() * MASTER_LIMIT / MAXIMUM_VOLUME).to_string();
         match Command::new("amixer").args(["-q", "-c", "0", "sset", "Master", "playback", &level]).status() {
             Ok(status) if status.success() => {}
-            Ok(status) => eprintln!("wallview-agent: voice: amixer failed: {status}"),
-            Err(error) => eprintln!("wallview-agent: voice: cannot run amixer: {error}"),
+            Ok(status) => crate::log_warning!("voice: amixer failed: {status}"),
+            Err(error) => crate::log_warning!("voice: cannot run amixer: {error}"),
         }
     }
 
@@ -208,7 +208,7 @@ impl Voice {
             match stored {
                 Ok(()) => *self.shared.settings.lock().unwrap() = next,
                 Err(error) => {
-                    eprintln!("wallview-agent: voice: cannot store the settings: {error}");
+                    crate::log_warning!("voice: cannot store the settings: {error}");
                 }
             }
         }

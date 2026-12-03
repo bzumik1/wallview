@@ -59,7 +59,7 @@ pub fn run(device: Device, keys: KeyStore) {
     let listener = match bind() {
         Ok(listener) => listener,
         Err(error) => {
-            eprintln!("wallview-agent: ui: cannot listen on {SOCKET}: {error}");
+            crate::log_warning!("ui: cannot listen on {SOCKET}: {error}");
             return;
         }
     };
@@ -81,7 +81,7 @@ pub fn run(device: Device, keys: KeyStore) {
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(error) => {
-                eprintln!("wallview-agent: ui: accept: {error}");
+                crate::log_notice!("ui: accept: {error}");
                 thread::sleep(ACCEPT_BACKOFF);
                 continue;
             }
@@ -89,11 +89,11 @@ pub fn run(device: Device, keys: KeyStore) {
         match peer_uid(&stream) {
             Ok(uid) if allowed(uid, ui_user().map(|(uid, _)| uid)) => {}
             Ok(uid) => {
-                eprintln!("wallview-agent: ui: refused uid {uid}");
+                crate::log_notice!("ui: refused uid {uid}");
                 continue;
             }
             Err(error) => {
-                eprintln!("wallview-agent: ui: peer credentials: {error}");
+                crate::log_notice!("ui: peer credentials: {error}");
                 continue;
             }
         }
@@ -105,12 +105,12 @@ pub fn run(device: Device, keys: KeyStore) {
         let (latest, clients_for_thread) = (latest.clone(), clients.clone());
         let spawned = thread::Builder::new().name("ui-client".into()).spawn(move || {
             if let Err(error) = serve(&stream, &latest) {
-                eprintln!("wallview-agent: ui: {error}");
+                crate::log_notice!("ui: {error}");
             }
             unregister(&clients_for_thread, id);
         });
         if let Err(error) = spawned {
-            eprintln!("wallview-agent: ui: cannot start a client thread: {error}");
+            crate::log_warning!("ui: cannot start a client thread: {error}");
             unregister(&clients, id);
         }
     }

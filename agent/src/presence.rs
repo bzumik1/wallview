@@ -63,7 +63,7 @@ pub fn calibrate(mut measure: impl FnMut(&'static str) -> Option<Vec<f64>>) -> O
 
 fn calibrate_sensor(device: &Device) -> f64 {
     if !device.set_light_sensor("in_proximity_scale", PROXIMITY_SCALE) {
-        eprintln!("wallview-agent: presence: cannot set the proximity gain, keeping the driver's settings");
+        crate::log_warning!("presence: cannot set the proximity gain, keeping the driver's settings");
         return 0.0;
     }
     let calibration = calibrate(|integration_time| {
@@ -83,14 +83,14 @@ fn calibrate_sensor(device: &Device) -> f64 {
     match calibration {
         Some(calibration) => {
             device.set_light_sensor("in_proximity_integration_time", calibration.integration_time);
-            eprintln!(
-                "wallview-agent: presence: proximity gain scale {PROXIMITY_SCALE}, integration time {} s, baseline {}, noise {}",
+            crate::log_info!(
+                "presence: proximity gain scale {PROXIMITY_SCALE}, integration time {} s, baseline {}, noise {}",
                 calibration.integration_time, calibration.baseline, calibration.noise
             );
             calibration.noise
         }
         None => {
-            eprintln!("wallview-agent: presence: proximity calibration failed, keeping the driver's integration time");
+            crate::log_warning!("presence: proximity calibration failed, keeping the driver's integration time");
             0.0
         }
     }
@@ -183,7 +183,7 @@ impl Presence {
         match stored {
             Ok(()) => self.shared.state.lock().unwrap().sensitivity = sensitivity,
             Err(error) => {
-                eprintln!("wallview-agent: presence: cannot store the sensitivity: {error}");
+                crate::log_warning!("presence: cannot store the sensitivity: {error}");
             }
         }
         self.shared.changes.fetch_add(1, Ordering::SeqCst);

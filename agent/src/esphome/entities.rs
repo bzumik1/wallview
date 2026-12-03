@@ -1,15 +1,16 @@
 use prost::Message;
 
 use crate::api::{
-    BinarySensorStateResponse, ButtonCommandRequest, ColorMode, EntityCategory, ExecuteServiceRequest,
-    LightCommandRequest, LightStateResponse, ListEntitiesBinarySensorResponse, ListEntitiesButtonResponse,
+    BinarySensorStateResponse, ButtonCommandRequest, ColorMode, EntityCategory, EventResponse, ExecuteServiceRequest,
+    LightCommandRequest, LightStateResponse, ListEntitiesBinarySensorResponse, ListEntitiesButtonResponse, ListEntitiesEventResponse,
     ListEntitiesLightResponse, ListEntitiesNumberResponse, ListEntitiesSelectResponse, ListEntitiesSensorResponse, ListEntitiesServicesArgument, ListEntitiesSwitchResponse,
     ListEntitiesServicesResponse, ListEntitiesTextResponse, ListEntitiesTextSensorResponse, NumberCommandRequest, NumberMode, NumberStateResponse, SensorStateClass,
-    SelectCommandRequest, SelectStateResponse, SensorStateResponse, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode, TextSensorStateResponse,
-    TextStateResponse,
+    SelectCommandRequest, SelectStateResponse, SensorStateResponse, SupportsResponseType, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode,
+    TextSensorStateResponse, TextStateResponse,
 };
 use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
+use crate::incidents::{self, Reading, Sensor as IncidentSensor};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
 use crate::voice::{self, MAXIMUM_GAIN, MAXIMUM_VOLUME, MINIMUM_GAIN};
@@ -51,6 +52,16 @@ pub const CPU_FREQUENCY: u32 = 29;
 pub const CPU_FREQUENCY_LIMIT: u32 = 30;
 pub const TEMPERATURE_SENSOR_FAULT: u32 = 31;
 pub const DISPLAY_BRIGHTNESS: u32 = 32;
+pub const INCIDENT: u32 = 33;
+pub const LAST_RESTART_REASON: u32 = 34;
+pub const LAST_RESTART_DETAIL: u32 = 35;
+pub const LAST_RESTART: u32 = 36;
+pub const FAULT_RESTARTS: u32 = 37;
+pub const LAST_INCIDENT_DETAIL: u32 = 38;
+pub const LAST_INCIDENT: u32 = 39;
+pub const POWER_CUTS: u32 = 40;
+pub const DIAGNOSTICS: u32 = 41;
+pub const REPLAY_INCIDENTS: u32 = 42;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -272,6 +283,7 @@ pub fn list() -> Vec<Encoded> {
             },
         ));
     }
+    messages.extend(incident_entities());
     messages.push(encode(
         message_type::LIST_ENTITIES_SERVICES,
         ListEntitiesServicesResponse {
@@ -281,7 +293,97 @@ pub fn list() -> Vec<Encoded> {
             ..Default::default()
         },
     ));
+    for (name, key, supports_response) in [("diagnostics", DIAGNOSTICS, SupportsResponseType::SupportsResponseOnly), ("replay_incidents", REPLAY_INCIDENTS, SupportsResponseType::SupportsResponseStatus)] {
+        messages.push(encode(
+            message_type::LIST_ENTITIES_SERVICES,
+            ListEntitiesServicesResponse { name: name.into(), key, args: Vec::new(), supports_response: supports_response as i32, ..Default::default() },
+        ));
+    }
     messages
+}
+
+fn incident_entities() -> Vec<Encoded> {
+    let mut messages = vec![encode(
+        message_type::LIST_ENTITIES_EVENT,
+        ListEntitiesEventResponse {
+            object_id: "incident".into(),
+            key: INCIDENT,
+            name: "Incident".into(),
+            icon: "mdi:alert-circle-outline".into(),
+            entity_category: EntityCategory::None as i32,
+            event_types: incidents::KINDS.iter().map(|kind| kind.to_string()).collect(),
+            ..Default::default()
+        },
+    )];
+    for (key, object_id, name, icon, device_class) in [
+        (LAST_RESTART_REASON, "last_restart_reason", "Last restart reason", "mdi:restart-alert", ""),
+        (LAST_RESTART_DETAIL, "last_restart_detail", "Last restart detail", "mdi:text-box-outline", ""),
+        (LAST_RESTART, "last_restart", "Last restart", "mdi:restart", "timestamp"),
+        (LAST_INCIDENT_DETAIL, "last_incident_detail", "Last incident detail", "mdi:text-box-outline", ""),
+        (LAST_INCIDENT, "last_incident", "Last incident", "mdi:alert-circle-outline", "timestamp"),
+    ] {
+        messages.push(encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: object_id.into(),
+                key,
+                name: name.into(),
+                icon: icon.into(),
+                device_class: device_class.into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ));
+    }
+    for (key, object_id, name, icon) in [
+        (FAULT_RESTARTS, "fault_restarts", "Fault restarts", "mdi:alert-octagon-outline"),
+        (POWER_CUTS, "power_cuts", "Power cuts", "mdi:power-plug-off-outline"),
+    ] {
+        messages.push(encode(
+            message_type::LIST_ENTITIES_SENSOR,
+            ListEntitiesSensorResponse {
+                object_id: object_id.into(),
+                key,
+                name: name.into(),
+                icon: icon.into(),
+                accuracy_decimals: 0,
+                state_class: SensorStateClass::StateClassTotalIncreasing as i32,
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ));
+    }
+    messages
+}
+
+pub fn incident_event(kind: &str) -> Encoded {
+    encode(message_type::EVENT_RESPONSE, EventResponse { key: INCIDENT, event_type: kind.into(), ..Default::default() })
+}
+
+fn sensor_key(sensor: IncidentSensor) -> u32 {
+    match sensor {
+        IncidentSensor::RestartReason => LAST_RESTART_REASON,
+        IncidentSensor::RestartDetail => LAST_RESTART_DETAIL,
+        IncidentSensor::RestartTime => LAST_RESTART,
+        IncidentSensor::FaultRestarts => FAULT_RESTARTS,
+        IncidentSensor::IncidentDetail => LAST_INCIDENT_DETAIL,
+        IncidentSensor::IncidentTime => LAST_INCIDENT,
+        IncidentSensor::PowerCuts => POWER_CUTS,
+    }
+}
+
+pub fn reading_state(sensor: IncidentSensor, reading: &Reading) -> Encoded {
+    let key = sensor_key(sensor);
+    match reading {
+        Reading::Text(value) => encode(
+            message_type::TEXT_SENSOR_STATE,
+            TextSensorStateResponse { key, state: value.clone().unwrap_or_default(), missing_state: value.is_none(), ..Default::default() },
+        ),
+        Reading::Count(value) => encode(
+            message_type::SENSOR_STATE,
+            SensorStateResponse { key, state: value.map_or(f32::NAN, |count| count as f32), missing_state: value.is_none(), ..Default::default() },
+        ),
+    }
 }
 
 fn voice_entities() -> Vec<Encoded> {
@@ -639,10 +741,7 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
     }
 }
 
-pub fn handle_service(device: &Device, data: &[u8]) {
-    let Ok(request) = ExecuteServiceRequest::decode(data) else {
-        return;
-    };
+pub fn handle_service(device: &Device, request: &ExecuteServiceRequest) {
     if request.key == PAIR {
         if let Some(argument) = request.args.first() {
             device.start_pairing(&argument.string);

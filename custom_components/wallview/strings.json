@@ -24,6 +24,18 @@
     "esphome_missing": {
       "title": "Add {name} in ESPHome",
       "description": "Kiosk sign-in for {name} is approved, but the panel is not set up in the ESPHome integration yet. Add the discovered panel in ESPHome; the kiosk is signed in as soon as it is connected."
+    },
+    "fault_restarts": {
+      "title": "{name} restarted after a fault three times",
+      "description": "{name} restarted after a fault (a kernel crash, overheating, a power fault, a hung restart, a watchdog reset or an unknown cause) at least three times within 24 hours. The panel's **Last restart reason** and **Last restart detail** sensors and the diagnostics download of its WallView entry show what happened. This issue goes away 7 days after the last such restart."
+    },
+    "overheating": {
+      "title": "{name} overheated",
+      "description": "{name} restarted because it overheated. Make sure the panel can lose its heat (nothing covering it, no heat source nearby) and watch its **CPU temperature** sensor. This issue goes away 7 days after the last time it overheated."
+    },
+    "kernel_crash": {
+      "title": "{name} had a kernel crash",
+      "description": "The kernel of {name} crashed and the panel restarted. **Last restart detail** gives the first line of the crash, and the diagnostics download of the panel's WallView entry contains the crash record. If it happens again, report it with the diagnostics. This issue goes away 7 days after the last kernel crash."
     }
   }
 }

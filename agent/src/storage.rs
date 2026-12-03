@@ -22,7 +22,7 @@ pub fn wait_until_ready(purpose: &str) {
     let mut reported = false;
     while !ready() {
         if !reported {
-            eprintln!("wallview-agent: {purpose} waits until {MOUNT_POINT} is ready");
+            crate::log_notice!("{purpose} waits until {MOUNT_POINT} is ready");
             reported = true;
         }
         thread::sleep(RETRY);
@@ -66,7 +66,7 @@ pub fn write_durably(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> 
     }
     if let Some(directory) = path.parent() {
         if let Err(error) = File::open(directory).and_then(|directory| directory.sync_all()) {
-            eprintln!("wallview-agent: cannot sync {}: {error}", directory.display());
+            crate::log_warning!("cannot sync {}: {error}", directory.display());
         }
     }
     Ok(())
@@ -83,7 +83,7 @@ pub fn remove_durably(path: impl AsRef<Path>) -> io::Result<()> {
     }
     if let Some(directory) = path.parent() {
         if let Err(error) = File::open(directory).and_then(|directory| directory.sync_all()) {
-            eprintln!("wallview-agent: cannot sync {}: {error}", directory.display());
+            crate::log_warning!("cannot sync {}: {error}", directory.display());
         }
     }
     Ok(())

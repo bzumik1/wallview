@@ -15,6 +15,11 @@ rm -f "$TARGET"/usr/lib/libclang*.so* "$TARGET"/usr/lib/libLLVMSPIRVLib.so* \
 	"$TARGET"/usr/bin/diagtool "$TARGET"/usr/bin/llvm-spirv "$TARGET"/usr/bin/spirv-*
 install -D -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$TARGET/usr/sbin/wallview-boot"
 
+grep -qx '::shutdown:/etc/init.d/rcK' "$TARGET/etc/inittab"
+grep -qx '::shutdown:/usr/sbin/wallview-log shutdown-begin' "$TARGET/etc/inittab" ||
+	sed -i 's|^::shutdown:/etc/init.d/rcK$|::shutdown:/usr/sbin/wallview-log shutdown-begin\n&|' "$TARGET/etc/inittab"
+grep -qx '::shutdown:/usr/sbin/wallview-log shutdown-begin' "$TARGET/etc/inittab"
+
 if [ -f "$LOCAL/wifi/ssid" ] && [ -f "$LOCAL/wifi/psk" ]; then
 	ssid=$(tr -d '\r\n' < "$LOCAL/wifi/ssid")
 	{

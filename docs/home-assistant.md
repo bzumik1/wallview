@@ -45,7 +45,7 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Uptime | sensor, s, diagnostic | `/proc/uptime` |
 | Wi-Fi signal | sensor, dBm, diagnostic | `iw dev wlan0 link` |
 | IP address, WallView version | text sensors, diagnostic | |
-| Restart | button | `reboot` |
+| Restart | button | `wallview-log shutdown --by home-assistant "Restart button"` (at most 5 s, failure ignored), then `reboot` |
 | Restart kiosk | button | restarts Cog |
 | Sign in again | button, config | signs the kiosk in again: with the WallView integration a new automatic sign-in, otherwise the sign-in screen with the keyboard |
 | `esphome.wallview_xxxxxx_pair` | action (`secret`) | used by the WallView integration, starts the automatic sign-in |
@@ -58,8 +58,64 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Speaker volume | number (%) | speaker volume of answers and chimes, in `/data/wallview/voice` |
 | Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
 | Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
+| Incident | event, no category | fires with the incident kind as its event type; with it comes the bus event `esphome.wallview_incident`, see [Incidents](logging.md#delivery-to-home-assistant) |
+| Last restart reason, Last restart detail | text sensors, diagnostic | the reason and detail of `/run/wallview/last-boot` (the boot record), redacted; unknown without it |
+| Last restart | text sensor (timestamp), diagnostic | when this boot started; unknown until the time is known |
+| Fault restarts, Power cuts | sensors (total increasing), diagnostic | `/data/wallview/log/fault-restarts` and `power-cuts`; unknown when they cannot be read |
+| Last incident detail, Last incident | text sensor, text sensor (timestamp); diagnostic | the last incident sent to Home Assistant and when it happened (for a restart, the last sign of life of the ended boot) |
 
-Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
+Presence changes are sent immediately, sensors every 15 s, commands answer with the new state, the restart and incident entities when they change.
+
+## Live logs, diagnostics and incident replay
+
+The panel offers two ESPHome actions besides `pair`. In Home Assistant they are named after the node name, with `_` for `-`, for example `esphome.wallview_xxxxxx_diagnostics`. Design and limits are in [logging.md](logging.md#home-assistant).
+
+| Action | Key | Response | What it does |
+|---|---|---|---|
+| `diagnostics` | 41 | only (a JSON object) | the panel's state, recent boots and incidents, crash summaries, supervisor and network state, storage and the tail of the log, redacted, at most 60 KiB; only on connections with the panel's API key |
+| `replay_incidents` | 42 | status only | ends the connection's 120 s grace, so waiting incidents go out at once, and re-sends the incidents of the last 24 hours as `esphome.wallview_incident` with `repeat: "true"` (at most once per connection and per 10 minutes); the WallView integration calls it when Home Assistant has started |
+
+### Live logs
+
+- **Switching them on:** in Settings → Devices & services → ESPHome, open the panel's entry, choose Configure and switch on "Subscribe to logs from the device".
+- **The level** follows the effective level of Home Assistant's logger `homeassistant.components.esphome.manager`, which inherits from `homeassistant.components.esphome`. With the default WARNING, only the panel's warnings and errors come; INFO adds notice and info lines, DEBUG everything. For example, in `configuration.yaml`:
+
+  ```yaml
+  logger:
+    logs:
+      homeassistant.components.esphome: info
+  ```
+
+  Without a restart, use Developer Tools → Actions → `logger.set_level` with `homeassistant.components.esphome: info`. Home Assistant then subscribes again with the new level.
+- **The lines** come from the panel's system log (`/run/wallview/log/messages`, kernel and services), redacted, as `<entry title>: <tag>: <message>`. `emerg` to `err` arrive as ERROR, `warning` as WARNING, `notice` and `info` as INFO, `debug` as DEBUG.
+- **Limits:** at most 16 KiB a second per connection. When more arrives, the oldest lines are dropped, and a warning `wallview-agent: N live log lines dropped` says so. At most two connections get the stream at once, and only with the panel's API key. A third one gets it as soon as a place is free.
+- **From a computer**, without SSH: `aioesphomeapi-logs <panel address> --noise-psk <API key>`, with the key of the panel's ESPHome entry. It takes one of the two places.
+
+### Diagnostics
+
+Developer Tools → Actions → `esphome.wallview_xxxxxx_diagnostics` → Perform action shows the answer under Response. In a script:
+
+```yaml
+action: esphome.wallview_xxxxxx_diagnostics
+response_variable: diagnostics
+```
+
+- **Answer:** within 10 s, a quick second call on the same connection up to 5 s later. A call within 30 s of the previous answer gets the same answer. A section whose source did not answer in time (a hung `/data`, for example) says `unavailable`, and a section cut for size is listed under `truncated`.
+- **Errors:** the call fails on a connection without the panel's API key (a panel that has none yet), while the panel's redaction is still starting, and while another call of the same connection runs. Answers on one connection are at least 5 s apart; a quicker call waits.
+- **Privacy:** every string is redacted on the panel. Wi-Fi scan results, configuration files from `/data/wallview`, process arguments and environments are never included.
+- **Download:** with the WallView integration, "Download diagnostics" on the panel's entry calls this action.
+
+### Incident replay
+
+Developer Tools → Actions → `esphome.wallview_xxxxxx_replay_incidents` → Perform action does two things (the action has no response, so a script calls it without `response_variable`):
+- incidents still waiting in the grace go out normally, with `repeat: "false"`, the **Incident** event entity and sensors 38 and 39;
+- the incidents delivered in the last 24 hours come again, as `esphome.wallview_incident` with `repeat: "true"` and their original `incident_id`, count and times; the event entity and sensors 38 and 39 do not change.
+
+An automation that should notify once per incident triggers on `repeat: "false"` (quoted, see the blueprint). A replayed incident that arrives with `repeat: "true"` is for the WallView integration, which passes on only those it has never seen.
+
+### Time from Home Assistant
+
+While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time on Home Assistant's own connection with the panel's API key (`docs/wallview-os.md`). It does not set the panel's clock: it keeps the boot's Unix time in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
 
 ## Display brightness
 
@@ -131,6 +187,52 @@ Tested 2026-11-27 on the development panel (kernel 6.18.63, BlueZ 5.79, agent fr
 - Not yet checked: the number of advertisements Home Assistant shows for the panel, and Improv without Wi-Fi (needs someone at the panel).
 
 Way back on the panel: `echo 0 > /sys/class/rfkill/rfkillN/soft` (the Bluetooth one) and `rm /data/wallview/bluetooth-proxy`; nothing keeps the rfkill state across a reboot.
+
+## Incidents, diagnostics and repairs
+
+Incidents (crashes, power cuts, overheating, recoveries; design in [logging.md](logging.md#delivery-to-home-assistant)) reach Home Assistant through the panel's ESPHome connection: the event entity **Incident** and the bus event `esphome.wallview_incident`. Both work without the WallView integration. The integration adds a diagnostics download, a replay of incidents missed during Home Assistant's start, and repair issues, for every approved panel (WallView config entry).
+
+### Diagnostics download
+
+"Download diagnostics" on a panel's WallView entry calls the panel's ESPHome action `esphome.<device_name>_diagnostics` with `return_response` (device name from the ESPHome config entry of the same MAC address, at most 25 s) and puts its JSON answer under `panel`. The panel redacts its text itself. The integration adds its own entry under `entry` with `unique_id`, `user_id` and `refresh_token_id` replaced by `**REDACTED**` (`async_redact_data` works on key names). The entry title is left out, because it ends in two bytes of the MAC address and the download is meant to be shared. When there is no answer, `panel` holds `error` and `message` instead:
+
+| `error` | Meaning |
+|---|---|
+| `not_in_esphome` | the panel is not set up in the ESPHome integration |
+| `action_missing` | the panel's firmware has no `diagnostics` action with a response, or the panel has not connected since it was added |
+| `timeout` | no answer within 25 s |
+| `call_failed` | the panel is offline, the call failed or the action expects arguments; the message gives no details, because Home Assistant's error text names the panel's host |
+
+### Replay at start
+
+Automations attach their triggers only late in Home Assistant's start, so an incident the panel delivers while Home Assistant is starting reaches no automation. The integration listens to `esphome.wallview_incident` from its setup on and keeps, in its store `wallview.incidents`, every `incident_id` of the last 7 days (at most 500 per panel) with whether automations could catch it when it arrived. They cannot before Home Assistant's start has finished (also when it is stopped during the start), and not from 55 s after it began to stop: Home Assistant starts no automation runs from 60 s after the stop on, while the panel's ESPHome connection stays open until the end. An incident that arrives then waits for the next start. From the stop on, the store is saved without the one-second delay: by Home Assistant's final write, or at once once that has begun, because a delayed write may no longer reach the disk. It accepts an `incident_id` only in the panel's spool file name format (letters, digits, `-`, `_`, `.`, at most 80) and keeps only the documented fields, each cut at 255 characters.
+
+- Once Home Assistant has started, it calls `esphome.<device_name>_replay_incidents` of every panel (25 s at most; a panel that is offline or has older firmware is skipped and logged). The panel then sends what it still has queued and re-sends the incidents of the last 24 hours with `repeat: "true"`.
+- It fires its own event `wallview_incident` (the same data, `device_id` copied, `repeat: "false"`) exactly once for every incident that arrived while no automation could catch it, and for every replayed `incident_id` it has never seen.
+- A replayed incident counts as missed only for a panel whose entry was set up when Home Assistant started and already in the store, so installing the integration, adding a panel or enabling its entry again does not repeat the last day's incidents. A panel set up while Home Assistant runs gets a replay at once, which only fills the store and raises no repair issue.
+- Duplicates stay possible where the panel's delivery is at least once (a connection lost before the ping response), when Home Assistant stops without writing its store (power loss), and for an incident delivered while Home Assistant arms its automations at the very end of its start: an automation armed already sees it, and it is passed on at the start as well.
+
+### Repair issues
+
+| Issue | When |
+|---|---|
+| "… restarted after a fault three times" | the panel's **Fault restarts** sensor rose by 3 within 24 hours |
+| "… overheated" | an incident of kind `overheating` |
+| "… had a kernel crash" | an incident of kind `kernel_crash` |
+
+Each issue goes away 7 days after the last such restart or incident that Home Assistant received. Reloading the entry keeps the issues, and whether they were ignored; disabling or removing it removes them. The store `wallview.issues` keeps the counter, the restart times and the incident times, so the window survives restarts of Home Assistant. A rise seen after more than 24 hours without a reading of the counter (the panel or Home Assistant was off) counts as one restart, because when the others happened is unknown. A counter that goes down (the panel's `/data` was reset) starts again from the new value. The sensor is found by its unique id among the entities of the panel's ESPHome entry: `<mac>/0/sensor/Fault restarts`, or `<mac>-sensor-fault_restarts` from Home Assistant versions before the ESPHome unique id migration.
+
+### Notification blueprint
+
+[`blueprints/automation/wallview/incident_notification.yaml`](../blueprints/automation/wallview/incident_notification.yaml) sends a notification for every incident of a chosen panel at or above a minimum severity, and optionally when the panel has been unavailable for a number of minutes (the only sign of a panel stuck in the rescue system). It works without the WallView integration; with it, incidents delivered during Home Assistant's start notify too.
+
+To import it: Settings → Automations & scenes → Blueprints → Import blueprint, with the URL `https://github.com/bzumik1/wallview/blob/main/blueprints/automation/wallview/incident_notification.yaml`. Then create an automation from it, choose the panel's ESPHome device and the notification action. The default action creates a persistent notification; any other action can use the variables `title` and `message`, for example `notify.mobile_app_<phone>` with `title: "{{ title }}"` and `message: "{{ message }}"`.
+
+- Incidents: the event `esphome.wallview_incident` with `repeat: "false"` (quoted, an unquoted `false` would be a boolean and never match the string) and the integration's `wallview_incident`, both for the chosen device. Each incident notifies once, apart from the rare duplicates of an at-least-once delivery.
+- Unavailable: every entity of the panel unavailable for the chosen minutes; for a panel that is already down when Home Assistant starts, a `homeassistant: start` trigger waits the same time and checks again.
+- The title names the panel and the kind (a kind the blueprint does not know reads "Incident"); the message starts with the severity and gives the redacted detail and, for a merged incident, the count. It runs up to 100 notifications at once, so a backlog delivered after an outage is not cut off.
+
+Home Assistant accepts `esphome.*` events from every ESPHome device it has adopted, and a device can put any `device_id` into the event's data. An incident, its repair issue and its notification are therefore only as trustworthy as the ESPHome devices in Home Assistant.
 
 ## Protocol details
 
