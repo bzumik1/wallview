@@ -14,7 +14,8 @@ trap 'rm -rf "$WORK"' EXIT
 dd if=/dev/zero of="$WORK/data.img" bs=1M count=16 status=none
 mkfs.ext4 -q -F "$WORK/data.img"
 mkdir -p "$WORK/data"
-unshare -m sh -eu -c "
+unshare -mn sh -eu -c "
+ip link set lo up
 mount --make-rprivate /
 mount -o loop '$WORK/data.img' '$WORK/data'
 mount --bind '$WORK/data' /data
