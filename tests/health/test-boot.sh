@@ -49,7 +49,7 @@ setup() {
 		-e "s|/proc/mounts|$ROOT/proc/mounts|g" \
 		-e "s|/sys/class/block|$ROOT/sys/class/block|g" \
 		-e "s|/run/wallview|$ROOT/run/wallview|g" \
-		-e "s|conv=sync,fsync|conv=sync,fsync,notrunc|g" \
+		-e "s|conv=\([a-z,]*\)|conv=\1,notrunc|g" \
 		"$BOOT_TOOL" > bin/wallview-boot
 	if real_paths bin/wallview-boot; then
 		echo "the copy of wallview-boot still names the paths above, not running it"
