@@ -2,6 +2,7 @@
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 LOG_TOOL=$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-log
+LOG_INIT=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log
 TEST_SHELL=${TEST_SHELL:-sh}
 BOOT_ID=1a2b3c4d-0000-4000-8000-000000000001
 FAILED=0
@@ -876,6 +877,28 @@ record
 expect_reason "manual restart"
 teardown
 
+record_setup record-supervisor-reboot-with-requester
+previous_boot 1 0
+health_now 1
+marker $PREV wallview-health "Wi-Fi fast for 1300 s"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1299.0] wallview-health: rebooting: Wi-Fi fast for 1300 s" "[ 1299.1] wallview-reboot: by=wallview-health reason=Wi-Fi fast for 1300 s" "[ 1299.2] wallview-shutdown: by=wallview-health reason=Wi-Fi fast for 1300 s" "[ 1301.0] reboot: Restarting system"
+record
+expect_reason "restart by supervisor"
+expect_event supervisor_restart
+[ "$(last_boot by)" = wallview-health ] || fail "requester '$(last_boot by)'"
+grep -q 'Wi-Fi fast for 1300 s' "$ROOT/run/wallview/last-boot" || fail "supervisor reason missing: $(last_boot detail)"
+teardown
+
+record_setup record-wallview-boot-reboot-with-requester
+previous_boot 1 1
+health_now 1
+marker $PREV wallview-boot install-panel
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1300.1] wallview-reboot: by=wallview-boot reason=install-panel" "[ 1300.2] wallview-shutdown: by=wallview-boot reason=install-panel" "[ 1302.0] reboot: Restarting system"
+record
+expect_reason "manual restart"
+[ "$(last_boot by)" = wallview-boot ] || fail "requester '$(last_boot by)'"
+teardown
+
 record_setup record-refused-attempt-then-forged-line
 previous_boot
 console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[  700.0] wallview-reboot: page allocation failure: order:2" "[  901.0] something ordinary"
@@ -1292,6 +1315,51 @@ stub wallview-agent <<'EOF'
 cat
 EOF
 run diag > "$ROOT/diag.out" 2>&1 && fail "diag trusted a redaction that changes nothing"
+teardown
+
+respawn_setup() {
+	setup "$1"
+	mkdir -p "$ROOT/run/wallview/log-state" "$ROOT/orphan"
+	sed "s|/run/|$ROOT/run/|g" "$LOG_INIT" > "$ROOT/etc/init.d/S07wallview-log"
+	stub wallview-log <<EOF
+#!/bin/sh
+echo "wallview-log \$1" >> "$ROOT/calls"
+EOF
+	echo 9999997 > "$ROOT/run/wallview-log-loop.pid"
+}
+
+respawn() {
+	"$TEST_SHELL" "$ROOT/etc/init.d/S07wallview-log" respawn
+}
+
+respawn_setup s07-respawn-replaces-a-dead-loop
+cp "$(command -v sleep)" "$ROOT/orphan/wallview-log"
+"$ROOT/orphan/wallview-log" 30 &
+orphan=$!
+echo "$orphan" > "$ROOT/run/wallview/log-state/daemon.pid"
+respawn
+sleep 0.5
+if kill -0 "$orphan" 2>/dev/null; then
+	fail "the daemon of the dead loop still runs"
+	kill "$orphan"
+fi
+wait "$orphan" 2>/dev/null
+loop=$(cat "$ROOT/run/wallview-log-loop.pid")
+{ [ "$loop" != 9999997 ] && kill -0 "$loop" 2>/dev/null; } || fail "loop not started"
+grep -q "wallview-log daemon" "$ROOT/calls" || fail "daemon not started"
+grep -q "boot-record" "$ROOT/calls" && fail "respawn ran the boot record again"
+respawn
+[ "$(cat "$ROOT/run/wallview-log-loop.pid")" = "$loop" ] || fail "a running loop was started again"
+touch "$ROOT/run/wallview/stopping"
+kill "$loop" 2>/dev/null
+teardown
+
+respawn_setup s07-respawn-while-stopping
+touch "$ROOT/run/wallview/stopping"
+respawn
+[ "$(cat "$ROOT/run/wallview-log-loop.pid")" = 9999997 ] || fail "loop started while stopping"
+[ -e "$ROOT/run/wallview/stopping" ] || fail "respawn removed the stopping flag"
+[ -s "$ROOT/calls" ] && fail "respawn ran something while stopping: $(cat "$ROOT/calls")"
 teardown
 
 if [ "$FAILED" -eq 0 ]; then

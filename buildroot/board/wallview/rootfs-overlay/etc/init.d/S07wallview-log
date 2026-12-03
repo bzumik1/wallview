@@ -25,15 +25,27 @@ stop_pid() {
 	esac
 }
 
+loop_running() {
+	[ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+start_loop() {
+	log_loop </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+}
+
 case "$1" in
 start)
 	rm -f "$STOPPING"
-	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-		exit 0
-	fi
-	log_loop </dev/null >/dev/null 2>&1 &
-	echo $! > "$PIDFILE"
+	loop_running && exit 0
+	start_loop
 	wallview-log boot-record </dev/null >/dev/null 2>&1 &
+	;;
+respawn)
+	[ -e "$STOPPING" ] && exit 0
+	loop_running && exit 0
+	stop_pid "$STATE/daemon.pid" wallview-log
+	start_loop
 	;;
 stop)
 	mkdir -p "${STOPPING%/*}"

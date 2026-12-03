@@ -56,7 +56,8 @@ One shell script, `/usr/sbin/wallview-log`, with the entry points `boot-id`, `da
 - `S00wallview-log` (first `rcS` script): `start` runs `boot-id`, which writes the boot identity line; `stop` (run last by `rcK`) does nothing.
 - `S07wallview-log`, after `/data` (S05) and the crash records (S06, PR #26):
   - `start` computes the boot sequence, starts `boot-record` in the background and the daemon in a restart loop (pid file, like the other loops);
-  - `stop` creates `/run/wallview/stopping` and runs `wallview-log shutdown --by rcK` before `S05wallview-data` unmounts `/data`.
+  - `stop` creates `/run/wallview/stopping` and runs `wallview-log shutdown --by rcK` before `S05wallview-data` unmounts `/data`;
+  - `respawn`, for the health supervisor: unless `/run/wallview/stopping` exists or the loop runs, stops a daemon that the dead loop left behind and starts the loop again, without `boot-record` and without removing `stopping`.
 - `/etc/inittab`: `wallview-log shutdown-begin` is the first `::shutdown:` action, before `rcK`. `post-build.sh` inserts the line with `sed` before the `rcK` line only if it is not there yet (a cached CI target or a local rebuild runs `post-build.sh` again on an edited `inittab`) and fails the build if the `rcK` line or the inserted line is missing; an overlay copy of `inittab` would silently drop the edits Buildroot makes to the file.
 
 Redaction lives in the agent (Rust) and is used by `wallview-diag` through `wallview-agent redact`, so there is one implementation.
@@ -75,7 +76,7 @@ Redaction lives in the agent (Rust) and is used by `wallview-diag` through `wall
 Other settings:
 - `busybox.fragment` raises `CONFIG_FEATURE_SYSLOGD_READ_BUFFER_SIZE` to 1024 and enables `CONFIG_FSYNC`, `CONFIG_STAT` and `CONFIG_FEATURE_STAT_FORMAT`. Without `stat`, `fsync`, `timeout`, `flock`, `awk`, `logger`, `mountpoint` or `gzip` the daemon writes one line to the kernel log and does nothing else. The fragment is part of the CI cache key, so this costs one uncached rootfs build.
 - `/etc/sysctl.d/wallview-log.conf` sets `kernel.dmesg_restrict = 1`: the kernel log holds BSSIDs and the boot identity, and the unprivileged users of the Chromium design (#60) and of `wallview-ui` (#63) have no reason to read it.
-- Every line our tools write to `/dev/kmsg` starts with `<14>` (`user.info`), so it does not count as a warning; PR #51 is asked to do the same with `<13>` for its announcements.
+- Every line our tools write to `/dev/kmsg` starts with `<14>` (`user.info`), so it does not count as a warning; `wallview-boot` and `wallview-health` (PR #51) write theirs with `<13>` (`user.notice`).
 
 ### Sources
 
@@ -111,7 +112,7 @@ The daemon is the only writer: other callers ask it to flush (`wallview-log flus
 - Every step that touches `/data` runs as a `bounded` child (PR #51: started in the background, abandoned after its limit), because BusyBox `timeout` cannot interrupt a write stuck in uninterruptible sleep.
 - While an earlier child is still stuck, the daemon starts no new one; it logs that once and keeps its other duties: heartbeat, liveness probe, pmsg, spool.
 - `boot-record` runs in the background and never holds up the boot. `S07wallview-log stop` and `wallview-boot reboot` call `shutdown` through `bounded`.
-- Once `/run/wallview/stopping` exists, the daemon loop is not restarted (by its own loop or by PR #51's supervisor) and `syslogd` is not restarted.
+- Once `/run/wallview/stopping` exists, the daemon loop is not restarted (by its own loop or by PR #51's supervisor, which uses `S07wallview-log respawn`) and `syslogd` is not restarted.
 
 ### Limits on `/data`
 
@@ -157,7 +158,7 @@ Ordinary operation logs about 10–20 KiB an hour (to be measured without SSH se
 
 Only root-owned sources count. `/dev/log` lines never decide a reason.
 
-**Unrecorded boots.** The loader increments the boot counter on every boot, and it is reset only 60 s after the network is up. Each boot record stores the counter it saw, the heartbeat and every chunk header carry the current counter (`tries=`), and every writer of a 0 logs `wallview-tries: reset` to `/dev/kmsg` only after the 0 has been written with `fsync` (asked of PR #51's `wallview-boot confirm` and `reset`, the rescue initramfs and the OTA state tool). The daemon reads the counter afresh for every header and heartbeat. Boots that ended without a record:
+**Unrecorded boots.** The loader increments the boot counter on every boot, and it is reset only 60 s after the network is up. Each boot record stores the counter it saw, the heartbeat and every chunk header carry the current counter (`tries=`), and every writer of a 0 logs `wallview-tries: reset` to `/dev/kmsg` only after the 0 has been written with `fsync` (`wallview-boot confirm`, `reset` and `reboot --reset-tries`; still asked of the rescue initramfs and the OTA state tool). The daemon reads the counter afresh for every header and heartbeat. Boots that ended without a record:
 - the counter now minus 1 if the previous boot reset the counter (its last chunk header or heartbeat shows `tries=0`, or its console shows the reset), else the counter now minus the counter stored in the previous record minus 1;
 - at least 1 whenever a console record or dump is tagged with an id that is neither the previous boot's nor in the boot ring;
 - clamped at 0 and reported as "at least N", because a reset by an older writer can be missing; values of 90 and above (the rescue hold) are ignored.
@@ -469,11 +470,11 @@ One problem each:
 ## Interfaces with other work
 
 - **Reliability (PR #51):**
-  - in `wallview-boot reboot <reason>`, `bounded 5 wallview-log shutdown --by <wallview-health with --health, else wallview-boot> "<reason>"` after the refusal checks and before arming the watchdog; the `wallview-reboot:` line gets the same `by=` field;
-  - kmsg announcements with `<13>`, so they are not warnings;
-  - `wallview-boot confirm` and `reset` log `<13>wallview-tries: reset` after the reset of the boot counter has been written with `fsync` (the rescue initramfs and the OTA state tool too), so the boot record can count unrecorded boots;
+  - done (#103): `wallview-boot reboot <reason>` writes `<13>wallview-reboot: by=<who> reason=<reason>` (`wallview-health` with `--health`, else `wallview-boot`; control characters removed from the reason) and then runs `bounded 5 wallview-log shutdown --by <who> "<reason>"`, after the refusal checks and before arming the watchdog; without `wallview-log` (the rescue system) it skips the call;
+  - done (#103): kmsg announcements with `<13>`, so they are not warnings. `S02wallview-health`'s line about a supervisor loop that exited stays a warning, because that is a fault;
+  - done (#103): `wallview-boot confirm`, `reset` and `reboot --reset-tries` log `<13>wallview-tries: reset` after the reset of the boot counter has been written with `fsync`, so the boot record can count unrecorded boots; the rescue initramfs (its reset 60 s after the network is up) and the OTA state tool are still asked to do the same;
   - `wallview-event` for network restarts, SDIO resets and killed browsers; no event for its reboots;
-  - `wallview-health` watches the log daemon's loop like the kiosk and agent loops and leaves it alone once `/run/wallview/stopping` exists;
+  - done (#103): `wallview-health` watches the log daemon's loop like the kiosk and agent loops (`S07wallview-log respawn`) and leaves it alone once `/run/wallview/stopping` exists;
   - #86 arms the hardware watchdog as the first `::shutdown:` action (`wallview-boot arm`); `shutdown-begin` follows it.
 - **Crash records (PR #26):** `S06wallview-pstore` stays the only writer of `/data/wallview/pstore`. The boot record reads the saved directory of this boot and the console and pmsg records that S06 leaves in pstore. The pmsg zone gets its first writer. One change is needed: `umask 077` in S06 and `/data/wallview/pstore` with mode 0700, because the copies hold raw log lines.
 - **OTA (#54):**
