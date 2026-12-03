@@ -19,6 +19,7 @@ mod radio;
 mod redact;
 mod storage;
 mod ui;
+mod versions;
 mod voice;
 mod wifi;
 
@@ -47,7 +48,11 @@ fn start_improv_when_needed(device: Device) {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("redact") {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some("compare-versions") {
+        std::process::exit(versions::command(&arguments[2..]));
+    }
+    if arguments.get(1).map(String::as_str) == Some("redact") {
         std::process::exit(redact::cli());
     }
     let device = Device::detect();

@@ -1,0 +1,122 @@
+#!/bin/sh
+
+REFUSAL=/run/wallview/update-refusal
+ALLOW_DOWNGRADE=/run/wallview/allow-downgrade
+OS_RELEASE=/etc/os-release
+VERSION_LIMIT=24
+HOLD_SECONDS=900
+LOOP_MAJOR=7
+
+refuse() {
+	echo "<< error $1"
+	mkdir -p "${REFUSAL%/*}"
+	printf '%s\n' "$1" > "$REFUSAL.tmp" && mv "$REFUSAL.tmp" "$REFUSAL"
+	exit 1
+}
+
+ini_values() {
+	awk -v group="$2" -v key="$3" '
+		/^[[:space:]]*\[/ {
+			current = $0
+			sub(/^[[:space:]]*\[/, "", current)
+			sub(/\][[:space:]]*$/, "", current)
+			next
+		}
+		current == group && match($0, "^[[:space:]]*" key "[[:space:]]*=") {
+			value = substr($0, RLENGTH + 1)
+			sub(/^[[:space:]]+/, "", value)
+			sub(/[[:space:]]+$/, "", value)
+			print value
+		}' "$1" 2>/dev/null
+}
+
+ini_count() {
+	awk -v group="$2" -v key="$3" '
+		/^[[:space:]]*\[/ {
+			current = $0
+			sub(/^[[:space:]]*\[/, "", current)
+			sub(/\][[:space:]]*$/, "", current)
+			next
+		}
+		current == group && match($0, "^[[:space:]]*" key "[[:space:]]*=") { found++ }
+		END { print found + 0 }' "$1" 2>/dev/null
+}
+
+rm -f "$REFUSAL"
+allow_downgrade=""
+if [ -e "$ALLOW_DOWNGRADE" ]; then
+	allow_downgrade=yes
+	rm -f "$ALLOW_DOWNGRADE"
+fi
+
+set -- ${RAUC_TARGET_SLOTS:-}
+[ $# -eq 1 ] || refuse "expected one target slot, RAUC chose '${RAUC_TARGET_SLOTS:-}'"
+case $1 in
+'' | *[!0-9]*) refuse "invalid target slot number '$1'" ;;
+esac
+eval "bootname=\${RAUC_SLOT_BOOTNAME_$1:-}"
+eval "device=\${RAUC_SLOT_DEVICE_$1:-}"
+eval "image=\${RAUC_IMAGE_NAME_$1:-}"
+eval "digest=\${RAUC_IMAGE_DIGEST_$1:-}"
+[ -n "$bootname" ] || refuse "the target slot $1 has no bootname"
+[ -n "$image" ] || refuse "the bundle has no image for the target slot $bootname"
+[ -n "$digest" ] || refuse "the bundle gives no digest for the image '$image'"
+[ -f "${RAUC_BUNDLE_MOUNT_POINT:-}/$image" ] || refuse "the image '$image' is not a file in the bundle"
+
+manifest=${RAUC_BUNDLE_MOUNT_POINT:-}/manifest.raucm
+compatibles=$(ini_count "$manifest" update compatible)
+versions=$(ini_count "$manifest" update version)
+[ "${compatibles:-0}" -le 1 ] || refuse "the manifest gives the compatible more than once in [update]"
+[ "${versions:-0}" -le 1 ] || refuse "the manifest gives the version more than once in [update]"
+compatible=$(ini_values "$manifest" update compatible)
+version=$(ini_values "$manifest" update version)
+system_compatible=$(ini_values "${RAUC_SYSTEM_CONFIG:-}" system compatible | tail -n 1)
+
+if [ -z "$compatible" ] || [ "$compatible" != "$system_compatible" ]; then
+	refuse "the bundle is for '$compatible', this system is '$system_compatible'"
+fi
+
+[ ${#version} -le $VERSION_LIMIT ] || refuse "the version '$version' is longer than $VERSION_LIMIT characters"
+
+running=$(sed -n 's/^VERSION_ID=//p' "$OS_RELEASE" 2>/dev/null | head -n 1 | tr -d "\"'")
+relation=$(wallview-agent compare-versions "$version" "$running" 2>/dev/null)
+if [ -n "$allow_downgrade" ]; then
+	echo "<< debug $ALLOW_DOWNGRADE: version $version allowed over the running ${running:-(unknown)} (${relation:-not comparable})"
+else
+	case $relation in
+	gt) ;;
+	lt | eq) refuse "the version $version is not newer than the running $running" ;;
+	*) refuse "the version '$version' cannot be compared with the running '$running'" ;;
+	esac
+fi
+
+partition=$(readlink -f "$device" 2>/dev/null)
+disk=$(readlink -f "/sys/class/block/${partition##*/}/.." 2>/dev/null)
+health=$disk/device
+if [ -n "${WALLVIEW_PRE_INSTALL_TEST_EMMC:-}" ] && [ "$(cut -d: -f1 "$disk/dev" 2>/dev/null)" = $LOOP_MAJOR ]; then
+	health=$WALLVIEW_PRE_INSTALL_TEST_EMMC
+fi
+pre_eol=$(cat "$health/pre_eol_info" 2>/dev/null)
+life_time=$(cat "$health/life_time" 2>/dev/null)
+[ -n "$pre_eol" ] || echo "<< debug pre_eol_info of ${disk##*/} cannot be read, it does not block the install"
+[ -n "$life_time" ] || echo "<< debug life_time of ${disk##*/} cannot be read, it does not block the install"
+[ "$pre_eol" != 0x03 ] || refuse "the eMMC health is critical (pre_eol_info $pre_eol)"
+for estimate in $life_time; do
+	[ "$estimate" != 0x0b ] || refuse "the eMMC health is critical (life_time $estimate)"
+done
+
+size=$(stat -c %s "${RAUC_BUNDLE_MOUNT_POINT:-}/$image" 2>/dev/null)
+case $size in
+'' | *[!0-9]*) refuse "cannot read the size of the image '$image'" ;;
+esac
+
+statusfile=$(ini_values "${RAUC_SYSTEM_CONFIG:-}" system statusfile | tail -n 1)
+[ -z "$statusfile" ] || mkdir -p "${statusfile%/*}" 2>/dev/null
+
+wallview-boot hold $HOLD_SECONDS || refuse "cannot hold the reboots of the health supervisor"
+
+if ! output=$(wallview-state expect "$bootname" "$version" "$size" "$digest" 2>&1); then
+	wallview-boot release
+	refuse "$(printf '%s' "$output" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+fi
+exit 0
