@@ -43,6 +43,7 @@ setup() {
 	: > messages
 	cp /dev/null run/wallview/log/messages
 	echo 2026 > stub/year
+	echo 1764640000 > stub/epoch
 	echo 50000 > stub/free
 	: > calls
 	stub logger <<EOF
@@ -65,6 +66,7 @@ EOF
 #!/bin/sh
 case "\$*" in
 *%Y-%m-%dT*) echo "\$(cat "$ROOT/stub/year")-12-02T01:02:03Z" ;;
+*%s*) cat "$ROOT/stub/epoch" ;;
 *%Y*) cat "$ROOT/stub/year" ;;
 *) /bin/date "\$@" ;;
 esac
@@ -564,7 +566,7 @@ for cmd in sh cat sed grep awk logger mountpoint gzip timeout flock date df tr h
 	[ -n "$target_cmd" ] && ln -s "$target_cmd" "$ROOT/limited/$cmd"
 done
 shell_path=$(command -v "$TEST_SHELL")
-PATH="$ROOT/limited" /usr/bin/timeout 2 "$shell_path" "$LOG_TOOL" daemon
+PATH="$ROOT/limited" /usr/bin/timeout 5 "$shell_path" "$LOG_TOOL" daemon
 grep -q '^<12>wallview-log: not running, missing: stat fsync' "$ROOT/dev/kmsg" || fail "missing applets not reported: $(cat "$ROOT/dev/kmsg")"
 [ -e "$ROOT/run/wallview/log-state/state" ] && fail "daemon ran without its applets"
 teardown
@@ -613,22 +615,34 @@ chmod +x "$PIPE_ROOT/bin/logger"
 	export PATH="$PIPE_ROOT/bin:$ORIGINAL_PATH"
 	export WALLVIEW_LOG_PIPE_DIR=$PIPE_ROOT/pipes
 	. "$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/log-pipe"
+	wait_received() {
+		tries=0
+		until grep -qx "$1" "$PIPE_ROOT/received" 2>/dev/null || [ "$tries" -ge 50 ]; do
+			sleep 0.1
+			tries=$((tries + 1))
+		done
+	}
 	log_pipe_start test-service
 	echo "$LOG_PIPE_STATE" > "$PIPE_ROOT/state-after-start"
 	log_pipe_check
 	echo "first line" >&3
-	sleep 0.3
+	wait_received "first line"
+	old_pid=$LOG_PIPE_PID
 	kill "$LOG_PIPE_PID"
-	sleep 0.3
+	tries=0
+	while kill -0 "$old_pid" 2>/dev/null && [ "$(sed 's/.*) \(.\).*/\1/' "/proc/$old_pid/stat" 2>/dev/null)" != Z ] && [ "$tries" -lt 50 ]; do
+		sleep 0.1
+		tries=$((tries + 1))
+	done
 	log_pipe_check
 	echo "second line" >&3
-	sleep 0.3
+	wait_received "second line"
 	kill "$LOG_PIPE_PID"
 	exec 3>&-
 ) &
 pipe_loop=$!
 waited=0
-while kill -0 "$pipe_loop" 2>/dev/null && [ "$waited" -lt 50 ]; do
+while kill -0 "$pipe_loop" 2>/dev/null && [ "$waited" -lt 150 ]; do
 	sleep 0.1
 	waited=$((waited + 1))
 done
@@ -654,6 +668,630 @@ line "user.err test: after the lock"
 tick_at 20
 expect_target 'test: error 1'
 expect_target 'after the lock'
+teardown
+
+PREV=aaaaaaaa
+
+record_setup() {
+	setup "$1"
+	export WALLVIEW_LOG_DATA_WAIT=0
+	mkdir -p "$ROOT/run/wallview/log-state" "$ROOT/data/wallview/log"
+	echo 5 > "$ROOT/run/wallview/log-state/seq"
+}
+
+EMPTY_SLOT=$(printf '' | cksum | cut -d' ' -f1)
+
+previous_boot() {
+	echo "boot=$PREV seq=4 prev=- reason=first_start by=- ending=- tries=${1:-1} health=${2:-0} slots=${3:-$EMPTY_SLOT,$EMPTY_SLOT} alive_utc=- alive_up=- utc=- detail=" > "$ROOT/data/wallview/log/boots"
+}
+
+console() {
+	printf '%s\n' "$@" > "$ROOT/sys/fs/pstore/console-ramoops-0"
+}
+
+marker() {
+	echo "boot=$1 by=$2 up=100 utc=- reason=$3" > "$ROOT/data/wallview/log/shutdown"
+}
+
+tries_now() {
+	printf 'WALLVIEW-TRIES=%s' "$1" | dd of="$ROOT/dev/misc" bs=512 seek=2046 conv=notrunc 2>/dev/null
+}
+
+health_now() {
+	printf 'WALLVIEW-HEALTH=%s' "$1" | dd of="$ROOT/dev/misc" bs=512 seek=2045 conv=notrunc 2>/dev/null
+}
+
+record() {
+	run boot-record
+}
+
+last_boot() {
+	sed -n "s/^$1=//p" "$ROOT/run/wallview/last-boot"
+}
+
+expect_reason() {
+	[ "$(last_boot reason)" = "$1" ] || fail "reason '$(last_boot reason)', expected '$1' (detail: $(last_boot detail))"
+}
+
+events_of() {
+	grep -l "^kind=$1$" "$ROOT"/run/wallview/events/* 2>/dev/null | wc -l
+}
+
+expect_event() {
+	[ "$(events_of "$1")" -ge 1 ] || fail "no $1 incident"
+}
+
+expect_no_events() {
+	[ -z "$(ls "$ROOT/run/wallview/events" 2>/dev/null | grep -v delivered)" ] || fail "unexpected incident: $(cat "$ROOT"/run/wallview/events/* 2>/dev/null)"
+}
+
+record_setup record-first-start
+record
+expect_reason "first start"
+expect_no_events
+grep -q "^boot=1a2b3c4d seq=5 " "$ROOT/data/wallview/log/boots" || fail "no boot line"
+teardown
+
+record_setup record-history-lost
+echo "boot=x" > "$ROOT/data/wallview/storage-reset"
+record
+expect_reason "log history lost"
+expect_event storage_problem
+teardown
+
+record_setup record-supervisor
+previous_boot
+marker $PREV wallview-health "Wi-Fi down for 1200 s"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-alive: id=$PREV seq=4 tries=0 up=600 utc=2026-12-02T01:00:00Z temp=50 mem=900" "[ 1300.0] reboot: Restarting system"
+record
+expect_reason "restart by supervisor"
+expect_event supervisor_restart
+grep -q 'Wi-Fi down for 1200 s' "$ROOT/run/wallview/last-boot" || fail "supervisor reason missing"
+[ -e "$ROOT/data/wallview/log/shutdown.used" ] || fail "marker not consumed"
+[ "$(last_boot alive_utc)" = 2026-12-02T01:00:00Z ] || fail "last sign of life $(last_boot alive_utc)"
+teardown
+
+record_setup record-manual
+previous_boot
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+record
+expect_reason "manual restart"
+expect_no_events
+teardown
+
+record_setup record-home-assistant
+previous_boot
+marker $PREV home-assistant "Restart button"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+record
+expect_reason "restart from Home Assistant"
+teardown
+
+record_setup record-stale-marker
+previous_boot
+marker bbbbbbbb wallview-health "an older boot"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] some last line"
+record
+expect_reason "watchdog reset"
+teardown
+
+record_setup record-kernel-crash
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   70.0] Kernel panic - not syncing: sysrq triggered crash" "[   70.1] CPU: 1 PID: 99 Comm: sh"
+record
+expect_reason "kernel crash"
+expect_event kernel_crash
+grep -q 'sysrq triggered crash' "$ROOT/run/wallview/last-boot" || fail "panic line missing"
+[ "$(cat "$ROOT/data/wallview/log/fault-restarts")" = 1 ] || fail "fault counter"
+teardown
+
+record_setup record-crash-mid-line-ignored
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   70.0] process 'x Kernel panic - not syncing' launched" "[   70.5] reboot: Restarting system"
+marker $PREV rcK shutdown
+record
+expect_reason "manual restart"
+teardown
+
+record_setup record-watchdog
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  900.0] wallview-alive: id=$PREV seq=4 tries=0 up=900 utc=- temp=60 mem=900" "[  901.0] something ordinary"
+record
+expect_reason "watchdog reset"
+expect_event watchdog_reset
+teardown
+
+record_setup record-overheating-probable
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  900.0] wallview-alive: id=$PREV seq=4 tries=0 up=900 utc=- temp=104 mem=900" "[  901.0] something ordinary"
+record
+expect_reason "overheating"
+teardown
+
+record_setup record-hung-restart
+previous_boot
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] wallview-shutdown: by=rcK reason=shutdown" "[   51.0] stopping something"
+record
+expect_reason "restart hung"
+expect_event hung_shutdown
+teardown
+
+record_setup record-power-cut
+previous_boot
+mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/module/pstore/parameters/backend"
+record
+expect_reason "power cut"
+expect_event power_loss
+[ "$(cat "$ROOT/data/wallview/log/power-cuts")" = 1 ] || fail "power counter"
+teardown
+
+record_setup record-power-cut-during-restart
+previous_boot
+mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/module/pstore/parameters/backend"
+marker $PREV wallview-health "Wi-Fi down"
+record
+expect_reason "power cut during restart"
+teardown
+
+record_setup record-no-crash-records
+previous_boot
+record
+expect_reason "unknown"
+grep -q 'no crash records on this kernel' "$ROOT/run/wallview/last-boot" || fail "missing note about crash records"
+teardown
+
+record_setup record-old-reboot-line-with-health
+previous_boot 1 0
+health_now 1
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1299.0] wallview-health: rebooting: Wi-Fi bad for 1225 s" "[ 1300.0] wallview-reboot: Wi-Fi bad for 1225 s" "[ 1301.0] reboot: Restarting system"
+record
+expect_reason "restart by supervisor"
+teardown
+
+record_setup record-refused-supervisor-attempt
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[  900.0] wallview-alive: id=$PREV seq=4 tries=0 up=900 utc=- temp=50 mem=900" "[  901.0] something ordinary"
+record
+expect_reason "watchdog reset"
+teardown
+
+record_setup record-supervisor-deadman
+previous_boot 1 0
+health_now 1
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1300.0] wallview-health: supervisor stalled for 600 s" "[ 1300.1] wallview-reboot: health supervisor stalled" "[ 1300.5] wallview-shutdown: by=rcK reason=shutdown" "[ 1302.0] reboot: Restarting system"
+record
+expect_reason "restart by supervisor"
+grep -q 'health supervisor stalled' "$ROOT/run/wallview/last-boot" || fail "deadman reason missing: $(last_boot detail)"
+teardown
+
+record_setup record-install-reboot-not-supervisor
+previous_boot 1 1
+health_now 1
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[ 1300.1] wallview-reboot: install-panel" "[ 1302.0] reboot: Restarting system"
+record
+expect_reason "manual restart"
+teardown
+
+record_setup record-refused-attempt-then-forged-line
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-health: rebooting: Wi-Fi bad" "[  700.0] wallview-reboot: page allocation failure: order:2" "[  901.0] something ordinary"
+record
+expect_reason "watchdog reset"
+teardown
+
+record_setup record-forged-old-reboot-line
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  600.0] wallview-reboot: page allocation failure: order:2" "[  901.0] something ordinary"
+record
+expect_reason "watchdog reset"
+teardown
+
+record_setup record-foreign-crash-dump
+previous_boot 1
+mkdir -p "$ROOT/data/wallview/pstore/1"
+cat "$ROOT/proc/sys/kernel/random/boot_id" > "$ROOT/data/wallview/pstore/1/saved-by-boot-id"
+printf 'Panic#1 Part1\n<6>[    1.000000] wallview-boot: id=ffffffff slot=primary version=x\n<0>[   30.000000] Kernel panic - not syncing: VFS: Unable to mount root fs\n' | gzip > "$ROOT/data/wallview/pstore/1/dmesg-ramoops-0.gz"
+console "[    1.0] wallview-boot: id=cccccccc slot=primary version=x" "[   20.0] something ordinary"
+record
+[ "$(events_of kernel_crash)" = 1 ] || fail "foreign crash incident missing"
+[ "$(events_of watchdog_reset)" = 1 ] || fail "previous boot's incident missing"
+[ "$(cat "$ROOT/data/wallview/log/fault-restarts")" = 2 ] || fail "fault counter $(cat "$ROOT/data/wallview/log/fault-restarts")"
+teardown
+
+record_setup record-unrecorded-boot
+previous_boot 1
+mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/module/pstore/parameters/backend"
+echo "@ boot=$PREV seq=4 tries=0 up=400 utc=- time=none ino=1 to=0 window=1 today=1 kiosk=0 day=-" > "$ROOT/data/wallview/log/messages"
+tries_now 2
+console "[    0.5] Booting Linux" "[    3.0] Kernel panic - not syncing: VFS: Unable to mount root"
+record
+expect_reason "kernel crash"
+grep -q 'at least 1 boots ended before they were recorded' "$ROOT/run/wallview/last-boot" || fail "unrecorded boot not counted: $(last_boot detail)"
+teardown
+
+record_setup record-foreign-console
+previous_boot 1
+console "[    1.0] wallview-boot: id=cccccccc slot=primary version=x" "[   20.0] something ordinary"
+record
+grep -q 'at least 1 boots ended' "$ROOT/run/wallview/last-boot" || fail "foreign console not counted as unrecorded"
+[ "$(last_boot prev)" = cccccccc ] || fail "previous boot id $(last_boot prev)"
+teardown
+
+record_setup record-rescue
+previous_boot 1 0 old-hash
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+marker $PREV rcK shutdown
+record
+expect_event rescue_boot
+grep -q 'after the rescue system' "$ROOT/run/wallview/last-boot" || fail "rescue not in the detail"
+teardown
+
+record_setup record-pmsg-alive
+previous_boot
+mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/module/pstore/parameters/backend"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   20.0] something"
+echo "wallview-alive: id=$PREV seq=4 tries=0 up=3600 utc=2026-12-02T02:00:00Z temp=50 mem=900" > "$ROOT/sys/fs/pstore/pmsg-ramoops-0"
+record
+[ "$(last_boot alive_utc)" = 2026-12-02T02:00:00Z ] || fail "pmsg sign of life not used"
+teardown
+
+record_setup record-without-data
+previous_boot
+touch "$ROOT/stub/unmounted"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+record
+grep -q 'history unavailable' "$ROOT/run/wallview/last-boot" || fail "missing history note"
+[ "$(last_boot reason)" != "first start" ] || fail "first start without /data"
+[ "$(wc -l < "$ROOT/data/wallview/log/boots")" = 1 ] || fail "boot ring written without /data"
+teardown
+
+record_setup record-requeue
+previous_boot
+mkdir -p "$ROOT/data/wallview/log/incidents"
+printf 'kind=network_recovery\nseverity=warning\nboot=%s\nseq=4\nup=100.00\nutc=-\ndetail=old\n' $PREV > "$ROOT/data/wallview/log/incidents/$PREV-10000-42"
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+record
+[ -f "$ROOT/run/wallview/events/$PREV-10000-42" ] || fail "incident not re-queued with its id"
+teardown
+
+record_setup record-modes
+umask 022
+previous_boot
+record
+[ "$(stat -c %a "$ROOT/run/wallview/last-boot")" = 600 ] || fail "last-boot mode"
+[ "$(stat -c %a "$ROOT/data/wallview/log/boots")" = 600 ] || fail "boots mode"
+teardown
+
+setup event-spool
+run event network_recovery warning "network restart fixed Wi-Fi after 200 s"
+file=$(ls "$ROOT"/run/wallview/events/1a2b3c4d-* 2>/dev/null | head -n 1)
+[ -n "$file" ] || fail "no spool file"
+grep -qx 'kind=network_recovery' "$file" || fail "kind"
+grep -qx 'severity=warning' "$file" || fail "severity"
+grep -qx 'detail=network restart fixed Wi-Fi after 200 s' "$file" || fail "detail"
+grep -q 'wallview-event: network_recovery' "$ROOT/run/wallview/log/messages" || fail "event not logged"
+run event no_such_kind warning "x"
+[ "$(ls "$ROOT"/run/wallview/events | grep -vc delivered)" = 1 ] || fail "unknown kind accepted"
+run event kernel_crash critical "x"
+[ -e "$ROOT/run/wallview/log/flush-now" ] || fail "critical did not request a flush"
+long=$(head -c 400 /dev/zero | tr '\0' 'y')
+run event storage_problem warning "$(printf 'a\001b')$long"
+grep -qs "^detail=ab" "$ROOT"/run/wallview/events/* || fail "control characters kept"
+[ "$(grep -hs '^detail=ab' "$ROOT"/run/wallview/events/* | wc -c)" -le 248 ] || fail "detail not capped"
+teardown
+
+setup incident-copy-and-delivery
+tick_at 10
+run event network_recovery warning "network restart fixed Wi-Fi"
+name=$(ls "$ROOT/run/wallview/events" | grep -v delivered | head -n 1)
+tick_at 12
+[ -f "$ROOT/data/wallview/log/incidents/$name" ] || fail "incident not copied to /data"
+run event network_recovery warning "network restart fixed Wi-Fi"
+second=$(ls "$ROOT/run/wallview/events" | grep -v delivered | grep -v "^$name$" | head -n 1)
+tick_at 14
+[ ! -e "$ROOT/data/wallview/log/incidents/$second" ] || fail "merged incident copied too"
+mv "$ROOT/run/wallview/events/$name" "$ROOT/run/wallview/events/delivered/$name"
+tick_at 320
+[ ! -e "$ROOT/data/wallview/log/incidents/$name" ] || fail "delivered copy not removed"
+[ ! -e "$ROOT/run/wallview/events/delivered/$name" ] || fail "delivered file not removed"
+grep -q "id=$name" "$ROOT/data/wallview/log/delivered" || fail "history entry missing"
+teardown
+
+setup delivered-without-data
+tick_at 10
+mkdir -p "$ROOT/run/wallview/events/delivered"
+printf 'kind=x\n' > "$ROOT/run/wallview/events/delivered/1a2b3c4d-1-1"
+touch "$ROOT/stub/unmounted"
+tick_at 320
+[ ! -e "$ROOT/run/wallview/events/delivered/1a2b3c4d-1-1" ] || fail "delivered file kept without /data"
+teardown
+
+setup shutdown-marker
+tick_at 10
+run shutdown --by wallview-health "Wi-Fi down for 1200 s"
+grep -q '^boot=1a2b3c4d by=wallview-health up=10 utc=2026-12-02T01:02:03Z reason=Wi-Fi down for 1200 s$' "$ROOT/data/wallview/log/shutdown" || fail "marker: $(cat "$ROOT/data/wallview/log/shutdown")"
+grep -q '^<14>wallview-shutdown: by=wallview-health reason=Wi-Fi down for 1200 s$' "$ROOT/dev/kmsg" || fail "kmsg line"
+: > "$ROOT/dev/kmsg"
+run shutdown --by rcK shutdown
+grep -q 'by=wallview-health' "$ROOT/data/wallview/log/shutdown" || fail "rcK replaced the requester"
+grep -q 'wallview-shutdown' "$ROOT/dev/kmsg" && fail "rcK added a requester line after a requested restart"
+teardown
+
+setup shutdown-begin
+run shutdown-begin
+grep -q '^<14>wallview-shutdown: by=rcK reason=shutdown$' "$ROOT/dev/kmsg" || fail "shutdown-begin line"
+: > "$ROOT/dev/kmsg"
+mkdir -p "$ROOT/run/wallview/log-state"
+touch "$ROOT/run/wallview/log-state/shutdown-requested"
+run shutdown-begin
+[ -s "$ROOT/dev/kmsg" ] && fail "shutdown-begin after a requested restart"
+teardown
+
+setup clock-step
+tick_at 10
+echo 1764640400 > "$ROOT/stub/epoch"
+tick_at 320
+grep -qx 'kind=time_step' "$ROOT"/run/wallview/events/* 2>/dev/null || fail "clock step not reported"
+grep -qs 'detail=clock stepped by 90 s' "$ROOT"/run/wallview/events/* || fail "step size wrong: $(grep -hs '^detail=' "$ROOT"/run/wallview/events/*)"
+teardown
+
+setup clock-without-step
+tick_at 10
+echo 1764640310 > "$ROOT/stub/epoch"
+tick_at 320
+[ -z "$(ls "$ROOT/run/wallview/events" 2>/dev/null | grep -v delivered)" ] || fail "a steady clock reported a step"
+teardown
+
+setup incidents-trimmed-are-counted
+mkdir -p "$ROOT/data/wallview/log/incidents"
+n=0
+while [ "$n" -lt 101 ]; do
+	printf 'kind=x\nseverity=warning\n' > "$ROOT/data/wallview/log/incidents/zzzzzzzz-$(printf '%010d' "$n")-1"
+	touch -d "2026-01-01 0$((n / 60)):$(printf '%02d' $((n % 60))):00" "$ROOT/data/wallview/log/incidents/zzzzzzzz-$(printf '%010d' "$n")-1"
+	n=$((n + 1))
+done
+tick_at 10
+run event network_recovery warning "one more copy"
+tick_at 12
+[ "$(cat "$ROOT/data/wallview/log/incidents-dropped" 2>/dev/null)" = 2 ] || fail "trimmed copies not counted: $(cat "$ROOT/data/wallview/log/incidents-dropped" 2>/dev/null)"
+teardown
+
+setup diag-raw
+mkdir -p "$ROOT/data/wallview/log"
+echo "boot=$PREV seq=4 reason=manual_restart" > "$ROOT/data/wallview/log/boots"
+run diag --raw > "$ROOT/diag.out"
+grep -q '^== boot records$' "$ROOT/diag.out" || fail "diag sections"
+grep -q "boot=$PREV seq=4" "$ROOT/diag.out" || fail "diag boot records"
+run diag > /dev/null 2>&1 && fail "diag ran without redaction"
+teardown
+
+record_setup record-supervisor-real-sequence
+previous_boot 1 0
+health_now 1
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[ 1300.0] wallview-health: rebooting: Wi-Fi bad for 1225 s" "[ 1300.1] wallview-reboot: Wi-Fi bad for 1225 s" "[ 1300.5] wallview-shutdown: by=rcK reason=shutdown" "[ 1301.0] wallview-shutdown: by=rcK reason=shutdown" "[ 1302.0] reboot: Restarting system"
+record
+expect_reason "restart by supervisor"
+expect_event supervisor_restart
+grep -q 'Wi-Fi bad for 1225 s' "$ROOT/run/wallview/last-boot" || fail "supervisor reason missing: $(last_boot detail)"
+teardown
+
+record_setup record-supervisor-by-counter-without-console
+previous_boot 1 0
+health_now 2
+mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/module/pstore/parameters/backend"
+marker $PREV rcK shutdown
+record
+expect_reason "power cut during restart"
+[ "$(last_boot by)" = wallview-health ] || fail "supervisor not found from its counter: $(last_boot by)"
+teardown
+
+record_setup record-kexec
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  300.0] kexec_core: Starting new kernel" "[  300.1] psci: CPU1 killed (polled 0 ms)" "[  300.1] psci: CPU2 killed (polled 0 ms)" "[  300.2] Bye!"
+record
+expect_reason "test kexec"
+expect_no_events
+teardown
+
+record_setup record-forced
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  300.0] sysrq: Resetting"
+record
+expect_reason "manual restart"
+teardown
+
+record_setup record-power-off
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  300.0] reboot: Power down"
+record
+expect_reason "manual restart"
+teardown
+
+record_setup record-hard-lockup
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  300.0] watchdog: CPU2: Watchdog detected hard LOCKUP on cpu 3"
+record
+expect_reason "kernel crash"
+grep -q 'hard lockup' "$ROOT/run/wallview/last-boot" || fail "hard lockup detail"
+teardown
+
+record_setup record-thermal
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[  300.0] thermal thermal_zone0: soc-thermal: critical temperature reached" "[  300.1] reboot: HARDWARE PROTECTION reboot (Temperature too high)" "[  300.2] reboot: Restarting system"
+record
+expect_reason "overheating"
+expect_event overheating
+teardown
+
+record_setup record-thermal-forged
+previous_boot
+marker $PREV rcK shutdown
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   20.0] process 'sh' launched '/tmp/x reboot: HARDWARE PROTECTION reboot (' with NULL argv" "[   21.0] check Watchdog detected hard LOCKUP on cpu 1" "[   50.0] reboot: Restarting system"
+record
+expect_reason "manual restart"
+teardown
+
+record_setup record-update
+previous_boot
+marker $PREV update "installing 1.2.0"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+record
+expect_reason "restart for update"
+expect_no_events
+teardown
+
+record_setup record-untagged-after-rescue
+previous_boot 1 0 old-hash
+mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/module/pstore/parameters/backend"
+console "[    0.5] Booting Linux"
+record
+expect_reason "unknown"
+teardown
+
+record_setup record-marker-of-this-boot-kept
+previous_boot
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+marker 1a2b3c4d wallview-health "early restart"
+record
+[ -e "$ROOT/data/wallview/log/shutdown" ] || fail "marker of the current boot consumed"
+teardown
+
+record_setup record-stale-console-from-ring
+echo "boot=dddddddd seq=3 prev=- reason=first_start by=- ending=- tries=0 health=0 slots=$EMPTY_SLOT,$EMPTY_SLOT detail=" > "$ROOT/data/wallview/log/boots"
+echo "boot=$PREV seq=4 prev=dddddddd reason=manual_restart by=rcK ending=clean tries=1 health=0 slots=$EMPTY_SLOT,$EMPTY_SLOT detail=" >> "$ROOT/data/wallview/log/boots"
+mkdir -p "$ROOT/sys/module/pstore/parameters" && echo ramoops > "$ROOT/sys/module/pstore/parameters/backend"
+console "[    1.0] wallview-boot: id=dddddddd slot=primary version=x" "[   50.0] reboot: Restarting system"
+record
+grep -q 'boots ended before' "$ROOT/run/wallview/last-boot" && fail "stale console counted as an unrecorded boot"
+expect_reason "unknown"
+grep -q 'power stayed on' "$ROOT/run/wallview/last-boot" || fail "stale record not explained"
+teardown
+
+record_setup record-rollout-not-history-lost
+echo "@ boot=$PREV seq=1 tries=1 up=5 utc=- time=none ino=1 to=0 window=1 today=1 kiosk=0 day=-" > "$ROOT/data/wallview/log/messages"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
+record
+expect_reason "first start"
+teardown
+
+record_setup record-crash-dump
+previous_boot
+mkdir -p "$ROOT/data/wallview/pstore/1"
+cat "$ROOT/proc/sys/kernel/random/boot_id" > "$ROOT/data/wallview/pstore/1/saved-by-boot-id"
+printf 'Panic#1 Part1\n<6>[    1.000000] wallview-boot: id=%s slot=primary version=x\n<0>[   70.000000] Kernel panic - not syncing: Oops: Fatal exception at ffff800012345678\n' "$PREV" | gzip > "$ROOT/data/wallview/pstore/1/dmesg-ramoops-0.gz"
+console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   70.0] Kernel panic - not syncing: Oops: Fatal exception at ffff800012345678"
+record
+expect_reason "kernel crash"
+grep -q 'ffff800012345678' "$ROOT/run/wallview/last-boot" && fail "address kept in the detail"
+grep -q 'Fatal exception' "$ROOT/run/wallview/last-boot" || fail "panic line missing"
+teardown
+
+setup incident-copied-after-data-returns
+touch "$ROOT/stub/unmounted"
+tick_at 10
+run event network_recovery warning "while /data is away"
+tick_at 12
+rm "$ROOT/stub/unmounted"
+tick_at 80
+[ -n "$(ls "$ROOT/data/wallview/log/incidents" 2>/dev/null)" ] || fail "incident never copied after /data returned"
+teardown
+
+setup incident-copied-below-two-mib
+echo 1000 > "$ROOT/stub/free"
+tick_at 10
+run event network_recovery warning "while /data is full"
+tick_at 12
+[ -n "$(ls "$ROOT/data/wallview/log/incidents" 2>/dev/null)" ] || fail "incident not copied below 2 MiB"
+teardown
+
+setup requeue-skips-partial-copies
+mkdir -p "$ROOT/data/wallview/log/incidents" "$ROOT/run/wallview/log-state"
+echo 5 > "$ROOT/run/wallview/log-state/seq"
+printf 'kind=network_recovery\nsev' > "$ROOT/data/wallview/log/incidents/aaaaaaaa-0000010000-42.tmp"
+printf 'kind=network_recovery\n' > "$ROOT/data/wallview/log/incidents/.aaaaaaaa-0000010001-42"
+export WALLVIEW_LOG_DATA_WAIT=0
+run boot-record
+[ -z "$(ls "$ROOT/run/wallview/events" 2>/dev/null | grep -v delivered)" ] || fail "partial copy re-queued"
+[ ! -e "$ROOT/data/wallview/log/incidents/aaaaaaaa-0000010000-42.tmp" ] || fail "partial copy kept"
+teardown
+
+setup info-events-removed
+tick_at 10
+run event time_step info "test step"
+tick_at 12
+[ -n "$(ls "$ROOT/run/wallview/events" | grep -v delivered)" ] || fail "info event removed before the agent could read it"
+tick_at 80
+[ -z "$(ls "$ROOT/run/wallview/events" | grep -v delivered)" ] || fail "info event kept"
+teardown
+
+setup spool-cap-by-age
+mkdir -p "$ROOT/run/wallview/events/delivered"
+n=0
+while [ "$n" -lt 100 ]; do
+	printf 'kind=x\nseverity=warning\n' > "$ROOT/run/wallview/events/zzzzzzzz-$(printf '%010d' $((100 - n)))-1"
+	touch -d "2026-01-01 0$((n / 60)):$(printf '%02d' $((n % 60))):00" "$ROOT/run/wallview/events/zzzzzzzz-$(printf '%010d' $((100 - n)))-1"
+	n=$((n + 1))
+done
+run event network_recovery warning "one more"
+[ -e "$ROOT/run/wallview/events/zzzzzzzz-0000000100-1" ] || fail "oldest by time dropped"
+[ ! -e "$ROOT/run/wallview/events/zzzzzzzz-0000000090-1" ] || fail "eleventh oldest by time kept"
+teardown
+
+setup incident-copy-failure-backoff
+tick_at 10
+stub fsync <<EOF
+#!/bin/sh
+case "\$1" in
+*/incidents/.*) exit 1 ;;
+esac
+echo "fsync \$*" >> "$ROOT/calls"
+EOF
+run event network_recovery warning "copy will fail"
+tick_at 12
+tick_at 14
+tick_at 16
+[ "$(grep -c '^@ boot=' "$ROOT/data/wallview/log/messages")" -le 1 ] || fail "flush every cycle while copies fail"
+teardown
+
+setup incident-job-keeps-skip-record
+echo 1000 > "$ROOT/stub/free"
+tick_at 10
+line "user.info test: skipped line"
+run event network_recovery warning "while /data is full"
+tick_at 12
+[ "$(state SKIPPED)" -ge 1 ] || fail "skip record erased by the incident job"
+teardown
+
+setup time-from-home-assistant
+echo 1970 > "$ROOT/stub/year"
+echo 1764640000 > "$ROOT/run/wallview/time-ha"
+tick_at 10
+line "user.info test: with time from Home Assistant"
+echo 1 > "$ROOT/run/wallview/log/flush-now"
+tick_at 12
+expect_target ' time=ha '
+teardown
+
+setup event-kind-with-space
+run event "kernel_crash overheating" critical "x"
+[ -z "$(ls "$ROOT/run/wallview/events" 2>/dev/null | grep -v delivered)" ] || fail "kind with a space accepted"
+teardown
+
+setup diag-refuses-without-redaction
+run diag > "$ROOT/diag.out" 2> "$ROOT/diag.err"
+[ $? -ne 0 ] || fail "diag ran without redaction"
+grep -q 'must not be posted' "$ROOT/diag.err" || fail "refusal does not warn about the raw report"
+stub wallview-agent <<'EOF'
+#!/bin/sh
+cat
+EOF
+run diag > "$ROOT/diag.out" 2>&1 && fail "diag trusted a redaction that changes nothing"
 teardown
 
 if [ "$FAILED" -eq 0 ]; then

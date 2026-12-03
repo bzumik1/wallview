@@ -52,7 +52,7 @@ wallview-event ─▶ /run/wallview/events/ ─▶ daemon copies to /data/wallvi
 boot: pstore, markers, counters, PMIC, CRU ─▶ wallview-log boot-record ─▶ boots ring, incidents
 ```
 
-One shell script, `/usr/sbin/wallview-log`, with the entry points `boot-id`, `daemon`, `flush`, `shutdown-begin`, `shutdown`, `boot-record` and `diag`. `wallview-event`, `wallview-diag` and `wallview-time-step` are links to it. It runs from three places:
+One shell script, `/usr/sbin/wallview-log`, with the entry points `boot-id`, `daemon`, `flush`, `shutdown-begin`, `shutdown`, `boot-record` and `diag`. `wallview-event` and `wallview-diag` are links to it. It runs from three places:
 - `S00wallview-log` (first `rcS` script): `start` runs `boot-id`, which writes the boot identity line; `stop` (run last by `rcK`) does nothing.
 - `S07wallview-log`, after `/data` (S05) and the crash records (S06, PR #26):
   - `start` computes the boot sequence, starts `boot-record` in the background and the daemon in a restart loop (pid file, like the other loops);
@@ -232,7 +232,7 @@ It is called through `bounded`:
 - by `wallview-boot reboot` (PR #51) after its refusal checks and before it arms the watchdog, so a refused reboot leaves no marker and a forced reboot keeps its requester;
 - by the agent's Restart button (`--by home-assistant`) and by the OTA install (`--by update`).
 
-`wallview-log shutdown-begin` (first `::shutdown:` action) only writes `wallview-shutdown: by=rcK` to `/dev/kmsg`, unless this boot already has a requester line, so a hang in the stop scripts before `S07` still has a requester. Arming the hardware watchdog at that point, so a plain `reboot` that hangs is reset, is the reliability thread's decision (PR #51); until then a hung plain `reboot` waits for the breaker and reads as "power cut during restart".
+`wallview-log shutdown-begin` writes `wallview-shutdown: by=rcK` to `/dev/kmsg` before any stop script runs, unless this boot already has a requester line, so a hang in the stop scripts before `S07` still has a requester. In `/etc/inittab` it comes after `wallview-boot arm` (#86, which arms the hardware watchdog for every orderly shutdown, so a hung plain `reboot` is reset) and before `rcK`. The whole shutdown must then finish within the feeder's timeout (20 s with the OTA guard), so `S07wallview-log stop` waits at most about 8 s: 3 s for the marker, 3 s for the last flush, 2 s for a running flush child.
 
 The OTA guard's `reboot(2)` and golden's repair reboots write `wallview-reboot: by=ota-guard|golden reason=<text>` to `/dev/kmsg` (OTA thread).
 
@@ -268,7 +268,7 @@ wallview-event <kind> <info|warning|critical> <detail>
   - information only, never an incident: `time_step`.
 
   New kinds are added here first.
-- It logs `<kind>: <detail>` through `logger -t wallview-event` at the matching priority and writes `/run/wallview/events/<first 8 hex of boot_id>-<uptime in centiseconds>-<pid>` through a temporary file starting with `.` and a rename. The boot id in the name keeps files of different boots apart, because early process ids and uptimes repeat from boot to boot. The file holds `kind=`, `severity=`, `boot=`, `seq=`, `up=`, `utc=` and `detail=` (at most 240 bytes on one line, control characters removed).
+- It logs `<kind>: <detail>` through `logger -t wallview-event` at the matching priority and writes `/run/wallview/events/<first 8 hex of boot_id>-<uptime in centiseconds, 10 digits zero-padded>-<pid>` through a temporary file starting with `.` and a rename. The boot id in the name keeps files of different boots apart, because early process ids and uptimes repeat from boot to boot. The file holds `kind=`, `severity=`, `boot=`, `seq=`, `up=`, `utc=` and `detail=` (at most 240 bytes on one line, control characters removed).
 - It never fails its caller and never blocks: it does no `/data` I/O, its status is always 0, and the spool holds at most 100 files. When full, the oldest 10 and the newest 90 are kept and the rest counted.
 
 Callers:
@@ -279,7 +279,7 @@ Callers:
   - `critical`: cage failing, the fallback to WebKit;
   - `warning`: crash reload, hang kill, restart for software compositing, fresh profile, browser restart after failed starts, ready-signal episode, URL-guard episode;
 - the `/data` checks (#36, #69): a failed mount, a repair from backup (`storage_problem`);
-- `wallview-time-step`, called by `ntpd -S` (`time_step`, see [Time](#time)).
+- the log daemon, when the clock steps (`time_step`, see [Time](#time)).
 
 ### Incident files
 
@@ -301,7 +301,7 @@ Rules:
   - a `replay_incidents` call on the connection (the WallView integration makes it once Home Assistant has started) ends the grace at once.
 - **Several connections:** incidents go to every connection that subscribed to states and actions; a confirmation from any of them counts.
 - **Merging:** the first incident of a kind and cause (the detail with digits removed) is sent at once. Equal incidents in the next 10 minutes (uptime clock) are counted; if the count is above 1, one summary with `count`, the first and the last time follows at the end of the window.
-- **Restart without delivery:** incidents copied to `/data` are sent after the next boot. A boot without any connection to Home Assistant still leaves its boot record; the next delivered restart incident says how many restarts went unreported (`/data/wallview/log/reported` holds the last reported boot sequence, written once per boot, safely).
+- **Restart without delivery:** incidents copied to `/data` are sent after the next boot, including the restart incident of a boot that never reached Home Assistant, because the boot record raises it as a copied incident too.
 - **States:** key 33 is never part of the state dump on subscription, because Home Assistant does not deduplicate event states.
 - **Replay** (`replay_incidents` action, used by the WallView integration): the call ends the connection's grace, so incidents still queued go out normally (key 33 fires, `repeat: "false"`). Then the agent re-sends the bus event `esphome.wallview_incident` with `repeat: "true"` for every incident already delivered in the last 24 hours (the history on `/data` and `/run/wallview/events/delivered/`). A replay never fires key 33 and never changes sensors 38 and 39. The history is re-sent at most once per connection and per 10 minutes; further calls still end the grace and return success without re-sending it.
 
@@ -351,7 +351,7 @@ Entity keys 33–40 are reserved for this work (announced in #7):
 
 - Every record carries the boot id, the boot sequence, the uptime, and UTC if known. Windows (flush rate, merging, budgets) use the uptime clock.
 - **Time known** means synced by NTP (`time=ntp`) or taken from Home Assistant (`time=ha`). When NTP has not synced, the agent asks Home Assistant with `GetTimeRequest` (only on encrypted connections) and keeps the offset to the uptime clock (the boot's Unix time in whole seconds in `/run/wallview/time-ha`, see `docs/wallview-os.md`). It does not set the system clock; after a shared power cut Home Assistant's clock may be unsynced too, hence the separate marking.
-- **Steps:** `S30wallview-time` starts `ntpd` with `-S /usr/sbin/wallview-time-step`. BusyBox calls it with `step`, `stratum`, `periodic` or `unsync`; it acts only on `step`, logging a `time_step` event with the uptime and the offset from the environment. The next chunk header carries the new mapping.
+- **Steps:** at every heartbeat the log daemon compares the wall clock minus the uptime with the value of the previous heartbeat. A change of more than 2 s logs a `time_step` event with the step and the uptime, and the next chunk header carries the new mapping. `/run/wallview/time-synced` is written by `wallview-time-event`, the `ntpd -S` hook of the on-panel UI work (#96), on a `step` or a `stratum` below 16.
 - The boot record runs before NTP, so its times start unknown. The agent fills `Last restart` (sync time minus uptime at sync) and `occurred_utc` once the time is known. For a previous-boot incident the time is "between the last sign of life and this boot", both given in the detail.
 
 ## Privacy and security
@@ -427,7 +427,7 @@ Shell parts get stubbed tests in `tests/logging/` like `tests/health/`: classifi
 One problem each:
 1. This design (`docs/logging.md`).
 2. Log pipeline: `syslogd` settings, BusyBox options, services through `logger`, `wallview-log daemon`, `S00`/`S07wallview-log`, boot identity, heartbeat, pmsg (closes #58).
-3. Boot record, shutdown marker and `shutdown-begin`, `wallview-event`, incident files, `wallview-diag`, `wallview-time-step`; calibration on the panel before its PMIC and CRU rules are switched on.
+3. Boot record, shutdown marker and `shutdown-begin`, `wallview-event`, incident files, `wallview-diag`, clock-step detection; calibration on the panel before its PMIC and CRU rules are switched on.
 4. Agent: redaction, entities 33–40, incidents and their delivery, `out_of_memory` and storage checks, its own non-blocking syslog writer.
 5. Agent: live logs, diagnostics and replay actions, time from Home Assistant.
 6. Integration: diagnostics download, replay at start, repair issues, blueprint.
@@ -440,7 +440,7 @@ One problem each:
   - `wallview-boot confirm` and `reset` log `<13>wallview-tries: reset` after the reset of the boot counter has been written with `fsync` (the rescue initramfs and the OTA state tool too), so the boot record can count unrecorded boots;
   - `wallview-event` for network restarts, SDIO resets and killed browsers; no event for its reboots;
   - `wallview-health` watches the log daemon's loop like the kiosk and agent loops and leaves it alone once `/run/wallview/stopping` exists;
-  - optional: arm the hardware watchdog in `shutdown-begin`, so a hung plain `reboot` is reset.
+  - #86 arms the hardware watchdog as the first `::shutdown:` action (`wallview-boot arm`); `shutdown-begin` follows it.
 - **Crash records (PR #26):** `S06wallview-pstore` stays the only writer of `/data/wallview/pstore`. The boot record reads the saved directory of this boot and the console and pmsg records that S06 leaves in pstore. The pmsg zone gets its first writer. One change is needed: `umask 077` in S06 and `/data/wallview/pstore` with mode 0700, because the copies hold raw log lines.
 - **OTA (#54):**
   - keeps its `esphome.wallview_update_result` and "Last update" sensors, whose details go through the agent's redaction;
