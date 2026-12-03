@@ -1,0 +1,155 @@
+blueprint:
+  name: WallView incident notification
+  description: >-
+    Sends a notification when a WallView panel reports an incident (a crash,
+    a power cut, overheating, a recovery of its network or browser, a failed
+    update), and optionally when the panel has been unavailable for a number
+    of minutes. Each incident notifies once. Works without the WallView
+    integration; with it, incidents delivered while Home Assistant starts
+    notify too.
+  domain: automation
+  source_url: https://github.com/bzumik1/wallview/blob/main/blueprints/automation/wallview/incident_notification.yaml
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    panel:
+      name: Panel
+      description: The panel's device in the ESPHome integration.
+      selector:
+        device:
+          filter:
+            - integration: esphome
+              manufacturer: WallView
+    minimum_severity:
+      name: Minimum severity
+      description: Incidents below this severity do not notify.
+      default: warning
+      selector:
+        select:
+          options:
+            - label: Warning
+              value: warning
+            - label: Critical
+              value: critical
+    notify_action:
+      name: Notification
+      description: >-
+        What to do for each notification. The variables title and message hold
+        the text, for example an action notify.mobile_app_<phone> with the
+        title "{{ title }}" and the message "{{ message }}". By default a
+        persistent notification is created.
+      default:
+        - action: persistent_notification.create
+          data:
+            title: "{{ title }}"
+            message: "{{ message }}"
+      selector:
+        action: {}
+    notify_unavailable:
+      name: Notify when unavailable
+      description: >-
+        Also notify when the panel has not been connected for the time below,
+        the only sign of a panel stuck in its rescue system.
+      default: false
+      selector:
+        boolean: {}
+    unavailable_minutes:
+      name: Unavailable for
+      default: 15
+      selector:
+        number:
+          min: 1
+          max: 1440
+          unit_of_measurement: min
+
+mode: parallel
+max: 100
+
+trigger_variables:
+  panel_id: !input panel
+
+variables:
+  minimum_severity: !input minimum_severity
+  notify_unavailable: !input notify_unavailable
+  unavailable_minutes: !input unavailable_minutes
+  panel_name: "{{ device_attr(panel_id, 'name_by_user') or device_attr(panel_id, 'name') }}"
+
+triggers:
+  - trigger: event
+    id: incident
+    event_type: esphome.wallview_incident
+    event_data:
+      device_id: !input panel
+      repeat: "false"
+  - trigger: event
+    id: incident
+    event_type: wallview_incident
+    event_data:
+      device_id: !input panel
+  - trigger: template
+    id: unavailable
+    value_template: >-
+      {% set entities = expand(device_entities(panel_id)) %}
+      {{ entities | count > 0
+         and entities | rejectattr('state', 'eq', 'unavailable') | list | count == 0 }}
+    for:
+      minutes: !input unavailable_minutes
+  - trigger: homeassistant
+    id: start
+    event: start
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: incident
+          - condition: template
+            value_template: >-
+              {{ trigger.event.data.severity == 'critical'
+                 or (minimum_severity == 'warning'
+                     and trigger.event.data.severity == 'warning') }}
+        sequence:
+          - variables:
+              kind: "{{ trigger.event.data.kind | default('') }}"
+              kind_names:
+                kernel_crash: Kernel crash
+                overheating: Overheating
+                pmic_fault: Power fault
+                hung_shutdown: Restart hung
+                supervisor_restart: Restarted by its supervisor
+                watchdog_reset: Watchdog reset
+                power_loss: Power cut
+                rescue_boot: Rescue system
+                unknown_restart: Restart for an unknown reason
+                network_recovery: Network recovered
+                browser_recovery: Browser recovered
+                out_of_memory: Out of memory
+                storage_problem: Storage problem
+                update_failed: Update failed
+                update_rolled_back: Update rolled back
+              title: "{{ panel_name }}: {{ kind_names.get(kind, 'Incident') }}"
+              message: >-
+                {{ trigger.event.data.severity | capitalize }}:
+                {{ trigger.event.data.detail | default('') or 'no details' }}{% if trigger.event.data.count | default('1') | int(1) > 1 %} ({{ trigger.event.data.count | int }} times){% endif %}
+          - sequence: !input notify_action
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_unavailable and trigger.id in ['unavailable', 'start'] }}"
+        sequence:
+          - if:
+              - condition: trigger
+                id: start
+            then:
+              - delay:
+                  minutes: !input unavailable_minutes
+          - condition: template
+            value_template: >-
+              {% set entities = expand(device_entities(panel_id)) %}
+              {{ entities | count > 0
+                 and entities | rejectattr('state', 'eq', 'unavailable') | list | count == 0 }}
+          - variables:
+              title: "{{ panel_name }} is unavailable"
+              message: >-
+                {{ panel_name }} has not been connected to Home Assistant for
+                {{ unavailable_minutes | int }} minutes.
+          - sequence: !input notify_action

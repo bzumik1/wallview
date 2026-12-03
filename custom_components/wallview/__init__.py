@@ -1,4 +1,4 @@
-"""The WallView integration: automatic kiosk sign-in for WallView panels."""
+"""The WallView integration: kiosk sign-in, dashboard and incidents of WallView panels."""
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -9,8 +9,10 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, EVENT_SIGN_IN_REQUESTED
+from .const import DOMAIN, EVENT_PANEL_INCIDENT, EVENT_SIGN_IN_REQUESTED
 from .frontend import async_setup_frontend
+from .incidents import DATA_INCIDENTS, Incidents
+from .issues import DATA_ISSUES, PanelIssues
 from .pairing import (
     DATA_PAIRINGS,
     Pairings,
@@ -25,20 +27,29 @@ type WallViewConfigEntry = ConfigEntry[None]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the sign-in endpoint, the sign-in listener and the dashboard."""
+    """Set up the sign-in endpoint, the listeners and the dashboard."""
     pairings = Pairings(hass)
     hass.data[DATA_PAIRINGS] = pairings
     hass.http.register_view(PairView(pairings))
     hass.bus.async_listen(
         EVENT_SIGN_IN_REQUESTED, pairings.async_handle_sign_in_request
     )
+    issues = PanelIssues(hass)
+    await issues.async_load()
+    hass.data[DATA_ISSUES] = issues
+    incidents = Incidents(hass, issues)
+    await incidents.async_load()
+    hass.data[DATA_INCIDENTS] = incidents
+    hass.bus.async_listen(EVENT_PANEL_INCIDENT, incidents.async_handle_incident)
     await async_setup_frontend(hass)
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: WallViewConfigEntry) -> bool:
-    """Set up kiosk sign-in for an approved panel."""
+    """Set up kiosk sign-in, incident replay and repair issues for a panel."""
     entry.async_on_unload(hass.data[DATA_PAIRINGS].async_setup_entry(entry))
+    entry.async_on_unload(hass.data[DATA_ISSUES].async_setup_entry(entry))
+    entry.async_on_unload(hass.data[DATA_INCIDENTS].async_setup_entry(entry))
     return True
 
 
@@ -48,8 +59,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: WallViewConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: WallViewConfigEntry) -> None:
-    """Revoke the kiosk credentials of a removed panel."""
+    """Revoke the kiosk credentials of a removed panel and forget its incidents."""
     async_remove_issue(hass, entry)
+    if (issues := hass.data.get(DATA_ISSUES)) is not None:
+        issues.async_remove_entry(entry.entry_id)
+    if (incidents := hass.data.get(DATA_INCIDENTS)) is not None:
+        incidents.async_remove_entry(entry.entry_id)
     await async_remove_kiosk_credentials(hass, entry)
 
 
