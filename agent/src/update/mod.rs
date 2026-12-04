@@ -1,16 +1,37 @@
 pub mod channel;
+mod install;
+pub mod outcome;
 
 use std::fs::{self, File};
 use std::io::Read;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{clock, command, os_release, storage};
+use crate::{clock, command, incidents, os_release, storage};
 use channel::{Channel, Hold, Offer, Verdict};
+use outcome::{Finished, Kind, Outcome, Pending, Phase, Resolution, Slot, Status};
 
 const SETTINGS_FILE: &str = "/data/wallview/update";
 const HOLD_FILE: &str = "/data/wallview/update-hold";
+const RESULT_FILE: &str = "/data/wallview/update-result";
+const PENDING_FILE: &str = "/data/wallview/update-pending";
+const SWITCHED_FILE: &str = "/data/wallview/update-switched";
+const STATE_TOOL: &str = "wallview-state";
+const BOOT_TOOL: &str = "wallview-boot";
+const SLOT_TOOL: &str = "/usr/lib/wallview/wallview-ab";
+const TOOL_LIMIT: Duration = Duration::from_secs(10);
+const SET_PRIMARY_LIMIT: Duration = Duration::from_secs(300);
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+const RESTART_DELAY: Duration = Duration::from_secs(3);
+const REBOOT_HOLD_SECONDS: &str = "900";
+const VERIFY_INTERVAL: Duration = Duration::from_secs(10);
+const WAIT_INTERVAL: Duration = Duration::from_secs(60);
+const START_GRACE: Duration = Duration::from_secs(240);
+const START_POLL: Duration = Duration::from_secs(5);
+const RENEW_LIMIT: Duration = Duration::from_secs(15 * 60);
 pub const DEFAULT_SOURCE: &str = "https://github.com/bzumik1/wallview/releases/download/channels";
 const DEFAULT_TITLE: &str = "WallView OS";
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -66,11 +87,21 @@ pub struct Report {
     pub title: String,
     pub summary: String,
     pub url: String,
+    pub in_progress: bool,
+    pub progress: Option<f32>,
 }
 
 fn compose(current: Option<&str>, offer: Option<&Offer>, hold: Option<&Hold>, channel: Channel) -> Report {
     let running = current.unwrap_or(os_release::UNKNOWN).to_string();
-    let quiet = Report { current: running.clone(), latest: running, title: DEFAULT_TITLE.into(), summary: String::new(), url: String::new() };
+    let quiet = Report {
+        current: running.clone(),
+        latest: running,
+        title: DEFAULT_TITLE.into(),
+        summary: String::new(),
+        url: String::new(),
+        in_progress: false,
+        progress: None,
+    };
     let Some(offer) = offer else {
         return quiet;
     };
@@ -82,11 +113,29 @@ fn compose(current: Option<&str>, offer: Option<&Offer>, hold: Option<&Hold>, ch
     }
 }
 
-fn random_fraction() -> f64 {
+fn present(mut report: Report, live: Option<&Live>, outcome: Option<&Outcome>) -> Report {
+    if let Some(live) = live {
+        report.in_progress = live.phase != Phase::Unknown;
+        report.progress = live.progress;
+    } else if let Some(outcome) = outcome.filter(|outcome| outcome.result.unsuccessful()) {
+        let prefix = format!("**Last update {}:** {}", outcome.result.text(), outcome.detail());
+        report.summary = if report.summary.is_empty() { prefix } else { format!("{prefix}\n\n{}", report.summary) };
+    }
+    report
+}
+
+fn random_number() -> u64 {
     let mut bytes = [0u8; 8];
     let read = File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
-    let value = if read.is_ok() { u64::from_le_bytes(bytes) } else { clock::now() as u64 };
-    (value % 1_000_000) as f64 / 1_000_000.0
+    if read.is_ok() {
+        u64::from_le_bytes(bytes)
+    } else {
+        (clock::now() as u64) ^ (u64::from(std::process::id()) << 32)
+    }
+}
+
+fn random_fraction() -> f64 {
+    (random_number() % 1_000_000) as f64 / 1_000_000.0
 }
 
 fn jittered(base: Duration, jitter: Duration) -> Duration {
@@ -97,6 +146,94 @@ fn read_hold() -> Option<Hold> {
     fs::read_to_string(HOLD_FILE).ok().and_then(|text| channel::parse_hold(&text))
 }
 
+fn read_status() -> Option<Status> {
+    command::output(STATE_TOOL, &["status"], TOOL_LIMIT).map(|text| Status::parse(&text))
+}
+
+fn read_pending() -> Option<Pending> {
+    fs::read_to_string(PENDING_FILE).ok().and_then(|text| Pending::parse(&text))
+}
+
+fn write_pending(pending: &Pending) -> Result<(), String> {
+    if !storage::ready() {
+        return Err("/data is not ready to record the update".into());
+    }
+    storage::write_durably(PENDING_FILE, pending.format().as_bytes()).map_err(|error| format!("cannot record the update on /data: {error}"))
+}
+
+fn new_pending(kind: Kind, version: &str, from: &str, slot: Slot) -> Pending {
+    Pending {
+        kind,
+        version: version.into(),
+        from: from.into(),
+        slot,
+        id: format!("{:016x}", random_number()),
+        boot: clock::boot_id().unwrap_or_default(),
+    }
+}
+
+fn still_writing(pending: &Pending) -> bool {
+    let same_boot = !pending.boot.is_empty() && clock::boot_id().as_deref() == Some(pending.boot.as_str());
+    same_boot && install::rauc_busy().unwrap_or(true)
+}
+
+fn reported_switch() -> Option<Slot> {
+    fs::read_to_string(SWITCHED_FILE).ok().and_then(|text| Slot::parse(text.trim()))
+}
+
+fn forget_switch(status: Option<&Status>) {
+    let cleared = status.is_some_and(|status| status.valid && !status.switched_by_golden);
+    if cleared && fs::metadata(SWITCHED_FILE).is_ok() {
+        if let Err(error) = storage::remove_durably(SWITCHED_FILE) {
+            crate::log_warning!("update: cannot remove {SWITCHED_FILE}: {error}");
+        }
+    }
+}
+
+fn clear_pending() {
+    if let Err(error) = storage::remove_durably(PENDING_FILE) {
+        crate::log_warning!("update: cannot remove {PENDING_FILE}: {error}");
+    }
+}
+
+fn release_reboots() {
+    if !command::run(BOOT_TOOL, &["release"], TOOL_LIMIT) {
+        crate::log_warning!("update: cannot release the reboot hold of the health supervisor");
+    }
+}
+
+fn refused(version: &str, reason: impl Into<String>) -> Finished {
+    Finished { result: Phase::Refused, version: version.into(), reason: reason.into(), hold: None, switched: None, id: None }
+}
+
+fn failed(version: &str, reason: impl Into<String>) -> Finished {
+    Finished { result: Phase::Failed, version: version.into(), reason: reason.into(), hold: None, switched: None, id: None }
+}
+
+fn ready_for_change() -> Result<Slot, String> {
+    if !storage::ready() {
+        return Err("/data is not ready".into());
+    }
+    let booted = read_status().ok_or("cannot read the A/B state")?.ready_for_change()?;
+    if read_pending().is_some() {
+        return Err("an earlier update has not finished".into());
+    }
+    Ok(booted)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Live {
+    phase: Phase,
+    detail: String,
+    progress: Option<f32>,
+}
+
+impl Live {
+    fn new(phase: Phase, detail: impl Into<String>, progress: Option<f32>) -> Live {
+        Live { phase, detail: outcome::one_line(&detail.into()), progress }
+    }
+}
+
 struct State {
     settings: Settings,
     hold: Option<Hold>,
@@ -104,6 +241,9 @@ struct State {
     generation: u64,
     manual: bool,
     next: Option<Instant>,
+    live: Option<Live>,
+    outcome: Option<Outcome>,
+    busy: bool,
 }
 
 struct Shared {
@@ -131,7 +271,17 @@ impl Update {
         let next = settings.automatic.then(|| Instant::now() + START_JITTER.mul_f64(random_fraction()));
         Update {
             shared: Arc::new(Shared {
-                state: Mutex::new(State { settings, hold: read_hold(), offer: None, generation: 0, manual: false, next }),
+                state: Mutex::new(State {
+                    settings,
+                    hold: read_hold(),
+                    offer: None,
+                    generation: 0,
+                    manual: false,
+                    next,
+                    live: None,
+                    outcome: None,
+                    busy: false,
+                }),
                 wake: Condvar::new(),
                 store: Mutex::new(()),
                 changes: AtomicU64::new(0),
@@ -153,7 +303,21 @@ impl Update {
 
     pub fn report(&self) -> Report {
         let state = self.shared.state.lock().unwrap();
-        compose(os_release::version(), state.offer.as_ref(), state.hold.as_ref(), state.settings.channel)
+        let report = compose(os_release::version(), state.offer.as_ref(), state.hold.as_ref(), state.settings.channel);
+        present(report, state.live.as_ref(), state.outcome.as_ref())
+    }
+
+    pub fn last_update(&self) -> (Phase, String) {
+        let state = self.shared.state.lock().unwrap();
+        match (&state.live, &state.outcome) {
+            (Some(live), _) => (live.phase, live.detail.clone()),
+            (None, Some(outcome)) => (outcome.result, outcome.detail()),
+            (None, None) => (Phase::Idle, String::new()),
+        }
+    }
+
+    pub fn result(&self) -> Option<Outcome> {
+        self.shared.state.lock().unwrap().outcome.clone()
     }
 
     fn changed(&self) {
@@ -242,6 +406,282 @@ impl Update {
         self.changed();
     }
 
+    pub fn install(&self) {
+        let Some((offer, hold, channel, source)) = self.begin(Live::new(Phase::Downloading, "checking whether the update can be installed", None), |state| {
+            (state.offer.clone(), state.hold.clone(), state.settings.channel, state.settings.source.clone())
+        }) else {
+            return;
+        };
+        let update = self.clone();
+        thread::spawn(move || update.install_offer(offer, hold, channel, source));
+    }
+
+    pub fn previous_version(&self) {
+        if self.begin(Live::new(Phase::Installing, "checking whether the previous version can be started", None), |_| ()).is_some() {
+            let update = self.clone();
+            thread::spawn(move || update.switch_back());
+        }
+    }
+
+    fn begin<T>(&self, live: Live, take: impl FnOnce(&State) -> T) -> Option<T> {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.busy {
+            crate::log_notice!("update: an update is already running, the command is ignored");
+            return None;
+        }
+        state.busy = true;
+        state.live = Some(live);
+        let taken = take(&state);
+        drop(state);
+        self.changed();
+        Some(taken)
+    }
+
+    fn show(&self, live: Live) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.live.as_ref() == Some(&live) {
+            return;
+        }
+        state.live = Some(live);
+        drop(state);
+        self.changed();
+    }
+
+    fn hide(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.live.take().is_some() {
+            drop(state);
+            self.changed();
+        }
+    }
+
+    fn accept(offer: Option<Offer>, hold: Option<&Hold>, channel: Channel, source: &str) -> Result<(Offer, String, Slot), Finished> {
+        let offer = offer.ok_or_else(|| refused("", "no update is offered; press Check for updates first"))?;
+        let version = offer.version.clone();
+        match channel::judge(os_release::version(), &offer, hold, channel) {
+            Verdict::Offered => {}
+            Verdict::UpToDate => return Err(refused(&version, format!("{version} is already running"))),
+            Verdict::Refused(reason) => return Err(refused(&version, reason)),
+        }
+        let booted = ready_for_change().map_err(|reason| refused(&version, reason))?;
+        clock::boot_id().ok_or_else(|| refused(&version, "cannot read the boot id to record the update"))?;
+        install::check_space(offer.size).map_err(|reason| refused(&version, reason))?;
+        let url = install::bundle_url(source, &offer.bundle).map_err(|reason| refused(&version, reason))?;
+        Ok((offer, url, booted))
+    }
+
+    fn install_offer(&self, offer: Option<Offer>, hold: Option<Hold>, channel: Channel, source: String) {
+        let (offer, url, booted) = match Update::accept(offer, hold.as_ref(), channel, &source) {
+            Ok(accepted) => accepted,
+            Err(finished) => return self.conclude(finished),
+        };
+        let version = offer.version.clone();
+        let target = booted.other();
+        crate::log_info!("update: installing {version} from {url} into slot {}", target.letter());
+        let pending = new_pending(Kind::Install, &version, os_release::version_or_unknown(), target);
+        let progress = |phase: Phase, percent: f32| {
+            let detail = match phase {
+                Phase::Downloading => format!("downloading {version}"),
+                _ => format!("writing {version} to slot {}", target.letter()),
+            };
+            self.show(Live::new(phase, detail, Some(percent.floor())));
+        };
+        match install::run(&url, &offer, &progress, || write_pending(&pending)) {
+            Ok(()) => self.restart(&version, format!("{version} is written to slot {}, restarting", target.letter()), &format!("update to {version}")),
+            Err(failure) if failure.uncertain => {
+                crate::log_warning!("update: the install of {version} has an uncertain ending: {}", failure.reason);
+                self.show(Live::new(Phase::Unknown, format!("{}; waiting for RAUC", outcome::one_line(&failure.reason)), None));
+                self.follow(&pending);
+            }
+            Err(failure) => {
+                if failure.written {
+                    release_reboots();
+                }
+                clear_pending();
+                self.conclude(Finished { result: failure.result, version, reason: failure.reason, hold: None, switched: None, id: None });
+            }
+        }
+    }
+
+    fn switch_back(&self) {
+        let running = os_release::version_or_unknown().to_string();
+        let accepted = ready_for_change().and_then(|booted| {
+            let status = read_status().ok_or("cannot read the A/B state")?;
+            let other = booted.other();
+            let slot = status.slot(other);
+            if slot.status != "good" || slot.version.is_empty() {
+                let state = if slot.status.is_empty() { "unknown" } else { slot.status.as_str() };
+                return Err(format!("Previous version needs slot {} to be good with a WallView version; it is {state}", other.letter()));
+            }
+            Ok((other, slot.version.clone()))
+        });
+        let (target, version) = match accepted {
+            Ok(accepted) => accepted,
+            Err(reason) => return self.conclude(refused("", reason)),
+        };
+        let pending = new_pending(Kind::Previous, &version, &running, target);
+        if let Err(reason) = write_pending(&pending) {
+            return self.conclude(failed(&version, reason));
+        }
+        if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
+            clear_pending();
+            return self.conclude(failed(&version, "cannot hold the reboots of the health supervisor"));
+        }
+        self.show(Live::new(Phase::Installing, format!("switching to {version} in slot {}", target.letter()), None));
+        if !command::run(SLOT_TOOL, &["set-primary", target.letter()], SET_PRIMARY_LIMIT) {
+            release_reboots();
+            clear_pending();
+            return self.conclude(failed(&version, format!("cannot make slot {} the primary slot", target.letter())));
+        }
+        self.restart(&version, format!("{version} starts from slot {}, restarting", target.letter()), &format!("Previous version {version}"));
+    }
+
+    fn restart(&self, version: &str, detail: String, reason: &str) {
+        self.show(Live::new(Phase::Installing, detail, None));
+        release_reboots();
+        crate::log_notice!("update: restarting for {reason}");
+        thread::sleep(RESTART_DELAY);
+        command::run("wallview-log", &["shutdown", "--by", "update", reason], SHUTDOWN_LIMIT);
+        let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
+        if !restarted {
+            crate::log_warning!("update: the restart failed");
+        }
+        let mut state = self.shared.state.lock().unwrap();
+        state.busy = false;
+        state.live = Some(Live::new(Phase::Installing, format!("{version} starts at the next restart"), None));
+        drop(state);
+        self.changed();
+    }
+
+    fn conclude(&self, finished: Finished) {
+        let outcome = Outcome {
+            result: finished.result,
+            version: finished.version,
+            reason: outcome::one_line(&finished.reason),
+            id: finished.id.clone().unwrap_or_else(|| format!("{:016x}", random_number())),
+            stored: false,
+        };
+        let detail = outcome.detail();
+        match outcome.result {
+            Phase::Good => crate::log_info!("update: {} is good", outcome.version),
+            result => crate::log_warning!("update: {} {}: {detail}", result.text(), outcome.version),
+        }
+        let incident = match outcome.result {
+            Phase::RolledBack => Some("update_rolled_back"),
+            Phase::Failed => Some("update_failed"),
+            _ => None,
+        };
+        if let Some(kind) = incident {
+            incidents::record_update(kind, &format!("{} {}: {detail}", outcome.result.text(), outcome.version));
+        }
+        let _store = self.shared.store.lock().unwrap();
+        if !storage::ready() {
+            crate::log_warning!("update: /data is not ready, the update result is kept only until the agent stops");
+        } else {
+            if let Some(hold) = &finished.hold {
+                let text = format!("version={}\nreason={}\n", hold.version, outcome::one_line(&hold.reason));
+                if let Err(error) = storage::write_durably(HOLD_FILE, text.as_bytes()) {
+                    crate::log_warning!("update: cannot store the hold of {}: {error}", hold.version);
+                }
+            }
+            if let Err(error) = storage::write_durably(RESULT_FILE, outcome.format().as_bytes()) {
+                crate::log_warning!("update: cannot store the update result: {error}");
+            }
+            if let Some(slot) = finished.switched {
+                if let Err(error) = storage::write_durably(SWITCHED_FILE, format!("{}\n", slot.letter()).as_bytes()) {
+                    crate::log_warning!("update: cannot store the golden switch: {error}");
+                }
+            }
+        }
+        let mut state = self.shared.state.lock().unwrap();
+        state.hold = read_hold();
+        state.outcome = Some(outcome);
+        state.live = None;
+        state.busy = false;
+        drop(state);
+        self.changed();
+    }
+
+    fn load_result(&self) {
+        let stored = fs::read_to_string(RESULT_FILE).ok().and_then(|text| Outcome::parse(&text));
+        let mut state = self.shared.state.lock().unwrap();
+        if state.outcome.is_none() && stored.is_some() {
+            state.outcome = stored;
+            drop(state);
+            self.changed();
+        }
+    }
+
+    fn settle(&self) -> Option<Duration> {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            if state.busy {
+                return Some(WAIT_INTERVAL);
+            }
+            state.busy = true;
+        }
+        let status = read_status();
+        let pending = read_pending();
+        forget_switch(status.as_ref());
+        let writing = pending.as_ref().is_some_and(still_writing);
+        let resolution = outcome::resolve(status.as_ref(), pending.as_ref(), reported_switch(), os_release::version_or_unknown(), writing);
+        let (live, interval) = match resolution {
+            Resolution::Nothing => (None, None),
+            Resolution::Verifying(version) => (Some(Live::new(Phase::Verifying, format!("{version} runs on trial until it is marked good"), None)), Some(VERIFY_INTERVAL)),
+            Resolution::Waiting(version) => (Some(Live::new(Phase::Installing, format!("{version} starts at the next restart"), None)), Some(WAIT_INTERVAL)),
+            Resolution::Unknown(reason) => (Some(Live::new(Phase::Unknown, reason, None)), Some(WAIT_INTERVAL)),
+            Resolution::Finished(finished) => {
+                self.conclude(finished);
+                if pending.is_some() {
+                    clear_pending();
+                }
+                return None;
+            }
+        };
+        match live {
+            Some(live) => self.show(live),
+            None => self.hide(),
+        }
+        self.shared.state.lock().unwrap().busy = false;
+        interval
+    }
+
+    fn follow(&self, pending: &Pending) {
+        let started = Instant::now();
+        while install::rauc_busy() != Some(true) && started.elapsed() < START_GRACE {
+            thread::sleep(START_POLL);
+        }
+        self.shared.state.lock().unwrap().busy = false;
+        let mut held = true;
+        loop {
+            match install::rauc_busy() {
+                Some(true) if held && started.elapsed() < RENEW_LIMIT => {
+                    if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
+                        crate::log_warning!("update: cannot renew the reboot hold while RAUC writes");
+                    }
+                }
+                Some(false) if held => {
+                    release_reboots();
+                    held = false;
+                    if let Some(reason) = install::refusal() {
+                        let finished = Finished { id: Some(pending.id.clone()), ..refused(&pending.version, reason) };
+                        self.conclude(finished);
+                        clear_pending();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            match self.settle() {
+                Some(interval) => thread::sleep(interval),
+                None => break,
+            }
+        }
+        if held {
+            release_reboots();
+        }
+    }
+
     fn next_job(&self) -> Job {
         let mut state = self.shared.state.lock().unwrap();
         loop {
@@ -320,6 +760,15 @@ pub fn run(update: Update) {
         let job = update.next_job();
         let result = fetch(&job.source, job.channel);
         update.finish(job, result);
+    }
+}
+
+pub fn watch(update: Update) {
+    install::unmount();
+    storage::wait_until_ready("the update result");
+    update.load_result();
+    while let Some(interval) = update.settle() {
+        thread::sleep(interval);
     }
 }
 

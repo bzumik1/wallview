@@ -82,6 +82,8 @@ fn main() {
     start_improv_when_needed(device.clone());
     let update = device.update.clone();
     thread::spawn(move || update::run(update));
+    let watched_update = device.update.clone();
+    thread::spawn(move || update::watch(watched_update));
     let discovery_device = device.clone();
     thread::spawn(move || discovery::run(discovery_device));
     let radio = device.radio.clone();
