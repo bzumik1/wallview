@@ -19,7 +19,7 @@ from .conftest import MAC
 
 TEXT = "text.wallview_bbcc00_dashboard_url"
 CURRENT = "http://ha.example:8123/lovelace/0"
-UNIQUE_ID = f"{MAC.replace(':', '').upper()}/0/text/Dashboard URL"
+UNIQUE_ID = f"{MAC.replace(':', '').upper()}/0/text_info/Dashboard URL"
 
 
 def _register_text(
@@ -514,6 +514,8 @@ async def test_removing_the_panel_logs_what_it_cannot_restore(
         ("aabbccddeeff-text-dashboard_url", True),
         ("aabbccddeeff-text-Dashboard URL", True),
         ("AABBCCDDEEFF/0/text/Dashboard URL", True),
+        ("AA:BB:CC:DD:EE:FF/0/text_info/Dashboard URL", True),
+        ("AA:BB:CC:DD:EE:FF/0/text_info/Update source URL", False),
         ("AABBCCDDEEFF/0/text/Dashboard URL fallback", False),
         ("AABBCCDDEEFF/0/text/Other", False),
     ],
