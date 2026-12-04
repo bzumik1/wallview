@@ -21,7 +21,7 @@ Jakub's single visit to the breaker serves three threads: the logging power-cut 
 
 1. Agent: `mkdir -p "$STORE/breaker"`, `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · breaker session: OTA M1, logging #76, touch F"`, then the read helper from the #76 comment (baseline), saved to `$STORE/breaker/a1.txt`. Also `panel 'wallview-state tries'` must be 0.
 2. **Jakub:** breaker off, wait at least 30 s, breaker on. With the stopwatch from the moment of `on`: the time until the first image appears on the screen (`T_image`). He reports it.
-3. Agent, once the panel answers: the lock again with the same text (the cut dropped it), then the read helper again (`a3.txt`), and the checks of #76: the boot record says `power_loss`, there is no console record, HA "Power cuts" = 1.
+3. Agent, once the panel answers: the lock again with the same text (the cut dropped it), then the read helper again (`a3.txt`), and the checks of #76: the boot record says `power_cut`, there is no console record, HA "Power cuts" = 1.
 4. Optional, only if Jakub is still at the breaker for it: off for about 1 s, then on; the agent takes the lock again and runs the read helper again (`a4.txt`).
 
 ## Part B: touch batch F

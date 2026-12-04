@@ -46,7 +46,7 @@ CI images contain no Wi-Fi and no SSH keys: Wi-Fi comes from `/data/wallview/wpa
    ```
 2. Prove SSH from `/data` before any reboot, with a second Dropbear that reads only `/data/wallview/ssh` and is killed by its PID:
    ```sh
-   panel 'dropbear -h 2>&1 | grep -q -- "-D " && echo has-D'
+   panel 'dropbear -h 2>&1 | grep -q -- "-D[[:space:]]" && echo has-D'
    pid=$(panel 'dropbear -F -E -R -s -j -k -p 2222 -D /data/wallview/ssh </dev/null >/tmp/m1-dropbear.log 2>&1 & echo $!')
    ssh "${SSH_OPTIONS[@]}" -p 2222 -o PreferredAuthentications=publickey "root@$PANEL" 'echo ssh-from-data'
    panel "kill $pid"; panel 'cat /tmp/m1-dropbear.log | tail -5'
