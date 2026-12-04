@@ -86,7 +86,7 @@ impl Facts {
             version: text(&value, "/panel/version").unwrap_or_default(),
             wifi_configured: flag(&value, "/wifi/configured"),
             wifi_connected: flag(&value, "/wifi/connected"),
-            ssid: text(&value, "/wifi/ssid"),
+            ssid: text(&value, "/wifi/ssid").or_else(|| text(&value, "/wifi/network")),
             signal_dbm: value.pointer("/wifi/signal_dbm").and_then(Value::as_i64),
             address: text(&value, "/wifi/address"),
             in_range,
@@ -164,6 +164,14 @@ mod tests {
         assert_eq!(facts.zone.as_deref(), Some("CET-1CEST,M3.5.0,M10.5.0/3"));
         assert!(facts.api_key && facts.home_assistant_connected && facts.time_synchronized && facts.display_on);
         assert!(!facts.setup() && !facts.updating());
+    }
+
+    #[test]
+    fn names_the_configured_network_while_disconnected() {
+        let lost = STATE.replace(r#""connected":true,"ssid":"HomeNet""#, r#""connected":false,"network":"HomeNet","ssid":null"#);
+        let facts = Facts::parse(&lost).unwrap();
+        assert_eq!(facts.ssid.as_deref(), Some("HomeNet"));
+        assert_eq!(facts.signal(), None);
     }
 
     #[test]
