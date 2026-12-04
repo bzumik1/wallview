@@ -17,6 +17,12 @@ AB_TTY=/dev/tty0
 AB_SSH_WAIT=60
 AB_GOLDEN_TIMEOUT=300
 AB_LOG_WAIT=90
+AB_ETC=/etc
+AB_HOME=/root
+AB_DATA_MOUNT=/run/wallview-data
+AB_DATA_OFFSET=$((320 * 1048576))
+AB_DATA_OPTIONS=ro,noload,nodev,nosuid,noexec,errors=remount-ro
+AB_DATA_LIMIT=65536
 
 ab_present=""
 ab_slot=""
@@ -30,6 +36,9 @@ ab_guard_started=""
 ab_guard_pid=""
 ab_mode=none
 ab_problem=""
+ab_data_loop=""
+ab_data_path=""
+ab_access_problem=""
 
 ab_log() {
 	echo "<14>wallview-init: $*" 2>/dev/null >> "$AB_KMSG"
@@ -297,4 +306,98 @@ ab_golden() {
 	elif [ "$ab_action" != rescue-only ]; then
 		ab_golden_screen "The repair failed: $(tr '\n' ' ' < "$AB_RUN/golden-repair.err" | head -c 300)"
 	fi
+}
+
+ab_data_mount() {
+	if [ -z "$primary" ]; then
+		ab_access_problem="the cache partition was not found"
+		return 1
+	fi
+	if ! ab_data_loop=$(losetup -f); then
+		ab_access_problem="no free loop device"
+		return 1
+	fi
+	if ! losetup -r -o "$AB_DATA_OFFSET" "$ab_data_loop" "$AB_DEV/$primary"; then
+		ab_access_problem="losetup of the data area in $primary failed"
+		return 1
+	fi
+	mkdir -p "$AB_DATA_MOUNT"
+	if ! mount -t ext4 -o "$AB_DATA_OPTIONS" "$ab_data_loop" "$AB_DATA_MOUNT"; then
+		losetup -d "$ab_data_loop"
+		ab_access_problem="/data does not mount read only"
+		return 1
+	fi
+}
+
+ab_data_unmount() {
+	if ! umount "$AB_DATA_MOUNT"; then
+		ab_log "golden access: /data could not be unmounted, it stays mounted read only"
+		return 0
+	fi
+	losetup -d "$ab_data_loop" || ab_log "golden access: the loop device of /data could not be detached"
+}
+
+ab_data_file() {
+	ab_data_path=$AB_DATA_MOUNT
+	for ab_part in $(printf '%s' "$1" | tr / ' '); do
+		ab_data_path=$ab_data_path/$ab_part
+		if [ -L "$ab_data_path" ]; then
+			ab_access_problem="/data/${ab_data_path#"$AB_DATA_MOUNT"/} is a symbolic link"
+			return 1
+		fi
+	done
+	if [ ! -f "$ab_data_path" ]; then
+		ab_access_problem="/data/$1 is missing or not a regular file"
+		return 1
+	fi
+}
+
+ab_data_copy() {
+	ab_data_file "$1" || return 1
+	rm -f "$2.new"
+	if ! (umask 077 && head -c $((AB_DATA_LIMIT + 1)) "$ab_data_path" > "$2.new"); then
+		rm -f "$2.new"
+		ab_access_problem="/data/$1 cannot be read"
+		return 1
+	fi
+	ab_size=$(wc -c < "$2.new")
+	if [ "$ab_size" -eq 0 ] || [ "$ab_size" -gt "$AB_DATA_LIMIT" ]; then
+		rm -f "$2.new"
+		ab_access_problem="/data/$1 is empty or larger than $AB_DATA_LIMIT bytes"
+		return 1
+	fi
+	mv "$2.new" "$2"
+}
+
+ab_golden_access() {
+	[ -z "$ab_present" ] || return 0
+	ab_need_wifi=""
+	ab_need_keys=""
+	[ -f "$AB_ETC/wpa_supplicant.conf" ] || ab_need_wifi=yes
+	[ -f "$AB_HOME/.ssh/authorized_keys" ] || ab_need_keys=yes
+	if [ -z "$ab_need_wifi$ab_need_keys" ]; then
+		ab_log "golden access: built-in Wi-Fi and SSH keys, /data is not read"
+		return 0
+	fi
+	if ! ab_data_mount; then
+		ab_log "golden access: $ab_access_problem, nothing is taken from /data"
+		return 0
+	fi
+	if [ -n "$ab_need_wifi" ]; then
+		if ab_data_copy wallview/wpa_supplicant.conf "$AB_ETC/wpa_supplicant.conf"; then
+			ab_log "golden access: Wi-Fi from /data"
+		else
+			ab_log "golden access: no Wi-Fi from /data: $ab_access_problem"
+		fi
+	fi
+	if [ -n "$ab_need_keys" ]; then
+		if ! mkdir -p "$AB_HOME/.ssh" || ! chmod 0700 "$AB_HOME/.ssh"; then
+			ab_log "golden access: no SSH keys from /data: $AB_HOME/.ssh cannot be created"
+		elif ab_data_copy wallview/ssh/authorized_keys "$AB_HOME/.ssh/authorized_keys"; then
+			ab_log "golden access: SSH keys from /data"
+		else
+			ab_log "golden access: no SSH keys from /data: $ab_access_problem"
+		fi
+	fi
+	ab_data_unmount
 }

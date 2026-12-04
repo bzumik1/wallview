@@ -38,6 +38,11 @@ work=$(mktemp -d -p /var/tmp wallview-init-test.XXXXXX)
 loops=()
 cleanup() {
 	set +e
+	if [ -n "${P_CACHE:-}" ]; then
+		for leaked in $(sudo losetup -n -O NAME -j "$P_CACHE"); do
+			sudo losetup -d "$leaked"
+		done
+	fi
 	for ((i = ${#loops[@]} - 1; i >= 0; i--)); do
 		sudo losetup -d "${loops[i]}"
 	done
@@ -761,6 +766,175 @@ check "init marks log slot 3 as written after the t20 and t60 logs" \
 check "init runs the golden repair in the background in golden only" grep -qx '\[ "$slot" = golden \] && ab_golden &' "$INIT"
 check "init marks SSH as started right after dropbear" \
 	bash -c 'grep -A1 "^[[:space:]]*dropbear -R" "$1" | tail -n 1 | grep -qx "[[:space:]]*: > /run/wallview-ssh"' sh "$INIT"
+
+section "golden access from /data"
+DATA_SEEK=320
+WIFI_TEXT=$'ctrl_interface=/run/wpa_supplicant\nnetwork={\n\tssid="test"\n\tpsk="test-passphrase"\n}'
+KEYS_TEXT="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnlyForTheInitTest test"
+BUILTIN_WIFI_TEXT=$'ctrl_interface=/run/wpa_supplicant\nnetwork={\n\tssid="builtin"\n}'
+BUILTIN_KEYS_TEXT="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBuiltinKey builtin"
+data_tree() {
+	local tree=$work/data-tree-$1
+	rm -rf "$tree"
+	mkdir -p "$tree/wallview/ssh"
+	printf '%s\n' "$WIFI_TEXT" > "$tree/wallview/wpa_supplicant.conf"
+	printf '%s\n' "$KEYS_TEXT" > "$tree/wallview/ssh/authorized_keys"
+	echo "$tree"
+}
+put_data() {
+	local name=$1 tree=$2 image=$work/data-$1.img
+	rm -f "$image"
+	mke2fs -q -F -t ext4 -b 4096 -L wallview-data -d "$tree" "$image" 64M
+	[ "${3:-}" != dirty ] || debugfs -w -R "feature needs_recovery" "$image" > /dev/null 2>&1
+	sudo dd if="$image" of="$P_CACHE" bs=$MIB seek=$DATA_SEEK conv=notrunc,fsync status=none
+	rm -f "$image"
+}
+data_hash() { sudo dd if="$P_CACHE" bs=$MIB skip=$DATA_SEEK count=64 status=none | sha256sum | cut -d' ' -f1; }
+cache_loops() { sudo losetup -n -O NAME -j "$P_CACHE" | tr -d ' '; }
+access_case() {
+	local name=$1 cmdline=${2:-$CMDLINE_GOLDEN} setup=""
+	[ -z "${access_builtin_wifi:-}" ] ||
+		setup+="printf '%s\n' '$BUILTIN_WIFI_TEXT' > \"\$AB_ETC/wpa_supplicant.conf\""$'\n'
+	[ -z "${access_builtin_keys:-}" ] ||
+		setup+="mkdir -p \"\$AB_HOME/.ssh\" && printf '%s\n' '$BUILTIN_KEYS_TEXT' > \"\$AB_HOME/.ssh/authorized_keys\""$'\n'
+	run_case "access-$name" - "$cmdline" <<EOF
+unset -f losetup mount umount
+AB_ETC=\$CASE/etc
+AB_HOME=\$CASE/root
+AB_DATA_MOUNT=\$CASE/data
+mkdir -p "\$AB_ETC"
+$setup
+ab_read_cmdline
+wait_partitions
+ab_golden_access
+grep -q " \$AB_DATA_MOUNT " /proc/mounts && echo "still mounted" >> "\$EVENTS"
+echo "access done" >> "\$EVENTS"
+EOF
+}
+file_is() {
+	[ "$(sudo cat "$case_dir/$1" 2>/dev/null)" = "$2" ] && [ "$(sudo stat -c %a "$case_dir/$1")" = 600 ]
+}
+absent() { ! sudo test -e "$case_dir/$1"; }
+access_clean() {
+	has_event "access done" && no_event "still mounted" && [ -z "$(cache_loops)" ] && [ "$(data_hash)" = "$data_before" ] &&
+		! sudo find "$case_dir" -name '*.new' | grep -q .
+}
+
+put_data full "$(data_tree full)"
+data_before=$(data_hash)
+access_case full
+expect "no built-in credentials: Wi-Fi and SSH keys copied from /data, mode 0600, /data unmounted and untouched" \
+	all 'file_is etc/wpa_supplicant.conf "$WIFI_TEXT"' 'file_is root/.ssh/authorized_keys "$KEYS_TEXT"' \
+	'[ "$(sudo stat -c %a "$case_dir/root/.ssh")" = 700 ]' access_clean \
+	'logged "golden access: Wi-Fi from /data"' 'logged "golden access: SSH keys from /data"'
+run_case access-mount-options - "$CMDLINE_GOLDEN" <<'EOF'
+unset -f losetup mount umount
+AB_DATA_MOUNT=$CASE/data
+ab_read_cmdline
+wait_partitions
+ab_data_mount || exit 1
+echo "loop ro=$(cat "/sys/block/${ab_data_loop#/dev/}/ro") offset=$(cat "/sys/block/${ab_data_loop#/dev/}/loop/offset")" >> "$EVENTS"
+grep " $AB_DATA_MOUNT " /proc/mounts | cut -d' ' -f4 | tr ',' '\n' | sed 's/^noload$/norecovery/' |
+	grep -xE 'ro|nodev|nosuid|noexec|norecovery|errors=remount-ro' | sort | tr '\n' ' ' >> "$EVENTS"
+echo >> "$EVENTS"
+ab_data_unmount
+echo "access done" >> "$EVENTS"
+EOF
+expect "the data area is attached read only at 320 MiB and mounted ro, nodev, nosuid, noexec, without journal replay" \
+	all 'has_event "loop ro=1 offset=$((DATA_SEEK * MIB))"' 'has_event "errors=remount-ro nodev noexec norecovery nosuid ro "' access_clean
+
+access_builtin_wifi=yes access_builtin_keys=yes access_case builtin
+expect "built-in Wi-Fi and SSH keys: /data is not read, the built-in files stay" \
+	all '[ "$(sudo cat "$case_dir/etc/wpa_supplicant.conf")" = "$BUILTIN_WIFI_TEXT" ]' \
+	'[ "$(sudo cat "$case_dir/root/.ssh/authorized_keys")" = "$BUILTIN_KEYS_TEXT" ]' access_clean \
+	'logged "golden access: built-in Wi-Fi and SSH keys, /data is not read"' 'not_logged "from /data"'
+access_builtin_wifi=yes access_case builtin-wifi
+expect "built-in Wi-Fi only: the SSH keys come from /data, the built-in Wi-Fi stays" \
+	all '[ "$(sudo cat "$case_dir/etc/wpa_supplicant.conf")" = "$BUILTIN_WIFI_TEXT" ]' 'file_is root/.ssh/authorized_keys "$KEYS_TEXT"' \
+	access_clean 'not_logged "Wi-Fi from /data"' 'logged "golden access: SSH keys from /data"'
+access_builtin_keys=yes access_case builtin-keys
+expect "built-in SSH keys only: Wi-Fi comes from /data, the built-in keys stay" \
+	all 'file_is etc/wpa_supplicant.conf "$WIFI_TEXT"' '[ "$(sudo cat "$case_dir/root/.ssh/authorized_keys")" = "$BUILTIN_KEYS_TEXT" ]' \
+	access_clean 'not_logged "SSH keys from /data"'
+access_case slot "$CMDLINE_A"
+expect "rauc.slot= on the command line: golden access does nothing" \
+	all 'absent etc/wpa_supplicant.conf' 'absent root' access_clean '[ ! -s "$case_dir/kmsg" ]'
+
+put_data dirty "$(data_tree dirty)" dirty
+data_before=$(data_hash)
+check "the dirty fixture needs journal recovery: a plain read-only mount of a read-only loop refuses it" \
+	sudo bash -c 'l=$(losetup -f --show -r -o $(('"$DATA_SEEK"' * 1048576)) "$1"); d=$(mktemp -d); if mount -t ext4 -o ro "$l" "$d" 2>/dev/null; then umount "$d"; r=1; else r=0; fi; losetup -d "$l"; rmdir "$d"; exit $r' sh "$P_CACHE"
+access_case dirty
+expect "a journal that needs recovery: read without replay, nothing written" \
+	all 'file_is etc/wpa_supplicant.conf "$WIFI_TEXT"' 'file_is root/.ssh/authorized_keys "$KEYS_TEXT"' access_clean
+
+tree=$(data_tree links)
+mkdir -p "$tree/secret"
+printf 'secret\n' > "$tree/secret/authorized_keys"
+rm "$tree/wallview/wpa_supplicant.conf" "$tree/wallview/ssh/authorized_keys"
+ln -s /etc/passwd "$tree/wallview/wpa_supplicant.conf"
+ln -s ../../secret/authorized_keys "$tree/wallview/ssh/authorized_keys"
+put_data links "$tree"
+data_before=$(data_hash)
+access_case links
+expect "symbolic links to the files are refused, nothing is copied" \
+	all 'absent etc/wpa_supplicant.conf' 'absent root/.ssh/authorized_keys' access_clean \
+	'logged "golden access: no Wi-Fi from /data: /data/wallview/wpa_supplicant.conf is a symbolic link"' \
+	'logged "golden access: no SSH keys from /data: /data/wallview/ssh/authorized_keys is a symbolic link"'
+
+tree=$(data_tree dir-link)
+mv "$tree/wallview/ssh" "$tree/keys"
+ln -s ../keys "$tree/wallview/ssh"
+put_data dir-link "$tree"
+data_before=$(data_hash)
+access_case dir-link
+expect "a symbolic link in the directory path is refused; the other file is still copied" \
+	all 'file_is etc/wpa_supplicant.conf "$WIFI_TEXT"' 'absent root/.ssh/authorized_keys' access_clean \
+	'logged "golden access: no SSH keys from /data: /data/wallview/ssh is a symbolic link"'
+
+tree=$(data_tree sizes)
+head -c 65537 /dev/zero | tr '\0' '#' > "$tree/wallview/wpa_supplicant.conf"
+head -c 65536 /dev/zero | tr '\0' '#' > "$tree/wallview/ssh/authorized_keys"
+put_data sizes "$tree"
+data_before=$(data_hash)
+access_case sizes
+expect "a file over 64 KiB is refused, one of exactly 64 KiB is copied" \
+	all 'absent etc/wpa_supplicant.conf' '[ "$(sudo stat -c %s "$case_dir/root/.ssh/authorized_keys")" = 65536 ]' access_clean \
+	'logged "golden access: no Wi-Fi from /data: /data/wallview/wpa_supplicant.conf is empty or larger than 65536 bytes"'
+
+tree=$(data_tree odd)
+: > "$tree/wallview/wpa_supplicant.conf"
+rm "$tree/wallview/ssh/authorized_keys"
+mkdir "$tree/wallview/ssh/authorized_keys"
+put_data odd "$tree"
+data_before=$(data_hash)
+access_case odd
+expect "an empty file and a directory in place of a file are refused" \
+	all 'absent etc/wpa_supplicant.conf' 'absent root/.ssh/authorized_keys' access_clean \
+	'logged "golden access: no Wi-Fi from /data: /data/wallview/wpa_supplicant.conf is empty"' \
+	'logged "golden access: no SSH keys from /data: /data/wallview/ssh/authorized_keys is missing or not a regular file"'
+
+tree=$work/data-tree-empty
+rm -rf "$tree"
+mkdir -p "$tree"
+put_data empty "$tree"
+data_before=$(data_hash)
+access_case missing
+expect "/data without wallview/: nothing copied, both logged" \
+	all 'absent etc/wpa_supplicant.conf' 'absent root/.ssh/authorized_keys' access_clean \
+	'logged "golden access: no Wi-Fi from /data: /data/wallview/wpa_supplicant.conf is missing"' \
+	'logged "golden access: no SSH keys from /data: /data/wallview/ssh/authorized_keys is missing"'
+
+sudo dd if=/dev/zero of="$P_CACHE" bs=$MIB seek=$DATA_SEEK count=64 conv=notrunc,fsync status=none
+data_before=$(data_hash)
+access_case no-fs
+expect "no file system in the data area: the mount fails, the loop device is detached, golden goes on" \
+	all 'absent etc/wpa_supplicant.conf' 'absent root/.ssh/authorized_keys' access_clean \
+	'logged "golden access: /data does not mount read only, nothing is taken from /data"'
+
+check "init takes golden's access from /data first in start_wifi, in golden only" \
+	bash -c 'grep -A1 "^start_wifi() {" "$1" | tail -n 1 | grep -qx "[[:space:]]*\[ \"\$slot\" = golden \] && ab_golden_access"' sh "$INIT"
+check "ab_golden_access is called nowhere else" [ "$(grep -c 'ab_golden_access' "$INIT")" = 1 ]
 
 section "no counter write on the A/B path"
 check "the counter sector is unchanged by every A/B case" [ "$(counter_sector)" = "$counter_before" ]

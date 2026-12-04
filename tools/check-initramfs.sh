@@ -8,6 +8,7 @@ FILES=(
 	bin/wallview-boot
 	bin/wallview-splash
 	boot/wallview.dtb
+	etc/udhcpc.script
 	lib/firmware/rtw88/rtw8723d_fw.bin
 	usr/bin/aplay
 	usr/bin/amixer
@@ -19,8 +20,8 @@ FILES=(
 	usr/sbin/kexec
 )
 APPLETS=(
-	sh ash cat cp cpio cut dd devmem dmesg echo getty grep head hostname ifconfig ip ln losetup ls mkdir
-	mount od printf reboot rm route sed seq setsid sha256sum sleep switch_root sync tar telnetd test tr true
+	sh ash cat chmod cp cpio cut dd devmem dmesg echo getty grep head hostname ifconfig ip ln losetup ls mkdir
+	mount mv od printf reboot rm route sed seq setsid sha256sum sleep switch_root sync tar telnetd test tr true
 	udhcpc umount watchdog wc yes zcat
 )
 
@@ -39,6 +40,10 @@ if [ -L "$work/etc/dropbear" ] || [ ! -d "$work/etc/dropbear" ]; then
 fi
 if [ -e "$work/etc/wpa_supplicant.conf" ] && ! grep -qx "ctrl_interface=/run/wpa_supplicant" "$work/etc/wpa_supplicant.conf"; then
 	echo "etc/wpa_supplicant.conf is not a WallView configuration; without one, init must not start Wi-Fi" >&2
+	missing=1
+fi
+if ! grep -q '^root:[^:]*:0:0:[^:]*:/root:' "$work/etc/passwd" 2>/dev/null; then
+	echo "etc/passwd has no root with the home /root, where golden puts the SSH keys from /data for dropbear" >&2
 	missing=1
 fi
 while read -r link; do
