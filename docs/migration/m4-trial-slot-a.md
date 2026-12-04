@@ -24,7 +24,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
 
 1. Lock and the state before:
    ```sh
-   tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M4 trial slot A"
+   "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M4 trial slot A"
    mkdir -p "$STORE/m4" && cd "$STORE/m4"
    panel 'wallview-state status' | tee status-before.txt
    ```
@@ -47,10 +47,10 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
 5. Reboot into the trial, and note the time:
    ```sh
    cd - >/dev/null
-   panel 'cat > /tmp/wallview-boot' < initramfs/wallview-boot
+   panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot
    panel '(sleep 1; sh /tmp/wallview-boot reboot --force m4-trial) </dev/null >/dev/null 2>&1 &'; date
    sleep 30; for i in $(seq 1 60); do panel true 2>/dev/null && break; sleep 5; done
-   tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M4 trial slot A"
+   "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M4 trial slot A"
    ```
 6. In slot A, at once (saved to `$STORE/m4/trial.txt`):
    ```sh
@@ -89,7 +89,7 @@ Then release the lock.
 - Exit 1 or 2: nothing was written. Stop and report.
 - Exit 3 (a write started and failed): do not reboot. From the running legacy system, still under the lock:
   1. `write_boot_copy "$STORE/m2/legacy-boot.img"` prints `boot-copy-written`;
-  2. `panel 'wallview-state --admin --dry-run clear && wallview-state --admin clear'`, then M2's command 5 again (the record as after M2) and `manual-good on`;
+  2. `panel 'wallview-state --admin --dry-run clear && wallview-state --admin clear'`, then M2's command 5 again with M2's values (`read -r version len_a sha_a commit < "$STORE/m2/slot-a.txt"` first, and the `state` helper of the README), and `state manual-good on`;
   3. `panel 'wallview-state --admin tries 0'`; `status` is as in `status-before.txt` with `manual_good=1`.
 
   Report in #54 with the tool's output; M4 is not retried before that is understood.
@@ -97,8 +97,8 @@ Then release the lock.
 
 ## Way back from today's golden
 
-Today's golden is reached when A fails twice: `panel 'cat /proc/cmdline'` shows `wallview.slot=golden`. Its rescue path sets the counter to 0 about 60 s after Wi-Fi. Then, under the lock:
-1. `IMAGE=$STORE/m2/legacy-boot.img tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
+Today's golden is reached when A fails twice: `panel 'cat /proc/cmdline'` shows `wallview.slot=golden`. Golden never resets the counter; the commands below set it to 0 last, after the boot copy is verified, so a failure in between leaves the panel in golden. Under the lock:
+1. `IMAGE=$STORE/m2/legacy-boot.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
 2. Upload the state tool, then each command with a dry run first:
    ```sh
    panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < "$STORE/m2/wallview-state"

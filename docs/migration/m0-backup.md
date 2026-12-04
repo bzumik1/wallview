@@ -19,7 +19,7 @@ Read only. Saves `recovery`, `backup`, `cache`, `misc`, `stback`, `system`, `ven
 ## Commands
 
 ```sh
-tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M0 backup"
+"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M0 backup"
 mkdir -p "$STORE/m0" && cd "$STORE/m0"
 for spec in misc:32768:8192 recovery:204800:131072 backup:335872:229376 cache:573440:786432 \
 	system:1359872:3145728 metadata:4505600:32768 vendor:4538368:786432 stback:5883904:2097152; do
@@ -51,7 +51,7 @@ If `check_part` refuses for any name, the loop stops: stop the step and report t
 4. `tar -tf data.tar | grep -c .` is not 0, and `wallview/` is in it.
 5. Write `SHA256SUMS` of everything saved: `shasum -a 256 *.img data.tar > SHA256SUMS`.
 
-Then release the lock: `tools/panel-lock.sh root@$PANEL release "<agent> · OTA M0 backup"`.
+Then release the lock: `"$REPO"/tools/panel-lock.sh root@$PANEL release "<agent> · OTA M0 backup"`.
 
 ## `Done` in #7
 

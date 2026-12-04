@@ -7,7 +7,7 @@ The procedure files for migration steps M0–M6 of [`docs/ota.md`](../ota.md#mig
 | M0 | [m0-backup.md](m0-backup.md) | nothing on the panel | `reviewer` | – |
 | M1 | [m1-persistent-access.md](m1-persistent-access.md) | `/data/wallview` | `reviewer` | approves |
 | M1 | [m1-breaker-session.md](m1-breaker-session.md) | nothing (power cycles) | `reviewer` | at the breaker |
-| M2 | [m2-write-slots.md](m2-write-slots.md) | `stback`, `system`, `metadata` | `risk-reviewer` | confirms (ends the Android fallback) |
+| M2 | [m2-write-slots.md](m2-write-slots.md) | `stback`, `system`, `metadata` | `risk-reviewer` | confirms (the first write to `system`) |
 | M3 | [m3-kexec-slot-a.md](m3-kexec-slot-a.md) | nothing persistent | `risk-reviewer` | approves |
 | M4 | [m4-trial-slot-a.md](m4-trial-slot-a.md) | `cache` 0–64 MiB, `metadata`, counter | `risk-reviewer` | approves; may be needed at the breaker |
 | M5 | [m5-update-into-b.md](m5-update-into-b.md) | `system`, `cache` 0–64 MiB, `metadata`, counter | `risk-reviewer` | approves; may be needed at the breaker |
@@ -25,9 +25,9 @@ A kernel that hangs before the `dw_wdt` probe is the one case the watchdog does 
 
 ## Common rules
 
-- The agent that runs a step holds the panel lock for its panel part only: `tools/panel-lock.sh root@$PANEL acquire "<lock text>"`, `release` with the same text. The lock text is in each file. A held lock means wait or ask Jakub.
+- The agent that runs a step holds the panel lock for its panel part only: `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<lock text>"`, `release` with the same text. The lock text is in each file. A held lock means wait or ask Jakub.
 - Before and after the panel part: `Start` and `Done` comments in #7, with the way back in both (templates in each file). No addresses in #7.
-- Take the lock only with context to spare (`tools/agent-usage.py --context` below about 120 k). After a compaction while holding it, re-read the `Start` comment and `tools/panel-lock.sh root@$PANEL status` first.
+- Take the lock only with context to spare (`tools/agent-usage.py --context` below about 120 k). After a compaction while holding it, re-read the `Start` comment and `"$REPO"/tools/panel-lock.sh root@$PANEL status` first.
 - Stop at the first check that fails, keep the lock if the panel is in a step's middle, and report in the thread and in #54. The way back of the step is run only when its file says so, or with Jakub's go.
 - Every write of the state tool runs first with `--dry-run`; the real command runs only when the dry run printed exactly the planned writes and exited 0.
 - Exit status 3 of `wallview-state` (a write started and failed) is a stop: nothing else is written until the step's way back for that write is reviewed.
@@ -36,9 +36,10 @@ A kernel that hangs before the `dw_wdt` probe is the one case the watchdog does 
 
 ## Variables and helpers
 
-Every command below runs on the Mac, from the repository root, in one shell where these are set:
+Every command below runs on the Mac, in one shell where these are set. Commands `cd` into `$STORE`, so the repository is always named by `$REPO`:
 
 ```sh
+REPO=<the checkout's absolute path, below ~/WallView so the VM sees it>
 PANEL=<the panel's address, from your own notes; never written on GitHub>
 STORE=~/WallView/local/migration
 SSH_OPTIONS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o IPQoS=none)
@@ -62,6 +63,9 @@ k, _, r, _, s, _, _, p = struct.unpack_from("<8I", h, 8)
 assert p == 2048, "page size is not 2048"
 n = lambda x: (x + p - 1) // p
 print(p * (1 + n(k) + n(r) + n(s)))' "$1"
+}
+state() {
+	panel "wallview-state --dry-run $*" && panel "wallview-state $*"
 }
 bootsum() {
 	head -c "$(bootlen "$1")" "$1" | shasum -a 256 | cut -d' ' -f1
@@ -96,7 +100,7 @@ Partition table (`docs/phase0-findings.md`), in 512-byte sectors:
 | `recovery` | 204800 | 131072 | the frozen loader; never written |
 | `backup` | 335872 | 229376 | today's golden until M6 |
 | `cache` | 573440 | 786432 | boot copy 0–64 MiB, legacy rootfs 64–320 MiB, `/data` 320–384 MiB |
-| `system` | 1359872 | 3145728 | slot B; Android until M2 |
+| `system` | 1359872 | 3145728 | slot B; the leftover Chromium root of #18 until M2 |
 | `metadata` | 4505600 | 32768 | the state record, bytes 0–8191 |
 | `vendor` | 4538368 | 786432 | Bluetooth firmware; never written |
 | `stback` | 5883904 | 2097152 | slot A |
@@ -125,11 +129,11 @@ From the start of M2 until M6 is done, nothing writes `cache` 0–320 MiB except
 ## Way back from any state before M6
 
 From today's golden (reached by two power cuts, or by two failed starts):
-1. `IMAGE=$STORE/m2/legacy-cache-320.img tools/install-panel.sh $PANEL primary`; it checks the SHA-256 and `ANDROID!`, writes `cache` 0–320 MiB and reads it back. The legacy rootfs at 64 MiB was never written after M2, so this restores the exact pre-M2 legacy system.
+1. `IMAGE=$STORE/m2/legacy-cache-320.img "$REPO"/tools/install-panel.sh $PANEL primary`; it checks the SHA-256 and `ANDROID!`, writes `cache` 0–320 MiB and reads it back. The legacy rootfs at 64 MiB was never written after M2, so this restores the exact pre-M2 legacy system. `install-panel.sh` writes from offset 0 with a plain `dd`, not in the sector-0-last order of `write_boot_copy`; that is safe only because golden never resets the counter, so the loader keeps starting golden until step 2 sets it to 0, after the readback.
 2. Upload the state tool and clear the record: `panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < $STORE/m2/wallview-state`, then `panel '/tmp/wallview-state --admin --dry-run clear && /tmp/wallview-state --admin clear && /tmp/wallview-state --admin tries 0'`.
 3. `panel 'sh /tmp/wallview-boot reboot --force migration-way-back'` (`install-panel.sh` uploaded `/tmp/wallview-boot`). The panel starts the legacy system.
 
-To restore the Android fallback as well, from the legacy system: `system` from `$STORE/m0/system.img` with the `dd` and read back of [M2](m2-write-slots.md#way-back), then `stback` from `$STORE/m0/stback.img` the same way.
+To restore `system` and `stback` as they were at M0 as well, from the legacy system: `system` from `$STORE/m0/system.img` with the `dd` and read back of [M2](m2-write-slots.md#way-back), then `stback` from `$STORE/m0/stback.img` the same way.
 
 ## State after each step
 

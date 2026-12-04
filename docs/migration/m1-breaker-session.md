@@ -4,7 +4,7 @@ Jakub's single visit to the breaker serves three threads: the logging power-cut 
 
 - **Lock text:** `<agent> · breaker session: OTA M1, logging #76, touch F`
 - **Writes on the panel:** nothing by hand. The power cuts make the loader count starts, as on every start, and the logging service records them.
-- **Way back:** none needed: the legacy system runs before and after, and nothing is installed. If more cuts than planned make the counter reach 3, the loader starts today's golden: that is the breaker procedure working. Golden's rescue path resets the counter 60 s after Wi-Fi, then `panel 'sh /tmp/wallview-boot reboot --force breaker-session'` (after uploading `initramfs/wallview-boot` to `/tmp`) returns to the legacy system.
+- **Way back:** none needed: the legacy system runs before and after, and nothing is installed. If more cuts than planned make the counter reach 3, the loader starts today's golden: that is the breaker procedure working. Golden never resets the counter, so a plain reboot would start golden again: upload `initramfs/wallview-boot` to `/tmp`, then `panel 'sh /tmp/wallview-boot reset && sh /tmp/wallview-boot reboot --force breaker-session'` returns to the legacy system.
 
 ## Preconditions
 
@@ -19,10 +19,10 @@ Jakub's single visit to the breaker serves three threads: the logging power-cut 
 
 ## Part A: logging calibration (#76)
 
-1. Agent: `tools/panel-lock.sh root@$PANEL acquire "<agent> · breaker session: OTA M1, logging #76, touch F"`, then the read helper from the #76 comment (baseline), saved to `$STORE/breaker/a1.txt`. Also `panel 'wallview-state tries'` must be 0.
+1. Agent: `mkdir -p "$STORE/breaker"`, `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · breaker session: OTA M1, logging #76, touch F"`, then the read helper from the #76 comment (baseline), saved to `$STORE/breaker/a1.txt`. Also `panel 'wallview-state tries'` must be 0.
 2. **Jakub:** breaker off, wait at least 30 s, breaker on. With the stopwatch from the moment of `on`: the time until the first image appears on the screen (`T_image`). He reports it.
-3. Agent, once the panel answers: the read helper again (`a3.txt`), and the checks of #76: the boot record says `power_loss`, there is no console record, HA "Power cuts" = 1.
-4. Optional, only if Jakub is still at the breaker for it: off for about 1 s, then on; the agent runs the read helper again (`a4.txt`).
+3. Agent, once the panel answers: the lock again with the same text (the cut dropped it), then the read helper again (`a3.txt`), and the checks of #76: the boot record says `power_loss`, there is no console record, HA "Power cuts" = 1.
+4. Optional, only if Jakub is still at the breaker for it: off for about 1 s, then on; the agent takes the lock again and runs the read helper again (`a4.txt`).
 
 ## Part B: touch batch F
 
@@ -46,7 +46,7 @@ The wait `W` must be long enough that the loader has written the counter, and we
    - 2: the procedure works with `W`. Record `W` in `docs/ota.md`'s breaker procedure (a follow-up pull request) and in #54.
    - 1: the cut came before the first start's counter write. Wait for the counter to read 0 again, then repeat part C once with `W` + 15 s (at most 50 s).
    - 0 or 3 and more: stop and report; do not repeat.
-4. Agent: wait until the counter reads 0 again (the supervisor's confirm), check that the legacy system runs normally (`panel 'grep " / erofs " /proc/mounts; pidof wallview-agent'`), release the lock.
+4. Agent: take the lock again with the same text, wait until the counter reads 0 again (the supervisor's confirm), check that the legacy system runs normally (`panel 'grep " / erofs " /proc/mounts; pidof wallview-agent'`), release the lock.
 
 The extra cuts of part C also count as power cuts for the logging service: tell the logging thread in the `Done` comment, so it does not read them as a fault.
 

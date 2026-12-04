@@ -27,7 +27,7 @@ panel 'wallview-ab set-primary B; echo "exit $?"'
 panel 'wallview-state --admin --dry-run slot-set B status=good && wallview-state --admin slot-set B status=good'
 panel 'wallview-state status'
 ```
-`primary=B`, `slot_b_status=good`; then `panel 'sh /tmp/wallview-boot reboot --force m5-way-back'` after uploading `initramfs/wallview-boot` to `/tmp`. The legacy system starts. `set-primary B` puts B on trial, and the legacy image has no guard and cannot mark itself good, so the record is set good by hand before the reboot.
+`primary=B`, `slot_b_status=good`; then `panel 'sh /tmp/wallview-boot reboot --force m5-way-back'` after uploading `initramfs/wallview-boot` to `/tmp`. The adopted legacy image starts. `set-primary B` puts B on trial; with `rauc.slot=B` its `init` starts the guard, which would reboot at 600 s because nothing in the legacy rootfs marks good, so the record is set good by hand before the reboot.
 
 ## Part 1: the update into B
 
@@ -45,7 +45,7 @@ panel 'wallview-state status'
    echo "$version_b $commit_b" | tee slot-b.txt
    ```
    The bundle is the one Home Assistant will install; the extract is only the source of the failing bundles.
-2. Lock, the state before: `tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M5 update into B"`, `panel 'wallview-state status' > "$STORE/m5/status-before.txt"`.
+2. Lock, the state before: `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M5 update into B"`, `panel 'wallview-state status' > "$STORE/m5/status-before.txt"`.
 3. **Jakub** (or the agent through Home Assistant): Install on the panel's update entity. The agent downloads, RAUC writes B, the backend runs `set-primary B`, the agent reboots. Watch "Last update" go through downloading, installing; note the time of the reboot.
 4. Once the panel answers, take the lock again and check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, the mode is `trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is trial: reboot at 600 s`; the agent and the browser run. "Last update" = verifying.
 5. Mark good as in M4 command 7 (the same conditions, between 60 s and 9:00, "Last update detail" = "health passed, waiting for manual mark-good"):
@@ -100,13 +100,13 @@ Both bundles, signed with the development key:
 ```sh
 for f in fail-browser fail-hang; do
 	limactl shell wallview -- env RAUC=/var/tmp/wallview-rauc-host/host/bin/rauc \
-		SIGNING_CERT=<repo>/buildroot/board/wallview/keys/dev-signing.crt SIGNING_KEY=$HOME/WallView/local/keys/dev-signing.key \
+		SIGNING_CERT=$REPO/buildroot/board/wallview/keys/dev-signing.crt SIGNING_KEY=$HOME/WallView/local/keys/dev-signing.key \
 		KEYRING="$STORE/m5/dev-root.crt" \
-		bash <repo>/tools/build-bundle.sh "$STORE/m5/$f/in/boot.img" "$STORE/m5/$f/in/rootfs.erofs" "$version_b" dev "$commit_b" "$STORE/m5/$f/out" || break
+		bash $REPO/tools/build-bundle.sh "$STORE/m5/$f/in/boot.img" "$STORE/m5/$f/in/rootfs.erofs" "$version_b" dev "$commit_b" "$STORE/m5/$f/out" || break
 done
 ls -l fail-*/out/*.raucb; shasum -a 256 fail-*/out/*.raucb | tee -a SHA256SUMS
 ```
-`<repo>` is the checkout's absolute path. Check before any install: `dd if=fail-hang/in/boot.img bs=1 skip=64 count=512 2>/dev/null | tr -d '\0'` ends with `rdinit=/wallview-hang-test`; the browser bundle's extract (`"$RAUC" extract` as in part 1) has no `etc/init.d/S99wallview-kiosk` in its rootfs.
+Check before any install: `dd if=fail-hang/in/boot.img bs=1 skip=64 count=512 2>/dev/null | tr -d '\0'` ends with `rdinit=/wallview-hang-test`; the browser bundle's extract (`"$RAUC" extract` as in part 1) has no `etc/init.d/S99wallview-kiosk` in its rootfs.
 
 ### Install one failing bundle into A
 
@@ -142,7 +142,7 @@ If, in either case, neither A nor golden answers within 25 minutes of the reboot
 ### Repair from today's golden
 
 `panel 'cat /proc/cmdline'` shows `wallview.slot=golden`; take the lock again. First, what survived, to `$STORE/m5/$f/`: `panel 'tail -4 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`). Then:
-1. `IMAGE=$STORE/m5/slot-b-boot-copy.img tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
+1. `IMAGE=$STORE/m5/slot-b-boot-copy.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
 2. The state tool from the Mac, each command with a dry run first:
    ```sh
    panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < "$STORE/m2/wallview-state"

@@ -3,7 +3,7 @@
 The boot image of a good slot replaces today's golden in `backup`, after the gates of `docs/ota.md` ("M6, the new golden"). Then the manual mark-good flag is cleared and the panel runs the full A/B design. Today's golden stays on the Mac (`$STORE/m0/backup.img`).
 
 - **Lock text:** `<agent> · OTA M6 new golden`
-- **Writes on the panel:** gates 3 and 4: nothing persistent; gate 5: the record and the counter (golden's real `retry` decision); the write: `backup`, then the record's golden references; at the end the record's manual flag.
+- **Writes on the panel:** gates 3 and 4: nothing by hand (each reset counts one loader start, which `S` resets); gate 5: the record and the counter (golden's real `retry` decision); the write: `backup`, then the record's golden references; at the end the record's manual flag.
 - **Review:** `risk-reviewer` for this file, and again for the exact write commands, which come with the pull request that adds `write-golden` to the state tool (`docs/ota.md`, "Golden": "`write-golden` is not part of this step; it comes with M6"). Jakub confirms the write.
 - **Way back:** every gate runs with today's golden intact in `backup`, and a failed gate stops M6 there. A torn write leaves `backup` without magic: the loader falls through to `cache`, the good primary starts, and the write is repeated from there. After a complete write, `backup` holds an image that already passed every gate; writing today's golden back is a golden write too, with its own `risk-reviewer` pass.
 
@@ -41,20 +41,22 @@ Each gate's output is saved to `$STORE/m6/gate<n>.txt`. Any gate that fails stop
    panel 'tail -20 /data/wallview/log/boots'
    ```
    Count the starts of `S` since its boot copy was written (M5 part 1, or the install of the `write-golden` release), not kexec starts. Below 5: plain reboots under the lock, as M4 command 5, one at a time, each with `tries` back at 0 before the next.
-2. **Golden decisions in the build VM**, at the candidate's commit: `git -C <repo> worktree add "$STORE/m6/tree" <commit>` (below `~/WallView`, so the VM sees it at the same path), `limactl shell wallview -- bash "$STORE/m6/tree/tools/test-state.sh"`, then `git -C <repo> worktree remove "$STORE/m6/tree"`. It passes every `golden-decide` and `golden-repair` row.
+2. **Golden decisions in the build VM**, at the candidate's commit: `git -C "$REPO" worktree add "$STORE/m6/tree" <commit>` (below `~/WallView`, so the VM sees it at the same path), `limactl shell wallview -- bash "$STORE/m6/tree/tools/test-state.sh"`, then `git -C "$REPO" worktree remove "$STORE/m6/tree"`. It passes every `golden-decide` and `golden-repair` row.
 3. **Rescue branch, kexec with `wallview.test=1`.** The counter is 0:
    ```sh
-   OUT=$STORE/m6/boot SLOT=golden EXTRA_CMDLINE="wallview.test=1" tools/kexec-panel.sh $PANEL
+   OUT=$STORE/m6/boot SLOT=golden EXTRA_CMDLINE="wallview.test=1" "$REPO"/tools/kexec-panel.sh $PANEL
    ```
-   When it answers (golden starts Wi-Fi and SSH first), take the lock again and read:
+   Golden's command line has no `rauc.slot=`, so `init` takes the legacy path: the BusyBox `watchdog` (`-T 30`) feeds `/dev/watchdog`, not the guard, and with `wallview.test=1` golden only reports its decision and does not reboot. When it answers (golden starts Wi-Fi and SSH first), take the lock again and read:
    ```sh
-   panel 'cat /proc/cmdline; echo; cat /run/wallview-guard.mode; dmesg | grep -E "wallview-(guard|init)|golden" | tail -20; ip -4 addr show wlan0 | grep inet'
+   panel 'cat /proc/cmdline; echo; pidof watchdog; cat /sys/class/watchdog/watchdog0/timeout; dmesg | grep wallview-init | tail -20; ip -4 addr show wlan0 | grep -c inet'
    ```
-   `wallview.slot=golden` and `wallview.test=1`, no `rauc.slot=`; the mode is `test`; the guard's `feeding /dev/watchdog, timeout <n> s`; `golden decision <d>, action <a>, …` with the decision of the row "boot copy names a good slot" (`retry`, the first time), and `wallview.test=1: golden only reports its decision, no reboot`; a Wi-Fi address; this SSH session. The guard reboots at 900 s of uptime; `S` starts again and the counter goes from 1 to 0.
-4. **Deadman reset.** The counter is 0: the same kexec with `EXTRA_CMDLINE="wallview.test=1 wallview.deadman=1"`. Within about 3 minutes `S` answers with a new boot id, its counter 1, then 0; `tail -3 /data/wallview/log/boots` shows a sudden reset.
+   `wallview.slot=golden` and `wallview.test=1`, no `rauc.slot=`; the BusyBox `watchdog` runs; note the timeout `<n>` (BusyBox asks for 30 s, `dw_wdt` may round it); `golden decision <d>, action <a>, …` with the decision of the row "boot copy names a good slot" (`retry`, the first time), and `wallview.test=1: golden only reports its decision, no reboot`; a Wi-Fi address; this SSH session. `docs/ota.md` asks here for the guard's log line, which golden does not have; the watchdog timeout above stands for it.
+
+   If golden does not answer within 6 minutes: a hang in its kernel resets through the watchdog (the kernel stops feeding at `watchdog.open_timeout`, 60 s, when nothing opened it), and a running system without Wi-Fi reboots itself after 10 minutes without an address; either way the loader starts `S`, because the counter was 0. If nothing has changed after 15 minutes, Jakub cuts the power once: the counter goes to 1 and `S` starts.
+4. **Watchdog reset of golden.** Still in gate 3's golden, under the lock: `panel 'kill -STOP $(pidof watchdog)'`. Within `<n>` s the watchdog resets the panel; the loader counts 1 and starts `S`, which sets the counter back to 0 once userspace is up. `tail -3 /data/wallview/log/boots` in `S` shows golden's boot ending in a sudden reset. Then the same kernel and initramfs as a slot, as M3 test 2: the counter is 0, `OUT=$STORE/m6/boot SLOT=primary EXTRA_CMDLINE="rauc.slot=S wallview.test=1 wallview.deadman=1" "$REPO"/tools/kexec-panel.sh $PANEL` (`S` replaced by A or B); within about 3 minutes `S` answers with a new boot id and its boots ring shows a sudden reset. Golden has no guard, so `wallview.deadman=1` on golden's command line, which `docs/ota.md` names, would test nothing; these two resets cover both of its feeders.
 5. **Golden without test mode, in the row "boot copy names a good slot".** The counter is 0, and `status` says `retry=0` and `repair_counter=0`:
    ```sh
-   OUT=$STORE/m6/boot SLOT=golden tools/kexec-panel.sh $PANEL
+   OUT=$STORE/m6/boot SLOT=golden "$REPO"/tools/kexec-panel.sh $PANEL
    ```
    Golden decides `retry`: it sets the retry flag, increments the repair counter, sets the counter to 0 and reboots (`rebooting after the golden repair`). If it answers before that, read only (`dmesg | grep golden`). Then the loader starts `S` (the counter was below 3), whose mark-good or userspace-up reset clears the retry flag: `status` says `booted=S`, `retry=0`, `tries=0`, and `repair_counter=1` until the next `set-primary`. A hang here resets through the watchdog into the intact `S`.
 

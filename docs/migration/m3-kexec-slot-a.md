@@ -21,16 +21,16 @@ Slot A's kernel and initramfs (the CI boot image artifact saved in M2) are start
 
 1. Lock, the state before, the kexec:
    ```sh
-   tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M3 kexec slot A"
+   "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M3 kexec slot A"
    mkdir -p "$STORE/m3" && cd "$STORE/m3"
    panel 'wallview-state status' > status-before.txt
    panel 'cat /proc/sys/kernel/random/boot_id' > boot-id-legacy.txt
-   (cd "$OLDPWD" && OUT=$STORE/m2/boot SLOT=primary EXTRA_CMDLINE="rauc.slot=A wallview.test=1" tools/kexec-panel.sh $PANEL)
+   OUT=$STORE/m2/boot SLOT=primary EXTRA_CMDLINE="rauc.slot=A wallview.test=1" "$REPO"/tools/kexec-panel.sh $PANEL
    date +%s > kexec-time.txt
    sleep 30; for i in $(seq 1 60); do panel true 2>/dev/null && break; sleep 5; done
-   tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M3 kexec slot A"
+   "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M3 kexec slot A"
    ```
-   (`tools/` is relative to the repository: run the two lock lines from the repository root, or with its path.) If the panel does not answer within 6 minutes, wait: the guard reboots at 900 s, or the watchdog has already reset it; the legacy system answers within about 20 minutes of the kexec. Then go to "If test 1 fails".
+   If the panel does not answer within 6 minutes, wait: the guard reboots at 900 s, or the watchdog has already reset it; the legacy system answers within about 20 minutes of the kexec. Then go to "If test 1 fails".
 2. Checks, all on slot A, saved to `a-checks.txt`:
    ```sh
    panel 'cat /proc/cmdline; echo; cat /etc/os-release; grep " / " /proc/mounts; losetup -a; cat /run/wallview-guard.mode; dmesg | grep -E "wallview-(guard|init)" | tail -30; readlink /root/.ssh; grep "starting with" /data/wallview/network.log | tail -1; pidof wallview-agent; pidof wallview-browser cog; rauc status; wallview-state status' | tee a-checks.txt
@@ -47,7 +47,7 @@ Slot A's kernel and initramfs (the CI boot image artifact saved in M2) are start
 3. Leave it to the guard: do nothing until the guard reboots at 900 s of uptime. This proves the test deadline that every later kexec test relies on. Wait for the legacy system:
    ```sh
    sleep 840; for i in $(seq 1 60); do [ "$(panel 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)" ] && break; sleep 5; done
-   tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M3 kexec slot A"
+   "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M3 kexec slot A"
    panel 'grep -c rauc.slot= /proc/cmdline; grep " / erofs " /proc/mounts; pidof watchdog; pidof wallview-agent; wallview-state tries'
    ```
    The legacy system runs (no `rauc.slot=`, the BusyBox `watchdog`), the agent runs (slot A's agent may have changed files in `/data/wallview`; the legacy agent must still start and connect to Home Assistant), and the counter is 1, then 0 once the supervisor has confirmed. `panel 'tail -3 /data/wallview/log/boots'` shows the slot A boot and how it ended, as the logging service classified it; save it to `boots-test1.txt`.
@@ -57,7 +57,7 @@ Slot A's kernel and initramfs (the CI boot image artifact saved in M2) are start
 1. The counter reads 0. Then:
    ```sh
    panel 'cat /proc/sys/kernel/random/boot_id' > boot-id-legacy-2.txt
-   OUT=$STORE/m2/boot SLOT=primary EXTRA_CMDLINE="rauc.slot=A wallview.test=1 wallview.deadman=1" tools/kexec-panel.sh $PANEL
+   OUT=$STORE/m2/boot SLOT=primary EXTRA_CMDLINE="rauc.slot=A wallview.test=1 wallview.deadman=1" "$REPO"/tools/kexec-panel.sh $PANEL
    ```
    `wallview.test=1` stays on, so the state tool remains a dry run.
 2. If slot A answers before the reset (within about a minute): `panel 'cat /run/wallview-guard.mode; cut -d" " -f1 /proc/uptime'` says `deadman`. Do not wait for it.
@@ -73,7 +73,7 @@ Whatever failed, the panel returns to the legacy system by itself; the step stop
 
 Report in #54. A fix to the image means a new bundle, so M2's slot A write is repeated with it (`expect` again) before M3 runs again.
 
-If the panel answers in neither system within 25 minutes of a kexec, the counter has gone further than planned or a reset did not happen: if today's golden answers, set the counter to 0 from there (`panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < "$STORE/m2/wallview-state"; panel '/tmp/wallview-state --admin tries 0'`) and reboot (`sh /tmp/wallview-boot reboot --force m3-way-back`); if nothing answers, Jakub cuts the power twice ([breaker procedure](../ota.md#breaker-procedure)).
+If the panel answers in neither system within 25 minutes of a kexec, the counter has gone further than planned or a reset did not happen: if today's golden answers, set the counter to 0 from there and reboot (golden never resets it itself): `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot; panel 'sh /tmp/wallview-boot reset && sh /tmp/wallview-boot reboot --force m3-way-back'`; if nothing answers, Jakub cuts the power twice ([breaker procedure](../ota.md#breaker-procedure)).
 
 ## `Done` in #7
 

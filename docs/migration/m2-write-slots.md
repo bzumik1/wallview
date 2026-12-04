@@ -2,7 +2,7 @@
 
 Slot A (`stback`) gets the first A/B release, slot B (`system`) the legacy boot image, both verified by reading back. Then the state record is created: B good and primary (the adopted legacy image, without a version), golden's references adopted from today's golden, A installing with the signed manifest's values. Nothing is booted from the slots: the boot copy in `cache` 0–64 MiB stays the legacy boot image without `rauc.slot=`, so the panel keeps starting the legacy system on the legacy path.
 
-This is the first write to `system`, which today holds a leftover Chromium root of #18 and is the loader's Android fallback: from here on, the loader's fallback and `wallview-boot android` no longer lead to a working Android. **Jakub confirms this step in the running thread before it starts.**
+This is the first write to `system`, which today holds a leftover Chromium root of #18 (unused by `main`) instead of Android's system, so the loader's Android fallback and `wallview-boot android` already lead to no working Android; from here on `system` holds slot B. The M0 copy restores the leftover. **Jakub confirms this step in the running thread before it starts.**
 
 - **Lock text:** `<agent> · OTA M2 write slots`
 - **Writes on the panel:** `stback` (the slot image, at most 1 GiB), `system` (the legacy boot image, about 41 MB), `metadata` bytes 0–8191 (the record). Not `cache`, `misc`, `backup` or `recovery`.
@@ -36,7 +36,7 @@ This is the first write to `system`, which today holds a leftover Chromium root 
    version=$(jq -r .version dev.json)
    curl -sSfL -o "bundle/wallview-$version.raucb" "$(jq -r .bundle dev.json)"
    [ "$(shasum -a 256 < "bundle/wallview-$version.raucb" | cut -d' ' -f1)" = "$(jq -r .sha256 dev.json)" ] && echo bundle-sha-ok
-   cp <repo>/buildroot/board/wallview/keys/dev-root.crt dev-root.crt
+   cp $REPO/buildroot/board/wallview/keys/dev-root.crt dev-root.crt
    ```
 2. Verify the signature and extract it in the VM (the VM sees `$STORE` at the same path):
    ```sh
@@ -71,7 +71,7 @@ This is the first write to `system`, which today holds a leftover Chromium root 
 
 1. Lock, then save what M2 builds on (the legacy images as installed by precondition 3, and the state tool that writes the record):
    ```sh
-   tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M2 write slots"
+   "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M2 write slots"
    cd "$STORE/m2"
    dev=$(check_part cache 573440 786432)
    panel "head -c 335544320 /dev/$dev" > legacy-cache-320.img
@@ -102,9 +102,8 @@ This is the first write to `system`, which today holds a leftover Chromium root 
    panel "sync; echo 3 > /proc/sys/vm/drop_caches; head -c $len_b /dev/$dev_b | sha256sum"
    ```
    The hash is the one of `legacy-boot.img` in `SHA256SUMS`.
-5. The record, each command first as a dry run (it must exit 0 and print only writes to `metadata` bytes 0–8191), then for real:
+5. The record, each command first as a dry run (it must exit 0 and print only writes to `metadata` bytes 0–8191), then for real, with the README's `state` helper:
    ```sh
-   state() { panel "wallview-state --dry-run $*" && panel "wallview-state $*"; }
    state --admin init
    state --admin slot-adopt B
    state --admin slot-set B status=good primary
@@ -123,20 +122,26 @@ This is the first write to `system`, which today holds a leftover Chromium root 
 2. `cache` 0–320 MiB is unchanged: `panel "head -c 335544320 /dev/$(check_part cache 573440 786432) | sha256sum"` equals `legacy-cache-320.img`'s hash.
 3. One plain reboot shows that the record changes nothing for the legacy system:
    ```sh
-   panel 'cat > /tmp/wallview-boot' < <repo>/initramfs/wallview-boot
+   panel 'cat > /tmp/wallview-boot' < $REPO/initramfs/wallview-boot
    panel '(sleep 1; sh /tmp/wallview-boot reboot --force m2-check) </dev/null >/dev/null 2>&1 &'
    sleep 30; for i in $(seq 1 60); do panel true 2>/dev/null && break; sleep 5; done
    panel 'grep -c rauc.slot= /proc/cmdline; grep " / erofs " /proc/mounts; pidof watchdog; wallview-state status | grep -E "^(record|primary|record_sequence)="'
    ```
    No `rauc.slot=`, the EROFS root, the BusyBox `watchdog` as the feeder, and the same record and sequence number. Once the supervisor has confirmed, `wallview-state tries` reads 0.
 
-Then release the lock: `tools/panel-lock.sh root@$PANEL release "<agent> · OTA M2 write slots"`.
+Then release the lock: `"$REPO"/tools/panel-lock.sh root@$PANEL release "<agent> · OTA M2 write slots"`.
 
 ## Way back
 
 From the legacy system, under the same lock text:
-1. `panel 'wallview-state --admin --dry-run clear && wallview-state --admin clear'`; `wallview-state status` then says `record=invalid`. The legacy system never reads the record, so this alone returns it to the pre-M2 state except for the slot contents.
-2. To restore the Android fallback, with `dev_b` and `dev_a` from `check_part` as in command 2:
+1. `metadata` bytes 0–8191 back from M0, verified:
+   ```sh
+   dev_m=$(check_part metadata 4505600 32768)
+   head -c 8192 "$STORE/m0/metadata.img" | panel "dd of=/dev/$dev_m bs=512 count=16 conv=fsync 2>/dev/null"
+   [ "$(panel "sync; echo 3 > /proc/sys/vm/drop_caches; head -c 8192 /dev/$dev_m | sha256sum" | cut -d' ' -f1)" = "$(head -c 8192 "$STORE/m0/metadata.img" | shasum -a 256 | cut -d' ' -f1)" ] && echo metadata-restored
+   ```
+   `wallview-state status` then says `record=invalid`, as before M2. The legacy system never reads the record, so this alone returns it to the pre-M2 state except for the slot contents.
+2. To restore `system` and `stback` as they were at M0, with `dev_b` and `dev_a` from `check_part` as in command 2:
    ```sh
    panel "dd of=/dev/$dev_b bs=1M conv=fsync 2>/dev/null" < "$STORE/m0/system.img"
    panel "sync; echo 3 > /proc/sys/vm/drop_caches; sha256sum /dev/$dev_b"
