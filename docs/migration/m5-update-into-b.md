@@ -4,7 +4,7 @@ Slot A is good and primary. A newer Dev release is installed from the update ent
 
 - **Lock text:** `<agent> · OTA M5 update into B`
 - **Writes on the panel:** `system` (the update, by RAUC), `stback` twice (the failing bundles, by RAUC), `cache` 0–64 MiB (each `set-primary`, and the repairs), `metadata`, the counter.
-- **Review:** `risk-reviewer`; Jakub approves, stays reachable during each part, and may be needed at the breaker.
+- **Review:** `risk-reviewer`; covered by Jakub's one confirmation ([README](README.md#approvals-power-and-the-screen)); the agent switches the power with the plug.
 - **Way back:** each failure ends in today's golden; the [repair from golden](#repair-from-todays-golden) restores B's saved boot copy and makes B primary again. A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure). Before part 1 the [way back to the legacy system](#way-back-before-part-1) runs from A. From any state, the [way back from any state before M6](README.md#way-back-from-any-state-before-m6) still holds, because `cache` 64–320 MiB is never written.
 
 ## Preconditions
@@ -13,11 +13,11 @@ Slot A is good and primary. A newer Dev release is installed from the update ent
 2. The Dev channel offers a version newer than A's: `curl -sSfL https://github.com/bzumik1/wallview/releases/download/channels/dev.json | jq -r .version` is newer than `slot_a_version`. If not, ask the coordinator for a Dev release; M5 waits for it.
 3. Home Assistant shows the panel's update entity with that version as the latest, and the switch "Check for updates automatically" is on.
 4. The breaker procedure's wait `W` is measured (M1).
-5. Jakub has approved M5 in the running thread.
+5. Jakub's one confirmation covers M5 ([README](README.md#approvals-power-and-the-screen)), and `risk-reviewer` has given GO.
 
 ## `Start` in #7
 
-> Start: OTA M5, the Dev release into B through the update entity (manual mark-good), then two failing bundles into A over SSH (no browser; a kernel that hangs after the watchdog probe), each ending in today's golden. Lock `<agent> · OTA M5 update into B` (gone at each reboot, taken again at once). Way back: from golden, B's saved boot copy back into `cache` 0–64 MiB, A bad, B primary, counter 0; a hang before the watchdog probe needs Jakub's two power cuts.
+> Start: OTA M5, the Dev release into B through the update entity (manual mark-good), then two failing bundles into A over SSH (no browser; a kernel that hangs after the watchdog probe), each ending in today's golden. Lock `<agent> · OTA M5 update into B` (gone at each reboot, taken again at once). Way back: from golden, B's saved boot copy back into `cache` 0–64 MiB, A bad, B primary, counter 0; a hang before the watchdog probe needs two power cuts with the plug.
 
 ## Way back before part 1
 
@@ -40,13 +40,16 @@ panel 'wallview-state status'
    [ "$(shasum -a 256 < "bundle/wallview-$version_b.raucb" | cut -d' ' -f1)" = "$(jq -r .sha256 dev.json)" ] && echo bundle-sha-ok
    cp "$STORE/m2/dev-root.crt" dev-root.crt
    RAUC=/var/tmp/wallview-rauc-host/host/bin/rauc
-   limactl shell wallview -- "$RAUC" extract --keyring="$STORE/m5/dev-root.crt" "$STORE/m5/bundle/wallview-$version_b.raucb" "$STORE/m5/bundle/extract"
+   limactl shell wallview -- bash -c 'set -e; t=$(mktemp -d /var/tmp/m5-extract.XXXXXX); cp "$1" "$t/bundle.raucb"
+   	[ "$(sha256sum < "$t/bundle.raucb" | cut -d" " -f1)" = "$2" ]
+   	"$3" extract --keyring="$4" "$t/bundle.raucb" "$t/extract"; cp -R "$t/extract" "$5"; rm -rf "$t"' _ \
+   	"$STORE/m5/bundle/wallview-$version_b.raucb" "$(jq -r .sha256 dev.json)" "$RAUC" "$STORE/m5/dev-root.crt" "$STORE/m5/bundle/extract"
    commit_b=$(sed -n 's/^commit=//p' bundle/extract/manifest.raucm)
    echo "$version_b $commit_b" | tee slot-b.txt
    ```
-   The bundle is the one Home Assistant will install; the extract is only the source of the failing bundles.
+   RAUC refuses to extract a bundle from the VM's virtiofs share ("bundle is stored on an unsafe filesystem", seen in M2), so the bundle is copied to the VM's own `/var/tmp`, its SHA-256 checked again, extracted there and the result copied back. The bundle is the one Home Assistant will install; the extract is only the source of the failing bundles.
 2. Lock, the state before: `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M5 update into B"`, `panel 'wallview-state status' > "$STORE/m5/status-before.txt"`.
-3. **Jakub** (or the agent through Home Assistant): Install on the panel's update entity. The agent downloads, RAUC writes B, the backend runs `set-primary B`, the agent reboots. Watch "Last update" go through downloading, installing; note the time of the reboot.
+3. The agent, through Home Assistant (`update.install` on the panel's update entity): Install on the panel's update entity. The agent downloads, RAUC writes B, the backend runs `set-primary B`, the agent reboots. Watch "Last update" go through downloading, installing; note the time of the reboot.
 4. Once the panel answers, take the lock again and check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, the mode is `trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is trial: reboot at 600 s`; the agent and the browser run. "Last update" = verifying.
 5. Mark good as in M4 command 7 (the same conditions, between 60 s and 9:00, "Last update detail" = "health passed, waiting for manual mark-good"):
    ```sh
@@ -137,7 +140,7 @@ The mode is `trial`, `booted=A`, `slot_a_status=trial`, no browser, the agent ru
 
 Nothing answers. The screen stays on the boot logo or dark, and the panel resets twice through the watchdog (the kernel's `watchdog.open_timeout` of 60 s plus the hardware timeout, each); the third start, within about 6 minutes, is today's golden.
 
-If, in either case, neither A nor golden answers within 25 minutes of the reboot, ask Jakub what the screen shows; a frozen screen with no restart is a hang before the watchdog probe: he runs the breaker procedure with the measured `W`.
+If, in either case, neither A nor golden answers within 25 minutes of the reboot, it is a hang before the watchdog probe: the agent runs the breaker procedure with the plug ([README](README.md#approvals-power-and-the-screen)).
 
 ### Repair from today's golden
 

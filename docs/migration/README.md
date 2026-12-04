@@ -8,10 +8,10 @@ The procedure files for migration steps M0–M6 of [`docs/ota.md`](../ota.md#mig
 | M1 | [m1-persistent-access.md](m1-persistent-access.md) | `/data/wallview` | `reviewer` | approves |
 | M1 | [m1-breaker-session.md](m1-breaker-session.md) | nothing (power cycles) | `reviewer` | at the breaker |
 | M2 | [m2-write-slots.md](m2-write-slots.md) | `stback`, `system`, `metadata` | `risk-reviewer` | confirms (the first write to `system`) |
-| M3 | [m3-kexec-slot-a.md](m3-kexec-slot-a.md) | nothing persistent | `risk-reviewer` | approves |
-| M4 | [m4-trial-slot-a.md](m4-trial-slot-a.md) | `cache` 0–64 MiB, `metadata`, counter | `risk-reviewer` | approves; may be needed at the breaker |
-| M5 | [m5-update-into-b.md](m5-update-into-b.md) | `system`, `cache` 0–64 MiB, `metadata`, counter | `risk-reviewer` | approves; may be needed at the breaker |
-| M6 | [m6-new-golden.md](m6-new-golden.md) | `backup` | `risk-reviewer` | confirms |
+| M3 | [m3-kexec-slot-a.md](m3-kexec-slot-a.md) | nothing persistent | `risk-reviewer` | one confirmation for M3–M6 |
+| M4 | [m4-trial-slot-a.md](m4-trial-slot-a.md) | `cache` 0–64 MiB, `metadata`, counter | `risk-reviewer` | one confirmation for M3–M6 |
+| M5 | [m5-update-into-b.md](m5-update-into-b.md) | `system`, `cache` 0–64 MiB, `metadata`, counter | `risk-reviewer` | one confirmation for M3–M6 |
+| M6 | [m6-new-golden.md](m6-new-golden.md) | `backup` | `risk-reviewer` | one confirmation for M3–M6 |
 
 These files were reviewed as a set in their pull request. A step runs as written. Any change to a command at run time, and any precondition that turns out different, goes back to the reviewer named above before the command runs (`CLAUDE.md`, "The panel").
 
@@ -21,7 +21,13 @@ No step needs USB or Loader mode. Every failure of a step ends either in the cur
 - golden and the boot copy both unloadable (`docs/ota.md`, failure table): prevented by verifying golden before every write to `cache` 0–64 MiB, and by never zeroing `cache` sector 0 by hand;
 - after M6, a hang in the new golden before its SSH starts: the residual risk Jakub accepted on 2026-12-01, bounded by M6's gates.
 
-A kernel that hangs before the `dw_wdt` probe is the one case the watchdog does not reset: Jakub cuts the power twice ([breaker procedure](../ota.md#breaker-procedure), its timing measured in M1), and the third start is today's golden.
+A kernel that hangs before the `dw_wdt` probe is the one case the watchdog does not reset: the agent cuts the power twice with the plug ([breaker procedure](../ota.md#breaker-procedure), its timing measured in M1), and the third start is today's golden.
+
+## Approvals, power and the screen
+
+- **One confirmation for M3–M6.** Jakub gave one confirmation, in the OTA thread on 2026-12-04, that covers M3, M4, M5, the M6 gates and the M6 write to `backup`, after the residual risk of the write was put to him in that question: a new golden that hangs before its SSH starts would need Loader mode over USB. Each step still runs only after its preconditions and checks pass and `risk-reviewer` has given GO for it (for the M6 write, also for its exact commands). The agent goes back to Jakub only when a check or gate fails, a review ends without GO after three rounds, or something new changes the risk.
+- **Power.** The panel is powered through the smart plug `switch.zasuvka` in Jakub's Home Assistant, and agents may switch it (Jakub, 2026-12-04). Every power cut in these files, and the [breaker procedure](../ota.md#breaker-procedure), is done by the agent with `switch.turn_off` and `switch.turn_on` on that entity, with the measured wait: off, at least 10 s, on, off at `W` = 30 s after the `on`, at least 10 s, on. After every cycle the agent reads the entity back as `on`, and again before it releases the lock; if it does not read `on`, the agent switches it on again and, if that fails, tells Jakub at once.
+- **The screen.** Nobody watches the panel's screen. `tools/screenshot-panel.sh` reads `/dev/fb0`, which does not show the browser (the browser draws on a DRM plane; checked on 2026-12-04, it showed the boot console), so it is no proof. Where a file needs the dashboard on the screen, the proof is the browser's state on the panel: on an A/B trial, the health service's "health passed, waiting for manual mark-good", whose browser condition is a main-frame `load` event, a fresh heartbeat and an answered `ping` (`docs/chromium.md`); in M3, the running browser with a fresh heartbeat in `/run/wallview/browser.alive`. Where a file asks what the screen shows after 25 minutes without an answer, the agent runs the breaker procedure with the plug instead, since a frozen screen and a dark one lead to the same action.
 
 ## Common rules
 

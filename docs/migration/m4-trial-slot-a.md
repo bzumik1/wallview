@@ -4,7 +4,7 @@ The manual mark-good flag is set, `set-primary A` writes A's boot copy into `cac
 
 - **Lock text:** `<agent> · OTA M4 trial slot A`
 - **Writes on the panel:** `metadata` (the record: manual flag, A on trial, then good), `cache` 0–64 MiB (A's boot copy), the counter.
-- **Review:** `risk-reviewer`; Jakub approves and stays reachable for about 40 minutes after the reboot, in case he has to cut the power.
+- **Review:** `risk-reviewer`; covered by Jakub's one confirmation; the agent cuts the power with the plug if needed ([README](README.md#approvals-power-and-the-screen)).
 - **Way back:** a failed trial ends in today's golden by itself (two guard deadlines or two watchdog resets, about 22 minutes); from there [the legacy boot copy goes back](#way-back-from-todays-golden). A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure). This is the first cold loader start of A's kernel: M3's kexec inherited a running watchdog, so `dw_wdt.start_at_boot=1` rests on M2's preparation check and CI's command-line check (`tools/test-loader-abi.sh`) until M5's `fail-hang`. A failed `set-primary` is [repaired from the legacy system](#if-set-primary-fails).
 
 Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legacy system no slot is booted, so `wallview-ab` has nothing to restore after a failed write and only turns the state tool's exit status 3 into 1. Calling the tool directly keeps the status that the [common rules](README.md#common-rules) stop on.
@@ -14,11 +14,11 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
 1. M3 passed. The panel runs the legacy system; the counter is 0; the record is as after M2 (`primary=B`, `slot_a_status=installing` with M2's expected values).
 2. `backup` still has the golden reference of M0 (M2 precondition 4).
 3. The breaker procedure's wait `W` is measured (M1 breaker session).
-4. Jakub has approved M4 in the running thread and is reachable for the next 40 minutes.
+4. Jakub's one confirmation covers M4 ([README](README.md#approvals-power-and-the-screen)), and `risk-reviewer` has given GO.
 
 ## `Start` in #7
 
-> Start: OTA M4, slot A's boot copy into `cache` 0–64 MiB, manual mark-good on, reboot into a trial of slot A on the real path. Lock `<agent> · OTA M4 trial slot A` (gone at each reboot, taken again at once; the guard's 10 minutes run regardless). Way back: a failed trial ends in today's golden, which gets the legacy boot copy back over SSH (A bad, B primary, counter 0); a hang before the watchdog probe needs Jakub's two power cuts.
+> Start: OTA M4, slot A's boot copy into `cache` 0–64 MiB, manual mark-good on, reboot into a trial of slot A on the real path. Lock `<agent> · OTA M4 trial slot A` (gone at each reboot, taken again at once; the guard's 10 minutes run regardless). Way back: a failed trial ends in today's golden, which gets the legacy boot copy back over SSH (A bad, B primary, counter 0); a hang before the watchdog probe needs two power cuts with the plug.
 
 ## Commands
 
@@ -62,7 +62,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
    - the rootfs from `stback` as in M3; the agent and the browser run.
 7. Decide on mark-good, between 60 s and 9:00 of uptime (the guard's deadline is 10:00). Mark good only when all of these hold:
    - the health service reports that its checks passed and that it waits for the manual mark-good (`docs/ota.md`, "Migration": "health passed, waiting for manual mark-good");
-   - the agent has run for at least 60 s, the browser shows the dashboard (Jakub sees it), and Home Assistant shows the panel connected, its update entity with the installed version `$version` of M2;
+   - the agent has run for at least 60 s, the browser shows the dashboard (proved by the health service's result above, not by looking at the screen ([README](README.md#approvals-power-and-the-screen))), and Home Assistant shows the panel connected, its update entity with the installed version `$version` of M2;
    - Wi-Fi has an address and the gateway answers.
 
    Then:
@@ -113,7 +113,7 @@ Today's golden is reached when A fails twice: `panel 'cat /proc/cmdline'` shows 
 
 Save the failed boots' lines of `/data/wallview/log/boots` and the pstore records, and report in #54. M4 is repeated only with a fixed release: M2's slot A write and `expect` again.
 
-If neither slot A nor golden answers within 25 minutes of the reboot, ask Jakub what the screen shows. A frozen or dark screen with no restart means a hang before the watchdog probe: he runs the breaker procedure with the measured `W`, and the start after the second `on` is golden at the latest.
+If neither slot A nor golden answers within 25 minutes of the reboot, it is a hang before the watchdog probe: the agent runs the breaker procedure with the plug ([README](README.md#approvals-power-and-the-screen)), and the start after the second `on` is golden at the latest.
 
 ## `Done` in #7
 
