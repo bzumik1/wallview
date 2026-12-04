@@ -16,6 +16,7 @@ BLOCK_SIZE=4096
 BACKUP_SUPERBLOCKS="4096:4096 12288:4096 8193:1024 24577:1024"
 ATTEMPTS=3
 FSCK_LOG_LIMIT=65536
+STOP_POLLS=10
 
 READY=$RUN/storage-ready
 FAILED=$RUN/storage-failed
@@ -324,9 +325,39 @@ start() {
 	return 1
 }
 
+signal_users() {
+	mountpoint -q "$MOUNT" || return 1
+	timeout 1 fuser -m -s -k "-$1" "$MOUNT" > /dev/null 2>&1
+}
+
+unmount() {
+	local polls=0
+	until umount "$MOUNT" 2>/dev/null; do
+		mountpoint -q "$MOUNT" || return 0
+		[ "$polls" -ge "$1" ] && return 1
+		sleep 0.1
+		polls=$((polls + 1))
+	done
+}
+
+release() {
+	cd /
+	unmount 0 && return 0
+	signal_users TERM && log "stopped the processes that still used $MOUNT"
+	unmount "$STOP_POLLS" && return 0
+	signal_users KILL && log "killed the processes that still used $MOUNT after SIGTERM"
+	unmount "$STOP_POLLS" && return 0
+	if mount -o remount,ro "$MOUNT" 2>/dev/null; then
+		log "$MOUNT is still busy, remounted read only"
+	else
+		log "$MOUNT is still busy and stays writable"
+	fi
+	return 1
+}
+
 stop() {
 	rm -f "$READY" "$FAILED" "$REPAIRED"
-	mountpoint -q "$MOUNT" && umount "$MOUNT" 2>/dev/null
+	mountpoint -q "$MOUNT" && release
 	backing_device && LOOP=$(existing_loop) && detach
 }
 

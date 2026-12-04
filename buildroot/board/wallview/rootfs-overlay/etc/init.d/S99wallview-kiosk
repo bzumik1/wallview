@@ -1,8 +1,9 @@
 #!/bin/sh
 
 DEFAULT_URL=http://homeassistant.local:8123
-PIDFILE=/run/wallview-kiosk-loop.pid
+PIDFILE=${WALLVIEW_KIOSK_PIDFILE:-/run/wallview-kiosk-loop.pid}
 BOOT_COMPLETE=/run/wallview/boot-complete
+STOP_POLLS=20
 
 . /usr/lib/wallview/log-pipe
 
@@ -39,6 +40,47 @@ kiosk_loop() {
 	done
 }
 
+browser_pids() {
+	local file comm pid
+	for file in /proc/[0-9]*/comm; do
+		comm=
+		read -r comm 2>/dev/null < "$file" || continue
+		case $comm in
+		wallview-browse | cog | WPE*)
+			pid=${file%/comm}
+			echo "${pid#/proc/}"
+			;;
+		esac
+	done
+}
+
+stop_loop() {
+	local pid
+	pid=$(cat "$PIDFILE" 2>/dev/null)
+	rm -f "$PIDFILE"
+	case $pid in
+	'' | *[!0-9]*) return ;;
+	esac
+	case $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) in
+	*S99wallview-kiosk\ start*) kill "$pid" 2>/dev/null ;;
+	esac
+}
+
+stop_browser() {
+	local pids polls=0
+	pids=$(browser_pids)
+	[ -n "$pids" ] || return 0
+	kill $pids 2>/dev/null
+	while pids=$(browser_pids) && [ -n "$pids" ]; do
+		if [ "$polls" -ge "$STOP_POLLS" ]; then
+			kill -9 $pids 2>/dev/null
+			return 1
+		fi
+		sleep 0.1
+		polls=$((polls + 1))
+	done
+}
+
 case "$1" in
 start)
 	mkdir -p "${BOOT_COMPLETE%/*}"
@@ -57,5 +99,8 @@ start)
 	kiosk_loop </dev/null >/dev/null 2>&1 &
 	echo $! > "$PIDFILE"
 	;;
-stop) killall wallview-browser cog 2>/dev/null ;;
+stop)
+	stop_loop
+	stop_browser
+	;;
 esac
