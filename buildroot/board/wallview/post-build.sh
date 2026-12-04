@@ -21,14 +21,6 @@ grep -qx '::shutdown:/usr/sbin/wallview-log shutdown-begin' "$TARGET/etc/inittab
 	sed -i 's|^::shutdown:/etc/init.d/rcK$|::shutdown:/usr/sbin/wallview-log shutdown-begin\n&|' "$TARGET/etc/inittab"
 grep -qx '::shutdown:/usr/sbin/wallview-log shutdown-begin' "$TARGET/etc/inittab"
 
-VARIANT=${WALLVIEW_VARIANT:-development}
-case "$VARIANT" in
-development | release) ;;
-*) echo "post-build: WALLVIEW_VARIANT must be development or release" >&2; exit 1 ;;
-esac
-install -d -m 0755 "$TARGET/etc/wallview"
-printf '%s\n' "$VARIANT" > "$TARGET/etc/wallview/variant"
-
 if [ -f "$LOCAL/wifi/ssid" ] && [ -f "$LOCAL/wifi/psk" ]; then
 	ssid=$(tr -d '\r\n' < "$LOCAL/wifi/ssid")
 	{
