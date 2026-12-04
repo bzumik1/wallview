@@ -29,6 +29,8 @@ const RESTART_DELAY: Duration = Duration::from_secs(3);
 const REBOOT_HOLD_SECONDS: &str = "900";
 const VERIFY_INTERVAL: Duration = Duration::from_secs(10);
 const WAIT_INTERVAL: Duration = Duration::from_secs(60);
+const START_GRACE: Duration = Duration::from_secs(240);
+const START_POLL: Duration = Duration::from_secs(5);
 pub const DEFAULT_SOURCE: &str = "https://github.com/bzumik1/wallview/releases/download/channels";
 const DEFAULT_TITLE: &str = "WallView OS";
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -461,6 +463,7 @@ impl Update {
             Verdict::Refused(reason) => return Err(refused(&version, reason)),
         }
         let booted = ready_for_change().map_err(|reason| refused(&version, reason))?;
+        clock::boot_id().ok_or_else(|| refused(&version, "cannot read the boot id to record the update"))?;
         install::check_space(offer.size).map_err(|reason| refused(&version, reason))?;
         let url = install::bundle_url(source, &offer.bundle).map_err(|reason| refused(&version, reason))?;
         Ok((offer, url, booted))
@@ -486,12 +489,8 @@ impl Update {
             Ok(()) => self.restart(&version, format!("{version} is written to slot {}, restarting", target.letter()), &format!("update to {version}")),
             Err(failure) if failure.uncertain => {
                 crate::log_warning!("update: the install of {version} has an uncertain ending: {}", failure.reason);
-                let mut state = self.shared.state.lock().unwrap();
-                state.busy = false;
-                state.live = Some(Live::new(Phase::Unknown, format!("{}; waiting for RAUC", outcome::one_line(&failure.reason)), None));
-                drop(state);
-                self.changed();
-                self.follow();
+                self.show(Live::new(Phase::Unknown, format!("{}; waiting for RAUC", outcome::one_line(&failure.reason)), None));
+                self.follow(&pending);
             }
             Err(failure) => {
                 if failure.written {
@@ -646,14 +645,36 @@ impl Update {
         interval
     }
 
-    fn follow(&self) {
+    fn follow(&self, pending: &Pending) {
+        let started = Instant::now();
+        while install::rauc_busy() != Some(true) && started.elapsed() < START_GRACE {
+            thread::sleep(START_POLL);
+        }
+        self.shared.state.lock().unwrap().busy = false;
         let mut held = true;
-        while let Some(interval) = self.settle() {
-            if held && install::rauc_busy() == Some(false) {
-                release_reboots();
-                held = false;
+        loop {
+            match install::rauc_busy() {
+                Some(true) if held => {
+                    if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
+                        crate::log_warning!("update: cannot renew the reboot hold while RAUC writes");
+                    }
+                }
+                Some(false) if held => {
+                    release_reboots();
+                    held = false;
+                    if let Some(reason) = install::refusal() {
+                        let finished = Finished { id: Some(pending.id.clone()), ..refused(&pending.version, reason) };
+                        self.conclude(finished);
+                        clear_pending();
+                        return;
+                    }
+                }
+                _ => {}
             }
-            thread::sleep(interval);
+            match self.settle() {
+                Some(interval) => thread::sleep(interval),
+                None => break,
+            }
         }
         if held {
             release_reboots();

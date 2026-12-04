@@ -30,6 +30,7 @@ const POLL: Duration = Duration::from_millis(500);
 const RAUC: &str = "de.pengutronix.rauc";
 const INSTALLER: &str = "de.pengutronix.rauc.Installer";
 const CALL_LIMIT: Duration = Duration::from_secs(120);
+const QUERY_LIMIT: Duration = Duration::from_secs(10);
 const INSTALL_LIMIT: Duration = Duration::from_secs(14 * 60);
 const BUS: &str = "org.freedesktop.DBus";
 const NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
@@ -345,12 +346,17 @@ impl Rauc {
 
 pub fn rauc_busy() -> Option<bool> {
     let connection = Connection::new_system().ok()?;
-    let proxy = connection.with_proxy(RAUC, "/", CALL_LIMIT);
+    let bus = connection.with_proxy(BUS, "/org/freedesktop/DBus", QUERY_LIMIT);
+    let (running,): (bool,) = bus.method_call(BUS, "NameHasOwner", (RAUC,)).ok()?;
+    if !running {
+        return Some(false);
+    }
+    let proxy = connection.with_proxy(RAUC, "/", QUERY_LIMIT);
     let operation: String = proxy.get(INSTALLER, "Operation").ok()?;
     Some(operation != "idle")
 }
 
-fn refusal() -> Option<String> {
+pub fn refusal() -> Option<String> {
     fs::read_to_string(REFUSAL_FILE).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
 }
 
