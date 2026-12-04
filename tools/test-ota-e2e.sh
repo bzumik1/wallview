@@ -214,6 +214,9 @@ git -C "$WALLVIEW" show "$LOADER_COMMIT:initramfs/init" > "$work/loader-init"
 	sed -n '/^find_partition() {/,/^start_watchdog() {/p' "$work/loader-init" | sed '$d'
 	sed -n '/^partition_u32() {/,/^configure_devices() {/p' "$work/loader-init" | sed '$d'
 } > "$work/loader.sh"
+for marker in '^start_watchdog() {' '^configure_devices() {'; do
+	grep -q "$marker" "$work/loader-init" || { echo "the end marker $marker was not found in $LOADER_COMMIT:initramfs/init" >&2; exit 1; }
+done
 grep -q '^if \[ "$stage" = loader \]; then' "$work/loader.sh" || { echo "the loader block was not found in $LOADER_COMMIT:initramfs/init" >&2; exit 1; }
 cat > "$work/loader-run.sh" <<EOF
 kexec() {
@@ -299,6 +302,14 @@ mount --bind "$work/os-release" /etc/os-release
 mkdir -p /data/wallview /data/rauc
 printf 'channel=stable\nsource=http://127.0.0.1:8765/channels\nautomatic=0\n' > /data/wallview/update
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$work/bus"
+bus=""
+server=""
+runner=""
+stop() {
+	kill \$runner \$(cat "$work/agent.pid" "$work/rauc.pid" 2>/dev/null) \$server \$bus 2>/dev/null || true
+}
+trap stop EXIT
+trap 'exit 130' INT TERM
 dbus-daemon --config-file="$work/bus.conf" --nofork > "$work/bus.log" 2>&1 &
 bus=\$!
 for i in \$(seq 1 50); do [ -S "$work/bus" ] && break; sleep 0.1; done
@@ -306,9 +317,10 @@ for i in \$(seq 1 50); do [ -S "$work/bus" ] && break; sleep 0.1; done
 server=\$!
 for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 8765 2>/dev/null && break; done
 status=0
-PATH="$work/bin:\$PATH" "$API_PYTHON" "$WALLVIEW/tools/test_ota_e2e.py" run "$work" || status=\$?
-kill \$server \$bus 2>/dev/null || true
-wait \$server \$bus 2>/dev/null || true
+PATH="$work/bin:\$PATH" "$API_PYTHON" "$WALLVIEW/tools/test_ota_e2e.py" run "$work" &
+runner=\$!
+wait \$runner || status=\$?
+runner=""
 exit \$status
 EOF
 

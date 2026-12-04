@@ -96,12 +96,15 @@ def partition_text(device, offset, length):
         return file.read(length).rstrip(b"\0").decode(errors="replace")
 
 
-def incident(kind):
+def incidents(kind):
+    texts = []
     for place in INCIDENT_PLACES:
+        if os.path.isfile(place):
+            texts.append(read(place))
         for directory, _, names in os.walk(place):
-            if any(f"kind={kind}" in read(os.path.join(directory, name)) for name in names):
-                return True
-    return False
+            texts.extend(read(os.path.join(directory, name)) for name in names)
+    lines = [line for text in texts for line in text.splitlines() if f"kind={kind}" in line.split()]
+    return {next((token for token in line.split() if token.startswith("id=")), line) for line in lines}
 
 
 def clear_run():
@@ -152,6 +155,7 @@ class Panel:
 
         with open(work("agent.log"), "a") as log:
             self.agent = subprocess.Popen([work("bin/wallview-agent")], stdout=log, stderr=subprocess.STDOUT)
+        rewrite(work("agent.pid"), f"{self.agent.pid}\n")
         for _ in range(100):
             await asyncio.sleep(0.2)
             if run(["nc", "-z", "127.0.0.1", "6053"]).returncode == 0:
@@ -173,6 +177,7 @@ class Panel:
             self.agent.terminate()
             self.agent.wait()
             self.agent = None
+            remove(work("agent.pid"))
 
     def on_state(self, state):
         self.states[state.key] = state
@@ -188,9 +193,11 @@ class Panel:
         state = self.states.get(key)
         return state.state if state is not None else None
 
-    def progress(self):
-        key = self.entities["WallView OS"].key
-        return [state.progress for state in self.history.get(key, []) if state.in_progress and state.has_progress]
+    def update_states(self):
+        return self.history.get(self.entities["WallView OS"].key, [])
+
+    def progress(self, since):
+        return [state.progress for state in self.update_states()[since:] if state.in_progress and state.has_progress]
 
     async def wait(self, condition, timeout=20):
         deadline = asyncio.get_running_loop().time() + timeout
@@ -209,12 +216,16 @@ class Panel:
         await self.wait(lambda: self.text(LAST_UPDATE) == phase, timeout)
         return self.text(LAST_UPDATE), self.text(LAST_UPDATE_DETAIL) or ""
 
-    def install(self):
+    async def install(self, version):
         from aioesphomeapi import UpdateCommand
 
-        update = self.entities["WallView OS"]
-        self.client.update_command(key=update.key, command=UpdateCommand.CHECK)
-        return asyncio.sleep(2), lambda: self.client.update_command(key=update.key, command=UpdateCommand.INSTALL)
+        key = self.entities["WallView OS"].key
+        self.client.update_command(key=key, command=UpdateCommand.CHECK)
+        offered = await self.wait(lambda: key in self.states and self.states[key].latest_version == version, 60)
+        check(f"the agent's channel check offers {version}", offered, str(self.states.get(key)))
+        mark = len(self.update_states())
+        self.client.update_command(key=key, command=UpdateCommand.INSTALL)
+        return mark
 
 
 class Device:
@@ -230,6 +241,7 @@ class Device:
             self.rauc.terminate()
             self.rauc.wait()
             self.rauc = None
+            remove(work("rauc.pid"))
 
     def loader(self):
         remove(work("loader.slot"))
@@ -250,13 +262,18 @@ class Device:
         slot = next((token.split("=", 1)[1] for token in cmdline.split() if token.startswith("rauc.slot=")), "")
         if slot not in ("A", "B"):
             return f"primary without a slot ({cmdline})"
-        rewrite(work("os-release"), partition_text(slots()[slot], 64 * MIB, 4096))
+        os_release = partition_text(slots()[slot], 64 * MIB, 4096)
+        release = next((token.split("=", 1)[1] for token in cmdline.split() if token.startswith("release=")), "")
+        if fields(os_release.replace('"', "")).get("VERSION_ID") != release:
+            return f"slot {slot} with the boot copy of {release or 'no release'}, its os-release says {os_release!r}"
+        rewrite(work("os-release"), os_release)
         with open(work("init.log"), "a") as log:
             subprocess.run([BUSYBOX, "sh", work("init-run.sh")], stdout=log, stderr=subprocess.STDOUT)
         if not userspace:
             return slot
         with open(work("rauc.log"), "a") as log:
             self.rauc = subprocess.Popen([work("rauc"), f"--conf={work('system.conf')}", "service"], stdout=log, stderr=subprocess.STDOUT)
+        rewrite(work("rauc.pid"), f"{self.rauc.pid}\n")
         for _ in range(50):
             await asyncio.sleep(0.2)
             if run([work("rauc"), f"--conf={work('system.conf')}", "status"]).returncode == 0:
@@ -311,12 +328,10 @@ async def install(device, version, slot):
     panel = device.panel
     publish(version)
     rewrite(work("calls"), "")
-    pause, confirm = panel.install()
-    await pause
-    confirm()
+    mark = await panel.install(version)
     restarted = await panel.wait(lambda: os.path.exists(work("reboot-requested")), 240)
     check(f"the agent downloads {version}, RAUC writes it to slot {slot} and the agent restarts the panel", restarted, panel.text(LAST_UPDATE_DETAIL) or "")
-    progress = panel.progress()
+    progress = panel.progress(mark)
     check("the progress rises from 0 through the end of the download (45 %) and stays at most 90 %", bool(progress) and progress[0] == 0 and 45 in progress and max(progress) <= 90 and progress == sorted(progress), str(progress))
     calls = [line for line in read(work("calls")).splitlines() if line.split(" ", 1)[0] in ("expect", "set-state", "set-primary")]
     expected = [f"expect {slot} {version} ", f"set-state {slot} bad", f"set-primary {slot}"]
@@ -381,9 +396,7 @@ async def scenario(device):
     print("\n== 2026.12.5 refused by the pre-install handler", flush=True)
     publish("2026.12.5")
     before = fields(read(RESULT)).get("id")
-    pause, confirm = panel.install()
-    await pause
-    confirm()
+    await panel.install("2026.12.5")
     await panel.wait(lambda: fields(read(RESULT)).get("id") != before, 180)
     phase, detail = await panel.last_update("refused")
     check("Last update: refused, 2026.12.5 needs at least 2026.12.9", phase == "refused" and "at least version 2026.12.9" in detail, f"{phase}: {detail}")
@@ -394,6 +407,7 @@ async def scenario(device):
     device.checkpoint("2026.12.5 refused by the pre-install handler")
 
     print("\n== install of 2026.12.3 into slot A, failed trial, golden repair", flush=True)
+    known = incidents("update_rolled_back")
     await install(device, "2026.12.3", "A")
     for attempt in (1, 2):
         await trial(device, "A", "2026.12.3")
@@ -407,7 +421,7 @@ async def scenario(device):
     phase, detail = await panel.last_update("rolled back")
     check("Last update: rolled back, 2026.12.3 failed its trial", phase == "rolled back" and detail == rolled_back, f"{phase}: {detail}")
     check("the agent holds 2026.12.3", fields(read(HOLD)).get("version") == "2026.12.3", read(HOLD))
-    check("the agent records the update_rolled_back incident", incident("update_rolled_back"))
+    check("the agent records a new update_rolled_back incident", await panel.wait(lambda: len(incidents("update_rolled_back") - known) == 1, 15), str(incidents("update_rolled_back") - known))
     check("the roll back reaches Home Assistant as an event", await device.reported("rolled back", "2026.12.3"))
     healthy()
     device.checkpoint("2026.12.3 failed its trial, golden restored 2026.12.2", "update_rolled_back", "2026.12.3", rolled_back)
@@ -440,6 +454,7 @@ async def scenario(device):
     device.checkpoint("Previous version went back to 2026.12.2 in slot B")
 
     print("\n== slot B stops starting: golden retries, then switches to slot A", flush=True)
+    known = incidents("update_rolled_back")
     for attempt in (1, 2):
         await device.start("B", f"failed start {attempt}: the frozen loader starts slot B, its userspace never comes up", userspace=False)
     end, plan = await golden(device, "after two failed starts the frozen loader starts golden")
@@ -457,7 +472,7 @@ async def scenario(device):
     check("Last update: rolled back, switched to the other slot", phase == "rolled back" and detail == SWITCH_REASON, f"{phase}: {detail}")
     check("the switch reaches Home Assistant as an event for 2026.12.2", await device.reported("rolled back", "2026.12.2"))
     check("the agent remembers that it reported the switch from slot A", read(SWITCHED).strip() == "A", read(SWITCHED))
-    check("the agent records the update_rolled_back incident", incident("update_rolled_back"))
+    check("the agent records a new update_rolled_back incident", await panel.wait(lambda: len(incidents("update_rolled_back") - known) == 1, 15), str(incidents("update_rolled_back") - known))
     device.checkpoint("2026.12.2 did not start after a retry, golden switched to 2026.12.4 in slot A", "update_rolled_back", "2026.12.2", SWITCH_REASON)
 
     print("\n== a restart repeats the stored result", flush=True)
