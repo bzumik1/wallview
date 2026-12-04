@@ -1,8 +1,12 @@
 use std::collections::HashMap;
+use std::fs;
+use std::io;
 use std::ops::RangeInclusive;
-use std::os::unix::net::UnixDatagram;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +23,11 @@ const BAND_2_4_GHZ: RangeInclusive<f64> = 2400.0..=2500.0;
 const SIGNAL_DBM: RangeInclusive<i32> = -110..=0;
 const MAX_SSID: usize = 32;
 const MAX_IN_RANGE: usize = 20;
+const MONITOR_TIMEOUT: Duration = Duration::from_secs(5);
+const MONITOR_RETRY: Duration = Duration::from_secs(2);
+const NO_ADDRESS_AFTER: Duration = Duration::from_secs(20);
+const REPORT_GAP: Duration = Duration::from_secs(3);
+const MAX_EVENT: usize = 4096;
 
 pub fn configured() -> bool {
     Path::new(DATA_CONFIG).exists() || Path::new(BUILTIN_CONFIG).exists()
@@ -69,14 +78,14 @@ pub struct Network {
 }
 
 #[derive(Default)]
-pub struct Scanner {
+struct Scanner {
     next_dump: Option<Instant>,
     next_trigger: Option<Instant>,
     networks: Vec<Network>,
 }
 
 impl Scanner {
-    pub fn in_range(&mut self, scanning: bool, now: Instant) -> &[Network] {
+    fn in_range(&mut self, scanning: bool, now: Instant) -> &[Network] {
         if !scanning {
             *self = Scanner::default();
             return &self.networks;
@@ -148,7 +157,7 @@ fn ssid_bytes(text: &str) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
-    (1..=MAX_SSID).contains(&decoded.len()).then_some(decoded)
+    Some(decoded)
 }
 
 fn invisible(character: char) -> bool {
@@ -186,9 +195,183 @@ fn blank(character: char) -> bool {
 }
 
 fn ssid(text: &str) -> Option<String> {
-    let decoded = String::from_utf8_lossy(&ssid_bytes(text)?).into_owned();
-    let ssid: String = decoded.chars().filter(|character| !invisible(*character)).collect();
+    clean_ssid(&ssid_bytes(text)?)
+}
+
+fn clean_ssid(bytes: &[u8]) -> Option<String> {
+    if !(1..=MAX_SSID).contains(&bytes.len()) {
+        return None;
+    }
+    let ssid: String = String::from_utf8_lossy(bytes).chars().filter(|character| !invisible(*character)).collect();
     (!ssid.chars().all(blank)).then_some(ssid)
+}
+
+pub fn network() -> Option<String> {
+    let path = if Path::new(DATA_CONFIG).exists() { DATA_CONFIG } else { BUILTIN_CONFIG };
+    network_name(&fs::read_to_string(path).ok()?)
+}
+
+fn network_name(config: &str) -> Option<String> {
+    let value = config.lines().map(str::trim).find_map(|line| line.strip_prefix("ssid="))?;
+    if let Some(quoted) = value.strip_prefix('"').and_then(|value| value.strip_suffix('"')) {
+        return clean_ssid(quoted.as_bytes());
+    }
+    if value.len() % 2 != 0 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..value.len()).step_by(2).map(|index| u8::from_str_radix(&value[index..index + 2], 16).ok()).collect();
+    clean_ssid(&bytes?)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Failure {
+    NotFound,
+    Rejected,
+    WrongPassword,
+    NoAddress,
+}
+
+impl Failure {
+    pub fn name(self) -> &'static str {
+        match self {
+            Failure::NotFound => "not_found",
+            Failure::Rejected => "rejected",
+            Failure::WrongPassword => "wrong_password",
+            Failure::NoAddress => "no_address",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Event {
+    Failed(Failure),
+    Connected,
+    Terminating,
+}
+
+fn event(message: &str) -> Option<Event> {
+    let text = message.strip_prefix('<').and_then(|rest| rest.split_once('>')).map_or(message, |(_, text)| text).trim_end();
+    if text.starts_with("CTRL-EVENT-SSID-TEMP-DISABLED ") {
+        let wrong_key = text.rsplit(' ').next() == Some("reason=WRONG_KEY");
+        Some(Event::Failed(if wrong_key { Failure::WrongPassword } else { Failure::Rejected }))
+    } else if text == "CTRL-EVENT-NETWORK-NOT-FOUND" {
+        Some(Event::Failed(Failure::NotFound))
+    } else if text.starts_with("CTRL-EVENT-ASSOC-REJECT ") || text.starts_with("CTRL-EVENT-AUTH-REJECT ") {
+        Some(Event::Failed(Failure::Rejected))
+    } else if text.starts_with("CTRL-EVENT-CONNECTED ") {
+        Some(Event::Connected)
+    } else if text == "CTRL-EVENT-TERMINATING" {
+        Some(Event::Terminating)
+    } else {
+        None
+    }
+}
+
+fn record(failure: &Mutex<Option<Failure>>, event: Event) {
+    let mut current = failure.lock().unwrap();
+    *current = match event {
+        Event::Failed(new) => Some(current.map_or(new, |current| current.max(new))),
+        Event::Connected | Event::Terminating => None,
+    };
+}
+
+fn monitor(failure: &Mutex<Option<Failure>>) {
+    let mut attempt = 0u64;
+    loop {
+        attempt = attempt.wrapping_add(1);
+        let _ = follow(failure, attempt);
+        *failure.lock().unwrap() = None;
+        thread::sleep(MONITOR_RETRY);
+    }
+}
+
+fn follow(failure: &Mutex<Option<Failure>>, attempt: u64) -> io::Result<()> {
+    let name = format!("wallview-agent-wpa-{}-{attempt}", std::process::id());
+    let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
+    socket.connect(SUPPLICANT_SOCKET)?;
+    socket.set_read_timeout(Some(MONITOR_TIMEOUT))?;
+    socket.send(b"ATTACH")?;
+    let mut buffer = [0u8; MAX_EVENT];
+    let count = socket.recv(&mut buffer)?;
+    if !buffer[..count].starts_with(b"OK") {
+        return Err(io::Error::other("wpa_supplicant refused ATTACH"));
+    }
+    *failure.lock().unwrap() = None;
+    let mut pinged = false;
+    loop {
+        match socket.recv(&mut buffer) {
+            Ok(count) => {
+                pinged = false;
+                match event(&String::from_utf8_lossy(&buffer[..count])) {
+                    Some(Event::Terminating) => return Ok(()),
+                    Some(event) => record(failure, event),
+                    None => {}
+                }
+            }
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                if pinged {
+                    return Err(io::Error::other("wpa_supplicant stopped answering"));
+                }
+                socket.send(b"PING")?;
+                pinged = true;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub struct Report<'a> {
+    pub network: Option<String>,
+    pub state: &'static str,
+    pub error: Option<&'static str>,
+    pub in_range: &'a [Network],
+}
+
+pub struct Watch {
+    scanner: Scanner,
+    failure: Arc<Mutex<Option<Failure>>>,
+    waiting_since: Option<Instant>,
+    last_report: Option<Instant>,
+}
+
+impl Watch {
+    pub fn start() -> Self {
+        let failure = Arc::new(Mutex::new(None));
+        let followed = failure.clone();
+        if let Err(error) = thread::Builder::new().name("wpa-monitor".into()).spawn(move || monitor(&followed)) {
+            eprintln!("wallview-agent: cannot follow wpa_supplicant: {error}");
+        }
+        Watch { scanner: Scanner::default(), failure, waiting_since: None, last_report: None }
+    }
+
+    pub fn report(&mut self, associated: bool, has_address: bool, now: Instant) -> Report<'_> {
+        let connected = associated && has_address;
+        let state = if connected {
+            "connected"
+        } else if !configured() {
+            "off"
+        } else if !supplicant_running() {
+            "starting"
+        } else if associated {
+            "waiting_for_address"
+        } else {
+            "searching"
+        };
+        if self.last_report.is_some_and(|last| now.duration_since(last) > REPORT_GAP) {
+            self.waiting_since = None;
+        }
+        self.last_report = Some(now);
+        self.waiting_since = (associated && !has_address).then(|| self.waiting_since.unwrap_or(now));
+        let no_address = self.waiting_since.is_some_and(|since| now.duration_since(since) >= NO_ADDRESS_AFTER);
+        let failure = if connected {
+            None
+        } else if no_address {
+            Some(Failure::NoAddress)
+        } else {
+            *self.failure.lock().unwrap()
+        };
+        Report { network: network(), state, error: failure.map(Failure::name), in_range: self.scanner.in_range(!connected, now) }
+    }
 }
 
 fn signal(text: &str) -> Option<i32> {
@@ -277,6 +460,43 @@ BSS 00:00:5e:00:53:0e(on wlan0)\n\tfreq: 2412.0\n\tsignal: -61.00 dBm\n\tSSID: \
         for text in ["", "\\x", "\\xZZ", "\\x+5", "Home\\Net", "Tab\there", &"A".repeat(33), "\u{00e9}"] {
             assert_eq!(ssid(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn reads_the_configured_network_name() {
+        assert_eq!(network_name("ctrl_interface=/run/wpa_supplicant\nnetwork={\n\tssid=486f6d654e6574\n\tpsk=00\n}\n").as_deref(), Some("HomeNet"));
+        assert_eq!(network_name("network={\n\tscan_ssid=1\n\tbssid=00:00:5e:00:53:01\n\tssid=\"Caf\u{e9} Wi-Fi\"\n}\n").as_deref(), Some("Caf\u{e9} Wi-Fi"));
+        for config in ["", "network={\n}\n", "\tssid=48656\n", "\tssid=P\"x\\ty\"\n", "\tssid=\"\"\n", &format!("\tssid={}\n", "41".repeat(33)), "\tssid=e2808b\n"] {
+            assert_eq!(network_name(config), None, "{config:?}");
+        }
+    }
+
+    #[test]
+    fn reads_failures_from_wpa_supplicant_events() {
+        assert_eq!(event("<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"Home reason=WRONG_KEY\" auth_failures=1 duration=10 reason=WRONG_KEY"), Some(Event::Failed(Failure::WrongPassword)));
+        assert_eq!(event("<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"reason=WRONG_KEY\" auth_failures=2 duration=20 reason=CONN_FAILED"), Some(Event::Failed(Failure::Rejected)));
+        assert_eq!(event("<3>CTRL-EVENT-NETWORK-NOT-FOUND \n"), Some(Event::Failed(Failure::NotFound)));
+        assert_eq!(event("<3>CTRL-EVENT-ASSOC-REJECT bssid=00:00:5e:00:53:01 status_code=17"), Some(Event::Failed(Failure::Rejected)));
+        assert_eq!(event("<3>CTRL-EVENT-AUTH-REJECT 00:00:5e:00:53:01 auth_type=0 auth_transaction=2 status_code=1"), Some(Event::Failed(Failure::Rejected)));
+        assert_eq!(event("<3>CTRL-EVENT-CONNECTED - Connection to 00:00:5e:00:53:01 completed [id=0 id_str=]"), Some(Event::Connected));
+        assert_eq!(event("<3>CTRL-EVENT-DISCONNECTED bssid=00:00:5e:00:53:01 reason=15"), None);
+        assert_eq!(event("PONG\n"), None);
+        assert_eq!(event("<2>CTRL-EVENT-TERMINATING"), Some(Event::Terminating));
+        assert_eq!(event("<3>CTRL-EVENT-NETWORK-NOT-FOUNDX"), None);
+    }
+
+    #[test]
+    fn keeps_the_most_specific_failure_until_connected() {
+        let failure = Mutex::new(None);
+        record(&failure, Event::Failed(Failure::WrongPassword));
+        record(&failure, Event::Failed(Failure::NotFound));
+        record(&failure, Event::Failed(Failure::Rejected));
+        assert_eq!(*failure.lock().unwrap(), Some(Failure::WrongPassword));
+        record(&failure, Event::Connected);
+        record(&failure, Event::Failed(Failure::NotFound));
+        assert_eq!(*failure.lock().unwrap(), Some(Failure::NotFound));
+        record(&failure, Event::Failed(Failure::Rejected));
+        assert_eq!(*failure.lock().unwrap(), Some(Failure::Rejected));
     }
 
     #[test]
