@@ -37,11 +37,11 @@ Slot A's kernel and initramfs (the CI boot image artifact saved in M2) are start
    `kexec-panel.sh` writes `running.dtb` and `kexec.dtb` into `$OUT`, so it runs on the copy in `$STORE/m3/boot`, never on M2's artifact directory. The checks wait for `/run/wallview/boot-complete` (at most 2 minutes), so that the agent and the browser have had their start. If the panel does not answer within 6 minutes, wait: the guard reboots at 900 s, or the watchdog has already reset it; the legacy system answers within about 20 minutes of the kexec. Then go to "If test 1 fails".
 2. Checks, all on slot A, saved to `a-checks.txt`:
    ```sh
-   panel 'cat /proc/cmdline; echo; cat /etc/os-release; grep " / " /proc/mounts; losetup -a; cat /run/wallview-guard.mode; dmesg | grep -E "wallview-(guard|init)" | tail -30; readlink /root/.ssh; grep "starting with" /data/wallview/network.log | tail -1; pidof wallview-agent; pidof wallview-browser cog; cut -d" " -f1 /proc/uptime; cat /run/wallview/browser.alive; dmesg | grep -cE "flip_done timed out|commit wait timed out"; rauc status; wallview-state status' | tee a-checks.txt
+   panel 'cat /proc/cmdline; echo; cat /etc/os-release; grep " / " /proc/mounts; losetup -a; dmesg | grep "wallview-init: guard mode:"; dmesg | grep -E "wallview-(guard|init)" | tail -30; readlink /root/.ssh; grep "starting with" /data/wallview/network.log | tail -1; pidof wallview-agent; pidof wallview-browser cog; cut -d" " -f1 /proc/uptime; cat /run/wallview/browser.alive; dmesg | grep -cE "flip_done timed out|commit wait timed out"; rauc status; wallview-state status' | tee a-checks.txt
    ```
    - `/proc/cmdline` contains `rauc.slot=A` and `wallview.test=1`; `VERSION_ID` is M2's `$version`;
    - `/` is the EROFS on a loop device whose backing device is `stback` (the device `check_part stback 5883904 2097152` returns) at offset 67108864;
-   - the mode file says `test`; the guard's kernel log has `feeding /dev/watchdog, timeout <n> s` and `wallview.test=1: reboot at 900 s of uptime unless SIGUSR2 arrives`; note `<n>`;
+   - the kernel log has `wallview-init: guard mode: test`; the guard's kernel log has `feeding /dev/watchdog, timeout <n> s` and `wallview.test=1: reboot at 900 s of uptime unless SIGUSR2 arrives`; note `<n>`;
    - `wallview-init` lines show the A/B path and no failed start;
    - `/root/.ssh` is a link to `/data/wallview/ssh`, and this SSH session itself is the proof that Jakub's key works from `/data` (the CI image has no built-in key);
    - `network.log` names `/data/wallview/wpa_supplicant.conf`;
@@ -65,7 +65,7 @@ Slot A's kernel and initramfs (the CI boot image artifact saved in M2) are start
    OUT=$STORE/m3/boot SLOT=primary EXTRA_CMDLINE="rauc.slot=A wallview.test=1 wallview.deadman=1" "$REPO"/tools/kexec-panel.sh $PANEL
    ```
    `wallview.test=1` stays on, so the state tool remains a dry run.
-2. If slot A answers before the reset (within about a minute): `panel 'cat /run/wallview-guard.mode; cut -d" " -f1 /proc/uptime'` says `deadman`. Do not wait for it.
+2. If slot A answers before the reset (within about a minute): `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*not opened"; cut -d" " -f1 /proc/uptime'` says `wallview-init: guard mode: deadman` and `wallview.deadman=1 is on the kernel command line: the watchdog is not opened`. The grep is anchored on `wallview-init: guard mode:` because `wallview-health: deadman started` is logged on every boot. An empty grep means "not proven", not "mode none". Do not wait for it.
 3. Within about 3 minutes of the kexec, the legacy system answers with a boot id other than `boot-id-legacy-2.txt` and with no `rauc.slot=` on its command line. If slot A still answers 3 minutes after the kexec, the deadman did not reset: it runs without a guard and without a deadline, so `panel 'reboot -f'` at once (the loader starts the legacy boot copy), and M3 stops with a report in #54. Otherwise the legacy system answers, its counter reads 1, then 0. Take the lock again. Save `panel 'tail -3 /data/wallview/log/boots'` to `boots-test2.txt`: the slot A boot ends in a sudden reset, which `docs/logging.md` reads as most likely the hardware watchdog.
 
 Then release the lock and post `Done`.

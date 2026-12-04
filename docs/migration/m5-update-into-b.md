@@ -50,7 +50,7 @@ panel 'wallview-state status'
    RAUC refuses to extract a bundle from the VM's virtiofs share ("bundle is stored on an unsafe filesystem", seen in M2), so the bundle is copied to the VM's own `/var/tmp`, its SHA-256 checked again, extracted there and the result copied back. The bundle is the one Home Assistant will install; the extract is only the source of the failing bundles.
 2. Lock, the state before: `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M5 update into B"`, `panel 'wallview-state status' > "$STORE/m5/status-before.txt"`.
 3. The agent, through Home Assistant (`update.install` on the panel's update entity): Install on the panel's update entity. The agent downloads, RAUC writes B, the backend runs `set-primary B`, the agent reboots. Watch "Last update" go through downloading, installing; note the time of the reboot.
-4. Once the panel answers, take the lock again and check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, the mode is `trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is trial: reboot at 600 s`; the agent and the browser run. "Last update" = verifying.
+4. Once the panel answers, take the lock again and check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, `wallview-init: guard mode: trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is on trial: reboot at 600 s of uptime unless it is marked good` (match on `reboot at 600 s`; an empty grep means "not proven", not "mode none"); the agent and the browser run. "Last update" = verifying.
 5. Mark good as in M4 command 7 (the same conditions, between 60 s and 9:00, "Last update detail" = "health passed, waiting for manual mark-good"):
    ```sh
    panel 'wallview-state mark-good --manual && kill -USR1 $(pidof wallview-guard) && echo marked'
@@ -132,9 +132,9 @@ Then reboot and note the time: `panel '(sleep 1; sh /tmp/wallview-boot reboot --
 
 A starts on trial, without the browser. When it answers, take the lock again and read, without changing anything:
 ```sh
-panel 'cat /run/wallview-guard.mode; wallview-state status | grep -E "^(booted|slot_a_status|tries)="; pidof wallview-browser cog; pidof wallview-agent'
+panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*reboot at"; wallview-state status | grep -E "^(booted|slot_a_status|tries)="; pidof wallview-browser cog; pidof wallview-agent'
 ```
-The mode is `trial`, `booted=A`, `slot_a_status=trial`, no browser, the agent runs. "Last update detail" in Home Assistant names the browser as the failing condition, not "health passed". Never mark good. The guard reboots at 600 s; the second start of A does the same, and the third start (about 22 minutes after the first) is today's golden.
+Both `wallview-init: guard mode: trial` and the guard's own `slot A is on trial: reboot at 600 s` line must show (the trial deadline is the only way back here), `booted=A`, `slot_a_status=trial`, no browser, the agent runs. "Last update detail" in Home Assistant names the browser as the failing condition, not "health passed". Never mark good. The guard reboots at 600 s; the second start of A does the same, and the third start (about 22 minutes after the first) is today's golden.
 
 ### Expected: the hanging kernel
 
@@ -155,7 +155,7 @@ If, in either case, neither A nor golden answers within 25 minutes of the reboot
    panel '/tmp/wallview-state status'
    ```
    `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. `$STORE/m2/wallview-state` is the tool M2 used; if a release since then changed the record format (`status` from it says `record=unknown-format`), stop: the tool of B's release (`usr/sbin/wallview-state` in `rootfs.erofs`) is used only after a review in #54.
-4. `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot && panel 'sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: the mode is `feeder`, `booted=B`, the counter goes from 1 to 0. "Last update" = rolled back, and the agent holds `$version_b`.
+4. `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot && panel 'sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`, `booted=B`, the counter goes from 1 to 0. "Last update" = rolled back, and the agent holds `$version_b`.
 5. Take the lock again. What survived, from B, to `$STORE/m5/$f/`: `panel 'tail -6 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files of the failed boots (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`).
 
 Only after the repair of `fail-browser` succeeded does `fail-hang` follow.
