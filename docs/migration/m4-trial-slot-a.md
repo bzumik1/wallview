@@ -22,7 +22,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
 
 ## Commands
 
-1. Lock and the state before:
+1. The last resort works before anything is written: Home Assistant answers, `switch.zasuvka` reads `on`, and a `switch.turn_on` on it succeeds. Stop otherwise. Then the lock and the state before:
    ```sh
    "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M4 trial slot A"
    mkdir -p "$STORE/m4" && cd "$STORE/m4"
@@ -46,7 +46,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
    - `primary=A`, `slot_a_status=trial`, `copy_pending=0`, `manual_good=1`, `tries=0`, `slot_b_status=good`;
    - `slot_a_boot_length` = `bootlen $STORE/m2/boot/recovery-wallview.img`, `slot_a_boot_sha256` = `bootsum $STORE/m2/boot/recovery-wallview.img` (the references are of the slot's image, before the command line is patched);
    - the boot copy's command line starts with `rauc.slot=A `.
-5. The last resort works: Home Assistant answers and `switch.zasuvka` reads `on` (and a `switch.turn_on` on it succeeds). Stop here otherwise; the panel stays in the legacy system with A on trial in the record until the plug is back. Then reboot into the trial, and note the time:
+5. The last resort still works, checked as in command 1. Otherwise keep the lock and tell Jakub at once: A's boot copy and trial record are written, so any reboot now, of any cause, starts the trial of A without the plug. Then reboot into the trial, and note the time:
    ```sh
    cd - >/dev/null
    panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot
@@ -71,7 +71,8 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
    ```
    and in Home Assistant the OS update entity of command 1. Mark good only when all of these hold:
    - the health service logged `trial: health passed, waiting for manual mark-good` (`docs/ota.md`, "Migration"); this also proves the running browser with a fresh heartbeat ([README](README.md#approvals-power-and-the-screen)), not by looking at the screen;
-   - the agent has run for at least 60 s, and Home Assistant is connected to it: the update entity is not `unavailable` and its `installed_version` is `$version`. If Home Assistant itself does not answer, the panel-side proof counts instead: at least one established connection on the agent's API port 6053;
+   - the agent has run for at least 60 s, and Home Assistant is connected to it: the update entity is not `unavailable`, its `installed_version` is `$version`, and the panel shows at least one established connection on the agent's API port 6053. If Home Assistant itself does not answer, the connection on 6053 alone counts;
+   - the last `wallview-health: trial:` line, read again immediately before `mark-good`, is the "health passed" one;
    - Wi-Fi has an address and the gateway answers (`gateway-ok`).
 
    Then:
@@ -81,7 +82,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
    ```
    The guard logs `slot A is marked good: plain feeder` (prefixed `SIGUSR1:`, or `re-read:` if its 30 s re-read came first), which is the proof of the mode now, `slot_a_status=good`, `manual_good=1`, `tries=0`. If any condition does not hold by 9:00, do not mark good: the trial fails by itself, and the [way back](#way-back-from-todays-golden) follows.
 8. The good path: one more reboot as in command 5 (tag `m4-good`). In slot A again, `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot A is good: plain feeder`; `slot_a_status=good`, and the counter, 1 at first, reads 0 once userspace is up (`wallview-state userspace-up` of the health service).
-   If slot A does not answer SSH within about 5 minutes of this reboot, it is [a good A without a remote path](#a-good-a-without-ssh).
+   Here the wait loop is cut to about 5 minutes (20 tries). If slot A does not answer SSH within that, it is [a good A without a remote path](#a-good-a-without-ssh).
 9. Save A's boot copy:
    ```sh
    len=$(panel 'wallview-state status' | sed -n 's/^slot_a_boot_length=//p')
@@ -109,7 +110,7 @@ Then release the lock.
 
 Today's golden is reached when A fails twice: `panel 'cat /proc/cmdline'` shows `wallview.slot=golden`. Golden never resets the counter; the commands below set it to 0 last, after the boot copy is verified, so a failure in between leaves the panel in golden. Under the lock:
 1. `golden_hold` prints `golden-hold` (stop otherwise).
-2. The image is the one M2 saved: `[ "$(wc -c < "$STORE/m2/legacy-boot.img" | tr -d ' ')" = "$(bootlen "$STORE/m2/legacy-boot.img")" ] && grep -q "$(shasum -a 256 < "$STORE/m2/legacy-boot.img" | cut -d' ' -f1)  legacy-boot.img" "$STORE/m2/SHA256SUMS" && echo legacy-image-ok` (stop otherwise). Then `IMAGE=$STORE/m2/legacy-boot.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
+2. The image is the one M2 saved: `[ -s "$STORE/m2/legacy-boot.img" ] && [ "$(wc -c < "$STORE/m2/legacy-boot.img" | tr -d ' ')" = "$(bootlen "$STORE/m2/legacy-boot.img")" ] && grep -q "$(shasum -a 256 < "$STORE/m2/legacy-boot.img" | cut -d' ' -f1)  legacy-boot.img" "$STORE/m2/SHA256SUMS" && echo legacy-image-ok` (stop otherwise). Then `IMAGE=$STORE/m2/legacy-boot.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
 3. Each command with a dry run first (`golden_hold` uploaded the state tool):
    ```sh
    [ "$(panel '/tmp/wallview-state status' | sed -n 's/^copy_pending=//p')" = 0 ] &&
@@ -127,7 +128,7 @@ If neither slot A nor golden answers within 25 minutes of the trial's reboot (co
 
 ## A good A without SSH
 
-After command 7, A is good: its guard never reboots, and the health service sets the counter to 0 about 60 s after userspace is up, with or without Wi-Fi. Two power cuts then end at counter 2, which is A again. So if A does not answer SSH within about 5 minutes of command 8's reboot, the agent cuts the power three times in a row, each start cut at 30 s after its `on` (off, at least 10 s, on, off at 30 s, at least 10 s, on, off at 30 s, at least 10 s, on). The third start is golden: wait for SSH and require `wallview.slot=golden` on the command line. If golden does not answer, one more such cycle (off at 30 s, at least 10 s, on) at a time until it does. From golden, the [way back](#way-back-from-todays-golden) follows, and the report names this case.
+After command 7, A is good: its guard never reboots, and the health service sets the counter to 0 about 60 s after userspace is up, with or without Wi-Fi. Two power cuts then end at counter 2, which is A again. So if A does not answer SSH within about 5 minutes of command 8's reboot, the agent cuts the power three times in a row, each start cut at 30 s after its `on` (off, at least 10 s, on, off at 30 s, at least 10 s, on, off at 30 s, at least 10 s, on). The third start is golden: wait for SSH and require `wallview.slot=golden` on the command line. If golden does not answer within 5 minutes of the third `on`, one more such cycle (off at 30 s, at least 10 s, on) at a time until it does. From golden, the [way back](#way-back-from-todays-golden) follows, and the report names this case.
 
 ## `Done` in #7
 
