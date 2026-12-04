@@ -332,6 +332,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, scanner: &mut wifi
         .map(|network| json!({"ssid": network.ssid, "signal_dbm": network.signal_dbm}))
         .collect();
     let time_source = clock::source();
+    let update = device.update.last_update();
     json!({
         "type": "state",
         "panel": {
@@ -360,6 +361,13 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, scanner: &mut wifi
         },
         "display": {
             "on": device.backlight_on(),
+        },
+        "update": {
+            "state": update.phase.text(),
+            "version": update.version,
+            "progress": update.progress,
+            "detail": update.detail,
+            "result_id": update.result_id,
         },
         "problems": {
             "temperature_sensor": device.cpu_temperature().is_none(),

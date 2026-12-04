@@ -36,6 +36,14 @@
     "kernel_crash": {
       "title": "{name} had a kernel crash",
       "description": "The kernel of {name} crashed and the panel restarted. **Last restart detail** gives the first line of the crash, and the diagnostics download of the panel's WallView entry contains the crash record. If it happens again, report it with the diagnostics. This issue goes away 7 days after the last kernel crash."
+    },
+    "update_rolled_back": {
+      "title": "{name} went back to its other slot",
+      "description": "{name} stopped running {version}: {reason}. The panel now runs the version in its other slot. **Last update detail** on the panel's ESPHome device and the release notes of its **WallView OS** update entity say what happened and whether {version} is held back. This issue goes away after the next good update."
+    },
+    "update_failed": {
+      "title": "An update of {name} failed",
+      "description": "An update of {name} to {version} failed: {reason}. **Last update detail** on the panel's ESPHome device says what happened, and its **WallView OS** update entity shows the version it runs now. If it fails again, report it with the diagnostics download of the panel's WallView entry. This issue goes away after the next good update."
     }
   },
   "options": {

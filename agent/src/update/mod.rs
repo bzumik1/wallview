@@ -81,6 +81,15 @@ impl Settings {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct LastUpdate {
+    pub phase: Phase,
+    pub version: String,
+    pub detail: String,
+    pub progress: Option<f32>,
+    pub result_id: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Report {
     pub current: String,
     pub latest: String,
@@ -224,13 +233,14 @@ fn ready_for_change() -> Result<Slot, String> {
 #[derive(Clone, Debug, PartialEq)]
 struct Live {
     phase: Phase,
+    version: String,
     detail: String,
     progress: Option<f32>,
 }
 
 impl Live {
-    fn new(phase: Phase, detail: impl Into<String>, progress: Option<f32>) -> Live {
-        Live { phase, detail: outcome::one_line(&detail.into()), progress }
+    fn new(phase: Phase, version: &str, detail: impl Into<String>, progress: Option<f32>) -> Live {
+        Live { phase, version: version.into(), detail: outcome::one_line(&detail.into()), progress }
     }
 }
 
@@ -307,12 +317,18 @@ impl Update {
         present(report, state.live.as_ref(), state.outcome.as_ref())
     }
 
-    pub fn last_update(&self) -> (Phase, String) {
+    pub fn last_update(&self) -> LastUpdate {
         let state = self.shared.state.lock().unwrap();
         match (&state.live, &state.outcome) {
-            (Some(live), _) => (live.phase, live.detail.clone()),
-            (None, Some(outcome)) => (outcome.result, outcome.detail()),
-            (None, None) => (Phase::Idle, String::new()),
+            (Some(live), _) => LastUpdate { phase: live.phase, version: live.version.clone(), detail: live.detail.clone(), progress: live.progress, result_id: None },
+            (None, Some(outcome)) => LastUpdate {
+                phase: outcome.result,
+                version: outcome.version.clone(),
+                detail: outcome.detail(),
+                progress: None,
+                result_id: Some(outcome.id.clone()),
+            },
+            (None, None) => LastUpdate { phase: Phase::Idle, version: String::new(), detail: String::new(), progress: None, result_id: None },
         }
     }
 
@@ -407,7 +423,7 @@ impl Update {
     }
 
     pub fn install(&self) {
-        let Some((offer, hold, channel, source)) = self.begin(Live::new(Phase::Downloading, "checking whether the update can be installed", None), |state| {
+        let Some((offer, hold, channel, source)) = self.begin(Live::new(Phase::Downloading, "", "checking whether the update can be installed", None), |state| {
             (state.offer.clone(), state.hold.clone(), state.settings.channel, state.settings.source.clone())
         }) else {
             return;
@@ -417,7 +433,7 @@ impl Update {
     }
 
     pub fn previous_version(&self) {
-        if self.begin(Live::new(Phase::Installing, "checking whether the previous version can be started", None), |_| ()).is_some() {
+        if self.begin(Live::new(Phase::Installing, "", "checking whether the previous version can be started", None), |_| ()).is_some() {
             let update = self.clone();
             thread::spawn(move || update.switch_back());
         }
@@ -484,13 +500,13 @@ impl Update {
                 Phase::Downloading => format!("downloading {version}"),
                 _ => format!("writing {version} to slot {}", target.letter()),
             };
-            self.show(Live::new(phase, detail, Some(percent.floor())));
+            self.show(Live::new(phase, &version, detail, Some(percent.floor())));
         };
         match install::run(&url, &offer, &progress, || write_pending(&pending)) {
             Ok(()) => self.restart(&version, format!("{version} is written to slot {}, restarting", target.letter()), &format!("update to {version}")),
             Err(failure) if failure.uncertain => {
                 crate::log_warning!("update: the install of {version} has an uncertain ending: {}", failure.reason);
-                self.show(Live::new(Phase::Unknown, format!("{}; waiting for RAUC", outcome::one_line(&failure.reason)), None));
+                self.show(Live::new(Phase::Unknown, &version, format!("{}; waiting for RAUC", outcome::one_line(&failure.reason)), None));
                 self.follow(&pending);
             }
             Err(failure) => {
@@ -527,7 +543,7 @@ impl Update {
             clear_pending();
             return self.conclude(failed(&version, "cannot hold the reboots of the health supervisor"));
         }
-        self.show(Live::new(Phase::Installing, format!("switching to {version} in slot {}", target.letter()), None));
+        self.show(Live::new(Phase::Installing, &version, format!("switching to {version} in slot {}", target.letter()), None));
         if !command::run(SLOT_TOOL, &["set-primary", target.letter()], SET_PRIMARY_LIMIT) {
             release_reboots();
             clear_pending();
@@ -537,7 +553,7 @@ impl Update {
     }
 
     fn restart(&self, version: &str, detail: String, reason: &str) {
-        self.show(Live::new(Phase::Installing, detail, None));
+        self.show(Live::new(Phase::Installing, version, detail, None));
         release_reboots();
         crate::log_notice!("update: restarting for {reason}");
         thread::sleep(RESTART_DELAY);
@@ -548,7 +564,7 @@ impl Update {
         }
         let mut state = self.shared.state.lock().unwrap();
         state.busy = false;
-        state.live = Some(Live::new(Phase::Installing, format!("{version} starts at the next restart"), None));
+        state.live = Some(Live::new(Phase::Installing, version, format!("{version} starts at the next restart"), None));
         drop(state);
         self.changed();
     }
@@ -627,9 +643,9 @@ impl Update {
         let resolution = outcome::resolve(status.as_ref(), pending.as_ref(), reported_switch(), os_release::version_or_unknown(), writing);
         let (live, interval) = match resolution {
             Resolution::Nothing => (None, None),
-            Resolution::Verifying(version) => (Some(Live::new(Phase::Verifying, format!("{version} runs on trial until it is marked good"), None)), Some(VERIFY_INTERVAL)),
-            Resolution::Waiting(version) => (Some(Live::new(Phase::Installing, format!("{version} starts at the next restart"), None)), Some(WAIT_INTERVAL)),
-            Resolution::Unknown(reason) => (Some(Live::new(Phase::Unknown, reason, None)), Some(WAIT_INTERVAL)),
+            Resolution::Verifying(version) => (Some(Live::new(Phase::Verifying, &version, format!("{version} runs on trial until it is marked good"), None)), Some(VERIFY_INTERVAL)),
+            Resolution::Waiting(version) => (Some(Live::new(Phase::Installing, &version, format!("{version} starts at the next restart"), None)), Some(WAIT_INTERVAL)),
+            Resolution::Unknown(reason) => (Some(Live::new(Phase::Unknown, pending.as_ref().map_or("", |pending| pending.version.as_str()), reason, None)), Some(WAIT_INTERVAL)),
             Resolution::Finished(finished) => {
                 self.conclude(finished);
                 if pending.is_some() {
