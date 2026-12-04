@@ -26,7 +26,12 @@ mkdir -p "$work"
 git clone -q --depth 1 --branch "$UBOOT_TAG" "$uboot_git" "$work/u-boot"
 git clone -q --depth 1 --branch "$TFA_TAG" "$tfa_git" "$work/tf-a"
 
-make -C "$work/tf-a" -j"$jobs" PLAT=px30 bl31 >"$out/tf-a.log" 2>&1 || {
+export TZ=UTC LC_ALL=C
+SOURCE_DATE_EPOCH=$(git -C "$work/u-boot" log -1 --format=%ct)
+export SOURCE_DATE_EPOCH
+build_stamp=$(date -u -d "@$SOURCE_DATE_EPOCH" "+%Y-%m-%d %H:%M:%S")
+
+make -C "$work/tf-a" -j"$jobs" PLAT=px30 BUILD_MESSAGE_TIMESTAMP="\"$build_stamp\"" bl31 >"$out/tf-a.log" 2>&1 || {
 	tail -40 "$out/tf-a.log" >&2
 	exit 1
 }
