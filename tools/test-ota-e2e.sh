@@ -291,11 +291,11 @@ mount --make-rprivate /
 mount -o loop "$work/data.img" "$work/data"
 mount --bind "$work/data" /data
 mount -t tmpfs tmpfs /run
-mount --bind "$work/os-release" /etc/os-release
 mount --bind "$work/cmdline" /proc/cmdline
 mount --bind "$work/kmsg" /dev/kmsg
 mount --bind "$work/boot_id" /proc/sys/kernel/random/boot_id
 mount -t overlay overlay -o "lowerdir=/usr/lib,upperdir=$work/lib-upper,workdir=$work/lib-work" /usr/lib
+mount --bind "$work/os-release" /etc/os-release
 mkdir -p /data/wallview /data/rauc
 printf 'channel=stable\nsource=http://127.0.0.1:8765/channels\nautomatic=0\n' > /data/wallview/update
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$work/bus"
