@@ -31,6 +31,7 @@ const VERIFY_INTERVAL: Duration = Duration::from_secs(10);
 const WAIT_INTERVAL: Duration = Duration::from_secs(60);
 const START_GRACE: Duration = Duration::from_secs(240);
 const START_POLL: Duration = Duration::from_secs(5);
+const RENEW_LIMIT: Duration = Duration::from_secs(15 * 60);
 pub const DEFAULT_SOURCE: &str = "https://github.com/bzumik1/wallview/releases/download/channels";
 const DEFAULT_TITLE: &str = "WallView OS";
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -654,7 +655,7 @@ impl Update {
         let mut held = true;
         loop {
             match install::rauc_busy() {
-                Some(true) if held => {
+                Some(true) if held && started.elapsed() < RENEW_LIMIT => {
                     if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
                         crate::log_warning!("update: cannot renew the reboot hold while RAUC writes");
                     }
