@@ -10,6 +10,7 @@ log/
 .DS_Store
 out-*/
 /agent/target/
+/ui/target/
 __pycache__/
 .coverage
 .pytest_cache/

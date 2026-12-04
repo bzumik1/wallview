@@ -1,0 +1,189 @@
+mod facts;
+mod paint;
+mod screen;
+mod screens;
+mod strings;
+mod svgpath;
+mod text;
+
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use facts::{Facts, Network, Tracker};
+use paint::Canvas;
+use screen::Screen;
+use screens::{Kind, LocalTime, View};
+use strings::Language;
+use text::Fonts;
+
+const USAGE: &str = "usage: wallview-ui render <fonts> <output directory>
+       wallview-ui follow <fonts> <socket> <png> [en|cs]";
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let result = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["render", fonts, output] => render_all(Path::new(fonts), Path::new(output)),
+        ["follow", fonts, socket, png] => follow(Path::new(fonts), Path::new(socket), Path::new(png), Language::English),
+        ["follow", fonts, socket, png, code] => match Language::from_code(code) {
+            Some(language) => follow(Path::new(fonts), Path::new(socket), Path::new(png), language),
+            None => Err(format!("unknown language {code}")),
+        },
+        _ => Err(USAGE.to_string()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("wallview-ui: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn draw(fonts: &Fonts, view: &View) -> (tiny_skia::Pixmap, Vec<String>) {
+    let mut canvas = Canvas::new(fonts, screens::background());
+    screens::draw(&mut canvas, view);
+    (canvas.pixmap, canvas.clipped)
+}
+
+fn save(pixmap: &tiny_skia::Pixmap, path: &Path) -> Result<(), String> {
+    let temporary = path.with_extension("png.new");
+    pixmap.save_png(&temporary).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    std::fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn sample() -> Facts {
+    Facts {
+        name: "WallView A1B2".into(),
+        version: "2026.12.1".into(),
+        wifi_configured: true,
+        wifi_connected: true,
+        ssid: Some("HomeNet".into()),
+        signal_dbm: Some(-58),
+        address: Some("192.0.2.41".into()),
+        in_range: [("HomeNet", -52), ("HomeNet-Guest", -60), ("Novak 2.4G", -71), ("Office-Secure", -80)]
+            .into_iter()
+            .map(|(ssid, dbm)| Network { ssid: ssid.into(), signal_dbm: Some(dbm) })
+            .collect(),
+        api_key: true,
+        home_assistant_connected: true,
+        time_synchronized: true,
+        zone: Some("CET-1CEST,M3.5.0,M10.5.0/3".into()),
+        display_on: true,
+        update_state: "good".into(),
+        overheating: false,
+        storage_problem: false,
+    }
+}
+
+fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
+    let facts = sample();
+    let time = Some(LocalTime { hour: 14, minute: 27, weekday: 0, day: 1, month: 11 });
+    let wifi_lost = Facts { wifi_connected: false, signal_dbm: None, address: None, ..facts.clone() };
+    vec![
+        ("boot-wifi", Kind::Boot, Facts { home_assistant_connected: false, ..wifi_lost.clone() }, None),
+        ("boot-home-assistant", Kind::Boot, Facts { home_assistant_connected: false, ..facts.clone() }, None),
+        ("setup-wifi", Kind::Setup, Facts { wifi_configured: false, api_key: false, ..wifi_lost.clone() }, None),
+        ("setup-home-assistant", Kind::Setup, Facts { api_key: false, ..facts.clone() }, None),
+        ("setup-dashboard", Kind::Setup, facts.clone(), None),
+        ("offline-home-assistant", Kind::Offline, Facts { home_assistant_connected: false, ..facts.clone() }, time),
+        ("offline-no-time", Kind::Offline, Facts { home_assistant_connected: false, ..facts.clone() }, None),
+        ("offline-wifi", Kind::Offline, wifi_lost.clone(), None),
+        ("info", Kind::Info, facts.clone(), None),
+        ("info-overheating", Kind::Info, Facts { overheating: true, update_state: "rolled back".into(), ..facts.clone() }, None),
+        ("info-wifi-lost", Kind::Info, Facts { home_assistant_connected: false, ..wifi_lost }, None),
+    ]
+}
+
+fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
+    let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
+    let mut clipped = Vec::new();
+    for language in Language::ALL {
+        let directory = output.join(language.code());
+        std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+        for (name, kind, facts, time) in fixtures() {
+            let view = View { kind, facts: &facts, strings: language.strings(), time };
+            let (pixmap, problems) = draw(&fonts, &view);
+            save(&pixmap, &directory.join(format!("{name}.png")))?;
+            clipped.extend(problems.into_iter().map(|text| format!("{}/{name}: {text}", language.code())));
+        }
+    }
+    if clipped.is_empty() {
+        return Ok(());
+    }
+    Err(format!("clipped text:\n{}", clipped.join("\n")))
+}
+
+fn kind(screen: Screen) -> Option<Kind> {
+    match screen {
+        Screen::Boot => Some(Kind::Boot),
+        Screen::Setup => Some(Kind::Setup),
+        Screen::Offline => Some(Kind::Offline),
+        Screen::Info => Some(Kind::Info),
+        _ => None,
+    }
+}
+
+extern "C" {
+    fn tzset();
+}
+
+fn local_time(zone: &str) -> Option<LocalTime> {
+    std::env::set_var("TZ", zone);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        tzset();
+        let now = libc::time(std::ptr::null_mut());
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return None;
+        }
+    }
+    Some(LocalTime {
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        weekday: ((tm.tm_wday + 6) % 7) as usize,
+        day: tm.tm_mday as u32,
+        month: tm.tm_mon as usize,
+    })
+}
+
+fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result<(), String> {
+    let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
+    let stream = UnixStream::connect(socket).map_err(|error| format!("{}: {error}", socket.display()))?;
+    let mut reader = BufReader::new(stream);
+    let mut tracker = Tracker::default();
+    let mut facts: Option<Facts> = None;
+    let mut shown: Option<(Screen, Facts)> = None;
+    let mut line = String::new();
+    loop {
+        let wait = tracker.next_change(Instant::now()).map(|left| left + Duration::from_millis(100));
+        reader.get_ref().set_read_timeout(wait).map_err(|error| error.to_string())?;
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err("the agent closed the socket".into()),
+            Ok(_) => {
+                if let Some(new) = Facts::parse(&line) {
+                    facts = Some(new);
+                }
+            }
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        let Some(current) = &facts else {
+            continue;
+        };
+        let screen = screen::choose(&tracker.situation(current, Instant::now()));
+        if shown.as_ref().is_some_and(|(screen_shown, facts_shown)| *screen_shown == screen && facts_shown == current) {
+            continue;
+        }
+        eprintln!("wallview-ui: screen {}", screen.name());
+        if let Some(kind) = kind(screen) {
+            let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(local_time);
+            let view = View { kind, facts: current, strings: language.strings(), time };
+            save(&draw(&fonts, &view).0, png)?;
+        }
+        shown = Some((screen, current.clone()));
+    }
+}

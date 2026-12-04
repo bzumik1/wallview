@@ -409,6 +409,20 @@ One problem per pull request, each tested on the panel from RAM under the lock f
 12. Last known values and their entity.
 13. Software presenter for golden, with the OTA work.
 
+### State of `wallview-ui`
+
+The first part of step 4 is in `ui/`, off the panel and not in the image yet:
+
+- A crate of its own rather than a second binary of the agent, so it builds without D-Bus on any host and in plain CI, and the agent's build stays untouched.
+- `screen.rs` is the screen manager as a pure function over a `Situation`, tested against the table above; `facts.rs` reads the agent's `state` messages from `ui.sock` and keeps the Wi-Fi grace.
+- The software presenter draws with tiny-skia in dp (1 dp = 1.5 px) and shapes text with rustybuzz; text that wraps past its lines or overflows its box is recorded as clipped.
+- Boot, Offline, Info and Setup are static frames: no pulse, breath or drifting networks yet.
+- Fonts are static Inter instances made by `tools/fonts/inter-static.py` from Inter's variable font (opsz 14, weights 300–600, Latin and Czech, tabular figures kept); they are built, not committed.
+- `wallview-ui render <fonts> <dir>` writes every fixture in both languages to `<dir>/<lang>/<screen>.png` and fails when a string is clipped; the `Panel UI` workflow runs it with the tests and uploads the images.
+- `wallview-ui follow <fonts> <socket> <png> [en|cs]` follows a live agent and writes the current screen to a PNG; until the agent sends Home Assistant reachability, sign-in, setup phase, prompts and dashboard load, those read as false, so it shows Boot, Setup or, after the grace, Offline.
+
+Its way back is deleting `ui/`, the font script and the workflow; nothing on the panel uses it.
+
 ## Tests
 
 - Unit tests: screen manager table, setup phases, Wi-Fi error mapping, Improv rules (one client, binding, attempts, back-off, idle disconnect), prompt timing (presentation, arming, hold, deadline) in the agent and the UI, socket protocol, time-sync and time-zone rules, the network gate including a reboot during it and the return to the previous network, key reset and panel removal leading to setup, mark-good latches, the key-reset limits under repeated probes with untouched timeouts.
