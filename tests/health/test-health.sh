@@ -208,6 +208,7 @@ at 200
 at 260
 [ "$(count_calls "wallview-boot confirm")" = 1 ] || fail "confirm ran more than once"
 expect_no_call "S40wallview-network" 260
+expect_no_call "wallview-state" 260
 teardown
 
 setup "dead radio on an unproven slot: restart, reset, reboot without counter reset"
@@ -783,6 +784,41 @@ rm "$ROOT/stub/state-rc-mark-good"
 alive_at 190
 [ "$(count_calls "wallview-state mark-good")" = 2 ] || fail "failed mark-good not retried"
 got_usr1 || fail "wallview-guard got no SIGUSR1"
+teardown
+
+setup "A/B trial with a pending display reboot: not marked good"
+ab_slot trial 0
+trial_ready
+start_guard
+echo "wallview-browser killed 3 times" > "$ROOT/run/wallview/health/display_pending"
+echo 90 > "$ROOT/run/wallview/health/display_seen"
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for display: wallview-browser killed 3 times" || fail "pending display reboot not reported"
+teardown
+
+setup "A/B userspace-up refused on a good slot: retried"
+ab_slot good 0
+echo 1 > "$ROOT/stub/state-rc-userspace-up"
+at 70
+at 100
+[ "$(count_calls "wallview-state userspace-up")" = 2 ] || fail "userspace-up refused on a good slot not retried"
+teardown
+
+setup "A/B slot B: the booted slot's status is used"
+ab_slot trial 0
+echo "wallview.slot=primary rauc.slot=B" > "$ROOT/proc/cmdline"
+printf 'booted=B\nrecord=valid\nmanual_good=0\nslot_a_status=trial\nslot_b_status=good\ntries=1\n' > "$ROOT/stub/state-status"
+trial_ready
+start_guard
+alive_at 70
+alive_at 100
+alive_at 160
+alive_at 220
+expect_call "wallview-state userspace-up" 70
+expect_no_call "mark-good" 220
 teardown
 
 setup "A/B proven slot: supervisor reboot without --reset-tries"
