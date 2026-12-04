@@ -34,7 +34,7 @@ Checked in `main` (`df4d104`) and read-only on the development panel on 2026-12-
   - A power cut is a cold start of the PMIC.
   - BusyBox init runs `rcK` before it kills any process. With a plain `reboot` the watchdog feeder keeps running, so a stop script that hangs keeps the panel hanging until the power is cut. PR #51's `wallview-boot reboot` kills the feeder first, so there the hardware watchdog resets within 30 s.
 - Reset sources read on the panel after an orderly reboot by the supervisor:
-  - `CRU_GLB_RST_ST` (0xff2b00b4; U-Boot decodes bit 0/1 first/second global reset, 2/3 TSADC, 4/5 watchdog, 0 = power-on reset) read `0x00AA0000`, then `0x00BB0000`. No cause bit is set, and the upper half changes at run time, so something (probably the vendor BL31) writes the register. Whether a watchdog or TSADC bit ever reaches Linux is unknown.
+  - `CRU_GLB_RST_ST` (0xff2b00b4; U-Boot decodes bit 0/1 first/second global reset, 2/3 TSADC, 4/5 watchdog, 0 = power-on reset) read `0x00AA0000`, then `0x00BB0000`. No cause bit is set, and the upper half changes at run time, so something (probably the vendor BL31) writes the register. A watchdog reset does set a bit that reaches Linux (see "Calibration").
   - RK809 `ON_SOURCE` (0xf5) = `0x02`, `OFF_SOURCE` (0xf6) = `0x00`. These only change on PMIC events, so after a watchdog reset they still show the previous PMIC restart.
 - The pstore console zone (PR #26) is a 512 KiB ring: after a few weeks of uptime its first lines are overwritten.
 
@@ -245,6 +245,20 @@ Before the classifier uses a PMIC or CRU pattern, it is measured on the panel. A
 - a kernel panic (`sysrq-c`; also the crash records test of PR #26);
 - the critical thermal trip and a hardware tshut through `kexec` device trees with lowered limits, as in `test-log.md` 2026-11-28, only after the Fable 5.2 review that thermal tests need;
 - one power cut, when Jakub is at the breaker anyway (for example the OTA breaker procedure). This is required before any PMIC rule is switched on.
+
+Measured on the development panel on 2026-12-04 (main `db2a21f`, vendor U-Boot and BL31, `CRU_GLB_RST_CON` = `0x00000001`). `CRU_GLB_RST_ST` is the boot record's read, then a read a few seconds later:
+
+| Reset | Boot record | `ON_SOURCE` / `OFF_SOURCE` | `CRU_GLB_RST_ST` | Console record, ECC |
+|---|---|---|---|---|
+| `reboot` | `manual_restart`, `by=rcK`, `clean` | `0x02` / `0x00` | `0x00FF0000`, `0x00DD0000` | yes, no errors |
+| watchdog (SIGKILL of the feeder) | `watchdog_reset`, `sudden` | `0x02` / `0x00` | `0x00FF0008`, `0x00DD0008` | yes, no errors; last line `watchdog did not stop!` |
+| `reboot` right after the watchdog reset | `manual_restart`, `by=rcK`, `clean` | `0x02` / `0x00` | `0x00FF0000`, `0x00770000` | yes, no errors |
+
+- `ON_SOURCE` and `OFF_SOURCE` read the same at boot and twice afterwards, so reading does not clear them, and neither a PMIC restart nor a watchdog reset changes them. They wait for the power cut.
+- A watchdog reset sets bit 3 of `CRU_GLB_RST_ST`, and the bit reaches Linux. The next PMIC restart clears it, so a set bit belongs to the reset that just happened. U-Boot's table names bit 3 the second TSADC reset, so until the thermal calibration shows which bit a hardware tshut sets, bit 3 alone does not tell a watchdog reset from a tshut. The upper half keeps changing at run time; only bits 5:0 count.
+- The earlier boot records of 2026-12-03 and 2026-12-04 agree: after `rcK`, `wallview-boot reboot` and the rescue system, bits 5:0 were 0. Their ECC summaries showed 1 or 2 corrected bytes, so corrected bytes after a warm restart are not a sign of a fault.
+- The panel answered SSH 62 s after the feeder was killed; a plain `reboot` takes 31–35 s.
+- Still to measure: `sysrq-b`, `reboot -f`, a kernel panic, the thermal trip and tshut, and the power cut.
 
 Without these patterns the classifier relies on the console record, the markers and the requester lines; the PMIC and CRU values only refine it. Patterns hold only for the current vendor firmware and `CRU_GLB_RST_CON`; a mainline U-Boot or TF-A needs a new calibration.
 
