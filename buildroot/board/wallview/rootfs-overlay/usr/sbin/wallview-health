@@ -792,6 +792,26 @@ guard_pids() {
 	[ -n "$GUARD" ]
 }
 
+feeder_pids() {
+	local file comm pid
+	FEEDERS=
+	FEEDER_NAMES=
+	for file in "$ROOT"/proc/[0-9]*/comm; do
+		comm=
+		read -r comm 2>/dev/null < "$file" || continue
+		case $comm in
+		watchdog | wallview-guard) ;;
+		*) continue ;;
+		esac
+		pid=${file%/comm}
+		pid=${pid##*/}
+		process_info "$pid" || continue
+		FEEDERS="$FEEDERS $pid"
+		FEEDER_NAMES="${FEEDER_NAMES:+$FEEDER_NAMES, }$comm $pid"
+	done
+	[ -n "$FEEDERS" ]
+}
+
 agent_age() {
 	AGENT_AGE=0
 	probe pidof-agent "$PROBE_SECONDS" pidof wallview-agent || return 1
@@ -1060,16 +1080,11 @@ refusal() {
 }
 
 deadman() {
-	local watchdog_pid comm pid start tick age limit proven arguments fallback_n value
+	local pid start tick age limit proven arguments fallback_n value
 	fallback_n=
-	watchdog_pid=
-	for pid in $(pidof watchdog); do
-		comm=
-		read -r comm 2>/dev/null < "$ROOT/proc/$pid/comm"
-		[ "$comm" = watchdog ] && watchdog_pid=$pid
-	done
+	feeder_pids
 	uptime_now
-	announce "deadman started (watchdog daemon ${watchdog_pid:-not found})"
+	announce "deadman started (watchdog feeders: ${FEEDER_NAMES:-none found})"
 	while true; do
 		sleep "$DEADMAN_INTERVAL"
 		uptime_now
@@ -1120,12 +1135,11 @@ deadman() {
 		sleep "$DEADMAN_FALLBACK"
 		uptime_now
 		refusal && continue
-		announce "deadman: reboot did not happen, forcing it"
-		if [ -n "$watchdog_pid" ]; then
-			comm=
-			read -r comm 2>/dev/null < "$ROOT/proc/$watchdog_pid/comm"
-			[ "$comm" = watchdog ] && kill -9 "$watchdog_pid"
-		fi
+		feeder_pids
+		announce "deadman: reboot did not happen, killing watchdog feeders (${FEEDER_NAMES:-none found}) and forcing it"
+		for pid in $FEEDERS; do
+			kill -9 "$pid" 2>/dev/null
+		done
 		echo b > "$ROOT/proc/sysrq-trigger"
 	done
 }

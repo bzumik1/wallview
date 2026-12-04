@@ -67,6 +67,7 @@ exit 0
 EOF
 	stub pidof <<EOF
 #!/bin/sh
+[ "\$1" = watchdog ] && echo "pidof \$*" >> "$ROOT/calls"
 [ "\$1" = wallview-browser ] && [ -s "$ROOT/stub/browser" ] && { cat "$ROOT/stub/browser"; exit 0; }
 [ "\$1" = e2fsck ] && [ -e "$ROOT/stub/e2fsck" ] && { echo 4321; exit 0; }
 [ "\$1" = wallview-agent ] && [ -s "$ROOT/stub/agent" ] && { cat "$ROOT/stub/agent"; exit 0; }
@@ -144,6 +145,11 @@ teardown() {
 	cd /
 	[ -z "${GUARD_PID:-}" ] || kill "$GUARD_PID" 2>/dev/null
 	GUARD_PID=
+	for pid in ${FEEDER_PIDS:-}; do
+		kill -9 "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+	done
+	FEEDER_PIDS=
 	if [ -n "${TEST_KEEP:-}" ]; then
 		echo "kept $ROOT"
 	else
@@ -174,6 +180,17 @@ start_guard() {
 	sh -c 'trap "echo usr1 >> \"$0\"" USR1; while :; do sleep 1; done' "$ROOT/stub/usr1" &
 	GUARD_PID=$!
 	fake_process "$GUARD_PID" wallview-guard 100
+}
+
+start_feeder() {
+	env PATH="$ORIGINAL_PATH" sleep 60 &
+	FEEDER_PID=$!
+	FEEDER_PIDS="${FEEDER_PIDS:-} $FEEDER_PID"
+	fake_process "$FEEDER_PID" "$1" 100
+}
+
+running() {
+	kill -0 "$1" 2>/dev/null && [ "$(ps -o stat= -p "$1" | cut -c1)" != Z ]
 }
 
 alive_at() {
@@ -876,6 +893,46 @@ settle
 expect_call "wallview-boot reboot --health 1 health supervisor stalled" deadman
 grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
 grep -q "supervisor stalled, tick is 960 s old" "$ROOT/run/wallview/health.log" || fail "first pass did not only log"
+teardown
+
+setup "deadman kills every watchdog feeder before forcing the reboot"
+deadman_setup
+echo "9999970 50" > "$ROOT/run/wallview/health/run"
+start_feeder watchdog
+daemon=$FEEDER_PID
+start_feeder wallview-guard
+guard=$FEEDER_PID
+start_feeder wallview-guard
+leader=$FEEDER_PID
+sed -i "s/ S / Z /" "$ROOT/proc/$leader/stat"
+mkdir -p "$ROOT/proc/$leader/task/1" "$ROOT/proc/$leader/task/2"
+start_feeder watchdog
+zombie=$FEEDER_PID
+sed -i "s/ S / Z /" "$ROOT/proc/$zombie/stat"
+start_feeder watchdogd
+other=$FEEDER_PID
+$TEST_SHELL "$HEALTH" deadman 2>/dev/null
+settle
+grep -q "deadman started (watchdog feeders: .*watchdog $daemon" "$ROOT/dev/kmsg" || fail "start line does not name the daemon"
+grep -q "deadman started (watchdog feeders: .*wallview-guard $guard" "$ROOT/dev/kmsg" || fail "start line does not name the guard"
+grep -q "killing watchdog feeders (.*wallview-guard $guard" "$ROOT/run/wallview/health.log" || fail "fallback does not name the guard"
+running "$daemon" && fail "the watchdog daemon is still running"
+running "$guard" && fail "the guard is still running"
+running "$leader" && fail "a zombie leader with live threads is still running"
+running "$zombie" || fail "a zombie feeder was killed"
+running "$other" || fail "a process named watchdogd was killed"
+grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
+expect_no_call "pidof watchdog" deadman
+teardown
+
+setup "deadman without a feeder still forces the reboot"
+deadman_setup
+echo "9999970 50" > "$ROOT/run/wallview/health/run"
+$TEST_SHELL "$HEALTH" deadman 2>/dev/null
+settle
+grep -q "deadman started (watchdog feeders: none found)" "$ROOT/dev/kmsg" || fail "start line without feeders"
+grep -q "killing watchdog feeders (none found) and forcing it" "$ROOT/run/wallview/health.log" || fail "fallback line without feeders"
+grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
 teardown
 
 setup "deadman on an A/B proven slot: no --reset-tries"
