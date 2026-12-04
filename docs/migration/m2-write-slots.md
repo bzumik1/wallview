@@ -62,18 +62,19 @@ This is the first write to `system`, which today holds a leftover Chromium root 
    grep -c rauc.slot= boot/cmdline
    ```
    The last line prints `0`: a slot's own command line never contains `rauc.slot=`.
-4. The bundle contains precondition 2. A slot whose health service still resets the counter itself (`wallview-boot confirm`, `reboot --reset-tries`) would restart a broken trial every 10 minutes instead of reaching golden:
+4. The bundle contains precondition 2. A slot whose health service still resets the counter itself (`wallview-boot confirm`, `reboot --reset-tries`) would restart a broken trial every 10 minutes instead of reaching golden. `wallview-health` keeps both calls for the legacy layout, behind its `rauc.slot=` branch, so the check compares the bundle's copy with the commit's, whose tests show the A/B path never runs them:
    ```sh
    tail -c +67108865 bundle/extract/wallview-slot.img > bundle/rootfs.erofs
    limactl shell wallview -- bash -c 'cd "'"$STORE"'/m2/bundle"; root=$(mktemp -d /var/tmp/m2-root.XXXXXX)
    	sudo ~/build/br/host/bin/fsck.erofs --extract="$root/r" rootfs.erofs >/dev/null && h="$root/r/usr/sbin/wallview-health"
-   	echo "userspace-up $(grep -c userspace-up "$h") mark-good $(grep -c mark-good "$h") legacy $(grep -c -E "wallview-boot confirm|reset-tries" "$h")"
-   	sudo rm -rf "$root"'
+   	echo "userspace-up $(grep -c userspace-up "$h") mark-good $(grep -c mark-good "$h") guard $(grep -c wallview-guard "$h")"
+   	cp "$h" wallview-health; sudo rm -rf "$root"'
    git -C "$REPO" fetch -q origin
+   git -C "$REPO" show "$commit:buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-health" | cmp - bundle/wallview-health && echo health-matches-commit
    for m in <the merge commits of precondition 2>; do git -C "$REPO" merge-base --is-ancestor "$m" "$commit" && echo "$m contained"; done
    grep -c dw_wdt.start_at_boot=1 boot/cmdline
    ```
-   `userspace-up` and `mark-good` are at least 1 and `legacy` is 0; every merge commit is contained; the last line prints `1` (the watchdog starts at probe on a cold loader start, which M3's kexec does not exercise).
+   `userspace-up`, `mark-good` and `guard` are at least 1; `health-matches-commit` is printed; every merge commit is contained; the last line prints `1` (the watchdog starts at probe on a cold loader start, which M3's kexec does not exercise).
 
 ## `Start` in #7
 

@@ -69,6 +69,7 @@ EOF
 #!/bin/sh
 [ "\$1" = wallview-browser ] && [ -s "$ROOT/stub/browser" ] && { cat "$ROOT/stub/browser"; exit 0; }
 [ "\$1" = e2fsck ] && [ -e "$ROOT/stub/e2fsck" ] && { echo 4321; exit 0; }
+[ "\$1" = wallview-agent ] && [ -s "$ROOT/stub/agent" ] && { cat "$ROOT/stub/agent"; exit 0; }
 exit 1
 EOF
 	stub dmesg <<EOF
@@ -79,6 +80,18 @@ EOF
 	stub wallview-boot <<EOF
 #!/bin/sh
 echo "wallview-boot \$*" >> "$ROOT/calls"
+exit 0
+EOF
+	stub wallview-state <<EOF
+#!/bin/sh
+echo "wallview-state \$*" >> "$ROOT/calls"
+rc=\$(cat "$ROOT/stub/state-rc-\$1" 2>/dev/null || echo 0)
+[ "\$rc" = 0 ] || exit "\$rc"
+case "\$1" in
+status) cat "$ROOT/stub/state-status" ;;
+mark-good) sed 's/^slot_a_status=trial/slot_a_status=good/' "$ROOT/stub/state-status" > "$ROOT/stub/state-status.new" &&
+	mv "$ROOT/stub/state-status.new" "$ROOT/stub/state-status" ;;
+esac
 exit 0
 EOF
 	init_script S07wallview-log
@@ -129,11 +142,56 @@ count_calls() {
 
 teardown() {
 	cd /
+	[ -z "${GUARD_PID:-}" ] || kill "$GUARD_PID" 2>/dev/null
+	GUARD_PID=
 	if [ -n "${TEST_KEEP:-}" ]; then
 		echo "kept $ROOT"
 	else
 		rm -rf "$ROOT"
 	fi
+}
+
+ab_slot() {
+	echo "wallview.slot=primary rauc.slot=A" > "$ROOT/proc/cmdline"
+	printf 'booted=A\nrecord=valid\nmanual_good=%s\nslot_a_status=%s\nslot_b_status=good\ntries=1\n' "$2" "$1" > "$ROOT/stub/state-status"
+}
+
+fake_process() {
+	mkdir -p "$ROOT/proc/$1"
+	echo "$1 ($2) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 $3 0 0" > "$ROOT/proc/$1/stat"
+	echo "$2" > "$ROOT/proc/$1/comm"
+}
+
+trial_ready() {
+	wifi_ok
+	echo 9999990 > "$ROOT/stub/agent"
+	fake_process 9999990 wallview-agent 2000
+	echo "$BROWSER" > "$ROOT/stub/browser"
+	fake_process "$BROWSER" wallview-browse 3000
+}
+
+start_guard() {
+	sh -c 'trap "echo usr1 >> \"$0\"" USR1; while :; do sleep 1; done' "$ROOT/stub/usr1" &
+	GUARD_PID=$!
+	fake_process "$GUARD_PID" wallview-guard 100
+}
+
+alive_at() {
+	echo "$1 $BROWSER" > "$ROOT/run/wallview/browser.alive"
+	at "$1"
+}
+
+got_usr1() {
+	waited=0
+	while [ ! -s "$ROOT/stub/usr1" ] && [ "$waited" -lt 30 ]; do
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	[ -s "$ROOT/stub/usr1" ]
+}
+
+logged() {
+	grep -q -- "$1" "$ROOT/run/wallview/health.log"
 }
 
 ORIGINAL_PATH=$PATH
@@ -567,6 +625,192 @@ at 700
 grep -q "Wi-Fi fast (associated, nothing received for 300 s)" "$ROOT/run/wallview/health.log" || fail "rx stall not fast"
 teardown
 
+setup "A/B good slot: userspace-up once userspace is up, never wallview-boot confirm"
+ab_slot good 0
+at 30
+expect_no_call "wallview-state userspace-up" 30
+at 70
+expect_call "wallview-state userspace-up" 70
+at 100
+wifi_ok
+at 200
+at 300
+[ "$(count_calls "wallview-state userspace-up")" = 1 ] || fail "userspace-up ran more than once"
+expect_no_call "wallview-boot confirm" 300
+expect_no_call "mark-good" 300
+logged "boot counter reset" || fail "userspace-up not logged"
+teardown
+
+setup "A/B good slot without the kiosk: no userspace-up"
+ab_slot good 0
+rm "$ROOT/run/wallview/boot-complete"
+at 100
+at 300
+expect_no_call "userspace-up" 300
+teardown
+
+setup "A/B userspace-up refused: nothing to do, not retried"
+ab_slot bad 0
+echo 1 > "$ROOT/stub/state-rc-userspace-up"
+at 70
+at 100
+[ "$(count_calls "wallview-state userspace-up")" = 1 ] || fail "refused userspace-up was retried"
+logged "userspace-up refused, nothing to do" || fail "refusal not logged"
+expect_no_call "wallview-boot confirm" 100
+teardown
+
+setup "A/B userspace-up I/O error: retried on the next tick"
+ab_slot good 0
+echo 3 > "$ROOT/stub/state-rc-userspace-up"
+at 70
+at 100
+[ "$(count_calls "wallview-state userspace-up")" = 2 ] || fail "failed userspace-up not retried"
+rm "$ROOT/stub/state-rc-userspace-up"
+at 130
+at 160
+[ "$(count_calls "wallview-state userspace-up")" = 3 ] || fail "userspace-up not done once after the error"
+teardown
+
+setup "A/B unreadable status: neither userspace-up nor mark-good"
+ab_slot trial 0
+echo 1 > "$ROOT/stub/state-rc-status"
+trial_ready
+start_guard
+alive_at 100
+alive_at 200
+alive_at 300
+expect_no_call "userspace-up" 300
+expect_no_call "mark-good" 300
+expect_no_call "wallview-boot confirm" 300
+teardown
+
+setup "A/B trial: mark-good after 60 s of health, then SIGUSR1 to the guard"
+ab_slot trial 0
+trial_ready
+start_guard
+alive_at 60
+logged "trial: waiting for agent up for less than 60 s" || fail "young agent not reported"
+alive_at 90
+alive_at 120
+expect_no_call "wallview-state mark-good" 120
+alive_at 150
+expect_call "wallview-state mark-good" 150
+got_usr1 || fail "wallview-guard got no SIGUSR1"
+alive_at 180
+alive_at 210
+[ "$(count_calls "wallview-state mark-good")" = 1 ] || fail "mark-good ran more than once"
+expect_no_call "userspace-up" 210
+expect_no_call "wallview-boot confirm" 210
+teardown
+
+setup "A/B trial with the manual mark-good flag: only reported"
+ab_slot trial 1
+trial_ready
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+alive_at 280
+expect_no_call "mark-good" 280
+expect_no_call "userspace-up" 280
+logged "trial: health passed, waiting for manual mark-good" || fail "manual wait not reported"
+[ "$(grep -c "waiting for manual mark-good" "$ROOT/run/wallview/health.log")" = 1 ] || fail "manual wait reported more than once"
+[ -s "$ROOT/stub/usr1" ] && fail "guard signalled without mark-good"
+sed 's/^slot_a_status=trial/slot_a_status=good/' "$ROOT/stub/state-status" > "$ROOT/stub/state-status.new"
+mv "$ROOT/stub/state-status.new" "$ROOT/stub/state-status"
+alive_at 310
+expect_call "wallview-state userspace-up" 310
+expect_no_call "wallview-state mark-good" 310
+teardown
+
+setup "A/B trial without wallview-guard: not marked good"
+ab_slot trial 0
+trial_ready
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "no wallview-guard runs, not marking good" || fail "missing guard not reported"
+teardown
+
+setup "A/B trial with Wi-Fi configured but down: not marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/stub/address"
+start_guard
+alive_at 100
+alive_at 200
+alive_at 300
+alive_at 400
+expect_no_call "mark-good" 400
+logged "trial: waiting for Wi-Fi slow" || fail "Wi-Fi wait not reported"
+teardown
+
+setup "A/B trial with a stale browser heartbeat: not marked good"
+ab_slot trial 0
+trial_ready
+start_guard
+echo "50 $BROWSER" > "$ROOT/run/wallview/browser.alive"
+at 100
+at 160
+at 220
+expect_no_call "mark-good" 220
+logged "browser not up" || fail "stale browser not reported"
+teardown
+
+setup "A/B trial without Wi-Fi configuration: marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+start_guard
+alive_at 100
+alive_at 160
+expect_call "wallview-state mark-good" 160
+got_usr1 || fail "wallview-guard got no SIGUSR1"
+teardown
+
+setup "A/B trial: failed mark-good is retried, the guard is signalled only after success"
+ab_slot trial 0
+trial_ready
+start_guard
+echo 1 > "$ROOT/stub/state-rc-mark-good"
+alive_at 100
+alive_at 160
+expect_call "wallview-state mark-good" 160
+sleep 1
+[ -s "$ROOT/stub/usr1" ] && fail "guard signalled after a failed mark-good"
+rm "$ROOT/stub/state-rc-mark-good"
+alive_at 190
+[ "$(count_calls "wallview-state mark-good")" = 2 ] || fail "failed mark-good not retried"
+got_usr1 || fail "wallview-guard got no SIGUSR1"
+teardown
+
+setup "A/B proven slot: supervisor reboot without --reset-tries"
+ab_slot good 0
+misc_write 2044 "WALLVIEW-PROVEN=$(identity)"
+rm -r "$ROOT/sys/class/net/wlan0"
+at 400
+at 580
+at 880
+at 1500
+at 1600
+settle
+expect_call "wallview-boot reboot --health 1 Wi-Fi fast" 1600
+expect_no_call "--reset-tries" 1600
+expect_no_call "wallview-boot confirm" 1600
+teardown
+
+setup "A/B wallview.test=1: no state tool calls"
+ab_slot trial 0
+echo "wallview.slot=primary rauc.slot=A wallview.test=1" > "$ROOT/proc/cmdline"
+trial_ready
+start_guard
+alive_at 100
+alive_at 200
+alive_at 300
+expect_no_call "wallview-state" 300
+teardown
+
 deadman_setup() {
 	stub sleep <<EOF
 #!/bin/sh
@@ -595,6 +839,26 @@ settle
 expect_call "wallview-boot reboot --health 1 health supervisor stalled" deadman
 grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
 grep -q "supervisor stalled, tick is 960 s old" "$ROOT/run/wallview/health.log" || fail "first pass did not only log"
+teardown
+
+setup "deadman on an A/B proven slot: no --reset-tries"
+deadman_setup
+echo "wallview.slot=primary rauc.slot=A" > "$ROOT/proc/cmdline"
+echo 1 > "$ROOT/run/wallview/health/proven"
+echo "9999970 50" > "$ROOT/run/wallview/health/run"
+$TEST_SHELL "$HEALTH" deadman 2>/dev/null
+settle
+expect_call "wallview-boot reboot --health 1 health supervisor stalled" deadman
+expect_no_call "--reset-tries" deadman
+teardown
+
+setup "deadman on a legacy proven slot keeps --reset-tries"
+deadman_setup
+echo 1 > "$ROOT/run/wallview/health/proven"
+echo "9999970 50" > "$ROOT/run/wallview/health/run"
+$TEST_SHELL "$HEALTH" deadman 2>/dev/null
+settle
+expect_call "wallview-boot reboot --health 1 --reset-tries health supervisor stalled" deadman
 teardown
 
 setup "deadman leaves a restarted supervisor alone"
