@@ -2325,9 +2325,18 @@ static void golden_decide(struct state *state, int tries, struct golden_plan *pl
 		choose_source(state, plan, candidates, count);
 		return;
 	}
-	if ((*flags & FLAG_COPY_PENDING) && primary != named)
-		mark_slot_bad(state, primary, REASON_COPY_INTERRUPTED);
-	*flags &= (uint8_t)~FLAG_COPY_PENDING;
+	if (*flags & FLAG_COPY_PENDING) {
+		if (primary != named)
+			mark_slot_bad(state, primary, REASON_COPY_INTERRUPTED);
+		*flags &= (uint8_t)~FLAG_COPY_PENDING;
+	} else if (primary != NO_SLOT && primary != named) {
+		plan->decision = "copy-unfinished";
+		plan->origin = named;
+		count = add_candidate(state, candidates, count, primary, 1);
+		count = add_other_candidates(state, candidates, count, primary);
+		choose_source(state, plan, candidates, count);
+		return;
+	}
 	set_primary_field(state, named);
 	plan->origin = named;
 	switch (slot_field(state, named)[SLOT_STATUS]) {
@@ -2347,6 +2356,7 @@ static void golden_decide(struct state *state, int tries, struct golden_plan *pl
 			return;
 		} else {
 			plan->decision = "switch";
+			plan->rejected[named] = "did not start after a retry";
 		}
 		break;
 	default:

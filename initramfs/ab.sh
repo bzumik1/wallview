@@ -16,6 +16,7 @@ AB_EROFS_MAGIC=e0f5e1e2
 AB_TTY=/dev/tty0
 AB_SSH_WAIT=60
 AB_GOLDEN_TIMEOUT=300
+AB_LOG_WAIT=90
 
 ab_present=""
 ab_slot=""
@@ -249,6 +250,18 @@ ab_wait_ssh() {
 	done
 }
 
+ab_wait_log() {
+	ab_waited=0
+	while [ ! -e "$AB_RUN/wallview-log3" ]; do
+		if [ "$ab_waited" -ge "$AB_LOG_WAIT" ]; then
+			ab_log "the 60 s log was not saved within $AB_LOG_WAIT s, the golden log overwrites log slot 3"
+			return 0
+		fi
+		sleep 1
+		ab_waited=$((ab_waited + 1))
+	done
+}
+
 ab_golden() {
 	ab_wait_ssh
 	"$AB_STATE" golden-repair > "$AB_RUN/golden-repair.out" 2> "$AB_RUN/golden-repair.err" &
@@ -266,6 +279,7 @@ ab_golden() {
 			ab_log "wallview.test=1: golden only reports its decision, no reboot"
 			return 0
 		fi
+		ab_wait_log
 		ab_log "rebooting after the golden repair"
 		save_log basic golden-repair 3
 		sync

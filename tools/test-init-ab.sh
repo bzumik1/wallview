@@ -715,6 +715,8 @@ GOLDEN_ERR="${golden_err:-}"
 export GOLDEN_OUT GOLDEN_EXIT GOLDEN_SLEEP GOLDEN_ERR
 mkdir -p "\$AB_RUN"
 [ -n "${golden_no_ssh:-}" ] || : > "\$AB_RUN/wallview-ssh"
+[ -n "${golden_no_log:-}" ] || : > "\$AB_RUN/wallview-log3"
+AB_LOG_WAIT=1
 ab_read_cmdline
 ab_golden
 echo "stays in the rescue system" >> "\$EVENTS"
@@ -751,6 +753,11 @@ expect "SSH not started: golden waits, logs it and repairs anyway" \
 	all 'logged "SSH did not start within 1 s, the golden repair runs anyway"' 'logged "golden decision switch"'
 run_case golden-ssh - "$CMDLINE_GOLDEN wallview.test=1" < <(golden_case copy 0)
 expect "SSH started: no wait" not_logged "SSH did not start"
+run_case golden-no-log - "$CMDLINE_GOLDEN" < <(golden_no_log=yes golden_case copy 0)
+expect "the 60 s log not saved yet: golden waits, logs it and reboots anyway" \
+	all 'logged "the 60 s log was not saved within 1 s"' golden_rebooted
+check "init marks log slot 3 as written after the t20 and t60 logs" \
+	[ "$(grep -c 'save_log full t[26]0 3; : > /run/wallview-log3) &$' "$INIT")" = 2 ]
 check "init runs the golden repair in the background in golden only" grep -qx '\[ "$slot" = golden \] && ab_golden &' "$INIT"
 check "init marks SSH as started right after dropbear" \
 	bash -c 'grep -A1 "^[[:space:]]*dropbear -R" "$1" | tail -n 1 | grep -qx "[[:space:]]*: > /run/wallview-ssh"' sh "$INIT"

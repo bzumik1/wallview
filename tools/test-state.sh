@@ -1329,6 +1329,10 @@ expect_values "cut golden: the record came first" primary=A slot_b_status=bad sl
 golden 0 "after the cut: no magic, nothing pending, copy the primary A" decision=no-boot-copy action=copy source=A
 expect_loader "after the cut: the frozen loader boots A" a "rauc.slot=A $CMD_a"
 restore golden-trial
+zero_boot_copy
+golden 0 "no magic, primary B on trial: copy B again" decision=no-boot-copy action=copy source=B switched=0
+expect_values "B copied again, still on trial" primary=B slot_b_status=trial slot_a_status=good
+restore golden-trial
 run 0 "trial, A bad" --admin slot-set A status=bad reason=trial-failed
 cache_before=$(cache_hash)
 golden 1 "trial failed, no good slot: rescue with a message" decision=trial-failed action=rescue \
@@ -1337,6 +1341,19 @@ expect_values "trial failed, no good slot: B bad stored, tries unchanged" slot_b
 check "trial failed, no good slot: boot copy untouched" [ "$(cache_hash)" = "$cache_before" ]
 restore golden-base
 
+run 0 "boot copy names a slot that is installing" --admin slot-set A status=installing
+golden 0 "boot copy names an installing slot: treated as trial failed, copy B" decision=bad-slot action=copy boot_copy=A source=B
+expect_values "installing slot: A bad (trial failed)" primary=B slot_a_status=bad slot_a_reason=trial-failed
+restore golden-base
+cmdline=$CMDLINE_A
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
+run 137 "set-primary B cut after its first record write" set-primary B
+fault_env=()
+cmdline=$CMDLINE_GOLDEN
+golden 0 "boot copy names A, copy pending for B: B bad, retry A" decision=retry action=retry boot_copy=A
+expect_values "pending for another slot: B bad (copy interrupted), A primary" primary=A slot_b_status=bad \
+	slot_b_reason=copy-interrupted copy_pending=0 retry=1
+restore golden-base
 run 0 "bad slot: A set bad by hand" --admin slot-set A status=bad
 golden 0 "boot copy names a bad slot: treated as trial failed, copy B" decision=bad-slot action=copy boot_copy=A source=B switched=0
 expect_values "bad slot: A bad (trial failed), B primary" primary=B slot_a_status=bad slot_a_reason=trial-failed switched_by_golden=0
@@ -1365,9 +1382,24 @@ run 0 "set-primary A from the good slot B" set-primary A
 expect_values "set-primary clears the switched flag, retry and the counter" primary=A switched_by_golden=0 retry=0 repair_counter=0
 cmdline=$CMDLINE_GOLDEN
 restore golden-retried
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
+run 137 "switch cut after its record write, before sector 0 is zeroed" golden-repair
+fault_env=()
+expect_values "cut switch: the record names B, the boot copy still A" primary=B switched_by_golden=1 retry=0 repair_counter=2
+golden 0 "boot copy names A, record names B, nothing pending: finish the copy of B" decision=copy-unfinished action=copy \
+	boot_copy=A source=B switched=1
+expect_values "copy finished: B primary, counter 3" primary=B slot_a_status=good slot_b_status=good repair_counter=3 tries=0
+expect_loader "copy finished: the frozen loader boots B" b "rauc.slot=B $CMD_b"
+restore golden-retried
+fault_env=(WALLVIEW_STATE_TEST_CORRUPT_READBACK=3)
+run 3 "switch with a readback mismatch in the boot copy body: exit 3" golden-repair
+fault_env=()
+golden 0 "after the failed copy: no magic, copy the primary B" decision=no-boot-copy action=copy source=B
+expect_loader "after the failed copy: the frozen loader boots B" b "rauc.slot=B $CMD_b"
+restore golden-retried
 run 0 "retried, B bad" --admin slot-set B status=bad reason=trial-failed
 golden 1 "switch without another good slot: rescue with a message" decision=switch action=rescue \
-	"message=no slot can be started: slot A is good, slot B is bad (trial-failed)"
+	"message=no slot can be started: slot A: did not start after a retry, slot B is bad (trial-failed)"
 restore golden-base
 
 flip_byte "$P_CACHE" 3000
