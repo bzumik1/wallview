@@ -277,8 +277,8 @@ fn setup(canvas: &mut Canvas, view: &View) {
         let number_style = Style::new(Weight::SemiBold, 13.0, 16.0).align(Align::Centre);
         let name_style = Style::new(Weight::Regular, 16.0, 20.0);
         let mut x = 16.0;
-        for step in active + 1..3 {
-            let name = plain(strings.step_names[step]);
+        for (step, step_name) in strings.step_names.iter().enumerate().skip(active + 1) {
+            let name = plain(step_name);
             let measured = canvas.measure(&name, &name_style);
             if x > 16.0 && x + 34.0 + measured > 304.0 {
                 x = 16.0;
