@@ -655,6 +655,8 @@ Not covered: the real kexec and kernel, the guard and the watchdog, D-Bus activa
 
 ## Migration of the development panel
 
+The procedure for each step (lock text, commands, checks, way back) is in [`docs/migration/`](migration/README.md).
+
 The panel hangs on the wall on 230 V: there is no USB and no BOOT button, so Loader mode is not available. Jakub can cut its power with the breaker. Every step that changes the panel runs under the panel lock, with Jakub's approval and an independent review.
 
 **Rule: no step may leave the panel in a state from which only Loader mode gets it out.** Every failure has to end either in the current primary or in today's golden. Today's golden booted through the loader on 2026-12-01 (`install-panel.sh` goes through it) and brings up Wi-Fi and SSH with built-in credentials. From the rule:
