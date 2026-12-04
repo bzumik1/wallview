@@ -41,6 +41,8 @@ RESET_EVERY=2700
 CONFIG_QUIET=300
 RX_STALL=300
 VALIDATE_SECONDS=60
+AGENT_SECONDS=60
+USERSPACE_UPTIME=60
 PROVEN_UPTIME=600
 BOOT_STALL=600
 REPAIR_LIMIT=300
@@ -609,6 +611,7 @@ check_browser() {
 		stale=yes
 	fi
 	transition heartbeat "$stale" && [ "$stale" = yes ] && announce "wallview-browser $BROWSER heartbeat stale"
+	[ "$stale" = no ] && [ "$hb_pid" = "$BROWSER" ] && BROWSER_UP=yes
 	[ "$stale" = yes ] || return
 	STALE=yes
 	[ "$SOFT" = no ] && [ "$PERSISTENT" = no ] || return
@@ -700,6 +703,7 @@ check_display() {
 	DISPLAY_PENDING=
 	LATCH=no
 	STALE=no
+	BROWSER_UP=no
 	DRM_STUCK=no
 	HUNG=no
 	check_boot_stall
@@ -761,6 +765,131 @@ confirm_boot() {
 	put validated 1
 }
 
+read_record() {
+	local letter
+	probe record "$PROBE_SECONDS" wallview-state status || return 1
+	case $BOOTED in
+	A) letter=a ;;
+	B) letter=b ;;
+	*) letter=none ;;
+	esac
+	RECORD=$(sed -n 's/^record=//p' "$PROBE_OUT")
+	MANUAL=$(sed -n 's/^manual_good=//p' "$PROBE_OUT")
+	SLOT_STATUS=$(sed -n "s/^slot_${letter}_status=//p" "$PROBE_OUT")
+}
+
+guard_pids() {
+	local file comm pid
+	GUARD=
+	for file in "$ROOT"/proc/[0-9]*/comm; do
+		comm=
+		read -r comm 2>/dev/null < "$file" || continue
+		[ "$comm" = wallview-guard ] || continue
+		pid=${file%/comm}
+		pid=${pid##*/}
+		process_info "$pid" && [ "$PSTATE" != Z ] && GUARD="$GUARD $pid"
+	done
+	[ -n "$GUARD" ]
+}
+
+agent_age() {
+	AGENT_AGE=0
+	probe pidof-agent "$PROBE_SECONDS" pidof wallview-agent || return 1
+	read -r AGENT rest < "$PROBE_OUT"
+	is_number "$AGENT" && process_info "$AGENT" || return 1
+	AGENT_AGE=$((NOW - PSTART / CLOCK_TICKS))
+}
+
+trial_failing() {
+	TRIAL_WHY=
+	case $WIFI in
+	ok | unconfigured) ;;
+	*) TRIAL_WHY="Wi-Fi $WIFI" ;;
+	esac
+	[ -e "$BOOT_COMPLETE" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }kiosk not started"
+	[ "$BROWSER_UP" = yes ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }browser not up"
+	[ -z "$DISPLAY_REASON$DISPLAY_PENDING" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display: ${DISPLAY_REASON:-$DISPLAY_PENDING}"
+	[ "$STALE" = no ] && [ "$DRM_STUCK" = no ] && [ "$HUNG" = no ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display not settled"
+	agent_age
+	[ "$AGENT_AGE" -ge "$AGENT_SECONDS" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }agent up for less than $AGENT_SECONDS s"
+	[ -n "$TRIAL_WHY" ]
+}
+
+mark_good() {
+	local pid
+	if ! guard_pids; then
+		transition trial "health passed, no wallview-guard running" && announce "trial: health passed, but no wallview-guard runs, not marking good"
+		return
+	fi
+	announce "trial: health passed, marking slot $BOOTED good"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run wallview-state mark-good and signal wallview-guard$GUARD"
+		put validated 1
+		return
+	fi
+	if ! probe mark-good "$PROBE_SECONDS" wallview-state mark-good; then
+		log "wallview-state mark-good failed: $(head -c 300 "$STATE/probe/mark-good/err" 2>/dev/null | tr '\n' ' ')"
+		return
+	fi
+	for pid in $GUARD; do
+		kill -USR1 "$pid" 2>/dev/null || log "SIGUSR1 to wallview-guard $pid failed"
+	done
+	put trial "marked good"
+	put validated 1
+}
+
+judge_trial() {
+	if trial_failing; then
+		drop trial_since
+		transition trial "waiting: $TRIAL_WHY" && announce "trial: waiting for $TRIAL_WHY"
+		return
+	fi
+	get trial_since ""
+	if [ -z "$VALUE" ]; then
+		put trial_since "$NOW"
+		return
+	fi
+	is_number "$VALUE" && [ $((NOW - VALUE)) -ge "$VALIDATE_SECONDS" ] || return
+	if [ "$MANUAL" = 1 ]; then
+		transition trial "health passed, waiting for manual mark-good" &&
+			announce "trial: health passed, waiting for manual mark-good"
+		return
+	fi
+	mark_good
+}
+
+userspace_up() {
+	local rc
+	[ -e "$BOOT_COMPLETE" ] && [ "$NOW" -ge "$USERSPACE_UPTIME" ] || return
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run wallview-state userspace-up"
+		put validated 1
+		return
+	fi
+	probe userspace-up "$PROBE_SECONDS" wallview-state userspace-up
+	rc=$?
+	[ "$rc" = 1 ] && [ "$SLOT_STATUS" = good ] && rc=refused-on-good
+	case $rc in
+	0) announce "userspace up, slot $BOOTED is good, boot counter reset" ;;
+	1) announce "userspace-up refused, nothing to do: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')" ;;
+	*)
+		transition userspace-up "$rc" && announce "wallview-state userspace-up failed with status $rc: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')"
+		return
+		;;
+	esac
+	put validated 1
+}
+
+validate_slot() {
+	[ -f "$STATE/validated" ] && return
+	read_record || return
+	if [ "$RECORD" = valid ] && [ "$SLOT_STATUS" = trial ]; then
+		judge_trial
+	else
+		userspace_up
+	fi
+}
+
 validate_boot() {
 	[ "$HEALTH_OFF" = yes ] && return
 	if [ "$WIFI" = ok ] && [ -n "$IDENTITY" ] && [ "$PROVEN" != 1 ]; then
@@ -774,6 +903,10 @@ validate_boot() {
 				put proven 1
 			fi
 		fi
+	fi
+	if [ "$AB" = yes ]; then
+		validate_slot
+		return
 	fi
 	[ -f "$STATE/validated" ] && return
 	VALID=no
@@ -808,7 +941,7 @@ reboot_now() {
 		drop reboot.rc
 	fi
 	arguments="--health $((N + 1))"
-	[ "$PROVEN" = 1 ] && arguments="$arguments --reset-tries"
+	[ "$PROVEN" = 1 ] && [ "$AB" = no ] && arguments="$arguments --reset-tries"
 	announce "rebooting: $1"
 	put rebooting "$NOW"
 	if [ "$DRY_RUN" = yes ]; then
@@ -978,7 +1111,7 @@ deadman() {
 		getn proven 0
 		proven=$VALUE
 		arguments="--health $((N + 1))"
-		[ "$proven" = 1 ] && arguments="$arguments --reset-tries"
+		[ "$proven" = 1 ] && [ "$AB" = no ] && arguments="$arguments --reset-tries"
 		if [ "$DRY_RUN" = yes ]; then
 			log "dry run: would run wallview-boot reboot $arguments"
 			continue
@@ -1001,6 +1134,13 @@ prepare() {
 	mkdir -p "$STATE/probe"
 	HEALTH_OFF=no
 	grep -qw "wallview.test=1" "$ROOT/proc/cmdline" 2>/dev/null && HEALTH_OFF=yes
+	AB=no
+	BOOTED=
+	for word in $(cat "$ROOT/proc/cmdline" 2>/dev/null); do
+		case $word in
+		rauc.slot=*) AB=yes; BOOTED=${word#rauc.slot=} ;;
+		esac
+	done
 	MISC=
 	PRIMARY=
 	N=0
