@@ -185,6 +185,7 @@ static int dry_run;
 static int test_mode;
 static int deadman;
 static int writes_started;
+static int golden_writable;
 static int booted_slot = NO_SLOT;
 static int slot_argument;
 static int golden_argument;
@@ -229,6 +230,7 @@ __attribute__((noreturn)) static void usage(void)
 	      "  reconcile | mark-good [--manual] | userspace-up | repair-record [<version>]\n"
 	      "  manual-good on|off\n"
 	      "  golden-decide | golden-repair\n"
+	      "  write-golden <image file> <image sha256>\n"
 	      "admin commands, with --admin:\n"
 	      "  init | expect --admin <A|B> <version> <image length> <image sha256> | tries <n>\n"
 	      "  slot-set <A|B> [status=<status>] [reason=<reason>] [version=<version>] [primary]\n"
@@ -652,6 +654,8 @@ static int write_allowed(enum target target, uint64_t offset, uint64_t length)
 		return offset == TRIES_OFFSET && length == SECTOR_SIZE;
 	case CACHE:
 		return length <= BOOT_AREA && offset <= BOOT_AREA - length;
+	case BACKUP:
+		return golden_writable && length <= BOOT_AREA && offset <= BOOT_AREA - length;
 	default:
 		return 0;
 	}
@@ -669,6 +673,7 @@ static void writable_range(enum target target, uint64_t *offset, uint64_t *lengt
 		*length = SECTOR_SIZE;
 		break;
 	case CACHE:
+	case BACKUP:
 		*offset = 0;
 		*length = BOOT_AREA;
 		break;
@@ -1776,7 +1781,7 @@ static void verify_golden(struct state *state)
 	free(golden.data);
 }
 
-static void write_boot_copy(struct boot_image *copy, int sector_only)
+static void write_boot_image(enum target target, struct boot_image *copy, int sector_only)
 {
 	static const uint8_t zero[SECTOR_SIZE];
 	uint8_t saved[SECTOR_SIZE], id[BOOT_ID_SIZE];
@@ -1784,15 +1789,15 @@ static void write_boot_copy(struct boot_image *copy, int sector_only)
 	int same;
 
 	if (sector_only) {
-		write_partition(CACHE, 0, copy->data, SECTOR_SIZE);
-		verify_partition(CACHE, 0, copy->data, SECTOR_SIZE);
+		write_partition(target, 0, copy->data, SECTOR_SIZE);
+		verify_partition(target, 0, copy->data, SECTOR_SIZE);
 		return;
 	}
-	write_partition(CACHE, 0, zero, SECTOR_SIZE);
-	write_partition(CACHE, SECTOR_SIZE, copy->data + SECTOR_SIZE, copy->length - SECTOR_SIZE);
-	sync_partition(CACHE);
+	write_partition(target, 0, zero, SECTOR_SIZE);
+	write_partition(target, SECTOR_SIZE, copy->data + SECTOR_SIZE, copy->length - SECTOR_SIZE);
+	sync_partition(target);
 	if (!dry_run) {
-		actual = read_back(CACHE, 0, copy->length);
+		actual = read_back(target, 0, copy->length);
 		memcpy(saved, copy->data, SECTOR_SIZE);
 		memset(copy->data, 0, SECTOR_SIZE);
 		same = !memcmp(actual, copy->data, copy->length);
@@ -1800,12 +1805,12 @@ static void write_boot_copy(struct boot_image *copy, int sector_only)
 		boot_id(actual, copy, id);
 		free(actual);
 		if (!same)
-			fail("read back of the boot copy differs from the slot's boot image");
+			fail("read back of %s differs from the boot image written", partitions[target].name);
 		if (memcmp(id, copy->data + BOOT_ID, BOOT_ID_SIZE))
-			fail("the boot copy read back does not match its header id");
+			fail("the boot image read back from %s does not match its header id", partitions[target].name);
 	}
-	write_partition(CACHE, 0, copy->data, SECTOR_SIZE);
-	verify_partition(CACHE, 0, copy->data, SECTOR_SIZE);
+	write_partition(target, 0, copy->data, SECTOR_SIZE);
+	verify_partition(target, 0, copy->data, SECTOR_SIZE);
 }
 
 static void block_signals(void)
@@ -1888,11 +1893,11 @@ static int command_set_primary(struct options *options)
 		}
 		state.record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
 		store_record_if_changed(&state);
-		write_boot_copy(&image, sector_only);
+		write_boot_image(CACHE, &image, sector_only);
 	} else {
 		state.record[REC_FLAGS] |= FLAG_COPY_PENDING;
 		store_record(&state);
-		write_boot_copy(&image, sector_only);
+		write_boot_image(CACHE, &image, sector_only);
 		state.record[REC_FLAGS] &= (uint8_t)~FLAG_COPY_PENDING;
 		store_record(&state);
 	}
@@ -2167,6 +2172,113 @@ static int command_clear(struct options *options)
 	return 0;
 }
 
+static void load_candidate(const char *path, struct boot_image *image)
+{
+	struct stat status;
+	const char *problem;
+	size_t cmdline_length;
+	uint64_t size, done = 0;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		fail("cannot open %s: %s", path, strerror(errno));
+	if (fstat(fd, &status) || !S_ISREG(status.st_mode))
+		fail("%s is not a regular file", path);
+	size = (uint64_t)status.st_size;
+	if (size < BOOT_PAGE_SIZE || size > BOOT_AREA)
+		fail("%s has %" PRIu64 " bytes; a boot image has at least %d and at most %d", path, size, BOOT_PAGE_SIZE, BOOT_AREA);
+	image->data = allocate(size);
+	while (done < size) {
+		ssize_t count = read(fd, image->data + done, size - done);
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			fail("cannot read %s: %s", path, count == 0 ? "the file is shorter than its size" : strerror(errno));
+		done += (uint64_t)count;
+	}
+	close(fd);
+	problem = parse_boot_header(image->data, image);
+	if (!problem && image->length != size)
+		fail("%s is not exactly one boot image: %" PRIu64 " bytes, its header gives %" PRIu64, path, size, image->length);
+	if (!problem)
+		problem = check_boot_id(image);
+	if (!problem)
+		problem = slot_cmdline_problem(image->data, &cmdline_length);
+	if (problem)
+		fail("%s: %s", path, problem);
+}
+
+static void require_golden_source(struct state *state, uint8_t *copy_id)
+{
+	struct boot_image copy;
+	const char *problem;
+	int tries;
+
+	if (golden_argument)
+		fail("write-golden does not run in golden (%s on the kernel command line)", GOLDEN_ARGUMENT);
+	require_booted("write-golden");
+	require_valid(state);
+	if (slot_field(state, booted_slot)[SLOT_STATUS] != STATUS_GOOD)
+		fail("the booted slot %c is not good: write-golden runs from a good slot", slot_letters[booted_slot]);
+	if (record_primary(state) != booted_slot || (state->record[REC_FLAGS] & FLAG_COPY_PENDING))
+		fail("the booted slot %c is not the primary with the copy done", slot_letters[booted_slot]);
+	if (boot_copy_slot() != booted_slot)
+		fail("the boot copy does not name the booted slot %c", slot_letters[booted_slot]);
+	problem = load_boot_image(CACHE, &copy);
+	if (!problem)
+		memcpy(copy_id, copy.data + BOOT_ID, BOOT_ID_SIZE);
+	free(copy.data);
+	if (problem)
+		fail("the boot copy: %s; golden is written only while the boot copy can start", problem);
+	tries = read_tries();
+	if (tries != 0)
+		fail("tries is %d: write-golden runs at tries 0", tries);
+}
+
+static int command_write_golden(struct options *options)
+{
+	struct state state;
+	struct boot_image image;
+	uint8_t expected[SHA256_SIZE], digest[SHA256_SIZE], copy_id[BOOT_ID_SIZE];
+	uint8_t *field, *current;
+	int same;
+
+	if (options->count != 3 || parse_sha256(options->arguments[2], expected))
+		usage();
+	golden_writable = 1;
+	prepare(1, TARGET_BIT(METADATA) | TARGET_BIT(BACKUP));
+	load_state(&state);
+	require_golden_source(&state, copy_id);
+	load_candidate(options->arguments[1], &image);
+	sha256(image.data, image.length, digest);
+	if (memcmp(digest, expected, SHA256_SIZE))
+		fail("%s does not match the given SHA-256", options->arguments[1]);
+	field = slot_field(&state, booted_slot);
+	if (get_u32(field + SLOT_BOOT_LENGTH) != image.length || memcmp(field + SLOT_BOOT_SHA, digest, SHA256_SIZE))
+		fail("%s is not the boot image of the booted slot %c (its references in the record)", options->arguments[1],
+		     slot_letters[booted_slot]);
+	if (memcmp(image.data + BOOT_ID, copy_id, BOOT_ID_SIZE))
+		fail("%s is not the boot image that runs as the boot copy (its header id differs)", options->arguments[1]);
+	current = read_region(BACKUP, 0, image.length);
+	same = !memcmp(current, image.data, image.length);
+	free(current);
+
+	block_signals();
+	if (!same)
+		write_boot_image(BACKUP, &image, 0);
+	put_u32(state.record + REC_GOLDEN_LENGTH, (uint32_t)image.length);
+	memcpy(state.record + REC_GOLDEN_SHA, expected, SHA256_SIZE);
+	store_record_if_changed(&state);
+	unblock_signals();
+	free(image.data);
+	if (dry_run)
+		printf("dry-run: %s, golden references: length %" PRIu64 "\n",
+		       same ? "backup already holds this image, nothing to write to it" : "would write golden into backup", image.length);
+	else
+		printf("%s, golden references: length %" PRIu64 "\n", same ? "backup already holds this image" : "golden written", image.length);
+	return 0;
+}
+
 enum golden_action { GOLDEN_RESCUE_ONLY, GOLDEN_RESCUE, GOLDEN_COPY, GOLDEN_RETRY, GOLDEN_ACTIONS };
 
 static const char *const golden_action_names[GOLDEN_ACTIONS] = { "rescue-only", "rescue", "copy", "retry" };
@@ -2403,7 +2515,7 @@ static void golden_execute(struct state *state, struct golden_plan *plan)
 		set_primary_field(state, plan->source);
 		store_record(state);
 		patch_cmdline(plan->image.data, plan->source, plan->cmdline_length);
-		write_boot_copy(&plan->image, 0);
+		write_boot_image(CACHE, &plan->image, 0);
 	}
 	write_tries(0);
 	unblock_signals();
@@ -3036,5 +3148,7 @@ int main(int argc, char **argv)
 		return finish(command_golden(&options, 0), 1);
 	if (!strcmp(command, "golden-repair"))
 		return finish(command_golden(&options, 1), 0);
+	if (!strcmp(command, "write-golden"))
+		return finish(command_write_golden(&options), 0);
 	usage();
 }
