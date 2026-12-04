@@ -170,6 +170,11 @@ impl Update {
             self.changed();
             return;
         }
+        if !storage::ready() {
+            crate::log_warning!("update: cannot store the update settings while /data is not ready");
+            self.changed();
+            return;
+        }
         if let Err(error) = storage::write_durably(SETTINGS_FILE, settings.format().as_bytes()) {
             crate::log_warning!("update: cannot store the update settings: {error}");
             self.changed();
@@ -220,9 +225,13 @@ impl Update {
         if release_hold {
             let _store = self.shared.store.lock().unwrap();
             if read_hold().is_some() {
-                match storage::remove_durably(HOLD_FILE) {
-                    Ok(()) => crate::log_info!("update: the hold is released"),
-                    Err(error) => crate::log_warning!("update: cannot release the hold: {error}"),
+                if !storage::ready() {
+                    crate::log_warning!("update: cannot release the hold while /data is not ready");
+                } else {
+                    match storage::remove_durably(HOLD_FILE) {
+                        Ok(()) => crate::log_info!("update: the hold is released"),
+                        Err(error) => crate::log_warning!("update: cannot release the hold: {error}"),
+                    }
                 }
             }
         }
@@ -285,6 +294,7 @@ fn fetch(source: &str, channel: Channel) -> Result<Offer, String> {
     let arguments = [
         "-q",
         "--silent",
+        "--globoff",
         "--fail",
         "--location",
         "--max-redirs",

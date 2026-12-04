@@ -32,10 +32,12 @@ def publish(channel, version, min_version=None, notes="Fixes."):
 async def main():
     results = []
     states = {}
+    received = {}
     changed = asyncio.Event()
 
     def on_state(state):
         states[state.key] = state
+        received[state.key] = received.get(state.key, 0) + 1
         changed.set()
 
     async def wait_for(key, condition, timeout=10):
@@ -111,9 +113,10 @@ async def main():
     await asyncio.sleep(3)
     results.append(("a failed check keeps the last result", states[update.key].latest_version == "2026.12.1"))
 
+    sent = received[source.key]
     client.text_command(source.key, "http://homeassistant.local:8123")
-    await asyncio.sleep(1)
-    results.append(("a .local source is refused", states[source.key].state == "http://127.0.0.1:8765/channels"))
+    state = await wait_for(source.key, lambda state: received[source.key] > sent)
+    results.append(("a .local source is refused and sent back", received[source.key] > sent and state.state == "http://127.0.0.1:8765/channels" and ".local" not in open(SETTINGS).read()))
     client.text_command(source.key, "http://192.0.2.10:8080/wallview/")
     state = await wait_for(source.key, lambda state: state.state == "http://192.0.2.10:8080/wallview")
     results.append(("a new source is stored", state.state == "http://192.0.2.10:8080/wallview" and "source=http://192.0.2.10:8080/wallview" in open(SETTINGS).read()))
