@@ -149,7 +149,7 @@ Beyond the list the test covers `SIGUSR1` during a trial without mark-good, the 
 
 The slot initramfs `init` (not the frozen loader) decides between the legacy layout and an A/B slot by `rauc.slot=` on the kernel command line and, for an adopted legacy image, by the state record. The A/B decisions live in `/lib/wallview/ab.sh` (`initramfs/ab.sh`), a file of shell functions that `init` sources and the tests can call one by one.
 
-**Legacy path** (no `rauc.slot=`: the legacy primary in `cache`, today's golden, and installs of `main` into the legacy layout until the migration): everything stays as it is today, including the BusyBox `watchdog -T 30 -t 5` daemon started right after devtmpfs and the rescue path's counter reset. The guard is not started there. Both armings of a reboot (`arm_watchdog` in `wallview-boot`, and the supervisor's deadman) kill either feeder, so they work on both paths (the coordination list in "Guard").
+**Legacy path** (no `rauc.slot=`: the legacy primary in `cache`, today's golden, and installs of `main` into the legacy layout until the migration): everything stays as it is today, including the BusyBox `watchdog -T 30 -t 5` daemon started right after devtmpfs and the rescue path's counter reset. The guard is not started there; the legacy layout keeps the daemon until the migration replaces it. Both armings of a reboot (`arm_watchdog` in `wallview-boot`, and the supervisor's deadman) kill either feeder, so they work on both paths (the coordination list in "Guard").
 
 Before `main` with this change is installed into the legacy primary, its boot image is started once with `kexec-panel.sh` on the legacy path (step 1 of the update procedure in the [bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks)).
 

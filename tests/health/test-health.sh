@@ -869,6 +869,7 @@ deadman_setup() {
 	stub sleep <<EOF
 #!/bin/sh
 case "\$1" in 60 | 120) ;; *) exit 0 ;; esac
+[ "\$1" = 120 ] && [ -s "$ROOT/stub/late-feeder" ] && echo wallview-guard > "$ROOT/proc/\$(cat "$ROOT/stub/late-feeder")/comm"
 count=\$(cat "$ROOT/stub/sleeps" 2>/dev/null || echo 0)
 count=\$((count + 1))
 echo "\$count" > "$ROOT/stub/sleeps"
@@ -911,6 +912,10 @@ zombie=$FEEDER_PID
 sed -i "s/ S / Z /" "$ROOT/proc/$zombie/stat"
 start_feeder watchdogd
 other=$FEEDER_PID
+start_feeder wallview-guard
+late=$FEEDER_PID
+rm "$ROOT/proc/$late/comm"
+echo "$late" > "$ROOT/stub/late-feeder"
 $TEST_SHELL "$HEALTH" deadman 2>/dev/null
 settle
 grep -q "deadman started (watchdog feeders: .*watchdog $daemon" "$ROOT/dev/kmsg" || fail "start line does not name the daemon"
@@ -921,6 +926,8 @@ running "$guard" && fail "the guard is still running"
 running "$leader" && fail "a zombie leader with live threads is still running"
 running "$zombie" || fail "a zombie feeder was killed"
 running "$other" || fail "a process named watchdogd was killed"
+running "$late" && fail "a guard that started after the deadman is still running"
+grep "deadman started" "$ROOT/dev/kmsg" | grep -q "wallview-guard $late" && fail "the start line names a guard that was not there yet"
 grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
 expect_no_call "pidof watchdog" deadman
 teardown
