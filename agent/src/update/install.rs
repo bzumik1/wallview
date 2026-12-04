@@ -1,6 +1,7 @@
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -29,7 +30,9 @@ const POLL: Duration = Duration::from_millis(500);
 const RAUC: &str = "de.pengutronix.rauc";
 const INSTALLER: &str = "de.pengutronix.rauc.Installer";
 const CALL_LIMIT: Duration = Duration::from_secs(120);
-const INSTALL_LIMIT: Duration = Duration::from_secs(20 * 60);
+const INSTALL_LIMIT: Duration = Duration::from_secs(14 * 60);
+const BUS: &str = "org.freedesktop.DBus";
+const NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
 const DOWNLOAD_SHARE: f32 = 45.0;
 const WRITE_SHARE: f32 = 45.0;
 
@@ -37,11 +40,12 @@ pub struct Failure {
     pub result: Phase,
     pub reason: String,
     pub written: bool,
+    pub uncertain: bool,
 }
 
 impl Failure {
     fn failed(reason: impl Into<String>) -> Failure {
-        Failure { result: Phase::Failed, reason: reason.into(), written: false }
+        Failure { result: Phase::Failed, reason: reason.into(), written: false, uncertain: false }
     }
 }
 
@@ -115,7 +119,7 @@ fn path_string(path: &str) -> CString {
     CString::new(path).unwrap_or_default()
 }
 
-fn unmount() {
+pub fn unmount() {
     let target = path_string(BUNDLE_DIRECTORY);
     unsafe {
         libc::umount2(target.as_ptr(), libc::MNT_DETACH);
@@ -186,13 +190,21 @@ fn download(url: &str, offer: &Offer, file: &Path, progress: &dyn Fn(Phase, f32)
         "1800",
         "--output",
     ];
-    let mut child = Command::new("curl")
+    let mut command = Command::new("curl");
+    command
         .args(arguments)
         .arg(file)
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start curl: {error}"))?;
     let deadline = Instant::now() + DOWNLOAD_LIMIT;
@@ -265,6 +277,12 @@ impl Rauc {
         Ok(Rauc { connection })
     }
 
+    fn owner(&self) -> Result<String, String> {
+        let proxy = self.connection.with_proxy(BUS, "/org/freedesktop/DBus", CALL_LIMIT);
+        let (owner,): (String,) = proxy.method_call(BUS, "GetNameOwner", (RAUC,)).map_err(|error| bus_error("RAUC is not running", &error))?;
+        Ok(owner)
+    }
+
     fn inspect(&self, file: &str) -> Result<Inspected, String> {
         let proxy = self.connection.with_proxy(RAUC, "/", CALL_LIMIT);
         let (info,): (PropMap,) =
@@ -281,8 +299,10 @@ impl Rauc {
         let proxy = self.connection.with_proxy(RAUC, "/", CALL_LIMIT);
         let completed = Arc::new(Mutex::new(None));
         let sink = completed.clone();
+        let owner = self.owner().map_err(Failure::failed)?;
         let mut rule = MatchRule::new_signal(INSTALLER, "Completed");
         rule.path = Some("/".into());
+        rule.sender = Some(owner.into());
         self.connection
             .add_match(rule, move |(code,): (i32,), _, _| {
                 *sink.lock().unwrap() = Some(code);
@@ -293,11 +313,19 @@ impl Rauc {
         options.insert("require-manifest-hash".into(), Variant(Box::new(manifest_hash.to_string()) as Box<dyn RefArg>));
         proxy
             .method_call::<(), _, _, _>(INSTALLER, "InstallBundle", (file, options))
-            .map_err(|error| Failure::failed(bus_error("RAUC did not start the install", &error)))?;
-        let written = |reason: String| Failure { result: Phase::Failed, reason, written: true };
+            .map_err(|error| {
+                let reason = bus_error("RAUC did not start the install", &error);
+                if error.name() == Some(NO_REPLY) {
+                    Failure { uncertain: true, ..Failure::failed(reason) }
+                } else {
+                    Failure::failed(reason)
+                }
+            })?;
+        let written = |reason: String| Failure { result: Phase::Failed, reason, written: true, uncertain: false };
+        let uncertain = |reason: String| Failure { result: Phase::Failed, reason, written: true, uncertain: true };
         let deadline = Instant::now() + INSTALL_LIMIT;
         loop {
-            self.connection.process(POLL).map_err(|error| written(bus_error("lost the connection to RAUC", &error)))?;
+            self.connection.process(POLL).map_err(|error| uncertain(bus_error("lost the connection to RAUC", &error)))?;
             if let Some(code) = *completed.lock().unwrap() {
                 if code == 0 {
                     return Ok(());
@@ -309,10 +337,17 @@ impl Rauc {
                 progress(Phase::Installing, DOWNLOAD_SHARE + WRITE_SHARE * (percentage.clamp(0, 100) as f32 / 100.0));
             }
             if Instant::now() >= deadline {
-                return Err(written("RAUC did not finish the install within 20 min".into()));
+                return Err(uncertain("RAUC did not finish the install within 14 min".into()));
             }
         }
     }
+}
+
+pub fn rauc_busy() -> Option<bool> {
+    let connection = Connection::new_system().ok()?;
+    let proxy = connection.with_proxy(RAUC, "/", CALL_LIMIT);
+    let operation: String = proxy.get(INSTALLER, "Operation").ok()?;
+    Some(operation != "idle")
 }
 
 fn refusal() -> Option<String> {

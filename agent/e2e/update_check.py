@@ -74,6 +74,8 @@ async def main():
     client.subscribe_states(on_state)
 
     state = await wait_for(update.key, lambda state: True)
+    for entity in (channel, source, automatic):
+        await wait_for(entity.key, lambda state: True)
     results.append(("no check while automatic checks are off", state.current_version == "2026.12.0" and state.latest_version == "2026.12.0"))
     results.append(("settings reported", states[channel.key].state == "Stable" and states[automatic.key].state is False))
     results.append(("source reported", states[source.key].state == "http://127.0.0.1:8765/channels"))

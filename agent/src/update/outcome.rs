@@ -26,7 +26,7 @@ impl Slot {
         }
     }
 
-    fn parse(text: &str) -> Option<Slot> {
+    pub fn parse(text: &str) -> Option<Slot> {
         match text {
             "A" => Some(Slot::A),
             "B" => Some(Slot::B),
@@ -161,7 +161,7 @@ pub struct Outcome {
     pub version: String,
     pub reason: String,
     pub id: String,
-    pub switched: Option<Slot>,
+    pub stored: bool,
 }
 
 impl Outcome {
@@ -173,13 +173,12 @@ impl Outcome {
             version: field(text, "version").unwrap_or_default().into(),
             reason: field(text, "reason").unwrap_or_default().into(),
             id: id.into(),
-            switched: field(text, "switched").and_then(Slot::parse),
+            stored: true,
         })
     }
 
     pub fn format(&self) -> String {
-        let switched = self.switched.map(|slot| format!("switched={}\n", slot.letter())).unwrap_or_default();
-        format!("result={}\nversion={}\nreason={}\nid={}\n{switched}", self.result.text(), self.version, one_line(&self.reason), self.id)
+        format!("result={}\nversion={}\nreason={}\nid={}\n", self.result.text(), self.version, one_line(&self.reason), self.id)
     }
 
     pub fn detail(&self) -> String {
@@ -205,6 +204,8 @@ pub struct Pending {
     pub version: String,
     pub from: String,
     pub slot: Slot,
+    pub id: String,
+    pub boot: String,
 }
 
 impl Pending {
@@ -219,6 +220,8 @@ impl Pending {
             version: field(text, "version").filter(|version| !version.is_empty())?.into(),
             from: field(text, "from").unwrap_or_default().into(),
             slot: Slot::parse(field(text, "slot")?)?,
+            id: field(text, "id").filter(|id| !id.is_empty())?.into(),
+            boot: field(text, "boot").unwrap_or_default().into(),
         })
     }
 
@@ -227,7 +230,7 @@ impl Pending {
             Kind::Install => "install",
             Kind::Previous => "previous",
         };
-        format!("kind={kind}\nversion={}\nfrom={}\nslot={}\n", self.version, self.from, self.slot.letter())
+        format!("kind={kind}\nversion={}\nfrom={}\nslot={}\nid={}\nboot={}\n", self.version, self.from, self.slot.letter(), self.id, self.boot)
     }
 }
 
@@ -238,6 +241,7 @@ pub struct Finished {
     pub reason: String,
     pub hold: Option<Hold>,
     pub switched: Option<Slot>,
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,10 +261,11 @@ fn switched(status: &Status, booted: Slot, running: &str) -> Finished {
         reason: SWITCHED.into(),
         hold: None,
         switched: Some(booted),
+        id: None,
     }
 }
 
-pub fn resolve(status: Option<&Status>, pending: Option<&Pending>, last: Option<&Outcome>, running: &str) -> Resolution {
+pub fn resolve(status: Option<&Status>, pending: Option<&Pending>, reported_switch: Option<Slot>, running: &str, writing: bool) -> Resolution {
     let unreadable = |reason: &str| if pending.is_some() { Resolution::Unknown(reason.into()) } else { Resolution::Nothing };
     let Some(status) = status.filter(|status| status.valid) else {
         return unreadable("the A/B state record cannot be read");
@@ -272,55 +277,44 @@ pub fn resolve(status: Option<&Status>, pending: Option<&Pending>, last: Option<
     if current.status == "trial" {
         return Resolution::Verifying(running.into());
     }
-    let marker = status.switched_by_golden.then_some(booted);
     let Some(pending) = pending else {
-        if status.switched_by_golden && last.and_then(|outcome| outcome.switched) != Some(booted) {
+        if status.switched_by_golden && reported_switch != Some(booted) {
             return Resolution::Finished(switched(status, booted, running));
         }
         return Resolution::Nothing;
     };
-    if booted == pending.slot {
-        if current.status != "good" {
-            return Resolution::Unknown(format!("the running slot {} is {}", booted.letter(), current.status));
-        }
-        let hold = (pending.kind == Kind::Previous && !pending.from.is_empty()).then(|| Hold { version: pending.from.clone(), reason: LEFT_HOLD.into() });
-        return Resolution::Finished(Finished { result: Phase::Good, version: running.into(), reason: String::new(), hold, switched: marker });
-    }
     let target = status.slot(pending.slot);
+    let letter = pending.slot.letter();
+    let version = pending.version.clone();
+    let marker = status.switched_by_golden.then_some(booted);
+    let finish = |result: Phase, reason: String, hold: Option<Hold>| {
+        Resolution::Finished(Finished { result, version: version.clone(), reason, hold, switched: marker, id: Some(pending.id.clone()) })
+    };
+    if booted == pending.slot {
+        if current.status == "good" && current.version == pending.version {
+            let hold = (pending.kind == Kind::Previous && !pending.from.is_empty()).then(|| Hold { version: pending.from.clone(), reason: LEFT_HOLD.into() });
+            return finish(Phase::Good, String::new(), hold);
+        }
+        return finish(Phase::Failed, format!("the update to {version} was interrupted before slot {letter} was written"), None);
+    }
     if status.primary == Some(pending.slot) && target.status == "trial" {
-        return Resolution::Waiting(pending.version.clone());
+        return Resolution::Waiting(version);
     }
     if target.status == "installing" {
-        return Resolution::Unknown(format!("the update to {} has not finished writing slot {}", pending.version, pending.slot.letter()));
+        if writing {
+            return Resolution::Unknown(format!("the update to {version} has not finished writing slot {letter}"));
+        }
+        return finish(Phase::Failed, format!("the update to {version} was interrupted while slot {letter} was written"), None);
     }
-    if status.switched_by_golden {
-        return Resolution::Finished(switched(status, booted, running));
+    match (target.status.as_str(), target.reason.as_str()) {
+        ("bad", "trial-failed") => {
+            let hold = (pending.kind == Kind::Install).then(|| Hold { version: version.clone(), reason: TRIAL_FAILED_HOLD.into() });
+            finish(Phase::RolledBack, format!("{version} failed its trial on this panel; {running} runs again"), hold)
+        }
+        ("bad", reason) => finish(Phase::Failed, format!("the update to {version} was interrupted ({})", reason.replace('-', " ")), None),
+        _ if status.switched_by_golden => Resolution::Finished(Finished { id: Some(pending.id.clone()), ..switched(status, booted, running) }),
+        (state, _) => finish(Phase::Failed, format!("{version} did not start; slot {letter} is {state}"), None),
     }
-    let version = pending.version.clone();
-    let finished = match (target.status.as_str(), target.reason.as_str()) {
-        ("bad", "trial-failed") => Finished {
-            result: Phase::RolledBack,
-            reason: format!("{version} failed its trial on this panel; {running} runs again"),
-            hold: Some(Hold { version: version.clone(), reason: TRIAL_FAILED_HOLD.into() }),
-            version,
-            switched: None,
-        },
-        ("bad", reason) => Finished {
-            result: Phase::Failed,
-            reason: format!("the update to {version} was interrupted ({})", reason.replace('-', " ")),
-            version,
-            hold: None,
-            switched: None,
-        },
-        (state, _) => Finished {
-            result: Phase::Failed,
-            reason: format!("{version} did not start; slot {} is {state}", pending.slot.letter()),
-            version,
-            hold: None,
-            switched: None,
-        },
-    };
-    Resolution::Finished(finished)
 }
 
 #[cfg(test)]
@@ -341,7 +335,7 @@ mod tests {
     }
 
     fn pending(kind: Kind, version: &str, from: &str, slot: Slot) -> Pending {
-        Pending { kind, version: version.into(), from: from.into(), slot }
+        Pending { kind, version: version.into(), from: from.into(), slot, id: "00000000000000aa".into(), boot: "0123abcd".into() }
     }
 
     fn finished(resolution: Resolution) -> Finished {
@@ -373,14 +367,15 @@ mod tests {
 
     #[test]
     fn records_survive_a_round_trip() {
-        let outcome = Outcome { result: Phase::RolledBack, version: "2026.12.1".into(), reason: "it\nfailed".into(), id: "0123abcd".into(), switched: Some(Slot::B) };
+        let outcome = Outcome { result: Phase::RolledBack, version: "2026.12.1".into(), reason: "it\nfailed".into(), id: "0123abcd".into(), stored: false };
         let parsed = Outcome::parse(&outcome.format()).unwrap();
-        assert_eq!(parsed, Outcome { reason: "it failed".into(), ..outcome });
+        assert_eq!(parsed, Outcome { reason: "it failed".into(), stored: true, ..outcome });
         assert_eq!(Outcome::parse("result=downloading\nid=1\n"), None);
         assert_eq!(Outcome::parse("result=good\n"), None);
         let record = pending(Kind::Previous, "2026.12.0", "2026.12.1", Slot::A);
         assert_eq!(Pending::parse(&record.format()), Some(record));
-        assert_eq!(Pending::parse("kind=install\nversion=2026.12.1\nslot=C\n"), None);
+        assert_eq!(Pending::parse("kind=install\nversion=2026.12.1\nslot=C\nid=1\n"), None);
+        assert_eq!(Pending::parse("kind=install\nversion=2026.12.1\nslot=B\n"), None);
         assert_eq!(one_line(&"é".repeat(200)).len(), 254);
     }
 
@@ -388,66 +383,80 @@ mod tests {
     fn a_slot_on_trial_is_verifying() {
         let trial = status("B", "B", ("good", "none", "2026.12.0"), ("trial", "none", "2026.12.1"), false);
         let record = pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B);
-        assert_eq!(resolve(Some(&trial), Some(&record), None, "2026.12.1"), Resolution::Verifying("2026.12.1".into()));
-        assert_eq!(resolve(Some(&trial), None, None, "2026.12.1"), Resolution::Verifying("2026.12.1".into()));
+        assert_eq!(resolve(Some(&trial), Some(&record), None, "2026.12.1", false), Resolution::Verifying("2026.12.1".into()));
+        assert_eq!(resolve(Some(&trial), None, None, "2026.12.1", false), Resolution::Verifying("2026.12.1".into()));
     }
 
     #[test]
     fn a_good_target_is_a_good_update() {
         let good = status("B", "B", ("good", "none", "2026.12.0"), ("good", "none", "2026.12.1"), false);
-        let result = finished(resolve(Some(&good), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.1"));
-        assert_eq!((result.result, result.version.as_str(), result.hold), (Phase::Good, "2026.12.1", None));
-        let back = finished(resolve(Some(&good), Some(&pending(Kind::Previous, "2026.12.1", "2026.12.2", Slot::B)), None, "2026.12.1"));
+        let result = finished(resolve(Some(&good), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.1", false));
+        assert_eq!((result.result, result.version.as_str(), result.hold, result.id.as_deref()), (Phase::Good, "2026.12.1", None, Some("00000000000000aa")));
+        let back = finished(resolve(Some(&good), Some(&pending(Kind::Previous, "2026.12.1", "2026.12.2", Slot::B)), None, "2026.12.1", false));
         assert_eq!(back.result, Phase::Good);
         assert_eq!(back.hold, Some(Hold { version: "2026.12.2".into(), reason: LEFT_HOLD.into() }));
+        let old = status("B", "B", ("good", "none", "2026.12.0"), ("good", "none", "2026.11.0"), true);
+        let never_written = finished(resolve(Some(&old), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.11.0", false));
+        assert_eq!((never_written.result, never_written.switched), (Phase::Failed, Some(Slot::B)));
+        assert!(never_written.reason.contains("before slot B was written"));
     }
 
     #[test]
     fn a_failed_trial_rolls_back_and_holds_the_version() {
         let back = status("A", "A", ("good", "none", "2026.12.0"), ("bad", "trial-failed", "2026.12.1"), false);
-        let result = finished(resolve(Some(&back), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.0"));
+        let result = finished(resolve(Some(&back), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.0", false));
         assert_eq!((result.result, result.version.as_str()), (Phase::RolledBack, "2026.12.1"));
         assert_eq!(result.hold, Some(Hold { version: "2026.12.1".into(), reason: TRIAL_FAILED_HOLD.into() }));
         assert!(result.reason.contains("2026.12.0 runs again"));
+        let stale = status("A", "A", ("good", "none", "2026.12.0"), ("bad", "trial-failed", "2026.12.1"), true);
+        let result = finished(resolve(Some(&stale), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), Some(Slot::A), "2026.12.0", false));
+        assert_eq!((result.result, result.hold.is_some(), result.switched), (Phase::RolledBack, true, Some(Slot::A)));
+        let previous = finished(resolve(Some(&back), Some(&pending(Kind::Previous, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.0", false));
+        assert_eq!((previous.result, previous.hold), (Phase::RolledBack, None));
     }
 
     #[test]
     fn an_interrupted_update_fails_without_a_hold() {
         let copy = status("A", "A", ("good", "none", "2026.12.0"), ("bad", "copy-interrupted", "2026.12.1"), false);
-        let result = finished(resolve(Some(&copy), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.0"));
+        let result = finished(resolve(Some(&copy), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.0", false));
         assert_eq!((result.result, result.hold), (Phase::Failed, None));
         assert!(result.reason.contains("copy interrupted"));
         let empty = status("A", "A", ("good", "none", "2026.12.0"), ("empty", "none", ""), false);
-        assert_eq!(finished(resolve(Some(&empty), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.0")).result, Phase::Failed);
+        assert_eq!(finished(resolve(Some(&empty), Some(&pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B)), None, "2026.12.0", false)).result, Phase::Failed);
     }
 
     #[test]
     fn a_written_slot_waits_for_its_restart() {
         let written = status("A", "B", ("good", "none", "2026.12.0"), ("trial", "none", "2026.12.1"), false);
         let record = pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B);
-        assert_eq!(resolve(Some(&written), Some(&record), None, "2026.12.0"), Resolution::Waiting("2026.12.1".into()));
+        assert_eq!(resolve(Some(&written), Some(&record), None, "2026.12.0", false), Resolution::Waiting("2026.12.1".into()));
         let writing = status("A", "A", ("good", "none", "2026.12.0"), ("installing", "none", "2026.12.1"), false);
-        assert!(matches!(resolve(Some(&writing), Some(&record), None, "2026.12.0"), Resolution::Unknown(_)));
+        assert!(matches!(resolve(Some(&writing), Some(&record), None, "2026.12.0", true), Resolution::Unknown(_)));
+        let interrupted = finished(resolve(Some(&writing), Some(&record), None, "2026.12.0", false));
+        assert_eq!((interrupted.result, interrupted.hold), (Phase::Failed, None));
+        assert!(interrupted.reason.contains("interrupted while slot B was written"));
     }
 
     #[test]
     fn a_switch_by_golden_is_reported_once_without_a_hold() {
         let moved = status("A", "A", ("good", "none", "2026.12.0"), ("good", "none", "2026.12.1"), true);
-        let result = finished(resolve(Some(&moved), None, None, "2026.12.0"));
+        let result = finished(resolve(Some(&moved), None, None, "2026.12.0", false));
         assert_eq!((result.result, result.version.as_str(), result.hold.clone(), result.switched), (Phase::RolledBack, "2026.12.1", None, Some(Slot::A)));
-        let reported = Outcome { result: Phase::RolledBack, version: result.version, reason: result.reason, id: "1".into(), switched: Some(Slot::A) };
-        assert_eq!(resolve(Some(&moved), None, Some(&reported), "2026.12.0"), Resolution::Nothing);
+        assert_eq!(resolve(Some(&moved), None, Some(Slot::A), "2026.12.0", false), Resolution::Nothing);
         let after_trial = status("A", "A", ("good", "none", "2026.12.0"), ("bad", "trial-failed", "2026.12.1"), true);
         let record = pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B);
-        assert_eq!(finished(resolve(Some(&after_trial), Some(&record), None, "2026.12.0")).switched, Some(Slot::A));
+        assert_eq!(finished(resolve(Some(&after_trial), Some(&record), None, "2026.12.0", false)).switched, Some(Slot::A));
+        let empty = status("A", "A", ("good", "none", "2026.12.0"), ("empty", "none", ""), true);
+        let golden = finished(resolve(Some(&empty), Some(&record), None, "2026.12.0", false));
+        assert_eq!((golden.result, golden.reason.as_str(), golden.id.as_deref()), (Phase::RolledBack, SWITCHED, Some("00000000000000aa")));
     }
 
     #[test]
     fn an_unreadable_record_is_unknown_only_with_a_pending_change() {
         let invalid = Status::parse("booted=A\nrecord=invalid\n");
-        assert_eq!(resolve(Some(&invalid), None, None, "2026.12.0"), Resolution::Nothing);
-        assert_eq!(resolve(None, None, None, "2026.12.0"), Resolution::Nothing);
+        assert_eq!(resolve(Some(&invalid), None, None, "2026.12.0", false), Resolution::Nothing);
+        assert_eq!(resolve(None, None, None, "2026.12.0", false), Resolution::Nothing);
         let record = pending(Kind::Install, "2026.12.1", "2026.12.0", Slot::B);
-        assert!(matches!(resolve(None, Some(&record), None, "2026.12.0"), Resolution::Unknown(_)));
+        assert!(matches!(resolve(None, Some(&record), None, "2026.12.0", false), Resolution::Unknown(_)));
     }
 }

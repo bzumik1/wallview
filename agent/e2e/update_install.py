@@ -17,6 +17,7 @@ RAUC_CALLS = os.path.join(STATE, "rauc.log")
 PENDING = "/data/wallview/update-pending"
 RESULT = "/data/wallview/update-result"
 HOLD = "/data/wallview/update-hold"
+SWITCHED = "/data/wallview/update-switched"
 REFUSAL = "/run/wallview/update-refusal"
 INCIDENT_PLACES = ("/run/wallview/events", "/data/wallview/log/delivered")
 UPDATE_EVENT = "esphome.wallview_update_result"
@@ -88,6 +89,22 @@ def incident(kind):
             if any(f"kind={kind}" in read(os.path.join(directory, name)) for name in names):
                 return True
     return False
+
+
+def boot_id():
+    return read("/proc/sys/kernel/random/boot_id").strip()[:8]
+
+
+def pending_is(expected):
+    record = fields(PENDING)
+    identifier = record.pop("id", "")
+    boot = record.pop("boot", "")
+    return record == expected and len(identifier) == 16 and boot == boot_id()
+
+
+def write_pending(slot="B", boot="00000000", identifier="00000000000000aa"):
+    with open(PENDING, "w") as file:
+        file.write(f"kind=install\nversion=2026.12.1\nfrom=2026.12.0\nslot={slot}\nid={identifier}\nboot={boot}\n")
 
 
 def clear_logs():
@@ -236,7 +253,7 @@ async def main():
     installs = [call for call in rauc_calls() if call["call"] == "install"]
     check("RAUC installs with the manifest hash it reported", len(installs) == 1 and installs[0]["manifest_hash"] == hashlib.sha256(content).hexdigest())
     check("an old refusal is removed before the install", installs and not installs[0]["refusal_present"])
-    check("the pending record names the target slot", fields(PENDING) == {"kind": "install", "version": "2026.12.1", "from": "2026.12.0", "slot": "B"})
+    check("the pending record names the target slot", pending_is({"kind": "install", "version": "2026.12.1", "from": "2026.12.0", "slot": "B"}))
     calls = read(CALLS)
     check("the agent releases the hold, logs the shutdown and restarts", "wallview-boot release" in calls and "wallview-log shutdown --by update update to 2026.12.1" in calls and "reboot" in calls.split("wallview-log")[-1])
     check("the update shows the restart that is due", panel.text(LAST_UPDATE) == "installing" and "2026.12.1 starts at the next restart" in panel.text(LAST_UPDATE_DETAIL))
@@ -262,9 +279,25 @@ async def main():
     await panel.stop()
 
     set_running("2026.12.0")
+    set_status(booted="A", a=("good", "none", "2026.12.0"), b=("installing", "none", "2026.11.0"))
+    write_pending(boot=boot_id())
+    with open(os.path.join(STATE, "operation"), "w") as file:
+        file.write("installing\n")
+    await panel.start()
+    phase, detail = await panel.last_update("unknown")
+    check("a write RAUC still runs in the same boot is unknown", phase == "unknown" and "has not finished writing" in detail and os.path.exists(PENDING))
+    await panel.stop()
+    os.remove(os.path.join(STATE, "operation"))
+
+    write_pending(boot="00000000", identifier="00000000000000bb")
+    await panel.start()
+    phase, detail = await panel.last_update("failed")
+    check("a write cut by a restart is failed", phase == "failed" and "interrupted while slot B was written" in detail and not os.path.exists(PENDING))
+    check("the result keeps the id of the pending record", fields(RESULT).get("id") == "00000000000000bb")
+    await panel.stop()
+
     set_status(booted="A", a=("good", "none", "2026.12.0"), b=("bad", "trial-failed", "2026.12.1"))
-    with open(PENDING, "w") as file:
-        file.write("kind=install\nversion=2026.12.1\nfrom=2026.12.0\nslot=B\n")
+    write_pending(identifier="00000000000000cc")
     await panel.start()
     phase, detail = await panel.last_update("rolled back")
     check("a failed trial is rolled back", phase == "rolled back" and detail == "2026.12.1 failed its trial on this panel; 2026.12.0 runs again")
@@ -291,7 +324,7 @@ async def main():
     await panel.wait(lambda: "reboot" in read(CALLS), 15)
     calls = [line.strip() for line in read(CALLS).splitlines()]
     check("Previous version holds reboots, switches the slot and restarts", calls[:2] == ["wallview-boot hold 900", "wallview-ab set-primary B"] and calls[-1] == "reboot")
-    check("Previous version records its pending switch", fields(PENDING) == {"kind": "previous", "version": "2026.11.0", "from": "2026.12.0", "slot": "B"})
+    check("Previous version records its pending switch", pending_is({"kind": "previous", "version": "2026.11.0", "from": "2026.12.0", "slot": "B"}))
     await panel.stop()
 
     os.remove(PENDING)
@@ -300,11 +333,18 @@ async def main():
     await panel.start()
     phase, detail = await panel.last_update("rolled back")
     stored = fields(RESULT)
-    check("a switch by golden is reported once", phase == "rolled back" and "switched" in detail and stored.get("switched") == "B")
+    check("a switch by golden is reported once", phase == "rolled back" and "switched" in detail and read(SWITCHED).strip() == "B")
     await panel.stop()
     await panel.start()
     await asyncio.sleep(3)
     check("the same switch is not reported again", fields(RESULT).get("id") == stored.get("id"))
+    await panel.wait(lambda: panel.event("rolled back").get("result_id") == stored.get("id"), 5)
+    check("a stored result is sent again as a repeat", panel.event("rolled back").get("repeat") == "true")
+    await panel.stop()
+    set_status(booted="B", a=("bad", "trial-failed", "2026.12.0"), b=("good", "none", "2026.11.0"))
+    await panel.start()
+    await asyncio.sleep(3)
+    check("the golden switch marker is removed once the flag is cleared", not os.path.exists(SWITCHED))
     await panel.stop()
 
     failed = [name for name, passed in results if not passed]

@@ -18,6 +18,7 @@ const SETTINGS_FILE: &str = "/data/wallview/update";
 const HOLD_FILE: &str = "/data/wallview/update-hold";
 const RESULT_FILE: &str = "/data/wallview/update-result";
 const PENDING_FILE: &str = "/data/wallview/update-pending";
+const SWITCHED_FILE: &str = "/data/wallview/update-switched";
 const STATE_TOOL: &str = "wallview-state";
 const BOOT_TOOL: &str = "wallview-boot";
 const SLOT_TOOL: &str = "/usr/lib/wallview/wallview-ab";
@@ -157,6 +158,35 @@ fn write_pending(pending: &Pending) -> Result<(), String> {
     storage::write_durably(PENDING_FILE, pending.format().as_bytes()).map_err(|error| format!("cannot record the update on /data: {error}"))
 }
 
+fn new_pending(kind: Kind, version: &str, from: &str, slot: Slot) -> Pending {
+    Pending {
+        kind,
+        version: version.into(),
+        from: from.into(),
+        slot,
+        id: format!("{:016x}", random_number()),
+        boot: clock::boot_id().unwrap_or_default(),
+    }
+}
+
+fn still_writing(pending: &Pending) -> bool {
+    let same_boot = !pending.boot.is_empty() && clock::boot_id().as_deref() == Some(pending.boot.as_str());
+    same_boot && install::rauc_busy().unwrap_or(true)
+}
+
+fn reported_switch() -> Option<Slot> {
+    fs::read_to_string(SWITCHED_FILE).ok().and_then(|text| Slot::parse(text.trim()))
+}
+
+fn forget_switch(status: Option<&Status>) {
+    let cleared = status.is_some_and(|status| status.valid && !status.switched_by_golden);
+    if cleared && fs::metadata(SWITCHED_FILE).is_ok() {
+        if let Err(error) = storage::remove_durably(SWITCHED_FILE) {
+            crate::log_warning!("update: cannot remove {SWITCHED_FILE}: {error}");
+        }
+    }
+}
+
 fn clear_pending() {
     if let Err(error) = storage::remove_durably(PENDING_FILE) {
         crate::log_warning!("update: cannot remove {PENDING_FILE}: {error}");
@@ -170,11 +200,11 @@ fn release_reboots() {
 }
 
 fn refused(version: &str, reason: impl Into<String>) -> Finished {
-    Finished { result: Phase::Refused, version: version.into(), reason: reason.into(), hold: None, switched: None }
+    Finished { result: Phase::Refused, version: version.into(), reason: reason.into(), hold: None, switched: None, id: None }
 }
 
 fn failed(version: &str, reason: impl Into<String>) -> Finished {
-    Finished { result: Phase::Failed, version: version.into(), reason: reason.into(), hold: None, switched: None }
+    Finished { result: Phase::Failed, version: version.into(), reason: reason.into(), hold: None, switched: None, id: None }
 }
 
 fn ready_for_change() -> Result<Slot, String> {
@@ -414,6 +444,14 @@ impl Update {
         self.changed();
     }
 
+    fn hide(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.live.take().is_some() {
+            drop(state);
+            self.changed();
+        }
+    }
+
     fn accept(offer: Option<Offer>, hold: Option<&Hold>, channel: Channel, source: &str) -> Result<(Offer, String, Slot), Finished> {
         let offer = offer.ok_or_else(|| refused("", "no update is offered; press Check for updates first"))?;
         let version = offer.version.clone();
@@ -436,7 +474,7 @@ impl Update {
         let version = offer.version.clone();
         let target = booted.other();
         crate::log_info!("update: installing {version} from {url} into slot {}", target.letter());
-        let pending = Pending { kind: Kind::Install, version: version.clone(), from: os_release::version_or_unknown().into(), slot: target };
+        let pending = new_pending(Kind::Install, &version, os_release::version_or_unknown(), target);
         let progress = |phase: Phase, percent: f32| {
             let detail = match phase {
                 Phase::Downloading => format!("downloading {version}"),
@@ -446,12 +484,21 @@ impl Update {
         };
         match install::run(&url, &offer, &progress, || write_pending(&pending)) {
             Ok(()) => self.restart(&version, format!("{version} is written to slot {}, restarting", target.letter()), &format!("update to {version}")),
+            Err(failure) if failure.uncertain => {
+                crate::log_warning!("update: the install of {version} has an uncertain ending: {}", failure.reason);
+                let mut state = self.shared.state.lock().unwrap();
+                state.busy = false;
+                state.live = Some(Live::new(Phase::Unknown, format!("{}; waiting for RAUC", outcome::one_line(&failure.reason)), None));
+                drop(state);
+                self.changed();
+                self.follow();
+            }
             Err(failure) => {
                 if failure.written {
                     release_reboots();
                 }
                 clear_pending();
-                self.conclude(Finished { result: failure.result, version, reason: failure.reason, hold: None, switched: None });
+                self.conclude(Finished { result: failure.result, version, reason: failure.reason, hold: None, switched: None, id: None });
             }
         }
     }
@@ -472,7 +519,7 @@ impl Update {
             Ok(accepted) => accepted,
             Err(reason) => return self.conclude(refused("", reason)),
         };
-        let pending = Pending { kind: Kind::Previous, version: version.clone(), from: running, slot: target };
+        let pending = new_pending(Kind::Previous, &version, &running, target);
         if let Err(reason) = write_pending(&pending) {
             return self.conclude(failed(&version, reason));
         }
@@ -511,8 +558,8 @@ impl Update {
             result: finished.result,
             version: finished.version,
             reason: outcome::one_line(&finished.reason),
-            id: format!("{:016x}", random_number()),
-            switched: finished.switched,
+            id: finished.id.clone().unwrap_or_else(|| format!("{:016x}", random_number())),
+            stored: false,
         };
         let detail = outcome.detail();
         match outcome.result {
@@ -540,6 +587,11 @@ impl Update {
             if let Err(error) = storage::write_durably(RESULT_FILE, outcome.format().as_bytes()) {
                 crate::log_warning!("update: cannot store the update result: {error}");
             }
+            if let Some(slot) = finished.switched {
+                if let Err(error) = storage::write_durably(SWITCHED_FILE, format!("{}\n", slot.letter()).as_bytes()) {
+                    crate::log_warning!("update: cannot store the golden switch: {error}");
+                }
+            }
         }
         let mut state = self.shared.state.lock().unwrap();
         state.hold = read_hold();
@@ -561,33 +613,50 @@ impl Update {
     }
 
     fn settle(&self) -> Option<Duration> {
-        if self.shared.state.lock().unwrap().busy {
-            return Some(WAIT_INTERVAL);
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            if state.busy {
+                return Some(WAIT_INTERVAL);
+            }
+            state.busy = true;
         }
         let status = read_status();
         let pending = read_pending();
-        let last = self.result();
-        match outcome::resolve(status.as_ref(), pending.as_ref(), last.as_ref(), os_release::version_or_unknown()) {
-            Resolution::Nothing => None,
-            Resolution::Verifying(version) => {
-                self.show(Live::new(Phase::Verifying, format!("{version} runs on trial until it is marked good"), None));
-                Some(VERIFY_INTERVAL)
-            }
-            Resolution::Waiting(version) => {
-                self.show(Live::new(Phase::Installing, format!("{version} starts at the next restart"), None));
-                Some(WAIT_INTERVAL)
-            }
-            Resolution::Unknown(reason) => {
-                self.show(Live::new(Phase::Unknown, reason, None));
-                Some(WAIT_INTERVAL)
-            }
+        forget_switch(status.as_ref());
+        let writing = pending.as_ref().is_some_and(still_writing);
+        let resolution = outcome::resolve(status.as_ref(), pending.as_ref(), reported_switch(), os_release::version_or_unknown(), writing);
+        let (live, interval) = match resolution {
+            Resolution::Nothing => (None, None),
+            Resolution::Verifying(version) => (Some(Live::new(Phase::Verifying, format!("{version} runs on trial until it is marked good"), None)), Some(VERIFY_INTERVAL)),
+            Resolution::Waiting(version) => (Some(Live::new(Phase::Installing, format!("{version} starts at the next restart"), None)), Some(WAIT_INTERVAL)),
+            Resolution::Unknown(reason) => (Some(Live::new(Phase::Unknown, reason, None)), Some(WAIT_INTERVAL)),
             Resolution::Finished(finished) => {
                 self.conclude(finished);
                 if pending.is_some() {
                     clear_pending();
                 }
-                None
+                return None;
             }
+        };
+        match live {
+            Some(live) => self.show(live),
+            None => self.hide(),
+        }
+        self.shared.state.lock().unwrap().busy = false;
+        interval
+    }
+
+    fn follow(&self) {
+        let mut held = true;
+        while let Some(interval) = self.settle() {
+            if held && install::rauc_busy() == Some(false) {
+                release_reboots();
+                held = false;
+            }
+            thread::sleep(interval);
+        }
+        if held {
+            release_reboots();
         }
     }
 
@@ -673,16 +742,11 @@ pub fn run(update: Update) {
 }
 
 pub fn watch(update: Update) {
+    install::unmount();
     storage::wait_until_ready("the update result");
     update.load_result();
     while let Some(interval) = update.settle() {
         thread::sleep(interval);
-    }
-    let mut state = update.shared.state.lock().unwrap();
-    if !state.busy && state.live.is_some() {
-        state.live = None;
-        drop(state);
-        update.changed();
     }
 }
 

@@ -14,6 +14,7 @@ REFUSAL = "/run/wallview/update-refusal"
 STATE = sys.argv[1]
 STATUS = os.path.join(STATE, "status")
 CALLS = os.path.join(STATE, "rauc.log")
+OPERATION = os.path.join(STATE, "operation")
 
 
 def record(entry):
@@ -45,6 +46,7 @@ class Installer(dbus.service.Object):
         super().__init__(bus, "/")
         self.progress = (0, "", 1)
         self.last_error = ""
+        self.operation = "idle"
 
     @dbus.service.method(INSTALLER, in_signature="sa{sv}", out_signature="a{sv}")
     def InspectBundle(self, path, options):
@@ -60,6 +62,7 @@ class Installer(dbus.service.Object):
         record({"call": "install", "path": str(path), "manifest_hash": required, "refusal_present": os.path.exists(REFUSAL)})
         self.last_error = ""
         self.progress = (0, "", 1)
+        self.operation = "installing"
         steps = [10, 40, 70, 100]
 
         def step():
@@ -81,6 +84,7 @@ class Installer(dbus.service.Object):
 
     def finish(self, code, error):
         self.last_error = error
+        self.operation = "idle"
         self.Completed(code)
         return False
 
@@ -92,6 +96,11 @@ class Installer(dbus.service.Object):
     def Get(self, interface, name):
         if name == "Progress":
             return dbus.Struct((dbus.Int32(self.progress[0]), dbus.String(self.progress[1]), dbus.Int32(self.progress[2])), signature="isi")
+        if name == "Operation":
+            if os.path.exists(OPERATION):
+                with open(OPERATION) as file:
+                    return dbus.String(file.read().strip())
+            return dbus.String(self.operation)
         if name == "LastError":
             return dbus.String(self.last_error)
         raise dbus.exceptions.DBusException(f"no property {name}", name="org.freedesktop.DBus.Error.UnknownProperty")

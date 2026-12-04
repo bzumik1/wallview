@@ -463,7 +463,7 @@ fn serve_client(
         if subscriptions.actions && result_checked != Some(device.update.changes()) {
             result_checked = Some(device.update.changes());
             if let Some(result) = device.update.result().filter(|result| result_sent.as_ref() != Some(&result.id)) {
-                let repeat = result_at_connect.as_ref() == Some(&result.id);
+                let repeat = result.stored || result_at_connect.as_ref() == Some(&result.id);
                 send_update_result(sender, &result, repeat)?;
                 result_sent = Some(result.id);
             }
