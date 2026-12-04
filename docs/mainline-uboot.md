@@ -322,7 +322,7 @@ A second NSPanel Pro 86 on the desk would be the test unit. Even then, writing t
 
 For that case, in short:
 - **U-Boot v2026.10** has the PX30: TPL with open DRAM init (333 MHz, one DRAM type per build), SPL, binman, rockusb, fastboot, UMS, bootcount, Android A/B, FIT signatures, RK8xx and SARADC. It has no PX30 VOP or DSI glue, and the inno USB2 PHY driver has no PX30 entry (our DT carries the RK3328 fallback).
-- **TF-A v2.15** has PSCI and sets `CRU_GLB_RST_CON`, but has no DRAM frequency calls. 666 MHz therefore needs rkbin's `px30_bl31_v1.37.elf` (its compatibility with patch `0005` is unknown) or an open TPL trained at 666 MHz (research). rkbin's only DDR blob is `px30_ddr_333MHz_v2.12.bin`.
+- **TF-A v2.15** has PSCI and sets `CRU_GLB_RST_CON`, but has no DRAM frequency calls. 666 MHz therefore needs rkbin's `px30_bl31_v1.37.elf` (its compatibility with patch `0005` is unknown) or an open TPL trained at 666 MHz ([DRAM at 666 MHz with an open boot chain](dram-666-open.md)). rkbin's only DDR blob is `px30_ddr_333MHz_v2.12.bin`.
 - **MaskROM by software:** the vendor and rkbin DDR blobs return to the BootROM in download mode when the register holds `0xEF08A53C` and the boot source is not USB. The mainline TPL does too, without the USB exemption. The vendor U-Boot writes that value on `rkdeveloptool rd 3` in Loader mode. A desk unit can thus boot the whole chain from RAM (`rockchip-ramboot.config`, `rkdeveloptool db`) before anything is written.
 - **Rules for an own first stage:**
   - the escape (register and BOOT key, skipped over USB) runs first;
