@@ -918,8 +918,8 @@ rm "$ROOT/proc/$late/comm"
 echo "$late" > "$ROOT/stub/late-feeder"
 $TEST_SHELL "$HEALTH" deadman 2>/dev/null
 settle
-grep -q "deadman started (watchdog feeders: .*watchdog $daemon" "$ROOT/dev/kmsg" || fail "start line does not name the daemon"
-grep -q "deadman started (watchdog feeders: .*wallview-guard $guard" "$ROOT/dev/kmsg" || fail "start line does not name the guard"
+grep -q "deadman started (watchdog feeders: .*watchdog $daemon" "$ROOT/run/wallview/health.log" || fail "start line does not name the daemon"
+grep -q "deadman started (watchdog feeders: .*wallview-guard $guard" "$ROOT/run/wallview/health.log" || fail "start line does not name the guard"
 grep -q "killing watchdog feeders (.*wallview-guard $guard" "$ROOT/run/wallview/health.log" || fail "fallback does not name the guard"
 running "$daemon" && fail "the watchdog daemon is still running"
 running "$guard" && fail "the guard is still running"
@@ -927,7 +927,7 @@ running "$leader" && fail "a zombie leader with live threads is still running"
 running "$zombie" || fail "a zombie feeder was killed"
 running "$other" || fail "a process named watchdogd was killed"
 running "$late" && fail "a guard that started after the deadman is still running"
-grep "deadman started" "$ROOT/dev/kmsg" | grep -q "wallview-guard $late" && fail "the start line names a guard that was not there yet"
+grep "deadman started" "$ROOT/run/wallview/health.log" | grep -q "wallview-guard $late" && fail "the start line names a guard that was not there yet"
 grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
 expect_no_call "pidof watchdog" deadman
 teardown
@@ -937,7 +937,7 @@ deadman_setup
 echo "9999970 50" > "$ROOT/run/wallview/health/run"
 $TEST_SHELL "$HEALTH" deadman 2>/dev/null
 settle
-grep -q "deadman started (watchdog feeders: none found)" "$ROOT/dev/kmsg" || fail "start line without feeders"
+grep -q "deadman started (watchdog feeders: none found)" "$ROOT/run/wallview/health.log" || fail "start line without feeders"
 grep -q "killing watchdog feeders (none found) and forcing it" "$ROOT/run/wallview/health.log" || fail "fallback line without feeders"
 grep -q "^b" "$ROOT/proc/sysrq-trigger" || fail "fallback sysrq not triggered"
 teardown
