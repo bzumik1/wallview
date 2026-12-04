@@ -306,7 +306,7 @@ bus=""
 server=""
 runner=""
 stop() {
-	started=\$(cat "$work/agent.pid" "$work/rauc.pid" 2>/dev/null)
+	started=\$(cat "$work/agent.pid" "$work/rauc.pid" 2>/dev/null) || true
 	kill \$runner \$started \$server \$bus 2>/dev/null || true
 	wait \$runner \$server \$bus 2>/dev/null || true
 	for pid in \$started; do
