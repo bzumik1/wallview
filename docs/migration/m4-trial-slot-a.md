@@ -70,8 +70,8 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
    panel 'wallview-state mark-good --manual && kill -USR1 $(pidof wallview-guard) && echo marked'
    sleep 5; panel 'wallview-state status | grep -E "^(primary|slot_a_status|manual_good|tries)="; dmesg | grep wallview-guard | tail -3'
    ```
-   The guard logs `SIGUSR1: slot A is marked good: plain feeder`, which is the proof of the mode now, `slot_a_status=good`, `manual_good=1`, `tries=0`. If any condition does not hold by 9:00, do not mark good: the trial fails by itself, and the [way back](#way-back-from-todays-golden) follows.
-8. The good path: one more reboot as in command 5 (tag `m4-good`). In slot A again, `dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"` shows `wallview-init: guard mode: feeder` and `slot A is good: plain feeder`; `slot_a_status=good`, and the counter, 1 at first, reads 0 once userspace is up (`wallview-state userspace-up` of the health service).
+   The guard logs `slot A is marked good: plain feeder` (prefixed `SIGUSR1:`, or `re-read:` if its 30 s re-read came first), which is the proof of the mode now, `slot_a_status=good`, `manual_good=1`, `tries=0`. If any condition does not hold by 9:00, do not mark good: the trial fails by itself, and the [way back](#way-back-from-todays-golden) follows.
+8. The good path: one more reboot as in command 5 (tag `m4-good`). In slot A again, `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot A is good: plain feeder`; `slot_a_status=good`, and the counter, 1 at first, reads 0 once userspace is up (`wallview-state userspace-up` of the health service).
 9. Save A's boot copy:
    ```sh
    len=$(panel 'wallview-state status' | sed -n 's/^slot_a_boot_length=//p')

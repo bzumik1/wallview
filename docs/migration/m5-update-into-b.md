@@ -155,7 +155,7 @@ If, in either case, neither A nor golden answers within 25 minutes of the reboot
    panel '/tmp/wallview-state status'
    ```
    `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. `$STORE/m2/wallview-state` is the tool M2 used; if a release since then changed the record format (`status` from it says `record=unknown-format`), stop: the tool of B's release (`usr/sbin/wallview-state` in `rootfs.erofs`) is used only after a review in #54.
-4. `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot && panel 'sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: `dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`, `booted=B`, the counter goes from 1 to 0. "Last update" = rolled back, and the agent holds `$version_b`.
+4. `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot && panel 'sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`, `booted=B`, the counter goes from 1 to 0. "Last update" = rolled back, and the agent holds `$version_b`.
 5. Take the lock again. What survived, from B, to `$STORE/m5/$f/`: `panel 'tail -6 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files of the failed boots (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`).
 
 Only after the repair of `fail-browser` succeeded does `fail-hang` follow.
