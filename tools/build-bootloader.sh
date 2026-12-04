@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-	echo "usage: $0 OUT_DIR [UBOOT_GIT] [TFA_GIT]" >&2
+	echo "usage: [UBOOT_FRAGMENT=file] $0 OUT_DIR [UBOOT_GIT] [TFA_GIT]" >&2
 	exit 2
 }
 
@@ -42,14 +42,18 @@ cp "$repo/bootloader/u-boot/dts/px30-itead-nspanel-pro-u-boot.dtsi" "$ub/arch/ar
 cp "$repo/bootloader/u-boot/configs/nspanel-pro-86_defconfig" "$ub/configs/"
 
 make -C "$ub" nspanel-pro-86_defconfig >"$out/u-boot.log" 2>&1
+if [ -n "${UBOOT_FRAGMENT:-}" ]; then
+	cat "$UBOOT_FRAGMENT" >>"$ub/.config"
+	make -C "$ub" olddefconfig >>"$out/u-boot.log" 2>&1
+fi
 make -C "$ub" -j"$jobs" BL31="$bl31" </dev/null >>"$out/u-boot.log" 2>&1 || {
 	tail -60 "$out/u-boot.log" >&2
 	exit 1
 }
 
-for f in idbloader.img u-boot.itb u-boot-rockchip-usb471.bin u-boot-rockchip-usb472.bin; do
+for f in idbloader.img u-boot.itb u-boot.bin u-boot-rockchip-usb471.bin u-boot-rockchip-usb472.bin; do
 	cp "$ub/$f" "$out/"
 done
 cp "$ub/.config" "$out/u-boot.config"
-(cd "$out" && sha256sum idbloader.img u-boot.itb u-boot-rockchip-usb471.bin u-boot-rockchip-usb472.bin >SHA256SUMS)
+(cd "$out" && sha256sum idbloader.img u-boot.itb u-boot.bin u-boot-rockchip-usb471.bin u-boot-rockchip-usb472.bin >SHA256SUMS)
 cat "$out/SHA256SUMS"
