@@ -219,7 +219,7 @@ The first matching row wins:
 - A rescue boot in between adds "after the rescue system" to the detail and raises a `rescue_boot` incident as well.
 - Unrecorded boots add "N boots ended before they were recorded". A console record or crash dump of such a boot gets its own boot line and incident (for example the kernel crash of a boot loop that ended in golden).
 - Each boot record appends to `/data/wallview/log/boots` the lines of unrecorded boots first and its own line last, one line per boot: boot id, sequence, previous boot id, reason, requester, ending, detail, raw register values, pstore summary, counters, slot, version, last sign of life, the `misc` slot hashes. The file is rewritten through a temporary file, `fsync`, rename and `fsync` of the directory, and keeps the newest 100 lines (about 20 KiB). `/run/wallview/last-boot` holds the same line for the agent.
-- Two counters in `/data/wallview/log/`, written the same safe way: `fault-restarts` (kernel crash, overheating, PMIC fault, restart hung, watchdog reset, unknown) and `power-cuts`. Supervisor restarts are counted by the supervisor (`misc` 2045).
+- Two counters in `/data/wallview/log/`, written the same safe way: `fault-restarts` (kernel crash, overheating, PMIC fault, restart hung, watchdog reset, unknown) and `power-cuts`. A boot record that reaches `/data` writes a missing counter as 0, so sensors 37 and 40 read 0 rather than `unknown` before the first count. Supervisor restarts are counted by the supervisor (`misc` 2045).
 
 ### Shutdown marker
 

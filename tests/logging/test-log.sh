@@ -759,6 +759,8 @@ console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] re
 record
 expect_reason "manual restart"
 expect_no_events
+[ "$(cat "$ROOT/data/wallview/log/fault-restarts")" = 0 ] || fail "fault counter not created as 0"
+[ "$(cat "$ROOT/data/wallview/log/power-cuts")" = 0 ] || fail "power counter not created as 0"
 teardown
 
 record_setup record-home-assistant
@@ -785,6 +787,7 @@ expect_reason "kernel crash"
 expect_event kernel_crash
 grep -q 'sysrq triggered crash' "$ROOT/run/wallview/last-boot" || fail "panic line missing"
 [ "$(cat "$ROOT/data/wallview/log/fault-restarts")" = 1 ] || fail "fault counter"
+[ "$(cat "$ROOT/data/wallview/log/power-cuts")" = 0 ] || fail "power counter not created as 0"
 teardown
 
 record_setup record-crash-mid-line-ignored
@@ -826,6 +829,7 @@ record
 expect_reason "power cut"
 expect_event power_loss
 [ "$(cat "$ROOT/data/wallview/log/power-cuts")" = 1 ] || fail "power counter"
+[ "$(cat "$ROOT/data/wallview/log/fault-restarts")" = 0 ] || fail "fault counter not created as 0"
 teardown
 
 record_setup record-power-cut-during-restart
@@ -970,6 +974,7 @@ record
 grep -q 'history unavailable' "$ROOT/run/wallview/last-boot" || fail "missing history note"
 [ "$(last_boot reason)" != "first start" ] || fail "first start without /data"
 [ "$(wc -l < "$ROOT/data/wallview/log/boots")" = 1 ] || fail "boot ring written without /data"
+[ ! -e "$ROOT/data/wallview/log/power-cuts" ] || fail "counter written without /data"
 teardown
 
 record_setup record-requeue

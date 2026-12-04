@@ -1837,6 +1837,8 @@ boot_record() {
 	power_loss) increment_counter "$POWER_COUNTER" ;;
 	esac
 	[ -n "$FOREIGN_CRASH" ] && increment_counter "$FAULT_COUNTER"
+	[ -e "$FAULT_COUNTER" ] || add_to_counter "$FAULT_COUNTER" 0
+	[ -e "$POWER_COUNTER" ] || add_to_counter "$POWER_COUNTER" 0
 	requeue_incidents
 	return 0
 }
