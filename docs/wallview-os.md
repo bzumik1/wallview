@@ -310,12 +310,14 @@ IMAGE=~/WallView/out/wallview-primary.img ~/WallView/tools/install-panel.sh <pan
 
 then `reboot -f` on the panel (from a running Buildroot system the script goes through `golden` and reboots by itself, see the bring-up guide), check, and `wallview-boot promote` (copies only the boot image to `golden`, which therefore stays a rescue system).
 
-With the root file system from CI (GitHub Actions, `.github/workflows/rootfs.yml`, artifact `wallview-rootfs`) instead of a local Buildroot build:
+With the root file system from CI (GitHub Actions, artifact `wallview-rootfs`; runs of `main` come from the workflow "WallView OS bundle", `.github/workflows/bundle.yml`, which calls `rootfs.yml` and `boot-image.yml` and also uploads the signed bundle as `wallview-bundle`) instead of a local Buildroot build:
 
 ```
 gh run download -R bzumik1/wallview <run-id> -n wallview-rootfs -D ~/WallView/out/ci
 limactl shell wallview -- env ROOTFS=/Users/jakub/WallView/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
 ```
+
+Take `<run-id>` from a "WallView OS bundle" run (`gh run list -R bzumik1/wallview -w bundle.yml`); the same run holds `wallview-boot-image` and `wallview-bundle` (`-n wallview-bundle`: the `.raucb`, `SHA256SUMS`, `manifest.raucm` and `rauc-info.json`).
 
 `build-slot.sh` refuses a slot whose root file system has no `/etc/wpa_supplicant.conf` or no `/root/.ssh/authorized_keys` (a development panel would come up without Wi-Fi and SSH, as on 2026-11-30); `NO_DEV_FILES=1` builds it anyway, for a panel that is set up with Improv.
 
@@ -331,7 +333,7 @@ With a hit on the output cache, all stamps are touched with one common timestamp
 
 The CI image contains neither Wi-Fi credentials nor SSH keys. `DEV_FILES=1` unpacks it, adds `/etc/wpa_supplicant.conf` and `/root/.ssh/authorized_keys` from `local/` and packs it again (LZ4HC, same as Buildroot), so a development panel stays reachable. Without it the panel starts Improv and has no SSH access.
 
-The boot image is built in CI too (`.github/workflows/boot-image.yml`, artifact `wallview-boot-image`: boot image, `Image`, DTB, initramfs, command line and kernel configuration), on every change to the kernel, the initramfs or the build scripts:
+The boot image is built in CI too (`.github/workflows/boot-image.yml`, called by "WallView OS bundle" on `main`, run by itself on pull requests; artifact `wallview-boot-image`: boot image, `Image`, DTB, initramfs, command line and kernel configuration), on every change to the kernel, the initramfs or the build scripts (the run that builds both images also builds the bundle):
 - The kernel is the kernel.org tarball 6.18.63 and the Wi-Fi firmware `rtw88/rtw8723d_fw.bin` comes from linux-firmware tag 20251111, both checked against the SHA-256 in the workflow.
 - The programs in the initramfs come from Buildroot 2026.02.3 (`buildroot/configs/wallview_initramfs_defconfig`): a static BusyBox (the default Buildroot configuration plus `telnetd` and `STATIC`, `board/wallview/initramfs/busybox.fragment`), `aplay`, `amixer` and `arecord` with the ALSA configuration, `wpa_supplicant` and `wpa_cli`, `dropbear` and `kexec`, with the glibc of the Arm toolchain. `board/wallview/initramfs/post-build.sh` removes the toolchain's `libstdc++`, `libgfortran` and `libgomp`, which nothing in the initramfs uses, and fails if any program needs a shared library that is not there. It also removes Buildroot defaults that would change the boot: `/etc/wpa_supplicant.conf` (it joins any open network, so a rescue system without credentials would start Wi-Fi and reboot every 10 minutes for lack of a DHCP script), the link `/etc/dropbear` to the non-existent `/var/run/dropbear` (replaced by a directory, so `dropbear -R` can store its host keys), `ld.so.cache`, `issue`, `linuxrc` and `/etc/network`. `wpa_supplicant` uses its internal TLS, so the rescue system connects to WPA2-PSK networks, not to WPA3-only ones; `dropbear` does no reverse DNS lookup on login. CI caches the resulting `rootfs.tar` by the hash of that configuration; a full build takes a few minutes.
 - The build runs `tools/build-recovery.sh` on an Ubuntu 24.04 arm64 runner, the same distribution as the build VM, with `INITRAMFS_BASE` set to that tar: the initramfs is the Buildroot tree plus `init`, `wallview-boot`, the splash, the DTB and the firmware. Without `INITRAMFS_BASE` (local builds so far) it copies the binaries and their libraries from the build host as before; with Buildroot the programs are always there, including `wpa_supplicant`, `dropbear` and `kexec`, which the host path copies only together with `local/wifi`. `RTW88_FIRMWARE` sets the path of the Wi-Fi firmware, which is included whenever the file exists, not only together with `local/wifi`; the build fails if the file is missing while `RTW88_FIRMWARE` was given or `local/wifi` exists.

@@ -1,0 +1,211 @@
+name: WallView OS bundle
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "buildroot/**"
+      - "!buildroot/configs/wallview_initramfs_defconfig"
+      - "!buildroot/board/wallview/initramfs/**"
+      - "!buildroot/board/wallview/chromium/**"
+      - "agent/**"
+      - "initramfs/**"
+      - "kernel/**"
+      - "reference/vendor/**"
+      - "tools/build-recovery.sh"
+      - "tools/mkbootimg.py"
+      - "tools/test-loader-abi.sh"
+      - "tools/check-initramfs.sh"
+      - "buildroot/configs/wallview_initramfs_defconfig"
+      - "buildroot/board/wallview/initramfs/**"
+      - "VERSION"
+      - "MIN_VERSION"
+      - ".github/workflows/rootfs.yml"
+      - ".github/workflows/boot-image.yml"
+      - ".github/workflows/bundle.yml"
+      - "tools/build-bundle.sh"
+      - "tools/publish-channel.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bundle-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BUILDROOT_VERSION: 2026.02.3
+  RAUC_TEST_CACHE: /home/runner/rauc-host
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      variant: ${{ steps.version.outputs.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Work out the version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -eu
+          base=$(cat VERSION)
+          if [ "$REF_TYPE" = tag ]; then
+            tag_version=${REF_NAME#v}
+            printf '%s\n' "$tag_version" | grep -Eqx '[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*)?' ||
+              { echo "tag $REF_NAME is not a WallView release version" >&2; exit 1; }
+            [ "${tag_version%%b*}" = "$base" ] ||
+              { echo "tag $REF_NAME does not match VERSION $base" >&2; exit 1; }
+            version=$tag_version
+            variant=release
+          else
+            if [ "$EVENT" = push ]; then
+              released=$(git ls-remote --tags origin "refs/tags/v$base") ||
+                { echo "cannot list the tags on origin" >&2; exit 1; }
+              if [ -n "$released" ]; then
+                echo "VERSION $base already has a release tag; bump VERSION" >&2
+                exit 1
+              fi
+            fi
+            version=$base.dev$RUN_NUMBER
+            variant=dev
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "variant=$variant" >> "$GITHUB_OUTPUT"
+          echo "WallView OS $version ($variant)"
+
+  rootfs:
+    needs: version
+    uses: ./.github/workflows/rootfs.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      variant: ${{ needs.version.outputs.variant }}
+
+  boot:
+    uses: ./.github/workflows/boot-image.yml
+
+  bundle:
+    needs: [version, rootfs, boot]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      VARIANT: ${{ needs.version.outputs.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the root file system
+        uses: actions/download-artifact@v4
+        with:
+          name: wallview-rootfs
+          path: ${{ runner.temp }}/rootfs
+
+      - name: Download the boot image
+        uses: actions/download-artifact@v4
+        with:
+          name: wallview-boot-image
+          path: ${{ runner.temp }}/boot
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential file cpio unzip rsync bc wget python3 squashfs-tools erofs-utils jq libdbus-1-dev pkg-config
+
+      - name: Restore the host RAUC
+        id: host-rauc
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/rauc-host/host
+          key: host-rauc-1.15.2-buildroot-${{ env.BUILDROOT_VERSION }}-v1
+
+      - name: Build the host RAUC
+        if: steps.host-rauc.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+          mkdir -p "$RAUC_TEST_CACHE" "$HOME/br-dl"
+          export BR2_DL_DIR=$HOME/br-dl
+          printf 'BR2_PACKAGE_HOST_RAUC=y\n' > "$RAUC_TEST_CACHE/host-rauc.defconfig"
+          make -s -C "$HOME/buildroot" O="$RAUC_TEST_CACHE" defconfig BR2_DEFCONFIG="$RAUC_TEST_CACHE/host-rauc.defconfig" > /dev/null
+          if ! make -C "$HOME/buildroot" O="$RAUC_TEST_CACHE" BR2_JLEVEL=4 host-rauc > "$RAUC_TEST_CACHE/build.log" 2>&1; then
+            tail -40 "$RAUC_TEST_CACHE/build.log"
+            exit 1
+          fi
+
+      - name: Write the development signing key
+        env:
+          RAUC_DEV_SIGNING_KEY: ${{ secrets.RAUC_DEV_SIGNING_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$RAUC_DEV_SIGNING_KEY" > "$RUNNER_TEMP/dev-signing.key"
+
+      - name: Build the bundle
+        env:
+          RAUC: /home/runner/rauc-host/host/bin/rauc
+          SIGNING_CERT: ${{ github.workspace }}/buildroot/board/wallview/keys/dev-signing.crt
+          SIGNING_KEY: ${{ runner.temp }}/dev-signing.key
+          KEYRING: ${{ github.workspace }}/buildroot/board/wallview/keys/dev-root.crt
+        run: |
+          set -eu
+          bash tools/build-bundle.sh "$RUNNER_TEMP/boot/recovery-wallview.img" "$RUNNER_TEMP/rootfs/rootfs.erofs" "$VERSION" "$VARIANT" "$GITHUB_SHA" "$RUNNER_TEMP/bundle"
+          line="bundle sha256 $(cut -d' ' -f1 "$RUNNER_TEMP/bundle/SHA256SUMS") WallView OS $VERSION"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the development signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/dev-signing.key"
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallview-bundle
+          path: |
+            ${{ runner.temp }}/bundle/wallview-${{ env.VERSION }}.raucb
+            ${{ runner.temp }}/bundle/SHA256SUMS
+            ${{ runner.temp }}/bundle/manifest.raucm
+            ${{ runner.temp }}/bundle/rauc-info.json
+          retention-days: ${{ github.ref_type == 'tag' && 90 || 30 }}
+
+  publish:
+    needs: [version, bundle]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.variant == 'dev'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: wallview-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq
+
+      - name: Publish to the dev channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/publish-channel.sh dev dev "$RUNNER_TEMP/bundle/wallview-$VERSION.raucb" "$VERSION" ""

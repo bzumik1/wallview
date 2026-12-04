@@ -62,3 +62,32 @@ CARGO=$HOME/.cargo/bin/cargo
 env -i HOME="$HOME" PATH=/usr/bin:/bin CARGO_TARGET_DIR="$HOME/build/agent-target" \
 	"$CARGO" build --release --locked --manifest-path "$WALLVIEW/agent/Cargo.toml"
 install -D -m 0755 "$HOME/build/agent-target/release/wallview-agent" "$TARGET/usr/bin/wallview-agent"
+
+version=${WALLVIEW_VERSION:-$(cat "$WALLVIEW/VERSION").dev0}
+variant=${WALLVIEW_VARIANT:-dev}
+printf '%s\n' "$version" | grep -Eqx '[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*|\.dev(0|[1-9][0-9]*))?' ||
+	{ echo "invalid WallView version '$version'" >&2; exit 1; }
+rm -f "$TARGET/usr/lib/os-release"
+cat > "$TARGET/usr/lib/os-release" <<OS_RELEASE
+NAME="WallView OS"
+ID=wallview
+ID_LIKE=buildroot
+VERSION="$version"
+VERSION_ID=$version
+PRETTY_NAME="WallView OS $version"
+WALLVIEW_VARIANT=$variant
+OS_RELEASE
+ln -sfn ../usr/lib/os-release "$TARGET/etc/os-release"
+
+KEYS=$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/keys
+install -d -m 0755 "$TARGET/etc/rauc"
+case "$variant" in
+dev) cat "$KEYS/release-root.crt" "$KEYS/dev-root.crt" > "$TARGET/etc/rauc/keyring.pem" ;;
+release) cat "$KEYS/release-root.crt" > "$TARGET/etc/rauc/keyring.pem" ;;
+*) echo "WALLVIEW_VARIANT must be dev or release, not '$variant'" >&2; exit 1 ;;
+esac
+chmod 0644 "$TARGET/etc/rauc/keyring.pem"
+if [ "$variant" = release ] && grep -qxF "$(sed -n 2p "$KEYS/dev-root.crt")" "$TARGET/etc/rauc/keyring.pem"; then
+	echo "the release keyring contains the development root" >&2
+	exit 1
+fi

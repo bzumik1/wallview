@@ -78,16 +78,42 @@ fi
 
 [ ${#version} -le $VERSION_LIMIT ] || refuse "the version '$version' is longer than $VERSION_LIMIT characters"
 
-running=$(sed -n 's/^VERSION_ID=//p' "$OS_RELEASE" 2>/dev/null | head -n 1 | tr -d "\"'")
-relation=$(wallview-agent compare-versions "$version" "$running" 2>/dev/null)
+os_field() {
+	sed -n "s/^$1=//p" "$OS_RELEASE" 2>/dev/null | tail -n 1 | tr -d "\"'"
+}
+
+running=""
+if [ "$(os_field ID)" = wallview ]; then
+	running=$(os_field VERSION_ID)
+else
+	running=$(os_field WALLVIEW_VERSION)
+fi
+relation=""
+[ -z "$running" ] || relation=$(wallview-agent compare-versions "$version" "$running" 2>/dev/null)
 if [ -n "$allow_downgrade" ]; then
 	echo "<< debug $ALLOW_DOWNGRADE: version $version allowed over the running ${running:-(unknown)} (${relation:-not comparable})"
 else
+	[ -n "$running" ] || refuse "this system does not state a WallView version in $OS_RELEASE"
 	case $relation in
 	gt) ;;
 	lt | eq) refuse "the version $version is not newer than the running $running" ;;
 	*) refuse "the version '$version' cannot be compared with the running '$running'" ;;
 	esac
+fi
+
+min_versions=$(ini_count "$manifest" meta.wallview min-version)
+[ "${min_versions:-0}" -le 1 ] || refuse "the manifest gives the minimum version more than once in [meta.wallview]"
+min_version=$(ini_values "$manifest" meta.wallview min-version)
+if [ -n "$min_version" ]; then
+	if [ -z "$running" ]; then
+		echo "<< debug the minimum version $min_version is not checked: the running version is unknown"
+	else
+		case $(wallview-agent compare-versions "$running" "$min_version" 2>/dev/null) in
+		gt | eq) ;;
+		lt) refuse "the bundle needs at least version $min_version, this system runs $running" ;;
+		*) refuse "the minimum version '$min_version' cannot be compared with the running '$running'" ;;
+		esac
+	fi
 fi
 
 partition=$(readlink -f "$device" 2>/dev/null)
