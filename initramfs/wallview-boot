@@ -161,13 +161,13 @@ reboot_panel() {
 	kmsg "wallview-reboot: by=$by reason=$reason"
 	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
 	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
-	arm_watchdog wallview-boot
 	misc=$(find_partition misc | head -n 1)
 	if [ -n "$misc" ]; then
 		[ "$reset" = yes ] && bounded 5 confirm_boot "$misc"
 		[ -n "$health" ] && bounded 5 write_sector "$misc" $HEALTH_SECTOR "$HEALTH_PREFIX$health"
 	fi
 	bounded 10 sync
+	arm_watchdog wallview-boot
 	if grep -q " / erofs " /proc/mounts; then
 		reboot
 	else

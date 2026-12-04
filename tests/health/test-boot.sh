@@ -25,7 +25,7 @@ stub() {
 
 real_paths() {
 	grep -o -E '[^ "<>(=]*(/proc/[^ "<>);]*|/dev/watchdog|/dev/kmsg|/dev/\$|/sys/class/block|/run/wallview)' "$1" |
-		grep -v -e "^$ROOT/" -e '^/proc/\$child/stat$' -e '^/proc/\$pid/comm$' -e '^/proc/sys/vm/drop_caches$'
+		grep -v -e "^$ROOT/" -e '^/proc/\$child/stat$' -e '^/proc/sys/vm/drop_caches$'
 }
 
 setup() {
@@ -107,7 +107,8 @@ feeder() {
 }
 
 alive() {
-	kill -0 "$1" 2>/dev/null && [ "$(ps -o stat= -p "$1" | cut -c1)" != Z ]
+	state=$(ps -o stat= -p "$1")
+	[ -n "$state" ] && [ "${state#Z}" = "$state" ]
 }
 
 armed() {
@@ -248,6 +249,10 @@ boot reboot --health 1 --reset-tries "display stuck"
 expect_status 0
 expect_kmsg "<13>wallview-reboot: by=wallview-health reason=display stuck
 <13>wallview-tries: reset"
+reset_line=$(grep -n 'wallview-tries: reset' "$ROOT/dev/kmsg" | cut -d: -f1)
+armed_line=$(grep -n 'wallview-watchdog: ' "$ROOT/dev/kmsg" | cut -d: -f1)
+[ -n "$reset_line" ] && [ -n "$armed_line" ] && [ "$reset_line" -lt "$armed_line" ] ||
+	fail "the watchdog was armed before the counter write"
 teardown
 
 setup "a reboot kills both feeders, not zombies or other processes"
@@ -280,7 +285,16 @@ expect_armed "<14>wallview-watchdog: not armed, no device (wallview-boot)"
 expect_call "reboot "
 teardown
 
+setup "without a feeder the reboot opens and closes the device and leaves a marker"
+ln -s /dev/null "$ROOT/dev/watchdog"
+boot reboot --force open-close
+expect_status 0
+expect_armed "<14>wallview-watchdog: armed, opened and closed (wallview-boot)"
+[ -s "$ROOT/run/wallview/watchdog-armed" ] || fail "no armed marker after opening the device"
+teardown
+
 setup "a second arming without a feeder reports the earlier one"
+ln -s /dev/null "$ROOT/dev/watchdog"
 echo 900 > "$ROOT/run/wallview/watchdog-armed"
 boot reboot --force again
 expect_status 0

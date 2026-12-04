@@ -58,7 +58,7 @@ One shell script, `/usr/sbin/wallview-log`, with the entry points `boot-id`, `da
   - `start` computes the boot sequence, starts `boot-record` in the background and the daemon in a restart loop (pid file, like the other loops);
   - `stop` creates `/run/wallview/stopping` and runs `wallview-log shutdown --by rcK` before `S05wallview-data` unmounts `/data`;
   - `respawn`, for the health supervisor: unless `/run/wallview/stopping` exists or the loop runs, stops a daemon that the dead loop left behind and starts the loop again, without `boot-record` and without removing `stopping`.
-- `/etc/inittab`: `wallview-log shutdown-begin` is the first `::shutdown:` action, before `rcK`. `post-build.sh` inserts the line with `sed` before the `rcK` line only if it is not there yet (a cached CI target or a local rebuild runs `post-build.sh` again on an edited `inittab`) and fails the build if the `rcK` line or the inserted line is missing; an overlay copy of `inittab` would silently drop the edits Buildroot makes to the file.
+- `/etc/inittab`: `wallview-log shutdown-begin` is the second `::shutdown:` action, after `wallview-boot arm` and before `rcK`. `post-build.sh` inserts the line with `sed` before the `rcK` line only if it is not there yet (a cached CI target or a local rebuild runs `post-build.sh` again on an edited `inittab`) and fails the build if the `rcK` line or the inserted line is missing; an overlay copy of `inittab` would silently drop the edits Buildroot makes to the file.
 
 Redaction lives in the agent (Rust) and is used by `wallview-diag` through `wallview-agent redact`, so there is one implementation.
 
