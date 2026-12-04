@@ -159,6 +159,18 @@ ready || fail "not ready"
 dumpe2fs "$(loops)" 2>/dev/null | grep -q "Backup superblock at 4096" || fail "no backup superblock at 4096"
 dumpe2fs "$(loops)" 2>/dev/null | grep -q "Backup superblock at 12288" || fail "no backup superblock at 12288"
 [ -e "$WORK/mnt/wallview/storage-reset" ] && fail "a fresh area is not a reset"
+[ "$(stat -c %a "$WORK/mnt/wallview")" = 700 ] || fail "wallview is open to other users"
+teardown
+
+setup "an existing wallview directory is closed to other users"
+new_layout
+fill
+start || fail "start failed"
+chmod 0755 "$WORK/mnt/wallview" || fail "cannot open wallview"
+stop
+start || fail "start failed"
+[ "$(stat -c %a "$WORK/mnt/wallview")" = 700 ] || fail "wallview is open to other users"
+intact
 teardown
 
 setup "good file system is mounted unchanged"

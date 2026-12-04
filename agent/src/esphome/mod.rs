@@ -126,6 +126,10 @@ pub struct KeyStore {
 
 impl KeyStore {
     pub fn load(path: &str) -> Self {
+        match crate::storage::make_private(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => crate::log_warning!("cannot restrict {path}: {error}"),
+            _ => {}
+        }
         let key = fs::read_to_string(path).ok().and_then(|text| {
             base64::engine::general_purpose::STANDARD.decode(text.trim()).ok()?.try_into().ok()
         });
@@ -145,7 +149,7 @@ impl KeyStore {
         let encoded = base64::engine::general_purpose::STANDARD.encode(key);
         let mut current = self.key.lock().unwrap();
         self.check(session)?;
-        crate::storage::write_durably(&self.path, format!("{encoded}\n").as_bytes())?;
+        crate::storage::write_private_durably(&self.path, format!("{encoded}\n").as_bytes())?;
         *current = Some(key);
         self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -943,6 +947,22 @@ mod tests {
         assert_eq!(key_change(&[0u8; 32], true), KeyChange::Reject);
         assert_eq!(key_change(&[7u8; 31], true), KeyChange::Reject);
         assert_eq!(key_change(&[7u8; 33], true), KeyChange::Reject);
+    }
+
+    #[test]
+    fn only_the_owner_can_read_a_stored_or_loaded_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("wallview-keystore-mode-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("api.key");
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let keys = KeyStore::load(path.to_str().unwrap());
+        keys.store(keys.snapshot(), [9u8; 32]).unwrap();
+        assert_eq!(mode(), 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(KeyStore::load(path.to_str().unwrap()).current(), Some([9u8; 32]));
+        assert_eq!(mode(), 0o600);
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
