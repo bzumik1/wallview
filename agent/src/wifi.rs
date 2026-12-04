@@ -26,6 +26,7 @@ const MAX_IN_RANGE: usize = 20;
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(5);
 const MONITOR_RETRY: Duration = Duration::from_secs(2);
 const NO_ADDRESS_AFTER: Duration = Duration::from_secs(20);
+const REPORT_GAP: Duration = Duration::from_secs(3);
 const MAX_EVENT: usize = 4096;
 
 pub fn configured() -> bool {
@@ -245,6 +246,7 @@ impl Failure {
 enum Event {
     Failed(Failure),
     Connected,
+    Terminating,
 }
 
 fn event(message: &str) -> Option<Event> {
@@ -258,6 +260,8 @@ fn event(message: &str) -> Option<Event> {
         Some(Event::Failed(Failure::Rejected))
     } else if text.starts_with("CTRL-EVENT-CONNECTED ") {
         Some(Event::Connected)
+    } else if text == "CTRL-EVENT-TERMINATING" {
+        Some(Event::Terminating)
     } else {
         None
     }
@@ -267,7 +271,7 @@ fn record(failure: &Mutex<Option<Failure>>, event: Event) {
     let mut current = failure.lock().unwrap();
     *current = match event {
         Event::Failed(new) => Some(current.map_or(new, |current| current.max(new))),
-        Event::Connected => None,
+        Event::Connected | Event::Terminating => None,
     };
 }
 
@@ -276,6 +280,7 @@ fn monitor(failure: &Mutex<Option<Failure>>) {
     loop {
         attempt = attempt.wrapping_add(1);
         let _ = follow(failure, attempt);
+        *failure.lock().unwrap() = None;
         thread::sleep(MONITOR_RETRY);
     }
 }
@@ -297,8 +302,10 @@ fn follow(failure: &Mutex<Option<Failure>>, attempt: u64) -> io::Result<()> {
         match socket.recv(&mut buffer) {
             Ok(count) => {
                 pinged = false;
-                if let Some(event) = event(&String::from_utf8_lossy(&buffer[..count])) {
-                    record(failure, event);
+                match event(&String::from_utf8_lossy(&buffer[..count])) {
+                    Some(Event::Terminating) => return Ok(()),
+                    Some(event) => record(failure, event),
+                    None => {}
                 }
             }
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
@@ -324,6 +331,7 @@ pub struct Watch {
     scanner: Scanner,
     failure: Arc<Mutex<Option<Failure>>>,
     waiting_since: Option<Instant>,
+    last_report: Option<Instant>,
 }
 
 impl Watch {
@@ -333,7 +341,7 @@ impl Watch {
         if let Err(error) = thread::Builder::new().name("wpa-monitor".into()).spawn(move || monitor(&followed)) {
             eprintln!("wallview-agent: cannot follow wpa_supplicant: {error}");
         }
-        Watch { scanner: Scanner::default(), failure, waiting_since: None }
+        Watch { scanner: Scanner::default(), failure, waiting_since: None, last_report: None }
     }
 
     pub fn report(&mut self, associated: bool, has_address: bool, now: Instant) -> Report<'_> {
@@ -349,6 +357,10 @@ impl Watch {
         } else {
             "searching"
         };
+        if self.last_report.is_some_and(|last| now.duration_since(last) > REPORT_GAP) {
+            self.waiting_since = None;
+        }
+        self.last_report = Some(now);
         self.waiting_since = (associated && !has_address).then(|| self.waiting_since.unwrap_or(now));
         let no_address = self.waiting_since.is_some_and(|since| now.duration_since(since) >= NO_ADDRESS_AFTER);
         let failure = if connected {
@@ -469,6 +481,7 @@ BSS 00:00:5e:00:53:0e(on wlan0)\n\tfreq: 2412.0\n\tsignal: -61.00 dBm\n\tSSID: \
         assert_eq!(event("<3>CTRL-EVENT-CONNECTED - Connection to 00:00:5e:00:53:01 completed [id=0 id_str=]"), Some(Event::Connected));
         assert_eq!(event("<3>CTRL-EVENT-DISCONNECTED bssid=00:00:5e:00:53:01 reason=15"), None);
         assert_eq!(event("PONG\n"), None);
+        assert_eq!(event("<2>CTRL-EVENT-TERMINATING"), Some(Event::Terminating));
         assert_eq!(event("<3>CTRL-EVENT-NETWORK-NOT-FOUNDX"), None);
     }
 

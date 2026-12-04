@@ -127,6 +127,13 @@ def main():
     reattached = wait_until(lambda: supplicant.attaches >= 1, timeout=20)
     wifi = client.wait_for(lambda wifi: wifi["error"] is None, timeout=20)
     results.append(("a new wpa_supplicant is followed and starts without an error", reattached and wifi is not None))
+    supplicant.event('CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="HomeNet" auth_failures=1 duration=10 reason=WRONG_KEY')
+    wrong = client.wait_for(lambda wifi: wifi["error"] == "wrong_password")
+    attaches = supplicant.attaches
+    supplicant.event("CTRL-EVENT-TERMINATING ")
+    cleared = client.wait_for(lambda wifi: wifi["error"] is None, timeout=2)
+    again = wait_until(lambda: supplicant.attaches > attaches, timeout=6)
+    results.append(("wpa_supplicant terminating clears the error at once, then the agent attaches again", wrong is not None and cleared is not None and again))
     touch("associated")
     wifi = client.wait_for(lambda wifi: wifi["state"] == "waiting_for_address")
     started = time.monotonic()
