@@ -790,6 +790,7 @@ setup "A/B trial with a pending display reboot: not marked good"
 ab_slot trial 0
 trial_ready
 start_guard
+mkdir -p "$ROOT/run/wallview/health"
 echo "wallview-browser killed 3 times" > "$ROOT/run/wallview/health/display_pending"
 echo 90 > "$ROOT/run/wallview/health/display_seen"
 alive_at 100
