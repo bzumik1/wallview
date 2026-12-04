@@ -1,0 +1,35 @@
+#!/bin/sh
+
+PIDFILE=/run/seatd-loop.pid
+
+. /usr/lib/wallview/log-pipe
+
+seatd_loop() {
+	log_pipe_start seatd
+	while true; do
+		log_pipe_check
+		SEATD_VTBOUND=0 seatd -g seat >&3 2>&3
+		sleep 1
+	done
+}
+
+case "$1" in
+start)
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		exit 0
+	fi
+	killall seatd 2>/dev/null
+	seatd_loop </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+	;;
+stop)
+	[ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null
+	rm -f "$PIDFILE"
+	killall seatd 2>/dev/null
+	;;
+restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+esac
