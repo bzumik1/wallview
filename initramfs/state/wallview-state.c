@@ -2208,7 +2208,7 @@ static void load_candidate(const char *path, struct boot_image *image)
 		fail("%s: %s", path, problem);
 }
 
-static void require_golden_source(struct state *state)
+static void require_golden_source(struct state *state, uint8_t *copy_id)
 {
 	struct boot_image copy;
 	const char *problem;
@@ -2225,6 +2225,8 @@ static void require_golden_source(struct state *state)
 	if (boot_copy_slot() != booted_slot)
 		fail("the boot copy does not name the booted slot %c", slot_letters[booted_slot]);
 	problem = load_boot_image(CACHE, &copy);
+	if (!problem)
+		memcpy(copy_id, copy.data + BOOT_ID, BOOT_ID_SIZE);
 	free(copy.data);
 	if (problem)
 		fail("the boot copy: %s; golden is written only while the boot copy can start", problem);
@@ -2237,7 +2239,7 @@ static int command_write_golden(struct options *options)
 {
 	struct state state;
 	struct boot_image image;
-	uint8_t expected[SHA256_SIZE], digest[SHA256_SIZE];
+	uint8_t expected[SHA256_SIZE], digest[SHA256_SIZE], copy_id[BOOT_ID_SIZE];
 	uint8_t *field, *current;
 	int same;
 
@@ -2246,7 +2248,7 @@ static int command_write_golden(struct options *options)
 	golden_writable = 1;
 	prepare(1, TARGET_BIT(METADATA) | TARGET_BIT(BACKUP));
 	load_state(&state);
-	require_golden_source(&state);
+	require_golden_source(&state, copy_id);
 	load_candidate(options->arguments[1], &image);
 	sha256(image.data, image.length, digest);
 	if (memcmp(digest, expected, SHA256_SIZE))
@@ -2255,27 +2257,25 @@ static int command_write_golden(struct options *options)
 	if (get_u32(field + SLOT_BOOT_LENGTH) != image.length || memcmp(field + SLOT_BOOT_SHA, digest, SHA256_SIZE))
 		fail("%s is not the boot image of the booted slot %c (its references in the record)", options->arguments[1],
 		     slot_letters[booted_slot]);
+	if (memcmp(image.data + BOOT_ID, copy_id, BOOT_ID_SIZE))
+		fail("%s is not the boot image that runs as the boot copy (its header id differs)", options->arguments[1]);
 	current = read_region(BACKUP, 0, image.length);
 	same = !memcmp(current, image.data, image.length);
 	free(current);
 
 	block_signals();
-	if (!same) {
+	if (!same)
 		write_boot_image(BACKUP, &image, 0);
-		if (!dry_run) {
-			current = read_back(BACKUP, 0, image.length);
-			sha256(current, image.length, digest);
-			free(current);
-			if (memcmp(digest, expected, SHA256_SIZE))
-				fail("read back of backup does not match the given SHA-256");
-		}
-	}
 	put_u32(state.record + REC_GOLDEN_LENGTH, (uint32_t)image.length);
 	memcpy(state.record + REC_GOLDEN_SHA, expected, SHA256_SIZE);
 	store_record_if_changed(&state);
 	unblock_signals();
 	free(image.data);
-	printf("%s, golden references: length %" PRIu64 "\n", same ? "backup already holds this image" : "golden written", image.length);
+	if (dry_run)
+		printf("dry-run: %s, golden references: length %" PRIu64 "\n",
+		       same ? "backup already holds this image, nothing to write to it" : "would write golden into backup", image.length);
+	else
+		printf("%s, golden references: length %" PRIu64 "\n", same ? "backup already holds this image" : "golden written", image.length);
 	return 0;
 }
 

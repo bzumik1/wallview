@@ -155,6 +155,12 @@ int main(int argc, char **argv)
 		printf("%ld %ld\n", cut_after_write, corrupt_readback_of_write);
 		return 0;
 	}
+	if (argc == 2 && !strcmp(argv[1], "backup-writable")) {
+		printf("%d", write_allowed(BACKUP, 0, SECTOR_SIZE));
+		golden_writable = 1;
+		printf(" %d %d\n", write_allowed(BACKUP, 0, SECTOR_SIZE), write_allowed(BACKUP, BOOT_AREA - SECTOR_SIZE, 2 * SECTOR_SIZE));
+		return 0;
+	}
 	if (argc == 4 && !strcmp(argv[1], "open") && !stat(argv[3], &status)) {
 		snprintf(partitions[METADATA].device, sizeof(partitions[METADATA].device), "%s", argv[2]);
 		partitions[METADATA].device_number = status.st_rdev;
@@ -506,6 +512,7 @@ check "test hooks are inert on an eMMC disk (179:0)" \
 	[ "$(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=3 WALLVIEW_STATE_TEST_CORRUPT_READBACK=4 "$work/unit" hooks 179 0)" = "0 0" ]
 check "test hooks are inert on a virtio disk (253:0)" \
 	[ "$(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=3 WALLVIEW_STATE_TEST_CORRUPT_READBACK=4 "$work/unit" hooks 253 0)" = "0 0" ]
+check "backup is writable only inside write-golden, and only 0-64 MiB" [ "$("$work/unit" backup-writable)" = "0 1 0" ]
 check "an opened partition with the right device and size is accepted" [ "$(sudo "$work/unit" open "${disk}p12" "${disk}p12" 2>&1)" = opened ]
 head -c "$MIB" /dev/zero > "$work/small.img"
 attach small -r "$work/small.img"
@@ -1482,6 +1489,7 @@ check "--dry-run write-golden plans sector 0 zeroed, the body, then sector 0 of 
 check "--dry-run write-golden plans one record write after them" \
 	[ "$(grep '^dry-run: write ' "$work/dry" | tail -1 | cut -d' ' -f3)" = metadata ] &&
 	check "and no other write" [ "$(grep -c '^dry-run: write ' "$work/dry")" = 4 ]
+check "--dry-run write-golden says it is a dry run" grep -qx "dry-run: would write golden into backup, golden references: length $A_LENGTH" "$work/dry"
 check "--dry-run write-golden wrote nothing" [ "$(fingerprint)" = "$before" ]
 cmdline="$CMDLINE_A wallview.test=1"
 run_says 0 "wallview.test=1: write-golden is a dry run" "dry-run: write backup" write-golden "$work/a.img" "$A_SHA"
@@ -1520,6 +1528,10 @@ flip_byte "$P_CACHE" 3000
 flip_byte "$P_CACHE" 0
 refuse_golden "a boot copy without magic" "does not name the booted slot" "$work/a.img" "$A_SHA"
 flip_byte "$P_CACHE" 0
+write_image "$work/b.img" "$P_CACHE"
+printf 'rauc.slot=A %s' "$CMD_b" | sudo dd of="$P_CACHE" bs=1 seek=64 conv=notrunc,fsync status=none
+refuse_golden "a boot copy that names A but holds another image" "is not the boot image that runs as the boot copy" "$work/a.img" "$A_SHA"
+restore write-golden-base
 attach range -r -o $((32 * MIB)) --sizelimit 4096 "$P_BACKUP"
 refuse_golden "a loop on backup" "overlaps the writable range of partition backup" "$work/a.img" "$A_SHA"
 run_says 1 "write-golden: the same refusal in a dry run" "overlaps the writable range of partition backup" --dry-run write-golden "$work/a.img" "$A_SHA"
@@ -1610,6 +1622,26 @@ if [ -z "$golden_problems" ]; then
 else
 	not_ok "write-golden read back mismatches" "$golden_problems"
 fi
+golden_reset
+sudo flock -F "$P_METADATA" sleep 2 &
+holder=$!
+sleep 0.5
+start=$(date +%s%N)
+(status=0; state write-golden "$work/a.img" "$A_SHA" > /dev/null 2> "$work/writer1.err" || status=$?; echo "$status" > "$work/writer1") &
+writer1=$!
+(status=0; state set-primary B > /dev/null 2> "$work/writer2.err" || status=$?; echo "$status" > "$work/writer2") &
+writer2=$!
+wait "$writer1" "$writer2"
+wait "$holder" || true
+holder=""
+elapsed_ms=$((($(date +%s%N) - start) / 1000000))
+check "write-golden and set-primary B waited for the lock (${elapsed_ms} ms)" [ "$elapsed_ms" -ge 1400 ]
+state status > "$work/status" 2>&1 || true
+locked="$(cat "$work/writer1") $(cat "$work/writer2") $(value primary) $(golden_outcome) $(golden_references)"
+case "$locked" in
+"0 0 B new new" | "1 0 B old old") ok "write-golden and set-primary B ran one after the other ($locked)" ;;
+*) not_ok "write-golden and set-primary B under the lock" "$locked: $(head -c 300 "$work/writer1.err") / $(head -c 300 "$work/writer2.err")" ;;
+esac
 write_image "$work/golden.img" "$P_BACKUP"
 cmdline=$cmdline_before_write_golden
 restore pre-write-golden

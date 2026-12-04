@@ -360,7 +360,7 @@ Exit codes: 0 done, 1 refused (with the reason on stderr), 2 usage, 3 I/O or ver
 - two commands at the same time;
 - `repair-record` with and without a valid golden;
 - every row of golden's table with `golden-repair`, a power cut after its record write, a source that fails verification, the repair limit, the refusal outside golden, and `golden-decide` and `wallview.test=1` writing nothing;
-- `write-golden`: the write and the frozen loader starting the new golden from `backup`, a second run writing nothing, the dry run, every refusal, and every power-cut point and injected readback mismatch, each followed by a second run that finishes;
+- `write-golden`: the write and the frozen loader starting the new golden from `backup`, a second run writing nothing, the dry run, every refusal, and every power-cut point and injected readback mismatch, each followed by a second run that finishes, `write-golden` and `set-primary` waiting for each other on the lock, and `backup` writable only inside `write-golden`;
 - refusals: wrong start sector, duplicated `PARTNAME`, a loop on a target range, a loop on the whole disk, a directly mounted target; and no refusal for unconfigured loops or a loop backed by a regular file;
 - the migration sequence M2 and M4 with the admin commands, from a legacy system without `rauc.slot=`;
 - `--dry-run` and `wallview.test=1` writing nothing;
@@ -389,16 +389,16 @@ It refuses (exit 1, nothing written) when:
 - tries is not 0;
 - the file is not a regular file, is not exactly one boot image (its size must equal the length its header gives), fails the boot image checks (page size, kernel size, length above 64 MiB, `id`), or its command line contains `rauc.slot=`;
 - the file's SHA-256 differs from the one given;
-- the file is not the booted slot's own boot image: its length and SHA-256 must equal the booted slot's boot image references in the record. Golden is always an image that has already run as the boot copy ([M6](#migration-of-the-development-panel)), and the tool enforces that the slot it runs from is that image. A consequence is that the tool cannot write today's golden back; that way back stays a separate procedure with its own review.
+- the file is not the image that runs as the boot copy. Its length and SHA-256 must equal the booted slot's boot image references in the record, and its header `id` (bytes 576–607) must equal that of the boot image in `cache`, which was checked to be the booted good primary's and to verify. Golden is always an image that has already run as the boot copy ([M6](#migration-of-the-development-panel)), and these checks tie the file to the image the panel is running now. A consequence is that the tool cannot write today's golden back; that way back stays a separate procedure with its own review.
 
 The target checks (mounted, `holders/`, loop overlap) cover `backup` 0–64 MiB and `metadata`, and run in a dry run too.
 
 The write, with `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` blocked:
 1. When `backup` already holds the image byte for byte, nothing is written to it.
-2. Otherwise as the boot copy: sector 0 zeroed, the body in 1 MiB writes, the whole range read back (sector 0 still zero, the rest equal to the file, the `id` recomputed), sector 0 written and read back; then the whole image read back once more and checked against the given SHA-256. All writes use `O_DIRECT|O_DSYNC`.
+2. Otherwise as the boot copy: sector 0 zeroed, the body in 1 MiB writes, the whole range read back (sector 0 still zero, the rest equal to the file, the `id` recomputed), then sector 0 written and read back. All writes use `O_DIRECT|O_DSYNC`. The read backs compare against the file's bytes, whose SHA-256 was checked, so no separate SHA-256 read back follows.
 3. The record's `golden_length` and `golden_sha256` are set to the image's, in one record write, skipped when they are already equal.
 
-The output is `golden written, golden references: length <n>` or `backup already holds this image, golden references: length <n>`. Exit 3 means a write was started and failed. The tries counter and the boot copy are never written.
+The output is `golden written, golden references: length <n>` or `backup already holds this image, golden references: length <n>`. A dry run prints `dry-run: would write golden into backup, …` or `dry-run: backup already holds this image, nothing to write to it, …` instead. Exit 3 means a write was started and failed. The tries counter and the boot copy are never written.
 
 **The references are written after the read back, not before.** Reasons:
 - The record then only ever names a golden that has been read back complete.
