@@ -49,6 +49,7 @@ fi
 install -m 0755 "$WALLVIEW/initramfs/init" "$rootfs/init"
 install -D -m 0644 "$WALLVIEW/initramfs/ab.sh" "$rootfs/lib/wallview/ab.sh"
 install -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$rootfs/bin/wallview-boot"
+install -D -m 0755 "$WALLVIEW/initramfs/udhcpc.script" "$rootfs/etc/udhcpc.script"
 install -D -m 0644 "$OUT/$DTS_NAME.dtb" "$rootfs/boot/wallview.dtb"
 cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-splash" "$WALLVIEW/initramfs/splash/wallview-splash.c" -lm
 cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-state" "$WALLVIEW/initramfs/state/wallview-state.c"
@@ -92,7 +93,6 @@ if [ -d "$WIFI_DIR" ]; then
 			copy_with_libs "$binary"
 		done
 	fi
-	install -D -m 0755 "$WALLVIEW/initramfs/udhcpc.script" "$rootfs/etc/udhcpc.script"
 	ssid=$(tr -d '\r\n' < "$WIFI_DIR/ssid")
 	{
 		echo "ctrl_interface=/run/wpa_supplicant"

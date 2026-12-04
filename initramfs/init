@@ -219,6 +219,7 @@ autoboot_enabled() {
 }
 
 start_wifi() {
+	[ "$slot" = golden ] && ab_golden_access
 	[ -f /etc/wpa_supplicant.conf ] || return
 	for round in 1 2 3; do
 		wait_for_wlan && break
