@@ -26,6 +26,7 @@ _LOGGER = logging.getLogger(__name__)
 APPLY_TIMEOUT_SECONDS = 10
 UNIQUE_ID_SUFFIXES = (
     "/text/dashboard url",
+    "/text_info/dashboard url",
     "-text-dashboard_url",
     "-text-dashboard url",
 )
