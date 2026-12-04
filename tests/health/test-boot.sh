@@ -25,7 +25,7 @@ stub() {
 
 real_paths() {
 	grep -o -E '[^ "<>(=]*(/proc/[^ "<>);]*|/dev/watchdog|/dev/kmsg|/dev/\$|/sys/class/block|/run/wallview)' "$1" |
-		grep -v -e "^$ROOT/" -e '^/proc/\$child/stat$' -e '^/proc/\$pid/comm$' -e '^/proc/sys/vm/drop_caches$'
+		grep -v -e "^$ROOT/" -e '^/proc/\$child/stat$' -e '^/proc/sys/vm/drop_caches$'
 }
 
 setup() {
@@ -47,6 +47,8 @@ setup() {
 		-e "s|/proc/sysrq-trigger|$ROOT/proc/sysrq-trigger|g" \
 		-e "s|/proc/uptime|$ROOT/proc/uptime|g" \
 		-e "s|/proc/mounts|$ROOT/proc/mounts|g" \
+		-e "s|/proc/\\[0-9\\]\\*/comm|$ROOT/proc/[0-9]*/comm|g" \
+		-e "s|/proc/\\\$1/|$ROOT/proc/\$1/|g" \
 		-e "s|/sys/class/block|$ROOT/sys/class/block|g" \
 		-e "s|/run/wallview|$ROOT/run/wallview|g" \
 		-e "s|conv=\([a-z,]*\)|conv=\1,notrunc|g" \
@@ -77,6 +79,7 @@ EOF
 	stub wallview-log <<EOF
 #!/bin/sh
 echo "wallview-log \$*" >> "$ROOT/calls"
+echo "<15>stub: wallview-log \$1" >> "$ROOT/dev/kmsg"
 if [ -e "$ROOT/stub/log-hangs" ]; then
 	echo \$\$ > "$ROOT/stub/log-pid"
 	exec "$REAL_SLEEP" 30
@@ -93,7 +96,36 @@ EOF
 	done
 }
 
+feeder() {
+	"$REAL_SLEEP" 60 &
+	pid=$!
+	echo "$pid" >> "$ROOT/stub/feeders"
+	mkdir -p "$ROOT/proc/$pid"
+	echo "$1" > "$ROOT/proc/$pid/comm"
+	echo "$pid ($1) ${2:-S} 1 $pid $pid 0 -1" > "$ROOT/proc/$pid/stat"
+	FEEDER=$pid
+}
+
+alive() {
+	state=$(ps -o stat= -p "$1")
+	[ -n "$state" ] && [ "${state#Z}" = "$state" ]
+}
+
+armed() {
+	grep -E '^<[0-9]+>wallview-watchdog: ' "$ROOT/dev/kmsg"
+}
+
+expect_armed() {
+	[ "$(armed)" = "$1" ] || fail "arming '$(armed)', expected '$1'"
+}
+
 teardown() {
+	if [ -s "$ROOT/stub/feeders" ]; then
+		while read -r pid; do
+			kill -9 "$pid" 2>/dev/null
+			wait "$pid" 2>/dev/null
+		done < "$ROOT/stub/feeders"
+	fi
 	if [ -s "$ROOT/stub/log-pid" ]; then
 		kill -9 "$(cat "$ROOT/stub/log-pid")" 2>/dev/null
 	fi
@@ -146,7 +178,10 @@ boot reboot --health 3 "Wi-Fi fast for 1300 s (no IPv4 address)"
 expect_status 0
 expect_kmsg "<13>wallview-reboot: by=wallview-health reason=Wi-Fi fast for 1300 s (no IPv4 address)"
 expect_call "wallview-log shutdown --by wallview-health Wi-Fi fast for 1300 s (no IPv4 address)"
-expect_before "^wallview-log shutdown" "^pidof watchdog"
+kmsg_line=$(grep -n 'stub: wallview-log shutdown' "$ROOT/dev/kmsg" | cut -d: -f1)
+armed_line=$(grep -n 'wallview-watchdog: ' "$ROOT/dev/kmsg" | cut -d: -f1)
+[ -n "$kmsg_line" ] && [ -n "$armed_line" ] && [ "$kmsg_line" -lt "$armed_line" ] ||
+	fail "the shutdown marker did not come before the arming"
 expect_call "sleep 60"
 expect_before "^wallview-log shutdown" "^reboot"
 expect_call "reboot "
@@ -214,6 +249,70 @@ boot reboot --health 1 --reset-tries "display stuck"
 expect_status 0
 expect_kmsg "<13>wallview-reboot: by=wallview-health reason=display stuck
 <13>wallview-tries: reset"
+reset_line=$(grep -n 'wallview-tries: reset' "$ROOT/dev/kmsg" | cut -d: -f1)
+armed_line=$(grep -n 'wallview-watchdog: ' "$ROOT/dev/kmsg" | cut -d: -f1)
+[ -n "$reset_line" ] && [ -n "$armed_line" ] && [ "$reset_line" -lt "$armed_line" ] ||
+	fail "the watchdog was armed before the counter write"
+teardown
+
+setup "a reboot kills both feeders, not zombies or other processes"
+feeder watchdog
+watchdog=$FEEDER
+feeder wallview-guard
+guard=$FEEDER
+feeder wallview-guard Z
+leader=$FEEDER
+mkdir -p "$ROOT/proc/$leader/task/1" "$ROOT/proc/$leader/task/2"
+feeder watchdog Z
+zombie=$FEEDER
+feeder watchdogd
+other=$FEEDER
+boot reboot --force arm-test
+expect_status 0
+alive "$watchdog" && fail "the watchdog daemon is still running"
+alive "$guard" && fail "the guard is still running"
+alive "$leader" && fail "a zombie leader with live threads is still running"
+alive "$zombie" || fail "a zombie feeder was killed"
+alive "$other" || fail "a process named watchdogd was killed"
+armed | grep -q "killed watchdog $watchdog" || fail "arming '$(armed)' does not name the daemon"
+armed | grep -q "killed wallview-guard $guard" || fail "arming '$(armed)' does not name the guard"
+armed | grep -q "^<14>wallview-watchdog: armed, .* (wallview-boot)$" || fail "arming '$(armed)' does not name wallview-boot"
+[ -s "$ROOT/run/wallview/watchdog-armed" ] || fail "no armed marker after killing the feeders"
+grep -q '^pidof' "$ROOT/calls" && fail "pidof was run"
+teardown
+
+setup "without a feeder or a device the reboot is not armed and leaves no marker"
+boot reboot --force no-feeder
+expect_status 0
+expect_armed "<14>wallview-watchdog: not armed, no device (wallview-boot)"
+[ -e "$ROOT/run/wallview/watchdog-armed" ] && fail "armed marker without arming"
+expect_call "reboot "
+teardown
+
+setup "without a feeder the reboot opens and closes the device and leaves a marker"
+ln -s /dev/null "$ROOT/dev/watchdog"
+boot reboot --force open-close
+expect_status 0
+expect_armed "<14>wallview-watchdog: armed, opened and closed (wallview-boot)"
+[ -s "$ROOT/run/wallview/watchdog-armed" ] || fail "no armed marker after opening the device"
+teardown
+
+setup "a second arming without a feeder reports the earlier one"
+ln -s /dev/null "$ROOT/dev/watchdog"
+echo 900 > "$ROOT/run/wallview/watchdog-armed"
+boot reboot --force again
+expect_status 0
+expect_armed "<14>wallview-watchdog: already armed (wallview-boot)"
+[ "$(cat "$ROOT/run/wallview/watchdog-armed")" = 900 ] || fail "the armed marker was rewritten"
+teardown
+
+setup "arm runs only from init"
+feeder watchdog
+watchdog=$FEEDER
+boot arm
+expect_status 2
+alive "$watchdog" || fail "arm outside init killed the daemon"
+expect_armed ""
 teardown
 
 setup "confirm writes the reset, then logs it"

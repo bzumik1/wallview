@@ -9,7 +9,9 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
       - "initramfs/wallview-boot"
+      - "buildroot/board/wallview/inittab-arm.sh"
       - "tests/health/**"
+      - "tests/shutdown/**"
       - "tests/logging/**"
       - ".github/workflows/shell-tests.yml"
   pull_request:
@@ -18,7 +20,9 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
       - "initramfs/wallview-boot"
+      - "buildroot/board/wallview/inittab-arm.sh"
       - "tests/health/**"
+      - "tests/shutdown/**"
       - "tests/logging/**"
       - ".github/workflows/shell-tests.yml"
 
@@ -33,3 +37,5 @@ jobs:
         run: TEST_SHELL=dash sh tests/health/test-health.sh
       - name: Boot tool
         run: TEST_SHELL=dash sh tests/health/test-boot.sh
+      - name: Shutdown arming in inittab
+        run: TEST_SHELL=dash sh tests/shutdown/test-inittab.sh

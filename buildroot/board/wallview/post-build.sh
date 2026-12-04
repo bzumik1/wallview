@@ -14,6 +14,7 @@ rm -f "$TARGET"/usr/lib/libclang*.so* "$TARGET"/usr/lib/libLLVMSPIRVLib.so* \
 	"$TARGET"/usr/bin/amdgpu-arch "$TARGET"/usr/bin/nvptx-arch "$TARGET"/usr/bin/offload-arch \
 	"$TARGET"/usr/bin/diagtool "$TARGET"/usr/bin/llvm-spirv "$TARGET"/usr/bin/spirv-*
 install -D -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$TARGET/usr/sbin/wallview-boot"
+sh "$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/inittab-arm.sh" "$TARGET/etc/inittab"
 
 grep -qx '::shutdown:/etc/init.d/rcK' "$TARGET/etc/inittab"
 grep -qx '::shutdown:/usr/sbin/wallview-log shutdown-begin' "$TARGET/etc/inittab" ||
