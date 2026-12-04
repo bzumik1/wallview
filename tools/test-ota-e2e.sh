@@ -306,7 +306,12 @@ bus=""
 server=""
 runner=""
 stop() {
-	kill \$runner \$(cat "$work/agent.pid" "$work/rauc.pid" 2>/dev/null) \$server \$bus 2>/dev/null || true
+	started=\$(cat "$work/agent.pid" "$work/rauc.pid" 2>/dev/null)
+	kill \$runner \$started \$server \$bus 2>/dev/null || true
+	wait \$runner \$server \$bus 2>/dev/null || true
+	for pid in \$started; do
+		for i in \$(seq 1 50); do [ -e /proc/\$pid ] || break; sleep 0.1; done
+	done
 }
 trap stop EXIT
 trap 'exit 130' INT TERM

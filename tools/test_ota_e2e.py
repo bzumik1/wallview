@@ -97,14 +97,18 @@ def partition_text(device, offset, length):
 
 
 def incidents(kind):
-    texts = []
+    found = set()
     for place in INCIDENT_PLACES:
         if os.path.isfile(place):
-            texts.append(read(place))
+            for line in read(place).splitlines():
+                tokens = line.split()
+                if f"kind={kind}" in tokens:
+                    found.add(next((token for token in tokens if token.startswith("id=")), line))
         for directory, _, names in os.walk(place):
-            texts.extend(read(os.path.join(directory, name)) for name in names)
-    lines = [line for text in texts for line in text.splitlines() if f"kind={kind}" in line.split()]
-    return {next((token for token in line.split() if token.startswith("id=")), line) for line in lines}
+            for name in names:
+                if not name.startswith(".") and f"kind={kind}" in read(os.path.join(directory, name)).splitlines():
+                    found.add(name)
+    return found
 
 
 def clear_run():
