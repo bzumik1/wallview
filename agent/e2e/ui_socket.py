@@ -127,6 +127,7 @@ def main():
     results.append(("another user in the group is refused", not state_as(64991, 64990)))
     results.append(("a user outside the group is refused", not state_as(65534, 65534)))
     results.append(("time not synchronised without the event", state["time"]["synchronized"] is False))
+    results.append(("update idle without a result", state["update"] == {"state": "idle", "version": "", "progress": None, "detail": "", "result_id": None}))
     results.append(("a line over 64 KiB closes the connection", closes_on_long_line()))
     results.append(("a fifth client closes the oldest", oldest_closed_beyond_four_clients()))
     results.append(("only the dashboard's origin is sent", "url" not in state["home_assistant"] and state["home_assistant"]["origin"] in (None, "http://homeassistant.local:8123")))

@@ -36,6 +36,14 @@
     "kernel_crash": {
       "title": "{name} měl pád jádra",
       "description": "Jádro panelu {name} spadlo a panel se restartoval. **Last restart detail** ukazuje první řádek pádu a stažení diagnostiky u položky WallView panelu obsahuje záznam o pádu. Pokud se to stane znovu, nahlas to i s diagnostikou. Tento problém zmizí 7 dní po posledním pádu jádra."
+    },
+    "update_rolled_back": {
+      "title": "{name} se vrátil k předchozí verzi",
+      "description": "Aktualizace panelu {name} na {version} nevydržela: {reason}. Panel běží na verzi, kterou měl předtím. **Last update detail** na ESPHome zařízení panelu a poznámky k vydání jeho entity aktualizace **WallView OS** říkají, co se stalo a zda je verze zadržena. Tento problém zmizí po další úspěšné aktualizaci."
+    },
+    "update_failed": {
+      "title": "Aktualizace panelu {name} selhala",
+      "description": "Aktualizace panelu {name} na {version} selhala: {reason}. Panel zůstává na verzi, kterou měl předtím. Nainstaluj aktualizaci znovu z jeho entity aktualizace **WallView OS**; pokud selže znovu, nahlas to i se stažením diagnostiky u položky WallView panelu. Tento problém zmizí po další úspěšné aktualizaci."
     }
   },
   "options": {

@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import sys
 
@@ -105,6 +106,13 @@ def pending_is(expected):
 def write_pending(slot="B", boot="00000000", identifier="00000000000000aa"):
     with open(PENDING, "w") as file:
         file.write(f"kind=install\nversion=2026.12.1\nfrom=2026.12.0\nslot={slot}\nid={identifier}\nboot={boot}\n")
+
+
+def ui_update():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(5)
+        client.connect("/run/wallview/ui.sock")
+        return json.loads(client.makefile("rb").readline())["update"]
 
 
 def clear_logs():
@@ -257,6 +265,8 @@ async def main():
     calls = read(CALLS)
     check("the agent releases the hold, logs the shutdown and restarts", "wallview-boot release" in calls and "wallview-log shutdown --by update update to 2026.12.1" in calls and "reboot" in calls.split("wallview-log")[-1])
     check("the update shows the restart that is due", panel.text(LAST_UPDATE) == "installing" and "2026.12.1 starts at the next restart" in panel.text(LAST_UPDATE_DETAIL))
+    shown = ui_update()
+    check("the UI gets the restart that is due with the new version", shown["state"] == "installing" and shown["version"] == "2026.12.1" and shown["result_id"] is None)
     await panel.stop()
 
     set_running("2026.12.1")
@@ -264,6 +274,8 @@ async def main():
     await panel.start()
     phase, detail = await panel.last_update("verifying")
     check("the new version is verifying while it is on trial", phase == "verifying" and "2026.12.1" in detail and panel.states[update_key].in_progress)
+    shown = ui_update()
+    check("the UI gets the verifying version", shown["state"] == "verifying" and shown["version"] == "2026.12.1")
     set_status(booted="B", a=("good", "none", "2026.12.0"), b=("good", "none", "2026.12.1"))
     phase, detail = await panel.last_update("good", 20)
     check("a good trial ends the update as good", phase == "good" and detail == "2026.12.1 runs and is marked good")
@@ -302,6 +314,8 @@ async def main():
     phase, detail = await panel.last_update("rolled back")
     check("a failed trial is rolled back", phase == "rolled back" and detail == "2026.12.1 failed its trial on this panel; 2026.12.0 runs again")
     check("the rolled back version is held", fields(HOLD) == {"version": "2026.12.1", "reason": "it failed its trial on this panel"})
+    shown = ui_update()
+    check("the UI gets the roll back with its result id", shown["state"] == "rolled back" and shown["version"] == "2026.12.1" and shown["result_id"] == "00000000000000cc" and shown["progress"] is None)
     check("a roll back is an incident", await panel.wait(lambda: incident("update_rolled_back"), 5))
     check("the update entity names the roll back", await panel.wait(lambda: "**Last update rolled back:**" in panel.states[update_key].release_summary, 5))
 

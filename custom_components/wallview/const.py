@@ -7,6 +7,7 @@ ESPHOME_DOMAIN: Final = "esphome"
 
 EVENT_SIGN_IN_REQUESTED: Final = "esphome.wallview_sign_in_requested"
 EVENT_PANEL_INCIDENT: Final = "esphome.wallview_incident"
+EVENT_UPDATE_RESULT: Final = "esphome.wallview_update_result"
 EVENT_INCIDENT: Final = "wallview_incident"
 
 ACTION_PAIR: Final = "pair"
@@ -44,6 +45,7 @@ PAIR_URL: Final = "/api/wallview/pair"
 
 ISSUE_ESPHOME_MISSING: Final = "esphome_missing"
 ISSUE_FAULT_RESTARTS: Final = "fault_restarts"
+ISSUE_UPDATE: Final = "update"
 
 CONF_SHOW_DASHBOARD: Final = "show_dashboard"
 CONF_PREVIOUS_URL: Final = "previous_url"

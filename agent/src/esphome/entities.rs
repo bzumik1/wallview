@@ -498,7 +498,7 @@ fn update_entities(device: &Device) -> Vec<Encoded> {
 pub fn update_states(device: &Device) -> Vec<Encoded> {
     let report = device.update.report();
     let settings = device.update.settings();
-    let (last_update, last_update_detail) = device.update.last_update();
+    let last_update = device.update.last_update();
     vec![
         encode(
             message_type::UPDATE_STATE,
@@ -524,11 +524,11 @@ pub fn update_states(device: &Device) -> Vec<Encoded> {
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTOMATIC_UPDATE_CHECK, state: settings.automatic, ..Default::default() }),
         encode(
             message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key: LAST_UPDATE, state: last_update.text().into(), missing_state: false, ..Default::default() },
+            TextSensorStateResponse { key: LAST_UPDATE, state: last_update.phase.text().into(), missing_state: false, ..Default::default() },
         ),
         encode(
             message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key: LAST_UPDATE_DETAIL, state: last_update_detail, missing_state: false, ..Default::default() },
+            TextSensorStateResponse { key: LAST_UPDATE_DETAIL, state: last_update.detail, missing_state: false, ..Default::default() },
         ),
     ]
 }
