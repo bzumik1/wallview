@@ -5,7 +5,7 @@ The manual mark-good flag is set, `set-primary A` writes A's boot copy into `cac
 - **Lock text:** `<agent> · OTA M4 trial slot A`
 - **Writes on the panel:** `metadata` (the record: manual flag, A on trial, then good), `cache` 0–64 MiB (A's boot copy), the counter.
 - **Review:** `risk-reviewer`; Jakub approves and stays reachable for about 40 minutes after the reboot, in case he has to cut the power.
-- **Way back:** a failed trial ends in today's golden by itself (two guard deadlines or two watchdog resets, about 22 minutes); from there [the legacy boot copy goes back](#way-back-from-todays-golden). A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure). A failed `set-primary` is [repaired from the legacy system](#if-set-primary-fails).
+- **Way back:** a failed trial ends in today's golden by itself (two guard deadlines or two watchdog resets, about 22 minutes); from there [the legacy boot copy goes back](#way-back-from-todays-golden). A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure). This is the first cold loader start of A's kernel: M3's kexec inherited a running watchdog, so `dw_wdt.start_at_boot=1` rests on M2's preparation check and CI's command-line check (`tools/test-loader-abi.sh`) until M5's `fail-hang`. A failed `set-primary` is [repaired from the legacy system](#if-set-primary-fails).
 
 Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legacy system no slot is booted, so `wallview-ab` has nothing to restore after a failed write and only turns the state tool's exit status 3 into 1. Calling the tool directly keeps the status that the [common rules](README.md#common-rules) stop on.
 
@@ -98,17 +98,17 @@ Then release the lock.
 ## Way back from today's golden
 
 Today's golden is reached when A fails twice: `panel 'cat /proc/cmdline'` shows `wallview.slot=golden`. Golden never resets the counter; the commands below set it to 0 last, after the boot copy is verified, so a failure in between leaves the panel in golden. Under the lock:
-1. `IMAGE=$STORE/m2/legacy-boot.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
-2. Upload the state tool, then each command with a dry run first:
+1. `golden_hold` prints `golden-hold` (stop otherwise).
+2. `IMAGE=$STORE/m2/legacy-boot.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
+3. Each command with a dry run first (`golden_hold` uploaded the state tool):
    ```sh
-   panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < "$STORE/m2/wallview-state"
    for c in "slot-set A status=bad reason=trial-failed" "slot-set B primary" "tries 0"; do
    	panel "/tmp/wallview-state --admin --dry-run $c && /tmp/wallview-state --admin $c" || break
    done
    panel '/tmp/wallview-state status'
    ```
-   `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `tries=0`.
-3. `panel 'sh /tmp/wallview-boot reboot --force m4-way-back'`. The legacy system starts; its counter goes from 1 to 0.
+   `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `copy_pending=0`, `tries=0`. If `copy_pending=1` (a `set-primary` torn by a power cut), `slot-set` does not clear it: stop before step 4, set the counter back to 3 (`/tmp/wallview-state --admin tries 3`) and report in #54; the panel stays in golden.
+4. `panel 'sh /tmp/wallview-boot reboot --force m4-way-back'`. The legacy system starts; its counter goes from 1 to 0.
 
 Save the failed boots' lines of `/data/wallview/log/boots` and the pstore records, and report in #54. M4 is repeated only with a fixed release: M2's slot A write and `expect` again.
 

@@ -67,6 +67,12 @@ print(p * (1 + n(k) + n(r) + n(s)))' "$1"
 state() {
 	panel "wallview-state --dry-run $*" && panel "wallview-state $*"
 }
+golden_hold() {
+	[ "$(panel 'grep -c wallview.slot=golden /proc/cmdline')" = 1 ] || { echo "not in golden" >&2; return 1; }
+	panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < "$STORE/m2/wallview-state" || return 1
+	panel '/tmp/wallview-state --admin --dry-run tries 3 && /tmp/wallview-state --admin tries 3' || return 1
+	[ "$(panel '/tmp/wallview-state tries')" = 3 ] && echo golden-hold
+}
 bootsum() {
 	head -c "$(bootlen "$1")" "$1" | shasum -a 256 | cut -d' ' -f1
 }
@@ -89,6 +95,10 @@ write_boot_copy() {
 		echo boot-copy-written"
 }
 ```
+
+`tools/install-panel.sh` and `tools/kexec-panel.sh` set their own SSH options, without `IPQoS=none`. If SSH to the panel hangs from the Mac, put `IPQoS none` under a `Host` entry for the panel's address in `~/.ssh/config` before M2; it applies to both scripts and to `panel`.
+
+`golden_hold` runs before any write from today's golden. It checks that golden is running and sets the counter to 3, so that until the repair sets it to 0 the loader starts golden first. Golden may have been reached at a counter of 1 or 2 (a boot copy without magic), and `install-panel.sh primary` writes from offset 0 with a plain `dd`: a power cut in the middle would otherwise leave a boot copy with magic and a torn body, which the loader would start with no watchdog.
 
 `$STORE` is under `local/`, which git ignores; nothing in it is ever committed. The VM sees `~/WallView` at the same path.
 
@@ -128,10 +138,11 @@ From the start of M2 until M6 is done, nothing writes `cache` 0–320 MiB except
 
 ## Way back from any state before M6
 
-From today's golden (reached by two power cuts, or by two failed starts):
-1. `IMAGE=$STORE/m2/legacy-cache-320.img "$REPO"/tools/install-panel.sh $PANEL primary`; it checks the SHA-256 and `ANDROID!`, writes `cache` 0–320 MiB and reads it back. The legacy rootfs at 64 MiB was never written after M2, so this restores the exact pre-M2 legacy system. `install-panel.sh` writes from offset 0 with a plain `dd`, not in the sector-0-last order of `write_boot_copy`; that is safe only because golden never resets the counter, so the loader keeps starting golden until step 2 sets it to 0, after the readback.
-2. Upload the state tool and clear the record: `panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < $STORE/m2/wallview-state`, then `panel '/tmp/wallview-state --admin --dry-run clear && /tmp/wallview-state --admin clear && /tmp/wallview-state --admin tries 0'`.
-3. `panel 'sh /tmp/wallview-boot reboot --force migration-way-back'` (`install-panel.sh` uploaded `/tmp/wallview-boot`). The panel starts the legacy system.
+From today's golden (reached by two power cuts, or by two failed starts), under the lock:
+1. `golden_hold` prints `golden-hold` (stop otherwise).
+2. `IMAGE=$STORE/m2/legacy-cache-320.img "$REPO"/tools/install-panel.sh $PANEL primary`; it checks the SHA-256 and `ANDROID!`, writes `cache` 0–320 MiB and reads it back. The legacy rootfs at 64 MiB was never written after M2, so this restores the exact pre-M2 legacy system. The counter of 3 from step 1 keeps the loader on golden until step 3 sets it to 0, after the readback.
+3. Clear the record and set the counter to 0 (`golden_hold` uploaded the state tool): `panel '/tmp/wallview-state --admin --dry-run clear && /tmp/wallview-state --admin clear && /tmp/wallview-state --admin tries 0'`.
+4. `panel 'sh /tmp/wallview-boot reboot --force migration-way-back'` (`install-panel.sh` uploaded `/tmp/wallview-boot`). The panel starts the legacy system.
 
 To restore `system` and `stback` as they were at M0 as well, from the legacy system: `system` from `$STORE/m0/system.img` with the `dd` and read back of [M2](m2-write-slots.md#way-back), then `stback` from `$STORE/m0/stback.img` the same way.
 
