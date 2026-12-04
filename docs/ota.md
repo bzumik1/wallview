@@ -640,7 +640,7 @@ The scenario: 2026.12.1 in A; install of 2026.12.2 into B, trial, mark-good; 202
 
 Each step records the `esphome.wallview_update_result` events and the repair issue it should leave. `tests/test_update_replay.py` fires the recorded events into the integration and checks the issue after every step; it runs in CI from `tests/fixtures/update-results-e2e.json`, and the VM run replays its fresh recording, then compares its new results with the checked-in one (`OTA_E2E_RECORD=1` rewrites it). Needs dm-verity (`RAUC_TEST_LOAD_DM_VERITY=1` loads the module), sudo, `busybox`, `dbus-daemon`, `cargo` and the Buildroot download cache of `tools/test-rauc.sh`.
 
-Not covered: the real kexec and kernel, the guard and the watchdog, D-Bus activation of RAUC (the harness starts it each boot), the timing of `wallview-health` (the test calls `wallview-state userspace-up` and `mark-good` in its place), and the panel screen.
+Not covered: the real kexec and kernel, the guard and the watchdog, D-Bus activation of RAUC (the harness starts it each boot), the timing of `wallview-health` (the test calls `wallview-state userspace-up` and `mark-good` in its place), the progress during the write (a loop device writes faster than the agent polls RAUC; `agent/e2e/update-install.sh` checks it with its RAUC stub), and the panel screen.
 
 ## Production image and development access
 

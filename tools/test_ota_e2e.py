@@ -317,7 +317,7 @@ async def install(device, version, slot):
     restarted = await panel.wait(lambda: os.path.exists(work("reboot-requested")), 240)
     check(f"the agent downloads {version}, RAUC writes it to slot {slot} and the agent restarts the panel", restarted, panel.text(LAST_UPDATE_DETAIL) or "")
     progress = panel.progress()
-    check("the progress runs from the download (45 %) to the end of RAUC's write (90 %)", bool(progress) and min(progress) <= 45 and max(progress) == 90, str(progress))
+    check("the progress rises from 0 through the end of the download (45 %) and stays at most 90 %", bool(progress) and progress[0] == 0 and 45 in progress and max(progress) <= 90 and progress == sorted(progress), str(progress))
     calls = [line for line in read(work("calls")).splitlines() if line.split(" ", 1)[0] in ("expect", "set-state", "set-primary")]
     expected = [f"expect {slot} {version} ", f"set-state {slot} bad", f"set-primary {slot}"]
     check(
