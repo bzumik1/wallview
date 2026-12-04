@@ -873,7 +873,7 @@ userspace_up() {
 	0) announce "userspace up, slot $BOOTED is good, boot counter reset" ;;
 	1) announce "userspace-up refused, nothing to do: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')" ;;
 	*)
-		transition userspace-up "$rc" && announce "wallview-state userspace-up failed with status $rc"
+		transition userspace-up "$rc" && announce "wallview-state userspace-up failed with status $rc: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')"
 		return
 		;;
 	esac
