@@ -67,7 +67,7 @@ After the gates: release the lock and post `Done: OTA M6 gates` with the results
 
 Only after Jakub's confirmation, from `S` (the state tool of `S`'s release, which has `write-golden`). The write is its own lock session: take the lock `<agent> · OTA M6 new golden write` and post in #7:
 
-> Start: OTA M6 golden write: `wallview-state write-golden` of `<version>` (SHA-256 …) into `backup`, then manual mark-good off. Lock `<agent> · OTA M6 new golden write`. Way back: a torn write leaves `backup` without magic and `S` boots from `cache`; the same `write-golden` is run again after review; meanwhile no install, no reboot, no `set-primary`.
+> Start: OTA M6 golden write: `wallview-state write-golden` of `<version>` (SHA-256 …) into `backup`, then manual mark-good off. Lock `<agent> · OTA M6 new golden write`. Way back: a torn write leaves `backup` without magic and `S` boots from `cache`; the same `write-golden` is run again after review; meanwhile no install, no reboot, no `set-primary`; after a power loss the lock is gone and is taken again with the same text before the re-run.
 
 Every block below starts by computing `len`, `sum` and `backup` again, so none relies on an earlier shell:
 ```sh
@@ -88,8 +88,7 @@ dry-run: would write golden into backup, golden references: length <len>
 ```
 Then the write:
 ```sh
-cd "$STORE/m6" && sum=$(bootsum candidate.img) && echo "sum=$sum"
-panel "wallview-state write-golden /tmp/golden-candidate.img $sum"; echo "exit $?"
+cd "$STORE/m6" && sum=$(bootsum candidate.img) && echo "sum=$sum" && panel "wallview-state write-golden /tmp/golden-candidate.img $sum"; echo "exit $?"
 ```
 It prints `golden written, golden references: length <len>` and `exit 0` within about a minute. Then the checks:
 ```sh
@@ -109,7 +108,7 @@ Stop conditions. Each stops M6 with the panel left as it is, with a report in #5
   1. Do not reboot, install or run `set-primary`. After a power loss, wait for `S` to answer.
   2. Wait until `panel 'pidof wallview-state'` prints nothing. The tool blocks `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`, so it keeps writing after the SSH session dies.
   3. Run the check block above. `backup` is either without magic, which the loader skips, or holds the complete candidate. The boot copy of `S` and `tries` are untouched, so `S` keeps running and starts on a reboot. `set-primary` refuses until golden matches its references, so no update starts meanwhile.
-  4. After `risk-reviewer` has seen the output, run the same `write-golden` command again; after a power loss, upload and check the file first. It writes only what is missing (`tools/test-state.sh` runs it after every cut point and every failed readback).
+  4. After `risk-reviewer` has seen the output, take the lock again if a power loss dropped it, then run the first block again (it uploads and checks the file the check block removed, and its dry run plans only the missing writes), then the same `write-golden` command. It writes only what is missing (`tools/test-state.sh` runs it after every cut point and every failed readback).
 - **The second run fails too.** `S` stays the running slot and the panel may have no rescue image in `backup`. Stop, install nothing, and report to Jakub. Writing today's golden back is the unwritten procedure under "Way back".
 - **The checks after the write fail although it exited 0.** Stop and report; do not reboot.
 
