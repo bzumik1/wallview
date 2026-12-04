@@ -7,6 +7,23 @@ Slot A is good and primary. A newer Dev release is installed from the update ent
 - **Review:** `risk-reviewer`; covered by Jakub's one confirmation ([README](README.md#approvals-power-and-the-screen)); the agent switches the power with the plug.
 - **Way back:** each failure ends in today's golden; the [repair from golden](#repair-from-todays-golden) restores B's saved boot copy and makes B primary again. A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure); a good B without SSH needs [three power cuts in a row](#a-good-b-without-ssh). Before part 1 the [way back to the legacy system](#way-back-before-part-1) runs from A. From any state, the [way back from any state before M6](README.md#way-back-from-any-state-before-m6) still holds, because `cache` 64–320 MiB is never written.
 
+## Rebooting
+
+Every reboot in M5 runs as `m5_reboot <tag>`, in the shell of the [README](README.md#variables-and-helpers):
+```sh
+m5_reboot() {
+	panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot || return 1
+	panel 'test -s /tmp/wallview-boot || { echo "no /tmp/wallview-boot"; exit 1; }; (sleep 1; sh /tmp/wallview-boot reboot --force '"$1"') </dev/null >/tmp/m5-reboot.log 2>&1 & echo reboot-started' || return 1
+	dropped=no
+	for i in $(seq 1 18); do
+		ssh "${SSH_OPTIONS[@]}" -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "root@$PANEL" true 2>/dev/null || { dropped=yes; break; }
+		sleep 5
+	done
+	echo "ssh-dropped=$dropped $(date)"
+}
+```
+The reboot runs in the background, so an SSH call hanging on the dead connection cannot keep the lock down (seen in part 1); take the lock again as soon as the next system answers. `reboot-started` must print, and `ssh-dropped=yes` within about 90 s (`wallview-boot` resets by sysrq at 60 s by itself). On `ssh-dropped=no`: `panel 'cat /tmp/m5-reboot.log; cat /proc/cmdline; cut -d. -f1 /proc/uptime'`, stop and report in #54. The panel still runs the system it was in: this is not "a good B without SSH", and no power is cut. If the function returns without `reboot-started`, nothing was rebooted: run it again. `reboot-started` without an `ssh-dropped=` line means the second SSH call failed after starting the reboot: treat it as started and wait for the drop by hand. Every wait after a reboot counts from the drop. `--force` is needed everywhere: the handler's 900 s reboot hold may be set, and uptime is usually below `wallview-boot`'s 900 s floor.
+
 ## Preconditions
 
 1. M4 is done: `panel 'wallview-state status'` says `booted=A`, `primary=A`, `slot_a_status=good`, `slot_b_status=good`, `slot_b_version=` empty, `manual_good=1`, `tries=0`; `$STORE/m4/slot-a-boot-copy.img` and its `SHA256SUMS` exist.
@@ -27,7 +44,7 @@ panel 'wallview-ab set-primary B; echo "exit $?"'
 panel 'wallview-state --admin --dry-run slot-set B status=good && wallview-state --admin slot-set B status=good'
 panel 'wallview-state status'
 ```
-`primary=B`, `slot_b_status=good`; then `panel 'test -s /tmp/wallview-boot && sh /tmp/wallview-boot reboot --force m5-way-back'` after uploading `initramfs/wallview-boot` to `/tmp`. The adopted legacy image starts. `set-primary B` puts B on trial; with `rauc.slot=B` its `init` starts the guard, which would reboot at 600 s because nothing in the legacy rootfs marks good, so the record is set good by hand before the reboot.
+`primary=B`, `slot_b_status=good`; then `m5_reboot m5-way-back`. The adopted legacy image starts. `set-primary B` puts B on trial; with `rauc.slot=B` its `init` starts the guard, which would reboot at 600 s because nothing in the legacy rootfs marks good, so the record is set good by hand before the reboot.
 
 ## Part 1: the update into B
 
@@ -51,12 +68,13 @@ panel 'wallview-state status'
 2. The last resort works before anything is written, as in M4 command 1: Home Assistant answers, `switch.zasuvka` reads `on`, and a `switch.turn_on` on it succeeds. Stop otherwise. Then the lock, the state before: `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M5 update into B"`, `panel 'wallview-state status' > "$STORE/m5/status-before.txt"`.
 3. Read `latest_version` of the panel's OS update entity (`update.<device>_wallview_os`) once more: it must equal `$version_b`; stop if it differs (the Dev channel moved; a #7 request for no Dev release during M5 has been posted). Then the agent, through Home Assistant (`update.install` on that entity): Install. The agent downloads, RAUC writes B, the backend runs `set-primary B`, the agent reboots. Watch "Last update" go through downloading, installing; note the time of the reboot.
 4. Wait as in M4 command 5, but the loop starts, and the 25 minutes count, only after SSH has dropped: `until ! panel true 2>/dev/null; do sleep 5; done; date`. If the panel then answers with `rauc.slot=A` and "Last update" still reads downloading or installing, it was not the reboot: run the loop again. If "Last update" reads failed, or SSH has not dropped 30 minutes after Install, stop and report; `primary=A` is unchanged. Take the lock again and read `panel 'cat /proc/cmdline'` first: `wallview.slot=golden` means B's trial failed; [repair from golden](#repair-from-todays-golden) with `$STORE/m4/slot-a-boot-copy.img` and A in place of B (A primary, B bad), and report. If neither B nor golden answers within 25 minutes of the reboot, it is a hang before the watchdog probe: the agent runs the breaker procedure with the plug ([README](README.md#approvals-power-and-the-screen)). Otherwise check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, `wallview-init: guard mode: trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is on trial: reboot at 600 s of uptime unless it is marked good` (match on `reboot at 600 s`; an empty grep means "not proven", not "mode none"); the agent and the browser run. "Last update" = verifying.
-5. Mark good as in M4 command 7 (the same conditions, between 60 s and 9:00, "Last update detail" = "health passed, waiting for manual mark-good"):
+5. Mark good as in M4 command 7, on its conditions, between 60 s and 9:00. Home Assistant does not show the health result: while B is on trial, "Last update detail" reads "`$version_b` runs on trial until it is marked good". The health line is read on the panel, and uptime and the last health line are checked again in the same command as the mark-good:
    ```sh
-   panel 'wallview-state mark-good --manual && kill -USR1 $(pidof wallview-guard) && echo marked'
+   panel 'u=$(cut -d. -f1 /proc/uptime); echo "uptime $u"; [ "$u" -ge 60 ] && [ "$u" -lt 540 ] && dmesg | grep "wallview-health: trial:" | tail -1 | grep -q "health passed, waiting for manual mark-good" && wallview-state mark-good --manual && kill -USR1 $(pidof wallview-guard) && echo marked'
    ```
+   If `marked` does not print, read `panel 'wallview-state status'` first: `mark-good` may have succeeded with only the `kill` failing (the guard re-reads the record within 30 s). Otherwise read again with M4 command 7's read command and decide on its conditions.
    The guard logs `slot B is marked good: plain feeder`, `slot_b_status=good`; "Last update" becomes good. If a condition fails by 9:00, do not mark good: B's trial fails by itself and ends in today's golden; then [repair from golden](#repair-from-todays-golden) with `$STORE/m4/slot-a-boot-copy.img` and A in place of B (A primary, B bad), and report.
-6. The good path: the last-resort check of step 2 again, then one more reboot as in M4 command 8 (tag `m5-good`): `panel 'test -s /tmp/wallview-boot && sh /tmp/wallview-boot reboot --force m5-good'` after uploading `initramfs/wallview-boot` to `/tmp`, with the wait loop cut to about 5 minutes (20 tries). In B again, `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`; `slot_b_status=good`, and the counter, 1 at first, reads 0 once userspace is up. If B does not answer SSH within that, it is [a good B without SSH](#a-good-b-without-ssh); from here its repair is A's boot copy, as in steps 4 and 5, and M5 does not continue.
+6. The good path: the last-resort check of step 2 again, then one more reboot as in M4 command 8 (tag `m5-good`): `m5_reboot m5-good`, with the wait loop cut to about 5 minutes (20 tries). In B again, `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`; `slot_b_status=good`, and the counter, 1 at first, reads 0 once userspace is up. If B does not answer SSH within that, it is [a good B without SSH](#a-good-b-without-ssh); from here its repair is A's boot copy, as in steps 4 and 5, and M5 does not continue.
 7. Before part 2, in the good B, the cold start of the kernel's watchdog settings:
    ```sh
    panel 'dmesg | grep -i "dw_wdt.*started at boot"; cat /proc/cmdline; wc -c < /proc/cmdline'
@@ -113,17 +131,19 @@ EOF
 cp rootfs.erofs fail-hang/in/rootfs.erofs
 ```
 
-Both bundles, signed with the development key:
+Both bundles, signed with the development key. `build-bundle.sh` runs `fsck.erofs` under `sudo`, whose path does not include the Buildroot host directory, so `FSCK_EROFS` names it; the `env` arguments are expanded on the Mac, so the VM's home is read first:
 ```sh
+vm_home=$(limactl shell wallview -- printenv HOME)
+limactl shell wallview -- test -x "$vm_home/build/br/host/bin/fsck.erofs" && echo fsck-ok
 for f in fail-browser fail-hang; do
-	limactl shell wallview -- env RAUC=/var/tmp/wallview-rauc-host/host/bin/rauc \
+	limactl shell wallview -- env RAUC=/var/tmp/wallview-rauc-host/host/bin/rauc FSCK_EROFS="$vm_home/build/br/host/bin/fsck.erofs" \
 		SIGNING_CERT=$REPO/buildroot/board/wallview/keys/dev-signing.crt SIGNING_KEY=$HOME/WallView/local/keys/dev-signing.key \
 		KEYRING="$STORE/m5/dev-root.crt" \
 		bash $REPO/tools/build-bundle.sh "$STORE/m5/$f/in/boot.img" "$STORE/m5/$f/in/rootfs.erofs" "$version_b" dev "$commit_b" "$STORE/m5/$f/out" || break
 done
 ls -l fail-*/out/*.raucb; shasum -a 256 fail-*/out/*.raucb | tee -a SHA256SUMS
 ```
-Check before any install: `dd if=fail-hang/in/boot.img bs=1 skip=64 count=512 2>/dev/null | tr -d '\0'` ends with `rdinit=/wallview-hang-test`; the browser bundle's extract (`"$RAUC" extract` as in part 1) has no `etc/init.d/S99wallview-kiosk` in its rootfs.
+`build-bundle.sh` signs a bundle before it checks it, so a failed run leaves a bundle in `out/`: `fsck-ok` must print, and the loop `built …` twice; otherwise no install, and the failed run's bundle and its `SHA256SUMS` line are removed before the next run: `rm -rf fail-*/out; grep -v '\.raucb$' SHA256SUMS > SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS; grep -c 'slot-b-boot-copy.img$' SHA256SUMS` (must print 1; repair step 2 needs that line). Check before any install: `n=$(panel 'wc -c < /proc/cmdline'); [ "${n:-0}" -gt 0 ] && [ $((n + 35)) -lt 512 ] && echo "hang-cmdline-fits $n"` in the good B (the loader's whole command line must stay under 512 bytes, `docs/ota.md`); `dd if=fail-hang/in/boot.img bs=1 skip=64 count=512 2>/dev/null | tr -d '\0'` ends with `rdinit=/wallview-hang-test`; the browser bundle's extract (`"$RAUC" extract` as in part 1) has no `etc/init.d/S99wallview-kiosk` in its rootfs.
 
 ### Install one failing bundle into A
 
@@ -140,7 +160,7 @@ panel 'wallview-state status; dd if=/dev/'"$(check_part cache 573440 786432)"' b
 - `primary=A`, `slot_a_status=trial`, `slot_a_version=$version_b`, `slot_b_status=good`, `manual_good=1`, `copy_pending=0`, `tries=0`.
 - The boot copy's command line starts with `rauc.slot=A `; for `fail-hang` it ends with `rdinit=/wallview-hang-test`.
 
-Then the last-resort check again, reboot and note the time: `panel '(sleep 1; test -s /tmp/wallview-boot && sh /tmp/wallview-boot reboot --force m5-'$f') </dev/null >/dev/null 2>&1 &'; date` (after uploading `initramfs/wallview-boot` to `/tmp`; `--force` because the handler's 900 s reboot hold is still set).
+Then the last-resort check again, and `m5_reboot "m5-$f"`; the time of the drop is the reboot's time.
 
 ### Expected: no browser
 
@@ -169,7 +189,7 @@ If neither A nor golden answers within 30 minutes of the reboot for `fail-browse
    panel '/tmp/wallview-state status'
    ```
    `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. `$STORE/m2/wallview-state` is the tool M2 used; if a release since then changed the record format (`status` from it says `record=unknown-format`), stop: the tool of B's release (`usr/sbin/wallview-state` in `rootfs.erofs`) is used only after a review in #54.
-4. `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot && panel 'test -s /tmp/wallview-boot && sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`, `booted=B`, the counter goes from 1 to 0. If B does not answer SSH within about 5 minutes, it is [a good B without SSH](#a-good-b-without-ssh).
+4. `m5_reboot m5-repair`. B starts good: `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`, `booted=B`, the counter goes from 1 to 0. If B does not answer SSH within about 5 minutes of the drop, it is [a good B without SSH](#a-good-b-without-ssh).
 5. Take the lock again. What survived, from B, to `$STORE/m5/$f/`: `panel 'tail -6 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files of the failed boots (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`).
 
 Only after the repair of `fail-browser` succeeded does `fail-hang` follow.
