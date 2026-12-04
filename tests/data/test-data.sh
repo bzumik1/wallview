@@ -1,7 +1,12 @@
 #!/bin/sh
 
+if [ -z "$WALLVIEW_DATA_TEST_NAMESPACE" ]; then
+	exec unshare -p -f --mount-proc env WALLVIEW_DATA_TEST_NAMESPACE=1 sh "$0" "$@"
+fi
+
 HERE=$(cd "$(dirname "$0")" && pwd)
 S05=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S05wallview-data
+S99=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S99wallview-kiosk
 FAILED=0
 CURRENT=
 ORIGINAL_PATH=$PATH
@@ -108,6 +113,41 @@ image_hash() {
 stub() {
 	printf '#!/bin/sh\n%s\n' "$2" > "$WORK/bin/$1"
 	chmod +x "$WORK/bin/$1"
+	PATH=$WORK/bin:$ORIGINAL_PATH
+}
+
+appears() {
+	local tries=0
+	until [ -e "$1" ]; do
+		[ "$tries" -ge 50 ] && return 1
+		sleep 0.1
+		tries=$((tries + 1))
+	done
+}
+
+alive() {
+	[ -e "/proc/$1/status" ] && ! grep -qs '^State:[[:space:]]*Z' "/proc/$1/status"
+}
+
+clean() {
+	! dumpe2fs -h "$WORK/area.img" 2>/dev/null | grep -q needs_recovery &&
+		dumpe2fs -h "$WORK/area.img" 2>/dev/null | grep -q '^Filesystem state: *clean$'
+}
+
+timed_stop() {
+	local began
+	began=$(date +%s)
+	stop
+	TOOK=$(($(date +%s) - began))
+}
+
+reap() {
+	kill -9 "$@" 2>/dev/null
+	wait "$@" 2>/dev/null
+}
+
+fake() {
+	cp "$(command -v sleep)" "$WORK/bin/$1"
 	PATH=$WORK/bin:$ORIGINAL_PATH
 }
 
@@ -283,6 +323,130 @@ fill
 start || fail "start failed"
 sh "$S05" format --yes-erase-data > /dev/null 2>&1 && fail "format ran while mounted"
 intact
+teardown
+
+setup "stop with no users unmounts clean and signals nothing"
+new_layout
+fill
+start || fail "start failed"
+stop
+mountpoint -q "$WORK/mnt" && fail "still mounted"
+clean || fail "file system not clean"
+grep -q "stopped\|killed\|busy" "$WORK/kmsg" && fail "signalled without users: $(cat "$WORK/kmsg")"
+teardown
+
+setup "stop ends a writer that still holds /data, the file system is clean"
+new_layout
+start || fail "start failed"
+sh -c 'exec 3>> "$1"; echo x >&3; exec sleep 60' writer "$WORK/mnt/held" &
+writer=$!
+appears "$WORK/mnt/held" || fail "writer did not open its file"
+timed_stop
+mountpoint -q "$WORK/mnt" && fail "still mounted"
+alive "$writer" && fail "writer still runs"
+clean || fail "file system not clean"
+grep -q "stopped the processes" "$WORK/kmsg" || fail "SIGTERM not logged"
+grep -q "killed the processes" "$WORK/kmsg" && fail "SIGKILL used for a writer that ends on SIGTERM"
+[ "$TOOK" -le 2 ] || fail "stop took $TOOK s"
+reap "$writer"
+teardown
+
+setup "a writer that ignores SIGTERM is killed within the bound"
+new_layout
+start || fail "start failed"
+sh -c 'trap "" TERM; exec 3>> "$1"; exec sleep 60' writer "$WORK/mnt/held" &
+writer=$!
+appears "$WORK/mnt/held" || fail "writer did not open its file"
+timed_stop
+mountpoint -q "$WORK/mnt" && fail "still mounted"
+alive "$writer" && fail "writer still runs"
+clean || fail "file system not clean"
+grep -q "killed the processes" "$WORK/kmsg" || fail "SIGKILL not logged"
+[ "$TOOK" -le 4 ] || fail "stop took $TOOK s"
+reap "$writer"
+teardown
+
+setup "a process whose working directory is in /data is stopped"
+new_layout
+start || fail "start failed"
+(cd "$WORK/mnt" && exec sleep 60) &
+inside=$!
+sleep 0.2
+stop
+mountpoint -q "$WORK/mnt" && fail "still mounted"
+alive "$inside" && fail "process inside /data still runs"
+clean || fail "file system not clean"
+reap "$inside"
+teardown
+
+setup "stop without a mounted /data signals nobody"
+new_layout
+(cd "$WORK" && exec sleep 60) &
+outside=$!
+sleep 0.2
+stop
+alive "$outside" || fail "a process outside /data was signalled"
+reap "$outside"
+teardown
+
+setup "an unmount that keeps failing leaves /data read only"
+new_layout
+start || fail "start failed"
+stub umount "exit 1"
+timed_stop
+PATH=$ORIGINAL_PATH
+mountpoint -q "$WORK/mnt" || fail "not mounted any more"
+grep " $WORK/mnt " /proc/mounts | grep -q " ro[, ]" || fail "not read only: $(grep " $WORK/mnt " /proc/mounts)"
+grep -q "remounted read only" "$WORK/kmsg" || fail "remount not logged"
+[ "$TOOK" -le 4 ] || fail "stop took $TOOK s"
+teardown
+
+setup "kiosk stop ends the loop and the browser, then /data unmounts without signals"
+new_layout
+start || fail "start failed"
+sed 's|^\. /usr/lib/wallview/log-pipe$|:|' "$S99" > "$WORK/S99wallview-kiosk"
+export WALLVIEW_KIOSK_PIDFILE=$WORK/run/kiosk.pid
+fake cog
+fake WPEWebProcess
+sh -c 'while :; do cog 60 3>> "$2" & echo $! > "$3"; wait $!; sleep 0.2; done' S99wallview-kiosk start "$WORK/mnt/cookies" "$WORK/run/cog.pid" &
+loop=$!
+echo "$loop" > "$WALLVIEW_KIOSK_PIDFILE"
+WPEWebProcess 60 3>> "$WORK/mnt/network.db" &
+web=$!
+sleep 60 &
+other=$!
+appears "$WORK/mnt/cookies" || fail "fake browser did not open its file"
+appears "$WORK/run/cog.pid" || fail "fake loop did not record the browser"
+began=$(date +%s)
+sh "$WORK/S99wallview-kiosk" stop || fail "kiosk stop needed SIGKILL"
+took=$(($(date +%s) - began))
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "loop pidfile left"
+alive "$loop" && fail "loop still runs"
+alive "$web" && fail "web process still runs"
+alive "$(cat "$WORK/run/cog.pid")" && fail "browser still runs"
+alive "$other" || fail "an unrelated process was stopped"
+[ "$took" -le 2 ] || fail "kiosk stop took $took s"
+reap "$loop" "$(cat "$WORK/run/cog.pid")" "$web"
+stop
+mountpoint -q "$WORK/mnt" && fail "still mounted"
+clean || fail "file system not clean"
+grep -q "stopped\|killed\|busy" "$WORK/kmsg" && fail "data stop had to signal: $(cat "$WORK/kmsg")"
+reap "$other"
+unset WALLVIEW_KIOSK_PIDFILE
+teardown
+
+setup "kiosk stop leaves a process whose pidfile names something else"
+new_layout
+sed 's|^\. /usr/lib/wallview/log-pipe$|:|' "$S99" > "$WORK/S99wallview-kiosk"
+export WALLVIEW_KIOSK_PIDFILE=$WORK/run/kiosk.pid
+sleep 60 &
+other=$!
+echo "$other" > "$WALLVIEW_KIOSK_PIDFILE"
+sh "$WORK/S99wallview-kiosk" stop
+alive "$other" || fail "a process that is not the loop was stopped"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "pidfile left"
+reap "$other"
+unset WALLVIEW_KIOSK_PIDFILE
 teardown
 
 if [ "$FAILED" -eq 0 ]; then
