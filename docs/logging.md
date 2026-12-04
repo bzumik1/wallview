@@ -219,7 +219,7 @@ The first matching row wins:
 - A rescue boot in between adds "after the rescue system" to the detail and raises a `rescue_boot` incident as well.
 - Unrecorded boots add "N boots ended before they were recorded". A console record or crash dump of such a boot gets its own boot line and incident (for example the kernel crash of a boot loop that ended in golden).
 - Each boot record appends to `/data/wallview/log/boots` the lines of unrecorded boots first and its own line last, one line per boot: boot id, sequence, previous boot id, reason, requester, ending, detail, raw register values, pstore summary, counters, slot, version, last sign of life, the `misc` slot hashes. The file is rewritten through a temporary file, `fsync`, rename and `fsync` of the directory, and keeps the newest 100 lines (about 20 KiB). `/run/wallview/last-boot` holds the same line for the agent.
-- Two counters in `/data/wallview/log/`, written the same safe way: `fault-restarts` (kernel crash, overheating, PMIC fault, restart hung, watchdog reset, unknown) and `power-cuts`. Supervisor restarts are counted by the supervisor (`misc` 2045).
+- Two counters in `/data/wallview/log/`, written the same safe way: `fault-restarts` (kernel crash, overheating, PMIC fault, restart hung, watchdog reset, unknown) and `power-cuts`. A boot record that reaches `/data` writes a missing counter as 0, so sensors 37 and 40 read 0 rather than `unknown` before the first count. Supervisor restarts are counted by the supervisor (`misc` 2045).
 
 ### Shutdown marker
 
@@ -328,7 +328,7 @@ Entity keys 33–40 are reserved for this work (announced in #7), and the action
 | 34 | Last restart reason | text sensor, diagnostic | one value of the reason table |
 | 35 | Last restart detail | text sensor, diagnostic | under 255 characters |
 | 36 | Last restart | text sensor, timestamp, diagnostic | boot time, ISO 8601 with offset; unknown until the time is known |
-| 37 | Fault restarts | sensor, `total_increasing`, diagnostic | the `fault-restarts` counter; `unknown` (missing state) when it cannot be read, because a 0 would count as a meter reset |
+| 37 | Fault restarts | sensor, `total_increasing`, diagnostic | the `fault-restarts` counter; `unknown` (missing state) when it cannot be read, because a 0 would count as a meter reset; the first boot record that reaches `/data` writes a missing counter as 0; until then the sensor is `unknown` |
 | 38 | Last incident detail | text sensor, diagnostic | |
 | 39 | Last incident | text sensor, timestamp, diagnostic | when it happened; for a restart, the last sign of life of the ended boot |
 | 40 | Power cuts | sensor, `total_increasing`, diagnostic | the `power-cuts` counter, same rule as 37 |
