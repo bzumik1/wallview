@@ -4,7 +4,7 @@ The boot image of a good slot replaces today's golden in `backup`, after the gat
 
 - **Lock text:** `<agent> · OTA M6 new golden`
 - **Writes on the panel:** gates 3 and 4: nothing by hand (each reset counts one loader start, which `S` resets); gate 5: the record and the counter (golden's real `retry` decision); the write: `backup`, then the record's golden references; at the end the record's manual flag.
-- **Review:** `risk-reviewer` for this file, and again for the exact write commands, which come with the pull request that adds `write-golden` to the state tool (`docs/ota.md`, "Golden": "`write-golden` is not part of this step; it comes with M6"). Jakub confirms the write.
+- **Review:** `risk-reviewer` for this file, and again for the exact write commands in "The write", which came with the pull request that adds `write-golden` to the state tool (`docs/ota.md`, "`write-golden`"). Jakub confirms the write.
 - **Way back:** every gate runs with today's golden intact in `backup`, and a failed gate stops M6 there. A torn write leaves `backup` without magic: the loader falls through to `cache`, the good primary starts, and the write is repeated from there. After a complete write, `backup` holds an image that already passed every gate; writing today's golden back is a golden write too, with its own `risk-reviewer` pass.
 
 ## The candidate
@@ -65,11 +65,45 @@ After the gates: release the lock and post `Done: OTA M6 gates` with the results
 
 ## The write
 
-The exact commands come with the `write-golden` pull request and are reviewed again by `risk-reviewer` before they are added here. They follow the rule of `docs/ota.md`:
-- only from `S` running good, at tries 0, under the lock;
-- the candidate uploaded to `/tmp` and checked against `$STORE/m6/SHA256SUMS`, a dry run first;
-- `backup`: sector 0 zeroed, the body written, read back, sector 0 written, read back in full against the candidate's SHA-256;
-- the record's golden references updated after the readback; `golden_length` and `golden_sha256` in `status` equal `bootlen` and `bootsum` of the candidate.
+Only after Jakub's confirmation, under the lock, from `S` (the state tool of `S`'s release, which has `write-golden`). `$backup` and `$len` are reused by the later commands:
+```sh
+cd "$STORE/m6"
+len=$(bootlen candidate.img) && sum=$(bootsum candidate.img) &&
+  [ "$(wc -c < candidate.img | tr -d ' ')" = "$len" ] &&
+  [ "$(cut -d' ' -f1 SHA256SUMS)" = "$sum" ] && echo candidate-ok
+backup=$(check_part backup 335872 229376) && echo "backup=$backup"
+panel 'wallview-state status' | grep -E '^(booted|primary|slot_[ab]_status|copy_pending|tries|golden_length|golden_sha256)='
+panel 'cat > /tmp/golden-candidate.img' < candidate.img
+[ "$(panel 'sha256sum /tmp/golden-candidate.img' | cut -d' ' -f1)" = "$sum" ] && echo upload-ok
+panel "wallview-state --dry-run write-golden /tmp/golden-candidate.img $sum"; echo "exit $?"
+```
+Expected: `candidate-ok`, a `backup=` line, `booted=S`, `primary=S`, S's status `good`, `copy_pending=0`, `tries=0`, the golden references of M0, `upload-ok`. The dry run prints exactly four `dry-run: write` lines and exits 0:
+```
+dry-run: write backup /dev/<backup> offset 0 length 512
+dry-run: write backup /dev/<backup> offset 512 length <len - 512>
+dry-run: write backup /dev/<backup> offset 0 length 512
+dry-run: write metadata /dev/<metadata> offset <0 or 4096> length 512
+golden written, golden references: length <len>
+```
+Then the write:
+```sh
+panel "wallview-state write-golden /tmp/golden-candidate.img $sum"; echo "exit $?"
+```
+It prints `golden written, golden references: length <len>` and exits 0 within about a minute. Then the checks:
+```sh
+panel 'wallview-state status' | grep -E '^(booted|primary|tries|golden_length|golden_sha256)='
+echo "want golden_length=$len golden_sha256=$sum"
+[ "$(panel "sync; echo 3 > /proc/sys/vm/drop_caches; head -c $len /dev/$backup | sha256sum" | cut -d' ' -f1)" = "$sum" ] && echo backup-ok
+panel "wallview-state --dry-run write-golden /tmp/golden-candidate.img $sum"
+panel 'rm /tmp/golden-candidate.img'
+```
+`golden_length` and `golden_sha256` equal `$len` and `$sum`, `tries=0`, `backup-ok`; the second dry run says `backup already holds this image` with no `dry-run: write` line.
+
+Stop conditions; each one stops M6 with the panel left as it is, and a report in #54 with the output:
+- Any check before the dry run fails, or the dry run exits other than 0 or plans other writes: nothing was written. `rm /tmp/golden-candidate.img`, release the lock.
+- The write exits 1: it refused before any write; `status` shows why something changed since the dry run. Nothing was written.
+- The write exits 3, or the SSH session drops (exit 255), or the panel loses power: do not reboot (after a power loss, wait for `S` to answer), install or run `set-primary`. `backup` is either without magic, which the loader skips, or holds the complete candidate; the boot copy of `S` and `tries` are untouched, so `S` keeps running and starts on a reboot. `set-primary` refuses until golden matches its references, so no update starts meanwhile. Read `status` and the `backup` hash as above. The same `write-golden` command, run again after `risk-reviewer` has seen the output (after a power loss, upload and check the file again first), finishes the write: it writes only what is missing (`tools/test-state.sh` runs it after every cut point and every failed readback).
+- The checks after the write fail although it exited 0: stop and report; do not reboot.
 
 There is no loader-started test of the new golden after the write: `docs/ota.md` never sends the panel into golden by force, because a golden that hangs at a counter of 3 or more would be started again on every boot. Its first loader start is the first real fallback; the gates above, with the same kernel and initramfs as the 5 loader boots of `S`, are the proof, and that residual risk was accepted by Jakub on 2026-12-01 (`docs/ota.md`, "M6, the new golden").
 

@@ -574,12 +574,13 @@ EOF
 	sudo unshare -m env PATH="$work/bin" "$BUSYBOX" sh "$work/loader-run.sh"
 }
 loader_load() {
+	local device=${1:-$P_CACHE}
 	sudo rm -f "$work/kexec.args" "$work/loaded-Image" "$work/loaded-dtb"
-	loader "load_image ${P_CACHE#/dev/} primary || exit 1; cp /tmp/Image $work/loaded-Image; cp /tmp/slot/boot/wallview.dtb $work/loaded-dtb" > /dev/null 2>&1
+	loader "load_image ${device#/dev/} ${2:-primary} || exit 1; cp /tmp/Image $work/loaded-Image; cp /tmp/slot/boot/wallview.dtb $work/loaded-dtb" > /dev/null 2>&1
 }
 loader_matches() {
 	local expected
-	expected=$(printf '%s\n' -c -l /tmp/Image --initrd=/tmp/initrd --dtb=/tmp/slot/boot/wallview.dtb "--command-line=$2 wallview.slot=primary")
+	expected=$(printf '%s\n' -c -l /tmp/Image --initrd=/tmp/initrd --dtb=/tmp/slot/boot/wallview.dtb "--command-line=$2 wallview.slot=${3:-primary}")
 	[ "$(cat "$work/kexec.args" 2>/dev/null)" = "$expected" ] &&
 		cmp -s "$work/loaded-Image" "$work/img-$1/kernel" &&
 		cmp -s "$work/loaded-dtb" "$work/img-$1/ramdisk/boot/wallview.dtb"
@@ -1424,6 +1425,194 @@ check "wallview.test=1: golden wrote nothing" [ "$(fingerprint)" = "$before" ]
 restore golden-base
 cmdline=$cmdline_before_golden
 restore pre-golden
+
+section "write-golden"
+snapshot pre-write-golden
+cmdline_before_write_golden=$cmdline
+cmdline=$CMDLINE_A
+write_image "$work/a.slot" "$P_STBACK"
+write_image "$work/b.slot" "$P_SYSTEM"
+write_image "$work/golden.img" "$P_BACKUP"
+run 0 "write-golden setup: init" --admin init
+run 0 "write-golden setup: slot-adopt A" --admin slot-adopt A
+run 0 "write-golden setup: slot-adopt B" --admin slot-adopt B
+run 0 "write-golden setup: A good" --admin slot-set A status=good version=2026.12.1
+run 0 "write-golden setup: B good" --admin slot-set B status=good version=2026.12.2
+run 0 "write-golden setup: golden-adopt" --admin golden-adopt
+run 0 "write-golden setup: set-primary A from the good slot A" set-primary A
+OLD_GOLDEN_SHA=$(sha_of golden.img)
+A_LENGTH=$(length_of a.img)
+A_SHA=$(sha_of a.img)
+expect_values "write-golden base: A good and primary, today's golden, tries 0" primary=A slot_a_status=good copy_pending=0 tries=0 \
+	golden_length="$(length_of golden.img)" golden_sha256="$OLD_GOLDEN_SHA"
+snapshot write-golden-base
+golden_reset() {
+	restore write-golden-base
+	write_image "$work/golden.img" "$P_BACKUP"
+}
+golden_outcome() {
+	if ! loader_load "$P_BACKUP" golden; then
+		echo none
+	elif loader_matches a "$CMD_a" golden; then
+		echo new
+	elif loader_matches golden "$CMD_golden" golden; then
+		echo old
+	else
+		echo corrupt
+	fi
+}
+golden_references() {
+	state status > "$work/status" 2>&1 || true
+	case "$(value golden_length) $(value golden_sha256)" in
+	"$(length_of golden.img) $OLD_GOLDEN_SHA") echo old ;;
+	"$A_LENGTH $A_SHA") echo new ;;
+	*) echo other ;;
+	esac
+}
+check "the frozen loader starts today's golden from backup" [ "$(golden_outcome)" = old ]
+
+run 2 "usage: write-golden without the SHA-256" write-golden "$work/a.img"
+run 2 "usage: write-golden with a bad SHA-256" write-golden "$work/a.img" abc
+before=$(fingerprint)
+dry_status=0
+state --dry-run write-golden "$work/a.img" "$A_SHA" > "$work/dry" 2>&1 || dry_status=$?
+check "--dry-run write-golden exits 0 (exit $dry_status)" [ "$dry_status" = 0 ]
+check "--dry-run write-golden plans sector 0 zeroed, the body, then sector 0 of backup" \
+	[ "$(sed -n "s|^dry-run: write backup $P_BACKUP ||p" "$work/dry" | tr '\n' ';')" = "offset 0 length 512;offset 512 length $((A_LENGTH - 512));offset 0 length 512;" ]
+check "--dry-run write-golden plans one record write after them" \
+	[ "$(grep '^dry-run: write ' "$work/dry" | tail -1 | cut -d' ' -f3)" = metadata ] &&
+	check "and no other write" [ "$(grep -c '^dry-run: write ' "$work/dry")" = 4 ]
+check "--dry-run write-golden wrote nothing" [ "$(fingerprint)" = "$before" ]
+cmdline="$CMDLINE_A wallview.test=1"
+run_says 0 "wallview.test=1: write-golden is a dry run" "dry-run: write backup" write-golden "$work/a.img" "$A_SHA"
+check "wallview.test=1: write-golden wrote nothing" [ "$(fingerprint)" = "$before" ]
+cmdline=$CMDLINE_A
+
+cp "$work/a.img" "$work/padded.img"
+head -c 2048 /dev/zero >> "$work/padded.img"
+refuse_golden() {
+	local label=$1 text=$2 image=$3 sum=$4
+	run_says 1 "write-golden refused: $label" "$text" write-golden "$image" "$sum"
+}
+refuse_golden "another file's SHA-256" "does not match the given SHA-256" "$work/a.img" "$(sha_of b.img)"
+refuse_golden "the boot image of a slot that is not booted" "is not the boot image of the booted slot A" "$work/b.img" "$(sha_of b.img)"
+refuse_golden "a command line with rauc.slot=" "already contains rauc.slot=" "$work/hasslot.img" "$(sha_of hasslot.img)"
+refuse_golden "a header id that does not match" "header id does not match" "$work/badid.img" "$(sha_of badid.img)"
+refuse_golden "a page size other than 2048" "page size is not 2048" "$work/badpage.img" "$(sha_of badpage.img)"
+refuse_golden "a kernel size of 0" "kernel size is 0" "$work/nokernel.img" "$(sha_of nokernel.img)"
+refuse_golden "a header above 64 MiB" "larger than 64 MiB" "$work/huge.img" "$(sha_of huge.img)"
+refuse_golden "a file longer than its boot image" "is not exactly one boot image" "$work/padded.img" "$(sha_of padded.img)"
+refuse_golden "a file above 64 MiB" "a boot image has at least 2048 and at most" "$work/a.slot" "$A_SHA"
+refuse_golden "a missing file" "cannot open" "$work/missing.img" "$A_SHA"
+refuse_golden "a directory" "is not a regular file" "$work" "$A_SHA"
+cmdline=$CMDLINE_LEGACY
+refuse_golden "no booted slot" "needs a booted slot" "$work/a.img" "$A_SHA"
+cmdline=$CMDLINE_GOLDEN
+refuse_golden "in golden" "does not run in golden" "$work/a.img" "$A_SHA"
+cmdline="rauc.slot=A $CMDLINE_GOLDEN"
+refuse_golden "wallview.slot=golden next to rauc.slot=" "does not run in golden" "$work/a.img" "$A_SHA"
+cmdline=$CMDLINE_B
+refuse_golden "a good booted slot that is not the primary" "is not the primary" "$work/b.img" "$(sha_of b.img)"
+cmdline=$CMDLINE_A
+flip_byte "$P_CACHE" 3000
+refuse_golden "a boot copy whose id does not match" "the boot copy: the header id does not match" "$work/a.img" "$A_SHA"
+flip_byte "$P_CACHE" 3000
+flip_byte "$P_CACHE" 0
+refuse_golden "a boot copy without magic" "does not name the booted slot" "$work/a.img" "$A_SHA"
+flip_byte "$P_CACHE" 0
+attach range -r -o $((32 * MIB)) --sizelimit 4096 "$P_BACKUP"
+refuse_golden "a loop on backup" "overlaps the writable range of partition backup" "$work/a.img" "$A_SHA"
+run_says 1 "write-golden: the same refusal in a dry run" "overlaps the writable range of partition backup" --dry-run write-golden "$work/a.img" "$A_SHA"
+detach "$range"
+check "the refusals wrote nothing" [ "$(fingerprint)" = "$before" ]
+run 0 "tries 1" --admin tries 1
+refuse_golden "tries 1" "tries is 1" "$work/a.img" "$A_SHA"
+restore write-golden-base
+run 0 "A on trial" --admin slot-set A status=trial
+refuse_golden "a booted slot on trial" "is not good" "$work/a.img" "$A_SHA"
+restore write-golden-base
+run 0 "no record: clear" --admin clear
+refuse_golden "no valid record" "no valid state record" "$work/a.img" "$A_SHA"
+restore write-golden-base
+check "backup still holds today's golden" [ "$(golden_outcome) $(golden_references)" = "old old" ]
+
+run_says 0 "write-golden writes A's boot image into backup" "golden written" write-golden "$work/a.img" "$A_SHA"
+expect_values "golden references are A's boot image, the rest unchanged" golden_length="$A_LENGTH" golden_sha256="$A_SHA" \
+	primary=A slot_a_status=good slot_b_status=good copy_pending=0 tries=0
+check "backup holds A's boot image" [ "$(sudo head -c "$A_LENGTH" "$P_BACKUP" | sha256sum | cut -d' ' -f1)" = "$A_SHA" ]
+check "the frozen loader starts the new golden from backup" [ "$(golden_outcome)" = new ]
+expect_loader "the frozen loader still starts A from the boot copy" a "rauc.slot=A $CMD_a"
+run 0 "set-primary B verifies the new golden (dry run)" --dry-run set-primary B
+before=$(fingerprint)
+run_says 0 "write-golden again: nothing to write" "backup already holds this image" write-golden "$work/a.img" "$A_SHA"
+check "the repeated write-golden wrote nothing" [ "$(fingerprint)" = "$before" ]
+
+golden_problems=""
+golden_writes=0
+for cut in $(seq 1 40); do
+	golden_reset
+	status=0
+	fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=$cut)
+	state write-golden "$work/a.img" "$A_SHA" > /dev/null 2>&1 || status=$?
+	fault_env=()
+	if [ "$status" = 0 ]; then
+		golden_writes=$((cut - 1))
+		break
+	fi
+	[ "$status" = 137 ] || golden_problems="$golden_problems cut $cut: exit $status;"
+	outcome=$(golden_outcome)
+	references=$(golden_references)
+	case "$outcome $references" in
+	"none old" | "new old" | "new new") ;;
+	*) golden_problems="$golden_problems cut $cut: golden $outcome, references $references;" ;;
+	esac
+	{ loader_load && loader_matches a "rauc.slot=A $CMD_a"; } || golden_problems="$golden_problems cut $cut: the boot copy does not start A;"
+	[ "$(value tries)" = 0 ] || golden_problems="$golden_problems cut $cut: tries $(value tries);"
+	if [ "$references" = old ]; then
+		state --dry-run set-primary B > /dev/null 2> "$work/err" && golden_problems="$golden_problems cut $cut: set-primary accepted the old references;"
+		grep -q golden "$work/err" || golden_problems="$golden_problems cut $cut: set-primary refused without naming golden;"
+	fi
+	state write-golden "$work/a.img" "$A_SHA" > /dev/null 2> "$work/err" || golden_problems="$golden_problems cut $cut: write-golden again failed: $(head -c 200 "$work/err");"
+	[ "$(golden_outcome) $(golden_references)" = "new new" ] || golden_problems="$golden_problems cut $cut: write-golden again did not finish;"
+	echo "     cut after write $cut: exit $status, golden $outcome, references $references"
+done
+expected_writes=$((2 + (A_LENGTH - 512 + MIB - 1) / MIB + 1))
+if [ "$golden_writes" = "$expected_writes" ] && [ -z "$golden_problems" ]; then
+	ok "write-golden: $golden_writes power-cut points, backup without magic or complete, references only after the read back, a second run finishes"
+else
+	not_ok "write-golden power cuts" "writes $golden_writes (want $expected_writes);$golden_problems"
+fi
+
+golden_problems=""
+for number in $(seq 1 "$golden_writes"); do
+	golden_reset
+	status=0
+	fault_env=(WALLVIEW_STATE_TEST_CORRUPT_READBACK=$number)
+	state write-golden "$work/a.img" "$A_SHA" > /dev/null 2> "$work/err" || status=$?
+	fault_env=()
+	[ "$status" = 3 ] || golden_problems="$golden_problems write $number: exit $status;"
+	grep -q "read back" "$work/err" || golden_problems="$golden_problems write $number: no read back error;"
+	outcome=$(golden_outcome)
+	references=$(golden_references)
+	if [ "$number" -lt "$golden_writes" ]; then
+		case "$outcome $references" in
+		"none old" | "new old") ;;
+		*) golden_problems="$golden_problems write $number: golden $outcome, references $references;" ;;
+		esac
+	fi
+	[ "$outcome" = none ] || [ "$outcome" = new ] || golden_problems="$golden_problems write $number: golden $outcome;"
+	state write-golden "$work/a.img" "$A_SHA" > /dev/null 2> "$work/err" || golden_problems="$golden_problems write $number: write-golden again failed: $(head -c 200 "$work/err");"
+	[ "$(golden_outcome) $(golden_references)" = "new new" ] || golden_problems="$golden_problems write $number: write-golden again did not finish;"
+	echo "     read back of write $number corrupted: exit $status, golden $outcome, references $references"
+done
+if [ -z "$golden_problems" ]; then
+	ok "write-golden: $golden_writes injected read back mismatches, exit 3, no later write, a second run finishes"
+else
+	not_ok "write-golden read back mismatches" "$golden_problems"
+fi
+write_image "$work/golden.img" "$P_BACKUP"
+cmdline=$cmdline_before_write_golden
+restore pre-write-golden
 
 section "concurrency"
 expect_values "sequence before the concurrent writers" slot_a_status=good
