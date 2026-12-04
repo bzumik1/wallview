@@ -1,0 +1,80 @@
+# M6: the new golden
+
+The boot image of a good slot replaces today's golden in `backup`, after the gates of `docs/ota.md` ("M6, the new golden"). Then the manual mark-good flag is cleared and the panel runs the full A/B design. Today's golden stays on the Mac (`$STORE/m0/backup.img`).
+
+- **Lock text:** `<agent> · OTA M6 new golden`
+- **Writes on the panel:** gates 3 and 4: nothing by hand (each reset counts one loader start, which `S` resets); gate 5: the record and the counter (golden's real `retry` decision); the write: `backup`, then the record's golden references; at the end the record's manual flag.
+- **Review:** `risk-reviewer` for this file, and again for the exact write commands, which come with the pull request that adds `write-golden` to the state tool (`docs/ota.md`, "Golden": "`write-golden` is not part of this step; it comes with M6"). Jakub confirms the write.
+- **Way back:** every gate runs with today's golden intact in `backup`, and a failed gate stops M6 there. A torn write leaves `backup` without magic: the loader falls through to `cache`, the good primary starts, and the write is repeated from there. After a complete write, `backup` holds an image that already passed every gate; writing today's golden back is a golden write too, with its own `risk-reviewer` pass.
+
+## The candidate
+
+The candidate is the boot image of the slot whose release contains `write-golden` and golden's access from `/data` (precondition 4): as a slot image's first `bootlen` bytes, without `rauc.slot=` (the loader adds `wallview.slot=golden`; golden's `init` takes the legacy path and then `ab_golden`). If B's release of M5 lacks either, a Dev release that has both is first installed into A exactly as M5 part 1 (roles swapped: into A, trial, manual mark-good, A's boot copy saved), and A is the candidate's slot; call it `S` below.
+
+On the Mac, as M2's preparation for that release: the bundle, its extract, and the CI boot image artifact of its commit in `$STORE/m6/boot` (`SHA256SUMS` and `commit` checked). Then:
+```sh
+cd "$STORE/m6"
+head -c "$(bootlen bundle/extract/wallview-slot.img)" bundle/extract/wallview-slot.img > candidate.img
+cmp candidate.img boot/recovery-wallview.img && dd if=candidate.img bs=1 skip=64 count=512 2>/dev/null | tr -d '\0' | grep -c rauc.slot=
+shasum -a 256 candidate.img | tee SHA256SUMS
+```
+`cmp` is silent and the count is `0`. `bootlen candidate.img` is at most 117440512 (`backup`, 229376 sectors).
+
+## Preconditions
+
+1. M5 is done, and `S` is good and primary: `panel 'wallview-state status'` says `booted=S`, `primary=S`, S's `slot_<a|b>_status=good`, `manual_good=1`, `tries=0`.
+2. `backup` still has the golden reference of M0, and `golden_length`/`golden_sha256` in `status` are those of M0.
+3. The pull request that adds `write-golden` is merged, its commands are in this file (section "The write"), and `risk-reviewer` has passed them.
+4. Golden's access from `/data` is merged (`docs/ota.md`, implementation order item 9: golden with Wi-Fi and "keep" keys from `/data`): golden mounts `/data` read-only and brings up Wi-Fi and SSH from it. A CI image has no built-in Wi-Fi or SSH key, so without it the candidate as golden would have no remote path, which the migration rule forbids; gates 3 and 4 depend on it too.
+5. Jakub has approved the gates in the running thread; he confirms the write separately.
+
+## `Start` in #7
+
+> Start: OTA M6 gates for the new golden (5 loader boots, VM golden decisions, three kexec tests of the candidate as golden). Nothing is written to `backup` yet. Lock `<agent> · OTA M6 new golden` (gone at each reboot, taken again at once). Way back: none needed for the gates; today's golden stays in `backup`.
+
+## Gates
+
+Each gate's output is saved to `$STORE/m6/gate<n>.txt`. Any gate that fails stops M6; report in #54.
+
+1. **Five loader boots of the candidate as the boot copy.** The boots ring counts the starts of `S`'s boot copy through the loader; its header `id` is the candidate's (a different command line, the same kernel and initramfs):
+   ```sh
+   [ "$(dd if=candidate.img bs=1 skip=576 count=32 2>/dev/null | xxd -p)" = "$(panel "dd if=/dev/$(check_part cache 573440 786432) bs=1 skip=576 count=32 2>/dev/null" | xxd -p)" ] && echo same-id
+   panel 'tail -20 /data/wallview/log/boots'
+   ```
+   Count the starts of `S` since its boot copy was written (M5 part 1, or the install of the `write-golden` release), not kexec starts. Below 5: plain reboots under the lock, as M4 command 5, one at a time, each with `tries` back at 0 before the next.
+2. **Golden decisions in the build VM**, at the candidate's commit: `git -C "$REPO" worktree add "$STORE/m6/tree" <commit>` (below `~/WallView`, so the VM sees it at the same path), `limactl shell wallview -- bash "$STORE/m6/tree/tools/test-state.sh"`, then `git -C "$REPO" worktree remove "$STORE/m6/tree"`. It passes every `golden-decide` and `golden-repair` row.
+3. **Rescue branch, kexec with `wallview.test=1`.** The counter is 0:
+   ```sh
+   OUT=$STORE/m6/boot SLOT=golden EXTRA_CMDLINE="wallview.test=1" "$REPO"/tools/kexec-panel.sh $PANEL
+   ```
+   Golden's command line has no `rauc.slot=`, so `init` takes the legacy path: the BusyBox `watchdog` (`-T 30`) feeds `/dev/watchdog`, not the guard, and with `wallview.test=1` golden only reports its decision and does not reboot. When it answers (golden starts Wi-Fi and SSH first), take the lock again and read:
+   ```sh
+   panel 'cat /proc/cmdline; echo; pidof watchdog; cat /sys/class/watchdog/watchdog0/timeout; dmesg | grep wallview-init | tail -20; ip -4 addr show wlan0 | grep -c inet'
+   ```
+   `wallview.slot=golden` and `wallview.test=1`, no `rauc.slot=`; the BusyBox `watchdog` runs; note the timeout `<n>` (BusyBox asks for 30 s, `dw_wdt` may round it); `golden decision <d>, action <a>, …` with the decision of the row "boot copy names a good slot" (`retry`, the first time), and `wallview.test=1: golden only reports its decision, no reboot`; a Wi-Fi address; this SSH session.
+
+   If golden does not answer within 6 minutes, gate 3 has failed. A hang in its kernel resets through the watchdog (the kernel stops feeding at `watchdog.open_timeout`, 60 s, when nothing opened it), and the loader starts `S`, because the counter was 0. A golden that runs without Wi-Fi or SSH stays up: the BusyBox `watchdog` feeds and `wallview.test=1` stops its reboot. If no `S` answers within 15 minutes of the kexec, Jakub cuts the power once: the counter goes to 1 and `S` starts.
+4. **Watchdog reset of golden.** Still in gate 3's golden, under the lock: `panel 'kill -STOP $(pidof watchdog)'`. Within `<n>` s the watchdog resets the panel; the loader counts 1 and starts `S`, which sets the counter back to 0 once userspace is up. `tail -3 /data/wallview/log/boots` in `S` shows golden's boot ending in a sudden reset. Then the same kernel and initramfs as a slot, as M3 test 2: the counter is 0, `OUT=$STORE/m6/boot SLOT=primary EXTRA_CMDLINE="rauc.slot=S wallview.test=1 wallview.deadman=1" "$REPO"/tools/kexec-panel.sh $PANEL` (`S` replaced by A or B); within about 3 minutes `S` answers with a new boot id and its boots ring shows a sudden reset. Golden has no guard, so `wallview.deadman=1` on golden's command line would test nothing; these two resets cover both feeders the candidate's kernel runs under.
+5. **Golden without test mode, in the row "boot copy names a good slot".** The counter is 0, and `status` says `retry=0` and `repair_counter=0`:
+   ```sh
+   OUT=$STORE/m6/boot SLOT=golden "$REPO"/tools/kexec-panel.sh $PANEL
+   ```
+   Golden decides `retry`: it sets the retry flag, increments the repair counter, sets the counter to 0 and reboots (`rebooting after the golden repair`). If it answers before that, read only (`dmesg | grep golden`). Then the loader starts `S` (the counter was below 3), whose mark-good or userspace-up reset clears the retry flag: `status` says `booted=S`, `retry=0`, `tries=0`, and `repair_counter=1` until the next `set-primary`. A hang here resets through the watchdog into the intact `S`.
+
+After the gates: release the lock and post `Done: OTA M6 gates` with the results. The write waits for Jakub's confirmation.
+
+## The write
+
+The exact commands come with the `write-golden` pull request and are reviewed again by `risk-reviewer` before they are added here. They follow the rule of `docs/ota.md`:
+- only from `S` running good, at tries 0, under the lock;
+- the candidate uploaded to `/tmp` and checked against `$STORE/m6/SHA256SUMS`, a dry run first;
+- `backup`: sector 0 zeroed, the body written, read back, sector 0 written, read back in full against the candidate's SHA-256;
+- the record's golden references updated after the readback; `golden_length` and `golden_sha256` in `status` equal `bootlen` and `bootsum` of the candidate.
+
+There is no loader-started test of the new golden after the write: `docs/ota.md` never sends the panel into golden by force, because a golden that hangs at a counter of 3 or more would be started again on every boot. Its first loader start is the first real fallback; the gates above, with the same kernel and initramfs as the 5 loader boots of `S`, are the proof, and that residual risk was accepted by Jakub on 2026-12-01 (`docs/ota.md`, "M6, the new golden").
+
+Then, still under the lock: `panel 'wallview-state --dry-run manual-good off && wallview-state manual-good off'`; `status` says `manual_good=0`. No reboot is needed.
+
+## `Done` in #7
+
+> Done: OTA M6, the new golden (`<version>`, SHA-256 …) is in `backup`, references updated, manual mark-good off; the panel runs the full A/B design. Today's golden is on the Mac. Way back: a golden write of today's image, reviewed by `risk-reviewer`. Lock released.

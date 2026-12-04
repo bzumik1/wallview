@@ -1,0 +1,170 @@
+# M5: a real update into B, then two deliberate failures
+
+Slot A is good and primary. A newer Dev release is installed from the update entity in Home Assistant into B, as every later update will be, and passes its trial with the manual mark-good. Then two bundles that must fail are installed into A over SSH: one that never becomes healthy, one whose kernel hangs after the watchdog probe. Each must end in today's golden by itself, and each is repaired by hand from there back to B.
+
+- **Lock text:** `<agent> · OTA M5 update into B`
+- **Writes on the panel:** `system` (the update, by RAUC), `stback` twice (the failing bundles, by RAUC), `cache` 0–64 MiB (each `set-primary`, and the repairs), `metadata`, the counter.
+- **Review:** `risk-reviewer`; Jakub approves, stays reachable during each part, and may be needed at the breaker.
+- **Way back:** each failure ends in today's golden; the [repair from golden](#repair-from-todays-golden) restores B's saved boot copy and makes B primary again. A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure). Before part 1 the [way back to the legacy system](#way-back-before-part-1) runs from A. From any state, the [way back from any state before M6](README.md#way-back-from-any-state-before-m6) still holds, because `cache` 64–320 MiB is never written.
+
+## Preconditions
+
+1. M4 is done: `panel 'wallview-state status'` says `booted=A`, `primary=A`, `slot_a_status=good`, `slot_b_status=good`, `slot_b_version=` empty, `manual_good=1`, `tries=0`; `$STORE/m4/slot-a-boot-copy.img` and its `SHA256SUMS` exist.
+2. The Dev channel offers a version newer than A's: `curl -sSfL https://github.com/bzumik1/wallview/releases/download/channels/dev.json | jq -r .version` is newer than `slot_a_version`. If not, ask the coordinator for a Dev release; M5 waits for it.
+3. Home Assistant shows the panel's update entity with that version as the latest, and the switch "Check for updates automatically" is on.
+4. The breaker procedure's wait `W` is measured (M1).
+5. Jakub has approved M5 in the running thread.
+
+## `Start` in #7
+
+> Start: OTA M5, the Dev release into B through the update entity (manual mark-good), then two failing bundles into A over SSH (no browser; a kernel that hangs after the watchdog probe), each ending in today's golden. Lock `<agent> · OTA M5 update into B` (gone at each reboot, taken again at once). Way back: from golden, B's saved boot copy back into `cache` 0–64 MiB, A bad, B primary, counter 0; a hang before the watchdog probe needs Jakub's two power cuts.
+
+## Way back before part 1
+
+Only while B still holds the adopted legacy image (before Install in part 1). From A, under the lock:
+```sh
+panel 'wallview-ab set-primary B; echo "exit $?"'
+panel 'wallview-state --admin --dry-run slot-set B status=good && wallview-state --admin slot-set B status=good'
+panel 'wallview-state status'
+```
+`primary=B`, `slot_b_status=good`; then `panel 'sh /tmp/wallview-boot reboot --force m5-way-back'` after uploading `initramfs/wallview-boot` to `/tmp`. The adopted legacy image starts. `set-primary B` puts B on trial; with `rauc.slot=B` its `init` starts the guard, which would reboot at 600 s because nothing in the legacy rootfs marks good, so the record is set good by hand before the reboot.
+
+## Part 1: the update into B
+
+1. Prepare on the Mac (no lock), as M2's preparation 1 and 2 with `m5` in place of `m2`:
+   ```sh
+   mkdir -p "$STORE/m5/bundle" && cd "$STORE/m5"
+   curl -sSfL -o dev.json https://github.com/bzumik1/wallview/releases/download/channels/dev.json
+   version_b=$(jq -r .version dev.json)
+   curl -sSfL -o "bundle/wallview-$version_b.raucb" "$(jq -r .bundle dev.json)"
+   [ "$(shasum -a 256 < "bundle/wallview-$version_b.raucb" | cut -d' ' -f1)" = "$(jq -r .sha256 dev.json)" ] && echo bundle-sha-ok
+   cp "$STORE/m2/dev-root.crt" dev-root.crt
+   RAUC=/var/tmp/wallview-rauc-host/host/bin/rauc
+   limactl shell wallview -- "$RAUC" extract --keyring="$STORE/m5/dev-root.crt" "$STORE/m5/bundle/wallview-$version_b.raucb" "$STORE/m5/bundle/extract"
+   commit_b=$(sed -n 's/^commit=//p' bundle/extract/manifest.raucm)
+   echo "$version_b $commit_b" | tee slot-b.txt
+   ```
+   The bundle is the one Home Assistant will install; the extract is only the source of the failing bundles.
+2. Lock, the state before: `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M5 update into B"`, `panel 'wallview-state status' > "$STORE/m5/status-before.txt"`.
+3. **Jakub** (or the agent through Home Assistant): Install on the panel's update entity. The agent downloads, RAUC writes B, the backend runs `set-primary B`, the agent reboots. Watch "Last update" go through downloading, installing; note the time of the reboot.
+4. Once the panel answers, take the lock again and check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, the mode is `trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is trial: reboot at 600 s`; the agent and the browser run. "Last update" = verifying.
+5. Mark good as in M4 command 7 (the same conditions, between 60 s and 9:00, "Last update detail" = "health passed, waiting for manual mark-good"):
+   ```sh
+   panel 'wallview-state mark-good --manual && kill -USR1 $(pidof wallview-guard) && echo marked'
+   ```
+   The guard logs `slot B is marked good: plain feeder`, `slot_b_status=good`; "Last update" becomes good. If a condition fails by 9:00, do not mark good: B's trial fails by itself and ends in today's golden; then [repair from golden](#repair-from-todays-golden) with `$STORE/m4/slot-a-boot-copy.img` and A in place of B (A primary, B bad), and report.
+6. Save B's boot copy, as M4 command 9 with `slot_b_boot_length` and `$STORE/m5/slot-b-boot-copy.img`; its command line starts with `rauc.slot=B `, and `saved-copy-ok`. Append its SHA-256 to `$STORE/m5/SHA256SUMS`.
+
+From here B holds the new release, and A the first A/B release, both good.
+
+## Part 2: two failing bundles
+
+Both are built from B's own release, with B's version: the pre-install handler refuses a version that is not newer than the running one, so each install needs `/run/wallview/allow-downgrade`, which the handler removes. The agent holds that version after A's failed trial; [the end](#the-end) clears the hold.
+
+### Build (on the Mac and in the VM, no lock)
+
+```sh
+cd "$STORE/m5"
+slot=bundle/extract/wallview-slot.img
+mkdir -p fail-browser/in fail-hang/in
+head -c "$(bootlen "$slot")" "$slot" > fail-browser/in/boot.img
+cp fail-browser/in/boot.img fail-hang/in/boot.img
+tail -c +67108865 "$slot" > rootfs.erofs
+```
+
+The bundle without a browser: the rootfs without `S99wallview-kiosk`, re-packed as `tools/build-slot.sh` does, with the EROFS tools of the VM's Buildroot host directory (`~/build/br/host/bin`, the default of `build-slot.sh`):
+```sh
+limactl shell wallview -- bash -c 'set -e; cd "'"$STORE"'/m5"; root=$(mktemp -d /var/tmp/m5-root.XXXXXX)
+	sudo ~/build/br/host/bin/fsck.erofs --extract="$root/r" --xattrs rootfs.erofs
+	sudo rm "$root/r/etc/init.d/S99wallview-kiosk"
+	sudo ~/build/br/host/bin/mkfs.erofs -zlz4hc,9 fail-browser/in/rootfs.erofs "$root/r"
+	sudo chown "$(id -u)" fail-browser/in/rootfs.erofs; sudo rm -rf "$root"'
+```
+
+The bundle whose kernel hangs: B's boot image with ` panic=0 rdinit=/wallview-hang-test` appended to its command line, and B's rootfs. The missing `rdinit` sends the kernel to mount a root device that the command line does not name, and the panic with `panic=0` stops it without a reboot, after the driver probes. The header id covers only the kernel, ramdisk and second stage, so it stays valid:
+```sh
+python3 -I - fail-hang/in/boot.img <<'EOF'
+import sys
+path = sys.argv[1]
+image = bytearray(open(path, "rb").read())
+old = bytes(image[64:576]).rstrip(b"\0")
+new = old + b" panic=0 rdinit=/wallview-hang-test"
+assert b"\0" not in old and len(new) <= 511 - len(b"rauc.slot=A ")
+image[64:576] = new.ljust(512, b"\0")
+open(path, "wb").write(image)
+EOF
+cp rootfs.erofs fail-hang/in/rootfs.erofs
+```
+
+Both bundles, signed with the development key:
+```sh
+for f in fail-browser fail-hang; do
+	limactl shell wallview -- env RAUC=/var/tmp/wallview-rauc-host/host/bin/rauc \
+		SIGNING_CERT=$REPO/buildroot/board/wallview/keys/dev-signing.crt SIGNING_KEY=$HOME/WallView/local/keys/dev-signing.key \
+		KEYRING="$STORE/m5/dev-root.crt" \
+		bash $REPO/tools/build-bundle.sh "$STORE/m5/$f/in/boot.img" "$STORE/m5/$f/in/rootfs.erofs" "$version_b" dev "$commit_b" "$STORE/m5/$f/out" || break
+done
+ls -l fail-*/out/*.raucb; shasum -a 256 fail-*/out/*.raucb | tee -a SHA256SUMS
+```
+Check before any install: `dd if=fail-hang/in/boot.img bs=1 skip=64 count=512 2>/dev/null | tr -d '\0'` ends with `rdinit=/wallview-hang-test`; the browser bundle's extract (`"$RAUC" extract` as in part 1) has no `etc/init.d/S99wallview-kiosk` in its rootfs.
+
+### Install one failing bundle into A
+
+The same commands for each, `$f` being `fail-browser`, then `fail-hang`. The counter reads 0, B runs good, under the lock:
+```sh
+b=$(ls "$STORE/m5/$f/out/"*.raucb)
+panel 'cat > /tmp/m5.raucb' < "$b"
+[ "$(panel 'sha256sum /tmp/m5.raucb' | cut -d' ' -f1)" = "$(shasum -a 256 < "$b" | cut -d' ' -f1)" ] && echo upload-ok
+panel 'wallview-state status' | tee "$STORE/m5/$f/status-before.txt"
+panel 'mkdir -p /run/wallview && touch /run/wallview/allow-downgrade && rauc install /tmp/m5.raucb; echo "exit $?"; rm -f /tmp/m5.raucb'
+panel 'wallview-state status; dd if=/dev/'"$(check_part cache 573440 786432)"' bs=1 skip=64 count=512 2>/dev/null | tr -d "\0"; echo'
+```
+- `rauc install` exits 0. On a refusal or an error RAUC switched nothing: `primary=B` stays, and the step stops there with the output in #54.
+- `primary=A`, `slot_a_status=trial`, `slot_a_version=$version_b`, `slot_b_status=good`, `manual_good=1`, `copy_pending=0`, `tries=0`.
+- The boot copy's command line starts with `rauc.slot=A `; for `fail-hang` it ends with `rdinit=/wallview-hang-test`.
+
+Then reboot and note the time: `panel '(sleep 1; sh /tmp/wallview-boot reboot --force m5-'$f') </dev/null >/dev/null 2>&1 &'; date` (after uploading `initramfs/wallview-boot` to `/tmp`; `--force` because the handler's 900 s reboot hold is still set).
+
+### Expected: no browser
+
+A starts on trial, without the browser. When it answers, take the lock again and read, without changing anything:
+```sh
+panel 'cat /run/wallview-guard.mode; wallview-state status | grep -E "^(booted|slot_a_status|tries)="; pidof wallview-browser cog; pidof wallview-agent'
+```
+The mode is `trial`, `booted=A`, `slot_a_status=trial`, no browser, the agent runs. "Last update detail" in Home Assistant names the browser as the failing condition, not "health passed". Never mark good. The guard reboots at 600 s; the second start of A does the same, and the third start (about 22 minutes after the first) is today's golden.
+
+### Expected: the hanging kernel
+
+Nothing answers. The screen stays on the boot logo or dark, and the panel resets twice through the watchdog (the kernel's `watchdog.open_timeout` of 60 s plus the hardware timeout, each); the third start, within about 6 minutes, is today's golden.
+
+If, in either case, neither A nor golden answers within 25 minutes of the reboot, ask Jakub what the screen shows; a frozen screen with no restart is a hang before the watchdog probe: he runs the breaker procedure with the measured `W`.
+
+### Repair from today's golden
+
+`panel 'cat /proc/cmdline'` shows `wallview.slot=golden`; take the lock again. Today's golden does not mount `/data`, so what survived is read only after the repair, from B (see the end of this section). Then:
+1. `golden_hold` prints `golden-hold` (stop otherwise).
+2. `IMAGE=$STORE/m5/slot-b-boot-copy.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
+3. Each command with a dry run first (`golden_hold` uploaded the state tool):
+   ```sh
+   for c in "slot-set A status=bad reason=trial-failed" "slot-set B primary" "tries 0"; do
+   	panel "/tmp/wallview-state --admin --dry-run $c && /tmp/wallview-state --admin $c" || break
+   done
+   panel '/tmp/wallview-state status'
+   ```
+   `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. `$STORE/m2/wallview-state` is the tool M2 used; if a release since then changed the record format (`status` from it says `record=unknown-format`), stop: the tool of B's release (`usr/sbin/wallview-state` in `rootfs.erofs`) is used only after a review in #54.
+4. `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot && panel 'sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: the mode is `feeder`, `booted=B`, the counter goes from 1 to 0. "Last update" = rolled back, and the agent holds `$version_b`.
+5. Take the lock again. What survived, from B, to `$STORE/m5/$f/`: `panel 'tail -6 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files of the failed boots (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`).
+
+Only after the repair of `fail-browser` succeeded does `fail-hang` follow.
+
+## The end
+
+1. In Home Assistant, "Check for updates" ends the hold; "Last update" no longer says rolled back for a new check, and the update entity shows no update (B runs the Dev channel's version).
+2. `panel 'wallview-state status'`: `booted=B`, `primary=B`, `slot_b_status=good`, `slot_b_version=$version_b`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. Save it to `$STORE/m5/status-after.txt`.
+3. Delete the failing bundles' build inputs in the VM's `/var/tmp` if any remain (`ls -d /var/tmp/m5-root.*`), never anything else there. The bundles stay in `$STORE/m5`.
+
+Release the lock. From here the way back from B is "Previous version" only once A holds a good image again; until M6, the way back from any state is in the [README](README.md#way-back-from-any-state-before-m6).
+
+## `Done` in #7
+
+> Done: OTA M5. `$version_b` installed into B from the update entity, trial passed with manual mark-good. A bundle without a browser and a kernel that hangs after the watchdog probe each ended in today's golden by themselves (… and … minutes); repaired to B each time. B good primary, A bad (trial failed), manual mark-good on; hold cleared. Way back: from today's golden, B's saved boot copy, A bad, B primary, counter 0. Lock released.
