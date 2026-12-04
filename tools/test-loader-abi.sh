@@ -79,7 +79,7 @@ else
 	applets_of=$BUSYBOX
 fi
 "$applets_of" --list > "$work/applets.list"
-for applet in awk cut dd grep head kill losetup mkdir mount od reboot sed sleep tr umount; do
+for applet in awk cut dd dmesg grep head kill losetup mkdir mount od reboot sed sleep sync tr umount; do
 	grep -qx "$applet" "$work/applets.list" || fail "$applets_of has no $applet applet, which initramfs/ab.sh needs"
 done
 [ "$(dd if="$work/Image" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "the kernel is not an uncompressed arm64 Image"

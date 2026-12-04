@@ -1200,6 +1200,198 @@ restore cmdline-changes
 write_image "$work/a2.slot" "$P_STBACK"
 cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
 
+section "golden decisions"
+snapshot pre-golden
+cmdline_before_golden=$cmdline
+golden() {
+	local expected=$1 label=$2 pair status=0 mismatch=""
+	shift 2
+	state golden-repair > "$work/out" 2> "$work/err" || status=$?
+	[ "$status" = "$expected" ] || mismatch=" exit $status (want $expected)"
+	for pair in "$@"; do
+		grep -qxF -- "$pair" "$work/out" || mismatch="$mismatch missing $pair"
+	done
+	if [ -z "$mismatch" ]; then ok "$label"; else not_ok "$label" "$mismatch: $(tr '\n' ' ' < "$work/out" | head -c 400) $(head -c 300 "$work/err")"; fi
+}
+zero_boot_copy() { sudo dd if=/dev/zero of="$P_CACHE" bs=512 count=1 conv=notrunc,fsync status=none; }
+cache_hash() { sudo dd if="$P_CACHE" bs=1M count=8 status=none | sha256sum | cut -d' ' -f1; }
+cmdline=$CMDLINE_A
+write_image "$work/a.slot" "$P_STBACK"
+write_image "$work/b.slot" "$P_SYSTEM"
+write_image "$work/golden.img" "$P_BACKUP"
+run 0 "golden setup: init" --admin init
+run 0 "golden setup: slot-adopt A" --admin slot-adopt A
+run 0 "golden setup: slot-adopt B" --admin slot-adopt B
+run 0 "golden setup: A good, B good" --admin slot-set A status=good version=2026.12.1
+run 0 "golden setup: B good" --admin slot-set B status=good version=2026.12.2
+run 0 "golden setup: golden-adopt" --admin golden-adopt
+run 0 "golden setup: set-primary A from the good slot A" set-primary A
+run 0 "golden setup: tries 3 (the loader's golden turn)" --admin tries 3
+expect_values "golden base: A good and primary, B good" primary=A slot_a_status=good slot_b_status=good tries=3 repair_counter=0
+snapshot golden-base
+cmdline=$CMDLINE_GOLDEN
+
+cmdline="rauc.slot=A $CMDLINE_GOLDEN"
+run_says 1 "golden-repair refused with rauc.slot= next to wallview.slot=golden" "runs only in golden" golden-repair
+cmdline=$CMDLINE_A
+run_says 1 "golden-repair refused on a slot" "runs only in golden" golden-repair
+run_says 0 "golden-decide on a slot reports the decision" "decision=retry" golden-decide
+cmdline=$CMDLINE_GOLDEN
+before=$(fingerprint)
+run_says 0 "golden-decide in golden" "decision=retry" golden-decide
+check "golden-decide wrote nothing" [ "$(fingerprint)" = "$before" ]
+
+run 0 "rescue hold: tries 95" --admin tries 95
+before=$(fingerprint)
+golden 1 "rescue hold: rescue only" decision=rescue-hold action=rescue-only
+check "rescue hold: nothing written" [ "$(fingerprint)" = "$before" ]
+restore golden-base
+
+run 0 "no record: clear" --admin clear
+before=$(fingerprint)
+golden 1 "no valid record: rescue only" decision=no-record action=rescue-only
+check "no valid record: nothing written" [ "$(fingerprint)" = "$before" ]
+restore golden-base
+
+record_copies golden.copies
+python3 -I "$work/record.py" format "$work/golden.copies" 2 "$work/golden.format2"
+sudo dd if="$work/golden.format2" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
+before=$(fingerprint)
+golden 1 "a copy of an unknown format: rescue only" decision=unknown-format action=rescue-only
+check "unknown format: nothing written" [ "$(fingerprint)" = "$before" ]
+restore golden-base
+
+write_image "$work/legacy.img" "$P_CACHE"
+before=$(fingerprint)
+golden 1 "legacy boot copy without rauc.slot=: rescue only" decision=legacy action=rescue-only
+check "legacy boot copy: nothing written" [ "$(fingerprint)" = "$before" ]
+restore golden-base
+
+cmdline=$CMDLINE_A
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=2)
+run 137 "copy pending: set-primary B cut after the record and the zeroed sector 0" set-primary B
+fault_env=()
+cmdline=$CMDLINE_GOLDEN
+expect_values "copy pending: B primary on trial, pending" primary=B slot_b_status=trial copy_pending=1
+snapshot golden-pending
+golden 0 "no magic, copy pending: copy A" decision=copy-interrupted action=copy source=A switched=0
+expect_values "copy pending: B bad (copy interrupted), A primary, counter 1, tries 0" primary=A slot_a_status=good \
+	slot_b_status=bad slot_b_reason=copy-interrupted copy_pending=0 repair_counter=1 tries=0 switched_by_golden=0 retry=0
+expect_loader "copy pending: the frozen loader boots A" a "rauc.slot=A $CMD_a"
+restore golden-pending
+run 0 "copy pending, A bad" --admin slot-set A status=bad reason=trial-failed
+cache_before=$(cache_hash)
+golden 1 "no magic, copy pending, no good slot: rescue with a message" decision=copy-interrupted action=rescue \
+	"message=no slot can be started: slot A is bad (trial-failed), slot B is bad (copy-interrupted)"
+expect_values "no good slot: B marked bad, counter and tries unchanged" slot_b_status=bad slot_b_reason=copy-interrupted \
+	repair_counter=0 tries=3
+check "no good slot: boot copy untouched" [ "$(cache_hash)" = "$cache_before" ]
+restore golden-base
+
+zero_boot_copy
+golden 0 "no magic, nothing pending: copy the primary A" decision=no-boot-copy action=copy source=A switched=0
+expect_values "no magic: A primary and good, counter 1" primary=A slot_a_status=good slot_b_status=good repair_counter=1 tries=0
+expect_loader "no magic: the frozen loader boots A" a "rauc.slot=A $CMD_a"
+restore golden-base
+
+zero_boot_copy
+flip_byte "$P_STBACK" 5000
+golden 0 "no magic, primary fails verification: copy B" decision=no-boot-copy action=copy source=B switched=1 \
+	"slot_a_rejected=the header id does not match the content"
+expect_values "switched to B: B primary, switched flag" primary=B slot_a_status=good slot_b_status=good switched_by_golden=1 repair_counter=1
+expect_loader "switched to B: the frozen loader boots B" b "rauc.slot=B $CMD_b"
+flip_byte "$P_STBACK" 5000
+restore golden-base
+
+zero_boot_copy
+flip_byte "$P_STBACK" 5000
+flip_byte "$P_SYSTEM" 5000
+golden 1 "no magic, neither slot verifies: rescue with a message" decision=no-boot-copy action=rescue \
+	"message=no slot can be started: slot A: the header id does not match the content, slot B: the header id does not match the content"
+flip_byte "$P_STBACK" 5000
+flip_byte "$P_SYSTEM" 5000
+restore golden-base
+
+cmdline=$CMDLINE_A
+run 0 "trial: set-primary B" set-primary B
+run 0 "trial: tries 3" --admin tries 3
+cmdline=$CMDLINE_GOLDEN
+snapshot golden-trial
+golden 0 "boot copy names B on trial: B bad, copy A" decision=trial-failed action=copy boot_copy=B source=A switched=0
+expect_values "trial failed: B bad (trial failed), A primary" primary=A slot_b_status=bad slot_b_reason=trial-failed \
+	repair_counter=1 tries=0 switched_by_golden=0
+expect_loader "trial failed: the frozen loader boots A" a "rauc.slot=A $CMD_a"
+restore golden-trial
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=2)
+run 137 "trial failed: golden cut after its record and the zeroed sector 0" golden-repair
+fault_env=()
+expect_values "cut golden: the record came first" primary=A slot_b_status=bad slot_b_reason=trial-failed copy_pending=0 repair_counter=1
+golden 0 "after the cut: no magic, nothing pending, copy the primary A" decision=no-boot-copy action=copy source=A
+expect_loader "after the cut: the frozen loader boots A" a "rauc.slot=A $CMD_a"
+restore golden-trial
+run 0 "trial, A bad" --admin slot-set A status=bad reason=trial-failed
+cache_before=$(cache_hash)
+golden 1 "trial failed, no good slot: rescue with a message" decision=trial-failed action=rescue \
+	"message=no slot can be started: slot A is bad (trial-failed), slot B is bad (trial-failed)"
+expect_values "trial failed, no good slot: B bad stored, tries unchanged" slot_b_status=bad slot_b_reason=trial-failed tries=3 repair_counter=0
+check "trial failed, no good slot: boot copy untouched" [ "$(cache_hash)" = "$cache_before" ]
+restore golden-base
+
+run 0 "bad slot: A set bad by hand" --admin slot-set A status=bad
+golden 0 "boot copy names a bad slot: treated as trial failed, copy B" decision=bad-slot action=copy boot_copy=A source=B switched=0
+expect_values "bad slot: A bad (trial failed), B primary" primary=B slot_a_status=bad slot_a_reason=trial-failed switched_by_golden=0
+expect_loader "bad slot: the frozen loader boots B" b "rauc.slot=B $CMD_b"
+restore golden-base
+
+cache_before=$(cache_hash)
+golden 0 "good slot failed twice, id matches: retry" decision=retry action=retry boot_copy=A source=none
+expect_values "retry: flag set, counter 1, tries 0" primary=A retry=1 repair_counter=1 tries=0 switched_by_golden=0
+check "retry: boot copy untouched" [ "$(cache_hash)" = "$cache_before" ]
+run 0 "retry failed twice again: tries 3" --admin tries 3
+snapshot golden-retried
+golden 0 "good slot failed twice after the retry: switch to B" decision=switch action=copy source=B switched=1
+expect_values "switch: B primary, retry cleared, switched flag, counter 2" primary=B slot_a_status=good slot_b_status=good \
+	retry=0 switched_by_golden=1 repair_counter=2 tries=0
+expect_loader "switch: the frozen loader boots B" b "rauc.slot=B $CMD_b"
+run 0 "B failed twice: tries 3" --admin tries 3
+golden 0 "B failed twice: retry (third repair)" decision=retry action=retry boot_copy=B
+run 0 "B failed twice again: tries 3" --admin tries 3
+before=$(fingerprint)
+golden 1 "three repairs: rescue with a message" decision=repair-limit action=rescue \
+	"message=3 repairs of the boot copy did not get a slot started"
+check "repair limit: nothing written" [ "$(fingerprint)" = "$before" ]
+cmdline=$CMDLINE_B
+run 0 "set-primary A from the good slot B" set-primary A
+expect_values "set-primary clears the switched flag, retry and the counter" primary=A switched_by_golden=0 retry=0 repair_counter=0
+cmdline=$CMDLINE_GOLDEN
+restore golden-retried
+run 0 "retried, B bad" --admin slot-set B status=bad reason=trial-failed
+golden 1 "switch without another good slot: rescue with a message" decision=switch action=rescue \
+	"message=no slot can be started: slot A is good, slot B is bad (trial-failed)"
+restore golden-base
+
+flip_byte "$P_CACHE" 3000
+golden 0 "good slot, boot copy id mismatch: copy it again" decision=copy-again action=copy source=A switched=0 \
+	"boot_copy_problem=the header id does not match the content"
+expect_values "copy again: A primary, counter 1, no retry" primary=A retry=0 repair_counter=1 tries=0
+expect_loader "copy again: the frozen loader boots A" a "rauc.slot=A $CMD_a"
+restore golden-base
+flip_byte "$P_CACHE" 3000
+flip_byte "$P_STBACK" 5000
+golden 0 "boot copy id mismatch, A fails verification: copy B" decision=copy-again action=copy source=B switched=1
+flip_byte "$P_STBACK" 5000
+restore golden-base
+
+cmdline="$CMDLINE_GOLDEN wallview.test=1"
+zero_boot_copy
+before=$(fingerprint)
+golden 0 "wallview.test=1: golden reports its decision" decision=no-boot-copy action=copy source=A
+check "wallview.test=1: the planned writes are printed" grep -q "dry-run: write cache" "$work/out"
+check "wallview.test=1: golden wrote nothing" [ "$(fingerprint)" = "$before" ]
+restore golden-base
+cmdline=$cmdline_before_golden
+restore pre-golden
+
 section "concurrency"
 expect_values "sequence before the concurrent writers" slot_a_status=good
 sequence_before=$(value record_sequence)
