@@ -300,6 +300,13 @@ fn sent_fields(incident: &Incident, data: &[(&'static str, String)]) -> Vec<(&'s
     ]
 }
 
+pub fn record_update(kind: &str, detail: &str) {
+    match spool::write(&Paths::system().spool, kind, Severity::Warning, detail) {
+        Ok(name) => crate::log_notice!("update: incident {name}"),
+        Err(error) => crate::log_warning!("update: cannot record the incident {kind}: {error}"),
+    }
+}
+
 pub fn open_regular(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;

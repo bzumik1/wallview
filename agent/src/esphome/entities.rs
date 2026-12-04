@@ -69,6 +69,9 @@ pub const UPDATE_CHANNEL: u32 = 44;
 pub const UPDATE_SOURCE: u32 = 45;
 pub const AUTOMATIC_UPDATE_CHECK: u32 = 46;
 pub const CHECK_FOR_UPDATES: u32 = 47;
+pub const LAST_UPDATE: u32 = 48;
+pub const LAST_UPDATE_DETAIL: u32 = 49;
+pub const PREVIOUS_VERSION: u32 = 50;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -455,12 +458,47 @@ fn update_entities(device: &Device) -> Vec<Encoded> {
                 ..Default::default()
             },
         ),
+        encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: "last_update".into(),
+                key: LAST_UPDATE,
+                name: "Last update".into(),
+                icon: "mdi:update".into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: "last_update_detail".into(),
+                key: LAST_UPDATE_DETAIL,
+                name: "Last update detail".into(),
+                icon: "mdi:text-box-outline".into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_BUTTON,
+            ListEntitiesButtonResponse {
+                object_id: "previous_version".into(),
+                key: PREVIOUS_VERSION,
+                name: "Previous version".into(),
+                icon: "mdi:history".into(),
+                entity_category: EntityCategory::Config as i32,
+                disabled_by_default: true,
+                ..Default::default()
+            },
+        ),
     ]
 }
 
 pub fn update_states(device: &Device) -> Vec<Encoded> {
     let report = device.update.report();
     let settings = device.update.settings();
+    let (last_update, last_update_detail) = device.update.last_update();
     vec![
         encode(
             message_type::UPDATE_STATE,
@@ -472,6 +510,9 @@ pub fn update_states(device: &Device) -> Vec<Encoded> {
                 title: report.title,
                 release_summary: report.summary,
                 release_url: report.url,
+                in_progress: report.in_progress,
+                has_progress: report.progress.is_some(),
+                progress: report.progress.unwrap_or_default(),
                 ..Default::default()
             },
         ),
@@ -481,6 +522,14 @@ pub fn update_states(device: &Device) -> Vec<Encoded> {
         ),
         encode(message_type::TEXT_STATE, TextStateResponse { key: UPDATE_SOURCE, state: settings.source, missing_state: false, ..Default::default() }),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTOMATIC_UPDATE_CHECK, state: settings.automatic, ..Default::default() }),
+        encode(
+            message_type::TEXT_SENSOR_STATE,
+            TextSensorStateResponse { key: LAST_UPDATE, state: last_update.text().into(), missing_state: false, ..Default::default() },
+        ),
+        encode(
+            message_type::TEXT_SENSOR_STATE,
+            TextSensorStateResponse { key: LAST_UPDATE_DETAIL, state: last_update_detail, missing_state: false, ..Default::default() },
+        ),
     ]
 }
 
@@ -493,7 +542,7 @@ pub fn handle_update(device: &Device, data: &[u8]) {
     }
     match UpdateCommand::try_from(command.command) {
         Ok(UpdateCommand::Check) => device.update.check_now(false),
-        Ok(UpdateCommand::Update) => crate::log_warning!("update: installing from Home Assistant is not available yet"),
+        Ok(UpdateCommand::Update) => device.update.install(),
         _ => {}
     }
 }
@@ -784,6 +833,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         SIGN_IN_AGAIN => device.request_sign_in(),
         LISTEN => device.voice.request_listen(),
         CHECK_FOR_UPDATES => device.update.check_now(true),
+        PREVIOUS_VERSION => device.update.previous_version(),
         _ => {}
     }
 }

@@ -26,6 +26,7 @@ use crate::clock;
 use crate::device::Device;
 use crate::diagnostics::Diagnostics;
 use crate::incidents::{self, Incidents, Message as IncidentMessage, ReplayClaim, Session};
+use crate::update::outcome::Outcome as UpdateResult;
 use crate::voice;
 
 use frame::Connection;
@@ -43,6 +44,7 @@ const ADVERTISEMENT_BATCH: usize = 16;
 const PROXY_PASSIVE_SCAN: u32 = 1;
 const PROXY_RAW_ADVERTISEMENTS: u32 = 1 << 5;
 const SIGN_IN_REQUESTED_EVENT: &str = "esphome.wallview_sign_in_requested";
+const UPDATE_RESULT_EVENT: &str = "esphome.wallview_update_result";
 const TIME_REQUEST_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const TIME_REQUEST_RETRY: Duration = Duration::from_secs(30);
 const TIME_ANSWER_WAIT: Duration = Duration::from_secs(2);
@@ -313,6 +315,26 @@ fn handle_client(
     result.map(|_| ())
 }
 
+fn send_update_result(sender: &Sender, result: &UpdateResult, repeat: bool) -> io::Result<()> {
+    let data = [
+        ("result", result.result.text().to_string()),
+        ("version", result.version.clone()),
+        ("reason", result.detail()),
+        ("result_id", result.id.clone()),
+        ("repeat", repeat.to_string()),
+    ];
+    send_message(
+        sender,
+        message_type::HOMEASSISTANT_ACTION_REQUEST,
+        HomeassistantActionRequest {
+            service: UPDATE_RESULT_EVENT.into(),
+            is_event: true,
+            data: data.into_iter().map(|(key, value)| HomeassistantServiceMap { key: key.into(), value }).collect(),
+            ..Default::default()
+        },
+    )
+}
+
 fn send_incident_message(sender: &Sender, message: IncidentMessage) -> io::Result<()> {
     match message {
         IncidentMessage::Ping => send_message(sender, message_type::PING_REQUEST, PingRequest {}),
@@ -374,6 +396,9 @@ fn serve_client(
     let proxy_at_connect = device.bluetooth.proxy_enabled();
     let mut voice_changes = device.voice.changes();
     let mut update_changes = device.update.changes();
+    let result_at_connect = device.update.result().map(|result| result.id);
+    let mut result_sent: Option<String> = None;
+    let mut result_checked: Option<u64> = None;
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
     loop {
@@ -433,6 +458,14 @@ fn serve_client(
                         ..Default::default()
                     },
                 )?;
+            }
+        }
+        if subscriptions.actions && result_checked != Some(device.update.changes()) {
+            result_checked = Some(device.update.changes());
+            if let Some(result) = device.update.result().filter(|result| result_sent.as_ref() != Some(&result.id)) {
+                let repeat = result_at_connect.as_ref() == Some(&result.id);
+                send_update_result(sender, &result, repeat)?;
+                result_sent = Some(result.id);
             }
         }
         if let Some(advertisements) = &subscriptions.advertisements {
