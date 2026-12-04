@@ -97,8 +97,8 @@ arm_watchdog() {
 		watchdog | wallview-guard) ;;
 		*) continue ;;
 		esac
-		pid=${comm_file#/proc/}
-		pid=${pid%/comm}
+		pid=${comm_file%/comm}
+		pid=${pid##*/}
 		feeder_running "$pid" || continue
 		kill -9 "$pid" 2>/dev/null && outcome="${outcome:+$outcome, }killed $comm $pid"
 	done
