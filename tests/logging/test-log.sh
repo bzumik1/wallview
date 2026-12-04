@@ -765,10 +765,14 @@ teardown
 
 record_setup record-home-assistant
 previous_boot
+echo 7 > "$ROOT/data/wallview/log/fault-restarts"
+echo 3 > "$ROOT/data/wallview/log/power-cuts"
 marker $PREV home-assistant "Restart button"
 console "[    1.0] wallview-boot: id=$PREV slot=primary version=x" "[   50.0] reboot: Restarting system"
 record
 expect_reason "restart from Home Assistant"
+[ "$(cat "$ROOT/data/wallview/log/fault-restarts")" = 7 ] || fail "existing fault counter changed"
+[ "$(cat "$ROOT/data/wallview/log/power-cuts")" = 3 ] || fail "existing power counter changed"
 teardown
 
 record_setup record-stale-marker

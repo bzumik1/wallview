@@ -328,7 +328,7 @@ Entity keys 33–40 are reserved for this work (announced in #7), and the action
 | 34 | Last restart reason | text sensor, diagnostic | one value of the reason table |
 | 35 | Last restart detail | text sensor, diagnostic | under 255 characters |
 | 36 | Last restart | text sensor, timestamp, diagnostic | boot time, ISO 8601 with offset; unknown until the time is known |
-| 37 | Fault restarts | sensor, `total_increasing`, diagnostic | the `fault-restarts` counter; `unknown` (missing state) when it cannot be read, because a 0 would count as a meter reset |
+| 37 | Fault restarts | sensor, `total_increasing`, diagnostic | the `fault-restarts` counter; `unknown` (missing state) when it cannot be read, because a 0 would count as a meter reset; the first boot record with `/data` writes a missing counter as 0, so a readable counter is never missing |
 | 38 | Last incident detail | text sensor, diagnostic | |
 | 39 | Last incident | text sensor, timestamp, diagnostic | when it happened; for a restart, the last sign of life of the ended boot |
 | 40 | Power cuts | sensor, `total_increasing`, diagnostic | the `power-cuts` counter, same rule as 37 |
