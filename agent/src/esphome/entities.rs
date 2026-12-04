@@ -6,14 +6,16 @@ use crate::api::{
     ListEntitiesLightResponse, ListEntitiesNumberResponse, ListEntitiesSelectResponse, ListEntitiesSensorResponse, ListEntitiesServicesArgument, ListEntitiesSwitchResponse,
     ListEntitiesServicesResponse, ListEntitiesTextResponse, ListEntitiesTextSensorResponse, NumberCommandRequest, NumberMode, NumberStateResponse, SensorStateClass,
     SelectCommandRequest, SelectStateResponse, SensorStateResponse, SupportsResponseType, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode,
-    TextSensorStateResponse, TextStateResponse,
+    TextSensorStateResponse, TextStateResponse, UpdateCommand, UpdateCommandRequest, UpdateStateResponse, ListEntitiesUpdateResponse,
 };
 use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
 use crate::incidents::{self, Reading, Sensor as IncidentSensor};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
+use crate::os_release;
 use crate::voice::{self, MAXIMUM_GAIN, MAXIMUM_VOLUME, MINIMUM_GAIN};
+use crate::update::channel::SOURCE_LIMIT;
 
 use super::message_type;
 
@@ -62,6 +64,11 @@ pub const LAST_INCIDENT: u32 = 39;
 pub const POWER_CUTS: u32 = 40;
 pub const DIAGNOSTICS: u32 = 41;
 pub const REPLAY_INCIDENTS: u32 = 42;
+pub const WALLVIEW_OS: u32 = 43;
+pub const UPDATE_CHANNEL: u32 = 44;
+pub const UPDATE_SOURCE: u32 = 45;
+pub const AUTOMATIC_UPDATE_CHECK: u32 = 46;
+pub const CHECK_FOR_UPDATES: u32 = 47;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -99,7 +106,7 @@ fn category(diagnostic: bool) -> i32 {
     }
 }
 
-pub fn list() -> Vec<Encoded> {
+pub fn list(device: &Device) -> Vec<Encoded> {
     let mut messages = vec![encode(
         message_type::LIST_ENTITIES_LIGHT,
         ListEntitiesLightResponse {
@@ -284,6 +291,7 @@ pub fn list() -> Vec<Encoded> {
         ));
     }
     messages.extend(incident_entities());
+    messages.extend(update_entities(device));
     messages.push(encode(
         message_type::LIST_ENTITIES_SERVICES,
         ListEntitiesServicesResponse {
@@ -383,6 +391,110 @@ pub fn reading_state(sensor: IncidentSensor, reading: &Reading) -> Encoded {
             message_type::SENSOR_STATE,
             SensorStateResponse { key, state: value.map_or(f32::NAN, |count| count as f32), missing_state: value.is_none(), ..Default::default() },
         ),
+    }
+}
+
+fn update_entities(device: &Device) -> Vec<Encoded> {
+    vec![
+        encode(
+            message_type::LIST_ENTITIES_UPDATE,
+            ListEntitiesUpdateResponse {
+                object_id: "wallview_os".into(),
+                key: WALLVIEW_OS,
+                name: "WallView OS".into(),
+                device_class: "firmware".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
+                object_id: "update_channel".into(),
+                key: UPDATE_CHANNEL,
+                name: "Update channel".into(),
+                icon: "mdi:source-branch".into(),
+                options: device.update.channels().iter().map(|channel| channel.label().to_string()).collect(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_TEXT,
+            ListEntitiesTextResponse {
+                object_id: "update_source_url".into(),
+                key: UPDATE_SOURCE,
+                name: "Update source URL".into(),
+                icon: "mdi:web".into(),
+                entity_category: EntityCategory::Config as i32,
+                min_length: 0,
+                max_length: SOURCE_LIMIT as u32,
+                mode: TextMode::Text as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "check_for_updates_automatically".into(),
+                key: AUTOMATIC_UPDATE_CHECK,
+                name: "Check for updates automatically".into(),
+                icon: "mdi:update".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_BUTTON,
+            ListEntitiesButtonResponse {
+                object_id: "check_for_updates".into(),
+                key: CHECK_FOR_UPDATES,
+                name: "Check for updates".into(),
+                icon: "mdi:cloud-search-outline".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+    ]
+}
+
+pub fn update_states(device: &Device) -> Vec<Encoded> {
+    let report = device.update.report();
+    let settings = device.update.settings();
+    vec![
+        encode(
+            message_type::UPDATE_STATE,
+            UpdateStateResponse {
+                key: WALLVIEW_OS,
+                missing_state: false,
+                current_version: report.current,
+                latest_version: report.latest,
+                title: report.title,
+                release_summary: report.summary,
+                release_url: report.url,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::SELECT_STATE,
+            SelectStateResponse { key: UPDATE_CHANNEL, state: settings.channel.label().into(), missing_state: false, ..Default::default() },
+        ),
+        encode(message_type::TEXT_STATE, TextStateResponse { key: UPDATE_SOURCE, state: settings.source, missing_state: false, ..Default::default() }),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTOMATIC_UPDATE_CHECK, state: settings.automatic, ..Default::default() }),
+    ]
+}
+
+pub fn handle_update(device: &Device, data: &[u8]) {
+    let Ok(command) = UpdateCommandRequest::decode(data) else {
+        return;
+    };
+    if command.key != WALLVIEW_OS {
+        return;
+    }
+    match UpdateCommand::try_from(command.command) {
+        Ok(UpdateCommand::Check) => device.update.check_now(false),
+        Ok(UpdateCommand::Update) => crate::log_warning!("update: installing from Home Assistant is not available yet"),
+        _ => {}
     }
 }
 
@@ -566,7 +678,7 @@ pub fn sensor_states(device: &Device) -> Vec<Encoded> {
 }
 
 pub fn text_sensor_states(device: &Device) -> Vec<Encoded> {
-    [(IP_ADDRESS, device.ip_address()), (VERSION, env!("CARGO_PKG_VERSION").to_string())]
+    [(IP_ADDRESS, device.ip_address()), (VERSION, os_release::version_or_unknown().to_string())]
         .into_iter()
         .map(|(key, state)| {
             encode(
@@ -637,6 +749,7 @@ pub fn all_states(device: &Device) -> Vec<Encoded> {
     }
     states.extend(sensor_states(device));
     states.extend(text_sensor_states(device));
+    states.extend(update_states(device));
     states
 }
 
@@ -670,6 +783,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         RESTART_KIOSK => device.restart_kiosk(),
         SIGN_IN_AGAIN => device.request_sign_in(),
         LISTEN => device.voice.request_listen(),
+        CHECK_FOR_UPDATES => device.update.check_now(true),
         _ => {}
     }
 }
@@ -688,6 +802,9 @@ pub fn handle_select(device: &Device, data: &[u8]) {
             device.voice.set_mode(mode);
         }
     }
+    if command.key == UPDATE_CHANNEL {
+        device.update.set_channel(&command.state);
+    }
 }
 
 pub fn handle_switch(device: &Device, data: &[u8]) {
@@ -698,6 +815,7 @@ pub fn handle_switch(device: &Device, data: &[u8]) {
         BLUETOOTH_PROXY => device.bluetooth.set_proxy(command.state),
         WAKE_SOUND => device.voice.set_wake_sound(command.state),
         AUTO_BRIGHTNESS => device.brightness_control.set_auto(command.state),
+        AUTOMATIC_UPDATE_CHECK => device.update.set_automatic(command.state),
         _ => {}
     }
 }
@@ -751,9 +869,15 @@ pub fn handle_service(device: &Device, request: &ExecuteServiceRequest) {
 
 pub fn handle_text(device: &Device, data: &[u8]) -> Option<Encoded> {
     let command = TextCommandRequest::decode(data).ok()?;
-    if command.key != DASHBOARD_URL {
-        return None;
+    match command.key {
+        DASHBOARD_URL => {
+            device.set_url(command.state.trim());
+            Some(url_state(device))
+        }
+        UPDATE_SOURCE => {
+            device.update.set_source(&command.state);
+            None
+        }
+        _ => None,
     }
-    device.set_url(command.state.trim());
-    Some(url_state(device))
 }

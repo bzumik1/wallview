@@ -24,7 +24,7 @@ impl Advertisement {
             ("board", "nspanel-pro".to_string()),
             ("network", "wifi".to_string()),
             ("project_name", "WallView.WallView OS".to_string()),
-            ("project_version", env!("CARGO_PKG_VERSION").to_string()),
+            ("project_version", crate::os_release::version_or_unknown().to_string()),
         ];
         if has_key {
             properties.push(("api_encryption", NOISE.to_string()));

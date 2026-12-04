@@ -337,7 +337,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, scanner: &mut wifi
         "panel": {
             "name": device.name,
             "node": device.node_name(),
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::os_release::version_or_unknown(),
         },
         "wifi": {
             "configured": wifi::configured(),

@@ -36,7 +36,7 @@ pub fn configs(device: &Device, topics: &Topics) -> Vec<(String, Value)> {
         "name": device.name,
         "manufacturer": "WallView",
         "model": "Sonoff NSPanel Pro",
-        "sw_version": env!("CARGO_PKG_VERSION"),
+        "sw_version": crate::os_release::version_or_unknown(),
     });
     let entity = |component: &str, key: &str, mut config: Value| {
         config["unique_id"] = json!(format!("wallview_{}_{}", device.id, key));
