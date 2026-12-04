@@ -678,7 +678,7 @@ The panel hangs on the wall on 230 V: there is no USB and no BOOT button, so Loa
 
 #### Breaker procedure
 
-Switch the panel on, wait, switch it off; twice. The third start is golden (an earlier one if the counter was not 0), from any state in which golden is loadable: the loader increments the counter on every start, and no slot resets it before 60 s of uptime. It is the way out of a slot that boots but cannot be reached. The wait is measured in M1 (the time from power-on until the loader has written the counter, plus a margin, and well below the 60 s of uptime plus boot time); until then it is not relied on.
+Switch the panel on, wait, switch it off; twice. The third start is golden (an earlier one if the counter was not 0), from any state in which golden is loadable: the loader increments the counter on every start, and no slot resets it before 60 s of uptime. It is the way out of a slot that boots but cannot be reached. The wait is 30 s, measured in M1 on 2026-12-04 on the legacy system: off for at least 10 s, on, off at 30 s, off for at least 10 s, on, and the counter read 2. The slot's kernel started about 17–19 s after power-on (SSH answered after 26–31 s), so the loader has written the counter well before 30 s, and at 30 s the slot's kernel has about 13 s of uptime, far below the 60 s reset. The first image on the screen was not timed: the power was cut by the smart plug and nobody watched the screen.
 
 Preconditions: #36 is fixed (`S05wallview-data` runs `mke2fs` whenever `/data` fails to mount, which would wipe the credentials and the RAUC status and cause a false rollback); `backup` still has the SHA-256 it had when `install-panel.sh` last booted it.
 
