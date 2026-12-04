@@ -13,6 +13,10 @@ AB_MODE_WAIT=95
 AB_MODE_POLLS=1000
 AB_ROOTFS_OFFSET=$((64 * 1048576))
 AB_EROFS_MAGIC=e0f5e1e2
+AB_TTY=/dev/tty0
+AB_SSH_WAIT=60
+AB_GOLDEN_TIMEOUT=300
+AB_LOG_WAIT=90
 
 ab_present=""
 ab_slot=""
@@ -222,4 +226,75 @@ ab_boot() {
 		ab_problem="switch_root did not run"
 	fi
 	ab_failed_start "$ab_problem"
+}
+
+ab_golden_value() {
+	sed -n "s/^$1=//p" "$AB_RUN/golden-repair.out" | head -n 1
+}
+
+ab_golden_screen() {
+	ab_log "golden stays in the rescue system: $1"
+	dmesg -n 1 2>/dev/null
+	printf '\033[2J\033[H\033[9;0]\n WallView rescue system\n\n %s\n\n The panel stays in the rescue system.\n' "$1" 2>/dev/null > "$AB_TTY"
+}
+
+ab_wait_ssh() {
+	ab_waited=0
+	while [ ! -e "$AB_RUN/wallview-ssh" ]; do
+		if [ "$ab_waited" -ge "$AB_SSH_WAIT" ]; then
+			ab_log "SSH did not start within $AB_SSH_WAIT s, the golden repair runs anyway"
+			return 0
+		fi
+		sleep 1
+		ab_waited=$((ab_waited + 1))
+	done
+}
+
+ab_wait_log() {
+	ab_waited=0
+	while [ ! -e "$AB_RUN/wallview-log3" ]; do
+		if [ "$ab_waited" -ge "$AB_LOG_WAIT" ]; then
+			ab_log "the 60 s log was not saved within $AB_LOG_WAIT s, the golden log overwrites log slot 3"
+			return 0
+		fi
+		sleep 1
+		ab_waited=$((ab_waited + 1))
+	done
+}
+
+ab_golden() {
+	ab_wait_ssh
+	"$AB_STATE" golden-repair > "$AB_RUN/golden-repair.out" 2> "$AB_RUN/golden-repair.err" &
+	ab_repair_pid=$!
+	(sleep "$AB_GOLDEN_TIMEOUT" && kill -9 "$ab_repair_pid" 2>/dev/null) &
+	ab_timer_pid=$!
+	wait "$ab_repair_pid"
+	ab_repair_status=$?
+	kill "$ab_timer_pid" 2>/dev/null
+	ab_decision=$(ab_golden_value decision)
+	ab_action=$(ab_golden_value action)
+	ab_log "golden decision ${ab_decision:-none}, action ${ab_action:-none}, source $(ab_golden_value source), exit $ab_repair_status"
+	if [ "$ab_repair_status" = 0 ]; then
+		if [ -n "$ab_test" ]; then
+			ab_log "wallview.test=1: golden only reports its decision, no reboot"
+			return 0
+		fi
+		ab_wait_log
+		ab_log "rebooting after the golden repair"
+		save_log basic golden-repair 3
+		sync
+		reboot -f
+		echo b 2>/dev/null > "$AB_SYSRQ"
+		ab_halt
+	fi
+	if [ "$ab_repair_status" = 137 ]; then
+		ab_golden_screen "The repair did not finish within $((AB_GOLDEN_TIMEOUT / 60)) minutes."
+		return 0
+	fi
+	ab_message=$(ab_golden_value message)
+	if [ -n "$ab_message" ]; then
+		ab_golden_screen "$ab_message"
+	elif [ "$ab_action" != rescue-only ]; then
+		ab_golden_screen "The repair failed: $(tr '\n' ' ' < "$AB_RUN/golden-repair.err" | head -c 300)"
+	fi
 }

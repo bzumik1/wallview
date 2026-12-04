@@ -231,6 +231,7 @@ start_wifi() {
 	wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant.conf
 	udhcpc -i wlan0 -b -x hostname:wallview -s /etc/udhcpc.script -p /run/udhcpc.pid
 	dropbear -R -E -s 2> /tmp/dropbear.log
+	: > /run/wallview-ssh
 	waited=0
 	until [ -s /run/wlan0.ip ]; do
 		sleep 1
@@ -390,11 +391,12 @@ ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up
 telnetd -b 192.168.7.2 -l /bin/sh
 usb_watch &
 start_wifi &
+[ "$slot" = golden ] && ab_golden &
 
 if [ "$stage" = reboot-test-second-boot ]; then
-	(sleep 20 && save_log full t20 3) &
+	(sleep 20 && save_log full t20 3; : > /run/wallview-log3) &
 else
-	(sleep 15 && save_log full t15 2; sleep 40 && save_log full t60 3) &
+	(sleep 15 && save_log full t15 2; sleep 40 && save_log full t60 3; : > /run/wallview-log3) &
 fi
 
 while true; do

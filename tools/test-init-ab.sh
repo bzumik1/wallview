@@ -32,6 +32,7 @@ CMD="console=ttyS2,1500000n8 rdinit=/init panic=5 watchdog.open_timeout=60 dw_wd
 CMDLINE_LEGACY="$CMD wallview.slot=primary"
 CMDLINE_A="rauc.slot=A $CMD wallview.slot=primary"
 CMDLINE_B="rauc.slot=B $CMD wallview.slot=primary"
+CMDLINE_GOLDEN="$CMD wallview.slot=golden"
 
 work=$(mktemp -d -p /var/tmp wallview-init-test.XXXXXX)
 loops=()
@@ -104,6 +105,16 @@ exit 1
 EOF
 chmod 0755 "$work/state-noisy"
 
+cat > "$work/state-golden" <<EOF
+#!$BUSYBOX sh
+[ "\$1" = golden-repair ] || exit 2
+sleep "\${GOLDEN_SLEEP:-0}"
+cat "\$GOLDEN_OUT"
+[ -z "\$GOLDEN_ERR" ] || echo "\$GOLDEN_ERR" >&2
+exit "\${GOLDEN_EXIT:-0}"
+EOF
+chmod 0755 "$work/state-golden"
+
 cat > "$work/prelude.sh" <<'EOF'
 . "$WALLVIEW/initramfs/ab.sh"
 . "$WORK/init-functions.sh"
@@ -114,6 +125,7 @@ AB_KMSG=$CASE/kmsg
 AB_GUARD=$WORK/guard
 AB_STATE=$WORK/wallview-state
 AB_SYSRQ=$CASE/sysrq
+AB_TTY=$CASE/tty
 EVENTS=$CASE/events
 GUARD_EVENTS=$EVENTS
 GUARD_RUN=$AB_RUN
@@ -156,6 +168,12 @@ umount() {
 }
 watchdog() {
 	echo "watchdog $*" >> "$EVENTS"
+}
+dmesg() {
+	echo "dmesg $*" >> "$EVENTS"
+}
+sync() {
+	echo "sync" >> "$EVENTS"
 }
 boot() {
 	ab_read_cmdline
@@ -673,6 +691,76 @@ ab_reconcile
 EOF
 expect "without wallview.test=1: reconcile resolves the interrupted copy" \
 	all 'logged "reconcile done"' '[ "$(status_value primary) $(status_value copy_pending) $(status_value slot_b_reason)" = "A 0 copy-interrupted" ]'
+
+section "golden repair and rescue screen"
+golden_output() {
+	local name=$1
+	shift
+	printf '%s\n' "$@" > "$work/golden-$name.out"
+}
+golden_output copy decision=switch action=copy source=B switched=1
+golden_output rescue decision=trial-failed action=rescue boot_copy=B source=none switched=0 \
+	"message=no slot can be started: slot A is bad (trial-failed), slot B is bad (trial-failed)"
+golden_output only decision=legacy action=rescue-only boot_copy=none source=none switched=0
+golden_output failed decision=no-boot-copy action=copy source=A switched=0
+golden_case() {
+	cat <<EOF
+AB_STATE=\$WORK/state-golden
+AB_SSH_WAIT=${golden_ssh_wait:-0}
+AB_GOLDEN_TIMEOUT=${golden_timeout:-5}
+GOLDEN_OUT=\$WORK/golden-$1.out
+GOLDEN_EXIT=$2
+GOLDEN_SLEEP=${golden_sleep:-0}
+GOLDEN_ERR="${golden_err:-}"
+export GOLDEN_OUT GOLDEN_EXIT GOLDEN_SLEEP GOLDEN_ERR
+mkdir -p "\$AB_RUN"
+[ -n "${golden_no_ssh:-}" ] || : > "\$AB_RUN/wallview-ssh"
+[ -n "${golden_no_log:-}" ] || : > "\$AB_RUN/wallview-log3"
+AB_LOG_WAIT=1
+ab_read_cmdline
+ab_golden
+echo "stays in the rescue system" >> "\$EVENTS"
+EOF
+}
+golden_rebooted() {
+	[ "$(grep -xE "save_log basic golden-repair 3|sync|reboot -f|halt" "$case_dir/events" | tr '\n' ' ')" = "save_log basic golden-repair 3 sync reboot -f halt " ] &&
+		[ "$(cat "$case_dir/sysrq" 2>/dev/null)" = b ] && logged "rebooting after the golden repair" && no_event "stays in the rescue system"
+}
+on_screen() { grep -qF -- "$1" "$case_dir/tty" 2>/dev/null && grep -qF "WallView rescue system" "$case_dir/tty"; }
+stays() { has_event "stays in the rescue system" && no_event "reboot"; }
+
+run_case golden-copy - "$CMDLINE_GOLDEN" < <(golden_case copy 0)
+expect "a repair: logged, saved, synced, rebooted" \
+	all 'logged "golden decision switch, action copy, source B, exit 0"' golden_rebooted '[ ! -e "$case_dir/tty" ]'
+run_case golden-test - "$CMDLINE_GOLDEN wallview.test=1" < <(golden_case copy 0)
+expect "wallview.test=1: a repair is only reported, no reboot" \
+	all 'logged "wallview.test=1: golden only reports its decision, no reboot"' stays '[ ! -e "$case_dir/tty" ]'
+run_case golden-rescue - "$CMDLINE_GOLDEN" < <(golden_case rescue 1)
+expect "rescue: the message is on the screen and in the log, kernel messages off the console, no reboot" \
+	all 'on_screen "no slot can be started: slot A is bad (trial-failed), slot B is bad (trial-failed)"' \
+	'logged "golden stays in the rescue system: no slot can be started"' 'has_event "dmesg -n 1"' stays
+run_case golden-rescue-only - "$CMDLINE_GOLDEN" < <(golden_case only 1)
+expect "rescue only: logged, the screen is left alone" \
+	all 'logged "golden decision legacy, action rescue-only, source none, exit 1"' '[ ! -e "$case_dir/tty" ]' 'no_event "dmesg"' stays
+run_case golden-failed - "$CMDLINE_GOLDEN" < <(golden_err="cannot write cache" golden_case failed 1)
+expect "a failed repair: the error is on the screen" \
+	all 'on_screen "The repair failed: cannot write cache"' stays
+run_case golden-timeout - "$CMDLINE_GOLDEN" < <(golden_sleep=10 golden_timeout=1 golden_case copy 0)
+expect "a repair past its time is killed and the screen says so" \
+	all 'logged "golden decision none, action none, source , exit 137"' 'on_screen "The repair did not finish within"' stays
+run_case golden-no-ssh - "$CMDLINE_GOLDEN wallview.test=1" < <(golden_no_ssh=yes golden_ssh_wait=1 golden_case copy 0)
+expect "SSH not started: golden waits, logs it and repairs anyway" \
+	all 'logged "SSH did not start within 1 s, the golden repair runs anyway"' 'logged "golden decision switch"'
+run_case golden-ssh - "$CMDLINE_GOLDEN wallview.test=1" < <(golden_case copy 0)
+expect "SSH started: no wait" not_logged "SSH did not start"
+run_case golden-no-log - "$CMDLINE_GOLDEN" < <(golden_no_log=yes golden_case copy 0)
+expect "the 60 s log not saved yet: golden waits, logs it and reboots anyway" \
+	all 'logged "the 60 s log was not saved within 1 s"' golden_rebooted
+check "init marks log slot 3 as written after the t20 and t60 logs" \
+	[ "$(grep -c 'save_log full t[26]0 3; : > /run/wallview-log3) &$' "$INIT")" = 2 ]
+check "init runs the golden repair in the background in golden only" grep -qx '\[ "$slot" = golden \] && ab_golden &' "$INIT"
+check "init marks SSH as started right after dropbear" \
+	bash -c 'grep -A1 "^[[:space:]]*dropbear -R" "$1" | tail -n 1 | grep -qx "[[:space:]]*: > /run/wallview-ssh"' sh "$INIT"
 
 section "no counter write on the A/B path"
 check "the counter sector is unchanged by every A/B case" [ "$(counter_sector)" = "$counter_before" ]

@@ -80,6 +80,9 @@
 #define SLOT_ARGUMENT "rauc.slot="
 #define SLOT_PREFIX_SIZE 12
 #define TEST_ARGUMENT "wallview.test=1"
+#define GOLDEN_ARGUMENT "wallview.slot=golden"
+#define RESCUE_TRIES 90
+#define REPAIR_LIMIT 3
 #define LOCK_TIMEOUT_SECONDS 120
 #define LOCK_POLL_NANOSECONDS 100000000L
 #define MINIMUM_UPTIME_SECONDS 60
@@ -183,6 +186,8 @@ static int test_mode;
 static int deadman;
 static int writes_started;
 static int booted_slot = NO_SLOT;
+static int slot_argument;
+static int golden_argument;
 static int lock_fd = -1;
 static long write_count;
 static long cut_after_write;
@@ -223,6 +228,7 @@ __attribute__((noreturn)) static void usage(void)
 	      "  set-primary <A|B> [--manual-good] [--admin]\n"
 	      "  reconcile | mark-good [--manual] | userspace-up | repair-record [<version>]\n"
 	      "  manual-good on|off\n"
+	      "  golden-decide | golden-repair\n"
 	      "admin commands, with --admin:\n"
 	      "  init | expect --admin <A|B> <version> <image length> <image sha256> | tries <n>\n"
 	      "  slot-set <A|B> [status=<status>] [reason=<reason>] [version=<version>] [primary]\n"
@@ -872,9 +878,12 @@ static void parse_cmdline(char *cmdline)
 			test_mode = 1;
 		if (!strcmp(token, DEADMAN_ARGUMENT))
 			deadman = 1;
+		if (!strcmp(token, GOLDEN_ARGUMENT))
+			golden_argument = 1;
 		if (slot_seen || strncmp(token, SLOT_ARGUMENT, strlen(SLOT_ARGUMENT)))
 			continue;
 		slot_seen = 1;
+		slot_argument = 1;
 		if (!strcmp(token + strlen(SLOT_ARGUMENT), "A"))
 			booted_slot = SLOT_A;
 		else if (!strcmp(token + strlen(SLOT_ARGUMENT), "B"))
@@ -1336,14 +1345,15 @@ static const char *unpatch_cmdline(uint8_t *data, int slot)
 	return NULL;
 }
 
-static int boot_copy_slot(void)
+static int inspect_boot_copy(int *has_magic)
 {
 	uint8_t *header = read_region(CACHE, 0, 2 * SECTOR_SIZE);
 	char cmdline[BOOT_CMDLINE_SIZE + 1];
 	size_t length = 0;
 	int slot = NO_SLOT;
 
-	if (!memcmp(header, BOOT_MAGIC, strlen(BOOT_MAGIC)) && get_u32(header + BOOT_PAGE_SIZE_FIELD) == BOOT_PAGE_SIZE) {
+	*has_magic = !memcmp(header, BOOT_MAGIC, strlen(BOOT_MAGIC)) && get_u32(header + BOOT_PAGE_SIZE_FIELD) == BOOT_PAGE_SIZE;
+	if (*has_magic) {
 		char *save = NULL;
 
 		for (int i = 0; i < BOOT_CMDLINE_SIZE; i++)
@@ -1362,6 +1372,13 @@ static int boot_copy_slot(void)
 	}
 	free(header);
 	return slot;
+}
+
+static int boot_copy_slot(void)
+{
+	int has_magic;
+
+	return inspect_boot_copy(&has_magic);
 }
 
 static void require_uptime(const char *command)
@@ -1859,7 +1876,7 @@ static int command_set_primary(struct options *options)
 	put_u32(field + SLOT_BOOT_LENGTH, (uint32_t)image.length);
 	memcpy(field + SLOT_BOOT_SHA, digest, SHA256_SIZE);
 	set_primary_field(&state, slot);
-	state.record[REC_FLAGS] &= (uint8_t)~FLAG_RETRY;
+	state.record[REC_FLAGS] &= (uint8_t)~(FLAG_RETRY | FLAG_SWITCHED_BY_GOLDEN);
 	if (options->manual_good)
 		state.record[REC_FLAGS] |= FLAG_MANUAL_GOOD;
 	state.record[REC_REPAIR] = 0;
@@ -2148,6 +2165,267 @@ static int command_clear(struct options *options)
 		verify_partition(METADATA, (uint64_t)copy * RECORD_COPY_DISTANCE, zero, RECORD_SIZE);
 	}
 	return 0;
+}
+
+enum golden_action { GOLDEN_RESCUE_ONLY, GOLDEN_RESCUE, GOLDEN_COPY, GOLDEN_RETRY, GOLDEN_ACTIONS };
+
+static const char *const golden_action_names[GOLDEN_ACTIONS] = { "rescue-only", "rescue", "copy", "retry" };
+
+struct golden_plan {
+	const char *decision;
+	enum golden_action action;
+	int boot_copy;
+	int origin;
+	int source;
+	int switched;
+	const char *boot_copy_problem;
+	const char *rejected[SLOTS];
+	char message[512];
+	struct boot_image image;
+	size_t cmdline_length;
+};
+
+static void mark_slot_bad(struct state *state, int slot, int reason)
+{
+	uint8_t *field;
+
+	if (slot == NO_SLOT)
+		return;
+	field = slot_field(state, slot);
+	if (field[SLOT_STATUS] == STATUS_BAD && field[SLOT_REASON] != REASON_NONE)
+		return;
+	field[SLOT_STATUS] = STATUS_BAD;
+	field[SLOT_REASON] = (uint8_t)reason;
+}
+
+static int add_candidate(struct state *state, int *candidates, int count, int slot, int allow_trial)
+{
+	uint8_t status;
+
+	if (slot == NO_SLOT)
+		return count;
+	for (int i = 0; i < count; i++)
+		if (candidates[i] == slot)
+			return count;
+	status = slot_field(state, slot)[SLOT_STATUS];
+	if (status == STATUS_GOOD || (allow_trial && status == STATUS_TRIAL))
+		candidates[count++] = slot;
+	return count;
+}
+
+static int add_other_candidates(struct state *state, int *candidates, int count, int slot)
+{
+	for (int other = 0; other < SLOTS; other++)
+		if (other != slot)
+			count = add_candidate(state, candidates, count, other, 0);
+	return count;
+}
+
+static const char *check_source(struct state *state, int slot, struct boot_image *image, size_t *cmdline_length)
+{
+	const uint8_t *field = slot_field(state, slot);
+	uint8_t digest[SHA256_SIZE];
+	const char *problem;
+
+	if (get_u32(field + SLOT_BOOT_LENGTH) == 0)
+		return "no boot image references";
+	problem = load_boot_image(slot_targets[slot], image);
+	if (!problem) {
+		sha256(image->data, image->length, digest);
+		if (image->length != get_u32(field + SLOT_BOOT_LENGTH) || memcmp(digest, field + SLOT_BOOT_SHA, SHA256_SIZE))
+			problem = "the boot image does not match its references";
+	}
+	if (!problem)
+		problem = slot_cmdline_problem(image->data, cmdline_length);
+	if (problem) {
+		free(image->data);
+		image->data = NULL;
+	}
+	return problem;
+}
+
+static void describe_slot(struct state *state, const struct golden_plan *plan, int slot, char *out, size_t size)
+{
+	const uint8_t *field = slot_field(state, slot);
+	uint8_t status = field[SLOT_STATUS], reason = field[SLOT_REASON];
+
+	if (plan->rejected[slot])
+		snprintf(out, size, "slot %c: %s", slot_letters[slot], plan->rejected[slot]);
+	else if (status == STATUS_BAD && reason != REASON_NONE && reason < REASONS)
+		snprintf(out, size, "slot %c is bad (%s)", slot_letters[slot], reason_names[reason]);
+	else
+		snprintf(out, size, "slot %c is %s", slot_letters[slot], status < STATUSES ? status_names[status] : "in an unknown state");
+}
+
+static void choose_source(struct state *state, struct golden_plan *plan, const int *candidates, int count)
+{
+	char slots[SLOTS][160];
+
+	for (int i = 0; i < count; i++) {
+		const char *problem = check_source(state, candidates[i], &plan->image, &plan->cmdline_length);
+
+		if (!problem) {
+			plan->source = candidates[i];
+			plan->action = GOLDEN_COPY;
+			plan->switched = plan->origin != NO_SLOT && plan->source != plan->origin &&
+					 slot_field(state, plan->origin)[SLOT_STATUS] != STATUS_BAD;
+			return;
+		}
+		plan->rejected[candidates[i]] = problem;
+	}
+	for (int slot = 0; slot < SLOTS; slot++)
+		describe_slot(state, plan, slot, slots[slot], sizeof(slots[slot]));
+	plan->action = GOLDEN_RESCUE;
+	snprintf(plan->message, sizeof(plan->message), "no slot can be started: %s, %s", slots[SLOT_A], slots[SLOT_B]);
+}
+
+static void golden_decide(struct state *state, int tries, struct golden_plan *plan)
+{
+	int candidates[SLOTS], count = 0, has_magic, primary, named;
+	uint8_t *flags = &state->record[REC_FLAGS];
+	struct boot_image copy;
+
+	plan->action = GOLDEN_RESCUE_ONLY;
+	if (tries >= RESCUE_TRIES) {
+		plan->decision = "rescue-hold";
+		return;
+	}
+	if (state->unknown_format[0] || state->unknown_format[1]) {
+		plan->decision = "unknown-format";
+		return;
+	}
+	if (state->winner < 0) {
+		plan->decision = "no-record";
+		return;
+	}
+	named = inspect_boot_copy(&has_magic);
+	plan->boot_copy = named;
+	if (has_magic && named == NO_SLOT) {
+		plan->decision = "legacy";
+		return;
+	}
+	if (state->record[REC_REPAIR] >= REPAIR_LIMIT) {
+		plan->decision = "repair-limit";
+		plan->action = GOLDEN_RESCUE;
+		snprintf(plan->message, sizeof(plan->message), "%u repairs of the boot copy did not get a slot started",
+			 state->record[REC_REPAIR]);
+		return;
+	}
+	primary = record_primary(state);
+	if (!has_magic) {
+		plan->origin = primary;
+		if (*flags & FLAG_COPY_PENDING) {
+			plan->decision = "copy-interrupted";
+			mark_slot_bad(state, primary, REASON_COPY_INTERRUPTED);
+		} else {
+			plan->decision = "no-boot-copy";
+			count = add_candidate(state, candidates, count, primary, 1);
+		}
+		count = add_other_candidates(state, candidates, count, primary);
+		choose_source(state, plan, candidates, count);
+		return;
+	}
+	if (*flags & FLAG_COPY_PENDING) {
+		if (primary != named)
+			mark_slot_bad(state, primary, REASON_COPY_INTERRUPTED);
+		*flags &= (uint8_t)~FLAG_COPY_PENDING;
+	} else if (primary != NO_SLOT && primary != named) {
+		plan->decision = "copy-unfinished";
+		plan->origin = primary;
+		count = add_candidate(state, candidates, count, primary, 1);
+		count = add_other_candidates(state, candidates, count, primary);
+		choose_source(state, plan, candidates, count);
+		return;
+	}
+	set_primary_field(state, named);
+	plan->origin = named;
+	switch (slot_field(state, named)[SLOT_STATUS]) {
+	case STATUS_TRIAL:
+		plan->decision = "trial-failed";
+		mark_slot_bad(state, named, REASON_TRIAL_FAILED);
+		break;
+	case STATUS_GOOD:
+		plan->boot_copy_problem = load_boot_image(CACHE, &copy);
+		free(copy.data);
+		if (plan->boot_copy_problem) {
+			plan->decision = "copy-again";
+			count = add_candidate(state, candidates, count, named, 0);
+		} else if (!(*flags & FLAG_RETRY)) {
+			plan->decision = "retry";
+			plan->action = GOLDEN_RETRY;
+			return;
+		} else {
+			plan->decision = "switch";
+			plan->rejected[named] = "did not start after a retry";
+		}
+		break;
+	default:
+		plan->decision = "bad-slot";
+		mark_slot_bad(state, named, REASON_TRIAL_FAILED);
+	}
+	count = add_other_candidates(state, candidates, count, named);
+	choose_source(state, plan, candidates, count);
+}
+
+static void print_plan(const struct golden_plan *plan)
+{
+	printf("decision=%s\naction=%s\nboot_copy=%s\nsource=%s\nswitched=%d\n", plan->decision, golden_action_names[plan->action],
+	       slot_text(plan->boot_copy), slot_text(plan->source), plan->switched);
+	if (plan->boot_copy_problem)
+		printf("boot_copy_problem=%s\n", plan->boot_copy_problem);
+	for (int slot = 0; slot < SLOTS; slot++)
+		if (plan->rejected[slot])
+			printf("slot_%c_rejected=%s\n", slot_letters[slot] + 'a' - 'A', plan->rejected[slot]);
+	if (plan->message[0])
+		printf("message=%s\n", plan->message);
+	fflush(stdout);
+}
+
+static void golden_execute(struct state *state, struct golden_plan *plan)
+{
+	uint8_t *flags = &state->record[REC_FLAGS];
+
+	if (plan->action == GOLDEN_RESCUE_ONLY)
+		return;
+	if (plan->action == GOLDEN_RESCUE) {
+		store_record_if_changed(state);
+		return;
+	}
+	block_signals();
+	state->record[REC_REPAIR]++;
+	if (plan->action == GOLDEN_RETRY) {
+		*flags |= FLAG_RETRY;
+		store_record(state);
+	} else {
+		*flags &= (uint8_t)~(FLAG_RETRY | FLAG_COPY_PENDING);
+		if (plan->switched)
+			*flags |= FLAG_SWITCHED_BY_GOLDEN;
+		set_primary_field(state, plan->source);
+		store_record(state);
+		patch_cmdline(plan->image.data, plan->source, plan->cmdline_length);
+		write_boot_copy(&plan->image, 0);
+	}
+	write_tries(0);
+	unblock_signals();
+}
+
+static int command_golden(struct options *options, int repair)
+{
+	struct state state;
+	struct golden_plan plan = { .boot_copy = NO_SLOT, .origin = NO_SLOT, .source = NO_SLOT };
+
+	if (options->count != 1)
+		usage();
+	prepare(repair, TARGET_BIT(METADATA) | TARGET_BIT(CACHE) | TARGET_BIT(MISC));
+	if (repair && (!golden_argument || slot_argument))
+		fail("golden-repair runs only in golden: %s and no %s on the kernel command line", GOLDEN_ARGUMENT, SLOT_ARGUMENT);
+	load_state(&state);
+	golden_decide(&state, read_tries(), &plan);
+	print_plan(&plan);
+	if (repair)
+		golden_execute(&state, &plan);
+	free(plan.image.data);
+	return plan.action == GOLDEN_COPY || plan.action == GOLDEN_RETRY ? 0 : EXIT_REFUSED;
 }
 
 enum guard_mode { GUARD_SEARCHING, GUARD_FEEDER, GUARD_TRIAL, GUARD_TEST };
@@ -2754,5 +3032,9 @@ int main(int argc, char **argv)
 		return finish(command_golden_adopt(&options), 0);
 	if (!strcmp(command, "clear"))
 		return finish(command_clear(&options), 0);
+	if (!strcmp(command, "golden-decide"))
+		return finish(command_golden(&options, 0), 1);
+	if (!strcmp(command, "golden-repair"))
+		return finish(command_golden(&options, 1), 0);
 	usage();
 }
