@@ -42,7 +42,10 @@ This is the first write to `system`, which today holds a leftover Chromium root 
    ```sh
    RAUC=/var/tmp/wallview-rauc-host/host/bin/rauc
    limactl shell wallview -- "$RAUC" info --keyring="$STORE/m2/dev-root.crt" "$STORE/m2/bundle/wallview-$version.raucb" > bundle/info.txt
-   limactl shell wallview -- "$RAUC" extract --keyring="$STORE/m2/dev-root.crt" "$STORE/m2/bundle/wallview-$version.raucb" "$STORE/m2/bundle/extract"
+   limactl shell wallview -- bash -c 'set -e; t=$(mktemp -d /var/tmp/m2-extract.XXXXXX); cp "$1" "$t/bundle.raucb"
+   	[ "$(sha256sum < "$t/bundle.raucb" | cut -d" " -f1)" = "$2" ]
+   	"$3" extract --keyring="$4" "$t/bundle.raucb" "$t/extract"; cp -R "$t/extract" "$5"; rm -rf "$t"' _ \
+   	"$STORE/m2/bundle/wallview-$version.raucb" "$(jq -r .sha256 dev.json)" "$RAUC" "$STORE/m2/dev-root.crt" "$STORE/m2/bundle/extract"
    grep -E '^(compatible|version|variant|commit|sha256|size)=' bundle/extract/manifest.raucm
    ```
    The manifest says `compatible=wallview-nspanel-pro-86`, `version=$version`, `variant=dev`, and under `[image.system]` the `sha256=` and `size=` of `bundle/extract/wallview-slot.img`:
@@ -99,7 +102,7 @@ This is the first write to `system`, which today holds a leftover Chromium root 
 2. Check both targets: the right partition, not mounted, no holders, no loop device on them:
    ```sh
    dev_a=$(check_part stback 5883904 2097152); dev_b=$(check_part system 1359872 3145728)
-   for dev in $dev_a $dev_b; do panel "grep -c '^/dev/$dev ' /proc/mounts; ls /sys/class/block/$dev/holders | grep -c .; losetup -a | grep -c '/dev/$dev[: ]'"; done
+   for dev in $dev_a $dev_b; do panel "grep -c '^/dev/$dev ' /proc/mounts; ls /sys/class/block/$dev/holders | grep -c .; cat /sys/block/loop*/loop/backing_file 2>/dev/null | grep -cx /dev/$dev"; done
    ```
    Every count is 0.
 3. Write slot A and read it back from the device:
