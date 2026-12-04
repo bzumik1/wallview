@@ -230,7 +230,7 @@ The agent writes every setting with a temporary file, `fsync`, rename and `fsync
 | `/data/wallview/wpa_supplicant.conf` | Wi-Fi network written by Improv (SSID in hex, PSK as hash) |
 | `/data/wallview/bluetooth-proxy` | `on` when the ESPHome Bluetooth proxy is on, see [Home Assistant integration](home-assistant.md#bluetooth-proxy) |
 | `/data/wallview/presence` | `sensitivity=<1–100>` of the Presence binary sensor, see [Home Assistant integration](home-assistant.md#presence) |
-| `/data/wallview/api.key` | ESPHome API encryption key provisioned by Home Assistant |
+| `/data/wallview/api.key` | ESPHome API encryption key provisioned by Home Assistant; mode 0600, and `S05wallview-data` keeps `/data/wallview` itself at 0700 |
 | `/data/wallview/log/` | persistent system log, see [Logs](#logs) |
 | `/data/wallview/log-off` | if present, nothing is written to `/data/wallview/log/`; the log stays in RAM |
 | `/data/wallview/network.log` | Wi-Fi start log (configuration used, missing `wlan0` with the interfaces present) |

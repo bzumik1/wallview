@@ -289,6 +289,7 @@ writable_mount() {
 succeed() {
 	local size
 	mkdir -p "$MOUNT/wallview" "$MOUNT/cog"
+	chmod 0700 "$MOUNT/wallview" || log "cannot restrict $MOUNT/wallview"
 	if [ -s "$FSCK_OUT" ]; then
 		cat "$FSCK_OUT" >> "$MOUNT/wallview/fsck.log"
 		size=$(wc -c < "$MOUNT/wallview/fsck.log")

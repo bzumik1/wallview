@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -12,6 +13,8 @@ const MOUNT_POINT: &str = "/data";
 const DATA_DIRECTORY: &str = "/data/wallview";
 const VOLATILE_FILE_SYSTEMS: [&str; 3] = ["tmpfs", "ramfs", "overlay"];
 const RETRY: Duration = Duration::from_secs(5);
+const SHARED_MODE: u32 = 0o666;
+const PRIVATE_MODE: u32 = 0o600;
 
 pub fn ready() -> bool {
     Path::new(READY_FLAG).exists()
@@ -50,11 +53,27 @@ fn lock_for(path: &Path) -> Arc<Mutex<()>> {
 }
 
 pub fn write_durably(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
-    let path = path.as_ref();
+    replace_durably(path.as_ref(), contents, SHARED_MODE)
+}
+
+pub fn write_private_durably(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
+    replace_durably(path.as_ref(), contents, PRIVATE_MODE)
+}
+
+pub fn make_private(path: impl AsRef<Path>) -> io::Result<()> {
+    fs::set_permissions(path, Permissions::from_mode(PRIVATE_MODE))
+}
+
+fn replace_durably(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let lock = lock_for(path);
     let _guard = lock.lock().unwrap();
     let temporary = PathBuf::from(format!("{}.new", path.display()));
-    let written = File::create(&temporary)
+    let _ = fs::remove_file(&temporary);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&temporary)
         .and_then(|mut file| {
             file.write_all(contents)?;
             file.sync_all()
@@ -137,6 +156,21 @@ mod tests {
         write_durably(&path, b"two\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "two\n");
         assert!(!directory.join("setting.new").exists());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn writes_a_private_file_even_over_a_readable_leftover() {
+        let directory = scratch("private");
+        let path = directory.join("api.key");
+        let leftover = directory.join("api.key.new");
+        fs::write(&path, "old\n").unwrap();
+        fs::write(&leftover, "partial").unwrap();
+        fs::set_permissions(&leftover, Permissions::from_mode(0o644)).unwrap();
+        write_private_durably(&path, b"new\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!leftover.exists());
         fs::remove_dir_all(&directory).unwrap();
     }
 
