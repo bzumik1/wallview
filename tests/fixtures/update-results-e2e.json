@@ -1,0 +1,157 @@
+{
+  "checkpoints": [
+    {
+      "label": "2026.12.1 runs from slot A",
+      "events": [],
+      "issue": null
+    },
+    {
+      "label": "2026.12.2 installed into slot B and marked good",
+      "events": [
+        {
+          "result": "good",
+          "version": "2026.12.2",
+          "reason": "2026.12.2 runs and is marked good",
+          "result_id": "0000000000000001",
+          "repeat": "false"
+        }
+      ],
+      "issue": null
+    },
+    {
+      "label": "2026.12.5 refused by the pre-install handler",
+      "events": [
+        {
+          "result": "refused",
+          "version": "2026.12.5",
+          "reason": "the bundle needs at least version 2026.12.9, this system runs 2026.12.2",
+          "result_id": "0000000000000002",
+          "repeat": "false"
+        }
+      ],
+      "issue": null
+    },
+    {
+      "label": "2026.12.3 failed its trial, golden restored 2026.12.2",
+      "events": [
+        {
+          "result": "refused",
+          "version": "2026.12.5",
+          "reason": "the bundle needs at least version 2026.12.9, this system runs 2026.12.2",
+          "result_id": "0000000000000002",
+          "repeat": "true"
+        },
+        {
+          "result": "refused",
+          "version": "2026.12.5",
+          "reason": "the bundle needs at least version 2026.12.9, this system runs 2026.12.2",
+          "result_id": "0000000000000002",
+          "repeat": "true"
+        },
+        {
+          "result": "rolled back",
+          "version": "2026.12.3",
+          "reason": "2026.12.3 failed its trial on this panel; 2026.12.2 runs again",
+          "result_id": "0000000000000003",
+          "repeat": "true"
+        }
+      ],
+      "issue": {
+        "key": "update_rolled_back",
+        "version": "2026.12.3",
+        "reason": "2026.12.3 failed its trial on this panel; 2026.12.2 runs again"
+      }
+    },
+    {
+      "label": "Previous version refused while slot A is bad",
+      "events": [
+        {
+          "result": "refused",
+          "version": "",
+          "reason": "Previous version needs slot A to be good with a WallView version; it is bad",
+          "result_id": "0000000000000004",
+          "repeat": "false"
+        }
+      ],
+      "issue": {
+        "key": "update_rolled_back",
+        "version": "2026.12.3",
+        "reason": "2026.12.3 failed its trial on this panel; 2026.12.2 runs again"
+      }
+    },
+    {
+      "label": "2026.12.4 installed into slot A and marked good",
+      "events": [
+        {
+          "result": "refused",
+          "version": "",
+          "reason": "Previous version needs slot A to be good with a WallView version; it is bad",
+          "result_id": "0000000000000004",
+          "repeat": "true"
+        },
+        {
+          "result": "good",
+          "version": "2026.12.4",
+          "reason": "2026.12.4 runs and is marked good",
+          "result_id": "0000000000000005",
+          "repeat": "false"
+        }
+      ],
+      "issue": null
+    },
+    {
+      "label": "Previous version went back to 2026.12.2 in slot B",
+      "events": [
+        {
+          "result": "good",
+          "version": "2026.12.4",
+          "reason": "2026.12.4 runs and is marked good",
+          "result_id": "0000000000000005",
+          "repeat": "true"
+        },
+        {
+          "result": "good",
+          "version": "2026.12.2",
+          "reason": "2026.12.2 runs and is marked good",
+          "result_id": "0000000000000006",
+          "repeat": "false"
+        }
+      ],
+      "issue": null
+    },
+    {
+      "label": "2026.12.2 did not start after a retry, golden switched to 2026.12.4 in slot A",
+      "events": [
+        {
+          "result": "rolled back",
+          "version": "2026.12.2",
+          "reason": "switched to the other slot after repeated failed starts",
+          "result_id": "0000000000000007",
+          "repeat": "true"
+        }
+      ],
+      "issue": {
+        "key": "update_rolled_back",
+        "version": "2026.12.2",
+        "reason": "switched to the other slot after repeated failed starts"
+      }
+    },
+    {
+      "label": "a restart repeats the stored result",
+      "events": [
+        {
+          "result": "rolled back",
+          "version": "2026.12.2",
+          "reason": "switched to the other slot after repeated failed starts",
+          "result_id": "0000000000000007",
+          "repeat": "true"
+        }
+      ],
+      "issue": {
+        "key": "update_rolled_back",
+        "version": "2026.12.2",
+        "reason": "switched to the other slot after repeated failed starts"
+      }
+    }
+  ]
+}

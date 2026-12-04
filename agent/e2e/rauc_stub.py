@@ -53,7 +53,7 @@ class Installer(dbus.service.Object):
         fields, digest = bundle_fields(path)
         record({"call": "inspect", "path": str(path)})
         update = dbus.Dictionary({"compatible": dbus.String("wallview-nspanel-pro-86", variant_level=1), "version": dbus.String(fields.get("version", ""), variant_level=1)}, signature="sv")
-        return dbus.Dictionary({"manifest-hash": dbus.String(digest, variant_level=1), "update": dbus.Dictionary(update, signature="sv", variant_level=1)}, signature="sv")
+        return dbus.Dictionary({"manifest-hash": dbus.String(digest, variant_level=1), "update": dbus.Dictionary(update, signature="sv", variant_level=2)}, signature="sv")
 
     @dbus.service.method(INSTALLER, in_signature="sa{sv}", out_signature="")
     def InstallBundle(self, path, options):

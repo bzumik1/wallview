@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dbus::arg::{PropMap, RefArg, Variant};
+use dbus::arg::{ArgType, PropMap, RefArg, Variant};
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
@@ -253,14 +253,30 @@ fn bus_error(action: &str, error: &dbus::Error) -> String {
     format!("{action}: {}", error.message().unwrap_or("no reason given"))
 }
 
+fn without_variants(mut value: &dyn RefArg) -> Option<&dyn RefArg> {
+    while value.arg_type() == ArgType::Variant {
+        value = value.as_iter()?.next()?;
+    }
+    Some(value)
+}
+
 fn nested_text(dictionary: &dyn RefArg, name: &str) -> Option<String> {
-    let mut items = dictionary.as_iter()?;
+    let mut items = without_variants(dictionary)?.as_iter()?;
     while let (Some(key), Some(value)) = (items.next(), items.next()) {
         if key.as_str() == Some(name) {
-            return value.as_str().map(String::from);
+            return without_variants(value)?.as_str().map(String::from);
         }
     }
     None
+}
+
+fn bundle_info(info: &PropMap) -> Result<Inspected, String> {
+    let manifest_hash = info.get("manifest-hash").and_then(|value| without_variants(&value.0)?.as_str()).unwrap_or_default().to_string();
+    let version = info.get("update").and_then(|update| nested_text(&*update.0, "version")).unwrap_or_default();
+    if manifest_hash.is_empty() || version.is_empty() {
+        return Err("RAUC gave no manifest hash or version for the bundle".into());
+    }
+    Ok(Inspected { version, manifest_hash })
 }
 
 struct Rauc {
@@ -288,12 +304,7 @@ impl Rauc {
         let proxy = self.connection.with_proxy(RAUC, "/", CALL_LIMIT);
         let (info,): (PropMap,) =
             proxy.method_call(INSTALLER, "InspectBundle", (file, PropMap::new())).map_err(|error| bus_error("RAUC refused the bundle", &error))?;
-        let manifest_hash = info.get("manifest-hash").and_then(|value| value.0.as_str()).unwrap_or_default().to_string();
-        let version = info.get("update").and_then(|update| nested_text(&*update.0, "version")).unwrap_or_default();
-        if manifest_hash.is_empty() || version.is_empty() {
-            return Err("RAUC gave no manifest hash or version for the bundle".into());
-        }
-        Ok(Inspected { version, manifest_hash })
+        bundle_info(&info)
     }
 
     fn install(&self, file: &str, manifest_hash: &str, progress: &dyn Fn(Phase, f32)) -> Result<(), Failure> {
@@ -391,6 +402,32 @@ mod tests {
     use super::*;
 
     const GITHUB: &str = "https://github.com/bzumik1/wallview/releases/download/channels";
+
+    fn text(value: &str) -> Variant<Box<dyn RefArg>> {
+        Variant(Box::new(value.to_string()))
+    }
+
+    fn over_the_bus(info: PropMap) -> PropMap {
+        dbus::Message::new_method_call("de.pengutronix.rauc", "/", INSTALLER, "InspectBundle").unwrap().append1(info).read1().unwrap()
+    }
+
+    fn update() -> PropMap {
+        PropMap::from([("compatible".to_string(), text("wallview-nspanel-pro")), ("version".to_string(), text("2026.12.2"))])
+    }
+
+    #[test]
+    fn reads_the_inspected_bundle_as_rauc_sends_it() {
+        let doubled = PropMap::from([
+            ("manifest-hash".to_string(), text("ab12")),
+            ("update".to_string(), Variant(Box::new(Variant(Box::new(update()) as Box<dyn RefArg>)) as Box<dyn RefArg>)),
+        ]);
+        let info = bundle_info(&over_the_bus(doubled)).unwrap();
+        assert_eq!((info.version.as_str(), info.manifest_hash.as_str()), ("2026.12.2", "ab12"));
+        let single = PropMap::from([("manifest-hash".to_string(), text("ab12")), ("update".to_string(), Variant(Box::new(update()) as Box<dyn RefArg>))]);
+        assert_eq!(bundle_info(&over_the_bus(single)).unwrap().version, "2026.12.2");
+        let without_version = PropMap::from([("manifest-hash".to_string(), text("ab12")), ("update".to_string(), Variant(Box::new(PropMap::new()) as Box<dyn RefArg>))]);
+        assert!(bundle_info(&over_the_bus(without_version)).is_err());
+    }
 
     #[test]
     fn resolves_the_bundle_against_the_source() {

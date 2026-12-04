@@ -632,6 +632,16 @@ In `dev.json`, `min_version` is `null`. The update source base for GitHub is `ht
 - **Panel screen.** Jakub chose the native Update screen of [`panel-ui.md`](panel-ui.md#update) (2026-12-04). The agent puts the update state on `ui.sock` (state, target version, progress, detail, last `result_id`; [`wallview-os.md`](wallview-os.md)); the screen itself is step 11 of the panel UI work, once `wallview-ui` exists. Until then the dashboard stays on while an update downloads and writes, and the boot splash shows during the restart.
 - Tests: `tests/test_updates.py` for the integration (dedup of the same id, `repeat: "true"` on first sight, a new id after a restart, raising, replacing and clearing the issue, an entry not loaded, disabled or removed); `agent/e2e/update-install.sh` and `agent/e2e/ui-socket.sh` check the update state on `ui.sock`.
 
+### End-to-end test of the A/B path
+
+`tools/test-ota-e2e.sh PYTHON_WITH_AIOESPHOMEAPI PYTHON_WITH_REQUIREMENTS_TEST` runs the whole path in the build VM on a loop device with the panel's partition table, without the panel: the frozen loader's slot choice (its functions cut from `initramfs/init`, `kexec` recorded instead of run), `init`'s reconcile from `ab.sh`, golden's `ab_golden`, the real `wallview-state`, RAUC as a D-Bus service with the board's `system.conf`, pre-install handler and backend, the agent with a local channel, and an ESPHome API client in place of Home Assistant. Each "power on" runs the loader, then either golden or the slot's `init`, RAUC and the agent; slots are boot images with an os-release block at 64 MiB, the bundles are verity bundles signed by a throwaway CA.
+
+The scenario: 2026.12.1 in A; install of 2026.12.2 into B, trial, mark-good; 2026.12.5 refused by the pre-install handler (`min-version`); install of 2026.12.3 into A that never gets marked good, so the loader starts golden after two tries and golden restores B (`trial-failed`), and the agent reports the roll back; Previous version refused while A is bad; install of 2026.12.4 into A, mark-good; Previous version back to 2026.12.2 in B; B stops starting, golden retries it once, then switches to A, and the agent reports the switch; a restart repeats the stored result.
+
+Each step records the `esphome.wallview_update_result` events and the repair issue it should leave. `tests/test_update_replay.py` fires the recorded events into the integration and checks the issue after every step; it runs in CI from `tests/fixtures/update-results-e2e.json`, and the VM run replays its fresh recording, then compares its new results with the checked-in one (`OTA_E2E_RECORD=1` rewrites it). Needs dm-verity (`RAUC_TEST_LOAD_DM_VERITY=1` loads the module), sudo, `busybox`, `dbus-daemon`, `cargo` and the Buildroot download cache of `tools/test-rauc.sh`.
+
+Not covered: the real kexec and kernel, the guard and the watchdog, D-Bus activation of RAUC (the harness starts it each boot), the timing of `wallview-health` (the test calls `wallview-state userspace-up` and `mark-good` in its place), the progress during the write (a loop device writes faster than the agent polls RAUC; `agent/e2e/update-install.sh` checks it with its RAUC stub), and the panel screen.
+
 ## Production image and development access
 
 - CI images contain no Wi-Fi and no SSH keys. Wi-Fi comes from Improv into `/data`.
