@@ -137,7 +137,8 @@ From the legacy system, under the same lock text:
 1. `metadata` bytes 0–8191 back from M0, verified:
    ```sh
    dev_m=$(check_part metadata 4505600 32768)
-   head -c 8192 "$STORE/m0/metadata.img" | panel "dd of=/dev/$dev_m bs=512 count=16 conv=fsync 2>/dev/null"
+   head -c 8192 "$STORE/m0/metadata.img" | panel 'cat > /tmp/metadata-head.img'
+   panel "[ \$(wc -c < /tmp/metadata-head.img) -eq 8192 ] && dd if=/tmp/metadata-head.img of=/dev/$dev_m bs=512 count=16 conv=fsync 2>/dev/null"
    [ "$(panel "sync; echo 3 > /proc/sys/vm/drop_caches; head -c 8192 /dev/$dev_m | sha256sum" | cut -d' ' -f1)" = "$(head -c 8192 "$STORE/m0/metadata.img" | shasum -a 256 | cut -d' ' -f1)" ] && echo metadata-restored
    ```
    `wallview-state status` then says `record=invalid`, as before M2. The legacy system never reads the record, so this alone returns it to the pre-M2 state except for the slot contents.

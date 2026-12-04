@@ -141,7 +141,7 @@ If, in either case, neither A nor golden answers within 25 minutes of the reboot
 
 ### Repair from today's golden
 
-`panel 'cat /proc/cmdline'` shows `wallview.slot=golden`; take the lock again. First, what survived, to `$STORE/m5/$f/`: `panel 'tail -4 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`). Then:
+`panel 'cat /proc/cmdline'` shows `wallview.slot=golden`; take the lock again. Today's golden does not mount `/data`, so what survived is read only after the repair, from B (see the end of this section). Then:
 1. `IMAGE=$STORE/m5/slot-b-boot-copy.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
 2. The state tool from the Mac, each command with a dry run first:
    ```sh
@@ -152,7 +152,8 @@ If, in either case, neither A nor golden answers within 25 minutes of the reboot
    panel '/tmp/wallview-state status'
    ```
    `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. `$STORE/m2/wallview-state` is the tool M2 used; if a release since then changed the record format (`status` from it says `record=unknown-format`), stop: the tool of B's release (`usr/sbin/wallview-state` in `rootfs.erofs`) is used only after a review in #54.
-3. `panel 'sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: the mode is `feeder`, `booted=B`, the counter goes from 1 to 0. "Last update" = rolled back, and the agent holds `$version_b`.
+3. `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot && panel 'sh /tmp/wallview-boot reboot --force m5-repair'`. B starts good: the mode is `feeder`, `booted=B`, the counter goes from 1 to 0. "Last update" = rolled back, and the agent holds `$version_b`.
+4. Take the lock again. What survived, from B, to `$STORE/m5/$f/`: `panel 'tail -6 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files of the failed boots (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`).
 
 Only after the repair of `fail-browser` succeeded does `fail-hang` follow.
 

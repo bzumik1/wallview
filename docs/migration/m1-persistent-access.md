@@ -7,8 +7,8 @@ CI images contain no Wi-Fi and no SSH keys: Wi-Fi comes from `/data/wallview/wpa
 - **Way back:** `panel 'rm -rf /data/wallview/ssh /data/wallview/wpa_supplicant.conf; sync'`. The legacy system then uses `/etc/wpa_supplicant.conf` and its own `/root/.ssh` again.
 - **Automatic way back if Wi-Fi fails after the reboot:** the legacy health supervisor confirms a boot only once Wi-Fi is valid; without it, its deadman reboots after 600 s, the counter rises, and the third start is today's golden with its built-in Wi-Fi and SSH. Golden does not mount `/data` and never resets the counter, so from there, under the lock:
   ```sh
-  panel "set -e; l=\$(losetup -f); losetup -o 335544320 \$l /dev/$(check_part cache 573440 786432); mkdir -p /mnt/data; mount -t ext4 \$l /mnt/data; rm -rf /mnt/data/wallview/ssh /mnt/data/wallview/wpa_supplicant.conf; sync; umount /mnt/data; losetup -d \$l; echo removed"
-  panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot
+  panel "set -e; l=\$(losetup -f); losetup -o 335544320 \$l /dev/$(check_part cache 573440 786432); mkdir -p /mnt/data; mount -t ext4 \$l /mnt/data; rm -rf /mnt/data/wallview/ssh /mnt/data/wallview/wpa_supplicant.conf; sync; umount /mnt/data; losetup -d \$l; echo removed" &&
+  panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot &&
   panel 'sh /tmp/wallview-boot reset && sh /tmp/wallview-boot reboot --force m1-way-back'
   ```
   `/data` is the ext4 at `cache` offset 320 MiB (`S05wallview-data`). The legacy system then starts with `/etc/wpa_supplicant.conf`.
