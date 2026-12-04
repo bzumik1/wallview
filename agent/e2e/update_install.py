@@ -129,6 +129,7 @@ class Panel:
         self.events = []
         self.changed = asyncio.Event()
         self.entities = {}
+        self.services = {}
 
     async def start(self):
         log = open(os.path.join(WORK, "agent.log"), "a")
@@ -145,8 +146,9 @@ class Panel:
         self.events = []
         self.client = APIClient("127.0.0.1", 6053, None)
         await self.client.connect(login=True)
-        entities, _ = await self.client.list_entities_services()
+        entities, services = await self.client.list_entities_services()
         self.entities = {entity.name: entity for entity in entities}
+        self.services = {service.name: service for service in services}
         self.client.subscribe_states(self.on_state)
         self.client.subscribe_home_assistant_states_and_services(lambda state: None, self.on_service, lambda entity, attribute: None)
 
@@ -288,6 +290,11 @@ async def main():
     await panel.wait(lambda: panel.event("good"), 5)
     again = panel.event("good")
     check("a reconnect repeats the result with the same id", again.get("result_id") == good.get("result_id") and again.get("repeat") == "true")
+    panel.events = []
+    await panel.client.execute_service(panel.services["replay_incidents"], {}, return_response=False, timeout=10)
+    await panel.wait(lambda: panel.event("good"), 5)
+    replayed = panel.event("good")
+    check("a replay sends the result again as a repeat", replayed.get("result_id") == good.get("result_id") and replayed.get("repeat") == "true")
     await panel.stop()
 
     set_running("2026.12.0")

@@ -265,6 +265,7 @@ struct Subscriptions {
     logs_retry: Option<Instant>,
     logs_refused: bool,
     replay_pending: bool,
+    resend_result: bool,
     diagnostics: Arc<DiagnosticsCalls>,
 }
 
@@ -460,10 +461,11 @@ fn serve_client(
                 )?;
             }
         }
-        if subscriptions.actions && result_checked != Some(device.update.changes()) {
+        let resend = subscriptions.actions && std::mem::take(&mut subscriptions.resend_result);
+        if resend || (subscriptions.actions && result_checked != Some(device.update.changes())) {
             result_checked = Some(device.update.changes());
-            if let Some(result) = device.update.result().filter(|result| result_sent.as_ref() != Some(&result.id)) {
-                let repeat = result.stored || result_at_connect.as_ref() == Some(&result.id);
+            if let Some(result) = device.update.result().filter(|result| resend || result_sent.as_ref() != Some(&result.id)) {
+                let repeat = result.stored || result_at_connect.as_ref() == Some(&result.id) || result_sent.as_ref() == Some(&result.id);
                 send_update_result(sender, &result, repeat)?;
                 result_sent = Some(result.id);
             }
@@ -714,6 +716,7 @@ fn start_replay(sender: &Sender, incidents: &Incidents, claimed: ReplayClaim) {
 fn replay_incidents(context: &ClientContext, request: &ExecuteServiceRequest, subscriptions: &mut Subscriptions, session: &mut Session) -> io::Result<()> {
     let incidents = &context.services.incidents;
     let now = Instant::now();
+    subscriptions.resend_result = true;
     let claimed = if !context.sender.keyed() {
         incidents.end_grace(session, now);
         None

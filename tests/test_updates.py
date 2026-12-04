@@ -252,6 +252,8 @@ async def test_ignored_events(
     )
     await _result(hass, other, "failed", FIRST)
     assert issue_registry.issues == {}
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
     assert KEY not in hass_storage
 
 
