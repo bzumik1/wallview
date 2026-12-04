@@ -102,12 +102,13 @@ Today's golden is reached when A fails twice: `panel 'cat /proc/cmdline'` shows 
 2. `IMAGE=$STORE/m2/legacy-boot.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
 3. Each command with a dry run first (`golden_hold` uploaded the state tool):
    ```sh
+   [ "$(panel '/tmp/wallview-state status' | sed -n 's/^copy_pending=//p')" = 0 ] &&
    for c in "slot-set A status=bad reason=trial-failed" "slot-set B primary" "tries 0"; do
    	panel "/tmp/wallview-state --admin --dry-run $c && /tmp/wallview-state --admin $c" || break
    done
    panel '/tmp/wallview-state status'
    ```
-   `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `copy_pending=0`, `tries=0`. If `copy_pending=1` (a `set-primary` torn by a power cut), `slot-set` does not clear it: stop before step 4, set the counter back to 3 (`/tmp/wallview-state --admin tries 3`) and report in #54; the panel stays in golden.
+   `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `copy_pending=0`, `tries=0`. If `copy_pending=1` (a `set-primary` torn by a power cut), `slot-set` does not clear it, so the loop does not run and the counter stays 3: stop before step 4 and report in #54; the panel stays in golden.
 4. `panel 'sh /tmp/wallview-boot reboot --force m4-way-back'`. The legacy system starts; its counter goes from 1 to 0.
 
 Save the failed boots' lines of `/data/wallview/log/boots` and the pstore records, and report in #54. M4 is repeated only with a fixed release: M2's slot A write and `expect` again.
