@@ -2331,7 +2331,7 @@ static void golden_decide(struct state *state, int tries, struct golden_plan *pl
 		*flags &= (uint8_t)~FLAG_COPY_PENDING;
 	} else if (primary != NO_SLOT && primary != named) {
 		plan->decision = "copy-unfinished";
-		plan->origin = named;
+		plan->origin = primary;
 		count = add_candidate(state, candidates, count, primary, 1);
 		count = add_other_candidates(state, candidates, count, primary);
 		choose_source(state, plan, candidates, count);

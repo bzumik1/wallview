@@ -1387,8 +1387,9 @@ run 137 "switch cut after its record write, before sector 0 is zeroed" golden-re
 fault_env=()
 expect_values "cut switch: the record names B, the boot copy still A" primary=B switched_by_golden=1 retry=0 repair_counter=2
 golden 0 "boot copy names A, record names B, nothing pending: finish the copy of B" decision=copy-unfinished action=copy \
-	boot_copy=A source=B switched=1
-expect_values "copy finished: B primary, counter 3" primary=B slot_a_status=good slot_b_status=good repair_counter=3 tries=0
+	boot_copy=A source=B switched=0
+expect_values "copy finished: B primary, the switched flag of the cut write kept, counter 3" primary=B slot_a_status=good \
+	slot_b_status=good switched_by_golden=1 repair_counter=3 tries=0
 expect_loader "copy finished: the frozen loader boots B" b "rauc.slot=B $CMD_b"
 restore golden-retried
 fault_env=(WALLVIEW_STATE_TEST_CORRUPT_READBACK=3)
