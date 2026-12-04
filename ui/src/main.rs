@@ -149,24 +149,32 @@ fn local_time(zone: &str) -> Option<LocalTime> {
     })
 }
 
+type Shown = (Screen, Facts, Option<(u32, u32, u32)>);
+
+fn until_next_minute() -> Duration {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    Duration::from_secs(60) - Duration::from_millis((now.as_millis() % 60_000) as u64)
+}
+
 fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result<(), String> {
     let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
     let stream = UnixStream::connect(socket).map_err(|error| format!("{}: {error}", socket.display()))?;
     let mut reader = BufReader::new(stream);
     let mut tracker = Tracker::default();
     let mut facts: Option<Facts> = None;
-    let mut shown: Option<(Screen, Facts)> = None;
+    let mut shown: Option<Shown> = None;
     let mut line = String::new();
     loop {
-        let wait = tracker.next_change(Instant::now()).map(|left| left + Duration::from_millis(100));
-        reader.get_ref().set_read_timeout(wait).map_err(|error| error.to_string())?;
-        line.clear();
+        let grace = tracker.next_change(Instant::now()).unwrap_or(Duration::MAX);
+        let wait = grace.min(until_next_minute()) + Duration::from_millis(100);
+        reader.get_ref().set_read_timeout(Some(wait)).map_err(|error| error.to_string())?;
         match reader.read_line(&mut line) {
             Ok(0) => return Err("the agent closed the socket".into()),
             Ok(_) => {
                 if let Some(new) = Facts::parse(&line) {
                     facts = Some(new);
                 }
+                line.clear();
             }
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
             Err(error) => return Err(error.to_string()),
@@ -175,15 +183,20 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
             continue;
         };
         let screen = screen::choose(&tracker.situation(current, Instant::now()));
-        if shown.as_ref().is_some_and(|(screen_shown, facts_shown)| *screen_shown == screen && facts_shown == current) {
+        let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(local_time);
+        let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
+        if shown.as_ref().is_some_and(|(screen_shown, facts_shown, minute_shown)| {
+            *screen_shown == screen && facts_shown == current && *minute_shown == minute
+        }) {
             continue;
         }
-        eprintln!("wallview-ui: screen {}", screen.name());
+        if shown.as_ref().is_none_or(|(screen_shown, _, _)| *screen_shown != screen) {
+            eprintln!("wallview-ui: screen {}", screen.name());
+        }
         if let Some(kind) = kind(screen) {
-            let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(local_time);
             let view = View { kind, facts: current, strings: language.strings(), time };
             save(&draw(&fonts, &view).0, png)?;
         }
-        shown = Some((screen, current.clone()));
+        shown = Some((screen, current.clone(), minute));
     }
 }

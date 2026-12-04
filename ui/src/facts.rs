@@ -56,7 +56,11 @@ impl Signal {
 }
 
 fn text(value: &Value, pointer: &str) -> Option<String> {
-    value.pointer(pointer).and_then(Value::as_str).map(str::to_string)
+    value.pointer(pointer).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
+}
+
+fn dbm(value: Option<&Value>) -> Option<i64> {
+    value.and_then(Value::as_f64).map(|dbm| dbm.round() as i64)
 }
 
 fn flag(value: &Value, pointer: &str) -> bool {
@@ -75,9 +79,7 @@ impl Facts {
             .map(|networks| {
                 networks
                     .iter()
-                    .filter_map(|network| {
-                        Some(Network { ssid: text(network, "/ssid")?, signal_dbm: network.get("signal_dbm").and_then(Value::as_i64) })
-                    })
+                    .filter_map(|network| Some(Network { ssid: text(network, "/ssid")?, signal_dbm: dbm(network.get("signal_dbm")) }))
                     .collect()
             })
             .unwrap_or_default();
@@ -87,7 +89,7 @@ impl Facts {
             wifi_configured: flag(&value, "/wifi/configured"),
             wifi_connected: flag(&value, "/wifi/connected"),
             ssid: text(&value, "/wifi/ssid").or_else(|| text(&value, "/wifi/network")),
-            signal_dbm: value.pointer("/wifi/signal_dbm").and_then(Value::as_i64),
+            signal_dbm: dbm(value.pointer("/wifi/signal_dbm")),
             address: text(&value, "/wifi/address"),
             in_range,
             api_key: flag(&value, "/home_assistant/api_key"),
@@ -147,7 +149,7 @@ mod tests {
     use crate::screen::{choose, Screen};
 
     const STATE: &str = r#"{"type":"state","panel":{"name":"WallView A1B2","node":"wallview-a1b2","version":"2026.12.1"},
-        "wifi":{"configured":true,"connected":true,"ssid":"HomeNet","signal_dbm":-58,"address":"192.0.2.41",
+        "wifi":{"configured":true,"connected":true,"ssid":"HomeNet","signal_dbm":-58.0,"address":"192.0.2.41",
         "in_range":[{"ssid":"HomeNet","signal_dbm":-58},{"ssid":"Office","signal_dbm":null}]},
         "home_assistant":{"origin":null,"api_key":true,"connected":true},
         "time":{"synchronized":true,"source":"ntp","boot_epoch":null,"zone":"CET-1CEST,M3.5.0,M10.5.0/3"},
@@ -172,6 +174,12 @@ mod tests {
         let facts = Facts::parse(&lost).unwrap();
         assert_eq!(facts.ssid.as_deref(), Some("HomeNet"));
         assert_eq!(facts.signal(), None);
+    }
+
+    #[test]
+    fn empty_texts_are_missing() {
+        let facts = Facts::parse(&STATE.replace(r#""address":"192.0.2.41""#, r#""address":"""#)).unwrap();
+        assert_eq!(facts.address, None);
     }
 
     #[test]

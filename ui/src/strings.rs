@@ -28,6 +28,7 @@ impl Language {
 
 pub struct Strings {
     pub boot_wifi: &'static str,
+    pub boot_wifi_unknown: &'static str,
     pub boot_home_assistant: &'static str,
     pub boot_dashboard: &'static str,
     pub offline_home_assistant: &'static str,
@@ -72,6 +73,7 @@ pub struct Strings {
 
 pub static ENGLISH: Strings = Strings {
     boot_wifi: "Connecting to Wi-Fi {ssid}…",
+    boot_wifi_unknown: "Connecting to Wi-Fi…",
     boot_home_assistant: "Connecting to Home Assistant…",
     boot_dashboard: "Opening the dashboard…",
     offline_home_assistant: "Can't reach Home Assistant",
@@ -116,6 +118,7 @@ pub static ENGLISH: Strings = Strings {
 
 pub static CZECH: Strings = Strings {
     boot_wifi: "Připojuji se k Wi-Fi {ssid}…",
+    boot_wifi_unknown: "Připojuji se k Wi-Fi…",
     boot_home_assistant: "Připojuji se k Home Assistantu…",
     boot_dashboard: "Otevírám nástěnku…",
     offline_home_assistant: "Home Assistant neodpovídá",

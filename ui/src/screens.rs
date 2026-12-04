@@ -98,7 +98,7 @@ fn boot(canvas: &mut Canvas, view: &View) {
     let status = if !facts.wifi_connected {
         match &facts.ssid {
             Some(ssid) => spans(strings.boot_wifi, &[("ssid", ssid)]),
-            None => spans(strings.boot_wifi, &[("ssid", "")]),
+            None => plain(strings.boot_wifi_unknown),
         }
     } else if !facts.home_assistant_connected {
         plain(strings.boot_home_assistant)
