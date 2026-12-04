@@ -1,0 +1,231 @@
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient, Rect, Shader,
+    SpreadMode, Stroke, Transform,
+};
+
+use crate::svgpath;
+use crate::text::{Align, Fonts, Span, Style};
+
+pub const SIZE: u32 = 480;
+pub const SCALE: f32 = 1.5;
+
+pub fn rgb(hex: u32) -> Color {
+    rgba(hex, 1.0)
+}
+
+pub fn rgba(hex: u32, alpha: f32) -> Color {
+    Color::from_rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, (alpha * 255.0).round() as u8)
+}
+
+pub struct Canvas<'a> {
+    pub pixmap: Pixmap,
+    pub fonts: &'a Fonts,
+    pub clipped: Vec<String>,
+    transform: Transform,
+}
+
+pub struct Icon(pub &'static [&'static str]);
+
+impl<'a> Canvas<'a> {
+    pub fn new(fonts: &'a Fonts, background: Color) -> Canvas<'a> {
+        let mut pixmap = Pixmap::new(SIZE, SIZE).expect("a valid size");
+        pixmap.fill(background);
+        Canvas { pixmap, fonts, clipped: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
+    }
+
+    fn solid(color: Color) -> Paint<'static> {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        paint
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rounded_rect(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32, fill: Color, border: Option<Color>) {
+        let Some(path) = rounded_rect_path(x, y, width, height, radius) else {
+            return;
+        };
+        self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, self.transform, None);
+        if let Some(border) = border {
+            let inset = rounded_rect_path(x + 0.5, y + 0.5, width - 1.0, height - 1.0, (radius - 0.5).max(0.0));
+            if let Some(inset) = inset {
+                let stroke = Stroke { width: 1.0, ..Stroke::default() };
+                self.pixmap.stroke_path(&inset, &Self::solid(border), &stroke, self.transform, None);
+            }
+        }
+    }
+
+    pub fn circle(&mut self, x: f32, y: f32, radius: f32, fill: Option<Color>, border: Option<(Color, f32)>) {
+        if let Some(path) = PathBuilder::from_circle(x, y, radius) {
+            if let Some(fill) = fill {
+                self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, self.transform, None);
+            }
+            if let Some((color, width)) = border {
+                let inner = PathBuilder::from_circle(x, y, radius - width / 2.0).unwrap_or(path);
+                let stroke = Stroke { width, ..Stroke::default() };
+                self.pixmap.stroke_path(&inner, &Self::solid(color), &stroke, self.transform, None);
+            }
+        }
+    }
+
+    pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, color: Color) {
+        let mut builder = PathBuilder::new();
+        builder.move_to(x1, y1);
+        builder.line_to(x2, y2);
+        if let Some(path) = builder.finish() {
+            let stroke = Stroke { width: 1.0, ..Stroke::default() };
+            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, self.transform, None);
+        }
+    }
+
+    pub fn icon(&mut self, icon: &Icon, x: f32, y: f32, size: f32, color: Color, stroke_width: f32) {
+        let transform = self.transform.pre_translate(x, y).pre_scale(size / 24.0, size / 24.0);
+        let stroke = Stroke { width: stroke_width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+        for data in icon.0 {
+            if let Some(circle) = data.strip_prefix("circle ") {
+                let numbers: Vec<f32> = circle.split(' ').filter_map(|value| value.parse().ok()).collect();
+                if let [cx, cy, radius] = numbers[..] {
+                    if let Some(path) = PathBuilder::from_circle(cx, cy, radius) {
+                        self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, transform, None);
+                    }
+                }
+                continue;
+            }
+            let path = svgpath::parse(data).unwrap_or_else(|| panic!("icon path {data} is valid"));
+            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, transform, None);
+        }
+    }
+
+    pub fn logo(&mut self, x: f32, y: f32, width: f32, opacity: f32) {
+        let transform = self.transform.pre_translate(x, y).pre_scale(width / 404.0, width / 404.0).pre_translate(2.0, 0.0);
+        for stroke in LOGO {
+            let path = svgpath::parse(stroke.path).expect("logo path is valid");
+            let stops = stroke.stops.iter().map(|(at, hex)| GradientStop::new(*at, rgba(*hex, opacity))).collect();
+            let shader = LinearGradient::new(
+                Point::from_xy(stroke.from.0, stroke.from.1),
+                Point::from_xy(stroke.to.0, stroke.to.1),
+                stops,
+                SpreadMode::Pad,
+                Transform::identity(),
+            )
+            .expect("logo gradient is valid");
+            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+            self.pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+        }
+    }
+
+    pub fn glow(&mut self, centre: (f32, f32), radii: (f32, f32), stops: &[(f32, Color)]) {
+        let stops = stops.iter().map(|(at, color)| GradientStop::new(*at, *color)).collect();
+        let shader = RadialGradient::new(
+            Point::zero(),
+            Point::zero(),
+            1.0,
+            stops,
+            SpreadMode::Pad,
+            Transform::from_row(radii.0, 0.0, 0.0, radii.1, centre.0, centre.1),
+        );
+        let Some(shader) = shader else {
+            return;
+        };
+        let area = Rect::from_xywh(centre.0 - radii.0, centre.1 - radii.1, radii.0 * 2.0, radii.1 * 2.0);
+        if let Some(area) = area {
+            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+            self.pixmap.fill_rect(area, &paint, self.transform, None);
+        }
+    }
+
+    pub fn text(&mut self, spans: &[Span], style: Style, frame: Frame, colors: (Color, Color)) -> f32 {
+        let layout = self.fonts.layout(spans, &style, frame.width, frame.max_lines);
+        if layout.clipped {
+            let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+            self.clipped.push(text);
+        }
+        let baseline = self.fonts.baseline(&style);
+        for (index, line) in layout.lines.iter().enumerate() {
+            let left = match style.align {
+                Align::Left => frame.x,
+                Align::Centre => frame.x + (frame.width - line.width) / 2.0,
+                Align::Right => frame.x + frame.width - line.width,
+            };
+            let line_baseline = frame.y + index as f32 * style.line_height + baseline;
+            for run in &line.runs {
+                if let Some(path) = self.fonts.outlines(run, &style, left, line_baseline) {
+                    let color = if run.emphasis { colors.1 } else { colors.0 };
+                    let paint = Shader::SolidColor(color);
+                    let paint = Paint { shader: paint, anti_alias: true, ..Paint::default() };
+                    self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, None);
+                }
+            }
+        }
+        layout.height(&style)
+    }
+
+    pub fn measure(&self, spans: &[Span], style: &Style) -> f32 {
+        self.fonts.layout(spans, style, f32::MAX, 1).width()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub max_lines: usize,
+}
+
+impl Frame {
+    pub fn new(x: f32, y: f32, width: f32, max_lines: usize) -> Frame {
+        Frame { x, y, width, max_lines }
+    }
+}
+
+fn rounded_rect_path(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<tiny_skia::Path> {
+    let radius = radius.min(width / 2.0).min(height / 2.0);
+    let handle = radius * 0.447_715;
+    let mut builder = PathBuilder::new();
+    builder.move_to(x + radius, y);
+    builder.line_to(x + width - radius, y);
+    builder.cubic_to(x + width - handle, y, x + width, y + handle, x + width, y + radius);
+    builder.line_to(x + width, y + height - radius);
+    builder.cubic_to(x + width, y + height - handle, x + width - handle, y + height, x + width - radius, y + height);
+    builder.line_to(x + radius, y + height);
+    builder.cubic_to(x + handle, y + height, x, y + height - handle, x, y + height - radius);
+    builder.line_to(x, y + radius);
+    builder.cubic_to(x, y + handle, x + handle, y, x + radius, y);
+    builder.close();
+    builder.finish()
+}
+
+struct LogoStroke {
+    path: &'static str,
+    from: (f32, f32),
+    to: (f32, f32),
+    stops: &'static [(f32, u32)],
+}
+
+const LOGO: [LogoStroke; 4] = [
+    LogoStroke {
+        path: "M220.13 0L179.39 0Q155.39 0 145.01 21.64L85.94 144.69A40 40 0 0 0 158.06 179.31L233.74 21.64Q244.13 0 220.13 0Z",
+        from: (130.0, 190.0),
+        to: (200.0, 10.0),
+        stops: &[(0.0, 0x004CD2), (1.0, 0x0032A2)],
+    },
+    LogoStroke {
+        path: "M376.13 0L335.39 0Q311.39 0 301.01 21.64L241.94 144.69A40 40 0 0 0 314.06 179.31L389.74 21.64Q400.13 0 376.13 0Z",
+        from: (285.0, 170.0),
+        to: (395.0, 0.0),
+        stops: &[(0.0, 0x0042C4), (0.4, 0x0066EA), (0.72, 0x1DA6FC), (1.0, 0x7AEFFD)],
+    },
+    LogoStroke {
+        path: "M179.87 0L220.61 0Q244.61 0 254.99 21.64L314.06 144.69A40 40 0 0 1 241.94 179.31L166.26 21.64Q155.87 0 179.87 0Z",
+        from: (200.0, 0.0),
+        to: (280.0, 202.0),
+        stops: &[(0.0, 0x0054F4), (0.62, 0x0074FD), (1.0, 0x10B2FD)],
+    },
+    LogoStroke {
+        path: "M23.87 0L64.61 0Q88.61 0 98.99 21.64L158.06 144.69A40 40 0 0 1 85.94 179.31L10.26 21.64Q-0.13 0 23.87 0Z",
+        from: (20.0, 0.0),
+        to: (130.0, 202.0),
+        stops: &[(0.0, 0x78F4FC), (0.3, 0x2BB8FD), (0.62, 0x0880FD), (1.0, 0x22C0FD)],
+    },
+];
