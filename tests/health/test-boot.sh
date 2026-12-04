@@ -48,7 +48,7 @@ setup() {
 		-e "s|/proc/uptime|$ROOT/proc/uptime|g" \
 		-e "s|/proc/mounts|$ROOT/proc/mounts|g" \
 		-e "s|/proc/\\[0-9\\]\\*/comm|$ROOT/proc/[0-9]*/comm|g" \
-		-e "s|/proc/\\\$1/stat|$ROOT/proc/\$1/stat|g" \
+		-e "s|/proc/\\\$1/|$ROOT/proc/\$1/|g" \
 		-e "s|/sys/class/block|$ROOT/sys/class/block|g" \
 		-e "s|/run/wallview|$ROOT/run/wallview|g" \
 		-e "s|conv=\([a-z,]*\)|conv=\1,notrunc|g" \
@@ -260,6 +260,9 @@ feeder watchdog
 watchdog=$FEEDER
 feeder wallview-guard
 guard=$FEEDER
+feeder wallview-guard Z
+leader=$FEEDER
+mkdir -p "$ROOT/proc/$leader/task/1" "$ROOT/proc/$leader/task/2"
 feeder watchdog Z
 zombie=$FEEDER
 feeder watchdogd
@@ -268,6 +271,7 @@ boot reboot --force arm-test
 expect_status 0
 alive "$watchdog" && fail "the watchdog daemon is still running"
 alive "$guard" && fail "the guard is still running"
+alive "$leader" && fail "a zombie leader with live threads is still running"
 alive "$zombie" || fail "a zombie feeder was killed"
 alive "$other" || fail "a process named watchdogd was killed"
 armed | grep -q "killed watchdog $watchdog" || fail "arming '$(armed)' does not name the daemon"

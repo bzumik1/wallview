@@ -84,8 +84,12 @@ bounded() {
 feeder_running() {
 	stat=
 	read -r stat 2>/dev/null < "/proc/$1/stat" || return 1
+	tasks=/proc/$1/task
 	set -- ${stat##*") "}
-	[ "$1" != Z ] && [ "$1" != X ]
+	[ "$1" = X ] && return 1
+	[ "$1" != Z ] && return 0
+	set -- "$tasks"/*
+	[ $# -gt 1 ]
 }
 
 arm_watchdog() {
