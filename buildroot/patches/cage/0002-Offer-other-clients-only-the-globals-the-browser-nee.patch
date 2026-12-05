@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: WallView <wallview@invalid>
+Date: Sat, 5 Dec 2026 04:02:44 +0100
+Subject: [PATCH 2/2] Offer other clients only the globals the browser needs
+
+The browser is a client of the same compositor. Every client other than
+the panel UI sees only the globals Chromium needs, so a compromised
+renderer cannot inject input, read the screen, change outputs or gamma,
+or lease the display, whatever a future wlroots adds.
+
+Upstream-Status: Inappropriate [WallView specific]
+---
+ cage.c | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/cage.c b/cage.c
+index b903277..3453b48 100644
+--- a/cage.c
++++ b/cage.c
+@@ -17,6 +17,7 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+ #include <wayland-server-core.h>
+@@ -189,6 +190,34 @@ server_client_is_ui(struct cg_server *server, const struct wl_client *client)
+ 	return server->has_ui_uid && uid == server->ui_uid;
+ }
+ 
++static const char *const shared_globals[] = {
++	"wl_compositor",
++	"wl_subcompositor",
++	"xdg_wm_base",
++	"wp_viewporter",
++	"wp_presentation",
++	"zwp_linux_dmabuf_v1",
++	"wl_seat",
++	"wl_output",
++	"wl_shm",
++};
++
++static bool
++filter_global(const struct wl_client *client, const struct wl_global *global, void *data)
++{
++	struct cg_server *server = data;
++	if (server_client_is_ui(server, client)) {
++		return true;
++	}
++	const char *name = wl_global_get_interface(global)->name;
++	for (size_t i = 0; i < sizeof(shared_globals) / sizeof(shared_globals[0]); i++) {
++		if (strcmp(name, shared_globals[i]) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static bool
+ read_ui_uid(struct cg_server *server)
+ {
+@@ -334,6 +363,8 @@ main(int argc, char *argv[])
+ 		return 1;
+ 	}
+ 
++	wl_display_set_global_filter(server.wl_display, filter_global, &server);
++
+ 	server.display_destroy.notify = handle_display_destroy;
+ 	wl_display_add_destroy_listener(server.wl_display, &server.display_destroy);
+ 
