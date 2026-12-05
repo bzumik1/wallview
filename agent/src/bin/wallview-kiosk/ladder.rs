@@ -80,6 +80,11 @@ impl Ladder {
         Step::Restart
     }
 
+    pub fn launch_failed(&mut self, now: i64) -> bool {
+        self.failed.push(now);
+        recent(&mut self.failed, now) >= FALLBACK_FAILED || recent(&mut self.cage, now) >= FALLBACK_CAGE
+    }
+
     pub fn cage_failed(&mut self, now: i64) -> bool {
         self.cage.push(now);
         recent(&mut self.cage, now) >= FALLBACK_CAGE
@@ -131,6 +136,21 @@ mod tests {
         }
         ladder.loaded();
         assert_eq!(ladder.consecutive, 0);
+    }
+
+    #[test]
+    fn launch_failures_count_toward_the_fallback_but_not_the_fresh_profile() {
+        let mut ladder = Ladder::default();
+        for at in 0..4 {
+            assert!(!ladder.launch_failed(at));
+        }
+        assert_eq!(ladder.consecutive, 0);
+        assert!(!ladder.fresh_for_failures);
+        assert!(ladder.launch_failed(4));
+        let mut later = Ladder::default();
+        later.launch_failed(0);
+        later.launch_failed(1);
+        assert_eq!(later.failed_start(2), Step::Restart);
     }
 
     #[test]

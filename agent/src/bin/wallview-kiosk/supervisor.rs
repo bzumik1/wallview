@@ -343,7 +343,11 @@ impl Supervisor {
             }
             Err(error) => {
                 log(format!("browser: {error}"));
-                self.retry_later(boot_seconds());
+                let now = boot_seconds();
+                if self.ladder.launch_failed(now) {
+                    self.fall_back();
+                }
+                self.retry_later(now);
             }
         }
     }
@@ -643,7 +647,10 @@ impl Supervisor {
                 self.frozen = Some(Frozen { since: now, applied: true, confirmed: false });
                 log(format!("freezing the browser ({})", self.browser_freezer.name()));
             }
-            (Some(_), _) => {
+            (Some(_), devtools) => {
+                if let Some((_, monitor)) = devtools {
+                    monitor.pause();
+                }
                 self.frozen = Some(Frozen { since: now, applied: false, confirmed: false });
                 log("freeze: the browser is stopping, frozen once it has exited");
             }
