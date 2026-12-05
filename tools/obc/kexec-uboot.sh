@@ -112,10 +112,12 @@ echo "before: lock held, healthy, CRU_GLB_RST_ST bits 5:0 and BUCK4_CMIN bits 0x
 regs=$(on_panel 'cat /sys/kernel/debug/regmap/0-0020/registers') || fail "cannot read the RK809 registers"
 for want in c4:5f cc:10 ce:30 d0:10 d2:60 d8:6c da:30 dc:60; do
 	have=$(printf '%s\n' "$regs" | sed -n "s/^${want%:*}: //p")
-	[ -n "$have" ] && [ $((0x$have & 0x7f)) = $((0x${want#*:})) ] || fail "RK809 ${want%:*} is ${have:-unreadable}, U-Boot would set ${want#*:} (low 7 bits); stop"
+	case "$have" in [0-9a-f][0-9a-f]) ;; *) fail "RK809 ${want%:*} is ${have:-unreadable}; stop" ;; esac
+	[ $((0x$have & 0x7f)) = $((0x${want#*:})) ] || fail "RK809 ${want%:*} is ${have:-unreadable}, U-Boot would set ${want#*:} (low 7 bits); stop"
 done
 have=$(printf '%s\n' "$regs" | sed -n "s/^de: //p")
-[ -n "$have" ] && [ $((0x$have & 7)) = 6 ] || fail "RK809 de is ${have:-unreadable}, U-Boot would set 6 (low 3 bits); stop"
+case "$have" in [0-9a-f][0-9a-f]) ;; *) fail "RK809 de is ${have:-unreadable}; stop" ;; esac
+[ $((0x$have & 7)) = 6 ] || fail "RK809 de is ${have:-unreadable}, U-Boot would set 6 (low 3 bits); stop"
 echo "RK809 voltage registers equal what the U-Boot autoset writes"
 progress
 on_panel 'devmem 0xff01021c 32 0'
