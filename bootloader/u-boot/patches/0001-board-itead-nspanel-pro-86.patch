@@ -113,15 +113,32 @@ index 00000000..006a92de
 +}
 diff --git a/board/itead/nspanel_pro_86/nspanel_pro_86.env b/board/itead/nspanel_pro_86/nspanel_pro_86.env
 new file mode 100644
-index 00000000..5f2021c6
+index 00000000..b2f6cd2d
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/nspanel_pro_86.env
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,53 @@
 +wv_iface=mmc
 +wv_part=0#recovery
 +wv_img=0x20000000
 +wv_ramdisk=0x0c000000
++wv_mk=0x00500000
++wv_mksec=59c3ff
++wv_guard=
++	setenv wv_n 0;
++	if mw.l ${wv_mk} 0 80 && mmc dev 0 && mmc read ${wv_mk} ${wv_mksec} 1; then
++		setexpr.l wv_n *${wv_mk};
++	fi;
++	if test "${wv_n}" = 59525457; then
++		if mw.l ${wv_mk} 0 80 && mmc write ${wv_mk} 40 1; then
++			mmc write ${wv_mk} ${wv_mksec} 1;
++		fi;
++		reset;
++	fi;
++	if test "${wv_n}" = 4c495254; then
++		mw.l ${wv_mk} 0 80 && mw.l ${wv_mk} 59525457 1 && mmc write ${wv_mk} ${wv_mksec} 1;
++	fi
 +wv_boot=
++	run wv_guard;
 +	if run wv_load; then
 +		setenv ramdisk_addr_r ${wv_ramdisk};
 +		bootm ${wv_img} ${wv_img} ${wv_fdt};
