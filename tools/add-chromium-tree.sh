@@ -82,4 +82,5 @@ if [ -n "$(sudo find "$check/$mount_point" -type f -perm /6000 -print -quit)" ];
 	fail "the tree in the slot image still has setuid or setgid files"
 fi
 
+sed "s/^/kept privileged entry: /" "$work/base.privileged"
 echo "rootfs $(($(wc -c < "$rootfs") / 1048576)) MiB + Chromium tree = $(($(wc -c < "$out") / 1048576)) MiB; privileged entries kept: $(wc -l < "$work/base.privileged")"
