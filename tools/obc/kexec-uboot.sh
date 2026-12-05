@@ -92,8 +92,25 @@ healthy || fail "the panel is not healthy (tries=0 and booted slot good)"
 [ "$(boot_chain)" = vendor ] || fail "the current boot is not reported as vendor"
 echo "before: lock held, healthy, boot chain vendor"
 
-on_panel 'cat > /tmp/wv-uboot.bin' <"$bin" || fail "copy to the panel failed"
-on_panel "sha256sum /tmp/wv-uboot.bin | grep -q '^$want_sum '" || fail "copy on the panel does not match"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+python3 -I -c '
+import struct
+import sys
+
+data = bytearray(open(sys.argv[1], "rb").read())
+size = struct.unpack_from("<Q", data, 16)[0]
+padded = max(size, (len(data) + 0xfff) & ~0xfff)
+struct.pack_into("<Q", data, 16, padded)
+open(sys.argv[2], "wb").write(data)
+print(f"Image header image_size {size:#x} -> {padded:#x}, file {len(data):#x}")
+' "$bin" "$work/wv-uboot.bin" || fail "cannot pad the Image header"
+kexec_sum=$(shasum -a 256 "$work/wv-uboot.bin" | cut -d' ' -f1)
+
+boot_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') || fail "cannot read boot_id"
+echo "CRU_GLB_RST_CON before: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST before: $(on_panel 'devmem 0xff2b00b4 32')"
+on_panel 'cat > /tmp/wv-uboot.bin' <"$work/wv-uboot.bin" || fail "copy to the panel failed"
+on_panel "sha256sum /tmp/wv-uboot.bin | grep -q '^$kexec_sum '" || fail "copy on the panel does not match"
 on_panel 'kexec -c -l /tmp/wv-uboot.bin' || fail "kexec load failed; nothing changed"
 echo "loaded; starting kexec at $(date -u +%H:%M:%S) UTC"
 on_panel 'sync; (sleep 1; kexec -e) </dev/null >/dev/null 2>&1 &'
@@ -106,6 +123,10 @@ until on_panel true 2>/dev/null; do
 	sleep 10
 done
 echo "Linux back at $(date -u +%H:%M:%S) UTC"
+[ "$(on_panel 'cat /proc/sys/kernel/random/boot_id')" != "$boot_id" ] ||
+	fail "same boot_id: kexec -e did not run; unload it with kexec -u"
+"$repo/tools/panel-lock.sh" "$panel" acquire "$owner" >/dev/null || echo "WARNING: could not retake the lock"
+echo "CRU_GLB_RST_CON after: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST after: $(on_panel 'devmem 0xff2b00b4 32')"
 
 chain=$(boot_chain)
 echo "boot chain: $chain"
