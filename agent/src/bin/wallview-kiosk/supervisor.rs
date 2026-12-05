@@ -1,14 +1,17 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::cage::{self, Settings};
+use crate::devtools::Pipe;
 use crate::flags::{self, Display};
+use crate::monitor::{Effect, Incidents, Monitor, INCIDENT_INTERVAL};
 use crate::namespace::{self, DevTools, Launch};
 use crate::url::DashboardUrl;
 use crate::{layout, policies, sys};
@@ -26,6 +29,8 @@ const CAGE_BACKOFF: Duration = Duration::from_secs(60);
 const RESTART_DELAY: Duration = Duration::from_secs(2);
 const STOP_SECONDS: u64 = 30;
 const USERDATA_SECONDS: u64 = 120;
+const HEARTBEAT: &str = "browser.alive";
+const STATUS: &str = "kiosk-status";
 
 pub struct Paths {
     pub run: PathBuf,
@@ -37,6 +42,7 @@ pub struct Paths {
     pub tree: Option<PathBuf>,
     pub render_node: Option<PathBuf>,
     pub cage: Settings,
+    pub event: PathBuf,
     pub display: bool,
 }
 
@@ -60,6 +66,7 @@ fn log(message: impl std::fmt::Display) {
 pub fn run(mut paths: Paths) -> Result<i32, String> {
     let _lock = Lock::take(paths.run.join("kiosk.pid")).map_err(|error| format!("kiosk.pid: {error}"))?;
     let wake_read = install_signals().map_err(|error| format!("signals: {error}"))?;
+    let _published = Published::clear(&paths.run);
     if !wait_for(&wake_read, || paths.run.join("boot-complete").exists()) {
         return Ok(0);
     }
@@ -114,7 +121,7 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
             paths.render_node = cage::render_node().ok().flatten();
         }
     }
-    let mut supervisor = Supervisor { paths, tree, profile, wake: wake_read, cage: None, cage_ready: false, cage_failures: Vec::new(), cage_next: Instant::now(), browser: None, browser_next: Instant::now(), events: None, commands: None, splash_dropped: false };
+    let mut supervisor = Supervisor { paths, tree, profile, wake: wake_read, cage: None, cage_ready: false, cage_failures: Vec::new(), cage_next: Instant::now(), browser: None, browser_next: Instant::now(), restarting: None, devtools: None, incidents: Incidents::default(), splash_dropped: false };
     supervisor.serve();
     Ok(0)
 }
@@ -130,8 +137,9 @@ struct Supervisor {
     cage_next: Instant,
     browser: Option<libc::pid_t>,
     browser_next: Instant,
-    events: Option<OwnedFd>,
-    commands: Option<OwnedFd>,
+    restarting: Option<Instant>,
+    incidents: Incidents,
+    devtools: Option<(Pipe, Monitor)>,
     splash_dropped: bool,
 }
 
@@ -159,10 +167,13 @@ impl Supervisor {
 
     fn start_cage(&mut self) {
         if let (Some(card), false) = (&self.paths.cage.card, self.splash_dropped) {
-            if let Err(error) = cage::drop_splash(card) {
-                log(format!("splash: {error}"));
+            match cage::drop_splash(card, || STOP.load(Ordering::SeqCst)) {
+                Ok(()) => self.splash_dropped = true,
+                Err(error) => log(format!("splash: {error}")),
             }
-            self.splash_dropped = true;
+            if STOP.load(Ordering::SeqCst) {
+                return;
+            }
         }
         let started = cage::prepare_runtime_directory(&self.paths.cage.runtime_directory).and_then(|()| cage::spawn(&self.paths.cage));
         match started {
@@ -195,6 +206,7 @@ impl Supervisor {
             Ok(pid) => {
                 log(format!("browser namespace {pid} started"));
                 self.browser = Some(pid);
+                self.write_status();
             }
             Err(error) => {
                 log(format!("browser: {error}"));
@@ -229,9 +241,10 @@ impl Supervisor {
             fresh_profile: false,
         };
         let pid = namespace::spawn(launch).map_err(|error| error.to_string())?;
-        unsafe { libc::fcntl(events_read.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        self.events = Some(events_read);
-        self.commands = Some(commands_write);
+        let monitor = Monitor::new(&url, self.paths.render_node.is_some(), Instant::now());
+        self.devtools = Some((Pipe::new(commands_write, events_read), monitor));
+        self.restarting = None;
+        self.handle_effects();
         Ok(pid)
     }
 
@@ -253,9 +266,17 @@ impl Supervisor {
             } else if Some(pid) == self.browser {
                 log(format!("browser namespace {pid} exited ({})", describe(status)));
                 self.browser = None;
-                self.events = None;
-                self.commands = None;
+                self.devtools = None;
+                self.restarting = None;
                 self.browser_next = Instant::now() + RESTART_DELAY;
+                self.write_status();
+            }
+        }
+        if let (Some(pid), Some(deadline)) = (self.browser, self.restarting) {
+            if Instant::now() >= deadline {
+                log(format!("browser namespace {pid} still running after {STOP_SECONDS} s, killing"));
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                self.restarting = Some(deadline + Duration::from_secs(STOP_SECONDS));
             }
         }
         if self.cage.is_some() && !self.cage_ready && Instant::now() >= self.cage_next {
@@ -271,21 +292,106 @@ impl Supervisor {
     }
 
     fn sleep(&mut self, timeout: Duration) {
+        let now = Instant::now();
+        let timeout = match &self.devtools {
+            Some((pipe, monitor)) if !pipe.is_closed() => timeout.min(monitor.next_deadline().saturating_duration_since(now)),
+            _ => timeout,
+        };
         let mut fds = vec![libc::pollfd { fd: self.wake.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
-        if let Some(events) = &self.events {
-            fds.push(libc::pollfd { fd: events.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        if let Some((pipe, _)) = &self.devtools {
+            if let Some(fd) = pipe.events_fd() {
+                fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+            }
+            if let Some(fd) = pipe.commands_fd() {
+                fds.push(libc::pollfd { fd, events: libc::POLLOUT, revents: 0 });
+            }
         }
-        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout.as_millis() as libc::c_int) };
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout.as_micros().div_ceil(1000) as libc::c_int) };
         let mut buffer = [0u8; 4096];
         while unsafe { libc::read(self.wake.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
-        if let Some(events) = &self.events {
-            let mut count = 1;
-            while count > 0 {
-                count = unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+        let mut closed = false;
+        if let Some((pipe, monitor)) = &mut self.devtools {
+            pipe.flush();
+            let now = Instant::now();
+            for message in pipe.read() {
+                monitor.message(&message, now);
             }
-            if count == 0 {
-                self.events = None;
+            closed = pipe.is_closed();
+            if !closed {
+                monitor.tick(now);
             }
+        }
+        self.handle_effects();
+        if closed {
+            self.reap();
+            if self.devtools.is_some() {
+                self.restart("the DevTools pipe closed");
+            }
+        }
+    }
+
+    fn handle_effects(&mut self) {
+        let Some((_, monitor)) = &mut self.devtools else { return };
+        let effects = monitor.take_effects();
+        let mut status = false;
+        for effect in effects {
+            match effect {
+                Effect::Send(message) => {
+                    if let Some((pipe, _)) = &mut self.devtools {
+                        pipe.send(&message);
+                    }
+                }
+                Effect::Heartbeat => {
+                    if let Err(error) = write_atomic(&self.paths.run.join(HEARTBEAT), &format!("{} {}\n", boot_seconds(), std::process::id())) {
+                        log(format!("heartbeat: {error}"));
+                    }
+                    status = true;
+                }
+                Effect::StatusChanged => status = true,
+                Effect::KillRenderers => {
+                    if let Some(init) = self.browser {
+                        let killed = kill_renderers(init);
+                        log(format!("the page does not answer, killing {killed} renderer processes"));
+                        if killed == 0 {
+                            self.restart("no renderer process to kill");
+                        }
+                    }
+                }
+                Effect::Restart(reason) => self.restart(reason),
+                Effect::Incident(detail) => {
+                    if self.incidents.due(detail, Instant::now()) {
+                        report(&self.paths.event, detail);
+                    } else {
+                        log(format!("{detail}, incident not reported again within {} s", INCIDENT_INTERVAL.as_secs()));
+                    }
+                }
+                Effect::Log(message) => log(message),
+            }
+        }
+        if status {
+            self.write_status();
+        }
+    }
+
+    fn restart(&mut self, reason: &str) {
+        if STOP.load(Ordering::SeqCst) || self.restarting.is_some() {
+            return;
+        }
+        if let Some(init) = self.browser {
+            log(format!("{reason}, restarting the browser"));
+            unsafe { libc::kill(init, libc::SIGTERM) };
+            self.restarting = Some(Instant::now() + Duration::from_secs(STOP_SECONDS));
+        }
+    }
+
+    fn write_status(&self) {
+        let (state, page, compositing) = match (&self.devtools, self.browser) {
+            (Some((_, monitor)), Some(_)) => ("running", monitor.page().name(), monitor.compositing().name()),
+            _ => ("stopped", "starting", "unknown"),
+        };
+        let text = format!("engine=chromium\nstate={state}\npage={page}\ncompositing={compositing}\ntime={}\n", boot_seconds());
+        if let Err(error) = write_atomic(&self.paths.run.join(STATUS), &text) {
+            log(format!("status: {error}"));
         }
     }
 
@@ -335,12 +441,13 @@ struct Lock {
 
 impl Lock {
     fn take(path: PathBuf) -> io::Result<Self> {
-        let mut file = OpenOptions::new().read(true).write(true).create(true).mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path)?;
+        let file = OpenOptions::new().read(true).write(true).create(true).mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path)?;
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::other("another supervisor holds the lock"));
         }
-        file.set_len(0)?;
-        writeln!(file, "{}", std::process::id())?;
+        let line = format!("{}\n", std::process::id());
+        file.write_all_at(line.as_bytes(), 0)?;
+        file.set_len(line.len() as u64)?;
         Ok(Self { path, _file: file })
     }
 }
@@ -349,6 +456,89 @@ impl Drop for Lock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+struct Published {
+    run: PathBuf,
+}
+
+impl Published {
+    fn clear(run: &Path) -> Self {
+        let published = Self { run: run.to_path_buf() };
+        published.remove();
+        published
+    }
+
+    fn remove(&self) {
+        for name in [HEARTBEAT, STATUS] {
+            let _ = fs::remove_file(self.run.join(name));
+        }
+    }
+}
+
+impl Drop for Published {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&temporary)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    fs::rename(&temporary, path)
+}
+
+fn boot_seconds() -> i64 {
+    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
+    now.tv_sec as i64
+}
+
+fn report(event: &Path, detail: &str) {
+    let spawned = Command::new(event).args(["browser_recovery", "warning", detail]).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+    if let Err(error) = spawned {
+        log(format!("{}: {error}", event.display()));
+    }
+}
+
+fn kill_renderers(init: libc::pid_t) -> usize {
+    let parents = process_parents();
+    let below_init = |mut pid: libc::pid_t| {
+        for _ in 0..64 {
+            match parents.get(&pid) {
+                Some(&parent) if parent == init => return true,
+                Some(&parent) if parent > 1 => pid = parent,
+                _ => return false,
+            }
+        }
+        false
+    };
+    let mut killed = 0;
+    for &pid in parents.keys() {
+        if !below_init(pid) {
+            continue;
+        }
+        let renderer = fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| cmdline.split(|byte| *byte == 0 || *byte == b' ').any(|argument| argument == b"--type=renderer"));
+        if renderer && unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+            killed += 1;
+        }
+    }
+    killed
+}
+
+fn process_parents() -> std::collections::HashMap<libc::pid_t, libc::pid_t> {
+    let mut parents = std::collections::HashMap::new();
+    let Ok(entries) = fs::read_dir("/proc") else { return parents };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<libc::pid_t>().ok()) else { continue };
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+        let parent = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)).and_then(|field| field.parse().ok());
+        if let Some(parent) = parent {
+            parents.insert(pid, parent);
+        }
+    }
+    parents
 }
 
 fn install_signals() -> io::Result<OwnedFd> {
