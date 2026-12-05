@@ -1,5 +1,6 @@
 mod http;
 mod speaker;
+mod tuning;
 mod wav;
 
 use std::io::{self, Read, Write};
@@ -12,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use speaker::{Claim, Speaker};
+pub use tuning::Tuning;
 use wav::Format;
 
 const PCM_DEVICE: &str = "plughw:0,0";
@@ -191,10 +193,11 @@ impl Drop for Stream {
 struct Player {
     child: Child,
     stdin: Option<ChildStdin>,
+    tuning: Tuning,
 }
 
 impl Player {
-    fn open(format: Format) -> io::Result<Player> {
+    fn open(format: Format, tuned: bool) -> io::Result<Player> {
         let mut child = Process::new("aplay")
             .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &format.rate.to_string(), "-c", &format.channels.to_string()])
             .stdin(Stdio::piped())
@@ -202,18 +205,22 @@ impl Player {
             .stderr(Stdio::inherit())
             .spawn()?;
         let stdin = child.stdin.take();
-        Ok(Player { child, stdin })
+        Ok(Player { child, stdin, tuning: Tuning::new(format.rate, format.channels, tuned) })
     }
 
-    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+    fn write(&mut self, data: &[u8], tuned: bool) -> io::Result<()> {
+        self.tuning.set_enabled(tuned);
+        let processed = self.tuning.process(data);
         match &mut self.stdin {
-            Some(stdin) => stdin.write_all(data),
+            Some(stdin) => stdin.write_all(&processed),
             None => Err(io::ErrorKind::BrokenPipe.into()),
         }
     }
 
     fn finish(&mut self) {
-        self.stdin = None;
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(&self.tuning.tail());
+        }
     }
 
     fn finished(&mut self) -> bool {
@@ -393,7 +400,7 @@ impl Worker {
                 stream.pending = Some(chunk);
                 return;
             }
-            match Player::open(format) {
+            match Player::open(format, self.shared.speaker.tuned()) {
                 Ok(player) => self.player = Some(player),
                 Err(error) => {
                     self.shared.speaker.close_media();
@@ -406,7 +413,8 @@ impl Worker {
         if *self.shared.muted.lock().unwrap() {
             chunk.fill(0);
         }
-        let written = self.player.as_mut().map_or(Ok(()), |player| player.write(&chunk));
+        let tuned = self.shared.speaker.tuned();
+        let written = self.player.as_mut().map_or(Ok(()), |player| player.write(&chunk, tuned));
         if let Err(error) = written {
             crate::log_notice!("media: aplay stopped: {error}");
             self.finish_stream();

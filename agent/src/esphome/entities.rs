@@ -76,6 +76,7 @@ pub const LAST_UPDATE_DETAIL: u32 = 49;
 pub const PREVIOUS_VERSION: u32 = 50;
 pub const SIGN_IN: u32 = 51;
 pub const SPEAKER: u32 = 52;
+pub const SPEAKER_TUNING: u32 = 53;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -596,6 +597,17 @@ fn voice_entities() -> Vec<Encoded> {
             },
         ),
         encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "speaker_tuning".into(),
+                key: SPEAKER_TUNING,
+                name: "Speaker tuning".into(),
+                icon: "mdi:tune-vertical".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
             message_type::LIST_ENTITIES_NUMBER,
             ListEntitiesNumberResponse {
                 object_id: "speaker_volume".into(),
@@ -716,6 +728,7 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
             SelectStateResponse { key: VOICE_ASSISTANT, state: device.voice.mode().label().into(), missing_state: false, ..Default::default() },
         ),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_SOUND, state: device.voice.wake_sound(), ..Default::default() }),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: SPEAKER_TUNING, state: device.voice.speaker_tuning(), ..Default::default() }),
         encode(
             message_type::NUMBER_STATE,
             NumberStateResponse { key: SPEAKER_VOLUME, state: device.voice.volume() as f32, missing_state: false, ..Default::default() },
@@ -960,6 +973,10 @@ pub fn handle_switch(device: &Device, data: &[u8]) {
     match command.key {
         BLUETOOTH_PROXY => device.bluetooth.set_proxy(command.state),
         WAKE_SOUND => device.voice.set_wake_sound(command.state),
+        SPEAKER_TUNING => {
+            device.voice.set_speaker_tuning(command.state);
+            device.media.speaker().set_tuned(device.voice.speaker_tuning());
+        }
         AUTO_BRIGHTNESS => device.brightness_control.set_auto(command.state),
         AUTOMATIC_UPDATE_CHECK => device.update.set_automatic(command.state),
         _ => {}

@@ -19,7 +19,7 @@ Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.1
 
 - A first start adds player providers on its own (AirPlay, Google Cast, DLNA, Sendspin, Sonos), which find TVs and other speakers, and the integration creates Home Assistant entities for them. Remove the providers that are not wanted.
 - The sender's volume sets the panel's **Speaker volume**, which voice answers and timer chimes share, and it stays there after AirPlay ends.
-- Music Assistant sends its own stream to an ESPHome player (it sets `bypass_proxy`, so Home Assistant's ffmpeg proxy below is not used) and offers the sample rates of all listed formats. While the announcement format was 16 kHz, the stream reached the panel as 16 kHz stereo, which cuts everything above 8 kHz and sounds muffled ([#157](https://github.com/bzumik1/wallview/issues/157)); both formats are now 48 kHz. The stream stays stereo; how the codec puts two channels on the mono speaker (mix or one channel) is not yet measured.
+- Music Assistant sends its own stream to an ESPHome player (it sets `bypass_proxy`, so Home Assistant's ffmpeg proxy below is not used) and offers the sample rates of all listed formats. While the announcement format was 16 kHz, the stream reached the panel as 16 kHz stereo, which cuts everything above 8 kHz and sounds muffled ([#157](https://github.com/bzumik1/wallview/issues/157)); both formats are now 48 kHz. The stream stays stereo; how the codec puts two channels on the mono speaker (mix or one channel) is not measured acoustically; the codec's loopback carries the (L+R)/2 mix (see [Speaker tuning](#speaker-tuning)).
 - Music Assistant documents a delay of about 5 seconds and calls the plugin early-stage; the delay was not measured.
 
 ## In Home Assistant
@@ -27,10 +27,27 @@ Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.1
 | Entity | What it does |
 |---|---|
 | Speaker | media player; states `idle`, `playing`, `paused`; volume and mute |
+| Speaker tuning | switch, config; the [speaker tuning](#speaker-tuning) for everything the panel plays (default on) |
 
 - **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` on the vendor Android's speaker volume curve ([voice-assistant.md](voice-assistant.md#in-home-assistant)). Setting either moves both. Volume up and down (`VOLUME_UP`, `VOLUME_DOWN`, which Home Assistant 2026.11 sends for this entity) step by 5 %.
 - **Mute** silences only the media stream (the panel writes zeros), not voice answers or timer chimes, so a muted player cannot hide a timer. It is not stored; the agent starts unmuted.
 - Supported features (`feature_flags`): pause, play, stop, play media, browse media, volume set, volume step, mute, announce. `supports_pause` is also set for older Home Assistant versions.
+
+## Speaker tuning
+
+The agent processes every sound before `aplay` (music, announcements, voice answers, chimes; `agent/src/media/tuning.rs`, [#162](https://github.com/bzumik1/wallview/issues/162)), because the small speaker reproduces little below about 500 Hz and the source's bass only moves the cone and eats headroom:
+
+1. Mix to mono (the speaker is mono), the same signal on every channel of the stream.
+2. High-pass 300 Hz, 4th-order Butterworth (24 dB per octave): 150 Hz −24 dB, 100 Hz −38 dB.
+3. Peak +3 dB at 450 Hz, Q 1.0: weight in the lowest octave the speaker still plays. No harmonic (virtual) bass.
+4. Peak +2 dB at 3 kHz, Q 0.9: presence, also for a listener off the axis of the wall panel.
+5. +4 dB, then a peak limiter: ceiling −1 dBFS, 5 ms lookahead (the sound is delayed by 5 ms; at the natural end of a stream the last 5 ms are played out, while pause, stop and voice drop them as they drop `aplay`'s buffer), instant attack spread over the lookahead, 100 ms release; the output never exceeds the ceiling.
+
+Coefficients are computed per stream for its sample rate (RBJ biquads, f64); a peak above 0.4 × the sample rate is dropped. Relative to 1 kHz the response is +1.9 dB at 450 Hz and +1.1 dB at 3 kHz; the overall level is about 5 dB higher at 1 kHz, which matters for an A/B comparison. The limiter keeps the codec input at or below −1 dBFS, so at `Master` 240 (100 %) the DAC peak is at most −6.6 dB, below the vendor's −3 dB.
+
+The **Speaker tuning** switch is stored in `/data/wallview/voice` (`speaker-tuning=on|off`). Off is the sound before #162: the stream unchanged, delayed by the same 5 ms. Switching while something plays crossfades over 20 ms, so it does not click. The frequencies and gains are a first estimate from a phone recording; a listening test decides whether they stay ([#162](https://github.com/bzumik1/wallview/issues/162)).
+
+A measurement with the panel's own microphone (2026-12-06; sweeps and tones played with `aplay` directly, without the agent and its tuning, at `Master` 220, recorded with `arecord` at 16 kHz) gave no acoustic data. While the speaker plays, capture channel 0 carries an electrical loopback of the playback: at −20 dBFS input it matches the input level within 0.5 dB, it is within 3 dB down to 50 Hz, and left-only and right-only are each 6 dB below both channels, so the loopback carries the (L+R)/2 mix. At −8 dBFS input the loopback is 3.4 dB short and distorted (22 % THD), not yet explained. Channel 1, the microphone (−50 dBFS noise in the silent capture), is at −93 dBFS in every capture with playback; in the first one it falls when playback starts. The panel's microphone therefore cannot measure its speaker in the current codec setup; the coefficients stay as designed.
 
 ## Formats and the stream
 
@@ -52,6 +69,6 @@ Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.1
 
 ## Testing
 
-`tools/voice/run-simulation.sh` runs `simulate-media-player.py` after the voice simulation: a local HTTP server serves streamed WAV files (chunked, with the unknown sizes ffmpeg writes to a pipe) and the script checks the entity and its formats and features, playing to the end and idle, every sample played at 48 kHz mono, a redirect, volume (both entities) and volume up, mute, pause freeing the speaker and resuming, a timer chime pausing and resuming the music, an announcement over the music, stop, a missing stream and an `https` URL with an untrusted self-signed certificate (refused, idle). `cargo test` covers TLS against a local server with a generated CA: a trusted certificate (chunked and read-to-close bodies), an untrusted issuer, a certificate for another name, and loading the PEM trust store.
+`tools/voice/run-simulation.sh` runs `simulate-media-player.py` after the voice simulation: a local HTTP server serves streamed WAV files (chunked, with the unknown sizes ffmpeg writes to a pipe) and the script checks the entity and its formats and features, playing to the end and idle, every sample played at 48 kHz mono, the Speaker tuning switch (off plays every sample unchanged), a redirect, volume (both entities) and volume up, mute, pause freeing the speaker and resuming, a timer chime pausing and resuming the music, an announcement over the music, stop, a missing stream and an `https` URL with an untrusted self-signed certificate (refused, idle). `cargo test` covers TLS against a local server with a generated CA: a trusted certificate (chunked and read-to-close bodies), an untrusted issuer, a certificate for another name, and loading the PEM trust store.
 
 Run it as root in a VM; to keep the VM's `/data/wallview` untouched: `sudo unshare -m sh -c 'mount -t tmpfs tmpfs /data/wallview && PYTHON=<venv>/bin/python sh tools/voice/run-simulation.sh <agent>'`.
