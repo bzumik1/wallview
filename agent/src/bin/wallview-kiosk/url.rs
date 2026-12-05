@@ -27,6 +27,9 @@ impl DashboardUrl {
         if !valid_host(&host) {
             return Err("has no valid host".into());
         }
+        if !canonical_address(&host) {
+            return Err("writes its IP address in a form Chromium rewrites".into());
+        }
         let default = if secure { 443 } else { 80 };
         Ok(Self { text: text.to_string(), secure, host, port: port.filter(|port| *port != default) })
     }
@@ -88,6 +91,16 @@ fn valid_host(host: &str) -> bool {
         })
 }
 
+fn canonical_address(host: &str) -> bool {
+    if let Some(address) = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')) {
+        let written = address.parse::<std::net::Ipv6Addr>().map(|address| address.to_string());
+        return written.is_ok_and(|written| written == address && !written.contains('.'));
+    }
+    let last = host.rsplit('.').next().unwrap_or(host);
+    let numeric = last.bytes().all(|byte| byte.is_ascii_digit()) || last.starts_with("0x");
+    !numeric || host.parse::<std::net::Ipv4Addr>().is_ok_and(|address| address.to_string() == host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +134,12 @@ mod tests {
             "https://[nothost]/",
             "https://ha.example\\@evil/",
             "https://ha.example:/",
+            "http://3221225985/",
+            "http://192.0.2/",
+            "http://192.0.002.1/",
+            "http://ha.0x1/",
+            "https://[fd00:0::1]/",
+            "https://[::ffff:192.0.2.1]/",
         ] {
             assert!(DashboardUrl::parse(text).is_err(), "{text}");
         }

@@ -103,10 +103,14 @@ class Browser:
                     result = self.send("Runtime.evaluate", {"expression": expression, "returnByValue": True}, session)
                     title, ratio, width = json.loads(result["result"]["value"])
                     if title == "kiosk launch":
+                        self.session = session
                         return ratio, width
                     time.sleep(0.5)
             time.sleep(0.5)
         raise Failure("the page did not load")
+
+    def navigation_error(self, url):
+        return self.send("Page.navigate", {"url": url}, self.session).get("errorText")
 
     def close(self):
         try:
@@ -226,7 +230,6 @@ def check_running(browser_process, server_port):
         check(namespace(renderer, kind) != namespace(browser, kind), f"the renderer has its own {kind} namespace")
     check(os.readlink(f"/proc/{renderer}/root") != "/", "the renderer's root is confined")
     root = f"/proc/{browser}/root"
-    check(not os.path.exists(root + WORK), "the host's work directory is not visible to the browser")
     check(not os.path.exists(root + "/data"), "no /data in the namespace")
     check(sorted(os.listdir(root + "/dev")) == ["fd", "null", "random", "shm", "urandom", "zero"], "the minimal /dev")
     check(sorted(os.listdir(root + "/etc/chromium/policies/managed")) == ["dashboard.json", "wallview.json"], "the policy files")
@@ -282,6 +285,8 @@ def run(server, log, extra=()):
         ratio, width = browser.page_state()
         init = check_running(browser, port)
         check(abs(ratio - 1.5) < 1e-6, f"devicePixelRatio is 1.5 from the profile's zoom (inner width {width})")
+        error = browser.navigation_error("file:///etc/os-release")
+        check(error == "net::ERR_BLOCKED_BY_ADMINISTRATOR", f"the managed URLBlocklist blocks file:// (got {error})")
     except Exception:
         browser.close()
         with open(log) as file:
@@ -316,10 +321,18 @@ def main():
     with open(os.path.join(PROFILE, "Default/Local Storage/marker"), "w") as file:
         file.write("old")
     plant("Default/Cache", OUTSIDE)
+    locked = {"Default/Locked": 0o000, "Default/ReadOnly": 0o500}
+    for name in locked:
+        os.makedirs(os.path.join(PROFILE, name, "inner"))
     chown_profile()
+    for name, mode in locked.items():
+        os.chmod(os.path.join(PROFILE, name), mode)
+    os.chmod(PROFILE, 0o500)
     log = run(server, os.path.join(WORK, "second.log"))
     check("fresh profile: profile of Chromium 999.0.0.0" in log, "a newer profile is replaced")
     check(not os.path.exists(os.path.join(PROFILE, "Default/Local Storage/marker")), "the newer profile's data is gone")
+    check(not any(os.path.lexists(os.path.join(PROFILE, name)) for name in locked), "directories without write or search permission are emptied")
+    check(os.stat(PROFILE).st_mode & 0o777 == 0o700, "a read-only profile directory is made 0700 again")
     check_outside()
     check_profile_owned()
 

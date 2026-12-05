@@ -179,7 +179,7 @@ fn remove(directory: &OwnedFd, name: &CStr) -> io::Result<()> {
         other => other?,
     };
     if sys::is_directory(&status) {
-        let child = sys::open_directory(directory.as_raw_fd(), name)?;
+        let child = open_to_empty(directory, name)?;
         empty(&child)?;
         sys::unlinkat(directory.as_raw_fd(), name, libc::AT_REMOVEDIR)
     } else {
@@ -203,15 +203,25 @@ fn empty_below(root: &OwnedFd, directory: &OwnedFd, depth: usize, moved: &mut u6
         if !sys::is_directory(&status) {
             sys::unlinkat(directory.as_raw_fd(), &name, 0)?;
         } else if depth >= MAX_DEPTH {
+            make_writable(directory, &name)?;
             lift(root, directory, &name, moved)?;
             lifted = true;
         } else {
-            let child = sys::open_directory(directory.as_raw_fd(), &name)?;
+            let child = open_to_empty(directory, &name)?;
             lifted |= empty_below(root, &child, depth + 1, moved)?;
             sys::unlinkat(directory.as_raw_fd(), &name, libc::AT_REMOVEDIR)?;
         }
     }
     Ok(lifted)
+}
+
+fn make_writable(directory: &OwnedFd, name: &CStr) -> io::Result<()> {
+    sys::check(unsafe { libc::fchmodat(directory.as_raw_fd(), name.as_ptr(), 0o700, 0) }).map(drop)
+}
+
+fn open_to_empty(directory: &OwnedFd, name: &CStr) -> io::Result<OwnedFd> {
+    make_writable(directory, name)?;
+    sys::open_directory(directory.as_raw_fd(), name)
 }
 
 fn lift(root: &OwnedFd, directory: &OwnedFd, name: &CStr, moved: &mut u64) -> io::Result<()> {

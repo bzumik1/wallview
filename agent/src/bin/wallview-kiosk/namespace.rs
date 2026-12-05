@@ -56,14 +56,15 @@ pub fn spawn(launch: Launch) -> io::Result<libc::pid_t> {
     sys::check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) })?;
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
     let flags = (libc::CLONE_NEWPID | libc::CLONE_NEWNS | libc::SIGCHLD) as libc::c_ulong;
+    let unblocked = block_termination()?;
     let pid = unsafe { libc::syscall(libc::SYS_clone, flags, 0usize, 0usize, 0usize, 0usize) };
-    if pid < 0 {
-        return Err(io::Error::last_os_error());
-    }
     if pid == 0 {
         drop(write);
-        init(&prepared, read);
+        init(&prepared, read, &unblocked);
     }
+    let cloned = if pid < 0 { Err(io::Error::last_os_error()) } else { Ok(pid) };
+    set_signal_mask(&unblocked)?;
+    let pid = cloned?;
     drop(read);
     let _ = sys::write_all(&write, b"1");
     Ok(pid as libc::pid_t)
@@ -77,8 +78,8 @@ fn check_profile(profile: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn init(prepared: &Prepared, sync: OwnedFd) -> ! {
-    let code = match setup(prepared, sync) {
+fn init(prepared: &Prepared, sync: OwnedFd, unblocked: &libc::sigset_t) -> ! {
+    let code = match setup(prepared, sync, unblocked).and_then(|chromium| set_signal_mask(unblocked).map(|()| chromium)) {
         Ok(chromium) => reap(chromium),
         Err(error) => {
             eprintln!("wallview-kiosk: namespace: {error}");
@@ -88,7 +89,7 @@ fn init(prepared: &Prepared, sync: OwnedFd) -> ! {
     sys::exit(code)
 }
 
-fn setup(prepared: &Prepared, sync: OwnedFd) -> io::Result<libc::pid_t> {
+fn setup(prepared: &Prepared, sync: OwnedFd, unblocked: &libc::sigset_t) -> io::Result<libc::pid_t> {
     sys::check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) })?;
     forward_termination()?;
     let mut byte = [0u8; 1];
@@ -110,7 +111,7 @@ fn setup(prepared: &Prepared, sync: OwnedFd) -> io::Result<libc::pid_t> {
         return Err(io::Error::last_os_error());
     }
     if pid == 0 {
-        chromium(prepared, installed);
+        chromium(prepared, installed, unblocked);
     }
     CHROMIUM.store(pid, Ordering::SeqCst);
     unsafe {
@@ -127,8 +128,25 @@ extern "C" fn forward(_: libc::c_int) {
     }
 }
 
+const TERMINATION: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+
+fn block_termination() -> io::Result<libc::sigset_t> {
+    let mut blocked: libc::sigset_t = unsafe { std::mem::zeroed() };
+    let mut previous: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigemptyset(&mut blocked) };
+    for signal in TERMINATION {
+        unsafe { libc::sigaddset(&mut blocked, signal) };
+    }
+    sys::check(unsafe { libc::sigprocmask(libc::SIG_BLOCK, &blocked, &mut previous) })?;
+    Ok(previous)
+}
+
+fn set_signal_mask(mask: &libc::sigset_t) -> io::Result<()> {
+    sys::check(unsafe { libc::sigprocmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) }).map(drop)
+}
+
 fn forward_termination() -> io::Result<()> {
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+    for signal in TERMINATION {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = forward as extern "C" fn(libc::c_int) as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;
@@ -263,8 +281,8 @@ fn place_devtools(devtools: &DevTools) -> io::Result<()> {
     Ok(())
 }
 
-fn chromium(prepared: &Prepared, installed: Option<Version>) -> ! {
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+fn chromium(prepared: &Prepared, installed: Option<Version>, unblocked: &libc::sigset_t) -> ! {
+    for signal in TERMINATION {
         unsafe { libc::signal(signal, libc::SIG_DFL) };
     }
     if let Err(error) = drop_privileges() {
@@ -273,6 +291,7 @@ fn chromium(prepared: &Prepared, installed: Option<Version>) -> ! {
     }
     let request = profile::Request { fresh: prepared.launch.fresh_profile, installed, cache_limit: profile::CACHE_LIMIT };
     let prepared_profile = sys::path(Path::new(layout::PROFILE))
+        .and_then(|path| sys::check(unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), 0o700, 0) }).map(|_| path))
         .and_then(|path| sys::open_directory(libc::AT_FDCWD, &path))
         .and_then(|profile| profile::prepare(&profile, &request));
     match prepared_profile {
@@ -285,6 +304,10 @@ fn chromium(prepared: &Prepared, installed: Option<Version>) -> ! {
     unsafe { libc::umask(0o077) };
     let pointers = |strings: &[CString]| strings.iter().map(|string| string.as_ptr()).chain(std::iter::once(std::ptr::null())).collect::<Vec<_>>();
     let (argv, envp) = (pointers(&prepared.argv), pointers(&prepared.envp));
+    if let Err(error) = set_signal_mask(unblocked) {
+        eprintln!("wallview-kiosk: signal mask: {error}");
+        sys::exit(CHILD_FAILED);
+    }
     unsafe { libc::execve(argv[0], argv.as_ptr(), envp.as_ptr()) };
     eprintln!("wallview-kiosk: exec {}: {}", layout::CHROMIUM, io::Error::last_os_error());
     sys::exit(EXEC_FAILED)
@@ -293,8 +316,10 @@ fn chromium(prepared: &Prepared, installed: Option<Version>) -> ! {
 fn drop_privileges() -> io::Result<()> {
     let nice = libc::rlimit { rlim_cur: 30, rlim_max: 30 };
     let realtime = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let tasks = libc::rlimit { rlim_cur: layout::MAX_TASKS, rlim_max: layout::MAX_TASKS };
     sys::check(unsafe { libc::setrlimit(libc::RLIMIT_NICE, &nice) })?;
     sys::check(unsafe { libc::setrlimit(libc::RLIMIT_RTPRIO, &realtime) })?;
+    sys::check(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &tasks) })?;
     let last = fs::read_to_string("/proc/sys/kernel/cap_last_cap")?.trim().parse::<libc::c_ulong>().map_err(io::Error::other)?;
     for capability in 0..=last {
         sys::check(unsafe { libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) })?;

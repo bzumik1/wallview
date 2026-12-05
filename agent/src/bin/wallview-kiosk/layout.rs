@@ -9,6 +9,7 @@ pub const RUNTIME_DIRECTORY: &str = "/run/user/1100";
 pub const WAYLAND_SOCKET: &str = "/run/wayland-0";
 pub const DISK_CACHE: &str = "/tmp/cache";
 pub const DISK_CACHE_BYTES: u64 = 64 << 20;
+pub const MAX_TASKS: libc::rlim_t = 1024;
 pub const POLICY_DIRECTORY: &str = "/etc/chromium/policies/managed";
 
 pub const DEV_SIZE: &str = "64k";
