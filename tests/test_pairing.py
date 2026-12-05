@@ -252,7 +252,10 @@ async def test_token_page(
     response = await client.get(PAIR_URL)
     assert response.status == HTTPStatus.OK
     assert response.headers["Cache-Control"] == "no-store"
-    assert "hassTokens" in await response.text()
+    page = await response.text()
+    assert "hassTokens" in page
+    assert "Restart the kiosk" not in page
+    assert "location.replace(next);\n</script>" in page
 
 
 @pytest.mark.usefixtures("esphome_entry")

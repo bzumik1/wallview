@@ -65,14 +65,36 @@ body {
 const parameters = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, "", location.pathname);
 const hassUrl = location.origin;
-let next = "/";
-try {
-  const url = new URL(parameters.get("next") || "/", hassUrl);
-  if (url.origin === hassUrl) {
-    next = url.href;
-  }
-} catch (error) {
+const PANEL_QUERY = /^[?]panel=[0-9a-f]{32}$/;
+
+function under(path, prefix) {
+  return path === prefix || path.startsWith(`${prefix}/`);
 }
+
+function dashboard(value) {
+  let url;
+  try {
+    url = new URL(value || "/", hassUrl);
+  } catch (error) {
+    return "/";
+  }
+  const path = url.pathname;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch (error) {
+    return "/";
+  }
+  if (url.origin !== hassUrl || [path, decoded].some((value) => under(value, "/api") || under(value, "/auth"))) {
+    return "/";
+  }
+  if (!url.search) {
+    return path;
+  }
+  return under(path, "/wallview") && PANEL_QUERY.test(url.search) ? path + url.search : "/";
+}
+
+const next = dashboard(parameters.get("next"));
 try {
   const tokens = JSON.parse(parameters.get("tokens"));
   localStorage.setItem("hassTokens", JSON.stringify({
@@ -84,10 +106,9 @@ try {
     clientId: `${hassUrl}/`,
     expires: Date.now() + tokens.expires_in * 1000,
   }));
-  location.replace(next);
 } catch (error) {
-  document.getElementById("message").textContent = "Sign-in failed. Restart the kiosk.";
 }
+location.replace(next);
 </script>
 </body>
 </html>
