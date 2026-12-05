@@ -1,6 +1,6 @@
 # Open boot chain without USB
 
-Status 2026-12-05: study in progress, nothing written. Jakub's constraint: the wall panel is never taken down or opened for a test, so stage R of [the write procedure](open-boot-chain-write.md) (RAM boot over micro-USB) is not available. Question: can the new chain reach this panel without opening it, and how safely.
+Status 2026-12-05: study done, nothing written; the kexec trial (section 4) is built. Jakub's constraint: the wall panel is never taken down or opened for a test, so stage R of [the write procedure](open-boot-chain-write.md) (RAM boot over micro-USB) is not available. Question: can the new chain reach this panel without opening it, and how safely.
 
 Labels: **[P]** proven on this panel, **[S]** stated by source code we have, **[A]** assumed.
 
@@ -37,10 +37,14 @@ Two changes would shrink the unprotected part, both untested:
 - U-Boot proper by `kexec` (approved, item 3): proves U-Boot's DT, eMMC read, the `wv_load` parse of `recovery` and the hand-off to the loader on this board, under the vendor BL31. It cannot test the TPL, SPL, TF-A v2.15 or the BootROM.
 - Not testable on this panel without risk: the BootROM fallback to copy 2, the TPL, the SPL, TF-A v2.15. A second NSPanel Pro 86, or any RK3326 device with USB Maskrom access, could test the BootROM behaviour.
 
-## 4. The kexec trial (draft, not reviewed)
+## 4. The kexec trial
 
-- Build: `bootloader/u-boot/fragments/kexec-trial.config` plus `CONFIG_LINUX_KERNEL_IMAGE_HEADER=y` and `# CONFIG_MMC_WRITE is not set`, so U-Boot cannot write the eMMC at all; check the `.config` and that no MMC write symbol is linked. `wv_guard` then reads the (zero) marker and writes nothing.
-- The slot's running watchdog is the way back: U-Boot does not feed it (`WDT` off), so any hang resets into the vendor chain within about 21 s; the power plug `switch.zasuvka` is the second way back.
-- So that a successful trial is not cut by the watchdog in the loader, the trial env enables `/watchdog@ff1e0000` in the vendor DTB copy in RAM (`fdt set ... status okay`), as in N0.4; the loader kernel then feeds the running watchdog until its `kexec` into the slot.
-- Evidence: the loader's log in `misc` slot 1 holds its command line from this boot (no other loader runs after it): boot chain `open`.
-- Open: how `bootargs` combine with the header's command line in `bootm` of an Android image; the trial counts one `WALLVIEW-TRIES`; `risk-reviewer` before it runs.
+Built 2026-12-05 from v2026.10 with `bootloader/u-boot/fragments/kexec-trial.config`, `tools/obc/kexec-uboot.sh` runs it. Under `risk-reviewer` before it runs.
+
+- No eMMC write code: `# CONFIG_MMC_WRITE is not set`, and the write paths that need it or write outside the block interface are off as well (fastboot, `rockusb`, `ums`, RPMB, hardware partitioning, FAT write). Checked in the linked `u-boot`: no `mmc_bwrite`, `mmc_berase`, `mmc_hwpart_config`, `mmc_set_part_conf`, `mmc_set_boot_bus_width`, `mmc_set_rst_n_function` or RPMB symbol. What remains of the write side is generic (`blk_dwrite` with no MMC write operation behind it), `mmc_switch` (bus width, speed, `mmc_switch_part` to the user area, as Linux does on every boot) and `mmc wp` (power-on write protection of the boot partitions), which nothing in the env calls; the serial console is closed in the wall.
+- `bootcmd` does not run `wv_guard`: the trial only reads `recovery` (`wv_load`), copies the vendor DTB to `0x0b000000`, enables `/watchdog@ff1e0000`, adds `/reserved-memory/optee@8400000` (`no-map`, `0x08400000`–`0x0a1fffff`) and runs `bootm`. The reservation is needed because mainline U-Boot passes one bank `0x200000`–`0x7fffffff` (its fallback without ATAGs, [S] `sdram.c`), while the vendor U-Boot leaves out the vendor OP-TEE. `BOOTDELAY` 0, `LINUX_KERNEL_IMAGE_HEADER` for `kexec`. `bootm` moves the loader's `Image` to `0x200000` (below OP-TEE), the ramdisk is at `0x0c000000`.
+- U-Boot proper also changes volatile state [S]: `arch_cpu_init` sets `CRU_GLB_RST_CON` to `0x3` (a watchdog reset is then a first global reset, the same reset as every `reboot`, until the next reset), the clock driver sets APLL to 600 MHz (the lowest Linux OPP) and NPLL and the bus clocks to their defaults; the eMMC supplies are `regulator-always-on`, so `mmc_power_cycle` cannot switch them off.
+- Way back: the slot's running watchdog (`wallview-guard` pings every 5 s, about 20 s timeout); U-Boot does not feed it, so a hang or a failed `bootm` resets through the unchanged vendor chain within about 15–20 s. The loader kernel picks up the running watchdog from the enabled node and its command line has `watchdog.open_timeout=180`. Second way back: the power plug `switch.zasuvka`.
+- Writes: none by U-Boot; the loader and the slot write what every boot writes (`WALLVIEW-TRIES`, log slot 1).
+- Evidence: the loader's log in `misc` slot 1 holds its command line from this boot: `open` (the `recovery` header's command line, no vendor arguments) or `vendor` (the watchdog or a reset went through the vendor chain).
+- Not covered: TPL, SPL, TF-A v2.15 and the BootROM; the cold state after the vendor U-Boot (Linux has already set clocks and power domains).
