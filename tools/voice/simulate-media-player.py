@@ -24,6 +24,7 @@ def wav(rate, seconds):
 
 SHORT = wav(48000, 1.0)
 LONG = wav(48000, 30.0)
+TUNING_DELAY_BYTES = 2 * 48000 * 5 // 1000
 BEEP = wav(16000, 0.5)
 FILES = {"/short.wav": SHORT, "/long.wav": LONG, "/beep.wav": BEEP}
 
@@ -138,7 +139,18 @@ async def main():
     check("playing after play_media", await wait_for(lambda: state() == S.PLAYING, 2))
     check("idle when the stream ends", await wait_for(lambda: state() == S.IDLE, 5))
     check("played at 48 kHz mono", open(OUT + "/aplay.args").read().splitlines()[-1].endswith("-r 48000 -c 1"))
-    check("every sample played", len(played()) == before + 1 and os.path.getsize(played()[-1]) == len(SHORT[1]))
+    check("every sample played", len(played()) == before + 1 and os.path.getsize(played()[-1]) == len(SHORT[1]) + TUNING_DELAY_BYTES)
+    tuning = names["speaker_tuning"].key
+    check("speaker tuning on by default", await wait_for(lambda: getattr(states.get(tuning), "state", None) is True, 2))
+    cli.switch_command(tuning, False)
+    check("speaker tuning switched off", await wait_for(lambda: getattr(states.get(tuning), "state", None) is False, 2))
+    before = len(played())
+    cli.media_player_command(key, media_url=base + "/short.wav")
+    check("untuned stream played", await wait_for(lambda: state() == S.PLAYING, 2) and await wait_for(lambda: state() == S.IDLE, 5))
+    untuned = open(played()[-1], "rb").read() if len(played()) == before + 1 else b""
+    check("without tuning the samples are unchanged", untuned == bytes(TUNING_DELAY_BYTES) + SHORT[1])
+    cli.switch_command(tuning, True)
+    check("speaker tuning switched on again", await wait_for(lambda: getattr(states.get(tuning), "state", None) is True, 2))
 
     cli.media_player_command(key, media_url=base + "/moved.wav")
     check("a redirect is followed", await wait_for(lambda: state() == S.PLAYING, 2) and await wait_for(lambda: state() == S.IDLE, 5))

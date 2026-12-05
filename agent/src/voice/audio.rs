@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::thread::{self, JoinHandle};
 
-use crate::media::Claim;
+use crate::media::{Claim, Speaker, Tuning};
 
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const CHUNK_SAMPLES: usize = 512;
@@ -147,11 +147,12 @@ impl Playback {
         };
         let child = Arc::new(Mutex::new(Some(child)));
         let (samples, received) = mpsc::channel();
+        let output = speaker.speaker();
         let waiting = child.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = stopping.clone();
         let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
-            write_all(stdin, received);
+            write_all(stdin, received, &output);
             reap(&waiting);
             if !stopped.load(Ordering::SeqCst) {
                 finished(&stopped);
@@ -195,12 +196,15 @@ fn reap(child: &Mutex<Option<Child>>) {
     }
 }
 
-fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>) {
+fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker) {
+    let mut tuning = Tuning::new(SAMPLE_RATE, 1, speaker.tuned());
     for data in received {
-        if stdin.write_all(&data).is_err() {
+        tuning.set_enabled(speaker.tuned());
+        if stdin.write_all(&tuning.process(&data)).is_err() {
             return;
         }
     }
+    let _ = stdin.write_all(&tuning.tail());
 }
 
 impl Drop for Playback {

@@ -27,10 +27,25 @@ Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.1
 | Entity | What it does |
 |---|---|
 | Speaker | media player; states `idle`, `playing`, `paused`; volume and mute |
+| Speaker tuning | switch, config; the [speaker tuning](#speaker-tuning) for everything the panel plays (default on) |
 
 - **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` on the vendor Android's speaker volume curve ([voice-assistant.md](voice-assistant.md#in-home-assistant)). Setting either moves both. Volume up and down (`VOLUME_UP`, `VOLUME_DOWN`, which Home Assistant 2026.11 sends for this entity) step by 5 %.
 - **Mute** silences only the media stream (the panel writes zeros), not voice answers or timer chimes, so a muted player cannot hide a timer. It is not stored; the agent starts unmuted.
 - Supported features (`feature_flags`): pause, play, stop, play media, browse media, volume set, volume step, mute, announce. `supports_pause` is also set for older Home Assistant versions.
+
+## Speaker tuning
+
+The agent processes every sound before `aplay` (music, announcements, voice answers, chimes; `agent/src/media/tuning.rs`, [#162](https://github.com/bzumik1/wallview/issues/162)), because the small speaker reproduces little below about 500 Hz and the source's bass only moves the cone and eats headroom:
+
+1. Mix to mono (the speaker is mono), the same signal on every channel of the stream.
+2. High-pass 300 Hz, 4th-order Butterworth (24 dB per octave): 150 Hz −24 dB, 100 Hz −38 dB.
+3. Peak +3 dB at 450 Hz, Q 1.0: weight in the lowest octave the speaker still plays. No harmonic (virtual) bass.
+4. Peak +2 dB at 3 kHz, Q 0.9: presence, also for a listener off the axis of the wall panel.
+5. +4 dB, then a peak limiter: ceiling −1 dBFS, 5 ms lookahead (the sound is delayed by 5 ms; at the natural end of a stream the last 5 ms are played out, while pause, stop and voice drop them as they drop `aplay`'s buffer), instant attack spread over the lookahead, 100 ms release; the output never exceeds the ceiling.
+
+Coefficients are computed per stream for its sample rate (RBJ biquads, f64); a peak above 0.4 × the sample rate is dropped. Relative to 1 kHz the response is +1.9 dB at 450 Hz and +1.1 dB at 3 kHz; the overall level is about 5 dB higher at 1 kHz, which matters for an A/B comparison. The limiter keeps the codec input at or below −1 dBFS, so at `Master` 240 (100 %) the DAC peak is at most −6.6 dB, below the vendor's −3 dB.
+
+The **Speaker tuning** switch is stored in `/data/wallview/voice` (`speaker-tuning=on|off`). Off is the sound before #162: the stream unchanged, delayed by the same 5 ms. Switching while something plays crossfades over 20 ms, so it does not click. The frequencies and gains are a first estimate from a phone recording; measurements on the panel and a listening test replace them ([#162](https://github.com/bzumik1/wallview/issues/162)).
 
 ## Formats and the stream
 
@@ -52,6 +67,6 @@ Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.1
 
 ## Testing
 
-`tools/voice/run-simulation.sh` runs `simulate-media-player.py` after the voice simulation: a local HTTP server serves streamed WAV files (chunked, with the unknown sizes ffmpeg writes to a pipe) and the script checks the entity and its formats and features, playing to the end and idle, every sample played at 48 kHz mono, a redirect, volume (both entities) and volume up, mute, pause freeing the speaker and resuming, a timer chime pausing and resuming the music, an announcement over the music, stop, a missing stream and an `https` URL with an untrusted self-signed certificate (refused, idle). `cargo test` covers TLS against a local server with a generated CA: a trusted certificate (chunked and read-to-close bodies), an untrusted issuer, a certificate for another name, and loading the PEM trust store.
+`tools/voice/run-simulation.sh` runs `simulate-media-player.py` after the voice simulation: a local HTTP server serves streamed WAV files (chunked, with the unknown sizes ffmpeg writes to a pipe) and the script checks the entity and its formats and features, playing to the end and idle, every sample played at 48 kHz mono, the Speaker tuning switch (off plays every sample unchanged), a redirect, volume (both entities) and volume up, mute, pause freeing the speaker and resuming, a timer chime pausing and resuming the music, an announcement over the music, stop, a missing stream and an `https` URL with an untrusted self-signed certificate (refused, idle). `cargo test` covers TLS against a local server with a generated CA: a trusted certificate (chunked and read-to-close bodies), an untrusted issuer, a certificate for another name, and loading the PEM trust store.
 
 Run it as root in a VM; to keep the VM's `/data/wallview` untouched: `sudo unshare -m sh -c 'mount -t tmpfs tmpfs /data/wallview && PYTHON=<venv>/bin/python sh tools/voice/run-simulation.sh <agent>'`.

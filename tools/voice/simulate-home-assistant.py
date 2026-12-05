@@ -11,6 +11,7 @@ from aioesphomeapi import APIClient, VoiceAssistantEventType as E, VoiceAssistan
 OUT = os.environ["SIM_OUT"]
 CUE_BYTES = 2 * 16000 * 160 // 1000
 ERROR_TONE_BYTES = 2 * 16000 * 320 // 1000
+TUNING_DELAY_BYTES = 2 * 16000 * 5 // 1000
 starts = asyncio.Queue()
 audio = []
 stops = []
@@ -111,7 +112,7 @@ async def main():
     check("dc removed and tone present", abs(sum(samples) / 512) < 300 and max(samples) > 2000)
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_WAKE_WORD_START, {})
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_WAKE_WORD_END, {})
-    check("wake sound plays", await wait_for(lambda: bool(played()) and os.path.getsize(played()[-1]) == CUE_BYTES))
+    check("wake sound plays", await wait_for(lambda: bool(played()) and os.path.getsize(played()[-1]) == CUE_BYTES + TUNING_DELAY_BYTES))
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_STT_START, {})
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_STT_VAD_START, {})
     await asyncio.sleep(0.3)
@@ -137,7 +138,7 @@ async def main():
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_TTS_STREAM_END, {})
     conv, flags = await next_start(cli)
     check("next wake word run after the answer", flags == 2)
-    check("answer played completely", os.path.getsize(played()[-1]) == len(pcm))
+    check("answer played completely", os.path.getsize(played()[-1]) == len(pcm) + TUNING_DELAY_BYTES)
     check("answer finished reported", finished == [True])
 
     cli.button_command(names["listen"].key)
@@ -153,7 +154,7 @@ async def main():
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
     conv, flags = await asyncio.wait_for(starts.get(), 5)
     check("back to wake word after an error", flags == 2)
-    check("an error plays the error tone", await wait_for(lambda: len(played()) > before and os.path.getsize(played()[-1]) == ERROR_TONE_BYTES))
+    check("an error plays the error tone", await wait_for(lambda: len(played()) > before and os.path.getsize(played()[-1]) == ERROR_TONE_BYTES + TUNING_DELAY_BYTES))
     check("a run without an answer is reported finished", finished == [True, True])
     stopped = len(stops)
     check("a run Home Assistant never starts is stopped after 5 s", await wait_for(lambda: len(stops) > stopped and stops[-1] is True, 7))

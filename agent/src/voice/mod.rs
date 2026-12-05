@@ -75,11 +75,12 @@ struct Settings {
     gain: i32,
     wake_sound: bool,
     volume: u32,
+    speaker_tuning: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: DEFAULT_VOLUME }
+        Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: DEFAULT_VOLUME, speaker_tuning: true }
     }
 }
 
@@ -90,6 +91,7 @@ fn parse_settings(text: &str) -> Settings {
             "mode" => settings.mode = Mode::from_key(value.trim()).unwrap_or(Mode::Off),
             "gain" => settings.gain = value.trim().parse::<i32>().unwrap_or(DEFAULT_GAIN).clamp(MINIMUM_GAIN, MAXIMUM_GAIN),
             "wake-sound" => settings.wake_sound = value.trim() != "off",
+            "speaker-tuning" => settings.speaker_tuning = value.trim() != "off",
             "volume" => settings.volume = value.trim().parse::<u32>().unwrap_or(DEFAULT_VOLUME).min(MAXIMUM_VOLUME),
             _ => {}
         }
@@ -99,11 +101,12 @@ fn parse_settings(text: &str) -> Settings {
 
 fn format_settings(settings: Settings) -> String {
     format!(
-        "mode={}\ngain={}\nwake-sound={}\nvolume={}\n",
+        "mode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\n",
         settings.mode.key(),
         settings.gain,
         if settings.wake_sound { "on" } else { "off" },
-        settings.volume
+        settings.volume,
+        if settings.speaker_tuning { "on" } else { "off" }
     )
 }
 
@@ -146,6 +149,10 @@ impl Voice {
         self.shared.settings.lock().unwrap().wake_sound
     }
 
+    pub fn speaker_tuning(&self) -> bool {
+        self.shared.settings.lock().unwrap().speaker_tuning
+    }
+
     pub fn volume(&self) -> u32 {
         self.shared.settings.lock().unwrap().volume
     }
@@ -164,6 +171,10 @@ impl Voice {
 
     pub fn set_wake_sound(&self, on: bool) {
         self.update(|settings| settings.wake_sound = on);
+    }
+
+    pub fn set_speaker_tuning(&self, on: bool) {
+        self.update(|settings| settings.speaker_tuning = on);
     }
 
     pub fn set_volume(&self, volume: u32) {
@@ -250,16 +261,17 @@ mod tests {
     #[test]
     fn settings_default_to_off_and_clamp_the_gain() {
         let defaults = Settings::default();
-        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: 0, wake_sound: true, volume: 85 });
+        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: 0, wake_sound: true, volume: 85, speaker_tuning: true });
         assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, ..defaults });
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults });
+        assert_eq!(parse_settings("speaker-tuning=off\n"), Settings { speaker_tuning: false, ..defaults });
     }
 
     #[test]
     fn settings_round_trip() {
         for mode in Mode::ALL {
-            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40 };
+            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false };
             assert_eq!(parse_settings(&format_settings(settings)), settings);
         }
     }

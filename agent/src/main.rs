@@ -62,6 +62,7 @@ fn main() {
     }
     let device = Device::detect();
     device.voice.apply_volume();
+    device.media.speaker().set_tuned(device.voice.speaker_tuning());
     device.media.start();
     if storage::ready() {
         storage::remove_leftovers();

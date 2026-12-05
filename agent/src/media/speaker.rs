@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ struct State {
 pub struct Speaker {
     state: Mutex<State>,
     released: Condvar,
+    untuned: AtomicBool,
 }
 
 pub struct Claim {
@@ -36,6 +38,14 @@ impl Speaker {
         claim
     }
 
+    pub fn tuned(&self) -> bool {
+        !self.untuned.load(Ordering::Relaxed)
+    }
+
+    pub fn set_tuned(&self, tuned: bool) {
+        self.untuned.store(!tuned, Ordering::Relaxed);
+    }
+
     pub fn voice_active(&self) -> bool {
         self.state.lock().unwrap().voice > 0
     }
@@ -55,6 +65,12 @@ impl Speaker {
     }
 }
 
+impl Claim {
+    pub fn speaker(&self) -> Arc<Speaker> {
+        self.speaker.clone()
+    }
+}
+
 impl Drop for Claim {
     fn drop(&mut self) {
         let mut state = self.speaker.state.lock().unwrap();
@@ -67,6 +83,14 @@ mod tests {
     use super::*;
     use std::thread;
     use std::time::Instant;
+
+    #[test]
+    fn tuning_is_on_until_switched_off() {
+        let speaker = Speaker::default();
+        assert!(speaker.tuned());
+        speaker.set_tuned(false);
+        assert!(!speaker.tuned());
+    }
 
     #[test]
     fn media_opens_only_without_voice() {
