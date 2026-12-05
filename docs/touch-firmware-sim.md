@@ -419,7 +419,11 @@ measured 0.66-0.70 ms on `cfg[0x01]` 48-127 images), which stays held out:
 Calibration targets (idle and post-lift periods, the two timeout loops, q, `D1 0E` reset, bare-frame comb) and
 held-out targets (post-reset INT time and width, R → F, touched periods, report read duration, dump-mode rates)
 are fixed in the plan (§4); held-out misses stay here as "not reproduced". Not reproduced so far: the INT rise after
-`D1 09` in mode 1 (probe runs 72/73: 3.1-3.5 ms on the chip, 5.5 ms in the simulator).
+`D1 09` in mode 1 (probe runs 72/73: 3.1-3.5 ms on the chip, 5.5 ms in the simulator); in batch U
+(`touch-raw-recording.md` §11) the time from `K d10c` to the next R of the early record 4 (11.46-11.65 ms against
+11.9-12.6 ms) and of the end snapshots (1.00-3.96 ms against 5.1-7.9 ms). The batch U dump spacing (SIM-U3-9) missed
+because the predicted median came from a simulated run whose gaps lie mostly before frame 200; after that frame the
+simulator gives the panel's spacing (30.95 against 30.87 ms).
 
 ## Validation status (milestone 2)
 

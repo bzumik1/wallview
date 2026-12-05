@@ -686,5 +686,43 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
 
 - P-1241 (pilot, 2026-12-05): stopped on pilot rule 3 (`V stopmodel`), batch U not run; panel left healthy; data in
   the session's local run directory. See 8.0.1.
+- P-1604 (pilot again, 2026-12-05, image 2026.12.1.dev30, browser WebKit): items rc 0 0 0, pilot checker PASS
+  (criteria 1-5); SIM-U2-3 4.58 ms (a result, not a stop), -6 16, -9 24.89 ms (four gaps), -10 0.02 ms.
+- U-1612 (batch U, same session): 18 items, every rc 0, no stop, restore 33/33, both `ifnot-frame4` runs ran (U13a
+  and U13b had `frame4=no`). Scored once against the frozen `predictions-U3.json` and `predictions-signal-v4.json`
+  with `tests/touchfw/score_batch_u.py` (U3-U12 are the record 4 runs in batch order, early ones U3, U5, …, U11; then
+  U13a-c, U14 record 15, U15, U16).
 
-The batches are to be filled in.
+| Entry | Measured | Outcome |
+|---|---|---|
+| SIM-U3-1 | one P 4 line in every run | hit |
+| SIM-U3-2 | 15/15 snapshots read back as written | hit |
+| SIM-U3-3 | early record 4 11.46-11.65 ms (n 5); late record 4 6.34-6.51 ms; end snapshots 1.00-3.96 ms (n 5) | **miss** (early below [11.9, 12.6]; end snapshots below [5.1, 7.9]) |
+| SIM-U3-4 | 41 post-reset D lines, D005-D006 `00 ab` | hit |
+| SIM-U3-5 | D001-D004 the same four bytes in all 41 lines | RK hit; RZ, RR miss |
+| SIM-U3-6 | 7 | RZ hit; RR only in its 3/256 tail; RK consistent |
+| SIM-U3-7 | U13a no, U13b no, U13c yes | RZ miss; RR miss (3/256 under RR); RK not predicted |
+| SIM-U3-8 | 3525/3525 steps 3 | hit |
+| SIM-U3-9 | median 30.71 ms (U14), 30.72 ms (U15) | **miss** for S0, S1 and S2 |
+| SIM-U3-10 | median 0.018 ms, 0.012-0.797 ms, n 3545 | S1, S2 hit; S0 miss |
+| SIM-U3-11 | every line aligned, shift1 0 | S0, S2 hit; S1 miss |
+| SIM-U3-12 | every rc 0 | hit |
+| SIM-U3-13 | 0 falls in U16 | hit |
+| M1 | request end to read end median 25.90 ms (24.75-28.89) | outside the gate |
+| M2 | D read median 3.45 ms (3.09-3.60) | outside the gate |
+| M3 | dump spacing 57.11 / 57.14 ms; counter 52.8 / 52.6 frames/s | outside the gate |
+
+  Result: no STOP variant passes, so the STOP model misses. S2 is refuted by its rule (SIM-U3-9 outside
+  [24.9, 26.3] ms), although it matches framing and fall timing (SIM-U3-10, -11). Of the RAM variants only RK is
+  consistent. T1-T4 and H-a/b/c are not separated by any entry.
+- Not scored, why SIM-U3-9 missed: the dump gap changes once the frame counter of the dumps passes about 200, about
+  3.7 s after the reset, in every run: before it median 25.18 ms (24.36-25.59 ms, n 122; P-1604 saw only this part),
+  after it median 30.87 ms (n 2876). The simulator shows the same change: its frozen S1 record 15 run
+  (`exp/u2-s1rz.json`, 100 dumps) gives 25.0/25.9 ms before counter 200 and median 30.95 ms after it. The frozen
+  value is the median of that short run, most of whose gaps lie before frame 200, while the panel's record 15 and 1
+  runs lie mostly after it. The miss is in how the predicted median was formed, not in the modelled timing; it stays
+  a miss.
+- Signal v4: hit P-R1-1 (share 1.000), P-R1-2 (`line_cal` 5-6), P-R1-3 (1.000), P-R1-4 (1.000), P-R2-2 (`detect_thr`
+  37 in every dump), P-R2-3 (|d| <= 2 in 0.993 of nodes in non-zero rows), P-R2-4 (0.9997), P-R2-5 (1.000, at most 3),
+  P-R3-1 (0 reports); **miss** P-R2-1 (0.606 of nodes in 175..205, node means 162-197; the entry rests on the firmware's calibration target, not on fitted data). F1,
+  F3, S7 and W6 entries are not measured by batch U.
