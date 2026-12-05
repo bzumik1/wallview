@@ -79,14 +79,25 @@ usb_session() {
 
 load_code() {
 	before=$(usb_session)
-	rkdeveloptool db "$1" || fail "$2: rkdeveloptool db failed"
-	seconds=50
-	while [ "$seconds" -gt 0 ]; do
-		[ "$(device_mode)" = Maskrom ] || return 0
+	rkdeveloptool db "$1"
+	db_status=$?
+	echo "$2: rkdeveloptool db exit code $db_status"
+	[ "$db_status" -eq 0 ] || [ "$3" = db-may-fail ] || fail "$2: rkdeveloptool db failed"
+	absent_since=
+	samples=50
+	while [ "$samples" -gt 0 ]; do
+		now=$(date +%s)
+		if [ "$(device_mode)" = Maskrom ]; then
+			absent_since=
+		elif [ -z "$absent_since" ]; then
+			absent_since=$now
+		elif [ $((now - absent_since)) -ge 1 ]; then
+			return 0
+		fi
 		after=$(usb_session)
 		[ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ] && return 0
 		sleep 0.2
-		seconds=$((seconds - 1))
+		samples=$((samples - 1))
 	done
 	result FAIL "$2" "the device never left Maskrom, so the loaded code may not have run"
 }
@@ -211,10 +222,11 @@ echo "boot chain: vendor"
 
 check_lock
 saradc_loaded=no
-on_panel '[ -d /sys/module/rockchip_saradc ]' || {
-	on_panel 'modprobe rockchip_saradc' || fail "cannot load rockchip_saradc"
-	saradc_loaded=yes
-}
+if ! on_panel 'ls /sys/bus/iio/devices/iio:device*/in_voltage2_raw' >/dev/null 2>&1; then
+	on_panel '[ ! -d /sys/module/rockchip_saradc ] && modprobe rockchip_saradc && [ -e /sys/module/rockchip_saradc/refcnt ]' &&
+		saradc_loaded=yes
+	on_panel 'ls /sys/bus/iio/devices/iio:device*/in_voltage2_raw' >/dev/null 2>&1 || fail "SARADC channel 2 cannot be read"
+fi
 read_key() {
 	on_panel 'cat /sys/bus/iio/devices/iio:device*/in_voltage2_raw' | head -n 1
 }
@@ -222,7 +234,7 @@ released=$(read_key)
 wait_enter "Hold BOOT"
 pressed=$(read_key)
 wait_enter "Release BOOT"
-[ "$saradc_loaded" = no ] || on_panel 'modprobe -r rockchip_saradc' || fail "cannot unload rockchip_saradc"
+[ "$saradc_loaded" = no ] || on_panel 'modprobe -r rockchip_saradc' || echo "warning: cannot unload rockchip_saradc, which this script loaded"
 echo "BOOT released: $released, pressed: $pressed"
 [ -n "$released" ] && [ -n "$pressed" ] && [ "$released" -ge 500 ] && [ "$pressed" -le 100 ] ||
 	fail "the BOOT key does not read at most 100 pressed and at least 500 released"
@@ -233,7 +245,7 @@ enter_maskrom
 
 for n in 1 2 3; do
 	wait_enter "R1.$n: hold BOOT and keep holding it"
-	load_code "$out/wallview-ramboot.bin" "R1.$n"
+	load_code "$out/wallview-ramboot.bin" "R1.$n" db-may-fail
 	if wait_mode Maskrom 15; then result PASS "R1.$n" "Maskrom again with BOOT held"; else result FAIL "R1.$n" "no Maskrom within 15 s"; fi
 	wait_enter "Release BOOT"
 done
