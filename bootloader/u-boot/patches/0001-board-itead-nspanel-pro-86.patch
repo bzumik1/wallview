@@ -1,0 +1,190 @@
+diff --git a/arch/arm/cpu/armv8/start.S b/arch/arm/cpu/armv8/start.S
+index 40c342e9..1e0d2ae0 100644
+--- a/arch/arm/cpu/armv8/start.S
++++ b/arch/arm/cpu/armv8/start.S
+@@ -18,7 +18,7 @@
+ 
+ .globl	_start
+ _start:
+-#if defined(CONFIG_LINUX_KERNEL_IMAGE_HEADER)
++#if defined(CONFIG_LINUX_KERNEL_IMAGE_HEADER) && !defined(CONFIG_XPL_BUILD)
+ #include <asm/boot0-linux-kernel-header.h>
+ #elif defined(CONFIG_ENABLE_ARM_SOC_BOOT0_HOOK)
+ /*
+diff --git a/arch/arm/mach-rockchip/px30/Kconfig b/arch/arm/mach-rockchip/px30/Kconfig
+index adba1b49..0f335dd0 100644
+--- a/arch/arm/mach-rockchip/px30/Kconfig
++++ b/arch/arm/mach-rockchip/px30/Kconfig
+@@ -59,6 +59,13 @@ config TARGET_RINGNECK_PX30
+ 	    * on-module Espressif ESP32 for Bluetooth + 2.4GHz WiFi
+ 	    * on-module NXP SE05x Secure Element
+ 
++config TARGET_NSPANEL_PRO_86
++	bool "Sonoff NSPanel Pro 86"
++	select LINUX_KERNEL_IMAGE_HEADER
++	help
++	  Sonoff NSPanel Pro 86 wall panel with a Rockchip PX30, 2 GB DDR3,
++	  eMMC and a 480x480 MIPI-DSI display.
++
+ config ROCKCHIP_BOOT_MODE_REG
+ 	default 0xff010200
+ 
+@@ -97,6 +104,7 @@ config DEBUG_UART_CHANNEL
+ 
+ source "board/engicam/px30_core/Kconfig"
+ source "board/hardkernel/odroid_go2/Kconfig"
++source "board/itead/nspanel_pro_86/Kconfig"
+ source "board/rockchip/evb_px30/Kconfig"
+ source "board/theobroma-systems/ringneck_px30/Kconfig"
+ 
+diff --git a/board/itead/nspanel_pro_86/Kconfig b/board/itead/nspanel_pro_86/Kconfig
+new file mode 100644
+index 00000000..75fd47a4
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/Kconfig
+@@ -0,0 +1,19 @@
++if TARGET_NSPANEL_PRO_86
++
++config SYS_BOARD
++	default "nspanel_pro_86"
++
++config SYS_VENDOR
++	default "itead"
++
++config SYS_CONFIG_NAME
++	default "nspanel_pro_86"
++
++config BOARD_SPECIFIC_OPTIONS
++	def_bool y
++	select ENV_IS_NOWHERE
++
++config LNX_KRNL_IMG_TEXT_OFFSET_BASE
++	default TEXT_BASE
++
++endif
+diff --git a/board/itead/nspanel_pro_86/MAINTAINERS b/board/itead/nspanel_pro_86/MAINTAINERS
+new file mode 100644
+index 00000000..3dffcfa9
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/MAINTAINERS
+@@ -0,0 +1,5 @@
++NSPANEL-PRO-86
++S:	Maintained
++F:	board/itead/nspanel_pro_86
++F:	include/configs/nspanel_pro_86.h
++F:	configs/nspanel-pro-86_defconfig
+diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
+new file mode 100644
+index 00000000..411b3d1f
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0+
++
++obj-y	+= nspanel_pro_86.o
+diff --git a/board/itead/nspanel_pro_86/nspanel_pro_86.c b/board/itead/nspanel_pro_86/nspanel_pro_86.c
+new file mode 100644
+index 00000000..006a92de
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/nspanel_pro_86.c
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <asm/global_data.h>
++#include <init.h>
++
++DECLARE_GLOBAL_DATA_PTR;
++
++#define OPTEE_START	0x08400000
++#define OPTEE_END	0x0a200000
++
++int rockchip_dram_init_banksize_fixup(struct bd_info *bd)
++{
++	phys_addr_t top = gd->dram[0].start + gd->dram[0].size;
++
++	if (CONFIG_NR_DRAM_BANKS < 2 || top <= OPTEE_END)
++		return 0;
++
++	gd->dram[0].size = OPTEE_START - gd->dram[0].start;
++	gd->dram[1].start = OPTEE_END;
++	gd->dram[1].size = top - OPTEE_END;
++
++	return 0;
++}
+diff --git a/board/itead/nspanel_pro_86/nspanel_pro_86.env b/board/itead/nspanel_pro_86/nspanel_pro_86.env
+new file mode 100644
+index 00000000..7c9cbd8f
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/nspanel_pro_86.env
+@@ -0,0 +1,53 @@
++wv_iface=mmc
++wv_part=0#recovery
++wv_img=0x201ff800
++wv_ramdisk=0x0c000000
++wv_mk=0x00500000
++wv_mksec=59c3ff
++wv_guard=
++	setenv wv_n 0;
++	if mw.l ${wv_mk} 0 80 && mmc dev 0 && mmc read ${wv_mk} ${wv_mksec} 1; then
++		setexpr.l wv_n *${wv_mk};
++	fi;
++	if test "${wv_n}" = 59525457; then
++		if mw.l ${wv_mk} 0 80 && mmc write ${wv_mk} 40 1; then
++			mmc write ${wv_mk} ${wv_mksec} 1;
++			reset;
++		fi;
++	fi;
++	if test "${wv_n}" = 4c495254; then
++		mw.l ${wv_mk} 0 80 && mw.l ${wv_mk} 59525457 1 && mmc write ${wv_mk} ${wv_mksec} 1;
++	fi
++wv_boot=
++	run wv_guard;
++	if run wv_load; then
++		setenv ramdisk_addr_r ${wv_ramdisk};
++		bootm ${wv_img} ${wv_img} ${wv_fdt};
++	fi;
++	reset
++wv_load=
++	read ${wv_iface} ${wv_part} ${wv_img} 0 4 &&
++	run wv_layout &&
++	read ${wv_iface} ${wv_part} ${wv_img} 0 ${wv_blocks} &&
++	run wv_dtb
++wv_layout=
++	setexpr.l wv_n *${wv_img} && test ${wv_n} = 52444e41 &&
++	setexpr wv_a ${wv_img} + 24 && setexpr.l wv_n *${wv_a} && test ${wv_n} = 800 &&
++	setexpr wv_a ${wv_img} + 8 && setexpr.l wv_n *${wv_a} &&
++	setexpr wv_kp ${wv_n} + 7ff && setexpr wv_kp ${wv_kp} / 800 &&
++	setexpr wv_a ${wv_img} + 10 && setexpr.l wv_n *${wv_a} &&
++	setexpr wv_rp ${wv_n} + 7ff && setexpr wv_rp ${wv_rp} / 800 &&
++	setexpr wv_a ${wv_img} + 18 && setexpr.l wv_n *${wv_a} &&
++	setexpr wv_sp ${wv_n} + 7ff && setexpr wv_sp ${wv_sp} / 800 &&
++	setexpr wv_second ${wv_kp} + ${wv_rp} && setexpr wv_second ${wv_second} + 1 &&
++	setexpr wv_second ${wv_second} * 800 &&
++	setexpr wv_blocks ${wv_second} / 200 && setexpr wv_n ${wv_sp} * 4 &&
++	setexpr wv_blocks ${wv_blocks} + ${wv_n}
++wv_dtb=
++	setexpr wv_rsce ${wv_img} + ${wv_second} &&
++	setexpr.l wv_n *${wv_rsce} && test ${wv_n} = 45435352 &&
++	setexpr wv_a ${wv_rsce} + 200 && setexpr.l wv_n *${wv_a} && test ${wv_n} = 52544e45 &&
++	setexpr wv_a ${wv_rsce} + 204 && setexpr.l wv_n *${wv_a} && test ${wv_n} = 6b2d6b72 &&
++	setexpr wv_a ${wv_rsce} + 304 && setexpr.l wv_n *${wv_a} &&
++	setexpr wv_n ${wv_n} * 200 && setexpr wv_fdt ${wv_rsce} + ${wv_n} &&
++	fdt addr ${wv_fdt}
+diff --git a/include/configs/nspanel_pro_86.h b/include/configs/nspanel_pro_86.h
+new file mode 100644
+index 00000000..b55c1ca0
+--- /dev/null
++++ b/include/configs/nspanel_pro_86.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __NSPANEL_PRO_86_H
++#define __NSPANEL_PRO_86_H
++
++#define ROCKCHIP_DEVICE_SETTINGS \
++		"stdout=serial\0" \
++		"stderr=serial\0"
++
++#include <configs/px30_common.h>
++
++#endif
