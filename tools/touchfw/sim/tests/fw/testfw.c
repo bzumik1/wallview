@@ -54,6 +54,8 @@
 #define EXTRA 0
 #endif
 
+static const volatile uint32_t extra_pulse = EXTRA;
+
 __attribute__((noinline)) static void log_event(uint8_t e)
 {
     uint32_t n = LOGN;
@@ -717,7 +719,7 @@ static void mode_frames(void)
         GPIO = 0;
         delay(PULSE);
         GPIO = INT_BIT;
-        if (EXTRA && frame == 5) {
+        if (extra_pulse && frame == 5) {
             GPIO = 0;
             delay(10);
             GPIO = INT_BIT;
