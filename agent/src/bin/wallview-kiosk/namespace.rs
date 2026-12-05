@@ -202,7 +202,7 @@ fn mounts(launch: &Launch) -> io::Result<()> {
     }
     std::os::unix::fs::symlink("/proc/self/fd", at("/dev/fd"))?;
     directory(&at("/dev/shm"), 0o755)?;
-    tmpfs("/dev/shm", nosuid | nodev, format!("mode=1777,size={}", layout::SHM_SIZE))?;
+    tmpfs("/dev/shm", nosuid | nodev | noexec, format!("mode=1777,size={}", layout::SHM_SIZE))?;
 
     sys::mount(Some(Path::new("/sys")), &at("/sys"), None, libc::MS_BIND, None)?;
     read_only(&at("/sys"), nosuid | nodev | noexec)?;

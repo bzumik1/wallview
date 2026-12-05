@@ -1,6 +1,8 @@
 pub const KIOSK_UID: libc::uid_t = 1100;
 pub const KIOSK_GID: libc::gid_t = 1100;
 pub const WAYLAND_GID: libc::gid_t = 1101;
+pub const COMPOSITOR_UID: libc::uid_t = 1102;
+pub const SEAT_GID: libc::gid_t = 1103;
 
 pub const CHROMIUM: &str = "/usr/lib/chromium/chromium";
 pub const INSTALLED_VERSION: &str = "/usr/share/wallview/chromium-version";

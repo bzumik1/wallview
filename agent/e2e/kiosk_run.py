@@ -1,0 +1,367 @@
+import http.server
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+KIOSK, TREE, POLICIES, WORK = sys.argv[1:5]
+CAGE = os.path.join(WORK, "cage")
+KIOSK_UID = 1100
+WAYLAND_GID = 1101
+COMPOSITOR_UID = 1102
+SEAT_GID = 1103
+TIME_ZONE = "CET-1CEST,M3.5.0,M10.5.0/3"
+CAGE_ENVIRONMENT = ["WLR_BACKENDS=headless", "WLR_RENDERER=pixman", "WLR_HEADLESS_OUTPUTS=1", "WLR_LIBINPUT_NO_DEVICES=1"]
+PAGE = b"""<!doctype html><title>kiosk run</title><p>ok</p><script>
+const winter = new Date(2026, 0, 15).getTimezoneOffset();
+const summer = new Date(2026, 6, 15).getTimezoneOffset();
+fetch("/report?winter=" + winter + "&summer=" + summer + "&zone=" + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone));
+</script>"""
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path)
+        with self.server.lock:
+            if path.path == "/report":
+                self.server.reports.append(dict(urllib.parse.parse_qsl(path.query)))
+            else:
+                self.server.loads += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(PAGE)))
+        self.end_headers()
+        self.wfile.write(PAGE)
+
+    def log_message(self, *_):
+        pass
+
+
+def serve():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    server.lock = threading.Lock()
+    server.reports = []
+    server.loads = 0
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class Failure(Exception):
+    pass
+
+
+def check(condition, message):
+    if not condition:
+        raise Failure(message)
+    print(f"ok   {message}")
+
+
+def wait(condition, timeout, step=0.2):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = condition()
+        if value:
+            return value
+        time.sleep(step)
+    return condition()
+
+
+def write(path, text, mode=0o644):
+    with open(path, "w") as file:
+        file.write(text)
+    os.chmod(path, mode)
+
+
+def status(pid, key):
+    try:
+        with open(f"/proc/{pid}/status") as file:
+            for line in file:
+                if line.startswith(key + ":"):
+                    return line.split(":", 1)[1].split()
+    except FileNotFoundError:
+        return None
+    return None
+
+
+def alive(pid):
+    state = status(pid, "State")
+    return state is not None and state[0] != "Z"
+
+
+def children():
+    table = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open(f"/proc/{name}/stat") as file:
+                    table.setdefault(int(file.read().rsplit(")", 1)[1].split()[1]), []).append(int(name))
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+    return table
+
+
+def descendants(root):
+    table, found, queue = children(), [], [root]
+    while queue:
+        pid = queue.pop()
+        for child in table.get(pid, []):
+            found.append(child)
+            queue.append(child)
+    return found
+
+
+def comm(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as file:
+            return file.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def environ(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as file:
+            return [entry.decode(errors="replace") for entry in file.read().split(b"\0") if entry]
+    except FileNotFoundError:
+        return []
+
+
+def socket_inodes(pid):
+    inodes = set()
+    try:
+        for fd in os.listdir(f"/proc/{pid}/fd"):
+            try:
+                target = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except FileNotFoundError:
+                continue
+            if target.startswith("socket:["):
+                inodes.add(target[8:-1])
+    except FileNotFoundError:
+        pass
+    return inodes
+
+
+def wayland_clients(socket_path):
+    output = subprocess.run(["ss", "-xan"], capture_output=True, text=True).stdout
+    peers = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) >= 8 and fields[1] == "ESTAB" and fields[4] == socket_path:
+            peers.add(fields[7])
+    return peers
+
+
+class Environment:
+    def __init__(self, name, development=True):
+        self.root = os.path.join(WORK, name)
+        self.run = os.path.join(self.root, "run")
+        self.data = os.path.join(self.root, "data")
+        self.userdata = os.path.join(self.root, "userdata")
+        self.os_release = os.path.join(self.root, "os-release")
+        self.resolv = os.path.join(self.root, "resolv.conf")
+        self.cage_runtime = os.path.join(self.run, "compositor")
+        for directory in (self.root, self.run, self.data, self.userdata):
+            os.makedirs(directory, mode=0o755)
+        write(self.os_release, "NAME=WallView\nWALLVIEW_VARIANT=%s\n" % ("dev" if development else "release"))
+
+    def ready(self, userdata="userdata-ready"):
+        write(os.path.join(self.run, "boot-complete"), "")
+        write(os.path.join(self.run, userdata), "")
+
+    def command(self, tree=TREE):
+        command = [KIOSK, "run", "--run", self.run, "--data", self.data, "--userdata", self.userdata, "--os-release", self.os_release,
+                   "--resolv", self.resolv, "--policies", POLICIES, "--cage", CAGE, "--cage-runtime", self.cage_runtime, "--no-display"]
+        if tree:
+            command += ["--tree", tree]
+        for variable in CAGE_ENVIRONMENT:
+            command += ["--cage-env", variable]
+        return command
+
+    def unavailable(self, message, expected, tree=TREE):
+        result = subprocess.run(self.command(tree), capture_output=True, text=True, timeout=30)
+        check(result.returncode == 3 and expected in result.stderr, f"{message}: exit 3 ({result.returncode}, {result.stderr.strip()[-200:]})")
+        check(not os.path.exists(os.path.join(self.run, "kiosk.pid")), f"{message}: kiosk.pid is removed")
+
+
+def check_unavailable():
+    environment = Environment("failed")
+    environment.ready("userdata-failed")
+    environment.unavailable("userdata-failed", "userdata failed")
+
+    environment = Environment("no-tree")
+    environment.ready()
+    empty = os.path.join(environment.root, "empty-tree")
+    os.makedirs(empty)
+    environment.unavailable("a tree without Chromium", "no Chromium tree", tree=empty)
+
+    environment = Environment("override-user")
+    environment.ready()
+    override = os.path.join(environment.userdata, "chromium.erofs")
+    write(override, "not an image")
+    os.chown(override, KIOSK_UID, KIOSK_UID)
+    environment.unavailable("an override not owned by root", "not a root-owned file", tree=None)
+
+    environment = Environment("override-writable")
+    environment.ready()
+    override = os.path.join(environment.userdata, "chromium.erofs")
+    write(override, "not an image", 0o666)
+    environment.unavailable("an override writable by others", "not a root-owned file", tree=None)
+
+    environment = Environment("override-release", development=False)
+    environment.ready()
+    write(os.path.join(environment.userdata, "chromium.erofs"), "not an image")
+    environment.unavailable("an override in a release image", "no Chromium tree", tree=None)
+
+    environment = Environment("browser-owner")
+    environment.ready()
+    os.makedirs(os.path.join(environment.userdata, "browser"))
+    os.chown(os.path.join(environment.userdata, "browser"), KIOSK_UID, KIOSK_UID)
+    environment.unavailable("a browser directory not owned by root", "not a directory owned by uid 0")
+
+
+class Supervisor:
+    def __init__(self, environment):
+        self.log_path = os.path.join(environment.root, "supervisor.log")
+        self.log = open(self.log_path, "w")
+        self.process = subprocess.Popen(environment.command(), stdout=self.log, stderr=subprocess.STDOUT)
+
+    def text(self):
+        with open(self.log_path, errors="replace") as file:
+            return file.read()
+
+    def pids(self, what):
+        return [int(pid) for pid in re.findall(rf"wallview-kiosk: {what} (\d+) started", self.text())]
+
+    def latest(self, what, after=()):
+        return wait(lambda: next((pid for pid in reversed(self.pids(what)) if pid not in after), None), 30)
+
+    def tail(self):
+        return self.text()[-4000:]
+
+
+def check_cage(environment, cage):
+    check(status(cage, "Uid") == [str(COMPOSITOR_UID)] * 4, "cage runs as compositor")
+    check(status(cage, "Gid") == [str(WAYLAND_GID)] * 4, "cage's primary group is wayland")
+    video = subprocess.run(["getent", "group", "video"], capture_output=True, text=True).stdout.split(":")[2]
+    check(sorted(status(cage, "Groups")) == sorted([str(SEAT_GID), video]), "cage's groups are seat and video")
+    check(int(status(cage, "CapBnd")[0], 16) == 0, "cage's bounding set is empty")
+    check(status(cage, "Umask") == ["0007"], "cage runs with umask 007")
+    runtime = os.stat(environment.cage_runtime)
+    check((runtime.st_mode & 0o7777, runtime.st_uid, runtime.st_gid) == (0o750, COMPOSITOR_UID, WAYLAND_GID), "the runtime directory is 0750 compositor:wayland")
+    socket = os.stat(os.path.join(environment.cage_runtime, "wayland-0"))
+    check((socket.st_mode & 0o777, socket.st_uid, socket.st_gid) == (0o770, COMPOSITOR_UID, WAYLAND_GID), "the Wayland socket is 0770 compositor:wayland")
+    check(any(variable == "LIBSEAT_BACKEND=seatd" for variable in environ(cage)), "cage gets LIBSEAT_BACKEND=seatd")
+
+
+def chromium_processes(init):
+    return [pid for pid in descendants(init) if comm(pid) == "chromium"]
+
+
+def check_browser(environment, server, init, loads_before):
+    check(wait(lambda: server.loads > loads_before, 60), "Chromium loaded the dashboard")
+    browsers = wait(lambda: chromium_processes(init), 10)
+    check(browsers, "Chromium runs inside the namespace")
+    socket_path = os.path.join(environment.cage_runtime, "wayland-0")
+    connected = wait(lambda: any(wayland_clients(socket_path) & socket_inodes(pid) for pid in chromium_processes(init)), 30)
+    check(connected, "Chromium is a client of cage's Wayland socket")
+    return browsers
+
+
+def check_time_zone(server):
+    report = wait(lambda: server.reports[-1] if server.reports else None, 30)
+    check(report is not None, "the page reported its time zone")
+    check((report["winter"], report["summer"]) == ("-60", "-120"), f"V8 applies the POSIX TZ from /data/wallview/timezone ({report})")
+    print(f"info the page's Intl time zone is {report['zone']}")
+
+
+def check_run(server):
+    environment = Environment("run")
+    port = server.server_address[1]
+    write(os.path.join(environment.data, "url"), f"http://127.0.0.1:{port}/wallview\n")
+    write(os.path.join(environment.data, "timezone"), TIME_ZONE + "\n")
+    write(os.path.join(environment.data, "language"), "cs\n")
+    os.makedirs(os.path.join(environment.userdata, "browser"), mode=0o755)
+    supervisor = Supervisor(environment)
+    try:
+        pidfile = os.path.join(environment.run, "kiosk.pid")
+        check(wait(lambda: os.path.exists(pidfile), 5), "kiosk.pid exists")
+        with open(pidfile) as file:
+            check(file.read().strip() == str(supervisor.process.pid), "kiosk.pid holds the supervisor's PID")
+        second = subprocess.run(environment.command(), capture_output=True, text=True, timeout=10)
+        check(second.returncode == 2 and "another supervisor holds the lock" in second.stderr, "a second supervisor is refused by the lock")
+        time.sleep(3)
+        check(not supervisor.pids("cage") and supervisor.process.poll() is None, "the supervisor waits for boot-complete")
+        write(os.path.join(environment.run, "boot-complete"), "")
+        time.sleep(2)
+        check(not supervisor.pids("cage") and supervisor.process.poll() is None, "the supervisor waits for userdata")
+        write(os.path.join(environment.run, "userdata-ready"), "")
+
+        cage = supervisor.latest("cage")
+        check(cage, "cage started")
+        check(wait(lambda: os.path.exists(os.path.join(environment.cage_runtime, "wayland-0")), 20), "cage made its socket")
+        check_cage(environment, cage)
+        browser = os.stat(os.path.join(environment.userdata, "browser"))
+        check((browser.st_mode & 0o7777, browser.st_uid) == (0o700, 0), "browser/ is reset to 0700 root")
+        profile = os.stat(os.path.join(environment.userdata, "browser/chromium"))
+        check((profile.st_mode & 0o7777, profile.st_uid, profile.st_gid) == (0o700, KIOSK_UID, KIOSK_UID), "browser/chromium is 0700 kiosk")
+        check(os.path.isfile(environment.resolv), "a missing resolv.conf is created")
+
+        init = supervisor.latest("browser namespace")
+        check(init, "the browser namespace started")
+        check_browser(environment, server, init, 0)
+        check_time_zone(server)
+
+        loads = server.loads
+        os.kill(cage, signal.SIGKILL)
+        check(wait(lambda: not alive(init), 30), "a cage exit stops the browser")
+        new_cage = supervisor.latest("cage", after=[cage])
+        check(new_cage, "cage is restarted")
+        new_init = supervisor.latest("browser namespace", after=[init])
+        check(new_init, "the browser is restarted")
+        check_browser(environment, server, new_init, loads)
+
+        loads = server.loads
+        os.kill(new_init, signal.SIGKILL)
+        newest_init = supervisor.latest("browser namespace", after=[init, new_init])
+        check(newest_init, "a browser exit restarts the browser")
+        check(alive(new_cage) and supervisor.pids("cage")[-1] == new_cage, "a browser exit leaves cage running")
+        check_browser(environment, server, newest_init, loads)
+
+        leftover = [new_cage, newest_init] + chromium_processes(newest_init)
+        started = time.monotonic()
+        supervisor.process.send_signal(signal.SIGTERM)
+        code = supervisor.process.wait(timeout=40)
+        elapsed = time.monotonic() - started
+        check(code == 0 and elapsed < 30, f"SIGTERM stops the supervisor with 0 in {elapsed:.1f} s (code {code})")
+        check(not os.path.exists(pidfile), "kiosk.pid is removed")
+        check(wait(lambda: not any(alive(pid) for pid in leftover), 5), "cage and the browser are gone")
+        log = supervisor.text()
+        if "Fontconfig error" in log:
+            print("info " + next(line for line in log.splitlines() if "Fontconfig error" in line))
+        else:
+            print("info no Fontconfig error in the log")
+    except Exception:
+        print(supervisor.tail())
+        raise
+    finally:
+        if supervisor.process.poll() is None:
+            supervisor.process.kill()
+            supervisor.process.wait()
+
+
+def main():
+    server = serve()
+    check_unavailable()
+    check_run(server)
+    print("kiosk run: all checks passed")
+
+
+try:
+    main()
+except Failure as failure:
+    print(f"FAIL {failure}")
+    sys.exit(1)
