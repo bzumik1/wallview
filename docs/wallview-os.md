@@ -278,7 +278,7 @@ New file systems are made with `mke2fs -t ext4 -b 4096 -e remount-ro -E lazy_ita
 
 At shutdown, `stop` ends a running check (its process group, and the recorded e2fsck or mke2fs) and unmounts `/userdata` like `/data`, with shorter waits: SIGTERM to its users (`fuser -m`, at most 1 s), unmount retries for 0.5 s, SIGKILL (at most 1 s), 0.5 s more, then a read-only remount as the last resort; at most 3 s.
 
-Way back: `rm /data/wallview/userdata-formatted` and `tune2fs -L <old label>` (or leave it: nothing but the browser uses it); the PR revert removes the script. `tests/userdata/test-userdata.sh` runs all cases against image files as root (Shell tests workflow and the build VM); `TEST_BUSYBOX=1` uses BusyBox's `setsid`, `od`, `dd` and `sleep`. Ubuntu's BusyBox cannot stand in for the panel's `timeout` and shell (it is built with `PREFER_APPLETS`, so it runs its own `mke2fs` and `mount`) or `fuser` (missing).
+Way back: leave it, since nothing but the browser uses it (removing the flag and the label does not undo anything on a `dev` image with the Chromium mount point: its next boot formats again); the PR revert removes the script. `tests/userdata/test-userdata.sh` runs all cases against image files as root (Shell tests workflow and the build VM); `TEST_BUSYBOX=1` uses BusyBox's `setsid`, `od`, `dd` and `sleep`. Ubuntu's BusyBox cannot stand in for the panel's `timeout` and shell (it is built with `PREFER_APPLETS`, so it runs its own `mke2fs` and `mount`) or `fuser` (missing).
 
 ## Thermal protection
 

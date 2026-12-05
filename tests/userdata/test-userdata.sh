@@ -157,6 +157,17 @@ failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-fai
 [ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
 teardown
 
+setup "foreign file system with the empty mount point and no os-release is left untouched"
+ext4_labelled wallview-browser
+mkdir -p "$WORK/chromium"
+rm -f "$WORK/os-release"
+before=$(image_hash)
+start
+failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+[ "$(image_hash)" = "$before" ] || fail "image changed"
+[ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
+teardown
+
 setup "foreign file system with a Chromium binary in a release image is formatted"
 ext4_labelled wallview-browser
 release_mount_point
