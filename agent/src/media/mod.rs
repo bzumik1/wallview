@@ -444,10 +444,4 @@ mod tests {
         assert!(received.try_recv().is_err());
         assert!(socket.lock().unwrap().is_some());
     }
-
-    #[test]
-    fn fetch_refuses_https() {
-        let (sender, _received) = mpsc::sync_channel(1);
-        assert!(fetch("https://ha.lan/a.wav", &Mutex::new(None), &sender).is_err());
-    }
 }

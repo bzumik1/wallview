@@ -1,5 +1,10 @@
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::time_provider::TimeProvider;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -7,9 +12,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAXIMUM_REDIRECTS: usize = 3;
 const MAXIMUM_LINE: usize = 8192;
 const MAXIMUM_HEADERS: usize = 64;
+const TRUST_STORE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Url {
+    pub secure: bool,
     pub host: String,
     pub port: u16,
     pub path: String,
@@ -20,9 +27,10 @@ fn failure(message: impl Into<String>) -> io::Error {
 }
 
 pub fn parse(url: &str) -> io::Result<Url> {
-    let Some(rest) = url.strip_prefix("http://") else {
-        let scheme = url.split_once("://").map_or("", |(scheme, _)| scheme);
-        return Err(failure(format!("unsupported URL scheme '{scheme}'")));
+    let (secure, rest) = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (false, rest),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (true, rest),
+        other => return Err(failure(format!("unsupported URL scheme '{}'", other.map_or("", |(scheme, _)| scheme)))),
     };
     let (authority, path) = rest.find('/').map_or((rest, "/"), |index| rest.split_at(index));
     let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
@@ -35,11 +43,19 @@ pub fn parse(url: &str) -> io::Result<Url> {
             None => (authority, None),
         }
     };
-    let port = port.map_or(Ok(80), |port| port.parse::<u16>().map_err(|_| failure("bad port")))?;
+    let port = port.map_or(Ok(default_port(secure)), |port| port.parse::<u16>().map_err(|_| failure("bad port")))?;
     if host.is_empty() {
         return Err(failure("no host"));
     }
-    Ok(Url { host: host.to_string(), port, path: path.to_string() })
+    Ok(Url { secure, host: host.to_string(), port, path: path.to_string() })
+}
+
+fn default_port(secure: bool) -> u16 {
+    if secure {
+        443
+    } else {
+        80
+    }
 }
 
 fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
@@ -140,7 +156,7 @@ fn connect(url: &Url) -> io::Result<TcpStream> {
 
 fn host_header(url: &Url) -> String {
     let host = if url.host.contains(':') { format!("[{}]", url.host) } else { url.host.clone() };
-    if url.port == 80 {
+    if url.port == default_port(url.secure) {
         host
     } else {
         format!("{host}:{}", url.port)
@@ -149,26 +165,95 @@ fn host_header(url: &Url) -> String {
 
 fn resolve(base: &Url, location: &str) -> io::Result<Url> {
     if location.starts_with('/') {
-        Ok(Url { host: base.host.clone(), port: base.port, path: location.to_string() })
+        Ok(Url { secure: base.secure, host: base.host.clone(), port: base.port, path: location.to_string() })
     } else {
-        parse(location)
+        let next = parse(location)?;
+        if base.secure && !next.secure {
+            return Err(failure("refusing a redirect from https to http"));
+        }
+        Ok(next)
     }
 }
 
+fn load_trust_store(path: &str) -> io::Result<Arc<ClientConfig>> {
+    let mut roots = RootCertStore::empty();
+    for certificate in CertificateDer::pem_file_iter(path).map_err(|error| failure(format!("{path}: {error}")))? {
+        let certificate = certificate.map_err(|error| failure(format!("{path}: {error}")))?;
+        let _ = roots.add(certificate);
+    }
+    if roots.is_empty() {
+        return Err(failure(format!("{path}: no trusted certificates")));
+    }
+    client_config(roots)
+}
+
+#[allow(deprecated)]
+fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+#[derive(Debug)]
+struct PanelClock;
+
+impl TimeProvider for PanelClock {
+    fn current_time(&self) -> Option<UnixTime> {
+        let seconds = u64::try_from(crate::clock::real_now()?).ok()?;
+        Some(UnixTime::since_unix_epoch(Duration::from_secs(seconds)))
+    }
+}
+
+fn client_config(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
+    let config = ClientConfig::builder_with_details(crypto(), Arc::new(PanelClock))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| failure(error.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+fn system_tls() -> io::Result<Arc<ClientConfig>> {
+    static LOADED: Mutex<Option<Arc<ClientConfig>>> = Mutex::new(None);
+    let mut loaded = LOADED.lock().unwrap();
+    if let Some(config) = loaded.as_ref() {
+        return Ok(config.clone());
+    }
+    let config = load_trust_store(TRUST_STORE)?;
+    *loaded = Some(config.clone());
+    Ok(config)
+}
+
+trait Transport: Read + Write + Send {}
+
+impl<T: Read + Write + Send> Transport for T {}
+
+fn secure(stream: TcpStream, url: &Url, tls: &dyn Fn() -> io::Result<Arc<ClientConfig>>) -> io::Result<Box<dyn Transport>> {
+    let name = ServerName::try_from(url.host.clone()).map_err(|_| failure(format!("bad TLS server name {}", url.host)))?;
+    let connection = ClientConnection::new(tls()?, name).map_err(|error| failure(format!("TLS: {error}")))?;
+    let mut stream = StreamOwned::new(connection, stream);
+    stream.conn.complete_io(&mut stream.sock).map_err(|error| failure(format!("TLS handshake with {}: {error}", url.host)))?;
+    Ok(Box::new(stream))
+}
+
 pub fn get(url: &str, connected: impl Fn(&TcpStream)) -> io::Result<Box<dyn Read + Send>> {
+    request(url, &system_tls, connected)
+}
+
+fn request(url: &str, tls: &dyn Fn() -> io::Result<Arc<ClientConfig>>, connected: impl Fn(&TcpStream)) -> io::Result<Box<dyn Read + Send>> {
     let mut url = parse(url)?;
     for _ in 0..=MAXIMUM_REDIRECTS {
         let stream = connect(&url)?;
         stream.set_read_timeout(Some(READ_TIMEOUT))?;
         stream.set_write_timeout(Some(READ_TIMEOUT))?;
         connected(&stream);
+        let mut stream: Box<dyn Transport> = if url.secure { secure(stream, &url, tls)? } else { Box::new(stream) };
         let request = format!(
             "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WallView/{}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
             url.path,
             host_header(&url),
             env!("CARGO_PKG_VERSION")
         );
-        (&stream).write_all(request.as_bytes())?;
+        stream.write_all(request.as_bytes())?;
+        stream.flush()?;
         let mut reader = BufReader::new(stream);
         let response = read_response(&mut reader)?;
         match response.status {
@@ -197,10 +282,13 @@ mod tests {
 
     #[test]
     fn parses_http_urls() {
-        assert_eq!(parse("http://ha.lan:8123/api/x.wav?a=1").unwrap(), Url { host: "ha.lan".into(), port: 8123, path: "/api/x.wav?a=1".into() });
-        assert_eq!(parse("http://192.0.2.10").unwrap(), Url { host: "192.0.2.10".into(), port: 80, path: "/".into() });
-        assert_eq!(parse("http://[fd00::1]:8123/a").unwrap(), Url { host: "fd00::1".into(), port: 8123, path: "/a".into() });
-        assert!(parse("https://ha.lan/x").unwrap_err().to_string().contains("'https'"));
+        assert_eq!(parse("http://ha.lan:8123/api/x.wav?a=1").unwrap(), Url { secure: false, host: "ha.lan".into(), port: 8123, path: "/api/x.wav?a=1".into() });
+        assert_eq!(parse("http://192.0.2.10").unwrap(), Url { secure: false, host: "192.0.2.10".into(), port: 80, path: "/".into() });
+        assert_eq!(parse("http://[fd00::1]:8123/a").unwrap(), Url { secure: false, host: "fd00::1".into(), port: 8123, path: "/a".into() });
+        assert_eq!(parse("https://ha.example/api/x").unwrap(), Url { secure: true, host: "ha.example".into(), port: 443, path: "/api/x".into() });
+        assert_eq!(parse("HTTPS://ha.example:8443").unwrap(), Url { secure: true, host: "ha.example".into(), port: 8443, path: "/".into() });
+        assert!(parse("ftp://ha.lan/x").unwrap_err().to_string().contains("'ftp'"));
+        assert!(parse("ha.lan/x").is_err());
         assert!(parse("http://ha.lan:x/").is_err());
         assert!(parse("http:///x").is_err());
     }
@@ -229,8 +317,124 @@ mod tests {
     #[test]
     fn follows_relative_and_absolute_redirects() {
         let base = parse("http://ha.lan:8123/a").unwrap();
-        assert_eq!(resolve(&base, "/b").unwrap(), Url { host: "ha.lan".into(), port: 8123, path: "/b".into() });
-        assert_eq!(resolve(&base, "http://other/c").unwrap(), Url { host: "other".into(), port: 80, path: "/c".into() });
+        assert_eq!(resolve(&base, "/b").unwrap(), Url { secure: false, host: "ha.lan".into(), port: 8123, path: "/b".into() });
+        assert_eq!(resolve(&base, "http://other/c").unwrap(), Url { secure: false, host: "other".into(), port: 80, path: "/c".into() });
         assert_eq!(host_header(&parse("http://[fd00::1]:8123/").unwrap()), "[fd00::1]:8123");
+        let secure = parse("https://ha.example/a").unwrap();
+        assert!(resolve(&secure, "/b").unwrap().secure);
+        assert!(resolve(&secure, "https://other/c").unwrap().secure);
+        assert!(resolve(&secure, "http://other/c").is_err());
+        assert!(resolve(&base, "https://other/c").unwrap().secure);
+        assert_eq!(host_header(&secure), "ha.example");
+        assert_eq!(host_header(&parse("https://ha.example:8123/").unwrap()), "ha.example:8123");
+        assert_eq!(host_header(&parse("http://ha.example:443/").unwrap()), "ha.example:443");
+    }
+
+    struct Authority {
+        certificate: rcgen::Certificate,
+        key: rcgen::KeyPair,
+    }
+
+    impl Authority {
+        fn new() -> Authority {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let mut parameters = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+            parameters.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let certificate = parameters.self_signed(&key).unwrap();
+            Authority { certificate, key }
+        }
+
+        fn roots(&self) -> io::Result<Arc<ClientConfig>> {
+            let mut roots = RootCertStore::empty();
+            roots.add(self.certificate.der().clone()).unwrap();
+            client_config(roots)
+        }
+
+        fn serve(&self, name: &str, response: &'static [u8]) -> (u16, std::thread::JoinHandle<()>) {
+            use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+            let key = rcgen::KeyPair::generate().unwrap();
+            let leaf = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap().signed_by(&key, &self.certificate, &self.key).unwrap();
+            let config = rustls::ServerConfig::builder_with_provider(crypto())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![leaf.der().clone()], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())))
+                .unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+                let mut stream = StreamOwned::new(rustls::ServerConnection::new(Arc::new(config)).unwrap(), socket);
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0u8; 1];
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    request.push(byte[0]);
+                }
+                assert!(request.starts_with(b"GET /a.wav HTTP/1.1\r\nHost: localhost:"));
+                stream.write_all(response).unwrap();
+                stream.conn.send_close_notify();
+                stream.flush().unwrap();
+            });
+            (port, server)
+        }
+    }
+
+    fn body(reader: io::Result<Box<dyn Read + Send>>) -> io::Result<String> {
+        let mut text = String::new();
+        reader?.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    #[test]
+    fn fetches_over_tls_from_a_trusted_server() {
+        let authority = Authority::new();
+        let (port, server) = authority.serve("localhost", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWall\r\n4\r\nView\r\n0\r\n\r\n");
+        let text = body(request(&format!("https://localhost:{port}/a.wav"), &|| authority.roots(), |_| {})).unwrap();
+        server.join().unwrap();
+        assert_eq!(text, "WallView");
+    }
+
+    #[test]
+    fn reads_a_tls_body_until_the_server_closes() {
+        let authority = Authority::new();
+        let (port, server) = authority.serve("localhost", b"HTTP/1.1 200 OK\r\n\r\nWallView");
+        let text = body(request(&format!("https://localhost:{port}/a.wav"), &|| authority.roots(), |_| {})).unwrap();
+        server.join().unwrap();
+        assert_eq!(text, "WallView");
+    }
+
+    #[test]
+    fn refuses_a_certificate_from_an_untrusted_authority() {
+        let authority = Authority::new();
+        let (port, server) = authority.serve("localhost", b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let error = body(request(&format!("https://localhost:{port}/a.wav"), &|| Authority::new().roots(), |_| {})).unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains("invalid peer certificate"), "{error}");
+    }
+
+    #[test]
+    fn refuses_a_certificate_for_another_name() {
+        let authority = Authority::new();
+        let (port, server) = authority.serve("ha.example", b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let error = body(request(&format!("https://localhost:{port}/a.wav"), &|| authority.roots(), |_| {})).unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains("not valid for name"), "{error}");
+    }
+
+    #[test]
+    fn loads_the_trust_store_from_a_pem_file() {
+        let directory = std::env::temp_dir().join(format!("wallview-trust-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let store = directory.join("ca.crt");
+        std::fs::write(&store, Authority::new().certificate.pem()).unwrap();
+        assert!(load_trust_store(store.to_str().unwrap()).is_ok());
+        std::fs::write(&store, "").unwrap();
+        assert!(load_trust_store(store.to_str().unwrap()).unwrap_err().to_string().contains("no trusted certificates"));
+        assert!(load_trust_store(directory.join("missing.crt").to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

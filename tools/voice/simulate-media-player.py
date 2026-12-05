@@ -2,7 +2,9 @@ import asyncio
 import glob
 import math
 import os
+import ssl
 import struct
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -90,11 +92,31 @@ def last_mixer_call():
     return open(OUT + "/amixer.args").read().splitlines()[-1]
 
 
+def untrusted_https_server():
+    key, certificate = OUT + "/tls.key", OUT + "/tls.crt"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+         "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", certificate],
+        check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 async def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        secure_server = untrusted_https_server()
+    except (OSError, subprocess.CalledProcessError) as error:
+        secure_server = None
+        check(f"untrusted https server starts ({error})", False)
 
     cli = APIClient("127.0.0.1", 6053, None)
     await cli.connect(login=True)
@@ -158,13 +180,17 @@ async def main():
 
     cli.media_player_command(key, media_url=base + "/missing.wav")
     check("a missing stream ends idle", await wait_for(lambda: state() == S.IDLE and not players(48000), 3))
-    cli.media_player_command(key, media_url="https://127.0.0.1:1/a.wav")
-    await asyncio.sleep(0.3)
-    check("https is refused and idle", await wait_for(lambda: state() == S.IDLE, 2))
+    if secure_server:
+        before = played()
+        cli.media_player_command(key, media_url=f"https://localhost:{secure_server.server_address[1]}/long.wav")
+        await asyncio.sleep(1.5)
+        check("https with an untrusted certificate is refused and idle", state() == S.IDLE and played() == before)
     info = await asyncio.wait_for(cli.device_info(), 2)
     check("the agent still answers", bool(info.name))
     await cli.disconnect()
     server.shutdown()
+    if secure_server:
+        secure_server.shutdown()
     print("failed:", ", ".join(failed) if failed else "none")
     sys.exit(1 if failed else 0)
 
