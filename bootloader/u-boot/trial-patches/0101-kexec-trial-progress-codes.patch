@@ -1,0 +1,209 @@
+diff --git a/arch/arm/lib/bootm.c b/arch/arm/lib/bootm.c
+index 9a115cc6..be1559dc 100644
+--- a/arch/arm/lib/bootm.c
++++ b/arch/arm/lib/bootm.c
+@@ -32,6 +32,7 @@
+ #include <bootm.h>
+ #include <vxworks.h>
+ #include <asm/cache.h>
++#include <wv_progress.h>
+ 
+ #ifdef CONFIG_ARMV7_NONSEC
+ #include <asm/armv7.h>
+@@ -267,6 +268,7 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
+ 
+ 	bootm_final(flag);
+ 	cleanup_before_linux();
++	wv_progress(9, 0);
+ 
+ 	if (!(flag & BOOTM_STATE_OS_FAKE_GO)) {
+ #ifdef CONFIG_ARMV8_PSCI
+diff --git a/arch/arm/mach-rockchip/px30/px30.c b/arch/arm/mach-rockchip/px30/px30.c
+index 5a5c1193..40d5926e 100644
+--- a/arch/arm/mach-rockchip/px30/px30.c
++++ b/arch/arm/mach-rockchip/px30/px30.c
+@@ -246,7 +246,7 @@ enum {
+ int arch_cpu_init(void)
+ {
+ 	static struct px30_grf * const grf = (void *)GRF_BASE;
+-	static struct px30_cru * const cru = (void *)CRU_BASE;
++	static struct px30_cru * const cru __maybe_unused = (void *)CRU_BASE;
+ 	u32 __maybe_unused val;
+ 
+ #ifdef CONFIG_XPL_BUILD
+@@ -298,9 +298,6 @@ int arch_cpu_init(void)
+ 	/* Clear the force_jtag */
+ 	rk_clrreg(&grf->cpu_con[1], 1 << 7);
+ 
+-	/* Make TSADC and WDT trigger a first global reset */
+-	clrsetbits_le32(&cru->glb_rst_con, 0x3, 0x3);
+-
+ 	return 0;
+ }
+ 
+diff --git a/common/board_f.c b/common/board_f.c
+index 9efcd949..d54a95d8 100644
+--- a/common/board_f.c
++++ b/common/board_f.c
+@@ -27,6 +27,7 @@
+ #include <hang.h>
+ #include <i2c.h>
+ #include <init.h>
++#define WV_INITCALL_TAG 2
+ #include <initcall.h>
+ #include <log.h>
+ #include <malloc.h>
+@@ -1078,6 +1079,7 @@ void board_init_f(ulong boot_flags)
+ 	gd->flags &= ~GD_FLG_HAVE_CONSOLE;
+ 	gd->boardf = &boardf;
+ 
++	wv_progress(1, 0);
+ 	initcall_run_f();
+ 
+ #if !defined(CONFIG_ARM) && !defined(CONFIG_SANDBOX) && \
+diff --git a/common/board_r.c b/common/board_r.c
+index a397e209..e6f7461e 100644
+--- a/common/board_r.c
++++ b/common/board_r.c
+@@ -37,6 +37,7 @@
+ #include <env_internal.h>
+ #include <fdtdec.h>
+ #include <init.h>
++#define WV_INITCALL_TAG 4
+ #include <initcall.h>
+ #include <kgdb.h>
+ #include <irq_func.h>
+diff --git a/drivers/core/device.c b/drivers/core/device.c
+index 6024534f..91dd1e8c 100644
+--- a/drivers/core/device.c
++++ b/drivers/core/device.c
+@@ -34,6 +34,8 @@
+ #include <linux/list.h>
+ #include <power-domain.h>
+ #include <linux/printk.h>
++#include <linker_lists.h>
++#include <wv_progress.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -499,6 +501,7 @@ int device_probe(struct udevice *dev)
+ 
+ 	drv = dev->driver;
+ 	assert(drv);
++	wv_progress(6, drv - ll_entry_start(struct driver, driver));
+ 
+ 	ret = device_of_to_plat(dev);
+ 	if (ret)
+@@ -585,6 +588,7 @@ int device_probe(struct udevice *dev)
+ 	}
+ 
+ 	if (drv->probe) {
++		wv_progress(8, drv - ll_entry_start(struct driver, driver));
+ 		ret = drv->probe(dev);
+ 		if (ret)
+ 			goto fail;
+@@ -605,6 +609,7 @@ int device_probe(struct udevice *dev)
+ 	if (ret)
+ 		goto fail_event;
+ 
++	wv_progress(7, drv - ll_entry_start(struct driver, driver));
+ 	return 0;
+ fail_event:
+ fail_uclass:
+diff --git a/include/initcall.h b/include/initcall.h
+index 220a55ad..6ed4fe12 100644
+--- a/include/initcall.h
++++ b/include/initcall.h
+@@ -9,12 +9,19 @@
+ #include <asm/types.h>
+ #include <event.h>
+ #include <hang.h>
++#include <wv_progress.h>
++
++#ifndef WV_INITCALL_TAG
++#define WV_INITCALL_TAG 0xe
++#endif
+ 
+ _Static_assert(EVT_COUNT < 256, "Can only support 256 event types with 8 bits");
+ 
+ #define INITCALL(_call) \
+ 	do { \
++		wv_progress(WV_INITCALL_TAG, __LINE__); \
+ 		if (_call()) { \
++			wv_progress(WV_INITCALL_TAG + 1, __LINE__); \
+ 			printf("%s(): initcall %s() failed\n", __func__, \
+ 			       #_call); \
+ 			hang(); \
+diff --git a/include/wv_progress.h b/include/wv_progress.h
+new file mode 100644
+index 00000000..93942384
+--- /dev/null
++++ b/include/wv_progress.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef __WV_PROGRESS_H
++#define __WV_PROGRESS_H
++
++#include <asm/io.h>
++
++#define WV_PROGRESS_REG 0xff01021cUL
++
++#if defined(CONFIG_XPL_BUILD)
++static inline void wv_progress(unsigned int tag, unsigned long code)
++{
++}
++#else
++static inline void wv_progress(unsigned int tag, unsigned long code)
++{
++	unsigned long cnt, frq;
++
++	asm volatile("isb; mrs %0, cntvct_el0" : "=r" (cnt) : : "memory");
++	asm volatile("mrs %0, cntfrq_el0" : "=r" (frq));
++	if (!frq)
++		frq = 24000000;
++	writel((tag & 0xf) << 28 | (code & 0xfff) << 16 |
++	       ((cnt * 16 / frq) & 0xffff), (void *)WV_PROGRESS_REG);
++}
++#endif
++
++#endif
+diff --git a/lib/hang.c b/lib/hang.c
+index f3c3c896..7c484789 100644
+--- a/lib/hang.c
++++ b/lib/hang.c
+@@ -9,6 +9,7 @@
+ 
+ #include <bootstage.h>
+ #include <hang.h>
++#include <wv_progress.h>
+ #include <stdio.h>
+ #include <os.h>
+ 
+@@ -27,6 +28,7 @@ void hang(void)
+ 		 CONFIG_IS_ENABLED(SERIAL))
+ 	puts("### ERROR ### Please RESET the board ###\n");
+ #endif
++	wv_progress(0xa, 0);
+ 	bootstage_error(BOOTSTAGE_ID_NEED_RESET);
+ 	if (IS_ENABLED(CONFIG_SANDBOX))
+ 		os_exit(1);
+diff --git a/lib/panic.c b/lib/panic.c
+index 0f578b5b..a74d7fa4 100644
+--- a/lib/panic.c
++++ b/lib/panic.c
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <hang.h>
++#include <wv_progress.h>
+ #if !defined(CONFIG_PANIC_HANG)
+ #include <command.h>
+ #endif
+@@ -20,6 +21,7 @@ static void panic_finish(void) __attribute__ ((noreturn));
+ 
+ static void panic_finish(void)
+ {
++	wv_progress(0xb, 0);
+ 	putc('\n');
+ #if defined(CONFIG_PANIC_HANG)
+ 	hang();

@@ -43,6 +43,12 @@ counter_s() {
 	printf '%s\n' "$out" | sed -n 's/^counter_s=\([0-9]*\)\..*/\1/p'
 }
 
+progress() {
+	v=$(on_panel 'devmem 0xff01021c 32') || { echo "OS_REG7: cannot read"; return; }
+	echo "OS_REG7: $v tag $(((v >> 28) & 15)) code $(((v >> 16) & 0xfff)) counter_16 $((v & 0xffff))"
+	[ -z "${c0:-}" ] || [ $((v)) = 0 ] || echo "OS_REG7: written about $(((((v & 0xffff) / 16) - c0 % 4096 + 4096) % 4096)) s (mod 4096) after the counter read before kexec -e"
+}
+
 retake_lock() {
 	"$repo/tools/panel-lock.sh" "$panel" acquire "$owner" >/dev/null || echo "WARNING: could not retake the lock"
 }
@@ -103,6 +109,9 @@ healthy || fail "the panel is not healthy (tries=0 and booted slot good)"
 [ "$(rst_bits)" = 0 ] || fail "CRU_GLB_RST_ST bits 5:0 are not 0; run reboot first"
 [ "$(cmin_bits)" = 0 ] || fail "BUCK4_CMIN bits 0x60 are not 0; run reboot first"
 echo "before: lock held, healthy, CRU_GLB_RST_ST bits 5:0 and BUCK4_CMIN bits 0x60 are 0"
+progress
+on_panel 'devmem 0xff01021c 32 0'
+[ "$(on_panel 'devmem 0xff01021c 32')" = 0x00000000 ] || fail "OS_REG7 did not clear"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -155,6 +164,8 @@ fi
 echo "system counter kept running through the trial: $counter"
 echo "RK809 BUCK4_CMIN after: $(on_panel 'grep ^c6: /sys/kernel/debug/regmap/0-0020/registers')"
 echo "CRU_GLB_RST_CON after: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST after: $(on_panel 'devmem 0xff2b00b4 32')"
+progress
+on_panel 'devmem 0xff01021c 32 0'
 
 rst=$(rst_bits)
 cmin=$(cmin_bits)

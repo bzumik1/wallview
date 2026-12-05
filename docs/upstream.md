@@ -64,6 +64,7 @@ Against U-Boot v2026.10, applied by `tools/build-bootloader.sh`. PR #135 states 
 | `patches/0003-rockchip-failures-enter-download-mode.patch` | TPL and SPL failures enter BootROM download mode instead of hanging. | not sent | hardware test; changes generic `common/spl` for every board with the BootROM helper, so it likely needs an option; Signed-off-by |
 | `configs/nspanel-pro-86_defconfig`, `dts/px30-itead-nspanel-pro-u-boot.dtsi`, our kernel DTS | Board configuration and device tree. | not sent | goes with the board patch; DTS upstream in Linux first |
 | `fragments/*.config` | Trial builds (kexec, SPL eMMC test). | not for upstream: test configuration | |
+| `trial-patches/0101-kexec-trial-progress-codes.patch` | Trial builds only (`UBOOT_TRIAL_PATCH`): progress codes in PMU GRF OS_REG7 and no `CRU_GLB_RST_CON` write in `arch_cpu_init`, for the kexec trial ([open boot chain](open-boot-chain-no-usb.md#second-trial-build-progress-codes-in-os_reg7)). | not for upstream: debugging aid | |
 
 TF-A v2.15.0 is built for `PLAT=px30` without changes.
 

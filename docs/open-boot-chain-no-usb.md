@@ -68,3 +68,13 @@ This is a FAIL that the evidence cannot place more precisely: nothing records ho
 1. Progress codes: U-Boot proper writes a stage number to PMU GRF OS_REG7 (`0x21c`, kept over the watchdog reset, N0.3 [P]) at `board_init_f`, after relocation, before and after the clock driver probe, before the RK809 probe and at the start of `bootcmd`; the script reads and clears it afterwards. A patch for the trial build only, under review like this one.
 2. Keep `CRU_GLB_RST_CON` at `0x1` in the trial (skip the `arch_cpu_init` write), so a hang resets through the calibrated second global reset and the bits stay comparable.
 3. Candidates to check against the codes: the APLL change to 600 MHz and the bus clock defaults while Linux's clock tree is live, relocation to the top of RAM against the OP-TEE and BL31 regions, and the console UART setup; entry state from `kexec` (EL2, MMU and caches off) is what U-Boot expects.
+
+### Second trial build: progress codes in OS_REG7
+
+Built 2026-12-05 with `UBOOT_TRIAL_PATCH=bootloader/u-boot/trial-patches/0101-kexec-trial-progress-codes.patch` and the same fragment; the patch is for trial builds only and never part of the real chain.
+
+- U-Boot proper writes PMU GRF OS_REG7 (`0xff01021c`: `PMUGRF_BASE` in `px30.c`, `os_reg[7]` at `0x21c` in `grf_px30.h`, kept over the watchdog reset by N0.3 [P]). Bits 31:28 tag, 27:16 code, 15:0 the system counter in 1/16 s (mod 4096 s). The counter runs on from Linux until a reset, so the script turns it into seconds after its counter read before `kexec -e`.
+- Tags: 1 `board_init_f` entry; 2 before a `board_f.c` initcall (code = source line), 3 that initcall failed; 4 and 5 the same for `board_r.c`; 6 `device_probe` entered, 8 before the driver's `probe`, 7 probe done (code = driver index in the linker list, `drivers.txt` next to the build: `nm -n u-boot | grep ' _u_boot_list_2_driver_2_'` from 0); 9 `boot_jump_linux` just before the kernel; `0xa` `hang()`; `0xb` `panic`; `0xc` `bootcmd` steps (code 1 start, 2 `recovery` read, 3 before `bootm`; no counter). TPL and SPL get an empty function.
+- `arch_cpu_init` no longer sets `CRU_GLB_RST_CON` to `0x3`, so a hang resets through the calibrated second global reset (bit 3) and the vendor value `0x1` stays; `bootcmd` still writes `0x1`.
+- `kexec-uboot.sh` prints OS_REG7 before the trial, clears it, and after the trial prints, decodes and clears it again.
+- Linked ELF checked: no eMMC write or RPMB symbol, `arch_cpu_init` has no store to the CRU, 44 drivers (RK809 PMIC 36, regulators 22–27, PX30 CRU 31, PMU CRU 32, UART 16, dw_mmc 35, I2C 34).
