@@ -18,7 +18,7 @@ All other partitions (Android `boot`, `system`, `vendor`, `userdata`, ITEAD `oem
 1. The vendor U-Boot reads BCB `boot-recovery` and boots `recovery` with the vendor DTB.
 2. Loader stage (`initramfs/init`, vendor DTB detected): increments the boot counter, picks `primary` or `golden`, extracts kernel, ramdisk and our DTB from the slot and `kexec`s into it with `wallview.slot=<slot>`.
 3. WallView stage of the initramfs (our DTB): starts the watchdog daemon. In the `primary` slot it looks for an EROFS super block at 64 MiB of `cache`; if found it mounts it read-only, starts the boot animation (below), moves `/dev`, `/proc`, `/sys` and `switch_root`s into the Buildroot system. Otherwise (and always in `golden`, or with `wallview.rescue=1`) it stays in the **rescue system**: Wi-Fi, SSH, logs.
-4. Buildroot system (busybox init, eudev): `S00wallview-log` writes the boot identity line to the kernel log and `S01syslogd`/`S02klogd` start the system log (see [Logs](#logs)), `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S07wallview-log` starts the log daemon, `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out; `-S /usr/sbin/wallview-time-event` writes `/run/wallview/time-synced` on the first synchronisation, a `step` or a `stratum` below 16, so the on-panel UI shows a clock only with a known time), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
+4. Buildroot system (busybox init, eudev): `S00wallview-log` writes the boot identity line to the kernel log and `S01syslogd`/`S02klogd` start the system log (see [Logs](#logs)), `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S07wallview-log` starts the log daemon, `S08wallview-userdata` checks the browser file system on `userdata` in the background (see [Browser file system](#browser-file-system-userdata)), `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out; `-S /usr/sbin/wallview-time-event` writes `/run/wallview/time-synced` on the first synchronisation, a `step` or a `stratum` below 16, so the on-panel UI shows a clock only with a known time), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
 
 `wpa_supplicant` is built with the Unix socket control interface (`BR2_PACKAGE_WPA_SUPPLICANT_CLI`, which also installs `wpa_cli`). Without it, it rejects every configuration with a `ctrl_interface` line (the files from `local/`, `DEV_FILES=1` and Improv all have one) and Wi-Fi never connects; that stopped the first boot on the panel.
 
@@ -243,12 +243,42 @@ The agent writes every setting with a temporary file, `fsync`, rename and `fsync
 | `/data/wallview/ssh/authorized_keys` | SSH keys when the image has none built in (development only) |
 | `/data/wallview/storage-reset` | written when `/data` had to be formatted because it was unrecoverable |
 | `/data/wallview/fsck.log` | e2fsck output of repairs |
+| `/data/wallview/userdata-formatted` | written by `S08wallview-userdata` before it first formats `userdata`; proves that `userdata` is ours, see [Browser file system](#browser-file-system-userdata) |
 | `/data/wallview/mqtt.conf` | MQTT broker for `wallview-agent`, see [Home Assistant integration](home-assistant.md) |
 | `/data/xdg/` | WebKit data (local storage with the Home Assistant login, cookies, cache) |
 
 A slot update never writes beyond 320 MiB, so `/data` survives updates.
 
 From the Mac, `tools/panel-config.sh <panel-ip> show|url|language|cog-args|mqtt …` writes these files and restarts the kiosk or the agent. The MQTT password is read from a local file so it does not appear on the command line.
+
+## Browser file system (`userdata`)
+
+The old Android `userdata` partition (3558 MiB) holds the Chromium profile (`docs/chromium.md`, D5). Its contents are disposable: the agent holds the sign-in, so a fresh profile costs one download of the frontend. `S08wallview-userdata` mounts it on `/userdata` with `noatime,nodev,nosuid,noexec,errors=remount-ro`. Nothing uses it yet; the Chromium runtime (PR 7 of #60) creates `browser/chromium/` there.
+
+The check runs in the background (`setsid`, pidfile `/run/wallview/userdata.pid`), so a long `e2fsck` or `mke2fs` of 3.5 GiB never delays Wi-Fi, SSH, the agent or the kiosk. It ends in `/run/wallview/userdata-ready`, or in `/run/wallview/userdata-failed` with a reason; every step goes to the kernel log (`wallview-userdata:`), and repairs and formats also to `/run/wallview/userdata-repaired`. The health supervisor does not act on it yet.
+
+It finds the partition by its GPT name `userdata`, only on the eMMC (`mmcblk*p*`) and only when there is exactly one. It reads the primary superblock (1 KiB at 1 KiB) without writing; the file system is ours when it is ext4 with the label `wallview-user`. Identity is that label plus the flag `/data/wallview/userdata-formatted`, never the UUID.
+
+| Flag | Superblock | Rootfs has `/usr/lib/wallview/chromium` | Action |
+|---|---|---|---|
+| any | unreadable | any | nothing (`read`) |
+| present | ours | any | `e2fsck -p`, then `e2fsck -y`, then `e2fsck -y` with the backup superblock (block 32768), then format; the first that mounts wins |
+| present | not ours | any | `e2fsck -y` with the backup superblock, then format |
+| absent | ours | any | `e2fsck -p` and mount; anything more is `fsck`, never `-y` and never a format |
+| absent | not ours | yes | write the flag, then format (`first use`) |
+| absent | not ours | no | nothing (`foreign`) |
+| unknown (`/data` not ready) | ours | any | as "absent" |
+| unknown (`/data` not ready) | not ours | any | nothing (`data`) |
+
+Never a reason to format, these end in `userdata-failed` instead: a failed read, an I/O error in e2fsck's output, an e2fsck exit code above 15 (a timeout is one: each e2fsck and mke2fs is limited to 600 s), a missing or duplicate partition (`partition`), a failed mount after a check that passed (`mount`). The flag is written (and synced) before `mke2fs`, not after it, so a format cut short by a power loss is finished at the next boot instead of being left as a broken file system that is no longer provably ours.
+
+So today, with no Chromium tree in the rootfs, `S08wallview-userdata` never writes to `userdata`: a panel whose `userdata` still holds Android's data or PR #18's `wallview-browser` ext4 only gets `foreign`. The development panel's existing file system is relabelled by hand (`tune2fs -L wallview-user`) and the flag written once, under the panel lock, before the first Chromium trial.
+
+New file systems are made with `mke2fs -t ext4 -b 4096 -e remount-ro -E lazy_itable_init=0,lazy_journal_init=0 -L wallview-user`. `/etc/e2fsck.conf` sets `broken_system_clock = 1` for every e2fsck on the panel (also `/data`'s): the panel has no RTC, and before NTP its clock is wrong, so e2fsck must not treat superblock times as errors.
+
+At shutdown, `stop` ends a running check (its process group, and the recorded e2fsck or mke2fs) and unmounts `/userdata` like `/data`: SIGTERM to its users (`fuser -m`, at most 1 s), unmount retries for 1 s, SIGKILL, 1 s more, then a read-only remount as the last resort.
+
+Way back: `rm /data/wallview/userdata-formatted` and `tune2fs -L <old label>` (or leave it: nothing but the browser uses it); the PR revert removes the script. `tests/userdata/test-userdata.sh` runs all cases against image files as root (Shell tests workflow and the build VM).
 
 ## Thermal protection
 
