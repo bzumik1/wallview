@@ -70,12 +70,16 @@ impl Ladder {
     pub fn failed_start(&mut self, now: i64) -> Step {
         self.failed.push(now);
         self.consecutive += 1;
-        if recent(&mut self.failed, now) >= FALLBACK_FAILED || recent(&mut self.cage, now) >= FALLBACK_CAGE {
+        let failed = recent(&mut self.failed, now);
+        if recent(&mut self.cage, now) >= FALLBACK_CAGE {
             return Step::Fallback;
         }
         if self.consecutive >= FRESH_AFTER_FAILED && !self.fresh_for_failures {
             self.fresh_for_failures = true;
             return Step::FreshProfile;
+        }
+        if failed >= FALLBACK_FAILED {
+            return Step::Fallback;
         }
         Step::Restart
     }
@@ -126,6 +130,17 @@ mod tests {
         assert_eq!(ladder.failed_start(20), Step::FreshProfile);
         assert_eq!(ladder.failed_start(30), Step::Restart);
         assert_eq!(ladder.failed_start(40), Step::Fallback);
+    }
+
+    #[test]
+    fn launch_failures_do_not_skip_the_fresh_profile() {
+        let mut ladder = Ladder::default();
+        assert!(!ladder.launch_failed(0));
+        assert!(!ladder.launch_failed(10));
+        assert_eq!(ladder.failed_start(20), Step::Restart);
+        assert_eq!(ladder.failed_start(30), Step::Restart);
+        assert_eq!(ladder.failed_start(40), Step::FreshProfile);
+        assert_eq!(ladder.failed_start(50), Step::Fallback);
     }
 
     #[test]
