@@ -667,9 +667,8 @@ fn media_player_entity() -> Encoded {
 pub fn media_player_state(device: &Device) -> Encoded {
     let state = match device.media.state() {
         MediaState::Idle => MediaPlayerState::Idle,
-        MediaState::Playing => MediaPlayerState::Playing,
+        MediaState::Playing | MediaState::Announcing => MediaPlayerState::Playing,
         MediaState::Paused => MediaPlayerState::Paused,
-        MediaState::Announcing => MediaPlayerState::Announcing,
     };
     encode(
         message_type::MEDIA_PLAYER_STATE,
