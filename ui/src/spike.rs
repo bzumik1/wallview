@@ -36,7 +36,10 @@ fn record(events: &[Event], who: &str) {
     }
 }
 
-pub fn ui(pixmap: &tiny_skia::Pixmap, cycles: u32, shown: Duration, hidden: Duration) -> Result<(), String> {
+pub fn ui(pixmap: &tiny_skia::Pixmap, uid: Option<u32>, cycles: u32, shown: Duration, hidden: Duration) -> Result<(), String> {
+    if let Some(uid) = uid {
+        drop_to(uid)?;
+    }
     let mut presenter = Presenter::connect()?;
     log(format_args!("ui globals {}", presenter.globals.join(",")));
     for cycle in 0..cycles {

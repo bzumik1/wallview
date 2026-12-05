@@ -25,7 +25,7 @@ use text::Fonts;
 
 const USAGE: &str = "usage: wallview-ui render <fonts> <output directory>
        wallview-ui follow <fonts> <socket> <png> [en|cs]
-       wallview-ui spike-ui <fonts> <cycles> <shown ms> <hidden ms>
+       wallview-ui spike-ui <fonts> <uid|-> <cycles> <shown ms> <hidden ms>
        wallview-ui spike-browser <uid|-> <seconds>
        wallview-ui spike-taps <x> <y> <count> <interval ms>";
 
@@ -39,7 +39,7 @@ fn main() -> ExitCode {
             None => Err(format!("unknown language {code}")),
         },
         #[cfg(target_os = "linux")]
-        ["spike-ui", fonts, cycles, shown, hidden] => spike_ui(Path::new(fonts), cycles, shown, hidden),
+        ["spike-ui", fonts, uid, cycles, shown, hidden] => spike_ui(Path::new(fonts), uid, cycles, shown, hidden),
         #[cfg(target_os = "linux")]
         ["spike-browser", uid, seconds] => spike_browser(uid, seconds),
         #[cfg(target_os = "linux")]
@@ -61,19 +61,26 @@ fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn spike_ui(fonts: &Path, cycles: &str, shown: &str, hidden: &str) -> Result<(), String> {
+fn optional_uid(uid: &str) -> Result<Option<u32>, String> {
+    if uid == "-" {
+        return Ok(None);
+    }
+    number(uid).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn spike_ui(fonts: &Path, uid: &str, cycles: &str, shown: &str, hidden: &str) -> Result<(), String> {
     let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
     let (name, kind, facts, time) = fixtures().swap_remove(5);
     let view = View { kind, facts: &facts, strings: Language::English.strings(), time };
     eprintln!("wallview-ui: spike shows {name}");
     let (pixmap, _) = draw(&fonts, &view);
-    spike::ui(&pixmap, number(cycles)?, Duration::from_millis(number(shown)?), Duration::from_millis(number(hidden)?))
+    spike::ui(&pixmap, optional_uid(uid)?, number(cycles)?, Duration::from_millis(number(shown)?), Duration::from_millis(number(hidden)?))
 }
 
 #[cfg(target_os = "linux")]
 fn spike_browser(uid: &str, seconds: &str) -> Result<(), String> {
-    let uid = if uid == "-" { None } else { Some(number(uid)?) };
-    spike::browser(uid, Duration::from_secs(number(seconds)?))
+    spike::browser(optional_uid(uid)?, Duration::from_secs(number(seconds)?))
 }
 
 #[cfg(target_os = "linux")]
