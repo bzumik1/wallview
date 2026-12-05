@@ -484,6 +484,12 @@ allowlist carry the argument. Both builds of the fixed source passed every check
 - **Single-bit errors on the bus.** `0A`/`0C` → `0E` (watchdog reset), `0A` → `02` (AIRCR reset), `0D` → `05`
   (deep-sleep flag), `0A` → `08` (mode 2), `0A` → `1A` (mode 6); `D0 00 AB` → `D2 00 AB` stores `AB` to flash address
   `0x1df0` (G-I2C-6), the kernel driver's exposure on every report. The bus carries only the controller.
+- **Rest of the system.** While the panel lock exists, the health supervisor (`wallview-health`) stays in soft inhibit:
+  no kiosk or agent restart and no display or Wi-Fi recovery during a run. The hardware watchdog is fed by
+  `wallview-guard`, a separate process the guard never signals (it kills only processes started from its run
+  directory); `cstfw-rec` runs at SCHED_FIFO 50 on one of four cores and sleeps every loop, so the feeder is not
+  starved. A run starts only on a validated A/B slot (8.1), so the guard's reboot rung cannot end a slot trial before
+  it is marked good.
 - **Race at the end of an offer.** `80 01` arriving as the offer ends can reach `0x0d58` with a stale byte count and
   store `0x80` to RAM `0x200000e1`; cleared by the reset.
 
@@ -556,7 +562,8 @@ written into the pilot's Done note and compared before U, and U runs as planned.
   sha256 values are posted in issue #67; no batch without both. Both hashes go into the Start comment.
 - Jakub's go in the coordinator's thread. Batch F needs him at the panel and blocks nothing.
 - Read-only checks right before each batch: issue #7; lock free; no failed-flash marker, no `/tmp/cstfw.run`; driver
-  bound; panel clock within 2 s of the Mac; 50 MB free in `/tmp`. `PANEL` is set at run time and never written down.
+  bound; the booted A/B slot validated by the health supervisor (`/run/wallview/health/validated`); panel clock
+  within 2 s of the Mac; 50 MB free in `/tmp`. `PANEL` is set at run time and never written down.
 
 ### 8.2 Batches
 
