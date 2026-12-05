@@ -32,6 +32,9 @@ typedef struct {
     const gchar *page_class;
     gchar *page_origin;
     gboolean load_failed;
+    gchar *error_page_uri;
+    gboolean showing_error_page;
+    gint64 agent_connected_at;
 } Browser;
 
 static void agent_connect(Browser *browser);
@@ -40,6 +43,15 @@ static gboolean
 is_web_uri(const gchar *uri)
 {
     return uri && (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://"));
+}
+
+static gboolean
+is_single_word(const gchar *text)
+{
+    for (; *text; text++)
+        if ((guchar)*text <= ' ' || (guchar)*text == 0x7f)
+            return FALSE;
+    return TRUE;
 }
 
 static gchar *
@@ -101,6 +113,8 @@ agent_disconnect(Browser *browser)
 {
     if (!browser->agent)
         return;
+    if (g_get_monotonic_time() - browser->agent_connected_at >= AGENT_RETRY_LAST_SECONDS * G_USEC_PER_SEC)
+        browser->agent_retry_seconds = AGENT_RETRY_FIRST_SECONDS;
     g_cancellable_cancel(browser->agent_cancellable);
     g_clear_object(&browser->agent_cancellable);
     g_clear_object(&browser->agent_input);
@@ -112,14 +126,14 @@ agent_disconnect(Browser *browser)
 static void
 agent_send(Browser *browser, const gchar *line)
 {
-    GOutputStream *output;
     g_autofree gchar *terminated = NULL;
+    gsize length;
 
     if (!browser->agent)
         return;
-    output = g_io_stream_get_output_stream(G_IO_STREAM(browser->agent));
     terminated = g_strconcat(line, "\n", NULL);
-    if (!g_output_stream_write_all(output, terminated, strlen(terminated), NULL, NULL, NULL))
+    length = strlen(terminated);
+    if (g_socket_send_with_blocking(g_socket_connection_get_socket(browser->agent), terminated, length, FALSE, NULL, NULL) != (gssize)length)
         agent_disconnect(browser);
 }
 
@@ -134,7 +148,7 @@ agent_send_page(Browser *browser, const gchar *event)
 static void
 navigate(Browser *browser, const gchar *uri)
 {
-    if (is_web_uri(uri) && !strpbrk(uri, " \t\r\n"))
+    if (is_web_uri(uri) && is_single_word(uri))
         webkit_web_view_load_uri(browser->view, uri);
 }
 
@@ -199,7 +213,7 @@ agent_connected(GObject *source, GAsyncResult *result, gpointer user_data)
         return;
     }
     browser->agent = connection;
-    browser->agent_retry_seconds = AGENT_RETRY_FIRST_SECONDS;
+    browser->agent_connected_at = g_get_monotonic_time();
     browser->agent_input = g_data_input_stream_new(g_io_stream_get_input_stream(G_IO_STREAM(connection)));
     g_data_input_stream_set_newline_type(browser->agent_input, G_DATA_STREAM_NEWLINE_TYPE_LF);
     if (browser->page_class) {
@@ -245,9 +259,8 @@ static gboolean
 reload(gpointer user_data)
 {
     Browser *browser = user_data;
-    g_autofree gchar *uri = reload_uri(browser);
 
-    webkit_web_view_load_uri(browser->view, uri);
+    webkit_web_view_load_uri(browser->view, browser->uri);
     return G_SOURCE_REMOVE;
 }
 
@@ -302,13 +315,22 @@ load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer user_data)
 
     switch (event) {
     case WEBKIT_LOAD_STARTED:
+        browser->showing_error_page = browser->error_page_uri && g_strcmp0(webkit_web_view_get_uri(view), browser->error_page_uri) == 0;
+        g_clear_pointer(&browser->error_page_uri, g_free);
+        if (browser->showing_error_page)
+            break;
         browser->load_failed = FALSE;
         agent_send(browser, "navigation-started");
         break;
     case WEBKIT_LOAD_COMMITTED:
-        classify(browser, webkit_web_view_get_uri(view));
+        if (!browser->showing_error_page)
+            classify(browser, webkit_web_view_get_uri(view));
         break;
     case WEBKIT_LOAD_FINISHED:
+        if (browser->showing_error_page) {
+            browser->showing_error_page = FALSE;
+            break;
+        }
         if (!browser->page_class)
             break;
         agent_send_page(browser, "page-loaded");
@@ -336,9 +358,12 @@ load_failed(G_GNUC_UNUSED WebKitWebView *view, G_GNUC_UNUSED WebKitLoadEvent eve
 {
     Browser *browser = user_data;
 
-    if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED) || browser->load_failed)
+    if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED) || g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE))
         return FALSE;
-    failed_class(browser, address, "error");
+    if (!browser->load_failed)
+        failed_class(browser, address, "error");
+    g_free(browser->error_page_uri);
+    browser->error_page_uri = g_strdup(address);
     return FALSE;
 }
 

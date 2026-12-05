@@ -184,6 +184,13 @@ impl Engine {
         }
     }
 
+    fn publish_from(&self, id: u64, event: Event) {
+        let connection = self.inner.connection.lock().unwrap();
+        if connection.as_ref().is_some_and(|(current, _)| *current == id) {
+            self.publish(event);
+        }
+    }
+
     fn publish(&self, event: Event) {
         match &event {
             Event::Connected { engine, page } => {
@@ -250,7 +257,7 @@ fn serve(listener: &UnixListener, engine: &Engine, allowed_uid: u32) {
         }
         let engine_for_thread = engine.clone();
         let spawned = thread::Builder::new().name("engine-client".into()).spawn(move || {
-            if let Err(error) = read_events(&stream, &engine_for_thread) {
+            if let Err(error) = read_events(id, &stream, &engine_for_thread) {
                 crate::log_notice!("engine: {error}");
             }
             let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -289,7 +296,7 @@ fn bind(directory: &Path, owner: u32) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-fn read_events(stream: &UnixStream, engine: &Engine) -> io::Result<()> {
+fn read_events(id: u64, stream: &UnixStream, engine: &Engine) -> io::Result<()> {
     let mut reader = stream;
     let mut lines = Lines::default();
     let mut buffer = [0u8; 4096];
@@ -300,7 +307,7 @@ fn read_events(stream: &UnixStream, engine: &Engine) -> io::Result<()> {
         }
         for line in lines.push(&buffer[..count], Instant::now())? {
             match parse_line(&line) {
-                Some(event) => engine.publish(event),
+                Some(event) => engine.publish_from(id, event),
                 None => crate::log_notice!("engine: ignored a line it does not know"),
             }
         }
@@ -511,6 +518,7 @@ mod tests {
         let mut line = String::new();
         BufReader::new(&second).read_line(&mut line).unwrap();
         assert_eq!(line, "reload\n");
+        let _ = first.write_all(b"crashed\n");
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
         fs::remove_dir_all(&directory).unwrap();
     }
