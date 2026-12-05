@@ -470,10 +470,11 @@ impl<H: Http, P: Panel> Custody<H, P> {
         let next = self.panel.dashboard_url();
         let url = format!("{origin}/api/wallview/pair#{}", form_encode(&[("tokens", &tokens.to_string()), ("next", &next)]));
         if self.panel.navigate(&url) {
-            if !self.pending {
+            if self.pending {
+                self.retry_at = Some(now + RETRY);
+            } else {
                 self.installs += 1;
             }
-            self.retry_at = Some(now + RETRY);
             self.tokens.set_status(if self.path.exists() { SIGNED_IN } else { NOT_STORED });
             crate::log_notice!("sign-in: installed in the browser ({} of {MAX_INSTALLS})", self.installs);
         } else {
