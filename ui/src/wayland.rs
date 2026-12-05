@@ -164,25 +164,57 @@ impl Presenter {
         self.state.events = held;
         let serial = self.state.configure.take().unwrap_or_default();
         let mut window = window;
-        match self.state.size {
-            Some((0, 0)) | None | Some((WIDTH, HEIGHT)) => {}
-            Some((width, height)) if width > 0 && height > 0 => match &self.viewporter {
-                Some(viewporter) => {
-                    let viewport = viewporter.get_viewport(&window.surface, &self.handle, ());
-                    viewport.set_destination(width, height);
-                    window.viewport = Some(viewport);
-                }
-                None => {
-                    destroy(window);
-                    return Err(format!("configured to {width}x{height} without wp_viewporter, buffers are {WIDTH}x{HEIGHT}"));
-                }
-            },
-            Some((width, height)) => {
+        match self.destination() {
+            Ok(destination) => self.set_destination(&mut window, destination),
+            Err(error) => {
                 destroy(window);
-                return Err(format!("configured to {width}x{height}"));
+                return Err(error);
             }
         }
         window.xdg_surface.ack_configure(serial);
+        self.window = Some(window);
+        Ok(())
+    }
+
+    fn destination(&self) -> Result<Option<(i32, i32)>, String> {
+        match self.state.size {
+            Some((0, 0)) | None | Some((WIDTH, HEIGHT)) => Ok(None),
+            Some((width, height)) if width > 0 && height > 0 && self.viewporter.is_some() => Ok(Some((width, height))),
+            Some((width, height)) if width > 0 && height > 0 => {
+                Err(format!("configured to {width}x{height} without wp_viewporter, buffers are {WIDTH}x{HEIGHT}"))
+            }
+            Some((width, height)) => Err(format!("configured to {width}x{height}")),
+        }
+    }
+
+    fn set_destination(&self, window: &mut Window, destination: Option<(i32, i32)>) {
+        match (destination, &window.viewport, &self.viewporter) {
+            (Some((width, height)), Some(viewport), _) => viewport.set_destination(width, height),
+            (Some((width, height)), None, Some(viewporter)) => {
+                let viewport = viewporter.get_viewport(&window.surface, &self.handle, ());
+                viewport.set_destination(width, height);
+                window.viewport = Some(viewport);
+            }
+            (None, Some(viewport), _) => viewport.set_destination(-1, -1),
+            _ => {}
+        }
+    }
+
+    fn reconfigure(&mut self) -> Result<(), String> {
+        let Some(mut window) = self.window.take() else {
+            return Ok(());
+        };
+        if let Some(serial) = self.state.configure.take() {
+            match self.destination() {
+                Ok(destination) => self.set_destination(&mut window, destination),
+                Err(error) => {
+                    destroy(window);
+                    return Err(error);
+                }
+            }
+            window.xdg_surface.ack_configure(serial);
+            window.surface.commit();
+        }
         self.window = Some(window);
         Ok(())
     }
@@ -193,6 +225,10 @@ impl Presenter {
 
     pub fn mapped(&self) -> bool {
         self.window.is_some()
+    }
+
+    pub fn has_feedback(&self) -> bool {
+        self.presentation.is_some()
     }
 
     pub fn clock_monotonic(&self) -> bool {
@@ -259,6 +295,7 @@ impl Presenter {
             }
         }
         self.queue.dispatch_pending(&mut self.state).map_err(|error| format!("wayland: {error}"))?;
+        self.reconfigure()?;
         let mut events = pending;
         events.append(&mut self.state.events);
         Ok((events, other_ready))

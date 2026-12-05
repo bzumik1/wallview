@@ -93,7 +93,7 @@ pub fn prepare_runtime_directory(directory: &Path) -> io::Result<()> {
     sys::check(unsafe { libc::chmod(path.as_ptr(), 0o750) }).map(drop)
 }
 
-pub fn spawn(settings: &Settings) -> io::Result<libc::pid_t> {
+pub fn spawn(settings: &Settings, ui: bool) -> io::Result<libc::pid_t> {
     let video = group_id(c"video")?;
     let parent = unsafe { libc::getpid() };
     let last_capability = fs::read_to_string("/proc/sys/kernel/cap_last_cap")?.trim().parse::<libc::c_ulong>().map_err(io::Error::other)?;
@@ -106,7 +106,7 @@ pub fn spawn(settings: &Settings) -> io::Result<libc::pid_t> {
         .env("LIBSEAT_BACKEND", "seatd")
         .current_dir("/")
         .stdin(Stdio::null());
-    command.envs(environment(settings));
+    command.envs(environment(settings, ui));
     unsafe {
         command.pre_exec(move || {
             for capability in 0..=last_capability {
@@ -128,7 +128,7 @@ pub fn spawn(settings: &Settings) -> io::Result<libc::pid_t> {
     Ok(child.id() as libc::pid_t)
 }
 
-pub fn environment(settings: &Settings) -> Vec<(String, String)> {
+pub fn environment(settings: &Settings, ui: bool) -> Vec<(String, String)> {
     let mut variables: Vec<(String, String)> = settings
         .environment
         .iter()
@@ -139,7 +139,9 @@ pub fn environment(settings: &Settings) -> Vec<(String, String)> {
     if let Some(card) = &settings.card {
         variables.push(("WLR_DRM_DEVICES".into(), card.display().to_string()));
     }
-    variables.push(("CAGE_UI_UID".into(), layout::UI_UID.to_string()));
+    if ui {
+        variables.push(("CAGE_UI_UID".into(), layout::UI_UID.to_string()));
+    }
     variables
 }
 
@@ -167,7 +169,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn always_names_the_ui_uid() {
+    fn names_the_ui_uid_only_with_the_ui() {
         let settings = Settings {
             binary: "/usr/bin/cage".into(),
             runtime_directory: "/run/compositor".into(),
@@ -175,7 +177,11 @@ mod tests {
             environment: vec!["WLR_RENDERER=pixman".into(), "CAGE_UI_UID=1100".into(), "broken".into()],
         };
         assert_eq!(
-            environment(&settings),
+            environment(&settings, false),
+            [("WLR_RENDERER".to_string(), "pixman".to_string()), ("WLR_DRM_DEVICES".to_string(), "/dev/dri/card0".to_string())]
+        );
+        assert_eq!(
+            environment(&settings, true),
             [
                 ("WLR_RENDERER".to_string(), "pixman".to_string()),
                 ("WLR_DRM_DEVICES".to_string(), "/dev/dri/card0".to_string()),

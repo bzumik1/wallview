@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::facts::{Facts, Tracker};
-use crate::screen::{self, Screen};
+use crate::screen::{self, Screen, Situation};
 use crate::screens::View;
 use crate::strings::Language;
 use crate::text::Fonts;
@@ -19,6 +19,7 @@ const RECONNECT_MAX: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_secs(1);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const HEARTBEAT_MIN: Duration = Duration::from_secs(1);
+const AGENT_SILENCE: Duration = Duration::from_secs(60);
 
 pub struct Options {
     pub fonts: PathBuf,
@@ -169,6 +170,17 @@ pub fn heartbeat_text(pid: u32, screen: Screen, wayland: bool, pending: Option<D
 
 type Shown = (Screen, Facts, Option<(u32, u32, u32)>);
 
+fn service_screen(situation: &Situation) -> Screen {
+    match screen::choose(situation) {
+        Screen::Setup if situation.dashboard_loaded => Screen::Dashboard,
+        other => other,
+    }
+}
+
+fn agent_silent(heard: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(heard) >= AGENT_SILENCE
+}
+
 pub fn run(options: Options) -> Result<(), String> {
     let fonts = Fonts::load(&options.fonts).map_err(|error| format!("fonts: {error}"))?;
     let mut presenter = Presenter::connect()?;
@@ -182,12 +194,22 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut shown: Option<Shown> = None;
     let mut frame: Option<tiny_skia::Pixmap> = None;
     let mut committed_at: Option<Instant> = None;
+    let mut heard = start;
+    let mut silent = false;
     loop {
         let now = Instant::now();
         agent.connect(now);
+        if agent.stream.is_some() && facts.is_some() {
+            heard = now;
+        }
+        if agent_silent(heard, now) != silent {
+            silent = !silent;
+            log(if silent { "no state from the agent for 60 s, the surface gives way to the browser" } else { "agent state is back" });
+        }
         let current = facts.clone().unwrap_or_default();
         let screen = match &facts {
-            Some(current) => screen::choose(&tracker.situation(current, now)),
+            _ if silent => Screen::Dashboard,
+            Some(current) => service_screen(&tracker.situation(current, now)),
             None => Screen::Boot,
         };
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
@@ -229,9 +251,11 @@ pub fn run(options: Options) -> Result<(), String> {
             }
         }
         if let Some(pixmap) = &frame {
+            if presenter.has_feedback() {
+                committed_at.get_or_insert(now);
+            }
             if presenter.present(|target| copy_pixmap(pixmap, target), true)? {
                 frame = None;
-                committed_at.get_or_insert(now);
             }
         }
         heartbeat.write(now, heartbeat_text(std::process::id(), screen, true, committed_at.map(|at| now.saturating_duration_since(at))));
@@ -260,6 +284,7 @@ pub fn run(options: Options) -> Result<(), String> {
             for line in agent.read(Instant::now()) {
                 if let Some(new) = Facts::parse(&line) {
                     facts = Some(new);
+                    heard = Instant::now();
                 }
             }
         }
@@ -287,6 +312,20 @@ mod tests {
         let (lines, rest) = split_lines(buffer);
         assert_eq!(lines, vec!["ok".to_string()]);
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_dashboard_wins_over_setup() {
+        let setup = Situation { setup: true, ..Situation::default() };
+        assert_eq!(service_screen(&setup), Screen::Setup);
+        assert_eq!(service_screen(&Situation { dashboard_loaded: true, ..setup }), Screen::Dashboard);
+    }
+
+    #[test]
+    fn the_agent_counts_as_silent_after_a_minute() {
+        let start = Instant::now();
+        assert!(!agent_silent(start, start + AGENT_SILENCE - Duration::from_secs(1)));
+        assert!(agent_silent(start, start + AGENT_SILENCE));
     }
 
     #[test]

@@ -163,6 +163,7 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
         ui_failures: Vec::new(),
         ui_next: now,
         ui_off: false,
+        cage_ui: false,
         browser: None,
         browser_next: now,
         restarting: None,
@@ -209,6 +210,7 @@ struct Supervisor {
     ui_failures: Vec<Instant>,
     ui_next: Instant,
     ui_off: bool,
+    cage_ui: bool,
     browser: Option<libc::pid_t>,
     browser_next: Instant,
     restarting: Option<Instant>,
@@ -306,7 +308,8 @@ impl Supervisor {
                 return;
             }
         }
-        let started = cage::prepare_runtime_directory(&self.paths.cage.runtime_directory).and_then(|()| cage::spawn(&self.paths.cage));
+        self.cage_ui = ui::enabled(&self.paths.data.join("ui"));
+        let started = cage::prepare_runtime_directory(&self.paths.cage.runtime_directory).and_then(|()| cage::spawn(&self.paths.cage, self.cage_ui));
         match started {
             Ok(pid) => {
                 log(format!("cage {pid} started"));
@@ -323,9 +326,9 @@ impl Supervisor {
 
     fn start_ui(&mut self, now: Instant) {
         let switch = self.paths.data.join("ui");
-        if !ui::enabled(&switch) {
+        if !self.cage_ui || !ui::enabled(&switch) {
             if !self.ui_off {
-                log(format!("{} is off, wallview-ui is not started", switch.display()));
+                log(format!("{} is off or was off when cage started, wallview-ui is not started", switch.display()));
                 self.ui_off = true;
             }
             self.ui_next = now + UI_SWITCH_POLL;
@@ -519,7 +522,7 @@ impl Supervisor {
                 log(format!("wallview-ui {pid} exited ({})", describe(status)));
                 self.ui = None;
                 let now = Instant::now();
-                if STOP.load(Ordering::SeqCst) || self.cage.is_none() || !self.cage_ready {
+                if STOP.load(Ordering::SeqCst) || !self.cage.is_some_and(running) || !self.cage_ready {
                     self.ui_next = now + RESTART_DELAY;
                 } else {
                     self.ui_failed(now);
@@ -958,6 +961,14 @@ fn after_kill(killed: usize) -> Option<&'static str> {
     (killed == 0).then_some("no renderer process to kill")
 }
 
+fn running(pid: libc::pid_t) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !zombie(&stat))
+}
+
+fn zombie(stat: &str) -> bool {
+    stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z'))
+}
+
 fn mem_available_kb(meminfo: &str) -> Option<u64> {
     meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:")).and_then(|rest| rest.split_whitespace().next()).and_then(|value| value.parse().ok())
 }
@@ -1217,6 +1228,13 @@ mod tests {
     fn reads_mem_available() {
         assert_eq!(mem_available_kb("MemTotal:  2000000 kB\nMemFree:  10 kB\nMemAvailable:   98304 kB\n"), Some(98304));
         assert_eq!(mem_available_kb("MemTotal: 1 kB\n"), None);
+    }
+
+    #[test]
+    fn tells_a_zombie_from_a_running_process() {
+        assert!(zombie("812 (cage) Z 1 812 812 0 -1"));
+        assert!(!zombie("812 (a) Z) S 1 812 812 0 -1"));
+        assert!(!zombie("812 (cage) S 1 812 812 0 -1"));
     }
 
     #[test]

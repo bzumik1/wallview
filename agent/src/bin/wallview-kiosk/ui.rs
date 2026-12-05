@@ -35,7 +35,16 @@ pub fn prepare_directory(directory: &Path) -> io::Result<()> {
             let _ = fs::remove_file(directory.join(HEARTBEAT));
             return Ok(());
         }
-        Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not wallview-ui's directory", directory.display()))),
+        Ok(_) => {
+            let aside = directory.with_extension("old");
+            match fs::symlink_metadata(&aside) {
+                Ok(status) if status.is_dir() => fs::remove_dir_all(&aside)?,
+                Ok(_) => fs::remove_file(&aside)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            fs::rename(directory, &aside)?;
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -77,6 +86,7 @@ pub fn spawn(settings: &Settings, wayland_socket: &Path, language: &str) -> io::
             sys::check(libc::setgroups(groups.len(), groups.as_ptr()))?;
             sys::check(libc::setresgid(layout::UI_GID, layout::UI_GID, layout::UI_GID))?;
             sys::check(libc::setresuid(layout::UI_UID, layout::UI_UID, layout::UI_UID))?;
+            sys::check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
             sys::check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0))?;
             if libc::getppid() != parent {
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));

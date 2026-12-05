@@ -74,8 +74,8 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin CARGO_TARGET_DIR="$HOME/build/ui-target" 
 	"$CARGO" build --release --locked --manifest-path "$WALLVIEW/ui/Cargo.toml"
 install -D -m 0755 "$HOME/build/ui-target/release/wallview-ui" "$TARGET/usr/bin/wallview-ui"
 
-FONT_VENV=$HOME/build/fonts-venv
-if ! env -i "$FONT_VENV/bin/python" -c 'import fontTools, brotli' 2>/dev/null; then
+FONT_VENV=$HOME/build/fonts-venv-fonttools-4.62.1-brotli-1.1.0
+if ! env -i "$FONT_VENV/bin/python" -c 'import brotli, sys; from importlib.metadata import version; sys.exit((version("fonttools"), version("brotli")) != ("4.62.1", "1.1.0"))' 2>/dev/null; then
 	rm -rf "$FONT_VENV"
 	env -i HOME="$HOME" PATH=/usr/bin:/bin /usr/bin/python3 -m venv "$FONT_VENV"
 	env -i HOME="$HOME" PATH=/usr/bin:/bin "$FONT_VENV/bin/pip" install -q fonttools==4.62.1 brotli==1.1.0
