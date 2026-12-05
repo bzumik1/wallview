@@ -757,6 +757,12 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   P-R3-1 (0 reports); **miss** P-R2-1 (0.606 of nodes in 175..205, node means 162-197; the entry rests on the firmware's calibration target, not on fitted data). F1,
   F3, S7 and W6 entries are not measured by batch U.
 
+- I2-1826 (batch I2, 2026-12-05, image 2026.12.1.dev31, browser Chromium): 4 items, every rc 0, no stop, S info rows
+  before and after, restore 5/5. Scored once against the frozen `predictions-U4.json` and `predictions-signal-v4.json`
+  with `tests/touchfw/score_batch_i.py`: S2 and RK not refuted; time-model misses below the refutation bound SIM-U4-3
+  (6.552 / 6.466 ms against [6.6, 8.0]) and SIM-U4-9c for I-15 (30.618 ms); every other simulator entry hits. Signal
+  v4: P-R2-2 to P-R2-5 hit, **miss** P-R2-1 (0.654 of nodes in 175..205). Posted on #67.
+
 ## 12. What is left for phase 1
 
 Phase 1 of #66 (issue #67) is done when the simulator runs image S and the vendor image against recorded panel data
@@ -775,13 +781,19 @@ batch U this needs:
    `tests/touchfw/test-score-batch-i.sh`. Dry run on U-1612 (U15 as I-1, U14 as I-15): SIM-U4-3 misses at 6.28 and
    6.27 ms, SIM-U4-9b and 9c hit at 30.82-30.90 and 30.71-30.72 ms, every other entry hits, S2 and RK not refuted,
    as the file's provenance states; U-1612 is not evidence for U4.
-2. **Time model recalibration** (offline, fitted on U-1612 and I2 only): the scan frame from frame start to publish
-   (11.1), the 6/7-row parity, and the dump spacing before and after counter 200. The result is a new frozen file
-   (`predictions-U5.json`) before I3.
-3. **I3 against `predictions-U5.json`**: the held-out test of the calibrated time model, and with I2 the second half of
-   the signal role's V5 equivalence test (fit on U mode-1 data, test on U mode 5, I2 and I3). I3 is the same batch as
-   I2 at another time of day: it tests replication and time of day, not new conditions. The recalibration and the
-   U5 review take about half a day offline (one twin configuration of batch I runs about 6 min).
+2. **Frame-time correction, done** (offline, fitted on U-1612 and I2 only; `predictions-U5.json`, sha256
+   `a3babe71…`, `reviewer` 2 rounds). At s = 1 every fitted gap and end-snapshot residual was a near-constant
+   -0.50 to -0.61 ms, so the data fix a per-frame duration, not a clock. U5 removes it with one uniform cycle scale
+   s = 1.44; that is an empirical correction, not the calibrated time model of `plan-simulator.md` 4: it breaks C2
+   (offer timeout 33.07 → about 23.0 ms) and the held-out H2 (R → F about 0.38-0.40 against 0.66-0.70 ms), and it
+   spends H5 (dump spacing) as calibration. New gated entries: per-run class medians (before/after counter 200 ×
+   even/odd counter, SIM-U5-13a-d) and the parity rule (even counter = 6-row frame, SIM-U5-14); SIM-U5-3 has an
+   even and an odd interval. A physical refit consistent with C2 and H2 (a faster clock with ROM-fetch wait states
+   fixed by C2, or a fixed per-frame part of the listen conversions checked against C6) is still required before
+   phase 1 closes.
+3. **I3 against `predictions-U5.json`**: tests whether the frame-time correction replicates at another time of day
+   (same batch as I2), not the time model of `plan-simulator.md` 4; with I2 also the second half of the signal role's
+   V5 equivalence test (fit on U mode-1 data, test on U mode 5, I2 and I3).
 4. **Batch F** (8.2): the only batch with touch; it gives the raw frames for replay and the F-series entries of the
    signal file. Replay of F through S and S7 (`cfg[0x2d]` = 7, built locally, not flashed) is the first use.
 5. Review, CI and merge of PR #73; gaps into `touch-firmware-gaps.md`.

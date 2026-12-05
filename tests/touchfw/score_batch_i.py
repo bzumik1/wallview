@@ -78,9 +78,13 @@ def entry(preds, eid):
     return next(x for x in preds["entries"] if x["id"] == eid)
 
 
-def snapshot_ok(b):
+def snapshot_fixed(b):
     return (len(b) >= 136 and b[104:111] == bytes([0xB4, 0, 0x40, 0x0A, 0x0C, 0x15, 3])
-            and b[111] == b[135] and b[112:115] == bytes([4, 0x14, 6]))
+            and b[112:115] == bytes([4, 0x14, 6]))
+
+
+def snapshot_ok(b):
+    return snapshot_fixed(b) and b[111] == b[135]
 
 
 def end_snapshot_time(rows):
@@ -103,20 +107,51 @@ def end_snapshot_time(rows):
     return (su.ms(fall, r[1]), su.ms(fall, rows[k][1])), None, len(ks)
 
 
+def gap_pairs(rows):
+    d = dumps(rows)
+    return [(su.ms(a[4], b[2]), int(ca[3]) if ca else None, int(cb[3]) if cb else None)
+            for (_, a, ca), (_, b, cb) in zip(d, d[1:])]
+
+
+def snapshot_counter(rows):
+    ks = [i for i, f in enumerate(rows) if f[0] == "K" and f[2] == "d10c" and f[3] == "sent"]
+    if not ks:
+        return None
+    p4 = next((i for i in range(ks[-1] + 1, len(rows)) if rows[i][0] == "P"), None)
+    if p4 is None or rows[p4][1] != "4" or not whole(rows[p4]):
+        return None
+    for f in rows[p4 + 1:]:
+        if f[0] == "P":
+            return None
+        if f[0] == "C":
+            return int(f[3])
+    return None
+
+
 def sim_entries(run_dir, runs, preds):
+    PFX = preds["entries"][0]["id"].rsplit("-", 1)[0]
+    ids = {x["id"] for x in preds["entries"]}
     res = []
     missing_data = ["%s run missing" % u for u in RUNS if u not in runs]
 
     counts = {u: len(su.plines(runs[u], "4")) for u in RUNS if u in runs}
-    res.append(("SIM-U4-1", "P 4 per run: %s" % " ".join("%s=%d" % kv for kv in counts.items()),
+    res.append((PFX + "-1", "P 4 per run: %s" % " ".join("%s=%d" % kv for kv in counts.items()),
                 {"S2+RK": exact(len(counts) == len(RUNS) and set(counts.values()) == {1})}))
 
     p4 = [su.hb(f) for u in RUNS if u in runs for f in su.plines(runs[u], "4") if whole(f)]
-    good = sum(snapshot_ok(b) for b in p4)
-    res.append(("SIM-U4-2", "%d of %d snapshots match" % (good, len(p4)),
-                {"S2+RK": exact(p4 and good == len(p4))}))
+    if PFX + "-2b" in ids:
+        good = sum(snapshot_fixed(b) for b in p4)
+        res.append((PFX + "-2", "%d of %d snapshots with the fixed bytes" % (good, len(p4)),
+                    {"S2+RK": exact(p4 and good == len(p4))}))
+        same = sum(len(b) >= 136 and b[111] == b[135] for b in p4)
+        res.append((PFX + "-2b", "%d of %d snapshots with byte 111 equal to byte 135" % (same, len(p4)),
+                    {"panel": exact(p4 and same == len(p4))}))
+    else:
+        good = sum(snapshot_ok(b) for b in p4)
+        res.append((PFX + "-2", "%d of %d snapshots match" % (good, len(p4)),
+                    {"S2+RK": exact(p4 and good == len(p4))}))
 
-    iv = entry(preds, "SIM-U4-3")["tolerance_ms"]
+    e3 = entry(preds, PFX + "-3")
     meas, out = [], {}
     for u in RUNS:
         if u not in runs:
@@ -128,19 +163,29 @@ def sim_entries(run_dir, runs, preds):
             out[u] = "miss (%s)" % why
             continue
         val, k_after = t
-        meas.append("%s %.3f ms (K d10c %.3f ms after the fall, %d K d10c lines)" % (u, val, k_after, nk))
+        iv, parity = e3["tolerance_ms"], ""
+        if "tolerance_ms_odd" in e3:
+            counter = snapshot_counter(runs[u]["rows"])
+            if counter is None:
+                meas.append("%s %.3f ms, no counter after the P 4 line" % (u, val))
+                out[u] = "miss (no counter after the P 4 line)"
+                continue
+            if counter % 2:
+                iv = e3["tolerance_ms_odd"]
+            parity = ", counter %d %s" % (counter, "odd" if counter % 2 else "even")
+        meas.append("%s %.3f ms (K d10c %.3f ms after the fall, %d K d10c lines%s)" % (u, val, k_after, nk, parity))
         if k_after > iv[0]:
             out[u] = "reported, not scored (late K d10c)"
         else:
             out[u] = "hit" if within(val, iv) else "miss"
-    res.append(("SIM-U4-3", "; ".join(meas), out))
+    res.append((PFX + "-3", "; ".join(meas), out))
 
     ds = su.post_reset_d(run_dir)
     d56 = sorted({f[3][10:14] for f in ds})
-    res.append(("SIM-U4-4", "%d post-reset D lines, D005D006 values %s" % (len(ds), d56),
+    res.append((PFX + "-4", "%d post-reset D lines, D005D006 values %s" % (len(ds), d56),
                 {"S2+RK": exact(d56 == ["00ab"])}))
     d14 = sorted({f[3][2:10] for f in ds})
-    res.append(("SIM-U4-5", "%d post-reset D lines, D001-D004 distinct values %s" % (len(ds), d14),
+    res.append((PFX + "-5", "%d post-reset D lines, D001-D004 distinct values %s" % (len(ds), d14),
                 {"S2+RK": "hit" if len(d14) == 1 else ("miss (no D lines)" if not d14 else "miss")}))
 
     steps, after_m, no_c = [], 0, 0
@@ -157,11 +202,11 @@ def sim_entries(run_dir, runs, preds):
             else:
                 steps.append(int(cb[3]) - int(ca[3]))
     hist = sorted((s, steps.count(s)) for s in set(steps))
-    res.append(("SIM-U4-8", "steps %s, pairs across an M line %d (not scored), pairs without a counter %d" % (
+    res.append((PFX + "-8", "steps %s, pairs across an M line %d (not scored), pairs without a counter %d" % (
         hist, after_m, no_c), {"S2+RK": exact(steps and set(steps) == {3} and not no_c)}))
 
     refuted_by_spacing = []
-    for eid, regime in (("SIM-U4-9a", "below"), ("SIM-U4-9b", "from"), ("SIM-U4-9c", "all")):
+    for eid, regime in ((PFX + "-9a", "below"), (PFX + "-9b", "from"), (PFX + "-9c", "all")):
         iv = entry(preds, eid)["tolerance_ms"]
         meas, out = [], {}
         for u in RUNS:
@@ -193,22 +238,75 @@ def sim_entries(run_dir, runs, preds):
                 refuted_by_spacing.append("%s %s" % (eid, u))
         res.append((eid, "; ".join(meas), out))
 
-    all_rows = [rows for u in RUNS if u in runs for rows in runs[u]["earlier"] + [runs[u]["rows"]]]
+    gated = [PFX + "-3", PFX + "-9a", PFX + "-9b", PFX + "-9c"]
+    for eid, below, odd in ((PFX + "-13a", True, 0), (PFX + "-13b", True, 1), (PFX + "-13c", False, 0),
+                            (PFX + "-13d", False, 1)):
+        if eid not in ids:
+            continue
+        gated.append(eid)
+        iv = entry(preds, eid)["tolerance_ms"]
+        meas, out = [], {}
+        for u in RUNS:
+            if u not in runs:
+                out[u] = "miss (run missing)"
+                continue
+            pairs = gap_pairs(runs[u]["rows"])
+            no_counter = sum(ca is None or cb is None for _, ca, cb in pairs)
+            gaps = [g for g, ca, cb in pairs if ca is not None and cb is not None
+                    and (ca < 200) == below and cb % 2 == odd]
+            if not gaps:
+                meas.append("%s no gaps" % u)
+                out[u] = "miss (no gaps)"
+                continue
+            med = statistics.median(gaps)
+            meas.append("%s median %.3f (%s, %d gaps without a counter)" % (u, med, su.stats(gaps), no_counter))
+            if no_counter:
+                out[u] = "miss (%d gaps without a counter)" % no_counter
+            else:
+                out[u] = "hit" if within(med, iv) else "miss"
+        res.append((eid, "; ".join(meas), out))
+    if PFX + "-14" in ids:
+        gated.append(PFX + "-14")
+        e14 = entry(preds, PFX + "-14")
+        cut = e14["cut_ms"]
+        meas, out = [], {}
+        for u in RUNS:
+            if u not in runs:
+                out[u] = "miss (run missing)"
+                continue
+            pairs = gap_pairs(runs[u]["rows"])
+            no_counter = sum(ca is None or cb is None for _, ca, cb in pairs)
+            ok = [(g > cut["below" if ca < 200 else "from"]) == bool(cb % 2) for g, ca, cb in pairs
+                  if ca is not None and cb is not None]
+            if not ok:
+                meas.append("%s no gaps" % u)
+                out[u] = "miss (no gaps)"
+                continue
+            share = sum(ok) / len(ok)
+            meas.append("%s %d of %d gaps follow the parity, share %.4f (%d gaps without a counter)" % (
+                u, sum(ok), len(ok), share, no_counter))
+            if no_counter:
+                out[u] = "miss (%d gaps without a counter)" % no_counter
+            else:
+                out[u] = "hit" if share >= e14["min_share"] else "miss"
+        res.append((PFX + "-14", "; ".join(meas), out))
+
+    all_rows =[rows for u in RUNS if u in runs for rows in runs[u]["earlier"] + [runs[u]["rows"]]]
     earlier = sum(len(runs[u]["earlier"]) for u in RUNS if u in runs)
     lines10 = [f for rows in all_rows for f in rows if f[0] == "P" and len(f) > 1 and f[1] in "145"]
     torn = sum(not whole(f) for f in lines10)
     lines10 = [f for f in lines10 if whole(f)]
     missing = sum(f[5] == "0" for f in lines10) + torn
     falls = [su.ms(f[4], f[5]) for f in lines10 if f[5] != "0"]
-    iv = entry(preds, "SIM-U4-10")["tolerance_ms"]
+    iv = entry(preds, PFX + "-10")["tolerance_ms"]
     outside = sum(not within(x, iv) for x in falls)
     by_mode = {m: [su.ms(f[4], f[5]) for f in lines10 if f[1] == m and f[5] != "0"] for m in "145"}
-    res.append(("SIM-U4-10", "%s, missing %d (torn lines %d), outside %d, earlier tries included %d; %s" % (
+    res.append((PFX + "-10", "%s, missing %d (torn lines %d), outside %d, earlier tries included %d; %s" % (
         su.stats(falls) if falls else "no falls", missing, torn, outside, earlier,
         "; ".join("P%s %s" % (m, su.stats(v)) for m, v in by_mode.items() if v)),
         {"S2+RK": exact(not missing and not outside) if lines10 else "miss (missing data)"}))
     if not lines10:
-        missing_data.append("SIM-U4-10: no P lines")
+        missing_data.append(PFX + "-10: no P lines")
 
     p_all = [f for rows in all_rows for f in rows if f[0] == "P"]
     shifts = [end_shift(rows) for rows in all_rows]
@@ -222,12 +320,12 @@ def sim_entries(run_dir, runs, preds):
     elif no_end or not p_all or len(runs) < len(RUNS):
         o11 = "miss (missing data)"
         if no_end:
-            missing_data.append("SIM-U4-11: %d tries without an end line" % no_end)
+            missing_data.append(PFX + "-11: %d tries without an end line" % no_end)
         elif not p_all:
-            missing_data.append("SIM-U4-11: no P lines")
+            missing_data.append(PFX + "-11: no P lines")
     else:
         o11 = "hit"
-    res.append(("SIM-U4-11", "%d P lines in %d tries, end lines with shift1>0 %d, without an end line %d, "
+    res.append((PFX + "-11", "%d P lines in %d tries, end lines with shift1>0 %d, without an end line %d, "
                 "V shift1 lines %d, P 0 lines %d" % (len(p_all), len(all_rows), shifted, no_end, vshift,
                                                        unclassified), {"S2+RK": o11}))
 
@@ -247,16 +345,16 @@ def sim_entries(run_dir, runs, preds):
     want = {u: "count " + runs[u]["item"][3] for u in RUNS if u in runs}
     ok12 = (rcs and not bad and len(reasons) == len(RUNS) and reasons == want
             and set(item_rc.values()) == {"0"})
-    res.append(("SIM-U4-12", "%d rc lines, rc %s; record items rc %s; end %s; earlier tries %d" % (
+    res.append((PFX + "-12", "%d rc lines, rc %s; record items rc %s; end %s; earlier tries %d" % (
         len(rcs), sorted({r[2] for r in rcs}), " ".join("%s=%s" % kv for kv in item_rc.items()),
         " ".join("%s=%s" % kv for kv in reasons.items()), earlier), {"S2+RK": exact(ok12)}))
 
     outc = {i: o for i, _, o in res}
     s2_refuted = []
     if shift_seen:
-        s2_refuted.append("SIM-U4-11")
-    if outc["SIM-U4-10"]["S2+RK"] == "miss":
-        s2_refuted.append("SIM-U4-10")
+        s2_refuted.append(PFX + "-11")
+    if outc[PFX + "-10"]["S2+RK"] == "miss":
+        s2_refuted.append(PFX + "-10")
     s2_refuted += refuted_by_spacing
     if s2_refuted:
         s2 = ("refuted by %s" % ", ".join(s2_refuted), "refuted")
@@ -264,13 +362,13 @@ def sim_entries(run_dir, runs, preds):
         s2 = ("not refuted on the data present; missing data: %s" % "; ".join(missing_data), "not decided")
     else:
         s2 = ("not refuted", "not refuted")
-    res.append(("SIM-U4 S2", s2[0], {"S2": s2[1]}))
+    res.append((PFX + " S2", s2[0], {"S2": s2[1]}))
     rk = "refuted" if len(d14) > 1 else ("not decided (no D lines)" if not d14 else "not refuted")
-    res.append(("SIM-U4 RK", "SIM-U4-5 %s" % outc["SIM-U4-5"]["S2+RK"], {"RK": rk}))
-    time_misses = ["%s %s" % (i, u) for i in ("SIM-U4-3", "SIM-U4-9a", "SIM-U4-9b", "SIM-U4-9c")
+    res.append((PFX + " RK", PFX + "-5 %s" % outc[PFX + "-5"]["S2+RK"], {"RK": rk}))
+    time_misses = ["%s %s" % (i, u) for i in gated
                    for u, o in outc[i].items()
-                   if o == "miss" and "%s %s" % (i, u) not in refuted_by_spacing]
-    res.append(("SIM-U4 time model", "misses below the refutation bound: %s" % (", ".join(time_misses) or "none"),
+                   if o.startswith("miss") and "%s %s" % (i, u) not in refuted_by_spacing]
+    res.append((PFX + " time model", "misses below the refutation bound: %s" % (", ".join(time_misses) or "none"),
                 {}))
 
     m1 = [su.ms(f[3], f[4]) for u in RUNS if u in runs for _, f, _ in dumps(runs[u]["rows"])]

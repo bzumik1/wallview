@@ -19,6 +19,29 @@ cat >"$OUT/sim.json" <<'EOF'
  {"id": "SIM-U4-9c", "tolerance_ms": [30.7, 32.2]},
  {"id": "SIM-U4-10", "tolerance_ms": [-0.2, 1.1]}]}
 EOF
+cat >"$OUT/sim5.json" <<'EOF'
+{"entries": [
+ {"id": "SIM-U5-3", "tolerance_ms": [3.0, 4.0], "tolerance_ms_odd": [40.0, 41.5]},
+ {"id": "SIM-U5-9a", "tolerance_ms": [24.8, 26.2]},
+ {"id": "SIM-U5-9b", "tolerance_ms": [30.7, 32.2]},
+ {"id": "SIM-U5-9c", "tolerance_ms": [30.7, 32.2]},
+ {"id": "SIM-U5-10", "tolerance_ms": [-0.2, 1.1]}]}
+EOF
+cat >"$OUT/sim6.json" <<'EOF'
+{"entries": [
+ {"id": "SIM-U5-2", "value": "fixed"},
+ {"id": "SIM-U5-2b", "value": "equal"},
+ {"id": "SIM-U5-3", "tolerance_ms": [3.0, 4.0], "tolerance_ms_odd": [40.0, 41.5]},
+ {"id": "SIM-U5-9a", "tolerance_ms": [24.8, 26.2]},
+ {"id": "SIM-U5-9b", "tolerance_ms": [30.7, 32.2]},
+ {"id": "SIM-U5-9c", "tolerance_ms": [30.7, 32.2]},
+ {"id": "SIM-U5-13a", "tolerance_ms": [30.9, 31.1]},
+ {"id": "SIM-U5-13b", "tolerance_ms": [31.7, 31.9]},
+ {"id": "SIM-U5-13c", "tolerance_ms": [30.9, 31.1]},
+ {"id": "SIM-U5-13d", "tolerance_ms": [30.9, 31.1]},
+ {"id": "SIM-U5-14", "cut_ms": {"below": 31.4, "from": 31.4}, "min_share": 0.99},
+ {"id": "SIM-U5-10", "tolerance_ms": [-0.2, 1.1]}]}
+EOF
 cat >"$OUT/signal.json" <<'EOF'
 {"entries": [{"id": "P-R2-1", "data": "R2 idle"}, {"id": "P-R3-1", "data": "R3 mode-0"}]}
 EOF
@@ -54,7 +77,7 @@ batch() {
 
 FAILS=0
 score() {
-	python3 -I -B "$HERE/score_batch_i.py" "$OUT/$1" --sim "$OUT/sim.json" --signal "$OUT/signal.json"
+	python3 -I -B "$HERE/score_batch_i.py" "$OUT/$1" --sim "$OUT/${SIM:-sim.json}" --signal "$OUT/signal.json"
 }
 expect() {
 	local name=$1 id=$2 want=$3 got
@@ -142,7 +165,7 @@ s2ok s2ok_norun
 rm "$OUT/s2ok_norun/out/3-1.txt"
 expect s2ok_norun SIM-U4-11 "S2+RK: miss (missing data)"
 expect s2ok_norun "SIM-U4 S2" "I-15 run missing"
-expect s2ok_norun "SIM-U4 time model" "bound: SIM-U4-3 I-1, SIM-U4-9a I-1 |"
+expect s2ok_norun "SIM-U4 time model" "bound: SIM-U4-3 I-1, SIM-U4-3 I-15, SIM-U4-9a I-1, SIM-U4-9a I-15, SIM-U4-9b I-15, SIM-U4-9c I-15 |"
 
 s2ok s2ok_empty
 : >"$OUT/s2ok_empty/out/2-1.txt"
@@ -166,6 +189,60 @@ echo "23 item 3 try 2 rc 0: record 15 10 12 late" >>"$OUT/s2ok_retry/guard.log"
 expect s2ok_retry SIM-U4-11 "in 3 tries"
 expect s2ok_retry "SIM-U4 S2" "refuted by SIM-U4-11"
 expect s2ok_retry SIM-U4-12 "earlier tries 1"
+
+SIM=sim5.json expect s2ok SIM-U5-3 "counter 281 odd"
+SIM=sim5.json expect s2ok SIM-U5-3 "I-1: hit; I-15: hit"
+SIM=sim5.json expect s2ok "SIM-U5 S2" "S2: not refuted"
+SIM=sim5.json expect s2ok "SIM-U5 time model" "bound: SIM-U5-9a I-1, SIM-U5-9a I-15 |"
+
+s2ok s2ok_even
+s2ok s2ok_p4noc
+for f in "$OUT/s2ok_even/out/2-1.txt" "$OUT/s2ok_even/out/3-1.txt"; do
+	awk '$1 == "P" && $2 == "4" { p4 = 1 } p4 && $1 == "C" { $4 = $4 + 1; p4 = 0 } { print }' "$f" >"$f.tmp"
+	mv "$f.tmp" "$f"
+done
+awk '$1 == "P" && $2 == "4" { p4 = 1 } p4 && $1 == "C" { p4 = 0; next } { print }' "$OUT/s2ok_p4noc/out/2-1.txt" >"$OUT/s2ok_p4noc/out/2-1.txt.tmp"
+mv "$OUT/s2ok_p4noc/out/2-1.txt.tmp" "$OUT/s2ok_p4noc/out/2-1.txt"
+SIM=sim5.json expect s2ok_even SIM-U5-3 "counter 282 even"
+SIM=sim5.json expect s2ok_even SIM-U5-3 "I-1: miss; I-15: miss"
+SIM=sim5.json expect s2ok_p4noc SIM-U5-3 "I-1: miss (no counter after the P 4 line); I-15: hit"
+expect s2ok_p4noc SIM-U4-3 "I-1: miss; I-15: miss"
+SIM=sim5.json expect s2ok_p4noc "SIM-U5 time model" "bound: SIM-U5-3 I-1,"
+
+s2ok s2par
+for f in "$OUT/s2par/out/2-1.txt" "$OUT/s2par/out/3-1.txt"; do
+	awk 'NR == FNR { if ($1 == "P") { d = ($2 == "1" || $2 == "5") && NF >= 8; if (d) n++ }
+			if ($1 == "C" && d && !(n in odd)) odd[n] = $4 % 2
+			next }
+		$1 == "P" && ($2 == "1" || $2 == "5") && NF >= 8 { m++; if (m > 1 && odd[m]) $3 = $3 + 800000 }
+		{ print }' "$f" "$f" >"$f.tmp"
+	mv "$f.tmp" "$f"
+done
+s2ok s2par_noc
+cp "$OUT/s2par/out/2-1.txt" "$OUT/s2par_noc/out/2-1.txt"
+cp "$OUT/s2par/out/3-1.txt" "$OUT/s2par_noc/out/3-1.txt"
+awk '$1 == "C" && ++n == 4 { next } { print }' "$OUT/s2par_noc/out/2-1.txt" >"$OUT/s2par_noc/out/2-1.txt.tmp"
+mv "$OUT/s2par_noc/out/2-1.txt.tmp" "$OUT/s2par_noc/out/2-1.txt"
+SIM=sim6.json expect s2par SIM-U5-13a "I-1: hit; I-15: hit"
+SIM=sim6.json expect s2par SIM-U5-13b "I-1 median 31.800"
+SIM=sim6.json expect s2par SIM-U5-13b "I-1: hit; I-15: hit"
+SIM=sim6.json expect s2par SIM-U5-13c "I-1: hit; I-15: hit"
+SIM=sim6.json expect s2par SIM-U5-13d "I-1: miss; I-15: miss"
+SIM=sim6.json expect s2par SIM-U5-14 "share 1.0000"
+SIM=sim6.json expect s2par SIM-U5-14 "I-1: hit; I-15: hit"
+SIM=sim6.json expect s2par "SIM-U5 time model" "SIM-U5-13d I-1, SIM-U5-13d I-15 |"
+SIM=sim6.json expect s2ok SIM-U5-14 "I-1: miss; I-15: miss"
+SIM=sim6.json expect s2ok "SIM-U5 time model" "SIM-U5-14 I-1, SIM-U5-14 I-15 |"
+SIM=sim6.json expect s2par_noc SIM-U5-13a "I-1: miss (2 gaps without a counter)"
+SIM=sim6.json expect s2par_noc SIM-U5-14 "I-1: miss (2 gaps without a counter); I-15: hit"
+SIM=sim6.json expect s2ok SIM-U5-2 "S2+RK: hit"
+SIM=sim6.json expect s2ok SIM-U5-2b "0 of 2 snapshots"
+if SIM=sim5.json score s2par | grep -q "^SIM-U5-1[34]"; then
+	echo "FAIL s2par: SIM-U5-13/14 lines without entries"
+	FAILS=$((FAILS + 1))
+else
+	echo "ok   s2par: no SIM-U5-13/14 lines without entries"
+fi
 
 batch twice
 printf '%s\n' "reset" "record 1 10 20 late" "record 1 10 20 late" "reset" >"$OUT/twice/batch"
