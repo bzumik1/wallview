@@ -1,8 +1,10 @@
+mod cage;
 mod flags;
 mod layout;
 mod namespace;
 mod policies;
 mod profile;
+mod supervisor;
 mod sys;
 mod url;
 
@@ -15,7 +17,10 @@ use url::DashboardUrl;
 
 const USAGE: &str = "usage: wallview-kiosk launch --tree DIR --profile DIR --url URL (--headless | --wayland SOCKET) \
 [--render-node PATH] [--resolv FILE] [--policies FILE] [--language LANGUAGE] [--fresh] [--extra ARGUMENT]...
-Chromium reads DevTools commands from file descriptor 3 and writes to file descriptor 4.";
+Chromium reads DevTools commands from file descriptor 3 and writes to file descriptor 4.
+       wallview-kiosk run [--run DIR] [--data DIR] [--userdata DIR] [--os-release FILE] [--resolv FILE] [--policies FILE]
+[--tree DIR] [--render-node PATH] [--cage BINARY] [--cage-runtime DIR] [--cage-env NAME=VALUE]... [--no-display]
+Exits with 3 when Chromium is not available for this boot.";
 
 struct Options {
     tree: Option<PathBuf>,
@@ -31,10 +36,41 @@ struct Options {
     extra: Vec<String>,
 }
 
-fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Options, String> {
-    if arguments.next().as_deref() != Some("launch") {
-        return Err(USAGE.into());
+fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::Paths, String> {
+    let mut paths = supervisor::Paths {
+        run: PathBuf::from("/run/wallview"),
+        data: PathBuf::from("/data/wallview"),
+        userdata: PathBuf::from("/userdata"),
+        os_release: PathBuf::from("/etc/os-release"),
+        resolv_conf: PathBuf::from("/etc/resolv.conf"),
+        policies: PathBuf::from(policies::STATIC_POLICIES),
+        tree: None,
+        render_node: None,
+        cage: cage::Settings { binary: PathBuf::from("/usr/bin/cage"), runtime_directory: PathBuf::from("/run/compositor"), card: None, environment: Vec::new() },
+        display: true,
+    };
+    while let Some(option) = arguments.next() {
+        let mut value = || arguments.next().ok_or_else(|| format!("{option} needs a value"));
+        match option.as_str() {
+            "--run" => paths.run = value()?.into(),
+            "--data" => paths.data = value()?.into(),
+            "--userdata" => paths.userdata = value()?.into(),
+            "--os-release" => paths.os_release = value()?.into(),
+            "--resolv" => paths.resolv_conf = value()?.into(),
+            "--policies" => paths.policies = value()?.into(),
+            "--tree" => paths.tree = Some(value()?.into()),
+            "--render-node" => paths.render_node = Some(value()?.into()),
+            "--cage" => paths.cage.binary = value()?.into(),
+            "--cage-runtime" => paths.cage.runtime_directory = value()?.into(),
+            "--cage-env" => paths.cage.environment.push(value()?),
+            "--no-display" => paths.display = false,
+            _ => return Err(format!("unknown option {option}\n{USAGE}")),
+        }
     }
+    Ok(paths)
+}
+
+fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         tree: None,
         profile: None,
@@ -111,7 +147,12 @@ fn main() {
         eprintln!("wallview-kiosk: runs as root");
         std::process::exit(2);
     }
-    let result = parse(std::env::args().skip(1)).and_then(launch);
+    let mut arguments = std::env::args().skip(1);
+    let result = match arguments.next().as_deref() {
+        Some("launch") => parse(arguments).and_then(launch),
+        Some("run") => parse_run(arguments).and_then(supervisor::run),
+        _ => Err(USAGE.into()),
+    };
     match result {
         Ok(code) => std::process::exit(code),
         Err(message) => {

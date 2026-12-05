@@ -63,6 +63,7 @@ CARGO=$HOME/.cargo/bin/cargo
 env -i HOME="$HOME" PATH=/usr/bin:/bin CARGO_TARGET_DIR="$HOME/build/agent-target" \
 	"$CARGO" build --release --locked --manifest-path "$WALLVIEW/agent/Cargo.toml"
 install -D -m 0755 "$HOME/build/agent-target/release/wallview-agent" "$TARGET/usr/bin/wallview-agent"
+install -D -m 0755 "$HOME/build/agent-target/release/wallview-kiosk" "$TARGET/usr/bin/wallview-kiosk"
 
 version=${WALLVIEW_VERSION:-$(cat "$WALLVIEW/VERSION").dev0}
 variant=${WALLVIEW_VARIANT:-dev}
