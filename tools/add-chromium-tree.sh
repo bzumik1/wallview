@@ -54,25 +54,33 @@ sudo "${MKFS_EROFS:-mkfs.erofs}" -zlz4hc,9 -T"$SOURCE_DATE_EPOCH" --preserve-mti
 sudo chown "$(id -u):$(id -g)" "$out"
 sudo "${FSCK_EROFS:-fsck.erofs}" "$out" > /dev/null
 
+command -v getcap > /dev/null || fail "getcap not found (libcap2-bin)"
+
 privileged() {
 	(cd "$1" && sudo find . -path "./$mount_point" -prune -o \( -perm /6000 -o -type b -o -type c \) -printf '%M %U %G %p\n' | sort)
-	(cd "$1" && sudo getcap -r . 2> /dev/null | grep -v "^\./$mount_point/" | sort)
+	(cd "$1" && sudo getcap -r . | { grep -v "^\./$mount_point/" || true; } | sort)
+}
+
+listing() {
+	(cd "$1" && sudo find . -path "./$mount_point" -prune -o -printf '%y %m %U %G %s %T@ %p %l\n' | sort)
+	(cd "$1" && sudo find . -path "./$mount_point" -prune -o -type f -print0 | sort -z | sudo xargs -0 -r sha256sum)
+}
+
+compare() {
+	"$1" "$base" > "$work/base.$1"
+	"$1" "$check" > "$work/check.$1"
+	if ! diff "$work/base.$1" "$work/check.$1" > "$work/$1.diff"; then
+		head -20 "$work/$1.diff" >&2
+		fail "$2 of the root file system differ in the slot image"
+	fi
 }
 
 sudo mount -t erofs -o loop,ro "$out" "$check" || fail "cannot mount $out"
-privileged "$base" > "$work/base.list"
-privileged "$check" > "$work/check.list"
-diff "$work/base.list" "$work/check.list" > /dev/null || {
-	diff "$work/base.list" "$work/check.list" >&2 || true
-	fail "setuid, setgid, device or capability entries of the root file system changed"
-}
-[ -s "$work/base.list" ] || fail "the root file system has no setuid file, device node or capability at all; the check would prove nothing"
-if ! sudo diff -r --no-dereference -x chromium "$base" "$check" > "$work/content.diff" 2>&1; then
-	head -20 "$work/content.diff" >&2
-	fail "the root file system's files differ in the slot image"
-fi
+compare privileged "the setuid, setgid, device and capability entries"
+[ -s "$work/base.privileged" ] || fail "the root file system has no setuid file, device node or capability at all; the check would prove nothing"
+compare listing "the types, modes, owners, sizes, mtimes, link targets and contents"
 if [ -n "$(sudo find "$check/$mount_point" -type f -perm /6000 -print -quit)" ]; then
 	fail "the tree in the slot image still has setuid or setgid files"
 fi
 
-echo "rootfs $(($(wc -c < "$rootfs") / 1048576)) MiB + Chromium tree = $(($(wc -c < "$out") / 1048576)) MiB; privileged entries kept: $(wc -l < "$work/base.list")"
+echo "rootfs $(($(wc -c < "$rootfs") / 1048576)) MiB + Chromium tree = $(($(wc -c < "$out") / 1048576)) MiB; privileged entries kept: $(wc -l < "$work/base.privileged")"
