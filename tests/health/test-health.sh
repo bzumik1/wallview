@@ -970,6 +970,34 @@ at 1030
 logged "killing wallview-kiosk $SUPERVISOR: DRM commit timeouts" || fail "kiosk not killed on DRM timeouts"
 teardown
 
+setup "A/B trial on WebKit while a dev image is configured for Chromium: not marked good"
+ab_slot trial 0
+trial_ready
+echo chromium > "$ROOT/data/wallview/browser"
+echo WALLVIEW_VARIANT=dev > "$ROOT/etc/os-release"
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+alive_at 180
+expect_no_call "wallview-state mark-good" 180
+logged "trial: waiting for Chromium configured, but WebKit runs" || fail "WebKit fallback on a Chromium trial not reported"
+teardown
+
+setup "A/B trial on WebKit in a release image with a leftover chromium setting: marked good"
+ab_slot trial 0
+trial_ready
+echo chromium > "$ROOT/data/wallview/browser"
+echo WALLVIEW_VARIANT=release > "$ROOT/etc/os-release"
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+expect_call "wallview-state mark-good" 150
+teardown
+
 setup "a stale kiosk.pid of another process falls back to wallview-browser"
 ab_slot trial 0
 trial_ready

@@ -617,6 +617,13 @@ check_killed() {
 	fi
 }
 
+chromium_configured() {
+	local engine
+	engine=
+	[ -f "$DATA/browser" ] && read -r engine < "$DATA/browser"
+	[ "$engine" = chromium ] && grep -qx WALLVIEW_VARIANT=dev "$ROOT/etc/os-release" 2>/dev/null
+}
+
 chromium_ready() {
 	local key value engine state page loaded compositing stamp
 	CHROMIUM_WHY=
@@ -679,7 +686,11 @@ check_browser() {
 	transition heartbeat "$stale" && [ "$stale" = yes ] && announce "$BROWSER_NAME $BROWSER heartbeat stale"
 	if [ "$stale" = no ] && [ "$hb_pid" = "$BROWSER" ]; then
 		if [ "$ENGINE" = webkit ]; then
-			BROWSER_UP=yes
+			if chromium_configured; then
+				BROWSER_WHY="Chromium configured, but WebKit runs"
+			else
+				BROWSER_UP=yes
+			fi
 		elif chromium_ready; then
 			BROWSER_UP=yes
 		else
