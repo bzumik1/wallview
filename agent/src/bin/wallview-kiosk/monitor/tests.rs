@@ -158,7 +158,7 @@ fn crash_reloads_the_start_url_after_two_seconds() {
     peer.event(json!({"method": "Target.targetCrashed", "params": {"targetId": "T2", "status": "crashed", "errorCode": 11}}));
     assert!(peer.take_effects().is_empty());
     peer.event(json!({"method": "Target.targetCrashed", "params": {"targetId": "T1", "status": "killed", "errorCode": 9}}));
-    assert_eq!(peer.take_effects(), vec![Effect::Incident("crash reload")]);
+    assert_eq!(peer.take_effects(), vec![Effect::Incident("crash reload"), Effect::StatusChanged]);
     peer.advance(1);
     assert!(peer.take_sent("Page.navigate").is_empty());
     assert!(peer.take_sent("Page.getLayoutMetrics").is_empty());
@@ -202,8 +202,45 @@ fn three_probe_misses_kill_the_renderers() {
     peer.advance(10);
     assert_eq!(peer.take_effects(), vec![Effect::Incident("hang kill"), Effect::KillRenderers]);
     peer.take_sent("Page.getLayoutMetrics");
-    peer.advance(30);
+    peer.advance(9);
     assert!(peer.take_sent("Page.getLayoutMetrics").is_empty());
+    assert!(peer.take_effects().is_empty());
+    peer.advance(1);
+    assert_eq!(peer.take_effects(), vec![Effect::Restart("the kiosk page did not recover from the hang kill")]);
+}
+
+fn hang(peer: &mut Peer) {
+    peer.advance(10);
+    for _ in 0..3 {
+        peer.take_sent("Page.getLayoutMetrics");
+        peer.advance(10);
+    }
+}
+
+#[test]
+fn a_crash_after_the_hang_kill_reloads() {
+    let mut peer = Peer::start("http://ha.example:8123", false);
+    peer.navigated("http://ha.example:8123/lovelace/0");
+    peer.loaded();
+    peer.take_effects();
+    hang(&mut peer);
+    assert_eq!(peer.take_effects(), vec![Effect::Incident("hang kill"), Effect::KillRenderers]);
+    peer.event(json!({"method": "Target.targetCrashed", "params": {"targetId": "T1", "status": "killed", "errorCode": 9}}));
+    assert_eq!(peer.take_effects(), vec![Effect::Incident("crash reload"), Effect::StatusChanged]);
+    peer.advance(2);
+    assert_eq!(peer.take_sent("Page.navigate").len(), 1);
+    peer.advance(30);
+    assert!(peer.take_effects().is_empty());
+}
+
+#[test]
+fn incidents_are_reported_once_per_interval_and_kind() {
+    let mut incidents = Incidents::default();
+    let now = Instant::now();
+    assert!(incidents.due("crash reload", now));
+    assert!(incidents.due("hang kill", now));
+    assert!(!incidents.due("crash reload", now + INCIDENT_INTERVAL - Duration::from_secs(1)));
+    assert!(incidents.due("crash reload", now + INCIDENT_INTERVAL));
 }
 
 #[test]

@@ -110,6 +110,7 @@ stop_supervisor() {
 	while [ -d "/proc/$pid" ]; do
 		if [ "$polls" -ge "$SUPERVISOR_STOP_POLLS" ]; then
 			kill -9 "$pid" 2>/dev/null
+			rm -f /run/wallview/browser.alive /run/wallview/kiosk-status
 			return 1
 		fi
 		sleep 0.1

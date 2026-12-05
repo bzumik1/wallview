@@ -11,6 +11,8 @@ pub const PROBE_MISSES: u32 = 3;
 pub const GPU_INTERVAL: Duration = Duration::from_secs(30);
 pub const GPU_SOFTWARE_POLLS: u32 = 2;
 pub const CRASH_RELOAD_DELAY: Duration = Duration::from_secs(2);
+pub const HANG_RECOVERY: Duration = Duration::from_secs(10);
+pub const INCIDENT_INTERVAL: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageClass {
@@ -83,6 +85,21 @@ struct GpuPoll {
     process: Option<bool>,
 }
 
+#[derive(Default)]
+pub struct Incidents {
+    last: HashMap<&'static str, Instant>,
+}
+
+impl Incidents {
+    pub fn due(&mut self, detail: &'static str, now: Instant) -> bool {
+        if self.last.get(detail).is_some_and(|last| now < *last + INCIDENT_INTERVAL) {
+            return false;
+        }
+        self.last.insert(detail, now);
+        true
+    }
+}
+
 pub struct Monitor {
     start_url: String,
     origin: String,
@@ -107,6 +124,7 @@ pub struct Monitor {
     gpu: GpuPoll,
     software_polls: u32,
     reload_at: Option<Instant>,
+    hang_deadline: Option<Instant>,
 }
 
 impl Monitor {
@@ -135,6 +153,7 @@ impl Monitor {
             gpu: GpuPoll::default(),
             software_polls: 0,
             reload_at: None,
+            hang_deadline: None,
         };
         monitor.command(Purpose::Discover, "Target.setDiscoverTargets", json!({"discover": true}), false);
         monitor
@@ -157,7 +176,7 @@ impl Monitor {
         if !self.ping_pending {
             deadline = deadline.min(self.next_ping);
         }
-        if let Some(at) = self.reload_at {
+        for at in [self.reload_at, self.hang_deadline].into_iter().flatten() {
             deadline = deadline.min(at);
         }
         if self.probing() {
@@ -346,6 +365,8 @@ impl Monitor {
         }
         self.log("the kiosk page crashed, reloading");
         self.effects.push(Effect::Incident("crash reload"));
+        self.set_page(PageClass::Starting);
+        self.hang_deadline = None;
         self.loaded = false;
         self.dialog = false;
         self.probe = None;
@@ -430,15 +451,21 @@ impl Monitor {
                 self.effects.push(Effect::Restart("the crashed kiosk page has no session"));
             }
         }
+        if self.hang_deadline.is_some_and(|at| now >= at) {
+            self.hang_deadline = None;
+            self.effects.push(Effect::Restart("the kiosk page did not recover from the hang kill"));
+        }
         if self.probing() {
-            if let Some((_, sent)) = self.probe {
+            if let Some((id, sent)) = self.probe {
                 if now >= sent + PROBE_INTERVAL {
+                    self.pending.remove(&id);
                     self.probe = None;
                     self.probe_misses += 1;
                     self.log(format!("hang probe miss {}", self.probe_misses));
                     if self.probe_misses >= PROBE_MISSES {
                         self.probe_misses = 0;
                         self.loaded = false;
+                        self.hang_deadline = Some(now + HANG_RECOVERY);
                         self.effects.push(Effect::Incident("hang kill"));
                         self.effects.push(Effect::KillRenderers);
                     }
@@ -453,6 +480,7 @@ impl Monitor {
         if now >= self.next_gpu {
             self.next_gpu = now + GPU_INTERVAL;
             self.gpu = GpuPoll::default();
+            self.pending.retain(|_, purpose| !matches!(purpose, Purpose::GpuInfo | Purpose::GpuProcesses));
             self.command(Purpose::GpuInfo, "SystemInfo.getInfo", json!({}), false);
             self.command(Purpose::GpuProcesses, "SystemInfo.getProcessInfo", json!({}), false);
         }

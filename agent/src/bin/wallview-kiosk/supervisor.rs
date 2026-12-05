@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::cage::{self, Settings};
 use crate::devtools::Pipe;
 use crate::flags::{self, Display};
-use crate::monitor::{Effect, Monitor};
+use crate::monitor::{Effect, Incidents, Monitor, INCIDENT_INTERVAL};
 use crate::namespace::{self, DevTools, Launch};
 use crate::url::DashboardUrl;
 use crate::{layout, policies, sys};
@@ -121,7 +121,7 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
             paths.render_node = cage::render_node().ok().flatten();
         }
     }
-    let mut supervisor = Supervisor { paths, tree, profile, wake: wake_read, cage: None, cage_ready: false, cage_failures: Vec::new(), cage_next: Instant::now(), browser: None, browser_next: Instant::now(), restarting: false, devtools: None, splash_dropped: false };
+    let mut supervisor = Supervisor { paths, tree, profile, wake: wake_read, cage: None, cage_ready: false, cage_failures: Vec::new(), cage_next: Instant::now(), browser: None, browser_next: Instant::now(), restarting: None, devtools: None, incidents: Incidents::default(), splash_dropped: false };
     supervisor.serve();
     Ok(0)
 }
@@ -137,7 +137,8 @@ struct Supervisor {
     cage_next: Instant,
     browser: Option<libc::pid_t>,
     browser_next: Instant,
-    restarting: bool,
+    restarting: Option<Instant>,
+    incidents: Incidents,
     devtools: Option<(Pipe, Monitor)>,
     splash_dropped: bool,
 }
@@ -242,7 +243,7 @@ impl Supervisor {
         let pid = namespace::spawn(launch).map_err(|error| error.to_string())?;
         let monitor = Monitor::new(&url, self.paths.render_node.is_some(), Instant::now());
         self.devtools = Some((Pipe::new(commands_write, events_read), monitor));
-        self.restarting = false;
+        self.restarting = None;
         self.handle_effects();
         Ok(pid)
     }
@@ -266,9 +267,16 @@ impl Supervisor {
                 log(format!("browser namespace {pid} exited ({})", describe(status)));
                 self.browser = None;
                 self.devtools = None;
-                self.restarting = false;
+                self.restarting = None;
                 self.browser_next = Instant::now() + RESTART_DELAY;
                 self.write_status();
+            }
+        }
+        if let (Some(pid), Some(deadline)) = (self.browser, self.restarting) {
+            if Instant::now() >= deadline {
+                log(format!("browser namespace {pid} still running after {STOP_SECONDS} s, killing"));
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                self.restarting = Some(deadline + Duration::from_secs(STOP_SECONDS));
             }
         }
         if self.cage.is_some() && !self.cage_ready && Instant::now() >= self.cage_next {
@@ -286,8 +294,8 @@ impl Supervisor {
     fn sleep(&mut self, timeout: Duration) {
         let now = Instant::now();
         let timeout = match &self.devtools {
-            Some((_, monitor)) => timeout.min(monitor.next_deadline().saturating_duration_since(now)),
-            None => timeout,
+            Some((pipe, monitor)) if !pipe.is_closed() => timeout.min(monitor.next_deadline().saturating_duration_since(now)),
+            _ => timeout,
         };
         let mut fds = vec![libc::pollfd { fd: self.wake.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
         if let Some((pipe, _)) = &self.devtools {
@@ -298,29 +306,41 @@ impl Supervisor {
                 fds.push(libc::pollfd { fd, events: libc::POLLOUT, revents: 0 });
             }
         }
-        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout.as_millis() as libc::c_int) };
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout.as_micros().div_ceil(1000) as libc::c_int) };
         let mut buffer = [0u8; 4096];
         while unsafe { libc::read(self.wake.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
+        let mut closed = false;
         if let Some((pipe, monitor)) = &mut self.devtools {
             pipe.flush();
             let now = Instant::now();
             for message in pipe.read() {
                 monitor.message(&message, now);
             }
-            if !pipe.is_closed() {
+            closed = pipe.is_closed();
+            if !closed {
                 monitor.tick(now);
             }
         }
         self.handle_effects();
+        if closed {
+            self.reap();
+            if self.devtools.is_some() {
+                self.restart("the DevTools pipe closed");
+            }
+        }
     }
 
     fn handle_effects(&mut self) {
-        let Some((pipe, monitor)) = &mut self.devtools else { return };
+        let Some((_, monitor)) = &mut self.devtools else { return };
         let effects = monitor.take_effects();
         let mut status = false;
         for effect in effects {
             match effect {
-                Effect::Send(message) => pipe.send(&message),
+                Effect::Send(message) => {
+                    if let Some((pipe, _)) = &mut self.devtools {
+                        pipe.send(&message);
+                    }
+                }
                 Effect::Heartbeat => {
                     if let Err(error) = write_atomic(&self.paths.run.join(HEARTBEAT), &format!("{} {}\n", boot_seconds(), std::process::id())) {
                         log(format!("heartbeat: {error}"));
@@ -330,22 +350,37 @@ impl Supervisor {
                 Effect::StatusChanged => status = true,
                 Effect::KillRenderers => {
                     if let Some(init) = self.browser {
-                        log(format!("the page does not answer, killing {} renderer processes", kill_renderers(init)));
+                        let killed = kill_renderers(init);
+                        log(format!("the page does not answer, killing {killed} renderer processes"));
+                        if killed == 0 {
+                            self.restart("no renderer process to kill");
+                        }
                     }
                 }
-                Effect::Restart(reason) => {
-                    if let (Some(init), false) = (self.browser, self.restarting) {
-                        log(format!("{reason}, restarting the browser"));
-                        unsafe { libc::kill(init, libc::SIGTERM) };
-                        self.restarting = true;
+                Effect::Restart(reason) => self.restart(reason),
+                Effect::Incident(detail) => {
+                    if self.incidents.due(detail, Instant::now()) {
+                        report(&self.paths.event, detail);
+                    } else {
+                        log(format!("{detail}, incident not reported again within {} s", INCIDENT_INTERVAL.as_secs()));
                     }
                 }
-                Effect::Incident(detail) => report(&self.paths.event, detail),
                 Effect::Log(message) => log(message),
             }
         }
         if status {
             self.write_status();
+        }
+    }
+
+    fn restart(&mut self, reason: &str) {
+        if STOP.load(Ordering::SeqCst) || self.restarting.is_some() {
+            return;
+        }
+        if let Some(init) = self.browser {
+            log(format!("{reason}, restarting the browser"));
+            unsafe { libc::kill(init, libc::SIGTERM) };
+            self.restarting = Some(Instant::now() + Duration::from_secs(STOP_SECONDS));
         }
     }
 
