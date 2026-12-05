@@ -19,6 +19,7 @@ pub struct Launch {
     pub profile: PathBuf,
     pub wayland_socket: Option<PathBuf>,
     pub render_node: Option<PathBuf>,
+    pub preload: Option<PathBuf>,
     pub resolv_conf: PathBuf,
     pub policies: Vec<(&'static str, Vec<u8>)>,
     pub arguments: Vec<String>,
@@ -225,6 +226,10 @@ fn mounts(launch: &Launch) -> io::Result<()> {
     tmpfs(layout::RUNTIME_DIRECTORY, nosuid | nodev | noexec, runtime)?;
     if let Some(socket) = &launch.wayland_socket {
         bind_file(socket, &at(layout::WAYLAND_SOCKET))?;
+    }
+    if let Some(preload) = &launch.preload {
+        bind_file(preload, &at(layout::PRELOAD))?;
+        read_only(&at(layout::PRELOAD), nosuid | nodev)?;
     }
 
     if launch.resolv_conf.exists() {

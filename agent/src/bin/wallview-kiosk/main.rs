@@ -27,7 +27,7 @@ const USAGE: &str = "usage: wallview-kiosk launch --tree DIR --profile DIR --url
 Chromium reads DevTools commands from file descriptor 3 and writes to file descriptor 4.
        wallview-kiosk run [--run DIR] [--data DIR] [--userdata DIR] [--os-release FILE] [--resolv FILE] [--policies FILE]
 [--tree DIR] [--render-node PATH] [--cage BINARY] [--cage-runtime DIR] [--cage-env NAME=VALUE]... [--event BINARY] [--no-display]
-[--agent-socket PATH] [--meminfo FILE] [--builtin-wifi FILE]
+[--agent-socket PATH] [--meminfo FILE] [--builtin-wifi FILE] [--preload FILE]
 Exits with 3 when Chromium is not available for this boot.
        wallview-kiosk allow-browser [--data DIR] [--os-release FILE] [--builtin-wifi FILE]
 Development images only: writes browser-allowed for the current Wi-Fi configuration.";
@@ -62,6 +62,7 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
         agent_socket: PathBuf::from("/run/wallview/agent/agent.sock"),
         meminfo: PathBuf::from("/proc/meminfo"),
         builtin_wifi: PathBuf::from(browser_allowed::BUILTIN_WIFI),
+        preload: PathBuf::from(supervisor::PRELOAD),
     };
     while let Some(option) = arguments.next() {
         let mut value = || arguments.next().ok_or_else(|| format!("{option} needs a value"));
@@ -82,6 +83,7 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
             "--agent-socket" => paths.agent_socket = value()?.into(),
             "--meminfo" => paths.meminfo = value()?.into(),
             "--builtin-wifi" => paths.builtin_wifi = value()?.into(),
+            "--preload" => paths.preload = value()?.into(),
             _ => return Err(format!("unknown option {option}\n{USAGE}")),
         }
     }
@@ -169,10 +171,11 @@ fn launch(options: Options) -> Result<i32, String> {
         profile: options.profile.ok_or_else(|| missing("--profile"))?,
         wayland_socket: options.wayland_socket,
         render_node: options.render_node,
+        preload: None,
         resolv_conf: options.resolv_conf,
         policies: policies::files(&static_policies, &url)?,
         arguments: flags::arguments(display, &url, &options.extra),
-        environment: flags::environment(display, options.language.as_deref()),
+        environment: flags::environment(display, options.language.as_deref(), false),
         devtools: DevTools { commands: inherited(3)?, events: inherited(4)? },
         fresh_profile: options.fresh,
         cgroup: None,

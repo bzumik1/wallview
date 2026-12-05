@@ -77,14 +77,18 @@ fn merge_features(arguments: Vec<String>) -> Vec<String> {
     others
 }
 
-pub fn environment(display: Display, language: Option<&str>) -> Vec<String> {
+pub fn environment(display: Display, language: Option<&str>, preload: bool) -> Vec<String> {
     let mut environment = vec![
         format!("HOME={}", layout::PROFILE),
         "PATH=/usr/bin:/bin".to_string(),
         "LANG=C.UTF-8".to_string(),
         "DBUS_SESSION_BUS_ADDRESS=disabled:".to_string(),
         format!("XDG_RUNTIME_DIR={}", layout::RUNTIME_DIRECTORY),
+        "MESA_SHADER_CACHE_DISABLE=true".to_string(),
     ];
+    if preload {
+        environment.push(format!("LD_PRELOAD={}", layout::PRELOAD));
+    }
     if let Some(language) = language.filter(|language| valid_language(language)) {
         environment.push(format!("LANGUAGE={language}"));
     }
@@ -147,11 +151,13 @@ mod tests {
 
     #[test]
     fn sets_the_environment_without_untrusted_language_text() {
-        let environment = environment(Display::Wayland, Some("cs"));
+        let environment = environment(Display::Wayland, Some("cs"), true);
         assert!(environment.contains(&"LANGUAGE=cs".to_string()));
+        assert!(environment.contains(&"MESA_SHADER_CACHE_DISABLE=true".to_string()));
+        assert!(environment.contains(&"LD_PRELOAD=/run/wallview-preload.so".to_string()));
         assert!(environment.contains(&"WAYLAND_DISPLAY=/run/wayland-0".to_string()));
         assert!(environment.contains(&"DBUS_SESSION_BUS_ADDRESS=disabled:".to_string()));
-        let headless = super::environment(Display::Headless, Some("cs;rm -rf"));
-        assert!(!headless.iter().any(|variable| variable.starts_with("LANGUAGE=") || variable.starts_with("WAYLAND_DISPLAY=")));
+        let headless = super::environment(Display::Headless, Some("cs;rm -rf"), false);
+        assert!(!headless.iter().any(|variable| variable.starts_with("LANGUAGE=") || variable.starts_with("WAYLAND_DISPLAY=") || variable.starts_with("LD_PRELOAD=")));
     }
 }
