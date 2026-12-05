@@ -49,6 +49,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 - [Voice assistant](docs/voice-assistant.md): audio hardware, Home Assistant Assist satellite design and plan
 - [Development environment](docs/dev-environment.md): macOS test station, Lima build VM, tools
 - [Design](docs/design/README.md): WallView OS design kit, logo, colour tokens, typography
+- [Upstream register](docs/upstream.md): every change we carry against an upstream project and upstream bugs without a patch
 
 ## Repository layout
 
