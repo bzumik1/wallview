@@ -6,7 +6,7 @@ if [ -n "$R" ]; then
 fi
 MODE=${1:-}
 ID=${2:-}
-case "$ID" in '' | *[!A-Za-z0-9._-]*) echo "usage: $0 run <id> <owner> <sha256> <notouch|touch> | deadman <id> | recover <id>" >&2; exit 2 ;; esac
+case "$ID" in '' | *[!A-Za-z0-9._-]*) echo "usage: $0 run <id> <owner> <sha256> <notouch|touch> | deadman <id> <token> | recover <id>" >&2; exit 2 ;; esac
 D=$R/tmp/touchrec/$ID
 BIN=$D/cstfw-rec
 LOG=$D/guard.log
@@ -73,7 +73,8 @@ ours() {
 }
 
 release_lock() {
-	if [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$(cat "$D/owner" 2>/dev/null)" ]; then
+	if [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$(cat "$D/owner" 2>/dev/null)" ] ||
+		{ [ ! -e "$D/owner" ] && [ -n "${TOKEN:-}" ] && [ "$(cat "$LOCK/run" 2>/dev/null)" = "$TOKEN" ]; }; then
 		rm -rf "$LOCK"
 		log "lock released"
 	fi
@@ -406,7 +407,9 @@ guard_run() {
 	fi
 	printf '%s\n' "$OWNER" >"$LOCK/owner"
 	date '+%Y-%m-%dT%H:%M:%S%z' >"$LOCK/since"
-	log "lock taken"
+	TOKEN="$$.$(up).$(date +%s)"
+	printf '%s\n' "$TOKEN" >"$LOCK/run"
+	log "lock taken, run token $TOKEN"
 	why=""
 	[ -e "$MARK" ] && why="failed-flash marker appeared"
 	[ -z "$why" ] && [ -e "$RUNDIR" ] && why="flash run directory appeared"
@@ -420,7 +423,7 @@ guard_run() {
 	log "deadline uptime $DEADLINE"
 	(
 		trap - HUP INT TERM PIPE
-		exec setsid sh "$D/cstfw-rec.sh" deadman "$ID"
+		exec setsid sh "$D/cstfw-rec.sh" deadman "$ID" "$TOKEN"
 	) </dev/null >/dev/null 2>&1 &
 	echo "$!" >"$D/deadman.pid"
 	sleep "$SETTLE"
@@ -436,14 +439,20 @@ guard_run() {
 	end_sequence $((DEADLINE + END_LIMIT))
 }
 
+run_open() {
+	[ "$(cat "$D/done" 2>/dev/null)" != "$ID" ] && [ "$(cat "$LOCK/run" 2>/dev/null)" = "$TOKEN" ]
+}
+
 deadman() {
+	TOKEN=$1
+	case "$TOKEN" in '' | *[!0-9.]*) exit 2 ;; esac
 	DEADLINE=$(cat "$D/deadline" 2>/dev/null)
 	case "$DEADLINE" in '' | *[!0-9]*) exit 2 ;; esac
 	while [ "$(up)" -lt $((DEADLINE + DEADMAN_GRACE)) ]; do
-		[ "$(cat "$D/done" 2>/dev/null)" = "$ID" ] && exit 0
+		run_open || exit 0
 		sleep "$DEADMAN_POLL"
 	done
-	[ "$(cat "$D/done" 2>/dev/null)" = "$ID" ] && exit 0
+	run_open || exit 0
 	log "dead-man acting"
 	recover_now $((DEADLINE + DEADMAN_GRACE + END_LIMIT))
 }
@@ -466,7 +475,7 @@ run)
 	guard_run "$@"
 	;;
 deadman)
-	deadman
+	deadman "${3:-}"
 	;;
 recover)
 	[ -s "$D/owner" ] || { echo "no run directory with an owner: $D" >&2; exit 2; }
@@ -478,11 +487,12 @@ recover)
 		log "recover refused: lock held by another owner"
 		exit 75
 	fi
+	rm -f "$LOCK/run"
 	log "recover by hand"
 	recover_now $(($(up) + END_LIMIT))
 	;;
 *)
-	echo "usage: $0 run <id> <owner> <sha256> <notouch|touch> | deadman <id> | recover <id>" >&2
+	echo "usage: $0 run <id> <owner> <sha256> <notouch|touch> | deadman <id> <token> | recover <id>" >&2
 	exit 2
 	;;
 esac

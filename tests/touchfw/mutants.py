@@ -66,7 +66,10 @@ GUARD_MUTANTS = {
         '\t\t\t\t[ "$r" -lt 3 ] || { stop="restore failed three times"; break 2; }\n', "")]),
     "g10-no-tool-pid": ("t_livetool", [('\techo "$rt_pid" >"$D/tool.pid"\n', "")]),
     "g11-release-any-owner": ("t_lockowner", [(
-        '\tif [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$(cat "$D/owner" 2>/dev/null)" ]; then', "\tif true; then")]),
+        '\tif [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$(cat "$D/owner" 2>/dev/null)" ] ||\n'
+        '\t\t{ [ ! -e "$D/owner" ] && [ -n "${TOKEN:-}" ] && [ "$(cat "$LOCK/run" 2>/dev/null)" = "$TOKEN" ]; }; then', "\tif true; then")]),
+    "g20-removed-open-run-keeps-lock": ("t_removed_open", [(
+        ' ||\n\t\t{ [ ! -e "$D/owner" ] && [ -n "${TOKEN:-}" ] && [ "$(cat "$LOCK/run" 2>/dev/null)" = "$TOKEN" ]; }', "")]),
     "g12-ok-without-device": ("t_nodev", [('\tif [ "$dev" = yes ]; then', "\tif true; then")]),
     "g13-abort-ignored": ("t_abort", [('\t\t[ -e "$D/abort" ] && { stop="abort requested"; break; }\n', "")]),
     "g14-odd-rc-counted-good": ("t_badrc", [("\t\t\t\t*)\n\t\t\t\t\todd=", "\t\t\t\t6 | 7)\n\t\t\t\t\todd=")]),
@@ -77,6 +80,7 @@ GUARD_MUTANTS = {
         '\t\techo "refused: lock held by $(cat "$LOCK/owner" 2>/dev/null)" >&2\n'
         '\t\tlog "recover refused: lock held by another owner"\n\t\texit 75\n', "")]),
     "g17-lock-owner-not-unique": ("t_recover_later", [('\tOWNER="$3 · $ID"\n', "\tOWNER=$3\n")]),
+    "g19-deadman-ignores-run-token": ("t_removed_run", [('!= "$ID" ] && [ "$(cat "$LOCK/run" 2>/dev/null)" = "$TOKEN" ]', '!= "$ID" ]')]),
     "g18-deadman-inherits-ignored-term": ("t_livetool", [('\t\ttrap - HUP INT TERM PIPE\n\t\texec setsid sh "$D/cstfw-rec.sh" deadman',
                                                           '\t\texec setsid sh "$D/cstfw-rec.sh" deadman')]),
 }
@@ -100,7 +104,7 @@ CHECKER_MUTANTS = {
     "c13-reboot-inside-sh-c": [("limited \"$SHORT\" sh -c \"echo 1-005a > '$DRV/bind'\"", 'limited "$SHORT" sh -c "reboot"')],
     "c14-reboot-in-substitution": [('\tlog "driver unbound"\n', '\tlog "driver unbound $(halt)"\n')],
     "c15-exec-other-command": [('\t\texec "$@"\n', '\t\texec reboot -f\n')],
-    "c17-exec-dead-man-replaced": [('\t\texec setsid sh "$D/cstfw-rec.sh" deadman "$ID"\n', '\t\texec setsid poweroff\n')],
+    "c17-exec-dead-man-replaced": [('\t\texec setsid sh "$D/cstfw-rec.sh" deadman "$ID" "$TOKEN"\n', '\t\texec setsid poweroff\n')],
     "c16-reboot-through-untrapped": [('\tlog "driver unbound"\n', '\tlog "driver unbound"\n\tuntrapped reboot -f\n')],
 }
 

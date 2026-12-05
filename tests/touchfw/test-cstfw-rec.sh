@@ -588,6 +588,70 @@ t_recover_later() {
 	teardown
 }
 
+t_removed_run() {
+	setup removedrun
+	batch "reset"
+	start_guard
+	wait_for '[ -s "$ROOT/tmp/touchrec/run1/deadman.pid" ]'
+	dm=$(cat "$ROOT/tmp/touchrec/run1/deadman.pid")
+	wait_for 'ps -o command= -p "$dm" | grep -q "cstfw-rec.sh deadman" && ! ps -o command= -p "$dm" | grep -q bin/setsid && pgrep -P "$dm" sleep >/dev/null'
+	kill -STOP "$dm"
+	check "dead-man stopped while its run is open" '[ ! -e "$ROOT/tmp/touchrec/run1/done" ]'
+	wait_done 60
+	d1=$(cat "$ROOT/tmp/touchrec/run1/deadline")
+	d2=$ROOT/tmp/touchrec/run2
+	mkdir -p "$d2"
+	cp "$ROOT/tmp/touchrec/run1/cstfw-rec" "$ROOT/tmp/touchrec/run1/cstfw-rec.sh" "$d2/"
+	rm -rf "$ROOT/tmp/touchrec/run1"
+	echo hang >"$ROOT/tool.mode"
+	printf '%s\n' "record 1 20 10 late" >"$d2/batch"
+	check_root
+	(ROOT=$ROOT exec $GSH "$d2/cstfw-rec.sh" run run2 "$OWNER" "$SHA" notouch >"$ROOT/guard2.out" 2>&1) &
+	wait_for '[ -s "$ROOT/hung.pid" ]'
+	wait_for '[ "$(cut -d. -f1 "$ROOT/proc/uptime")" -gt $((d1 + TEST_DEADMAN_GRACE + 1)) ]'
+	check "later run still recording when the old dead-man wakes" '[ ! -e "$d2/done" ] && kill -0 "$(cat "$ROOT/hung.pid")" 2>/dev/null'
+	kill -CONT "$dm"
+	wait_for '! kill -0 "$dm" 2>/dev/null'
+	check "old dead-man exited" '! kill -0 "$dm" 2>/dev/null'
+	check "old run directory not recreated" '[ ! -e "$ROOT/tmp/touchrec/run1" ]'
+	check "no restore while the later run records" '! grep -q "restore while record alive" "$ROOT/calls.log"'
+	wait_for '[ -e "$d2/done" ]'
+	check "later run ended ok" 'grep -q "^ok; driver bound" "$d2/guard.result" && [ ! -d "$ROOT/tmp/wallview-panel.lock" ]'
+	check "no dead-man acted" '! grep -q "dead-man acting" "$d2/guard.log"'
+	kill -KILL "$dm" 2>/dev/null
+	teardown
+}
+
+t_removed_open() {
+	setup removedopen
+	echo hang >"$ROOT/tool.mode"
+	batch "record 1 2 10 late"
+	start_guard
+	wait_for '[ -s "$ROOT/hung.pid" ]'
+	kill -KILL "$GPID" 2>/dev/null
+	d=$ROOT/tmp/touchrec/run1
+	cp "$d/owner" "$ROOT/owner.saved"
+	rm -rf "$d"
+	wait_for '[ -e "$d/done" ]'
+	check "dead-man acted for its own open run" 'grep -q "^recovered; driver bound" "$d/guard.result"'
+	check "lock released by the run token" '[ ! -d "$ROOT/tmp/wallview-panel.lock" ]'
+	kill -KILL "$(cat "$ROOT/hung.pid")" 2>/dev/null
+	setup removedopen2
+	echo hang >"$ROOT/tool.mode"
+	batch "record 1 30 10 late"
+	start_guard
+	wait_for '[ -s "$ROOT/hung.pid" ]'
+	kill -KILL "$GPID" 2>/dev/null
+	check_root
+	ROOT=$ROOT $GSH "$ROOT/tmp/touchrec/run1/cstfw-rec.sh" recover run1 >"$ROOT/recover.out" 2>&1
+	check "recover by hand ended ok" 'grep -q "^recovered; driver bound" "$ROOT/tmp/touchrec/run1/guard.result" && [ ! -d "$ROOT/tmp/wallview-panel.lock" ]'
+	dm=$(cat "$ROOT/tmp/touchrec/run1/deadman.pid")
+	wait_for '! kill -0 "$dm" 2>/dev/null'
+	check "dead-man left after recover by hand" '! kill -0 "$dm" 2>/dev/null && ! grep -q "dead-man acting" "$ROOT/tmp/touchrec/run1/guard.log"'
+	kill -KILL "$dm" "$(cat "$ROOT/hung.pid")" 2>/dev/null
+	teardown
+}
+
 t_badsha() {
 	setup badsha
 	batch "reset"
@@ -600,7 +664,7 @@ t_badsha() {
 python3 -I -B "$HERE/check_guard_commands.py" "$GUARD" || { echo "guard command check failed: no guard is run"; exit 1; }
 python3 -I -B "$HERE/mutants.py" checker-selftest "$REPO/tools/touchfw/cstfw-rec.sh" || { echo "checker self-test failed: no guard is run"; exit 1; }
 mkdir -p "$WORKDIR"
-TESTS=${TESTS:-"t_normal t_hung t_deadman t_stale t_lockheld t_changed t_bindfail t_healthoff t_holdends t_holdstays t_floor t_noreboot_sub t_refused_lines t_idempotent t_at_clockstep t_touch_repeat t_frame4 t_stops t_flashmsg t_rows t_nodeadman t_badsha t_restorefail t_badrc t_livetool t_abort t_lockowner t_nodev t_s35 t_recover_later"}
+TESTS=${TESTS:-"t_normal t_hung t_deadman t_stale t_lockheld t_changed t_bindfail t_healthoff t_holdends t_holdstays t_floor t_noreboot_sub t_refused_lines t_idempotent t_at_clockstep t_touch_repeat t_frame4 t_stops t_flashmsg t_rows t_nodeadman t_badsha t_restorefail t_badrc t_livetool t_abort t_lockowner t_nodev t_s35 t_recover_later t_removed_run t_removed_open"}
 for t in $TESTS; do
 	$t
 done

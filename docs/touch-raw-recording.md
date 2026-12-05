@@ -285,12 +285,24 @@ directory holding the marker `.cstfw-rec-test-root` (6.2).
    `guard.result` = `fail …`, driver left as it is, lock released. Both commands are called by path, never through
    `PATH`.
 
-Dead-man: `cstfw-rec.sh deadman <id>` checks every 5 s and exits once `done` holds its run id; at deadline + 120 s it
+Dead-man: `cstfw-rec.sh deadman <id> <token>` checks every 5 s and exits once `done` holds its run id or the lock no
+longer carries its run token; at deadline + 120 s it
 kills the guard and its child (only processes whose command line names the run directory) and runs the end sequence.
 `cstfw-rec.sh recover <id>` does the same by hand: it takes the lock if it is free and goes on if the lock holds this
 run's owner text; a lock under any other owner (a later batch) refuses it (exit 75) and leaves that batch alone.
 Worst case: back by deadline + 120 s + 90 s, then the reboot rung. A guard killed between taking the lock and starting
 the dead-man (about one second) leaves the lock held with the driver still bound; `recover <id>` clears it.
+Run token: right after taking the lock the guard writes `<pid>.<uptime>.<epoch>` to `run` in the lock directory and
+hands it to the dead-man. The guard only gives up the lock in `finish`, so a lock without that token means the run has
+ended, whatever happened to its run directory: a dead-man whose run directory was removed no longer acts in the middle
+of a later batch (tested), and the same holds by construction for a directory reused by a later run with the same id
+(not tested separately). If the run directory is removed while its run is still open, the dead-man still acts and
+releases the lock by the token, since the owner file went with the directory (tested). `recover <id>` removes the
+token before it acts, so a dead-man that wakes during a recovery by hand stays out of it (by construction; the test
+only shows that the dead-man leaves after the recovery). The price: a lock
+released or broken by hand while the guard is dead takes the token with it, and the dead-man does not act. So a lock
+held under a guard's owner text (`… · <id>`) is never released with `panel-lock.sh release`; the only way back is
+`cstfw-rec.sh recover <id>`, which takes or keeps that lock itself.
 
 ## 5. Way back
 
@@ -405,14 +417,19 @@ not start, wrong sha256, stops on rc 5, rc 8 and a second rc 6, a second crash o
 times (stop, three more restores in the end sequence, driver bound) and with a failing bind as well (two binds,
 reboot without `--force`), the abort file, the lock owner changed during the run (the lock stays), a bound driver
 without input device (no `ok`), `S35wallview-touch` started with TERM at its default, and `recover` of a finished run
-while a later run holds the lock (refused, no restore in the middle of the later recording).
+while a later run holds the lock (refused, no restore in the middle of the later recording), and a run directory
+removed while its dead-man still sleeps, with a later batch recording when that dead-man wakes (it exits, nothing is
+restored or bound, the directory is not recreated; the guard before the run token fails this case).
+A run directory removed while its run is open and its guard is dead (the dead-man recovers and releases the lock by
+the token), and `recover` by hand while the dead-man still waits (the recovery ends ok and the dead-man leaves without acting).
 
-Mutants (18, all killed under `dash`): no dead-man check, no 1 s pause, an end sequence that ignores the driver
+Mutants (20, all killed under `dash`): no dead-man check, no 1 s pause, an end sequence that ignores the driver
 state, no re-check after the lock, `--force` always, reboot despite `health-off`, stale run directory accepted, the
 record's exit status overwritten by the following restore, three failed restores ignored, no `tool.pid`, the lock
 released whoever owns it, `ok` without input device, abort file ignored, rc 1, 3, 4 and crashes counted as good,
 `S35wallview-touch` started with TERM ignored, the dead-man started with TERM ignored, `recover` ignoring the lock,
-and a lock owner text that is the same for every batch.
+a lock owner text that is the same for every batch, a dead-man that ignores the run token, and a lock of a removed
+open run that stays held.
 
 No test may reach a real system command. Before any guard runs, `tests/touchfw/check_guard_commands.py` checks
 the guard script statically: every command word must be a shell keyword, one of the guard's own functions, a read-only
@@ -435,7 +452,7 @@ only through a wrapper that checks the marker. Runs in the VM use the unprivileg
 directory; the VM's unprivileged user namespaces are disabled, so a namespace sandbox was not available and the static
 check is the proof.
 
-Shells and results: under `dash` on the Mac every case passes and 18 of 18 mutants are killed. Under BusyBox `ash`
+Shells and results: under `dash` on the Mac every case passes and 20 of 20 mutants are killed (2026-12-06, with the run token). Under BusyBox `ash`
 1.36.1 in the VM, as uid 501 in a temporary directory, with `sh` itself resolved to BusyBox so that the dead-man and
 the bind's `sh -c` also run under `ash`: 28 cases, 0 failures (the two cases that inject faults through the `df` and
 `setsid` stubs are left out, because `ash` runs its own applets instead of stubs found through `PATH`; there the
@@ -612,15 +629,14 @@ and up to two `ifnot-frame4 record 1 10 300 early`; `record 15 120 1000 late`; `
 `record 0 60 0 none`; `reset`. About 11 min under the lock. I2 and I3 (later in the day): `reset`,
 `record 1 120 1000 late`, `record 15 60 300 late`, `reset`; about 5 min each.
 
-F (Jakub at the panel; guided pages on a second device, phases against fixed UTC times, "hands off" from 3 s before to
-2 s after every run start and between runs; screen x = raw Y, screen y = raw X): `reset` before T0, then at T0 + 0
-`record 0 20 0 none` (tap T1 three times), + 35 `record 0 20 0 none` (ten double taps at T1), + 70 `record 0 100 0 none`
-(`extended`), + 185 `record 15 75 1000 late` (holds T1-T5 light), + 275 `record 0 75 0 none` (light), + 365
-`record 0 75 0 none` (firm), + 455 `record 15 75 1000 late` (firm), + 545 `record 15 60 1000 late` (a metal coin of
-18-20 mm pressed at its centre by one fingertip at T1-T4), + 620 `record 15 60 1000 late` (slow drags), + 695
-`record 0t 100 0 none` (`extended`), + 810 `record 15 30 1000 late` (two fingers, flat palm), + 855
-`record 415 25 1000 late` (finger resting at T1 through the reset, keep 3 s, lift), + 895 `reset`. About 17 min of
-Jakub's time; afterwards one tap on the kiosk confirms touch end to end.
+F (Jakub at the panel): one guarded batch per item, driven from the Mac by the batch-F kit (8.4), which shows each
+step on a guide page, times the phases against the record start the guard reports, checks every item right after it
+and repeats only an item that fails its check. 17 finger and control items (F00-F16) and an optional stylus block
+(S1-S4); the items, their batch lines, pass criteria and consumers are in 8.4. Two changes against the earlier
+single-batch plan: the mode-15 records use `max 2000` instead of 1000, because alternating modes 1 and 5 take about
+57 ms per dump and 1000 dumps would end the record at about 57 s, before the holds end; and three items are new (F10
+mode-0 drags, F13 mode-0 two fingers and palm, F14 rest then circles). About 21 min for the finger block, 5 min for
+the stylus block; afterwards one tap on the kiosk confirms touch end to end.
 
 ### 8.3 Steps (Mac)
 
@@ -633,8 +649,17 @@ Jakub's time; afterwards one tap on the kiosk confirms touch end to end.
    `rc 255` reconnect and read the status, never start a second guard.
 6. On `done`: `guard.result` begins with `ok`; the first line of `guard.log` ends with `root /`; lock free; driver
    link, input device, `wallview-touch`; `dmesg` without touch errors (read on the panel, not copied).
-7. Copy `out/` to `local/touchrec/<id>/` and to the second copy, compare sha256, remove `/tmp/touchrec/<id>`.
+7. Copy `out/` to `local/touchrec/<id>/` and to the second copy, compare sha256, remove `/tmp/touchrec/<id>` only
+   once its dead-man has exited (`deadman.pid` no longer names a live process whose command line names the run
+   directory; it exits within 5 s of `done`). Before the run token (section 4) a dead-man whose directory was gone
+   never saw `done`, waited until deadline + 120 s and then ran the end sequence in the middle of a later batch; the
+   batch-F kit's offline test found it (8.4). Since the run token that dead-man exits; waiting for it stays as a second
+   line of defence, and nobody removes a run directory by hand.
 8. Done comment.
+
+F runs steps 2 and 4-7 once per item through `fkit.py` (8.4), under one Start and one Done comment for the whole
+session; the guard takes and releases the lock for each item, so the lock is free for a few seconds between items and
+during a pause (the Reservation in issue #7 covers the session).
 
 Lock owners, as given to the guard: `t3-mac · touch raw recording #67 · unattended, read-only, no flash` (P, U, I2,
 I3) and `t3-mac · touch raw recording #67 · finger, read-only, no flash` (F); the guard appends ` · <run id>`, which
@@ -658,7 +683,154 @@ Done comment: "Done: raw-frame recording <U|I2|I3|F>. Items: <rc list>. Stops: <
 dmesg clean<; touch confirmed by Jakub's tap>. Lock released by the guard <UTC>. Data in `local/` (not committed). Undo
 needed: none."
 
-## 9. Storage, manifest, licence
+### 8.4 Batch F kit
+
+Jakub's requirements (issue #67): one session with nothing repeated, Czech step-by-step guidance, visible progress and
+duration, every step checked at once and only a failed step redone, safe to pause and resume, the panel restored by
+itself, rehearsed without him first, finger data that cover what later phases need, predictions frozen beforehand, and
+an optional stylus block with its own predictions.
+
+The kit lives in `local/touchfw-sim-scratch-20261202/touchrec/F-kit/` (not committed; Czech guide texts stay in
+`local/`): `items.json` (items, targets, paths, Czech texts), `batch/*.batch` (one guard batch per item),
+`fcheck.py` (checker), `fkit.py` (session), `guide.html` (guide page), `fakepanel.py` (synthetic records and a stub
+`cstfw-rec`), `selftest.py` and `e2e.py` (offline tests), `predictions-stylus-draft.json`, `steps.txt` (operator
+steps) and `SHA256SUMS`. It uses the pinned `cstfw-rec` and `cstfw-rec.sh` unchanged.
+
+**Flow per item.** The guide shows the step number, title, what to do and the expected duration, with Start and
+Pause. Start: "hands off" countdown; the session uploads a fresh `/tmp/touchrec/<item>-<HHMMSS>/` from a staging
+directory (sha256 checked on both sides), starts the guard (kind `touch`), waits until `status` names the record and
+then plays the phases against that moment: full red "hands off" screens for hands-off phases, rings at the targets, a dot
+that moves along drag paths at 125 raw units/s, a countdown per phase. After `done` it fetches the run (sha256
+compared), keeps a second copy, runs the checker and shows a pass screen (continues after 4 s) or the reasons and
+a Repeat button. F15 is the exception: its batch line is `at <epoch> record 415 …`, so the guard unbinds the driver
+before Jakub places his finger (a finger on a bound driver would press the Home Assistant page) and the guide counts
+down to the reset; the "finger on T1" screen stays until the session sees the record start (up to about 4 s after the
+`at` time), and the 3 s hold is timed from that moment, not from the `at` time. The guide's start time is saved per
+run (`guide.json`, `guide_epoch` in `state.json`) and the checker reports `guide_gap_s`, guide start minus the record's
+`T start` `CLOCK_REALTIME` (negative: the guide started first; includes the Mac-panel clock offset, at most 2 s by
+preflight). A guard that refuses because the panel lock is held (for example while Jakub's pause lets another agent
+work) is not fetched: the item waits and is offered again; a refusal for an `at` time already past is a redo; any other
+refusal halts. State is written atomically to `state.json` after every step; a pause during a record lets the
+record run to its cap and marks the item for redo; an interrupted session (Mac asleep, SSH lost, process killed) is
+started again with the same command and first finishes the open run (it never starts a second guard for it), then
+redoes that item; a second `fkit.py` on the same directory refuses to start (lock file `fkit.pid`), and the
+session runs under `caffeinate -i`. Lost SSH while waiting for the record is ridden out up to the run's done limit;
+"guard did not start" needs a successful poll that shows no `guard.log`. A halt (guard result other than `ok`,
+`U`/`X` lines, a `framing`/`eaten`/`norelease` check, a record end reason other than `cap`, wrong info rows, a failed
+restore, wrong root) stops the session with exit 2. Only a halt after the run's guard finished with the input device
+back says on the guide that the panel restored itself; a halt while a run is open (lost contact, a timeout) says hands
+off and the time by which the guard or its dead-man restores the panel at the latest (guard deadline + 120 s + 90 s),
+and the end check's halt claims nothing. A started run whose directory is gone, or `/data/wallview/touchrec-last.log`
+newer than the session, halts (a guard rebooted the panel); `--clear-halt` acknowledges both. The checks and ways back
+for every halt (`cstfw-rec.sh recover <id>`, `/etc/init.d/S35wallview-touch start` under the panel lock) are in
+`steps.txt` step 10. Remote run directories are removed only after their dead-man has exited (8.3 step 7), never by
+hand. Preflight also requires `wallview-touch` running. At the end: read-only end check (driver, input device,
+`wallview-touch`, lock free, dmesg), Jakub's tap, `summary.txt`.
+
+**Items.** Times are in seconds from the record start; "lead" is a hands-off start. Holds are 10 s on, 3 s off at
+T1-T5 unless stated. Targets (raw X, Y): T1 210,203; T2 240,203; T3 210,222; T4 240,222; T5 450,203; T6 210,400;
+C 240,240; paths A 150,203→330,203, B 240,100→240,380, C 180,185→300,295; screen x = raw Y, screen y = raw X.
+
+| Item | Batch line | Cap | Jakub does | Automatic pass | Used by |
+|---|---|---|---|---|---|
+| F00 | `reset`, `record 0 5 0 none` | 5 | nothing | info rows of image S; no pressed read; a release report | start identity |
+| F01 | `record 0 20 0 none` | 20 | taps T1, T1, T5 at 4, 8, 12 s | exactly 3 taps, each within 45 units of its target, in order | mapping check (T1 lies on the diagonal, so T5 tests swapped axes) |
+| F02 | `record 0 20 0 none` | 20 | 10 double taps at T1, one per 1.2 s | 9-12 bursts, at least 9 within 60 units of T1 (merged double taps are not penalised) | double-tap off-time (signal plan 5.6 item 4) |
+| F03 | `record 0 100 0 none` | 100 | extended guide: rest at C, circles, light drags, edges and corners | pressed in at least 40 % of the guided time, all four quadrants, 3 of 4 corners within 90 units | P-F3-1..8, G-TRK-2, simulator moving input |
+| F04 | `record 15 70 2000 late` | 70 | light holds T1-T5 | per hold: a mode-5 centroid at difference >= 12 in at least 70 % of dumps, median within 30 units | P-F1-2, P-F1-3, replay input for S and S7 |
+| F05 | `record 0 70 0 none` | 70 | light holds (mode-0 twin of F04) | per hold: pressed at least 30 % of the window, median within 30 units | report side of the same scene |
+| F06 | `record 0 70 0 none` | 70 | firm holds | as F05 | report side of firm holds |
+| F07 | `record 15 70 2000 late` | 70 | firm holds | as F04 | P-F1-1, P-F1-2, replay input |
+| F08 | `record 15 60 2000 late` | 60 | coin (18-20 mm, metal) at T1-T4, one fingertip on its centre | as F04 | coin against tremor (signal plan 2.3) |
+| F09 | `record 15 60 2000 late` | 60 | slow drags A, B, C behind the dot, 15 s each | per drag: centroid in at least 60 % of dumps, at least 60 % of the path covered | F2 drags, simulator moving footprint, replay input |
+| F10 | `record 0 60 0 none` | 60 | the same drags (new) | per drag: pressed at least 30 %, 60 % of the path, median distance from the path <= 40 | reports and dropouts of the F09 scene |
+| F11 | `record 0t 100 0 none` | 100 | extended guide again | as F03 | F3 second run, counter every 200 ms |
+| F12 | `record 15 30 2000 late` | 30 | two fingers on T1 and T6 for 10 s, then a flat palm at C for 6 s | two peaks within 100 units (summed) of T1 and T6 in half the dumps; palm: at least 12 nodes at difference >= 24 in half the dumps | F4, G-TRK-5 |
+| F13 | `record 0 25 0 none` | 25 | the same (new) | two points in at least 30 % of reads, near T1 and T6; palm: a palm report or a 3+ point report | G-TRK-5, palm INT pulse width (G-TIME-3 item 1) |
+| F14 | `record 15 45 2000 late` | 45 | finger at C at rest 15 s, then slow circles 20 s without lifting (new) | rest: centroid within 60 units of C in 70 % of dumps; circles: centroid in half the dumps, spread >= 20 on both axes | G-TIME-7 (lift or signal under threshold) |
+| F15 | `at <epoch> record 415 25 2000 late` | 25 | finger on T1 before the reset, 3 s after it, then lift | mode-4 snapshot present; the T1 node shows the finger after the lift (difference >= 12 in half the dumps, or a mode-1 step >= 12) | F5, simulator: the same nodes at two AFE settings |
+| F16 | `reset` | - | nothing | info rows of image S | end identity |
+| S1 | `record 15 60 2000 late` | 60 | rubber stylus: holds 6 s on, 2 s off at T1-T5, drag A 12 s | presence: median peak near the target >= 6 above idle or a centroid in half the dumps; drag: half the dumps | stylus predictions (draft) |
+| S2 | `record 0 50 0 none` | 50 | rubber stylus: 5 taps at T1, holds 4 s on, 1.5 s off, drag A 10 s | hands-off lead only; everything else is recorded as metrics | stylus predictions (draft) |
+| S3 | `record 15 60 2000 late` | 60 | disc stylus, as S1 | as S1 | stylus predictions (draft) |
+| S4 | `record 0 50 0 none` | 50 | disc stylus, as S2 | as S2 | stylus predictions (draft) |
+
+Every mode-0 item also fails (redo) on a pressed read inside its hands-off lead less 0.5 s (the guide starts when the
+session sees `status` name the record, slightly before the tool's `T start`, so a prompt finger must not count as
+early). Pass criteria deliberately do not select on
+predicted quantities: presence in mode 15 uses difference 12, not the detection threshold 37; mode-0 hold and drag
+coverage needs only 30 % (dropouts are what F3 measures); double taps that merge are not penalised. A stylus item is
+accepted after one check-based redo (runs stopped by Pauza, interrupted or refused do not count), because its signal
+strength is the quantity measured.
+
+**Time.** Caps add up to 830 s (finger and control) and 220 s (stylus). Per item about 25 s more: about 4 s from the
+guard start to the record, about 3 s of restore and 4 s of end sequence (measured in I3-2136), fetch and check about
+3 s, 3 s countdown and about 8 s of reading. Finger block about 21 min, stylus block about 5 min, one or two redos
+about 1.5 min each: about 30 min in all. The driver is unbound for the cap plus about 6 s per item (at most 106 s,
+F03 and F11); between items and during a pause touch works normally.
+
+**Guide on the panel or on a second device (question for Jakub).** The guide is served by `fkit.py` on the Mac
+(port 8470) and scales a 480×480 stage to any screen, so a phone or tablet works. On a second device, though, T1-T4 are
+only 30 raw units (about 5 mm) apart and cannot be aimed at by eye from a picture elsewhere; F04-F08 and F15 would lose
+their target accuracy, and a hold on the wrong one of two neighbouring targets can still pass the 30-unit check. On the
+panel the rings sit exactly where the finger goes. Showing it there needs a temporary kiosk URL: the agent's
+`navigate` command only accepts the configured dashboard path or the pair page of its origin, and the URL guard returns
+to the dashboard after 10 s, so the configured URL itself (`/data/wallview/url`, set through the integration's
+"Dashboard URL" text entity) would be changed to the Mac's guide address; the kiosk restarts, and its generated
+policies (HTTP allowlist, local network) follow the URL. Risks: the Home Assistant page is not modified, but the
+entity value and the kiosk change for about 35 min; if the Mac or `fkit.py` stops, the panel shows an error page and
+no dashboard until the URL is set back; whether the health supervisor treats a non-Home-Assistant page as healthy
+is not yet checked; the Mac's address must not be written into issue #7 or any file. Way back: set the entity back to
+the saved URL (the kiosk restarts with the dashboard), check with `cat /data/wallview/url` and a screenshot; Jakub can
+also do it from the Home Assistant UI; a power cycle does not undo it, because the URL is kept in `/data`. If Jakub
+chooses the panel display, the URL change is rehearsed under the panel lock before his session (URL changed, the
+health supervisor's reaction watched, URL set back and checked), with the way back above; otherwise the guide runs on
+a phone or tablet. Question:
+"Batch F: may the kiosk show the guide page from the Mac during the session (Dashboard URL changed for about 35 min,
+set back at the end, also from your Home Assistant UI), or do you prefer the guide on your phone, accepting lower
+target accuracy for the 5 mm targets?"
+
+**Coverage.**
+
+| Consumer | Items | Gap left |
+|---|---|---|
+| P-F1-1..3 (signal v4, holds) | F04, F07; mode-0 twins F05, F06 | none |
+| P-F3-1..8 (counter after every report) | F03; cadence control F11 | none |
+| Double-tap off-time | F02 | none |
+| Coin against tremor | F08 | the coin is Jakub's choice (one coin, 18-20 mm) |
+| Simulator: the same nodes at two AFE settings | F15 | none |
+| Simulator: moving footprint | F09, F10, F03, F11 | none |
+| Replay input for S and S7 (front half) | F04, F07, F09 and their mode-0 twins | P-S7-* need the flash series; F records only their input |
+| G-TRK-2 (false lift-offs at node corners) | F03, F11 | corner crossings are guided, not placed on node corners |
+| G-TRK-5 (two fingers, palm, corners) | F12, F13, F03, F11 | water, wet finger and soak are not in F |
+| G-TIME-7 (gap: lift or undetected finger) | F14 | none |
+| G-TIME-3 (palm INT pulse; mode-0 clock) | F13 | the no-ack variant cannot be done with `cstfw-rec`; F gives no mode-0 clock discriminator |
+| Physical scale (raw unit in mm) | none | assumed 0.16 mm per unit; F does not measure it |
+| Stylus | S1-S4 | predictions are a draft (`predictions-stylus-draft.json`, not frozen) |
+
+**Tests (offline).** `selftest.py`: the checker on synthetic records of every item under good, none, wrong-target,
+early-touch and faint scenarios, plus guard stops, fail, refused lock, rc 4, `U` line, framing, a wrong root, a
+prompt finger inside the lead tolerance, an end reason other than `cap`, the guide gap and the halt texts (86 cases).
+`e2e.py`: five sessions against a fake root with the pinned guard under `dash`, an SSH stub and a stub
+`cstfw-rec`: a full session with a failed check and its redo, a pause before an item, a pause during a record, the
+session killed during a record and resumed, a faint finger and a stylus without signal; a `U` line that halts; a
+foreign lock that is waited for and a guard stopped by rc 8 that halts, with the restart refused until
+`--clear-halt`; a second `fkit.py` on the same directory refused, a lock taken by another agent after preflight (the
+guard refuses, the item waits and then passes), an 8 s SSH outage right after the guard start (ridden out with one
+guard), preflight halts without `wallview-touch` and on a new `touchrec-last.log`, a started run whose directory is
+gone (halt with the hands-off text, dropped only with `--clear-halt`); a stylus item paused once and then accepted
+after one check-based redo; and a full rehearsal. Each case checks that the driver is bound, the lock free, no reboot was asked,
+no flash command was sent, no guard or dead-man is left running and no process binds the driver after its run
+directory is gone.
+
+**Rehearsal on the panel (before Jakub's session).** `fkit.py --rehearsal`, no finger, under the owner
+`t3-mac · touch raw recording #67 · F rehearsal, no finger, read-only, no flash`; every item once, starting by itself;
+about 23-25 min, the lock held by the guard for each item (about 70 % of the time). It proves what the fake root
+cannot: BusyBox `sha256sum`, `tar`, `kill -0` and `/proc/<pid>/cmdline` on the panel, the `at` line of F15 against
+the panel clock, the record-15 duration with `max 2000` (the cap, not the count, ends the record), the checker on real
+no-touch records (F00 and F16 pass; the other items end as "rehearsed" for want of touch, never as a halt), the
+dead-man wait before removal, and the real overhead per item (to replace the 25 s estimate). Way back: the guard and
+its dead-man restore the panel by themselves; a halt is handled by `steps.txt` step 10.
 
 Recordings stay in `local/touchrec/<id>/` on the Mac (git-ignored), with a second copy on private storage of Jakub's
 choice (until he names one, `local/touchrec-copy/<id>/`), never a public or shared place. The repository gets this
@@ -797,6 +969,16 @@ batch U this needs:
    even and an odd interval. A physical refit consistent with C2 and H2 (a faster clock with ROM-fetch wait states
    fixed by C2, or a fixed per-frame part of the listen conversions checked against C6) is still required before
    phase 1 closes.
+   Physical refit candidate U6 (offline, 2026-12-05, not frozen, not reviewed): the host parts of each gap (read end
+   to INT fall, INT rise to request) agree between panel and simulator in sum, so the whole -0.55 ms is chip time. The
+   simulator used the measured per-row step of 0.771 ms as the conversion length and added 0.038 ms CPU per row on
+   top; a conversion of 0.733 ms (step 0.771) fixes that and the 7th-row cost (simulator 0.80, panel 0.81 ms). With it
+   the unmeasured `q_listen` (prior 0.06 ms) fits at about 0.0225 ms: residual mean +0.020, rms 0.044 ms over 36 class
+   medians of I2, I3 and U-1612 (U5: 0.038 at s = 1.44), with C2 (33.07 ms) kept and H2 unchanged at 0.568 ms (a miss
+   that predates U5, not made worse). Open: the touched comb step (simulator 0.80, panel 0.771-0.779 ms), the even end
+   snapshot, and C6, which needs a touched capture (batch F). Next: one simulator run at `q_listen` 0.0225 and
+   `q_row` 0.733 ms with the host constants as fixed inputs gives `predictions-U6.json` for an unattended batch I4;
+   `reviewer` before it is frozen.
 3. **I3 against `predictions-U5.json`, done** (I3-2136, every simulator entry hits; 11): tests whether the frame-time correction replicates at another time of day
    (same batch as I2), not the time model of `plan-simulator.md` 4; with I2 also the second half of the signal role's
    V5 equivalence test (fit on U mode-1 data, test on U mode 5, I2 and I3).
