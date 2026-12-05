@@ -770,6 +770,11 @@ batch U this needs:
    model, so timing separates S2 only from S0 and framing alone separates it from S1: replicates S2 framing and fall timing, RK
    and the counter-200 change of the dump spacing over the run lengths of I, with medians formed over the simulated
    runs of the same lengths. No new tool, guard or binary.
+   Scored with `tests/touchfw/score_batch_i.py` (I-1 and I-15 are the `record 1 … late` and `record 15 … late`
+   items; signal file v4 entries P-R2-1 to P-R2-5 on their mode-1 and mode-5 dumps), tested on the fake bus by
+   `tests/touchfw/test-score-batch-i.sh`. Dry run on U-1612 (U15 as I-1, U14 as I-15): SIM-U4-3 misses at 6.28 and
+   6.27 ms, SIM-U4-9b and 9c hit at 30.82-30.90 and 30.71-30.72 ms, every other entry hits, S2 and RK not refuted,
+   as the file's provenance states; U-1612 is not evidence for U4.
 2. **Time model recalibration** (offline, fitted on U-1612 and I2 only): the scan frame from frame start to publish
    (11.1), the 6/7-row parity, and the dump spacing before and after counter 200. The result is a new frozen file
    (`predictions-U5.json`) before I3.

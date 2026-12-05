@@ -272,6 +272,51 @@ def share(xs):
     return sum(xs) / len(xs) if xs else float("nan")
 
 
+def r2_entries(d270):
+    res = []
+    m1 = [hb(f) for f, c in d270 if f[1] == "1" and c is not None and int(c[3]) - 1 >= 5]
+    if m1:
+        means = [statistics.fmean(b[i] for b in m1) for i in range(104)]
+        s = share([175 <= m <= 205 for m in means])
+        res.append(("P-R2-1", "%d mode-1 dumps frame>=5, share of nodes 175..205 %.3f (means %.1f..%.1f)" % (
+            len(m1), s, min(means), max(means)), "hit" if s >= 0.95 else "miss"))
+    else:
+        res.append(("P-R2-1", "no mode-1 dumps with a counter and frame>=5", "not measured"))
+
+    dthr = [hb(f)[211] for f, _ in d270]
+    s = share([x == 37 for x in dthr])
+    res.append(("P-R2-2", "%d dumps, detect_thr==37 share %.4f, values %s" % (len(dthr), s, sorted(set(dthr))),
+                "hit" if s >= 0.95 else "miss"))
+
+    m5 = [hb(f) for f, _ in d270 if f[1] == "5"]
+    if m5:
+        conv_nodes, nzrows, alln = [], [], []
+        for b in m5:
+            d = [(b[i] | b[104 + i] << 8) - (65536 if b[104 + i] & 0x80 else 0) for i in range(104)]
+            rows = [d[r * 8:r * 8 + 8] for r in range(13)]
+            nz = [r for r in rows if any(r)]
+            nzrows.append(len(nz))
+            conv_nodes += [abs(x) <= 2 for r in nz for x in r]
+            alln += [abs(x) <= 2 for x in d]
+        sc, sa = share(conv_nodes), share(alln)
+        hist = sorted((k, nzrows.count(k)) for k in set(nzrows))
+        res.append(("P-R2-3", "%d mode-5 dumps, nonzero rows per dump %s; |d|<=2 share in nonzero rows %.4f "
+                    "(all nodes %.4f)" % (len(m5), hist, sc, sa),
+                    "hit" if max(nzrows) <= 7 and sc >= 0.99 else "miss"))
+    else:
+        res.append(("P-R2-3", "no mode-5 dumps", "not measured"))
+
+    lm = [x for f, _ in d270 for x in hb(f)[262:270]]
+    s = share([4 <= x <= 12 for x in lm])
+    res.append(("P-R2-4", "%d column-dumps, share 4..12 %.4f, range %d..%d" % (len(lm), s, min(lm), max(lm)),
+                "hit" if s >= 0.90 else "miss"))
+    ln = [hb(f)[254:262] for f, _ in d270]
+    s = share([max(b) < 8 for b in ln])
+    res.append(("P-R2-5", "%d dumps, all columns <8 share %.4f, max %d" % (len(ln), s, max(max(b) for b in ln)),
+                "hit" if s >= 0.95 else "miss"))
+    return res
+
+
 def signal_entries(runs, preds):
     res = []
     snap = {u: hb(plines(runs[u], "4")[0]) for u in ["U%d" % k for k in range(3, 13)] if u in runs}
@@ -309,43 +354,7 @@ def signal_entries(runs, preds):
                 "hit" if min(pc) >= 0.90 and min(pl) >= 0.90 else "miss"))
 
     d270 = [(f, c) for u in DUMPS if u in runs for f, c in dumps_with_counter(runs[u]) if f[6] == "270"]
-    m1 = [hb(f) for f, c in d270 if f[1] == "1" and int(c[3]) - 1 >= 5]
-    means = [statistics.fmean(b[i] for b in m1) for i in range(104)]
-    s = share([175 <= m <= 205 for m in means])
-    res.append(("P-R2-1", "%d mode-1 dumps frame>=5, share of nodes 175..205 %.3f (means %.1f..%.1f)" % (
-        len(m1), s, min(means), max(means)), "hit" if s >= 0.95 else "miss"))
-
-    dthr = [hb(f)[211] for f, _ in d270]
-    s = share([x == 37 for x in dthr])
-    res.append(("P-R2-2", "%d dumps, detect_thr==37 share %.4f, values %s" % (len(dthr), s, sorted(set(dthr))),
-                "hit" if s >= 0.95 else "miss"))
-
-    m5 = [hb(f) for f, _ in d270 if f[1] == "5"]
-    if m5:
-        conv_nodes, nzrows, alln = [], [], []
-        for b in m5:
-            d = [(b[i] | b[104 + i] << 8) - (65536 if b[104 + i] & 0x80 else 0) for i in range(104)]
-            rows = [d[r * 8:r * 8 + 8] for r in range(13)]
-            nz = [r for r in rows if any(r)]
-            nzrows.append(len(nz))
-            conv_nodes += [abs(x) <= 2 for r in nz for x in r]
-            alln += [abs(x) <= 2 for x in d]
-        sc, sa = share(conv_nodes), share(alln)
-        hist = sorted((k, nzrows.count(k)) for k in set(nzrows))
-        res.append(("P-R2-3", "%d mode-5 dumps, nonzero rows per dump %s; |d|<=2 share in nonzero rows %.4f "
-                    "(all nodes %.4f)" % (len(m5), hist, sc, sa),
-                    "hit" if max(nzrows) <= 7 and sc >= 0.99 else "miss"))
-    else:
-        res.append(("P-R2-3", "no mode-5 dumps", "not measured"))
-
-    lm = [x for f, _ in d270 for x in hb(f)[262:270]]
-    s = share([4 <= x <= 12 for x in lm])
-    res.append(("P-R2-4", "%d column-dumps, share 4..12 %.4f, range %d..%d" % (len(lm), s, min(lm), max(lm)),
-                "hit" if s >= 0.90 else "miss"))
-    ln = [hb(f)[254:262] for f, _ in d270]
-    s = share([max(b) < 8 for b in ln])
-    res.append(("P-R2-5", "%d dumps, all columns <8 share %.4f, max %d" % (len(ln), s, max(max(b) for b in ln)),
-                "hit" if s >= 0.95 else "miss"))
+    res += r2_entries(d270)
 
     if "U16" in runs:
         rows = runs["U16"]["rows"]
