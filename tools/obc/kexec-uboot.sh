@@ -108,12 +108,13 @@ print(f"Image header image_size {size:#x} -> {padded:#x}, file {len(data):#x}")
 kexec_sum=$(shasum -a 256 "$work/wv-uboot.bin" | cut -d' ' -f1)
 
 boot_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') || fail "cannot read boot_id"
+echo "RK809 BUCK4_CMIN before: $(on_panel 'grep ^c6: /sys/kernel/debug/regmap/0-0020/registers')"
 echo "CRU_GLB_RST_CON before: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST before: $(on_panel 'devmem 0xff2b00b4 32')"
 on_panel 'cat > /tmp/wv-uboot.bin' <"$work/wv-uboot.bin" || fail "copy to the panel failed"
 on_panel "sha256sum /tmp/wv-uboot.bin | grep -q '^$kexec_sum '" || fail "copy on the panel does not match"
 on_panel 'kexec -c -l /tmp/wv-uboot.bin' || fail "kexec load failed; nothing changed"
 echo "loaded; starting kexec at $(date -u +%H:%M:%S) UTC"
-on_panel 'sync; (sleep 1; kexec -e) </dev/null >/dev/null 2>&1 &'
+on_panel 'sync; (end=$(($(date +%s) + 7)); last=$(devmem 0xff1e0008); while [ "$(date +%s)" -lt "$end" ]; do now=$(devmem 0xff1e0008); [ $((now)) -gt $((last)) ] && break; last=$now; done; kexec -e) </dev/null >/dev/null 2>&1 &'
 
 sleep 60
 seconds=300
@@ -126,6 +127,7 @@ echo "Linux back at $(date -u +%H:%M:%S) UTC"
 [ "$(on_panel 'cat /proc/sys/kernel/random/boot_id')" != "$boot_id" ] ||
 	fail "same boot_id: kexec -e did not run; unload it with kexec -u"
 "$repo/tools/panel-lock.sh" "$panel" acquire "$owner" >/dev/null || echo "WARNING: could not retake the lock"
+echo "RK809 BUCK4_CMIN after: $(on_panel 'grep ^c6: /sys/kernel/debug/regmap/0-0020/registers')"
 echo "CRU_GLB_RST_CON after: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST after: $(on_panel 'devmem 0xff2b00b4 32')"
 
 chain=$(boot_chain)
