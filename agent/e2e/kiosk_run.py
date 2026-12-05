@@ -11,6 +11,7 @@ import urllib.parse
 
 KIOSK, TREE, POLICIES, WORK = sys.argv[1:5]
 CAGE = os.path.join(WORK, "cage")
+PRELOAD = os.path.join(WORK, "kiosk-preload.so")
 KIOSK_UID = 1100
 WAYLAND_GID = 1101
 COMPOSITOR_UID = 1102
@@ -195,7 +196,7 @@ class Environment:
     def command(self, tree=TREE):
         command = [KIOSK, "run", "--run", self.run, "--data", self.data, "--userdata", self.userdata, "--os-release", self.os_release,
                    "--resolv", self.resolv, "--policies", POLICIES, "--cage", CAGE, "--cage-runtime", self.cage_runtime, "--event", self.event_stub, "--no-display",
-                   "--agent-socket", self.agent_socket, "--meminfo", self.meminfo, "--builtin-wifi", "/nonexistent"]
+                   "--agent-socket", self.agent_socket, "--meminfo", self.meminfo, "--builtin-wifi", "/nonexistent", "--preload", PRELOAD]
         if tree:
             command += ["--tree", tree]
         for variable in CAGE_ENVIRONMENT:
@@ -346,6 +347,15 @@ def check_browser(environment, server, init, loads_before):
     return browsers
 
 
+def check_preload(init):
+    browsers = chromium_processes(init)
+    mapped = [pid for pid in browsers if "/run/wallview-preload.so" in read_text(f"/proc/{pid}/maps")]
+    check(renderers(init) and mapped == browsers, f"every Chromium process maps the preload shim ({len(mapped)} of {len(browsers)})")
+    entries = [line.split() for line in read_text(f"/proc/{init}/mountinfo").splitlines() if line.split()[4:5] == ["/run/wallview-preload.so"]]
+    options = set(entries[-1][5].split(",")) if entries else set()
+    check({"ro", "nosuid", "nodev"} <= options and "noexec" not in options, f"the shim is bound ro,nosuid,nodev without noexec ({sorted(options)})")
+
+
 def renderers(init):
     found = []
     for pid in descendants(init):
@@ -448,6 +458,7 @@ def check_run(server):
         init = supervisor.latest("browser namespace")
         check(init, "the browser namespace started")
         check_browser(environment, server, init, 0)
+        check_preload(init)
         check_time_zone(server)
         check_devtools(environment, server, supervisor, init)
 

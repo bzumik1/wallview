@@ -26,5 +26,6 @@ cat > "$WORK/cage" <<EOF
 exec $(command -v cage) -- /bin/sh -c 'while kill -0 \$PPID 2>/dev/null; do sleep 1; done'
 EOF
 chmod 0755 "$WORK/cage"
+cc -O2 -shared -fPIC -Wall -Wextra -Werror -o "$WORK/kiosk-preload.so" "$HERE/../../buildroot/board/wallview/kiosk/wallview-kiosk-preload.c"
 
 python3 "$HERE/kiosk_run.py" "$KIOSK" "$TREE" "$POLICIES" "$WORK"

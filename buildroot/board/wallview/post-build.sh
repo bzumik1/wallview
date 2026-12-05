@@ -55,6 +55,11 @@ fi
 	-o "$TARGET/usr/bin/wallview-touch" \
 	"$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/touch/wallview-touch.c"
 
+"$HOST_DIR/bin/$CROSS-gcc" -O2 -s -shared -fPIC -Wall -Wextra -Werror \
+	-o "$TARGET/usr/lib/wallview/kiosk-preload.so" \
+	"$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/kiosk/wallview-kiosk-preload.c"
+chmod 0644 "$TARGET/usr/lib/wallview/kiosk-preload.so"
+
 "$HOST_DIR/bin/$CROSS-gcc" -O2 -s -static -Wall -Wextra -Werror \
 	-o "$TARGET/usr/sbin/wallview-state" \
 	"$WALLVIEW/initramfs/state/wallview-state.c"

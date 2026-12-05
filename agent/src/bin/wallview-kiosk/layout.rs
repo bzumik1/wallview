@@ -9,6 +9,7 @@ pub const INSTALLED_VERSION: &str = "/usr/share/wallview/chromium-version";
 pub const PROFILE: &str = "/home";
 pub const RUNTIME_DIRECTORY: &str = "/run/user/1100";
 pub const WAYLAND_SOCKET: &str = "/run/wayland-0";
+pub const PRELOAD: &str = "/run/wallview-preload.so";
 pub const DISK_CACHE: &str = "/tmp/cache";
 pub const DISK_CACHE_BYTES: u64 = 64 << 20;
 pub const MAX_TASKS: libc::rlim_t = 1024;

@@ -24,6 +24,7 @@ pub const UNAVAILABLE: i32 = 3;
 
 const DEFAULT_URL: &str = "http://homeassistant.local:8123";
 const SLOT_TREE: &str = "/usr/lib/wallview/chromium";
+pub const PRELOAD: &str = "/usr/lib/wallview/kiosk-preload.so";
 const OVERRIDE_FILE: &str = "chromium.erofs";
 const OVERRIDE_MOUNT: &str = "chromium";
 const CAGE_SOCKET_SECONDS: u64 = 20;
@@ -62,6 +63,7 @@ pub struct Paths {
     pub agent_socket: PathBuf,
     pub meminfo: PathBuf,
     pub builtin_wifi: PathBuf,
+    pub preload: PathBuf,
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -358,7 +360,11 @@ impl Supervisor {
         let read = |name: &str| fs::read_to_string(data.join(name)).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
         let url = DashboardUrl::parse(&read("url").unwrap_or_else(|| DEFAULT_URL.into())).map_err(|reason| format!("the dashboard URL {reason}"))?;
         let extra = if development(&self.paths.os_release) { read("chromium-args").map(|text| text.split_whitespace().map(String::from).collect()).unwrap_or_default() } else { Vec::new() };
-        let mut environment = flags::environment(Display::Wayland, read("language").as_deref());
+        let preload = self.paths.preload.is_file().then(|| self.paths.preload.clone());
+        if preload.is_none() {
+            log(format!("no {}, the GPU process cannot start its sandbox", self.paths.preload.display()));
+        }
+        let mut environment = flags::environment(Display::Wayland, read("language").as_deref(), preload.is_some());
         if let Some(zone) = read("timezone").filter(|zone| valid_time_zone(zone)) {
             environment.push(format!("TZ={zone}"));
         }
@@ -379,6 +385,7 @@ impl Supervisor {
             profile: self.profile.clone(),
             wayland_socket: Some(cage::socket(&self.paths.cage)),
             render_node: self.paths.render_node.clone(),
+            preload,
             resolv_conf: self.paths.resolv_conf.clone(),
             policies: policies::files(&static_policies, &url)?,
             arguments: flags::arguments(Display::Wayland, &url, &extra),
