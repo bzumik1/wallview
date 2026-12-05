@@ -9,6 +9,14 @@ S08=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-u
 E2FSCK_CONF=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf
 FAILED=0
 CURRENT=
+SHELL_UNDER_TEST=sh
+if [ -n "$TEST_BUSYBOX" ]; then
+	APPLETS=$(mktemp -d)
+	for applet in setsid od dd sleep; do
+		ln -s "$(command -v busybox)" "$APPLETS/$applet"
+	done
+	PATH=$APPLETS:$PATH
+fi
 ORIGINAL_PATH=$PATH
 
 fail() {
@@ -28,25 +36,26 @@ setup() {
 	export WALLVIEW_USERDATA_FSCK_SECONDS=60
 	export WALLVIEW_USERDATA_FORMAT_SECONDS=60
 	export WALLVIEW_USERDATA_BACKGROUND=no
+	export WALLVIEW_USERDATA_BOOT_COMPLETE=$WORK/run/boot-complete
 	export E2FSCK_CONFIG=$E2FSCK_CONF
 	unset WALLVIEW_USERDATA_SYS_BLOCK
-	mkdir -p "$WORK/run" "$WORK/data" "$WORK/bin"
-	touch "$WORK/run/storage-ready"
+	mkdir -p "$WORK/run" "$WORK/data" "$WORK/bin" "$WORK/mnt"
+	touch "$WORK/run/storage-ready" "$WORK/run/boot-complete"
 	PATH=$ORIGINAL_PATH
 }
 
 teardown() {
 	PATH=$ORIGINAL_PATH
-	sh "$S08" stop > /dev/null 2>&1
+	$SHELL_UNDER_TEST "$S08" stop > /dev/null 2>&1
 	rm -rf "$WORK"
 }
 
 start() {
-	sh "$S08" start > "$WORK/out" 2>&1
+	$SHELL_UNDER_TEST "$S08" start > "$WORK/out" 2>&1
 }
 
 stop() {
-	sh "$S08" stop > /dev/null 2>&1
+	$SHELL_UNDER_TEST "$S08" stop > /dev/null 2>&1
 }
 
 chromium() {
@@ -318,6 +327,43 @@ start
 failed_with partition || fail "a non-eMMC partition accepted"
 teardown
 
+setup "a missing mount point is reported and nothing is written"
+ext4_labelled wallview-browser
+chromium
+rmdir "$WORK/mnt"
+before=$(image_hash)
+start
+failed_with mountpoint || fail "expected mountpoint, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+[ "$(image_hash)" = "$before" ] || fail "image changed"
+[ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
+teardown
+
+setup "a failed mount after a passing check never repairs further or formats"
+ours
+flag
+stub mount <<'EOF'
+#!/bin/sh
+exit 32
+EOF
+start
+failed_with mount || fail "expected mount, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+formatted && fail "formatted"
+grep -q -- "e2fsck -y" "$WORK/kmsg" && fail "ran e2fsck -y after a passing check"
+PATH=$ORIGINAL_PATH
+mount -o loop "$WORK/userdata.img" "$WORK/mnt"
+kept || fail "profile lost"
+umount "$WORK/mnt"
+teardown
+
+setup "flag with a foreign file system whose backup superblock is intact is reformatted"
+ext4_labelled wallview-browser
+flag
+start
+ready || fail "not ready: $(cat "$WORK/kmsg")"
+[ "$(label)" = wallview-user ] || fail "label is $(label)"
+grep -q "backup superblock is not ours" "$WORK/run/userdata-repaired" || fail "reason not reported"
+teardown
+
 setup "already mounted counts as ready"
 ours
 start
@@ -337,6 +383,10 @@ exit 0
 EOF
 start
 [ $(($(date +%s) - began)) -le 1 ] || fail "start waited for the check"
+for i in $(seq 10); do
+	[ -s "$WORK/run/userdata.pid" ] && break
+	sleep 0.1
+done
 [ -s "$WORK/run/userdata.pid" ] || fail "no pidfile"
 for i in $(seq 50); do
 	[ -e "$WORK/run/userdata-ready" ] && break
@@ -344,6 +394,23 @@ for i in $(seq 50); do
 done
 ready || fail "not ready after the background check: $(cat "$WORK/kmsg")"
 [ -e "$WORK/run/userdata.pid" ] && fail "pidfile left"
+teardown
+
+setup "background check waits for the kiosk start"
+ours
+export WALLVIEW_USERDATA_BACKGROUND=yes
+rm -f "$WORK/run/boot-complete"
+start
+sleep 1.5
+[ -e "$WORK/run/userdata-ready" ] && fail "checked before boot-complete"
+mountpoint -q "$WORK/mnt" && fail "mounted before boot-complete"
+[ -s "$WORK/run/userdata.pid" ] || fail "no pidfile while waiting"
+touch "$WORK/run/boot-complete"
+for i in $(seq 50); do
+	[ -e "$WORK/run/userdata-ready" ] && break
+	sleep 0.1
+done
+ready || fail "not ready after boot-complete"
 teardown
 
 setup "stop during a background check ends the check and its e2fsck"
@@ -376,14 +443,16 @@ teardown
 setup "stop ends a process that still uses the mount"
 ours
 start
-(cd "$WORK/mnt" && exec sleep 60) &
+(trap '' TERM; cd "$WORK/mnt" && exec sleep 60) &
 user=$!
 sleep 0.2
+began=$(date +%s)
 stop
+[ $(($(date +%s) - began)) -le 3 ] || fail "stop took $(($(date +%s) - began)) s"
 mountpoint -q "$WORK/mnt" && fail "still mounted"
 sleep 0.2
 alive "$user" && fail "user still runs"
-grep -q "stopped the processes" "$WORK/kmsg" || fail "stop not logged"
+grep -q "killed the processes" "$WORK/kmsg" || fail "SIGKILL not logged"
 teardown
 
 setup "stop leaves a pidfile that names another process alone"
@@ -395,6 +464,8 @@ stop
 alive "$other" || fail "an unrelated process was stopped"
 kill "$other"
 teardown
+
+[ -n "$APPLETS" ] && rm -rf "$APPLETS"
 
 if [ "$FAILED" -eq 0 ]; then
 	echo "all userdata tests passed"

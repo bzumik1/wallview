@@ -10,11 +10,12 @@ CHROMIUM=${WALLVIEW_USERDATA_CHROMIUM:-/usr/lib/wallview/chromium}
 FSCK_SECONDS=${WALLVIEW_USERDATA_FSCK_SECONDS:-600}
 FORMAT_SECONDS=${WALLVIEW_USERDATA_FORMAT_SECONDS:-600}
 BACKGROUND=${WALLVIEW_USERDATA_BACKGROUND:-yes}
+BOOT_COMPLETE=${WALLVIEW_USERDATA_BOOT_COMPLETE:-/run/wallview/boot-complete}
 LABEL=wallview-user
 MOUNT_OPTIONS=noatime,nodev,nosuid,noexec,errors=remount-ro
 BLOCK_SIZE=4096
 BACKUP_SUPERBLOCK=32768
-STOP_POLLS=10
+STOP_POLLS=5
 
 STORAGE_READY=$RUN/storage-ready
 READY=$RUN/userdata-ready
@@ -97,7 +98,6 @@ try_fsck() {
 
 mount_userdata() {
 	mountpoint -q "$MOUNT" && return 0
-	mkdir -p "$MOUNT" 2>/dev/null
 	timeout 30 mount -t ext4 -o "$MOUNT_OPTIONS" "$DEVICE" "$MOUNT" 2>/dev/null
 	mountpoint -q "$MOUNT"
 }
@@ -125,7 +125,11 @@ format_userdata() {
 fsck_then_mount() {
 	try_fsck "$@"
 	case $? in
-	0) mount_userdata && return 0; return 1 ;;
+	0)
+		mount_userdata && return 0
+		REASON=mount
+		return 2
+		;;
 	1) return 1 ;;
 	esac
 	REASON=fsck
@@ -147,10 +151,22 @@ repair_flagged() {
 		esac
 	fi
 	report "e2fsck -y with the backup superblock at block $BACKUP_SUPERBLOCK"
-	fsck_then_mount -y -b "$BACKUP_SUPERBLOCK" -B "$BLOCK_SIZE"
+	try_fsck -y -b "$BACKUP_SUPERBLOCK" -B "$BLOCK_SIZE"
 	case $? in
-	0) return 0 ;;
-	2) return 1 ;;
+	0)
+		superblock_ours
+		case $? in
+		0)
+			mount_userdata && return 0
+			REASON=mount
+			return 1
+			;;
+		1) format_userdata "the backup superblock is not ours, the flag says the partition is" ; return ;;
+		esac
+		REASON=read
+		return 1
+		;;
+	2) REASON=fsck; return 1 ;;
 	esac
 	format_userdata "unrecoverable, the flag says it is ours"
 }
@@ -167,6 +183,10 @@ check_unflagged() {
 check_userdata() {
 	local ours flagged
 	REASON=
+	if [ ! -d "$MOUNT" ]; then
+		REASON=mountpoint
+		return 1
+	fi
 	if [ -z "$DEVICE" ]; then
 		DEVICE=$(find_partition) || { REASON=partition; return 1; }
 	fi
@@ -202,7 +222,17 @@ check_userdata() {
 	format_userdata "first use"
 }
 
+wait_for_boot() {
+	until [ -e "$BOOT_COMPLETE" ]; do
+		sleep 1
+	done
+}
+
 run_check() {
+	if [ "$BACKGROUND" = yes ]; then
+		echo $$ > "$PIDFILE"
+		wait_for_boot
+	fi
 	if check_userdata; then
 		touch "$READY"
 		log "mounted on $MOUNT"
@@ -210,7 +240,7 @@ run_check() {
 		echo "${REASON:-unknown}" > "$FAILED"
 		log "not available (${REASON:-unknown})"
 	fi
-	rm -f "$PIDFILE"
+	[ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
 }
 
 recorded_pid() {
@@ -238,7 +268,6 @@ start() {
 	rm -f "$READY" "$FAILED" "$REPAIRED"
 	if [ "$BACKGROUND" = yes ]; then
 		setsid sh "$0" check < /dev/null > /dev/null 2>&1 &
-		echo $! > "$PIDFILE"
 	else
 		run_check
 	fi
