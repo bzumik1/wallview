@@ -88,8 +88,7 @@ const MEDIA_BROWSE_MEDIA: u32 = 131_072;
 const MEDIA_ANNOUNCE: u32 = 1_048_576;
 pub const MEDIA_FEATURES: u32 =
     MEDIA_PAUSE | MEDIA_VOLUME_SET | MEDIA_VOLUME_MUTE | MEDIA_PLAY_MEDIA | MEDIA_VOLUME_STEP | MEDIA_STOP | MEDIA_PLAY | MEDIA_BROWSE_MEDIA | MEDIA_ANNOUNCE;
-const MUSIC_RATE: u32 = 48_000;
-const ANNOUNCEMENT_RATE: u32 = 16_000;
+const MEDIA_RATE: u32 = 48_000;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -642,9 +641,9 @@ fn voice_entities() -> Vec<Encoded> {
 }
 
 fn media_player_entity() -> Encoded {
-    let format = |sample_rate, purpose: MediaPlayerFormatPurpose| MediaPlayerSupportedFormat {
+    let format = |purpose: MediaPlayerFormatPurpose| MediaPlayerSupportedFormat {
         format: "wav".into(),
-        sample_rate,
+        sample_rate: MEDIA_RATE,
         num_channels: 1,
         purpose: purpose as i32,
         sample_bytes: 2,
@@ -657,7 +656,7 @@ fn media_player_entity() -> Encoded {
         name: "Speaker".into(),
         icon: "mdi:speaker".into(),
         supports_pause: true,
-        supported_formats: vec![format(MUSIC_RATE, MediaPlayerFormatPurpose::Default), format(ANNOUNCEMENT_RATE, MediaPlayerFormatPurpose::Announcement)],
+        supported_formats: vec![format(MediaPlayerFormatPurpose::Default), format(MediaPlayerFormatPurpose::Announcement)],
         feature_flags: MEDIA_FEATURES,
         ..Default::default()
     };

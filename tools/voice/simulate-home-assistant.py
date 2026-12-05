@@ -181,7 +181,7 @@ async def main():
     await asyncio.sleep(0.3)
     stored = open("/data/wallview/voice").read()
     check("settings stored", "gain=6" in stored and "volume=40" in stored and "wake-sound=off" in stored)
-    check("volume applied", mixer_calls()[-1] == "-q -c 0 sset Master playback 96")
+    check("volume applied", mixer_calls()[-1] == "-q -c 0 sset Master playback 176")
 
     cli.select_command(names["voice_assistant"].key, "Off")
     stopped = len(stops)
