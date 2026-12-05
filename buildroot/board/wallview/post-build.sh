@@ -70,6 +70,23 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin CARGO_TARGET_DIR="$HOME/build/agent-targe
 install -D -m 0755 "$HOME/build/agent-target/release/wallview-agent" "$TARGET/usr/bin/wallview-agent"
 install -D -m 0755 "$HOME/build/agent-target/release/wallview-kiosk" "$TARGET/usr/bin/wallview-kiosk"
 
+env -i HOME="$HOME" PATH=/usr/bin:/bin CARGO_TARGET_DIR="$HOME/build/ui-target" \
+	"$CARGO" build --release --locked --manifest-path "$WALLVIEW/ui/Cargo.toml"
+install -D -m 0755 "$HOME/build/ui-target/release/wallview-ui" "$TARGET/usr/bin/wallview-ui"
+
+FONT_VENV=$HOME/build/fonts-venv
+if ! env -i "$FONT_VENV/bin/python" -c 'import fontTools, brotli' 2>/dev/null; then
+	rm -rf "$FONT_VENV"
+	env -i HOME="$HOME" PATH=/usr/bin:/bin /usr/bin/python3 -m venv "$FONT_VENV"
+	env -i HOME="$HOME" PATH=/usr/bin:/bin "$FONT_VENV/bin/pip" install -q fonttools==4.62.1 brotli==1.1.0
+fi
+rm -rf "$TARGET/usr/share/wallview/ui"
+env -i HOME="$HOME" PATH=/usr/bin:/bin SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" "$FONT_VENV/bin/python" \
+	"$WALLVIEW/tools/fonts/inter-static.py" \
+	"$TARGET/usr/share/wallview/fonts/InterVariable.woff2" "$TARGET/usr/share/wallview/ui/fonts"
+chmod 0755 "$TARGET/usr/share/wallview/ui" "$TARGET/usr/share/wallview/ui/fonts"
+chmod 0644 "$TARGET"/usr/share/wallview/ui/fonts/*.ttf
+
 version=${WALLVIEW_VERSION:-$(cat "$WALLVIEW/VERSION").dev0}
 variant=${WALLVIEW_VARIANT:-dev}
 printf '%s\n' "$version" | grep -Eqx '[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*|\.dev(0|[1-9][0-9]*))?' ||

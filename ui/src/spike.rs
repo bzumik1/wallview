@@ -29,6 +29,7 @@ fn record(events: &[Event], who: &str) {
             Event::Frame => log(format_args!("{who} frame")),
             Event::Presented(at) => log(format_args!("{who} presented {at}")),
             Event::Discarded => log(format_args!("{who} discarded")),
+            Event::Released => {}
             Event::TouchDown(x, y) => log(format_args!("{who} touch-down {x:.0} {y:.0}")),
             Event::TouchUp => log(format_args!("{who} touch-up")),
             Event::Closed => log(format_args!("{who} closed")),

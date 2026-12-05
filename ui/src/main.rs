@@ -3,6 +3,8 @@ mod paint;
 mod screen;
 mod screens;
 #[cfg(target_os = "linux")]
+mod service;
+#[cfg(target_os = "linux")]
 mod spike;
 mod strings;
 mod svgpath;
@@ -25,6 +27,7 @@ use text::Fonts;
 
 const USAGE: &str = "usage: wallview-ui render <fonts> <output directory>
        wallview-ui follow <fonts> <socket> <png> [en|cs]
+       wallview-ui run <fonts> <socket> <heartbeat> [en|cs]
        wallview-ui spike-ui <fonts> <uid|-> <cycles> <shown ms> <hidden ms>
        wallview-ui spike-browser <uid|-> <seconds>
        wallview-ui spike-taps <x> <y> <count> <interval ms>";
@@ -38,6 +41,10 @@ fn main() -> ExitCode {
             Some(language) => follow(Path::new(fonts), Path::new(socket), Path::new(png), language),
             None => Err(format!("unknown language {code}")),
         },
+        #[cfg(target_os = "linux")]
+        ["run", fonts, socket, heartbeat] => run(fonts, socket, heartbeat, "en"),
+        #[cfg(target_os = "linux")]
+        ["run", fonts, socket, heartbeat, code] => run(fonts, socket, heartbeat, code),
         #[cfg(target_os = "linux")]
         ["spike-ui", fonts, uid, cycles, shown, hidden] => spike_ui(Path::new(fonts), uid, cycles, shown, hidden),
         #[cfg(target_os = "linux")]
@@ -66,6 +73,12 @@ fn optional_uid(uid: &str) -> Result<Option<u32>, String> {
         return Ok(None);
     }
     number(uid).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn run(fonts: &str, socket: &str, heartbeat: &str, code: &str) -> Result<(), String> {
+    let language = Language::from_code(code).ok_or_else(|| format!("unknown language {code}"))?;
+    service::run(service::Options { fonts: fonts.into(), socket: socket.into(), heartbeat: heartbeat.into(), language })
 }
 
 #[cfg(target_os = "linux")]
@@ -121,6 +134,7 @@ fn sample() -> Facts {
         update_state: "good".into(),
         overheating: false,
         storage_problem: false,
+        browser_page: None,
     }
 }
 

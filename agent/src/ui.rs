@@ -374,6 +374,10 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
             "overheating": overheating,
             "storage": !storage::ready(),
         },
+        "browser": {
+            "connected": device.engine.connected(),
+            "page": device.engine.page().map(|page| page.class.name()),
+        },
     })
 }
 

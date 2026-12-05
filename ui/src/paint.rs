@@ -1,6 +1,6 @@
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient, Rect, Shader,
-    SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point, RadialGradient, Rect,
+    Shader, SpreadMode, Stroke, Transform,
 };
 
 use crate::svgpath;
@@ -136,10 +136,13 @@ impl<'a> Canvas<'a> {
 
     pub fn text(&mut self, spans: &[Span], style: Style, frame: Frame, colors: (Color, Color)) -> f32 {
         let layout = self.fonts.layout(spans, &style, frame.width, frame.max_lines);
-        if layout.clipped {
+        let mask = if layout.clipped {
             let text: String = spans.iter().map(|span| span.text.as_str()).collect();
             self.clipped.push(text);
-        }
+            frame_mask(&frame, style.line_height, self.transform)
+        } else {
+            None
+        };
         let baseline = self.fonts.baseline(&style);
         for (index, line) in layout.lines.iter().enumerate() {
             let left = match style.align {
@@ -153,7 +156,7 @@ impl<'a> Canvas<'a> {
                     let color = if run.emphasis { colors.1 } else { colors.0 };
                     let paint = Shader::SolidColor(color);
                     let paint = Paint { shader: paint, anti_alias: true, ..Paint::default() };
-                    self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, None);
+                    self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, mask.as_ref());
                 }
             }
         }
@@ -163,6 +166,14 @@ impl<'a> Canvas<'a> {
     pub fn measure(&self, spans: &[Span], style: &Style) -> f32 {
         self.fonts.layout(spans, style, f32::MAX, 1).width()
     }
+}
+
+fn frame_mask(frame: &Frame, line_height: f32, transform: Transform) -> Option<Mask> {
+    let height = (frame.max_lines + 1) as f32 * line_height;
+    let area = Rect::from_xywh(frame.x, frame.y - line_height / 2.0, frame.width, height)?;
+    let mut mask = Mask::new(SIZE, SIZE)?;
+    mask.fill_path(&PathBuilder::from_rect(area), FillRule::Winding, false, transform);
+    Some(mask)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,3 +240,19 @@ const LOGO: [LogoStroke; 4] = [
         stops: &[(0.0, 0x78F4FC), (0.3, 0x2BB8FD), (0.62, 0x0880FD), (1.0, 0x22C0FD)],
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clipped_frame_masks_everything_beside_it() {
+        let mask = frame_mask(&Frame::new(10.0, 20.0, 100.0, 1), 20.0, Transform::from_scale(SCALE, SCALE)).unwrap();
+        let at = |x: f32, y: f32| mask.data()[(y * SCALE) as usize * SIZE as usize + (x * SCALE) as usize];
+        assert_eq!(at(50.0, 25.0), 255);
+        assert_eq!(at(109.0, 25.0), 255);
+        assert_eq!(at(111.0, 25.0), 0);
+        assert_eq!(at(9.0, 25.0), 0);
+        assert_eq!(at(50.0, 55.0), 0);
+    }
+}

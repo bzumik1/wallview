@@ -28,6 +28,7 @@ pub struct Facts {
     pub update_state: String,
     pub overheating: bool,
     pub storage_problem: bool,
+    pub browser_page: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +101,7 @@ impl Facts {
             update_state: text(&value, "/update/state").unwrap_or_default(),
             overheating: flag(&value, "/problems/overheating"),
             storage_problem: flag(&value, "/problems/storage"),
+            browser_page: text(&value, "/browser/page"),
         })
     }
 
@@ -133,6 +135,7 @@ impl Tracker {
             setup: facts.setup(),
             display_off: !facts.display_on,
             wifi_down_for: self.wifi_down_since.map(|since| now.saturating_duration_since(since)),
+            dashboard_loaded: facts.browser_page.is_some(),
             ..Situation::default()
         }
     }
@@ -154,7 +157,8 @@ mod tests {
         "home_assistant":{"origin":null,"api_key":true,"connected":true},
         "time":{"synchronized":true,"source":"ntp","boot_epoch":null,"zone":"CET-1CEST,M3.5.0,M10.5.0/3"},
         "display":{"on":true},"update":{"state":"idle","version":null,"progress":null,"detail":null,"result_id":null},
-        "problems":{"temperature_sensor":false,"overheating":false,"storage":false}}"#;
+        "problems":{"temperature_sensor":false,"overheating":false,"storage":false},
+        "browser":{"connected":true,"page":"dashboard"}}"#;
 
     #[test]
     fn reads_the_agent_state() {
@@ -166,6 +170,19 @@ mod tests {
         assert_eq!(facts.zone.as_deref(), Some("CET-1CEST,M3.5.0,M10.5.0/3"));
         assert!(facts.api_key && facts.home_assistant_connected && facts.time_synchronized && facts.display_on);
         assert!(!facts.setup() && !facts.updating());
+        assert_eq!(facts.browser_page.as_deref(), Some("dashboard"));
+    }
+
+    #[test]
+    fn a_loaded_page_uncovers_the_browser() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let loaded = Facts::parse(STATE).unwrap();
+        assert_eq!(choose(&tracker.situation(&loaded, now)), Screen::Dashboard);
+        let authorize = Facts { browser_page: Some("authorize".into()), ..loaded.clone() };
+        assert_eq!(choose(&tracker.situation(&authorize, now)), Screen::Dashboard);
+        let gone = Facts::parse(&STATE.replace(r#""page":"dashboard""#, r#""page":null"#)).unwrap();
+        assert_eq!(choose(&tracker.situation(&gone, now)), Screen::Boot);
     }
 
     #[test]
@@ -208,7 +225,7 @@ mod tests {
     fn wifi_loss_shows_offline_after_its_grace() {
         let mut tracker = Tracker::default();
         let start = Instant::now();
-        let connected = Facts { display_on: true, ..Facts::parse(STATE).unwrap() };
+        let connected = Facts { display_on: true, browser_page: None, ..Facts::parse(STATE).unwrap() };
         let lost = Facts { wifi_connected: false, ..connected.clone() };
         tracker.situation(&connected, start);
         assert_eq!(choose(&tracker.situation(&lost, start)), Screen::Boot);
