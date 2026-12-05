@@ -113,7 +113,7 @@ index 00000000..006a92de
 +}
 diff --git a/board/itead/nspanel_pro_86/nspanel_pro_86.env b/board/itead/nspanel_pro_86/nspanel_pro_86.env
 new file mode 100644
-index 00000000..b2f6cd2d
+index 00000000..7c9cbd8f
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/nspanel_pro_86.env
 @@ -0,0 +1,53 @@
@@ -131,8 +131,8 @@ index 00000000..b2f6cd2d
 +	if test "${wv_n}" = 59525457; then
 +		if mw.l ${wv_mk} 0 80 && mmc write ${wv_mk} 40 1; then
 +			mmc write ${wv_mk} ${wv_mksec} 1;
++			reset;
 +		fi;
-+		reset;
 +	fi;
 +	if test "${wv_n}" = 4c495254; then
 +		mw.l ${wv_mk} 0 80 && mw.l ${wv_mk} 59525457 1 && mmc write ${wv_mk} ${wv_mksec} 1;
