@@ -869,8 +869,16 @@ void detect_core(int second, void (*cb)(void))         /* ae7c */
 [C] (`b022-b08a`, `ae7c-b020`). Notes:
 
 - **Local maximum `local_max` (`0xad54`)** [C]: the 3 × 3 neighbourhood of `(row, col)`, out-of-panel neighbours = 0; the node is a
-  peak if `UL ≤ c, U < c, UR < c, L ≤ c, R < c, DL < c, D ≤ c, DR ≤ c` (the asymmetric ties pick one node of a
-  plateau). It also fills a 3-entry profile from `0x20000896..` (written by `0x068a` and `ca68`) that only the
+  peak if `UL ≤ c, U < c, UR < c, L ≤ c, R < c, DL < c, D ≤ c, DR ≤ c` (ties: a node is not a peak if its upper,
+  upper-right, right or lower-left neighbour is equal; an equal upper-left, left, lower or lower-right neighbour is
+  allowed (upper = row − 1, right = column + 1). So of two equal nodes in one row the right one is the peak, of two in
+  one column the upper one; two equal nodes on the main diagonal both pass, and the first in scan order becomes the
+  candidate, whose blob flags the other in `comp_map` bits 6-7 (unless an earlier blob has already flagged the first;
+  then the second is the candidate); of two equal nodes on the anti-diagonal neither is a peak, and a filled 2 × 2 or
+  larger rectangular plateau has no peak at all, so no candidate although the nodes exceed `detect_thr` [C: branches
+  `0xae3c bgt` UL, `0xae44 bge` U, `0xae4c bge` UR, `0xae54 bgt` L, `0xae5c bge` R, `0xae64 bge` DL, `0xae6c bgt` D,
+  `0xae74 bgt` DR; emulation-checked models `detect_model.local_max` and `detect_core` (`check_detect.py`)]; how often
+  such ties occur in real frames is [U]). It also fills a 3-entry profile from `0x20000896..` (written by `0x068a` and `ca68`) that only the
   disabled `finger_gate` (`0xabf0`) uses.
 - Up to `cfg[0x0b]` (6) candidates. A rejection by `a344` (large object, §11) clears all candidates of the frame.
 - This function, `local_max` and `finger_gate` (with `cfg[0x22]` = 0) are covered by the emulation check of §11 [C, emulation].
