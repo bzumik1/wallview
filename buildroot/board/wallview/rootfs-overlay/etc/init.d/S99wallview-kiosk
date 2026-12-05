@@ -27,8 +27,10 @@ kiosk_loop() {
 		generation=$(cat /data/wallview/sign-in 2>/dev/null || echo 0)
 		pairing=$(cat /data/wallview/pairing 2>/dev/null)
 		rm -f /data/wallview/pairing
+		held=0
+		[ -s /data/wallview/tokens ] && held=1
 		export LANG=$(cat /data/wallview/language 2>/dev/null || echo en_US.UTF-8)
-		start="file:///usr/share/wallview/launcher.html?sign-in=$generation&pairing=$pairing#$url"
+		start="file:///usr/share/wallview/launcher.html?sign-in=$generation&pairing=$pairing&held=$held#$url"
 		if [ -x /usr/bin/wallview-browser ] && [ "$(cat /data/wallview/browser 2>/dev/null)" != cog ]; then
 			WPE_DRM_SCALE=1.5 wallview-browser "$start" >&3 2>&3
 		else

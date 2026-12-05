@@ -359,6 +359,7 @@ const target = location.hash.slice(1);
 const query = new URLSearchParams(location.search);
 const signInGeneration = query.get("sign-in") || "0";
 const pairing = query.get("pairing") || "";
+const held = query.get("held") === "1";
 const hassUrl = originOf(target);
 const clientId = `${hassUrl}/`;
 const signInMarker = `${hassUrl} ${signInGeneration}`;
@@ -422,7 +423,10 @@ async function tryTarget() {
 	}
 	if (pairing) {
 		pair();
-	} else if (isSignedIn()) {
+	} else if (held || isSignedIn()) {
+		if (held) {
+			markSignedIn();
+		}
 		location.replace(target);
 	} else {
 		startSignIn();
@@ -527,6 +531,11 @@ async function pair() {
 		url.hash = new URLSearchParams({ tokens: JSON.stringify(tokens), next: target }).toString();
 		location.replace(url.href);
 	} catch (error) {
+		if (held) {
+			markSignedIn();
+			location.replace(target);
+			return;
+		}
 		await startSignIn();
 		errorLine.textContent = `Automatic sign-in failed: ${error.message}`;
 	}

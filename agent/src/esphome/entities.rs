@@ -72,6 +72,7 @@ pub const CHECK_FOR_UPDATES: u32 = 47;
 pub const LAST_UPDATE: u32 = 48;
 pub const LAST_UPDATE_DETAIL: u32 = 49;
 pub const PREVIOUS_VERSION: u32 = 50;
+pub const SIGN_IN: u32 = 51;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -332,6 +333,7 @@ fn incident_entities() -> Vec<Encoded> {
         (LAST_RESTART, "last_restart", "Last restart", "mdi:restart", "timestamp"),
         (LAST_INCIDENT_DETAIL, "last_incident_detail", "Last incident detail", "mdi:text-box-outline", ""),
         (LAST_INCIDENT, "last_incident", "Last incident", "mdi:alert-circle-outline", "timestamp"),
+        (SIGN_IN, "sign_in", "Sign-in", "mdi:account-key-outline", ""),
     ] {
         messages.push(encode(
             message_type::LIST_ENTITIES_TEXT_SENSOR,
@@ -727,7 +729,7 @@ pub fn sensor_states(device: &Device) -> Vec<Encoded> {
 }
 
 pub fn text_sensor_states(device: &Device) -> Vec<Encoded> {
-    [(IP_ADDRESS, device.ip_address()), (VERSION, os_release::version_or_unknown().to_string())]
+    [(IP_ADDRESS, device.ip_address()), (VERSION, os_release::version_or_unknown().to_string()), (SIGN_IN, device.tokens.status())]
         .into_iter()
         .map(|(key, state)| {
             encode(
@@ -736,6 +738,13 @@ pub fn text_sensor_states(device: &Device) -> Vec<Encoded> {
             )
         })
         .collect()
+}
+
+pub fn sign_in_state(device: &Device) -> Encoded {
+    encode(
+        message_type::TEXT_SENSOR_STATE,
+        TextSensorStateResponse { key: SIGN_IN, state: device.tokens.status(), missing_state: false, ..Default::default() },
+    )
 }
 
 pub fn radio_states(device: &Device) -> Vec<Encoded> {
@@ -830,7 +839,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
     match command.key {
         RESTART_PANEL => device.reboot(),
         RESTART_KIOSK => device.restart_kiosk(),
-        SIGN_IN_AGAIN => device.request_sign_in(),
+        SIGN_IN_AGAIN => device.sign_in_again(),
         LISTEN => device.voice.request_listen(),
         CHECK_FOR_UPDATES => device.update.check_now(true),
         PREVIOUS_VERSION => device.update.previous_version(),
@@ -909,10 +918,10 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
     }
 }
 
-pub fn handle_service(device: &Device, request: &ExecuteServiceRequest) {
+pub fn handle_service(device: &Device, request: &ExecuteServiceRequest, local: Option<std::net::IpAddr>) {
     if request.key == PAIR {
         if let Some(argument) = request.args.first() {
-            device.start_pairing(&argument.string);
+            device.start_pairing(&argument.string, local);
         }
     }
 }

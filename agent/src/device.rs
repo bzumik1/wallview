@@ -1,5 +1,6 @@
 use std::fs;
 use std::io;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +13,7 @@ use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
 use crate::storage::write_durably;
+use crate::tokens::{self, Tokens};
 use crate::update::Update;
 use crate::voice::Voice;
 
@@ -79,6 +81,11 @@ pub struct Device {
     pub voice: Voice,
     pub update: Update,
     pub engine: Engine,
+    pub tokens: Tokens,
+}
+
+fn valid_pairing_secret(secret: &str) -> bool {
+    PAIRING_SECRET_LENGTH.contains(&secret.len()) && secret.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -115,6 +122,7 @@ impl Device {
             voice: Voice::load(),
             update: Update::load(),
             engine: Engine::default(),
+            tokens: Tokens::default(),
         }
     }
 
@@ -179,10 +187,18 @@ impl Device {
         write_durably(SIGN_IN_FILE, format!("{generation}\n").as_bytes())
     }
 
+    pub fn sign_in_again(&self) {
+        self.tokens.sign_in_again();
+    }
+
     pub fn request_sign_in(&self) {
         if self.invalidate_sign_in().is_ok() {
             self.restart_kiosk();
         }
+        self.count_sign_in_request();
+    }
+
+    pub fn count_sign_in_request(&self) {
         self.sign_in_requests.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -190,10 +206,14 @@ impl Device {
         self.sign_in_requests.load(Ordering::SeqCst)
     }
 
-    pub fn start_pairing(&self, secret: &str) {
-        let valid = PAIRING_SECRET_LENGTH.contains(&secret.len())
-            && secret.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if valid && write_durably(PAIRING_FILE, format!("{secret}\n").as_bytes()).is_ok() {
+    pub fn start_pairing(&self, secret: &str, local: Option<IpAddr>) {
+        if valid_pairing_secret(secret) {
+            self.tokens.pair(secret, local);
+        }
+    }
+
+    pub fn start_pairing_in_launcher(&self, secret: &str) {
+        if valid_pairing_secret(secret) && write_durably(PAIRING_FILE, format!("{secret}\n").as_bytes()).is_ok() {
             self.restart_kiosk();
         }
     }
@@ -275,8 +295,17 @@ impl Device {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return;
         }
+        if tokens::held_origin().is_some_and(|held| tokens::origin(url).as_ref() != Some(&held)) {
+            crate::log_notice!("Dashboard URL refused: it names another Home Assistant than the held sign-in");
+            self.tokens.url_refused();
+            return;
+        }
+        let moved = tokens::origin(url) != tokens::origin(&self.url());
         if write_durably(URL_FILE, format!("{url}\n").as_bytes()).is_ok() {
             self.restart_kiosk();
+            if moved {
+                self.count_sign_in_request();
+            }
         }
     }
 }
