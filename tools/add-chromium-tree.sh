@@ -8,7 +8,6 @@ out=$3
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 mount_point=usr/lib/wallview/chromium
-: "${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH must be set}"
 
 fail() {
 	echo "add-chromium-tree: $*" >&2
@@ -50,7 +49,7 @@ sudo chown 0:0 "$root/$mount_point"
 sudo chmod 0755 "$root/$mount_point"
 
 rm -f "$out"
-sudo "${MKFS_EROFS:-mkfs.erofs}" -zlz4hc,9 -T"$SOURCE_DATE_EPOCH" --preserve-mtime "$out" "$root" > /dev/null
+sudo "${MKFS_EROFS:-mkfs.erofs}" -zlz4hc,9 "$out" "$root" > /dev/null
 sudo chown "$(id -u):$(id -g)" "$out"
 sudo "${FSCK_EROFS:-fsck.erofs}" "$out" > /dev/null
 
@@ -70,8 +69,7 @@ compare() {
 	"$1" "$base" > "$work/base.$1"
 	"$1" "$check" > "$work/check.$1"
 	if ! diff "$work/base.$1" "$work/check.$1" > "$work/$1.diff"; then
-		head -10 "$work/$1.diff" >&2
-		grep '^>' "$work/$1.diff" | head -10 >&2
+		{ head -10 "$work/$1.diff"; grep '^>' "$work/$1.diff" | head -10; } >&2 || true
 		fail "$2 of the root file system differ in the slot image"
 	fi
 }

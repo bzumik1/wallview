@@ -135,7 +135,7 @@ jobs:
           release=chromium-root-$SNAPSHOT-$(printf '%.12s' "$TAR_SHA256")
           gh release download "$release" --repo "$GITHUB_REPOSITORY" --pattern "chromium-root-$SNAPSHOT.tar.zst" --dir "$RUNNER_TEMP/chromium" ||
             { echo "cannot download release $release; the Chromium root workflow publishes it when the pin reaches main" >&2; exit 1; }
-          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) bash tools/add-chromium-tree.sh "$RUNNER_TEMP/rootfs/rootfs.erofs" "$RUNNER_TEMP/chromium/chromium-root-$SNAPSHOT.tar.zst" "$RUNNER_TEMP/slot-rootfs.erofs" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash tools/add-chromium-tree.sh "$RUNNER_TEMP/rootfs/rootfs.erofs" "$RUNNER_TEMP/chromium/chromium-root-$SNAPSHOT.tar.zst" "$RUNNER_TEMP/slot-rootfs.erofs" | tee -a "$GITHUB_STEP_SUMMARY"
           rm -rf "$RUNNER_TEMP/chromium"
 
       - name: Restore the host RAUC
