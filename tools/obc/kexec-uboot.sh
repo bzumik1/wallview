@@ -141,7 +141,7 @@ t0_end=$(date +%s)
 [ "$c0" -ge 60 ] || { on_panel 'kexec -u'; fail "system counter $c0 s is below 60 s; kexec unloaded"; }
 emmc=/sys/bus/platform/devices/ff390000.mmc/power
 on_panel "echo on > $emmc/control && [ \"\$(cat $emmc/runtime_status)\" = active ]" || { on_panel "echo auto > $emmc/control; kexec -u"; fail "the eMMC host did not stay runtime active; kexec unloaded"; }
-echo "eMMC host held runtime active (clocks and PD_MMC_NAND on)"
+echo "eMMC host held runtime active (clocks and PD_MMC_NAND on); if kexec -e does not run, reboot or write auto to $emmc/control"
 echo "loaded; starting kexec at $(date -u +%H:%M:%S) UTC"
 on_panel 'sync; (end=$(($(date +%s) + 7)); last=$(devmem 0xff1e0008); while [ "$(date +%s)" -lt "$end" ]; do now=$(devmem 0xff1e0008); [ $((now)) -gt $((last)) ] && break; last=$now; done; kexec -e) </dev/null >/dev/null 2>&1 &'
 
