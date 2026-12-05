@@ -62,7 +62,7 @@ privileged() {
 }
 
 listing() {
-	(cd "$1" && sudo find . -path "./$mount_point" -prune -o -printf '%y %m %U %G %s %T@ %p %l\n' | sort)
+	(cd "$1" && sudo find . -path "./$mount_point" -prune -o -type d -printf '%y %m %U %G - %T@ %p\n' -o -printf '%y %m %U %G %s %T@ %p %l\n' | sort)
 	(cd "$1" && sudo find . -path "./$mount_point" -prune -o -type f -print0 | sort -z | sudo xargs -0 -r sha256sum)
 }
 
@@ -70,7 +70,8 @@ compare() {
 	"$1" "$base" > "$work/base.$1"
 	"$1" "$check" > "$work/check.$1"
 	if ! diff "$work/base.$1" "$work/check.$1" > "$work/$1.diff"; then
-		head -20 "$work/$1.diff" >&2
+		head -10 "$work/$1.diff" >&2
+		grep '^>' "$work/$1.diff" | head -10 >&2
 		fail "$2 of the root file system differ in the slot image"
 	fi
 }
