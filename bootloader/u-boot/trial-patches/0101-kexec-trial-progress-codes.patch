@@ -19,10 +19,27 @@ index 9a115cc6..be1559dc 100644
  	if (!(flag & BOOTM_STATE_OS_FAKE_GO)) {
  #ifdef CONFIG_ARMV8_PSCI
 diff --git a/arch/arm/mach-rockchip/px30/px30.c b/arch/arm/mach-rockchip/px30/px30.c
-index 5a5c1193..40d5926e 100644
+index 5a5c1193..e7164814 100644
 --- a/arch/arm/mach-rockchip/px30/px30.c
 +++ b/arch/arm/mach-rockchip/px30/px30.c
-@@ -246,7 +246,7 @@ enum {
+@@ -243,10 +243,24 @@ enum {
+ 	GPIO0C0_PMU_DEBUG3,
+ };
+ 
++#ifndef CONFIG_XPL_BUILD
++static void open_clock_gates(void)
++{
++	struct px30_cru * const cru = (void *)CRU_BASE;
++	struct px30_pmucru * const pmucru = (void *)PMUCRU_BASE;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(cru->clkgate_con); i++)
++		writel(0xffff0000, &cru->clkgate_con[i]);
++	for (i = 0; i < ARRAY_SIZE(pmucru->pmu_clkgate_con); i++)
++		writel(0xffff0000, &pmucru->pmu_clkgate_con[i]);
++}
++#endif
++
  int arch_cpu_init(void)
  {
  	static struct px30_grf * const grf = (void *)GRF_BASE;
@@ -31,7 +48,18 @@ index 5a5c1193..40d5926e 100644
  	u32 __maybe_unused val;
  
  #ifdef CONFIG_XPL_BUILD
-@@ -298,9 +298,6 @@ int arch_cpu_init(void)
+@@ -286,6 +300,10 @@ int arch_cpu_init(void)
+ 		     GPIO1B1_SFC_CLK << GPIO1B1_SHIFT);
+ #endif
+ 
++#endif
++
++#ifndef CONFIG_XPL_BUILD
++	open_clock_gates();
+ #endif
+ 
+ 	/* Enable PD_VO (default disable at reset) */
+@@ -298,9 +316,6 @@ int arch_cpu_init(void)
  	/* Clear the force_jtag */
  	rk_clrreg(&grf->cpu_con[1], 1 << 7);
  
