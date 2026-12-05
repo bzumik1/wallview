@@ -762,6 +762,12 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   with `tests/touchfw/score_batch_i.py`: S2 and RK not refuted; time-model misses below the refutation bound SIM-U4-3
   (6.552 / 6.466 ms against [6.6, 8.0]) and SIM-U4-9c for I-15 (30.618 ms); every other simulator entry hits. Signal
   v4: P-R2-2 to P-R2-5 hit, **miss** P-R2-1 (0.654 of nodes in 175..205). Posted on #67.
+- I3-2136 (batch I3, 2026-12-05 21:36 UTC, more than 3 h after U-1612 and I2, image 2026.12.1.dev33, browser
+  Chromium): 4 items, every rc 0, no stop, S info rows before and after, restore 5/5. Scored once against the frozen
+  `predictions-U5.json` (`a3babe71…`) and `predictions-signal-v4.json`: S2 and RK not refuted; every simulator entry
+  hits, no time-model miss (SIM-U5-3 6.448 / 6.578 ms, SIM-U5-9c 30.751 / 30.651 ms, parity 0.994 / 1.000). Signal v4:
+  P-R2-2, P-R2-4, P-R2-5 hit, **miss** P-R2-1 (0.625 of nodes in 175..205) and **miss** P-R2-3 (|d| <= 2 in 0.9888
+  of nodes in non-zero rows against >= 0.99; 0.993 in I2). Posted on #67.
 
 ## 12. What is left for phase 1
 
@@ -791,7 +797,7 @@ batch U this needs:
    even and an odd interval. A physical refit consistent with C2 and H2 (a faster clock with ROM-fetch wait states
    fixed by C2, or a fixed per-frame part of the listen conversions checked against C6) is still required before
    phase 1 closes.
-3. **I3 against `predictions-U5.json`**: tests whether the frame-time correction replicates at another time of day
+3. **I3 against `predictions-U5.json`, done** (I3-2136, every simulator entry hits; 11): tests whether the frame-time correction replicates at another time of day
    (same batch as I2), not the time model of `plan-simulator.md` 4; with I2 also the second half of the signal role's
    V5 equivalence test (fit on U mode-1 data, test on U mode 5, I2 and I3).
 4. **Batch F** (8.2): the only batch with touch; it gives the raw frames for replay and the F-series entries of the
