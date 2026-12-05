@@ -5,7 +5,7 @@ TARGET=$1
 WALLVIEW=$(cd "$BR2_EXTERNAL_WALLVIEW_PATH/.." && pwd)
 LOCAL=$WALLVIEW/local
 
-mkdir -p "$TARGET/data" "$TARGET/lib/firmware"
+mkdir -p "$TARGET/data" "$TARGET/userdata" "$TARGET/lib/firmware"
 rm -f "$TARGET/etc/init.d/S95wallview-health"
 
 rm -rf "$TARGET/usr/share/clc"
