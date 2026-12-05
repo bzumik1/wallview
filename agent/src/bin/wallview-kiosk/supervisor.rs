@@ -25,6 +25,7 @@ const CAGE_FAILURE_WINDOW: Duration = Duration::from_secs(600);
 const CAGE_BACKOFF: Duration = Duration::from_secs(60);
 const RESTART_DELAY: Duration = Duration::from_secs(2);
 const STOP_SECONDS: u64 = 30;
+const USERDATA_SECONDS: u64 = 120;
 
 pub struct Paths {
     pub run: PathBuf,
@@ -62,15 +63,22 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
     if !wait_for(&wake_read, || paths.run.join("boot-complete").exists()) {
         return Ok(0);
     }
+    let deadline = Instant::now() + Duration::from_secs(USERDATA_SECONDS);
     let mut ready = false;
+    let mut failed = false;
     if !wait_for(&wake_read, || {
         ready = paths.run.join("userdata-ready").exists();
-        ready || paths.run.join("userdata-failed").exists()
+        failed = paths.run.join("userdata-failed").exists();
+        ready || failed || Instant::now() >= deadline
     }) {
         return Ok(0);
     }
     if !ready {
-        log("userdata failed, Chromium is not available for this boot");
+        if failed {
+            log("userdata failed, Chromium is not available for this boot");
+        } else {
+            log(format!("userdata not ready within {USERDATA_SECONDS} s, Chromium is not available for this boot"));
+        }
         return Ok(UNAVAILABLE);
     }
     let tree = match find_tree(&paths) {
@@ -271,7 +279,13 @@ impl Supervisor {
         let mut buffer = [0u8; 4096];
         while unsafe { libc::read(self.wake.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
         if let Some(events) = &self.events {
-            while unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
+            let mut count = 1;
+            while count > 0 {
+                count = unsafe { libc::read(events.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            }
+            if count == 0 {
+                self.events = None;
+            }
         }
     }
 
