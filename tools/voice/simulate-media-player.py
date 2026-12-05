@@ -112,7 +112,11 @@ async def main():
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
-    secure_server = untrusted_https_server()
+    try:
+        secure_server = untrusted_https_server()
+    except (OSError, subprocess.CalledProcessError) as error:
+        secure_server = None
+        check(f"untrusted https server starts ({error})", False)
 
     cli = APIClient("127.0.0.1", 6053, None)
     await cli.connect(login=True)
@@ -176,15 +180,17 @@ async def main():
 
     cli.media_player_command(key, media_url=base + "/missing.wav")
     check("a missing stream ends idle", await wait_for(lambda: state() == S.IDLE and not players(48000), 3))
-    before = played()
-    cli.media_player_command(key, media_url=f"https://localhost:{secure_server.server_address[1]}/long.wav")
-    await asyncio.sleep(1.5)
-    check("https with an untrusted certificate is refused and idle", state() == S.IDLE and played() == before)
+    if secure_server:
+        before = played()
+        cli.media_player_command(key, media_url=f"https://localhost:{secure_server.server_address[1]}/long.wav")
+        await asyncio.sleep(1.5)
+        check("https with an untrusted certificate is refused and idle", state() == S.IDLE and played() == before)
     info = await asyncio.wait_for(cli.device_info(), 2)
     check("the agent still answers", bool(info.name))
     await cli.disconnect()
     server.shutdown()
-    secure_server.shutdown()
+    if secure_server:
+        secure_server.shutdown()
     print("failed:", ", ".join(failed) if failed else "none")
     sys.exit(1 if failed else 0)
 

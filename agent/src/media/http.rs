@@ -1,5 +1,6 @@
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::time_provider::TimeProvider;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -191,8 +192,18 @@ fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+#[derive(Debug)]
+struct PanelClock;
+
+impl TimeProvider for PanelClock {
+    fn current_time(&self) -> Option<UnixTime> {
+        let seconds = u64::try_from(crate::clock::real_now()?).ok()?;
+        Some(UnixTime::since_unix_epoch(Duration::from_secs(seconds)))
+    }
+}
+
 fn client_config(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
-    let config = ClientConfig::builder_with_provider(crypto())
+    let config = ClientConfig::builder_with_details(crypto(), Arc::new(PanelClock))
         .with_safe_default_protocol_versions()
         .map_err(|error| failure(error.to_string()))?
         .with_root_certificates(roots)
@@ -219,9 +230,7 @@ fn secure(stream: TcpStream, url: &Url, tls: &dyn Fn() -> io::Result<Arc<ClientC
     let name = ServerName::try_from(url.host.clone()).map_err(|_| failure(format!("bad TLS server name {}", url.host)))?;
     let connection = ClientConnection::new(tls()?, name).map_err(|error| failure(format!("TLS: {error}")))?;
     let mut stream = StreamOwned::new(connection, stream);
-    while stream.conn.is_handshaking() {
-        stream.conn.complete_io(&mut stream.sock).map_err(|error| failure(format!("TLS handshake with {}: {error}", url.host)))?;
-    }
+    stream.conn.complete_io(&mut stream.sock).map_err(|error| failure(format!("TLS handshake with {}: {error}", url.host)))?;
     Ok(Box::new(stream))
 }
 
