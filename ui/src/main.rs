@@ -2,9 +2,13 @@ mod facts;
 mod paint;
 mod screen;
 mod screens;
+#[cfg(target_os = "linux")]
+mod spike;
 mod strings;
 mod svgpath;
 mod text;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -20,7 +24,10 @@ use strings::Language;
 use text::Fonts;
 
 const USAGE: &str = "usage: wallview-ui render <fonts> <output directory>
-       wallview-ui follow <fonts> <socket> <png> [en|cs]";
+       wallview-ui follow <fonts> <socket> <png> [en|cs]
+       wallview-ui spike-ui <fonts> <uid|-> <cycles> <shown ms> <hidden ms>
+       wallview-ui spike-browser <uid|-> <seconds>
+       wallview-ui spike-taps <x> <y> <count> <interval ms>";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +38,12 @@ fn main() -> ExitCode {
             Some(language) => follow(Path::new(fonts), Path::new(socket), Path::new(png), language),
             None => Err(format!("unknown language {code}")),
         },
+        #[cfg(target_os = "linux")]
+        ["spike-ui", fonts, uid, cycles, shown, hidden] => spike_ui(Path::new(fonts), uid, cycles, shown, hidden),
+        #[cfg(target_os = "linux")]
+        ["spike-browser", uid, seconds] => spike_browser(uid, seconds),
+        #[cfg(target_os = "linux")]
+        ["spike-taps", x, y, count, interval] => spike_taps(x, y, count, interval),
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -40,6 +53,39 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+    text.parse().map_err(|_| format!("not a number: {text}"))
+}
+
+#[cfg(target_os = "linux")]
+fn optional_uid(uid: &str) -> Result<Option<u32>, String> {
+    if uid == "-" {
+        return Ok(None);
+    }
+    number(uid).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn spike_ui(fonts: &Path, uid: &str, cycles: &str, shown: &str, hidden: &str) -> Result<(), String> {
+    let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
+    let (name, kind, facts, time) = fixtures().swap_remove(5);
+    let view = View { kind, facts: &facts, strings: Language::English.strings(), time };
+    eprintln!("wallview-ui: spike shows {name}");
+    let (pixmap, _) = draw(&fonts, &view);
+    spike::ui(&pixmap, optional_uid(uid)?, number(cycles)?, Duration::from_millis(number(shown)?), Duration::from_millis(number(hidden)?))
+}
+
+#[cfg(target_os = "linux")]
+fn spike_browser(uid: &str, seconds: &str) -> Result<(), String> {
+    spike::browser(optional_uid(uid)?, Duration::from_secs(number(seconds)?))
+}
+
+#[cfg(target_os = "linux")]
+fn spike_taps(x: &str, y: &str, count: &str, interval: &str) -> Result<(), String> {
+    spike::taps(number(x)?, number(y)?, number(count)?, Duration::from_millis(number(interval)?))
 }
 
 fn draw(fonts: &Fonts, view: &View) -> (tiny_skia::Pixmap, Vec<String>) {

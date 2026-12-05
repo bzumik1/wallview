@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: WallView <wallview@invalid>
+Date: Sat, 5 Dec 2026 04:02:37 +0100
+Subject: [PATCH 1/2] Stack the panel UI above every other client
+
+cage maps every view into one scene tree in the order they appear, so a
+later browser window would cover the panel UI. Views of the client whose
+uid is CAGE_UI_UID go into a tree above every other view; touch follows
+the scene, so the UI also receives every touch on it. Drag icons stay in
+the lower tree.
+
+Upstream-Status: Inappropriate [WallView specific]
+---
+ cage.c   | 42 ++++++++++++++++++++++++++++++++++++++++++
+ seat.c   |  2 +-
+ server.h |  6 ++++++
+ view.c   |  5 ++++-
+ 4 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/cage.c b/cage.c
+index 9b7c510..b903277 100644
+--- a/cage.c
++++ b/cage.c
+@@ -10,9 +10,11 @@
+ 
+ #include "config.h"
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <getopt.h>
+ #include <signal.h>
++#include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <sys/wait.h>
+@@ -179,6 +181,33 @@ cleanup_primary_client(pid_t pid)
+ 	return 0;
+ }
+ 
++bool
++server_client_is_ui(struct cg_server *server, const struct wl_client *client)
++{
++	uid_t uid;
++	wl_client_get_credentials((struct wl_client *) client, NULL, &uid, NULL);
++	return server->has_ui_uid && uid == server->ui_uid;
++}
++
++static bool
++read_ui_uid(struct cg_server *server)
++{
++	const char *value = getenv("CAGE_UI_UID");
++	if (!value || !*value) {
++		return true;
++	}
++	char *end;
++	errno = 0;
++	unsigned long uid = strtoul(value, &end, 10);
++	if (errno || *end || uid == 0 || uid > UINT32_MAX - 1) {
++		wlr_log(WLR_ERROR, "CAGE_UI_UID is not a valid non-root uid: %s", value);
++		return false;
++	}
++	server->ui_uid = (uid_t) uid;
++	server->has_ui_uid = true;
++	return true;
++}
++
+ static bool
+ drop_permissions(void)
+ {
+@@ -361,6 +390,19 @@ main(int argc, char *argv[])
+ 
+ 	server.scene_output_layout = wlr_scene_attach_output_layout(server.scene, server.output_layout);
+ 
++	server.view_tree = wlr_scene_tree_create(&server.scene->tree);
++	server.ui_tree = wlr_scene_tree_create(&server.scene->tree);
++	if (!server.view_tree || !server.ui_tree) {
++		wlr_log(WLR_ERROR, "Unable to create scene trees");
++		ret = 1;
++		goto end;
++	}
++
++	if (!read_ui_uid(&server)) {
++		ret = 1;
++		goto end;
++	}
++
+ 	struct wlr_compositor *compositor = wlr_compositor_create(server.wl_display, 6, server.renderer);
+ 	if (!compositor) {
+ 		wlr_log(WLR_ERROR, "Unable to create the wlroots compositor");
+diff --git a/seat.c b/seat.c
+index 5f659a4..d3fcaf2 100644
+--- a/seat.c
++++ b/seat.c
+@@ -753,7 +753,7 @@ handle_start_drag(struct wl_listener *listener, void *data)
+ 	}
+ 	drag_icon->seat = seat;
+ 	drag_icon->wlr_drag_icon = wlr_drag_icon;
+-	drag_icon->scene_tree = wlr_scene_subsurface_tree_create(&seat->server->scene->tree, wlr_drag_icon->surface);
++	drag_icon->scene_tree = wlr_scene_subsurface_tree_create(seat->server->view_tree, wlr_drag_icon->surface);
+ 	if (!drag_icon->scene_tree) {
+ 		free(drag_icon);
+ 		return;
+diff --git a/server.h b/server.h
+index 00c2a61..8b1f905 100644
+--- a/server.h
++++ b/server.h
+@@ -3,6 +3,7 @@
+ 
+ #include "config.h"
+ 
++#include <sys/types.h>
+ #include <wayland-server-core.h>
+ #include <wlr/types/wlr_idle_inhibit_v1.h>
+ #include <wlr/types/wlr_idle_notify_v1.h>
+@@ -40,6 +41,10 @@ struct cg_server {
+ 	struct wlr_scene_output_layout *scene_output_layout;
+ 
+ 	struct wlr_scene *scene;
++	struct wlr_scene_tree *view_tree;
++	struct wlr_scene_tree *ui_tree;
++	bool has_ui_uid;
++	uid_t ui_uid;
+ 	/* Includes disabled outputs; depending on the output_mode
+ 	 * some outputs may be disabled. */
+ 	struct wl_list outputs; // cg_output::link
+@@ -69,5 +74,6 @@ struct cg_server {
+ };
+ 
+ void server_terminate(struct cg_server *server);
++bool server_client_is_ui(struct cg_server *server, const struct wl_client *client);
+ 
+ #endif
+diff --git a/view.c b/view.c
+index 8cbeb5e..7ad23b5 100644
+--- a/view.c
++++ b/view.c
+@@ -124,7 +124,10 @@ view_unmap(struct cg_view *view)
+ void
+ view_map(struct cg_view *view, struct wlr_surface *surface)
+ {
+-	view->scene_tree = wlr_scene_subsurface_tree_create(&view->server->scene->tree, surface);
++	struct wlr_scene_tree *parent = server_client_is_ui(view->server, wl_resource_get_client(surface->resource))
++						? view->server->ui_tree
++						: view->server->view_tree;
++	view->scene_tree = wlr_scene_subsurface_tree_create(parent, surface);
+ 	if (!view->scene_tree) {
+ 		wl_resource_post_no_memory(surface->resource);
+ 		return;
