@@ -5,7 +5,8 @@ simulator (issue #67, phase 1 of #66) can replay real data and be validated agai
 the controller's flash or talks to its boot loader; image S (checksum `0x42098f28`) is on the chip before, during and
 after every batch.
 
-Status: tool, guard and tests written and passing offline (section 6); not yet run on the panel. The plan was reviewed
+Status: tool, guard and tests written and passing offline (section 6); run on the panel in pilots P-1241 and P-1604 and batch U (U-1612,
+section 11); I2, I3 and F are open (section 12). The plan was reviewed
 in three rounds (senior embedded firmware, touch sensing, verification, licensing; all "safe after fixes", fixes
 applied). The implementation reviews of commit `9e75718` (firmware, verification) were "safe after fixes"; this
 revision carries their fixes to the guard and the tests, the panel-side steps of 8.0, and fixes in the tool for four
@@ -722,7 +723,74 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   value is the median of that short run, most of whose gaps lie before frame 200, while the panel's record 15 and 1
   runs lie mostly after it. The miss is in how the predicted median was formed, not in the modelled timing; it stays
   a miss.
+- Not scored, why SIM-U3-3 missed (U-1612; twin runs with S2, `u3-s2rz.json` and `u4-s2rk.json`, and the frozen
+  `u2-s1rz.json` for record 4). The snapshot rises at a fixed time after the start of the chip's frame, not after
+  `K d10c`: `D1 0C` only sets the mode the frame publishes in. The frame starts at the INT fall that ends the previous
+  offer or dump (or at the start of the next offer frame, about 25 ms later), so the quantity "K d10c to R" contains the host's delay from that fall to
+  `K d10c`.
+
+  | Snapshot | F to K d10c | K d10c to R | F to R |
+  |---|---|---|---|
+  | early record 4, panel (n 5) | 0.05-0.07 ms | 11.46-11.65 ms | 11.52-11.71 ms |
+  | early record 4, twin | 0.15 ms | 12.21 ms | 12.36 ms |
+  | late record 4, panel (n 5) | 0.05-0.07 ms | 6.34-6.51 ms | 6.40-6.57 ms |
+  | late record 4, twin | 0.15 ms | 7.54 ms | 7.69 ms (7 rows) |
+  | end snapshot, panel (U13a, U13c, U14, U15) | 2.48-3.31 ms | 2.96-3.96 ms | 6.27-6.43 ms |
+  | end snapshot, panel (U13b) | 30.18 ms | 1.00 ms | 31.18 ms |
+  | end snapshot, twin (five runs) | 1.50-1.80 ms | 5.37-6.20 ms | 6.86 ms (6 rows), 7.56-7.76 ms (7 rows) |
+
+  After a record 4 offer the tool sends `D1 0C` 0.06 ms after the fall, so both quantities agree. After a dump it
+  first reads the counters (`C`, about 2 ms on the panel) and writes the `V` line, so `K d10c` comes 2.5-3.3 ms after
+  the fall, against 1.5-1.8 ms in the twin host, and "K d10c to R" shrinks by the difference. In U13b the tool's step
+  took 30 ms, the chip had started its next offer frame about 25 ms after the fall, and R came 1.0 ms after
+  `K d10c`. So most of the end-snapshot miss is in the definition of the quantity. What remains is a miss of the time
+  model: measured from the fall, the 9 late and end snapshots lie at 6.27-6.57 ms, below the twin's 6.86 ms (6 rows)
+  and 7.56-7.76 ms (7 rows), and the early ones 0.65-0.84 ms below the twin's 12.36 ms. Against the twin's 6-row value
+  (a choice: the twin's late record 4 had 7 rows) the panel takes 0.91-0.96 of the twin's time from frame start to
+  publish, against its 13-row early frame 0.93-0.95: the scan frame runs about 4-9 % faster than the twin's (row
+  conversion `Q_ROW_MS` 0.771 ms and the CPU time of the frame). The twin also alternates 6 and 7 rows (about 0.8 ms);
+  the 9 panel values spread only 0.3 ms, so either the panel stays on one parity in these runs or the parity model is
+  wrong. Neither is fitted here; recalibrating the time model is a later model (section 12). `predictions-U4.json`
+  measures SIM-U4-3 from the fall instead.
 - Signal v4: hit P-R1-1 (share 1.000), P-R1-2 (`line_cal` 5-6), P-R1-3 (1.000), P-R1-4 (1.000), P-R2-2 (`detect_thr`
   37 in every dump), P-R2-3 (|d| <= 2 in 0.993 of nodes in non-zero rows), P-R2-4 (0.9997), P-R2-5 (1.000, at most 3),
   P-R3-1 (0 reports); **miss** P-R2-1 (0.606 of nodes in 175..205, node means 162-197; the entry rests on the firmware's calibration target, not on fitted data). F1,
   F3, S7 and W6 entries are not measured by batch U.
+
+## 12. What is left for phase 1
+
+Phase 1 of #66 (issue #67) is done when the simulator runs image S and the vendor image against recorded panel data
+with a time model calibrated against the panel, and the first use (replay through S and S7) has a result. After
+batch U this needs:
+
+1. **I2 against `predictions-U4.json`** (sha256 `fbd65f6a…`, frozen when posted on #67, before the window; single
+   model S2+RK, SIM-U4-3 measured from the fall, how a time-entry miss is read fixed in its `rule`). Changed
+   criterion: U3 refuted S2 by the dump spacing interval, which S2 failed on U-1612; U4 refutes S2 by timing only for a
+   spacing median above 45 ms (S0 58.6 ms), chosen after that failure to keep the STOP question apart from the time
+   model, so timing separates S2 only from S0 and framing alone separates it from S1: replicates S2 framing and fall timing, RK
+   and the counter-200 change of the dump spacing over the run lengths of I, with medians formed over the simulated
+   runs of the same lengths. No new tool, guard or binary.
+2. **Time model recalibration** (offline, fitted on U-1612 and I2 only): the scan frame from frame start to publish
+   (11.1), the 6/7-row parity, and the dump spacing before and after counter 200. The result is a new frozen file
+   (`predictions-U5.json`) before I3.
+3. **I3 against `predictions-U5.json`**: the held-out test of the calibrated time model, and with I2 the second half of
+   the signal role's V5 equivalence test (fit on U mode-1 data, test on U mode 5, I2 and I3). I3 is the same batch as
+   I2 at another time of day: it tests replication and time of day, not new conditions. The recalibration and the
+   U5 review take about half a day offline (one twin configuration of batch I runs about 6 min).
+4. **Batch F** (8.2): the only batch with touch; it gives the raw frames for replay and the F-series entries of the
+   signal file. Replay of F through S and S7 (`cfg[0x2d]` = 7, built locally, not flashed) is the first use.
+5. Review, CI and merge of PR #73; gaps into `touch-firmware-gaps.md`.
+
+No batch records with the vendor image on the chip (image S stays on it, no flash). The vendor image is checked only
+offline, in lockstep against S on the same input; a recording with the vendor
+image would need a flash and is not part of phase 1.
+
+| Batch | Panel and lock | Jakub | Order and condition |
+|---|---|---|---|
+| I2 | about 5 min of batch plus P1-P2 checks, about 15 min under the lock in all | no | after `predictions-U4.json` is frozen and Jakub's go |
+| I3 | the same, a later time of day than I2 | no | after `predictions-U5.json` is frozen |
+| F | about 17 min under the lock plus about 10 min of setup | about 30 min at the panel: guided pages on a second device, then one tap on the kiosk | after a simulator prediction file for F is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
+
+The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
+miss P-R2-1 stays on record. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
+same day as I2 or I3, but not in the same lock.
