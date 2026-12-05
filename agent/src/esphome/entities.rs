@@ -2,7 +2,8 @@ use prost::Message;
 
 use crate::api::{
     BinarySensorStateResponse, ButtonCommandRequest, ColorMode, EntityCategory, EventResponse, ExecuteServiceRequest,
-    LightCommandRequest, LightStateResponse, ListEntitiesBinarySensorResponse, ListEntitiesButtonResponse, ListEntitiesEventResponse,
+    LightCommandRequest, LightStateResponse, ListEntitiesMediaPlayerResponse, MediaPlayerCommand, MediaPlayerCommandRequest, MediaPlayerFormatPurpose,
+    MediaPlayerState, MediaPlayerStateResponse, MediaPlayerSupportedFormat, ListEntitiesBinarySensorResponse, ListEntitiesButtonResponse, ListEntitiesEventResponse,
     ListEntitiesLightResponse, ListEntitiesNumberResponse, ListEntitiesSelectResponse, ListEntitiesSensorResponse, ListEntitiesServicesArgument, ListEntitiesSwitchResponse,
     ListEntitiesServicesResponse, ListEntitiesTextResponse, ListEntitiesTextSensorResponse, NumberCommandRequest, NumberMode, NumberStateResponse, SensorStateClass,
     SelectCommandRequest, SelectStateResponse, SensorStateResponse, SupportsResponseType, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode,
@@ -11,6 +12,7 @@ use crate::api::{
 use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
 use crate::incidents::{self, Reading, Sensor as IncidentSensor};
+use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
 use crate::os_release;
@@ -73,6 +75,21 @@ pub const LAST_UPDATE: u32 = 48;
 pub const LAST_UPDATE_DETAIL: u32 = 49;
 pub const PREVIOUS_VERSION: u32 = 50;
 pub const SIGN_IN: u32 = 51;
+pub const SPEAKER: u32 = 52;
+
+const MEDIA_PAUSE: u32 = 1;
+const MEDIA_VOLUME_SET: u32 = 4;
+const MEDIA_VOLUME_MUTE: u32 = 8;
+const MEDIA_PLAY_MEDIA: u32 = 512;
+const MEDIA_VOLUME_STEP: u32 = 1024;
+const MEDIA_STOP: u32 = 4096;
+const MEDIA_PLAY: u32 = 16384;
+const MEDIA_BROWSE_MEDIA: u32 = 131_072;
+const MEDIA_ANNOUNCE: u32 = 1_048_576;
+pub const MEDIA_FEATURES: u32 =
+    MEDIA_PAUSE | MEDIA_VOLUME_SET | MEDIA_VOLUME_MUTE | MEDIA_PLAY_MEDIA | MEDIA_VOLUME_STEP | MEDIA_STOP | MEDIA_PLAY | MEDIA_BROWSE_MEDIA | MEDIA_ANNOUNCE;
+const MUSIC_RATE: u32 = 48_000;
+const ANNOUNCEMENT_RATE: u32 = 16_000;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -229,6 +246,7 @@ pub fn list(device: &Device) -> Vec<Encoded> {
         },
     ));
     messages.extend(voice_entities());
+    messages.push(media_player_entity());
     for sensor in &SENSORS {
         messages.push(encode(
             message_type::LIST_ENTITIES_SENSOR,
@@ -623,6 +641,76 @@ fn voice_entities() -> Vec<Encoded> {
     ]
 }
 
+fn media_player_entity() -> Encoded {
+    let format = |sample_rate, purpose: MediaPlayerFormatPurpose| MediaPlayerSupportedFormat {
+        format: "wav".into(),
+        sample_rate,
+        num_channels: 1,
+        purpose: purpose as i32,
+        sample_bytes: 2,
+        ..Default::default()
+    };
+    #[allow(deprecated)]
+    let entity = ListEntitiesMediaPlayerResponse {
+        object_id: "speaker".into(),
+        key: SPEAKER,
+        name: "Speaker".into(),
+        icon: "mdi:speaker".into(),
+        supports_pause: true,
+        supported_formats: vec![format(MUSIC_RATE, MediaPlayerFormatPurpose::Default), format(ANNOUNCEMENT_RATE, MediaPlayerFormatPurpose::Announcement)],
+        feature_flags: MEDIA_FEATURES,
+        ..Default::default()
+    };
+    encode(message_type::LIST_ENTITIES_MEDIA_PLAYER, entity)
+}
+
+pub fn media_player_state(device: &Device) -> Encoded {
+    let state = match device.media.state() {
+        MediaState::Idle => MediaPlayerState::Idle,
+        MediaState::Playing => MediaPlayerState::Playing,
+        MediaState::Paused => MediaPlayerState::Paused,
+        MediaState::Announcing => MediaPlayerState::Announcing,
+    };
+    encode(
+        message_type::MEDIA_PLAYER_STATE,
+        MediaPlayerStateResponse {
+            key: SPEAKER,
+            state: state as i32,
+            volume: device.voice.volume() as f32 / MAXIMUM_VOLUME as f32,
+            muted: device.media.muted(),
+            ..Default::default()
+        },
+    )
+}
+
+pub fn handle_media_player(device: &Device, data: &[u8]) -> Option<Encoded> {
+    let command = MediaPlayerCommandRequest::decode(data).ok()?;
+    if command.key != SPEAKER {
+        return None;
+    }
+    if command.has_volume && command.volume.is_finite() {
+        device.voice.set_volume((command.volume.clamp(0.0, 1.0) * MAXIMUM_VOLUME as f32).round() as u32);
+    }
+    if command.has_media_url {
+        device.media.play(command.media_url, command.has_announcement && command.announcement);
+    } else if command.has_command {
+        let volume = device.voice.volume();
+        match MediaPlayerCommand::try_from(command.command) {
+            Ok(MediaPlayerCommand::Play) => device.media.resume(),
+            Ok(MediaPlayerCommand::Pause) => device.media.pause(),
+            Ok(MediaPlayerCommand::Toggle) if device.media.state() == MediaState::Playing => device.media.pause(),
+            Ok(MediaPlayerCommand::Toggle) => device.media.resume(),
+            Ok(MediaPlayerCommand::Stop | MediaPlayerCommand::ClearPlaylist) => device.media.stop(),
+            Ok(MediaPlayerCommand::Mute) => device.media.set_muted(true),
+            Ok(MediaPlayerCommand::Unmute) => device.media.set_muted(false),
+            Ok(MediaPlayerCommand::VolumeUp) => device.voice.set_volume((volume + media::VOLUME_STEP).min(MAXIMUM_VOLUME)),
+            Ok(MediaPlayerCommand::VolumeDown) => device.voice.set_volume(volume.saturating_sub(media::VOLUME_STEP)),
+            _ => {}
+        }
+    }
+    Some(media_player_state(device))
+}
+
 pub fn voice_states(device: &Device) -> Vec<Encoded> {
     vec![
         encode(
@@ -642,6 +730,7 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
             message_type::TEXT_SENSOR_STATE,
             TextSensorStateResponse { key: VOICE_STATUS, state: device.voice.status().into(), missing_state: false, ..Default::default() },
         ),
+        media_player_state(device),
     ]
 }
 

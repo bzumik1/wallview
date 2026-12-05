@@ -15,6 +15,7 @@ use crate::radio::Radio;
 use crate::storage::write_durably;
 use crate::tokens::{self, Tokens};
 use crate::update::Update;
+use crate::media::Media;
 use crate::voice::Voice;
 
 const BACKLIGHT: &str = "/sys/class/backlight/backlight";
@@ -79,6 +80,7 @@ pub struct Device {
     pub brightness_control: Brightness,
     pub presence: Presence,
     pub voice: Voice,
+    pub media: Media,
     pub update: Update,
     pub engine: Engine,
     pub tokens: Tokens,
@@ -120,6 +122,7 @@ impl Device {
             brightness_control: Brightness::load(),
             presence: Presence::load(),
             voice: Voice::load(),
+            media: Media::new(),
             update: Update::load(),
             engine: Engine::default(),
             tokens: Tokens::default(),
