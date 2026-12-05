@@ -51,7 +51,8 @@ check_sums() {
 	for f in wallview-ramboot.bin px30-rescue-loader.bin u-boot-rockchip-usb471.bin u-boot-rockchip-usb472.bin; do
 		grep -q " $f\$" "$1/SHA256SUMS" || fail "$f is not listed in $1/SHA256SUMS"
 	done
-	$idb_check loader "$1/wallview-ramboot.bin" "$1/u-boot-rockchip-usb471.bin" "$1/u-boot-rockchip-usb472.bin" >/dev/null ||
+	$idb_check loader "$1/wallview-ramboot.bin" --471 "$1/u-boot-rockchip-usb471.bin" --472 "$1/u-boot-rockchip-usb472.bin" \
+		--loader "$1/u-boot-rockchip-usb471.bin" --loader "$1/u-boot-rockchip-usb472.bin" >/dev/null ||
 		fail "$1/wallview-ramboot.bin does not hold exactly usb471 and usb472"
 	$idb_check loader "$1/px30-rescue-loader.bin" >/dev/null || fail "$1/px30-rescue-loader.bin is damaged"
 	echo "$1: SHA256SUMS and loaders ok"
@@ -70,6 +71,24 @@ wait_mode() {
 		seconds=$((seconds - 1))
 	done
 	return 1
+}
+
+usb_session() {
+	ioreg -p IOUSB -l -w0 2>/dev/null | awk '/"idVendor" = 8711$/ { found = 1 } found && /"sessionID" = / { print $NF; exit }'
+}
+
+load_code() {
+	before=$(usb_session)
+	rkdeveloptool db "$1" || fail "$2: rkdeveloptool db failed"
+	seconds=50
+	while [ "$seconds" -gt 0 ]; do
+		[ "$(device_mode)" = Maskrom ] || return 0
+		after=$(usb_session)
+		[ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ] && return 0
+		sleep 0.2
+		seconds=$((seconds - 1))
+	done
+	result FAIL "$2" "the device never left Maskrom, so the loaded code may not have run"
 }
 
 wait_ssh() {
@@ -110,6 +129,32 @@ check_panel_disk() {
 	echo "smatek: no FIT"
 }
 
+chain_probe='
+part() {
+	for u in /sys/class/block/*/uevent; do
+		grep -qx "PARTNAME=$1" "$u" && sed -n "s/^DEVNAME=//p" "$u"
+	done | head -n 1
+}
+misc=$(part misc)
+rec=$(part recovery)
+[ -n "$misc" ] && [ -n "$rec" ] || { echo unknown; exit 0; }
+log=$(dd if=/dev/$misc bs=512 skip=2048 count=2048 2>/dev/null | tr -d "\0")
+case "$(printf "%s\n" "$log" | head -n 1)" in
+"WALLVIEW-LOG stage=loader label=loader-tries-"*) ;;
+*) echo unknown; exit 0 ;;
+esac
+got=$(printf "%s\n" "$log" | sed -n "/^--- cmdline\$/{n;p;q;}" | sed "s/ *\$//")
+want=$(dd if=/dev/$rec bs=1 skip=64 count=512 2>/dev/null | tr -d "\0" | sed "s/ *\$//")
+case "$got" in
+*androidboot.* | *smatekroserialno*) echo vendor; exit 0 ;;
+esac
+[ -n "$want" ] && [ "$got" = "$want" ] && echo open || echo unknown
+'
+
+boot_chain() {
+	on_panel "$chain_probe" 2>/dev/null
+}
+
 panel_health() {
 	on_panel 'wallview-state status 2>/dev/null | grep -E "^(booted|tries|slot_[ab]_status)="' | tr '\n' ' '
 	echo
@@ -141,7 +186,10 @@ enter_maskrom() {
 boot_check() {
 	wait_ssh 300 || fail "Linux not back on SSH within 5 minutes"
 	echo "Linux is back"
-	on_panel 'dmesg | grep -iE "psci|smccc|tf-a|bl31|u-boot|dram|ddr|dmc" | tail -20; cat /proc/cmdline'
+	chain=$(boot_chain)
+	[ "$chain" = "$1" ] || fail "this boot came through the $chain chain, expected $1"
+	echo "boot chain: $chain"
+	on_panel 'dmesg | grep -iE "psci|smccc|tf-a|bl31|u-boot|dram|ddr|dmc" | grep -viE "command line|serial" | tail -20'
 	if on_panel 'ip -4 addr show wlan0 | grep -q inet'; then echo "Wi-Fi up"; else echo "Wi-Fi down"; fi
 	wait_healthy || fail "the health supervisor did not mark the slot good with tries 0 within 15 minutes"
 	panel_health
@@ -158,17 +206,26 @@ backup_sha=$(shasum -a 256 "$backup" | cut -d' ' -f1)
 check_panel_disk
 echo "WallView state before:"
 panel_health
+[ "$(boot_chain)" = vendor ] || fail "the boot chain check does not report this vendor boot as vendor"
+echo "boot chain: vendor"
 
-if on_panel 'modprobe rockchip_saradc 2>/dev/null; ls /sys/bus/iio/devices/iio:device*/in_voltage2_raw' >/dev/null 2>&1; then
-	echo "BOOT released: $(on_panel 'cat /sys/bus/iio/devices/iio:device*/in_voltage2_raw')"
-	wait_enter "Hold BOOT"
-	echo "BOOT pressed: $(on_panel 'cat /sys/bus/iio/devices/iio:device*/in_voltage2_raw')"
-	wait_enter "Release BOOT"
-	on_panel 'modprobe -r rockchip_saradc' 2>/dev/null || true
-	ask "Pressed below 100 and released far above it?"
-else
-	ask "SARADC channel 2 cannot be read; continue without the live measurement?"
-fi
+check_lock
+saradc_loaded=no
+on_panel '[ -d /sys/module/rockchip_saradc ]' || {
+	on_panel 'modprobe rockchip_saradc' || fail "cannot load rockchip_saradc"
+	saradc_loaded=yes
+}
+read_key() {
+	on_panel 'cat /sys/bus/iio/devices/iio:device*/in_voltage2_raw' | head -n 1
+}
+released=$(read_key)
+wait_enter "Hold BOOT"
+pressed=$(read_key)
+wait_enter "Release BOOT"
+[ "$saradc_loaded" = no ] || on_panel 'modprobe -r rockchip_saradc' || fail "cannot unload rockchip_saradc"
+echo "BOOT released: $released, pressed: $pressed"
+[ -n "$released" ] && [ -n "$pressed" ] && [ "$released" -ge 500 ] && [ "$pressed" -le 100 ] ||
+	fail "the BOOT key does not read at most 100 pressed and at least 500 released"
 
 echo "Post the #7 Start with the way back (power cycle; the eMMC is not written) before going on."
 wait_enter "#7 Start posted, micro-USB connected to the Mac"
@@ -176,15 +233,13 @@ enter_maskrom
 
 for n in 1 2 3; do
 	wait_enter "R1.$n: hold BOOT and keep holding it"
-	rkdeveloptool db "$out/wallview-ramboot.bin"
-	sleep 2
+	load_code "$out/wallview-ramboot.bin" "R1.$n"
 	if wait_mode Maskrom 15; then result PASS "R1.$n" "Maskrom again with BOOT held"; else result FAIL "R1.$n" "no Maskrom within 15 s"; fi
 	wait_enter "Release BOOT"
 done
 
 wait_enter "R3: BOOT not held"
-rkdeveloptool db "$test_out/wallview-ramboot.bin"
-sleep 2
+load_code "$test_out/wallview-ramboot.bin" R3
 if wait_mode Maskrom 30; then result PASS R3 "the SPL found no FIT in smatek and returned to Maskrom"; else result FAIL R3 "no Maskrom within 30 s"; fi
 
 ask "R2: load the rkbin rescue loader and read sectors 0-16383?"
@@ -200,15 +255,14 @@ fi
 rm -f "$readback"
 echo "The rescue loader leaves the panel in Loader mode; only a cold start clears it."
 wait_enter "Unplug micro-USB and mains, wait 10 s, plug mains, hold nothing; plug micro-USB back once the screen is on"
-boot_check
+boot_check vendor
 
 for n in 1 2; do
 	enter_maskrom
 	wait_enter "R4.$n: BOOT not held"
-	rkdeveloptool db "$out/wallview-ramboot.bin" || fail "R4.$n db failed"
-	boot_check
+	rkdeveloptool db "$out/wallview-ramboot.bin" || fail "R4.$n: rkdeveloptool db failed"
+	boot_check open
 	check_panel_disk
-	ask "R4.$n: does the output above show the expected boot?"
 	result PASS "R4.$n" "Linux booted through the open chain and is healthy"
 done
 
