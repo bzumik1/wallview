@@ -24,38 +24,15 @@ on_panel() {
 		-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none "$panel" "$1"
 }
 
-chain_probe='
-part() {
-	for u in /sys/class/block/*/uevent; do
-		grep -qx "PARTNAME=$1" "$u" && sed -n "s/^DEVNAME=//p" "$u"
-	done | head -n 1
+rst_bits() {
+	v=$(on_panel 'devmem 0xff2b00b4 32') || return 1
+	echo $((v & 0x3f))
 }
-misc=$(part misc)
-rec=$(part recovery)
-[ -n "$misc" ] && [ -n "$rec" ] || { echo unknown; exit 0; }
-log=$(dd if=/dev/$misc bs=512 skip=2048 count=2048 2>/dev/null | tr -d "\0")
-case "$(printf "%s\n" "$log" | head -n 1)" in
-"WALLVIEW-LOG stage=loader label=loader-tries-"*) ;;
-*) echo unknown; exit 0 ;;
-esac
-got=$(printf "%s\n" "$log" | sed -n "/^--- cmdline\$/{n;p;q;}" | sed "s/ *\$//")
-want=$(dd if=/dev/$rec bs=1 skip=64 count=512 2>/dev/null | tr -d "\0" | sed "s/ *\$//")
-case "$got" in
-*androidboot.* | *smatekroserialno*) echo vendor; exit 0 ;;
-esac
-[ -n "$want" ] && [ "$got" = "$want" ] && echo open || echo unknown
-'
 
-loader_lines='
-for u in /sys/class/block/*/uevent; do
-	grep -qx "PARTNAME=misc" "$u" && misc=$(sed -n "s/^DEVNAME=//p" "$u")
-done
-dd if=/dev/$misc bs=512 skip=2048 count=2048 2>/dev/null | tr -d "\0" |
-	grep -E "Machine model|reserved mem|dw_wdt|watchdog|Memory:" | head -n 12
-'
-
-boot_chain() {
-	on_panel "$chain_probe" 2>/dev/null
+cmin_bits() {
+	v=$(on_panel 'sed -n "s/^c6: //p" /sys/kernel/debug/regmap/0-0020/registers') || return 1
+	[ -n "$v" ] || return 1
+	echo $((0x$v & 0x60))
 }
 
 check_lock() {
@@ -89,8 +66,9 @@ have_sum=$(shasum -a 256 "$bin" | cut -d' ' -f1)
 
 check_lock
 healthy || fail "the panel is not healthy (tries=0 and booted slot good)"
-[ "$(boot_chain)" = vendor ] || fail "the current boot is not reported as vendor"
-echo "before: lock held, healthy, boot chain vendor"
+[ "$(rst_bits)" = 0 ] || fail "CRU_GLB_RST_ST bits 5:0 are not 0; run reboot first"
+[ "$(cmin_bits)" = 0 ] || fail "BUCK4_CMIN bits 0x60 are not 0; run reboot first"
+echo "before: lock held, healthy, CRU_GLB_RST_ST bits 5:0 and BUCK4_CMIN bits 0x60 are 0"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -130,14 +108,15 @@ echo "Linux back at $(date -u +%H:%M:%S) UTC"
 echo "RK809 BUCK4_CMIN after: $(on_panel 'grep ^c6: /sys/kernel/debug/regmap/0-0020/registers')"
 echo "CRU_GLB_RST_CON after: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST after: $(on_panel 'devmem 0xff2b00b4 32')"
 
-chain=$(boot_chain)
-echo "boot chain: $chain"
-echo "loader log lines:"
-on_panel "$loader_lines" 2>/dev/null | sed 's/^/  /'
+rst=$(rst_bits)
+cmin=$(cmin_bits)
+echo "CRU_GLB_RST_ST bits 5:0: $rst, BUCK4_CMIN bits 0x60: $cmin"
 wait_healthy 900 || fail "not healthy within 15 minutes"
 echo "after: healthy (tries=0, booted slot good)"
-case "$chain" in
-open) echo "PASS: U-Boot proper booted the loader" ;;
-vendor) echo "FAIL: the watchdog or a reset returned through the vendor chain" ;;
-*) echo "UNKNOWN: boot chain $chain" ;;
+case "$rst:$cmin" in
+0:96) echo "PASS: U-Boot proper ran and the loader started without a reset" ;;
+8:96) echo "FAIL: U-Boot proper ran, then the watchdog reset through the vendor chain" ;;
+8:0) echo "FAIL: the watchdog reset before U-Boot proper probed the RK809" ;;
+0:0) echo "UNKNOWN: a PMIC restart cleared the evidence" ;;
+*) echo "UNKNOWN: other reset bits; a reset while CRU_GLB_RST_CON was 0x3" ;;
 esac

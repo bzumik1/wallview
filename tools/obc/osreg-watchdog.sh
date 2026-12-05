@@ -1,0 +1,68 @@
+#!/bin/sh
+set -u
+
+usage() {
+	echo "usage: $0 root@PANEL 'LOCK OWNER TEXT'" >&2
+	exit 2
+}
+
+[ $# -eq 2 ] || usage
+
+panel=$1
+owner=$2
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+reg=0xff01021c
+marker=0x5756A5C3
+
+fail() {
+	echo "STOP: $*" >&2
+	exit 1
+}
+
+on_panel() {
+	ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+		-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none "$panel" "$1"
+}
+
+regs() {
+	on_panel "for a in 0xff010200 0xff01021c 0xff010220 0xff010224 0xff010228 0xff01022c 0xff2b00c0 0xff2b00b4; do printf '%s=%s ' \$a \$(devmem \$a 32); done; echo"
+}
+
+status=$("$repo/tools/panel-lock.sh" "$panel" status) || fail "cannot read the panel lock"
+case "$status" in
+*"held by: $owner since"*) ;;
+*) fail "panel lock is not held by \"$owner\": $status" ;;
+esac
+
+state=$(on_panel 'wallview-state status 2>/dev/null')
+printf '%s\n' "$state" | grep -qx 'tries=0' || fail "tries is not 0"
+[ "$(on_panel "devmem $reg 32")" = 0x00000000 ] || fail "$reg is not 0 before the test"
+[ "$(on_panel 'pidof wallview-guard | wc -w')" = 1 ] || fail "not exactly one wallview-guard"
+
+boot_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') || fail "cannot read boot_id"
+echo "before: $(regs)"
+on_panel "devmem $reg 32 $marker"
+[ "$(on_panel "devmem $reg 32")" = "$marker" ] || { on_panel "devmem $reg 32 0"; fail "marker did not read back; cleared"; }
+echo "marker set: $(regs)"
+echo "killing the watchdog feeder at $(date -u +%H:%M:%S) UTC"
+on_panel 'sync; kill -9 $(pidof wallview-guard)'
+
+sleep 45
+seconds=300
+until on_panel true 2>/dev/null; do
+	seconds=$((seconds - 5))
+	[ "$seconds" -gt 0 ] || fail "Linux not back on SSH within 6 minutes; power-cycle switch.zasuvka"
+	sleep 5
+done
+echo "Linux back at $(date -u +%H:%M:%S) UTC"
+[ "$(on_panel 'cat /proc/sys/kernel/random/boot_id')" != "$boot_id" ] || fail "same boot_id: no reset happened"
+"$repo/tools/panel-lock.sh" "$panel" acquire "$owner" >/dev/null || fail "could not retake the lock; $reg left as it is"
+after=$(regs)
+echo "after: $after"
+case "$after" in
+*"0xff01021c=$marker "*) echo "RESULT: the marker survived the watchdog reset" ;;
+*"0xff01021c=0x00000000 "*) echo "RESULT: the register was cleared" ;;
+*) echo "RESULT: the register holds another value" ;;
+esac
+on_panel "devmem $reg 32 0"
+echo "cleared: $(on_panel "devmem $reg 32")"
