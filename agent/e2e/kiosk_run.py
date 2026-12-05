@@ -350,7 +350,7 @@ def check_browser(environment, server, init, loads_before):
 def check_preload(init):
     browsers = chromium_processes(init)
     mapped = [pid for pid in browsers if "/run/wallview-preload.so" in read_text(f"/proc/{pid}/maps")]
-    check(mapped and set(renderers(init)) <= set(mapped), f"every Chromium process maps the preload shim ({len(mapped)} of {len(browsers)})")
+    check(renderers(init) and mapped == browsers, f"every Chromium process maps the preload shim ({len(mapped)} of {len(browsers)})")
     entries = [line.split() for line in read_text(f"/proc/{init}/mountinfo").splitlines() if line.split()[4:5] == ["/run/wallview-preload.so"]]
     options = set(entries[-1][5].split(",")) if entries else set()
     check({"ro", "nosuid", "nodev"} <= options and "noexec" not in options, f"the shim is bound ro,nosuid,nodev without noexec ({sorted(options)})")
