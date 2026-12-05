@@ -13,6 +13,7 @@ mod improv;
 mod incidents;
 mod log;
 mod mdns;
+mod media;
 mod mqtt;
 mod mqtt_discovery;
 mod os_release;
@@ -61,6 +62,7 @@ fn main() {
     }
     let device = Device::detect();
     device.voice.apply_volume();
+    device.media.start();
     if storage::ready() {
         storage::remove_leftovers();
     }

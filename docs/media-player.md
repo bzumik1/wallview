@@ -1,0 +1,41 @@
+# Media player (the panel as a speaker)
+
+The agent announces one ESPHome media player, **Speaker**, on the panel's device (#41). Home Assistant can play a URL on it (`media_player.play_media`, the media browser, `tts.speak`, automations), pause, resume, stop, set the volume and mute. Code: `agent/src/media/`; the entity in `agent/src/esphome/entities.rs`.
+
+## What to expect
+
+- The speaker is a small 1 W class speaker on the codec's class-D output with no amplifier ([voice-assistant.md](voice-assistant.md#hardware)). It is fine for a doorbell, announcements and background radio, not for music listening: no bass, distortion near the top of the volume range.
+- One stream at a time, no queue on the panel: whoever plays (Home Assistant, Music Assistant) keeps the queue and sends the next URL when the player reports idle.
+- No synchronised multi-room (Music Assistant groups need Sendspin or AirPlay on the device).
+- AirPlay is not on the panel. Music Assistant's AirPlay Receiver plugin can receive AirPlay in Home Assistant and play it on a Home Assistant media player such as this one; that route is not tested. The AirCast add-on bridges only Google Cast devices and does not show this player.
+
+## In Home Assistant
+
+| Entity | What it does |
+|---|---|
+| Speaker | media player; states `idle`, `playing`, `paused`, `announcing`; volume and mute |
+
+- **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` (0–100 % is 0–240). Setting either moves both. Volume up and down step by 5 %.
+- **Mute** silences only the media stream (the panel writes zeros), not voice answers or timer chimes, so a muted player cannot hide a timer. It is not stored; the agent starts unmuted.
+- Supported features (`feature_flags`): pause, play, stop, play media, browse media, volume set, volume step, mute, announce. `supports_pause` is also set for older Home Assistant versions.
+
+## Formats and the stream
+
+- The entity lists two formats: `wav`, 48 kHz, mono, 16-bit for music (purpose default) and `wav`, 16 kHz, mono, 16-bit for announcements. Home Assistant (2024.10 or later) then does not pass the source URL to the panel but a URL of its own ffmpeg proxy (`/api/esphome/ffmpeg_proxy/…`) that transcodes any source (MP3, AAC, a radio stream, Music Assistant's stream) to that format. 48 kHz mono 16-bit is 768 kbit/s.
+- The URL is made absolute with Home Assistant's own URL (Settings › System › Network, the local network address). The panel speaks plain HTTP only: if that URL is `https://`, playback fails (the agent logs `unsupported URL scheme 'https'`) and the player stays idle.
+- The agent fetches the URL with a small HTTP/1.1 client (chunked transfer, `Content-Length` or read to close, up to 3 redirects; connect timeout 5 s, read timeout 10 s), reads the WAV header (16-bit PCM, 1 or 2 channels, any rate from 8 to 96 kHz; the streamed header's unknown sizes are ignored) and feeds the samples to `aplay -D plughw:0,0 -t raw`. Up to 48 chunks of 4 KB (about 2 s at 48 kHz mono) are read ahead to ride out Wi-Fi hiccups.
+- A source that is not WAV, an HTTP error, a lost connection or a 10 s stall ends the stream: the player goes idle.
+
+## States and voice
+
+- `playing` from the command until `aplay` has played the last sample, then `idle`.
+- **Pause** closes `aplay` (so the speaker is free) and stops reading; the HTTP connection stays open and the proxy waits. **Play** continues from where the stream stopped (what `aplay` and the pipe had buffered, a fraction of a second, is lost). After 60 s paused the stream is dropped and the player is idle.
+- **Stop** drops the stream: `idle`.
+- **Announcements** (`announce: true`): the music is held as if paused, the announcement plays (`announcing`), then the music continues. A new non-announcement URL replaces everything.
+- **Voice has priority.** The agent is the only ALSA user and `plughw` has no mixer, so music cannot be ducked. While a voice command is in progress (from the wake word or Listen until the answer has played) and while a wake sound, error tone or timer chime plays, the music is paused (the player reports `paused`) and continues afterwards. A voice sound that starts waits up to 1 s for the music to release the speaker. While music plays, the microphone hears it, so the wake word may be missed until echo cancellation exists ([voice-assistant.md](voice-assistant.md#plan)).
+
+## Testing
+
+`tools/voice/run-simulation.sh` runs `simulate-media-player.py` after the voice simulation: a local HTTP server serves streamed WAV files (chunked, with the unknown sizes ffmpeg writes to a pipe) and the script checks the entity and its formats and features, playing to the end and idle, every sample played at 48 kHz mono, a redirect, volume (both entities) and volume up, mute, pause freeing the speaker and resuming, a timer chime pausing and resuming the music, an announcement over the music, stop, a missing stream and an `https` URL.
+
+Run it as root in a VM; to keep the VM's `/data/wallview` untouched: `sudo unshare -m sh -c 'mount -t tmpfs tmpfs /data/wallview && PYTHON=<venv>/bin/python sh tools/voice/run-simulation.sh <agent>'`.

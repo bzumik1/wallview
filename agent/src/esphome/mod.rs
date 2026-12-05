@@ -92,6 +92,9 @@ pub mod message_type {
     pub const SELECT_COMMAND_REQUEST: u16 = 54;
     pub const LIST_ENTITIES_BUTTON: u16 = 61;
     pub const BUTTON_COMMAND_REQUEST: u16 = 62;
+    pub const LIST_ENTITIES_MEDIA_PLAYER: u16 = 63;
+    pub const MEDIA_PLAYER_STATE: u16 = 64;
+    pub const MEDIA_PLAYER_COMMAND_REQUEST: u16 = 65;
     pub const SUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST: u16 = 66;
     pub const UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST: u16 = 87;
     pub const BLUETOOTH_LE_RAW_ADVERTISEMENTS_RESPONSE: u16 = 93;
@@ -403,6 +406,7 @@ fn serve_client(
     let mut brightness_changes = device.brightness_control.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
     let mut voice_changes = device.voice.changes();
+    let mut media_changes = device.media.changes();
     let mut update_changes = device.update.changes();
     let mut sign_in_changes = device.tokens.changes();
     let result_at_connect = device.update.result().map(|result| result.id);
@@ -506,6 +510,13 @@ fn serve_client(
                 for (message_type, data) in entities::voice_states(device) {
                     sender.send(message_type, &data)?;
                 }
+            }
+        }
+        if device.media.changes() != media_changes {
+            media_changes = device.media.changes();
+            if subscriptions.states {
+                let (message_type, data) = entities::media_player_state(device);
+                sender.send(message_type, &data)?;
             }
         }
         if device.update.changes() != update_changes {
@@ -870,6 +881,11 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
         UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST => subscriptions.advertisements = None,
         BUTTON_COMMAND_REQUEST => entities::handle_button(device, data),
         UPDATE_COMMAND_REQUEST => entities::handle_update(device, data),
+        MEDIA_PLAYER_COMMAND_REQUEST => {
+            if let Some((state_type, state)) = entities::handle_media_player(device, data) {
+                sender.send(state_type, &state)?;
+            }
+        }
         SUBSCRIBE_VOICE_ASSISTANT_REQUEST => {
             subscriptions.voice = None;
             if SubscribeVoiceAssistantRequest::decode(data).is_ok_and(|request| request.subscribe) {

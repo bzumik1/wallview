@@ -62,7 +62,8 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
 | Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; the panel is always an Assist satellite, Off keeps the microphone closed, see [Voice assistant](voice-assistant.md) |
 | Listen | button | starts a voice command without a wake word (ignored while Off, while a command is already running and while an answer plays) |
-| Speaker volume | number (%) | speaker volume of answers and chimes, in `/data/wallview/voice` |
+| Speaker volume | number (%) | speaker volume of answers, chimes and the Speaker media player, in `/data/wallview/voice` |
+| Speaker | media player | plays a URL through Home Assistant's ffmpeg proxy; pause, stop, volume, mute, announcements, see [Media player](media-player.md) |
 | Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
 | Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
 | Incident | event, no category | fires with the incident kind as its event type; with it comes the bus event `esphome.wallview_incident`, see [Incidents](logging.md#delivery-to-home-assistant) |

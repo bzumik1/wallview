@@ -12,6 +12,7 @@ use crate::api::{
 use crate::device::Device;
 use crate::esphome::message_type;
 use crate::esphome::Sender;
+use crate::media::Claim;
 
 use super::audio::{self, Capture, Playback};
 use super::pipeline::{Action, Event, Pipeline};
@@ -135,6 +136,7 @@ struct Worker {
     last_answer_audio: Instant,
     generation: u64,
     listen_requests: u64,
+    conversation: Option<Claim>,
 }
 
 impl Worker {
@@ -164,6 +166,7 @@ impl Worker {
             last_answer_audio: now,
             generation: 0,
             listen_requests,
+            conversation: None,
         }
     }
 
@@ -206,6 +209,7 @@ impl Worker {
                 break;
             }
             self.device.voice.set_status(self.status(mode));
+            self.hold_speaker();
         }
         if !failed && self.pipeline.wants_microphone() {
             failed = self.request(false, 0, String::new()).is_err();
@@ -215,6 +219,13 @@ impl Worker {
             self.sender.close();
         }
         self.device.voice.set_status(STATUS_DISCONNECTED);
+    }
+
+    fn hold_speaker(&mut self) {
+        let talking = self.pipeline.in_conversation();
+        if talking != self.conversation.is_some() {
+            self.conversation = talking.then(|| self.device.media.speaker().hold());
+        }
     }
 
     fn status(&self, mode: Mode) -> &'static str {
@@ -386,7 +397,8 @@ impl Worker {
         let inbox = self.inbox.clone();
         self.playing_until = Instant::now();
         self.playback_finishing = false;
-        match Playback::start(move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
+        let speaker = self.device.media.speaker().claim();
+        match Playback::start(speaker, move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
             Ok(playback) => Some(playback),
             Err(error) => {
                 crate::log_notice!("voice: cannot start the speaker: {error}");
