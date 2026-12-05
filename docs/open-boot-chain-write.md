@@ -7,6 +7,7 @@ Status 2026-12-05: prepared, nothing written. The chain has never run on any PX3
 - `idbloader.img` (TPL at 333 MHz plus SPL, 102400 B) to ID block copy 1 at sector 64, header sector last.
 - `u-boot.itb` (TF-A v2.15 BL31 plus U-Boot proper) to partition `smatek` (`mmcblk0p16`, start sector 5850112 = 0x594400 = `CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR`).
 - Never `u-boot-rockchip.bin`: it overwrites ID block copies 2-5 and vendor storage.
+- The guard marker `TRIL` to the last sector of `smatek` ([section 5](#5-the-guard)).
 - Nothing else changes: `uboot`, `trust`, `misc`, golden and `recovery` stay. U-Boot proper then boots `recovery` (env `wv_boot`, patch 0001).
 - DRAM runs at 333 MHz. The 666 MHz variant is not built (option A of the DRAM document, 3-5 days plus desk-unit validation). Kernel patch 0005 calls vendor BL31 SiP services that TF-A v2.15 lacks. Whether it fails cleanly is unverified; the RAM boot of stage R shows it.
 
@@ -14,7 +15,7 @@ Status 2026-12-05: prepared, nothing written. The chain has never run on any PX3
 
 1. Jakub's explicit acknowledgement in his own thread that the panel may be lost for good.
 2. A `risk-reviewer` verdict on this document (link in PR #135).
-3. Images from two identical builds (`SHA256SUMS` match) of the commit named in the PR.
+3. Images from two identical builds (`SHA256SUMS` match except the two `boot_merger` loaders) of the commit named in the PR.
 4. The panel lock: `tools/panel-lock.sh root@PANEL acquire "<agent> · open boot chain write"`, a #7 `Start` with the way back, and the slot agreed with the Chromium thread (#60).
 5. Agent context below 120 k.
 
@@ -26,46 +27,67 @@ On the panel, each copied to the Mac under `local/` (git-ignored), with `sha256s
 
 ## 4. Stage R: RAM boot on this panel
 
-Strongly recommended. It needs the micro-USB port, so the panel is off the wall and opened.
+Strongly recommended. It needs the micro-USB port, so the panel is off the wall and opened. It writes nothing to the eMMC.
 
-1. On the panel: `devmem 0xff010200 32 0xEF08A53C; reboot`. The vendor DDR blob returns to the BootROM in download mode (proven on panel 1).
-2. On the Mac: `rkdeveloptool ld` shows Maskrom.
-3. Load a RAM-boot loader built with rkbin `boot_merger` from `u-boot-rockchip-usb471.bin` and `-usb472.bin`. Exact ini and command: unverified; prepare and dry-run on the Mac first.
-4. Success: Linux comes up from `recovery` through the open chain; `dmesg` shows the TF-A and U-Boot versions, Wi-Fi is up, the DRAM frequency is logged.
+Build both variants with `RKBIN=<rkbin checkout>` (`tools/build-bootloader.sh`; the test variant with `UBOOT_FRAGMENT=bootloader/u-boot/fragments/spl-emmc-test.config`). Each out directory then holds `wallview-ramboot.bin` (`boot_merger` loader of `u-boot-rockchip-usb471.bin` and `-usb472.bin`) and `px30-rescue-loader.bin` (rkbin `PX30MINIALL.ini`), with the rkbin commit in `rkbin.commit`. `boot_merger` stores the packing time in the loader, so the two loaders differ between builds; only the images are compared between builds, and `tools/obc/idb-check.py loader` proves each loader holds exactly the built `usb471` and `usb472`. The test variant has no RAM boot in the SPL (`SPL_RAM_DEVICE` and the binman maskrom image off; its `usb471`/`usb472` are the plain TPL and SPL), so its SPL reads the FIT from eMMC sector 0x594400.
 
-Way back: power cycle by the smart plug; the eMMC is unchanged. If stage R fails, stop: nothing is written.
+Run on the Mac: `tools/obc/stage-r.sh root@PANEL <out> <backup of sectors 0-16383> <test out>`. It is interactive and stops at the first mismatch. Before any state change it checks `SHA256SUMS`, both loaders, the backup (all five ID block copies), that `mmcblk0p16` is `smatek` at 5850112, that its last sector (the guard marker) is zero and that it holds no FIT, and prints `wallview-state status`. It then reads the BOOT key live (SARADC channel 2, `in_voltage2_raw`): pressed must be below 100, released far above. Every Maskrom entry needs the panel lock, which lives in `/tmp` on the panel and is gone after each reboot, so the script asks for it again each time.
 
-## 5. Write
+Maskrom entry: `devmem 0xff010200 32 0xEF08A53C; sync; echo b > /proc/sysrq-trigger`. A plain `reboot` must not be used: it writes mode-normal into the same register through `syscon-reboot-mode` and the flag is lost.
+
+| Test | Action | Pass |
+|---|---|---|
+| R1 (3x) | BOOT held, `rkdeveloptool db wallview-ramboot.bin` | Maskrom again within 15 s (the escape) |
+| R3 | BOOT not held, `db` the test variant's loader, `smatek` without a FIT | Maskrom again within 30 s (patch 0003: SPL load failure enters download mode) |
+| R2 | `db px30-rescue-loader.bin`, `rkdeveloptool rl 0 16384` | readback equal to the backup |
+| R4 (2x) | BOOT not held, `db wallview-ramboot.bin` | Linux on SSH within 5 minutes, Wi-Fi up, then `tries=0` and the booted slot `good`; the marker still zero |
+
+R1 alone cannot tell the escape from a loader that never ran; R3 and R4 with the same `db` show that it runs. R2 runs after R3 because the rescue loader leaves the panel in Loader mode, which only a cold start (micro-USB and mains unplugged) clears. Each R4 boot goes BootROM, open chain, `recovery` (the loader), slot, so it counts `WALLVIEW-TRIES`; from try 3 the loader takes golden. The script therefore waits for `tries=0` before the next boot. R4 also shows whether kernel patch 0005 works under TF-A v2.15.
+
+Way back: cold start; the eMMC is unchanged. If stage R fails, stop: nothing is written.
+
+## 5. The guard
+
+U-Boot proper runs `wv_guard` first in `wv_boot` (patch 0001). The marker is the last sector of `smatek` (raw sector 0x59C3FF), its first word ASCII:
+- `TRIL`: U-Boot writes `WTRY` and boots.
+- `WTRY` (the previous open start never confirmed): U-Boot zeroes sector 64 (ID block copy 1 header) and then the marker, and resets. The BootROM then rejects copy 1 and boots the vendor chain from copy 2 at sector 1088.
+- anything else, or a failed read: nothing is written.
+
+W writes `TRIL` before the first start. After the checks over SSH, the marker is zeroed (`dd if=/dev/zero of=/dev/mmcblk0p16 bs=512 seek=32767 count=1 conv=fsync`), which ends the guard. It covers kernel and userspace failures and U-Boot failing to load `recovery`, as long as something resets the panel (a power cycle is enough). It does not cover a hang in the TPL, SPL or TF-A: U-Boot never runs, and only the escape and USB help.
+
+## 6. Write
 
 Only after stage R passed, or with Jakub's explicit decision to skip it. Under the lock, on the panel:
-1. `dd` `u-boot.itb` to `/dev/mmcblk0p16`, `sync`, read back and compare `sha256`.
-2. `idbloader.img` sectors 65..264 first: `dd ... bs=512 skip=1 seek=65 conv=fsync`.
-3. Then sector 64: `dd ... bs=512 count=1 seek=64 conv=fsync`.
-4. `echo 3 > /proc/sys/vm/drop_caches`, read back 200 sectors from 64 and compare.
-5. Cold start by the smart plug: `switch.zasuvka` off 10 s, on.
+1. `dd` `u-boot.itb` to `/dev/mmcblk0p16`, `sync`, read back and compare `sha256`; the marker stays zero. Then RAM-boot the test variant's loader over USB with BOOT not held: Linux must come up, which proves the SPL reads the FIT from 0x594400 before the ID block is touched. Optional guard test: write `WTRY` to the marker and RAM-boot `wallview-ramboot.bin`; U-Boot must zero vendor copy 1, the BootROM must boot vendor copy 2 to Linux. Way back of the guard test: `dd` sector 64 from the backup.
+2. Zero sector 64: `dd if=/dev/zero of=/dev/mmcblk0 bs=512 count=1 seek=64 conv=fsync`. Copy 1 is now invalid and the vendor copy 2 boots.
+3. `idbloader.img` sectors 65-263: `dd ... bs=512 skip=1 seek=65 conv=fsync`.
+4. Sector 64: `dd ... bs=512 count=1 seek=64 conv=fsync`.
+5. Marker `TRIL`: `printf TRIL | dd of=/dev/mmcblk0p16 bs=512 seek=32767 conv=sync,fsync`.
+6. `echo 3 > /proc/sys/vm/drop_caches`, read back 200 sectors from 64 and the marker, and compare.
+7. First start on the desk, with micro-USB attached and BOOT ready, not by the smart plug.
 
-Until the reboot the way back is `dd` of the backup. Success: the panel is back on Wi-Fi and SSH within 5 minutes, `recovery` booted, the health supervisor good.
+Until that start the way back is `dd` of the backup. Success: the panel is back on Wi-Fi and SSH within 5 minutes, `recovery` booted, the health supervisor good; then zero the marker.
 
-## 6. Rescue tree
+## 7. Rescue tree
 
 | Symptom | Cause | Action |
 |---|---|---|
-| nothing from the open chain, vendor chain boots | BootROM rejects copy 1 (bad header) and tries ID block copies 2-5, which are the vendor's | restore sector 64.. from the backup from Linux |
-| TPL, SPL or U-Boot hangs after the escape point | bad image or board difference | open the panel, micro-USB to the Mac, hold BOOT while powering; the escape (`save_boot_params`, SARADC channel 2) returns to the BootROM; `rkdeveloptool ld` shows Maskrom; `rkdeveloptool db` the vendor loader (rkbin px30 loader built with `boot_merger`, or the panel's own from the backup); `rkdeveloptool wl 0 <backup of sectors 0-16383>`; `rkdeveloptool rd` |
+| nothing from the open chain, vendor chain boots | BootROM rejects copy 1 (bad header), or the guard zeroed it | restore sector 64 from `idbloader.img` or the backup from Linux |
+| panel in Maskrom by itself | the TPL failed DRAM init, or the SPL found no loadable FIT (patch 0003) | `rkdeveloptool db px30-rescue-loader.bin`; `rkdeveloptool wl 0 <backup of sectors 0-16383>`; cold start |
+| TPL, SPL or TF-A hangs after the escape point | bad image or board difference | micro-USB to the Mac, hold BOOT while powering; the escape (`save_boot_params`, SARADC channel 2) returns to the BootROM; `rkdeveloptool ld` shows Maskrom; restore as above |
 | the escape does not work and the TPL hangs | SARADC behaviour at cold reset is unverified (clock and divider defaults) | no software path; the eMMC clock short is behind the shield, which cannot be removed (incident 2026-11-11); the panel is lost. This is the residual risk Jakub acknowledges |
-| U-Boot proper runs, the kernel fails (e.g. patch 0005 SiP) | TF-A v2.15 lacks the vendor SiP services | `wv_boot` keyed autoboot: type `wv` on the UART if connected; otherwise BOOT key at power-up, MaskROM, restore as above |
-| boot loop | the production defconfig has `CONFIG_WDT` and `CONFIG_WDT_DESIGNWARE` and `CONFIG_CMD_WDT`, but no autostart option, so U-Boot does not start the watchdog | no reset loop from U-Boot itself; a loop comes from a hang or reset in TPL, SPL or the kernel, handled by the rows above |
+| U-Boot proper runs, the kernel or userspace fails (e.g. patch 0005 SiP) | TF-A v2.15 lacks the vendor SiP services | power cycle: the guard (marker `WTRY`) falls back to vendor copy 2; else type `wv` on the UART if connected; else BOOT key at power-up, Maskrom, restore as above |
+| boot loop | the watchdog is not started by U-Boot (`CONFIG_WATCHDOG_AUTOSTART` off; the loader kernel in `recovery` would not feed it); a loop comes from a reset in TPL, SPL or the kernel | handled by the rows above |
 
 The escape runs only in the TPL and SPL (`CONFIG_XPL_BUILD`), reads the BOOT key with three samples of at most 100 of 1023, and counts a conversion that never finishes as released. USB power is not a condition: the OTG PHY reports VBUS on mains with nothing plugged in.
 
-## 7. Way back after a successful write
+## 8. Way back after a successful write
 
-From Linux, `dd` the backup of sectors 64.. (ID block copy 1) and `smatek` back, `sync`, cold start by the smart plug.
+From Linux, `dd` the backup of sectors 64.. (ID block copy 1) and `smatek` back, `sync`, cold start.
 
-## 8. Open points before the write
+## 9. Open points before the write
 
-- SARADC default state at cold reset (clock, divider): the escape is unproven on hardware.
-- The RAM-boot loader: ini and `boot_merger` command.
-- Kernel patch 0005 under TF-A v2.15 (SiP calls missing).
+- SARADC default state at cold reset (clock, divider): the escape is unproven on hardware until R1.
+- Whether the BootROM enters download mode cleanly when TPL or SPL code returns `BROM_BOOT_ENTER_DNL` during a USB download (R1, R3).
+- Kernel patch 0005 under TF-A v2.15 (SiP calls missing; R4).
 - 666 MHz is not prepared; the 333 MHz TPL has never run on this board.
-- The TPL has never run on this board at all.
