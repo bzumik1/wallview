@@ -45,7 +45,9 @@ pub fn ui(pixmap: &tiny_skia::Pixmap, uid: Option<u32>, cycles: u32, shown: Dura
     for cycle in 0..cycles {
         log(format_args!("ui map {cycle}"));
         presenter.map()?;
-        presenter.present(|target| copy_pixmap(pixmap, target), true)?;
+        if !presenter.present(|target| copy_pixmap(pixmap, target), true)? {
+            return Err("no free buffer to map the UI".into());
+        }
         log(format_args!("ui committed"));
         let until = Instant::now() + shown;
         'shown: while Instant::now() < until {
@@ -74,7 +76,9 @@ pub fn browser(uid: Option<u32>, duration: Duration) -> Result<(), String> {
     presenter.map()?;
     let mut shade = 0u8;
     let fill = |shade: u8| move |target: &mut [u8]| target.fill(shade);
-    presenter.present(fill(shade), true)?;
+    if !presenter.present(fill(shade), true)? {
+        return Err("no free buffer for the first frame".into());
+    }
     let until = Instant::now() + duration;
     let mut pending = false;
     while Instant::now() < until {
