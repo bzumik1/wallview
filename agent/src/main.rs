@@ -20,6 +20,7 @@ mod presence;
 mod radio;
 mod redact;
 mod storage;
+mod tokens;
 mod ui;
 mod update;
 mod versions;
@@ -87,6 +88,8 @@ fn main() {
     thread::spawn(move || update::watch(watched_update));
     let engine = device.engine.clone();
     thread::spawn(move || engine::run(engine));
+    let tokens_device = device.clone();
+    thread::spawn(move || tokens::run(tokens_device));
     let discovery_device = device.clone();
     thread::spawn(move || discovery::run(discovery_device));
     let radio = device.radio.clone();

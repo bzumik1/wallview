@@ -1,0 +1,526 @@
+use std::fs;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::command;
+use crate::device::Device;
+use crate::engine::{Command as EngineCommand, Event, PageClass};
+use crate::storage;
+
+pub const TOKENS_FILE: &str = "/data/wallview/tokens";
+const CHECK_CACHE: Duration = Duration::from_secs(30);
+const CALM: Duration = Duration::from_secs(5 * 60);
+const MAX_INSTALLS: u32 = 2;
+const MAX_REQUESTS: u32 = 3;
+const REQUEST_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const RETRY: Duration = Duration::from_secs(30);
+const TICK: Duration = Duration::from_secs(5);
+const HTTP_LIMIT: Duration = Duration::from_secs(20);
+const MAX_BODY: &str = "65536";
+const CERTIFICATE_FAILURES: [i32; 7] = [51, 58, 60, 77, 83, 90, 91];
+
+pub const NOT_SIGNED_IN: &str = "Not signed in";
+pub const SIGNED_IN: &str = "Signed in";
+const HANDED_TO_LAUNCHER: &str = "Pairing handed to the launcher";
+const PAIRING_REFUSED: &str = "Pairing refused by Home Assistant, handed to the launcher";
+const UNREACHABLE: &str = "Home Assistant not reachable";
+const CERTIFICATE: &str = "Certificate not trusted";
+const REVOKED: &str = "Signed out: sign-in revoked, new pairing requested";
+const MISSING: &str = "Signed out: new pairing requested";
+const REFUSED: &str = "Signed out: Home Assistant refuses the sign-in";
+const INSTALL_LIMIT: &str = "Signed out: the dashboard keeps returning to the login page";
+const NOT_STORED: &str = "Signed in, but the sign-in could not be stored";
+const OTHER_ORIGIN: &str = "Dashboard URL names another Home Assistant; use Sign in again first";
+
+pub enum Request {
+    Pair { secret: String, local: Option<IpAddr> },
+    SignInAgain,
+    SignOut,
+    ConnectionOpened,
+    Engine(Event),
+}
+
+#[derive(Clone)]
+pub struct Tokens {
+    sender: Sender<Request>,
+    receiver: Arc<Mutex<Option<Receiver<Request>>>>,
+    status: Arc<Mutex<String>>,
+    changes: Arc<AtomicU64>,
+}
+
+impl Default for Tokens {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Tokens {
+            sender,
+            receiver: Arc::new(Mutex::new(Some(receiver))),
+            status: Arc::new(Mutex::new(NOT_SIGNED_IN.into())),
+            changes: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+impl Tokens {
+    pub fn pair(&self, secret: &str, local: Option<IpAddr>) {
+        let _ = self.sender.send(Request::Pair { secret: secret.into(), local });
+    }
+
+    pub fn sign_in_again(&self) {
+        let _ = self.sender.send(Request::SignInAgain);
+    }
+
+    pub fn sign_out(&self) {
+        let _ = fs::remove_file(TOKENS_FILE);
+        let _ = self.sender.send(Request::SignOut);
+    }
+
+    pub fn connection_opened(&self) {
+        let _ = self.sender.send(Request::ConnectionOpened);
+    }
+
+    pub fn status(&self) -> String {
+        self.status.lock().unwrap().clone()
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
+    }
+
+    fn set_status(&self, status: &str) {
+        let mut current = self.status.lock().unwrap();
+        if *current != status {
+            crate::log_notice!("sign-in: {status}");
+            *current = status.into();
+            self.changes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+pub fn held_origin() -> Option<String> {
+    Held::load(Path::new(TOKENS_FILE)).map(|held| held.origin)
+}
+
+pub fn held_refresh_token() -> Option<String> {
+    Held::load(Path::new(TOKENS_FILE)).map(|held| held.refresh_token)
+}
+
+pub fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.to_ascii_lowercase();
+    let host = host.strip_suffix(default_port).unwrap_or(&host);
+    let valid = !host.is_empty() && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-:[]_".contains(&byte));
+    valid.then(|| format!("{scheme}://{host}"))
+}
+
+pub fn form_encode(fields: &[(&str, &str)]) -> String {
+    let encode = |text: &str| {
+        text.bytes()
+            .map(|byte| match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (byte as char).to_string(),
+                _ => format!("%{byte:02X}"),
+            })
+            .collect::<String>()
+    };
+    fields.iter().map(|(name, value)| format!("{}={}", encode(name), encode(value))).collect::<Vec<_>>().join("&")
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Value,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Failure {
+    Certificate,
+    Unreachable,
+}
+
+pub trait Http {
+    fn post(&self, url: &str, content_type: &str, body: &str, local: Option<IpAddr>) -> Result<Response, Failure>;
+}
+
+pub struct Curl;
+
+impl Http for Curl {
+    fn post(&self, url: &str, content_type: &str, body: &str, local: Option<IpAddr>) -> Result<Response, Failure> {
+        let header = format!("Content-Type: {content_type}");
+        let interface = local.map(|address| address.to_string());
+        let mut arguments = vec![
+            "--silent",
+            "--proto",
+            "=http,https",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "15",
+            "--max-filesize",
+            MAX_BODY,
+            "--header",
+            &header,
+            "--data-binary",
+            "@-",
+            "--write-out",
+            "\n%{http_code}",
+        ];
+        match (&local, &interface) {
+            (Some(IpAddr::V4(_)), Some(interface)) => arguments.extend(["--ipv4", "--interface", interface]),
+            (Some(IpAddr::V6(_)), Some(interface)) => arguments.extend(["--ipv6", "--interface", interface]),
+            _ => {}
+        }
+        arguments.extend(["--", url]);
+        let (code, output) = command::exchange("curl", &arguments, body.as_bytes(), HTTP_LIMIT).ok_or(Failure::Unreachable)?;
+        match code {
+            Some(0) => parse_output(&String::from_utf8_lossy(&output)).ok_or(Failure::Unreachable),
+            Some(code) if CERTIFICATE_FAILURES.contains(&code) => Err(Failure::Certificate),
+            _ => Err(Failure::Unreachable),
+        }
+    }
+}
+
+fn parse_output(output: &str) -> Option<Response> {
+    let (body, status) = output.rsplit_once('\n')?;
+    Some(Response { status: status.trim().parse().ok()?, body: serde_json::from_str(body).unwrap_or(Value::Null) })
+}
+
+pub trait Panel {
+    fn dashboard_url(&self) -> String;
+    fn engine_connected(&self) -> bool;
+    fn page_class(&self) -> Option<PageClass>;
+    fn navigate(&self, url: &str) -> bool;
+    fn ask_for_sign_in(&self);
+    fn pair_in_launcher(&self, secret: &str);
+    fn restart_for_sign_in(&self);
+}
+
+impl Panel for Device {
+    fn dashboard_url(&self) -> String {
+        self.url()
+    }
+
+    fn engine_connected(&self) -> bool {
+        self.engine.connected()
+    }
+
+    fn page_class(&self) -> Option<PageClass> {
+        self.engine.page().map(|page| page.class)
+    }
+
+    fn navigate(&self, url: &str) -> bool {
+        self.engine.send(&EngineCommand::Navigate(url.into()))
+    }
+
+    fn ask_for_sign_in(&self) {
+        self.count_sign_in_request();
+    }
+
+    fn pair_in_launcher(&self, secret: &str) {
+        self.start_pairing_in_launcher(secret);
+    }
+
+    fn restart_for_sign_in(&self) {
+        self.request_sign_in();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Held {
+    origin: String,
+    refresh_token: String,
+}
+
+impl Held {
+    fn load(path: &Path) -> Option<Self> {
+        let value: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+        let origin = value.get("origin")?.as_str()?.to_string();
+        let refresh_token = value.get("refresh_token")?.as_str()?.to_string();
+        (Some(origin.as_str()) == self::origin(&origin).as_deref() && !refresh_token.is_empty()).then_some(Held { origin, refresh_token })
+    }
+
+    fn store(&self, path: &Path) -> std::io::Result<()> {
+        let text = json!({"origin": self.origin, "refresh_token": self.refresh_token}).to_string();
+        storage::write_private_durably(path, text.as_bytes())
+    }
+}
+
+struct Access {
+    token: String,
+    expires_in: u64,
+    obtained: Instant,
+}
+
+enum Check {
+    Valid(String, u64),
+    Revoked,
+    Refused,
+    Failed(Failure),
+}
+
+pub struct Custody<H: Http, P: Panel> {
+    http: H,
+    panel: P,
+    tokens: Tokens,
+    path: PathBuf,
+    held: Option<Held>,
+    access: Option<Access>,
+    installs: u32,
+    calm_since: Option<Instant>,
+    requests: u32,
+    last_request: Option<Instant>,
+    retry_at: Option<Instant>,
+}
+
+impl<H: Http, P: Panel> Custody<H, P> {
+    pub fn new(http: H, panel: P, tokens: Tokens, path: PathBuf) -> Self {
+        let held = Held::load(&path);
+        let custody = Custody {
+            http,
+            panel,
+            tokens,
+            path,
+            held,
+            access: None,
+            installs: 0,
+            calm_since: None,
+            requests: 0,
+            last_request: None,
+            retry_at: None,
+        };
+        custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
+        custody
+    }
+
+    pub fn handle(&mut self, request: Request, now: Instant) {
+        match request {
+            Request::Pair { secret, local } => self.pair(&secret, local, now),
+            Request::SignInAgain => self.sign_in_again(),
+            Request::SignOut => self.forget(),
+            Request::ConnectionOpened => self.requests = 0,
+            Request::Engine(event) => self.engine_event(event, now),
+        }
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        if self.calm_since.is_some_and(|since| now.duration_since(since) >= CALM) {
+            self.calm_since = None;
+            self.installs = 0;
+        }
+        if self.retry_at.is_some_and(|at| now >= at) {
+            self.retry_at = None;
+            if self.panel.page_class() == Some(PageClass::Authorize) {
+                self.authorize_seen(now);
+            }
+        }
+    }
+
+    fn dashboard_origin(&self) -> Option<String> {
+        origin(&self.panel.dashboard_url())
+    }
+
+    fn pair(&mut self, secret: &str, local: Option<IpAddr>, now: Instant) {
+        let Some(origin) = self.dashboard_origin().filter(|_| self.panel.engine_connected()) else {
+            self.tokens.set_status(HANDED_TO_LAUNCHER);
+            self.panel.pair_in_launcher(secret);
+            return;
+        };
+        let body = json!({"secret": secret, "client_id": format!("{origin}/")}).to_string();
+        let tokens = match self.http.post(&format!("{origin}/api/wallview/pair"), "application/json", &body, local) {
+            Ok(response) if response.status == 200 => response.body,
+            Ok(_) => return self.hand_to_launcher(secret, PAIRING_REFUSED),
+            Err(Failure::Certificate) => return self.hand_to_launcher(secret, CERTIFICATE),
+            Err(Failure::Unreachable) => return self.hand_to_launcher(secret, UNREACHABLE),
+        };
+        let (Some(access_token), Some(refresh_token), Some(expires_in)) =
+            (tokens["access_token"].as_str(), tokens["refresh_token"].as_str(), tokens["expires_in"].as_u64())
+        else {
+            self.tokens.set_status(MISSING);
+            self.request_sign_in(now);
+            return;
+        };
+        let held = Held { origin, refresh_token: refresh_token.into() };
+        let stored = held.store(&self.path).is_ok();
+        self.held = Some(held);
+        self.access = Some(Access { token: access_token.into(), expires_in, obtained: now });
+        self.installs = 0;
+        self.requests = 0;
+        self.last_request = None;
+        self.tokens.set_status(if stored { SIGNED_IN } else { NOT_STORED });
+        self.install(now);
+    }
+
+    fn hand_to_launcher(&mut self, secret: &str, status: &str) {
+        self.tokens.set_status(status);
+        self.panel.pair_in_launcher(secret);
+    }
+
+    fn engine_event(&mut self, event: Event, now: Instant) {
+        match event {
+            Event::Connected { page: Some(page), .. } if page.class == PageClass::Authorize => {
+                if page.origin == self.dashboard_origin() {
+                    self.authorize_seen(now);
+                }
+            }
+            Event::AuthorizeSeen { origin } => {
+                if Some(origin) == self.dashboard_origin() {
+                    self.authorize_seen(now);
+                }
+            }
+            Event::PageLoaded(page) if page.class == PageClass::Dashboard => {
+                self.calm_since.get_or_insert(now);
+            }
+            _ => {}
+        }
+    }
+
+    fn authorize_seen(&mut self, now: Instant) {
+        self.calm_since = None;
+        match &self.held {
+            Some(held) if Some(&held.origin) == self.dashboard_origin().as_ref() => self.install(now),
+            Some(_) => self.tokens.set_status(OTHER_ORIGIN),
+            None => {
+                self.tokens.set_status(MISSING);
+                self.request_sign_in(now);
+            }
+        }
+    }
+
+    fn install(&mut self, now: Instant) {
+        if self.installs >= MAX_INSTALLS {
+            self.tokens.set_status(INSTALL_LIMIT);
+            return;
+        }
+        let Some(origin) = self.held.as_ref().map(|held| held.origin.clone()) else {
+            return;
+        };
+        let (access_token, expires_in) = match self.check(now) {
+            Check::Valid(token, expires_in) => (token, expires_in),
+            Check::Revoked => {
+                self.forget();
+                self.tokens.set_status(REVOKED);
+                self.request_sign_in(now);
+                return;
+            }
+            Check::Refused => return self.tokens.set_status(REFUSED),
+            Check::Failed(failure) => {
+                self.retry_at = Some(now + RETRY);
+                return self.tokens.set_status(if failure == Failure::Certificate { CERTIFICATE } else { UNREACHABLE });
+            }
+        };
+        let tokens = json!({"access_token": access_token, "token_type": "Bearer", "refresh_token": self.held.as_ref().map(|held| held.refresh_token.clone()), "expires_in": expires_in});
+        let next = self.panel.dashboard_url();
+        let url = format!("{origin}/api/wallview/pair#{}", form_encode(&[("tokens", &tokens.to_string()), ("next", &next)]));
+        if self.panel.navigate(&url) {
+            self.installs += 1;
+            self.tokens.set_status(SIGNED_IN);
+            crate::log_notice!("sign-in: installed in the browser ({} of {MAX_INSTALLS})", self.installs);
+        } else {
+            self.retry_at = Some(now + RETRY);
+        }
+    }
+
+    fn check(&mut self, now: Instant) -> Check {
+        if let Some(access) = self.access.as_ref().filter(|access| now.duration_since(access.obtained) < CHECK_CACHE) {
+            let age = now.duration_since(access.obtained).as_secs();
+            return Check::Valid(access.token.clone(), access.expires_in.saturating_sub(age).max(1));
+        }
+        let Some(held) = self.held.clone() else {
+            return Check::Revoked;
+        };
+        let client_id = format!("{}/", held.origin);
+        let body = form_encode(&[("grant_type", "refresh_token"), ("client_id", &client_id), ("refresh_token", &held.refresh_token)]);
+        let response = match self.http.post(&format!("{}/auth/token", held.origin), "application/x-www-form-urlencoded", &body, None) {
+            Ok(response) => response,
+            Err(failure) => return Check::Failed(failure),
+        };
+        let error = response.body["error"].as_str().unwrap_or("");
+        match response.status {
+            200 => {}
+            400 if error == "invalid_grant" => return Check::Revoked,
+            400 | 403 => return Check::Refused,
+            _ => return Check::Failed(Failure::Unreachable),
+        }
+        let (Some(token), Some(expires_in)) = (response.body["access_token"].as_str(), response.body["expires_in"].as_u64()) else {
+            return Check::Failed(Failure::Unreachable);
+        };
+        if let Some(rotated) = response.body["refresh_token"].as_str().filter(|rotated| !rotated.is_empty() && *rotated != held.refresh_token) {
+            let held = Held { origin: held.origin.clone(), refresh_token: rotated.into() };
+            if held.store(&self.path).is_err() {
+                self.tokens.set_status(NOT_STORED);
+            }
+            self.held = Some(held);
+        }
+        self.access = Some(Access { token: token.into(), expires_in, obtained: now });
+        Check::Valid(token.into(), expires_in.max(1))
+    }
+
+    fn request_sign_in(&mut self, now: Instant) {
+        let due = self.requests < MAX_REQUESTS || self.last_request.is_none_or(|last| now.duration_since(last) >= REQUEST_INTERVAL);
+        if due {
+            self.requests = self.requests.saturating_add(1);
+            self.last_request = Some(now);
+            self.panel.ask_for_sign_in();
+        }
+    }
+
+    fn forget(&mut self) {
+        if let Some(held) = self.held.take() {
+            let body = form_encode(&[("token", &held.refresh_token)]);
+            let _ = self.http.post(&format!("{}/auth/revoke", held.origin), "application/x-www-form-urlencoded", &body, None);
+        }
+        let _ = fs::remove_file(&self.path);
+        self.access = None;
+        self.retry_at = None;
+        self.tokens.set_status(NOT_SIGNED_IN);
+    }
+
+    fn sign_in_again(&mut self) {
+        self.forget();
+        self.installs = 0;
+        self.requests = 0;
+        self.last_request = None;
+        self.panel.restart_for_sign_in();
+    }
+}
+
+pub fn run(device: Device) {
+    let tokens = device.tokens.clone();
+    let Some(receiver) = tokens.receiver.lock().unwrap().take() else {
+        return;
+    };
+    storage::wait_until_ready("sign-in");
+    let events = device.engine.subscribe();
+    let forward = tokens.sender.clone();
+    thread::spawn(move || {
+        for event in events {
+            if forward.send(Request::Engine(event)).is_err() {
+                return;
+            }
+        }
+    });
+    let mut custody = Custody::new(Curl, device, tokens, PathBuf::from(TOKENS_FILE));
+    loop {
+        match receiver.recv_timeout(TICK) {
+            Ok(request) => custody.handle(request, Instant::now()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        custody.tick(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests;

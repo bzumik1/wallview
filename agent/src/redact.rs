@@ -1248,6 +1248,7 @@ pub fn gather_data() -> Values {
     }
     values.api_keys.extend(read(API_KEY).filter(|key| !key.is_empty()));
     values.secrets.extend(read(PAIRING_FILE).filter(|secret| !secret.is_empty()));
+    values.secrets.extend(crate::tokens::held_refresh_token());
     if let Some(config) = read(MQTT_CONFIG) {
         parse_mqtt_config(&config, &mut values);
     }
