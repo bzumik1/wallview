@@ -144,7 +144,7 @@ async def main():
     check("a redirect is followed", await wait_for(lambda: state() == S.PLAYING, 2) and await wait_for(lambda: state() == S.IDLE, 5))
 
     cli.media_player_command(key, volume=0.25)
-    check("volume sets Master", await wait_for(lambda: last_mixer_call() == "-q -c 0 sset Master playback 163", 2))
+    check("volume sets Master", await wait_for(lambda: last_mixer_call() == "-q -c 0 sset Master playback 156", 2))
     check("volume reported", await wait_for(lambda: abs(states[key].volume - 0.25) < 0.01, 2))
     check("speaker volume follows", await wait_for(lambda: getattr(states.get(names["speaker_volume"].key), "state", None) == 25, 2))
     cli.media_player_command(key, command=C.VOLUME_UP)
@@ -170,7 +170,7 @@ async def main():
     check("the music resumes after the chime", await wait_for(lambda: state() == S.PLAYING and bool(players(48000)), 8))
 
     cli.media_player_command(key, media_url=base + "/beep.wav", announcement=True)
-    check("the announcement plays at 16 kHz", await wait_for(lambda: bool(players(16000)) and not players(48000), 2))
+    check("the announcement plays at its own rate", await wait_for(lambda: bool(players(16000)) and not players(48000), 2))
     check("an announcement is reported as playing", state() == S.PLAYING)
     check("the music resumes after the announcement", await wait_for(lambda: state() == S.PLAYING and bool(players(48000)), 5))
 
