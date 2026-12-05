@@ -45,7 +45,7 @@ if "$HOST_DIR/bin/pkg-config" --exists wpe-platform-2.0; then
 	"$HOST_DIR/bin/$CROSS-gcc" -O2 -s -Wall -Wextra -Werror \
 		-o "$TARGET/usr/bin/wallview-browser" \
 		"$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/browser/wallview-browser.c" \
-		$("$HOST_DIR/bin/pkg-config" --cflags --libs wpe-webkit-2.0 wpe-platform-2.0)
+		$("$HOST_DIR/bin/pkg-config" --cflags --libs wpe-webkit-2.0 wpe-platform-2.0 gio-unix-2.0)
 else
 	echo "post-build: WebKit has no WPE platform API, wallview-browser not built" >&2
 	rm -f "$TARGET/usr/bin/wallview-browser"
