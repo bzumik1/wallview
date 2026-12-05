@@ -574,7 +574,7 @@ def check_agent(environment, server, supervisor, agent, init):
     before = len(supervisor.pids("browser namespace"))
     agent.send("restart-browser fresh")
     restarted = wait(lambda: supervisor.pids("browser namespace")[before:] and supervisor.pids("browser namespace")[-1], 45)
-    check(restarted and "starting with a fresh profile" in supervisor.text(), "restart-browser fresh restarts with a fresh profile")
+    check(restarted and "started with a fresh profile" in supervisor.text(), "restart-browser fresh restarts with a fresh profile")
     check(wait(lambda: server.loads > loads, 60), "the restarted browser loads the dashboard")
     ladder = read_text(os.path.join(environment.run, "kiosk-ladder"))
     check("consecutive 0" in ladder.splitlines() and "failed" in ladder.splitlines(), f"deliberate restarts are not failed starts ({ladder.splitlines()[:2]})")
@@ -611,7 +611,7 @@ def check_ladder():
         check(code == 3, f"a failed start after validation falls back to WebKit with exit 3 ({code})")
         events = read_text(environment.events)
         check("browser_recovery warning fresh profile" in events and "browser_recovery critical Chromium failing, WebKit for this boot" in events, f"the fresh profile and the fallback are reported ({events.strip()})")
-        check("starting with a fresh profile" in supervisor.text(), "the fourth start uses a fresh profile")
+        check("started with a fresh profile" in supervisor.text(), "the fourth start uses a fresh profile")
         delays = [int(delay) for delay in re.findall(r"next browser start in (\d+) s", supervisor.text())]
         check(delays[:4] == [4, 8, 16, 32], f"failed starts back off ({delays})")
     except Exception:

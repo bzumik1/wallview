@@ -162,6 +162,7 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
         devtools: None,
         splash_dropped: false,
         agent,
+        browser_freezer: freezer.clone(),
         freezer,
         ladder,
         url: None,
@@ -183,6 +184,7 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
 
 struct Frozen {
     since: Instant,
+    applied: bool,
     confirmed: bool,
 }
 
@@ -203,6 +205,7 @@ struct Supervisor {
     splash_dropped: bool,
     agent: Link,
     freezer: Freezer,
+    browser_freezer: Freezer,
     ladder: Ladder,
     url: Option<DashboardUrl>,
     held: bool,
@@ -340,7 +343,7 @@ impl Supervisor {
             }
             Err(error) => {
                 log(format!("browser: {error}"));
-                self.browser_failed(false);
+                self.retry_later(boot_seconds());
             }
         }
     }
@@ -358,10 +361,15 @@ impl Supervisor {
         let static_policies = fs::read(&self.paths.policies).map_err(|error| format!("{}: {error}", self.paths.policies.display()))?;
         let (commands_read, commands_write) = pipe().map_err(|error| error.to_string())?;
         let (events_read, events_write) = pipe().map_err(|error| error.to_string())?;
-        let fresh = std::mem::take(&mut self.next_fresh);
-        if fresh {
-            log("starting with a fresh profile");
-        }
+        let fresh = self.next_fresh;
+        let cgroup = self.freezer.procs();
+        self.browser_freezer = match (&self.freezer, &cgroup) {
+            (Freezer::Cgroup(_), None) => {
+                log("cannot open the browser's cgroup.procs, this browser freezes with SIGSTOP");
+                Freezer::Signals
+            }
+            (freezer, _) => freezer.clone(),
+        };
         let launch = Launch {
             tree: self.tree.clone(),
             profile: self.profile.clone(),
@@ -373,9 +381,12 @@ impl Supervisor {
             environment,
             devtools: DevTools { commands: commands_read, events: events_write },
             fresh_profile: fresh,
-            cgroup: self.freezer.procs(),
+            cgroup,
         };
         let pid = namespace::spawn(launch).map_err(|error| error.to_string())?;
+        if std::mem::take(&mut self.next_fresh) {
+            log("started with a fresh profile");
+        }
         let mut monitor = Monitor::new(&url, self.paths.render_node.is_some(), Instant::now());
         monitor.allow_fresh_profile(!self.ladder.ready_fresh_done);
         self.url = Some(url);
@@ -400,6 +411,10 @@ impl Supervisor {
                 Step::Fallback => self.fall_back(),
             }
         }
+        self.retry_later(now);
+    }
+
+    fn retry_later(&mut self, now: i64) {
         let delay = self.ladder.restart_delay(now);
         self.save_ladder();
         self.browser_next = Instant::now() + Duration::from_secs(delay);
@@ -415,12 +430,17 @@ impl Supervisor {
     }
 
     fn reap(&mut self) {
+        let mut exited = Vec::new();
         loop {
             let mut status = 0;
             let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
             if pid <= 0 {
                 break;
             }
+            exited.push((pid, status));
+        }
+        exited.sort_by_key(|(pid, _)| Some(*pid) != self.cage);
+        for (pid, status) in exited {
             if Some(pid) == self.cage {
                 log(format!("cage {pid} exited ({})", describe(status)));
                 self.cage = None;
@@ -440,7 +460,8 @@ impl Supervisor {
                 self.devtools = None;
                 self.restarting = None;
                 self.pipe_closed_at = None;
-                if std::mem::take(&mut self.deliberate) {
+                let cage_gone = self.cage.is_none() || !self.cage_ready;
+                if std::mem::take(&mut self.deliberate) || cage_gone {
                     self.browser_next = Instant::now() + RESTART_DELAY;
                 } else {
                     self.browser_failed(loaded);
@@ -618,12 +639,16 @@ impl Supervisor {
         match (self.browser, &mut self.devtools) {
             (Some(init), Some((_, monitor))) if self.restarting.is_none() => {
                 monitor.pause();
-                self.freezer.freeze(init);
-                self.frozen = Some(Frozen { since: now, confirmed: false });
-                log(format!("freezing the browser ({})", self.freezer.name()));
+                self.browser_freezer.freeze(init);
+                self.frozen = Some(Frozen { since: now, applied: true, confirmed: false });
+                log(format!("freezing the browser ({})", self.browser_freezer.name()));
             }
-            _ => {
-                self.frozen = Some(Frozen { since: now, confirmed: true });
+            (Some(_), _) => {
+                self.frozen = Some(Frozen { since: now, applied: false, confirmed: false });
+                log("freeze: the browser is stopping, frozen once it has exited");
+            }
+            (None, _) => {
+                self.frozen = Some(Frozen { since: now, applied: false, confirmed: true });
                 log("frozen: no browser runs, its start waits for the thaw");
                 self.agent_send("frozen".into());
             }
@@ -632,8 +657,10 @@ impl Supervisor {
     }
 
     fn thaw(&mut self, reason: &str) {
-        let Some(_) = self.frozen.take() else { return };
-        self.freezer.thaw(self.browser);
+        let Some(frozen) = self.frozen.take() else { return };
+        if frozen.applied {
+            self.browser_freezer.thaw(self.browser);
+        }
         log(format!("thawed: {reason}"));
         if let Some((_, monitor)) = &mut self.devtools {
             monitor.resume(Instant::now());
@@ -650,12 +677,15 @@ impl Supervisor {
         if frozen.confirmed {
             return;
         }
-        let Some(init) = self.browser else { return };
-        if self.freezer.frozen(init) {
+        let done = match self.browser {
+            None => true,
+            Some(init) => frozen.applied && self.browser_freezer.frozen(init),
+        };
+        if done {
             if let Some(frozen) = &mut self.frozen {
                 frozen.confirmed = true;
             }
-            log("the browser is frozen");
+            log(if self.browser.is_some() { "the browser is frozen" } else { "frozen: no browser runs, its start waits for the thaw" });
             self.agent_send("frozen".into());
             self.write_status();
         }

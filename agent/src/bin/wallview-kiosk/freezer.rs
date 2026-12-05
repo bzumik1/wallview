@@ -9,6 +9,7 @@ use crate::sys;
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const GROUP: &str = "wallview-browser";
 
+#[derive(Clone)]
 pub enum Freezer {
     Cgroup(PathBuf),
     Signals,
