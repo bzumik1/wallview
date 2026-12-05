@@ -7,7 +7,20 @@ The agent announces one ESPHome media player, **Speaker**, on the panel's device
 - The speaker is a small 1 W class speaker on the codec's class-D output with no amplifier ([voice-assistant.md](voice-assistant.md#hardware)). It is fine for a doorbell, announcements and background radio, not for music listening: no bass, distortion near the top of the volume range.
 - One stream at a time, no queue on the panel: whoever plays (Home Assistant, Music Assistant) keeps the queue and sends the next URL when the player reports idle.
 - No synchronised multi-room (Music Assistant groups need Sendspin or AirPlay on the device).
-- AirPlay is not on the panel. Music Assistant's AirPlay Receiver plugin can receive AirPlay in Home Assistant and play it on a Home Assistant media player such as this one; that route is not tested. The AirCast add-on bridges only Google Cast devices and does not show this player.
+- AirPlay is not on the panel. Music Assistant's AirPlay Receiver plugin receives AirPlay in Home Assistant and plays it on this player ([below](#airplay-through-music-assistant)). The AirCast add-on bridges only Google Cast devices and does not show this player.
+
+## AirPlay through Music Assistant
+
+Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.11.3 and a phone as the AirPlay sender: it played on the panel.
+
+1. Install the Music Assistant add-on and its Home Assistant integration.
+2. Add the player provider **Home Assistant MediaPlayers**, then open its settings and select the panel's Speaker. The provider starts with no player selected.
+3. Add the plugin **AirPlay Receiver** and select the Speaker under **Connected players**. The phone then lists it as `<player name> | Music Assistant`.
+
+- A first start adds player providers on its own (AirPlay, Google Cast, DLNA, Sendspin, Sonos), which find TVs and other speakers, and the integration creates Home Assistant entities for them. Remove the providers that are not wanted.
+- The sender's volume sets the panel's **Speaker volume**, which voice answers and timer chimes share, and it stays there after AirPlay ends.
+- The stream reached the panel as 16 kHz, stereo, 16-bit, not the 48 kHz mono listed for music.
+- Music Assistant documents a delay of about 5 seconds and calls the plugin early-stage; the delay was not measured.
 
 ## In Home Assistant
 
