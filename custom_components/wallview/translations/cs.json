@@ -3,7 +3,7 @@
     "flow_title": "Přihlášení kiosku {name}",
     "step": {
       "confirm": {
-        "description": "Přihlašovat kiosek panelu {name} do Home Assistantu automaticky? Vytvoří se uživatel Home Assistantu „WallView“ (bez práv správce, jen z místní sítě) a panel zobrazí jeho dashboardy bez zadávání hesla. Samotný panel je zařízením integrace ESPHome; přidej ho i tam, přihlášení se odešle, jakmile jsou nastavené obě. Tato integrace žádné vlastní zařízení nepřidává. Pro nové přihlášení kiosku později stiskni „Sign in again“ na zařízení panelu v ESPHome."
+        "description": "Přihlašovat kiosek panelu {name} do Home Assistantu automaticky? Vytvoří se uživatel Home Assistantu „WallView“ (bez práv správce, jen z místní sítě) a panel zobrazí jeho dashboardy bez zadávání hesla. Samotný panel je zařízením integrace ESPHome; přidej ho i tam, přihlášení se odešle, jakmile jsou nastavené obě. Tato integrace žádné vlastní zařízení nepřidává. Pro nové přihlášení kiosku později stiskni „Sign in again“ na zařízení panelu v ESPHome. Dashboard WallView na panelu zapneš přes Konfigurovat u této položky."
       }
     },
     "abort": {
@@ -24,6 +24,50 @@
     "esphome_missing": {
       "title": "Přidej {name} v ESPHome",
       "description": "Přihlašování kiosku {name} je schválené, ale panel ještě není nastavený v integraci ESPHome. Přidej nalezený panel v ESPHome; kiosek se přihlásí, jakmile bude připojený."
+    },
+    "fault_restarts": {
+      "title": "{name} se třikrát restartoval po chybě",
+      "description": "{name} se během 24 hodin nejméně třikrát restartoval po chybě (pád jádra, přehřátí, chyba napájení, zaseknutý restart, reset watchdogem nebo neznámá příčina). Co se stalo, ukazují senzory panelu **Last restart reason** a **Last restart detail** a stažení diagnostiky u jeho položky WallView. Tento problém zmizí 7 dní po posledním takovém restartu."
+    },
+    "overheating": {
+      "title": "{name} se přehřál",
+      "description": "{name} se restartoval, protože se přehřál. Zkontroluj, že panel může odvádět teplo (nic ho nezakrývá, není poblíž zdroj tepla), a sleduj jeho senzor **CPU temperature**. Tento problém zmizí 7 dní po posledním přehřátí."
+    },
+    "kernel_crash": {
+      "title": "{name} měl pád jádra",
+      "description": "Jádro panelu {name} spadlo a panel se restartoval. **Last restart detail** ukazuje první řádek pádu a stažení diagnostiky u položky WallView panelu obsahuje záznam o pádu. Pokud se to stane znovu, nahlas to i s diagnostikou. Tento problém zmizí 7 dní po posledním pádu jádra."
+    },
+    "update_rolled_back": {
+      "title": "{name} přešel na svůj druhý slot",
+      "description": "{name} přestal běžet na {version}: {reason}. Panel teď běží na verzi ze svého druhého slotu. **Last update detail** na ESPHome zařízení panelu a poznámky k vydání jeho entity aktualizace **WallView OS** říkají, co se stalo a zda je {version} zadržena. Tento problém zmizí po další úspěšné aktualizaci."
+    },
+    "update_failed": {
+      "title": "Aktualizace panelu {name} selhala",
+      "description": "Aktualizace panelu {name} na {version} selhala: {reason}. **Last update detail** na ESPHome zařízení panelu říká, co se stalo, a jeho entita aktualizace **WallView OS** ukazuje verzi, na které teď běží. Pokud selže znovu, nahlas to i se stažením diagnostiky u položky WallView panelu. Tento problém zmizí po další úspěšné aktualizaci."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Dashboard WallView na panelu {name}",
+        "description": "Zapnutí změní Dashboard URL panelu z {current} na {target} (stejné schéma, hostitel a port) a předchozí URL si zapamatuje; prohlížeč panelu se restartuje a zobrazí dashboard WallView. Vypnutí vrátí {previous}, pokud panel ještě zobrazuje dashboard WallView. Dashboard URL jde nastavit i ručně na zařízení panelu v ESPHome.",
+        "data": {
+          "show_dashboard": "Zobrazovat dashboard WallView"
+        },
+        "data_description": {
+          "show_dashboard": "Nasměruje Dashboard URL panelu na kioskovou stránku WallView, nebo zpět na stránku, kterou zobrazoval předtím."
+        }
+      }
+    },
+    "error": {
+      "esphome_missing": "Panel není nastavený v integraci ESPHome. Přidej ho tam a zkus to znovu.",
+      "no_dashboard_url": "Entita Dashboard URL panelu se v ESPHome nenašla. Aktualizuj WallView na panelu nebo znovu načti panel v ESPHome a zkus to ještě jednou.",
+      "dashboard_url_disabled": "Entita Dashboard URL panelu je zakázaná. Povol ji na zařízení panelu v ESPHome a zkus to znovu.",
+      "dashboard_url_unavailable": "Panel není připojený. Zkontroluj, že je zapnutý a připojený v ESPHome, a zkus to znovu.",
+      "dashboard_url_invalid": "Dashboard URL panelu není adresa http ani https. Nastav ji na zařízení panelu v ESPHome na adresu svého Home Assistantu a zkus to znovu.",
+      "cannot_set_dashboard_url": "Panel novou Dashboard URL nepřijal. Zkontroluj, že je připojený, a zkus to znovu.",
+      "dashboard_url_not_applied": "Panel novou Dashboard URL do 10 sekund nepotvrdil. Zkontroluj, že je připojený, a zkus to znovu.",
+      "no_previous_url": "Pro tento panel není uložená předchozí Dashboard URL. Nastav místo toho Dashboard URL na zařízení panelu v ESPHome."
     }
   }
 }

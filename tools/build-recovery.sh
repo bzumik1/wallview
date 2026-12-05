@@ -5,10 +5,11 @@ WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 LINUX=${LINUX:-$HOME/src/linux}
 RTW88_FIRMWARE_REQUIRED=${RTW88_FIRMWARE:+1}
 RTW88_FIRMWARE=${RTW88_FIRMWARE:-$HOME/src/firmware/rtw88/rtw8723d_fw.bin}
+INITRAMFS_BASE=${INITRAMFS_BASE:-}
 OUT=${OUT:-$WALLVIEW/out}
 DTS_NAME=px30-itead-nspanel-pro
 ROCKCHIP_DTS=$LINUX/arch/arm64/boot/dts/rockchip
-CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff160000 rdinit=/init loglevel=7 ignore_loglevel panic=5 watchdog.open_timeout=180 fbcon=logo-count:1 fbcon=logo-pos:center vt.global_cursor_default=0 px30_dram_rate.boot_mhz=666 ${WALLVIEW_EXTRA_CMDLINE:-}"
+CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff160000 rdinit=/init loglevel=7 ignore_loglevel panic=5 watchdog.open_timeout=60 dw_wdt.start_at_boot=1 fbcon=logo-count:1 fbcon=logo-pos:center vt.global_cursor_default=0 px30_dram_rate.boot_mhz=666 ${WALLVIEW_EXTRA_CMDLINE:-}"
 
 mkdir -p "$OUT"
 
@@ -39,12 +40,20 @@ dtc -q -I dts -O dtb -o "$OUT/vendor.dtb" "$WALLVIEW/reference/vendor/px30-evb-d
 
 rootfs=$(mktemp -d)
 trap 'rm -rf "$rootfs"' EXIT
-mkdir -p "$rootfs/bin"
-cp /bin/busybox "$rootfs/bin/busybox"
+if [ -n "$INITRAMFS_BASE" ]; then
+	tar -xf "$INITRAMFS_BASE" -C "$rootfs" --exclude='./dev/*'
+else
+	mkdir -p "$rootfs/bin"
+	cp /bin/busybox "$rootfs/bin/busybox"
+fi
 install -m 0755 "$WALLVIEW/initramfs/init" "$rootfs/init"
+install -D -m 0644 "$WALLVIEW/initramfs/ab.sh" "$rootfs/lib/wallview/ab.sh"
 install -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$rootfs/bin/wallview-boot"
+install -D -m 0755 "$WALLVIEW/initramfs/udhcpc.script" "$rootfs/etc/udhcpc.script"
 install -D -m 0644 "$OUT/$DTS_NAME.dtb" "$rootfs/boot/wallview.dtb"
 cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-splash" "$WALLVIEW/initramfs/splash/wallview-splash.c" -lm
+cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-state" "$WALLVIEW/initramfs/state/wallview-state.c"
+ln -s wallview-state "$rootfs/bin/wallview-guard"
 
 copy_with_libs() {
 	install -D -m 0755 "$1" "$rootfs$1"
@@ -53,12 +62,14 @@ copy_with_libs() {
 	done
 }
 
-for binary in /usr/bin/aplay /usr/bin/amixer; do
-	copy_with_libs "$binary"
-done
-ln -s aplay "$rootfs/usr/bin/arecord"
-mkdir -p "$rootfs/usr/share/alsa"
-(cd /usr/share/alsa && tar -cf - --exclude=ucm2 --exclude=ucm .) | tar -xf - -C "$rootfs/usr/share/alsa"
+if [ -z "$INITRAMFS_BASE" ]; then
+	for binary in /usr/bin/aplay /usr/bin/amixer; do
+		copy_with_libs "$binary"
+	done
+	ln -s aplay "$rootfs/usr/bin/arecord"
+	mkdir -p "$rootfs/usr/share/alsa"
+	(cd /usr/share/alsa && tar -cf - --exclude=ucm2 --exclude=ucm .) | tar -xf - -C "$rootfs/usr/share/alsa"
+fi
 
 included=""
 if [ -d "$WALLVIEW/local/firmware" ]; then
@@ -77,10 +88,11 @@ fi
 
 if [ -d "$WIFI_DIR" ]; then
 	included="$included wifi ssh"
-	for binary in /usr/sbin/wpa_supplicant /usr/sbin/wpa_cli /usr/sbin/dropbear /usr/sbin/kexec; do
-		copy_with_libs "$binary"
-	done
-	install -D -m 0755 "$WALLVIEW/initramfs/udhcpc.script" "$rootfs/etc/udhcpc.script"
+	if [ -z "$INITRAMFS_BASE" ]; then
+		for binary in /usr/sbin/wpa_supplicant /usr/sbin/wpa_cli /usr/sbin/dropbear /usr/sbin/kexec; do
+			copy_with_libs "$binary"
+		done
+	fi
 	ssid=$(tr -d '\r\n' < "$WIFI_DIR/ssid")
 	{
 		echo "ctrl_interface=/run/wpa_supplicant"
@@ -103,4 +115,5 @@ python3 -I "$WALLVIEW/tools/mkbootimg.py" \
 printf '%s' "$CMDLINE" > "$OUT/cmdline"
 
 ls -lh "$OUT"
+echo "initramfs base: ${INITRAMFS_BASE:-binaries of the build host}"
 echo "from $WALLVIEW/local:${included:- nothing (no Wi-Fi credentials, no SSH key, no vendor firmware)}"

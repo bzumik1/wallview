@@ -2,12 +2,11 @@ mod audio;
 mod pipeline;
 mod session;
 
-use std::fs::{self, File};
-use std::io::Write;
-use std::path::Path;
+use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::storage;
 
 pub use session::Session;
 
@@ -174,8 +173,8 @@ impl Voice {
         let level = (self.volume() * MASTER_LIMIT / MAXIMUM_VOLUME).to_string();
         match Command::new("amixer").args(["-q", "-c", "0", "sset", "Master", "playback", &level]).status() {
             Ok(status) if status.success() => {}
-            Ok(status) => eprintln!("wallview-agent: voice: amixer failed: {status}"),
-            Err(error) => eprintln!("wallview-agent: voice: cannot run amixer: {error}"),
+            Ok(status) => crate::log_warning!("voice: amixer failed: {status}"),
+            Err(error) => crate::log_warning!("voice: cannot run amixer: {error}"),
         }
     }
 
@@ -205,22 +204,11 @@ impl Voice {
         let mut next = current;
         change(&mut next);
         if next != current {
-            let temporary = format!("{SETTINGS_FILE}.new");
-            let stored = File::create(&temporary)
-                .and_then(|mut file| {
-                    file.write_all(format_settings(next).as_bytes())?;
-                    file.sync_all()
-                })
-                .and_then(|_| fs::rename(&temporary, SETTINGS_FILE))
-                .and_then(|_| match Path::new(SETTINGS_FILE).parent() {
-                    Some(directory) => File::open(directory)?.sync_all(),
-                    None => Ok(()),
-                });
+            let stored = storage::write_durably(SETTINGS_FILE, format_settings(next).as_bytes());
             match stored {
                 Ok(()) => *self.shared.settings.lock().unwrap() = next,
                 Err(error) => {
-                    let _ = fs::remove_file(&temporary);
-                    eprintln!("wallview-agent: voice: cannot store the settings: {error}");
+                    crate::log_warning!("voice: cannot store the settings: {error}");
                 }
             }
         }

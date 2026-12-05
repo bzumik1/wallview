@@ -1,8 +1,70 @@
 #!/bin/sh
 
 DEFAULT_URL=http://homeassistant.local:8123
+PIDFILE=${WALLVIEW_KIOSK_PIDFILE:-/run/wallview-kiosk-loop.pid}
+BOOT_COMPLETE=/run/wallview/boot-complete
+SUPERVISOR_PIDFILE=/run/wallview/kiosk.pid
+WEBKIT_THIS_BOOT=/run/wallview/kiosk-webkit
+STOP_POLLS=20
+SUPERVISOR_STOP_POLLS=350
+UNAVAILABLE=3
+RETRY_MIN=2
+RETRY_MAX=60
+RETRY_RESET=600
+
+. /usr/lib/wallview/log-pipe
+
+chromium_wanted() {
+	[ -x /usr/bin/wallview-kiosk ] || return 1
+	[ ! -e "$WEBKIT_THIS_BOOT" ] || return 1
+	[ "$(cat /data/wallview/browser 2>/dev/null)" = chromium ] || return 1
+	grep -qx WALLVIEW_VARIANT=dev /etc/os-release
+}
+
+chromium_loop() {
+	local supervisor= stopping= code started delay=$RETRY_MIN
+	trap 'stopping=yes; [ -z "$supervisor" ] || kill "$supervisor" 2>/dev/null' TERM INT HUP
+	while [ -z "$stopping" ]; do
+		log_pipe_check
+		started=$(cut -d. -f1 /proc/uptime)
+		wallview-kiosk run >&3 2>&3 &
+		supervisor=$!
+		[ -z "$stopping" ] || kill "$supervisor" 2>/dev/null
+		wait "$supervisor"
+		code=$?
+		while kill -0 "$supervisor" 2>/dev/null; do
+			wait "$supervisor"
+			code=$?
+		done
+		supervisor=
+		[ -z "$stopping" ] || exit 0
+		if [ "$code" -eq "$UNAVAILABLE" ]; then
+			trap - TERM INT HUP
+			echo "Chromium is not available, WebKit for this boot" >&3
+			touch "$WEBKIT_THIS_BOOT"
+			return
+		fi
+		if [ $(($(cut -d. -f1 /proc/uptime) - started)) -ge "$RETRY_RESET" ]; then
+			delay=$RETRY_MIN
+		fi
+		echo "wallview-kiosk exited with status $code, starting again in $delay s" >&3
+		sleep "$delay" &
+		wait $!
+		delay=$((delay * 2))
+		[ "$delay" -le "$RETRY_MAX" ] || delay=$RETRY_MAX
+	done
+	exit 0
+}
 
 kiosk_loop() {
+	log_pipe_start wallview-kiosk urls
+	if chromium_wanted; then
+		chromium_loop
+	fi
+	webkit_loop
+}
+
+webkit_loop() {
 	export HOME=/data/home
 	export XDG_RUNTIME_DIR=/run/cog
 	export XDG_DATA_HOME=/data/xdg/data
@@ -15,25 +77,109 @@ kiosk_loop() {
 	chmod 0700 "$XDG_RUNTIME_DIR"
 	splash=$(pidof wallview-splash) && kill -USR1 $splash
 	while true; do
+		log_pipe_check
 		url=$(cat /data/wallview/url 2>/dev/null || echo "$DEFAULT_URL")
 		extra=$(cat /data/wallview/cog-args 2>/dev/null)
 		generation=$(cat /data/wallview/sign-in 2>/dev/null || echo 0)
 		pairing=$(cat /data/wallview/pairing 2>/dev/null)
 		rm -f /data/wallview/pairing
+		held=0
+		[ -s /data/wallview/tokens ] && held=1
 		export LANG=$(cat /data/wallview/language 2>/dev/null || echo en_US.UTF-8)
-		start="file:///usr/share/wallview/launcher.html?sign-in=$generation&pairing=$pairing#$url"
+		start="file:///usr/share/wallview/launcher.html?sign-in=$generation&pairing=$pairing&held=$held#$url"
 		if [ -x /usr/bin/wallview-browser ] && [ "$(cat /data/wallview/browser 2>/dev/null)" != cog ]; then
-			WPE_DRM_SCALE=1.5 wallview-browser "$start" >> /tmp/cog.log 2>&1
+			WPE_DRM_SCALE=1.5 wallview-browser "$start" >&3 2>&3
 		else
 			cog --platform=drm --platform-params=renderer=gles --cookie-store=always --device-scale=1.5 \
 				--allow-file-access-from-file-urls=true --allow-universal-access-from-file-urls=true \
-				$extra "$start" >> /tmp/cog.log 2>&1
+				$extra "$start" >&3 2>&3
 		fi
 		sleep 2
 	done
 }
 
+browser_pids() {
+	local file comm pid
+	for file in /proc/[0-9]*/comm; do
+		comm=
+		read -r comm 2>/dev/null < "$file" || continue
+		case $comm in
+		wallview-browse | cog | WPE*)
+			pid=${file%/comm}
+			echo "${pid#/proc/}"
+			;;
+		esac
+	done
+}
+
+stop_loop() {
+	local pid
+	pid=$(cat "$PIDFILE" 2>/dev/null)
+	rm -f "$PIDFILE"
+	case $pid in
+	'' | *[!0-9]*) return ;;
+	esac
+	case $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) in
+	*S99wallview-kiosk\ start*) kill "$pid" 2>/dev/null ;;
+	esac
+}
+
+stop_supervisor() {
+	local pid polls=0
+	pid=$(cat "$SUPERVISOR_PIDFILE" 2>/dev/null)
+	case $pid in
+	'' | *[!0-9]*) return 0 ;;
+	esac
+	[ "$(cat "/proc/$pid/comm" 2>/dev/null)" = wallview-kiosk ] || return 0
+	kill "$pid" 2>/dev/null
+	while [ -d "/proc/$pid" ]; do
+		if [ "$polls" -ge "$SUPERVISOR_STOP_POLLS" ]; then
+			kill -9 "$pid" 2>/dev/null
+			rm -f /run/wallview/browser.alive /run/wallview/kiosk-status
+			return 1
+		fi
+		sleep 0.1
+		polls=$((polls + 1))
+	done
+}
+
+stop_browser() {
+	local pids polls=0
+	pids=$(browser_pids)
+	[ -n "$pids" ] || return 0
+	kill $pids 2>/dev/null
+	while pids=$(browser_pids) && [ -n "$pids" ]; do
+		if [ "$polls" -ge "$STOP_POLLS" ]; then
+			kill -9 $pids 2>/dev/null
+			return 1
+		fi
+		sleep 0.1
+		polls=$((polls + 1))
+	done
+}
+
 case "$1" in
-start) kiosk_loop </dev/null >/dev/null 2>&1 & ;;
-stop) killall wallview-browser cog 2>/dev/null ;;
+start)
+	mkdir -p "${BOOT_COMPLETE%/*}"
+	touch "$BOOT_COMPLETE"
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		exit 0
+	fi
+	found=
+	for name in wallview-browser cog; do
+		killall "$name" 2>/dev/null && found=yes
+	done
+	if [ -n "$found" ]; then
+		sleep 2
+		killall -9 wallview-browser cog 2>/dev/null
+	fi
+	stop_supervisor
+	kiosk_loop </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+	;;
+stop)
+	stop_loop
+	stop_supervisor
+	stop_browser
+	;;
 esac

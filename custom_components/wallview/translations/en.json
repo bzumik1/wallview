@@ -3,7 +3,7 @@
     "flow_title": "Kiosk sign-in for {name}",
     "step": {
       "confirm": {
-        "description": "Sign in the kiosk of {name} to Home Assistant automatically? A Home Assistant user \"WallView\" (no administrator rights, local network only) is created and the panel shows its dashboards without typing a password. The panel itself is a device of the ESPHome integration; add it there as well, the sign-in is sent once both are set up. This integration adds no device of its own. To sign the kiosk in again later, press \"Sign in again\" on the panel's ESPHome device."
+        "description": "Sign in the kiosk of {name} to Home Assistant automatically? A Home Assistant user \"WallView\" (no administrator rights, local network only) is created and the panel shows its dashboards without typing a password. The panel itself is a device of the ESPHome integration; add it there as well, the sign-in is sent once both are set up. This integration adds no device of its own. To sign the kiosk in again later, press \"Sign in again\" on the panel's ESPHome device. To show the WallView dashboard on the panel, use Configure on this entry."
       }
     },
     "abort": {
@@ -24,6 +24,50 @@
     "esphome_missing": {
       "title": "Add {name} in ESPHome",
       "description": "Kiosk sign-in for {name} is approved, but the panel is not set up in the ESPHome integration yet. Add the discovered panel in ESPHome; the kiosk is signed in as soon as it is connected."
+    },
+    "fault_restarts": {
+      "title": "{name} restarted after a fault three times",
+      "description": "{name} restarted after a fault (a kernel crash, overheating, a power fault, a hung restart, a watchdog reset or an unknown cause) at least three times within 24 hours. The panel's **Last restart reason** and **Last restart detail** sensors and the diagnostics download of its WallView entry show what happened. This issue goes away 7 days after the last such restart."
+    },
+    "overheating": {
+      "title": "{name} overheated",
+      "description": "{name} restarted because it overheated. Make sure the panel can lose its heat (nothing covering it, no heat source nearby) and watch its **CPU temperature** sensor. This issue goes away 7 days after the last time it overheated."
+    },
+    "kernel_crash": {
+      "title": "{name} had a kernel crash",
+      "description": "The kernel of {name} crashed and the panel restarted. **Last restart detail** gives the first line of the crash, and the diagnostics download of the panel's WallView entry contains the crash record. If it happens again, report it with the diagnostics. This issue goes away 7 days after the last kernel crash."
+    },
+    "update_rolled_back": {
+      "title": "{name} went back to its other slot",
+      "description": "{name} stopped running {version}: {reason}. The panel now runs the version in its other slot. **Last update detail** on the panel's ESPHome device and the release notes of its **WallView OS** update entity say what happened and whether {version} is held back. This issue goes away after the next good update."
+    },
+    "update_failed": {
+      "title": "An update of {name} failed",
+      "description": "An update of {name} to {version} failed: {reason}. **Last update detail** on the panel's ESPHome device says what happened, and its **WallView OS** update entity shows the version it runs now. If it fails again, report it with the diagnostics download of the panel's WallView entry. This issue goes away after the next good update."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "WallView dashboard on {name}",
+        "description": "Turning this on changes the panel's Dashboard URL from {current} to {target} (same scheme, host and port) and stores the previous URL; the panel's browser restarts and shows the WallView dashboard. Turning it off restores {previous} if the panel still shows the WallView dashboard. The Dashboard URL can also be set by hand on the panel's ESPHome device.",
+        "data": {
+          "show_dashboard": "Show the WallView dashboard"
+        },
+        "data_description": {
+          "show_dashboard": "Points the panel's Dashboard URL at the WallView kiosk page, or back to the page it showed before."
+        }
+      }
+    },
+    "error": {
+      "esphome_missing": "The panel is not set up in the ESPHome integration. Add it there, then try again.",
+      "no_dashboard_url": "The panel's Dashboard URL entity was not found in ESPHome. Update WallView on the panel or reload the panel in ESPHome, then try again.",
+      "dashboard_url_disabled": "The panel's Dashboard URL entity is disabled. Enable it on the panel's ESPHome device, then try again.",
+      "dashboard_url_unavailable": "The panel is not connected. Check that it is on and connected in ESPHome, then try again.",
+      "dashboard_url_invalid": "The panel's Dashboard URL is not an http or https address. Set it to your Home Assistant address on the panel's ESPHome device, then try again.",
+      "cannot_set_dashboard_url": "The panel did not accept the new Dashboard URL. Check that it is connected, then try again.",
+      "dashboard_url_not_applied": "The panel did not confirm the new Dashboard URL within 10 seconds. Check that it is connected, then try again.",
+      "no_previous_url": "No previous Dashboard URL is stored for this panel. Set the Dashboard URL on the panel's ESPHome device instead."
     }
   }
 }

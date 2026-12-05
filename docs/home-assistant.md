@@ -16,6 +16,23 @@ To hand the panel to another Home Assistant, delete `/data/wallview/api.key` and
 
 The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSPanel Pro", project "WallView.WallView OS" with the agent version, platform `HOST`. ESPHome firmware updates do not apply to it; WallView OS updates will be offered through an `update` entity of the same API (phase 6).
 
+## Dashboard
+
+The integration also serves the WallView dashboard, designed in [ha-dashboard.md](ha-dashboard.md) (in development):
+- the kiosk page `/wallview` (a custom panel without a sidebar entry, visible to every user) shows the dashboard full screen without Home Assistant's toolbar;
+- `/wallview/<dashboard>` shows a given storage dashboard; without one, the `custom:wallview` strategy builds pages from the areas;
+- `?panel=<device id>` tells the page which panel it runs on;
+- the cards (`custom:wallview-tile`, `custom:wallview-group`, `custom:wallview-home`), the view `custom:wallview-view` and the strategy are available in every dashboard and in the editor.
+
+Showing it on a panel: the integration's options (Settings → Devices & services → WallView → panel → Configure) have "Show the WallView dashboard". The form names the panel, its current Dashboard URL, the URL it will get and the URL that turning it off restores; the switch shows whether the panel shows the kiosk page now.
+- On: writes `<scheme>://<host:port>/wallview?panel=<device id>` to the panel's Dashboard URL, keeping the scheme, host and port the panel uses now, waits up to 10 s until the panel reports the new value (the kiosk restarts), and stores the previous URL in the entry's options. A panel that already shows a kiosk page (for example `/wallview/<dashboard>`) keeps its path and only gets the device ID.
+- Off: while the panel still shows the kiosk page, restores the stored page on the scheme, host and port the panel uses now; a Dashboard URL changed by hand in the meantime is kept. Without a stored URL the form says so; the Dashboard URL is then set by hand on the panel's ESPHome device. Turned off while the panel is not in ESPHome, the option changes nothing on the panel and the log names the stored URL.
+- Removing the panel from the WallView integration restores the stored page the same way; when the panel cannot be reached, the log names the URL to set by hand. Without a stored page (the panel already showed a kiosk page when the option was turned on) the panel stays on the dashboard, which then asks for a sign-in, and its Dashboard URL is set by hand.
+- The Dashboard URL entity is the ESPHome text entity "Dashboard URL" of the panel, matched by the end of its unique ID in each of aioesphomeapi's unique-ID versions (`-text-dashboard_url`, `-text-Dashboard URL`, `/text/Dashboard URL`, `/text_info/Dashboard URL`); the device ID is that entity's device.
+- Turning it on shows an error and stores nothing when the panel is not in ESPHome, the entity is missing or disabled, the panel is offline, its URL is not http or https, or the panel does not accept or confirm the new value; when the panel does not confirm, the log names the previous URL in case it switches later.
+
+The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `frontend/` with `npm ci && npm run build`; the font subset with `tools/fonts/subset-inter.sh` (fonttools 4.62.1). CI rebuilds both and fails if the committed files differ.
+
 ## Entities
 
 | Entity | Type | Source / action |
@@ -34,12 +51,12 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Free memory | sensor, MB, diagnostic | `MemAvailable` |
 | Uptime | sensor, s, diagnostic | `/proc/uptime` |
 | Wi-Fi signal | sensor, dBm, diagnostic | `iw dev wlan0 link` |
-| IP address, WallView version | text sensors, diagnostic | |
-| Restart | button | `reboot` |
+| IP address, WallView version | text sensors, diagnostic | the version is the OS version from `/etc/os-release` (`VERSION_ID` with `ID=wallview`, else `WALLVIEW_VERSION`), unknown without one; it is also the device's `project_version` |
+| Restart | button | `wallview-log shutdown --by home-assistant "Restart button"` (at most 5 s, failure ignored), then `reboot` |
 | Restart kiosk | button | restarts Cog |
 | Sign in again | button, config | signs the kiosk in again: with the WallView integration a new automatic sign-in, otherwise the sign-in screen with the keyboard |
 | `esphome.wallview_xxxxxx_pair` | action (`secret`) | used by the WallView integration, starts the automatic sign-in |
-| Dashboard URL | text, config | `/data/wallview/url`, the kiosk restarts with the new URL |
+| Dashboard URL | text, config | `/data/wallview/url`, the kiosk restarts with the new URL; the WallView integration's option can set it to the WallView dashboard (see Dashboard) |
 | Radio mode | select, config | `/data/wallview/radio-mode`: Off (default) or Zigbee coordinator, see [Zigbee and Thread](#zigbee-and-thread) |
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
@@ -48,8 +65,69 @@ The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSP
 | Speaker volume | number (%) | speaker volume of answers and chimes, in `/data/wallview/voice` |
 | Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
 | Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
+| Incident | event, no category | fires with the incident kind as its event type; with it comes the bus event `esphome.wallview_incident`, see [Incidents](logging.md#delivery-to-home-assistant) |
+| Last restart reason, Last restart detail | text sensors, diagnostic | the reason and detail of `/run/wallview/last-boot` (the boot record), redacted; unknown without it |
+| Last restart | text sensor (timestamp), diagnostic | when this boot started; unknown until the time is known |
+| Fault restarts, Power cuts | sensors (total increasing), diagnostic | `/data/wallview/log/fault-restarts` and `power-cuts`; unknown when they cannot be read |
+| Last incident detail, Last incident | text sensor, text sensor (timestamp); diagnostic | the last incident sent to Home Assistant and when it happened (for a restart, the last sign of life of the ended boot) |
+| WallView OS | update (firmware), config | the running and the offered OS version, see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant); installing comes with OTA step 7b |
+| Update channel | select, config | `/data/wallview/update`: Stable, Beta, and Dev on development images (default Dev there, Stable on release images) |
+| Update source URL | text, config | `/data/wallview/update`: the base URL of the channel files, http(s) with an IP address or a DNS name; empty restores the default |
+| Check for updates automatically | switch, config | `/data/wallview/update`: on by default |
+| Check for updates | button, config | checks now and releases a hold |
 
-Presence changes are sent immediately, sensors every 15 s, commands answer with the new state.
+Presence changes are sent immediately, sensors every 15 s, commands answer with the new state, the restart and incident entities when they change.
+
+## Live logs, diagnostics and incident replay
+
+The panel offers two ESPHome actions besides `pair`. In Home Assistant they are named after the node name, with `_` for `-`, for example `esphome.wallview_xxxxxx_diagnostics`. Design and limits are in [logging.md](logging.md#home-assistant).
+
+| Action | Key | Response | What it does |
+|---|---|---|---|
+| `diagnostics` | 41 | only (a JSON object) | the panel's state, recent boots and incidents, crash summaries, supervisor and network state, storage and the tail of the log, redacted, at most 60 KiB; only on connections with the panel's API key |
+| `replay_incidents` | 42 | status only | ends the connection's 120 s grace, so waiting incidents go out at once, and re-sends the incidents of the last 24 hours as `esphome.wallview_incident` with `repeat: "true"` (at most once per connection and per 10 minutes), and sends the current update result again as `esphome.wallview_update_result` with `repeat: "true"` on every call; the WallView integration calls it when Home Assistant has started |
+
+### Live logs
+
+- **Switching them on:** in Settings → Devices & services → ESPHome, open the panel's entry, choose Configure and switch on "Subscribe to logs from the device".
+- **The level** follows the effective level of Home Assistant's logger `homeassistant.components.esphome.manager`, which inherits from `homeassistant.components.esphome`. With the default WARNING, only the panel's warnings and errors come; INFO adds notice and info lines, DEBUG everything. For example, in `configuration.yaml`:
+
+  ```yaml
+  logger:
+    logs:
+      homeassistant.components.esphome: info
+  ```
+
+  Without a restart, use Developer Tools → Actions → `logger.set_level` with `homeassistant.components.esphome: info`. Home Assistant then subscribes again with the new level.
+- **The lines** come from the panel's system log (`/run/wallview/log/messages`, kernel and services), redacted, as `<entry title>: <tag>: <message>`. `emerg` to `err` arrive as ERROR, `warning` as WARNING, `notice` and `info` as INFO, `debug` as DEBUG.
+- **Limits:** at most 16 KiB a second per connection. When more arrives, the oldest lines are dropped, and a warning `wallview-agent: N live log lines dropped` says so. At most two connections get the stream at once, and only with the panel's API key. A third one gets it as soon as a place is free.
+- **From a computer**, without SSH: `aioesphomeapi-logs <panel address> --noise-psk <API key>`, with the key of the panel's ESPHome entry. It takes one of the two places.
+
+### Diagnostics
+
+Developer Tools → Actions → `esphome.wallview_xxxxxx_diagnostics` → Perform action shows the answer under Response. In a script:
+
+```yaml
+action: esphome.wallview_xxxxxx_diagnostics
+response_variable: diagnostics
+```
+
+- **Answer:** within 10 s, a quick second call on the same connection up to 5 s later. A call within 30 s of the previous answer gets the same answer. A section whose source did not answer in time (a hung `/data`, for example) says `unavailable`, and a section cut for size is listed under `truncated`.
+- **Errors:** the call fails on a connection without the panel's API key (a panel that has none yet), while the panel's redaction is still starting, and while another call of the same connection runs. Answers on one connection are at least 5 s apart; a quicker call waits.
+- **Privacy:** every string is redacted on the panel. Wi-Fi scan results, configuration files from `/data/wallview`, process arguments and environments are never included.
+- **Download:** with the WallView integration, "Download diagnostics" on the panel's entry calls this action.
+
+### Incident replay
+
+Developer Tools → Actions → `esphome.wallview_xxxxxx_replay_incidents` → Perform action does two things (the action has no response, so a script calls it without `response_variable`):
+- incidents still waiting in the grace go out normally, with `repeat: "false"`, the **Incident** event entity and sensors 38 and 39;
+- the incidents delivered in the last 24 hours come again, as `esphome.wallview_incident` with `repeat: "true"` and their original `incident_id`, count and times; the event entity and sensors 38 and 39 do not change.
+
+An automation that should notify once per incident triggers on `repeat: "false"` (quoted, see the blueprint). A replayed incident that arrives with `repeat: "true"` is for the WallView integration, which passes on only those it has never seen.
+
+### Time from Home Assistant
+
+While the panel's clock has no NTP sync (no Internet), the agent asks Home Assistant for the time on Home Assistant's own connection with the panel's API key (`docs/wallview-os.md`). It does not set the panel's clock: it keeps the boot's Unix time in `/run/wallview/time-ha`. **Last restart**, **Last incident**, `occurred_utc` and the log headers (`time=ha`) use that time until NTP syncs.
 
 ## Display brightness
 
@@ -122,6 +200,56 @@ Tested 2026-11-27 on the development panel (kernel 6.18.63, BlueZ 5.79, agent fr
 
 Way back on the panel: `echo 0 > /sys/class/rfkill/rfkillN/soft` (the Bluetooth one) and `rm /data/wallview/bluetooth-proxy`; nothing keeps the rfkill state across a reboot.
 
+## Incidents, diagnostics and repairs
+
+Incidents (crashes, power cuts, overheating, recoveries; design in [logging.md](logging.md#delivery-to-home-assistant)) reach Home Assistant through the panel's ESPHome connection: the event entity **Incident** and the bus event `esphome.wallview_incident`. Both work without the WallView integration. The integration adds a diagnostics download, a replay of incidents missed during Home Assistant's start, and repair issues, for every approved panel (WallView config entry).
+
+### Diagnostics download
+
+"Download diagnostics" on a panel's WallView entry calls the panel's ESPHome action `esphome.<device_name>_diagnostics` with `return_response` (device name from the ESPHome config entry of the same MAC address, at most 25 s) and puts its JSON answer under `panel`. The panel redacts its text itself. The integration adds its own entry under `entry` with `unique_id`, `user_id` and `refresh_token_id` replaced by `**REDACTED**` (`async_redact_data` works on key names). The entry title is left out, because it ends in two bytes of the MAC address and the download is meant to be shared. When there is no answer, `panel` holds `error` and `message` instead:
+
+| `error` | Meaning |
+|---|---|
+| `not_in_esphome` | the panel is not set up in the ESPHome integration |
+| `action_missing` | the panel's firmware has no `diagnostics` action with a response, or the panel has not connected since it was added |
+| `timeout` | no answer within 25 s |
+| `call_failed` | the panel is offline, the call failed or the action expects arguments; the message gives no details, because Home Assistant's error text names the panel's host |
+
+### Replay at start
+
+Automations attach their triggers only late in Home Assistant's start, so an incident the panel delivers while Home Assistant is starting reaches no automation. The integration listens to `esphome.wallview_incident` from its setup on and keeps, in its store `wallview.incidents`, every `incident_id` of the last 7 days (at most 500 per panel) with whether automations could catch it when it arrived. They cannot before Home Assistant's start has finished (also when it is stopped during the start), and not from 55 s after it began to stop: Home Assistant starts no automation runs from 60 s after the stop on, while the panel's ESPHome connection stays open until the end. An incident that arrives then waits for the next start. From the stop on, the store is saved without the one-second delay: by Home Assistant's final write, or at once once that has begun, because a delayed write may no longer reach the disk. It accepts an `incident_id` only in the panel's spool file name format (letters, digits, `-`, `_`, `.`, at most 80) and keeps only the documented fields, each cut at 255 characters.
+
+- Once Home Assistant has started, it calls `esphome.<device_name>_replay_incidents` of every panel (25 s at most; a panel that is offline or has older firmware is skipped and logged). The panel then sends what it still has queued and re-sends the incidents of the last 24 hours with `repeat: "true"`.
+- It fires its own event `wallview_incident` (the same data, `device_id` copied, `repeat: "false"`) exactly once for every incident that arrived while no automation could catch it, and for every replayed `incident_id` it has never seen.
+- A replayed incident counts as missed only for a panel whose entry was set up when Home Assistant started and already in the store, so installing the integration, adding a panel or enabling its entry again does not repeat the last day's incidents. A panel set up while Home Assistant runs gets a replay at once, which only fills the store and raises no repair issue.
+- Duplicates stay possible where the panel's delivery is at least once (a connection lost before the ping response), when Home Assistant stops without writing its store (power loss), and for an incident delivered while Home Assistant arms its automations at the very end of its start: an automation armed already sees it, and it is passed on at the start as well.
+
+### Repair issues
+
+| Issue | When |
+|---|---|
+| "… restarted after a fault three times" | the panel's **Fault restarts** sensor rose by 3 within 24 hours |
+| "… overheated" | an incident of kind `overheating` |
+| "… had a kernel crash" | an incident of kind `kernel_crash` |
+| "… went back to the previous version" | an update result `rolled back` |
+| "The update of … failed" | an update result `failed` |
+
+The fault, overheating and kernel crash issues go away 7 days after the last such restart or incident that Home Assistant received. Reloading the entry keeps the issues, and whether they were ignored; disabling or removing it removes them. The store `wallview.issues` keeps the counter, the restart times and the incident times, so the window survives restarts of Home Assistant. A rise seen after more than 24 hours without a reading of the counter (the panel or Home Assistant was off) counts as one restart, because when the others happened is unknown. A counter that goes down (the panel's `/data` was reset) starts again from the new value. The sensor is found by its unique id among the entities of the panel's ESPHome entry: `<mac>/0/sensor/Fault restarts`, or `<mac>-sensor-fault_restarts` from Home Assistant versions before the ESPHome unique id migration.
+
+The update issue (one per panel, named with the version and the reason) goes away with the next `good` result. A new `rolled back` or `failed` result replaces it and shows again even when the previous one was ignored; `refused` and `unknown` leave it as it is, since a refusal answers a press of Install and its reason is already in **Last update detail**. The panel sends its current result in the event `esphome.wallview_update_result` on every connection (`docs/ota.md`, "Implementation: install (step 7b)"), so the integration handles each `result_id` once, whatever `repeat` says: a result that settles an interrupted update can come again with the same id and `repeat: "false"`. The store `wallview.updates` keeps the last handled id and the open issue of every panel, so neither a restart of Home Assistant nor a reconnect of the panel raises an ignored issue again. Results of a panel whose entry is not disabled but not loaded (its setup failed or it was unloaded) are recorded and their issue appears when the entry is loaded. A result that arrives before the integration listens (ESPHome connected first at the start of Home Assistant) or while the entry is disabled is dropped, but the panel sends its current result again, as a repeat, whenever `replay_incidents` is called; the integration calls it once Home Assistant has started and on every later setup of the entry, so such a result is handled then. Disabling the entry removes the issue and enabling it shows it again, even when it was ignored; removing the entry forgets the panel.
+
+### Notification blueprint
+
+[`blueprints/automation/wallview/incident_notification.yaml`](../blueprints/automation/wallview/incident_notification.yaml) sends a notification for every incident of a chosen panel at or above a minimum severity, and optionally when the panel has been unavailable for a number of minutes (the only sign of a panel stuck in the rescue system). It works without the WallView integration; with it, incidents delivered during Home Assistant's start notify too.
+
+To import it: Settings → Automations & scenes → Blueprints → Import blueprint, with the URL `https://github.com/bzumik1/wallview/blob/main/blueprints/automation/wallview/incident_notification.yaml`. Then create an automation from it, choose the panel's ESPHome device and the notification action. The default action creates a persistent notification; any other action can use the variables `title` and `message`, for example `notify.mobile_app_<phone>` with `title: "{{ title }}"` and `message: "{{ message }}"`.
+
+- Incidents: the event `esphome.wallview_incident` with `repeat: "false"` (quoted, an unquoted `false` would be a boolean and never match the string) and the integration's `wallview_incident`, both for the chosen device. Each incident notifies once, apart from the rare duplicates of an at-least-once delivery.
+- Unavailable: every entity of the panel unavailable for the chosen minutes; for a panel that is already down when Home Assistant starts, a `homeassistant: start` trigger waits the same time and checks again.
+- The title names the panel and the kind (a kind the blueprint does not know reads "Incident"); the message starts with the severity and gives the redacted detail and, for a merged incident, the count. It runs up to 100 notifications at once, so a backlog delivered after an outage is not cut off.
+
+Home Assistant accepts `esphome.*` events from every ESPHome device it has adopted, and a device can put any `device_id` into the event's data. An incident, its repair issue and its notification are therefore only as trustworthy as the ESPHome devices in Home Assistant.
+
 ## Protocol details
 
 - `agent/proto/api.proto` and `api_options.proto` come unchanged from aioesphomeapi (MIT); Rust code is generated at build time with `prost` and `protox` (no `protoc` needed).
@@ -153,7 +281,7 @@ WPE WebKit has no on-screen keyboard, so the Home Assistant login page cannot be
 2. As soon as the panel's ESPHome action `pair` exists (the panel is also added in ESPHome, in either order), the integration creates a one-time code (random, valid for 10 minutes, older codes of the panel are dropped) and calls `esphome.<device_name>_pair`, with the device name taken from the ESPHome config entry of the same MAC address. The code travels over the encrypted ESPHome connection.
 3. The agent writes it to `/data/wallview/pairing` and restarts the kiosk. The kiosk script passes it once to the start page and deletes the file.
 4. The start page sends the code and the client ID `<origin>/` to `<Home Assistant>/api/wallview/pair` (POST). The integration accepts it only from the panel's own IP address (host of the ESPHome config entry) and only once; a code that leaked to another device is useless. The client ID must be the Home Assistant origin the request was sent to (`http(s)://<host>/`), the one the frontend uses. It creates a refresh token for the user "WallView" (created on first use: no administrator rights, local network only). The token has Home Assistant's normal expiry: it stays valid while it is used and expires after 90 days without use; the kiosk refreshes it constantly, a panel that was off longer signs in again with "Sign in again".
-5. The start page opens `<Home Assistant>/api/wallview/pair#tokens=…&next=<dashboard>`. That page comes from the Home Assistant origin and takes the tokens from the URL fragment (never sent to a server or logged). It stores them in the frontend's `hassTokens`, exactly like a normal login with "Keep me logged in", and opens the dashboard.
+5. The start page opens `<Home Assistant>/api/wallview/pair#tokens=…&next=<dashboard>`. That page comes from the Home Assistant origin and takes the tokens from the URL fragment (never sent to a server or logged). It stores them in the frontend's `hassTokens`, exactly like a normal login with "Keep me logged in", and opens the dashboard. It opens `next` only as an absolute URL on its own origin and only for a path that the panel may show (`docs/chromium.md` D4): a path under `/api/` or `/auth/` (also after percent decoding) becomes `/`; a query is kept only when it is exactly `?panel=` with a 32-character lower-case device ID under `/wallview`, otherwise it is dropped and the path kept; a fragment is dropped. It stores the tokens only when they have the expected shape (string access, refresh and token type, positive `expires_in`); otherwise it stores nothing and still opens `next`, so a browser that is not signed in lands on Home Assistant's login page, which the agent detects (`docs/chromium.md` D4, authorize detection) instead of the page being stuck.
 6. If the code is rejected (expired, Home Assistant restarted, other Home Assistant), the start page shows the touch keyboard sign-in with the reason.
 
 Each panel has its own refresh token (named after the panel, visible on the WallView user's profile). Pairing again replaces it, and removing the panel from the integration revokes it; removing the last panel also removes the "WallView" user. A panel approved before it is added in ESPHome gets a repair issue "Add … in ESPHome", which disappears once the first code is delivered. Dashboards shown on the panel must be visible to the "WallView" user.
@@ -163,6 +291,19 @@ Signing in again: the button "Sign in again" on the panel's ESPHome device makes
 One device per panel: since Home Assistant 2026 a device belongs to exactly one config entry, and devices of different integrations with the same MAC address are no longer merged. The WallView integration therefore has no device and no entities of its own (`integration_type: service`); everything about the panel lives on its ESPHome device. Config entries from version 0.1 of the integration (with a "Sign in kiosk" button on a second device) are migrated: the button and the extra device are removed. This follows a review of how comparable projects do it: devices that speak the ESPHome API (for example linux-voice-assistant) live only in ESPHome; none of them sign a kiosk in, which is the one thing that needs code inside Home Assistant.
 
 After the panel stores its encryption key, the agent closes every open API connection, including unencrypted ones opened before, as ESPHome firmware does.
+
+Removing the panel's ESPHome device in Home Assistant clears its key: Home Assistant sends an empty key over the encrypted connection, and forgets its own copy only when the panel answers with success. The agent accepts an empty key only on a connection encrypted with the stored key and opened after the last key change. It then:
+- raises the kiosk's sign-in generation (written first, so a power cut cannot leave the panel unkeyed with the kiosk still on the dashboard);
+- deletes `/data/wallview/api.key` and syncs the directory;
+- closes every API connection;
+- announces itself without a key again (`api_provisioning=zero-psk`);
+- restarts the kiosk, which then shows the sign-in page instead of the dashboard.
+
+The panel can then be added again from scratch. Before, it rejected the empty key and stayed keyed until `api.key` was deleted over SSH. If Home Assistant cannot reach the panel when the device is removed, it keeps the key and uses it when the panel is added again.
+
+What stays: the browser profile keeps the old Home Assistant tokens. Pairing again with the same Home Assistant replaces and revokes them. When the panel goes to another Home Assistant, also remove its WallView entry in the old one; otherwise the old token stays valid until it expires after 90 days without use. While the panel has no key, the first device on the network that provisions one controls the API, as on a first start; such a device can also point the kiosk at another origin with "Dashboard URL". The rule in `docs/panel-ui.md` that only pairing sets the dashboard's origin closes that (#92).
+
+Every key change applies only on connections opened after it: a connection whose handshake started before the change can neither store nor clear a key, and is closed at its next message. During the handshake each read waits at most 10 s. `agent/e2e/key-clear.sh` checks storing, refusing and clearing the key end to end in the build VM: it runs the agent in a private mount and network namespace against `aioesphomeapi`, the client library Home Assistant uses. A unit test covers connections opened before a key change.
 
 Tested 2026-11-26 with Home Assistant 2026.11.3 in the build VM: migration from 0.1 (button and second device removed, only the ESPHome device left), "Sign in again" on the ESPHome device delivering a new code to `/data/wallview/pairing`, an event with an unknown device ID ignored. Earlier the same day with the agent and the start page in Chrome. Covered: discovery, approval before and after adding in ESPHome, key provisioning with a single encrypted connection left, code delivery, rejection from another IP address with fallback to the keyboard, success from the panel address, reuse rejected, token expiry, the token page signing the frontend in as "WallView", token replaced on re-pairing. An earlier version was reviewed by Fable 5.2; its findings are fixed in this design.
 

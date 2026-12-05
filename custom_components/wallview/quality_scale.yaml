@@ -56,9 +56,7 @@ rules:
     status: exempt
     comment: The integration registers no actions.
   config-entry-unloading: done
-  docs-configuration-parameters:
-    status: exempt
-    comment: The integration has no options.
+  docs-configuration-parameters: done
   docs-installation-parameters:
     status: exempt
     comment: The config flow has no fields; it only asks for approval.
@@ -81,7 +79,7 @@ rules:
   devices:
     status: exempt
     comment: The panel is a device of the ESPHome integration; since Home Assistant 2026 a device belongs to one config entry, so this integration adds none.
-  diagnostics: todo
+  diagnostics: done
   discovery: done
   discovery-update-info:
     status: exempt

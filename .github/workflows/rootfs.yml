@@ -2,17 +2,21 @@ name: WallView OS root file system
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "buildroot/**"
-      - "agent/**"
-      - "initramfs/wallview-boot"
-      - ".github/workflows/rootfs.yml"
-
-concurrency:
-  group: rootfs
-  cancel-in-progress: false
+    inputs:
+      version:
+        type: string
+        default: ""
+      variant:
+        type: string
+        default: dev
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ""
+      variant:
+        type: string
+        default: dev
 
 env:
   BUILDROOT_VERSION: 2026.02.3
@@ -22,6 +26,9 @@ jobs:
   rootfs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 355
+    concurrency:
+      group: rootfs-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -57,10 +64,11 @@ jobs:
 
       - name: Compute Buildroot output cache key
         id: key
-        run: echo "output=br-output-v2-$BUILDROOT_VERSION-${{ hashFiles('buildroot/configs/**', 'buildroot/board/wallview/busybox.fragment', 'buildroot/patches/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}" >> "$GITHUB_OUTPUT"
+        run: echo "output=br-output-v2-$BUILDROOT_VERSION-${{ hashFiles('buildroot/configs/wallview_defconfig', 'buildroot/board/wallview/busybox.fragment', 'buildroot/patches/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Buildroot output
         id: output
+        if: inputs.variant != 'release'
         uses: actions/cache/restore@v4
         with:
           path: /home/runner/br
@@ -84,6 +92,9 @@ jobs:
           du -sh "$HOME/br"
 
       - name: Build
+        env:
+          WALLVIEW_VERSION: ${{ inputs.version }}
+          WALLVIEW_VARIANT: ${{ inputs.variant }}
         run: |
           set -o pipefail
           make -s -C "$HOME/buildroot" O="$HOME/br" BR2_EXTERNAL="$GITHUB_WORKSPACE/buildroot" wallview_defconfig
@@ -96,6 +107,29 @@ jobs:
           ls -l "$HOME/br/images"
           df -h /
 
+      - name: Check the built image
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VARIANT: ${{ inputs.variant }}
+        run: |
+          set -eu
+          expected_version=${INPUT_VERSION:-$(cat VERSION).dev0}
+          expected_variant=${INPUT_VARIANT:-dev}
+          dir=$RUNNER_TEMP/rootfs-check
+          sudo rm -rf "$dir"
+          mkdir -p "$dir"
+          sudo "$HOME/br/host/bin/fsck.erofs" --extract="$dir" "$HOME/br/images/rootfs.erofs"
+          os_release=$dir/usr/lib/os-release
+          [ "$(sed -n 's/^ID=//p' "$os_release")" = wallview ]
+          [ "$(sed -n 's/^VERSION_ID=//p' "$os_release" | tr -d '"')" = "$expected_version" ]
+          [ "$(sed -n 's/^WALLVIEW_VARIANT=//p' "$os_release" | tr -d '"')" = "$expected_variant" ]
+          if [ "$expected_variant" = release ]; then
+            cmp "$dir/etc/rauc/keyring.pem" buildroot/board/wallview/keys/release-root.crt
+          else
+            cat buildroot/board/wallview/keys/release-root.crt buildroot/board/wallview/keys/dev-root.crt | cmp - "$dir/etc/rauc/keyring.pem"
+          fi
+          sudo rm -rf "$dir"
+
       - name: Save downloads and compiler cache
         if: always() && steps.output.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -106,7 +140,7 @@ jobs:
           key: buildroot-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}
 
       - name: Keep only installed results and stamps
-        if: steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         run: |
           mv "$HOME/br/images" "$HOME/images"
           find "$HOME/br/build" -mindepth 2 -maxdepth 2 ! -name '.*' ! -path "$HOME/br/build/buildroot-config/*" -exec rm -rf {} +
@@ -114,14 +148,14 @@ jobs:
           du -sh "$HOME/br"
 
       - name: Save Buildroot output
-        if: steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: /home/runner/br
           key: ${{ steps.key.outputs.output }}
 
       - name: Put images back
-        if: steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         run: mv "$HOME/images" "$HOME/br/images"
 
       - name: Upload root file system

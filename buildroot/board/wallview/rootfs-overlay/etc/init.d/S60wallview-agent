@@ -1,13 +1,29 @@
 #!/bin/sh
 
+PIDFILE=/run/wallview-agent-loop.pid
+
+. /usr/lib/wallview/log-pipe
+
 agent_loop() {
+	log_pipe_start wallview-agent
 	while true; do
-		wallview-agent >> /tmp/wallview-agent.log 2>&1
+		log_pipe_check
+		wallview-agent >&3 2>&3
 		sleep 5
 	done
 }
 
 case "$1" in
-start) agent_loop </dev/null >/dev/null 2>&1 & ;;
+start)
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		exit 0
+	fi
+	if killall wallview-agent 2>/dev/null; then
+		sleep 2
+		killall -9 wallview-agent 2>/dev/null
+	fi
+	agent_loop </dev/null >/dev/null 2>&1 &
+	echo $! > "$PIDFILE"
+	;;
 stop) killall wallview-agent 2>/dev/null ;;
 esac

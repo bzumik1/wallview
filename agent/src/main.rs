@@ -1,16 +1,29 @@
 mod api;
 mod bluetooth;
 mod brightness;
+mod clock;
+mod command;
 mod config;
 mod device;
+mod diagnostics;
 mod discovery;
+mod engine;
 mod esphome;
 mod improv;
+mod incidents;
+mod log;
 mod mdns;
 mod mqtt;
 mod mqtt_discovery;
+mod os_release;
 mod presence;
 mod radio;
+mod redact;
+mod storage;
+mod tokens;
+mod ui;
+mod update;
+mod versions;
 mod voice;
 mod wifi;
 
@@ -27,6 +40,7 @@ const IMPROV_GRACE: Duration = Duration::from_secs(120);
 
 fn start_improv_when_needed(device: Device) {
     thread::spawn(move || {
+        storage::wait_until_ready("Improv");
         if wifi::configured() {
             thread::sleep(IMPROV_GRACE);
             if wifi::address().is_some() {
@@ -38,8 +52,18 @@ fn start_improv_when_needed(device: Device) {
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some("compare-versions") {
+        std::process::exit(versions::command(&arguments[2..]));
+    }
+    if arguments.get(1).map(String::as_str) == Some("redact") {
+        std::process::exit(redact::cli());
+    }
     let device = Device::detect();
     device.voice.apply_volume();
+    if storage::ready() {
+        storage::remove_leftovers();
+    }
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
@@ -47,7 +71,7 @@ fn main() {
                 let mqtt_device = device.clone();
                 thread::spawn(move || mqtt::run(config, mqtt_device));
             }
-            Err(error) => eprintln!("wallview-agent: {error}"),
+            Err(error) => crate::log_warning!("{error}"),
         }
     }
 
@@ -58,10 +82,28 @@ fn main() {
     let presence_device = device.clone();
     thread::spawn(move || presence::run(presence_device));
     start_improv_when_needed(device.clone());
+    let update = device.update.clone();
+    thread::spawn(move || update::run(update));
+    let watched_update = device.update.clone();
+    thread::spawn(move || update::watch(watched_update));
+    let engine = device.engine.clone();
+    thread::spawn(move || engine::run(engine));
+    let tokens_device = device.clone();
+    thread::spawn(move || tokens::run(tokens_device));
     let discovery_device = device.clone();
     thread::spawn(move || discovery::run(discovery_device));
     let radio = device.radio.clone();
     let (node_name, friendly_name, serial_number) = (device.node_name(), device.name.clone(), device.id.clone());
     thread::spawn(move || radio::run(radio, node_name, friendly_name, serial_number));
-    esphome::serve(device, esphome::KeyStore::load(API_KEY));
+    let keys = esphome::KeyStore::load(API_KEY);
+    let (ui_device, ui_keys) = (device.clone(), keys.clone());
+    thread::spawn(move || ui::run(ui_device, ui_keys));
+    let incidents = incidents::Incidents::new();
+    let bluetooth_address = device.bluetooth.clone();
+    incidents.start(device.mac.clone(), move || bluetooth_address.address().into_iter().collect());
+    let logs = esphome::logs::LiveLogs::new();
+    logs.start();
+    let diagnostics = diagnostics::Diagnostics::new(incidents.clone(), logs.clone());
+    diagnostics.start();
+    esphome::serve(device, keys, esphome::Services { incidents, logs, diagnostics });
 }

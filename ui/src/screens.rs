@@ -1,0 +1,368 @@
+use tiny_skia::Color;
+
+use crate::facts::{Facts, Signal};
+use crate::paint::{rgb, rgba, Canvas, Frame, Icon};
+use crate::strings::Strings;
+use crate::text::{plain, spans, Align, Span, Style, Weight};
+
+const SURFACE: u32 = 0x0F172A;
+const ELEVATED: u32 = 0x1E293B;
+const BORDER: u32 = 0x2E3A4D;
+const TEXT: u32 = 0xF8FAFC;
+const TEXT_2: u32 = 0xA3B1C6;
+const TEXT_3: u32 = 0x8291A7;
+const PRIMARY: u32 = 0x0A84FF;
+const PRIMARY_LIGHT: u32 = 0x5AC8FF;
+const ACCENT: u32 = 0x22D3EE;
+const SUCCESS: u32 = 0x22C55E;
+const WARNING: u32 = 0xF59E0B;
+const WARNING_TEXT: u32 = 0xFBBF24;
+const ERROR_TEXT: u32 = 0xF87171;
+const TODO_RING: u32 = 0x3A475B;
+const WIDTH: f32 = 320.0;
+
+const INFO: Icon = Icon(&["circle 12 12 9.5", "M12 11v5.5", "M12 7.5h.01"]);
+const CLOSE: Icon = Icon(&["M18 6L6 18M6 6l12 12"]);
+const ALERT: Icon = Icon(&["M10.3 3.9L2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z", "M12 9v4M12 17h.01"]);
+const HOME_OFF: Icon = Icon(&["M3 10.5L12 3l9 7.5", "M5 9v11h14V9", "M2 2l20 20"]);
+const WIFI_OFF: Icon = Icon(&[
+    "M12 20h.01",
+    "M8.5 16.43a5 5 0 0 1 7 0",
+    "M5 12.86a10 10 0 0 1 5.17-2.69",
+    "M19 12.86a10 10 0 0 0-2.01-1.52",
+    "M2 8.82a15 15 0 0 1 4.18-2.64",
+    "M22 8.82a15 15 0 0 0-11.29-3.76",
+    "M2 2l20 20",
+]);
+const CHECK: Icon = Icon(&["M5 12.5l4.5 4.5L19 7.5"]);
+const NEXT: Icon = Icon(&["M9 18l6-6-6-6"]);
+const BAR_DOT: Icon = Icon(&["circle 12 19 1.6"]);
+const BARS: [Icon; 3] =
+    [Icon(&["M8.6 15.6a4.8 4.8 0 0 1 6.8 0"]), Icon(&["M5.4 12.4a9.3 9.3 0 0 1 13.2 0"]), Icon(&["M2.2 9.2a13.8 13.8 0 0 1 19.6 0"])];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LocalTime {
+    pub hour: u32,
+    pub minute: u32,
+    pub weekday: usize,
+    pub day: u32,
+    pub month: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Boot,
+    Setup,
+    Offline,
+    Info,
+}
+
+pub struct View<'a> {
+    pub kind: Kind,
+    pub facts: &'a Facts,
+    pub strings: &'static Strings,
+    pub time: Option<LocalTime>,
+}
+
+pub fn background() -> Color {
+    rgb(SURFACE)
+}
+
+pub fn draw(canvas: &mut Canvas, view: &View) {
+    match view.kind {
+        Kind::Boot => boot(canvas, view),
+        Kind::Setup => setup(canvas, view),
+        Kind::Offline => offline(canvas, view),
+        Kind::Info => info(canvas, view),
+    }
+}
+
+fn info_button(canvas: &mut Canvas) {
+    canvas.icon(&INFO, 287.0, 287.0, 22.0, rgb(TEXT_3), 2.0);
+}
+
+fn colors(base: u32) -> (Color, Color) {
+    (rgb(base), rgb(TEXT))
+}
+
+fn boot(canvas: &mut Canvas, view: &View) {
+    let breath = 0.5;
+    canvas.glow(
+        (160.0, 160.0),
+        (126.0, 84.0),
+        &[(0.0, rgba(PRIMARY, 0.55 * breath)), (0.5, rgba(PRIMARY, 0.14 * breath)), (1.0, rgba(PRIMARY, 0.0))],
+    );
+    canvas.logo(90.0, 125.0, 140.0, 1.0);
+    let strings = view.strings;
+    let facts = view.facts;
+    let status = if !facts.wifi_connected {
+        match &facts.ssid {
+            Some(ssid) => spans(strings.boot_wifi, &[("ssid", ssid)]),
+            None => plain(strings.boot_wifi_unknown),
+        }
+    } else if !facts.home_assistant_connected {
+        plain(strings.boot_home_assistant)
+    } else {
+        plain(strings.boot_dashboard)
+    };
+    let style = Style::new(Weight::Medium, 14.0, 17.0).align(Align::Centre);
+    canvas.text(&status, style, Frame::new(12.0, 292.0, 264.0, 1), colors(TEXT_2));
+    info_button(canvas);
+}
+
+fn offline(canvas: &mut Canvas, view: &View) {
+    let strings = view.strings;
+    let facts = view.facts;
+    canvas.glow((160.0, 340.0), (200.0, 130.0), &[(0.0, rgba(PRIMARY, 0.26)), (0.55, rgba(PRIMARY, 0.07)), (1.0, rgba(PRIMARY, 0.0))]);
+    if !facts.wifi_connected {
+        canvas.logo(105.0, 63.0, 110.0, 0.9);
+        let title = match &facts.ssid {
+            Some(ssid) => spans(strings.offline_wifi, &[("ssid", ssid)]),
+            None => plain(strings.offline_wifi_unknown),
+        };
+        let style = Style::new(Weight::SemiBold, 18.0, 22.0);
+        icon_line(canvas, &WIFI_OFF, 22.0, rgb(WARNING), &title, style, 160.0, 150.0, 296.0);
+        let style = Style::new(Weight::Regular, 14.0, 18.0).align(Align::Centre);
+        canvas.text(&plain(strings.offline_retrying), style, Frame::new(12.0, 180.0, 296.0, 1), colors(TEXT_2));
+    } else {
+        match view.time {
+            Some(time) => {
+                canvas.logo(16.0, 16.0, 30.0, 0.85);
+                let clock = format!("{}:{:02}", time.hour, time.minute);
+                let style = Style::new(Weight::Light, 88.0, 88.0).tabular(-3.0).align(Align::Centre);
+                canvas.text(&plain(&clock), style, Frame::new(0.0, 82.0, WIDTH, 1), colors(TEXT));
+                let day = time.day.to_string();
+                let date = spans(
+                    strings.date,
+                    &[("weekday", strings.weekdays[time.weekday]), ("day", &day), ("month", strings.months[time.month])],
+                );
+                let style = Style::new(Weight::Medium, 18.0, 22.0).align(Align::Centre);
+                canvas.text(&date, style, Frame::new(12.0, 176.0, 296.0, 1), colors(TEXT_2));
+            }
+            None => canvas.logo(105.0, 100.0, 110.0, 0.9),
+        }
+        let style = Style::new(Weight::Medium, 16.0, 20.0);
+        icon_line(canvas, &HOME_OFF, 20.0, rgb(ERROR_TEXT), &plain(strings.offline_home_assistant), style, 144.0, 289.0, 248.0);
+    }
+    info_button(canvas);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_line(canvas: &mut Canvas, icon: &Icon, size: f32, color: Color, text: &[Span], style: Style, centre: f32, y: f32, width: f32) {
+    let gap = 8.0;
+    let text_width = canvas.measure(text, &style).min(width - size - gap);
+    let left = centre - (size + gap + text_width) / 2.0;
+    canvas.icon(icon, left, y + (style.line_height - size) / 2.0, size, color, 2.0);
+    canvas.text(text, style, Frame::new(left + size + gap, y, width - size - gap, 1), colors(TEXT));
+}
+
+fn info(canvas: &mut Canvas, view: &View) {
+    let strings = view.strings;
+    let facts = view.facts;
+    let title = Style::new(Weight::SemiBold, 18.0, 22.0);
+    canvas.text(&plain(&facts.name), title, Frame::new(16.0, 13.0, 250.0, 1), colors(TEXT));
+    canvas.icon(&CLOSE, 285.0, 13.0, 22.0, rgb(TEXT), 2.0);
+
+    let mut y = 56.0;
+    let diagnosis = if facts.overheating {
+        Some(strings.diagnosis_overheating)
+    } else if facts.storage_problem {
+        Some(strings.diagnosis_storage)
+    } else {
+        None
+    };
+    if let Some(diagnosis) = diagnosis {
+        let style = Style::new(Weight::Medium, 16.0, 21.0);
+        let layout = canvas.fonts.layout(&plain(diagnosis), &style, 238.0, 2);
+        let height = layout.height(&style).max(22.0) + 20.0;
+        canvas.rounded_rect(12.0, 48.0, 296.0, height, 14.0, rgba(WARNING, 0.1), Some(rgba(WARNING, 0.4)));
+        canvas.icon(&ALERT, 25.0, 59.0, 22.0, rgb(WARNING), 2.0);
+        canvas.text(&plain(diagnosis), style, Frame::new(57.0, 58.0, 238.0, 2), colors(TEXT));
+        y = 48.0 + height + 8.0;
+    }
+
+    let version = facts.version.as_str();
+    let version_value = match facts.update_state.as_str() {
+        "good" => spans(strings.update_good, &[("version", version)]),
+        "rolled back" => spans(strings.update_rolled_back, &[("version", version)]),
+        "failed" => spans(strings.update_failed, &[("version", version)]),
+        _ => plain(version),
+    };
+    let ssid = facts.ssid.clone().unwrap_or_default();
+    let wifi_value = match facts.signal() {
+        Some(Signal::Strong) => spans(strings.signal_strong, &[("ssid", &ssid)]),
+        Some(Signal::Good) => spans(strings.signal_good, &[("ssid", &ssid)]),
+        Some(Signal::Weak) => spans(strings.signal_weak, &[("ssid", &ssid)]),
+        None if facts.wifi_connected => plain(&ssid),
+        None => plain(strings.not_connected),
+    };
+    let (home_assistant_value, home_assistant_color) = if !facts.api_key {
+        (strings.not_added, TEXT)
+    } else if facts.home_assistant_connected {
+        (strings.connected, TEXT)
+    } else {
+        (strings.not_connected, ERROR_TEXT)
+    };
+    let time_value = if facts.time_synchronized { strings.synchronised } else { strings.not_synchronised };
+    let rows: [(&str, Vec<Span>, u32); 5] = [
+        (strings.info_wifi, wifi_value, TEXT),
+        (strings.info_home_assistant, plain(home_assistant_value), home_assistant_color),
+        (strings.info_time, plain(time_value), TEXT),
+        (strings.info_version, version_value, TEXT),
+        (strings.info_address, plain(facts.address.as_deref().unwrap_or(strings.no_address)), TEXT),
+    ];
+    let key_style = Style::new(Weight::Regular, 14.0, 17.0);
+    let value_style = Style::new(Weight::Regular, 14.0, 17.0).align(Align::Right);
+    for (index, (key, value, color)) in rows.iter().enumerate() {
+        if index > 0 {
+            canvas.line(0.0, y + 0.5, WIDTH, y + 0.5, rgba(BORDER, 0.7));
+        }
+        canvas.text(&plain(key), key_style, Frame::new(16.0, y + 7.0, 110.0, 1), colors(TEXT_2));
+        let height = canvas.text(value, value_style, Frame::new(136.0, y + 7.0, 168.0, 2), colors(*color));
+        y += 14.0 + height;
+    }
+
+    let hint = Style::new(Weight::Regular, 13.0, 17.6);
+    let layout = canvas.fonts.layout(&plain(strings.restart_hint), &hint, 288.0, 2);
+    let top = 320.0 - 10.0 - layout.height(&hint);
+    if y > top {
+        canvas.clipped.push(format!("Info rows end at {y} dp, below the hint at {top} dp"));
+    }
+    canvas.text(&plain(strings.restart_hint), hint, Frame::new(16.0, top, 288.0, 2), colors(TEXT_2));
+}
+
+fn setup(canvas: &mut Canvas, view: &View) {
+    let strings = view.strings;
+    let facts = view.facts;
+    let active = if !facts.wifi_configured || !facts.wifi_connected {
+        0
+    } else if !facts.api_key {
+        1
+    } else {
+        2
+    };
+
+    canvas.logo(14.0, 17.0, 28.0, 1.0);
+    let mut name_right = 304.0;
+    if active < 2 {
+        let style = Style::new(Weight::SemiBold, 14.0, 17.0);
+        let label = plain(strings.other_language);
+        let width = canvas.measure(&label, &style) + 20.0;
+        let left = 296.0 - width;
+        canvas.rounded_rect(left, 9.5, width, 29.0, 10.0, rgb(SURFACE), Some(rgb(BORDER)));
+        canvas.text(&label, style, Frame::new(left + 10.0, 15.5, width - 20.0, 1), colors(TEXT_2));
+        name_right = left - 8.0;
+    }
+    let title = Style::new(Weight::SemiBold, 18.0, 22.0);
+    canvas.text(&plain(&facts.name), title, Frame::new(51.0, 13.0, name_right - 51.0, 1), colors(TEXT));
+
+    let mut y = 48.0;
+    for step in 0..active {
+        let value = match step {
+            0 => facts.ssid.clone().unwrap_or_else(|| strings.connected.to_string()),
+            _ => strings.connected.to_string(),
+        };
+        canvas.circle(28.0, y + 16.5, 12.0, Some(rgba(SUCCESS, 0.2)), None);
+        canvas.icon(&CHECK, 19.5, y + 8.0, 17.0, rgb(SUCCESS), 2.0);
+        let name_style = Style::new(Weight::Regular, 16.0, 20.0);
+        canvas.text(&plain(strings.step_names[step]), name_style, Frame::new(50.0, y + 6.5, 130.0, 1), colors(TEXT));
+        let value_style = Style::new(Weight::Regular, 14.0, 17.0).align(Align::Right);
+        canvas.text(&plain(&value), value_style, Frame::new(184.0, y + 8.0, 120.0, 1), colors(TEXT_2));
+        y += 36.0;
+    }
+
+    y = active_card(canvas, view, active, y) + 3.0;
+
+    if active < 2 {
+        let number_style = Style::new(Weight::SemiBold, 13.0, 16.0).align(Align::Centre);
+        let name_style = Style::new(Weight::Regular, 16.0, 20.0);
+        let mut x = 16.0;
+        for (step, step_name) in strings.step_names.iter().enumerate().skip(active + 1) {
+            let name = plain(step_name);
+            let measured = canvas.measure(&name, &name_style);
+            if x > 16.0 && x + 34.0 + measured > 304.0 {
+                x = 16.0;
+                y += 36.0;
+            }
+            let width = measured.min(304.0 - x - 34.0);
+            canvas.circle(x + 12.0, y + 16.5, 12.0, None, Some((rgb(TODO_RING), 2.0)));
+            let number = (step + 1).to_string();
+            canvas.text(&plain(&number), number_style, Frame::new(x, y + 8.5, 24.0, 1), colors(TEXT_3));
+            canvas.text(&name, name_style, Frame::new(x + 34.0, y + 6.5, width, 1), colors(TEXT_3));
+            x += 34.0 + width + 14.0;
+        }
+        y += 33.0;
+    }
+
+    if active == 0 {
+        in_range(canvas, view, y + 6.0);
+        y += 6.0 + 44.0;
+    }
+    if y > 320.0 {
+        canvas.clipped.push(format!("Setup ends at {y} dp, below the screen"));
+    }
+    info_button(canvas);
+}
+
+fn active_card(canvas: &mut Canvas, view: &View, active: usize, top: f32) -> f32 {
+    let strings = view.strings;
+    let (title, body) = match active {
+        0 => (strings.wifi_title, spans(strings.wifi_body, &[])),
+        1 => (strings.home_assistant_title, spans(strings.home_assistant_body, &[])),
+        _ => (strings.dashboard_title, spans(strings.dashboard_body, &[("name", &view.facts.name)])),
+    };
+    let left = 25.0;
+    let width = 270.0;
+    let label_style = Style { tracking: 0.3, ..Style::new(Weight::SemiBold, 13.0, 16.0) };
+    let title_style = Style::new(Weight::SemiBold, 18.0, 22.5);
+    let body_style = Style::new(Weight::Regular, 14.0, 19.3);
+    let note_style = Style::new(Weight::Medium, 13.0, 17.0);
+
+    let title_height = canvas.fonts.layout(&plain(title), &title_style, width, 2).height(&title_style);
+    let body_height = canvas.fonts.layout(&body, &body_style, width, 4).height(&body_style);
+    let note_height = if active == 0 { 7.0 + 17.0 } else { 0.0 };
+    let height = 11.0 + 16.0 + 5.0 + title_height + 4.0 + body_height + note_height + 12.0;
+    canvas.rounded_rect(12.0, top, 296.0, height, 14.0, rgb(ELEVATED), Some(rgb(BORDER)));
+
+    let mut y = top + 11.0;
+    canvas.circle(left + 4.0, y + 8.0, 4.0, Some(rgb(ACCENT)), None);
+    canvas.circle(left + 4.0, y + 8.0, 7.0, None, Some((rgba(ACCENT, 0.4), 1.5)));
+    canvas.text(&plain(strings.step_labels[active]), label_style, Frame::new(left + 16.0, y, width - 16.0, 1), colors(PRIMARY_LIGHT));
+    y += 16.0 + 5.0;
+    y += canvas.text(&plain(title), title_style, Frame::new(left, y, width, 2), colors(TEXT));
+    y += 4.0;
+    y += canvas.text(&body, body_style, Frame::new(left, y, width, 4), colors(TEXT_2));
+    if active == 0 {
+        y += 7.0;
+        canvas.icon(&INFO, left, y, 17.0, rgb(WARNING_TEXT), 2.0);
+        canvas.text(&plain(strings.wifi_note), note_style, Frame::new(left + 23.0, y, width - 23.0, 1), colors(WARNING_TEXT));
+    }
+    top + height
+}
+
+fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
+    let label_style = Style::new(Weight::SemiBold, 14.0, 17.0);
+    let label = plain(view.strings.in_range);
+    let label_width = canvas.measure(&label, &label_style);
+    canvas.text(&label, label_style, Frame::new(16.0, top + 13.5, label_width, 1), colors(TEXT));
+    let end = 259.0;
+    let item_style = Style::new(Weight::Regular, 14.0, 17.0);
+    let mut x = 16.0 + label_width + 4.0;
+    for network in &view.facts.in_range {
+        let name = plain(&network.ssid);
+        let width = 8.0 + 16.0 + 6.0 + canvas.measure(&name, &item_style) + 8.0;
+        if x + width > end {
+            break;
+        }
+        let bars = network.signal_dbm.map_or(0, |dbm| Signal::from_dbm(dbm).bars());
+        let icon_y = top + 14.0;
+        canvas.icon(&BAR_DOT, x + 8.0, icon_y, 16.0, rgb(TEXT_2), 2.2);
+        for (index, bar) in BARS.iter().enumerate() {
+            let alpha = if index < bars { 1.0 } else { 0.25 };
+            canvas.icon(bar, x + 8.0, icon_y, 16.0, rgba(TEXT_2, alpha), 2.2);
+        }
+        canvas.text(&name, item_style, Frame::new(x + 30.0, top + 13.5, width - 38.0, 1), colors(TEXT_2));
+        x += width + 8.0;
+    }
+    canvas.icon(&NEXT, end, top + 13.5, 17.0, rgb(TEXT_3), 2.0);
+}

@@ -1,0 +1,420 @@
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::net::Ipv4Addr;
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+use crate::engine::Page;
+
+const ORIGIN: &str = "http://ha.local:8123";
+const DASHBOARD: &str = "http://ha.local:8123/lovelace/0";
+
+#[derive(Default)]
+struct FakeHttp {
+    answers: RefCell<VecDeque<Result<Response, Failure>>>,
+    calls: RefCell<Vec<(String, String, Option<IpAddr>)>>,
+}
+
+impl FakeHttp {
+    fn answer(&self, status: u16, body: Value) {
+        self.answers.borrow_mut().push_back(Ok(Response { status, body }));
+    }
+
+    fn fail(&self, failure: Failure) {
+        self.answers.borrow_mut().push_back(Err(failure));
+    }
+
+    fn urls(&self) -> Vec<String> {
+        self.calls.borrow().iter().map(|(url, _, _)| url.clone()).collect()
+    }
+}
+
+impl Http for &FakeHttp {
+    fn post(&self, url: &str, _content_type: &str, body: &str, local: Option<IpAddr>) -> Result<Response, Failure> {
+        self.calls.borrow_mut().push((url.into(), body.into(), local));
+        self.answers.borrow_mut().pop_front().unwrap_or(Err(Failure::Unreachable))
+    }
+}
+
+struct FakePanel {
+    url: RefCell<String>,
+    connected: Cell<bool>,
+    page: Cell<Option<PageClass>>,
+    navigations: RefCell<Vec<String>>,
+    sign_in_requests: Cell<u32>,
+    launcher: RefCell<Vec<String>>,
+    restarts: Cell<u32>,
+}
+
+impl Default for FakePanel {
+    fn default() -> Self {
+        FakePanel {
+            url: RefCell::new(DASHBOARD.into()),
+            connected: Cell::new(true),
+            page: Cell::new(None),
+            navigations: RefCell::default(),
+            sign_in_requests: Cell::new(0),
+            launcher: RefCell::default(),
+            restarts: Cell::new(0),
+        }
+    }
+}
+
+impl Panel for &FakePanel {
+    fn dashboard_url(&self) -> String {
+        self.url.borrow().clone()
+    }
+
+    fn engine_connected(&self) -> bool {
+        self.connected.get()
+    }
+
+    fn page_class(&self) -> Option<PageClass> {
+        self.page.get()
+    }
+
+    fn navigate(&self, url: &str) -> bool {
+        self.navigations.borrow_mut().push(url.into());
+        true
+    }
+
+    fn ask_for_sign_in(&self) {
+        self.sign_in_requests.set(self.sign_in_requests.get() + 1);
+    }
+
+    fn pair_in_launcher(&self, secret: &str) {
+        self.launcher.borrow_mut().push(secret.into());
+    }
+
+    fn restart_for_sign_in(&self) {
+        self.restarts.set(self.restarts.get() + 1);
+    }
+}
+
+fn temporary(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("wallview-tokens-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    directory.join("tokens")
+}
+
+fn issued() -> Value {
+    json!({"access_token": "access-1", "token_type": "Bearer", "refresh_token": "refresh-1", "expires_in": 1800})
+}
+
+fn local() -> Option<IpAddr> {
+    Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)))
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            decoded.push(u8::from_str_radix(&text[index + 1..index + 3], 16).unwrap());
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).unwrap()
+}
+
+fn fragment(url: &str) -> (Value, String) {
+    let (_, fragment) = url.split_once('#').unwrap();
+    let fields: Vec<(&str, String)> = fragment.split('&').map(|field| field.split_once('=').unwrap()).map(|(name, value)| (name, decode(value))).collect();
+    let tokens = fields.iter().find(|(name, _)| *name == "tokens").map(|(_, value)| serde_json::from_str(value).unwrap()).unwrap();
+    let next = fields.iter().find(|(name, _)| *name == "next").map(|(_, value)| value.clone()).unwrap();
+    (tokens, next)
+}
+
+fn authorize() -> Request {
+    Request::Engine(Event::AuthorizeSeen { origin: ORIGIN.into() })
+}
+
+#[test]
+fn canonical_origins_and_form_encoding() {
+    assert_eq!(origin("HTTP://HA.Local:80/lovelace?x#y").as_deref(), Some("http://ha.local"));
+    assert_eq!(origin("https://user@ha.example:443/").as_deref(), Some("https://ha.example"));
+    assert_eq!(origin("https://[fd00::1]:8123").as_deref(), Some("https://[fd00::1]:8123"));
+    assert_eq!(origin("ftp://ha.local"), None);
+    assert_eq!(origin("http://"), None);
+    assert_eq!(form_encode(&[("a b", "{\"x\":1}&=#")]), "a%20b=%7B%22x%22%3A1%7D%26%3D%23");
+}
+
+#[test]
+fn reads_curl_output_with_the_status_last() {
+    assert_eq!(parse_output("{\"a\":1}\n200"), Some(Response { status: 200, body: json!({"a": 1}) }));
+    assert_eq!(parse_output("\n403"), Some(Response { status: 403, body: Value::Null }));
+    assert_eq!(parse_output("garbage"), None);
+}
+
+#[test]
+fn pairs_from_the_esphome_address_stores_and_installs() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("pair"));
+    http.answer(200, issued());
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    custody.handle(Request::Pair { secret: "s".repeat(20), local: local() }, Instant::now());
+
+    let calls = http.calls.borrow();
+    assert_eq!(calls[0].0, format!("{ORIGIN}/api/wallview/pair"));
+    assert_eq!(calls[0].2, local());
+    let body: Value = serde_json::from_str(&calls[0].1).unwrap();
+    assert_eq!(body, json!({"secret": "s".repeat(20), "client_id": format!("{ORIGIN}/")}));
+    assert_eq!(Held::load(&path), Some(Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }));
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let navigations = panel.navigations.borrow();
+    assert_eq!(navigations.len(), 1);
+    assert!(navigations[0].starts_with(&format!("{ORIGIN}/api/wallview/pair#")));
+    assert!(navigations[0].bytes().all(|byte| byte > b' ' && byte != 0x7f));
+    let (installed, next) = fragment(&navigations[0]);
+    assert_eq!(installed["access_token"], "access-1");
+    assert_eq!(installed["refresh_token"], "refresh-1");
+    assert_eq!(installed["token_type"], "Bearer");
+    assert_eq!(installed["expires_in"], 1800);
+    assert_eq!(next, DASHBOARD);
+    assert_eq!(tokens.status(), SIGNED_IN);
+    assert!(panel.launcher.borrow().is_empty());
+}
+
+#[test]
+fn hands_pairing_to_the_launcher_when_the_agent_cannot_redeem() {
+    for (name, connected, answer) in [
+        ("no-engine", false, None),
+        ("refused", true, Some(Ok(Response { status: 403, body: Value::Null }))),
+        ("unreachable", true, Some(Err(Failure::Unreachable))),
+        ("not-found", true, Some(Ok(Response { status: 404, body: Value::Null }))),
+        ("certificate", true, Some(Err(Failure::Certificate))),
+    ] {
+        let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary(name));
+        panel.connected.set(connected);
+        if let Some(answer) = answer {
+            http.answers.borrow_mut().push_back(answer);
+        }
+        let mut custody = Custody::new(&http, &panel, Tokens::default(), path.clone());
+        custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, Instant::now());
+        assert_eq!(*panel.launcher.borrow(), vec!["secret-code-0123456789".to_string()], "{name}");
+        assert!(panel.navigations.borrow().is_empty(), "{name}");
+        assert!(!path.exists(), "{name}");
+    }
+}
+
+#[test]
+fn installs_on_the_login_page_with_a_refreshed_token_and_caps_installs() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("install"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    assert_eq!(tokens.status(), SIGNED_IN);
+    let start = Instant::now();
+
+    http.answer(200, json!({"access_token": "access-2", "token_type": "Bearer", "expires_in": 1800}));
+    custody.handle(authorize(), start);
+    assert_eq!(http.urls(), vec![format!("{ORIGIN}/auth/token")]);
+    assert!(http.calls.borrow()[0].1.contains("grant_type=refresh_token"));
+    assert!(http.calls.borrow()[0].1.contains("client_id=http%3A%2F%2Fha.local%3A8123%2F"));
+    assert_eq!(fragment(&panel.navigations.borrow()[0]).0["access_token"], "access-2");
+
+    custody.handle(authorize(), start + Duration::from_secs(10));
+    assert_eq!(http.calls.borrow().len(), 1, "a check younger than 30 s is reused");
+    assert_eq!(fragment(&panel.navigations.borrow()[1]).0["expires_in"], 1790);
+
+    custody.handle(authorize(), start + Duration::from_secs(20));
+    assert_eq!(panel.navigations.borrow().len(), 2);
+    assert_eq!(tokens.status(), INSTALL_LIMIT);
+
+    custody.handle(Request::Engine(Event::PageLoaded(Page { class: PageClass::Dashboard, origin: Some(ORIGIN.into()) })), start + Duration::from_secs(30));
+    custody.tick(start + Duration::from_secs(30) + CALM);
+    http.answer(200, json!({"access_token": "access-3", "expires_in": 1800}));
+    custody.handle(authorize(), start + Duration::from_secs(40) + CALM);
+    assert_eq!(panel.navigations.borrow().len(), 3);
+}
+
+#[test]
+fn ignores_the_login_page_of_another_origin() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("other"));
+    let mut custody = Custody::new(&http, &panel, Tokens::default(), path);
+    custody.handle(Request::Engine(Event::AuthorizeSeen { origin: "http://other.local:8123".into() }), Instant::now());
+    assert_eq!(panel.sign_in_requests.get(), 0);
+    assert!(http.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_revoked_token_is_dropped_and_sign_in_requests_are_capped() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("revoked"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    let start = Instant::now();
+    http.answer(400, json!({"error": "invalid_grant"}));
+    custody.handle(authorize(), start);
+    assert!(!path.exists());
+    assert_eq!(tokens.status(), REVOKED);
+    assert_eq!(panel.sign_in_requests.get(), 1);
+    assert!(panel.navigations.borrow().is_empty());
+    for minute in 1..=5 {
+        custody.handle(authorize(), start + Duration::from_secs(60 * minute));
+    }
+    assert_eq!(panel.sign_in_requests.get(), 3);
+    custody.handle(authorize(), start + REQUEST_INTERVAL + Duration::from_secs(300));
+    assert_eq!(panel.sign_in_requests.get(), 4);
+    custody.handle(Request::ConnectionOpened, start + REQUEST_INTERVAL + Duration::from_secs(301));
+    custody.handle(authorize(), start + REQUEST_INTERVAL + Duration::from_secs(302));
+    assert_eq!(panel.sign_in_requests.get(), 5);
+}
+
+#[test]
+fn a_refused_token_is_kept_without_asking_for_a_new_pairing() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("refused"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    http.answer(403, json!({"error": "access_denied"}));
+    custody.handle(authorize(), Instant::now());
+    assert!(path.exists());
+    assert_eq!(tokens.status(), REFUSED);
+    assert_eq!(panel.sign_in_requests.get(), 0);
+}
+
+#[test]
+fn retries_an_unreachable_check_while_the_login_page_stays() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("retry"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    let start = Instant::now();
+    http.fail(Failure::Unreachable);
+    custody.handle(authorize(), start);
+    assert_eq!(tokens.status(), UNREACHABLE);
+    panel.page.set(Some(PageClass::Authorize));
+    http.answer(200, json!({"access_token": "access-2", "expires_in": 1800}));
+    custody.tick(start + Duration::from_secs(10));
+    assert!(panel.navigations.borrow().is_empty());
+    custody.tick(start + RETRY);
+    assert_eq!(panel.navigations.borrow().len(), 1);
+    assert_eq!(tokens.status(), SIGNED_IN);
+}
+
+#[test]
+fn stores_a_rotated_refresh_token() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("rotated"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let mut custody = Custody::new(&http, &panel, Tokens::default(), path.clone());
+    http.answer(200, json!({"access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 1800}));
+    custody.handle(authorize(), Instant::now());
+    assert_eq!(Held::load(&path).unwrap().refresh_token, "refresh-2");
+    assert_eq!(fragment(&panel.navigations.borrow()[0]).0["refresh_token"], "refresh-2");
+}
+
+#[test]
+fn sign_in_again_revokes_deletes_and_restarts_for_a_new_pairing() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("again"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    http.answer(200, Value::Null);
+    custody.handle(Request::SignInAgain(None), Instant::now());
+    assert_eq!(http.urls(), vec![format!("{ORIGIN}/auth/revoke")]);
+    assert_eq!(http.calls.borrow()[0].1, "token=refresh-1");
+    assert!(!path.exists());
+    assert_eq!(panel.restarts.get(), 1);
+    assert_eq!(tokens.status(), NOT_SIGNED_IN);
+}
+
+#[test]
+fn a_held_sign_in_for_another_origin_is_not_installed() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("moved"));
+    Held { origin: "http://old.local:8123".into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    custody.handle(authorize(), Instant::now());
+    assert!(http.calls.borrow().is_empty());
+    assert_eq!(tokens.status(), OTHER_ORIGIN);
+}
+
+#[test]
+fn a_broken_tokens_file_counts_as_no_sign_in() {
+    let path = temporary("broken");
+    fs::write(&path, "{\"origin\":\"ftp://x\",\"refresh_token\":\"r\"}").unwrap();
+    assert_eq!(Held::load(&path), None);
+    fs::write(&path, "not json").unwrap();
+    assert_eq!(Held::load(&path), None);
+}
+
+#[test]
+fn a_lost_pairing_answer_asks_for_a_new_pairing_instead_of_the_launcher() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("lost"));
+    http.fail(Failure::Lost);
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, Instant::now());
+    assert!(panel.launcher.borrow().is_empty());
+    assert_eq!(panel.sign_in_requests.get(), 1);
+    assert_eq!(tokens.status(), ANSWER_LOST);
+}
+
+#[test]
+fn a_refused_token_is_not_checked_again_until_a_new_pairing() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("refused-once"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let mut custody = Custody::new(&http, &panel, Tokens::default(), path);
+    let start = Instant::now();
+    http.answer(403, json!({"error": "access_denied"}));
+    custody.handle(authorize(), start);
+    custody.handle(authorize(), start + Duration::from_secs(600));
+    custody.tick(start + Duration::from_secs(700));
+    assert_eq!(http.calls.borrow().len(), 1);
+    http.answer(200, issued());
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, start + Duration::from_secs(800));
+    assert_eq!(panel.navigations.borrow().len(), 1);
+}
+
+#[test]
+fn repeats_a_fresh_install_while_the_launcher_shows_until_the_pair_page_loads() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("pending"));
+    http.answer(200, issued());
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    let start = Instant::now();
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, start);
+    assert_eq!(panel.navigations.borrow().len(), 1);
+    assert_eq!(tokens.status(), SIGNED_IN);
+    custody.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: Some(Page { class: PageClass::Local, origin: None }) }), start + Duration::from_secs(2));
+    assert_eq!(panel.navigations.borrow().len(), 2);
+    panel.page.set(Some(PageClass::Local));
+    http.answer(200, json!({"access_token": "access-2", "expires_in": 1800}));
+    http.answer(200, json!({"access_token": "access-3", "expires_in": 1800}));
+    for step in 1..=3 {
+        custody.tick(start + RETRY * step);
+    }
+    assert_eq!(panel.navigations.borrow().len(), 4);
+    custody.handle(Request::Engine(Event::PageLoaded(Page { class: PageClass::HandOver, origin: Some(ORIGIN.into()) })), start + RETRY * 5);
+    panel.page.set(Some(PageClass::Dashboard));
+    custody.tick(start + RETRY * 7);
+    custody.tick(start + RETRY * 9);
+    assert_eq!(panel.navigations.borrow().len(), 4);
+}
+
+#[test]
+fn sign_out_revokes_a_sign_in_taken_before_the_thread_loaded_it() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("taken"));
+    let mut custody = Custody::new(&http, &panel, Tokens::default(), path);
+    http.answer(200, Value::Null);
+    custody.handle(Request::SignOut(Some(Held { origin: ORIGIN.into(), refresh_token: "refresh-9".into() })), Instant::now());
+    assert_eq!(http.urls(), vec![format!("{ORIGIN}/auth/revoke")]);
+    assert_eq!(http.calls.borrow()[0].1, "token=refresh-9");
+}
+
+#[test]
+fn a_refused_dashboard_url_is_reported() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("url"));
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    custody.handle(Request::UrlRefused, Instant::now());
+    assert_eq!(tokens.status(), OTHER_ORIGIN);
+}

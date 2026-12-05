@@ -1,0 +1,39 @@
+#!/bin/sh
+
+STATE=/run/wallview/health
+EXITS_LIMIT=65536
+
+uptime_seconds() {
+	read -r up rest < /proc/uptime
+	echo "${up%%.*}"
+}
+
+supervise() {
+	while true; do
+		wallview-health "$1" &
+		child=$!
+		echo "$child $(uptime_seconds)" > "$STATE/$1"
+		wait "$child"
+		status=$?
+		echo "$(uptime_seconds) $1 $status" >> "$STATE/exits"
+		if [ "$(wc -c < "$STATE/exits")" -gt "$EXITS_LIMIT" ]; then
+			tail -c $((EXITS_LIMIT / 2)) "$STATE/exits" > "$STATE/exits.tmp" && mv "$STATE/exits.tmp" "$STATE/exits"
+		fi
+		echo "wallview-health: $1 exited with status $status" > /dev/kmsg
+		sleep 5
+	done
+}
+
+start() {
+	grep -q "wallview.slot=primary" /proc/cmdline || return 0
+	mkdir -p "$STATE"
+	if [ -f "$STATE/run" ] && kill -0 "$(cut -d' ' -f1 "$STATE/run")" 2>/dev/null; then
+		return 0
+	fi
+	supervise run </dev/null >/dev/null 2>&1 &
+	supervise deadman </dev/null >/dev/null 2>&1 &
+}
+
+case "$1" in
+start) start ;;
+esac

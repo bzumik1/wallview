@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard prototype</title>
+<style>
+@font-face {
+	font-family: "WallView Inter";
+	src: url("../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2") format("woff2");
+	font-weight: 100 900;
+}
+:root {
+	--primary: #0A84FF;
+	--primary-light: #5AC8FF;
+	--surface: #0F172A;
+	--text: #F8FAFC;
+	--text-2: #94A3B8;
+	--warm: #FBBF24;
+	--warning: #F59E0B;
+	--media: #8B5CF6;
+	--card: rgba(30, 41, 59, 0.66);
+	--card-line: rgba(148, 163, 184, 0.22);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--surface); color: var(--text); font-family: "WallView Inter", "Inter", system-ui, sans-serif; font-size: 16px; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+img { -webkit-user-drag: none; }
+.bg { position: fixed; inset: 0; background: radial-gradient(260px 200px at 8% 108%, rgba(10, 132, 255, 0.30), rgba(10, 132, 255, 0) 70%), radial-gradient(240px 170px at 100% 96%, rgba(0, 61, 255, 0.22), rgba(0, 61, 255, 0) 70%), radial-gradient(220px 160px at 96% -8%, rgba(34, 211, 238, 0.10), rgba(34, 211, 238, 0) 70%), linear-gradient(180deg, #0D1526, #0F172A 60%, #0E1830); }
+.bg.picture { background: none; }
+.bg canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.error { position: fixed; left: 0; right: 0; top: 0; padding: 4px 8px; background: #B91C1C; color: #fff; font: 600 13px system-ui, sans-serif; z-index: 9; }
+.pager { position: fixed; inset: 0; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: none; touch-action: pan-x; will-change: transform; }
+.pager::-webkit-scrollbar { display: none; }
+.nowc .pager, .nowc .list { will-change: auto; }
+.page { position: relative; flex: 0 0 100%; height: 100%; scroll-snap-align: start; scroll-snap-stop: always; contain: strict; }
+.page > * { position: absolute; }
+.dots { position: fixed; left: 0; right: 0; bottom: 0; height: 32px; display: flex; justify-content: center; align-items: center; gap: 8px; pointer-events: none; }
+.dots i { width: 8px; height: 8px; border-radius: 4px; background: rgba(148, 163, 184, 0.38); }
+.dots i.on { width: 20px; background: var(--primary); }
+.zone { left: 0; right: 0; bottom: 0; height: 32px; }
+.bar { left: 0; right: 0; top: 0; height: 52px; display: flex; align-items: center; padding: 0 14px 0 14px; gap: 10px; }
+.bar .title { flex: 1; min-width: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar .temp { font-size: 18px; font-weight: 600; }
+.bar .time { font-size: 16px; font-weight: 500; color: var(--text-2); }
+.grid { left: 12px; right: 12px; top: 52px; height: 232px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 8px; }
+.grid.six { grid-template-rows: 1fr 1fr 1fr; }
+.tile { position: relative; border-radius: 20px; background: var(--card); border: 1px solid var(--card-line); padding: 12px; overflow: hidden; display: flex; flex-direction: column; }
+.tile .ico { width: 36px; height: 36px; border-radius: 18px; background: rgba(148, 163, 184, 0.14); }
+.tile .name { margin-top: auto; font-size: 16px; font-weight: 500; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .val { font-size: 26px; font-weight: 600; line-height: 28px; }
+.tile .val.txt { font-size: 18px; font-weight: 500; color: var(--text-2); }
+.tile.on { background: linear-gradient(150deg, rgba(251, 191, 36, 0.30), rgba(251, 191, 36, 0.07) 62%), var(--card); border-color: rgba(251, 191, 36, 0.38); }
+.tile.on .ico { background: rgba(251, 191, 36, 0.24); }
+.tile.pressed::after { content: ""; position: absolute; inset: 0; background: rgba(255, 255, 255, 0.08); }
+.six .tile { flex-direction: row; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 16px; }
+.clock { left: 0; right: 0; top: 4px; text-align: center; font-size: 88px; font-weight: 300; letter-spacing: -3px; line-height: 88px; }
+.date { left: 0; right: 0; top: 94px; text-align: center; font-size: 16px; color: var(--text-2); }
+.slot { left: 12px; right: 12px; top: 164px; height: 56px; border-radius: 18px; background: var(--card); border: 1px solid var(--card-line); display: flex; align-items: center; padding: 0 12px; gap: 10px; font-size: 16px; font-weight: 600; }
+.slot b { color: var(--warm); font-size: 26px; }
+.scenes { left: 12px; right: 12px; top: 228px; height: 56px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.scene { border-radius: 16px; background: var(--card); border: 1px solid var(--card-line); display: grid; place-items: center; font-size: 13px; font-weight: 500; }
+.overlay { position: fixed; inset: 0; display: none; background: var(--surface); }
+.overlay.open { display: block; }
+.transition .overlay.open { animation: rise 150ms ease-out; }
+@keyframes rise { from { opacity: 0; transform: translateY(16px); } }
+.overlay .bg { position: absolute; }
+.overlay .head { position: absolute; left: 0; right: 0; top: 0; height: 52px; display: flex; align-items: center; padding: 0 12px; font-size: 18px; font-weight: 600; gap: 12px; }
+.overlay .back { width: 44px; height: 44px; border-radius: 22px; display: grid; place-items: center; background: rgba(148, 163, 184, 0.12); }
+.list { position: absolute; left: 0; right: 0; top: 52px; bottom: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; will-change: transform; }
+.list .r { height: 60px; display: flex; align-items: center; padding: 0 14px; gap: 12px; border-top: 1px solid rgba(46, 58, 77, 0.6); font-size: 16px; font-weight: 500; }
+.list .r i { width: 36px; height: 36px; border-radius: 18px; background: rgba(148, 163, 184, 0.14); }
+.list .r.on i { background: rgba(251, 191, 36, 0.24); }
+.dial { position: absolute; left: 50px; top: 48px; width: 220px; height: 216px; contain: strict; touch-action: none; }
+.dial svg { position: absolute; inset: 0; }
+.diallayer .dial .live { will-change: transform; }
+.knob { position: absolute; left: 94px; top: 96px; width: 32px; height: 32px; border-radius: 16px; background: #fff; will-change: transform; }
+.value { position: absolute; left: 0; right: 0; top: 88px; height: 50px; text-align: center; font-size: 44px; font-weight: 600; contain: layout paint; }
+.vol { position: absolute; left: 16px; right: 16px; top: 264px; height: 48px; touch-action: none; }
+.vol .track { position: absolute; left: 0; right: 0; top: 21px; height: 6px; border-radius: 3px; background: rgba(148, 163, 184, 0.25); overflow: hidden; }
+.vol .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: linear-gradient(90deg, var(--primary), var(--primary-light)); transform-origin: 0 0; will-change: transform; }
+.vol .vknob { position: absolute; left: -14px; top: 10px; width: 28px; height: 28px; border-radius: 14px; background: #fff; will-change: transform; }
+.win { position: absolute; left: 16px; top: 60px; width: 128px; height: 240px; border-radius: 16px; overflow: hidden; background: linear-gradient(180deg, #1E3A5F, #2563EB 140%); touch-action: none; }
+.slats { position: absolute; left: 0; right: 0; top: -240px; height: 240px; background: repeating-linear-gradient(180deg, #CBD5E1 0 7px, #94A3B8 7px 9px); will-change: transform; }
+.repaint .slats { will-change: auto; }
+</style>
+</head>
+<body>
+<div class="bg" id="bg"></div>
+<div class="pager" id="pager"></div>
+<div class="dots" id="dots"></div>
+<div class="overlay" id="list"><div class="bg"></div><div class="head"><div class="back" data-close>‹</div>Další světla</div><div class="list" id="rows"></div></div>
+<div class="overlay" id="dimmer"><div class="bg"></div><div class="head"><div class="back" data-close>‹</div>Strop</div>
+	<div class="dial" id="dial">
+		<svg viewBox="0 0 220 216"><defs><radialGradient id="halo"><stop offset="0" stop-color="rgba(251,191,36,0.20)"/><stop offset="1" stop-color="rgba(251,191,36,0)"/></radialGradient></defs><circle cx="110" cy="112" r="70" fill="url(#halo)"/><path d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/></svg>
+		<svg class="live" viewBox="0 0 220 216"><defs><linearGradient id="grad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#003DFF"/><stop offset="0.5" stop-color="#0A84FF"/><stop offset="1" stop-color="#5AC8FF"/></linearGradient></defs><path id="arc" d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="url(#grad)" stroke-width="20" stroke-linecap="round" pathLength="100" stroke-dasharray="100 100"/></svg>
+		<div class="knob" id="knob"></div>
+		<div class="value live" id="value">60 %</div>
+	</div>
+	<div class="vol" id="vol"><div class="track"><div class="fill" id="vfill"></div></div><div class="vknob" id="vknob"></div></div>
+</div>
+<div class="overlay" id="blinds"><div class="bg"></div><div class="head"><div class="back" data-close>‹</div>Žaluzie</div><div class="win" id="win"><div class="slats" id="slats"></div></div></div>
+<script>
+const params = new URLSearchParams(location.search);
+if (params.has("nowillchange")) document.documentElement.classList.add("nowc");
+if (params.has("repaint")) document.documentElement.classList.add("repaint");
+if (params.has("diallayer")) document.documentElement.classList.add("diallayer");
+if (params.has("transition")) document.documentElement.classList.add("transition");
+if (params.get("bg") === "picture") paintBackground();
+function paintBackground() {
+	const size = 480;
+	const canvas = document.createElement("canvas");
+	canvas.width = canvas.height = size;
+	const ctx = canvas.getContext("2d");
+	const image = ctx.createImageData(size, size);
+	const glows = [[0.08, 1.08, 0.8125, 0.625, [10, 132, 255], 0.30], [1.0, 0.96, 0.75, 0.53125, [0, 61, 255], 0.22], [0.96, -0.08, 0.6875, 0.5, [34, 211, 238], 0.10]];
+	let seed = 1;
+	const noise = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) - 0.5;
+	for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+		const v = y / size, u = x / size;
+		const top = [13, 21, 38], mid = [15, 23, 42], bottom = [14, 24, 48];
+		const t = v < 0.6 ? v / 0.6 : (v - 0.6) / 0.4;
+		const from = v < 0.6 ? top : mid, to = v < 0.6 ? mid : bottom;
+		let c = from.map((f, i) => f + (to[i] - f) * t);
+		for (const [cx, cy, rx, ry, color, alpha] of glows) {
+			const d = Math.hypot((u - cx) / (rx * 0.7), (v - cy) / (ry * 0.7));
+			const a = alpha * Math.max(0, 1 - d);
+			c = c.map((ch, i) => ch + (color[i] - ch) * a);
+		}
+		const o = (y * size + x) * 4;
+		for (let i = 0; i < 3; i++) image.data[o + i] = Math.max(0, Math.min(255, Math.round(c[i] + noise())));
+		image.data[o + 3] = 255;
+	}
+	ctx.putImageData(image, 0, 0);
+	document.querySelectorAll(".bg").forEach((b) => { b.classList.add("picture"); b.appendChild(b === document.getElementById("bg") ? canvas : canvas.cloneNode()); });
+	document.querySelectorAll(".bg canvas").forEach((c) => { if (c !== canvas) c.getContext("2d").drawImage(canvas, 0, 0); });
+}
+const busy = params.get("busy");
+if (busy) {
+	const [ms, period] = busy.split(",").map(Number);
+	setInterval(() => { const end = performance.now() + ms; while (performance.now() < end); }, period);
+}
+document.fonts.load('16px "WallView Inter"').then((faces) => { if (!faces.length) fail("Inter did not load: serve the repository root over HTTP"); }).catch(() => fail("Inter did not load: serve the repository root over HTTP"));
+function fail(text) { const e = document.createElement("div"); e.className = "error"; e.textContent = text; document.body.appendChild(e); }
+const PRESS_DELAY = Number(params.get("pressdelay") ?? 60);
+const LONG_PRESS = 600;
+const SLOP = 10;
+const proto = (window.proto = { page: 0, scrollends: 0, taps: 0, longpresses: 0, cancels: 0, opens: 0, drags: 0 });
+
+const pages = [
+	`<div class="clock">10:24</div><div class="date">čtvrtek 12. listopadu</div><div class="slot"><b>3</b>světla svítí</div><div class="scenes"><div class="scene tap">Doma</div><div class="scene tap">Večer</div><div class="scene tap">Film</div><div class="scene tap">Pryč</div></div>`,
+	room("Obývací pokoj", [["Strop", "60 %", 1, "dimmer"], ["Lampa", "Vypnuto", 0], ["Žaluzie", "75 %", 0, "blinds"], ["TV", "Queen", 1]]),
+	room("Koupelna", [["Strop", "80 %", 1, "dimmer"], ["Další světla", "2 svítí", 1, "list"], ["Podlaha", "24,0°", 0], ["Ventilátor", "Vypnuto", 0]]),
+	room("Chodba", [["Žaluzie", "40 %", 0, "blinds"], ["Garáž", "Zavřeno", 0], ["Odchod", "Spuštěno", 0], ["Pračka", "Hotovo", 0]]),
+	room("Ložnice", [["Strop", "Vypnuto", 0, "dimmer"], ["Lampička", "30 %", 1, "dimmer"], ["Žaluzie", "100 %", 0, "blinds"], ["Termostat", "21,0°", 0], ["Zásuvka", "Vypnuto", 0], ["Čtečka", "Vypnuto", 0]], true),
+];
+function room(title, tiles, six) {
+	return `<div class="bar"><span class="title">${title}</span><span class="temp">22,4°</span><span class="time">10:24</span></div><div class="grid${six ? " six" : ""}">${tiles.map(([n, v, on, detail]) => `<div class="tile tap${on ? " on" : ""}"${detail ? ` data-detail="${detail}"` : ""}><div class="ico"></div><div><div class="name">${n}</div><div class="val${/\d/.test(v) ? "" : " txt"}">${v}</div></div></div>`).join("")}</div>`;
+}
+const pager = document.getElementById("pager");
+const dots = document.getElementById("dots");
+pager.innerHTML = pages.map((html) => `<section class="page">${html}<div class="zone" data-open="list"></div></section>`).join("");
+dots.innerHTML = pages.map((_, i) => `<i${i ? "" : ' class="on"'}></i>`).join("");
+document.getElementById("rows").innerHTML = Array.from({ length: 12 }, (_, i) => `<div class="r tap${i < 2 ? " on" : ""}"><i></i>Světlo ${i + 1}</div>`).join("");
+
+const observer = new IntersectionObserver((entries) => {
+	for (const e of entries) if (e.isIntersecting && e.intersectionRatio > 0.5) proto.pendingPage = [...pager.children].indexOf(e.target);
+}, { root: pager, threshold: [0.5] });
+[...pager.children].forEach((p) => observer.observe(p));
+function settle() {
+	proto.scrollends++;
+	if (proto.pendingPage !== undefined && proto.pendingPage !== proto.page) {
+		dots.children[proto.page].classList.remove("on");
+		proto.page = proto.pendingPage;
+		dots.children[proto.page].classList.add("on");
+	}
+}
+if ("onscrollend" in window) pager.addEventListener("scrollend", settle);
+else { let t; pager.addEventListener("scroll", () => { clearTimeout(t); t = setTimeout(settle, 120); }, { passive: true }); }
+
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+let press = null;
+document.addEventListener("pointerdown", (e) => {
+	const target = e.target.closest(".tap, [data-open], [data-close]");
+	if (!target) return;
+	press = { target, x: e.clientX, y: e.clientY, id: e.pointerId, long: false };
+	press.pressTimer = setTimeout(() => target.classList.add("pressed"), PRESS_DELAY);
+	if (target.dataset.detail) press.longTimer = setTimeout(() => { press.long = true; proto.longpresses++; clear(); open(target.dataset.detail); }, LONG_PRESS);
+});
+document.addEventListener("pointermove", (e) => {
+	if (press && e.pointerId === press.id && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP) { clear(); press = null; }
+});
+document.addEventListener("pointercancel", () => { if (press) { proto.cancels++; clear(); press = null; } });
+document.addEventListener("pointerup", (e) => {
+	if (!press || e.pointerId !== press.id) return;
+	const { target, long } = press;
+	clear();
+	press = null;
+	if (long) return;
+	proto.taps++;
+	performance.mark("wallview-tap");
+	target.classList.add("pressed");
+	setTimeout(() => target.classList.remove("pressed"), 80);
+	if (target.dataset.open) return open(target.dataset.open);
+	if (target.dataset.close !== undefined) return target.closest(".overlay").classList.remove("open");
+	if (target.classList.contains("tile") || target.classList.contains("r")) target.classList.toggle("on");
+});
+function clear() {
+	if (!press) return;
+	clearTimeout(press.pressTimer);
+	clearTimeout(press.longTimer);
+	press.target.classList.remove("pressed");
+}
+function open(id) { proto.opens++; performance.mark("wallview-open"); document.getElementById(id).classList.add("open"); }
+
+const dial = document.getElementById("dial");
+const arc = document.getElementById("arc");
+const knob = document.getElementById("knob");
+const value = document.getElementById("value");
+let level = 60, drag = null, frame = 0;
+function angleOf(e, r) {
+	const a = Math.atan2(e.clientY - (r.top + r.height * 112 / 216), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+	return (a - 135 + 360) % 360;
+}
+function draw() {
+	frame = 0;
+	arc.style.strokeDashoffset = String(100 - level);
+	knob.style.transform = `rotate(${135 + level * 2.7}deg) translateX(92px)`;
+	value.textContent = `${Math.round(level)} %`;
+}
+dial.addEventListener("pointerdown", (e) => { dial.setPointerCapture(e.pointerId); const rect = dial.getBoundingClientRect(); drag = { rect, start: angleOf(e, rect), level }; proto.drags++; });
+dial.addEventListener("pointermove", (e) => {
+	if (!drag) return;
+	let delta = angleOf(e, drag.rect) - drag.start;
+	if (delta > 180) delta -= 360;
+	if (delta < -180) delta += 360;
+	level = Math.max(1, Math.min(100, drag.level + delta / 2.7));
+	if (!frame) frame = requestAnimationFrame(draw);
+});
+dial.addEventListener("pointerup", () => { drag = null; });
+draw();
+
+const vol = document.getElementById("vol");
+const vfill = document.getElementById("vfill");
+const vknob = document.getElementById("vknob");
+let volume = 0.55, vdrag = null;
+function drawVolume() {
+	vfill.style.transform = `scaleX(${volume})`;
+	vknob.style.transform = `translateX(${volume * 288}px)`;
+}
+vol.addEventListener("pointerdown", (e) => { vol.setPointerCapture(e.pointerId); vdrag = { x: e.clientX, volume }; proto.drags++; });
+vol.addEventListener("pointermove", (e) => {
+	if (!vdrag) return;
+	volume = Math.max(0, Math.min(1, vdrag.volume + (e.clientX - vdrag.x) / 288));
+	if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawVolume(); });
+});
+vol.addEventListener("pointerup", () => { vdrag = null; });
+drawVolume();
+
+const win = document.getElementById("win");
+const slats = document.getElementById("slats");
+let closed = 0.25, wdrag = null;
+function drawWin() {
+	if (document.documentElement.classList.contains("repaint")) { slats.style.top = `${-240 + closed * 240}px`; return; }
+	slats.style.transform = `translateY(${closed * 240}px)`;
+}
+win.addEventListener("pointerdown", (e) => { win.setPointerCapture(e.pointerId); wdrag = { y: e.clientY, closed }; proto.drags++; });
+win.addEventListener("pointermove", (e) => {
+	if (!wdrag) return;
+	closed = Math.max(0, Math.min(1, wdrag.closed + (e.clientY - wdrag.y) / 240));
+	if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawWin(); });
+});
+win.addEventListener("pointerup", () => { wdrag = null; });
+drawWin();
+if (params.get("open")) open(params.get("open"));
+</script>
+</body>
+</html>

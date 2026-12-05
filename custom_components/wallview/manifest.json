@@ -13,7 +13,9 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "http"
+    "frontend",
+    "http",
+    "panel_custom"
   ],
   "documentation": "https://github.com/bzumik1/wallview/blob/main/docs/home-assistant.md",
   "integration_type": "service",

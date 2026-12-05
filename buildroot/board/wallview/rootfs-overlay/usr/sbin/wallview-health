@@ -1,0 +1,1191 @@
+#!/bin/sh
+
+ROOT=${WALLVIEW_HEALTH_ROOT:-}
+RUNDIR=$ROOT/run/wallview
+STATE=$RUNDIR/health
+DATA=$ROOT/data/wallview
+LOG=$RUNDIR/health.log
+DATA_LOG=$DATA/health.log
+PANEL_LOCK=$ROOT/tmp/wallview-panel.lock
+SOFT_OFF=$RUNDIR/health-off
+PERSISTENT_OFF=$RUNDIR/health-off-persistent
+NO_REBOOT=$RUNDIR/no-reboot
+HEARTBEAT=$RUNDIR/browser.alive
+BOOT_COMPLETE=$RUNDIR/boot-complete
+STORAGE_FAILED=$RUNDIR/storage-failed
+NETWORK_STARTED=$RUNDIR/network-started
+KIOSK_PIDFILE=$ROOT/run/wallview-kiosk-loop.pid
+AGENT_PIDFILE=$ROOT/run/wallview-agent-loop.pid
+LOG_PIDFILE=$ROOT/run/wallview-log-loop.pid
+STOPPING=$RUNDIR/stopping
+INIT=$ROOT/etc/init.d
+WPA="wpa_cli -p /run/wpa_supplicant -i wlan0"
+
+TICK_SECONDS=30
+PROBE_SECONDS=10
+NETWORK_SECONDS=120
+LOG_LIMIT=262144
+FAST_SECONDS=1200
+SLOW_SECONDS=3600
+AP_MISSING_SECONDS=43200
+UNPROVEN_CAP=2700
+BACKOFF_CAP=43200
+LAST_RESORT_SECONDS=7200
+DISPLAY_FLOOR=900
+REBOOT_FLOOR=900
+REBOOT_RETRY=300
+RESTART_AFTER=180
+RESTART_EVERY=1800
+RESET_AFTER=480
+RESET_EVERY=2700
+CONFIG_QUIET=300
+RX_STALL=300
+VALIDATE_SECONDS=60
+AGENT_SECONDS=60
+USERSPACE_UPTIME=60
+PROVEN_UPTIME=600
+BOOT_STALL=600
+REPAIR_LIMIT=300
+NETWORK_GRACE=300
+STALE_HEARTBEAT=60
+FIRST_HEARTBEAT=120
+KILL_CHECK=30
+KILL_WINDOW=1800
+KILL_LIMIT=3
+DRM_WINDOW=600
+DRM_LIMIT=3
+HUNG_WINDOW=600
+HEALTHY_RESET=21600
+DISPLAY_PENDING_SECONDS=3600
+ACTION_SETTLE=300
+STUCK_LIMIT=3
+DEADMAN_SECONDS=600
+DEADMAN_INTERVAL=60
+DEADMAN_FALLBACK=120
+HEALTH_SECTOR=2045
+PROVEN_SECTOR=2044
+ROOTFS_SUPERBLOCK_KIB=65537
+CLOCK_TICKS=100
+
+DRY_RUN=no
+REAP=
+
+is_number() {
+	case $1 in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	[ ${#1} -le 12 ]
+}
+
+uptime_now() {
+	local value rest
+	value=
+	read -r value rest < "$ROOT/proc/uptime"
+	value=${value%%.*}
+	is_number "$value" || value=0
+	NOW=$value
+}
+
+get() {
+	VALUE=
+	[ -f "$STATE/$1" ] && read -r VALUE < "$STATE/$1"
+	[ -n "$VALUE" ] || VALUE=$2
+}
+
+getn() {
+	get "$1" "$2"
+	is_number "$VALUE" || VALUE=$2
+}
+
+put() {
+	echo "$2" > "$STATE/$1.tmp" && mv "$STATE/$1.tmp" "$STATE/$1"
+}
+
+drop() {
+	rm -f "$STATE/$1"
+}
+
+log() {
+	echo "$NOW $*" >> "$LOG"
+	echo "$NOW $*" >> "$STATE/data-pending"
+}
+
+announce() {
+	log "$*"
+	echo "<13>wallview-health: $*" > "$ROOT/dev/kmsg" 2>/dev/null
+}
+
+transition() {
+	get "$1" ""
+	[ "$VALUE" = "$2" ] && return 1
+	put "$1" "$2"
+	return 0
+}
+
+deadline_pending() {
+	local until
+	until=
+	[ -f "$1" ] && read -r until < "$1"
+	is_number "$until" || return 1
+	[ "$NOW" -lt "$until" ]
+}
+
+process_info() {
+	local line pid
+	pid=$1
+	PSTATE=
+	PSTART=
+	line=
+	read -r line 2>/dev/null < "$ROOT/proc/$pid/stat" || return 1
+	set -- ${line##*") "}
+	PSTATE=$1
+	PSTART=${20}
+	[ "$PSTATE" = X ] && return 1
+	[ "$PSTATE" != Z ] && return 0
+	set -- "$ROOT/proc/$pid/task"/*
+	[ $# -gt 1 ]
+}
+
+group_alive() {
+	local target stat line
+	target=$1
+	for stat in "$ROOT"/proc/[0-9]*/stat; do
+		line=
+		read -r line 2>/dev/null < "$stat" || continue
+		set -- ${line##*") "}
+		[ "$3" = "$target" ] && [ "$1" != Z ] && [ "$1" != X ] && return 0
+	done
+	return 1
+}
+
+stuck_kind() {
+	local kind pgid
+	[ -f "$STATE/stuck" ] || return 1
+	while read -r kind pgid; do
+		[ "$kind" = "$1" ] && return 0
+	done < "$STATE/stuck"
+	return 1
+}
+
+prune_stuck() {
+	local kind pgid
+	STUCK=0
+	[ -f "$STATE/stuck" ] || return
+	: > "$STATE/stuck.new"
+	while read -r kind pgid; do
+		is_number "$pgid" || continue
+		if group_alive "$pgid"; then
+			echo "$kind $pgid" >> "$STATE/stuck.new"
+			STUCK=$((STUCK + 1))
+		else
+			announce "probe $kind finished after being abandoned"
+		fi
+	done < "$STATE/stuck"
+	mv "$STATE/stuck.new" "$STATE/stuck"
+}
+
+reap_children() {
+	local pid keep
+	keep=
+	for pid in $REAP; do
+		if process_info "$pid"; then
+			keep="$keep $pid"
+		else
+			wait "$pid" 2>/dev/null
+		fi
+	done
+	REAP=$keep
+}
+
+probe() {
+	local kind limit dir child polls pgid rc
+	kind=$1
+	limit=$2
+	shift 2
+	dir=$STATE/probe/$kind
+	PROBE_OUT=$dir/out
+	stuck_kind "$kind" && return 124
+	mkdir -p "$dir"
+	rm -f "$dir/pid" "$dir/out" "$dir/err" "$dir/rc" "$dir/rc.tmp"
+	setsid sh -c 'echo $$ > "$0/pid"; "$@" > "$0/out" 2> "$0/err"; echo $? > "$0/rc.tmp"; mv "$0/rc.tmp" "$0/rc"' \
+		"$dir" "$@" </dev/null >/dev/null 2>&1 &
+	child=$!
+	polls=0
+	while [ ! -f "$dir/rc" ]; do
+		if [ "$polls" -ge $((limit * 5)) ]; then
+			pgid=
+			[ -f "$dir/pid" ] && read -r pgid < "$dir/pid"
+			is_number "$pgid" || pgid=$child
+			kill -9 "-$pgid" 2>/dev/null
+			kill -9 "$child" 2>/dev/null
+			echo "$kind $pgid" >> "$STATE/stuck"
+			REAP="$REAP $child"
+			announce "probe $kind abandoned after $limit s"
+			return 124
+		fi
+		sleep 0.2
+		polls=$((polls + 1))
+	done
+	wait "$child" 2>/dev/null
+	rc=
+	read -r rc < "$dir/rc"
+	is_number "$rc" || rc=1
+	return "$rc"
+}
+
+find_partition() {
+	local uevent line name device
+	for uevent in "$ROOT"/sys/class/block/*/uevent; do
+		name=
+		device=
+		while read -r line; do
+			case $line in
+			PARTNAME=*) name=${line#PARTNAME=} ;;
+			DEVNAME=*) device=${line#DEVNAME=} ;;
+			esac
+		done < "$uevent"
+		[ "$name" = "$1" ] && { echo "$device"; return 0; }
+	done
+	return 1
+}
+
+read_sector() {
+	SECTOR=
+	[ -n "$MISC" ] || return 1
+	probe "${2:-misc}" "$PROBE_SECONDS" sh -c 'dd if="$1" bs=512 skip="$2" count=1 2>/dev/null | tr -d "\000"' \
+		sh "$ROOT/dev/$MISC" "$1" || return 1
+	read -r SECTOR < "$PROBE_OUT"
+	return 0
+}
+
+boot_facts() {
+	local value identity
+	if [ -z "$MISC" ]; then
+		MISC=$(find_partition misc)
+		PRIMARY=$(find_partition cache)
+	fi
+	getn n ""
+	if [ -n "$VALUE" ]; then
+		N=$VALUE
+	elif read_sector "$HEALTH_SECTOR"; then
+		value=${SECTOR#WALLVIEW-HEALTH=}
+		[ "$value" != "$SECTOR" ] && is_number "$value" || value=0
+		N=$value
+		put n "$N"
+	else
+		N=0
+	fi
+	get identity ""
+	identity=$VALUE
+	if [ -z "$identity" ] && [ -n "$PRIMARY" ] && probe identity "$PROBE_SECONDS" sh -c \
+		'{ dd if="$1" bs=2048 count=1; dd if="$1" bs=1024 skip="$2" count=1; } 2>/dev/null | sha256sum' \
+		sh "$ROOT/dev/$PRIMARY" "$ROOTFS_SUPERBLOCK_KIB"; then
+		read -r identity rest < "$PROBE_OUT"
+		identity=$(echo "$identity" | cut -c1-16)
+		[ -n "$identity" ] && put identity "$identity"
+	fi
+	get proven ""
+	if [ -z "$VALUE" ] && [ -n "$identity" ] && read_sector "$PROVEN_SECTOR"; then
+		if [ "$SECTOR" = "WALLVIEW-PROVEN=$identity" ]; then
+			put proven 1
+			announce "slot $identity is proven"
+		else
+			put proven 0
+			announce "slot $identity is not proven yet"
+		fi
+	fi
+	getn proven 0
+	PROVEN=$VALUE
+	IDENTITY=$identity
+}
+
+refresh_inhibit() {
+	SOFT=no
+	[ -d "$PANEL_LOCK" ] && SOFT=yes
+	deadline_pending "$SOFT_OFF" && SOFT=yes
+	[ "$HEALTH_OFF" = yes ] && SOFT=yes
+	transition soft "$SOFT" && announce "soft inhibit $SOFT"
+	DATA_MOUNTED=no
+	grep -q " /data " "$ROOT/proc/mounts" 2>/dev/null && DATA_MOUNTED=yes
+	if [ "$DATA_MOUNTED" = yes ]; then
+		probe data-off "$PROBE_SECONDS" test -e "$DATA/health-off"
+		case $? in
+		0) touch "$PERSISTENT_OFF" ;;
+		1) rm -f "$PERSISTENT_OFF" ;;
+		esac
+	fi
+	PERSISTENT=no
+	[ -e "$PERSISTENT_OFF" ] && PERSISTENT=yes
+	transition persistent "$PERSISTENT" && announce "persistent off switch $PERSISTENT"
+}
+
+config_state() {
+	local sum
+	CONFIG=unknown
+	if ! probe config "$PROBE_SECONDS" sh -c 'for file; do [ -f "$file" ] && cksum < "$file"; done; exit 0' \
+		sh "$DATA/wpa_supplicant.conf" "$ROOT/etc/wpa_supplicant.conf"; then
+		get config ""
+		[ -n "$VALUE" ] && CONFIG=$VALUE
+		return
+	fi
+	sum=$(cat "$PROBE_OUT")
+	if [ -n "$sum" ]; then
+		CONFIG=yes
+		get config_sum ""
+		if [ -n "$VALUE" ] && [ "$VALUE" != "$sum" ]; then
+			put config_changed "$NOW"
+			announce "Wi-Fi configuration changed"
+		fi
+		put config_sum "$sum"
+	elif [ "$DATA_MOUNTED" = yes ] || [ -e "$NETWORK_STARTED" ]; then
+		CONFIG=no
+	fi
+	[ "$CONFIG" = unknown ] || put config "$CONFIG"
+}
+
+own_ssid_visible() {
+	awk -F '\t' 'NR > 1 && $2 != "" { print $2 }' "$STATE/probe/networks/out" > "$STATE/ssids-own"
+	awk -F '\t' 'NR > 1 && $5 != "" { print $5 }' "$STATE/probe/scan/out" > "$STATE/ssids-seen"
+	[ -s "$STATE/ssids-own" ] && grep -qFxf "$STATE/ssids-own" "$STATE/ssids-seen"
+}
+
+classify() {
+	local gateway word previous wpa_state rx
+	WIFI=slow
+	WHY=
+	if [ ! -e "$ROOT/sys/class/net/wlan0" ]; then
+		WIFI=fast
+		WHY="wlan0 missing"
+		return
+	fi
+	if probe address "$PROBE_SECONDS" ip -4 -o addr show dev wlan0 && grep -q " inet " "$PROBE_OUT"; then
+		if probe route "$PROBE_SECONDS" ip -4 route show default; then
+			gateway=
+			previous=
+			for word in $(cat "$PROBE_OUT"); do
+				[ "$previous" = via ] && { gateway=$word; break; }
+				previous=$word
+			done
+			if [ -z "$gateway" ]; then
+				WIFI=ok
+				return
+			fi
+			if probe arping "$PROBE_SECONDS" arping -f -c 3 -w 4 -I wlan0 "$gateway"; then
+				WIFI=ok
+				return
+			fi
+			WHY="gateway does not answer ARP"
+		else
+			WHY="route probe failed"
+		fi
+	else
+		WHY="no IPv4 address"
+	fi
+	if ! probe wpa "$PROBE_SECONDS" $WPA status; then
+		WIFI=fast
+		WHY="wpa_supplicant does not answer"
+		return
+	fi
+	wpa_state=$(sed -n 's/^wpa_state=//p' "$PROBE_OUT")
+	if [ -z "$wpa_state" ]; then
+		WIFI=fast
+		WHY="wpa_supplicant reports no state"
+		return
+	fi
+	if [ "$wpa_state" = COMPLETED ]; then
+		put reception 1
+		if ! probe rx "$PROBE_SECONDS" cat "$ROOT/sys/class/net/wlan0/statistics/rx_packets"; then
+			WIFI=fast
+			WHY="interface statistics do not answer"
+			return
+		fi
+		read -r rx < "$PROBE_OUT"
+		get rx_last ""
+		if [ "$VALUE" = "$rx" ]; then
+			getn rx_since "$NOW"
+			if [ $((NOW - VALUE)) -ge "$RX_STALL" ]; then
+				WIFI=fast
+				WHY="associated, nothing received for $((NOW - VALUE)) s"
+				return
+			fi
+		else
+			put rx_last "$rx"
+			put rx_since "$NOW"
+		fi
+		WHY="$WHY, associated"
+		return
+	fi
+	drop rx_last
+	WHY="$WHY, wpa_state $wpa_state"
+	probe scan "$PROBE_SECONDS" $WPA scan_results || return
+	[ "$(wc -l < "$PROBE_OUT")" -gt 1 ] && put reception 1
+	probe networks "$PROBE_SECONDS" $WPA list_networks || return
+	get reception 0
+	if [ "$VALUE" = 1 ] && ! own_ssid_visible; then
+		WIFI=ap-missing
+		WHY="$WHY, own network not in scan results"
+	fi
+}
+
+check_wifi() {
+	config_state
+	if [ "$CONFIG" = no ]; then
+		WIFI=unconfigured
+		WHY=
+	elif [ "$CONFIG" = unknown ]; then
+		WIFI=unknown
+		WHY=
+	elif [ ! -e "$NETWORK_STARTED" ] && [ "$NOW" -le "$NETWORK_GRACE" ]; then
+		WIFI=starting
+		WHY=
+	else
+		classify
+	fi
+	transition wifi "$WIFI" && announce "Wi-Fi $WIFI${WHY:+ ($WHY)}"
+	case $WIFI in
+	fast | slow | ap-missing)
+		WIFI_BAD=yes
+		get bad_since ""
+		[ -n "$VALUE" ] || put bad_since "$NOW"
+		if [ "$WIFI" = fast ]; then
+			get fast_since ""
+			[ -n "$VALUE" ] || put fast_since "$NOW"
+		else
+			drop fast_since
+		fi
+		if [ "$WIFI" = ap-missing ]; then
+			drop slow_since
+		else
+			get slow_since ""
+			[ -n "$VALUE" ] || put slow_since "$NOW"
+		fi
+		drop ok_since
+		;;
+	*)
+		WIFI_BAD=no
+		drop bad_since
+		drop fast_since
+		drop slow_since
+		if [ "$WIFI" = ok ]; then
+			get ok_since ""
+			[ -n "$VALUE" ] || put ok_since "$NOW"
+		else
+			drop ok_since
+		fi
+		;;
+	esac
+}
+
+class_since() {
+	case $WIFI in
+	fast) getn fast_since "$NOW" ;;
+	slow) getn slow_since "$NOW" ;;
+	*) getn bad_since "$NOW" ;;
+	esac
+	SINCE=$VALUE
+}
+
+network_action() {
+	put last_network_action "$NOW"
+	announce "network $1 (Wi-Fi $WIFI for $2 s${WHY:+: $WHY})"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run S40wallview-network $1"
+		return
+	fi
+	probe network "$NETWORK_SECONDS" "$INIT/S40wallview-network" "$1" || log "network $1 failed"
+}
+
+wifi_actions() {
+	local since d last_reset last_restart reference fast_d
+	[ "$WIFI_BAD" = yes ] || return
+	[ "$SOFT" = no ] && [ "$PERSISTENT" = no ] || return
+	getn config_changed 0
+	[ "$VALUE" -gt 0 ] && [ $((NOW - VALUE)) -lt "$CONFIG_QUIET" ] && return
+	getn bad_since "$NOW"
+	since=$VALUE
+	d=$((NOW - since))
+	getn last_reset 0
+	last_reset=$VALUE
+	getn last_restart 0
+	last_restart=$VALUE
+	getn fast_since "$NOW"
+	fast_d=$((NOW - VALUE))
+	getn slow_since "$NOW"
+	reference=$VALUE
+	[ "$last_reset" -ge "$reference" ] && reference=$last_reset
+	if { [ "$WIFI" = fast ] && [ "$last_reset" -lt "$since" ] && [ "$fast_d" -ge "$RESET_AFTER" ]; } ||
+		{ [ "$WIFI" != ap-missing ] && [ $((NOW - reference)) -ge "$RESET_EVERY" ]; }; then
+		network_action reset "$d"
+		put last_reset "$NOW"
+		put last_restart "$NOW"
+		return
+	fi
+	if [ "$d" -ge "$RESTART_AFTER" ] && { [ "$last_restart" -lt "$since" ] || [ $((NOW - last_restart)) -ge "$RESTART_EVERY" ]; }; then
+		network_action restart "$d"
+		put last_restart "$NOW"
+	fi
+}
+
+backoff() {
+	local value count cap
+	value=$1
+	count=0
+	while [ "$count" -lt "$N" ] && [ "$value" -lt "$BACKOFF_CAP" ]; do
+		value=$((value * 3))
+		count=$((count + 1))
+	done
+	cap=$BACKOFF_CAP
+	[ "$1" -gt "$cap" ] && cap=$1
+	[ "$value" -gt "$cap" ] && value=$cap
+	REQUIRED=$value
+}
+
+kill_browser() {
+	announce "killing wallview-browser $1: $3"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would kill wallview-browser $1"
+	else
+		kill -9 "$1" 2>/dev/null
+	fi
+	put killed "$1 $2 $NOW"
+	[ "$4" = stale ] || return
+	echo "$NOW" >> "$STATE/kills"
+	count_recent kills "$KILL_WINDOW"
+	if [ "$RECENT" -ge "$KILL_LIMIT" ]; then
+		DISPLAY_REASON="wallview-browser killed $RECENT times within $KILL_WINDOW s"
+		LATCH=yes
+	fi
+}
+
+count_recent() {
+	local time weight
+	RECENT=0
+	[ -f "$STATE/$1" ] || return
+	: > "$STATE/$1.new"
+	while read -r time weight; do
+		is_number "$time" || continue
+		[ $((NOW - time)) -le "$2" ] || continue
+		echo "$time $weight" >> "$STATE/$1.new"
+		is_number "$weight" || weight=1
+		RECENT=$((RECENT + weight))
+	done < "$STATE/$1"
+	mv "$STATE/$1.new" "$STATE/$1"
+}
+
+browser_pid() {
+	BROWSER=
+	probe pidof "$PROBE_SECONDS" pidof wallview-browser || return 1
+	read -r BROWSER rest < "$PROBE_OUT"
+	is_number "$BROWSER"
+}
+
+check_killed() {
+	local pid start at
+	get killed ""
+	[ -n "$VALUE" ] || return
+	set -- $VALUE
+	pid=$1
+	start=$2
+	at=$3
+	if is_number "$pid" && process_info "$pid" && [ "$PSTART" = "$start" ]; then
+		is_number "$at" && [ $((NOW - at)) -ge "$KILL_CHECK" ] && [ "$DRY_RUN" = no ] &&
+			DISPLAY_REASON="kernel stuck: wallview-browser $pid survived SIGKILL"
+	else
+		drop killed
+	fi
+}
+
+check_browser() {
+	local hb_time hb_pid age stale
+	[ -f "$HEARTBEAT" ] || return
+	browser_pid || return
+	process_info "$BROWSER" || return
+	age=$((NOW - PSTART / CLOCK_TICKS))
+	hb_time=
+	hb_pid=
+	read -r hb_time hb_pid < "$HEARTBEAT"
+	stale=no
+	if [ "$hb_pid" = "$BROWSER" ] && is_number "$hb_time"; then
+		[ $((NOW - hb_time)) -gt "$STALE_HEARTBEAT" ] && stale=yes
+	elif [ "$age" -gt "$FIRST_HEARTBEAT" ]; then
+		stale=yes
+	fi
+	transition heartbeat "$stale" && [ "$stale" = yes ] && announce "wallview-browser $BROWSER heartbeat stale"
+	[ "$stale" = no ] && [ "$hb_pid" = "$BROWSER" ] && BROWSER_UP=yes
+	[ "$stale" = yes ] || return
+	STALE=yes
+	[ "$SOFT" = no ] && [ "$PERSISTENT" = no ] || return
+	get killed ""
+	set -- $VALUE
+	[ "${1:-}" = "$BROWSER" ] && return
+	kill_browser "$BROWSER" "$PSTART" "heartbeat stale" stale
+}
+
+check_drm() {
+	local count new kill_at
+	probe dmesg "$PROBE_SECONDS" sh -c \
+		'dmesg | grep -v -e "wallview-health:" -e "wallview-reboot:" | grep -c -e "flip_done timed out" -e "commit wait timed out"'
+	[ $? -eq 124 ] && return
+	read -r count < "$PROBE_OUT"
+	is_number "$count" || return
+	get drm_count ""
+	if ! is_number "$VALUE"; then
+		put drm_count "$count"
+		return
+	fi
+	new=$((count - VALUE))
+	put drm_count "$count"
+	if [ "$new" -gt 0 ]; then
+		echo "$NOW $new" >> "$STATE/drm-events"
+		announce "$new new DRM commit timeouts"
+	fi
+	count_recent drm-events "$DRM_WINDOW"
+	[ "$RECENT" -ge "$DRM_LIMIT" ] || return
+	DRM_STUCK=yes
+	[ "$SOFT" = no ] && [ "$PERSISTENT" = no ] || return
+	getn drm_kill 0
+	kill_at=$VALUE
+	if [ "$kill_at" -gt 0 ] && [ $((NOW - kill_at)) -le "$DRM_WINDOW" ]; then
+		DISPLAY_REASON="display stuck: DRM commit timeouts continue after a browser restart"
+		LATCH=yes
+		return
+	fi
+	put drm_kill "$NOW"
+	drop drm-events
+	browser_pid && process_info "$BROWSER" && kill_browser "$BROWSER" "$PSTART" "DRM commit timeouts" drm
+}
+
+check_hung() {
+	local count
+	count=
+	[ -f "$ROOT/proc/sys/kernel/hung_task_detect_count" ] || return
+	read -r count < "$ROOT/proc/sys/kernel/hung_task_detect_count"
+	is_number "$count" || return
+	get hung_count ""
+	if is_number "$VALUE" && [ "$count" -gt "$VALUE" ]; then
+		put hung_at "$NOW"
+		announce "hung task detected ($count since boot)"
+	fi
+	put hung_count "$count"
+	getn hung_at 0
+	HUNG=no
+	[ "$VALUE" -gt 0 ] && [ $((NOW - VALUE)) -le "$HUNG_WINDOW" ] && HUNG=yes
+	[ "$HUNG" = yes ] || return
+	if [ "$STALE" = yes ] || [ "$DRM_STUCK" = yes ] || [ "$WIFI_BAD" = yes ]; then
+		DISPLAY_REASON="hung task with a stale browser, stuck display or failed Wi-Fi"
+	fi
+}
+
+check_storage() {
+	local reason
+	[ "$NOW" -ge "$BOOT_STALL" ] && [ -e "$STORAGE_FAILED" ] || return
+	reason=
+	read -r reason < "$STORAGE_FAILED"
+	DISPLAY_REASON="storage failed (${reason:-unknown})"
+}
+
+check_boot_stall() {
+	local pid
+	[ ! -e "$BOOT_COMPLETE" ] && [ "$NOW" -ge "$BOOT_STALL" ] || return
+	if probe repair "$PROBE_SECONDS" pidof e2fsck mke2fs; then
+		for pid in $(cat "$PROBE_OUT"); do
+			is_number "$pid" && process_info "$pid" || continue
+			[ $((NOW - PSTART / CLOCK_TICKS)) -lt "$REPAIR_LIMIT" ] || continue
+			transition data-repair yes && announce "boot stall check deferred while /data is checked or created"
+			return
+		done
+	fi
+	DISPLAY_REASON="boot stalled before the kiosk started"
+}
+
+check_display() {
+	DISPLAY_REASON=
+	DISPLAY_PENDING=
+	LATCH=no
+	STALE=no
+	BROWSER_UP=no
+	DRM_STUCK=no
+	HUNG=no
+	check_boot_stall
+	check_storage
+	check_killed
+	check_browser
+	check_drm
+	check_hung
+	[ "$STUCK" -ge "$STUCK_LIMIT" ] && DISPLAY_REASON="kernel stuck: $STUCK abandoned probes"
+	transition display "${DISPLAY_REASON:-ok}" && announce "display: ${DISPLAY_REASON:-ok}"
+	if [ -n "$DISPLAY_REASON" ] || [ "$STALE" = yes ] || [ "$DRM_STUCK" = yes ]; then
+		put display_seen "$NOW"
+	fi
+	if [ "$LATCH" = yes ]; then
+		put display_pending "$DISPLAY_REASON"
+		return
+	fi
+	get display_pending ""
+	[ -n "$VALUE" ] || return
+	DISPLAY_PENDING=$VALUE
+	getn display_seen 0
+	if [ $((NOW - VALUE)) -gt "$DISPLAY_PENDING_SECONDS" ]; then
+		announce "display healthy for $DISPLAY_PENDING_SECONDS s, pending display reboot dropped"
+		drop display_pending
+		DISPLAY_PENDING=
+	fi
+}
+
+restart_loop() {
+	local pid
+	[ -f "$1" ] || return
+	pid=
+	read -r pid < "$1"
+	is_number "$pid" || return
+	kill -0 "$pid" 2>/dev/null && return
+	announce "$2 loop gone, starting it again"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run $3 ${4:-start}"
+		return
+	fi
+	probe loop "$PROBE_SECONDS" "$INIT/$3" "${4:-start}" || log "$3 ${4:-start} failed"
+}
+
+check_services() {
+	[ "$SOFT" = no ] && [ "$PERSISTENT" = no ] || return
+	restart_loop "$KIOSK_PIDFILE" kiosk S99wallview-kiosk
+	restart_loop "$AGENT_PIDFILE" agent S60wallview-agent
+	[ -e "$STOPPING" ] || restart_loop "$LOG_PIDFILE" log S07wallview-log respawn
+}
+
+confirm_boot() {
+	announce "boot confirmed ($1), resetting the boot counter"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run wallview-boot confirm"
+	elif ! probe confirm "$PROBE_SECONDS" wallview-boot confirm; then
+		log "wallview-boot confirm failed"
+		return
+	fi
+	put validated 1
+}
+
+read_record() {
+	local letter
+	probe record "$PROBE_SECONDS" wallview-state status || return 1
+	case $BOOTED in
+	A) letter=a ;;
+	B) letter=b ;;
+	*) letter=none ;;
+	esac
+	RECORD=$(sed -n 's/^record=//p' "$PROBE_OUT")
+	MANUAL=$(sed -n 's/^manual_good=//p' "$PROBE_OUT")
+	SLOT_STATUS=$(sed -n "s/^slot_${letter}_status=//p" "$PROBE_OUT")
+}
+
+guard_pids() {
+	local file comm pid
+	GUARD=
+	for file in "$ROOT"/proc/[0-9]*/comm; do
+		comm=
+		read -r comm 2>/dev/null < "$file" || continue
+		[ "$comm" = wallview-guard ] || continue
+		pid=${file%/comm}
+		pid=${pid##*/}
+		process_info "$pid" && [ "$PSTATE" != Z ] && GUARD="$GUARD $pid"
+	done
+	[ -n "$GUARD" ]
+}
+
+feeder_pids() {
+	local file comm pid
+	FEEDERS=
+	FEEDER_NAMES=
+	for file in "$ROOT"/proc/[0-9]*/comm; do
+		comm=
+		read -r comm 2>/dev/null < "$file" || continue
+		case $comm in
+		watchdog | wallview-guard) ;;
+		*) continue ;;
+		esac
+		pid=${file%/comm}
+		pid=${pid##*/}
+		process_info "$pid" || continue
+		FEEDERS="$FEEDERS $pid"
+		FEEDER_NAMES="${FEEDER_NAMES:+$FEEDER_NAMES, }$comm $pid"
+	done
+	[ -n "$FEEDERS" ]
+}
+
+agent_age() {
+	AGENT_AGE=0
+	probe pidof-agent "$PROBE_SECONDS" pidof wallview-agent || return 1
+	read -r AGENT rest < "$PROBE_OUT"
+	is_number "$AGENT" && process_info "$AGENT" || return 1
+	AGENT_AGE=$((NOW - PSTART / CLOCK_TICKS))
+}
+
+trial_failing() {
+	TRIAL_WHY=
+	case $WIFI in
+	ok | unconfigured) ;;
+	*) TRIAL_WHY="Wi-Fi $WIFI" ;;
+	esac
+	[ -e "$BOOT_COMPLETE" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }kiosk not started"
+	[ "$BROWSER_UP" = yes ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }browser not up"
+	[ -z "$DISPLAY_REASON$DISPLAY_PENDING" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display: ${DISPLAY_REASON:-$DISPLAY_PENDING}"
+	[ "$STALE" = no ] && [ "$DRM_STUCK" = no ] && [ "$HUNG" = no ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display not settled"
+	agent_age
+	[ "$AGENT_AGE" -ge "$AGENT_SECONDS" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }agent up for less than $AGENT_SECONDS s"
+	[ -n "$TRIAL_WHY" ]
+}
+
+mark_good() {
+	local pid
+	if ! guard_pids; then
+		transition trial "health passed, no wallview-guard running" && announce "trial: health passed, but no wallview-guard runs, not marking good"
+		return
+	fi
+	announce "trial: health passed, marking slot $BOOTED good"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run wallview-state mark-good and signal wallview-guard$GUARD"
+		put validated 1
+		return
+	fi
+	if ! probe mark-good "$PROBE_SECONDS" wallview-state mark-good; then
+		log "wallview-state mark-good failed: $(head -c 300 "$STATE/probe/mark-good/err" 2>/dev/null | tr '\n' ' ')"
+		return
+	fi
+	for pid in $GUARD; do
+		kill -USR1 "$pid" 2>/dev/null || log "SIGUSR1 to wallview-guard $pid failed"
+	done
+	put trial "marked good"
+	put validated 1
+}
+
+judge_trial() {
+	if trial_failing; then
+		drop trial_since
+		transition trial "waiting: $TRIAL_WHY" && announce "trial: waiting for $TRIAL_WHY"
+		return
+	fi
+	get trial_since ""
+	if [ -z "$VALUE" ]; then
+		put trial_since "$NOW"
+		return
+	fi
+	is_number "$VALUE" && [ $((NOW - VALUE)) -ge "$VALIDATE_SECONDS" ] || return
+	if [ "$MANUAL" = 1 ]; then
+		transition trial "health passed, waiting for manual mark-good" &&
+			announce "trial: health passed, waiting for manual mark-good"
+		return
+	fi
+	mark_good
+}
+
+userspace_up() {
+	local rc
+	[ -e "$BOOT_COMPLETE" ] && [ "$NOW" -ge "$USERSPACE_UPTIME" ] || return
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run wallview-state userspace-up"
+		put validated 1
+		return
+	fi
+	probe userspace-up "$PROBE_SECONDS" wallview-state userspace-up
+	rc=$?
+	[ "$rc" = 1 ] && [ "$SLOT_STATUS" = good ] && rc=refused-on-good
+	case $rc in
+	0) announce "userspace up, slot $BOOTED is good, boot counter reset" ;;
+	1) announce "userspace-up refused, nothing to do: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')" ;;
+	*)
+		transition userspace-up "$rc" && announce "wallview-state userspace-up failed with status $rc: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')"
+		return
+		;;
+	esac
+	put validated 1
+}
+
+validate_slot() {
+	[ -f "$STATE/validated" ] && return
+	read_record || return
+	if [ "$RECORD" = valid ] && [ "$SLOT_STATUS" = trial ]; then
+		judge_trial
+	else
+		userspace_up
+	fi
+}
+
+validate_boot() {
+	[ "$HEALTH_OFF" = yes ] && return
+	if [ "$WIFI" = ok ] && [ -n "$IDENTITY" ] && [ "$PROVEN" != 1 ]; then
+		getn ok_since "$NOW"
+		if [ $((NOW - VALUE)) -ge "$VALIDATE_SECONDS" ]; then
+			announce "slot $IDENTITY proven by Wi-Fi"
+			if [ "$DRY_RUN" = yes ]; then
+				log "dry run: would run wallview-boot proven $IDENTITY"
+				put proven 1
+			elif probe proven "$PROBE_SECONDS" wallview-boot proven "$IDENTITY"; then
+				put proven 1
+			fi
+		fi
+	fi
+	if [ "$AB" = yes ]; then
+		validate_slot
+		return
+	fi
+	[ -f "$STATE/validated" ] && return
+	VALID=no
+	[ "$WIFI" = ok ] && VALID=yes
+	[ "$WIFI" = unconfigured ] && [ -e "$BOOT_COMPLETE" ] && VALID=yes
+	case $VALID in
+	yes)
+		get valid_since ""
+		if [ -z "$VALUE" ]; then
+			put valid_since "$NOW"
+		elif is_number "$VALUE" && [ $((NOW - VALUE)) -ge "$VALIDATE_SECONDS" ]; then
+			confirm_boot "Wi-Fi $WIFI"
+			return
+		fi
+		;;
+	*)
+		drop valid_since
+		;;
+	esac
+	if [ "$PROVEN" = 1 ] && [ -e "$BOOT_COMPLETE" ] && [ "$NOW" -ge "$PROVEN_UPTIME" ]; then
+		confirm_boot "proven slot up for $NOW s"
+	fi
+}
+
+reboot_now() {
+	local arguments
+	getn rebooting 0
+	[ "$VALUE" -gt 0 ] && [ $((NOW - VALUE)) -lt "$REBOOT_RETRY" ] && return
+	if [ -f "$STATE/reboot.rc" ]; then
+		get reboot.rc ""
+		announce "previous reboot request ended with status $VALUE"
+		drop reboot.rc
+	fi
+	arguments="--health $((N + 1))"
+	[ "$PROVEN" = 1 ] && [ "$AB" = no ] && arguments="$arguments --reset-tries"
+	announce "rebooting: $1"
+	put rebooting "$NOW"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run wallview-boot reboot $arguments"
+		drop display_pending
+		return
+	fi
+	setsid sh -c 'wallview-boot reboot "$@"; echo $? > "$0"' "$STATE/reboot.rc" $arguments "$1" \
+		</dev/null >/dev/null 2>&1 &
+}
+
+decide_reboot() {
+	local d reason display
+	[ "$PERSISTENT" = no ] || return
+	reason=
+	if [ "$WIFI_BAD" = yes ]; then
+		getn bad_since "$NOW"
+		d=$((NOW - VALUE))
+		getn last_network_action 0
+		if [ "$SOFT" = yes ]; then
+			[ "$d" -ge "$LAST_RESORT_SECONDS" ] && reason="Wi-Fi $WIFI for $d s while inhibited"
+		elif [ "$VALUE" -gt 0 ] && [ $((NOW - VALUE)) -lt "$ACTION_SETTLE" ]; then
+			:
+		else
+			class_since
+			d=$((NOW - SINCE))
+			case $WIFI in
+			fast) REQUIRED=$FAST_SECONDS ;;
+			slow) REQUIRED=$SLOW_SECONDS ;;
+			*) REQUIRED=$AP_MISSING_SECONDS ;;
+			esac
+			if [ "$PROVEN" = 1 ]; then
+				backoff "$REQUIRED"
+			elif [ "$REQUIRED" -gt "$UNPROVEN_CAP" ]; then
+				REQUIRED=$UNPROVEN_CAP
+			fi
+			[ "$d" -ge "$REQUIRED" ] && reason="Wi-Fi $WIFI for $d s${WHY:+ ($WHY)}"
+		fi
+	fi
+	display=${DISPLAY_REASON:-$DISPLAY_PENDING}
+	if [ -z "$reason" ] && [ -n "$display" ] && [ "$SOFT" = no ]; then
+		backoff "$DISPLAY_FLOOR"
+		if [ "$NOW" -ge "$REQUIRED" ]; then
+			reason=$display
+		else
+			transition deferred "$REQUIRED" && announce "display reboot deferred until uptime $REQUIRED s"
+		fi
+	fi
+	[ -n "$reason" ] && reboot_now "$reason"
+}
+
+update_healthy() {
+	case $WIFI in
+	ok | unconfigured) ;;
+	*) drop healthy_since; return ;;
+	esac
+	if [ -n "$DISPLAY_REASON" ] || [ -n "$DISPLAY_PENDING" ] || [ "$STALE" = yes ] || [ "$DRM_STUCK" = yes ] || [ "$HUNG" = yes ]; then
+		drop healthy_since
+		return
+	fi
+	get healthy_since ""
+	[ -n "$VALUE" ] || { put healthy_since "$NOW"; return; }
+	[ "$N" -gt 0 ] && is_number "$VALUE" && [ $((NOW - VALUE)) -ge "$HEALTHY_RESET" ] || return
+	announce "healthy for $((NOW - VALUE)) s, clearing the reboot counter ($N)"
+	if [ "$DRY_RUN" = yes ]; then
+		log "dry run: would run wallview-boot health 0"
+	elif ! probe health "$PROBE_SECONDS" wallview-boot health 0; then
+		return
+	fi
+	N=0
+	put n 0
+}
+
+cap_file() {
+	local size
+	[ -f "$1" ] || return
+	size=$(wc -c < "$1")
+	is_number "$size" && [ "$size" -gt "$LOG_LIMIT" ] || return
+	tail -c $((LOG_LIMIT / 2)) "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+
+flush_logs() {
+	cap_file "$LOG"
+	cap_file "$STATE/data-pending"
+	[ "$DRY_RUN" = no ] && [ "$DATA_MOUNTED" = yes ] || return
+	[ -s "$STATE/data-pending" ] || [ -s "$STATE/data-sending" ] || return
+	[ -s "$STATE/data-sending" ] || mv "$STATE/data-pending" "$STATE/data-sending"
+	probe data-log "$PROBE_SECONDS" sh -c \
+		'cat "$1" >> "$2" && size=$(wc -c < "$2") && { [ "$size" -le "$3" ] || { tail -c $(($3 / 2)) "$2" > "$2.tmp" && mv "$2.tmp" "$2"; }; }' \
+		sh "$STATE/data-sending" "$DATA_LOG" "$LOG_LIMIT" && rm -f "$STATE/data-sending"
+}
+
+tick() {
+	uptime_now
+	reap_children
+	prune_stuck
+	boot_facts
+	refresh_inhibit
+	check_wifi
+	wifi_actions
+	check_display
+	check_services
+	validate_boot
+	decide_reboot
+	update_healthy
+	flush_logs
+	uptime_now
+	put tick "$NOW"
+}
+
+refusal() {
+	[ "$NOW" -ge "$REBOOT_FLOOR" ] || return 0
+	deadline_pending "$NO_REBOOT" && return 0
+	[ -e "$PERSISTENT_OFF" ] && return 0
+	return 1
+}
+
+deadman() {
+	local pid start tick age limit proven arguments fallback_n value
+	fallback_n=
+	feeder_pids
+	uptime_now
+	announce "deadman started (watchdog feeders: ${FEEDER_NAMES:-none found})"
+	while true; do
+		sleep "$DEADMAN_INTERVAL"
+		uptime_now
+		if [ ! -f "$STATE/n" ] && [ -z "$fallback_n" ]; then
+			[ -n "$MISC" ] || MISC=$(find_partition misc)
+			if read_sector "$HEALTH_SECTOR" deadman-misc; then
+				value=${SECTOR#WALLVIEW-HEALTH=}
+				[ "$value" != "$SECTOR" ] && is_number "$value" || value=0
+				fallback_n=$value
+			fi
+		fi
+		getn n "${fallback_n:-0}"
+		N=$VALUE
+		backoff "$DEADMAN_SECONDS"
+		limit=$REQUIRED
+		getn tick ""
+		if [ -n "$VALUE" ]; then
+			age=$((NOW - VALUE))
+		else
+			age=$NOW
+		fi
+		[ "$age" -gt "$limit" ] || { drop deadman-state; continue; }
+		get run ""
+		set -- $VALUE
+		pid=${1:-}
+		start=${2:-}
+		if ! is_number "$pid" || ! is_number "$start" || ! process_info "$pid" || [ $((NOW - start)) -le "$limit" ]; then
+			transition deadman-state restarting && announce "supervisor tick is $age s old but run was restarted, not rebooting"
+			continue
+		fi
+		if transition deadman-state stalled; then
+			announce "supervisor stalled, tick is $age s old"
+			continue
+		fi
+		if refusal; then
+			log "deadman: reboot refused (uptime, slot write or off switch)"
+			continue
+		fi
+		getn proven 0
+		proven=$VALUE
+		arguments="--health $((N + 1))"
+		[ "$proven" = 1 ] && [ "$AB" = no ] && arguments="$arguments --reset-tries"
+		if [ "$DRY_RUN" = yes ]; then
+			log "dry run: would run wallview-boot reboot $arguments"
+			continue
+		fi
+		setsid wallview-boot reboot $arguments "health supervisor stalled" </dev/null >/dev/null 2>&1 &
+		sleep "$DEADMAN_FALLBACK"
+		uptime_now
+		refusal && continue
+		feeder_pids
+		announce "deadman: reboot did not happen, killing watchdog feeders (${FEEDER_NAMES:-none found}) and forcing it"
+		for pid in $FEEDERS; do
+			kill -9 "$pid" 2>/dev/null
+		done
+		echo b > "$ROOT/proc/sysrq-trigger"
+	done
+}
+
+prepare() {
+	mkdir -p "$STATE/probe"
+	HEALTH_OFF=no
+	grep -qw "wallview.test=1" "$ROOT/proc/cmdline" 2>/dev/null && HEALTH_OFF=yes
+	AB=no
+	BOOTED=
+	for word in $(cat "$ROOT/proc/cmdline" 2>/dev/null); do
+		case $word in
+		rauc.slot=*) AB=yes; BOOTED=${word#rauc.slot=} ;;
+		esac
+	done
+	MISC=
+	PRIMARY=
+	N=0
+	PROVEN=0
+	IDENTITY=
+}
+
+command=${1:-}
+[ "${2:-}" = --dry-run ] && DRY_RUN=yes
+prepare
+case "$command" in
+run)
+	uptime_now
+	if [ "$DRY_RUN" = yes ]; then
+		announce "supervisor started (dry run)"
+	else
+		announce "supervisor started"
+	fi
+	while true; do
+		tick
+		sleep "$TICK_SECONDS"
+	done
+	;;
+tick)
+	tick
+	;;
+deadman)
+	deadman
+	;;
+*)
+	echo "usage: wallview-health run|tick|deadman [--dry-run]" >&2
+	exit 2
+	;;
+esac

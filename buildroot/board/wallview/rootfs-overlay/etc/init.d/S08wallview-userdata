@@ -1,0 +1,328 @@
+#!/bin/sh
+
+DEVICE=${WALLVIEW_USERDATA_DEVICE:-}
+SYS_BLOCK=${WALLVIEW_USERDATA_SYS_BLOCK:-/sys/class/block}
+MOUNT=${WALLVIEW_USERDATA_MOUNT:-/userdata}
+RUN=${WALLVIEW_USERDATA_RUN:-/run/wallview}
+KMSG=${WALLVIEW_USERDATA_KMSG:-/dev/kmsg}
+FLAG=${WALLVIEW_USERDATA_FLAG:-/data/wallview/userdata-formatted}
+CHROMIUM=${WALLVIEW_USERDATA_CHROMIUM:-/usr/lib/wallview/chromium}
+OS_RELEASE=${WALLVIEW_USERDATA_OS_RELEASE:-/etc/os-release}
+FSCK_SECONDS=${WALLVIEW_USERDATA_FSCK_SECONDS:-600}
+FORMAT_SECONDS=${WALLVIEW_USERDATA_FORMAT_SECONDS:-600}
+BACKGROUND=${WALLVIEW_USERDATA_BACKGROUND:-yes}
+BOOT_COMPLETE=${WALLVIEW_USERDATA_BOOT_COMPLETE:-/run/wallview/boot-complete}
+LABEL=wallview-user
+
+MOUNT_OPTIONS=noatime,nodev,nosuid,noexec,errors=remount-ro
+BLOCK_SIZE=4096
+BACKUP_SUPERBLOCK=32768
+STOP_POLLS=5
+
+STORAGE_READY=$RUN/storage-ready
+READY=$RUN/userdata-ready
+FAILED=$RUN/userdata-failed
+REPAIRED=$RUN/userdata-repaired
+PIDFILE=$RUN/userdata.pid
+CHILD=$RUN/userdata-child.pid
+FSCK_OUT=$RUN/userdata-fsck.out
+
+chromium_image() {
+	[ -f "$CHROMIUM/usr/lib/chromium/chromium" ] && return 0
+	[ -d "$CHROMIUM" ] && grep -qx WALLVIEW_VARIANT=dev "$OS_RELEASE" 2>/dev/null
+}
+
+log() {
+	echo "userdata: $*"
+	echo "wallview-userdata: $*" >> "$KMSG" 2>/dev/null
+}
+
+report() {
+	log "$*"
+	echo "$*" >> "$REPAIRED"
+}
+
+find_partition() {
+	local uevent name found
+	found=
+	for uevent in "$SYS_BLOCK"/*/uevent; do
+		grep -qx "PARTNAME=userdata" "$uevent" 2>/dev/null || continue
+		name=$(sed -n 's/^DEVNAME=//p' "$uevent")
+		case $name in
+		mmcblk*p*) ;;
+		*) continue ;;
+		esac
+		[ -z "$found" ] || return 1
+		found=$name
+	done
+	[ -n "$found" ] || return 1
+	echo "/dev/$found"
+}
+
+bounded() {
+	local seconds code
+	seconds=$1
+	shift
+	timeout "$seconds" "$@" &
+	echo $! > "$CHILD"
+	wait $!
+	code=$?
+	rm -f "$CHILD"
+	return "$code"
+}
+
+superblock_ours() {
+	local copy magic label
+	copy=$RUN/userdata-superblock
+	rm -f "$copy"
+	if ! timeout 10 dd if="$DEVICE" of="$copy" bs=1024 skip=1 count=1 2>/dev/null ||
+		[ "$(wc -c < "$copy" 2>/dev/null)" != 1024 ]; then
+		rm -f "$copy"
+		return 2
+	fi
+	magic=$(dd if="$copy" bs=1 skip=56 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+	label=$(dd if="$copy" bs=1 skip=120 count=16 2>/dev/null | tr -d '\0')
+	rm -f "$copy"
+	[ "$magic" = 53ef ] && [ "$label" = "$LABEL" ]
+}
+
+try_fsck() {
+	local code line
+	mountpoint -q "$MOUNT" && return 2
+	bounded "$FSCK_SECONDS" e2fsck "$@" "$DEVICE" > "$FSCK_OUT" 2>&1 < /dev/null
+	code=$?
+	head -n 20 "$FSCK_OUT" | while IFS= read -r line; do log "e2fsck: $line"; done
+	log "e2fsck $* exited $code"
+	if grep -qE "Input/output error|Error reading block" "$FSCK_OUT"; then
+		rm -f "$FSCK_OUT"
+		return 2
+	fi
+	rm -f "$FSCK_OUT"
+	[ "$code" -le 3 ] && return 0
+	[ "$code" -le 15 ] && return 1
+	return 2
+}
+
+mount_userdata() {
+	mountpoint -q "$MOUNT" && return 0
+	timeout 30 mount -t ext4 -o "$MOUNT_OPTIONS" "$DEVICE" "$MOUNT" 2>/dev/null
+	mountpoint -q "$MOUNT"
+}
+
+write_flag() {
+	{
+		echo "boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+		echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
+		echo "device=$DEVICE"
+	} > "$FLAG.new" && mv "$FLAG.new" "$FLAG" && sync
+}
+
+format_userdata() {
+	if [ ! -e "$FLAG" ]; then
+		write_flag || { REASON=flag; return 1; }
+	fi
+	report "formatting userdata ($1)"
+	bounded "$FORMAT_SECONDS" mke2fs -q -F -t ext4 -b "$BLOCK_SIZE" -e remount-ro \
+		-E lazy_itable_init=0,lazy_journal_init=0 -L "$LABEL" "$DEVICE" < /dev/null ||
+		{ REASON=format; return 1; }
+	mount_userdata || { REASON=mount; return 1; }
+	chmod 0755 "$MOUNT"
+}
+
+fsck_then_mount() {
+	try_fsck "$@"
+	case $? in
+	0)
+		mount_userdata && return 0
+		REASON=mount
+		return 2
+		;;
+	1) return 1 ;;
+	esac
+	REASON=fsck
+	return 2
+}
+
+repair_flagged() {
+	if [ "$1" = yes ]; then
+		fsck_then_mount -p
+		case $? in
+		0) return 0 ;;
+		2) return 1 ;;
+		esac
+		report "e2fsck -y on the primary superblock"
+		fsck_then_mount -y
+		case $? in
+		0) return 0 ;;
+		2) return 1 ;;
+		esac
+	fi
+	report "e2fsck -y with the backup superblock at block $BACKUP_SUPERBLOCK"
+	try_fsck -y -b "$BACKUP_SUPERBLOCK" -B "$BLOCK_SIZE"
+	case $? in
+	0)
+		superblock_ours
+		case $? in
+		0)
+			mount_userdata && return 0
+			REASON=mount
+			return 1
+			;;
+		1) format_userdata "the backup superblock is not ours, the flag says the partition is" ; return ;;
+		esac
+		REASON=read
+		return 1
+		;;
+	2) REASON=fsck; return 1 ;;
+	esac
+	format_userdata "unrecoverable, the flag says it is ours"
+}
+
+check_unflagged() {
+	try_fsck -p
+	case $? in
+	0) mount_userdata && return 0; REASON=mount ;;
+	*) REASON=fsck ;;
+	esac
+	return 1
+}
+
+check_userdata() {
+	local ours flagged
+	REASON=
+	if [ ! -d "$MOUNT" ]; then
+		REASON=mountpoint
+		return 1
+	fi
+	if [ -z "$DEVICE" ]; then
+		DEVICE=$(find_partition) || { REASON=partition; return 1; }
+	fi
+	flagged=unknown
+	if [ -e "$STORAGE_READY" ]; then
+		flagged=no
+		[ -e "$FLAG" ] && flagged=yes
+	fi
+	superblock_ours
+	case $? in
+	0) ours=yes ;;
+	1) ours=no ;;
+	*) REASON=read; return 1 ;;
+	esac
+	if [ "$flagged" = yes ]; then
+		repair_flagged "$ours"
+		return
+	fi
+	if [ "$ours" = yes ]; then
+		check_unflagged
+		return
+	fi
+	if [ "$flagged" = unknown ]; then
+		log "not our file system, and /data is not ready to tell whether it was ours: left untouched"
+		REASON=data
+		return 1
+	fi
+	if ! chromium_image; then
+		log "not our file system and no Chromium in this image: left untouched"
+		REASON=foreign
+		return 1
+	fi
+	format_userdata "first use"
+}
+
+wait_for_boot() {
+	until [ -e "$BOOT_COMPLETE" ]; do
+		sleep 1
+	done
+}
+
+run_check() {
+	if [ "$BACKGROUND" = yes ]; then
+		echo $$ > "$PIDFILE"
+		wait_for_boot
+	fi
+	if check_userdata; then
+		touch "$READY"
+		log "mounted on $MOUNT"
+	else
+		echo "${REASON:-unknown}" > "$FAILED"
+		log "not available (${REASON:-unknown})"
+	fi
+	[ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
+}
+
+recorded_pid() {
+	local pid
+	[ -s "$1" ] || return 1
+	read -r pid < "$1"
+	case $pid in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE "$2" || return 1
+	echo "$pid"
+}
+
+checking_pid() {
+	recorded_pid "$PIDFILE" "S08wallview-userdata check"
+}
+
+start() {
+	mkdir -p "$RUN"
+	checking_pid > /dev/null && return 0
+	if mountpoint -q "$MOUNT"; then
+		touch "$READY"
+		return 0
+	fi
+	rm -f "$READY" "$FAILED" "$REPAIRED"
+	if [ "$BACKGROUND" = yes ]; then
+		setsid sh "$0" check < /dev/null > /dev/null 2>&1 &
+	else
+		run_check
+	fi
+}
+
+signal_users() {
+	mountpoint -q "$MOUNT" || return 1
+	timeout 1 fuser -m -s -k "-$1" "$MOUNT" > /dev/null 2>&1
+}
+
+unmount() {
+	local polls=0
+	until umount "$MOUNT" 2>/dev/null; do
+		mountpoint -q "$MOUNT" || return 0
+		[ "$polls" -ge "$1" ] && return 1
+		sleep 0.1
+		polls=$((polls + 1))
+	done
+}
+
+release() {
+	cd /
+	unmount 0 && return 0
+	signal_users TERM && log "stopped the processes that still used $MOUNT"
+	unmount "$STOP_POLLS" && return 0
+	signal_users KILL && log "killed the processes that still used $MOUNT after SIGTERM"
+	unmount "$STOP_POLLS" && return 0
+	if mount -o remount,ro "$MOUNT" 2>/dev/null; then
+		log "$MOUNT is still busy, remounted read only"
+	else
+		log "$MOUNT is still busy and stays writable"
+	fi
+	return 1
+}
+
+stop() {
+	local pid
+	if pid=$(checking_pid); then
+		kill -TERM -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+		log "check stopped"
+	fi
+	pid=$(recorded_pid "$CHILD" "e2fsck|mke2fs") && kill -TERM "$pid" 2>/dev/null
+	rm -f "$PIDFILE" "$CHILD" "$READY" "$FAILED" "$REPAIRED"
+	mountpoint -q "$MOUNT" && release
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+check) run_check ;;
+esac

@@ -1,0 +1,49 @@
+name: Shell tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
+      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-userdata"
+      - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
+      - "initramfs/wallview-boot"
+      - "buildroot/board/wallview/inittab-arm.sh"
+      - "tests/health/**"
+      - "tests/shutdown/**"
+      - "tests/logging/**"
+      - "tests/userdata/**"
+      - ".github/workflows/shell-tests.yml"
+  pull_request:
+    paths:
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
+      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-userdata"
+      - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
+      - "initramfs/wallview-boot"
+      - "buildroot/board/wallview/inittab-arm.sh"
+      - "tests/health/**"
+      - "tests/shutdown/**"
+      - "tests/logging/**"
+      - "tests/userdata/**"
+      - ".github/workflows/shell-tests.yml"
+
+jobs:
+  shell-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log daemon
+        run: TEST_SHELL=dash sh tests/logging/test-log.sh
+      - name: Health supervisor
+        run: TEST_SHELL=dash sh tests/health/test-health.sh
+      - name: Boot tool
+        run: TEST_SHELL=dash sh tests/health/test-boot.sh
+      - name: Shutdown arming in inittab
+        run: TEST_SHELL=dash sh tests/shutdown/test-inittab.sh
+      - name: Browser file system on userdata
+        run: sudo sh tests/userdata/test-userdata.sh

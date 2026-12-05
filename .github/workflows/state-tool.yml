@@ -1,0 +1,56 @@
+name: WallView state tool
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "initramfs/state/**"
+      - "tools/test-state.sh"
+      - "tools/test-guard.sh"
+      - "initramfs/ab.sh"
+      - "initramfs/init"
+      - "tools/test-init-ab.sh"
+      - "tools/mkbootimg.py"
+      - ".github/workflows/state-tool.yml"
+  pull_request:
+    paths:
+      - "initramfs/state/**"
+      - "tools/test-state.sh"
+      - "tools/test-guard.sh"
+      - "initramfs/ab.sh"
+      - "initramfs/init"
+      - "tools/test-init-ab.sh"
+      - "tools/mkbootimg.py"
+      - ".github/workflows/state-tool.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential busybox-static dmsetup e2fsprogs fdisk python3 util-linux
+
+      - name: Check init and ab.sh with BusyBox sh
+        run: |
+          busybox sh -n initramfs/init
+          busybox sh -n initramfs/ab.sh
+
+      - name: Test wallview-state
+        run: bash tools/test-state.sh
+
+      - name: Test wallview-guard
+        run: bash tools/test-guard.sh
+
+      - name: Test the slot init
+        run: bash tools/test-init-ab.sh

@@ -1,0 +1,57 @@
+name: Panel UI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ui/**"
+      - "tools/fonts/**"
+      - ".github/workflows/panel-ui.yml"
+  pull_request:
+    paths:
+      - "ui/**"
+      - "tools/fonts/**"
+      - ".github/workflows/panel-ui.yml"
+
+permissions:
+  contents: read
+
+env:
+  INTER_VERSION: "4.1"
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the fonts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q fonttools brotli
+          curl -fsSL -o "$RUNNER_TEMP/inter.zip" "https://github.com/rsms/inter/releases/download/v$INTER_VERSION/Inter-$INTER_VERSION.zip"
+          unzip -q -o "$RUNNER_TEMP/inter.zip" -d "$RUNNER_TEMP/inter"
+          "$RUNNER_TEMP/venv/bin/python" ../tools/fonts/inter-static.py "$(find "$RUNNER_TEMP/inter" -name InterVariable.woff2 | head -1)" "$RUNNER_TEMP/fonts"
+
+      - name: Check formatting and lints
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Render every screen
+        run: cargo run --locked -q -- render "$RUNNER_TEMP/fonts" "$RUNNER_TEMP/render"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panel-ui-renders
+          path: ${{ runner.temp }}/render
+          if-no-files-found: ignore

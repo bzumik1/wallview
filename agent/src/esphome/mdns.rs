@@ -24,7 +24,7 @@ impl Advertisement {
             ("board", "nspanel-pro".to_string()),
             ("network", "wifi".to_string()),
             ("project_name", "WallView.WallView OS".to_string()),
-            ("project_version", env!("CARGO_PKG_VERSION").to_string()),
+            ("project_version", crate::os_release::version_or_unknown().to_string()),
         ];
         if has_key {
             properties.push(("api_encryption", NOISE.to_string()));
@@ -33,13 +33,13 @@ impl Advertisement {
             properties.push(("api_provisioning", "zero-psk".to_string()));
         }
         let service = ServiceInfo::new(SERVICE_TYPE, &node, &format!("{node}.local."), "", PORT, &properties[..])
-            .map_err(|error| eprintln!("wallview-agent: mdns: {error}"))
+            .map_err(|error| crate::log_warning!("mdns: {error}"))
             .ok()?
             .enable_addr_auto();
         let fullname = service.get_fullname().to_string();
         daemon
             .register(service)
-            .map_err(|error| eprintln!("wallview-agent: mdns: {error}"))
+            .map_err(|error| crate::log_warning!("mdns: {error}"))
             .ok()?;
         Some(Advertisement { daemon, fullname })
     }

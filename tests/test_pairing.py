@@ -34,7 +34,7 @@ type ClientFactory = Callable[[], Awaitable[TestClient]]
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Set up the WallView entry."""
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def _redeem(client: TestClient, secret: str) -> Any:
@@ -252,7 +252,9 @@ async def test_token_page(
     response = await client.get(PAIR_URL)
     assert response.status == HTTPStatus.OK
     assert response.headers["Cache-Control"] == "no-store"
-    assert "hassTokens" in await response.text()
+    page = await response.text()
+    assert "hassTokens" in page
+    assert "Restart the kiosk" not in page
 
 
 @pytest.mark.usefixtures("esphome_entry")

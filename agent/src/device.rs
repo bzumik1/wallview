@@ -1,13 +1,20 @@
 use std::fs;
+use std::io;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::bluetooth::Bluetooth;
+use crate::command;
+use crate::engine::Engine;
 use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
+use crate::storage::write_durably;
+use crate::tokens::{self, Tokens};
+use crate::update::Update;
 use crate::voice::Voice;
 
 const BACKLIGHT: &str = "/sys/class/backlight/backlight";
@@ -18,6 +25,47 @@ const PAIRING_SECRET_LENGTH: std::ops::RangeInclusive<usize> = 16..=128;
 const DEFAULT_URL: &str = "http://homeassistant.local:8123";
 const BL_POWER_ON: &str = "0";
 const BL_POWER_OFF: &str = "4";
+const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Debug, Default, PartialEq)]
+pub struct WifiLink {
+    pub associated: bool,
+    pub ssid: Option<String>,
+    pub signal_dbm: Option<f64>,
+}
+
+impl WifiLink {
+    fn parse(text: &str) -> Self {
+        let field = |name: &str| {
+            text.lines().find_map(|line| line.trim_start().strip_prefix(name).map(|value| value.trim().to_string()))
+        };
+        WifiLink {
+            associated: text.lines().any(|line| line.starts_with("Connected to")),
+            ssid: field("SSID:").map(|ssid| unescape_ssid(&ssid)).filter(|ssid| !ssid.is_empty()),
+            signal_dbm: field("signal:").and_then(|value| value.split_whitespace().next()?.parse().ok()),
+        }
+    }
+}
+
+fn unescape_ssid(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = bytes.get(index..index + 4).filter(|chunk| chunk[0] == b'\\' && chunk[1] == b'x');
+        match escaped.and_then(|chunk| u8::from_str_radix(std::str::from_utf8(&chunk[2..]).ok()?, 16).ok()) {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 4;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
 
 #[derive(Clone)]
 pub struct Device {
@@ -31,6 +79,13 @@ pub struct Device {
     pub brightness_control: Brightness,
     pub presence: Presence,
     pub voice: Voice,
+    pub update: Update,
+    pub engine: Engine,
+    pub tokens: Tokens,
+}
+
+fn valid_pairing_secret(secret: &str) -> bool {
+    PAIRING_SECRET_LENGTH.contains(&secret.len()) && secret.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -65,6 +120,9 @@ impl Device {
             brightness_control: Brightness::load(),
             presence: Presence::load(),
             voice: Voice::load(),
+            update: Update::load(),
+            engine: Engine::default(),
+            tokens: Tokens::default(),
         }
     }
 
@@ -84,10 +142,15 @@ impl Device {
     }
 
     pub fn wifi_signal_dbm(&self) -> Option<f64> {
-        let output = Command::new("iw").args(["dev", "wlan0", "link"]).output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let line = text.lines().find(|line| line.trim_start().starts_with("signal:"))?;
-        line.split_whitespace().nth(1)?.parse().ok()
+        self.wifi_link().signal_dbm
+    }
+
+    pub fn wifi_link(&self) -> WifiLink {
+        Command::new("iw")
+            .args(["dev", "wlan0", "link"])
+            .output()
+            .map(|output| WifiLink::parse(&String::from_utf8_lossy(&output.stdout)))
+            .unwrap_or_default()
     }
 
     pub fn ip_address(&self) -> String {
@@ -119,11 +182,23 @@ impl Device {
         let _ = Command::new("killall").args(["wallview-browser", "cog"]).status();
     }
 
-    pub fn request_sign_in(&self) {
+    pub fn invalidate_sign_in(&self) -> io::Result<()> {
         let generation = read_number(SIGN_IN_FILE).unwrap_or(0.0) as u64 + 1;
-        if fs::write(SIGN_IN_FILE, format!("{generation}\n")).is_ok() {
+        write_durably(SIGN_IN_FILE, format!("{generation}\n").as_bytes())
+    }
+
+    pub fn sign_in_again(&self) {
+        self.tokens.sign_in_again();
+    }
+
+    pub fn request_sign_in(&self) {
+        if self.invalidate_sign_in().is_ok() {
             self.restart_kiosk();
         }
+        self.count_sign_in_request();
+    }
+
+    pub fn count_sign_in_request(&self) {
         self.sign_in_requests.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -131,15 +206,20 @@ impl Device {
         self.sign_in_requests.load(Ordering::SeqCst)
     }
 
-    pub fn start_pairing(&self, secret: &str) {
-        let valid = PAIRING_SECRET_LENGTH.contains(&secret.len())
-            && secret.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if valid && fs::write(PAIRING_FILE, format!("{secret}\n")).is_ok() {
+    pub fn start_pairing(&self, secret: &str, local: Option<IpAddr>) {
+        if valid_pairing_secret(secret) {
+            self.tokens.pair(secret, local);
+        }
+    }
+
+    pub fn start_pairing_in_launcher(&self, secret: &str) {
+        if valid_pairing_secret(secret) && write_durably(PAIRING_FILE, format!("{secret}\n").as_bytes()).is_ok() {
             self.restart_kiosk();
         }
     }
 
     pub fn reboot(&self) {
+        command::run("wallview-log", &["shutdown", "--by", "home-assistant", "Restart button"], SHUTDOWN_LIMIT);
         let _ = Command::new("reboot").status();
     }
 
@@ -190,6 +270,11 @@ impl Device {
         Some(read_number("/sys/class/thermal/thermal_zone0/temp")? / 1000.0)
     }
 
+    pub fn frequency_at_minimum(&self) -> bool {
+        let minimum = read_number("/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_min_freq").map(|value| value / 1000.0);
+        matches!((self.cpu_frequency_limit(), minimum), (Some(limit), Some(minimum)) if limit <= minimum)
+    }
+
     pub fn cpu_frequency(&self) -> Option<f64> {
         Some(read_number("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq")? / 1000.0)
     }
@@ -210,8 +295,36 @@ impl Device {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return;
         }
-        if fs::write(URL_FILE, format!("{url}\n")).is_ok() {
-            self.restart_kiosk();
+        if tokens::held_origin().is_some_and(|held| tokens::origin(url).as_ref() != Some(&held)) {
+            crate::log_notice!("Dashboard URL refused: it names another Home Assistant than the held sign-in");
+            self.tokens.url_refused();
+            return;
         }
+        let moved = tokens::origin(url) != tokens::origin(&self.url());
+        if write_durably(URL_FILE, format!("{url}\n").as_bytes()).is_ok() {
+            self.restart_kiosk();
+            if moved {
+                self.count_sign_in_request();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_link_of_iw() {
+        let connected = "Connected to 00:00:5e:00:53:01 (on wlan0)\n\tSSID: Home Net\n\tfreq: 2437\n\tsignal: -58 dBm\n\ttx bitrate: 72.2 MBit/s\n";
+        assert_eq!(WifiLink::parse(connected), WifiLink { associated: true, ssid: Some("Home Net".into()), signal_dbm: Some(-58.0) });
+        assert_eq!(WifiLink::parse("Not connected.\n"), WifiLink::default());
+    }
+
+    #[test]
+    fn decodes_the_escapes_of_iw_in_ssids() {
+        assert_eq!(unescape_ssid("Dom\\xc3\\xa1c\\xc3\\xad s\\xc3\\xad\\xc5\\xa5"), "Domácí síť");
+        assert_eq!(unescape_ssid("\\x20lead\\x5cslash"), " lead\\slash");
+        assert_eq!(unescape_ssid("plain\\xzz"), "plain\\xzz");
     }
 }

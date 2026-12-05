@@ -1,0 +1,91 @@
+name: WallView RAUC integration
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "buildroot/board/wallview/rootfs-overlay/etc/rauc/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/busybox.fragment"
+      - "initramfs/wallview-boot"
+      - "initramfs/state/**"
+      - "agent/Cargo.lock"
+      - "agent/src/main.rs"
+      - "agent/src/versions.rs"
+      - "agent/version-vectors.txt"
+      - "tools/test-rauc.sh"
+      - "tools/resign-bundle.sh"
+      - "tools/version-vectors.py"
+      - "tools/mkbootimg.py"
+      - ".github/workflows/rauc.yml"
+  pull_request:
+    paths:
+      - "buildroot/board/wallview/rootfs-overlay/etc/rauc/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/busybox.fragment"
+      - "initramfs/wallview-boot"
+      - "initramfs/state/**"
+      - "agent/Cargo.lock"
+      - "agent/src/main.rs"
+      - "agent/src/versions.rs"
+      - "agent/version-vectors.txt"
+      - "tools/test-rauc.sh"
+      - "tools/resign-bundle.sh"
+      - "tools/version-vectors.py"
+      - "tools/mkbootimg.py"
+      - ".github/workflows/rauc.yml"
+
+permissions:
+  contents: read
+
+env:
+  BUILDROOT_VERSION: 2026.02.3
+  RAUC_TEST_CACHE: /home/runner/rauc-host
+  CARGO_TARGET_DIR: /home/runner/rauc-host/agent-target
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential file cpio unzip rsync bc wget python3 busybox-static dmsetup fdisk util-linux libdbus-1-dev pkg-config
+
+      - name: Install Rust
+        run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
+
+      - name: Restore Rust cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/.cargo/registry
+            /home/runner/.cargo/git
+            /home/runner/rauc-host/agent-target
+          key: rauc-agent-${{ hashFiles('agent/Cargo.lock') }}-${{ hashFiles('agent/src/**', 'agent/build.rs', 'agent/proto/**') }}
+          restore-keys: rauc-agent-${{ hashFiles('agent/Cargo.lock') }}-
+
+      - name: Check compare-versions against the awesomeversion vectors
+        run: cargo test --manifest-path agent/Cargo.toml versions
+
+      - name: Restore the host RAUC
+        id: host-rauc
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/rauc-host/host
+          key: host-rauc-1.15.2-buildroot-${{ env.BUILDROOT_VERSION }}-v1
+
+      - name: Fetch Buildroot
+        run: git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+
+      - name: Test the RAUC integration
+        env:
+          BUILDROOT: /home/runner/buildroot
+          RAUC_TEST_LOAD_DM_VERITY: "1"
+        run: bash tools/test-rauc.sh
