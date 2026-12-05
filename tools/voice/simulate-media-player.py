@@ -170,8 +170,8 @@ async def main():
     check("the music resumes after the chime", await wait_for(lambda: state() == S.PLAYING and bool(players(48000)), 8))
 
     cli.media_player_command(key, media_url=base + "/beep.wav", announcement=True)
-    check("announcing", await wait_for(lambda: state() == S.ANNOUNCING, 2))
-    check("the announcement plays at 16 kHz", await wait_for(lambda: bool(players(16000)), 2))
+    check("the announcement plays at 16 kHz", await wait_for(lambda: bool(players(16000)) and not players(48000), 2))
+    check("an announcement is reported as playing", state() == S.PLAYING)
     check("the music resumes after the announcement", await wait_for(lambda: state() == S.PLAYING and bool(players(48000)), 5))
 
     cli.media_player_command(key, command=C.STOP)

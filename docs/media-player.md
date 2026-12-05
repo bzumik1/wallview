@@ -13,7 +13,7 @@ The agent announces one ESPHome media player, **Speaker**, on the panel's device
 
 | Entity | What it does |
 |---|---|
-| Speaker | media player; states `idle`, `playing`, `paused`, `announcing`; volume and mute |
+| Speaker | media player; states `idle`, `playing`, `paused`; volume and mute |
 
 - **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` (0–100 % is 0–240). Setting either moves both. Volume up and down (`VOLUME_UP`, `VOLUME_DOWN`, which Home Assistant 2026.11 sends for this entity) step by 5 %.
 - **Mute** silences only the media stream (the panel writes zeros), not voice answers or timer chimes, so a muted player cannot hide a timer. It is not stored; the agent starts unmuted.
@@ -34,7 +34,7 @@ The agent announces one ESPHome media player, **Speaker**, on the panel's device
 - `playing` from the command until `aplay` has played the last sample, then `idle`.
 - **Pause** closes `aplay` (so the speaker is free) and stops reading; the HTTP connection stays open and the proxy waits. **Play** continues from where the stream stopped (what `aplay` and the pipe had buffered, a fraction of a second, is lost). After 60 s paused the stream is dropped and the player is idle; a player that queues (Music Assistant) may then take the track as finished. The 60 s also count while voice holds the speaker (below), not while music waits behind an announcement.
 - **Stop** drops the stream: `idle`.
-- **Announcements** (`announce: true`): the music is held as if paused, the announcement plays (`announcing`), then the music continues. A new non-announcement URL replaces everything.
+- **Announcements** (`announce: true`): the music is held as if paused, the announcement plays, then the music continues. The agent reports an announcement as `playing`: Home Assistant 2026.11.3's ESPHome integration has no mapping for the API state `ANNOUNCING` and logs a `KeyError` in `esphome/media_player.py` on every update that carries it (seen on the panel 2026-12-05). A new non-announcement URL replaces everything.
 - **Voice has priority.** The agent is the only ALSA user and `plughw` has no mixer, so music cannot be ducked. While a voice command is in progress (from the wake word or Listen until the answer has played) and while a wake sound, error tone or timer chime plays, the music is paused (the player reports `paused`) and continues afterwards. A voice sound that starts waits up to 1 s for the music to release the speaker. While music plays, the microphone hears it, so the wake word may be missed until echo cancellation exists ([voice-assistant.md](voice-assistant.md#plan)).
 
 ## Testing

@@ -667,9 +667,8 @@ fn media_player_entity() -> Encoded {
 pub fn media_player_state(device: &Device) -> Encoded {
     let state = match device.media.state() {
         MediaState::Idle => MediaPlayerState::Idle,
-        MediaState::Playing => MediaPlayerState::Playing,
+        MediaState::Playing | MediaState::Announcing => MediaPlayerState::Playing,
         MediaState::Paused => MediaPlayerState::Paused,
-        MediaState::Announcing => MediaPlayerState::Announcing,
     };
     encode(
         message_type::MEDIA_PLAYER_STATE,
@@ -698,7 +697,7 @@ pub fn handle_media_player(device: &Device, data: &[u8]) -> Option<Encoded> {
         match MediaPlayerCommand::try_from(command.command) {
             Ok(MediaPlayerCommand::Play) => device.media.resume(),
             Ok(MediaPlayerCommand::Pause) => device.media.pause(),
-            Ok(MediaPlayerCommand::Toggle) if device.media.state() == MediaState::Playing => device.media.pause(),
+            Ok(MediaPlayerCommand::Toggle) if matches!(device.media.state(), MediaState::Playing | MediaState::Announcing) => device.media.pause(),
             Ok(MediaPlayerCommand::Toggle) => device.media.resume(),
             Ok(MediaPlayerCommand::Stop | MediaPlayerCommand::ClearPlaylist) => device.media.stop(),
             Ok(MediaPlayerCommand::Mute) => device.media.set_muted(true),
