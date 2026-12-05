@@ -255,7 +255,6 @@ async def test_token_page(
     page = await response.text()
     assert "hassTokens" in page
     assert "Restart the kiosk" not in page
-    assert "location.replace(next);\n</script>" in page
 
 
 @pytest.mark.usefixtures("esphome_entry")

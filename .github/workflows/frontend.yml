@@ -7,6 +7,7 @@ on:
     paths:
       - "frontend/**"
       - "custom_components/wallview/frontend/**"
+      - "custom_components/wallview/pairing.py"
       - "custom_components/wallview/manifest.json"
       - "tools/fonts/**"
       - "docs/design/tokens.json"
@@ -15,6 +16,7 @@ on:
     paths:
       - "frontend/**"
       - "custom_components/wallview/frontend/**"
+      - "custom_components/wallview/pairing.py"
       - "custom_components/wallview/manifest.json"
       - "tools/fonts/**"
       - "docs/design/tokens.json"
