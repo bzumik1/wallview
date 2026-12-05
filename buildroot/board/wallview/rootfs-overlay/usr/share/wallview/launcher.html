@@ -531,6 +531,11 @@ async function pair() {
 		url.hash = new URLSearchParams({ tokens: JSON.stringify(tokens), next: target }).toString();
 		location.replace(url.href);
 	} catch (error) {
+		if (held) {
+			markSignedIn();
+			location.replace(target);
+			return;
+		}
 		await startSignIn();
 		errorLine.textContent = `Automatic sign-in failed: ${error.message}`;
 	}

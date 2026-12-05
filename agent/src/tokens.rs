@@ -25,12 +25,14 @@ const TICK: Duration = Duration::from_secs(5);
 const HTTP_LIMIT: Duration = Duration::from_secs(20);
 const MAX_BODY: &str = "65536";
 const CERTIFICATE_FAILURES: [i32; 7] = [51, 58, 60, 77, 83, 90, 91];
+const NOT_SENT_FAILURES: [i32; 4] = [5, 6, 7, 45];
 
 pub const NOT_SIGNED_IN: &str = "Not signed in";
 pub const SIGNED_IN: &str = "Signed in";
 const HANDED_TO_LAUNCHER: &str = "Pairing handed to the launcher";
 const PAIRING_REFUSED: &str = "Pairing refused by Home Assistant, handed to the launcher";
 const UNREACHABLE: &str = "Home Assistant not reachable";
+const ANSWER_LOST: &str = "Signed out: the pairing answer was lost, new pairing requested";
 const CERTIFICATE: &str = "Certificate not trusted";
 const REVOKED: &str = "Signed out: sign-in revoked, new pairing requested";
 const MISSING: &str = "Signed out: new pairing requested";
@@ -41,8 +43,9 @@ const OTHER_ORIGIN: &str = "Dashboard URL names another Home Assistant; use Sign
 
 pub enum Request {
     Pair { secret: String, local: Option<IpAddr> },
-    SignInAgain,
-    SignOut,
+    SignInAgain(Option<Held>),
+    SignOut(Option<Held>),
+    UrlRefused,
     ConnectionOpened,
     Engine(Event),
 }
@@ -73,12 +76,15 @@ impl Tokens {
     }
 
     pub fn sign_in_again(&self) {
-        let _ = self.sender.send(Request::SignInAgain);
+        let _ = self.sender.send(Request::SignInAgain(take_held()));
     }
 
     pub fn sign_out(&self) {
-        let _ = fs::remove_file(TOKENS_FILE);
-        let _ = self.sender.send(Request::SignOut);
+        let _ = self.sender.send(Request::SignOut(take_held()));
+    }
+
+    pub fn url_refused(&self) {
+        let _ = self.sender.send(Request::UrlRefused);
     }
 
     pub fn connection_opened(&self) {
@@ -101,6 +107,12 @@ impl Tokens {
             self.changes.fetch_add(1, Ordering::SeqCst);
         }
     }
+}
+
+fn take_held() -> Option<Held> {
+    let held = Held::load(Path::new(TOKENS_FILE));
+    let _ = fs::remove_file(TOKENS_FILE);
+    held
 }
 
 pub fn held_origin() -> Option<String> {
@@ -148,6 +160,7 @@ pub struct Response {
 pub enum Failure {
     Certificate,
     Unreachable,
+    Lost,
 }
 
 pub trait Http {
@@ -161,7 +174,10 @@ impl Http for Curl {
         let header = format!("Content-Type: {content_type}");
         let interface = local.map(|address| address.to_string());
         let mut arguments = vec![
+            "--disable",
             "--silent",
+            "--noproxy",
+            "*",
             "--proto",
             "=http,https",
             "--connect-timeout",
@@ -183,11 +199,12 @@ impl Http for Curl {
             _ => {}
         }
         arguments.extend(["--", url]);
-        let (code, output) = command::exchange("curl", &arguments, body.as_bytes(), HTTP_LIMIT).ok_or(Failure::Unreachable)?;
+        let (code, output) = command::exchange("curl", &arguments, body.as_bytes(), HTTP_LIMIT).ok_or(Failure::Lost)?;
         match code {
-            Some(0) => parse_output(&String::from_utf8_lossy(&output)).ok_or(Failure::Unreachable),
+            Some(0) => parse_output(&String::from_utf8_lossy(&output)).ok_or(Failure::Lost),
             Some(code) if CERTIFICATE_FAILURES.contains(&code) => Err(Failure::Certificate),
-            _ => Err(Failure::Unreachable),
+            Some(code) if NOT_SENT_FAILURES.contains(&code) => Err(Failure::Unreachable),
+            _ => Err(Failure::Lost),
         }
     }
 }
@@ -238,7 +255,7 @@ impl Panel for Device {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Held {
+pub struct Held {
     origin: String,
     refresh_token: String,
 }
@@ -282,6 +299,8 @@ pub struct Custody<H: Http, P: Panel> {
     requests: u32,
     last_request: Option<Instant>,
     retry_at: Option<Instant>,
+    pending: bool,
+    refused: bool,
 }
 
 impl<H: Http, P: Panel> Custody<H, P> {
@@ -299,6 +318,8 @@ impl<H: Http, P: Panel> Custody<H, P> {
             requests: 0,
             last_request: None,
             retry_at: None,
+            pending: false,
+            refused: false,
         };
         custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
         custody
@@ -307,8 +328,9 @@ impl<H: Http, P: Panel> Custody<H, P> {
     pub fn handle(&mut self, request: Request, now: Instant) {
         match request {
             Request::Pair { secret, local } => self.pair(&secret, local, now),
-            Request::SignInAgain => self.sign_in_again(),
-            Request::SignOut => self.forget(),
+            Request::SignInAgain(held) => self.sign_in_again(held),
+            Request::SignOut(held) => self.forget(held),
+            Request::UrlRefused => self.tokens.set_status(OTHER_ORIGIN),
             Request::ConnectionOpened => self.requests = 0,
             Request::Engine(event) => self.engine_event(event, now),
         }
@@ -321,8 +343,11 @@ impl<H: Http, P: Panel> Custody<H, P> {
         }
         if self.retry_at.is_some_and(|at| now >= at) {
             self.retry_at = None;
-            if self.panel.page_class() == Some(PageClass::Authorize) {
-                self.authorize_seen(now);
+            match self.panel.page_class() {
+                Some(PageClass::Authorize) => self.authorize_seen(now),
+                Some(PageClass::Local) if self.pending => self.install(now),
+                _ if self.pending => self.retry_at = Some(now + RETRY),
+                _ => {}
             }
         }
     }
@@ -343,6 +368,11 @@ impl<H: Http, P: Panel> Custody<H, P> {
             Ok(_) => return self.hand_to_launcher(secret, PAIRING_REFUSED),
             Err(Failure::Certificate) => return self.hand_to_launcher(secret, CERTIFICATE),
             Err(Failure::Unreachable) => return self.hand_to_launcher(secret, UNREACHABLE),
+            Err(Failure::Lost) => {
+                self.tokens.set_status(ANSWER_LOST);
+                self.request_sign_in(now);
+                return;
+            }
         };
         let (Some(access_token), Some(refresh_token), Some(expires_in)) =
             (tokens["access_token"].as_str(), tokens["refresh_token"].as_str(), tokens["expires_in"].as_u64())
@@ -358,7 +388,11 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.installs = 0;
         self.requests = 0;
         self.last_request = None;
-        self.tokens.set_status(if stored { SIGNED_IN } else { NOT_STORED });
+        self.refused = false;
+        self.pending = true;
+        if !stored {
+            self.tokens.set_status(NOT_STORED);
+        }
         self.install(now);
     }
 
@@ -374,13 +408,19 @@ impl<H: Http, P: Panel> Custody<H, P> {
                     self.authorize_seen(now);
                 }
             }
+            Event::Connected { .. } if self.pending => self.install(now),
             Event::AuthorizeSeen { origin } => {
                 if Some(origin) == self.dashboard_origin() {
                     self.authorize_seen(now);
                 }
             }
-            Event::PageLoaded(page) if page.class == PageClass::Dashboard => {
-                self.calm_since.get_or_insert(now);
+            Event::PageLoaded(page) if matches!(page.class, PageClass::Dashboard | PageClass::HandOver) => {
+                if page.origin == self.dashboard_origin() {
+                    self.pending = false;
+                }
+                if page.class == PageClass::Dashboard {
+                    self.calm_since.get_or_insert(now);
+                }
             }
             _ => {}
         }
@@ -399,7 +439,10 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     fn install(&mut self, now: Instant) {
-        if self.installs >= MAX_INSTALLS {
+        if self.refused {
+            return self.tokens.set_status(REFUSED);
+        }
+        if self.installs >= MAX_INSTALLS && !self.pending {
             self.tokens.set_status(INSTALL_LIMIT);
             return;
         }
@@ -409,12 +452,15 @@ impl<H: Http, P: Panel> Custody<H, P> {
         let (access_token, expires_in) = match self.check(now) {
             Check::Valid(token, expires_in) => (token, expires_in),
             Check::Revoked => {
-                self.forget();
+                self.forget(None);
                 self.tokens.set_status(REVOKED);
                 self.request_sign_in(now);
                 return;
             }
-            Check::Refused => return self.tokens.set_status(REFUSED),
+            Check::Refused => {
+                self.refused = true;
+                return self.tokens.set_status(REFUSED);
+            }
             Check::Failed(failure) => {
                 self.retry_at = Some(now + RETRY);
                 return self.tokens.set_status(if failure == Failure::Certificate { CERTIFICATE } else { UNREACHABLE });
@@ -424,8 +470,11 @@ impl<H: Http, P: Panel> Custody<H, P> {
         let next = self.panel.dashboard_url();
         let url = format!("{origin}/api/wallview/pair#{}", form_encode(&[("tokens", &tokens.to_string()), ("next", &next)]));
         if self.panel.navigate(&url) {
-            self.installs += 1;
-            self.tokens.set_status(SIGNED_IN);
+            if !self.pending {
+                self.installs += 1;
+            }
+            self.retry_at = Some(now + RETRY);
+            self.tokens.set_status(if self.path.exists() { SIGNED_IN } else { NOT_STORED });
             crate::log_notice!("sign-in: installed in the browser ({} of {MAX_INSTALLS})", self.installs);
         } else {
             self.retry_at = Some(now + RETRY);
@@ -476,19 +525,21 @@ impl<H: Http, P: Panel> Custody<H, P> {
         }
     }
 
-    fn forget(&mut self) {
-        if let Some(held) = self.held.take() {
+    fn forget(&mut self, taken: Option<Held>) {
+        if let Some(held) = self.held.take().or(taken) {
             let body = form_encode(&[("token", &held.refresh_token)]);
             let _ = self.http.post(&format!("{}/auth/revoke", held.origin), "application/x-www-form-urlencoded", &body, None);
         }
         let _ = fs::remove_file(&self.path);
         self.access = None;
         self.retry_at = None;
+        self.pending = false;
+        self.refused = false;
         self.tokens.set_status(NOT_SIGNED_IN);
     }
 
-    fn sign_in_again(&mut self) {
-        self.forget();
+    fn sign_in_again(&mut self, taken: Option<Held>) {
+        self.forget(taken);
         self.installs = 0;
         self.requests = 0;
         self.last_request = None;

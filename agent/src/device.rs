@@ -297,10 +297,15 @@ impl Device {
         }
         if tokens::held_origin().is_some_and(|held| tokens::origin(url).as_ref() != Some(&held)) {
             crate::log_notice!("Dashboard URL refused: it names another Home Assistant than the held sign-in");
+            self.tokens.url_refused();
             return;
         }
+        let moved = tokens::origin(url) != tokens::origin(&self.url());
         if write_durably(URL_FILE, format!("{url}\n").as_bytes()).is_ok() {
             self.restart_kiosk();
+            if moved {
+                self.count_sign_in_request();
+            }
         }
     }
 }

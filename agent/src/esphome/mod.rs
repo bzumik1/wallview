@@ -904,8 +904,11 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
             let success = match change {
                 KeyChange::Store(key) => keys.store(key_session, key).is_ok(),
                 KeyChange::Clear => {
-                    device.tokens.sign_out();
-                    device.invalidate_sign_in().and_then(|()| keys.clear(key_session)).is_ok()
+                    let cleared = device.invalidate_sign_in().and_then(|()| keys.clear(key_session)).is_ok();
+                    if cleared {
+                        device.tokens.sign_out();
+                    }
+                    cleared
                 }
                 KeyChange::Reject => false,
             };

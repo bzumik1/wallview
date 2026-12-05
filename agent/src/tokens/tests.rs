@@ -188,6 +188,7 @@ fn hands_pairing_to_the_launcher_when_the_agent_cannot_redeem() {
         ("no-engine", false, None),
         ("refused", true, Some(Ok(Response { status: 403, body: Value::Null }))),
         ("unreachable", true, Some(Err(Failure::Unreachable))),
+        ("not-found", true, Some(Ok(Response { status: 404, body: Value::Null }))),
         ("certificate", true, Some(Err(Failure::Certificate))),
     ] {
         let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary(name));
@@ -317,7 +318,7 @@ fn sign_in_again_revokes_deletes_and_restarts_for_a_new_pairing() {
     let tokens = Tokens::default();
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
     http.answer(200, Value::Null);
-    custody.handle(Request::SignInAgain, Instant::now());
+    custody.handle(Request::SignInAgain(None), Instant::now());
     assert_eq!(http.urls(), vec![format!("{ORIGIN}/auth/revoke")]);
     assert_eq!(http.calls.borrow()[0].1, "token=refresh-1");
     assert!(!path.exists());
@@ -343,4 +344,77 @@ fn a_broken_tokens_file_counts_as_no_sign_in() {
     assert_eq!(Held::load(&path), None);
     fs::write(&path, "not json").unwrap();
     assert_eq!(Held::load(&path), None);
+}
+
+#[test]
+fn a_lost_pairing_answer_asks_for_a_new_pairing_instead_of_the_launcher() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("lost"));
+    http.fail(Failure::Lost);
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, Instant::now());
+    assert!(panel.launcher.borrow().is_empty());
+    assert_eq!(panel.sign_in_requests.get(), 1);
+    assert_eq!(tokens.status(), ANSWER_LOST);
+}
+
+#[test]
+fn a_refused_token_is_not_checked_again_until_a_new_pairing() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("refused-once"));
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let mut custody = Custody::new(&http, &panel, Tokens::default(), path);
+    let start = Instant::now();
+    http.answer(403, json!({"error": "access_denied"}));
+    custody.handle(authorize(), start);
+    custody.handle(authorize(), start + Duration::from_secs(600));
+    custody.tick(start + Duration::from_secs(700));
+    assert_eq!(http.calls.borrow().len(), 1);
+    http.answer(200, issued());
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, start + Duration::from_secs(800));
+    assert_eq!(panel.navigations.borrow().len(), 1);
+}
+
+#[test]
+fn repeats_a_fresh_install_while_the_launcher_shows_until_the_pair_page_loads() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("pending"));
+    http.answer(200, issued());
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    let start = Instant::now();
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, start);
+    assert_eq!(panel.navigations.borrow().len(), 1);
+    assert_eq!(tokens.status(), SIGNED_IN);
+    custody.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: Some(Page { class: PageClass::Local, origin: None }) }), start + Duration::from_secs(2));
+    assert_eq!(panel.navigations.borrow().len(), 2);
+    panel.page.set(Some(PageClass::Local));
+    http.answer(200, json!({"access_token": "access-2", "expires_in": 1800}));
+    http.answer(200, json!({"access_token": "access-3", "expires_in": 1800}));
+    for step in 1..=3 {
+        custody.tick(start + RETRY * step);
+    }
+    assert_eq!(panel.navigations.borrow().len(), 4);
+    custody.handle(Request::Engine(Event::PageLoaded(Page { class: PageClass::HandOver, origin: Some(ORIGIN.into()) })), start + RETRY * 5);
+    panel.page.set(Some(PageClass::Dashboard));
+    custody.tick(start + RETRY * 7);
+    custody.tick(start + RETRY * 9);
+    assert_eq!(panel.navigations.borrow().len(), 4);
+}
+
+#[test]
+fn sign_out_revokes_a_sign_in_taken_before_the_thread_loaded_it() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("taken"));
+    let mut custody = Custody::new(&http, &panel, Tokens::default(), path);
+    http.answer(200, Value::Null);
+    custody.handle(Request::SignOut(Some(Held { origin: ORIGIN.into(), refresh_token: "refresh-9".into() })), Instant::now());
+    assert_eq!(http.urls(), vec![format!("{ORIGIN}/auth/revoke")]);
+    assert_eq!(http.calls.borrow()[0].1, "token=refresh-9");
+}
+
+#[test]
+fn a_refused_dashboard_url_is_reported() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("url"));
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
+    custody.handle(Request::UrlRefused, Instant::now());
+    assert_eq!(tokens.status(), OTHER_ORIGIN);
 }
