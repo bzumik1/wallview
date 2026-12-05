@@ -5,7 +5,7 @@ TARGET=$1
 WALLVIEW=$(cd "$BR2_EXTERNAL_WALLVIEW_PATH/.." && pwd)
 LOCAL=$WALLVIEW/local
 
-mkdir -p "$TARGET/data" "$TARGET/lib/firmware"
+mkdir -p "$TARGET/data" "$TARGET/userdata" "$TARGET/usr/lib/wallview/chromium" "$TARGET/lib/firmware"
 rm -f "$TARGET/etc/init.d/S95wallview-health"
 
 rm -rf "$TARGET/usr/share/clc"
@@ -45,7 +45,7 @@ if "$HOST_DIR/bin/pkg-config" --exists wpe-platform-2.0; then
 	"$HOST_DIR/bin/$CROSS-gcc" -O2 -s -Wall -Wextra -Werror \
 		-o "$TARGET/usr/bin/wallview-browser" \
 		"$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/browser/wallview-browser.c" \
-		$("$HOST_DIR/bin/pkg-config" --cflags --libs wpe-webkit-2.0 wpe-platform-2.0)
+		$("$HOST_DIR/bin/pkg-config" --cflags --libs wpe-webkit-2.0 wpe-platform-2.0 gio-unix-2.0)
 else
 	echo "post-build: WebKit has no WPE platform API, wallview-browser not built" >&2
 	rm -f "$TARGET/usr/bin/wallview-browser"
@@ -55,6 +55,11 @@ fi
 	-o "$TARGET/usr/bin/wallview-touch" \
 	"$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/touch/wallview-touch.c"
 
+"$HOST_DIR/bin/$CROSS-gcc" -O2 -s -shared -fPIC -Wall -Wextra -Werror \
+	-o "$TARGET/usr/lib/wallview/kiosk-preload.so" \
+	"$BR2_EXTERNAL_WALLVIEW_PATH/board/wallview/kiosk/wallview-kiosk-preload.c"
+chmod 0644 "$TARGET/usr/lib/wallview/kiosk-preload.so"
+
 "$HOST_DIR/bin/$CROSS-gcc" -O2 -s -static -Wall -Wextra -Werror \
 	-o "$TARGET/usr/sbin/wallview-state" \
 	"$WALLVIEW/initramfs/state/wallview-state.c"
@@ -63,6 +68,7 @@ CARGO=$HOME/.cargo/bin/cargo
 env -i HOME="$HOME" PATH=/usr/bin:/bin CARGO_TARGET_DIR="$HOME/build/agent-target" \
 	"$CARGO" build --release --locked --manifest-path "$WALLVIEW/agent/Cargo.toml"
 install -D -m 0755 "$HOME/build/agent-target/release/wallview-agent" "$TARGET/usr/bin/wallview-agent"
+install -D -m 0755 "$HOME/build/agent-target/release/wallview-kiosk" "$TARGET/usr/bin/wallview-kiosk"
 
 version=${WALLVIEW_VERSION:-$(cat "$WALLVIEW/VERSION").dev0}
 variant=${WALLVIEW_VARIANT:-dev}

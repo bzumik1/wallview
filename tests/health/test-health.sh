@@ -198,6 +198,27 @@ alive_at() {
 	at "$1"
 }
 
+SUPERVISOR=9999980
+
+chromium_ready() {
+	wifi_ok
+	echo 9999990 > "$ROOT/stub/agent"
+	fake_process 9999990 wallview-agent 2000
+	echo "$SUPERVISOR" > "$ROOT/run/wallview/kiosk.pid"
+	fake_process "$SUPERVISOR" wallview-kiosk 3000
+	kiosk_status running dashboard 1 hardware
+}
+
+kiosk_status() {
+	printf 'engine=chromium\nstate=%s\npage=%s\nloaded=%s\ncompositing=%s\ntime=%s\n' "$1" "$2" "$3" "$4" "${5:-STAMP}" > "$ROOT/stub/kiosk-status"
+}
+
+kiosk_at() {
+	echo "$1 $SUPERVISOR" > "$ROOT/run/wallview/browser.alive"
+	sed "s/STAMP/$1/" "$ROOT/stub/kiosk-status" > "$ROOT/run/wallview/kiosk-status"
+	at "$1"
+}
+
 got_usr1() {
 	waited=0
 	while [ ! -s "$ROOT/stub/usr1" ] && [ "$waited" -lt 30 ]; do
@@ -785,6 +806,209 @@ alive_at 100
 alive_at 160
 expect_call "wallview-state mark-good" 160
 got_usr1 || fail "wallview-guard got no SIGUSR1"
+teardown
+
+setup "Chromium A/B trial: mark-good after 60 s with a running, loaded, GPU-composited kiosk"
+ab_slot trial 0
+chromium_ready
+start_guard
+kiosk_at 60
+kiosk_at 90
+kiosk_at 120
+expect_no_call "wallview-state mark-good" 120
+kiosk_at 150
+expect_call "wallview-state mark-good" 150
+got_usr1 || fail "wallview-guard got no SIGUSR1"
+logged "killing" && fail "killed a healthy Chromium kiosk"
+teardown
+
+setup "Chromium A/B trial: a running wallview-browser and its heartbeat do not count"
+ab_slot trial 0
+chromium_ready
+start_guard
+echo "$BROWSER" > "$ROOT/stub/browser"
+fake_process "$BROWSER" wallview-browse 3000
+echo "60 $BROWSER" > "$ROOT/run/wallview/browser.alive"
+at 60
+at 90
+at 120
+at 150
+at 180
+expect_no_call "wallview-state mark-good" 180
+logged "trial: waiting for browser not up" || fail "a heartbeat from another pid passed for Chromium"
+teardown
+
+for case in "software compositing:running dashboard 1 software:compositing software" \
+	"unknown compositing:running dashboard 1 unknown:compositing unknown" \
+	"held:held starting 0 unknown:state held" \
+	"frozen:frozen dashboard 1 hardware:state frozen" \
+	"page not loaded:running dashboard 0 hardware:page not loaded" \
+	"error page:running error 1 hardware:page error" \
+	"starting page:running starting 1 hardware:page starting" \
+	"foreign or non-http page:running other 1 hardware:page other" \
+	"stopped browser:stopped starting 0 unknown:state stopped"; do
+	name=${case%%:*}
+	rest=${case#*:}
+	fields=${rest%%:*}
+	why=${rest#*:}
+	setup "Chromium A/B trial with $name: not marked good, kiosk left alone"
+	ab_slot trial 0
+	chromium_ready
+	kiosk_status $fields
+	start_guard
+	kiosk_at 60
+	kiosk_at 120
+	kiosk_at 180
+	kiosk_at 240
+	expect_no_call "wallview-state mark-good" 240
+	logged "trial: waiting for Chromium not ready: $why" || fail "reason '$why' not reported"
+	logged "killing" && fail "killed a Chromium kiosk with a fresh heartbeat"
+	teardown
+done
+
+setup "Chromium A/B trial with an old kiosk status: not marked good"
+ab_slot trial 0
+chromium_ready
+kiosk_status running dashboard 1 hardware 10
+start_guard
+kiosk_at 100
+kiosk_at 160
+kiosk_at 220
+expect_no_call "wallview-state mark-good" 220
+logged "Chromium not ready: no fresh kiosk status" || fail "old status not reported"
+teardown
+
+setup "Chromium A/B trial: a software fallback resets the 60 s"
+ab_slot trial 0
+chromium_ready
+start_guard
+kiosk_at 60
+kiosk_at 90
+kiosk_status running dashboard 1 software
+kiosk_at 120
+kiosk_status running dashboard 1 hardware
+kiosk_at 150
+kiosk_at 180
+expect_no_call "wallview-state mark-good" 180
+kiosk_at 210
+expect_call "wallview-state mark-good" 210
+teardown
+
+setup "Chromium: stale heartbeat kills wallview-kiosk after 180 s"
+wifi_ok
+echo "$SUPERVISOR" > "$ROOT/run/wallview/kiosk.pid"
+fake_process "$SUPERVISOR" wallview-kiosk 10000
+echo "100 $SUPERVISOR" > "$ROOT/run/wallview/browser.alive"
+at 200
+at 280
+logged "killing" && fail "killed Chromium within its 180 s"
+at 290
+logged "killing wallview-kiosk $SUPERVISOR: heartbeat stale" || fail "stale Chromium kiosk not killed"
+at 330
+logged "kernel stuck: wallview-kiosk $SUPERVISOR survived SIGKILL" || fail "survivor not detected"
+teardown
+
+setup "Chromium A/B trial without a kiosk status: not marked good"
+ab_slot trial 0
+chromium_ready
+start_guard
+echo "100 $SUPERVISOR" > "$ROOT/run/wallview/browser.alive"
+at 100
+echo "160 $SUPERVISOR" > "$ROOT/run/wallview/browser.alive"
+at 160
+echo "220 $SUPERVISOR" > "$ROOT/run/wallview/browser.alive"
+at 220
+expect_no_call "wallview-state mark-good" 220
+logged "Chromium not ready: no fresh kiosk status" || fail "missing status not reported"
+teardown
+
+setup "Chromium: a kiosk without a heartbeat file is left alone"
+wifi_ok
+echo "$SUPERVISOR" > "$ROOT/run/wallview/kiosk.pid"
+fake_process "$SUPERVISOR" wallview-kiosk 100
+at 1000
+at 2000
+logged "killing" && fail "killed a kiosk that never wrote a heartbeat"
+teardown
+
+setup "Chromium: three silent supervisors reach the kill limit"
+wifi_ok
+for pid in 9999981 9999982 9999983; do
+	echo "$pid" > "$ROOT/run/wallview/kiosk.pid"
+	fake_process "$pid" wallview-kiosk 100
+done
+t=1000
+for pid in 9999981 9999982 9999983; do
+	echo "$pid" > "$ROOT/run/wallview/kiosk.pid"
+	echo "$t $pid" > "$ROOT/run/wallview/browser.alive"
+	t=$((t + 200))
+	at "$t"
+	logged "killing wallview-kiosk $pid: heartbeat stale" || fail "silent supervisor $pid not killed"
+	rm -r "$ROOT/proc/$pid"
+done
+logged "wallview-kiosk killed 3 times within 1800 s" || fail "kill limit not reached"
+teardown
+
+setup "Chromium: a kiosk.pid without a process falls back to pidof"
+wifi_ok
+echo "$SUPERVISOR" > "$ROOT/run/wallview/kiosk.pid"
+echo "$BROWSER" > "$ROOT/stub/browser"
+fake_process "$BROWSER" wallview-browse 10000
+echo "190 $BROWSER" > "$ROOT/run/wallview/browser.alive"
+at 300
+logged "killing wallview-browser $BROWSER: heartbeat stale" || fail "WebKit not judged when kiosk.pid is dead"
+teardown
+
+setup "Chromium: DRM commit timeouts kill wallview-kiosk"
+wifi_ok
+echo "$SUPERVISOR" > "$ROOT/run/wallview/kiosk.pid"
+fake_process "$SUPERVISOR" wallview-kiosk 100
+: > "$ROOT/stub/dmesg"
+at 1000
+printf 'flip_done timed out\nflip_done timed out\nflip_done timed out\n' > "$ROOT/stub/dmesg"
+at 1030
+logged "killing wallview-kiosk $SUPERVISOR: DRM commit timeouts" || fail "kiosk not killed on DRM timeouts"
+teardown
+
+setup "A/B trial on WebKit while a dev image is configured for Chromium: not marked good"
+ab_slot trial 0
+trial_ready
+echo chromium > "$ROOT/data/wallview/browser"
+echo WALLVIEW_VARIANT=dev > "$ROOT/etc/os-release"
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+alive_at 180
+expect_no_call "wallview-state mark-good" 180
+logged "trial: waiting for Chromium configured, but WebKit runs" || fail "WebKit fallback on a Chromium trial not reported"
+teardown
+
+setup "A/B trial on WebKit in a release image with a leftover chromium setting: marked good"
+ab_slot trial 0
+trial_ready
+echo chromium > "$ROOT/data/wallview/browser"
+echo WALLVIEW_VARIANT=release > "$ROOT/etc/os-release"
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+expect_call "wallview-state mark-good" 150
+teardown
+
+setup "a stale kiosk.pid of another process falls back to wallview-browser"
+ab_slot trial 0
+trial_ready
+echo "$SUPERVISOR" > "$ROOT/run/wallview/kiosk.pid"
+fake_process "$SUPERVISOR" sh 3000
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+expect_call "wallview-state mark-good" 150
 teardown
 
 setup "A/B trial: failed mark-good is retried, the guard is signalled only after success"

@@ -7,11 +7,13 @@ mod config;
 mod device;
 mod diagnostics;
 mod discovery;
+mod engine;
 mod esphome;
 mod improv;
 mod incidents;
 mod log;
 mod mdns;
+mod media;
 mod mqtt;
 mod mqtt_discovery;
 mod os_release;
@@ -19,6 +21,7 @@ mod presence;
 mod radio;
 mod redact;
 mod storage;
+mod tokens;
 mod ui;
 mod update;
 mod versions;
@@ -59,6 +62,7 @@ fn main() {
     }
     let device = Device::detect();
     device.voice.apply_volume();
+    device.media.start();
     if storage::ready() {
         storage::remove_leftovers();
     }
@@ -84,6 +88,10 @@ fn main() {
     thread::spawn(move || update::run(update));
     let watched_update = device.update.clone();
     thread::spawn(move || update::watch(watched_update));
+    let engine = device.engine.clone();
+    thread::spawn(move || engine::run(engine));
+    let tokens_device = device.clone();
+    thread::spawn(move || tokens::run(tokens_device));
     let discovery_device = device.clone();
     thread::spawn(move || discovery::run(discovery_device));
     let radio = device.radio.clone();

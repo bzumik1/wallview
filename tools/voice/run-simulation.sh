@@ -12,3 +12,4 @@ agent_pid=$!
 trap 'kill "$agent_pid" 2>/dev/null || true' EXIT
 sleep 2
 "$python" "$here/simulate-home-assistant.py"
+"$python" "$here/simulate-media-player.py"

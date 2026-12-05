@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::thread::{self, JoinHandle};
 
+use crate::media::Claim;
+
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const CHUNK_SAMPLES: usize = 512;
 const CAPTURE_CHANNELS: usize = 2;
@@ -128,10 +130,11 @@ pub struct Playback {
     writer: Option<JoinHandle<()>>,
     child: Arc<Mutex<Option<Child>>>,
     stopping: Arc<AtomicBool>,
+    _speaker: Claim,
 }
 
 impl Playback {
-    pub fn start(finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+    pub fn start(speaker: Claim, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
         let mut child = Command::new("aplay")
             .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
             .stdin(Stdio::piped())
@@ -155,7 +158,7 @@ impl Playback {
             }
         });
         match writer {
-            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping }),
+            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping, _speaker: speaker }),
             Err(error) => {
                 if let Some(mut child) = child.lock().unwrap().take() {
                     stop(&mut child);

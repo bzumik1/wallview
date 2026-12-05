@@ -65,29 +65,57 @@ body {
 const parameters = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, "", location.pathname);
 const hassUrl = location.origin;
-let next = "/";
+const PANEL_QUERY = /^[?]panel=[0-9a-f]{32}$/;
+
+function under(path, prefix) {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+function dashboard(value) {
+  const fallback = `${hassUrl}/`;
+  let url;
+  let decoded;
+  try {
+    url = new URL(value || "/", hassUrl);
+    decoded = decodeURIComponent(url.pathname);
+  } catch (error) {
+    return fallback;
+  }
+  const path = url.pathname;
+  if (url.origin !== hassUrl || [path, decoded].some((candidate) => under(candidate, "/api") || under(candidate, "/auth"))) {
+    return fallback;
+  }
+  const query = under(path, "/wallview") && PANEL_QUERY.test(url.search) ? url.search : "";
+  return `${hassUrl}${path}${query}`;
+}
+
+function readTokens(value) {
+  const tokens = JSON.parse(value);
+  const valid = typeof tokens?.access_token === "string"
+    && typeof tokens.refresh_token === "string"
+    && typeof tokens.token_type === "string"
+    && Number.isFinite(tokens.expires_in)
+    && tokens.expires_in > 0;
+  return valid ? tokens : null;
+}
+
+const next = dashboard(parameters.get("next"));
 try {
-  const url = new URL(parameters.get("next") || "/", hassUrl);
-  if (url.origin === hassUrl) {
-    next = url.href;
+  const tokens = readTokens(parameters.get("tokens"));
+  if (tokens) {
+    localStorage.setItem("hassTokens", JSON.stringify({
+      access_token: tokens.access_token,
+      token_type: tokens.token_type,
+      refresh_token: tokens.refresh_token,
+      expires_in: tokens.expires_in,
+      hassUrl,
+      clientId: `${hassUrl}/`,
+      expires: Date.now() + tokens.expires_in * 1000,
+    }));
   }
 } catch (error) {
 }
-try {
-  const tokens = JSON.parse(parameters.get("tokens"));
-  localStorage.setItem("hassTokens", JSON.stringify({
-    access_token: tokens.access_token,
-    token_type: tokens.token_type,
-    refresh_token: tokens.refresh_token,
-    expires_in: tokens.expires_in,
-    hassUrl,
-    clientId: `${hassUrl}/`,
-    expires: Date.now() + tokens.expires_in * 1000,
-  }));
-  location.replace(next);
-} catch (error) {
-  document.getElementById("message").textContent = "Sign-in failed. Restart the kiosk.";
-}
+location.replace(next);
 </script>
 </body>
 </html>

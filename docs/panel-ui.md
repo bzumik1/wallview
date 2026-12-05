@@ -142,7 +142,7 @@ The browser has to stay alive behind a native screen so that the dashboard is ba
 
 ### Spike
 
-On the development panel, from RAM, under the panel lock, outside the 01:00–05:00 UTC window. Not merged.
+On the development panel, from RAM, under the panel lock, outside the 01:00–05:00 UTC window. The cage patches and the Wayland client it proves are merged; its runs install nothing.
 
 - Versions pinned first (cage and wlroots as built for the Chromium thread, Chromium from its tree) and tested exactly; the cage patch written against them.
 - A minimal Rust client with `femtovg` on EGL/Wayland, its software fallback on `wl_shm`, and the software presenter on direct DRM; the splash hand-over; touch.
@@ -157,6 +157,27 @@ On the development panel, from RAM, under the panel lock, outside the 01:00–05
   - what is on the screen after `kill -9` of cage, with and without `wallview-display`'s held descriptor; `wallview-display` restarted in each window without a master, then cage and WebKit started;
   - worst frame of each animation at 816 MHz.
 - Also measured: how long Home Assistant's frontend takes to reconnect on its own after outages of 1, 5 and 30 min; the `SIGSTOP` freeze on today's kernel and the cgroup freezer on a kernel with it.
+
+#### Spike results, cage side (2026-12-05, PR #141)
+
+Development panel on 2026.12.1.dev23, cage 0.2.1 with wlroots 0.19.2 from the image (stock) and the same cage with `buildroot/patches/cage/` 0001 and 0002 from `/tmp` (patched), the WebKit kiosk stopped. Clients: `wallview-ui spike-ui` as uid 1199 (`CAGE_UI_UID`), drawing the Offline screen in software to `wl_shm` ARGB8888, mapped for 1 s and unmapped for 1 s per cycle; `wallview-ui spike-browser` as uid 1100, a stand-in browser that redraws on every frame callback; `spike-taps`, a uinput touchscreen tapping the centre every 1.3 s. Scripts: `tools/panel-ui-spike/run.sh` and `analyse.py`.
+
+| Run | Cycles | Commit → UI presented, median / max | Unmap → browser presented, median / max | Touch-up → browser presented, median / max | Browser frame callbacks while covered | Taps to the browser while the UI is mapped (from the logs) |
+|---|---|---|---|---|---|---|
+| stock, browser first | 20 | 23.9 / 31.7 ms | 11.5 / 19.6 ms | – | 0 | – |
+| stock, UI first | 10 | 26.5 / 38.3 ms | 11.0 / 18.8 ms | – | 33 in cycle 1 (browser above the UI) | – |
+| stock, taps | 20 | 24.6 / 32.6 ms | 10.6 / 17.8 ms | 10.7 / 17.9 ms | 0 | 0 |
+| patched, browser first | 20 | 24.6 / 32.5 ms | 11.1 / 19.8 ms | – | 0 | – |
+| patched, UI first | 10 | 23.7 / 31.6 ms | 11.7 / 19.5 ms | – | 0 | – |
+| patched, taps | 20 | 22.7 / 31.8 ms | 11.9 / 19.4 ms | 12.3 / 19.5 ms | 0 | 0 (15 taps to the UI) |
+| patched, UI first, taps | 20 | 24.8 / 34.7 ms | 11.7 / 19.5 ms | 12.7 / 19.6 ms | 0 | 0 (one tap fell in an unmapped second and went to the browser, as it should) |
+
+- **Stacking (0001):** in stock cage a browser that maps after the UI covers it; with the patch the UI stays on top whatever the order, and touch follows the scene, so taps reach the UI while it is mapped.
+- **Globals (0002):** stock cage offers every client 24 globals, among them `zwlr_screencopy_manager_v1`, `zwlr_export_dmabuf_manager_v1`, `zwp_virtual_keyboard_manager_v1`, `zwlr_virtual_pointer_manager_v1`, `zwlr_gamma_control_manager_v1` and `zwlr_output_manager_v1`. Patched, uid 1100 sees only `wl_shm`, `zwp_linux_dmabuf_v1`, `wl_compositor`, `wl_subcompositor`, `wl_seat`, `xdg_wm_base`, `wp_viewporter`, `wp_presentation` and `wl_output`; uid 1199 still sees all of them. Without `CAGE_UI_UID` the filter is off and every client sees every global, as in stock cage (from the code, not run); slice 3 sets it and runs Chromium against the allowlist before the UI ships.
+- **Occlusion:** a fully covered browser gets no frame callbacks (0 in every patched cycle, counted from 20 ms after the UI was presented to its unmap), and after unmap it presents its next frame within one to two vblanks (median 11–12 ms).
+- **No modeset:** 0 `flip_done timed out` or `commit wait timed out` in every run. The kernel has no tracefs, so a patched run of 20 switches ran with `drm.debug=0x10`: the CRTC mode was set only when cage started and stopped, the two blocking commits were cage's start and exit, and there was no mode, active or enable change in between, only nonblocking page flips. One commit per cycle, about 150 ms before the unmap, also adds the connector state; it changes no mode, and the timing was slower with debug logging on (median 42 ms to present).
+- **Verified on the way:** the Rust Wayland client works against cage, `WAYLAND_DISPLAY` as an absolute path works with wayland-client 0.31, and cage's libinput picks up a uinput touchscreen.
+- **Not done here:** cage killed and restarted, the splash hand-over and control socket, the GPU presenter, the fade and the hide sequence with a cleared opaque region, 1000 switches, and everything that needs Chromium (#60 PR 7). Show latency here is a full frame drawn in software at the default CPU frequency, not the femtovg presenter.
 
 ### Rendering
 

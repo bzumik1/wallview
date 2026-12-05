@@ -92,6 +92,9 @@ pub mod message_type {
     pub const SELECT_COMMAND_REQUEST: u16 = 54;
     pub const LIST_ENTITIES_BUTTON: u16 = 61;
     pub const BUTTON_COMMAND_REQUEST: u16 = 62;
+    pub const LIST_ENTITIES_MEDIA_PLAYER: u16 = 63;
+    pub const MEDIA_PLAYER_STATE: u16 = 64;
+    pub const MEDIA_PLAYER_COMMAND_REQUEST: u16 = 65;
     pub const SUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST: u16 = 66;
     pub const UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST: u16 = 87;
     pub const BLUETOOTH_LE_RAW_ADVERTISEMENTS_RESPONSE: u16 = 93;
@@ -300,6 +303,7 @@ fn handle_client(
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let peer = stream.peer_addr().map(|address| address.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let local = stream.local_addr().ok().map(|address| address.ip().to_canonical());
     let socket = stream.try_clone()?;
     socket.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let key_session = keys.snapshot();
@@ -308,7 +312,7 @@ fn handle_client(
     let _counted = key_session.key.is_some().then(KeyedConnection::open);
     let sender = connection.sender();
     let mut session = incidents.session(peer, Instant::now());
-    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session);
+    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session, local);
     sender.close();
     let timed_out = sender.write_timed_out()
         || match &result {
@@ -374,8 +378,10 @@ fn serve_client(
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
     services: &Services,
     session: &mut Session,
+    local: Option<IpAddr>,
 ) -> io::Result<Ending> {
     let incidents = &services.incidents;
+    device.tokens.connection_opened();
     let (incoming, messages) = mpsc::channel();
     thread::spawn(move || loop {
         match connection.receive() {
@@ -400,7 +406,9 @@ fn serve_client(
     let mut brightness_changes = device.brightness_control.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
     let mut voice_changes = device.voice.changes();
+    let mut media_changes = device.media.changes();
     let mut update_changes = device.update.changes();
+    let mut sign_in_changes = device.tokens.changes();
     let result_at_connect = device.update.result().map(|result| result.id);
     let mut result_sent: Option<String> = None;
     let mut result_checked: Option<u64> = None;
@@ -422,7 +430,7 @@ fn serve_client(
                     sender.close();
                     return Ok(Ending::Closed);
                 }
-                let connection = ClientContext { sender, device, keys, key_session, advertisement, services };
+                let connection = ClientContext { sender, device, keys, key_session, advertisement, services, local };
                 if !handle_message(&connection, message_type, &data, &mut subscriptions, session)? {
                     return Ok(Ending::Closed);
                 }
@@ -504,6 +512,13 @@ fn serve_client(
                 }
             }
         }
+        if device.media.changes() != media_changes {
+            media_changes = device.media.changes();
+            if subscriptions.states {
+                let (message_type, data) = entities::media_player_state(device);
+                sender.send(message_type, &data)?;
+            }
+        }
         if device.update.changes() != update_changes {
             update_changes = device.update.changes();
             if subscriptions.states {
@@ -511,6 +526,11 @@ fn serve_client(
                     sender.send(message_type, &data)?;
                 }
             }
+        }
+        if subscriptions.states && device.tokens.changes() != sign_in_changes {
+            sign_in_changes = device.tokens.changes();
+            let (message_type, data) = entities::sign_in_state(device);
+            sender.send(message_type, &data)?;
         }
         if !subscriptions.states || last_states.elapsed() < POLL_INTERVAL {
             continue;
@@ -592,6 +612,7 @@ struct ClientContext<'a> {
     key_session: KeySession,
     advertisement: &'a Arc<Mutex<Option<mdns::Advertisement>>>,
     services: &'a Services,
+    local: Option<IpAddr>,
 }
 
 fn subscribe_logs(context: &ClientContext, data: &[u8], subscriptions: &mut Subscriptions) {
@@ -748,7 +769,7 @@ fn execute_service(context: &ClientContext, data: &[u8], subscriptions: &mut Sub
         entities::DIAGNOSTICS => run_diagnostics(context, &request, subscriptions),
         entities::REPLAY_INCIDENTS => replay_incidents(context, &request, subscriptions, session),
         _ => {
-            entities::handle_service(context.device, &request);
+            entities::handle_service(context.device, &request, context.local);
             Ok(())
         }
     }
@@ -756,7 +777,7 @@ fn execute_service(context: &ClientContext, data: &[u8], subscriptions: &mut Sub
 
 fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subscriptions: &mut Subscriptions, session: &mut Session) -> io::Result<bool> {
     use message_type::*;
-    let ClientContext { sender, device, keys, key_session, advertisement, services } = *context;
+    let ClientContext { sender, device, keys, key_session, advertisement, services, .. } = *context;
     let incidents = &services.incidents;
     match message_type {
         HELLO_REQUEST => send_message(
@@ -860,6 +881,11 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
         UNSUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST => subscriptions.advertisements = None,
         BUTTON_COMMAND_REQUEST => entities::handle_button(device, data),
         UPDATE_COMMAND_REQUEST => entities::handle_update(device, data),
+        MEDIA_PLAYER_COMMAND_REQUEST => {
+            if let Some((state_type, state)) = entities::handle_media_player(device, data) {
+                sender.send(state_type, &state)?;
+            }
+        }
         SUBSCRIBE_VOICE_ASSISTANT_REQUEST => {
             subscriptions.voice = None;
             if SubscribeVoiceAssistantRequest::decode(data).is_ok_and(|request| request.subscribe) {
@@ -893,7 +919,13 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 .map_or(KeyChange::Reject, |key| key_change(&key, key_session.key.is_some()));
             let success = match change {
                 KeyChange::Store(key) => keys.store(key_session, key).is_ok(),
-                KeyChange::Clear => device.invalidate_sign_in().and_then(|()| keys.clear(key_session)).is_ok(),
+                KeyChange::Clear => {
+                    let cleared = device.invalidate_sign_in().and_then(|()| keys.clear(key_session)).is_ok();
+                    if cleared {
+                        device.tokens.sign_out();
+                    }
+                    cleared
+                }
                 KeyChange::Reject => false,
             };
             send_message(sender, NOISE_ENCRYPTION_SET_KEY_RESPONSE, NoiseEncryptionSetKeyResponse { success })?;
