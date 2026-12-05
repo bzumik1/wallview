@@ -27,6 +27,7 @@ required-version = ">=0.17.5"
 target-version = "py313"
 src = ["custom_components", "tests"]
 include = ["custom_components/**/*.py", "tests/**/*.py"]
+extend-exclude = ["tests/ui"]
 
 [tool.ruff.lint]
 select = [

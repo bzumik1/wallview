@@ -18,7 +18,7 @@ use crate::ladder::{self, Ladder, Step};
 use crate::monitor::{Effect, Incidents, Monitor, INCIDENT_INTERVAL};
 use crate::namespace::{self, DevTools, Launch};
 use crate::url::DashboardUrl;
-use crate::{layout, policies, sys};
+use crate::{layout, policies, sys, ui};
 
 pub const UNAVAILABLE: i32 = 3;
 
@@ -32,6 +32,7 @@ const CAGE_FAILURES: usize = 3;
 const CAGE_FAILURE_WINDOW: Duration = Duration::from_secs(600);
 const CAGE_BACKOFF: Duration = Duration::from_secs(60);
 const RESTART_DELAY: Duration = Duration::from_secs(2);
+const UI_SWITCH_POLL: Duration = Duration::from_secs(10);
 const STOP_SECONDS: u64 = 30;
 const USERDATA_SECONDS: u64 = 120;
 const PIPE_GRACE: Duration = Duration::from_secs(2);
@@ -58,6 +59,7 @@ pub struct Paths {
     pub tree: Option<PathBuf>,
     pub render_node: Option<PathBuf>,
     pub cage: Settings,
+    pub ui: ui::Settings,
     pub event: PathBuf,
     pub display: bool,
     pub agent_socket: PathBuf,
@@ -157,6 +159,11 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
         cage_ready: false,
         cage_failures: Vec::new(),
         cage_next: now,
+        ui: None,
+        ui_failures: Vec::new(),
+        ui_next: now,
+        ui_off: false,
+        cage_ui: false,
         browser: None,
         browser_next: now,
         restarting: None,
@@ -199,6 +206,11 @@ struct Supervisor {
     cage_ready: bool,
     cage_failures: Vec<Instant>,
     cage_next: Instant,
+    ui: Option<libc::pid_t>,
+    ui_failures: Vec<Instant>,
+    ui_next: Instant,
+    ui_off: bool,
+    cage_ui: bool,
     browser: Option<libc::pid_t>,
     browser_next: Instant,
     restarting: Option<Instant>,
@@ -239,6 +251,9 @@ impl Supervisor {
                     self.cage_ready = true;
                     log(format!("cage {pid} is ready"));
                 }
+            }
+            if self.cage_ready && self.ui.is_none() && now >= self.ui_next && !STOP.load(Ordering::SeqCst) && !self.fallback {
+                self.start_ui(now);
             }
             if self.cage_ready && self.browser.is_none() && now >= self.browser_next && !STOP.load(Ordering::SeqCst) && !self.fallback && self.may_start() {
                 self.start_browser();
@@ -293,7 +308,8 @@ impl Supervisor {
                 return;
             }
         }
-        let started = cage::prepare_runtime_directory(&self.paths.cage.runtime_directory).and_then(|()| cage::spawn(&self.paths.cage));
+        self.cage_ui = ui::enabled(&self.paths.data.join("ui"));
+        let started = cage::prepare_runtime_directory(&self.paths.cage.runtime_directory).and_then(|()| cage::spawn(&self.paths.cage, self.cage_ui));
         match started {
             Ok(pid) => {
                 log(format!("cage {pid} started"));
@@ -306,6 +322,41 @@ impl Supervisor {
                 self.cage_failed();
             }
         }
+    }
+
+    fn start_ui(&mut self, now: Instant) {
+        let switch = self.paths.data.join("ui");
+        if !self.cage_ui || !ui::enabled(&switch) {
+            if !self.ui_off {
+                log(format!("{} is off or was off when cage started, wallview-ui is not started", switch.display()));
+                self.ui_off = true;
+            }
+            self.ui_next = now + UI_SWITCH_POLL;
+            return;
+        }
+        self.ui_off = false;
+        let setting = fs::read_to_string(self.paths.data.join("language")).ok();
+        let language = ui::language(setting.as_deref().map(str::trim));
+        let started = ui::prepare_directory(&self.paths.ui.directory).and_then(|()| ui::spawn(&self.paths.ui, &cage::socket(&self.paths.cage), language));
+        match started {
+            Ok(pid) => {
+                log(format!("wallview-ui {pid} started"));
+                self.ui = Some(pid);
+            }
+            Err(error) => {
+                log(format!("wallview-ui: {error}"));
+                self.ui_failed(now);
+            }
+        }
+    }
+
+    fn ui_failed(&mut self, now: Instant) {
+        self.ui_failures.retain(|at| now.duration_since(*at) < CAGE_FAILURE_WINDOW);
+        self.ui_failures.push(now);
+        if self.ui_failures.len() == CAGE_FAILURES {
+            log(format!("wallview-ui failed {CAGE_FAILURES} times in {} minutes", CAGE_FAILURE_WINDOW.as_secs() / 60));
+        }
+        self.ui_next = now + if self.ui_failures.len() >= CAGE_FAILURES { CAGE_BACKOFF } else { RESTART_DELAY };
     }
 
     fn cage_failed(&mut self) {
@@ -463,6 +514,18 @@ impl Supervisor {
                     self.deliberate = true;
                     self.thaw("cage exited");
                     unsafe { libc::kill(browser, libc::SIGTERM) };
+                }
+                if let Some(ui) = self.ui {
+                    unsafe { libc::kill(ui, libc::SIGTERM) };
+                }
+            } else if Some(pid) == self.ui {
+                log(format!("wallview-ui {pid} exited ({})", describe(status)));
+                self.ui = None;
+                let now = Instant::now();
+                if STOP.load(Ordering::SeqCst) || !self.cage.is_some_and(running) || !self.cage_ready {
+                    self.ui_next = now + RESTART_DELAY;
+                } else {
+                    self.ui_failed(now);
                 }
             } else if Some(pid) == self.browser {
                 log(format!("browser namespace {pid} exited ({})", describe(status)));
@@ -859,16 +922,19 @@ impl Supervisor {
         if let Some(pid) = self.browser {
             unsafe { libc::kill(pid, libc::SIGTERM) };
         }
+        if let Some(pid) = self.ui {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
         self.signal_cage(libc::SIGTERM);
         let deadline = Instant::now() + Duration::from_secs(STOP_SECONDS);
-        while self.browser.is_some() || self.cage.is_some() {
+        while self.browser.is_some() || self.cage.is_some() || self.ui.is_some() {
             if Instant::now() >= deadline {
                 log(format!("still running after {STOP_SECONDS} s, killing"));
-                for pid in self.browser.iter().chain(self.cage.iter()) {
+                for pid in self.browser.iter().chain(self.cage.iter()).chain(self.ui.iter()) {
                     unsafe { libc::kill(*pid, libc::SIGKILL) };
                 }
                 let mut status = 0;
-                for pid in self.browser.take().into_iter().chain(self.cage.take()) {
+                for pid in self.browser.take().into_iter().chain(self.cage.take()).chain(self.ui.take()) {
                     unsafe { libc::waitpid(pid, &mut status, 0) };
                 }
                 break;
@@ -893,6 +959,14 @@ fn pipe_close_due(closed_at: Instant, now: Instant) -> bool {
 
 fn after_kill(killed: usize) -> Option<&'static str> {
     (killed == 0).then_some("no renderer process to kill")
+}
+
+fn running(pid: libc::pid_t) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !zombie(&stat))
+}
+
+fn zombie(stat: &str) -> bool {
+    stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z'))
 }
 
 fn mem_available_kb(meminfo: &str) -> Option<u64> {
@@ -1154,6 +1228,13 @@ mod tests {
     fn reads_mem_available() {
         assert_eq!(mem_available_kb("MemTotal:  2000000 kB\nMemFree:  10 kB\nMemAvailable:   98304 kB\n"), Some(98304));
         assert_eq!(mem_available_kb("MemTotal: 1 kB\n"), None);
+    }
+
+    #[test]
+    fn tells_a_zombie_from_a_running_process() {
+        assert!(zombie("812 (cage) Z 1 812 812 0 -1"));
+        assert!(!zombie("812 (a) Z) S 1 812 812 0 -1"));
+        assert!(!zombie("812 (cage) S 1 812 812 0 -1"));
     }
 
     #[test]
