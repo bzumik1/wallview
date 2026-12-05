@@ -15,7 +15,7 @@ The agent announces one ESPHome media player, **Speaker**, on the panel's device
 |---|---|
 | Speaker | media player; states `idle`, `playing`, `paused`, `announcing`; volume and mute |
 
-- **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` (0–100 % is 0–240). Setting either moves both. Volume up and down step by 5 %.
+- **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` (0–100 % is 0–240). Setting either moves both. Volume up and down (`VOLUME_UP`, `VOLUME_DOWN`, which Home Assistant 2026.11 sends for this entity) step by 5 %.
 - **Mute** silences only the media stream (the panel writes zeros), not voice answers or timer chimes, so a muted player cannot hide a timer. It is not stored; the agent starts unmuted.
 - Supported features (`feature_flags`): pause, play, stop, play media, browse media, volume set, volume step, mute, announce. `supports_pause` is also set for older Home Assistant versions.
 
@@ -24,12 +24,12 @@ The agent announces one ESPHome media player, **Speaker**, on the panel's device
 - The entity lists two formats: `wav`, 48 kHz, mono, 16-bit for music (purpose default) and `wav`, 16 kHz, mono, 16-bit for announcements. Home Assistant (2024.10 or later) then does not pass the source URL to the panel but a URL of its own ffmpeg proxy (`/api/esphome/ffmpeg_proxy/…`) that transcodes any source (MP3, AAC, a radio stream, Music Assistant's stream) to that format. 48 kHz mono 16-bit is 768 kbit/s.
 - The URL is made absolute with Home Assistant's own URL (Settings › System › Network, the local network address). The panel speaks plain HTTP only: if that URL is `https://`, playback fails (the agent logs `unsupported URL scheme 'https'`) and the player stays idle.
 - The agent fetches the URL with a small HTTP/1.1 client (chunked transfer, `Content-Length` or read to close, up to 3 redirects; connect timeout 5 s, read timeout 10 s), reads the WAV header (16-bit PCM, 1 or 2 channels, any rate from 8 to 96 kHz; the streamed header's unknown sizes are ignored) and feeds the samples to `aplay -D plughw:0,0 -t raw`. Up to 48 chunks of 4 KB (about 2 s at 48 kHz mono) are read ahead to ride out Wi-Fi hiccups.
-- A source that is not WAV, an HTTP error, a lost connection or a 10 s stall ends the stream: the player goes idle.
+- A source that is not WAV, an HTTP error, a lost connection or a 10 s stall ends the stream: the player goes idle, or, for an announcement over music, the music continues.
 
 ## States and voice
 
 - `playing` from the command until `aplay` has played the last sample, then `idle`.
-- **Pause** closes `aplay` (so the speaker is free) and stops reading; the HTTP connection stays open and the proxy waits. **Play** continues from where the stream stopped (what `aplay` and the pipe had buffered, a fraction of a second, is lost). After 60 s paused the stream is dropped and the player is idle.
+- **Pause** closes `aplay` (so the speaker is free) and stops reading; the HTTP connection stays open and the proxy waits. **Play** continues from where the stream stopped (what `aplay` and the pipe had buffered, a fraction of a second, is lost). After 60 s paused the stream is dropped and the player is idle; a player that queues (Music Assistant) may then take the track as finished. The 60 s also count while voice holds the speaker (below), not while music waits behind an announcement.
 - **Stop** drops the stream: `idle`.
 - **Announcements** (`announce: true`): the music is held as if paused, the announcement plays (`announcing`), then the music continues. A new non-announcement URL replaces everything.
 - **Voice has priority.** The agent is the only ALSA user and `plughw` has no mixer, so music cannot be ducked. While a voice command is in progress (from the wake word or Listen until the answer has played) and while a wake sound, error tone or timer chime plays, the music is paused (the player reports `paused`) and continues afterwards. A voice sound that starts waits up to 1 s for the music to release the speaker. While music plays, the microphone hears it, so the wake word may be missed until echo cancellation exists ([voice-assistant.md](voice-assistant.md#plan)).

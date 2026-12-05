@@ -295,7 +295,8 @@ impl Worker {
                 self.release_player();
                 let interrupted = self.current.take();
                 if announcement {
-                    if let Some(stream) = interrupted.filter(|stream| !stream.announcement) {
+                    if let Some(mut stream) = interrupted.filter(|stream| !stream.announcement) {
+                        stream.stalled_since = None;
                         self.suspended = Some(stream);
                     }
                 } else {
@@ -328,6 +329,9 @@ impl Worker {
     }
 
     fn step(&mut self) {
+        if self.current.is_none() {
+            self.current = self.suspended.take();
+        }
         let voice = self.voice_active();
         let Some(stream) = &mut self.current else {
             self.release_player();
@@ -394,7 +398,7 @@ impl Worker {
                 Err(error) => {
                     self.shared.speaker.close_media();
                     crate::log_warning!("media: cannot start aplay: {error}");
-                    self.current = None;
+                    self.finish_stream();
                     return;
                 }
             }
@@ -405,8 +409,7 @@ impl Worker {
         let written = self.player.as_mut().map_or(Ok(()), |player| player.write(&chunk));
         if let Err(error) = written {
             crate::log_notice!("media: aplay stopped: {error}");
-            self.release_player();
-            self.current = None;
+            self.finish_stream();
         }
     }
 }
