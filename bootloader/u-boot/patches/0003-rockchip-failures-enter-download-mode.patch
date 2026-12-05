@@ -1,0 +1,40 @@
+diff --git a/arch/arm/mach-rockchip/px30-board-tpl.c b/arch/arm/mach-rockchip/px30-board-tpl.c
+index 2a3dcdac..985268a4 100644
+--- a/arch/arm/mach-rockchip/px30-board-tpl.c
++++ b/arch/arm/mach-rockchip/px30-board-tpl.c
+@@ -30,8 +30,10 @@ void board_init_f(ulong dummy)
+ 	rockchip_stimer_init();
+ 
+ 	ret = sdram_init();
+-	if (ret)
++	if (ret) {
+ 		printascii("sdram_init failed\n");
++		back_to_bootrom(BROM_BOOT_ENTER_DNL);
++	}
+ 
+ 	/* return to maskrom */
+ 	back_to_bootrom(BROM_BOOT_NEXTSTAGE);
+diff --git a/common/spl/spl.c b/common/spl/spl.c
+index 722b18c9..e1acebea 100644
+--- a/common/spl/spl.c
++++ b/common/spl/spl.c
+@@ -38,6 +38,9 @@
+ #include <dm/device-internal.h>
+ #include <dm/uclass-internal.h>
+ #include <linux/compiler.h>
++#if IS_ENABLED(CONFIG_ROCKCHIP_BROM_HELPER)
++#include <asm/arch-rockchip/bootrom.h>
++#endif
+ #include <fdt_support.h>
+ #include <bootcount.h>
+ #include <wdt.h>
+@@ -762,6 +765,9 @@ void board_init_r(gd_t *dummy1, ulong dummy2)
+ 			       ret);
+ 		else
+ 			puts(PHASE_PROMPT "failed to boot from all boot devices\n");
++#if IS_ENABLED(CONFIG_ROCKCHIP_BROM_HELPER)
++		back_to_bootrom(BROM_BOOT_ENTER_DNL);
++#endif
+ 		hang();
+ 	}
+ 
