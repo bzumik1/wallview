@@ -158,7 +158,7 @@ fn crash_reloads_the_start_url_after_two_seconds() {
     peer.event(json!({"method": "Target.targetCrashed", "params": {"targetId": "T2", "status": "crashed", "errorCode": 11}}));
     assert!(peer.take_effects().is_empty());
     peer.event(json!({"method": "Target.targetCrashed", "params": {"targetId": "T1", "status": "killed", "errorCode": 9}}));
-    assert_eq!(peer.take_effects(), vec![Effect::Incident("crash reload"), Effect::StatusChanged]);
+    assert_eq!(peer.take_effects(), vec![Effect::Incident("crash reload"), Effect::Crashed, Effect::Agent("crashed".into()), Effect::StatusChanged]);
     peer.advance(1);
     assert!(peer.take_sent("Page.navigate").is_empty());
     assert!(peer.take_sent("Page.getLayoutMetrics").is_empty());
@@ -226,7 +226,7 @@ fn a_crash_after_the_hang_kill_reloads() {
     hang(&mut peer);
     assert_eq!(peer.take_effects(), vec![Effect::Incident("hang kill"), Effect::KillRenderers]);
     peer.event(json!({"method": "Target.targetCrashed", "params": {"targetId": "T1", "status": "killed", "errorCode": 9}}));
-    assert_eq!(peer.take_effects(), vec![Effect::Incident("crash reload"), Effect::StatusChanged]);
+    assert_eq!(peer.take_effects(), vec![Effect::Incident("crash reload"), Effect::Crashed, Effect::Agent("crashed".into()), Effect::StatusChanged]);
     peer.advance(2);
     assert_eq!(peer.take_sent("Page.navigate").len(), 1);
     peer.advance(30);
@@ -306,4 +306,205 @@ fn lost_session_is_reattached_and_closed_page_restarts() {
     assert_eq!(peer.take_sent("Target.attachToTarget")[0]["params"]["targetId"], "T1");
     peer.event(json!({"method": "Target.targetDestroyed", "params": {"targetId": "T1"}}));
     assert_eq!(peer.take_effects(), vec![Effect::Restart("the kiosk page was closed")]);
+}
+
+fn agent_lines(peer: &mut Peer) -> Vec<String> {
+    let (lines, rest): (Vec<Effect>, Vec<Effect>) = std::mem::take(&mut peer.effects).into_iter().partition(|effect| matches!(effect, Effect::Agent(_)));
+    peer.effects = rest;
+    lines.into_iter().filter_map(|effect| if let Effect::Agent(line) = effect { Some(line) } else { None }).collect()
+}
+
+fn incidents(peer: &mut Peer) -> Vec<Effect> {
+    peer.take_effects().into_iter().filter(|effect| !matches!(effect, Effect::StatusChanged | Effect::Agent(_))).collect()
+}
+
+const WALLVIEW: &str = "https://ha.example:8123/wallview/0?panel=0123456789abcdef0123456789abcdef";
+
+fn within(peer: &mut Peer, url: &str) {
+    peer.page_event("Page.navigatedWithinDocument", json!({"frameId": "F1", "url": url, "navigationType": "historyApi"}));
+}
+
+fn started(peer: &mut Peer) {
+    peer.page_event("Page.frameStartedNavigating", json!({"frameId": "F1", "url": "", "loaderId": "L2", "navigationType": "differentDocument"}));
+}
+
+#[test]
+fn reports_page_classes_and_events_to_the_agent() {
+    let mut peer = Peer::start("http://ha.example:8123/lovelace", true);
+    assert_eq!(peer.monitor.hello(), "hello chromium");
+    peer.navigated("http://HA.example:8123/auth/authorize?client_id=x#y");
+    peer.loaded();
+    assert_eq!(agent_lines(&mut peer), vec!["authorize-seen http://ha.example:8123", "page-loaded authorize http://ha.example:8123"]);
+    assert_eq!(peer.monitor.hello(), "hello chromium authorize http://ha.example:8123");
+    peer.navigated("http://ha.example:8123/api/wallview/pair#tokens=secret");
+    peer.loaded();
+    peer.navigated("https://elsewhere.example:443/x");
+    peer.loaded();
+    peer.navigated("about:blank");
+    peer.loaded();
+    peer.page_event("Page.frameNavigated", json!({"frame": {"id": "F1", "url": "chrome-error://chromewebdata/", "unreachableUrl": "http://ha.example:8123/lovelace?x#y"}}));
+    peer.loaded();
+    assert_eq!(
+        agent_lines(&mut peer),
+        vec!["page-loaded hand-over http://ha.example:8123", "page-loaded dashboard https://elsewhere.example", "page-loaded local -", "page-loaded error http://ha.example:8123"]
+    );
+    started(&mut peer);
+    assert!(agent_lines(&mut peer).is_empty());
+    peer.monitor.agent_ping(42);
+    peer.collect();
+    peer.answer("Browser.getVersion", json!({"product": "Chrome/156"}));
+    assert_eq!(agent_lines(&mut peer), vec!["pong 42"]);
+    for _ in 0..2 {
+        peer.advance(30);
+        gpu_poll(&mut peer, "disabled_software", "enabled", true);
+    }
+    assert_eq!(agent_lines(&mut peer), vec!["gpu-software"]);
+}
+
+#[test]
+fn the_ready_mark_counts_only_as_a_change() {
+    let mut peer = Peer::start(WALLVIEW, false);
+    started(&mut peer);
+    peer.navigated("https://ha.example:8123/wallview/0?panel=0123456789abcdef0123456789abcdef");
+    within(&mut peer, "https://ha.example:8123/wallview/0?panel=0123456789abcdef0123456789abcdef");
+    within(&mut peer, "https://other.example:8123/wallview/0#wallview-ready");
+    assert_eq!(agent_lines(&mut peer), vec!["navigation-started"]);
+    peer.navigated("https://ha.example:8123/wallview/0#wallview-ready");
+    within(&mut peer, "https://ha.example:8123/wallview/0#wallview-ready");
+    assert!(agent_lines(&mut peer).is_empty());
+    within(&mut peer, "https://ha.example:8123/wallview/0");
+    within(&mut peer, "https://ha.example:8123/wallview/0/#wallview-ready");
+    assert_eq!(agent_lines(&mut peer), vec!["dashboard-ready"]);
+    assert!(peer.monitor.dashboard_since().is_some());
+}
+
+#[test]
+fn ready_misses_back_off_and_the_third_asks_for_a_fresh_profile() {
+    let mut peer = Peer::start(WALLVIEW, false);
+    peer.monitor.allow_fresh_profile(true);
+    peer.navigated("https://ha.example:8123/wallview/0");
+    peer.advance(59);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    peer.page_event("Page.javascriptDialogOpening", json!({"url": "", "message": "", "type": "alert", "hasBrowserHandler": true}));
+    peer.advance(1);
+    assert_eq!(peer.take_sent("Page.handleJavaScriptDialog")[0]["params"], json!({"accept": true}));
+    let navigate = peer.take_sent("Page.navigate");
+    assert_eq!(navigate[0]["params"], json!({"url": WALLVIEW}));
+    assert_eq!(incidents(&mut peer), vec![Effect::Incident("dashboard ready signal missed")]);
+    peer.page_event("Page.javascriptDialogClosed", json!({"result": true, "userInput": ""}));
+    peer.navigated("https://ha.example:8123/wallview/0");
+    peer.advance(119);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    peer.advance(1);
+    assert_eq!(peer.take_sent("Page.navigate").len(), 1);
+    assert!(incidents(&mut peer).is_empty());
+    peer.advance(300);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    assert_eq!(incidents(&mut peer), vec![Effect::FreshProfile]);
+    peer.advance(600);
+    assert_eq!(peer.take_sent("Page.navigate").len(), 1);
+    within(&mut peer, "https://ha.example:8123/wallview/0#wallview-ready");
+    peer.advance(600);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+}
+
+#[test]
+fn another_page_class_ends_the_episode() {
+    let mut peer = Peer::start(WALLVIEW, false);
+    peer.navigated("https://ha.example:8123/wallview/0");
+    peer.advance(30);
+    peer.navigated("https://ha.example:8123/auth/authorize");
+    peer.advance(60);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    peer.navigated("https://ha.example:8123/wallview/0");
+    peer.advance(59);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    peer.advance(1);
+    assert_eq!(peer.take_sent("Page.navigate").len(), 1);
+}
+
+#[test]
+fn the_cover_drops_when_a_navigation_of_a_ready_page_does_not_commit() {
+    let mut peer = Peer::start(WALLVIEW, false);
+    peer.navigated("https://ha.example:8123/wallview/0");
+    within(&mut peer, "https://ha.example:8123/wallview/0#wallview-ready");
+    agent_lines(&mut peer);
+    started(&mut peer);
+    assert_eq!(agent_lines(&mut peer), vec!["navigation-started"]);
+    peer.advance(9);
+    assert!(agent_lines(&mut peer).is_empty());
+    peer.advance(1);
+    assert_eq!(agent_lines(&mut peer), vec!["dashboard-ready"]);
+    started(&mut peer);
+    peer.navigated("https://ha.example:8123/wallview/0");
+    peer.advance(10);
+    assert_eq!(agent_lines(&mut peer), vec!["navigation-started"]);
+}
+
+#[test]
+fn the_url_guard_returns_and_backs_off_after_three_failed_returns() {
+    let mut peer = Peer::start(WALLVIEW, false);
+    peer.navigated("https://ha.example:8123/wallview/0");
+    within(&mut peer, "https://ha.example:8123/wallview/0#wallview-ready");
+    within(&mut peer, "https://ha.example:8123/config/areas");
+    peer.advance(9);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    peer.advance(1);
+    assert_eq!(peer.take_sent("Page.navigate")[0]["params"], json!({"url": WALLVIEW}));
+    assert_eq!(incidents(&mut peer), vec![Effect::Incident("URL guard returned to the dashboard")]);
+    peer.navigated("https://ha.example:8123/wallview/0");
+    within(&mut peer, "https://ha.example:8123/wallview/0#wallview-ready");
+    for _ in 0..4 {
+        peer.navigated("https://ha.example:8123/lovelace/0");
+        peer.advance(10);
+        assert_eq!(peer.take_sent("Page.navigate").len(), 1);
+        peer.navigated("https://ha.example:8123/wallview/0");
+    }
+    peer.navigated("https://ha.example:8123/lovelace/0");
+    peer.advance(19);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    assert_eq!(peer.monitor.guard_delay(), GUARD_BACKOFF[0]);
+    peer.navigated("https://ha.example:8123/auth/authorize");
+    assert!(peer.monitor.outside_since.is_none());
+    peer.navigated("https://ha.example:8123/wallview/0");
+    within(&mut peer, "https://ha.example:8123/wallview/0#wallview-ready");
+    assert_eq!(peer.monitor.guard_delay(), GUARD_DELAY);
+}
+
+#[test]
+fn a_freeze_stops_every_timer_and_a_thaw_restarts_them_in_full() {
+    let mut peer = Peer::start(WALLVIEW, false);
+    peer.navigated("https://ha.example:8123/wallview/0");
+    peer.loaded();
+    peer.advance(50);
+    peer.take_sent("Page.getLayoutMetrics");
+    peer.sent.clear();
+    peer.monitor.pause();
+    peer.advance(300);
+    assert!(peer.sent.is_empty());
+    assert!(!peer.monitor.navigate("https://ha.example:8123/wallview/0"));
+    peer.monitor.resume(peer.now);
+    peer.advance(9);
+    assert!(peer.take_sent("Page.getLayoutMetrics").is_empty());
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    peer.advance(1);
+    assert_eq!(peer.take_sent("Page.getLayoutMetrics").len(), 1);
+    peer.advance(50);
+    assert_eq!(peer.take_sent("Page.navigate").len(), 1);
+}
+
+#[test]
+fn a_dashboard_outside_wallview_has_no_ready_rules() {
+    let mut peer = Peer::start("http://ha.example:8123/lovelace", false);
+    peer.navigated("http://ha.example:8123/config");
+    started(&mut peer);
+    peer.advance(600);
+    assert!(peer.take_sent("Page.navigate").is_empty());
+    assert!(agent_lines(&mut peer).is_empty());
+    assert!(peer.monitor.dashboard_since().is_none());
+    peer.loaded();
+    assert!(peer.monitor.dashboard_since().is_some());
+    assert!(peer.monitor.reload());
+    peer.collect();
+    assert_eq!(peer.take_sent("Page.navigate")[0]["params"], json!({"url": "http://ha.example:8123/config"}));
 }

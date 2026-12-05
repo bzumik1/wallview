@@ -13,6 +13,18 @@ pub const GPU_SOFTWARE_POLLS: u32 = 2;
 pub const CRASH_RELOAD_DELAY: Duration = Duration::from_secs(2);
 pub const HANG_RECOVERY: Duration = Duration::from_secs(10);
 pub const INCIDENT_INTERVAL: Duration = Duration::from_secs(600);
+pub const READY_BACKOFF: [Duration; 4] = [Duration::from_secs(60), Duration::from_secs(120), Duration::from_secs(300), Duration::from_secs(600)];
+pub const COVER_WAIT: Duration = Duration::from_secs(10);
+pub const GUARD_DELAY: Duration = Duration::from_secs(10);
+pub const GUARD_BACKOFF: [Duration; 3] = [Duration::from_secs(120), Duration::from_secs(300), Duration::from_secs(600)];
+pub const GUARD_FAILURES: usize = 3;
+pub const GUARD_WINDOW: Duration = Duration::from_secs(300);
+pub const FRESH_AFTER_MISSES: u32 = 3;
+pub const RESUME_WAIT: Duration = Duration::from_secs(10);
+const READY_FRAGMENT: &str = "wallview-ready";
+const WALLVIEW_PATH: &str = "/wallview";
+const AUTHORIZE_PATH: &str = "/auth/authorize";
+const PAIR_PATH: &str = "/api/wallview/pair";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageClass {
@@ -63,6 +75,10 @@ pub enum Effect {
     Restart(&'static str),
     Incident(&'static str),
     Log(String),
+    Agent(String),
+    Loaded,
+    Crashed,
+    FreshProfile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +93,7 @@ enum Purpose {
     GpuProcesses,
     Navigate,
     Dialog,
+    AgentPing(u64),
 }
 
 #[derive(Default)]
@@ -125,10 +142,35 @@ pub struct Monitor {
     software_polls: u32,
     reload_at: Option<Instant>,
     hang_deadline: Option<Instant>,
+    dashboard_url: String,
+    dashboard_path: String,
+    wallview: bool,
+    fresh_allowed: bool,
+    current_url: Option<String>,
+    wire: Option<(&'static str, String)>,
+    mark: bool,
+    ready: bool,
+    ever_loaded: bool,
+    document_loaded: bool,
+    started_navigating_seen: bool,
+    cover: Option<Instant>,
+    episode: Option<Instant>,
+    episode_reported: bool,
+    misses: u32,
+    outside_since: Option<Instant>,
+    guard_pending: Option<Instant>,
+    guard_failed: Vec<Instant>,
+    guard_level: usize,
+    guard_reported: bool,
+    paused: bool,
+    dashboard_since: Option<Instant>,
 }
 
 impl Monitor {
     pub fn new(url: &DashboardUrl, enforce_gpu: bool, now: Instant) -> Self {
+        let dashboard_url = without_fragment(url.as_str()).to_string();
+        let dashboard_path = split_url(&dashboard_url).map_or_else(|| "/".to_string(), |(_, path)| trim_path(path).to_string());
+        let wallview = under(&dashboard_path, WALLVIEW_PATH);
         let mut monitor = Self {
             start_url: url.as_str().to_string(),
             origin: normalize_origin(&url.origin()),
@@ -154,6 +196,28 @@ impl Monitor {
             software_polls: 0,
             reload_at: None,
             hang_deadline: None,
+            dashboard_url,
+            dashboard_path,
+            wallview,
+            fresh_allowed: false,
+            current_url: None,
+            wire: None,
+            mark: false,
+            ready: false,
+            ever_loaded: false,
+            document_loaded: false,
+            started_navigating_seen: false,
+            cover: None,
+            episode: None,
+            episode_reported: false,
+            misses: 0,
+            outside_since: None,
+            guard_pending: None,
+            guard_failed: Vec::new(),
+            guard_level: 0,
+            guard_reported: false,
+            paused: false,
+            dashboard_since: None,
         };
         monitor.command(Purpose::Discover, "Target.setDiscoverTargets", json!({"discover": true}), false);
         monitor
@@ -167,6 +231,181 @@ impl Monitor {
         self.compositing
     }
 
+    pub fn allow_fresh_profile(&mut self, allowed: bool) {
+        self.fresh_allowed = allowed;
+    }
+
+    pub fn ever_loaded(&self) -> bool {
+        self.ever_loaded
+    }
+
+    pub fn document_loaded(&self) -> bool {
+        self.document_loaded
+    }
+
+    pub fn dashboard_since(&self) -> Option<Instant> {
+        self.dashboard_since
+    }
+
+    pub fn hello(&self) -> String {
+        match &self.wire {
+            Some((class, origin)) => format!("hello chromium {class} {origin}"),
+            None => "hello chromium".into(),
+        }
+    }
+
+    pub fn navigate(&mut self, url: &str) -> bool {
+        if self.paused || self.session.is_none() {
+            return false;
+        }
+        self.navigating = true;
+        self.command(Purpose::Navigate, "Page.navigate", json!({"url": url}), true);
+        true
+    }
+
+    pub fn reload(&mut self) -> bool {
+        let url = self.current_url.clone().filter(|url| split_url(url).is_some()).unwrap_or_else(|| self.dashboard_url.clone());
+        self.navigate(&url)
+    }
+
+    pub fn agent_ping(&mut self, id: u64) {
+        if !self.paused {
+            self.command(Purpose::AgentPing(id), "Browser.getVersion", json!({}), false);
+        }
+    }
+
+    pub fn pause(&mut self) {
+        self.paused = true;
+        if let Some((id, _)) = self.probe.take() {
+            self.pending.remove(&id);
+        }
+    }
+
+    pub fn resume(&mut self, now: Instant) {
+        if !self.paused {
+            return;
+        }
+        self.paused = false;
+        self.probe_misses = 0;
+        self.next_probe = now + RESUME_WAIT;
+        self.next_gpu = now + RESUME_WAIT;
+        self.software_polls = 0;
+        self.ping_pending = false;
+        self.next_ping = now;
+        if self.episode.is_some() {
+            self.episode = Some(now + self.ready_backoff());
+        }
+        if self.cover.is_some() {
+            self.cover = Some(now + COVER_WAIT);
+        }
+        self.outside_since = self.outside_since.map(|_| now);
+        self.guard_pending = self.guard_pending.map(|_| now);
+    }
+
+    fn agent(&mut self, line: String) {
+        self.effects.push(Effect::Agent(line));
+    }
+
+    fn ready_backoff(&self) -> Duration {
+        READY_BACKOFF[(self.misses as usize).min(READY_BACKOFF.len() - 1)]
+    }
+
+    fn guard_delay(&self) -> Duration {
+        match self.guard_level {
+            0 => GUARD_DELAY,
+            level => GUARD_BACKOFF[(level - 1).min(GUARD_BACKOFF.len() - 1)],
+        }
+    }
+
+    fn in_dashboard(&self, url: &str) -> bool {
+        split_url(url).is_some_and(|(origin, path)| origin == self.origin && under(path, &self.dashboard_path))
+    }
+
+    fn update_outside(&mut self, now: Instant) {
+        let outside = self.wallview
+            && matches!(self.page, PageClass::Dashboard | PageClass::Other)
+            && self.current_url.as_deref().is_some_and(|url| !self.in_dashboard(url));
+        match (outside, self.outside_since) {
+            (true, None) => self.outside_since = Some(now),
+            (false, Some(_)) => self.outside_since = None,
+            _ => {}
+        }
+    }
+
+    fn became_ready(&mut self, now: Instant) {
+        self.ready = true;
+        self.cover = None;
+        self.episode = None;
+        self.episode_reported = false;
+        self.misses = 0;
+        self.guard_pending = None;
+        self.guard_failed.clear();
+        self.guard_level = 0;
+        self.guard_reported = false;
+        self.dashboard_since.get_or_insert(now);
+        self.log("dashboard ready");
+        self.agent("dashboard-ready".into());
+    }
+
+    fn navigation_started(&mut self, now: Instant) {
+        if !self.wallview {
+            return;
+        }
+        self.agent("navigation-started".into());
+        if self.ready {
+            self.cover = Some(now + COVER_WAIT);
+        } else if self.episode.is_none() {
+            self.episode = Some(now + self.ready_backoff());
+        }
+    }
+
+    fn miss(&mut self, now: Instant) {
+        self.misses += 1;
+        self.log(format!("dashboard ready signal missed ({})", self.misses));
+        if !self.episode_reported {
+            self.episode_reported = true;
+            self.effects.push(Effect::Incident("dashboard ready signal missed"));
+        }
+        self.episode = Some(now + self.ready_backoff());
+        if self.misses == FRESH_AFTER_MISSES && self.fresh_allowed {
+            self.fresh_allowed = false;
+            self.effects.push(Effect::FreshProfile);
+            return;
+        }
+        if self.dialog {
+            self.command(Purpose::Dialog, "Page.handleJavaScriptDialog", json!({"accept": true}), true);
+        }
+        let url = self.dashboard_url.clone();
+        self.navigate(&url);
+    }
+
+    fn guard_return(&mut self, now: Instant) {
+        if let Some(at) = self.guard_pending.take() {
+            self.guard_failed.push(at);
+        }
+        if self.guard_level > 0 {
+            self.guard_level += 1;
+        }
+        self.guard_problem(now);
+        if !self.guard_reported {
+            self.guard_reported = true;
+            self.effects.push(Effect::Incident("URL guard returned to the dashboard"));
+        }
+        self.log("outside the dashboard path, returning");
+        self.guard_pending = Some(now);
+        self.outside_since = Some(now);
+        let url = self.dashboard_url.clone();
+        self.navigate(&url);
+    }
+
+    fn guard_problem(&mut self, now: Instant) {
+        self.guard_failed.retain(|at| now.saturating_duration_since(*at) < GUARD_WINDOW);
+        if self.guard_level == 0 && self.guard_failed.len() >= GUARD_FAILURES {
+            self.guard_level = 1;
+            self.log("the dashboard does not stay on its path, the URL guard backs off");
+        }
+    }
+
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
     }
@@ -176,7 +415,12 @@ impl Monitor {
         if !self.ping_pending {
             deadline = deadline.min(self.next_ping);
         }
-        for at in [self.reload_at, self.hang_deadline].into_iter().flatten() {
+        if self.paused {
+            return deadline;
+        }
+        let guard = self.outside_since.map(|since| since + self.guard_delay());
+        let pending = self.guard_pending.map(|at| at + READY_BACKOFF[0]);
+        for at in [self.reload_at, self.hang_deadline, self.cover, self.episode, guard, pending].into_iter().flatten() {
             deadline = deadline.min(at);
         }
         if self.probing() {
@@ -189,7 +433,7 @@ impl Monitor {
     }
 
     fn probing(&self) -> bool {
-        self.loaded && !self.dialog && self.session.is_some() && self.reload_at.is_none()
+        !self.paused && self.loaded && !self.dialog && self.session.is_some() && self.reload_at.is_none()
     }
 
     fn command(&mut self, purpose: Purpose, method: &str, params: Value, on_session: bool) -> u64 {
@@ -223,6 +467,9 @@ impl Monitor {
             self.compositing = compositing;
             self.log(format!("compositing {}", compositing.name()));
             self.effects.push(Effect::StatusChanged);
+            if compositing == Compositing::Software {
+                self.agent("gpu-software".into());
+            }
         }
     }
 
@@ -282,6 +529,11 @@ impl Monitor {
                 self.effects.push(Effect::Restart("the kiosk page cannot be navigated"));
             }
             Purpose::Discover if failed => self.effects.push(Effect::Restart("target discovery failed")),
+            Purpose::AgentPing(agent_id) => {
+                if !failed {
+                    self.agent(format!("pong {agent_id}"));
+                }
+            }
             Purpose::Attach | Purpose::Navigate | Purpose::Discover | Purpose::Enable | Purpose::Close | Purpose::Dialog => {}
         }
     }
@@ -365,6 +617,12 @@ impl Monitor {
         }
         self.log("the kiosk page crashed, reloading");
         self.effects.push(Effect::Incident("crash reload"));
+        self.effects.push(Effect::Crashed);
+        self.agent("crashed".into());
+        self.ready = false;
+        self.document_loaded = false;
+        self.cover = None;
+        self.dashboard_since = None;
         self.set_page(PageClass::Starting);
         self.hang_deadline = None;
         self.loaded = false;
@@ -389,17 +647,44 @@ impl Monitor {
                 }
                 self.main_frame = frame["id"].as_str().map(String::from);
                 self.navigating = false;
-                let error = frame["unreachableUrl"].as_str().is_some_and(|url| !url.is_empty());
-                let page = if error { PageClass::Error } else { self.classify(frame["url"].as_str().unwrap_or("")) };
-                self.set_page(page);
+                let url = frame["url"].as_str().unwrap_or("");
+                let unreachable = frame["unreachableUrl"].as_str().filter(|url| !url.is_empty());
+                let page = if unreachable.is_some() { PageClass::Error } else { self.classify(url) };
+                self.committed(url, unreachable, page, now);
             }
             "Page.navigatedWithinDocument" => {
                 if params["frameId"].as_str().is_some() && params["frameId"].as_str() == self.main_frame.as_deref() && self.page != PageClass::Error {
-                    let page = self.classify(params["url"].as_str().unwrap_or(""));
-                    self.set_page(page);
+                    let url = params["url"].as_str().unwrap_or("");
+                    self.within_document(url, now);
+                }
+            }
+            "Page.frameStartedNavigating" => {
+                if self.is_main_frame(params["frameId"].as_str()) {
+                    self.started_navigating_seen = true;
+                    let kind = params["navigationType"].as_str().unwrap_or("");
+                    if !kind.to_ascii_lowercase().contains("samedocument") {
+                        self.navigation_started(now);
+                    }
+                }
+            }
+            "Page.frameStartedLoading" => {
+                if !self.started_navigating_seen && self.is_main_frame(params["frameId"].as_str()) {
+                    self.navigation_started(now);
                 }
             }
             "Page.loadEventFired" => {
+                self.document_loaded = true;
+                self.effects.push(Effect::StatusChanged);
+                if let Some((class, origin)) = self.wire.clone() {
+                    self.agent(format!("page-loaded {class} {origin}"));
+                }
+                if !self.ever_loaded {
+                    self.ever_loaded = true;
+                    self.effects.push(Effect::Loaded);
+                }
+                if !self.wallview && self.page == PageClass::Dashboard {
+                    self.dashboard_since.get_or_insert(now);
+                }
                 if !self.loaded {
                     self.loaded = true;
                     self.probe_misses = 0;
@@ -422,14 +707,68 @@ impl Monitor {
         }
     }
 
+    fn is_main_frame(&self, frame: Option<&str>) -> bool {
+        frame.is_some() && (self.main_frame.is_none() || frame == self.main_frame.as_deref())
+    }
+
+    fn committed(&mut self, url: &str, unreachable: Option<&str>, page: PageClass, now: Instant) {
+        self.cover = None;
+        self.ready = false;
+        self.document_loaded = false;
+        self.mark = has_ready_mark(url);
+        self.current_url = Some(without_fragment(url).to_string());
+        let wire = wire_class(url, unreachable);
+        if wire.0 == "authorize" && wire.1 != "-" {
+            self.agent(format!("authorize-seen {}", wire.1));
+        }
+        self.wire = Some(wire);
+        self.effects.push(Effect::StatusChanged);
+        self.set_page(page);
+        if page != PageClass::Dashboard {
+            self.dashboard_since = None;
+        }
+        if self.wallview {
+            match page {
+                PageClass::Dashboard if unreachable.is_none() && self.in_dashboard(url) => {
+                    if self.episode.is_none() {
+                        self.episode = Some(now + self.ready_backoff());
+                    }
+                }
+                PageClass::Dashboard => {}
+                _ => {
+                    self.episode = None;
+                    self.episode_reported = false;
+                }
+            }
+            self.update_outside(now);
+        }
+    }
+
+    fn within_document(&mut self, url: &str, now: Instant) {
+        let had_mark = self.mark;
+        self.mark = has_ready_mark(url);
+        self.current_url = Some(without_fragment(url).to_string());
+        let page = self.classify(url);
+        self.set_page(page);
+        if page != PageClass::Dashboard {
+            self.dashboard_since = None;
+        }
+        if self.wallview {
+            if self.mark && !had_mark && self.in_dashboard(url) {
+                self.became_ready(now);
+            }
+            self.update_outside(now);
+        }
+    }
+
     fn classify(&self, url: &str) -> PageClass {
         let Some((origin, path)) = split_url(url) else { return PageClass::Other };
         if origin != self.origin {
             return PageClass::Other;
         }
-        if under(path, "/auth/authorize") {
+        if under(path, AUTHORIZE_PATH) {
             PageClass::Login
-        } else if under(path, "/api/wallview/pair") {
+        } else if under(path, PAIR_PATH) {
             PageClass::Pair
         } else {
             PageClass::Dashboard
@@ -437,6 +776,10 @@ impl Monitor {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        if self.paused {
+            return;
+        }
+        self.tick_dashboard(now);
         if !self.ping_pending && now >= self.next_ping {
             self.ping_pending = true;
             self.command(Purpose::Ping, "Browser.getVersion", json!({}), false);
@@ -484,6 +827,57 @@ impl Monitor {
             self.command(Purpose::GpuInfo, "SystemInfo.getInfo", json!({}), false);
             self.command(Purpose::GpuProcesses, "SystemInfo.getProcessInfo", json!({}), false);
         }
+    }
+}
+
+impl Monitor {
+    fn tick_dashboard(&mut self, now: Instant) {
+        if self.cover.is_some_and(|at| now >= at) {
+            self.cover = None;
+            if self.ready {
+                self.log("the navigation did not commit, the cover drops");
+                self.agent("dashboard-ready".into());
+            }
+        }
+        if let Some(at) = self.guard_pending.filter(|at| now >= *at + READY_BACKOFF[0]) {
+            self.guard_pending = None;
+            self.guard_failed.push(at);
+            self.guard_problem(now);
+        }
+        let recovering = self.probe_misses > 0 || self.hang_deadline.is_some() || self.reload_at.is_some() || self.session.is_none();
+        if self.episode.is_some_and(|at| now >= at) && !recovering {
+            self.miss(now);
+        }
+        if self.outside_since.is_some_and(|since| now >= since + self.guard_delay()) && !recovering {
+            self.guard_return(now);
+        }
+    }
+}
+
+pub fn trim_path(path: &str) -> &str {
+    match path.trim_end_matches('/') {
+        "" => "/",
+        trimmed => trimmed,
+    }
+}
+
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or("")
+}
+
+fn has_ready_mark(url: &str) -> bool {
+    url.split_once('#').is_some_and(|(_, fragment)| fragment == READY_FRAGMENT)
+}
+
+pub fn wire_class(url: &str, unreachable: Option<&str>) -> (&'static str, String) {
+    if let Some(failed) = unreachable {
+        return ("error", split_url(failed).map_or_else(|| "-".to_string(), |(origin, _)| origin));
+    }
+    match split_url(url) {
+        None => ("local", "-".into()),
+        Some((origin, path)) if under(path, AUTHORIZE_PATH) => ("authorize", origin),
+        Some((origin, path)) if under(path, PAIR_PATH) => ("hand-over", origin),
+        Some((origin, _)) => ("dashboard", origin),
     }
 }
 

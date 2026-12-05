@@ -25,6 +25,7 @@ pub struct Launch {
     pub environment: Vec<String>,
     pub devtools: DevTools,
     pub fresh_profile: bool,
+    pub cgroup: Option<std::fs::File>,
 }
 
 struct Prepared {
@@ -66,6 +67,14 @@ pub fn spawn(launch: Launch) -> io::Result<libc::pid_t> {
     set_signal_mask(&unblocked)?;
     let pid = cloned?;
     drop(read);
+    if let Some(procs) = &prepared.launch.cgroup {
+        if let Err(error) = std::io::Write::write_all(&mut &*procs, pid.to_string().as_bytes()) {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            let mut status = 0;
+            unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
+            return Err(sys::context(error, "the browser's cgroup"));
+        }
+    }
     let _ = sys::write_all(&write, b"1");
     Ok(pid as libc::pid_t)
 }
