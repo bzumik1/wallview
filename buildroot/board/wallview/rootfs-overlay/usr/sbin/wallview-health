@@ -11,6 +11,8 @@ SOFT_OFF=$RUNDIR/health-off
 PERSISTENT_OFF=$RUNDIR/health-off-persistent
 NO_REBOOT=$RUNDIR/no-reboot
 HEARTBEAT=$RUNDIR/browser.alive
+KIOSK_SUPERVISOR=$RUNDIR/kiosk.pid
+KIOSK_STATUS=$RUNDIR/kiosk-status
 BOOT_COMPLETE=$RUNDIR/boot-complete
 STORAGE_FAILED=$RUNDIR/storage-failed
 NETWORK_STARTED=$RUNDIR/network-started
@@ -49,6 +51,7 @@ REPAIR_LIMIT=300
 NETWORK_GRACE=300
 STALE_HEARTBEAT=60
 FIRST_HEARTBEAT=120
+CHROMIUM_STALE_HEARTBEAT=180
 KILL_CHECK=30
 KILL_WINDOW=1800
 KILL_LIMIT=3
@@ -541,18 +544,18 @@ backoff() {
 }
 
 kill_browser() {
-	announce "killing wallview-browser $1: $3"
+	announce "killing $BROWSER_NAME $1: $3"
 	if [ "$DRY_RUN" = yes ]; then
-		log "dry run: would kill wallview-browser $1"
+		log "dry run: would kill $BROWSER_NAME $1"
 	else
 		kill -9 "$1" 2>/dev/null
 	fi
-	put killed "$1 $2 $NOW"
+	put killed "$1 $2 $NOW $BROWSER_NAME"
 	[ "$4" = stale ] || return
 	echo "$NOW" >> "$STATE/kills"
 	count_recent kills "$KILL_WINDOW"
 	if [ "$RECENT" -ge "$KILL_LIMIT" ]; then
-		DISPLAY_REASON="wallview-browser killed $RECENT times within $KILL_WINDOW s"
+		DISPLAY_REASON="$BROWSER_NAME killed $RECENT times within $KILL_WINDOW s"
 		LATCH=yes
 	fi
 }
@@ -572,46 +575,117 @@ count_recent() {
 	mv "$STATE/$1.new" "$STATE/$1"
 }
 
+supervisor_pid() {
+	local pid comm
+	pid=
+	[ -f "$KIOSK_SUPERVISOR" ] && read -r pid < "$KIOSK_SUPERVISOR"
+	is_number "$pid" || return 1
+	comm=
+	read -r comm 2>/dev/null < "$ROOT/proc/$pid/comm" || return 1
+	[ "$comm" = wallview-kiosk ] || return 1
+	BROWSER=$pid
+}
+
 browser_pid() {
 	BROWSER=
+	ENGINE=webkit
+	BROWSER_NAME=wallview-browser
+	if supervisor_pid; then
+		ENGINE=chromium
+		BROWSER_NAME=wallview-kiosk
+		return 0
+	fi
 	probe pidof "$PROBE_SECONDS" pidof wallview-browser || return 1
 	read -r BROWSER rest < "$PROBE_OUT"
 	is_number "$BROWSER"
 }
 
 check_killed() {
-	local pid start at
+	local pid start at name
 	get killed ""
 	[ -n "$VALUE" ] || return
 	set -- $VALUE
 	pid=$1
 	start=$2
 	at=$3
+	name=${4:-wallview-browser}
 	if is_number "$pid" && process_info "$pid" && [ "$PSTART" = "$start" ]; then
 		is_number "$at" && [ $((NOW - at)) -ge "$KILL_CHECK" ] && [ "$DRY_RUN" = no ] &&
-			DISPLAY_REASON="kernel stuck: wallview-browser $pid survived SIGKILL"
+			DISPLAY_REASON="kernel stuck: $name $pid survived SIGKILL"
 	else
 		drop killed
 	fi
 }
 
+chromium_ready() {
+	local key value engine state page loaded compositing stamp
+	CHROMIUM_WHY=
+	engine=
+	state=
+	page=
+	loaded=
+	compositing=
+	stamp=
+	if [ -f "$KIOSK_STATUS" ]; then
+		while IFS== read -r key value; do
+			case $key in
+			engine) engine=$value ;;
+			state) state=$value ;;
+			page) page=$value ;;
+			loaded) loaded=$value ;;
+			compositing) compositing=$value ;;
+			time) stamp=$value ;;
+			esac
+		done < "$KIOSK_STATUS"
+	fi
+	if [ "$engine" != chromium ] || ! is_number "$stamp" || [ $((NOW - stamp)) -gt "$STALE_HEARTBEAT" ]; then
+		CHROMIUM_WHY="no fresh kiosk status"
+	elif [ "$state" != running ]; then
+		CHROMIUM_WHY="state $state"
+	elif [ "$compositing" != hardware ]; then
+		CHROMIUM_WHY="compositing $compositing"
+	elif [ "$loaded" != 1 ]; then
+		CHROMIUM_WHY="page not loaded"
+	else
+		case $page in
+		dashboard | login | pair) ;;
+		*) CHROMIUM_WHY="page $page" ;;
+		esac
+	fi
+	[ -z "$CHROMIUM_WHY" ]
+}
+
 check_browser() {
-	local hb_time hb_pid age stale
+	local hb_time hb_pid age stale limit first
 	[ -f "$HEARTBEAT" ] || return
 	browser_pid || return
 	process_info "$BROWSER" || return
 	age=$((NOW - PSTART / CLOCK_TICKS))
+	limit=$STALE_HEARTBEAT
+	first=$FIRST_HEARTBEAT
+	if [ "$ENGINE" = chromium ]; then
+		limit=$CHROMIUM_STALE_HEARTBEAT
+		first=$CHROMIUM_STALE_HEARTBEAT
+	fi
 	hb_time=
 	hb_pid=
 	read -r hb_time hb_pid < "$HEARTBEAT"
 	stale=no
 	if [ "$hb_pid" = "$BROWSER" ] && is_number "$hb_time"; then
-		[ $((NOW - hb_time)) -gt "$STALE_HEARTBEAT" ] && stale=yes
-	elif [ "$age" -gt "$FIRST_HEARTBEAT" ]; then
+		[ $((NOW - hb_time)) -gt "$limit" ] && stale=yes
+	elif [ "$age" -gt "$first" ]; then
 		stale=yes
 	fi
-	transition heartbeat "$stale" && [ "$stale" = yes ] && announce "wallview-browser $BROWSER heartbeat stale"
-	[ "$stale" = no ] && [ "$hb_pid" = "$BROWSER" ] && BROWSER_UP=yes
+	transition heartbeat "$stale" && [ "$stale" = yes ] && announce "$BROWSER_NAME $BROWSER heartbeat stale"
+	if [ "$stale" = no ] && [ "$hb_pid" = "$BROWSER" ]; then
+		if [ "$ENGINE" = webkit ]; then
+			BROWSER_UP=yes
+		elif chromium_ready; then
+			BROWSER_UP=yes
+		else
+			BROWSER_WHY="Chromium not ready: $CHROMIUM_WHY"
+		fi
+	fi
 	[ "$stale" = yes ] || return
 	STALE=yes
 	[ "$SOFT" = no ] && [ "$PERSISTENT" = no ] || return
@@ -704,6 +778,7 @@ check_display() {
 	LATCH=no
 	STALE=no
 	BROWSER_UP=no
+	BROWSER_WHY="browser not up"
 	DRM_STUCK=no
 	HUNG=no
 	check_boot_stall
@@ -827,7 +902,7 @@ trial_failing() {
 	*) TRIAL_WHY="Wi-Fi $WIFI" ;;
 	esac
 	[ -e "$BOOT_COMPLETE" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }kiosk not started"
-	[ "$BROWSER_UP" = yes ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }browser not up"
+	[ "$BROWSER_UP" = yes ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }$BROWSER_WHY"
 	[ -z "$DISPLAY_REASON$DISPLAY_PENDING" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display: ${DISPLAY_REASON:-$DISPLAY_PENDING}"
 	[ "$STALE" = no ] && [ "$DRM_STUCK" = no ] && [ "$HUNG" = no ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display not settled"
 	agent_age
