@@ -7,6 +7,7 @@ mod config;
 mod device;
 mod diagnostics;
 mod discovery;
+mod engine;
 mod esphome;
 mod improv;
 mod incidents;
@@ -84,6 +85,8 @@ fn main() {
     thread::spawn(move || update::run(update));
     let watched_update = device.update.clone();
     thread::spawn(move || update::watch(watched_update));
+    let engine = device.engine.clone();
+    thread::spawn(move || engine::run(engine));
     let discovery_device = device.clone();
     thread::spawn(move || discovery::run(discovery_device));
     let radio = device.radio.clone();

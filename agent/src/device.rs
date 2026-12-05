@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::bluetooth::Bluetooth;
 use crate::command;
+use crate::engine::Engine;
 use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
@@ -77,6 +78,7 @@ pub struct Device {
     pub presence: Presence,
     pub voice: Voice,
     pub update: Update,
+    pub engine: Engine,
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -112,6 +114,7 @@ impl Device {
             presence: Presence::load(),
             voice: Voice::load(),
             update: Update::load(),
+            engine: Engine::default(),
         }
     }
 

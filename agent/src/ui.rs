@@ -194,7 +194,7 @@ fn socket_group(passwd: &str, group: &str) -> Option<u32> {
     (!others_are_members && !others_have_it_as_primary).then_some(gid)
 }
 
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     let mut credentials = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let result = unsafe {
@@ -311,7 +311,7 @@ impl Heat {
     }
 }
 
-fn origin(url: &str) -> Option<String> {
+pub(crate) fn origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     if scheme != "http" && scheme != "https" {
         return None;
