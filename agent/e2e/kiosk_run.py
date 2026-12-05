@@ -164,8 +164,11 @@ class Environment:
         self.os_release = os.path.join(self.root, "os-release")
         self.resolv = os.path.join(self.root, "resolv.conf")
         self.cage_runtime = os.path.join(self.run, "compositor")
+        self.events = os.path.join(self.root, "events")
+        self.event_stub = os.path.join(self.root, "wallview-event")
         for directory in (self.root, self.run, self.data, self.userdata):
             os.makedirs(directory, mode=0o755)
+        write(self.event_stub, f"#!/bin/sh\necho \"$*\" >> {self.events}\n", 0o755)
         write(self.os_release, "NAME=WallView\nWALLVIEW_VARIANT=%s\n" % ("dev" if development else "release"))
 
     def ready(self, userdata="userdata-ready"):
@@ -174,7 +177,7 @@ class Environment:
 
     def command(self, tree=TREE):
         command = [KIOSK, "run", "--run", self.run, "--data", self.data, "--userdata", self.userdata, "--os-release", self.os_release,
-                   "--resolv", self.resolv, "--policies", POLICIES, "--cage", CAGE, "--cage-runtime", self.cage_runtime, "--no-display"]
+                   "--resolv", self.resolv, "--policies", POLICIES, "--cage", CAGE, "--cage-runtime", self.cage_runtime, "--event", self.event_stub, "--no-display"]
         if tree:
             command += ["--tree", tree]
         for variable in CAGE_ENVIRONMENT:
@@ -271,6 +274,64 @@ def check_browser(environment, server, init, loads_before):
     return browsers
 
 
+def renderers(init):
+    found = []
+    for pid in descendants(init):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as file:
+                if b"--type=renderer" in file.read().replace(b"\0", b" ").split():
+                    found.append(pid)
+        except OSError:
+            pass
+    return found
+
+
+def read_text(path):
+    try:
+        with open(path) as file:
+            return file.read()
+    except OSError:
+        return ""
+
+
+def kiosk_status(environment):
+    return dict(line.split("=", 1) for line in read_text(os.path.join(environment.run, "kiosk-status")).splitlines() if "=" in line)
+
+
+def check_devtools(environment, server, supervisor, init):
+    heartbeat = os.path.join(environment.run, "browser.alive")
+    check(wait(lambda: os.path.exists(heartbeat), 20), "the heartbeat is written")
+    fields = read_text(heartbeat).split()
+    check(len(fields) == 2 and fields[1] == str(supervisor.process.pid), f"the heartbeat carries the supervisor's PID ({fields})")
+    first = int(fields[0])
+    check(wait(lambda: int(read_text(heartbeat).split()[0] or 0) > first, 25), "the heartbeat is refreshed")
+    check(wait(lambda: kiosk_status(environment).get("page") == "dashboard", 20), f"kiosk-status says dashboard ({kiosk_status(environment)})")
+    check(wait(lambda: kiosk_status(environment).get("compositing") == "software", 45), f"without a render node compositing is reported as software ({kiosk_status(environment)})")
+    status = kiosk_status(environment)
+    check((status.get("engine"), status.get("state")) == ("chromium", "running") and "#" not in read_text(os.path.join(environment.run, "kiosk-status")), f"kiosk-status is engine=chromium state=running without a URL ({status})")
+
+    loads = server.loads
+    victims = wait(lambda: renderers(init), 10)
+    check(victims, "the page has a renderer process")
+    for pid in victims:
+        os.kill(pid, signal.SIGKILL)
+    check(wait(lambda: server.loads > loads, 10), "a killed renderer is reloaded within 10 s")
+    check(alive(init) and supervisor.pids("browser namespace")[-1] == init, "a renderer crash keeps the browser")
+    check(wait(lambda: "browser_recovery warning crash reload" in read_text(environment.events), 5), "a crash reload is reported through wallview-event")
+
+    time.sleep(12)
+    victims = wait(lambda: renderers(init), 10)
+    for pid in victims:
+        os.kill(pid, signal.SIGSTOP)
+    loads = server.loads
+    started = time.monotonic()
+    check(wait(lambda: server.loads > loads, 70), "a hung renderer is killed and the page reloaded")
+    elapsed = time.monotonic() - started
+    check(elapsed < 55, f"the hung page is back in {elapsed:.0f} s")
+    check("browser_recovery warning hang kill" in read_text(environment.events), "a hang kill is reported through wallview-event")
+    check(alive(init) and supervisor.pids("browser namespace")[-1] == init, "a hang kill keeps the browser")
+
+
 def check_time_zone(server):
     report = wait(lambda: server.reports[-1] if server.reports else None, 30)
     check(report is not None, "the page reported its time zone")
@@ -314,6 +375,7 @@ def check_run(server):
         check(init, "the browser namespace started")
         check_browser(environment, server, init, 0)
         check_time_zone(server)
+        check_devtools(environment, server, supervisor, init)
 
         loads = server.loads
         os.kill(cage, signal.SIGKILL)
@@ -338,6 +400,7 @@ def check_run(server):
         elapsed = time.monotonic() - started
         check(code == 0 and elapsed < 30, f"SIGTERM stops the supervisor with 0 in {elapsed:.1f} s (code {code})")
         check(not os.path.exists(pidfile), "kiosk.pid is removed")
+        check(not any(os.path.exists(os.path.join(environment.run, name)) for name in ("browser.alive", "kiosk-status")), "the heartbeat and kiosk-status are removed")
         check(wait(lambda: not any(alive(pid) for pid in leftover), 5), "cage and the browser are gone")
         log = supervisor.text()
         if "Fontconfig error" in log:

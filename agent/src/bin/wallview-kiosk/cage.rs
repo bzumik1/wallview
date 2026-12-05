@@ -48,7 +48,7 @@ fn device_by_driver(prefix: &str, driver: &str) -> io::Result<Option<PathBuf>> {
     }))
 }
 
-pub fn drop_splash(card: &Path) -> io::Result<()> {
+pub fn drop_splash(card: &Path, stop: impl Fn() -> bool) -> io::Result<()> {
     let device = OpenOptions::new().read(true).write(true).custom_flags(libc::O_CLOEXEC).open(card).map_err(|error| sys::context(error, card.display()))?;
     let splash = processes_named(SPLASH);
     for pid in &splash {
@@ -59,6 +59,9 @@ pub fn drop_splash(card: &Path) -> io::Result<()> {
         if unsafe { libc::ioctl(device.as_raw_fd(), DRM_IOCTL_SET_MASTER as _, 0) } == 0 {
             unsafe { libc::ioctl(device.as_raw_fd(), DRM_IOCTL_DROP_MASTER as _, 0) };
             return Ok(());
+        }
+        if stop() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopping"));
         }
         if Instant::now() >= deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{} is still held after {SPLASH_SECONDS} s", card.display())));
@@ -122,7 +125,7 @@ pub fn spawn(settings: &Settings) -> io::Result<libc::pid_t> {
             sys::check(libc::setresuid(layout::COMPOSITOR_UID, layout::COMPOSITOR_UID, layout::COMPOSITOR_UID))?;
             sys::check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0))?;
             if libc::getppid() != parent {
-                return Err(io::Error::other("the supervisor is gone"));
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
             libc::umask(0o007);
             Ok(())

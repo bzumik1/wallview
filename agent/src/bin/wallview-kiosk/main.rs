@@ -1,6 +1,8 @@
 mod cage;
+mod devtools;
 mod flags;
 mod layout;
+mod monitor;
 mod namespace;
 mod policies;
 mod profile;
@@ -19,7 +21,7 @@ const USAGE: &str = "usage: wallview-kiosk launch --tree DIR --profile DIR --url
 [--render-node PATH] [--resolv FILE] [--policies FILE] [--language LANGUAGE] [--fresh] [--extra ARGUMENT]...
 Chromium reads DevTools commands from file descriptor 3 and writes to file descriptor 4.
        wallview-kiosk run [--run DIR] [--data DIR] [--userdata DIR] [--os-release FILE] [--resolv FILE] [--policies FILE]
-[--tree DIR] [--render-node PATH] [--cage BINARY] [--cage-runtime DIR] [--cage-env NAME=VALUE]... [--no-display]
+[--tree DIR] [--render-node PATH] [--cage BINARY] [--cage-runtime DIR] [--cage-env NAME=VALUE]... [--event BINARY] [--no-display]
 Exits with 3 when Chromium is not available for this boot.";
 
 struct Options {
@@ -47,6 +49,7 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
         tree: None,
         render_node: None,
         cage: cage::Settings { binary: PathBuf::from("/usr/bin/cage"), runtime_directory: PathBuf::from("/run/compositor"), card: None, environment: Vec::new() },
+        event: PathBuf::from("/usr/sbin/wallview-event"),
         display: true,
     };
     while let Some(option) = arguments.next() {
@@ -63,6 +66,7 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
             "--cage" => paths.cage.binary = value()?.into(),
             "--cage-runtime" => paths.cage.runtime_directory = value()?.into(),
             "--cage-env" => paths.cage.environment.push(value()?),
+            "--event" => paths.event = value()?.into(),
             "--no-display" => paths.display = false,
             _ => return Err(format!("unknown option {option}\n{USAGE}")),
         }
