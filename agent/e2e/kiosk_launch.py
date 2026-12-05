@@ -240,7 +240,7 @@ def check_running(browser_process, server_port):
     mounts = {fields[4]: fields for fields in mounts_of(browser)}
     for point in ("/", "/sys", "/etc/chromium", "/etc/resolv.conf"):
         check(point in mounts and "ro" in mounts[point][5].split(","), f"{point} is read-only")
-    for point in ("/home", "/tmp", "/run", "/run/user/1100"):
+    for point in ("/home", "/tmp", "/dev/shm", "/run", "/run/user/1100"):
         check(point in mounts and {"nosuid", "nodev", "noexec"} <= set(mounts[point][5].split(",")), f"{point} is nosuid,nodev,noexec")
     check(not any("userdata" in fields[4] or fields[4].startswith(WORK) for fields in mounts.values()), "no host paths in the browser's mount table")
     with open(root + "/proc/1/cmdline", "rb") as file:
