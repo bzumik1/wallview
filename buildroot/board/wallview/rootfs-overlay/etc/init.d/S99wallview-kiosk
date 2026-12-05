@@ -8,6 +8,9 @@ WEBKIT_THIS_BOOT=/run/wallview/kiosk-webkit
 STOP_POLLS=20
 SUPERVISOR_STOP_POLLS=350
 UNAVAILABLE=3
+RETRY_MIN=2
+RETRY_MAX=60
+RETRY_RESET=600
 
 . /usr/lib/wallview/log-pipe
 
@@ -19,16 +22,38 @@ chromium_wanted() {
 }
 
 chromium_loop() {
-	while true; do
+	local supervisor= stopping= code started delay=$RETRY_MIN
+	trap 'stopping=yes; [ -z "$supervisor" ] || kill "$supervisor" 2>/dev/null' TERM INT HUP
+	while [ -z "$stopping" ]; do
 		log_pipe_check
-		wallview-kiosk run >&3 2>&3
-		if [ $? -eq "$UNAVAILABLE" ]; then
+		started=$(cut -d. -f1 /proc/uptime)
+		wallview-kiosk run >&3 2>&3 &
+		supervisor=$!
+		[ -z "$stopping" ] || kill "$supervisor" 2>/dev/null
+		wait "$supervisor"
+		code=$?
+		while kill -0 "$supervisor" 2>/dev/null; do
+			wait "$supervisor"
+			code=$?
+		done
+		supervisor=
+		[ -z "$stopping" ] || exit 0
+		if [ "$code" -eq "$UNAVAILABLE" ]; then
+			trap - TERM INT HUP
 			echo "Chromium is not available, WebKit for this boot" >&3
 			touch "$WEBKIT_THIS_BOOT"
 			return
 		fi
-		sleep 2
+		if [ $(($(cut -d. -f1 /proc/uptime) - started)) -ge "$RETRY_RESET" ]; then
+			delay=$RETRY_MIN
+		fi
+		echo "wallview-kiosk exited with status $code, starting again in $delay s" >&3
+		sleep "$delay" &
+		wait $!
+		delay=$((delay * 2))
+		[ "$delay" -le "$RETRY_MAX" ] || delay=$RETRY_MAX
 	done
+	exit 0
 }
 
 kiosk_loop() {
