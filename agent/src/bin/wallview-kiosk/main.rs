@@ -1,6 +1,11 @@
+mod agent;
+#[path = "../../browser_allowed.rs"]
+mod browser_allowed;
 mod cage;
 mod devtools;
 mod flags;
+mod freezer;
+mod ladder;
 mod layout;
 mod monitor;
 mod namespace;
@@ -22,7 +27,10 @@ const USAGE: &str = "usage: wallview-kiosk launch --tree DIR --profile DIR --url
 Chromium reads DevTools commands from file descriptor 3 and writes to file descriptor 4.
        wallview-kiosk run [--run DIR] [--data DIR] [--userdata DIR] [--os-release FILE] [--resolv FILE] [--policies FILE]
 [--tree DIR] [--render-node PATH] [--cage BINARY] [--cage-runtime DIR] [--cage-env NAME=VALUE]... [--event BINARY] [--no-display]
-Exits with 3 when Chromium is not available for this boot.";
+[--agent-socket PATH] [--meminfo FILE] [--builtin-wifi FILE]
+Exits with 3 when Chromium is not available for this boot.
+       wallview-kiosk allow-browser [--data DIR] [--os-release FILE] [--builtin-wifi FILE]
+Development images only: writes browser-allowed for the current Wi-Fi configuration.";
 
 struct Options {
     tree: Option<PathBuf>,
@@ -51,6 +59,9 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
         cage: cage::Settings { binary: PathBuf::from("/usr/bin/cage"), runtime_directory: PathBuf::from("/run/compositor"), card: None, environment: Vec::new() },
         event: PathBuf::from("/usr/sbin/wallview-event"),
         display: true,
+        agent_socket: PathBuf::from("/run/wallview/agent/agent.sock"),
+        meminfo: PathBuf::from("/proc/meminfo"),
+        builtin_wifi: PathBuf::from(browser_allowed::BUILTIN_WIFI),
     };
     while let Some(option) = arguments.next() {
         let mut value = || arguments.next().ok_or_else(|| format!("{option} needs a value"));
@@ -68,10 +79,39 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
             "--cage-env" => paths.cage.environment.push(value()?),
             "--event" => paths.event = value()?.into(),
             "--no-display" => paths.display = false,
+            "--agent-socket" => paths.agent_socket = value()?.into(),
+            "--meminfo" => paths.meminfo = value()?.into(),
+            "--builtin-wifi" => paths.builtin_wifi = value()?.into(),
             _ => return Err(format!("unknown option {option}\n{USAGE}")),
         }
     }
     Ok(paths)
+}
+
+fn allow_browser(mut arguments: impl Iterator<Item = String>) -> Result<i32, String> {
+    let mut data = PathBuf::from("/data/wallview");
+    let mut os_release = PathBuf::from("/etc/os-release");
+    let mut builtin_wifi = PathBuf::from(browser_allowed::BUILTIN_WIFI);
+    while let Some(option) = arguments.next() {
+        let mut value = || arguments.next().ok_or_else(|| format!("{option} needs a value"));
+        match option.as_str() {
+            "--data" => data = value()?.into(),
+            "--os-release" => os_release = value()?.into(),
+            "--builtin-wifi" => builtin_wifi = value()?.into(),
+            _ => return Err(format!("unknown option {option}\n{USAGE}")),
+        }
+    }
+    if !supervisor::development(&os_release) {
+        return Err("allow-browser is only for development images".into());
+    }
+    let url = std::fs::read_to_string(data.join("url")).unwrap_or_default();
+    if url.trim().is_empty() {
+        return Err(format!("no dashboard URL in {}", data.join("url").display()));
+    }
+    let grant = browser_allowed::Grant { url_known: true, network_trusted: true, wifi: browser_allowed::current_wifi_hash(&data, &builtin_wifi) };
+    browser_allowed::write(&data, &grant).map_err(|error| format!("{}: {error}", data.join(browser_allowed::FILE_NAME).display()))?;
+    println!("wallview-kiosk: {} written for the current Wi-Fi configuration", data.join(browser_allowed::FILE_NAME).display());
+    Ok(0)
 }
 
 fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -135,6 +175,7 @@ fn launch(options: Options) -> Result<i32, String> {
         environment: flags::environment(display, options.language.as_deref()),
         devtools: DevTools { commands: inherited(3)?, events: inherited(4)? },
         fresh_profile: options.fresh,
+        cgroup: None,
     };
     let pid = namespace::spawn(launch).map_err(|error| error.to_string())?;
     let mut status = 0;
@@ -155,6 +196,7 @@ fn main() {
     let result = match arguments.next().as_deref() {
         Some("launch") => parse(arguments).and_then(launch),
         Some("run") => parse_run(arguments).and_then(supervisor::run),
+        Some("allow-browser") => allow_browser(arguments),
         _ => Err(USAGE.into()),
     };
     match result {

@@ -67,6 +67,10 @@ pub enum Event {
     AuthorizeSeen { origin: String },
     Crashed,
     Pong(u64),
+    DashboardReady,
+    GpuSoftware,
+    Held,
+    Frozen,
     Disconnected,
 }
 
@@ -116,6 +120,10 @@ fn parse_line(line: &str) -> Option<Event> {
         ["authorize-seen", origin] => Some(Event::AuthorizeSeen { origin: parse_origin(origin)?? }),
         ["crashed"] => Some(Event::Crashed),
         ["pong", id] => Some(Event::Pong(id.parse().ok()?)),
+        ["dashboard-ready"] => Some(Event::DashboardReady),
+        ["gpu-software"] => Some(Event::GpuSoftware),
+        ["held"] => Some(Event::Held),
+        ["frozen"] => Some(Event::Frozen),
         _ => None,
     }
 }
@@ -207,7 +215,10 @@ impl Engine {
                 crate::log_notice!("engine: disconnected");
                 *self.inner.page.lock().unwrap() = None;
             }
-            Event::NavigationStarted | Event::Pong(_) => {}
+            Event::GpuSoftware => crate::log_notice!("engine: software compositing"),
+            Event::Held => crate::log_info!("engine: browser held"),
+            Event::Frozen => crate::log_info!("engine: browser frozen"),
+            Event::NavigationStarted | Event::Pong(_) | Event::DashboardReady => {}
         }
         let mut subscriber = self.inner.subscriber.lock().unwrap();
         if subscriber.as_ref().is_some_and(|sender| sender.send(event).is_err()) {
@@ -378,6 +389,10 @@ mod tests {
         assert_eq!(parse_line("authorize-seen http://ha.local:8123"), Some(Event::AuthorizeSeen { origin: "http://ha.local:8123".into() }));
         assert_eq!(parse_line("navigation-started"), Some(Event::NavigationStarted));
         assert_eq!(parse_line("crashed"), Some(Event::Crashed));
+        assert_eq!(parse_line("dashboard-ready"), Some(Event::DashboardReady));
+        assert_eq!(parse_line("gpu-software"), Some(Event::GpuSoftware));
+        assert_eq!(parse_line("held"), Some(Event::Held));
+        assert_eq!(parse_line("frozen"), Some(Event::Frozen));
         assert_eq!(parse_line("pong 42"), Some(Event::Pong(42)));
     }
 

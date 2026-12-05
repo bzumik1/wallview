@@ -2,6 +2,7 @@ import http.server
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -20,11 +21,18 @@ PAGE = b"""<!doctype html><title>kiosk run</title><p>ok</p><script>
 const winter = new Date(2026, 0, 15).getTimezoneOffset();
 const summer = new Date(2026, 6, 15).getTimezoneOffset();
 fetch("/report?winter=" + winter + "&summer=" + summer + "&zone=" + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone));
+requestAnimationFrame(() => history.replaceState(null, "", location.pathname + location.search + "#wallview-ready"));
 </script>"""
+HIGH_MEMORY = "MemTotal: 2000000 kB\nMemAvailable: 1000000 kB\n"
+LOW_MEMORY = "MemTotal: 2000000 kB\nMemAvailable: 50000 kB\n"
+WIFI = "ctrl_interface=/run/wpa_supplicant\nnetwork={\n\tssid=74657374\n\tpsk=00ff\n}\n"
 
 
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.server.stall:
+            time.sleep(120)
+            return
         path = urllib.parse.urlsplit(self.path)
         with self.server.lock:
             if path.path == "/report":
@@ -46,6 +54,7 @@ def serve():
     server.lock = threading.Lock()
     server.reports = []
     server.loads = 0
+    server.stall = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -165,11 +174,19 @@ class Environment:
         self.resolv = os.path.join(self.root, "resolv.conf")
         self.cage_runtime = os.path.join(self.run, "compositor")
         self.events = os.path.join(self.root, "events")
+        self.agent_socket = os.path.join(self.root, "agent.sock")
+        self.meminfo = os.path.join(self.root, "meminfo")
         self.event_stub = os.path.join(self.root, "wallview-event")
         for directory in (self.root, self.run, self.data, self.userdata):
             os.makedirs(directory, mode=0o755)
         write(self.event_stub, f"#!/bin/sh\necho \"$*\" >> {self.events}\n", 0o755)
         write(self.os_release, "NAME=WallView\nWALLVIEW_VARIANT=%s\n" % ("dev" if development else "release"))
+        write(self.meminfo, HIGH_MEMORY)
+        write(os.path.join(self.data, "wpa_supplicant.conf"), WIFI, 0o600)
+
+    def allow(self):
+        result = subprocess.run([KIOSK, "allow-browser", "--data", self.data, "--os-release", self.os_release, "--builtin-wifi", "/nonexistent"], capture_output=True, text=True, timeout=10)
+        check(result.returncode == 0, f"allow-browser writes browser-allowed ({result.stderr.strip()})")
 
     def ready(self, userdata="userdata-ready"):
         write(os.path.join(self.run, "boot-complete"), "")
@@ -177,7 +194,8 @@ class Environment:
 
     def command(self, tree=TREE):
         command = [KIOSK, "run", "--run", self.run, "--data", self.data, "--userdata", self.userdata, "--os-release", self.os_release,
-                   "--resolv", self.resolv, "--policies", POLICIES, "--cage", CAGE, "--cage-runtime", self.cage_runtime, "--event", self.event_stub, "--no-display"]
+                   "--resolv", self.resolv, "--policies", POLICIES, "--cage", CAGE, "--cage-runtime", self.cage_runtime, "--event", self.event_stub, "--no-display",
+                   "--agent-socket", self.agent_socket, "--meminfo", self.meminfo, "--builtin-wifi", "/nonexistent"]
         if tree:
             command += ["--tree", tree]
         for variable in CAGE_ENVIRONMENT:
@@ -224,6 +242,60 @@ def check_unavailable():
     os.makedirs(os.path.join(environment.userdata, "browser"))
     os.chown(os.path.join(environment.userdata, "browser"), KIOSK_UID, KIOSK_UID)
     environment.unavailable("a browser directory not owned by root", "not a directory owned by uid 0")
+
+
+class Agent:
+    def __init__(self, path):
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(path)
+        self.listener.listen(4)
+        self.lock = threading.Lock()
+        self.lines = []
+        self.connection = None
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            with self.lock:
+                self.connection = connection
+            threading.Thread(target=self.read, args=(connection,), daemon=True).start()
+
+    def read(self, connection):
+        buffer = b""
+        while True:
+            try:
+                data = connection.recv(4096)
+            except OSError:
+                return
+            if not data:
+                return
+            buffer += data
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                with self.lock:
+                    self.lines.append(line.decode())
+
+    def send(self, line):
+        with self.lock:
+            self.connection.sendall(line.encode() + b"\n")
+
+    def drop(self):
+        with self.lock:
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+            self.connection = None
+
+    def seen(self, line, after=0):
+        with self.lock:
+            return line in self.lines[after:]
+
+    def mark(self):
+        with self.lock:
+            return len(self.lines)
 
 
 class Supervisor:
@@ -346,6 +418,7 @@ def check_run(server):
     write(os.path.join(environment.data, "timezone"), TIME_ZONE + "\n")
     write(os.path.join(environment.data, "language"), "cs\n")
     os.makedirs(os.path.join(environment.userdata, "browser"), mode=0o755)
+    agent = Agent(environment.agent_socket)
     supervisor = Supervisor(environment)
     try:
         pidfile = os.path.join(environment.run, "kiosk.pid")
@@ -370,6 +443,7 @@ def check_run(server):
         profile = os.stat(os.path.join(environment.userdata, "browser/chromium"))
         check((profile.st_mode & 0o7777, profile.st_uid, profile.st_gid) == (0o700, KIOSK_UID, KIOSK_UID), "browser/chromium is 0700 kiosk")
         check(os.path.isfile(environment.resolv), "a missing resolv.conf is created")
+        check_gate(environment, supervisor, agent)
 
         init = supervisor.latest("browser namespace")
         check(init, "the browser namespace started")
@@ -392,6 +466,8 @@ def check_run(server):
         check(newest_init, "a browser exit restarts the browser")
         check(alive(new_cage) and supervisor.pids("cage")[-1] == new_cage, "a browser exit leaves cage running")
         check_browser(environment, server, newest_init, loads)
+
+        newest_init = check_agent(environment, server, supervisor, agent, newest_init)
 
         leftover = [new_cage, newest_init] + chromium_processes(newest_init)
         started = time.monotonic()
@@ -416,10 +492,142 @@ def check_run(server):
             supervisor.process.wait()
 
 
+def check_gate(environment, supervisor, agent):
+    check(wait(lambda: agent.seen("hello chromium"), 10), "the supervisor says hello to the agent")
+    time.sleep(3)
+    check(not supervisor.pids("browser namespace"), "without browser-allowed the browser does not start")
+    check(kiosk_status(environment).get("state") == "held", f"without browser-allowed kiosk-status says held ({kiosk_status(environment)})")
+    check("waiting: browser-allowed is missing" in supervisor.text(), "the wait for browser-allowed is logged")
+    write(os.path.join(environment.data, "browser-allowed"), "wallview-browser-allowed 1\n", 0o600)
+    time.sleep(2)
+    check(not supervisor.pids("browser namespace") and "waiting: browser-allowed is not valid" in supervisor.text(), "an invalid browser-allowed holds the browser")
+    environment.allow()
+    allowed = os.stat(os.path.join(environment.data, "browser-allowed"))
+    check((allowed.st_mode & 0o7777, allowed.st_uid) == (0o600, 0), "browser-allowed is 0600 root")
+
+
+def check_agent(environment, server, supervisor, agent, init):
+    origin = f"http://127.0.0.1:{server.server_address[1]}"
+    check(wait(lambda: agent.seen(f"page-loaded dashboard {origin}"), 20), "the agent hears page-loaded with class and origin")
+    check(wait(lambda: agent.seen("dashboard-ready"), 20), "the agent hears dashboard-ready")
+    check(agent.seen("navigation-started"), "the agent hears navigation-started")
+    agent.send("ping 7")
+    check(wait(lambda: agent.seen("pong 7"), 15), "the agent's ping is answered through the browser")
+    loads = server.loads
+    agent.send(f"navigate {origin}/elsewhere")
+    check(wait(lambda: "navigate refused" in supervisor.text(), 5), "navigate to another path is refused")
+    agent.send(f"navigate {origin}/wallview")
+    check(wait(lambda: server.loads > loads, 10), "navigate to the dashboard loads it")
+    loads = server.loads
+    agent.send("reload")
+    check(wait(lambda: server.loads > loads, 10), "reload loads the page again")
+
+    time.sleep(2)
+    loads = server.loads
+    write(environment.meminfo, LOW_MEMORY)
+    check(wait(lambda: "browser_recovery warning low memory reload" in read_text(environment.events), 25), "a low MemAvailable reload is reported")
+    write(environment.meminfo, HIGH_MEMORY)
+    check(wait(lambda: server.loads > loads, 10), "a low MemAvailable reloads the page")
+
+    mark = agent.mark()
+    agent.send("freeze")
+    check(wait(lambda: agent.seen("frozen", mark), 10), "freeze is answered with frozen")
+    check(kiosk_status(environment).get("state") == "frozen", f"kiosk-status says frozen ({kiosk_status(environment)})")
+    if "freezing the browser (cgroup)" in supervisor.text():
+        check("frozen 1" in read_text("/sys/fs/cgroup/wallview-browser/cgroup.events").splitlines(), "the browser's cgroup is frozen")
+        check(all(pid in read_text("/sys/fs/cgroup/wallview-browser/cgroup.procs").split() for pid in map(str, [init] + chromium_processes(init))), "the namespace runs in the browser's cgroup")
+    else:
+        print("info no cgroup v2 freezer, SIGSTOP fallback")
+    heartbeat = os.path.join(environment.run, "browser.alive")
+    first = int(read_text(heartbeat).split()[0])
+    check(wait(lambda: int(read_text(heartbeat).split()[0] or 0) > first, 15), "the heartbeat stays fresh while frozen")
+    loads = server.loads
+    agent.send("reload")
+    time.sleep(3)
+    check(server.loads == loads, "a frozen browser takes no reload")
+    agent.send("thaw")
+    check(wait(lambda: kiosk_status(environment).get("state") == "running", 5), "thaw runs the browser again")
+    agent.send("ping 8")
+    check(wait(lambda: agent.seen("pong 8"), 15), "a thawed browser answers the agent's ping")
+
+    mark = agent.mark()
+    agent.send("freeze")
+    check(wait(lambda: agent.seen("frozen", mark), 10), "a second freeze is answered")
+    agent.drop()
+    check(wait(lambda: kiosk_status(environment).get("state") == "running", 5), "a lost agent connection thaws the browser")
+    check(wait(lambda: agent.seen(f"hello chromium dashboard {origin}", mark), 15), "the supervisor reconnects and says hello with its page")
+
+    cage = supervisor.pids("cage")[-1]
+    mark = agent.mark()
+    agent.send("stop-browser")
+    check(wait(lambda: agent.seen("held", mark), 40), "stop-browser is answered with held")
+    check(not alive(init) and alive(cage), "stop-browser ends the namespace and keeps cage")
+    check(kiosk_status(environment).get("state") == "held", f"kiosk-status says held ({kiosk_status(environment)})")
+    time.sleep(3)
+    check(supervisor.pids("browser namespace")[-1] == init, "a held browser is not restarted")
+    loads = server.loads
+    agent.send("start-browser")
+    started = supervisor.latest("browser namespace", after=[init])
+    check(started, "start-browser starts the browser")
+    check(wait(lambda: server.loads > loads, 60), "the started browser loads the dashboard")
+    loads = server.loads
+    before = len(supervisor.pids("browser namespace"))
+    agent.send("restart-browser fresh")
+    restarted = wait(lambda: supervisor.pids("browser namespace")[before:] and supervisor.pids("browser namespace")[-1], 45)
+    check(restarted and "started with a fresh profile" in supervisor.text(), "restart-browser fresh restarts with a fresh profile")
+    check(wait(lambda: server.loads > loads, 60), "the restarted browser loads the dashboard")
+    ladder = read_text(os.path.join(environment.run, "kiosk-ladder"))
+    check("consecutive 0" in ladder.splitlines() and "failed" in ladder.splitlines(), f"deliberate restarts are not failed starts ({ladder.splitlines()[:2]})")
+    log = supervisor.text()
+    check("elsewhere" not in log and "127.0.0.1" not in log, "no URL or host in the supervisor's log")
+    return restarted
+
+
+def check_ladder():
+    stalled = serve()
+    stalled.stall = True
+    environment = Environment("ladder")
+    write(os.path.join(environment.data, "url"), f"http://127.0.0.1:{stalled.server_address[1]}/wallview\n")
+    os.makedirs(os.path.join(environment.userdata, "browser"), mode=0o755)
+    environment.ready()
+    environment.allow()
+    supervisor = Supervisor(environment)
+    try:
+        seen = []
+        for attempt in range(1, 7):
+            init = wait(lambda: next((pid for pid in reversed(supervisor.pids("browser namespace")) if pid not in seen), None), 70)
+            check(init, f"failed start {attempt}: the browser starts again")
+            seen.append(init)
+            time.sleep(3)
+            os.kill(init, signal.SIGKILL)
+            if attempt == 3:
+                check(wait(lambda: "3 failed starts, the next start uses a fresh profile" in supervisor.text(), 5), "three failed starts ask for a fresh profile")
+            if attempt == 5:
+                check(wait(lambda: "the slot is not validated (trial), so no WebKit fallback" in supervisor.text(), 5), "five failed starts on an unvalidated slot do not fall back")
+                check(supervisor.process.poll() is None, "the supervisor keeps going on an unvalidated slot")
+                os.makedirs(os.path.join(environment.run, "health"))
+                write(os.path.join(environment.run, "health/validated"), "1\n")
+        code = supervisor.process.wait(timeout=60)
+        check(code == 3, f"a failed start after validation falls back to WebKit with exit 3 ({code})")
+        events = read_text(environment.events)
+        check("browser_recovery warning fresh profile" in events and "browser_recovery critical Chromium failing, WebKit for this boot" in events, f"the fresh profile and the fallback are reported ({events.strip()})")
+        check("started with a fresh profile" in supervisor.text(), "the fourth start uses a fresh profile")
+        delays = [int(delay) for delay in re.findall(r"next browser start in (\d+) s", supervisor.text())]
+        check(delays[:4] == [4, 8, 16, 32], f"failed starts back off ({delays})")
+    except Exception:
+        print(supervisor.tail())
+        raise
+    finally:
+        if supervisor.process.poll() is None:
+            supervisor.process.kill()
+            supervisor.process.wait()
+
+
 def main():
     server = serve()
     check_unavailable()
     check_run(server)
+    check_ladder()
     print("kiosk run: all checks passed")
 
 
