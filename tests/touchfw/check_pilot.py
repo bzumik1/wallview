@@ -4,7 +4,8 @@ import re
 import statistics
 import sys
 
-BAD_V = ("framing", "eaten", "stopmodel", "norelease")
+BAD_V = ("framing", "eaten", "norelease")
+S2_FALL_MS = (-0.2, 1.1)
 
 
 def lines_of(path):
@@ -48,6 +49,24 @@ def restore_counters_ok(part):
         return "a bad check sum in the restore check"
     if c[0] > 60 or any(x >= 200 for x in c) or c[1] < c[0] + 5 or c[2] < c[1] + 5:
         return "restore counters %s do not start low and rise by 5" % c
+    return None
+
+
+def not_s2(rows):
+    end = next((f for f in rows if f[0] == "T" and len(f) > 4 and f[3] == "end"), None)
+    if end is None:
+        return "no end line"
+    shift1 = dict(x.split("=", 1) for x in end[6:] if "=" in x).get("shift1")
+    if shift1 != "0":
+        return "shift1=%s" % shift1
+    for f in rows:
+        if f[0] != "P":
+            continue
+        if f[5] == "0":
+            return "a P line without a fall"
+        fall = (int(f[5]) - int(f[4])) / 1e6
+        if not S2_FALL_MS[0] <= fall <= S2_FALL_MS[1]:
+            return "read end to fall %.2f ms" % fall
     return None
 
 
@@ -95,6 +114,10 @@ def check(run, dmesg):
     files = sorted(os.listdir(os.path.join(run, "out")))
     for name in files:
         rows = lines_of(os.path.join(run, "out", name)) or []
+        if any(f[0] == "V" and len(f) > 2 and f[2] == "stopmodel" for f in rows):
+            why = not_s2(rows)
+            if why:
+                stops[3].append("%s: V stopmodel, not S2 (%s)" % (name, why))
         for f in rows:
             if f[0] in ("U", "X", "M"):
                 stops[3].append("%s: %s line" % (name, f[0]))

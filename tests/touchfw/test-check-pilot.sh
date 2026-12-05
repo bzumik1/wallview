@@ -95,6 +95,38 @@ expect c3_nack 3
 pilot c3_framing div=0 div=0,garble=1000
 expect c3_framing 3
 
+fast_falls() {
+	local f=$1 fall=$2 keep=${3:-0}
+	awk -v fall="$fall" -v keep="$keep" '
+		$1 == "P" { n++ }
+		$1 == "P" && n != keep { $6 = sprintf("%d", $5 + fall); print; printf "V %d stopmodel %s\n", $6 + 1000, $2; next }
+		{ print }' "$f" >"$f.new" && mv "$f.new" "$f"
+}
+
+pilot s2
+fast_falls "$OUT/s2/out/3-1.txt" 20000
+expect s2 pass
+pilot c3_s2_mixed
+fast_falls "$OUT/c3_s2_mixed/out/3-1.txt" 20000 3
+expect c3_s2_mixed 3
+pilot c3_s2_late
+fast_falls "$OUT/c3_s2_late/out/3-1.txt" 1500000
+expect c3_s2_late 3
+pilot c3_s2_nofall
+fast_falls "$OUT/c3_s2_nofall/out/3-1.txt" 20000
+awk '$1 == "P" && !done { $6 = 0; done = 1 } { print }' "$OUT/c3_s2_nofall/out/3-1.txt" >"$OUT/c3_s2_nofall/out/x" &&
+	mv "$OUT/c3_s2_nofall/out/x" "$OUT/c3_s2_nofall/out/3-1.txt"
+expect c3_s2_nofall 3
+pilot c3_shift_stopmodel
+sed -i '' 's/ shift1=0 / shift1=6 /' "$OUT/c3_shift_stopmodel/out/3-1.txt"
+awk '{ print } $1 == "P" { printf "V %d stopmodel %s\n", $6 + 1000, $2 }' "$OUT/c3_shift_stopmodel/out/3-1.txt" >"$OUT/c3_shift_stopmodel/out/x" &&
+	mv "$OUT/c3_shift_stopmodel/out/x" "$OUT/c3_shift_stopmodel/out/3-1.txt"
+expect c3_shift_stopmodel 3
+
+pilot c3_stopmodel_noend
+echo "V 1 stopmodel 1" >>"$OUT/c3_stopmodel_noend/out/end-restore.txt"
+expect c3_stopmodel_noend 3
+
 pilot c4_touch div=0,touch=1200:2000
 expect c4_touch 4
 pilot c4_norelease

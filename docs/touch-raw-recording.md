@@ -201,8 +201,8 @@ Bytes written by `record` and `restore`, complete: `D1 0A`, `D1 0C`, `D1 0D`, `8
 | Check | Rule | Effect |
 |---|---|---|
 | Class | 152 bytes: `b4 00 40` at 104 → mode 4; zeros at 104-151 → part of a mode-1 dump. 270 bytes: zeros at 208-210 → mode 1 if 104-207 are zero and fewer than 90 of the first 103 bytes lie in 0-2 or 253-255, else mode 5. The same one byte earlier → shifted dump | label of the `P` line; no class → label 0 |
-| Shift | the STOP after `80 01` was the transmit's first event: byte 0 went into the void, the read holds bytes 1-269 and one byte that is not dump data | kept, counted (`shift1=`), logged once as `V shift1`; it answers the STOP question of G-I2C-9 |
-| Fall time | about 0 ms from read end to INT fall goes with a shift, about 33 ms with none | disagreement logged as `V stopmodel` |
+| Shift | the STOP after `80 01` was the transmit's first event: byte 0 went into the void, the read holds bytes 1-269 and one byte that is not dump data | kept, counted (`shift1=`), logged once as `V shift1`; it answers the STOP question of G-I2C-9 for the STOP after the write-only `80 01` |
+| Fall time | about 0 ms from read end to INT fall goes with a shift, about 33 ms with none (variants S0 and S1; the tool's own model, unchanged) | disagreement logged as `V stopmodel`; variant S2 (8.0.1) disagrees on every line, so pilot rule 3 judges these lines against S2 |
 | Framing | all `a5` (no offer served) or no class | `V framing`; three in a row end the run (rc 5) |
 | Value | `detect_thr` outside 37-80 | `V detect_thr` only |
 | Touch | mode 0: a report with points, or an INT fall later than 800 ms after the reset; mode 5: a node with a difference of at least 37 in size; mode 1: a node 24 or more away from its median over the first ten dumps | `W` line, counted in `touch=` |
@@ -531,7 +531,9 @@ No rebuild for the window; a rebuild must give the same sha256, or the binary go
 
 **P3. Pilot batch** under the guard as for every batch (8.3 steps 2-7; run id `P-<UTC minute>`, kind `notouch`): `reset`,
 `record 0 5 0 none`, `record 1 10 5 late`; under a minute with the driver unbound. Its output is copied to the Mac and
-read against the frozen predictions (`predictions-U2.json`, sha256 `af06d7c3…`; signal `predictions-signal-v4.json`,
+read against the frozen predictions (`predictions-U3.json`, sha256 `3a32be71…`, frozen when that hash is posted in issue #67, which supersedes `predictions-U2.json`
+(`af06d7c3…`, kept frozen) and adds variant S2, 8.0.1; entry SIM-U3-n is SIM-U2-n, and the checker still prints the
+U2 names; signal `predictions-signal-v4.json`,
 `39bad8fe…`, which supersedes v3 and changes only the step rule) before batch U starts. `tests/touchfw/check_pilot.py
 <copied run directory> --dmesg clean|errors` checks the five criteria below mechanically and prints the
 prediction-related values as results (`tests/touchfw/test-check-pilot.sh` trips each criterion on fake-bus output).
@@ -542,14 +544,51 @@ Batch U starts only if none of these holds:
 2. A record exits with any code other than 0 (SIM-U2-12 predicts 0), or any `T … restore FAIL` (in the records' own
    output or in the guard's restores); a restore without the post-reset pulse, or whose three counters are not valid,
    the first at most 60, rising by 5.
-3. Any `U`, `X` or `M` line, `V framing`, `V eaten`, `V stopmodel` or `V norelease` (none is expected in a quiet
-   minute; each means the chip or the bus does something the safety argument does not cover).
+3. Any `U`, `X` or `M` line, `V framing`, `V eaten` or `V norelease` (none is expected in a quiet minute; each means
+   the chip or the bus does something the safety argument does not cover). `V stopmodel` stops unless the record file
+   that holds it has S2 framing and fall timing: `shift1=0` on its end line and every `P` line with an INT fall at
+   most 1.1 ms after its read end (SIM-U3-10, S2, [-0.2, 1.1] ms). A mixed file, a shifted one, a slower or a missing
+   fall stops. S2 behaviour is covered by the safety argument: its framing is aligned as under S0, so classification,
+   touch detection and the end checks run as tested, and its dump rate is that of S1, at most about 19 per second
+   (1.2), which the frozen S1 variant and its twin runs already covered. The spacing (SIM-U3-9) is not checked here.
 4. `record 0`: no `D` line of the release report (byte 6 `ab`, point count 0, SIM-U2-4), or `touch=` above 0.
 5. `record 1`: not exactly five `P 1` lines of 270 bytes and one `P 4` line of 152 bytes (SIM-U2-1, -2); `shift1`
    neither 0 nor 6 (dumps and snapshot either all aligned or all shifted, SIM-U2-11); end reason other than `count`.
 
-Not a stop: values that fit neither prediction variant (for example SIM-U2-3, -6, -9, -10). They are results; they are
+Not a stop: values that fit neither prediction variant (for example SIM-U2-3, -6, -9; SIM-U2-10 only beyond rule 3). They are results; they are
 written into the pilot's Done note and compared before U, and U runs as planned.
+
+#### 8.0.1 First pilot P-1241 and variant S2
+
+The first pilot (P-1241, 2026-12-05, `predictions-U2.json` and the rule 3 above without its S2 clause) **stopped on rule
+3** and batch U did not run. That FAIL stays on record; the rule was right for the predictions frozen then. Its record
+file had six `V stopmodel` lines: every dump and the snapshot were aligned (`shift1=0`), and INT fell 0.02 ms after the
+read end, spacing 25.01 ms. In `predictions-U2.json` S0 predicts aligned framing with a fall after 33 ms and S1 a fall
+at once with every line shifted (SIM-U2-9, -10, -11), so the pilot matches S0 on framing and S1 on timing: no frozen
+variant, a miss of the STOP model. A rule 3 that accepts this pattern cannot follow from S1, whose own SIM-U2-11
+forbids it; accepting it under the old file would fit the rule to the pilot.
+
+Instead a new model was written, to be frozen (its sha256 posted in issue #67) before any further recording. Variant S2: the I2C peripheral raises an event
+at the STOP that ends a transfer whose last segment is a read, and none at the STOP of a write-only transfer such as
+`80 01`. S2 was formed **from the pilot data**, so P-1241 is not evidence for it; only the next window can refute it or
+replicate the pattern. The simulator twin of the final script (unchanged since U2) ran S2 under RAM zero and random; every value
+and tolerance in `predictions-U3.json` comes from those runs and the tolerance rule of U2, none from the pilot: on the
+time entries the frozen S1 value and interval moved by the simulated S2 − S1 difference (+0.1 ms). S2 predicts every
+dump and snapshot aligned, read end to fall 0.1 ms [−0.2, 1.1], SIM-U3-9 25.5 ms [24.9, 26.3], and every other entry
+as in U2, except that SIM-U3-10 now also covers the snapshot lines for all variants, with unchanged values (simulated under RAM zero and random; RK not simulated). The STOP question is decided on SIM-U3-9, -10 and -11
+jointly; S2 is refuted by a single shifted line, a single fall outside the interval or missing, or SIM-U3-9 outside its
+interval, across hundreds of dumps and about 15 snapshots in early and late entry and modes 1, 4 and 5 (the pilot had
+5 dumps and 1 snapshot, late entry, mode 1). Every line counts whatever its cause; none is excluded afterwards as a
+host stall. If S2 survives, the outcome is "S2 not refuted", not a confirmation: these entries separate S2 from S1 only
+by framing and from S0 only by timing, the observations S2 was formed from, so batch U replicates the pattern over
+more conditions but cannot tell S2 from another mechanism with the same observables (for example an event at every
+STOP that the firmware clears after `80 01`), and no entry tests the "no event after `D1 xx`" part. Pilot rule 3 now accepts `V stopmodel` only for files with S2 framing and fall timing (same interval; spacing not
+checked), set before recording;
+`cstfw.c`, the pinned binary and its proofs are unchanged.
+
+P-1241 also gave 4.08 ms from `K d10c` to the next rise for its end snapshot, outside the all-variants interval of
+SIM-U2-3 (5.1-7.9 ms). That entry does not depend on the STOP variant and keeps its interval in U3; it is scored as a
+result, not a stop.
 
 ### 8.1 Preconditions
 
@@ -635,8 +674,9 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
 
 - Q1: which frame a dump comes from relative to the counter read after it (the twin says k + 1).
 - Q2: offer miss rate at normal priority with the kiosk running.
-- Q3: does a final STOP raise an event (shifted dumps, INT fall at the read end) or does the last chunk time out
-  (33 ms)? It also sets the dump rate (part of G-I2C-9).
+- Q3: which STOPs raise an event: none (S0, the last chunk times out after 33 ms), every one (S1, shifted dumps, INT
+  fall at the read end) or only one ending a read (S2, aligned dumps, INT fall at the read end; formed from pilot
+  P-1241, 8.0.1)? It also sets the dump rate (part of G-I2C-9).
 - Q4: initial value of `dump_divider` after reset.
 - Q5: whether bit 7 of `0x40000000` is set again after the mode-entry sequence **[U]**; early against late snapshots.
 - Q6: mode 6 for the AFE model, with its own review.
@@ -644,4 +684,7 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
 
 ## 11. Results
 
-To be filled after the batches.
+- P-1241 (pilot, 2026-12-05): stopped on pilot rule 3 (`V stopmodel`), batch U not run; panel left healthy; data in
+  the session's local run directory. See 8.0.1.
+
+The batches are to be filled in.
