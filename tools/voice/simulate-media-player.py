@@ -125,7 +125,7 @@ async def main():
     speaker = names.get("speaker")
     check("speaker listed", speaker is not None and speaker.name == "Speaker")
     formats = {(f.format, f.sample_rate, f.num_channels, f.sample_bytes, int(f.purpose)) for f in speaker.supported_formats}
-    check("wav 48 kHz mono for music, 16 kHz for announcements", formats == {("wav", 48000, 1, 2, 0), ("wav", 16000, 1, 2, 1)})
+    check("wav 48 kHz mono for music and announcements", formats == {("wav", 48000, 1, 2, 0), ("wav", 48000, 1, 2, 1)})
     check("pause, volume, mute, play media, stop, play, browse and announce", speaker.feature_flags == 1 | 4 | 8 | 512 | 1024 | 4096 | 16384 | 131072 | 1048576)
     key = speaker.key
     cli.subscribe_states(lambda state: states.__setitem__(state.key, state))
@@ -144,7 +144,7 @@ async def main():
     check("a redirect is followed", await wait_for(lambda: state() == S.PLAYING, 2) and await wait_for(lambda: state() == S.IDLE, 5))
 
     cli.media_player_command(key, volume=0.25)
-    check("volume sets Master", await wait_for(lambda: last_mixer_call() == "-q -c 0 sset Master playback 60", 2))
+    check("volume sets Master", await wait_for(lambda: last_mixer_call() == "-q -c 0 sset Master playback 163", 2))
     check("volume reported", await wait_for(lambda: abs(states[key].volume - 0.25) < 0.01, 2))
     check("speaker volume follows", await wait_for(lambda: getattr(states.get(names["speaker_volume"].key), "state", None) == 25, 2))
     cli.media_player_command(key, command=C.VOLUME_UP)

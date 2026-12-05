@@ -15,8 +15,11 @@ pub const MINIMUM_GAIN: i32 = 0;
 pub const MAXIMUM_GAIN: i32 = 30;
 pub const DEFAULT_GAIN: i32 = 0;
 pub const MAXIMUM_VOLUME: u32 = 100;
-pub const DEFAULT_VOLUME: u32 = 92;
-const MASTER_LIMIT: u32 = 240;
+pub const DEFAULT_VOLUME: u32 = 78;
+const MASTER_STEPS: u32 = 255;
+const MASTER_STEP_MILLIBEL: f32 = 37.5;
+const MASTER_TOP_MILLIBEL: i32 = -300;
+const VOLUME_CURVE: [(i32, i32); 4] = [(1, -4650), (33, -2650), (86, -700), (100, 0)];
 
 pub const STATUS_DISCONNECTED: &str = "Not used by Home Assistant";
 pub const STATUS_OFF: &str = "Off";
@@ -170,7 +173,7 @@ impl Voice {
     }
 
     pub fn apply_volume(&self) {
-        let level = (self.volume() * MASTER_LIMIT / MAXIMUM_VOLUME).to_string();
+        let level = master_level(self.volume()).to_string();
         match Command::new("amixer").args(["-q", "-c", "0", "sset", "Master", "playback", &level]).status() {
             Ok(status) if status.success() => {}
             Ok(status) => crate::log_warning!("voice: amixer failed: {status}"),
@@ -216,14 +219,39 @@ impl Voice {
     }
 }
 
+fn master_level(volume: u32) -> u32 {
+    let volume = volume.min(MAXIMUM_VOLUME) as i32;
+    if volume == 0 {
+        return 0;
+    }
+    let segment = VOLUME_CURVE.windows(2).find(|points| volume <= points[1].0).unwrap_or(&VOLUME_CURVE[2..]);
+    let ((low, low_gain), (high, high_gain)) = (segment[0], segment[1]);
+    let gain = low_gain + (volume.max(low) - low) * (high_gain - low_gain) / (high - low);
+    let steps = (-(MASTER_TOP_MILLIBEL + gain) as f32 / MASTER_STEP_MILLIBEL).round() as u32;
+    MASTER_STEPS - steps.min(MASTER_STEPS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn volume_follows_the_vendor_speaker_curve() {
+        assert_eq!(master_level(0), 0);
+        assert_eq!(master_level(1), 123);
+        assert_eq!(master_level(25), 163);
+        assert_eq!(master_level(33), 176);
+        assert_eq!(master_level(DEFAULT_VOLUME), 220);
+        assert_eq!(master_level(86), 228);
+        assert_eq!(master_level(100), 247);
+        assert_eq!(master_level(150), 247);
+        assert!((1..=MAXIMUM_VOLUME).all(|volume| master_level(volume) >= master_level(volume - 1)));
+    }
+
+    #[test]
     fn settings_default_to_off_and_clamp_the_gain() {
         let defaults = Settings::default();
-        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: 0, wake_sound: true, volume: 92 });
+        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: 0, wake_sound: true, volume: 78 });
         assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, ..defaults });
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults });

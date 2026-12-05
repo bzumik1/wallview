@@ -19,7 +19,7 @@ Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.1
 
 - A first start adds player providers on its own (AirPlay, Google Cast, DLNA, Sendspin, Sonos), which find TVs and other speakers, and the integration creates Home Assistant entities for them. Remove the providers that are not wanted.
 - The sender's volume sets the panel's **Speaker volume**, which voice answers and timer chimes share, and it stays there after AirPlay ends.
-- The stream reached the panel as 16 kHz, stereo, 16-bit, not the 48 kHz mono listed for music.
+- Music Assistant sends its own stream to an ESPHome player (it sets `bypass_proxy`, so Home Assistant's ffmpeg proxy below is not used) and offers the sample rates of all listed formats. While the announcement format was 16 kHz, the stream reached the panel as 16 kHz stereo, which cuts everything above 8 kHz and sounds muffled ([#157](https://github.com/bzumik1/wallview/issues/157)); both formats are now 48 kHz. The stream stays stereo; the codec plays it on the mono speaker.
 - Music Assistant documents a delay of about 5 seconds and calls the plugin early-stage; the delay was not measured.
 
 ## In Home Assistant
@@ -28,13 +28,13 @@ Tested 2026-12-05 with the Music Assistant add-on 2.10.15, Home Assistant 2026.1
 |---|---|
 | Speaker | media player; states `idle`, `playing`, `paused`; volume and mute |
 
-- **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` (0–100 % is 0–240). Setting either moves both. Volume up and down (`VOLUME_UP`, `VOLUME_DOWN`, which Home Assistant 2026.11 sends for this entity) step by 5 %.
+- **Volume** is the **Speaker volume** number: one value for music, voice answers and timer chimes, stored in `/data/wallview/voice` and applied to the codec `Master` on the vendor Android's speaker volume curve ([voice-assistant.md](voice-assistant.md#in-home-assistant)). Setting either moves both. Volume up and down (`VOLUME_UP`, `VOLUME_DOWN`, which Home Assistant 2026.11 sends for this entity) step by 5 %.
 - **Mute** silences only the media stream (the panel writes zeros), not voice answers or timer chimes, so a muted player cannot hide a timer. It is not stored; the agent starts unmuted.
 - Supported features (`feature_flags`): pause, play, stop, play media, browse media, volume set, volume step, mute, announce. `supports_pause` is also set for older Home Assistant versions.
 
 ## Formats and the stream
 
-- The entity lists two formats: `wav`, 48 kHz, mono, 16-bit for music (purpose default) and `wav`, 16 kHz, mono, 16-bit for announcements. Home Assistant (2024.10 or later) then does not pass the source URL to the panel but a URL of its own ffmpeg proxy (`/api/esphome/ffmpeg_proxy/…`) that transcodes any source (MP3, AAC, a radio stream, Music Assistant's stream) to that format. 48 kHz mono 16-bit is 768 kbit/s.
+- The entity lists two formats: `wav`, 48 kHz, mono, 16-bit, once for music (purpose default) and once for announcements. Home Assistant (2024.10 or later) then does not pass the source URL to the panel but a URL of its own ffmpeg proxy (`/api/esphome/ffmpeg_proxy/…`) that transcodes any source (MP3, AAC, a radio stream, Music Assistant's stream) to that format. 48 kHz mono 16-bit is 768 kbit/s.
 - The URL is made absolute with Home Assistant's own URL (Settings › System › Network), so it can be `http://` or `https://`.
 - `https://` URLs use TLS 1.2 or 1.3 (rustls with *ring*) and are verified against the panel's system trust store, `/etc/ssl/certs/ca-certificates.crt` (Buildroot `ca-certificates`, the Mozilla roots), including the host name. Verification cannot be turned off. A certificate the store does not trust (self-signed, a private CA) or one whose names do not include the URL's host (an IP address with a certificate for a domain) fails: the agent logs `media: stream ended: TLS handshake with <host>: invalid peer certificate: …` and the player stays idle; such a Home Assistant needs a plain `http://` local URL or a trusted certificate for the host it hands out. A redirect from `https` to `http` is refused.
 - Certificate dates are checked against the panel's real time, not the bare system clock: the panel has no RTC, so before NTP has synchronised the agent uses the boot time it took from Home Assistant (`/run/wallview/time-ha`, [wallview-os.md](wallview-os.md)) plus the uptime. While neither is known (right after boot, before Home Assistant's connection has answered the time request) an `https` stream fails with `failed to get current time`; the next play command works once the time is known.
