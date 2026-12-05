@@ -46,7 +46,7 @@ counter_s() {
 progress() {
 	v=$(on_panel 'devmem 0xff01021c 32') || { echo "OS_REG7: cannot read"; return; }
 	echo "OS_REG7: $v tag $(((v >> 28) & 15)) code $(((v >> 16) & 0xfff)) counter_16 $((v & 0xffff))"
-	[ -z "${c0:-}" ] || [ $((v)) = 0 ] || echo "OS_REG7: written about $(((((v & 0xffff) / 16) - c0 % 4096 + 4096) % 4096)) s (mod 4096) after the counter read before kexec -e"
+	[ -z "${c0:-}" ] || [ $((v)) = 0 ] || [ $(((v >> 28) & 15)) = 12 ] || echo "OS_REG7: written about $(((((v & 0xffff) / 16) - c0 % 4096 + 4096) % 4096)) s (mod 4096) after the counter read before kexec -e"
 }
 
 retake_lock() {

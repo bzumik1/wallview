@@ -111,7 +111,7 @@ index 6024534f..91dd1e8c 100644
  fail_event:
  fail_uclass:
 diff --git a/include/initcall.h b/include/initcall.h
-index 220a55ad..6ed4fe12 100644
+index 220a55ad..97754543 100644
 --- a/include/initcall.h
 +++ b/include/initcall.h
 @@ -9,12 +9,19 @@
@@ -134,12 +134,22 @@ index 220a55ad..6ed4fe12 100644
  			printf("%s(): initcall %s() failed\n", __func__, \
  			       #_call); \
  			hang(); \
+@@ -23,7 +30,9 @@ _Static_assert(EVT_COUNT < 256, "Can only support 256 event types with 8 bits");
+ 
+ #define INITCALL_EVT(_evt) \
+ 	do { \
++		wv_progress(WV_INITCALL_TAG, __LINE__); \
+ 		if (event_notify_null(_evt)) { \
++			wv_progress(WV_INITCALL_TAG + 1, __LINE__); \
+ 			printf("%s(): event %d/%s failed\n", __func__, _evt, \
+ 			       event_type_name(_evt)) ; \
+ 			hang(); \
 diff --git a/include/wv_progress.h b/include/wv_progress.h
 new file mode 100644
-index 00000000..93942384
+index 00000000..2194d9f9
 --- /dev/null
 +++ b/include/wv_progress.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,39 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef __WV_PROGRESS_H
 +#define __WV_PROGRESS_H
@@ -150,6 +160,10 @@ index 00000000..93942384
 +
 +#if defined(CONFIG_XPL_BUILD)
 +static inline void wv_progress(unsigned int tag, unsigned long code)
++{
++}
++
++static inline void wv_progress_hang(void)
 +{
 +}
 +#else
@@ -164,11 +178,19 @@ index 00000000..93942384
 +	writel((tag & 0xf) << 28 | (code & 0xfff) << 16 |
 +	       ((cnt * 16 / frq) & 0xffff), (void *)WV_PROGRESS_REG);
 +}
++
++static inline void wv_progress_hang(void)
++{
++	unsigned int tag = readl((void *)WV_PROGRESS_REG) >> 28;
++
++	if (tag != 3 && tag != 5 && tag != 0xb)
++		wv_progress(0xa, 0);
++}
 +#endif
 +
 +#endif
 diff --git a/lib/hang.c b/lib/hang.c
-index f3c3c896..7c484789 100644
+index f3c3c896..6e8b9f43 100644
 --- a/lib/hang.c
 +++ b/lib/hang.c
 @@ -9,6 +9,7 @@
@@ -183,7 +205,7 @@ index f3c3c896..7c484789 100644
  		 CONFIG_IS_ENABLED(SERIAL))
  	puts("### ERROR ### Please RESET the board ###\n");
  #endif
-+	wv_progress(0xa, 0);
++	wv_progress_hang();
  	bootstage_error(BOOTSTAGE_ID_NEED_RESET);
  	if (IS_ENABLED(CONFIG_SANDBOX))
  		os_exit(1);
