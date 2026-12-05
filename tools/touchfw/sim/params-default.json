@@ -1,0 +1,51 @@
+{
+ "version": 1,
+ "status": "prior: not fitted; step W6 of the signal plan replaces the fitted entries and freezes the file by hash",
+ "mm_per_unit": 0.16,
+ "transfer": {
+  "a": 8.0,
+  "b": 1.0,
+  "k0": 640.0,
+  "k0_row_gradient": 10.0,
+  "k0_node_spread": 4.0,
+  "gain_variant": false,
+  "line_ref": 62.0
+ },
+ "listen": {
+  "lambda": 1.0,
+  "gain_ref": 7.0,
+  "e_scales_with_gain": true,
+  "sigma": 0.7
+ },
+ "noise": {
+  "sigma_w": 1.0,
+  "sigma_row": 1.0,
+  "sigma_fc": 0.0,
+  "sigma_trem_units": 0.0,
+  "m_listen": 0.0,
+  "m_scan": 0.0,
+  "m_ambient": 0.0,
+  "mains_hz": 50.0,
+  "h3": 0.3,
+  "phase_drift_hz": 0.01
+ },
+ "finger": {
+  "sigma_units": 31.0,
+  "disc_rho_units": 40.0,
+  "cap_margin": 10.0,
+  "amp_firm": [120, 180],
+  "amp_moving": [60, 150]
+ },
+ "fit": {
+  "sigma_units": {"role": "fit", "target": "S rest marked-row distribution", "status": "prior"},
+  "amp_firm": {"role": "fit", "target": "S rest marked-row distribution", "status": "prior"},
+  "sigma_w": {"role": "fit", "target": "R2 idle, batch U mode 1", "status": "guess"},
+  "sigma_row": {"role": "fit", "target": "R2 idle, batch U mode 1", "status": "guess"},
+  "sigma_fc": {"role": "fit", "target": "S rest jitter, split by F1 slug against finger holds", "status": "prior 0"},
+  "m_listen": {"role": "fit", "target": "S mean extra-pass share 13-20 %", "status": "prior 0"},
+  "m_scan": {"role": "bounded", "target": "rest jitter and F1, default 0", "status": "0"},
+  "m_ambient": {"role": "fit", "target": "R2 idle row-mean spectrum", "status": "prior 0"},
+  "sigma_trem_units": {"role": "fit", "target": "S rest jitter minus slug-hold jitter (F1); shape: sum of three sines at 1-8 Hz, not a random walk", "status": "prior 0"},
+  "transfer": {"role": "override after R1", "target": "R1 codes loaded, K0 solved from the R2 idle baseline", "status": "guess"}
+ }
+}

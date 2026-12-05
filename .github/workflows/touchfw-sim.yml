@@ -1,0 +1,40 @@
+name: Touch firmware simulator
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/touchfw/sim/**"
+      - "tools/touchfw/re/**"
+      - "docs/touch-firmware-sim.md"
+      - ".github/workflows/touchfw-sim.yml"
+  pull_request:
+    paths:
+      - "tools/touchfw/sim/**"
+      - "tools/touchfw/re/**"
+      - "docs/touch-firmware-sim.md"
+      - ".github/workflows/touchfw-sim.yml"
+
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install the pinned simulator requirements
+        run: pip install --require-hashes -r tools/touchfw/sim/requirements.txt
+      - name: Compiler for the open test firmware (clang with the ARM target)
+        run: |
+          clang --version
+          echo 'int f(void){return 0;}' | clang --target=armv6m-none-eabi -mcpu=cortex-m0 -mthumb -x c -c - -o /dev/null
+      - name: Self-tests (V1, lockstep, sweep, golden digest; open test firmware, no vendor files)
+        run: python -B -m unittest discover -s tools/touchfw/sim/tests -t tools/touchfw/sim/tests -v
+      - name: Engine mutants (every listed engine error must fail a self-test)
+        run: python -B tools/touchfw/sim/tests/engine_mutants.py --jobs 2
+      - name: Quick-tier attestation matches the tree (cstsim.py verify-all, run locally with the vendor files)
+        run: python -B tools/touchfw/sim/attest.py check quick

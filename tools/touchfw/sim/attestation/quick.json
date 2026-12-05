@@ -1,0 +1,109 @@
+{
+ "tier": "quick",
+ "date": "2026-12-05",
+ "source_sha256": "f7499c71374d762e27b3e90ae4eb766f30486f1a84248c8ad1b121c621bcd77b",
+ "images": {
+  "vendor": "0496946b4abe9cf9ad1760011570614d2612c88614cd72fdc75b92b5ac4cbbf1",
+  "S": "d2ddc8840897da5a1360681c99a0ec9f74a983dffa41be745bbcdecf8ee1ded7",
+  "rom": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25"
+ },
+ "versions": {
+  "python": "3.15.2",
+  "unicorn": "2.1.4",
+  "capstone": "5.0.7",
+  "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+ },
+ "platform": "Darwin arm64",
+ "tests": [
+  {
+   "name": "V1 self-tests and frame-source tests",
+   "pass": true,
+   "wall_s": 10.6
+  },
+  {
+   "name": "V1 engine mutants",
+   "pass": true,
+   "wall_s": 64.4
+  },
+  {
+   "name": "vendor parameters against the images",
+   "pass": true,
+   "wall_s": 0.1
+  },
+  {
+   "name": "V2 in-situ checks",
+   "pass": true,
+   "wall_s": 51.7
+  },
+  {
+   "name": "V2 planted faults",
+   "pass": true,
+   "wall_s": 52.3
+  },
+  {
+   "name": "V3 null test S against S, re-synchronised",
+   "pass": true,
+   "wall_s": 25.9
+  },
+  {
+   "name": "V3 vendor against S",
+   "pass": true,
+   "wall_s": 24.9
+  },
+  {
+   "name": "V8 matrix (quick rows)",
+   "pass": true,
+   "wall_s": 45.3
+  },
+  {
+   "name": "V4 calibration mutants",
+   "pass": true,
+   "wall_s": 91.6
+  },
+  {
+   "name": "study h3 (S, S6, S7, two fault images)",
+   "pass": true,
+   "wall_s": 146.3
+  },
+  {
+   "name": "study gaps (S, S7, two repetitions)",
+   "pass": true,
+   "wall_s": 309.3
+  },
+  {
+   "name": "study w5b (S, S7, one repetition)",
+   "pass": true,
+   "wall_s": 33.0
+  }
+ ],
+ "outputs": {
+  "v2_calls": {
+   "vendor": 79094,
+   "S": 81534
+  },
+  "v2_mismatches": 0,
+  "null_test_digest": "05f2018be9377eab",
+  "null_test_syncs": 617,
+  "vendor_S_verdict": "host",
+  "vendor_S_digests": [
+   "ffbcfd1de0133fb8",
+   "05f2018be9377eab"
+  ],
+  "V4 calibration mutants": {
+   "counts": {
+    "host": 36
+   },
+   "gate": {
+    "population": 36,
+    "gated": 36,
+    "host_kill": 1.0,
+    "host_kill_wilson_lower": 0.9036,
+    "host_plus_deep": 1.0,
+    "host_kill_without_timing_only": 1.0,
+    "equivalents": 0,
+    "timing_only": 0,
+    "pass": true
+   }
+  }
+ }
+}

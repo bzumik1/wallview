@@ -1,0 +1,192 @@
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SIM = HERE.parent
+
+CONTROL = ("chip.py", "no-op control (must survive)", "    def now(self):\n", "    def now(self) :\n")
+FRESH = [
+    ("chip.py", "fresh: realignment bit not stacked", "| (0x200 if realign else 0) | (xpsr & 0x3F)", "| (xpsr & 0x3F)"),
+    ("chip.py", "fresh: r12 and lr swapped in the frame",
+     "SAVED = (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3, A.UC_ARM_REG_R12, A.UC_ARM_REG_LR)",
+     "SAVED = (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3, A.UC_ARM_REG_LR, A.UC_ARM_REG_R12)"),
+    ("periph.py", "fresh: AFE result written to the channel register itself", "self.put(address + 2, 2, int(r) & 0xFFFF)",
+     "self.put(address, 2, int(r) & 0xFFFF)"),
+    ("periph.py", "fresh: INT driven from reset", "        self.driven = False\n", "        self.driven = True\n"),
+    ("host.py", "fresh: no host delay after a transfer", "self.chip.event_now() + self.latency_ps // 5, tr)",
+     "self.chip.event_now(), tr)"),
+    ("chip.py", "fresh: wfi wakes on a disabled pending interrupt", "        cand = self.pending & self.enabled",
+     "        cand = self.pending"),
+    ("periph.py", "fresh: timer counts in 31 units", "round(counts * self.unit_ps / 32)", "round(counts * self.unit_ps / 31)"),
+    ("chip.py", "fresh: SYSRESETREQ ignored", "                self.stop_req = (\"reset\", \"SYSRESETREQ\")",
+     "                pass"),
+    ("periph.py", "fresh: STOP event one byte time late", "self.byte_ps // 9 if nxt == 0x20 else self.byte_ps",
+     "self.byte_ps if nxt == 0x20 else self.byte_ps"),
+    ("periph.py", "fresh: H-a starts without enable", "if value & 2 and (enable or t == \"H-c\"):", "if value & 2:"),
+    ("chip.py", "fresh: boot delay 20 ms", "    boot_delay_ps: int = 28 * MS", "    boot_delay_ps: int = 20 * MS"),
+    ("host.py", "fresh: probe accepts version 0xa5a5a5a5", "    if int.from_bytes(bytes(tr[\"reads\"][0]), \"little\") == VERSION_INVALID:",
+     "    if False:"),
+    ("chip.py", "fresh: wfi costs 1 cycle", "    if m == \"wfi\":\n        return 2", "    if m == \"wfi\":\n        return 1"),
+]
+RESYNC = [("lockstep.py", f"re-sync omits {c}", f'    if "{c}" not in skip:', '    if False:')
+          for c in ("chip", "events", "nvic", "exceptions", "registers", "ram", "mmio", "peripherals", "host")]
+EQUIVALENT = [
+    ("periph.py", "fresh, equivalent: read byte taken from the data register instead of the byte written",
+     "the data register holds the byte the handler wrote last, which is the byte recorded as sent; the two differ "
+     "only if a write to another register changed the data register, which the model does not do"),
+    ("chip.py", "review 2, equivalent: IPSR not stacked", "the stacked xPSR is rebuilt from the active list on return"),
+]
+REVIEW2 = [
+    ("chip.py", "review 2: IPSR not restored after a nested return",
+     "        ipsr = self.active[-1][0] if self.active else 0", "        ipsr = 0"),
+    ("chip.py", "review 2: EXC_RETURN nesting not checked",
+     "        if (value == 0xFFFFFFF9) != (len(self.active) == 1):", "        if False:"),
+    ("chip.py", "review 2: ICPR ignored", "        elif address == ICPR:\n            self.pending &= ~value",
+     "        elif address == ICPR:\n            self.pending &= ~0"),
+    ("chip.py", "review 2: ldm and stm one cycle more", "        return 1 + n\n    if m == \"bl\":",
+     "        return 2 + n\n    if m == \"bl\":"),
+    ("chip.py", "review 2: a level line re-pends its own active handler",
+     "            if n not in active and not self.pending >> n & 1 and level_fn():",
+     "            if not self.pending >> n & 1 and level_fn():"),
+    ("chip.py", "review 2: AIRCR reset without the key", "            if (value >> 16) == 0x05FA and value & 4:",
+     "            if value & 4:"),
+    ("periph.py", "review 2: watchdog feed ignored", "        if off == 4:\n            self.wdt = 0\n            return",
+     "        if off == 4:\n            return"),
+    ("periph.py", "review 2: reload always restarts the period", "            if self.reload_restarts or self.handle is None:",
+     "            if True:"),
+    ("chip.py", "review 2: tail-chaining ignores PRIMASK",
+     "        if mu.reg_read(A.UC_ARM_REG_PRIMASK) & 1:\n            level = min(level, 0)\n        best = self._takeable(level)",
+     "        best = self._takeable(level)"),
+]
+MUTANTS = [
+    ("chip.py", "LR on entry always 0xFFFFFFF9",
+     "mu.reg_write(A.UC_ARM_REG_LR, 0xFFFFFFF1 if self.active else 0xFFFFFFF9)",
+     "mu.reg_write(A.UC_ARM_REG_LR, 0xFFFFFFF9)"),
+    ("chip.py", "no stack realignment at entry", "realign = sp & 4", "realign = 0"),
+    ("chip.py", "LR not restored at return", "for r, v in zip(SAVED, vals[:6]):", "for r, v in zip(SAVED, vals[:5]):"),
+    ("chip.py", "equal priority preempts", "return best if best[1] < level else None",
+     "return best if best[1] <= level else None"),
+    ("chip.py", "higher IRQ number first among equal priorities", "if best is None or p < best[1]:",
+     "if best is None or p <= best[1]:"),
+    ("chip.py", "loads and stores 1 cycle", "    if m in LOADS_STORES:\n        return 2",
+     "    if m in LOADS_STORES:\n        return 1"),
+    ("chip.py", "pop {pc} 3 + N cycles", "            return 4 + n", "            return 3 + n"),
+    ("chip.py", "bl 3 cycles", "    if m == \"bl\":\n        return 4", "    if m == \"bl\":\n        return 3"),
+    ("chip.py", "unstacking ignores the realignment bit", "(sp + 32 + (4 if frame_xpsr & 0x200 else 0)) & 0xFFFFFFFF",
+     "(sp + 32) & 0xFFFFFFFF"),
+    ("chip.py", "PRIMASK ignored", "        if self.mu.reg_read(A.UC_ARM_REG_PRIMASK) & 1:\n            prio = min(prio, 0)",
+     "        if False:\n            prio = min(prio, 0)"),
+    ("chip.py", "wfi wake blocked by PRIMASK",
+     "        level = THREAD_PRIORITY\n        for exc, p in self.active:\n            level = min(level, p)\n        return best[1] < level",
+     "        return best[1] < self.execution_priority()"),
+    ("chip.py", "no tail-chaining", "        best = self._takeable(level)\n        if best is not None:",
+     "        best = None\n        if best is not None:"),
+    ("chip.py", "flags not stacked", "frame_xpsr = (xpsr & 0xF0000000) | (1 << 24)", "frame_xpsr = (1 << 24)"),
+    ("chip.py", "flags not restored", "mu.reg_write(A.UC_ARM_REG_XPSR, (frame_xpsr & 0xF0000000) | (1 << 24) | ipsr)",
+     "mu.reg_write(A.UC_ARM_REG_XPSR, (1 << 24) | ipsr)"),
+    ("chip.py", "no taken-branch penalty",
+     "        if self.prev_cond is not None and address == self.prev_cond:\n            self.t += 2 * self.cycle_ps\n        self.cur_t0 = self.t\n        self.cur_block = block",
+     "        self.cur_t0 = self.t\n        self.cur_block = block"),
+    ("chip.py", "pending bit kept at entry",
+     "        self._enter_exception(IRQ_BASE + best[0], best[1], self.mu.reg_read(A.UC_ARM_REG_PC))\n        self.pending &= ~(1 << best[0])",
+     "        self._enter_exception(IRQ_BASE + best[0], best[1], self.mu.reg_read(A.UC_ARM_REG_PC))"),
+    ("chip.py", "b, bx, blx 2 cycles", "    if m in (\"b\", \"bx\", \"blx\"):\n        return 3",
+     "    if m in (\"b\", \"bx\", \"blx\"):\n        return 2"),
+    ("chip.py", "mrs, msr, barriers 1 cycle", "    if m in (\"mrs\", \"msr\", \"dmb\", \"dsb\", \"isb\"):\n        return 4",
+     "    if m in (\"mrs\", \"msr\", \"dmb\", \"dsb\", \"isb\"):\n        return 1"),
+    ("chip.py", "exception entry free", "self.t += self.config.exc_entry_cycles * self.cycle_ps", "self.t += 0"),
+    ("chip.py", "exception return free", "self.t += self.config.exc_return_cycles * self.cycle_ps", "self.t += 0"),
+    ("chip.py", "tail-chain costs a full entry", "self.t += self.config.tail_chain_cycles * self.cycle_ps",
+     "self.t += self.config.exc_entry_cycles * self.cycle_ps"),
+    ("chip.py", "level lines not sampled at exception return",
+     "        returning = self.active.pop()\n        self.sample_lines()",
+     "        returning = self.active.pop()"),
+    ("chip.py", "level lines not sampled after a peripheral write",
+     "            if self.lines:\n                self.sample_lines()\n                if self.in_emulation",
+     "            if False:\n                self.sample_lines()\n                if self.in_emulation"),
+    ("chip.py", "instruction guard faults at the block start",
+     "        if block.bad is not None and block.bad.address not in self.bad_hooks:\n            bad = block.bad\n            if bad.address == address:",
+     "        if block.bad is not None and block.bad.address not in self.bad_hooks:\n            bad = block.bad\n            if True:"),
+    ("chip.py", "code memory writable", "        mu.mem_protect(0, CODE_SIZE, UC_PROT_READ | UC_PROT_EXEC)\n", ""),
+    ("chip.py", "reset line held without resetting the peripherals",
+     "            self.reset_held = True\n            self._reset_state()",
+     "            self.reset_held = True\n            self.app_running = False"),
+    ("periph.py", "timer period without the fixed term", "return round(counts * self.unit_ps / 32) + self.fixed_ps",
+     "return round(counts * self.unit_ps / 32)"),
+    ("periph.py", "timer status cleared by any write", "        if off == 2:\n            self.status &= ~value\n            return",
+     "        if off == 2:\n            self.status = 0\n            return"),
+    ("periph.py", "timer sets a second status bit", "        self.wdt += 1\n        self.status |= 1\n",
+     "        self.wdt += 1\n        self.status |= 3\n"),
+    ("periph.py", "deep sleep does not pause the timer", "        if deep and self.handle is not None:",
+     "        if False and self.handle is not None:"),
+    ("periph.py", "I2C deadline half a byte time", "due = ev[\"t\"] + (self.byte_ps // 9 if nxt == 0x20 else self.byte_ps)",
+     "due = ev[\"t\"] + self.byte_ps // 2"),
+    ("periph.py", "IRQ4 pended on any control write", "            if value & 0x80 and self.event is not None:",
+     "            if self.event is not None:"),
+    ("host.py", "probe ignores the check code", "    if chk & 0xFFFF0000 != CHECKCODE_HIGH:", "    if False:"),
+    ("host.py", "no bus timeout", "            if not box.get(\"done\") and self.bus_timeout_ps:",
+     "            if False:"),
+]
+
+
+def apply(root, fname, old, new):
+    path = root / "tools" / "touchfw" / "sim" / fname
+    text = path.read_text()
+    if text.count(old) != 1:
+        return False
+    path.write_text(text.replace(old, new))
+    return True
+
+
+def run_one(index, mutant, base):
+    fname, name, old, new = mutant
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        root = Path(tmp)
+        shutil.copytree(SIM, root / "tools" / "touchfw" / "sim",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        if old is not None and not apply(root, fname, old, new):
+            return index, name, "not applied", ""
+        tests = root / "tools" / "touchfw" / "sim" / "tests"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        failed, code = [], 0
+        for pattern in ("test_core.py", "test_lockstep.py"):
+            r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(tests), "-t", str(tests),
+                                "-p", pattern], capture_output=True, text=True, env=env, timeout=600)
+            failed += [line.split()[1] for line in r.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
+            code |= r.returncode
+        return index, name, "killed" if code else "SURVIVED", ", ".join(failed[:3])
+
+
+def main():
+    p = argparse.ArgumentParser(description="engine mutants against the core self-tests (V1)")
+    p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    p.add_argument("--set", default="all", choices=["listed", "fresh", "review2", "resync", "all"])
+    args = p.parse_args()
+    base = SIM.parents[2] / "out" / "touchfw-sim" / "engine-mutants"
+    base.mkdir(parents=True, exist_ok=True)
+    baseline = run_one(-2, ("chip.py", "baseline (unmutated copy)", None, None), base)
+    control = run_one(-1, CONTROL, base)
+    print(f"baseline: {baseline[2]} {baseline[3]}; control: {control[2]} {control[3]}")
+    if baseline[2] != "SURVIVED" or control[2] != "SURVIVED":
+        print("engine mutants: the unmutated copy or the no-op control fails the tests; no verdict")
+        return 1
+    chosen = {"listed": MUTANTS, "fresh": FRESH, "review2": REVIEW2, "resync": RESYNC,
+              "all": MUTANTS + FRESH + REVIEW2 + RESYNC}[args.set]
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        results = sorted(pool.map(lambda im: run_one(im[0], im[1], base), enumerate(chosen)))
+    killed = 0
+    for index, name, verdict, tests in results:
+        killed += verdict == "killed"
+        print(f"{index:>2} {verdict:<11} {name:<56} {tests}")
+    print(f"engine mutants: {killed} of {len(results)} killed by the core self-tests ({args.set})")
+    return 0 if killed == len(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
