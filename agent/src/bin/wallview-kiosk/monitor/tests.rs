@@ -508,3 +508,17 @@ fn a_dashboard_outside_wallview_has_no_ready_rules() {
     peer.collect();
     assert_eq!(peer.take_sent("Page.navigate")[0]["params"], json!({"url": "http://ha.example:8123/config"}));
 }
+
+#[test]
+fn the_gpu_summary_is_logged_when_it_changes() {
+    let mut peer = Peer::start("http://ha.example:8123", true);
+    peer.advance(GPU_INTERVAL.as_secs());
+    peer.answer("SystemInfo.getInfo", json!({"gpu": {"devices": [{"deviceString": "Mali-G31"}], "auxAttributes": {"glRenderer": "Mali-G31 (Panfrost)\n"}, "featureStatus": {"gpu_compositing": "enabled", "rasterization": "enabled"}}}));
+    peer.answer("SystemInfo.getProcessInfo", json!({"processInfo": [{"type": "GPU", "id": 2}, {"type": "browser", "id": 1}, {"type": "renderer", "id": 3}, {"type": "renderer", "id": 4}]}));
+    let summary = "gpu renderer \"Mali-G31 (Panfrost)\" device \"Mali-G31\" gpu_compositing enabled rasterization enabled processes GPU,browser,renderer";
+    assert_eq!(peer.logs().iter().filter(|line| line.starts_with("gpu ")).collect::<Vec<_>>(), vec![summary]);
+    peer.take_effects();
+    gpu_poll(&mut peer, "enabled", "enabled", true);
+    gpu_poll(&mut peer, "enabled", "enabled", true);
+    assert_eq!(peer.logs().iter().filter(|line| line.starts_with("gpu ")).count(), 1);
+}

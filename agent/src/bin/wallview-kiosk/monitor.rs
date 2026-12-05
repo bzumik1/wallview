@@ -100,6 +100,8 @@ enum Purpose {
 struct GpuPoll {
     features: Option<bool>,
     process: Option<bool>,
+    info: String,
+    processes: String,
 }
 
 #[derive(Default)]
@@ -139,6 +141,7 @@ pub struct Monitor {
     next_probe: Instant,
     next_gpu: Instant,
     gpu: GpuPoll,
+    gpu_logged: String,
     software_polls: u32,
     reload_at: Option<Instant>,
     hang_deadline: Option<Instant>,
@@ -193,6 +196,7 @@ impl Monitor {
             next_probe: now,
             next_gpu: now + GPU_INTERVAL,
             gpu: GpuPoll::default(),
+            gpu_logged: String::new(),
             software_polls: 0,
             reload_at: None,
             hang_deadline: None,
@@ -517,10 +521,12 @@ impl Monitor {
             }
             Purpose::GpuInfo => {
                 self.gpu.features = Some(!failed && hardware_features(result));
+                self.gpu.info = gpu_summary(result);
                 self.gpu_evaluate();
             }
             Purpose::GpuProcesses => {
                 self.gpu.process = Some(!failed && has_gpu_process(result));
+                self.gpu.processes = process_types(result);
                 self.gpu_evaluate();
             }
             Purpose::Attach if failed => self.effects.push(Effect::Restart("the kiosk page cannot be attached")),
@@ -540,7 +546,12 @@ impl Monitor {
 
     fn gpu_evaluate(&mut self) {
         let (Some(features), Some(process)) = (self.gpu.features, self.gpu.process) else { return };
+        let summary = format!("gpu {} processes {}", self.gpu.info, self.gpu.processes);
         self.gpu = GpuPoll::default();
+        if summary != self.gpu_logged {
+            self.gpu_logged = summary.clone();
+            self.log(summary);
+        }
         if features && process {
             self.software_polls = 0;
             self.set_compositing(Compositing::Hardware);
@@ -888,6 +899,25 @@ fn is_devtools(info: &Value) -> bool {
 fn hardware_features(result: &Value) -> bool {
     let features = &result["gpu"]["featureStatus"];
     ["gpu_compositing", "rasterization"].iter().all(|name| features[name].as_str().is_some_and(|value| value.starts_with("enabled")))
+}
+
+fn printable(value: &Value) -> String {
+    value.as_str().unwrap_or("-").chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(100).collect()
+}
+
+fn gpu_summary(result: &Value) -> String {
+    let gpu = &result["gpu"];
+    let renderer = gpu["auxAttributes"].as_object().and_then(|attributes| attributes.iter().find(|(key, _)| key.to_ascii_lowercase().contains("glrenderer") || key.to_ascii_lowercase().contains("gl_renderer")).map(|(_, value)| printable(value))).unwrap_or_else(|| "-".into());
+    let device = printable(&gpu["devices"][0]["deviceString"]);
+    let status = |name: &str| printable(&gpu["featureStatus"][name]);
+    format!("renderer \"{renderer}\" device \"{device}\" gpu_compositing {} rasterization {}", status("gpu_compositing"), status("rasterization"))
+}
+
+fn process_types(result: &Value) -> String {
+    let mut types: Vec<String> = result["processInfo"].as_array().map(|processes| processes.iter().map(|process| printable(&process["type"])).collect()).unwrap_or_default();
+    types.sort();
+    types.dedup();
+    if types.is_empty() { "-".into() } else { types.join(",") }
 }
 
 fn has_gpu_process(result: &Value) -> bool {

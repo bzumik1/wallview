@@ -33,6 +33,7 @@ setup() {
 	export WALLVIEW_USERDATA_KMSG=$WORK/kmsg
 	export WALLVIEW_USERDATA_FLAG=$WORK/data/userdata-formatted
 	export WALLVIEW_USERDATA_CHROMIUM=$WORK/chromium
+	export WALLVIEW_USERDATA_OS_RELEASE=$WORK/os-release
 	export WALLVIEW_USERDATA_FSCK_SECONDS=60
 	export WALLVIEW_USERDATA_FORMAT_SECONDS=60
 	export WALLVIEW_USERDATA_BACKGROUND=no
@@ -60,6 +61,12 @@ stop() {
 
 chromium() {
 	mkdir -p "$WORK/chromium"
+	echo WALLVIEW_VARIANT=dev > "$WORK/os-release"
+}
+
+release_mount_point() {
+	mkdir -p "$WORK/chromium"
+	echo WALLVIEW_VARIANT=release > "$WORK/os-release"
 }
 
 flag() {
@@ -138,6 +145,27 @@ failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-fai
 [ "$(image_hash)" = "$before" ] || fail "image changed"
 [ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
 mountpoint -q "$WORK/mnt" && fail "mounted"
+teardown
+
+setup "foreign file system with only the empty mount point in a release image is left untouched"
+ext4_labelled wallview-browser
+release_mount_point
+before=$(image_hash)
+start
+failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+[ "$(image_hash)" = "$before" ] || fail "image changed"
+[ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
+teardown
+
+setup "foreign file system with a Chromium binary in a release image is formatted"
+ext4_labelled wallview-browser
+release_mount_point
+mkdir -p "$WORK/chromium/usr/lib/chromium"
+: > "$WORK/chromium/usr/lib/chromium/chromium"
+start
+ready || fail "not ready: $(cat "$WORK/out")"
+formatted || fail "no format reported"
+[ "$(label)" = wallview-user ] || fail "label is $(label)"
 teardown
 
 setup "foreign file system with a Chromium tree is formatted once"

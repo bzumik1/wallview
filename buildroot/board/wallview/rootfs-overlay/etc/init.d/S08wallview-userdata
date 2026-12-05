@@ -7,11 +7,17 @@ RUN=${WALLVIEW_USERDATA_RUN:-/run/wallview}
 KMSG=${WALLVIEW_USERDATA_KMSG:-/dev/kmsg}
 FLAG=${WALLVIEW_USERDATA_FLAG:-/data/wallview/userdata-formatted}
 CHROMIUM=${WALLVIEW_USERDATA_CHROMIUM:-/usr/lib/wallview/chromium}
+OS_RELEASE=${WALLVIEW_USERDATA_OS_RELEASE:-/etc/os-release}
 FSCK_SECONDS=${WALLVIEW_USERDATA_FSCK_SECONDS:-600}
 FORMAT_SECONDS=${WALLVIEW_USERDATA_FORMAT_SECONDS:-600}
 BACKGROUND=${WALLVIEW_USERDATA_BACKGROUND:-yes}
 BOOT_COMPLETE=${WALLVIEW_USERDATA_BOOT_COMPLETE:-/run/wallview/boot-complete}
 LABEL=wallview-user
+
+chromium_image() {
+	[ -f "$CHROMIUM/usr/lib/chromium/chromium" ] && return 0
+	[ -d "$CHROMIUM" ] && grep -qx WALLVIEW_VARIANT=dev "$OS_RELEASE" 2>/dev/null
+}
 MOUNT_OPTIONS=noatime,nodev,nosuid,noexec,errors=remount-ro
 BLOCK_SIZE=4096
 BACKUP_SUPERBLOCK=32768
@@ -214,7 +220,7 @@ check_userdata() {
 		REASON=data
 		return 1
 	fi
-	if [ ! -d "$CHROMIUM" ]; then
+	if ! chromium_image; then
 		log "not our file system and no Chromium in this image: left untouched"
 		REASON=foreign
 		return 1
