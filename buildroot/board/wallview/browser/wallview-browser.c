@@ -146,10 +146,17 @@ agent_send_page(Browser *browser, const gchar *event)
 }
 
 static void
+load(Browser *browser, const gchar *uri)
+{
+    g_clear_pointer(&browser->error_page_uri, g_free);
+    webkit_web_view_load_uri(browser->view, uri);
+}
+
+static void
 navigate(Browser *browser, const gchar *uri)
 {
     if (is_web_uri(uri) && is_single_word(uri))
-        webkit_web_view_load_uri(browser->view, uri);
+        load(browser, uri);
 }
 
 static gboolean
@@ -171,7 +178,7 @@ agent_command(Browser *browser, const gchar *line)
     } else if (g_str_equal(line, "reload")) {
         g_autofree gchar *uri = reload_uri(browser);
 
-        webkit_web_view_load_uri(browser->view, uri);
+        load(browser, uri);
     } else if (g_str_has_prefix(line, "ping ") && is_number(line + strlen("ping "))) {
         g_autofree gchar *pong = g_strdup_printf("pong %s", line + strlen("ping "));
 
@@ -260,7 +267,7 @@ reload(gpointer user_data)
 {
     Browser *browser = user_data;
 
-    webkit_web_view_load_uri(browser->view, browser->uri);
+    load(browser, browser->uri);
     return G_SOURCE_REMOVE;
 }
 

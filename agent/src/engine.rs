@@ -504,6 +504,20 @@ mod tests {
     }
 
     #[test]
+    fn drops_events_of_a_replaced_connection() {
+        let engine = Engine::default();
+        let events = engine.subscribe();
+        let (old, _old_peer) = UnixStream::pair().unwrap();
+        let (new, _new_peer) = UnixStream::pair().unwrap();
+        engine.attach(1, &old).unwrap();
+        engine.attach(2, &new).unwrap();
+        engine.publish_from(1, Event::Crashed);
+        assert!(events.try_recv().is_err());
+        engine.publish_from(2, Event::Crashed);
+        assert_eq!(events.try_recv(), Ok(Event::Crashed));
+    }
+
+    #[test]
     fn a_new_engine_connection_replaces_the_old_one() {
         let (engine, events, directory) = start("replace", uid());
         let mut first = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
@@ -518,7 +532,6 @@ mod tests {
         let mut line = String::new();
         BufReader::new(&second).read_line(&mut line).unwrap();
         assert_eq!(line, "reload\n");
-        let _ = first.write_all(b"crashed\n");
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
         fs::remove_dir_all(&directory).unwrap();
     }
