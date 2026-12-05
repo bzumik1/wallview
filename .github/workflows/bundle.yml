@@ -130,7 +130,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
+          set -euo pipefail
           . buildroot/board/wallview/chromium/pin
           release=chromium-root-$SNAPSHOT-$(printf '%.12s' "$TAR_SHA256")
           gh release download "$release" --repo "$GITHUB_REPOSITORY" --pattern "chromium-root-$SNAPSHOT.tar.zst" --dir "$RUNNER_TEMP/chromium" ||
