@@ -125,30 +125,45 @@ def matches(decoded, part):
     return decoded[:len(part)] == part and not decoded[len(part):].strip(b"\0")
 
 
+def read_file(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def cmd_loader(args):
-    with open(args.file, "rb") as f:
-        data = f.read()
+    data = read_file(args.file)
     info, entries, crc_ok = parse_loader(data)
     print(f"loader {args.file}: chip {info['chip']}, version {info['version']}, packed {info['time']}, "
           f"sign {info['sign']}, rc4_off {info['rc4_off']}, crc {'ok' if crc_ok else 'BAD'}")
-    parts = []
-    for path in args.parts:
-        with open(path, "rb") as f:
-            parts.append((path, f.read()))
+    expected = {}
+    if args.e471:
+        expected["471"] = [args.e471]
+    if args.e472:
+        expected["472"] = [args.e472]
+    if args.loaders:
+        expected["loader"] = args.loaders
     status = 0 if crc_ok else 1
+    for etype, paths in expected.items():
+        found = [e for e in entries if e["type"] == etype]
+        if len(found) != len(paths):
+            print(f"{etype}: {len(found)} entries, expected {len(paths)}")
+            status = 1
+    seen = {}
     for e in entries:
         form, decoded = decoded_forms(e)[0]
         line = (f"{e['type']:6} {e['name']:20} offset {e['offset']} size {e['size']} delay {e['delay']} "
                 f"sha256 {sha(decoded.rstrip(b'\0'))} ({form}, zero padding stripped)")
-        if parts:
-            hit = [(p, f) for p, blob in parts for f, d in decoded_forms(e) if matches(d, blob)]
-            if hit:
-                line += f" = {hit[0][0]} ({hit[0][1]})"
+        if expected:
+            index = seen.get(e["type"], 0)
+            seen[e["type"]] = index + 1
+            paths = expected.get(e["type"], [])
+            if index < len(paths) and any(matches(d, read_file(paths[index])) for _, d in decoded_forms(e)):
+                line += f" = {paths[index]}"
             else:
                 line += " MISMATCH"
                 status = 1
         print(line)
-    if parts:
+    if expected:
         print("PASS" if status == 0 else "FAIL")
     return status
 
@@ -175,7 +190,9 @@ def main():
     p.set_defaults(func=cmd_idb)
     p = sub.add_parser("loader", help="list the entries of an RKBOOT loader")
     p.add_argument("file")
-    p.add_argument("parts", nargs="*", help="files every entry must equal, zero padded")
+    p.add_argument("--471", dest="e471", help="file the 471 entry must equal, zero padded")
+    p.add_argument("--472", dest="e472", help="file the 472 entry must equal, zero padded")
+    p.add_argument("--loader", dest="loaders", action="append", help="files the loader entries must equal, in order")
     p.set_defaults(func=cmd_loader)
     p = sub.add_parser("marker", help="state of a 512-byte marker sector dump")
     p.add_argument("file")
