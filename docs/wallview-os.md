@@ -135,10 +135,10 @@ Every orderly `reboot`, `halt` and `poweroff` is armed the same way (issue #86):
 
 ## Root file system
 
-Built with Buildroot 2026.02 (LTS) from the `BR2_EXTERNAL` tree in `buildroot/`:
+Built with Buildroot 2026.02 (LTS) from the `BR2_EXTERNAL` tree in `buildroot/` (`<checkout>` is the absolute path of the checkout on the Mac, which the build VM sees at the same path, see [the development environment](dev-environment.md)):
 
 ```
-make -C ~/src/buildroot O=$HOME/build/br BR2_EXTERNAL=/Users/jakub/WallView/buildroot wallview_defconfig
+make -C ~/src/buildroot O=$HOME/build/br BR2_EXTERNAL=<checkout>/buildroot wallview_defconfig
 make -C ~/src/buildroot O=$HOME/build/br
 ```
 
@@ -372,7 +372,7 @@ With the root file system from CI (GitHub Actions, artifact `wallview-rootfs`; r
 
 ```
 gh run download -R bzumik1/wallview <run-id> -n wallview-rootfs -D ~/WallView/out/ci
-limactl shell wallview -- env ROOTFS=/Users/jakub/WallView/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
+limactl shell wallview -- env ROOTFS=$HOME/WallView/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
 ```
 
 Take `<run-id>` from a "WallView OS bundle" run (`gh run list -R bzumik1/wallview -w bundle.yml`); the same run holds `wallview-boot-image` and `wallview-bundle` (`-n wallview-bundle`: the `.raucb`, `SHA256SUMS`, `manifest.raucm` and `rauc-info.json`).
@@ -398,16 +398,16 @@ The boot image is built in CI too (`.github/workflows/boot-image.yml`, called by
 - `tools/check-initramfs.sh` checks the initramfs: the files above, a statically linked BusyBox, every BusyBox applet that `init`, `wallview-boot` and `udhcpc.script` call, `/etc/dropbear` as a directory, no `/etc/wpa_supplicant.conf` other than a WallView one, and no dangling symbolic link. CI also runs the loader test a second time with the BusyBox from the initramfs, which exercises its `od`, `dd`, `head` and `cpio` with the loader's arguments.
 - `tools/test-loader-abi.sh` then runs `load_image` of the loader installed in `recovery` (commit `402160a`) against the image with `kexec` stubbed. It checks that the loader accepts the image, takes the DTB from its ramdisk, passes exactly the built command line plus `wallview.slot=primary`, finds an uncompressed arm64 `Image`, that the command line fits the header and sets `watchdog.open_timeout` and `dw_wdt.start_at_boot=1`, and that the image fits the 64 MiB boot area of a slot. It cannot see differences of the BusyBox binary (it uses the runner's `busybox-static`, not the one frozen in `recovery`) or what the real `kexec -l` would reject.
 
-`build-recovery.sh` finds the repository from its own location. Run from a worktree, it therefore uses that worktree's `local/`, which usually does not exist, and writes to the worktree's `out/`; it prints at the end which `local/` files it included. `tools/build-slot.sh` still reads the main checkout's `out/` and `local/`, so after a worktree build pass the boot image's directory to it with `OUT=`.
+`build-recovery.sh` finds the repository from its own location. Run from a worktree, it therefore uses that worktree's `local/`, which usually does not exist, and writes to the worktree's `out/`; it prints at the end which `local/` files it included. `tools/build-slot.sh` does the same; to use the main checkout's `out/` and `local/` from a worktree, run it with `WALLVIEW=<main checkout>`. Without Wi-Fi and SSH files it refuses to build unless `NO_DEV_FILES=1` is set.
 
 The CI boot image has no `local/` files: no Wi-Fi credentials, no SSH key, and no Bluetooth firmware (`rtl_bt`), which comes from the vendor partition and is not published, so Bluetooth does not work with it yet (OTA design, #54). It is for checking builds, not for installing. Its files are not byte-reproducible yet (file order and times in the initramfs; the splash is compiled with the runner's compiler); the artifact carries `SHA256SUMS` and the commit.
 
 The Buildroot initramfs base can be built in the VM too (inside `limactl shell wallview`), in its own output directory, and passed to the build:
 
 ```
-make -C ~/src/buildroot O=$HOME/build/br-initramfs BR2_EXTERNAL=/Users/jakub/WallView/buildroot wallview_initramfs_defconfig
+make -C ~/src/buildroot O=$HOME/build/br-initramfs BR2_EXTERNAL=<checkout>/buildroot wallview_initramfs_defconfig
 make -C ~/src/buildroot O=$HOME/build/br-initramfs
-INITRAMFS_BASE=$HOME/build/br-initramfs/images/rootfs.tar bash /Users/jakub/WallView/tools/build-recovery.sh
+INITRAMFS_BASE=$HOME/build/br-initramfs/images/rootfs.tar bash <checkout>/tools/build-recovery.sh
 ```
 
 A kernel tree that is reused across builds keeps options from earlier builds in its `.config`, because the build script only merges `kernel/config/*.config` into it. CI starts from `defconfig` every time. The kernel installed on 2026-12-01 was built in the shared tree and differs from a fresh build only by the panic-on-oops, lockup and hung-task options of the first version of PR #26. With PR #26 merged, the lockup and hung-task detectors are in `main`. The panic options come from `/etc/sysctl.d` instead (see [Crash records](#crash-records)), and the fragment explicitly unsets the Kconfig ones, so a reused tree drops them at its next build.
