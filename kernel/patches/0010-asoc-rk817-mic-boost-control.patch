@@ -1,0 +1,66 @@
+diff --git a/sound/soc/codecs/rk817_codec.c b/sound/soc/codecs/rk817_codec.c
+--- a/sound/soc/codecs/rk817_codec.c
++++ b/sound/soc/codecs/rk817_codec.c
+@@ -17,6 +17,11 @@
+ #include <sound/soc.h>
+ #include <sound/tlv.h>
+ 
++#define RK817_MIC_BOOST_L_SHIFT		2
++#define RK817_MIC_BOOST_R_SHIFT		0
++#define RK817_MIC_BOOST_MAX		0x3
++#define RK817_MIC_BOOST_L_MASK		(RK817_MIC_BOOST_MAX << RK817_MIC_BOOST_L_SHIFT)
++
+ struct rk817_codec_priv {
+ 	struct snd_soc_component *component;
+ 	struct rk808 *rk808;
+@@ -42,6 +47,8 @@
+ 	snd_soc_component_write(component, RK817_CODEC_DDAC_SR_LMT0, 0x02);
+ 	snd_soc_component_write(component, RK817_CODEC_DADC_SR_ACL0, 0x02);
+ 	snd_soc_component_write(component, RK817_CODEC_DTOP_VUCTIME, 0xf4);
++	snd_soc_component_update_bits(component, RK817_CODEC_AMIC_CFG0, RK817_MIC_BOOST_L_MASK,
++		RK817_MIC_BOOST_L_MASK);
+ 	if (rk817->mic_in_differential) {
+ 		snd_soc_component_update_bits(component, RK817_CODEC_AMIC_CFG0, MIC_DIFF_MASK,
+ 			MIC_DIFF_EN);
+@@ -93,6 +100,8 @@
+ 		RK817_CODEC_DADC_VOLR, 0, 0x00, 0xff, 1, rk817_vol_tlv),
+ 	SOC_DOUBLE_TLV("Mic Capture Gain", RK817_CODEC_DMIC_PGA_GAIN, 4, 0, 0xf, 0,
+ 		rk817_gain_tlv),
++	SOC_DOUBLE("Mic Boost Capture Volume", RK817_CODEC_AMIC_CFG0, RK817_MIC_BOOST_L_SHIFT,
++		RK817_MIC_BOOST_R_SHIFT, RK817_MIC_BOOST_MAX, 0),
+ };
+ 
+ /* Since the speaker output and L headphone pin are internally the same, make audio path mutually
+@@ -130,14 +139,10 @@
+ 	/* capture path L */
+ 	SND_SOC_DAPM_ADC("ADC L", "Capture", RK817_CODEC_AADC_CFG0, 7, 1),
+ 	SND_SOC_DAPM_SUPPLY("PGA L Power On", RK817_CODEC_AMIC_CFG0, 5, 1, NULL, 0),
+-	SND_SOC_DAPM_SUPPLY("Mic Boost L1", RK817_CODEC_AMIC_CFG0, 3, 0, NULL, 0),
+-	SND_SOC_DAPM_SUPPLY("Mic Boost L2", RK817_CODEC_AMIC_CFG0, 2, 0, NULL, 0),
+ 
+ 	/* capture path R */
+ 	SND_SOC_DAPM_ADC("ADC R", "Capture", RK817_CODEC_AADC_CFG0, 6, 1),
+ 	SND_SOC_DAPM_SUPPLY("PGA R Power On", RK817_CODEC_AMIC_CFG0, 4, 1, NULL, 0),
+-	SND_SOC_DAPM_SUPPLY("Mic Boost R1", RK817_CODEC_AMIC_CFG0, 3, 0, NULL, 0),
+-	SND_SOC_DAPM_SUPPLY("Mic Boost R2", RK817_CODEC_AMIC_CFG0, 3, 0, NULL, 0),
+ 
+ 	/* playback path common */
+ 	SND_SOC_DAPM_SUPPLY("DAC Clock", RK817_CODEC_DTOP_DIGEN_CLKE, 3, 0, NULL, 0),
+@@ -194,8 +199,6 @@
+ 	{"ADC L", NULL, "I2S TX1 Transfer Start"},
+ 	{"MICL", NULL, "MIC Power On"},
+ 	{"MICL", NULL, "PGA L Power On"},
+-	{"MICL", NULL, "Mic Boost L1"},
+-	{"MICL", NULL, "Mic Boost L2"},
+ 	{"MICL", NULL, "I2S TX3 Transfer Start"},
+ 	{"MICL", NULL, "I2S TX3 Right Justified"},
+ 	{"ADC L", NULL, "MICL"},
+@@ -212,8 +215,6 @@
+ 	{"ADC R", NULL, "I2S TX1 Transfer Start"},
+ 	{"MICR", NULL, "MIC Power On"},
+ 	{"MICR", NULL, "PGA R Power On"},
+-	{"MICR", NULL, "Mic Boost R1"},
+-	{"MICR", NULL, "Mic Boost R2"},
+ 	{"MICR", NULL, "I2S TX3 Transfer Start"},
+ 	{"MICR", NULL, "I2S TX3 Right Justified"},
+ 	{"ADC R", NULL, "MICR"},
