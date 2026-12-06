@@ -53,10 +53,10 @@ h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
 .tile.listen svg { color: var(--accent); }
 .chip { position: absolute; left: 50%; top: 354px; min-height: 60px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 8px 26px 8px 20px; border-radius: 30px; background: var(--card); border: 1.5px solid var(--card-line); color: var(--text); font-size: 24px; font-weight: 500; line-height: 28px; white-space: pre; text-align: center; opacity: 0; transition: opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1); max-width: 452px; }
 .chip.instant { transition: none; }
-.words { position: absolute; left: 50%; top: 354px; width: 420px; transform: translateX(-50%); text-align: center; color: var(--text-2); font-size: 24px; font-weight: 400; line-height: 33px; max-height: 66px; overflow: hidden; opacity: 0; transition: opacity 300ms cubic-bezier(0.4, 0, 1, 1); pointer-events: none; }
+.words { position: absolute; left: 50%; top: 354px; width: 420px; min-height: 60px; transform: translateX(-50%); display: flex; align-items: center; justify-content: center; text-align: center; color: var(--text-2); font-size: 24px; font-weight: 400; line-height: 33px; opacity: 0; transition: opacity 300ms cubic-bezier(0.4, 0, 1, 1); pointer-events: none; }
 .words.show { opacity: 1; transition: opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .chip svg { width: 30px; height: 30px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.badge { position: absolute; right: 12px; top: 12px; width: 36px; height: 36px; border-radius: 18px; background: rgba(15, 23, 42, 0.7); color: var(--accent); display: none; align-items: center; justify-content: center; opacity: 0.6; pointer-events: none; }
+.badge { position: absolute; right: 12px; top: 12px; width: 36px; height: 36px; border-radius: 18px; background: rgba(15, 23, 42, 0.7); color: var(--accent); display: none; align-items: center; justify-content: center; pointer-events: none; }
 .badge svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .badge.show { display: flex; }
 .controls { flex: 1 1 380px; min-width: 300px; font-size: 13px; }
@@ -117,6 +117,7 @@ pre { font-family: "JetBrains Mono", monospace; font-size: 12px; line-height: 1.
 				<button class="run" data-run="unreachable">HA unreachable</button>
 				<button class="run" data-run="micoff">Microphone off</button>
 				<button class="run" data-run="busy">Busy</button>
+				<button class="run" data-run="busytimer">Busy during a timer</button>
 			</div>
 		</div>
 		<div class="group">
@@ -174,7 +175,7 @@ const STRINGS = {
 		listening: "Listening", listening_again: "Listening again", thinking: "One moment", thinking_long: "Still working on it",
 		announcement: "Announcement", timer: "Timer finished", no_speech: "I didn't hear anything", not_understood: "Sorry, I didn't get that",
 		failed: "Something went wrong.\nTry again", unreachable: "Home Assistant is not reachable", microphone_off: "Microphone is off",
-		microphone_failed: "Microphone not working", busy: "Try again in a moment",
+		microphone_failed: "Microphone is not working", busy: "Try again in a moment",
 		heard_1: "Turn on the kitchen light", heard_2: "And in the living room", heard_long: "What's the weather tomorrow",
 		date: "Saturday 6 December", lights: "Lights", lights_state: "On · 60 %", blinds: "Blinds", blinds_state: "Open · 75 %",
 		media: "Media", media_state: "Paused", assistant: "Assistant", assistant_state: "Tap to talk"
@@ -206,7 +207,7 @@ const COLOR = {
 };
 const ACCENT = "#22D3EE", WARNING = "#F59E0B", TEXT2 = "#94A3B8";
 const CX = 240, CY = 210, EYE_W = 60, EYE_H = 108, EYE_DX = 60, CLOSED = 6 / 72;
-const HALO = { core: 90, outer: 142, coreA: 0.22, coreMidA: 0.1, outerA: 0.11 };
+const HALO = { core: 90, outer: 142, coreA: 0.18, coreMidA: 0.08, outerA: 0.09 };
 const NIGHT = { eyes: 0.4, glow: 0.3, text: 0.6 };
 const TAP_GUARD = 150, WORDS_MS = 3000, WORDS_OUT = 300;
 
@@ -299,7 +300,7 @@ function settle() {
 	Object.keys(params).forEach(n => { if (n !== "backdrop" && n !== "eyes") jump(n, target(n)); });
 }
 
-const facts = { mode: "button", microphone: null, run: 0, phase: "idle", follow_up: false, outcome: null, ended_at: null };
+const facts = { mode: "button", microphone: null, run: 0, phase: "idle", follow_up: false, outcome: null, ended_at: null, refused: null };
 let heard = null;
 let state = "hidden";
 let shownAt = 0;
@@ -314,6 +315,7 @@ let answerPlaying = false;
 let logText = "";
 let stateChip = null;
 let wordsUntil = 0;
+let refusal = null;
 
 function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
 function clearTimers() { timers.forEach(clearTimeout); timers = []; clearThink(); }
@@ -327,13 +329,14 @@ function setMicrophone(v) {
 		set("haloIn", 0, 200, "exit");
 	}
 }
-function chipSpec(key, icon, color) { return { key, icon, color }; }
+function chipSpec(key, icon, color, waitsForWords = false) { return { key, icon, color, waitsForWords }; }
 
 let chipShown = null;
 function wantedChip(now) {
 	if (facts.microphone === "speech") return { key: facts.follow_up ? "listening_again" : "listening", icon: "mic", color: ACCENT, mic: true };
 	if (state === "hidden" || state === "leaving") return null;
-	if (now < wordsUntil + WORDS_OUT) return null;
+	if (refusal && now < refusal.until) return refusal.chip;
+	if (stateChip && stateChip.waitsForWords && now < wordsUntil + WORDS_OUT) return null;
 	return stateChip;
 }
 function updateChip(now) {
@@ -344,11 +347,13 @@ function updateChip(now) {
 	const wasMic = chipEl.dataset.mic === "1";
 	if (!want) {
 		chipEl.classList.toggle("instant", wasMic || motionMode() === "static");
+		chipEl.style.transitionTimingFunction = "cubic-bezier(0.4, 0, 1, 1)";
 		chipEl.style.opacity = "0";
 		chipEl.dataset.mic = "0";
 		return;
 	}
 	chipEl.classList.toggle("instant", !!want.mic || motionMode() === "static");
+	chipEl.style.transitionTimingFunction = "";
 	chipIcon.innerHTML = '<svg viewBox="0 0 24 24">' + ICONS[want.icon] + "</svg>";
 	chipIcon.style.color = want.color;
 	chipText.textContent = t(want.key);
@@ -356,25 +361,37 @@ function updateChip(now) {
 	chipEl.style.opacity = opts.night ? String(NIGHT.text) : "1";
 }
 function updateWords(now) {
-	const show = heard !== null && now < wordsUntil && facts.microphone !== "speech" && state !== "hidden" && state !== "leaving";
-	const text = heard ? (opts.lang === "cs" ? "„" + t(heard) + "“" : "“" + t(heard) + "”") : "";
-	if (wordsEl.textContent !== text && show) wordsEl.textContent = text;
+	const show = heard !== null && now < wordsUntil && facts.microphone !== "speech" && (state === "thinking" || state === "speaking") && !(refusal && now < refusal.until);
+	if (show && wordsEl.dataset.key !== heard + opts.lang) {
+		wordsEl.dataset.key = heard + opts.lang;
+		const quote = text => opts.lang === "cs" ? "„" + text + "“" : "“" + text + "”";
+		const words = t(heard).split(" ");
+		wordsEl.textContent = quote(words.join(" "));
+		while (wordsEl.scrollHeight > 66 && words.length > 1) {
+			words.shift();
+			wordsEl.textContent = quote("…" + words.join(" "));
+		}
+	}
 	wordsEl.classList.toggle("show", show);
 	wordsEl.style.opacity = show ? (opts.night ? String(NIGHT.text) : "1") : "0";
 	wordsEl.style.color = opts.night ? "var(--text)" : "";
 }
 function hear(key) {
 	heard = key;
+	if (motionMode() !== "full" && state === "thinking" && stateChip) return;
 	wordsUntil = performance.now() + WORDS_MS;
 }
 
-const OPENING = { wake: "listen", listening: "listen", followup: "listen", thinking: "listen", speaking: "listen", announcing: "sound", timer: "sound", error: "cut", unreachable: "cut", micoff: "cut", busy: "cut" };
+const OPENING = { wake: "listen", listening: "listen", followup: "listen", thinking: "cut", speaking: "cut", announcing: "sound", timer: "sound", error: "cut", unreachable: "cut", micoff: "cut", busy: "cut" };
 function showOverlay(opening) {
 	if (state !== "hidden" && state !== "leaving") return null;
 	clearTimeout(leaveTimer);
 	clearTimeout(darkTimer);
-	if (state === "hidden") startedDark = dash.classList.contains("off");
-	shownAt = performance.now();
+	const now = performance.now();
+	const fromLeave = state === "leaving";
+	if (fromLeave) Object.keys(params).forEach(n => jump(n, value(n, now)));
+	else startedDark = dash.classList.contains("off");
+	shownAt = now;
 	screenEl.classList.remove("hidden-overlay");
 	if (startedDark) jump("backdrop", 1);
 	else set("backdrop", 1, 180, "enter");
@@ -382,10 +399,11 @@ function showOverlay(opening) {
 		set("eyes", 1, 180, "enter");
 		return opening;
 	}
-	jump("open", CLOSED);
-	set("eyes", 1, 100, "enter", 60);
-	set("open", 1, 320, "spring", 60);
-	setGlow(opening === "sound" ? COLOR.violet : COLOR.cyan, 0.7, 320, 60);
+	if (!fromLeave) jump("open", CLOSED);
+	const delay = fromLeave ? 0 : 60;
+	set("eyes", 1, 100, "enter", delay);
+	set("open", 1, 320, "spring", delay);
+	setGlow(opening === "sound" ? COLOR.violet : COLOR.cyan, 0.7, 320, delay);
 	return opening;
 }
 function resetPose(keepGlow) {
@@ -459,9 +477,9 @@ function enter(next) {
 		set("gy", -12, 300);
 		set("squint", 0.85, 300);
 		set("glance", 1, 600, "move", 300);
-		const soon = motionMode() === "full" ? 4000 : 0;
-		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking", "dots", TEXT2); }, soon));
-		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking_long", "dots", TEXT2); }, 15000));
+		const soon = motionMode() === "full" ? 4000 : 1500;
+		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking", "dots", TEXT2, true); }, soon));
+		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking_long", "dots", TEXT2, true); }, 15000));
 		break;
 	}
 	case "speaking":
@@ -488,7 +506,7 @@ function enter(next) {
 		resetPose(true);
 		setGlow(COLOR.grey, 0.5, 300);
 		set("squint", 0.42, 260);
-		set("tilt", 10, 260);
+		set("tilt", 10, 200, "move", 260);
 		set("grey", 1, 300);
 		break;
 	case "unreachable":
@@ -510,6 +528,7 @@ function enter(next) {
 		facts.phase = "idle";
 		resetPose(true);
 		setGlow(COLOR.grey, 0.5, 300);
+		set("grey", 1, 300);
 		break;
 	}
 	const o = OUTCOME[facts.outcome];
@@ -562,10 +581,21 @@ function hideNow() {
 	["backdrop", "eyes", "glowA", "haloIn", "haloOut", "haloFixed"].forEach(n => jump(n, 0));
 	jump("open", CLOSED);
 	stateChip = null;
+	refusal = null;
 	wordsUntil = 0;
 	markButtons();
 }
 
+function refuse(o, hold) {
+	const o2 = OUTCOME[o];
+	facts.refused = o;
+	if (state !== "hidden" && state !== "leaving") {
+		refusal = { chip: chipSpec(o2[1], o2[2], o2[3]), until: performance.now() + 2000 };
+		note("Refused while a run shows (" + o + "): only the chip changes for 2 s; the run's pose, outcome and microphone stay.");
+		return;
+	}
+	outcome(o, hold);
+}
 function outcome(o, hold) {
 	const run = facts.run;
 	facts.outcome = o;
@@ -584,6 +614,7 @@ function newRun(followUp) {
 	facts.outcome = null;
 	facts.ended_at = null;
 	facts.follow_up = !!followUp;
+	refusal = null;
 	heard = null;
 	wordsUntil = 0;
 }
@@ -661,9 +692,13 @@ const RUNS = {
 		later(0, () => enter("timer"));
 		later(3000, () => outcome("ok", 2000));
 	},
-	unreachable() { newRun(); later(0, () => outcome("refused:no-session", 3000)); },
-	micoff() { newRun(); later(0, () => outcome("refused:off", 2500)); },
-	busy() { newRun(); later(0, () => outcome("refused:busy", 2500)); }
+	unreachable() { later(0, () => refuse("refused:no-session", 3000)); },
+	micoff() { later(0, () => refuse("refused:off", 2500)); },
+	busy() { later(0, () => refuse("refused:busy", 2500)); },
+	busytimer() {
+		RUNS.timer();
+		later(1200, () => refuse("refused:busy", 2500));
+	}
 };
 
 function nod() {
@@ -675,6 +710,12 @@ function nod() {
 function stopByTap() {
 	if (state === "hidden" || state === "leaving") return false;
 	if (performance.now() - shownAt < TAP_GUARD) { note("Tap ignored: within " + TAP_GUARD + " ms of the screen appearing."); return true; }
+	if (facts.phase === "idle") {
+		clearTimers();
+		note("Hold dismissed on the panel; the run had ended, so nothing is sent.");
+		enter("exit");
+		return true;
+	}
 	if (stopSentFor === facts.run) return true;
 	stopSentFor = facts.run;
 	clearTimers();

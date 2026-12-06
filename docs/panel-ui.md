@@ -388,6 +388,7 @@ New on the panel's ESPHome device; config entities unless noted. Every entity th
 | Screensaver | select: Off, Black, Clock |
 | Screensaver delay | number, s |
 | Wake on presence | switch |
+| Reduce motion | switch, default off: native screens change poses in 150 ms without overshoot, loops and level-driven motion stop ([voice screen](design/voice-assistant-screen.md#accessibility)) |
 | Offline screen entities | text, up to 255 characters |
 | Screen | text sensor, diagnostic: setup, boot, dashboard, signed out, dashboard problem, wi-fi changed, offline, info, prompt, update, identify, screensaver, display off |
 
