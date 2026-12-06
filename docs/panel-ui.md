@@ -438,7 +438,7 @@ The first part of step 4 is in `ui/`; since slice 3 it is in the image and runs 
 - `screen.rs` is the screen manager as a pure function over a `Situation`, tested against the table above; `facts.rs` reads the agent's `state` messages from `ui.sock` and keeps the Wi-Fi grace.
 - The software presenter draws with tiny-skia in dp (1 dp = 1.5 px) and shapes text with rustybuzz; text that wraps past its lines or overflows its box is recorded as clipped.
 - Boot, Offline, Info and Setup are static frames: no pulse, breath or drifting networks yet.
-- Fonts are static Inter instances made by `tools/fonts/inter-static.py` from Inter's variable font (opsz 14, weights 300–600, Latin and Czech, tabular figures kept); they are built, not committed.
+- Fonts are static Inter instances made by `tools/fonts/inter-static.py` from Inter's variable font (weights 300–600, Latin and Czech, tabular figures kept; Light, used only by the 88 dp clock, at opsz 32, the optical size Chromium picks for the dashboard's clock, the others at opsz 14); they are built, not committed.
 - `wallview-ui render <fonts> <dir>` writes every fixture in both languages to `<dir>/<lang>/<screen>.png` and fails when a string is clipped; the `Panel UI` workflow runs it with the tests and uploads the images.
 - `wallview-ui follow <fonts> <socket> <png> [en|cs]` follows a live agent and writes the current screen to a PNG; until the agent sends Home Assistant reachability, sign-in, setup phase, prompts and dashboard load, those read as false, so it shows Boot, Setup or, after the grace, Offline.
 
