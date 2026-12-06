@@ -95,6 +95,17 @@ mark-good) sed 's/^slot_a_status=trial/slot_a_status=good/' "$ROOT/stub/state-st
 esac
 exit 0
 EOF
+	echo 0x00000000 > "$ROOT/stub/os-reg7"
+	stub devmem <<EOF
+#!/bin/sh
+echo "devmem \$*" >> "$ROOT/calls"
+[ "\$1" = 0xff01021c ] || exit 1
+if [ \$# -eq 3 ]; then
+	printf '0x%08X\n' "\$3" > "$ROOT/stub/os-reg7"
+else
+	cat "$ROOT/stub/os-reg7"
+fi
+EOF
 	init_script S07wallview-log
 	init_script S40wallview-network
 	init_script S60wallview-agent
@@ -666,6 +677,7 @@ teardown
 
 setup "A/B good slot: userspace-up once userspace is up, never wallview-boot confirm"
 ab_slot good 0
+echo 0x57565402 > "$ROOT/stub/os-reg7"
 at 30
 expect_no_call "wallview-state userspace-up" 30
 at 70
@@ -678,6 +690,8 @@ at 300
 expect_no_call "wallview-boot confirm" 300
 expect_no_call "mark-good" 300
 logged "boot counter reset" || fail "userspace-up not logged"
+expect_call "devmem 0xff01021c 32 0" 300
+logged "boot chain confirmed: OS_REG7 was 0x57565402, now 0" || fail "confirmation not logged"
 teardown
 
 setup "A/B good slot without the kiosk: no userspace-up"
@@ -725,6 +739,7 @@ teardown
 
 setup "A/B trial: mark-good after 60 s of health, then SIGUSR1 to the guard"
 ab_slot trial 0
+echo 0x57564701 > "$ROOT/stub/os-reg7"
 trial_ready
 start_guard
 alive_at 60
@@ -738,6 +753,8 @@ got_usr1 || fail "wallview-guard got no SIGUSR1"
 alive_at 180
 alive_at 210
 [ "$(count_calls "wallview-state mark-good")" = 1 ] || fail "mark-good ran more than once"
+expect_no_call "devmem 0xff01021c 32 0" 210
+logged "OS_REG7 is 0x57564701, left as it is" || fail "guard evidence not logged"
 expect_no_call "userspace-up" 210
 expect_no_call "wallview-boot confirm" 210
 teardown

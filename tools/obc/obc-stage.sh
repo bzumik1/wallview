@@ -1,0 +1,339 @@
+#!/bin/sh
+set -eu
+
+DISK=${OBC_DISK:-/dev/mmcblk0}
+LOCK_DIR=${OBC_LOCK_DIR:-/tmp/wallview-panel.lock}
+REGS=${OBC_REGS:-yes}
+SMATEK_START=5850112
+SMATEK_SECTORS=32768
+MARKER_SECTOR=$((SMATEK_START + SMATEK_SECTORS - 1))
+HEADER=64
+COPY2=1088
+COPY1_SECTORS=$((COPY2 - HEADER))
+BACKUP_SECTORS=16384
+IDB_MAGIC=267430485
+OS_REG7=0xff01021c
+OS_REG7_TRIES4=0x57565404
+CRU_GLB_RST_CON=0xff2b00c0
+CRU_GLB_RST_ST=0xff2b00b4
+RK809_REGISTERS=/sys/kernel/debug/regmap/0-0020/registers
+
+WRITE=no
+OWNER=
+
+usage() {
+	cat >&2 <<EOF
+usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
+  state [IDBLOADER SHA256]            read-only report of the boot areas
+  s1                                  zero sector $HEADER (the header of ID block copy 1)
+  s2 IDBLOADER SHA256 ITB SHA256      needs sector $HEADER zero: u-boot.itb to smatek, marker WTRY, idbloader body, then its header
+  arm IDBLOADER SHA256                needs the body on disk: marker TRIL, then the idbloader header to sector $HEADER
+  rearm                               marker TRIL
+  disarm                              marker zero
+  tries4                              OS_REG7 = $OS_REG7_TRIES4 (volatile)
+  way-back BACKUP SHA256              marker zero, sector $HEADER zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup of sectors 0-$((BACKUP_SECTORS - 1))
+Without --write every command only checks and prints what it would write.
+EOF
+	exit 2
+}
+
+die() {
+	echo "STOP: $*" >&2
+	exit 1
+}
+
+say() {
+	echo "$*"
+}
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+file_sha() {
+	sha256sum "$1" | cut -d' ' -f1
+}
+
+file_sectors() {
+	local size
+	size=$(wc -c < "$1")
+	[ $((size % 512)) -eq 0 ] || die "$1 is $size bytes, not a whole number of sectors"
+	echo $((size / 512))
+}
+
+drop_caches() {
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+}
+
+read_disk() {
+	dd if="$DISK" of="$3" bs=512 skip="$1" count="$2" iflag=direct 2>/dev/null ||
+		die "direct read of $2 sectors at $1 failed"
+	[ "$(wc -c < "$3")" -eq $(($2 * 512)) ] || die "short direct read of $2 sectors at $1"
+}
+
+slice() {
+	dd if="$1" of="$4" bs=512 skip="$2" count="$3" 2>/dev/null || die "cannot read $3 sectors at $2 of $1"
+	[ "$(wc -c < "$4")" -eq $(($3 * 512)) ] || die "$1 has fewer than $(($2 + $3)) sectors"
+}
+
+disk_sha() {
+	drop_caches
+	read_disk "$1" "$2" "$TMP/readback"
+	file_sha "$TMP/readback"
+}
+
+is_zero() {
+	[ -z "$(od -An -v -tx1 "$1" | tr -d ' 0\n')" ]
+}
+
+word_sector() {
+	dd if=/dev/zero of="$2" bs=512 count=1 2>/dev/null
+	[ -z "$1" ] || printf '%s' "$1" | dd of="$2" conv=notrunc 2>/dev/null
+}
+
+write_disk() {
+	local src=$1 skip=$2 seek=$3 count=$4 what=$5 want
+	if [ "$WRITE" != yes ]; then
+		say "dry run: would write $what: $count sectors to $seek-$((seek + count - 1))"
+		return
+	fi
+	slice "$src" "$skip" "$count" "$TMP/part"
+	want=$(file_sha "$TMP/part")
+	dd if="$TMP/part" of="$DISK" bs=512 seek="$seek" count="$count" conv=fsync,notrunc 2>/dev/null ||
+		die "write of $what failed, read the state before anything else"
+	[ "$(disk_sha "$seek" "$count")" = "$want" ] || die "read-back of $what differs, read the state before anything else"
+	say "wrote $what: $count sectors to $seek-$((seek + count - 1)), read back"
+}
+
+write_word() {
+	word_sector "$2" "$TMP/word"
+	write_disk "$TMP/word" 0 "$1" 1 "$3"
+}
+
+marker_of() {
+	read_disk "$MARKER_SECTOR" 1 "$TMP/marker"
+	if is_zero "$TMP/marker"; then
+		echo zero
+		return
+	fi
+	word_sector TRIL "$TMP/tril"
+	word_sector WTRY "$TMP/wtry"
+	if cmp -s "$TMP/marker" "$TMP/tril"; then
+		echo TRIL
+	elif cmp -s "$TMP/marker" "$TMP/wtry"; then
+		echo WTRY
+	else
+		echo other
+	fi
+}
+
+header_fields() {
+	od -An -v -tu1 -N512 "$1" | awk '
+	BEGIN {
+		split("124 78 3 4 85 5 9 7 45 44 123 56 23 13 23 17", k, " ")
+		for (i = 0; i < 256; i++)
+			s[i] = i
+		j = 0
+		for (i = 0; i < 256; i++) {
+			j = (j + s[i] + k[i % 16 + 1]) % 256
+			t = s[i]; s[i] = s[j]; s[j] = t
+		}
+		n = 0
+	}
+	{
+		for (f = 1; f <= NF; f++)
+			b[n++] = $f
+	}
+	END {
+		i = 0; j = 0
+		for (x = 0; x < n; x++) {
+			i = (i + 1) % 256
+			j = (j + s[i]) % 256
+			t = s[i]; s[i] = s[j]; s[j] = t
+			p[x] = xor(b[x], s[(s[i] + s[j]) % 256])
+		}
+		printf "%d %d %d %d\n", p[0] + 256 * p[1] + 65536 * p[2] + 16777216 * p[3], p[12] + 256 * p[13], p[506] + 256 * p[507], p[508] + 256 * p[509]
+	}'
+}
+
+header_valid() {
+	set -- $(header_fields "$1")
+	[ "$1" = "$IDB_MAGIC" ] && [ "$2" -eq 4 ]
+}
+
+check_idb() {
+	local magic offset init boot n
+	[ -f "$1" ] || die "no file $1"
+	[ "$(file_sha "$1")" = "$2" ] || die "sha256 of $1 is not $2"
+	n=$(file_sectors "$1")
+	[ "$n" -ge 8 ] && [ $((HEADER + n)) -le "$COPY2" ] || die "$1 has $n sectors, it must fit sectors $HEADER-$((COPY2 - 1))"
+	set -- $(header_fields "$1")
+	magic=$1 offset=$2 init=$3 boot=$4
+	[ "$magic" = "$IDB_MAGIC" ] || die "header0 magic is wrong"
+	[ "$offset" -eq 4 ] || die "header0 init_offset is $offset, not 4"
+	[ "$init" -gt 0 ] && [ "$init" -lt "$boot" ] || die "header0 init_size $init and init_boot_size $boot are inconsistent"
+	[ $((offset + boot)) -eq "$n" ] || die "header0 init_offset $offset + init_boot_size $boot is not the file's $n sectors"
+	IDB_SECTORS=$n
+}
+
+check_itb() {
+	local n
+	[ -f "$1" ] || die "no file $1"
+	[ "$(file_sha "$1")" = "$2" ] || die "sha256 of $1 is not $2"
+	[ "$(od -An -tx1 -N4 "$1" | tr -d ' \n')" = d00dfeed ] || die "$1 is not a FIT"
+	dd if="$1" of="$TMP/itb" bs=512 conv=sync 2>/dev/null || die "cannot read $1"
+	n=$(file_sectors "$TMP/itb")
+	[ "$n" -lt "$SMATEK_SECTORS" ] || die "$1 does not fit smatek before the marker"
+	ITB_SECTORS=$n
+}
+
+check_disk() {
+	local base part
+	[ -b "$DISK" ] || die "$DISK is not a block device"
+	base=$(basename "$DISK")
+	part=/sys/class/block/${base}p16
+	[ -d "$part" ] || die "no ${base}p16"
+	[ "$(cat "$part/start")" -eq "$SMATEK_START" ] || die "${base}p16 does not start at $SMATEK_START"
+	[ "$(cat "$part/size")" -eq "$SMATEK_SECTORS" ] || die "${base}p16 is not $SMATEK_SECTORS sectors"
+	grep -qx 'PARTNAME=smatek' "$part/uevent" || die "${base}p16 is not named smatek"
+}
+
+check_lock() {
+	[ "$WRITE" = yes ] || return 0
+	[ -n "$OWNER" ] || die "--write needs --lock"
+	[ "$(cat "$LOCK_DIR/owner" 2>/dev/null)" = "$OWNER" ] || die "the panel lock is not held by \"$OWNER\""
+}
+
+header_state() {
+	read_disk "$HEADER" 1 "$TMP/h"
+	if is_zero "$TMP/h"; then
+		echo zero
+	elif [ -n "${1:-}" ] && cmp -s "$TMP/h" "$1"; then
+		echo idbloader
+	elif header_valid "$TMP/h"; then
+		echo other-valid
+	else
+		echo invalid
+	fi
+}
+
+need_header_zero() {
+	local h
+	drop_caches
+	h=$(header_state)
+	[ "$h" = zero ] && return
+	[ "$WRITE" = yes ] || { say "dry run: sector $HEADER is $h, not zero; with --write this stops here (run s1 first)"; return; }
+	die "sector $HEADER is $h, not zero; run s1 first"
+}
+
+zero_header() {
+	write_word "$HEADER" "" "zero to sector $HEADER"
+}
+
+reg() {
+	if [ "$REGS" = yes ]; then
+		devmem "$1" 32
+	else
+		echo n/a
+	fi
+}
+
+cmd_state() {
+	local h c2 buck
+	drop_caches
+	if [ $# -eq 2 ]; then
+		check_idb "$1" "$2"
+		slice "$1" 0 1 "$TMP/idbh"
+		h=$(header_state "$TMP/idbh")
+	else
+		h=$(header_state)
+	fi
+	read_disk "$COPY2" 1 "$TMP/c2"
+	if header_valid "$TMP/c2"; then c2=valid; else c2=INVALID; fi
+	buck=n/a
+	[ "$REGS" != yes ] || buck=$(sed -n 's/^c6: //p' "$RK809_REGISTERS" 2>/dev/null || echo n/a)
+	say "header (sector $HEADER): $h"
+	say "copy 2 header (sector $COPY2): $c2"
+	say "marker (sector $MARKER_SECTOR): $(marker_of)"
+	say "OS_REG7: $(reg $OS_REG7)"
+	say "CRU_GLB_RST_CON: $(reg $CRU_GLB_RST_CON)"
+	say "CRU_GLB_RST_ST: $(reg $CRU_GLB_RST_ST)"
+	say "RK809 BUCK4_CMIN: $buck"
+	case $h in
+	zero) say "next start: vendor chain from copy 2" ;;
+	idbloader) say "next start: open chain from copy 1" ;;
+	other-valid) say "next start: copy 1 as it is (vendor if this is the backup)" ;;
+	invalid) say "next start: UNKNOWN, copy 1 header is neither zero nor valid" ;;
+	esac
+}
+
+cmd_s2() {
+	check_idb "$1" "$2"
+	check_itb "$3" "$4"
+	need_header_zero
+	write_disk "$TMP/itb" 0 "$SMATEK_START" "$ITB_SECTORS" "u-boot.itb to smatek"
+	write_word "$MARKER_SECTOR" WTRY "marker WTRY"
+	write_disk "$1" 1 $((HEADER + 1)) $((IDB_SECTORS - 1)) "idbloader body"
+	write_disk "$1" 0 "$HEADER" 1 "idbloader header"
+}
+
+cmd_arm() {
+	check_idb "$1" "$2"
+	slice "$1" 1 $((IDB_SECTORS - 1)) "$TMP/body"
+	if [ "$(disk_sha $((HEADER + 1)) $((IDB_SECTORS - 1)))" != "$(file_sha "$TMP/body")" ]; then
+		[ "$WRITE" = yes ] || say "dry run: the idbloader body on disk differs from $1; with --write this stops here"
+		[ "$WRITE" != yes ] || die "the idbloader body on disk differs from $1; run s2 or way-back"
+	fi
+	write_word "$MARKER_SECTOR" TRIL "marker TRIL"
+	write_disk "$1" 0 "$HEADER" 1 "idbloader header"
+}
+
+cmd_tries4() {
+	[ "$REGS" = yes ] || die "tries4 needs the panel's registers"
+	if [ "$WRITE" != yes ]; then
+		say "dry run: would write $OS_REG7_TRIES4 to OS_REG7 (now $(reg $OS_REG7))"
+		return
+	fi
+	devmem "$OS_REG7" 32 "$OS_REG7_TRIES4"
+	[ "$(reg $OS_REG7)" = "$OS_REG7_TRIES4" ] || die "OS_REG7 reads $(reg $OS_REG7)"
+	say "OS_REG7 = $OS_REG7_TRIES4"
+}
+
+cmd_way_back() {
+	[ -f "$1" ] || die "no file $1"
+	[ "$(file_sha "$1")" = "$2" ] || die "sha256 of $1 is not $2"
+	[ "$(file_sectors "$1")" -eq "$BACKUP_SECTORS" ] || die "$1 is not sectors 0-$((BACKUP_SECTORS - 1))"
+	slice "$1" "$HEADER" 1 "$TMP/bh"
+	slice "$1" "$COPY2" 1 "$TMP/b2"
+	header_valid "$TMP/bh" || die "the backup has no valid header at $HEADER"
+	header_valid "$TMP/b2" || die "the backup has no valid header at $COPY2"
+	write_word "$MARKER_SECTOR" "" "zero to the marker"
+	zero_header
+	write_disk "$1" $((HEADER + 1)) $((HEADER + 1)) $((COPY1_SECTORS - 1)) "backup body of copy 1"
+	write_disk "$1" "$HEADER" "$HEADER" 1 "backup header of copy 1"
+}
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	--write) WRITE=yes; shift ;;
+	--lock) [ $# -ge 2 ] || usage; OWNER=$2; shift 2 ;;
+	*) break ;;
+	esac
+done
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+check_disk
+check_lock
+
+case $cmd in
+state) [ $# -eq 0 ] || [ $# -eq 2 ] || usage; cmd_state "$@" ;;
+s1) [ $# -eq 0 ] || usage; zero_header ;;
+s2) [ $# -eq 4 ] || usage; cmd_s2 "$@" ;;
+arm) [ $# -eq 2 ] || usage; cmd_arm "$@" ;;
+rearm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" TRIL "marker TRIL" ;;
+disarm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
+tries4) [ $# -eq 0 ] || usage; cmd_tries4 ;;
+way-back) [ $# -eq 2 ] || usage; cmd_way_back "$@" ;;
+*) usage ;;
+esac
