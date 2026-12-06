@@ -116,7 +116,7 @@ new file mode 100644
 index 00000000..7c9cbd8f
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/nspanel_pro_86.env
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,54 @@
 +wv_iface=mmc
 +wv_part=0#recovery
 +wv_img=0x201ff800
@@ -141,6 +141,7 @@ index 00000000..7c9cbd8f
 +	run wv_guard;
 +	if run wv_load; then
 +		setenv ramdisk_addr_r ${wv_ramdisk};
++		abootimg addr ${wv_img};
 +		bootm ${wv_img} ${wv_img} ${wv_fdt};
 +	fi;
 +	reset
