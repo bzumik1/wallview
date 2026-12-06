@@ -245,13 +245,18 @@ mod tests {
             for text in texts(language.strings()) {
                 let words: Vec<&str> = text.split(' ').collect();
                 for pair in words.windows(2) {
-                    let (left, right) = (pair[0].trim_start_matches(['*', '(', '„']), pair[1]);
-                    assert!(!(left.ends_with("Home") && right.starts_with("Assistant")), "{text}");
-                    assert!(!(left.ends_with("HOME") && right.starts_with("ASSISTANT")), "{text}");
-                    let number = left.chars().last().is_some_and(|last| last.is_ascii_digit() || last == '}');
-                    assert!(!(number && ["s", "GHz", "{month}"].contains(&right.trim_end_matches(['.', ',']))), "{text}");
+                    let left = pair[0].trim_matches(['*', '(', '„', '“']).trim_end_matches(['.', ',']);
+                    let right = pair[1].trim_matches(['*', '(', '„', '“']).trim_end_matches(['.', ',', '…']);
+                    let last = left.rsplit('\u{a0}').next().unwrap_or(left);
+                    assert!(!(last.ends_with("Home") && right.starts_with("Assistant")), "{text}");
+                    assert!(!(last.ends_with("HOME") && right.starts_with("ASSISTANT")), "{text}");
+                    let number = last.chars().last().is_some_and(|end| end.is_ascii_digit() || end == '}');
+                    assert!(!(number && ["s", "GHz", "{month}"].contains(&right)), "{text}");
                     if language == Language::Czech {
-                        assert!(!(left.chars().count() == 1 && left.chars().all(char::is_alphabetic)), "{text}");
+                        let unit = left
+                            .strip_suffix(last)
+                            .is_some_and(|before| before.trim_end_matches('\u{a0}').ends_with(|end: char| end.is_ascii_digit()));
+                        assert!(unit || !(last.chars().count() == 1 && last.chars().all(char::is_alphabetic)), "{text}");
                     }
                 }
                 assert!(!text.contains('\''), "{text}");

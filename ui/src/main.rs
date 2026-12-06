@@ -141,11 +141,27 @@ fn sample() -> Facts {
 fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
     let facts = sample();
     let time = Some(LocalTime { hour: 14, minute: 27, weekday: 0, day: 1, month: 11 });
+    let long_names = [("Vodafone-ABCD1234", -48), ("HomeNet", -55), ("Novak 2.4G", -71)]
+        .into_iter()
+        .map(|(ssid, dbm)| Network { ssid: ssid.into(), signal_dbm: Some(dbm) })
+        .collect();
     let wifi_lost = Facts { wifi_connected: false, signal_dbm: None, address: None, ..facts.clone() };
     vec![
         ("boot-wifi", Kind::Boot, Facts { home_assistant_connected: false, ..wifi_lost.clone() }, None),
+        (
+            "boot-wifi-long-name",
+            Kind::Boot,
+            Facts { ssid: Some("Office-Secure".into()), home_assistant_connected: false, ..wifi_lost.clone() },
+            None,
+        ),
         ("boot-home-assistant", Kind::Boot, Facts { home_assistant_connected: false, ..facts.clone() }, None),
         ("setup-wifi", Kind::Setup, Facts { wifi_configured: false, api_key: false, ..wifi_lost.clone() }, None),
+        (
+            "setup-wifi-long-name",
+            Kind::Setup,
+            Facts { wifi_configured: false, api_key: false, in_range: long_names, ..wifi_lost.clone() },
+            None,
+        ),
         ("setup-home-assistant", Kind::Setup, Facts { api_key: false, ..facts.clone() }, None),
         ("setup-dashboard", Kind::Setup, facts.clone(), None),
         ("offline-home-assistant", Kind::Offline, Facts { home_assistant_connected: false, ..facts.clone() }, time),
