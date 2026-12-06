@@ -2,7 +2,7 @@
 
 Plan for our own flash application for the Hynitron CST226SE touch controller that keeps the chip's factory ROM
 (`0x8000-0xDFFF`) and replaces only the vendor flash application (`0x0000-0x1DFF`). Umbrella issue #66, simulator
-#67. Nothing here has been built or flashed. Revision of 2026-12-06.
+#67. Nothing here has been built or flashed. Revision of 2026-12-06, after one independent review.
 
 Tags as in [touch-firmware.md](touch-firmware.md): **[C]** confirmed by the cited document, a tool or a measurement;
 **[I]** inferred; **[U]** unknown. Gap ids (`G-...`) refer to [touch-firmware-gaps.md](touch-firmware-gaps.md). This
@@ -12,22 +12,20 @@ document adds no fact about the vendor code; every firmware fact below is cited 
 
 The application is written from our documentation only (coordinator's decision for #66):
 
-| Who | May read | Must not read or run |
+| Who | May read and run | Must not |
 |---|---|---|
-| architect and developers of the application | `docs/` (all touch documents), `tools/touchfw/sim/**` including `tests/fwbuild.py`, `tools/touchfw/cstimg.py`, `tools/touchfw/cstfw.c` | `tools/touchfw/re/**` (only *execute* `cstre.py check-docs` / `check-symbols`), `local/` and every `*.bin`, any disassembly or decompiled vendor code; no disassembler on vendor files |
-| separate reviewer (own subagent, not a developer) | the above, plus the vendor image run in the simulator | reports to the developers only behavioural differences (host event streams, values at documented RAM addresses, MMIO write order), never code, listings or addresses of vendor instructions |
+| architect and developers of the application | read `docs/` (all touch documents), `tools/touchfw/sim/**` including `tests/fwbuild.py`, `tools/touchfw/cstimg.py`, `tools/touchfw/cstfw.c`; run the simulator on **our own image only** (with the local ROM), in the `host` profile and single-image commands; execute `tools/touchfw/re/cstre.py check-docs` / `check-symbols` | read `tools/touchfw/re/**`, `local/` or any `*.bin`; open disassembly or decompiled vendor code; run a disassembler on vendor files; run the vendor image in the simulator, the `deep` profile or any comparison against the vendor image |
+| separate reviewer (own subagent, not a developer) | all of the above, plus the vendor image in the simulator: lockstep (`host` and `deep`), `tools/touchfw/re/emu/check_i2c.py` gates, coverage and mutation runs on the vendor image | report to the developers anything but behavioural differences: host event streams, values at documented RAM addresses, the order of MMIO writes; never code, listings or vendor instruction addresses |
 
-The simulator may run the vendor image and the ROM as a black box for the developers too (for example to see what a
-scenario does); lockstep comparisons of our image against the vendor image are the reviewer's job (section 6).
-
-Honest limit: the exposure register on #66 counts `docs/touch-firmware.md` section 14.5 and all of
-`docs/touch-firmware-algorithms.md` as vendor-derived material, and the same register named the phase-2 firmware
-architect as "not to be briefed before the clean-room decision". The flash-side functions are specified only in
-those documents. So this is a **documentation-based clean room**: the developers see behavioural specifications
-(pseudocode, register tables) that were written from the vendor code, but no vendor code itself. It is not a strict
-two-team clean room, and it should not be described as one. The C of section 14.5 is a transcription of vendor
-functions; the developers write their own code from the behavioural tables (section 8.2 per-event table, algorithms
-pseudocode) rather than copying it, and the reviewer checks behaviour, not text.
+Honest limits. The exposure register on #66 counts `docs/touch-firmware.md` section 14.5 and all of
+`docs/touch-firmware-algorithms.md` as vendor-derived, and it named the phase-2 firmware architect as "not to be
+briefed before the clean-room decision"; the flash-side functions are specified only in those documents. The touch
+documents also contain instruction-level material: the libgcc zero-divisor exit sequence in 14.1, per-instruction
+addresses in the 8.2 table and in 14.4, and the 14.5 C, which is a transcription of vendor functions. Every
+`cstsim.py` run also reads `tools/touchfw/re/sim/vendor_params.json` (panel wiring and interface constants described
+from the vendor configuration). So this is a **documentation-based clean room**, not a strict two-team one, and must
+not be described as one. The developers write their own code from the behavioural tables (8.2 per event, algorithms
+pseudocode) instead of copying the 14.5 C, and the reviewer checks behaviour, not text.
 
 ## 2. Application structure on top of the ROM
 
@@ -76,29 +74,66 @@ in an allowed region:
 | Range | Use | Rule |
 |---|---|---|
 | `0x20000000-0x2000006f` | application variables at the vendor addresses (`rowcb_last_line` `0x20000000` ... `halt_flag` `0x2000006c`), report buffer `0x20000010` (81 bytes, the I²C window `0xD000-0xD050`) | vendor addresses, reference "RAM map" **[C]**; the report buffer must stay at `0x20000010` while `i2c_slave` mirrors the vendor (touch-firmware.md 14.2) |
-| `0x20000070-0x2000036f` | stack, top `0x20000370` | 764 bytes; peak use at most 676 bytes, the vendor's static estimate (touch-firmware.md 12.5, G-MEM-2); new private state only by an explicit reservation at the bottom, which shrinks the stack |
+| `0x20000070-0x2000036f` | stack, top `0x20000370` | 768 bytes (the vendor's initial SP `0x2000036c` gives it 764); at least 700 must stay stack (touch-firmware.md 14.2), so private reservations at the bottom are capped at 68 bytes; peak use bounded by the static check below |
 | `0x20000370-0x20000aef` | ROM block | never allocate; write only the shared variables of 12.1 and the state the flash functions own (slot records, `touch_count` `0x20000a23`, tick `0x20000aa0`, flags `0x20000ab0`, ...; writers in the reference RAM map) |
 | `0x20000af0` and up | unknown | not used (G-MEM-1) |
 
+**Stack check.** Static, in `build.py`: per-function frame sizes from clang `-fstack-usage`, the call graph from the
+`R_ARM_THM_CALL` relocations, hand-written edges for the calls the ROM makes into our callback slots (`cb_div`,
+`cb_mod`, `cb_edge`, `cb_row`, `cb_afe_loader`, with the ROM callers of touch-firmware.md 12.1 and 14.4), and a stated
+stack bound for every ROM entry we call: the frame sizes of touch-firmware.md 12.5 where it gives them, otherwise
+"no deeper than the 12.5 path" **[I]**, listed per entry in `build.py` so the reviewer can see each assumption. So
+that the graph is complete, ROM functions are called as `bl` to absolute symbols that `link.py` defines from one
+table of names and addresses (`R_ARM_THM_CALL` relocations, range-checked), never through function-pointer casts of
+the 14.5 `ROMFN` kind, which are indirect calls.
+The worst path that must fit is the vendor's shape: `main` → frame loop → `detect` → `centroid` `0xa344` → `cb_edge` →
+`cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `i2c_slave` → `d1xx_dispatch`) and IRQ1
+nested on top, each with its 32-byte exception frame (vendor total 676 bytes **[I]**, G-MEM-2). Any other indirect call
+fails the check. The emulator high-water mark (fill pattern) is a second, measured check.
+
 Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): zero `0x20000000-0x2000006f` and `0x20000370-0x20000aef`,
 then the `app_init` sequence in vendor order, then the frame loop. Nothing touches the I²C pins or their pad
-registers before `i2c_init` (touch-controller.md precondition 2).
+registers before `i2c_init`, and start-up before the first frame stays as short as the vendor's
+([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code) precondition 2).
+
+**ROM fingerprint** (G-BOOT-9 safeguard, step 7). It runs first, before any ROM call and before `nvic_init` enables
+IRQ1, so nothing depends on the ROM it checks and it does not interleave with the watchdog feed (whose state at reset
+is G-TIME-4 **[U]**). Default scope: the veneer table `0xDF18-0xDFEF` and the aligned words that contain each of the
+7 direct entries, read as aligned words only (`deep_sleep` `0x8f4a` and `delay` `0xd516` are not word-aligned, and an
+unaligned word read faults on Cortex-M0, which would end in HardFault, `SYSRESETREQ` and a reset loop), a few
+hundred bytes, which adds well under 0.1 ms **[I]** (G-TIME-3 clock) and keeps precondition 2. A sum over all of
+`0x8000-0xDFFF` (6144 words, roughly 1-2 ms **[I]**) would lengthen start-up and needs Jakub's exception to
+precondition 2. The expected value is a number supplied by the separate reviewer from the local ROM. On mismatch the
+application makes no ROM call, configures no I²C and no INT, and waits in a loop: the host sees no answer, and the way
+back is the boot window after a reset (G-BOOT-3), which runs before the application. The gaps register's variant
+"refuse to scan but keep the I²C info rows readable" would need I²C set-up without `i2c_init`, whose writes to
+`0x40000024` are not fully specified (G-BOOT-10), so it is not planned. The emulator measures the check's run time. Two
+risks stay: a ROM read before any initialisation has never been tried on the chip **[U]**, and a wrong expected value
+silences the panel, which is the recovery case that has never been demonstrated (touch-controller.md "Flashing an
+application that is not vendor code"). Hence step 7 requires the check to pass against the real local ROM in the
+emulator, and the reviewer verifies the expected value in the emulator before the step-8 review.
 
 ## 3. Toolchain and source tree
 
-- Compiler: `clang --target=armv6m-none-eabi -mcpu=cortex-m0 -mthumb -Os -ffreestanding -fno-builtin -nostdlib`
-  as in `fwbuild.py` **[C]**: it works with Apple clang on the Mac and with the runner's clang in
-  `touchfw-sim.yml`. Apple clang ships no `ld.lld` and no ARM `libgcc` (checked 2026-12-06), so the 14.1/14.2 recipe
-  with `ld.lld`, `-lgcc` and a linker script is not available on the Mac.
+- Compiler: `clang --target=armv6m-none-eabi -mcpu=cortex-m0 -mthumb -Os -ffreestanding -fno-builtin -nostdlib
+  -ffunction-sections -fdata-sections` (the `fwbuild.py` flags plus the two section flags) **[C]**: it works with
+  Apple clang on the Mac and with the runner's clang in `touchfw-sim.yml`. Apple clang ships no `ld.lld` and no ARM
+  `libgcc` (checked 2026-12-06), so the 14.1/14.2 recipe with `ld.lld`, `-lgcc` and a linker script is not available
+  on the Mac.
 - Linker: extend the small ELF linker of `tools/touchfw/sim/tests/fwbuild.py` rather than add `lld`. Move its ELF
-  reader and relocation code into `tools/touchfw/app/link.py`, keep `fwbuild.py` importing it unchanged in
-  behaviour, and add: the fixed sections `.cfg` at `0x1604` and `.trailer` at `0x1dd4`, code placement in both free
-  regions, a refusal of undefined symbols, `.data`, `.bss` and `COMMON` (as today), a map file, and the checksum.
-  The application is built as one translation unit (`app.c` includes the modules), so the linker stays
-  single-object; the modules still compile separately for the host tests.
-- No library: the application supplies `__aeabi_idiv`, `__aeabi_uidiv`, `__aeabi_idivmod`, `__aeabi_uidivmod`,
-  `memset` and `memcpy` itself (clang may emit calls to them); `cb_div`/`cb_mod` test `b == 0` before dividing
-  (touch-firmware.md 14.1).
+  reader and relocation code into `tools/touchfw/app/link.py`, keep `fwbuild.py` importing it, and add: placement of
+  the per-function sections into the two code regions (first fit, largest first), the fixed sections `.cfg` at
+  `0x1604` and `.trailer` at `0x1dd4`, a range check of every relocation, a refusal of `R_ARM_THM_JUMP24` (`b.w` does
+  not exist on ARMv6-M; `fwbuild.py` writes it today) and of every relocation type not explicitly supported, a refusal
+  of undefined symbols, `.data`, `.bss` and `COMMON`, a map file, and the checksum. The application is one translation
+  unit (`app.c` includes the modules), so the linker stays single-object; with `-ffunction-sections` the code still
+  splits across both regions, and the modules compile separately for the host tests.
+- No library. The application supplies every runtime helper clang emits for ARMv6-M: `__aeabi_idiv`,
+  `__aeabi_uidiv`, `__aeabi_idivmod`, `__aeabi_uidivmod` (all returning quotient 0 and remainder = dividend for a zero
+  divisor, like the vendor, 14.1), the shifts `__aeabi_llsl`, `__aeabi_llsr`, `__aeabi_lasr` (`cb_row` shifts a u64
+  mask), and `memcpy`, `memset`, `__aeabi_memcpy`, `__aeabi_memcpy4`, `__aeabi_memset`, `__aeabi_memclr`,
+  `__aeabi_memclr4`. `cb_div`/`cb_mod` also test `b == 0` themselves. Step 0 compiles every module and lists the
+  undefined symbols, so the helper set is verified by compiling, not assumed.
 - Source: `tools/touchfw/app/` with `src/` (target modules), `include/ram.h`, `cfg/` (configuration as C from
   touch-firmware-config.md, vendor values and the S values), `tests/` (host tests), `build.py` (compile, link, pack,
   check), output in `out/touchfw-app/` (git-ignored). No comments in the sources (CLAUDE.md).
@@ -110,7 +145,8 @@ registers before `i2c_init` (touch-controller.md precondition 2).
 | `0x0000-0x0053` | vector table | 3.1 **[C]** |
 | `0x0054-0x1603` | code and read-only data | 5552 bytes |
 | `0x1604-0x194f` | configuration, vendor layout | kept at the vendor address, so `cstimg.py set` edits it and the ROM finds it through `0x20000ae8` and `0x20000a8c-0x20000a9c` (3.4, 12.1) **[C]** |
-| `0x1950-0x1dd3` | more code (the vendor's unused scatter table is not needed) | 1156 bytes |
+| `0x1950-0x1dbf` | more code (the vendor's unused scatter table is not needed) | 1136 bytes |
+| `0x1dc0-0x1dd3` | zero, or a build id (open decision, section 5) | host-readable at `0xD220-0xD233` (8.2) **[C]**; the build check allows only zeros or the build id |
 | `0x1dd4-0x1dfb` | markers, identity rows, version `0x03000001` | byte for byte as documented in touch-firmware.md 3.1, 3.2 and 14.6 (G-BOOT-5; `cstfw` checks `0x1de4-0x1df7`) **[C]** |
 | `0x1dfc-0x1dff` | checksum | `0x55` + sum of the 1919 LE words `0x0000-0x1dfb` mod 2^32, `cstimg.checksum` **[C]** |
 
@@ -130,61 +166,80 @@ boot loader returns the computed checksum at `0xA008` **[C]** (touch-controller.
 | report `0xD000-0xD03F`: points, count byte `D005`, `0xAB` at `D006`, diagnostic tail; release report and palm empty report | touch-firmware.md 8.4, 5.2; built by the ROM's `report_build` except the two flash-written reports |
 | acknowledge `D0 00 AB` and the wait for it (at most 37500 passes) | 5.2, algorithms 16 |
 | `0xD040` counter block with its check bytes, status bytes `0xD045-0xD04C` (`0xD04B` proximity, `0xD04C` = `0xa8`) | 4, 8.2, reference I²C register map |
-| `0xD1xx` commands through `d1xx_dispatch`, `D10E` in the flash handler, bytes after a command | 8.2, 9.1 |
-| trailer windows `0xD1F0-0xD213` and `0xD220-0xD240`, the cap `0x51`, the filler `0xA5` for out-of-window addresses | 8.2 table |
+| `0xD1xx` commands through `d1xx_dispatch`, `D10E` in the flash handler | 8.2, 9.1 |
+| trailer windows `0xD1F0-0xD213` and `0xD220-0xD240` (except `0xD220-0xD233`, above), the cap `0x51`, the filler `0xA5` for out-of-window addresses | 8.2 table |
 | every register of the 8.2 per-event table, in the same access order (status mask `0xcf`, answers `0x10`, `0x14`, `0`) | 8.2 |
-| INT: mode 0 low with a report until the end of the next scan, mode 2 inverted, dump modes, the pulses of `delay(100)` and `delay(40)` | 8.5, algorithms 15, 16 |
+| INT: mode 0 low with a report until the end of the next scan; mode 2 the opposite levels **[C]** (8.5); dump modes; the pulses of `delay(100)` and `delay(40)` | 8.5, algorithms 15, 16 |
 | frame pacing and modes: tick period from `0x20000a1e`, deep sleep `D105`/`D106`, mode 6 | 5, 5.1, 7, 9.2 |
+| time from reset release to the first I²C answer: the application answers from about 28 ms (end of the boot window, G-BOOT-3) **[C]**; ours must not answer later than the vendor image, because the driver probes after reset and `cstfw` checks the new image with three `info` reads within about 1 s after flashing (rc 4 otherwise, touch-firmware.md 14.6) | G-BOOT-3; 14.6 item 4 |
 
-**May differ** (not host-visible, or deliberately changed and documented when changed): code addresses and size, the
-callback slot values, stack content (including what a one-byte read beyond `0x20000060` returns), dead vendor code
-(Keil start-up, scatter table, the uncalled flash function, the gesture recogniser path that cannot run), the bytes
-`0x1dc0-0x1dd3` behind `0xD220-0xD233` (zero on the vendor image; a build id could go there, open decision **[I]**
-that no host relies on zeros). Any change of behaviour beyond these (other frame period, scan order, thresholds) is a
-separate, later PR with its own measurement plan; route A first reproduces the vendor.
+**May differ** (not host-visible in normal use, or deliberately changed and documented when changed): code
+addresses and size, the callback slot values, stack content, and therefore the bytes a host gets from a one-address-byte
+read at `b >= 0x60` (RAM `0x20000010 + b`, inside the stack) and from a read after a bare `0xD1xx` command (one byte
+from `0x200000e1`) (8.2); dead vendor code (Keil start-up, scatter table, the uncalled flash function, the gesture
+recogniser path that cannot run); the bytes `0x1dc0-0x1dd3` behind `0xD220-0xD233` (zero on the vendor image; a build
+id could go there, open decision for Jakub, **[I]** that no host relies on zeros). Any change of behaviour beyond these
+(other frame period, scan order, thresholds) is a separate, later PR with its own measurement plan; route A first
+reproduces the vendor.
 
 ## 6. Test strategy
 
-| Layer | What | Where it runs | Pass criterion |
+| Layer | What | Who, where | Pass criterion |
 |---|---|---|---|
-| host unit tests | each pure module (`row`, `stats`, `edge`, `track`, `post`, `div`, `i2c` event function) compiled natively with `clang -fsanitize=undefined,address`, RAM accessed through `ram.h`, which maps to a host array; test vectors written from the documented pseudocode and edge cases (zero divisors, saturations, wraps) | CI | exact |
-| build checks | size 7680, checksum, `0x1dd4-0x1dfb` equal to the documented bytes, vector Thumb bits, no section or symbol outside the allowed ranges, no undefined symbol, map file | CI | exact |
-| emulator runs | the built image with the local ROM in `cstsim.py` (`run`, `record`, `matrix`) on every scenario, with `ram_policy` `zero`, `kept`, `random` and the `trigger` and `i2c_timing` model variants; stack high-water from a fill pattern | locally (the ROM is not in CI) | no finding, no fault or reset; peak stack use at most 676 bytes (the vendor static estimate), so at least 88 of the 764 bytes stay free |
-| replay | recorded raw sessions (`replay.py`, recordings stay in `local/`); only scores and digests go to git | locally | as lockstep below |
-| lockstep | our image against the vendor image (`cstsim.py lockstep`, `host` and `deep` profiles, all scenarios), by the separate reviewer | locally, reviewer | per output, below |
+| host unit tests | each pure module (`row`, `stats`, `edge`, `track`, `post`, `div` and the helpers, the `i2c` event function) compiled natively with `clang -fsanitize=undefined,address`, RAM through `ram.h` mapped to a host array; vectors from the documented pseudocode and edge cases (zero divisors, saturations, wraps) | developers, CI | exact |
+| build checks | size 7680, checksum, `0x1dd4-0x1dfb` equal to the documented bytes, `0x1dc0-0x1dd3` zero or build id, vector Thumb bits, sections and symbols in allowed ranges, no undefined symbol, relocation ranges, static stack check | developers, CI | exact |
+| emulator runs of our image | `cstsim.py run`, `record`, `matrix` with the local ROM, every scenario, `ram_policy` `zero`, `kept`, `random`, the `trigger` and `i2c_timing` variants; stack high-water; start-up time | developers, locally (the ROM is not in CI) | no finding, no fault or reset, stack and start-up within section 2 |
+| replay | recorded raw sessions (`replay.py`; recordings stay in `local/`, only scores and digests go to git) | developers on our image; reviewer for the vendor comparison | as lockstep below |
+| lockstep, gates, coverage | our image against the vendor image (`cstsim.py lockstep`, `host` and `deep`); `check_i2c.py --flash <image> --entry vector` and the same with `--rom-dispatch`; instruction coverage and mutation runs | separate reviewer, locally | per output, below; behavioural differences only |
 
 Tolerances per output (the simulator's comparison classes, touch-firmware-sim.md "Lockstep"):
 
 | Output | Tolerance |
 |---|---|
-| bytes of every I²C transaction, number and order of transactions and INT edges | identical |
+| bytes of every I²C transaction, number and order of transactions and INT edges | identical, except the stack-content reads of section 5 (one-address-byte reads at `b >= 0x60`, the read after a bare `0xD1xx`), which the scenarios either avoid or the comparison masks; under `ram_policy` `random` also one-address-byte reads of the unused bytes below |
 | time of each host-visible event | shift at most one conversion quantum (0.77 ms), the `timing` class; mean frame period within 1 % of the vendor run |
 | `0xD040` counter values | identical sequence |
-| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7` |
-| `deep` profile ordered MMIO writes per frame | identical |
+| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7`, within the window of each step (section 7); under `ram_policy` `random` also outside the unused bytes `0x20000061-0x20000063`, `0x20000067`, `0x2000006d-0x2000006f`, which we zero at start and the vendor does not (G-BOOT-4) |
+| `deep` profile ordered MMIO writes per frame | identical within the window of each step |
 | replayed reports (coordinates, ids, events) | identical to the vendor image on the same recording |
 
-CI: a new workflow `.github/workflows/touchfw-app.yml` (paths `tools/touchfw/app/**`, `tools/touchfw/cstimg.py`,
-`tools/touchfw/sim/tests/fwbuild.py`, this document): host tests, cross build and build checks, and a check that the
-local emulator tier was attested for the current source hash, in the same way as the simulator's quick tier
-(`attest.py check quick`). `touchfw-sim.yml` stays as it is, plus the shared linker module in its paths.
+`--resync` cannot be used: it copies CPU registers and stack between arms and needs images with the same code layout
+(touch-firmware-sim.md "Lockstep").
+
+**Sign-off** (touch-firmware-sim.md, "Why the gate is not met in phase 1"): agreement with the vendor image is
+evidence only for the code and values the scenarios reach. Every sign-off states the instruction coverage of our image
+per scenario set and lists uncovered code as unverified; the mutation gate is applied to all first-order mutants of
+our own code, measured on executed code, with unreached mutants reported against a coverage target; code reached but
+not visible at host level needs the `deep` profile; behaviour outside the scenarios (long-running counters, error
+paths) still needs panel validation. "Reproduces the vendor" is always scoped to the reached code.
+
+**CI**: a new workflow `.github/workflows/touchfw-app.yml` (paths `tools/touchfw/app/**`, `tools/touchfw/cstimg.py`,
+`tools/touchfw/sim/tests/fwbuild.py`, this document): host tests, cross build and build checks, and an attestation
+check. `attest.py` today hashes only `tools/touchfw/sim` and `tools/touchfw/re`; an `app` tier must hash
+`tools/touchfw/app/**` including the configuration sources, the linker and the simulator, and record the sha256 of the
+built image, of the ROM and, for the reviewer's runs, of the vendor image. `touchfw-sim.yml` stays as it is, with the
+shared linker module added to its paths.
 
 ## 7. Implementation steps
 
-Each step is one PR with host tests where it adds a module. "Fable" marks the steps that decide what a flash would
-carry (layout, boot, I²C or IRQ timing, watchdog); they get the `risk-reviewer` on top of the usual `reviewer`.
+Each step is one PR, reviewed by the `reviewer` (Opus) with the high-risk aspects named below as explicit review
+questions. One `risk-reviewer` (Fable 5.2) review covers the release-candidate image and the flash plan together
+(step 8), before anything can reach the chip (CLAUDE.md: touch controller flashing). Comparison windows: our image
+lacks the functions of later steps, so its RAM and MMIO diverge from the vendor once a missing function would have
+run; each step names the window inside which the reviewer's lockstep must be identical, and every difference after it
+must be attributable to a missing function.
 
-| Step | Content | Acceptance | Review |
+| Step | Content | Acceptance (developers / reviewer window) | High-risk aspects |
 |---|---|---|---|
-| 0 | build chain (`link.py`, `build.py`, packer, checksum, layout checks), minimal image: vectors, reset with RAM zeroing, init in vendor order, IRQ1, IRQ4 with `i2c_slave`, HardFault, timer-paced loop with `frame_start`, `0xD040` counter and `frame_wait`, no scan | build checks in CI; emulator `idle` and `i2c`: no finding, trailer rows and `0xD040` as specified, `D101`/`D109` accepted, `A5` filler, `D10E` resets; `record` twin `info` passes | Fable |
-| 1 | `cb_div`/`cb_mod` and the divide helpers, `cb_afe_loader`, `cb_row`, frame steps 1-14 (scan through `ref_minus_raw`, INT levels), `publish` for modes != 0 only | host tests; lockstep `deep` on `idle`, `recal`: scan maps and MMIO writes identical; `record` twin mode 1/5/4 dumps identical | reviewer |
-| 2 | `row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, `proximity` | host tests; `deep` RAM of their variables identical on `standard`, `palm`, `recal` | reviewer |
-| 3 | `cb_edge`, `baseline_drift`, `key_handler`, `detect`, `frame_period` in the loop | host tests; candidate arrays and centroids identical on `edges`, `targeted` | reviewer |
-| 4 | `tracker`, `trk_rule`, `trk_smooth_post` with the dead band, `gesture_post` | host tests; slot records identical on all touch scenarios | reviewer |
-| 5 | full `publish`: acknowledge wait, release and palm reports, mode-0 INT | lockstep `host` profile within the tolerances on every scenario; mainline-driver host program | Fable |
-| 6 | sleep and modes: `D105`/`D106`, `D10E` halt, mode 6 in `main` | `sleepreads`, `watchdog`, `mode6stay`, `i2c` within tolerances | Fable |
-| 7 | ROM fingerprint at start (sum over `0x8000-0xDFFF`; on mismatch no scan, I²C info rows still served; G-BOOT-9 safeguard), stack high-water, start-up time | emulator with a one-byte ROM change: no scan, `info` passes; high-water and start-up as in section 6 and 14.3 | Fable |
-| 8 | release candidate: full lockstep tier, replay of the recorded sessions, S configuration build, `cstsim.py matrix` | every tolerance met; the stage-0 checklist of touch-firmware.md 14.7 filled in | Fable |
+| 0 | build chain (`link.py`, `build.py`, packer, checksum, layout and stack checks, helper inventory by compiling every module); minimal image: vectors, reset with RAM zeroing, init in vendor order, IRQ1, IRQ4 with `i2c_slave`, HardFault, timer-paced loop with `frame_start`, `0xD040` counter, `frame_wait`, no scan | developers: build checks in CI; `idle` and `i2c` clean, trailer rows and `0xD040` as specified, `D101`/`D109` accepted, `A5` filler, `D10E` resets, `record` twin `info` passes. Reviewer: the stage-1 gate of touch-firmware.md 14.7, `check_i2c.py --flash <image> --entry vector` and with `--rom-dispatch`, 0 mismatches; host stream of `i2c` against the vendor | flash layout, boot and start-up, I²C and IRQ timing |
+| 1 | `cb_div`/`cb_mod` and the helpers, `cb_afe_loader`, `cb_row`, IRQ3 wrapper, frame steps 1-14 (scan through `ref_minus_raw`, INT levels), `publish` for modes other than 0 | developers: host tests; `idle`, `recal` clean. Reviewer window: from reset to the end of `ref_minus_raw` in the first frame, MMIO writes and RAM identical; in later frames of `idle` until the first difference | IRQ3 handling, INT levels, AFE register order |
+| 2 | `row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, `proximity` | host tests. Window: every frame through `proximity` on `idle` and `recal`, and on `standard`, `palm` up to the first frame with a candidate | — |
+| 3 | `cb_edge`, `baseline_drift`, `key_handler`, `detect`, `frame_period` in the loop | host tests. Window: from reset through `detect` of the first frame with a candidate, over short runs that each start one touch at a different place (corners, edges, middle) | — |
+| 4 | `tracker`, `trk_rule`, `trk_smooth_post` with the dead band, `gesture_post` | host tests. Window: all frames of the touch scenarios, RAM identical except the variables `publish` owns (`0x20000010-0x20000060`, `0x20000064`, `0x20000065`, `0x20000aec`), until the first shift of a frame boundary | — |
+| 5 | full `publish`: acknowledge wait, release and palm reports, mode-0 INT | window: whole runs; `host` profile within the tolerances on every scenario, mainline-driver host program | INT timing, acknowledge wait |
+| 6 | sleep and modes: `D105`/`D106`, `D10E` halt, mode 6 in `main` | `sleepreads`, `watchdog`, `mode6stay`, `i2c` within tolerances | watchdog and reset, IRQ2 wake |
+| 7 | ROM fingerprint (section 2), stack high-water, start-up time | emulator with the real local ROM: the check passes (no fault, no unaligned access); with a one-byte change in the checked ROM range: no ROM call, no I²C answer; the reviewer verifies the expected value in the emulator; with the real ROM start-up as short as the vendor's; stack within section 2 | boot and start-up |
+| 8 | release candidate: full lockstep tier, replay, the S configuration build, `cstsim.py matrix`, coverage and mutation sign-off (section 6), the stage-0 checklist of touch-firmware.md 14.7 | every tolerance met, sign-off written | Fable 5.2 review of the image and the flash plan |
 
 The step-0 image is the stage-1 image of touch-firmware.md 14.7; the step-8 images (vendor and S configuration) are
 stages 2 and 3.
@@ -193,9 +248,11 @@ stages 2 and 3.
 
 No step flashes. A flash of any of these images follows [touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code)
 "Flashing an application that is not vendor code" and touch-firmware.md 14.7: the panel lock and `Start`/`Done` in
-#7, Jakub's explicit approval in the flashing thread, a `risk-reviewer` (Fable 5.2) review of the image, `boot-check`
+#7, Jakub's explicit approval in the flashing thread, the `risk-reviewer` (Fable 5.2) review of step 8, `boot-check`
 and a no-op re-flash of the vendor image first, the recovery path (`recover` with the vendor image; boot window
-6.1-27.9 ms, G-BOOT-3), the start-up review of precondition 2, and `0x1dd4-0x1dfb` identical to the vendor image.
+6.1-27.9 ms, G-BOOT-3), the start-up review of precondition 2, and `0x1dd4-0x1dfb` identical to the vendor image. Such
+an image is never shipped into a build that can boot the vendor Android kernel, whose driver re-flashes the vendor
+image when the version is not higher (touch-firmware.md 14.6 item 5) **[C]**.
 
 ## 9. Open points that the application needs
 
@@ -204,8 +261,8 @@ and a no-op re-flash of the vendor image first, the recovery path (`recover` wit
 | G-BOOT-4 | RAM content at entry | zero both RAM regions at start (section 2) |
 | G-BOOT-2, G-BOOT-5 | what the boot code checks | keep `0x1dd4-0x1dfb` byte for byte, correct checksum |
 | G-BOOT-9 | ROM of other units | fingerprint check, step 7; only the development panel is targeted |
-| G-MEM-1, G-MEM-2 | RAM size, real stack depth | no RAM above `0x20000aef`; emulator high-water; a measured value needs a flash |
+| G-MEM-1, G-MEM-2 | RAM size, real stack depth | no RAM above `0x20000aef`; static check and emulator high-water; a measured value needs a flash |
 | G-I2C-9 | peripheral between events | mirror the per-event sequence and the interrupt set-up (section 2) |
-| G-I2C-6 | report written to flash addresses when a trailer-window read races `publish` | reproduced as the vendor does; the simulator treats such a store as a fault, so scenarios must keep trailer reads out of touch phases as the tools do |
-| G-ROMAPI-8 | `publish`, the frame loop and the scan sequencing are specified by reading only | our lockstep in the simulator is the first executed check of them; the simulator's AFE is a model |
+| G-I2C-6 | a trailer-window read that races `publish` makes `report_build` write the report to flash addresses | accepted, untested risk, reproduced as the vendor does (the vendor hosts read the report only after INT, and the tools read trailer windows only with nobody touching); a deliberate fix is a candidate for a later, separate PR with its own design; the simulator treats such a store as a fault, so scenarios keep trailer reads out of touch phases |
+| G-ROMAPI-8 | `publish`, the frame loop and the scan sequencing are specified by reading only | the reviewer's lockstep is the first executed check of them; the simulator's AFE is a model |
 | G-TIME-4 | watchdog mechanism | keep the vendor feeding rule (IRQ1 feeds while the tick is below 24) |
