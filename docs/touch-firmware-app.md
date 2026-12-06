@@ -423,7 +423,7 @@ reference formula computed from the call's arguments in the emulator. `palm` and
 when step 8 tests it in the first frame, set inside `secondary_scan` **[I]** (reference: `sec_helper_a` "cfg[0x21]
 bit4 period hold"), so most frames are skipped: in `accept.py` (`idle` panel, 4 s) 229 skipped and 7 full frames,
 mean period 14.8 ms; a full frame, with the scan, `detect` and `frame_period`, runs every 33 frames (the 33rd, 66th,
-... frame after the first `frame_start`, from 1495 ms; the reviewer's run counts frames 35, 68, ... from 1547 ms). A
+... frame after the first `frame_start`, the first starting at 1495 ms). A
 skipped frame runs `row_spread_stat` (step 6) and not `raised_map_counter`, `noise_stat_cm` or `proximity`, which
 answers the step-2 question; findings only the `afe_duration` model gap of `secondary_scan`. `accept.py` requires
 every frame to be one of the two kinds, at least one of each, and lists the full frames.
@@ -454,8 +454,9 @@ mismatches over 100,000 calls (25 offset sets, random r0, negative inner, zero a
 out-of-range axis, row and column), and a control with every offset +1 gave 2000 mismatches in 2000. Mean frame
 period in `idle` 9.9303 ms vendor against 9.9293 ms ours (-0.01 %); the touch runs and `recal` within 0.35 %.
 Mode-0 INT in `idle`: vendor 273.337/285.447 ms, ours 273.384/285.424 ms, largest shift 47.3 µs. Scan skip with
-`cfg[0x21]` = `0x10`: 228 skipped and 7 full frames over 4 s on both images, with the same ROM call sequence per
-frame. Proximity "near" through `cand_count`: 4 pulses on both in `palm` and `standard`, 0.401 against 0.402 ms;
+`cfg[0x21]` = `0x10`: the full frames are the same frames on both images (32, 65, 98, ... counted from the first
+`frame_start` as 0; the first starts at 1495.9 ms vendor, 1495.4 ms ours), with the same ROM call sequence per
+frame, under every RAM policy. Proximity "near" through `cand_count`: 4 pulses on both in `palm` and `standard`, 0.401 against 0.402 ms;
 the first "near" in `standard` at 3074.2 ms ours against 3074.7 ms vendor. Not a bug: the leftover r0/r1 at the
 entry of `baseline_drift` differ from the vendor's (the four entries take no argument besides the `detect` hook),
 with no effect on any output. Not covered: the `kept` and `random` RAM policies in the lockstep.
