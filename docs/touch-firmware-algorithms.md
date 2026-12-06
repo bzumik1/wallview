@@ -314,7 +314,14 @@ All [C] (`c0fc` `0xc11a-0xc2be`, `cfe4` `0xcfe4-0xd0b6`). Facts that follow from
 With `cfg[0x07]` = 0 it never runs, and `key_handler` (`0x9116`, §15) is gated by the same byte. It looks like a set of
 self-capacitance channels, the touch keys of the firmware document [I]. `secondary_scan` (`0xca68`, reached only with `cfg[0x21]` ≠ 0) reads `cfg[0x24]`, `0x25`, `0x2e`, `0x31`,
 `0x6e`, `0x92`, `0x93`, `0xa8`, `0xaa` [C]; not analysed further because it never runs
-(G-CFG-1).
+(G-CFG-1). One effect on the frame sequence is read [C, matching behaviour runs on both images]: with `cfg[0x21]`
+bit 4 set, `secondary_scan` sets the period `0x20000a1e` = `cfg[0x6a]` while `frames_since_reset` `0x20000a1b` = 1
+(`0xcb12-0xcb42`, from frame 0 on, because `main_scan` is the only incrementer and step 8 skips it), and its last
+helper `sec_helper_a` (`0xc318`) counts `quiet_frames` `0x20000a1d` up each idle frame and, at 32 (or on a wake mask
+`0x20000a4c`/`0x20000a50`), restores `cfg[0x6b]` with `period_hold` `0x20000a31` = 1; step 8 runs the scan only in
+that frame, and its `frame_period` (§17) returns to `cfg[0x6a]` and clears the count. Result: one full frame in 33
+(frames 32, 65, 98, ... from the first `frame_start` as 0) while idle; detail in
+[touch-firmware.md](touch-firmware.md) 5.3.
 
 ### 2.5 Timing model (measured, interpreted with the code)
 
@@ -713,7 +720,8 @@ corner a finger's nodes are moderate and lose part of their value here (PR #24 a
 
 The main loop calls it once per frame [C]. `detect` (`0xb022`) receives its address and calls it only from the second
 detection pass `detect_core(1, cb)` (`0xae7c`), which runs only when `diag_c` `0x20000a5d` ≥ 10; that byte is written only by `state_reset` (0) and `detect_post_c` (`0xa23e`), which runs
-only with `cfg[0x22]` ≠ 0 [C]. So in the vendor configuration it runs once per frame.
+only with `cfg[0x22]` ≠ 0 [C]. So in the vendor configuration it runs once per frame. `detect_core` skips the call
+when the hook is 0 (`0xaf14-0xaf18`), so `detect(0)` is safe in any configuration [C].
 
 ## 8. Baseline drift `baseline_drift` (`0xcee8`) [C, emulation: `check_signal.py baseline_drift`]
 
@@ -862,7 +870,7 @@ void detect_core(int second, void (*cb)(void))         /* ae7c */
     thr = det_thr;                                     /* 0x20000a1a */
     p = (mask12 == 0 && *(u8*)0x20000a5d < cfg[0x2c] && *(u16*)0x20000a2c <= (cfg[0x0c] & 0x7f) + 10)
         ? cfg[0x9b] : 0;                               /* region-grow mode, 1 when quiet */
-    if (second) { map[n] = ref2[n] - hist1[n] for all n; cb(); ... }
+    if (second) { map[n] = ref2[n] - hist1[n] for all n; if (cb) cb(); ... }   /* null test 0xaf14-0xaf18 */
     for (row = 0; row < cfg[0x06]; row++)
         for (col = 0; col < cfg[0x05]; col++) {
             if (comp[row][col] >> 6) continue;         /* node already used by a blob this frame */
@@ -1121,12 +1129,22 @@ u32 cb_edge(u32 off_u8,          /* r0: cfg[0x5b] X near, 0x5c X far, 0x5d Y nea
             const s16 *peak,     /* r2: &raw_diff[row][col] */
             const s16 *inner,    /* r3: the node one step inside the panel along the axis */
             u32 row, u32 col);   /* [sp], [sp+4] */
-v = min((|*inner| << 7) / *peak, 127);                  /* cb_div */
-if ((axis && row != 0) || (!axis && col != 0)) v = 256 - v;   /* far edge: the callback only runs at index 0 or len - 1 */
-v += offset;                                            /* flash 0x0aa8: cfgS8(...) read by itself (ldrsb), r0 ignored;
-                                                           ROM 0xa2f6: r0 as passed, i.e. unsigned (adds r0, r0, r5 at 0xa332) */
-return clamp(v, 0, 256);
+s32 v = cb_div(abs32((s32)*inner) << 7, (s32)*peak);    /* ldrsh both; 32-bit rsbs, so -32768 -> 32768; slot 0x20000ab4 */
+if (v > 127) v = 127;                                   /* signed: a negative quotient (negative peak) is kept */
+far = axis ? row != 0 : col != 0;                       /* index only: the callback runs at index 0 or len - 1 */
+if (far) v = 256 - v;
+v += offset;                                            /* flash 0x0aa8: cfgS8(far ? far_off : near_off), read by
+                                                           itself (ldrsb), r0 ignored; ROM 0xa2f6: r0 as passed,
+                                                           i.e. unsigned (adds r0, r0, r5 at 0xa332) */
+return clamp(v, 0, 256);                                /* signed compares at 0x0b0e/0x0b16 */
 ```
+
+Edge cases of the vendor callback [C, read]: a zero peak gives `v` = the zero-divisor result of `cb_div`, 0 with
+the vendor divide, so the near edge returns the offset and the far edge 256 + offset (both clamped); a negative peak
+gives `v` ≤ 0, which the far edge mirrors above 256 and the clamp brings back to 256 unless the offset is negative
+enough. On an axis of length 1 the ROM passes the far byte and the node one step back (`idx == len - 1` is tested
+first, above), but the vendor callback chooses by `index != 0` and so uses the near byte without the mirror, while
+`rom_edge_default` adds the far byte r0 without the mirror; the vendor panel (8 × 13) has no such axis.
 
 With the vendor offsets (`0a f6 0a f6`: +10, -10, +10, -10) the two differ at the far edges only: the flash
 callback adds -10 and gives a far-edge term of 119-246 that follows `inner / peak`; the ROM default adds 246 and
