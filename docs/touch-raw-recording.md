@@ -999,6 +999,41 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   -0.6 and +2.6), the backlight (833 / 1666 in every guard log), `line_cal` and the AFE snapshot bytes (identical in
   every session), listen noise and mean (no pattern) and the CPU temperature (HA 5-min means 47.5-52.6 °C, no relation).
   Its physical source is open; signal v6 carries c as a per-item term and batch C looks for the source.
+- Batch C (2026-12-06 03:08-04:21 UTC by the segment directories, image 2026.12.1.dev47 slot A, development panel,
+  unattended): segments A `CA-0308`, B `CB-0320`, C `CC-0332`, D0 `CD0-0358`, D `CD-0405` after one warm reboot (back
+  on slot A, good, in about 78 s), E `CE-0414` after a 15 s power cut of the smart plug (about 71 s). All 24 probes
+  scored, every guard result ok, no stop marker, maximum 70.8 °C (`soc-thermal`) in C, the load killed at S+600,
+  `bl_power` restored to 0, batch driver exit 0. Scored once by `tests/touchfw/score_batch_c.py` against the frozen
+  `predictions-C.json` (`b3e8b30c…`) and signal v6 (`d8d81d54…`); the verdicts below are the frozen rules' own. For
+  I2 to I5 no `pilot-check.txt` was ever saved (the old `session.sh` checks could not fail); an offline re-check now
+  found all four sessions complete and hash-correct, the pilot check passing when re-run, the dmesg part unverified.
+  c per segment: A -0.92..+0.04 (-0.36, -0.35, +0.04, -0.19, -0.92); B -2.07..-0.97 (-0.97, -1.14, -1.83, -1.79,
+  -2.07); C -1.82, -1.75, +1.63, +3.33, +4.88, +3.48; D0 -0.02, -0.09; D +0.19, -0.08, -0.70; E -1.24, -1.64, -1.33.
+  Signal v6 per probe: P-R2-1a and 1c hit in all 24 (1a share 1.000, 1c 0.538..0.683); P-R2-1d hit in 22, miss in
+  C probes 4 (c +3.33, share `|r| <= 3` 0.942, 16 nodes off the modal code, max `|r|` 3.36) and 6 (c +3.48, share
+  0.990, 18 nodes off the modal code, max `|r|` 3.55).
+
+  | Entry | Rule (frozen) | Result | Verdict |
+  |---|---|---|---|
+  | C-1 | P-R2-1d hits in every probe | 22 hit, 2 miss of 24; the beyond-3 nodes of the two misses: 6 and 1, none in row 0 | miss |
+  | C-2 | P-R2-1a and 1c hit in every probe | 24 of 24 | hit |
+  | C-3 | A: max - min of c <= 1.0 | 0.96 | hit |
+  | C-4 | A: every consecutive step <= 0.5 | steps 0.01, 0.39, 0.23, 0.73 | miss |
+  | C-5 | row-0 excess against c, reported | Pearson 0.87 over 24 probes | reported |
+  | C-6 | probes with c > 3.5 have row-0 excess > 1.2 | C probe 5: c +4.88, excess +2.42 | hit |
+  | A slope | least squares over the A probes | -0.641 counts per 1000 s | reported |
+  | D-T | temperature: drift-corrected step under load, one sign, returns by half | delta +4.53 (drift term -0.24), same side yes, return -1.34; `soc-thermal` rise 22.7 °C, dc/dT +0.225 per °C | not supported |
+  | D-D | backlight: both off differences have one sign and `|d| >= 0.5` | +0.26 and +0.16 | not supported |
+  | D-B | boot or power history | C-4 is a miss | not measured |
+  | D-none | D-T, D-D and D-B all measured, none supported | D-B not measured | inconclusive |
+
+  What the numbers show: under the load c rises to +4.88 in C probe 5 with a row-0 excess of +2.42 (excess
+  -0.08..+0.41 in A, B, D0, D and E; +1.30 and +2.00 in C probes 4 and 6; Pearson 0.87 with c). With the backlight
+  off, c in B drifts from -0.97 to -2.07 over the segment, the off probes lying 0.26 and 0.16 away from their on
+  neighbours. C probe 6 at S+900, 300 s after the load was killed, still had c +3.48; D0, at least 10 min after C, had -0.02 and -0.09.
+  Neither the warm reboot (D0 last -0.09, D first +0.19) nor the power cycle (D last -0.70, E first -1.24) set c to a
+  fixed value. The A step of 0.73 is the C-4 miss, and by the frozen rule it leaves D-B not measured.
+  Not tested: ambient, the cover glass. Posted on #67.
 
 ## 12. What is left for phase 1
 
