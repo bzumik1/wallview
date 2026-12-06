@@ -1,0 +1,1135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice assistant screen</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+@font-face {
+	font-family: "Inter";
+	src: url("../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2") format("woff2");
+	font-weight: 100 900;
+}
+:root {
+	--primary: #0A84FF;
+	--primary-light: #5AC8FF;
+	--surface: #0F172A;
+	--elevated: #1E293B;
+	--border: #2E3A4D;
+	--text: #F8FAFC;
+	--text-2: #94A3B8;
+	--accent: #22D3EE;
+	--warning: #F59E0B;
+	--media: #8B5CF6;
+	--card: rgba(30, 41, 59, 0.66);
+	--card-line: rgba(148, 163, 184, 0.22);
+	--page: #070B14;
+	--page-text: #E2E8F0;
+	--page-muted: #8291A7;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--page-text); font-family: "Inter", system-ui, sans-serif; }
+.page { max-width: 1060px; margin: 0 auto; padding: 24px 16px 40px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+.lead { font-size: 13px; color: var(--page-muted); margin: 0 0 20px; line-height: 1.5; max-width: 760px; }
+.layout { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+.bezel { padding: 10px; background: #05070C; border-radius: 6px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); flex: none; }
+.screen { position: relative; width: 480px; height: 480px; overflow: hidden; background: #000; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.screen canvas { position: absolute; inset: 0; width: 480px; height: 480px; }
+.screen.hidden-overlay canvas, .screen.hidden-overlay .chip { pointer-events: none; }
+.dash { position: absolute; inset: 0; background: linear-gradient(180deg, #0D1526 0%, #0F172A 60%, #0E1830 100%); color: var(--text); padding: 18px; }
+.dash.off { visibility: hidden; }
+.dash::before { content: ""; position: absolute; left: -60px; right: -60px; bottom: -220px; height: 390px; background: radial-gradient(closest-side, rgba(10, 132, 255, 0.3), rgba(10, 132, 255, 0.07) 55%, rgba(10, 132, 255, 0)); pointer-events: none; }
+.dash .clock { font-size: 66px; font-weight: 300; letter-spacing: -2px; line-height: 1; }
+.dash .date { font-size: 21px; color: var(--text-2); margin: 6px 0 18px; }
+.tiles { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tile { height: 112px; border-radius: 30px; background: var(--card); border: 1.5px solid var(--card-line); padding: 16px 18px; display: flex; flex-direction: column; justify-content: space-between; }
+.tile b { font-size: 21px; font-weight: 500; }
+.tile span { font-size: 18px; color: var(--text-2); }
+.tile svg { width: 33px; height: 33px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tile.on svg { color: #FBBF24; }
+.tile.listen { cursor: pointer; }
+.tile.listen svg { color: var(--accent); }
+.chip { position: absolute; left: 50%; top: 354px; min-height: 60px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 8px 26px 8px 20px; border-radius: 30px; background: var(--card); border: 1.5px solid var(--card-line); color: var(--text); font-size: 24px; font-weight: 500; line-height: 28px; white-space: pre; text-align: center; opacity: 0; transition: opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1); max-width: 452px; }
+.chip.instant { transition: none; }
+.words { position: absolute; left: 50%; top: 354px; width: 420px; min-height: 60px; transform: translateX(-50%); display: flex; align-items: center; justify-content: center; text-align: center; color: var(--text-2); font-size: 24px; font-weight: 400; line-height: 33px; opacity: 0; transition: opacity 300ms cubic-bezier(0.4, 0, 1, 1); pointer-events: none; }
+.words.show { opacity: 1; transition: opacity 150ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.chip svg { width: 30px; height: 30px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.badge { position: absolute; right: 12px; top: 12px; width: 36px; height: 36px; border-radius: 18px; background: rgba(15, 23, 42, 0.7); color: var(--accent); display: none; align-items: center; justify-content: center; pointer-events: none; }
+.badge svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.badge.show { display: flex; }
+.controls { flex: 1 1 380px; min-width: 300px; font-size: 13px; }
+.group { margin-bottom: 18px; }
+.group h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--page-muted); margin: 0 0 8px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+button { font: inherit; font-size: 13px; color: var(--page-text); background: #111A2C; border: 1px solid #24324A; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+button:hover { border-color: #3B5378; }
+button.active { background: #0A3A72; border-color: var(--primary); }
+button.run { border-color: #1E5A8A; }
+label { display: inline-flex; align-items: center; gap: 6px; margin: 0 14px 6px 0; cursor: pointer; }
+.meter { display: grid; grid-template-columns: 34px 1fr 40px; align-items: center; gap: 8px; margin-bottom: 6px; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+.bar { height: 8px; border-radius: 4px; background: #111A2C; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+.bar.out i { background: var(--media); }
+input[type=range] { width: 100%; }
+pre { font-family: "JetBrains Mono", monospace; font-size: 12px; line-height: 1.5; background: #0B1220; border: 1px solid #1B2638; border-radius: 8px; padding: 10px 12px; margin: 0; white-space: pre-wrap; }
+.note { color: var(--page-muted); line-height: 1.5; margin: 6px 0 0; }
+@media (max-width: 540px) {
+	.bezel { padding: 0; transform-origin: top left; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Voice assistant screen</h1>
+<p class="lead">Prototype of the native voice assistant screen at the panel's 480×480 px (one CSS px = one panel px). Pick a state or play a run; tap the screen to stop a run (taps in the first 150 ms are ignored); the dashboard's Assistant tile starts a run as a Listen press would. Levels are simulated speech, sampled every 32 ms as the agent would send them, then smoothed by the halo follower and the eye follower. Design: <code>docs/design/voice-assistant-screen.md</code>.</p>
+<div class="layout">
+	<div class="bezel" id="bezel">
+		<div class="screen hidden-overlay" id="screen">
+			<div class="dash" id="dash">
+				<div class="clock">21:40</div>
+				<div class="date" data-s="date">Saturday 6 December</div>
+				<div class="tiles">
+					<div class="tile on"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z"/></svg><div><b data-s="lights">Lights</b><br><span data-s="lights_state">On · 60 %</span></div></div>
+					<div class="tile"><svg viewBox="0 0 24 24"><path d="M3 4h18M4 4v16h16V4M4 9h16M4 14h16"/></svg><div><b data-s="blinds">Blinds</b><br><span data-s="blinds_state">Open · 75 %</span></div></div>
+					<div class="tile"><svg viewBox="0 0 24 24"><path d="M14 4v10.5a3.5 3.5 0 1 1-2-3.2V4zM14 4l5 2"/></svg><div><b data-s="media">Media</b><br><span data-s="media_state">Paused</span></div></div>
+					<div class="tile listen" id="listenTile"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg><div><b data-s="assistant">Assistant</b><br><span data-s="assistant_state">Tap to talk</span></div></div>
+				</div>
+			</div>
+			<canvas id="canvas" width="480" height="480"></canvas>
+			<div class="words" id="words"></div>
+			<div class="chip" id="chip"><span id="chipIcon"></span><span id="chipText"></span></div>
+			<div class="badge" id="badge"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></div>
+		</div>
+	</div>
+	<div class="controls">
+		<div class="group">
+			<h2>Runs</h2>
+			<div class="buttons">
+				<button class="run" data-run="conversation">Conversation</button>
+				<button class="run" data-run="followup">With follow-up</button>
+				<button class="run" data-run="longthink">Long answer wait</button>
+				<button class="run" data-run="nospeech">Nobody speaks</button>
+				<button class="run" data-run="notunderstood">Not understood</button>
+				<button class="run" data-run="announcement">Announcement</button>
+				<button class="run" data-run="timer">Timer</button>
+				<button class="run" data-run="unreachable">HA unreachable</button>
+				<button class="run" data-run="micoff">Microphone off</button>
+				<button class="run" data-run="busy">Busy</button>
+				<button class="run" data-run="busytimer">Busy during a timer</button>
+			</div>
+		</div>
+		<div class="group">
+			<h2>Hold a state</h2>
+			<div class="buttons" id="states">
+				<button data-state="hidden">Hidden</button>
+				<button data-state="wake">Wake</button>
+				<button data-state="listening">Listening</button>
+				<button data-state="followup">Follow-up</button>
+				<button data-state="thinking">Thinking</button>
+				<button data-state="speaking">Speaking</button>
+				<button data-state="announcing">Announcement</button>
+				<button data-state="timer">Timer</button>
+				<button data-state="error">Error</button>
+				<button data-state="unreachable">Unreachable</button>
+				<button data-state="micoff">Microphone off</button>
+				<button data-state="busy">Busy</button>
+				<button data-state="exit">Exit</button>
+			</div>
+		</div>
+		<div class="group">
+			<h2>Audio level</h2>
+			<label><input type="radio" name="src" value="speech" checked> simulated speech</label>
+			<label><input type="radio" name="src" value="slider"> slider</label>
+			<label><input type="radio" name="src" value="silence"> silence</label>
+			<input type="range" id="slider" min="0" max="100" value="60">
+			<div class="meter"><span>in</span><div class="bar"><i id="barIn"></i></div><span id="valIn">–</span></div>
+			<div class="meter"><span>out</span><div class="bar out"><i id="barOut"></i></div><span id="valOut">–</span></div>
+		</div>
+		<div class="group">
+			<h2>Conditions</h2>
+			<label><input type="checkbox" id="night"> dark room (night palette)</label>
+			<label><input type="checkbox" id="reduced"> reduce motion</label>
+			<label><input type="checkbox" id="displayOff"> display off before the run</label>
+			<label><input type="checkbox" id="haWake"> mode: wake word in Home Assistant (badge)</label>
+			<label><input type="checkbox" id="czech"> čeština</label>
+			<div style="margin-top:6px">
+				<label><input type="radio" name="fps" value="60" checked> 60 fps</label>
+				<label><input type="radio" name="fps" value="30"> 30 fps</label>
+				<label><input type="radio" name="fps" value="static"> static fallback</label>
+			</div>
+		</div>
+		<div class="group">
+			<h2>Agent facts</h2>
+			<pre id="facts"></pre>
+			<p class="note" id="log"></p>
+		</div>
+	</div>
+</div>
+</div>
+<script>
+"use strict";
+const STRINGS = {
+	en: {
+		listening: "Listening", listening_again: "Listening again", thinking: "One moment", thinking_long: "Still working on it",
+		announcement: "Announcement", timer: "Timer finished", no_speech: "I didn't hear anything", not_understood: "Sorry, I didn't get that",
+		failed: "Something went wrong.\nTry again", unreachable: "Home Assistant is not reachable", microphone_off: "Microphone is off",
+		microphone_failed: "Microphone is not working", busy: "Try again in a moment",
+		heard_1: "Turn on the kitchen light", heard_2: "And in the living room", heard_long: "What's the weather tomorrow",
+		date: "Saturday 6 December", lights: "Lights", lights_state: "On · 60 %", blinds: "Blinds", blinds_state: "Open · 75 %",
+		media: "Media", media_state: "Paused", assistant: "Assistant", assistant_state: "Tap to talk"
+	},
+	cs: {
+		listening: "Poslouchám", listening_again: "Poslouchám dál", thinking: "Okamžik", thinking_long: "Ještě na tom pracuji",
+		announcement: "Oznámení", timer: "Časovač doběhl", no_speech: "Nic nebylo slyšet", not_understood: "Promiňte, tomu nerozumím",
+		failed: "Něco se pokazilo.\nZkuste to znovu", unreachable: "Home Assistant není dostupný", microphone_off: "Mikrofon je vypnutý",
+		microphone_failed: "Mikrofon nefunguje", busy: "Zkuste to za chvíli",
+		heard_1: "Rozsviť světlo v kuchyni", heard_2: "A v obýváku", heard_long: "Jaké bude zítra počasí",
+		date: "Sobota 6. prosince", lights: "Světla", lights_state: "Zapnuto · 60 %", blinds: "Žaluzie", blinds_state: "Otevřeno · 75 %",
+		media: "Média", media_state: "Pozastaveno", assistant: "Asistent", assistant_state: "Klepněte a mluvte"
+	}
+};
+const ICONS = {
+	mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>',
+	micOff: '<path d="M2 2l20 20M9 4.5A3 3 0 0 1 15 5v5M15 13.5V14a3 3 0 0 1-5.1 2.1M5 11a7 7 0 0 0 11.4 5.4M19 11a7 7 0 0 1-.6 2.8M12 18v4"/>',
+	speaker: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+	bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+	warning: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+	cloudOff: '<path d="M2 2l20 20M7 7.5A5 5 0 0 0 7 18h10M20.5 16A4 4 0 0 0 17 10h-1.3A7 7 0 0 0 10.2 5.2"/>',
+	dots: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+	clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
+};
+const COLOR = {
+	cyan: [34, 211, 238], blue: [10, 132, 255], violet: [139, 92, 246], grey: [148, 163, 184],
+	eyeTop: [120, 227, 244], eyeMid: [232, 246, 255], eyeBottom: [183, 155, 248],
+	greyTop: [196, 205, 218], greyMid: [220, 226, 234], greyBottom: [176, 186, 204]
+};
+const ACCENT = "#22D3EE", WARNING = "#F59E0B", TEXT2 = "#94A3B8";
+const CX = 240, CY = 210, EYE_W = 60, EYE_H = 108, EYE_DX = 60, CLOSED = 6 / 72;
+const HALO = { core: 90, outer: 142, coreA: 0.18, coreMidA: 0.08, outerA: 0.09 };
+const NIGHT = { eyes: 0.4, glow: 0.3, text: 0.6 };
+const TAP_GUARD = 150, WORDS_MS = 3000, WORDS_OUT = 300;
+const LEVEL = { wire: [-70, -10], in: [-54, -12], out: [-46, -10], shape: 1.35, lead: 50 };
+const EYE_SPRING = { w: 20, z: 0.9 };
+const SACCADE = { first: 250, dart: 160, holds: [900, 800, 1000, 850], dx: 21, lag: 16 };
+const BREATH = { amount: 0.02, period: 3600 };
+const BAND = { rest: 0.45, listening: 0.6, speaking: 0.3 };
+
+function bezier(x1, y1, x2, y2) {
+	const s = (a, b, u) => 3 * a * u * (1 - u) * (1 - u) + 3 * b * u * u * (1 - u) + u * u * u;
+	return t => {
+		if (t <= 0) return 0;
+		if (t >= 1) return 1;
+		let lo = 0, hi = 1, u = t;
+		for (let i = 0; i < 22; i++) { u = (lo + hi) / 2; if (s(x1, x2, u) < t) lo = u; else hi = u; }
+		return s(y1, y2, u);
+	};
+}
+const EASE = {
+	enter: bezier(0.2, 0.8, 0.2, 1),
+	exit: bezier(0.4, 0, 1, 1),
+	move: bezier(0.45, 0, 0.55, 1),
+	spring: bezier(0.34, 1.56, 0.64, 1)
+};
+
+const opts = { night: false, reduced: false, displayOff: false, haWake: false, lang: "en", fps: "60", src: "speech" };
+const screenEl = document.getElementById("screen");
+const dash = document.getElementById("dash");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const chipEl = document.getElementById("chip");
+const chipIcon = document.getElementById("chipIcon");
+const chipText = document.getElementById("chipText");
+const wordsEl = document.getElementById("words");
+const dpr = Math.min(window.devicePixelRatio || 1, 2);
+canvas.width = 480 * dpr;
+canvas.height = 480 * dpr;
+
+const backdrop = document.createElement("canvas");
+backdrop.width = 480;
+backdrop.height = 480;
+(() => {
+	const b = backdrop.getContext("2d");
+	const g = b.createLinearGradient(0, 0, 0, 480);
+	g.addColorStop(0, "#0D1526");
+	g.addColorStop(0.6, "#0F172A");
+	g.addColorStop(1, "#0E1830");
+	b.fillStyle = g;
+	b.fillRect(0, 0, 480, 480);
+})();
+
+const params = {};
+function param(name, v) { params[name] = { base: v, segs: [] }; }
+function jump(name, v) { params[name].base = v; params[name].segs = []; }
+function target(name) { const p = params[name]; return p.segs.length ? p.segs[p.segs.length - 1].to : p.base; }
+[["backdrop", 0], ["eyes", 0], ["open", CLOSED], ["scale", 1], ["gx", 0], ["gy", 0], ["squint", 1], ["tilt", 0], ["raise", 1],
+	["glowA", 0], ["gr", 34], ["gg", 211], ["gb", 238], ["haloIn", 0], ["haloOut", 0], ["haloFixed", 0], ["grey", 0], ["dim", 1],
+	["glance", 0], ["bob", 0], ["sway", 0], ["blinkOn", 0], ["levelH", 0], ["asym", 0], ["band", BAND.rest]].forEach(([n, v]) => param(n, v));
+
+function value(name, now) {
+	const p = params[name];
+	let v = p.base;
+	for (const seg of p.segs) {
+		if (now < seg.t0) break;
+		if (seg.dur <= 0 || now >= seg.t0 + seg.dur) { v = seg.to; continue; }
+		return seg.from + (seg.to - seg.from) * seg.ease((now - seg.t0) / seg.dur);
+	}
+	return v;
+}
+function motionMode() {
+	if (opts.fps === "static") return "static";
+	if (opts.reduced) return "reduced";
+	return "full";
+}
+function span(dur) {
+	const mode = motionMode();
+	if (mode === "static") return 0;
+	return mode === "reduced" && dur > 0 ? 150 : dur;
+}
+function set(name, to, dur = 0, ease = "move", delay = 0) {
+	const now = performance.now();
+	const mode = motionMode();
+	let d = dur, e = EASE[ease];
+	if (mode === "static") { d = 0; delay = 0; }
+	else if (mode === "reduced" && d > 0) { d = 150; e = EASE.move; }
+	const p = params[name];
+	const t0 = now + delay;
+	const from = value(name, t0);
+	if (delay <= 0) { p.base = value(name, now); p.segs = []; }
+	else p.segs = p.segs.filter(seg => seg.t0 < t0);
+	p.segs.push({ t0, dur: d, from, to, ease: e });
+}
+function setGlow(c, a, dur, delay = 0) {
+	set("gr", c[0], dur, "move", delay);
+	set("gg", c[1], dur, "move", delay);
+	set("gb", c[2], dur, "move", delay);
+	set("glowA", a, dur, "move", delay);
+}
+function settle() {
+	Object.keys(params).forEach(n => { if (n !== "backdrop" && n !== "eyes") jump(n, target(n)); });
+}
+
+const facts = { mode: "button", microphone: null, run: 0, phase: "idle", follow_up: false, outcome: null, ended_at: null, refused: null };
+let heard = null;
+let state = "hidden";
+let shownAt = 0;
+let startedDark = false;
+let timers = [];
+let thinkTimers = [];
+let leaveTimer = null;
+let darkTimer = null;
+let stopSentFor = 0;
+let userSpeaking = false;
+let answerPlaying = false;
+let logText = "";
+let stateChip = null;
+let wordsUntil = 0;
+let shownEnd = null;
+let refusal = null;
+const since = { listening: 0, thinking: 0, timer: 0 };
+
+function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
+function clearTimers() { timers.forEach(clearTimeout); timers = []; clearThink(); }
+function clearThink() { thinkTimers.forEach(clearTimeout); thinkTimers = []; }
+function t(key) { return STRINGS[opts.lang][key]; }
+function idleMicrophone() { return facts.mode === "wake-word" ? "wake" : null; }
+function setMicrophone(v) {
+	facts.microphone = v;
+	if (v !== "speech") {
+		userSpeaking = false;
+		set("haloIn", 0, 200, "exit");
+		set("levelH", 0, 200);
+	}
+}
+function chipSpec(key, icon, color, waitsForWords = false) { return { key, icon, color, waitsForWords }; }
+
+let chipShown = null;
+function wantedChip(now) {
+	if (facts.microphone === "speech") return { key: facts.follow_up ? "listening_again" : "listening", icon: "mic", color: ACCENT, mic: true };
+	if (state === "hidden" || state === "leaving") return null;
+	if (refusal && now < refusal.until) return refusal.chip;
+	if (stateChip && stateChip.waitsForWords && now < wordsUntil + WORDS_OUT) return null;
+	return stateChip;
+}
+function updateChip(now) {
+	const want = wantedChip(now);
+	const id = want ? [want.key, opts.lang, opts.night].join("|") : null;
+	if (id === chipShown) return;
+	chipShown = id;
+	const wasMic = chipEl.dataset.mic === "1";
+	if (!want) {
+		chipEl.classList.toggle("instant", wasMic || motionMode() === "static");
+		chipEl.style.transitionTimingFunction = "cubic-bezier(0.4, 0, 1, 1)";
+		chipEl.style.opacity = "0";
+		chipEl.dataset.mic = "0";
+		return;
+	}
+	chipEl.classList.toggle("instant", !!want.mic || motionMode() === "static");
+	chipEl.style.transitionTimingFunction = "";
+	chipIcon.innerHTML = '<svg viewBox="0 0 24 24">' + ICONS[want.icon] + "</svg>";
+	chipIcon.style.color = want.color;
+	chipText.textContent = t(want.key);
+	chipEl.dataset.mic = want.mic ? "1" : "0";
+	chipEl.style.opacity = opts.night ? String(NIGHT.text) : "1";
+}
+function updateWords(now) {
+	const show = heard !== null && now < wordsUntil && facts.microphone !== "speech" && (state === "thinking" || state === "speaking") && !(refusal && now < refusal.until);
+	if (show && wordsEl.dataset.key !== heard + opts.lang) {
+		wordsEl.dataset.key = heard + opts.lang;
+		const quote = text => opts.lang === "cs" ? "„" + text + "“" : "“" + text + "”";
+		const words = t(heard).split(" ");
+		wordsEl.textContent = quote(words.join(" "));
+		while (wordsEl.scrollHeight > 66 && words.length > 1) {
+			words.shift();
+			wordsEl.textContent = quote("…" + words.join(" "));
+		}
+	}
+	wordsEl.classList.toggle("show", show);
+	wordsEl.style.opacity = show ? (opts.night ? String(NIGHT.text) : "1") : "0";
+	wordsEl.style.color = opts.night ? "var(--text)" : "";
+}
+function hear(key) {
+	heard = key;
+	if (motionMode() !== "full" && state === "thinking" && stateChip) return;
+	wordsUntil = performance.now() + WORDS_MS;
+}
+
+const OPENING = { wake: "listen", listening: "listen", followup: "listen", thinking: "cut", speaking: "cut", announcing: "sound", timer: "sound", error: "cut", unreachable: "cut", micoff: "cut", busy: "cut" };
+function showOverlay(opening) {
+	if (state !== "hidden" && state !== "leaving") return null;
+	clearTimeout(leaveTimer);
+	clearTimeout(darkTimer);
+	const now = performance.now();
+	const fromLeave = state === "leaving";
+	if (fromLeave) Object.keys(params).forEach(n => jump(n, value(n, now)));
+	else startedDark = dash.classList.contains("off");
+	shownAt = now;
+	screenEl.classList.remove("hidden-overlay");
+	if (startedDark) jump("backdrop", 1);
+	else set("backdrop", 1, 180, "enter");
+	if (opening === "cut") {
+		set("eyes", 1, 180, "enter");
+		return opening;
+	}
+	if (!fromLeave) jump("open", CLOSED);
+	const delay = fromLeave ? 0 : 30;
+	set("eyes", 1, 100, "enter", delay);
+	set("open", 1, 320, "spring", delay);
+	setGlow(opening === "sound" ? COLOR.violet : COLOR.cyan, 0.7, 320, delay);
+	return opening;
+}
+function resetPose(keepGlow, keep = []) {
+	const tilted = value("tilt", performance.now()) > 0.1;
+	set("scale", 1, 240);
+	set("gx", 0, 240);
+	if (!keep.includes("gy")) set("gy", 0, 240);
+	set("tilt", 0, 90);
+	set("squint", 1, 240, "move", tilted && motionMode() === "reduced" ? 100 : 0);
+	set("asym", 0, 240);
+	set("band", BAND.rest, 300);
+	set("grey", 0, 300);
+	set("dim", 1, 240);
+	set("haloIn", 0, 200, "exit");
+	set("haloOut", 0, 200, "exit");
+	set("haloFixed", 0, 200, "exit");
+	set("glance", 0, 240);
+	set("bob", 0, 200);
+	set("sway", 0, 200);
+	set("levelH", 0, 200);
+	set("blinkOn", 0, 0);
+	if (!keepGlow) setGlow(COLOR.cyan, 0.7, 300);
+	clearThink();
+}
+
+const OUTCOME = {
+	"no-speech": ["error", "no_speech", "warning", WARNING],
+	"not-understood": ["error", "not_understood", "warning", WARNING],
+	failed: ["error", "failed", "warning", WARNING],
+	unreachable: ["unreachable", "unreachable", "cloudOff", TEXT2],
+	"refused:no-session": ["unreachable", "unreachable", "cloudOff", TEXT2],
+	"refused:off": ["micoff", "microphone_off", "micOff", TEXT2],
+	"refused:microphone": ["micoff", "microphone_failed", "micOff", TEXT2],
+	"refused:busy": ["busy", "busy", "clock", TEXT2]
+};
+
+function enter(next) {
+	const prev = state;
+	let opening = null;
+	if (next !== "hidden" && next !== "exit") opening = showOverlay(OPENING[next]);
+	state = next;
+	clearThink();
+	stateChip = null;
+	switch (next) {
+	case "hidden":
+		clearTimers();
+		hideNow();
+		return;
+	case "exit":
+		leave();
+		return;
+	case "wake": {
+		facts.phase = "waking";
+		const wasOpen = !opening && value("open", performance.now()) > 0.9;
+		resetPose(true);
+		if (!opening) setGlow(COLOR.cyan, 0.7, 300);
+		if (wasOpen && motionMode() === "full") {
+			set("raise", 1.1, 100, "enter");
+			set("raise", 1, 160, "move", span(100));
+		}
+		break;
+	}
+	case "listening":
+	case "followup":
+		facts.phase = "listening";
+		since.listening = performance.now();
+		resetPose(true);
+		setGlow(COLOR.cyan, 0.7, 300);
+		set("scale", 1.06, 200);
+		set("band", BAND.listening, 300);
+		set("haloIn", 1, 200, "enter");
+		set("levelH", 1, 200);
+		set("blinkOn", 1, 0);
+		break;
+	case "thinking": {
+		facts.phase = "thinking";
+		const now = performance.now();
+		if (prev !== "thinking") since.thinking = now;
+		resetPose(true, ["gy"]);
+		setGlow(COLOR.blue, 0.7, 400);
+		const dip = params.gy.segs.find(seg => seg.to > 0 && seg.t0 + seg.dur > now);
+		if (dip) {
+			params.gy.segs = [dip];
+			set("gy", -21, 240, "enter", dip.t0 + dip.dur - now);
+		} else set("gy", -21, 240, "enter");
+		set("squint", 0.74, 300);
+		set("asym", 0.06, 300);
+		set("glance", 1, 0);
+		const soon = motionMode() === "full" ? 4000 : 1500;
+		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking", "dots", TEXT2, true); }, soon));
+		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking_long", "dots", TEXT2, true); }, 15000));
+		break;
+	}
+	case "speaking":
+	case "announcing":
+		facts.phase = next;
+		resetPose(true);
+		setGlow(COLOR.violet, 0.75, 400);
+		set("band", BAND.speaking, 300);
+		set("haloOut", 1, 240, "enter");
+		set("bob", 1, 240);
+		set("blinkOn", 1, 0);
+		answerPlaying = true;
+		if (next === "announcing") stateChip = chipSpec("announcement", "speaker", TEXT2);
+		break;
+	case "timer":
+		facts.phase = "timer";
+		since.timer = performance.now();
+		resetPose(true);
+		setGlow(COLOR.violet, 0.7, 400);
+		set("haloFixed", 0.3, 300, "enter");
+		set("sway", 1, 300);
+		stateChip = chipSpec("timer", "bell", TEXT2);
+		break;
+	case "error":
+		facts.phase = "idle";
+		resetPose(true);
+		setGlow(COLOR.grey, 0.5, 300);
+		set("squint", 0.36, 240, "enter");
+		set("tilt", 15, 200, "enter", 140);
+		set("grey", 1, 300);
+		break;
+	case "unreachable":
+		facts.phase = "idle";
+		resetPose(true);
+		setGlow(COLOR.grey, 0.4, 300);
+		set("squint", 0.5, 260);
+		set("dim", 0.6, 260);
+		set("grey", 1, 300);
+		break;
+	case "micoff":
+		facts.phase = "idle";
+		resetPose(true);
+		setGlow(COLOR.grey, 0, 200);
+		set("open", CLOSED, 200, "exit");
+		set("grey", 1, 300);
+		break;
+	case "busy":
+		facts.phase = "idle";
+		resetPose(true);
+		setGlow(COLOR.grey, 0.5, 300);
+		set("grey", 1, 300);
+		break;
+	}
+	const o = OUTCOME[shownEnd];
+	if (o && o[0] === next) stateChip = chipSpec(o[1], o[2], o[3]);
+	if (next !== "micoff" && target("open") !== 1) set("open", 1, 200, "enter");
+	if (opening === "cut") settle();
+	if (next === "busy") {
+		const d = opening === "cut" ? span(180) : 0;
+		set("squint", 0.72, 100, "enter", d);
+		set("squint", 0.82, 140, "move", d + span(100));
+	}
+	markButtons();
+}
+
+function leave() {
+	answerPlaying = false;
+	clearThink();
+	stateChip = null;
+	wordsUntil = 0;
+	facts.phase = "idle";
+	state = "leaving";
+	set("blinkOn", 0, 0);
+	set("open", CLOSED, 140, "exit");
+	set("eyes", 0, 100, "exit", span(140));
+	set("haloIn", 0, 140, "exit");
+	set("haloOut", 0, 140, "exit");
+	set("haloFixed", 0, 140, "exit");
+	set("glowA", 0, 140, "exit");
+	const wait = motionMode() === "static" ? 30 : 100;
+	if (startedDark) dash.classList.remove("off");
+	set("backdrop", 0, 150, "move", wait);
+	leaveTimer = setTimeout(() => {
+		hideNow();
+		if (!startedDark) return;
+		const left = 10000 - (performance.now() - (facts.ended_at ?? performance.now()));
+		darkTimer = setTimeout(() => {
+			if (state !== "hidden" || !opts.displayOff) return;
+			dash.classList.add("off");
+			note("Display off again 10 s after the run ended (the run started with the display off).");
+		}, Math.max(0, left));
+		note("The run started with the display off: the dashboard shows, and the display goes off 10 s after the run ended unless someone touches the panel.");
+	}, Math.max(span(140) + span(100), wait + span(150)) + 10);
+	markButtons();
+}
+function hideNow() {
+	clearTimeout(leaveTimer);
+	state = "hidden";
+	screenEl.classList.add("hidden-overlay");
+	Object.keys(params).forEach(n => jump(n, target(n)));
+	["backdrop", "eyes", "glowA", "haloIn", "haloOut", "haloFixed"].forEach(n => jump(n, 0));
+	jump("open", CLOSED);
+	stateChip = null;
+	refusal = null;
+	wordsUntil = 0;
+	blinkStart = -1;
+	markButtons();
+}
+
+function refuse(o, hold) {
+	const o2 = OUTCOME[o];
+	facts.refused = o;
+	if (state !== "hidden" && state !== "leaving") {
+		refusal = { chip: chipSpec(o2[1], o2[2], o2[3]), until: performance.now() + 2000 };
+		wordsUntil = 0;
+		note("Refused while a run shows (" + o + "): only the chip changes for 2 s; the run's pose, outcome and microphone stay.");
+		return;
+	}
+	showEnd(o, hold);
+}
+function outcome(o, hold) {
+	facts.outcome = o;
+	facts.ended_at = Math.round(performance.now());
+	showEnd(o, hold);
+}
+function showEnd(o, hold) {
+	const run = facts.run;
+	shownEnd = o;
+	facts.phase = "idle";
+	answerPlaying = false;
+	setMicrophone(idleMicrophone());
+	if (OUTCOME[o]) enter(OUTCOME[o][0]);
+	later(hold, () => {
+		if (facts.run === run && facts.phase === "idle" && state !== "hidden" && state !== "leaving") enter("exit");
+	});
+}
+
+function newRun(followUp) {
+	facts.run += 1;
+	facts.outcome = null;
+	facts.ended_at = null;
+	shownEnd = null;
+	facts.follow_up = !!followUp;
+	refusal = null;
+	heard = null;
+	wordsUntil = 0;
+}
+function startListening(base, followUp) {
+	later(base, () => { if (followUp) newRun(true); setMicrophone("speech"); enter("wake"); });
+	later(base + 450, () => enter(followUp ? "followup" : "listening"));
+}
+function endOfSpeech(at) {
+	later(at, () => { setMicrophone(null); nod(); enter("thinking"); });
+}
+
+const RUNS = {
+	conversation(base = 0) {
+		newRun();
+		startListening(base);
+		later(base + 850, () => { userSpeaking = true; });
+		later(base + 3400, () => { userSpeaking = false; });
+		endOfSpeech(base + 4400);
+		later(base + 5100, () => hear("heard_1"));
+		later(base + 6500, () => enter("speaking"));
+		later(base + 9700, () => outcome("ok", 500));
+	},
+	followup() {
+		newRun();
+		startListening(0);
+		later(850, () => { userSpeaking = true; });
+		later(2800, () => { userSpeaking = false; });
+		endOfSpeech(3800);
+		later(4500, () => hear("heard_1"));
+		later(5700, () => enter("speaking"));
+		later(8300, () => outcome("ok", 500));
+		startListening(8500, true);
+		later(9300, () => { userSpeaking = true; });
+		later(10400, () => { userSpeaking = false; });
+		endOfSpeech(11400);
+		later(12100, () => hear("heard_2"));
+		later(12900, () => enter("speaking"));
+		later(14900, () => outcome("ok", 500));
+	},
+	longthink() {
+		newRun();
+		startListening(0);
+		later(850, () => { userSpeaking = true; });
+		later(2600, () => { userSpeaking = false; });
+		endOfSpeech(3600);
+		later(4300, () => hear("heard_long"));
+		later(20900, () => enter("speaking"));
+		later(23500, () => outcome("ok", 500));
+	},
+	nospeech() {
+		newRun();
+		startListening(0);
+		later(3950, () => outcome("no-speech", 2500));
+	},
+	notunderstood() {
+		newRun();
+		startListening(0);
+		later(850, () => { userSpeaking = true; });
+		later(2200, () => { userSpeaking = false; });
+		endOfSpeech(3200);
+		later(4300, () => outcome("not-understood", 2500));
+	},
+	announcement() {
+		newRun();
+		later(0, () => enter("announcing"));
+		later(5000, () => outcome("ok", 500));
+	},
+	timer() {
+		newRun();
+		later(0, () => enter("timer"));
+		later(3000, () => outcome("ok", 2000));
+	},
+	unreachable() { later(0, () => refuse("refused:no-session", 3000)); },
+	micoff() { later(0, () => refuse("refused:off", 2500)); },
+	busy() { later(0, () => refuse("refused:busy", 2500)); },
+	busytimer() {
+		RUNS.timer();
+		later(1200, () => refuse("refused:busy", 2500));
+	}
+};
+
+function nod() {
+	if (motionMode() !== "full") return;
+	set("gy", 9, 90, "enter");
+	set("gy", 0, 160, "move", 90);
+}
+
+function stopByTap() {
+	if (state === "hidden" || state === "leaving") return false;
+	if (performance.now() - shownAt < TAP_GUARD) { note("Tap ignored: within " + TAP_GUARD + " ms of the screen appearing."); return true; }
+	if (facts.phase === "idle") {
+		clearTimers();
+		if (stopSentFor === facts.run) note("Hold dismissed on the panel; voice_stop was already sent for run " + facts.run + ".");
+		else {
+			stopSentFor = facts.run;
+			note("Hold dismissed; voice_stop for the ended run " + facts.run + " only cancels its pending follow-up.");
+		}
+		enter("exit");
+		return true;
+	}
+	if (stopSentFor === facts.run) return true;
+	stopSentFor = facts.run;
+	clearTimers();
+	setMicrophone(idleMicrophone());
+	facts.outcome = "stopped";
+	facts.ended_at = Math.round(performance.now());
+	note("voice_stop sent once for run " + facts.run + "; the agent ends it and the screen leaves.");
+	enter("exit");
+	return true;
+}
+function note(text) { logText = text; }
+
+screenEl.addEventListener("pointerdown", e => {
+	if (state === "hidden") return;
+	e.preventDefault();
+	stopByTap();
+});
+document.getElementById("listenTile").addEventListener("click", () => {
+	if (state !== "hidden") return;
+	clearTimers();
+	RUNS.conversation();
+	note("Listen pressed on the dashboard; a tap in the next " + TAP_GUARD + " ms would be ignored.");
+});
+document.querySelectorAll("[data-run]").forEach(b => b.addEventListener("click", () => {
+	clearTimers();
+	if (state !== "hidden") hideNow();
+	setMicrophone(idleMicrophone());
+	facts.phase = "idle";
+	userSpeaking = false;
+	answerPlaying = false;
+	note("");
+	RUNS[b.dataset.run]();
+}));
+const HOLD_OUTCOME = { error: "no-speech", unreachable: "refused:no-session", micoff: "refused:off", busy: "refused:busy" };
+document.querySelectorAll("[data-state]").forEach(b => b.addEventListener("click", () => {
+	clearTimers();
+	const s = b.dataset.state;
+	note("");
+	if (s === "exit") { if (state !== "hidden") enter("exit"); return; }
+	if (s === "hidden") { setMicrophone(idleMicrophone()); enter("hidden"); return; }
+	newRun(s === "followup");
+	shownEnd = HOLD_OUTCOME[s] ?? null;
+	if (shownEnd && shownEnd.startsWith("refused:")) facts.refused = shownEnd;
+	else facts.outcome = shownEnd;
+	setMicrophone(s === "wake" || s === "listening" || s === "followup" ? "speech" : idleMicrophone());
+	userSpeaking = s === "listening" || s === "followup";
+	answerPlaying = s === "speaking" || s === "announcing";
+	if (s === "thinking") {
+		hear("heard_1");
+		note("The recognised words show for 3 s; the chip says “One moment” after 4 s (after 1.5 s with reduced motion) and “Still working on it” after 15 s.");
+	}
+	enter(s);
+}));
+function markButtons() {
+	document.querySelectorAll("[data-state]").forEach(b => b.classList.toggle("active", b.dataset.state === (state === "leaving" ? "exit" : state)));
+}
+
+function bindCheck(id, key, fn) {
+	document.getElementById(id).addEventListener("change", e => { opts[key] = e.target.checked; if (fn) fn(); });
+}
+bindCheck("night", "night");
+bindCheck("reduced", "reduced");
+bindCheck("displayOff", "displayOff", () => { clearTimeout(darkTimer); dash.classList.toggle("off", opts.displayOff); });
+bindCheck("haWake", "haWake", () => {
+	facts.mode = opts.haWake ? "wake-word" : "button";
+	if (facts.microphone !== "speech") setMicrophone(idleMicrophone());
+});
+document.getElementById("czech").addEventListener("change", e => {
+	opts.lang = e.target.checked ? "cs" : "en";
+	document.querySelectorAll("[data-s]").forEach(el => { el.textContent = t(el.dataset.s); });
+	if (heard) wordsEl.textContent = "";
+});
+document.querySelectorAll("input[name=fps]").forEach(r => r.addEventListener("change", e => { opts.fps = e.target.value; }));
+document.querySelectorAll("input[name=src]").forEach(r => r.addEventListener("change", e => { opts.src = e.target.value; }));
+const slider = document.getElementById("slider");
+
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+function toWire(db) { return Math.round(255 * clamp01((db - LEVEL.wire[0]) / (LEVEL.wire[1] - LEVEL.wire[0]))); }
+function fromWire(raw, range) {
+	if (raw === null) return 0;
+	const db = LEVEL.wire[0] + (LEVEL.wire[1] - LEVEL.wire[0]) * raw / 255;
+	return Math.pow(clamp01((db - range[0]) / (range[1] - range[0])), LEVEL.shape);
+}
+function powerSum(a, b) { return 10 * Math.log10(Math.pow(10, a / 10) + Math.pow(10, b / 10)); }
+function speechEnvelope(peakDb, floorDb) {
+	let next = 0, words = [];
+	return now => {
+		while (now > next) {
+			const syllables = 2 + Math.floor(Math.random() * 3);
+			let t0 = Math.max(next, now - 400);
+			for (let i = 0; i < syllables; i++) {
+				const len = 160 + Math.random() * 90;
+				words.push({ t0, len, a: 0.55 + Math.random() * 0.45 });
+				t0 += len + 20 + Math.random() * 40;
+			}
+			next = t0 + 120 + Math.random() * 260;
+		}
+		words = words.filter(w => w.t0 + w.len > now - 50);
+		let a = 0;
+		for (const w of words) {
+			const p = (now - w.t0) / w.len;
+			if (p >= 0 && p <= 1) a = Math.max(a, w.a * Math.sin(Math.PI * p) * (0.85 + Math.random() * 0.15));
+		}
+		const floor = floorDb + (Math.random() - 0.5) * 4;
+		return a > 0.001 ? powerSum(floor, peakDb + 20 * Math.log10(a)) : floor;
+	};
+}
+const ROOM_DB = -52;
+const userVoice = speechEnvelope(-18, ROOM_DB);
+const answerVoice = speechEnvelope(-12, -75);
+const level = { inRaw: null, outRaw: null, inF: 0, outF: 0, inE: { x: 0, v: 0 }, outE: { x: 0, v: 0 }, lastBlock: 0, outQ: [], outNext: 0 };
+function sliderWire() { return Math.round(slider.value / 100 * 255); }
+function sampleLevels(now) {
+	if (answerPlaying && (state === "speaking" || state === "announcing")) {
+		if (!level.outQ.length) level.outNext = now;
+		while (level.outNext <= now + LEVEL.lead + 32) {
+			const raw = opts.src === "speech" ? toWire(answerVoice(level.outNext)) : opts.src === "slider" ? sliderWire() : 0;
+			level.outQ.push({ at: level.outNext, raw });
+			level.outNext += 32;
+		}
+		level.outQ = level.outQ.filter(b => b.at > now - 64);
+	} else {
+		level.outQ = [];
+	}
+	level.outRaw = outAt(now);
+	if (now - level.lastBlock < 32) return;
+	level.lastBlock = now;
+	if (facts.microphone === "speech" && (state === "listening" || state === "followup")) {
+		const db = opts.src === "speech" ? (userSpeaking ? userVoice(now) : ROOM_DB + (Math.random() - 0.5) * 4) : ROOM_DB;
+		level.inRaw = opts.src === "slider" ? sliderWire() : toWire(db);
+	} else {
+		level.inRaw = null;
+	}
+}
+function outAt(t) {
+	let raw = null;
+	for (const b of level.outQ) if (b.at <= t) raw = b.raw;
+	return raw;
+}
+function follow(current, target, dt) {
+	const tau = target > current ? 80 : 300;
+	return current + (target - current) * (1 - Math.exp(-dt / tau));
+}
+function spring(s, target, dt) {
+	const { w, z } = EYE_SPRING;
+	for (let left = dt / 1000; left > 1e-9; left -= 0.004) {
+		const h = Math.min(0.004, left);
+		s.v += (w * w * (target - s.x) - 2 * z * w * s.v) * h;
+		s.x += s.v * h;
+	}
+}
+
+const MOVES = ["gx", "gy", "scale", "open", "squint", "raise", "tilt"];
+function moving(now) {
+	return MOVES.some(n => params[n].segs.some(seg => seg.dur > 0 && now >= seg.t0 - 60 && now < seg.t0 + seg.dur + 60));
+}
+let blinkAt = 0, blinkStart = -1, blinkArmed = false;
+function blinkFactor(now, enabled) {
+	if (!enabled) blinkArmed = false;
+	else if (!blinkArmed) { blinkArmed = true; blinkAt = now + 2000 + Math.random() * 2500; }
+	if (enabled && blinkStart < 0 && now >= blinkAt) {
+		if (moving(now)) blinkAt = now + 300;
+		else blinkStart = now;
+	}
+	if (blinkStart >= 0) {
+		const e = now - blinkStart;
+		if (e < 70) return 1 - (1 - 0.08) * EASE.exit(e / 70);
+		if (e < 180) return 0.08 + (1 - 0.08) * EASE.enter((e - 70) / 110);
+		blinkStart = -1;
+		blinkAt = now + 3500 + Math.random() * 2500;
+	}
+	return 1;
+}
+
+function saccade(t) {
+	if (t <= 0) return 0;
+	let at = 0, from = 0, to = SACCADE.dx;
+	for (let i = 0; ; i++) {
+		if (t < at + SACCADE.dart) return from + (to - from) * EASE.enter((t - at) / SACCADE.dart);
+		const hold = SACCADE.holds[i % SACCADE.holds.length];
+		if (t < at + SACCADE.dart + hold) return to;
+		at += SACCADE.dart + hold;
+		from = to;
+		to = -to;
+	}
+}
+function gazeX(now, side) {
+	const t = now - since.thinking - SACCADE.first;
+	const lead = saccade(t), trail = saccade(t - SACCADE.lag);
+	return side * (lead - trail) >= 0 ? lead : trail;
+}
+
+function capsule(c, x, y, w, h) {
+	const r = Math.min(w, h) / 2;
+	c.beginPath();
+	c.roundRect(x - w / 2, y - h / 2, w, h, r);
+}
+function mix(a, b, k) { return a.map((v, i) => Math.round(v + (b[i] - v) * k)); }
+function rgba(c, a) { return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + Math.max(0, Math.min(1, a)).toFixed(3) + ")"; }
+
+const glowCanvas = document.createElement("canvas");
+const glowCtx = glowCanvas.getContext("2d");
+function glowSprite(w, h, color, alpha) {
+	const sw = Math.ceil(w + 96), sh = Math.ceil(h + 96);
+	if (glowCanvas.width !== sw * dpr || glowCanvas.height !== sh * dpr) { glowCanvas.width = sw * dpr; glowCanvas.height = sh * dpr; }
+	const g = glowCtx;
+	g.setTransform(1, 0, 0, 1, 0, 0);
+	g.clearRect(0, 0, glowCanvas.width, glowCanvas.height);
+	g.fillStyle = "#000";
+	g.shadowOffsetX = 100000;
+	capsule(g, sw * dpr / 2 - 100000, sh * dpr / 2, w * dpr, h * dpr);
+	g.shadowColor = rgba(color, alpha);
+	g.shadowBlur = 36 * dpr;
+	g.fill();
+	g.shadowColor = rgba(color, alpha * 0.8);
+	g.shadowBlur = 14 * dpr;
+	g.fill();
+	g.shadowColor = "transparent";
+	g.shadowBlur = 0;
+	g.shadowOffsetX = 0;
+	return { canvas: glowCanvas, w: sw, h: sh };
+}
+
+let lastFrame = performance.now(), frameToggle = false;
+function frame(now) {
+	requestAnimationFrame(frame);
+	const dt = Math.min(100, now - lastFrame);
+	lastFrame = now;
+	sampleLevels(now);
+	const inTarget = fromWire(level.inRaw, LEVEL.in);
+	level.inF = follow(level.inF, inTarget, dt);
+	level.outF = follow(level.outF, fromWire(level.outRaw, LEVEL.out), dt);
+	spring(level.inE, inTarget, dt);
+	spring(level.outE, fromWire(outAt(now + LEVEL.lead), LEVEL.out), dt);
+	updateChip(now);
+	updateWords(now);
+	document.getElementById("badge").classList.toggle("show", facts.microphone === "wake");
+	updateReadout();
+	if (opts.fps === "30") { frameToggle = !frameToggle; if (frameToggle) return; }
+	draw(now);
+}
+
+function draw(now) {
+	const mode = motionMode();
+	const W = 480;
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	ctx.clearRect(0, 0, W, W);
+	if (state === "hidden") return;
+	const b = value("backdrop", now);
+	ctx.globalCompositeOperation = "source-over";
+	ctx.globalAlpha = b;
+	if (opts.night || startedDark) { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, W); }
+	else ctx.drawImage(backdrop, 0, 0);
+	ctx.globalAlpha = 1;
+
+	const live = mode !== "static";
+	const full = mode === "full";
+	const night = opts.night;
+	const inL = live ? level.inF : 0;
+	const outL = live ? level.outF : 0;
+	const inE = live ? clamp01(level.inE.x) : 0;
+	const outE = live ? clamp01(level.outE.x) : 0;
+	const eyes = value("eyes", now);
+	const dim = value("dim", now) * eyes * (night ? NIGHT.eyes : 1);
+	const glow = [value("gr", now), value("gg", now), value("gb", now)].map(Math.round);
+	const glowA = value("glowA", now) * value("dim", now) * eyes * (night ? NIGHT.glow : 1);
+
+	const haloIn = value("haloIn", now);
+	let halo = haloIn * (0.25 + 0.75 * inL) + value("haloOut", now) * (0.15 + 0.6 * outL) + value("haloFixed", now);
+	halo *= b * eyes;
+	if (night) halo = 0;
+	if (mode === "static") halo = Math.min(halo, haloIn * 0.4 + value("haloOut", now) * 0.3 + value("haloFixed", now));
+	if (halo > 0.001) {
+		ctx.globalCompositeOperation = "lighter";
+		const core = ctx.createRadialGradient(CX, CY, 0, CX, CY, HALO.core);
+		core.addColorStop(0, rgba(glow, HALO.coreA * halo));
+		core.addColorStop(0.5, rgba(glow, HALO.coreMidA * halo));
+		core.addColorStop(1, rgba(glow, 0));
+		ctx.fillStyle = core;
+		ctx.fillRect(CX - HALO.core, CY - HALO.core, 2 * HALO.core, 2 * HALO.core);
+		const outerGain = 1 - haloIn * 0.4 * (1 - inL);
+		const outer = ctx.createRadialGradient(CX, CY, 40, CX, CY, HALO.outer);
+		outer.addColorStop(0, rgba(glow, HALO.outerA * halo * outerGain));
+		outer.addColorStop(1, rgba(glow, 0));
+		ctx.fillStyle = outer;
+		ctx.fillRect(CX - HALO.outer, CY - HALO.outer, 2 * HALO.outer, 2 * HALO.outer);
+	}
+
+	const glance = full ? value("glance", now) : 0;
+	const sway = full ? value("sway", now) * 6 * Math.sin((now - since.timer) / 1000 * 2 * Math.PI) : 0;
+	const bobAmt = value("bob", now);
+	const levelH = value("levelH", now);
+	const scale = value("scale", now);
+	const gy = value("gy", now) - (full ? 10.5 * outE * bobAmt : 0);
+	let heightGain = 1, widthGain = 1;
+	if (full) {
+		const breath = BREATH.amount * levelH * (1 - inE) * Math.sin((now - since.listening) / BREATH.period * 2 * Math.PI);
+		heightGain = 1 + 0.12 * inE * levelH + 0.15 * outE * bobAmt + breath;
+		widthGain = 1 - 0.05 * inE * levelH - 0.06 * outE * bobAmt;
+	} else if (night && live) {
+		heightGain = 1 + 0.03 * (inE * levelH + outE * bobAmt);
+	}
+	const blink = blinkFactor(now, full && value("blinkOn", now) > 0.5);
+	const stretch = value("open", now) * value("raise", now) * blink;
+	const squash = full ? Math.max(0.94, Math.min(1.12, 1 + 0.12 * (1 - stretch))) : 1;
+	const squint = value("squint", now), asym = value("asym", now);
+	const w = EYE_W * scale * widthGain * squash;
+	const tilt = value("tilt", now) * Math.PI / 180;
+	const grey = value("grey", now);
+	const band = value("band", now);
+	const top = mix(COLOR.eyeTop, COLOR.greyTop, grey);
+	const mid = mix(COLOR.eyeMid, COLOR.greyMid, grey);
+	const bottom = mix(COLOR.eyeBottom, COLOR.greyBottom, grey);
+
+	for (const side of [-1, 1]) {
+		const h = Math.max(9, EYE_H * scale * stretch * (squint - side * asym) * heightGain);
+		const x = CX + side * EYE_DX * scale + value("gx", now) + (glance > 0.001 ? glance * gazeX(now, side) : 0) + sway;
+		const y = CY + gy;
+		ctx.save();
+		ctx.translate(x, y);
+		ctx.rotate(side * tilt);
+		if (glowA > 0.001) {
+			ctx.globalCompositeOperation = "lighter";
+			const sprite = glowSprite(EYE_W, h, glow, glowA);
+			ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
+		}
+		ctx.globalCompositeOperation = "source-over";
+		ctx.globalAlpha = Math.max(0, Math.min(1, dim));
+		const g = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+		g.addColorStop(0, rgba(top, 1));
+		g.addColorStop(band, rgba(mid, 1));
+		g.addColorStop(1, rgba(bottom, 1));
+		ctx.fillStyle = g;
+		capsule(ctx, 0, 0, w, h);
+		ctx.fill();
+		ctx.restore();
+	}
+	ctx.globalAlpha = 1;
+	ctx.globalCompositeOperation = "source-over";
+}
+
+let readoutAt = 0;
+function updateReadout() {
+	const now = performance.now();
+	if (now - readoutAt < 100) return;
+	readoutAt = now;
+	document.getElementById("barIn").style.width = (level.inF * 100).toFixed(0) + "%";
+	document.getElementById("barOut").style.width = (level.outF * 100).toFixed(0) + "%";
+	document.getElementById("valIn").textContent = level.inRaw === null ? "–" : level.inRaw;
+	document.getElementById("valOut").textContent = level.outRaw === null ? "–" : level.outRaw;
+	const shown = {
+		voice: facts,
+		voice_heard: heard && now < wordsUntil ? { run: facts.run, text: t(heard) } : null,
+		display: { dark_room: opts.night, reduce_motion: opts.reduced },
+		voice_level: { in: level.inRaw, out: level.outRaw }
+	};
+	document.getElementById("facts").textContent = Object.entries(shown).map(([k, v]) => k + ": " + JSON.stringify(v)).join("\n");
+	document.getElementById("log").textContent = logText;
+}
+
+function fit() {
+	const bezel = document.getElementById("bezel");
+	const avail = Math.min(window.innerWidth - 32, 500);
+	if (avail < 500) {
+		const k = avail / 500;
+		bezel.style.transform = "scale(" + k + ")";
+		bezel.style.marginBottom = (-(1 - k) * 500) + "px";
+		bezel.style.marginRight = (-(1 - k) * 500) + "px";
+	} else {
+		bezel.style.transform = "";
+		bezel.style.marginBottom = "";
+		bezel.style.marginRight = "";
+	}
+}
+window.addEventListener("resize", fit);
+fit();
+markButtons();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

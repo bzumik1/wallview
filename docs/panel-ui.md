@@ -48,7 +48,7 @@ Animations make the panel feel alive and show that it is working, but a wall dis
 
 - **Animate changes**: entrances, steps completing, screen transitions. **Loops** (the drifting networks, the pulsing step, the breathing logo outside boot) run for the first 2 min of a state, or while Presence is on (on the no-Wi-Fi screen: after a touch), then settle into a static frame with the pixel shift.
 - **One moving element per screen.** While the networks drift, the active step does not pulse. Time-based and locked to vblank, eased (`ease-out` 200–400 ms for entrances, `ease-in-out` for movement); opacity, position and scale of pre-rendered layers only, no animated blur.
-- **Calm states**: no motion in a dark room, on the screensaver, while the backlight is off, or on prompts (only the countdown, the arming and the hold fill move).
+- **Calm states**: no motion in a dark room, on the screensaver, while the backlight is off, or on prompts (only the countdown, the arming and the hold fill move). The Voice screen is the exception in a dark room: someone is talking to the panel, so it moves as by day at night brightness ([night](design/voice-assistant-screen.md#night-and-dark-room)).
 - **Degrade, never stutter**: when a frame misses its vblank or the CPU is thermally capped, loops stop and transitions become cuts.
 
 | Where | Animation |
@@ -187,7 +187,7 @@ Development panel on 2026.12.1.dev23, cage 0.2.1 with wlroots 0.19.2 from the im
 - **Nothing is drawn while nothing changes**; the GPU is idle on static screens.
 - **Text:** Inter static instances (Light, Regular, Medium, Semibold) converted from the bundled variable font at build time, subset to Latin with Latin Extended-A and the symbols used, in a glyph atlas. Shaping and layout are shared by both presenters. Characters Inter lacks show as a box.
 - **Logo:** the layers `tools/logo/make-logo.py` produces, as textures, with the boot keyframes.
-- **Software presenter:** layers rasterised once with `tiny-skia` (BSD-3-Clause), per-frame work only write-only blits (dumb buffers are write-combined; reading them is slow), channel order swapped at paint time (XRGB8888 is BGRX in memory), damage tracked per buffer. Static screens, no loops. It presents through `wl_shm` in cage when GL fails to start or the context is lost, and on direct DRM in golden and in WebKit mode. cage composites a `wl_shm` buffer with the same GPU, so this does not cover a hung GPU; a hung GPU shows as a stale presentation age in the heartbeat. There is no GL path on direct DRM. A static, libseat-free build can be frozen for golden.
+- **Software presenter:** layers rasterised once with `tiny-skia` (BSD-3-Clause), per-frame work only write-only blits (dumb buffers are write-combined; reading them is slow), channel order swapped at paint time (XRGB8888 is BGRX in memory), damage tracked per buffer. Static screens, no loops, with one exception: the Voice screen animates in software until the GPU presenter exists, with glow sprites rendered at build time, one fused pass over small dirty rectangles and its own CPU gate (decided by default on 2026-12-06, pending Jakub; [`design/voice-assistant-screen.md`](design/voice-assistant-screen.md#rendering-decided-by-default)). It presents through `wl_shm` in cage when GL fails to start or the context is lost, and on direct DRM in golden and in WebKit mode. cage composites a `wl_shm` buffer with the same GPU, so this does not cover a hung GPU; a hung GPU shows as a stale presentation age in the heartbeat. There is no GL path on direct DRM. A static, libseat-free build can be frozen for golden.
 - **Gate before the skeleton is accepted:** worst frame time of every animation at 816 MHz under 12 ms, and a 2 h temperature soak on the setup screen no warmer than the dashboard idling; animations that do not pass are simplified.
 - Slint is not an option: GPLv3 or a paid licence for embedded use, while WallView's userspace is MIT. LVGL stays the plan's candidate for a native dashboard one day.
 
@@ -371,6 +371,10 @@ The agent's update state ([`ota.md`](ota.md#agent-and-home-assistant)) drives a 
 - **Night:** brightness follows the light sensor through Auto brightness (exists). In a dark room (Auto brightness at its minimum for 1 min) the clock uses the night palette (text at about 40 %, no glow, no motion).
 - WebKit mode differs ([WebKit mode](#webkit-mode)).
 
+### Voice assistant
+
+While someone talks to the voice assistant, the Voice screen shows two glowing eyes that listen, think and speak over the dashboard, with the microphone indicator of #181; priority 4 in the screen manager once implemented. Design, states, timing, render budget and the agent facts: [`design/voice-assistant-screen.md`](design/voice-assistant-screen.md) (#191). It changes `ui.sock`: voice facts are pushed as events at once instead of with the 1 s snapshot, and the agent uses the microphone for a run only after the UI confirms the indicator is on screen, with a backlight sign where there is no UI ([privacy](design/voice-assistant-screen.md#privacy-181)).
+
 ## Home Assistant entities
 
 New on the panel's ESPHome device; config entities unless noted. Every entity that changes the panel is refused while no API key is provisioned.
@@ -384,6 +388,7 @@ New on the panel's ESPHome device; config entities unless noted. Every entity th
 | Screensaver | select: Off, Black, Clock |
 | Screensaver delay | number, s |
 | Wake on presence | switch |
+| Reduce motion | switch, default off: native screens change poses in 150 ms without overshoot, loops and level-driven motion stop ([voice screen](design/voice-assistant-screen.md#accessibility)) |
 | Offline screen entities | text, up to 255 characters |
 | Screen | text sensor, diagnostic: setup, boot, dashboard, signed out, dashboard problem, wi-fi changed, offline, info, prompt, update, identify, screensaver, display off |
 
