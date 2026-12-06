@@ -131,12 +131,11 @@ impl Canceller {
         let delay = if (KEEP_LOW..=KEEP_HIGH).contains(&relative) { self.delay } else { lag.saturating_sub(TARGET_DELAY).min(MAX_DELAY) };
         if delay != self.delay {
             let delta = match self.lag {
-                None => {
-                    if lag.saturating_sub(self.delay) >= PARTITIONS * BLOCK {
-                        self.mdf.restart();
-                    }
-                    delay as i64 - self.delay as i64
+                None if lag.saturating_sub(self.delay) >= PARTITIONS * BLOCK => {
+                    self.mdf.restart();
+                    0
                 }
+                None => delay as i64 - self.delay as i64,
                 Some(previous) => {
                     let best = self.snapshots.iter().filter(|snapshot| snapshot.position.is_some()).fold(None::<&Snapshot>, |best, snapshot| match best {
                         Some(current) if current.quality >= snapshot.quality => Some(current),
@@ -463,30 +462,53 @@ mod tests {
             .collect()
     }
 
+    struct Locks {
+        changes: Vec<(u64, bool, bool)>,
+        linear: Vec<f32>,
+        microphone: Vec<f32>,
+    }
+
+    fn locks(lags: &[(usize, usize)], seed: u64) -> Locks {
+        let mut noise = Noise(seed);
+        let mut reference = vec![0.0; SAMPLE_RATE];
+        reference.extend(syllables(&mut noise, 8 * SAMPLE_RATE, 0.1));
+        let echoes: Vec<Vec<f32>> = lags.iter().map(|&(_, lag)| room(&reference, lag, &mut noise)).collect();
+        let microphone: Vec<f32> = (0..reference.len()).map(|index| echoes[lags.iter().rposition(|&(from, _)| index >= from).unwrap_or(0)][index]).collect();
+        let mut canceller = Canceller::new(Preset::Balanced);
+        let mut result = Locks { changes: Vec::new(), linear: Vec::new(), microphone: microphone.clone() };
+        for (reference, microphone) in blocks(&reference, &microphone) {
+            let adapted = canceller.mdf.adapted();
+            canceller.process(reference, microphone);
+            result.linear.extend(canceller.linear());
+            if let Some(change) = canceller.last_change().filter(|change| change.0 == canceller.blocks) {
+                result.changes.push((change.0, adapted, canceller.mdf.adapted()));
+            }
+        }
+        result
+    }
+
     #[test]
     fn reconverges_quickly_after_a_first_lock_beyond_the_filter() {
-        for lag in [900, 1300, 2400] {
-            let mut noise = Noise(17 + lag as u64);
-            let mut reference = vec![0.0; SAMPLE_RATE];
-            reference.extend(syllables(&mut noise, 6 * SAMPLE_RATE, 0.1));
-            let microphone = room(&reference, lag, &mut noise);
-            let mut canceller = Canceller::new(Preset::Balanced);
-            let mut linear = Vec::new();
-            let mut first = None;
-            for (reference, microphone) in blocks(&reference, &microphone) {
-                canceller.process(reference, microphone);
-                linear.extend(canceller.linear());
-                if first.is_none() && canceller.last_change().is_some() {
-                    first = canceller.last_change();
-                    assert!(!canceller.mdf.adapted(), "lag {lag}: still adapted after the lock");
-                }
-            }
-            let lock = first.map(|change| change.0 as usize * BLOCK).expect("locks");
+        for lag in [768, 780, 900, 1300, 2400] {
+            let Locks { changes, linear, microphone } = locks(&[(0, lag)], 17 + lag as u64);
+            let &(block, adapted_before, adapted_after) = changes.first().expect("locks");
+            assert!(adapted_before && !adapted_after, "lag {lag}: adapted {adapted_before} before and {adapted_after} after the lock");
+            let lock = block as usize * BLOCK;
             let window = lock + SAMPLE_RATE / 4..lock + 3 * SAMPLE_RATE / 4;
             let reduction = 10.0 * (power(&microphone[window.clone()]) / power(&linear[window])).log10();
             eprintln!("lag {lag}: lock at {:.2} s, linear ERLE {reduction:.1} dB in 0.25-0.75 s after it", lock as f64 / SAMPLE_RATE as f64);
             assert!(reduction > 7.5, "lag {lag}: {reduction}");
         }
+    }
+
+    #[test]
+    fn keeps_the_filter_on_a_first_lock_inside_it_and_on_a_later_lock() {
+        for lag in [400, 764] {
+            let changes = locks(&[(0, lag)], 17 + lag as u64).changes;
+            assert!(matches!(changes.first(), Some((_, true, true))), "lag {lag}: {changes:?}");
+        }
+        let changes = locks(&[(0, 400), (5 * SAMPLE_RATE, 1300)], 23).changes;
+        assert!(changes.len() >= 2 && changes[1..].iter().all(|&(_, before, after)| before && after), "{changes:?}");
     }
 
     #[test]

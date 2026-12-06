@@ -148,6 +148,8 @@ impl Mdf {
         self.leak = 0.0;
         self.adapted_sum = 0.0;
         self.adapted = false;
+        self.error = [Complex32::default(); BINS];
+        self.difference = [0.0; 4];
     }
 
     #[cfg(test)]
