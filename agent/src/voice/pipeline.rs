@@ -11,6 +11,8 @@ const NEXT_RUN: Duration = Duration::from_millis(200);
 const LONGEST_BACKOFF: Duration = Duration::from_secs(300);
 const UNAVAILABLE_AFTER: u32 = 2;
 const HEALTHY_STREAM: Duration = Duration::from_secs(30);
+pub const OPEN_MICROPHONE: Duration = Duration::from_millis(3500);
+pub const TRAILING_QUIET: Duration = Duration::from_millis(1000);
 const HARMLESS_WAKE_WORD_ERRORS: [&str; 2] = ["duplicate_wake_up_detected", "wake_word_detection_aborted"];
 const SILENT_ERRORS: [&str; 3] = ["no_wake_word", "duplicate_wake_up_detected", "wake_word_detection_aborted"];
 
@@ -20,6 +22,7 @@ pub enum Event {
     RunStart,
     RunEnd,
     WakeWordEnd,
+    SpeechStart,
     SpeechEnd,
     IntentEnd { conversation_id: String, continue_conversation: bool },
     TtsEnd { has_audio: bool },
@@ -40,6 +43,25 @@ pub enum Action {
     FollowUpCue,
     ErrorTone,
     AnswerFinished,
+    CheckSpeech,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SpeechGuard {
+    listening_since: Option<Instant>,
+    heard_by_home_assistant: bool,
+    checked: bool,
+    last_speech_on_the_panel: Option<Instant>,
+}
+
+impl SpeechGuard {
+    fn deadline_passed(&self, now: Instant) -> bool {
+        !self.checked && !self.heard_by_home_assistant && self.listening_since.is_some_and(|since| now.duration_since(since) >= OPEN_MICROPHONE)
+    }
+
+    fn quiet_after_speech(&self, now: Instant) -> bool {
+        !self.heard_by_home_assistant && self.last_speech_on_the_panel.is_some_and(|last| now.duration_since(last) >= TRAILING_QUIET)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +94,7 @@ pub struct Pipeline {
     follow_up: bool,
     follow_up_run: bool,
     mode: Option<Mode>,
+    guard: Option<SpeechGuard>,
 }
 
 impl Pipeline {
@@ -91,6 +114,7 @@ impl Pipeline {
             follow_up: false,
             follow_up_run: false,
             mode: None,
+            guard: None,
         }
     }
 
@@ -219,6 +243,13 @@ impl Pipeline {
                 self.phase = Phase::Idle;
                 vec![Action::Stop]
             }
+            Phase::Streaming { stage: Stage::Speech, .. } if self.guard.is_some_and(|guard| guard.deadline_passed(now)) => {
+                if let Some(guard) = &mut self.guard {
+                    guard.checked = true;
+                }
+                vec![Action::CheckSpeech]
+            }
+            Phase::Streaming { stage: Stage::Speech, .. } if self.guard.is_some_and(|guard| guard.quiet_after_speech(now)) => self.stop_streaming(now),
             Phase::Streaming { stage: Stage::Speech, since } if now.duration_since(since) >= SPEECH_LIMIT => {
                 self.phase = Phase::Waiting { since: now };
                 vec![Action::EndAudio]
@@ -238,6 +269,36 @@ impl Pipeline {
             _ => Vec::new(),
         });
         actions
+    }
+
+    pub fn listening(&mut self, now: Instant) -> bool {
+        match (self.phase, &mut self.guard) {
+            (Phase::Streaming { stage: Stage::Speech, .. }, Some(guard)) if !guard.heard_by_home_assistant => {
+                guard.listening_since.get_or_insert(now);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn speech_on_the_panel(&mut self, now: Instant) {
+        if let Some(last) = self.guard.as_mut().and_then(|guard| guard.last_speech_on_the_panel.as_mut()) {
+            *last = (*last).max(now);
+        }
+    }
+
+    pub fn speech_checked(&mut self, now: Instant, last_speech: Option<Instant>) -> Vec<Action> {
+        if !matches!(self.phase, Phase::Streaming { stage: Stage::Speech, .. }) {
+            return Vec::new();
+        }
+        match (last_speech, &mut self.guard) {
+            (Some(last), Some(guard)) => {
+                guard.last_speech_on_the_panel = Some(last);
+                Vec::new()
+            }
+            (Some(_), None) => Vec::new(),
+            (None, _) => self.abort(now, Stage::Speech),
+        }
     }
 
     pub fn listen(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
@@ -312,6 +373,12 @@ impl Pipeline {
                 self.phase = Phase::Streaming { stage: Stage::Speech, since: now };
                 vec![Action::WakeDisplay, Action::Cue]
             }
+            Event::SpeechStart => {
+                if let (Phase::Streaming { stage: Stage::Speech, .. }, Some(guard)) = (self.phase, &mut self.guard) {
+                    guard.heard_by_home_assistant = true;
+                }
+                Vec::new()
+            }
             Event::SpeechEnd => self.stop_streaming(now),
             Event::IntentEnd { conversation_id, continue_conversation } => {
                 self.conversation_id = conversation_id;
@@ -380,6 +447,7 @@ impl Pipeline {
             self.unanswered = 0;
         }
         if stage == Stage::Speech {
+            self.guard = Some(SpeechGuard::default());
             vec![Action::WakeDisplay, if self.follow_up_run { Action::FollowUpCue } else { Action::Cue }]
         } else {
             Vec::new()
@@ -388,6 +456,7 @@ impl Pipeline {
 
     fn start(&mut self, now: Instant, stage: Stage) -> Vec<Action> {
         self.phase = Phase::Starting { stage, since: now };
+        self.guard = None;
         self.run_failed = false;
         self.wake_word_ended = false;
         self.follow_up_run = false;
@@ -928,5 +997,129 @@ mod tests {
         assert_eq!(pipeline.tick(now, Mode::Button), vec![Action::Stop]);
         assert!(!pipeline.busy());
         assert!(pipeline.tick(now + Duration::from_secs(5), Mode::Button).is_empty());
+    }
+
+    fn listening_run(now: Instant) -> Pipeline {
+        let mut pipeline = Pipeline::new(now);
+        pipeline.listen(now, Mode::Button);
+        started(&mut pipeline, now);
+        pipeline
+    }
+
+    #[test]
+    fn the_deadline_counts_from_the_first_unmuted_block() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        assert!(pipeline.tick(now + Duration::from_secs(10), Mode::Button).is_empty());
+        let open = now + Duration::from_secs(10);
+        pipeline.listening(open);
+        pipeline.listening(open + Duration::from_secs(1));
+        assert!(pipeline.tick(open + OPEN_MICROPHONE - Duration::from_millis(1), Mode::Button).is_empty());
+        assert_eq!(pipeline.tick(open + OPEN_MICROPHONE, Mode::Button), vec![Action::CheckSpeech]);
+        assert!(pipeline.tick(open + OPEN_MICROPHONE + Duration::from_secs(1), Mode::Button).is_empty());
+    }
+
+    #[test]
+    fn a_run_nobody_spoke_in_is_aborted_with_the_error_tone() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        pipeline.listening(now);
+        assert_eq!(pipeline.tick(now + OPEN_MICROPHONE, Mode::Button), vec![Action::CheckSpeech]);
+        assert_eq!(pipeline.speech_checked(now + OPEN_MICROPHONE, None), vec![Action::Stop, Action::ErrorTone]);
+        assert!(!pipeline.busy());
+        assert!(pipeline.event(now + OPEN_MICROPHONE, Event::RunEnd).is_empty());
+        assert_eq!(pipeline.backoff(), NEXT_RUN);
+    }
+
+    #[test]
+    fn a_short_word_only_the_panel_heard_ends_the_stream_at_the_deadline() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        pipeline.listening(now);
+        let deadline = now + OPEN_MICROPHONE;
+        assert_eq!(pipeline.tick(deadline, Mode::Button), vec![Action::CheckSpeech]);
+        assert!(pipeline.speech_checked(deadline, Some(now + Duration::from_secs(1))).is_empty());
+        assert_eq!(pipeline.tick(deadline, Mode::Button), vec![Action::EndAudio]);
+        assert!(!pipeline.streaming());
+        assert!(pipeline.busy());
+    }
+
+    #[test]
+    fn speech_that_starts_just_before_the_deadline_is_not_cut() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        pipeline.listening(now);
+        let deadline = now + OPEN_MICROPHONE;
+        assert_eq!(pipeline.tick(deadline, Mode::Button), vec![Action::CheckSpeech]);
+        assert!(pipeline.speech_checked(deadline, Some(deadline - Duration::from_millis(200))).is_empty());
+        let mut at = deadline;
+        while at < deadline + Duration::from_secs(2) {
+            pipeline.speech_on_the_panel(at);
+            assert!(pipeline.tick(at, Mode::Button).is_empty());
+            at += Duration::from_millis(32);
+        }
+        let last = at - Duration::from_millis(32);
+        assert!(pipeline.tick(last + TRAILING_QUIET - Duration::from_millis(1), Mode::Button).is_empty());
+        assert!(pipeline.streaming());
+        assert_eq!(pipeline.tick(last + TRAILING_QUIET, Mode::Button), vec![Action::EndAudio]);
+    }
+
+    #[test]
+    fn late_speech_is_handed_to_home_assistant_once_it_reports_it() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        pipeline.listening(now);
+        let deadline = now + OPEN_MICROPHONE;
+        assert_eq!(pipeline.tick(deadline, Mode::Button), vec![Action::CheckSpeech]);
+        assert!(pipeline.speech_checked(deadline, Some(deadline - Duration::from_millis(400))).is_empty());
+        assert!(pipeline.event(deadline, Event::SpeechStart).is_empty());
+        assert!(!pipeline.listening(deadline));
+        assert!(pipeline.tick(deadline + Duration::from_secs(10), Mode::Button).is_empty());
+        assert!(pipeline.streaming());
+        assert_eq!(pipeline.event(deadline, Event::SpeechEnd), vec![Action::EndAudio]);
+    }
+
+    #[test]
+    fn speech_home_assistant_heard_is_left_to_its_end_of_speech() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        pipeline.listening(now);
+        assert!(pipeline.event(now, Event::SpeechStart).is_empty());
+        assert!(pipeline.tick(now + OPEN_MICROPHONE, Mode::Button).is_empty());
+        assert!(pipeline.tick(now + Duration::from_secs(20), Mode::Button).is_empty());
+        assert!(pipeline.streaming());
+        assert_eq!(pipeline.event(now, Event::SpeechEnd), vec![Action::EndAudio]);
+    }
+
+    #[test]
+    fn an_end_of_speech_on_the_deadline_tick_wins() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        pipeline.listening(now);
+        assert_eq!(pipeline.event(now + OPEN_MICROPHONE, Event::SpeechEnd), vec![Action::EndAudio]);
+        assert!(pipeline.tick(now + OPEN_MICROPHONE, Mode::Button).is_empty());
+        assert!(pipeline.speech_checked(now + OPEN_MICROPHONE, None).is_empty());
+        assert!(pipeline.busy());
+    }
+
+    #[test]
+    fn a_wake_word_run_is_left_to_home_assistant_and_a_follow_up_is_guarded() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.set_follow_up(now, true);
+        pipeline.tick(now, Mode::WakeWord);
+        started(&mut pipeline, now);
+        assert_eq!(pipeline.event(now, Event::WakeWordEnd), vec![Action::WakeDisplay, Action::Cue]);
+        pipeline.listening(now);
+        assert!(pipeline.tick(now + Duration::from_secs(10), Mode::WakeWord).is_empty());
+        assert!(pipeline.streaming());
+        pipeline.event(now, Event::SpeechEnd);
+        pipeline.event(now, Event::IntentEnd { conversation_id: "c".into(), continue_conversation: true });
+        pipeline.event(now, Event::RunEnd);
+        let later = now + Duration::from_secs(11);
+        assert_eq!(pipeline.tick(later, Mode::WakeWord), vec![speech_start("c")]);
+        started(&mut pipeline, later);
+        pipeline.listening(later);
+        assert_eq!(pipeline.tick(later + OPEN_MICROPHONE, Mode::WakeWord), vec![Action::CheckSpeech]);
     }
 }

@@ -14,9 +14,9 @@ use crate::esphome::message_type;
 use crate::esphome::Sender;
 use crate::media::Claim;
 
-use super::audio::{self, Capture, Levels, Playback};
+use super::audio::{self, Capture, Levels, Playback, SpeechDetector};
 use super::measure::{self, Run, Stage, Trigger};
-use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD};
+use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD, OPEN_MICROPHONE, TRAILING_QUIET};
 use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
 
 const TICK: Duration = Duration::from_millis(50);
@@ -34,6 +34,7 @@ const EVENT_INTENT_END: i32 = 6;
 const EVENT_TTS_START: i32 = 7;
 const EVENT_TTS_END: i32 = 8;
 const EVENT_WAKE_WORD_END: i32 = 10;
+const EVENT_STT_VAD_START: i32 = 11;
 const EVENT_STT_VAD_END: i32 = 12;
 const EVENT_TTS_STREAM_START: i32 = 98;
 const EVENT_TTS_STREAM_END: i32 = 99;
@@ -109,6 +110,7 @@ pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
         EVENT_RUN_END => Event::RunEnd,
         EVENT_TTS_END => Event::TtsEnd { has_audio: !value("url").is_empty() },
         EVENT_WAKE_WORD_END => Event::WakeWordEnd,
+        EVENT_STT_VAD_START => Event::SpeechStart,
         EVENT_STT_VAD_END | EVENT_STT_END => Event::SpeechEnd,
         EVENT_INTENT_END => Event::IntentEnd {
             conversation_id: value("conversation_id"),
@@ -129,6 +131,7 @@ struct Worker {
     capture_generation: u64,
     capture_ready: bool,
     levels: Levels,
+    speech: SpeechDetector,
     levels_stage: Option<&'static str>,
     levels_held_until: Instant,
     capture_retry: Instant,
@@ -165,6 +168,7 @@ impl Worker {
             capture_generation: 0,
             capture_ready: false,
             levels: Levels::new(),
+            speech: SpeechDetector::new(),
             levels_stage: None,
             levels_held_until: now,
             capture_retry: now,
@@ -411,10 +415,13 @@ impl Worker {
                             capture.start_test_input();
                         }
                     }
-                    if self.playback.is_some() || now < self.levels_held_until {
+                    if self.playback.is_some() || cue_due || now < self.levels_held_until {
                         self.levels.hold(&chunk, self.device.voice.gain());
                     } else {
                         self.levels.add(&chunk, self.device.voice.gain());
+                        if self.pipeline.listening(now) && self.speech.add(now, &chunk) {
+                            self.pipeline.speech_on_the_panel(now);
+                        }
                     }
                     let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
                     if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
@@ -541,6 +548,7 @@ impl Worker {
     fn apply(&mut self, action: Action) -> std::io::Result<()> {
         match action {
             Action::Start { flags, conversation_id } => {
+                self.speech.clear();
                 self.pending_cue = false;
                 self.cue_after_chime = false;
                 let press = self.pending_press.take();
@@ -599,6 +607,19 @@ impl Worker {
             Action::ErrorTone => {
                 self.fail_run("timeout");
                 self.play_sound(audio::error_tone(), false);
+                Ok(())
+            }
+            Action::CheckSpeech => {
+                let check = self.speech.check();
+                if check.last_speech.is_some() {
+                    crate::log_info!("voice: speech heard only on the panel ({check}), ending the stream after {:.1} s of quiet", TRAILING_QUIET.as_secs_f64());
+                } else {
+                    self.fail_run("no-speech");
+                    crate::log_info!("voice: no speech in {:.1} s ({check}), ending the run", OPEN_MICROPHONE.as_secs_f64());
+                }
+                for action in self.pipeline.speech_checked(Instant::now(), check.last_speech) {
+                    self.apply(action)?;
+                }
                 Ok(())
             }
             Action::AnswerFinished => {
@@ -706,6 +727,7 @@ mod tests {
         assert_eq!(event_from(&response(2, &[])), Event::RunEnd);
         assert_eq!(event_from(&response(8, &[("url", "http://x")])), Event::TtsEnd { has_audio: true });
         assert_eq!(event_from(&response(10, &[])), Event::WakeWordEnd);
+        assert_eq!(event_from(&response(11, &[])), Event::SpeechStart);
         assert_eq!(event_from(&response(12, &[])), Event::SpeechEnd);
         assert_eq!(event_from(&response(4, &[("text", "hi")])), Event::SpeechEnd);
         assert_eq!(

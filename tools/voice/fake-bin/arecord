@@ -2,15 +2,22 @@
 import sys, time, math, struct, os
 open(os.environ["SIM_OUT"] + "/arecord.args", "a").write(" ".join(sys.argv[1:]) + "\n")
 out = sys.stdout.buffer
+try:
+    segments = [tuple(float(value) for value in line.split()) for line in open(os.environ["SIM_OUT"] + "/arecord.word")]
+except OSError:
+    segments = None
 n = 0
+begin = time.monotonic()
 while True:
     frames = bytearray()
     for i in range(512):
-        v = int(2075 + 3000 * math.sin(2 * math.pi * 440 * n / 16000)) << 16
+        seconds = n / 16000
+        amplitude = 3000 if segments is None else next((level for level, start, end in segments if start <= seconds < end), 20)
+        v = int(2075 + amplitude * math.sin(2 * math.pi * 440 * n / 16000)) << 16
         frames += struct.pack("<4i", 9000 << 16, 9000 << 16, v, 0)
         n += 1
     try:
         out.write(frames); out.flush()
     except BrokenPipeError:
         sys.exit(0)
-    time.sleep(512 / 16000)
+    time.sleep(max(0, begin + n / 16000 - time.monotonic()))
