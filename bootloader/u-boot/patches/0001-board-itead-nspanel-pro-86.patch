@@ -113,36 +113,23 @@ index 00000000..006a92de
 +}
 diff --git a/board/itead/nspanel_pro_86/nspanel_pro_86.env b/board/itead/nspanel_pro_86/nspanel_pro_86.env
 new file mode 100644
-index 00000000..7c9cbd8f
+index 00000000..c2ef5802
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/nspanel_pro_86.env
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,41 @@
 +wv_iface=mmc
 +wv_part=0#recovery
 +wv_img=0x201ff800
-+wv_ramdisk=0x0c000000
-+wv_mk=0x00500000
-+wv_mksec=59c3ff
-+wv_guard=
-+	setenv wv_n 0;
-+	if mw.l ${wv_mk} 0 80 && mmc dev 0 && mmc read ${wv_mk} ${wv_mksec} 1; then
-+		setexpr.l wv_n *${wv_mk};
-+	fi;
-+	if test "${wv_n}" = 59525457; then
-+		if mw.l ${wv_mk} 0 80 && mmc write ${wv_mk} 40 1; then
-+			mmc write ${wv_mk} ${wv_mksec} 1;
-+			reset;
-+		fi;
-+	fi;
-+	if test "${wv_n}" = 4c495254; then
-+		mw.l ${wv_mk} 0 80 && mw.l ${wv_mk} 59525457 1 && mmc write ${wv_mk} ${wv_mksec} 1;
-+	fi
 +wv_boot=
-+	run wv_guard;
++	mw.l 0xff2b00c0 1;
 +	if run wv_load; then
-+		setenv ramdisk_addr_r ${wv_ramdisk};
-+		abootimg addr ${wv_img};
-+		bootm ${wv_img} ${wv_img} ${wv_fdt};
++		fdt move ${wv_fdt} 0x0b000000 0x20000 &&
++		fdt set /watchdog@ff1e0000 status okay &&
++		fdt mknode /reserved-memory optee@8400000 &&
++		fdt set /reserved-memory/optee@8400000 reg <0x0 0x8400000 0x0 0x1e00000> &&
++		fdt set /reserved-memory/optee@8400000 no-map &&
++		abootimg addr ${wv_img} &&
++		bootm ${wv_img} ${wv_img} 0x0b000000;
 +	fi;
 +	reset
 +wv_load=

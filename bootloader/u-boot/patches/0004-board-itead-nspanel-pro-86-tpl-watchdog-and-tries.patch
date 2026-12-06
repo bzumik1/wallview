@@ -1,0 +1,129 @@
+diff --git a/arch/arm/mach-rockchip/px30-board-tpl.c b/arch/arm/mach-rockchip/px30-board-tpl.c
+index 985268a4..f60aeac7 100644
+--- a/arch/arm/mach-rockchip/px30-board-tpl.c
++++ b/arch/arm/mach-rockchip/px30-board-tpl.c
+@@ -8,10 +8,16 @@
+ #include <asm/arch-rockchip/sdram_px30.h>
+ #include <asm/arch-rockchip/timer.h>
+ 
++__weak void tpl_board_init(void)
++{
++}
++
+ void board_init_f(ulong dummy)
+ {
+ 	int ret;
+ 
++	tpl_board_init();
++
+ #if defined(CONFIG_DEBUG_UART) && defined(CONFIG_TPL_SERIAL)
+ 	debug_uart_init();
+ 	/*
+diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
+index c672c116..9ac80eb5 100644
+--- a/board/itead/nspanel_pro_86/Makefile
++++ b/board/itead/nspanel_pro_86/Makefile
+@@ -2,3 +2,5 @@
+ 
+ obj-y	+= nspanel_pro_86.o
+ obj-$(CONFIG_XPL_BUILD)	+= brom_key.o
++obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
++obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
+diff --git a/board/itead/nspanel_pro_86/boot_guard.c b/board/itead/nspanel_pro_86/boot_guard.c
+new file mode 100644
+index 00000000..46a51d61
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/boot_guard.c
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include "boot_guard.h"
++
++unsigned int wv_tries(unsigned int os_reg7)
++{
++	if ((os_reg7 & WV_OS_REG7_MAGIC_MASK) != WV_OS_REG7_TRIES)
++		return 0;
++
++	return os_reg7 & WV_OS_REG7_VALUE_MASK;
++}
++
++unsigned int wv_tries_next(unsigned int os_reg7)
++{
++	unsigned int tries = wv_tries(os_reg7);
++
++	if (tries < WV_OS_REG7_VALUE_MASK)
++		tries++;
++
++	return WV_OS_REG7_TRIES | tries;
++}
+diff --git a/board/itead/nspanel_pro_86/boot_guard.h b/board/itead/nspanel_pro_86/boot_guard.h
+new file mode 100644
+index 00000000..a29b46c0
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/boot_guard.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __NSPANEL_PRO_86_BOOT_GUARD_H
++#define __NSPANEL_PRO_86_BOOT_GUARD_H
++
++#define WV_OS_REG7_MAGIC_MASK	0xffffff00u
++#define WV_OS_REG7_VALUE_MASK	0x000000ffu
++#define WV_OS_REG7_TRIES	0x57565400u
++
++unsigned int wv_tries(unsigned int os_reg7);
++unsigned int wv_tries_next(unsigned int os_reg7);
++
++#endif
+diff --git a/board/itead/nspanel_pro_86/boot_regs.h b/board/itead/nspanel_pro_86/boot_regs.h
+new file mode 100644
+index 00000000..c013e84a
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/boot_regs.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __NSPANEL_PRO_86_BOOT_REGS_H
++#define __NSPANEL_PRO_86_BOOT_REGS_H
++
++#include <asm/io.h>
++
++#define WV_OS_REG7		0xff01021cUL
++#define WV_CRU_GLB_RST_CON	0xff2b00c0UL
++#define WV_GLB_RST_CON_WDT_SND	0x1
++
++#define WV_WDT_BASE		0xff1e0000UL
++#define WV_WDT_CR		(WV_WDT_BASE + 0x00)
++#define WV_WDT_TORR		(WV_WDT_BASE + 0x04)
++#define WV_WDT_CRR		(WV_WDT_BASE + 0x0c)
++#define WV_WDT_CR_RESET_MODE	0x9
++#define WV_WDT_TORR_LONGEST	0xff
++#define WV_WDT_CRR_RESTART	0x76
++
++static inline void wv_wdt_restart(void)
++{
++	writel(WV_WDT_CRR_RESTART, WV_WDT_CRR);
++}
++
++#endif
+diff --git a/board/itead/nspanel_pro_86/tpl_watchdog.c b/board/itead/nspanel_pro_86/tpl_watchdog.c
+new file mode 100644
+index 00000000..1c597a02
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/tpl_watchdog.c
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <asm/io.h>
++#include "boot_guard.h"
++#include "boot_regs.h"
++
++void tpl_board_init(void)
++{
++	writel(WV_GLB_RST_CON_WDT_SND, WV_CRU_GLB_RST_CON);
++	writel(wv_tries_next(readl(WV_OS_REG7)), WV_OS_REG7);
++
++	writel(WV_WDT_TORR_LONGEST, WV_WDT_TORR);
++	writel(WV_WDT_CR_RESET_MODE, WV_WDT_CR);
++	wv_wdt_restart();
++}
