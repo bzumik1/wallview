@@ -490,17 +490,21 @@ impl Worker {
             return Vec::new();
         }
         crate::log_notice!("voice: the speaker does not finish, stopping it");
-        self.playback_ended(now)
+        self.playback_ended(now, true)
     }
 
-    fn playback_ended(&mut self, now: Instant) -> Vec<Action> {
+    fn playback_ended(&mut self, now: Instant, timed_out: bool) -> Vec<Action> {
         self.playback = None;
         self.playback_chime = false;
         self.chime_held = false;
         if std::mem::take(&mut self.playback_announcement) {
             let source = self.announcement_source.take();
-            if let (Some(announcement), Some(source), false) = (&mut self.announcement, source, self.playback_finishing) {
-                announcement.failed(source.part, "the speaker stopped");
+            if let (Some(announcement), Some(source)) = (&mut self.announcement, source) {
+                if timed_out {
+                    announcement.failed(source.part, "the speaker did not finish");
+                } else if !self.playback_finishing {
+                    announcement.failed(source.part, "the speaker stopped");
+                }
             }
             return self.feed_announcement(now);
         }
@@ -573,7 +577,7 @@ impl Worker {
                 if generation != self.generation || self.playback.is_none() {
                     return Vec::new();
                 }
-                self.playback_ended(now)
+                self.playback_ended(now, false)
             }
         }
     }

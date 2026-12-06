@@ -58,16 +58,17 @@ def wav(rate, seconds):
 
 
 MEDIA = {"/chime.wav": wav(48000, 0.25), "/message.wav": wav(16000, 0.3), "/message.mp3": b"ID3\x04" + bytes(400)}
+MISSING = {"/broken.wav": 4096}
 
 
 class Media(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = MEDIA.get(self.path)
+        body = MEDIA.get(self.path, MEDIA["/message.wav"] if self.path in MISSING else None)
         if body is None:
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(body) + MISSING.get(self.path, 0)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -235,6 +236,17 @@ async def main():
     before = len(played())
     response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.mp3", 10, "Test"), 10)
     check("an announcement that is not WAV is reported failed", not response.success)
+    check("and plays the error tone", await error_tone_after(before, 2))
+    conv, flags = await next_start(cli)
+    before = len(played())
+    response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/broken.wav", 10, "Test"), 10)
+    check("an announcement whose download breaks off is reported failed", not response.success)
+    check("and plays the error tone", await error_tone_after(before, 2))
+    conv, flags = await next_start(cli)
+    before = len(played())
+    open(OUT + "/aplay.hang", "w").close()
+    response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.wav", 20, "Test"), 20)
+    check("an announcement whose speaker does not finish is reported failed", not response.success)
     check("and plays the error tone", await error_tone_after(before, 2))
     conv, flags = await next_start(cli)
 

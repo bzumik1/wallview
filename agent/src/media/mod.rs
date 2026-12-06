@@ -473,4 +473,27 @@ mod tests {
         assert!(received.try_recv().is_err());
         assert!(socket.lock().unwrap().is_some());
     }
+
+    #[test]
+    fn a_wav_whose_connection_drops_before_its_length_fails() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = connection.read(&mut request).unwrap();
+            let mut body = wav::header(16_000, 1);
+            body.extend(std::iter::repeat_n(7u8, CHUNK_BYTES + 4));
+            let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len() + CHUNK_BYTES).into_bytes();
+            response.extend(body);
+            connection.write_all(&response).unwrap();
+        });
+        let (sender, received) = mpsc::sync_channel(BUFFER_CHUNKS);
+        let error = fetch(&format!("http://127.0.0.1:{port}/a.wav"), &Mutex::new(None), &sender).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(matches!(received.try_recv(), Ok(Fetched::Format(Format { rate: 16_000, channels: 1 }))));
+        assert!(matches!(received.try_recv(), Ok(Fetched::Data(chunk)) if chunk.len() == CHUNK_BYTES));
+        assert!(received.try_recv().is_err());
+    }
 }
