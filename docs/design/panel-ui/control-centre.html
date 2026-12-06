@@ -67,13 +67,15 @@ svg.i.s { width: 18px; height: 18px; }
 .hrow { position: absolute; left: 12px; right: 12px; top: 6px; height: 44px; display: flex; align-items: center; gap: 8px; }
 .hrow .lbl { font-size: 16px; font-weight: 500; }
 .hrow .val { font-size: 16px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.hrow .val.flash { color: var(--primary-light); }
 .chipbtn { margin-left: auto; height: 44px; display: grid; place-items: center; }
 .chipbtn span { height: 32px; min-width: 76px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 600; background: var(--elevated); border: 1px solid var(--border); color: var(--text-2); transition: background 150ms, color 150ms, border-color 150ms; }
 .chipbtn.on span { background: var(--primary-fill); border-color: var(--primary-fill); color: #fff; }
+.chipbtn span { position: relative; }
+.chipbtn .badge { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; border-radius: 50%; background: #fff; color: var(--primary-fill); font-size: 13px; font-weight: 700; line-height: 16px; text-align: center; }
 .slider { position: absolute; left: 12px; right: 12px; border-radius: 16px; background: var(--elevated); border: 1px solid var(--border); overflow: hidden; }
 .slider .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #0047C2, var(--primary-fill)); }
 .slider .ico { position: absolute; left: 14px; top: 0; bottom: 0; display: flex; align-items: center; color: #fff; }
+.slider .tick { position: absolute; top: 9px; bottom: 9px; width: 2px; margin-left: -1px; border-radius: 1px; background: rgba(255,255,255,0.9); }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--text); }
 .slider.bri { top: 50px; height: 56px; }
 .slider.vol { top: 114px; height: 44px; border-radius: 14px; }
@@ -98,6 +100,8 @@ svg.i.s { width: 18px; height: 18px; }
 .night .slider .fill, .night .slider.vol .fill { background: #1E3A5F; box-shadow: inset -2px 0 0 #3D6A9E; }
 .night .slider .ico { color: #8A94A6; }
 .night .seg div.on, .night .chipbtn.on span { background: #1E3A5F; border-color: #3D6A9E; box-shadow: inset 0 0 0 2px #3D6A9E; color: #C3CDDC; font-weight: 600; }
+.night .chipbtn .badge { background: #1A2333; box-shadow: inset 0 0 0 1px #3D6A9E; color: #C3CDDC; }
+.night .slider .tick { background: #8A94A6; }
 .night .micbtn.muted { background: #4A1A1E; border-color: #7F1D1D; color: #E5A3A3; }
 .night .mutedbar { background: #2A1012; border-color: #5A1A1E; color: #E5A3A3; }
 .night .ibtn { color: #6B7588; }
@@ -131,7 +135,7 @@ svg.i.s { width: 18px; height: 18px; }
 <div class="grid" id="cs"></div>
 
 <h2>Prototype</h2>
-<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step), tap Auto, the segments, the microphone, Display off; swipe up or tap the dimmed strip to close; it closes by itself 10 s after the last touch. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (at most 8 a second per slider, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
+<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step; with Auto on, brightness is an adjustment that the Home Assistant buttons on the right clear), tap Auto, the segments, the microphone, Display off; swipe up or tap the dimmed strip to close; it closes by itself 10 s after the last touch. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (at most 8 a second per slider, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
 <div class="proto">
 	<div><div class="screen" id="proto"></div></div>
 	<div class="panelside">
@@ -140,6 +144,8 @@ svg.i.s { width: 18px; height: 18px; }
 		<div>
 			<button data-ha="bri80">Display brightness 80 %</button>
 			<button data-ha="auto">Auto brightness on</button>
+			<button data-ha="autooff">Auto brightness off</button>
+			<button data-ha="lightoff">Display light off</button>
 			<button data-ha="mute">Microphone mute</button>
 			<button data-ha="mode">Voice: Wake word</button>
 			<button data-ha="dark">Room dark</button>
@@ -165,13 +171,17 @@ const ICON = {
 const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICON[name]}</svg>`;
 
 const T = {
-	en: { bri: 'Brightness', auto: 'Auto', manual: 'Manual', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off' },
-	cs: { bri: 'Jas', auto: 'Auto', manual: 'ručně', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá' },
+	en: { bri: 'Brightness', auto: 'Auto', minimum: 'minimum', maximum: 'maximum', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off' },
+	cs: { bri: 'Jas', auto: 'Auto', minimum: 'minimum', maximum: 'maximum', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá' },
 };
 
 const SHEET_H = 276;
 const sliderFraction = percent => (Math.sqrt(Math.max(1, percent) / 100) - 0.1) / 0.9;
 const percentOf = fraction => { const perceived = Math.min(1, Math.max(0, fraction)) * 0.9 + 0.1; return Math.min(100, Math.max(1, Math.round(perceived * perceived * 100))); };
+const SNAP = 0.03 / 0.9;
+const clampTrack = (fraction, s) => Math.min(sliderFraction(s.max), Math.max(sliderFraction(s.min), fraction));
+const autoGoal = s => percentOf(clampTrack(sliderFraction(s.autoLevel) + s.adj / 100, s));
+const signed = n => `${n > 0 ? '+' : '−'}${Math.abs(n)}`;
 
 function dashboard(lang) {
 	const t = T[lang];
@@ -184,15 +194,17 @@ function dashboard(lang) {
 
 function sheet(s) {
 	const t = T[s.lang];
-	const value = s.flashAutoOff ? `${s.bri} % · ${t.manual}` : s.auto ? `${t.auto} · ${s.bri} %` : `${s.bri} %`;
+	const value = !s.auto ? `${s.bri} %` : s.limit ? `${t.auto} · ${t[s.limit]}` : s.adj ? `${t.auto} · ${signed(s.adj)} %` : `${t.auto} · ${s.bri} %`;
+	const badge = s.auto && s.adj ? `<i class="badge">${s.adj > 0 ? '+' : '−'}</i>` : '';
+	const tick = s.auto && s.adj ? `<div class="tick" style="left:${sliderFraction(s.autoLevel) * 100}%"></div>` : '';
 	const seg = s.muted
 		? `<div class="mutedbar">${t.micOff}</div>`
 		: `<div class="seg">${[['off', t.off], ['button', t.button], ['wake', t.wake]].map(([key, label]) =>
 			`<div data-ctl="mode:${key}" class="${s.mode === key ? 'on' : ''}">${label}${key === 'wake' && s.wakeWarn ? ic('warn') : ''}</div>`).join('')}</div>`;
 	return `<div class="sheet" style="transform: translateY(${(s.open - 1) * SHEET_H}px)">
-		<div class="hrow"><span class="lbl">${t.bri}</span><span class="val ${s.flashAutoOff ? 'flash' : ''}">${value}</span>
-			<div class="chipbtn ${s.auto ? 'on' : ''}" data-ctl="auto"><span>${ic('auto', 's')}${t.auto}</span></div></div>
-		<div class="slider bri" data-ctl="bri"><div class="fill" style="width:${sliderFraction(s.bri) * 100}%"></div><div class="ico">${ic('sun')}</div></div>
+		<div class="hrow"><span class="lbl">${t.bri}</span><span class="val">${value}</span>
+			<div class="chipbtn ${s.auto ? 'on' : ''}" data-ctl="auto"><span>${ic('auto', 's')}${t.auto}${badge}</span></div></div>
+		<div class="slider bri" data-ctl="bri"><div class="fill" style="width:${sliderFraction(s.bri) * 100}%"></div>${tick}<div class="ico">${ic('sun')}</div></div>
 		<div class="slider vol" data-ctl="vol"><div class="fill" style="width:${s.vol}%"></div><div class="ico">${ic(s.mediaMuted ? 'volx' : 'vol', 's')}</div><div class="num">${s.vol} %</div></div>
 		<div class="vrow">${seg}</div>
 		<div class="brow"><div class="micbtn ${s.muted ? 'muted' : ''}" data-ctl="mute">${ic(s.muted ? 'micoff' : 'mic', 's')}${s.muted ? t.muted : t.mute}</div><div class="offbtn" data-ctl="displayoff">${t.displayOff}</div><div class="ibtn" data-ctl="info">${ic('info')}</div></div>
@@ -204,14 +216,15 @@ function screen(s, extra = '') {
 	return `${dashboard(s.lang)}${scrim}${s.open > 0 ? sheet(s) : ''}${extra}`;
 }
 
-const BASE = { lang: 'en', open: 1, bri: 62, auto: false, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, night: false, flashAutoOff: false };
+const BASE = { lang: 'en', open: 1, bri: 62, auto: false, autoLevel: 34, adj: 0, min: 5, max: 100, limit: null, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, night: false };
 const STATES = [
 	{ id: 'auto', title: 'Open, Auto brightness on', text: 'The slider follows the backlight as Auto ramps it; the value line says so. The default state a person finds.', s: { auto: true, bri: 34 } },
-	{ id: 'drag', title: 'Brightness dragged while Auto was on', text: 'The first drag command turns Auto off, as Home Assistant’s Display brightness does today; the value line says “Manual” for 2 s. Home Assistant shows Auto brightness off, effect Manual, Display brightness 62 %.', s: { bri: 62, flashAutoOff: true }, finger: [230, 78] },
+	{ id: 'adjusted', title: 'Auto, adjusted brighter', text: 'Dragged while Auto was on: Auto stays on and the panel follows the room light 20 % of the track brighter, until the display turns off, the screensaver starts or the room turns dark. The badge on the chip and the value line say so; the tick marks plain Auto, and dragging back to it ends the adjustment. Home Assistant shows Auto brightness on, effect “Auto (adjusted)”, Display brightness 58 %.', s: { auto: true, autoLevel: 34, adj: 20, bri: 58 }, finger: [218, 78] },
+	{ id: 'limit', title: 'Auto, pushed past its maximum', text: 'With Auto on, the slider stops at the Auto minimum and maximum (here a maximum of 70 %), and the value line says so while the finger pushes on. A brightness beyond needs Auto off.', s: { auto: true, autoLevel: 34, max: 70, adj: 28, bri: 70, limit: 'maximum' }, finger: [300, 78] },
 	{ id: 'muted', title: 'Microphone muted', text: 'The labelled Mute toggle turns red with a crossed microphone and “Muted”, and an inert “Microphone off” bar replaces the voice modes: impossible to mistake for the mode Off. Only the toggle unmutes; the mode stays stored and returns. Home Assistant: Microphone mute on, Voice status “Microphone off”.', s: { muted: true, mode: 'wake' } },
-	{ id: 'wake', title: 'Wake word mode, not working', text: 'Wake word selects the wake word mode last chosen in Home Assistant; the glyph shows while Voice status says the wake word is not working. The speaker icon is crossed while the media player is muted.', s: { mode: 'wake', wakeWarn: true, mediaMuted: true, auto: true, bri: 48 } },
-	{ id: 'night', title: 'Night palette', text: 'Dark room (Auto at its minimum for 1 min): near-black sheet, no white area, text at 5.6:1, the dashboard dimmed to 25 %; filled controls get a 2 dp edge so the level and the active mode read at 3:1. Opening never changes the backlight.', s: { night: true, auto: true, bri: 3, vol: 20 } },
-	{ id: 'night-muted', title: 'Night palette, microphone muted', text: 'The mute stays unmistakable at night: crossed microphone, red border, words.', s: { night: true, auto: true, bri: 3, muted: true } },
+	{ id: 'wake', title: 'Wake word mode, not working', text: 'Wake word selects the wake word mode last chosen in Home Assistant; the glyph shows while Voice status says the wake word is not working. The speaker icon is crossed while the media player is muted.', s: { mode: 'wake', wakeWarn: true, mediaMuted: true, auto: true, autoLevel: 48, bri: 48 } },
+	{ id: 'night', title: 'Night palette', text: 'Dark room (the light sensor at or below 1 lx for 1 min, which also ends an adjustment): near-black sheet, no white area, text at 5.6:1, the dashboard dimmed to 25 %; filled controls get a 2 dp edge so the level and the active mode read at 3:1. Opening never changes the backlight.', s: { night: true, auto: true, autoLevel: 5, bri: 5, vol: 20 } },
+	{ id: 'night-muted', title: 'Night palette, microphone muted', text: 'The mute stays unmistakable at night: crossed microphone, red border, words.', s: { night: true, auto: true, autoLevel: 5, bri: 5, muted: true } },
 ];
 
 function figure(id, s, title, text, extra = '') {
@@ -246,7 +259,6 @@ const P = { ...BASE, open: 0, auto: true, bri: 34, autoLevel: 34 };
 let gesture = null;
 let settled = false;
 let idleTimer = null;
-let flashTimer = null;
 let animation = null;
 const lastSent = {};
 const lines = [];
@@ -258,7 +270,7 @@ function render() {
 	const rows = [
 		['Display brightness', `${P.bri} %`],
 		['Auto brightness', P.auto ? 'on' : 'off'],
-		['Display (light) effect', P.auto ? 'Auto' : 'Manual'],
+		['Display (light) effect', P.auto ? (P.adj ? 'Auto (adjusted)' : 'Auto') : 'Manual'],
 		['Speaker volume', `${P.vol} %`],
 		['Voice assistant', { off: 'Off', button: 'Button only', wake: 'Wake word in Home Assistant' }[P.mode]],
 		['Microphone mute', P.muted ? 'on' : 'off'],
@@ -328,24 +340,39 @@ function controlAt(event) {
 	return owner ? owner.dataset.ctl : null;
 }
 
+let ramp = null;
 function rampAuto() {
+	clearTimeout(ramp);
 	const step = () => {
-		if (!P.auto || P.bri === P.autoLevel) return;
-		P.bri += Math.sign(P.autoLevel - P.bri);
+		const goal = autoGoal(P);
+		if (!P.auto || P.bri === goal) return;
+		P.bri += Math.sign(goal - P.bri);
 		render();
-		setTimeout(step, 50);
+		ramp = setTimeout(step, 50);
 	};
 	step();
 }
 
-function setBrightness(percent, phase) {
-	P.bri = percent;
-	if (P.auto) {
-		P.auto = false;
-		P.flashAutoOff = true;
-		clearTimeout(flashTimer);
-		flashTimer = setTimeout(() => { P.flashAutoOff = false; render(); }, 2000);
-	}
+function adjustTo(fraction) {
+	const plain = sliderFraction(P.autoLevel);
+	const offset = clampTrack(fraction, P) - plain;
+	P.limit = fraction > sliderFraction(P.max) ? 'maximum' : fraction < sliderFraction(P.min) ? 'minimum' : null;
+	P.adj = Math.abs(offset) < SNAP ? 0 : Math.round(offset * 100);
+	P.bri = autoGoal(P);
+}
+
+function clearAdjustment() {
+	P.adj = 0;
+	P.limit = null;
+	rampAuto();
+}
+
+function setBrightness(fraction, phase) {
+	clearTimeout(ramp);
+	if (P.auto) adjustTo(fraction);
+	else P.bri = percentOf(fraction);
+	if (phase === 'end') P.limit = null;
+	const percent = percentOf(fraction);
 	phase === 'end' ? send('brightness', percent, 'end') : sendThrottled('brightness', percent);
 }
 
@@ -358,7 +385,8 @@ function tapControl(control, at) {
 	if (!control) return;
 	if (control === 'auto') {
 		P.auto = !P.auto;
-		P.flashAutoOff = false;
+		P.adj = 0;
+		P.limit = null;
 		send('auto_brightness', P.auto);
 		if (P.auto) rampAuto();
 	} else if (control === 'mute') {
@@ -369,6 +397,10 @@ function tapControl(control, at) {
 		send('voice_mode', { off: 'off', button: 'button', wake: 'wake-word' }[P.mode]);
 	} else if (control === 'displayoff') {
 		send('display_off');
+		if (P.auto) {
+			P.adj = 0;
+			P.bri = autoGoal(P);
+		}
 		close();
 		proto.style.filter = 'brightness(0)';
 		setTimeout(() => { proto.style.filter = ''; }, 1200);
@@ -378,7 +410,7 @@ function tapControl(control, at) {
 		const target = (at.x - 12) / 296;
 		const current = sliderFraction(P.bri);
 		const next = current + Math.sign(target - current) * 0.05;
-		setBrightness(percentOf(Math.min(1, Math.max(0, next))), 'end');
+		setBrightness(Math.min(1, Math.max(0, next)), 'end');
 	} else if (control === 'vol') {
 		const target = (at.x - 12) / 296 * 100;
 		setVolume(Math.min(100, Math.max(0, P.vol + Math.sign(target - P.vol) * 5)), 'end');
@@ -434,7 +466,8 @@ proto.addEventListener('pointermove', event => {
 		else return;
 	}
 	if (gesture.mode === 'slide' && gesture.control === 'bri') {
-		setBrightness(percentOf(Math.min(1, Math.max(0, gesture.bri + dx / 296))), 'drag');
+		gesture.fraction = Math.min(1, Math.max(0, gesture.bri + dx / 296));
+		setBrightness(gesture.fraction, 'drag');
 		render();
 	} else if (gesture.mode === 'slide' && gesture.control === 'vol') {
 		setVolume(Math.min(100, Math.max(0, Math.round(gesture.vol + dx / 296 * 100))), 'drag');
@@ -459,7 +492,7 @@ function endGesture(event) {
 	}
 	armIdle();
 	if (current.mode === 'slide') {
-		current.control === 'bri' ? setBrightness(P.bri, 'end') : setVolume(P.vol, 'end');
+		current.control === 'bri' ? setBrightness(current.fraction ?? sliderFraction(P.bri), 'end') : setVolume(P.vol, 'end');
 		render();
 	} else if (current.mode === 'close') {
 		if (-dy > 48 || current.velocity <= -0.4) close();
@@ -474,11 +507,19 @@ proto.addEventListener('pointercancel', event => { gesture = null; if (P.open < 
 
 document.querySelectorAll('[data-ha]').forEach(button => button.addEventListener('click', () => {
 	const action = button.dataset.ha;
-	if (action === 'bri80') { P.bri = 80; P.auto = false; }
-	if (action === 'auto') { P.auto = true; rampAuto(); }
+	if (action === 'bri80') { if (P.auto) { adjustTo(sliderFraction(80)); P.limit = null; } else P.bri = 80; }
+	if (action === 'auto') { P.auto = true; clearAdjustment(); }
+	if (action === 'autooff') { P.auto = false; P.adj = 0; P.limit = null; }
+	if (action === 'lightoff') {
+		P.adj = 0;
+		if (P.auto) P.bri = autoGoal(P);
+		if (P.open) close();
+		proto.style.filter = 'brightness(0)';
+		setTimeout(() => { proto.style.filter = ''; }, 1200);
+	}
 	if (action === 'mute') P.muted = !P.muted;
 	if (action === 'mode') P.mode = 'wake';
-	if (action === 'dark') { P.night = !P.night; P.autoLevel = P.night ? 3 : 34; if (P.auto) rampAuto(); }
+	if (action === 'dark') { P.night = !P.night; P.autoLevel = P.night ? 5 : 34; if (P.night) P.adj = 0; if (P.auto) rampAuto(); }
 	if (action === 'lang') P.lang = P.lang === 'en' ? 'cs' : 'en';
 	render();
 }));
