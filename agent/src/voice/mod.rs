@@ -14,6 +14,8 @@ const SETTINGS_FILE: &str = "/data/wallview/voice";
 pub const MINIMUM_GAIN: i32 = 0;
 pub const MAXIMUM_GAIN: i32 = 30;
 pub const DEFAULT_GAIN: i32 = 12;
+const SETTINGS_VERSION: u32 = 2;
+const DEFAULT_GAIN_BEFORE_VERSION_2: i32 = 0;
 pub const MAXIMUM_VOLUME: u32 = 100;
 pub const DEFAULT_VOLUME: u32 = 85;
 const MASTER_TOP: u32 = 240;
@@ -86,8 +88,10 @@ impl Default for Settings {
 
 fn parse_settings(text: &str) -> Settings {
     let mut settings = Settings::default();
+    let mut version = 1;
     for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
         match name.trim() {
+            "version" => version = value.trim().parse::<u32>().unwrap_or(1),
             "mode" => settings.mode = Mode::from_key(value.trim()).unwrap_or(Mode::Off),
             "gain" => settings.gain = value.trim().parse::<i32>().unwrap_or(DEFAULT_GAIN).clamp(MINIMUM_GAIN, MAXIMUM_GAIN),
             "wake-sound" => settings.wake_sound = value.trim() != "off",
@@ -96,12 +100,16 @@ fn parse_settings(text: &str) -> Settings {
             _ => {}
         }
     }
+    if version < SETTINGS_VERSION && settings.gain == DEFAULT_GAIN_BEFORE_VERSION_2 {
+        settings.gain = DEFAULT_GAIN;
+    }
     settings
 }
 
 fn format_settings(settings: Settings) -> String {
     format!(
-        "mode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\n",
+        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\n",
+        SETTINGS_VERSION,
         settings.mode.key(),
         settings.gain,
         if settings.wake_sound { "on" } else { "off" },
@@ -266,6 +274,19 @@ mod tests {
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults });
         assert_eq!(parse_settings("speaker-tuning=off\n"), Settings { speaker_tuning: false, ..defaults });
+    }
+
+    #[test]
+    fn old_default_gain_moves_to_the_new_default() {
+        assert_eq!(parse_settings("mode=off\ngain=0\nvolume=32\n").gain, DEFAULT_GAIN);
+        assert_eq!(parse_settings("gain=5\n").gain, 5);
+        assert_eq!(parse_settings("version=2\ngain=0\n").gain, 0);
+        assert_eq!(parse_settings("gain=0\nversion=2\n").gain, 0);
+        assert_eq!(parse_settings("version=3\ngain=0\n").gain, 0);
+        assert_eq!(parse_settings("version=x\ngain=0\n").gain, DEFAULT_GAIN);
+        assert_eq!(parse_settings("version=2\nmode=off\n").gain, DEFAULT_GAIN);
+        let silent = Settings { gain: 0, ..Settings::default() };
+        assert_eq!(parse_settings(&format_settings(silent)), silent);
     }
 
     #[test]
