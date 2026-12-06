@@ -177,8 +177,9 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 
 - The codec card `Pro` has no microphone: capture channel 0 is the electrical loopback of the speaker output (the echo reference), channel 1 is empty, and the mic bias register 0x28 changes nothing.
 - The PDM card has the microphones on channels 2 and 3, about 2 cm apart, 24-bit data in 32-bit samples, controller high-pass on. Noise is about −92 dBFS (300 Hz–4 kHz).
-- Every PDM stream starts with garbage, usually about 45 ms, in the longest case 0.158 s.
+- Every PDM stream starts with garbage: about 45–90 ms at 48 kHz, up to 0.36 s raw at 16 kHz with 4 channels (including a DC ramp); after a 100 Hz Butterworth high-pass it is gone by 180 ms.
 - A −20 dBFS sweep at `Master` 220 peaks at −27 dBFS on the microphone.
 - The microphone lags the loopback by 9–11 ms.
 - The microphone spectrum has a hump at 19.6 kHz.
 - Speaker THD measured through the microphone: 13–37 % at 500–1000 Hz (#162).
+- Aliasing at 16 kHz (`hw`, 4 channels): no folded hump (2–5 kHz matches the 48 kHz recording within 0.5 dB); a 12 kHz tone at −70 dBFS on the microphone gives no 4 kHz alias above the −115 dBFS floor (rejection more than 45 dB). With `-c 4` channels 0–1 are digital zero, 2–3 are the microphones (−92 dBFS, within 0.5 dB of each other).

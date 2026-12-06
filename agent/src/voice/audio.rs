@@ -10,10 +10,10 @@ use crate::media::{Biquad, Claim, Speaker, Tuning};
 
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const CHUNK_SAMPLES: usize = 512;
-const CAPTURE_CHANNELS: usize = 8;
+const CAPTURE_CHANNELS: usize = 4;
 const CAPTURE_SAMPLE_BYTES: usize = 4;
 const MICROPHONE_CHANNEL: usize = 2;
-const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 5;
+const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 4;
 const HIGH_PASS_HZ: f64 = 100.0;
 const HIGH_PASS_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const CAPTURE_TO_OUTPUT: f64 = 1.0 / 65_536.0;
@@ -273,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn drops_the_first_200_ms_and_delivers_512_sample_chunks() {
+    fn drops_the_first_250_ms_and_delivers_512_sample_chunks() {
         let mut conditioner = Conditioner::new();
         let second = capture(&vec![(0, 0); SAMPLE_RATE as usize]);
         let chunks = conditioner.push(&second, 0);
