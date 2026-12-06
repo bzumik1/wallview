@@ -10,7 +10,7 @@ on:
       - "buildroot/board/wallview/chromium/pin"
       - "agent/**"
       - "ui/**"
-      - "tools/fonts/**"
+      - "tools/fonts/inter-static.py"
       - "initramfs/**"
       - "kernel/**"
       - "reference/vendor/**"
