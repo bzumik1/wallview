@@ -50,6 +50,15 @@ fi
 [ "$SIGNALS_ONLY" = 1 ] || [ -n "$PANEL" ] || usage
 
 OUT=${OUT:-$HOME/WallView/out/aec-165/night-$(date +%Y%m%d-%H%M)}
+if [ "$SIGNALS_ONLY" != 1 ]; then
+	case "$OUT" in
+	*..*) echo "--out must not contain .." >&2; exit 2 ;;
+	"$HOME/WallView/out/aec-165/"*) ;;
+	*) echo "a panel run writes only under $HOME/WallView/out/aec-165/" >&2; exit 2 ;;
+	esac
+	[ -d "$HOME/WallView/out/aec-165" ] && git -C "$HOME/WallView" check-ignore -q out/aec-165/night \
+		|| { echo "$HOME/WallView/out/aec-165 is missing or not ignored by git" >&2; exit 2; }
+fi
 [ ! -e "$OUT" ] || { echo "$OUT exists" >&2; exit 2; }
 mkdir -p "$OUT/stage/signals" "$OUT/captures"
 STAGE="$OUT/stage"

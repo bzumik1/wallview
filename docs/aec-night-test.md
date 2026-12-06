@@ -68,12 +68,14 @@ aec-replay --microphone pdm_<name>.raw --reference pro_<name>.raw <start_s> [--r
 `night-signals.py agent-score` computes the start offsets from the trigger times and the periods from `hw_params`, runs the replay for every agent-pass capture and applies the criteria below (`aec.json`, the replays in `aec/`). The agent crate builds only on Linux, so the replay runs in the build VM. For the scoring the binary is built from `main` (the canceller code that is merged), in a target directory of the thread that scores, for example:
 
 ```sh
-limactl shell wallview -- bash -c 'cd ~/WallView/agent && CARGO_TARGET_DIR=~/WallView/out/aec-replay-target cargo build --release --locked -j3 --bin aec-replay'
+rm -rf ~/WallView/out/aec-165/replay-src && mkdir -p ~/WallView/out/aec-165/replay-src
+git -C ~/WallView archive origin/main agent | tar -x -C ~/WallView/out/aec-165/replay-src
+limactl shell wallview -- bash -c 'cd ~/WallView/out/aec-165/replay-src/agent && CARGO_TARGET_DIR=~/WallView/out/aec-replay-target cargo build --release --locked -j3 --bin aec-replay'
 python3 tools/aec/night-signals.py agent-score --manifest OUT/manifest.json --captures OUT/captures --out OUT/aec.json \
   --replay "limactl shell wallview -- $HOME/WallView/out/aec-replay-target/release/aec-replay"
 ```
 
-`OUT` must be under `~/WallView`, which the VM mounts at the same path. With `--replay` the night script does the same right after the captures, so the night needs nothing else; without it the scoring is a daytime step on the saved captures. The replay's unit tests check that it gives the same output and lag changes as the same `Conditioner`, `ReferenceConditioner` and `EchoPath` fed by hand in the same order, that a second loopback stream realigns once without a reset, and the band levels of a sine.
+The source comes from `origin/main` by `git archive`, never from the working tree of `~/WallView`, which may hold other agents' work. `OUT` must be under `~/WallView`, which the VM mounts at the same path. With `--replay` the night script does the same right after the captures, so the night needs nothing else; without it the scoring is a daytime step on the saved captures. The replay's unit tests check that it gives the same output and lag changes as the same `Conditioner`, `ReferenceConditioner` and `EchoPath` fed by hand in the same order, that a second loopback stream realigns once without a reset, and the band levels of a sine.
 
 ## Running it
 
@@ -97,7 +99,7 @@ The night of #165 runs without the chain variants: they are optional, #172 is no
 WALLVIEW_PANEL=root@PANEL caffeinate -i tools/aec/night-erle.sh --render-current /path/to/tuning-offline-current --render-r2m /path/to/tuning-offline-r2m
 ```
 
-`--signals-only` generates and checks the signals without contacting the panel. `--out DIR` overrides the output directory. `--no-tonal` leaves out the tonal material (above). `--replay COMMAND` scores the agent pass after the captures (above); its result does not change `run_pass`. The run takes about 9–10 minutes (the panel plays and records for about 3.5 minutes, plus two 60 s gaps, fetching about 225 MB over Wi-Fi and the level analysis), so a caller that limits a command's run time must allow at least 20 minutes. Worst case, the guard ends the panel side 20 min after its start, the release then takes at most about 2 min (two ssh calls with 10 s connect and 15 s keepalive limits, up to 30 s for the runner to stop, `amixer`, `rm`, the lock), the level analysis about 1 min, and with `--replay` the six agent-pass replays at most 120 s each, 12 min: about 35 min in all. The panel address comes from `WALLVIEW_PANEL` (or `--panel`); it is never written in the repository.
+`--signals-only` generates and checks the signals without contacting the panel. A panel run refuses an `OUT` outside `~/WallView/out/aec-165/` and stops if that directory is missing or not ignored by git, so it never writes to a tracked path. `--out DIR` overrides the output directory. `--no-tonal` leaves out the tonal material (above). `--replay COMMAND` scores the agent pass after the captures (above); its result does not change `run_pass`. The run takes about 9–10 minutes (the panel plays and records for about 3.5 minutes, plus two 60 s gaps, fetching about 225 MB over Wi-Fi and the level analysis), so a caller that limits a command's run time must allow at least 20 minutes. Worst case, the guard ends the panel side 20 min after its start, the release then takes at most about 2 min (two ssh calls with 10 s connect and 15 s keepalive limits, up to 30 s for the runner to stop, `amixer`, `rm`, the lock), the level analysis about 1 min, and with `--replay` the six agent-pass replays at most 120 s each, 12 min: about 35 min in all. The panel address comes from `WALLVIEW_PANEL` (or `--panel`); it is never written in the repository.
 
 What the script does: generate and check the signals; check that the lock is free and take it; run the panel checks above and snapshot the whole `Pro` mixer (`mixer-before.txt`, fetched to the Mac at once); start a guard on the panel (below); upload the signals and a small runner to `/tmp/aec-night` and verify their SHA-256; run pass 1 detached on the panel (`sh run.sh pass1 >pass1.log 2>&1` in its own session, so a dropped ssh connection does not touch it) and poll for its exit code, then fetch its captures and log with their SHA-256 list, verify, delete them on the panel; wait until 60 s after the end of pass 1; the same for pass 2 and, after another 60 s, pass 3; release the panel (below) and write a provisional `summary.json` (it says `run_pass: false`, `levels.json` missing, until the next step); compute capture levels; with `--replay`, score the agent pass (each `aec-replay` run limited to 120 s) and write `summary.json` again with the result. The panel is released before the analysis and the scoring, so the lock is not held while the Mac computes. On every exit, also after an error or Ctrl-C, if the panel is not released yet, it stops the guard by its saved PID, stops its own runner by the PID the runner wrote (only if `/proc/<pid>/cmdline` contains `run.sh`), sets `Master` back, saves the mixer again and compares it with the snapshot, removes `/tmp/aec-night`, releases the lock and writes `summary.json`; after a failed pass it first fetches whatever captures, `status_*.txt` and logs exist. The panel-side runner restores `Master` itself on exit, on INT, TERM, HUP and PIPE.
 
@@ -166,14 +168,16 @@ Agent pass, scored by `night-signals.py agent-score` through `aec-replay` with `
 
 ## Scheduling it as a one-shot task
 
-A one-shot scheduled task with `freshSession: true`, bound to a short dedicated thread, at a time inside the night slot the coordinator gave. Prompt, at most five lines:
+A one-shot scheduled task with `freshSession: true`, bound to a short dedicated thread, at a time inside the night slot the coordinator gave.
+
+The run never uses the working tree of `~/WallView`: it may hold other agents' uncommitted work, which nobody moves or cleans. The task makes its own detached worktree of `origin/main` at `~/.t3/worktrees/WallView/aec-night-<YYYYmmdd-HHMM>` (`W` below), reads this procedure and runs the script from there, and removes that one worktree at the end with `git worktree remove` (a captured path, never a pattern). The captures go to `~/WallView/out/aec-165/night-<date>/` as before (ignored by git, checked by the script). If the run is still going when the task stops waiting, the worktree stays until the run has ended and is removed by whoever posts the `Done`.
+
+Prompt, at most five lines:
 
 ```
-Run the AEC night test for #165 exactly as in /Users/jakub/WallView/docs/aec-night-test.md (sections "Running it" to "Way back"); if that file is missing, stop and report.
-First check that #7 has the coordinator's GO for tonight and that ~/WallView is clean with HEAD equal to origin/main (git fetch, status --porcelain, rev-parse); otherwise post a Note and stop; do not improvise.
-The panel address is the WALLVIEW_PANEL environment variable of this Mac's local environment; add --no-tonal unless the GO says "tonal OK"; run it with run_in_background and wait at most 40 min (guard 20 min + about 15 min worst case after it); if it is still running then, leave it running and post a Note in #7.
+Run `git -C ~/WallView fetch origin` and `W=~/.t3/worktrees/WallView/aec-night-$(date +%Y%m%d-%H%M); git -C ~/WallView worktree add --detach "$W" origin/main`; never touch ~/WallView's working tree; follow "$W/docs/aec-night-test.md" ("Running it" to "Way back") exactly, and if that file is missing stop and report.
+Check that #7 has the coordinator's GO for tonight, that `git -C "$W" status --porcelain` is empty, that its HEAD equals origin/main and contains ad276b8 (`merge-base --is-ancestor ad276b8 HEAD`); otherwise post a Note, remove "$W" and stop; do not improvise.
+From "$W", with WALLVIEW_PANEL from this Mac's local environment, run `caffeinate -i tools/aec/night-erle.sh`, plus --no-tonal unless the GO says "tonal OK", with run_in_background; wait at most 40 min, and if it still runs then leave it and "$W" in place and post a Note in #7.
 Post Start before and Done or Note after in #7 with the texts from that file (the Done carries its way back inline); never break a held lock.
-Report summary.json's run_pass and failures to the coordinator in at most ten lines.
+Then `git -C ~/WallView worktree remove "$W"` (only that path) and report summary.json's run_pass and failures to the coordinator in at most ten lines.
 ```
-
-The path names the main checkout, so this procedure must be merged before the task is scheduled.
