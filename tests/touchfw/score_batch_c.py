@@ -59,7 +59,7 @@ def load_stops(run):
 
 def probe(run, n, at, signal):
     rows = cp.lines_of(os.path.join(run, "out", "%d-%d.txt" % (n, cp.last_try(run, n))))
-    p = {"c": None, "why": "record missing", "t": at, "at": at}
+    p = {"c": None, "why": "record missing", "t": at}
     if rows is None:
         return p
     start = next((f for f in rows if f[0] == "T" and len(f) > 3 and f[3] == "start"), None)
@@ -69,6 +69,7 @@ def probe(run, n, at, signal):
     if end is None:
         p["why"] = "no end line"
         return p
+    p["end"] = int(rows[end][2]) / 1e9
     touch = dict(x.split("=", 1) for x in rows[end][6:] if "=" in x).get("touch")
     if touch not in (None, "0"):
         p["why"] = "touch detected (%s)" % touch
@@ -240,8 +241,8 @@ def rule_t(runs, slope, params):
     ps = {k: run["probes"][k - 1] for k in need}
     if run["never"] or "load-start" not in run["snaps"]:
         return nm("the load did not start")
-    if ps[3]["at"] is None or any(s < ps[3]["at"] for s in run["stops"]):
-        return nm("the load was stopped before the S+300 probe")
+    if any(s < ps[4]["end"] for s in run["stops"]):
+        return nm("the load was stopped before the S+450 probe ended")
     base = [run["snaps"].get("probe1-%s" % x) for x in ("pre", "post")]
     loaded = [run["snaps"].get("probe%d-%s" % (k, x)) for k in (2, 3, 4) for x in ("pre", "post")]
     loaded = [s for s in loaded if s]

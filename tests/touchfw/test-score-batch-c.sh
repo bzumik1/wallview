@@ -34,7 +34,7 @@ def record(path, t, c, row0, touch):
         lines.append("P 1 1 2 3 4 270 " + b.hex())
         lines.append("C 1 2 %d ok" % (10 + j))
     lines.append("P 4 1 2 3 4 152 " + (bytes([5] * 104) + bytes(48)).hex())
-    lines.append("T 1 2 end count 10 shift1=0 touch=%d" % touch)
+    lines.append("T 2 %d end count 10 shift1=0 touch=%d" % ((t + 60) * 10 ** 9, touch))
     open(path, "w").write("\n".join(lines) + "\n")
 
 
@@ -87,7 +87,9 @@ CASES = {
     "heat": case(c={"C": HEAT}),
     "cold": case(c={"C": HEAT}, rise=3000),
     "hotstop": case(c={"C": HEAT}, stop=200),
-    "latestop": case(c={"C": HEAT}, stop=400),
+    "midstop": case(c={"C": HEAT}, stop=400),
+    "p4stop": case(c={"C": HEAT}, stop=480),
+    "latestop": case(c={"C": HEAT}, stop=520),
     "noload": case(c={"C": HEAT}, noload=True),
     "noreturn": case(c={"C": [0.0, 1.0, 1.6, 1.8, 1.8, 1.7]}),
     "drift": case(c={"A": [0.0, 0.3, 0.6, 0.9, 1.2], "C": [0.0, 0.3, 0.6, 0.9, 1.5, 1.8]}),
@@ -143,7 +145,9 @@ expect heat D-T "rise 15.0 C"
 expect heat D-none "| not supported$"
 expect cold D-T "rose only 3.0 C | not measured$"
 expect cold D-none "| inconclusive$"
-expect hotstop D-T "stopped before the S+300 probe | not measured$"
+expect hotstop D-T "stopped before the S+450 probe ended | not measured$"
+expect midstop D-T "stopped before the S+450 probe ended | not measured$"
+expect p4stop D-T "stopped before the S+450 probe ended | not measured$"
 expect latestop D-T "| supported$"
 expect noload D-T "did not start | not measured$"
 expect noreturn D-T "| not supported$"
