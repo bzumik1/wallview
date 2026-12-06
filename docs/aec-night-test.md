@@ -8,7 +8,7 @@ The AEC design and the offline bench are described in [aec.md](aec.md). Micropho
 
 - Plays and records with `aplay` and `arecord` only. Nothing is installed, nothing persistent changes, no reboot, no OTA, no agent or Home Assistant setting.
 - Changes one runtime mixer value: `Master` playback, set to 168 for the run with `amixer -c Pro sset Master playback 168` and restored to the value read before the run. `Mic Boost` must already be 0; the script refuses to run otherwise and never writes it.
-- Writes only under `/tmp/aec-night` on the panel (about 110 MB of captures at most, removed after each pass is fetched) and under `~/WallView/out/aec-165/night-<date>/` on the Mac.
+- Writes only under `/tmp/aec-night` on the panel (`/tmp` is RAM: one pass is 36 bytes per captured frame, 1.73 MB per second, so 92 MB for each pass without the chain variants and 147 MB for pass 1 with them, plus 5 MB of signals (15 MB with the variants); a pass is removed once it is fetched) and under `~/WallView/out/aec-165/night-<date>/` on the Mac.
 - Runs under the panel lock with the text `T3 Code · AEC night ERLE #165`.
 
 ## What plays
@@ -41,7 +41,8 @@ The same as #162 and #164: two `arecord` processes started together, `hw:CARD=PD
 Preconditions, all checked before the first sound:
 - The coordinator's GO for that night in #7. Earliest night: 2026-12-07 to 12-08, after the 24 h Chromium soak.
 - `tools/panel-lock.sh root@PANEL status` says `free` (the script stops with exit code 75 otherwise and does not wait).
-- On the panel: the running slot is not on trial (`wallview-state is-trial` fails), uptime at least 10 min, 1-minute load at most 2.0, `MemAvailable` at least 300 MB, `/tmp` at least 256 MB free, no process holds a sound device (`fuser /dev/snd/pcm*`), `Mic Boost` 0, `Master` left equal to right, no leftover `/tmp/aec-night`.
+- The panel's voice mode is Off or Button. In wake word mode the agent keeps `hw:CARD=PDM,DEV=0` open (`agent/src/voice/audio.rs`), so the script refuses to run, nothing is played, and the run ends with a `Note` in #7. The coordinator checks this in the GO checklist. A Listen press or an answer played during the run only fails to open the device; it cannot damage anything.
+- On the panel: the running slot is not on trial (`wallview-state is-trial` fails), uptime at least 10 min, 1-minute load at most 2.0, `MemAvailable` at least the largest pass plus the signals plus 300 MB (computed by the script from the signal plan, about 400 MB without and 460 MB with the chain variants), `/tmp` free at least the largest pass plus the signals plus 128 MB and not under 256 MB, no process holds a sound device (`fuser /dev/snd/pcm*`), the `Pro` playback device and both capture devices are `closed` in `/proc/asound/*/pcm0*/sub0/status`, `Mic Boost` 0, `Master` left equal to right, no leftover `/tmp/aec-night`.
 
 Command, from the repository root on the Mac (`caffeinate` keeps the Mac awake):
 
@@ -55,9 +56,11 @@ With the chain variants:
 WALLVIEW_PANEL=root@PANEL caffeinate -i tools/aec/night-erle.sh --render-current /path/to/tuning-offline-current --render-r2m /path/to/tuning-offline-r2m
 ```
 
-`--signals-only` generates and checks the signals without contacting the panel. `--out DIR` overrides the output directory. The run takes about 6 minutes.
+`--signals-only` generates and checks the signals without contacting the panel. `--out DIR` overrides the output directory. The run takes 5-6 minutes, so a caller that limits a command's run time must allow at least 10 minutes. The panel address comes from `WALLVIEW_PANEL` (or `--panel`); it is never written in the repository.
 
-What the script does: generate and check the signals; check that the lock is free and take it; run the panel checks above and snapshot the whole `Pro` mixer (`mixer-before.txt`, fetched to the Mac at once); upload the signals and a small runner to `/tmp/aec-night` and verify their SHA-256; run pass 1, fetch its captures with their SHA-256 list, verify, delete them on the panel; wait until 60 s after the end of pass 1; the same for pass 2; compute capture levels. On every exit, also after an error or Ctrl-C, it stops its own runner by the PID the runner wrote, sets `Master` back, saves the mixer again and compares it with the snapshot, removes `/tmp/aec-night`, releases the lock and writes `summary.json`. The panel-side runner restores `Master` itself on exit and on a lost connection.
+What the script does: generate and check the signals; check that the lock is free and take it; run the panel checks above and snapshot the whole `Pro` mixer (`mixer-before.txt`, fetched to the Mac at once); start a guard on the panel (below); upload the signals and a small runner to `/tmp/aec-night` and verify their SHA-256; run pass 1 detached on the panel (`sh run.sh pass1 >pass1.log 2>&1` in its own session, so a dropped ssh connection does not touch it) and poll for its exit code, then fetch its captures and log with their SHA-256 list, verify, delete them on the panel; wait until 60 s after the end of pass 1; the same for pass 2; compute capture levels. On every exit, also after an error or Ctrl-C, it stops the guard by its saved PID, stops its own runner by the PID the runner wrote (only if `/proc/<pid>/cmdline` contains `run.sh`), sets `Master` back, saves the mixer again and compares it with the snapshot, removes `/tmp/aec-night`, releases the lock and writes `summary.json`; after a failed pass it first fetches whatever captures, `status_*.txt` and logs exist. The panel-side runner restores `Master` itself on exit, on INT, TERM, HUP and PIPE.
+
+The guard is a small `sh` script started with `setsid` right after the preflight. If the Mac or the Wi-Fi is gone for about 15 min (longer than the whole run), it stops the runner (only if `/proc/<pid>/cmdline` matches `run.sh`), sets `Master` back from `master0.txt`, removes `/tmp/aec-night` and releases the panel lock only if its owner text is the one of this run. On a normal end the Mac kills the guard, which also exits by itself when `/tmp/aec-night` is gone.
 
 Output in `~/WallView/out/aec-165/night-<date>/`: `stage/` (signals, plans, runner), `captures/pass1`, `captures/pass2` (`pdm_*.wav`, `pro_*.wav`, `status_*.txt`, `mixer-after.txt`, `SHA256SUMS`), `mixer-before.txt`, `mixer-final.txt`, `manifest.json` (signal levels), `levels.json` (capture levels), `summary.json`, `run.log`. The captures are room recordings and stay private on the Mac; they are never committed or posted.
 
@@ -65,26 +68,26 @@ Output in `~/WallView/out/aec-165/night-<date>/`: `stage/` (signals, plans, runn
 
 Before the run, in #7:
 
-> Start T3 Code · AEC night ERLE #165. Lock `T3 Code · AEC night ERLE #165`. Quiet test signals (sweep, pink noise, speech-shaped noise; at most 74 s of sound, DAC peak ≤ −33.6 dB) at `Master` playback 168, recorded on PDM and the `Pro` loopback into `/tmp/aec-night`; nothing installed, nothing persistent. Way back: `amixer -c Pro sset Master playback <value before>` (in `/tmp/aec-night/master0.txt` and the Mac's `mixer-before.txt`), `rm -rf /tmp/aec-night`, `tools/panel-lock.sh root@PANEL release "T3 Code · AEC night ERLE #165"`.
+> Start T3 Code · AEC night ERLE #165. Lock `T3 Code · AEC night ERLE #165`. Quiet test signals (sweep, pink noise, speech-shaped noise; at most 74 s of sound, DAC peak ≤ −33.0 dB) at `Master` playback 168, recorded on PDM and the `Pro` loopback into `/tmp/aec-night`; nothing installed, nothing persistent. Way back: `amixer -c Pro sset Master playback <value before>` (in `/tmp/aec-night/master0.txt` and the Mac's `mixer-before.txt`), `rm -rf /tmp/aec-night`, `tools/panel-lock.sh root@PANEL release "T3 Code · AEC night ERLE #165"`. A panel-side guard does the same by itself 15 min after the start if the Mac is gone.
 
 After the run:
 
-> Done T3 Code · AEC night ERLE #165: run_pass `<true|false>`, `<n>` s of sound, mixer restored `<true|false>`, `/tmp/aec-night` removed `<true|false>`, lock released `<true|false>`. `<failures, or none>`. Way back if anything is left: as in the Start comment.
+> Done T3 Code · AEC night ERLE #165: run_pass `<true|false>`, `<n>` s of sound, mixer restored `<true|false>`, `/tmp/aec-night` removed `<true|false>`, lock released `<true|false>`. `<failures, or none>`. Way back if anything is left: `ssh root@PANEL 'amixer -c Pro sset Master playback <value before>'`, `ssh root@PANEL 'rm -rf /tmp/aec-night'`, `tools/panel-lock.sh root@PANEL release "T3 Code · AEC night ERLE #165"`.
 
-If the lock was held or a precondition failed, post `Note` instead of `Done`: what stopped the run, and that nothing was played.
+If the lock was held, the voice mode was wake word or another precondition failed, post `Note` instead of `Done`: what stopped the run, and that nothing was played.
 
 ## Way back
 
 If the script dies mid-way (Mac asleep, network lost, killed) and its cleanup did not run, in this order:
 
-1. Wait 30 s: the panel-side `arecord` and `aplay` stop by themselves within their set durations (at most 16 s), and the runner restores `Master` when its connection drops.
-2. Check: `ssh root@PANEL 'cat /tmp/aec-night/run.pid 2>/dev/null; amixer -c Pro sget Master'`. If `run.pid` still exists and that PID is a running `sh run.sh`, `kill <that PID>` (only that PID); the runner then restores `Master`.
+1. Wait 30 s: the panel-side `arecord` and `aplay` stop by themselves within their set durations (at most 16 s), and the runner is detached from the ssh connection, so it finishes its pass and restores `Master` on its own. If nothing else happens, the panel-side guard does all of steps 2-5 about 15 min after the start of the run.
+2. Check: `ssh root@PANEL 'cat /tmp/aec-night/run.pid 2>/dev/null; amixer -c Pro sget Master'`. If `run.pid` still exists and that PID is a running `sh run.sh`, `kill <that PID>` (only that PID); the runner then restores `Master`. Do the same for `/tmp/aec-night/guard.pid` (`sh guard.sh`) before step 4, or it only exits by itself.
 3. `ssh root@PANEL 'amixer -c Pro sset Master playback <value before>'`, the value from `/tmp/aec-night/master0.txt` on the panel or from `mixer-before.txt` on the Mac (168 unless someone changed the volume). Compare `amixer -c Pro` with `mixer-before.txt`.
 4. `ssh root@PANEL 'rm -rf /tmp/aec-night'`.
 5. `tools/panel-lock.sh root@PANEL release "T3 Code · AEC night ERLE #165"`.
 6. Post the `Done` comment with what was left and what was done.
 
-Nothing else on the panel changes, so a reboot is never needed to undo this test.
+Last resort, only by the coordinator and only if the panel does not answer ssh at all: power-cycle it with the Home Assistant switch of its smart plug (always switch it back on). `/tmp` is RAM, so the reboot also removes `/tmp/aec-night` and the lock, and `Master` is a runtime value that starts at its default. Nothing else on the panel changes, so nothing more is needed to undo this test.
 
 ## Pass criteria for the run
 
@@ -114,9 +117,10 @@ To be filled with numbers by the offline bench ([aec.md](aec.md)) before the run
 A one-shot scheduled task with `freshSession: true`, bound to a short dedicated thread, at a time inside the night slot the coordinator gave. Prompt, at most five lines:
 
 ```
-Run the AEC night test for #165 exactly as in ~/WallView/docs/aec-night-test.md (sections "Running it" to "Way back").
-If that file is missing, or #7 has no coordinator GO for tonight, stop and report; do not improvise.
-Post Start before and Done or Note after in #7 with the texts from that file; never break a held lock.
+Run the AEC night test for #165 exactly as in /Users/jakub/WallView/docs/aec-night-test.md (sections "Running it" to "Way back"); if that file is missing, stop and report.
+First check that #7 has the coordinator's GO for tonight and that ~/WallView is clean with HEAD equal to origin/main (git fetch, status --porcelain, rev-parse); otherwise post a Note and stop; do not improvise.
+The panel address is the WALLVIEW_PANEL environment variable of this Mac's local environment; the run takes 5-6 min, so run the script with Bash timeout 600000 ms or run_in_background.
+Post Start before and Done or Note after in #7 with the texts from that file (the Done carries its way back inline); never break a held lock.
 Report summary.json's run_pass and failures to the coordinator in at most ten lines.
 ```
 

@@ -7,7 +7,11 @@ MASTER=168
 REPEAT_GAP_S=60
 MIN_UPTIME_S=600
 MIN_TMP_FREE_KB=262144
-MIN_MEM_AVAILABLE_KB=307200
+TMP_MARGIN_KB=131072
+MEM_MARGIN_KB=307200
+CAPTURE_BYTES_PER_S=$((48000 * (8 * 4 + 2 * 2)))
+GUARD_S=900
+PASS_TIMEOUT_S=300
 MAX_LOAD=2.0
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -49,6 +53,7 @@ STAGE="$OUT/stage"
 STARTED=$(date '+%Y-%m-%dT%H:%M:%S%z')
 LOCKED=0
 REMOTE_MADE=0
+GUARD_PID=""
 M0=""
 SUMS_OK=""
 PASS_END=0
@@ -68,11 +73,14 @@ remote() {
 
 cleanup() {
 	local rc=$?
-	trap - EXIT INT TERM HUP
+	trap - EXIT INT TERM HUP PIPE
 	set +e
 	if [ "$LOCKED" = 1 ]; then
 		if [ "$REMOTE_MADE" = 1 ]; then
-			remote "if [ -f $REMOTE_DIR/run.pid ]; then p=\$(cat $REMOTE_DIR/run.pid); kill \$p 2>/dev/null; i=0; while kill -0 \$p 2>/dev/null && [ \$i -lt 30 ]; do sleep 1; i=\$((i+1)); done; fi" 2>&1 | tee -a "$OUT/run.log"
+			if [ -n "$GUARD_PID" ]; then
+				remote "if tr '\\0' ' ' </proc/$GUARD_PID/cmdline 2>/dev/null | grep -q guard.sh; then kill $GUARD_PID; fi" 2>&1 | tee -a "$OUT/run.log"
+			fi
+			remote "if [ -f $REMOTE_DIR/run.pid ]; then p=\$(cat $REMOTE_DIR/run.pid); if tr '\\0' ' ' </proc/\$p/cmdline 2>/dev/null | grep -q run.sh; then kill \$p 2>/dev/null; i=0; while kill -0 \$p 2>/dev/null && [ \$i -lt 30 ]; do sleep 1; i=\$((i+1)); done; fi; fi" 2>&1 | tee -a "$OUT/run.log"
 			if [ -n "$M0" ]; then
 				if remote "amixer -c Pro sset Master playback $M0 >/dev/null && amixer -c Pro" >"$OUT/mixer-final.txt" 2>>"$OUT/run.log" && cmp -s "$OUT/mixer-before.txt" "$OUT/mixer-final.txt"; then
 					MIXER_RESTORED=true
@@ -110,7 +118,7 @@ p2=""
 pa=""
 echo $$ > run.pid
 restore() {
-	trap - EXIT INT TERM HUP
+	trap - EXIT INT TERM HUP PIPE
 	for p in $pa $p1 $p2; do kill "$p" 2>/dev/null; done
 	amixer -c Pro sset Master playback "$M0" >/dev/null
 	amixer -c Pro > "$P/mixer-after.txt" 2>&1
@@ -118,7 +126,7 @@ restore() {
 	rm -f run.pid
 }
 trap restore EXIT
-trap 'restore; exit 130' INT TERM HUP
+trap 'restore; exit 130' INT TERM HUP PIPE
 mkdir "$P" || exit 1
 if fuser /dev/snd/pcm* >/dev/null 2>&1; then echo "sound device busy"; exit 3; fi
 rec() {
@@ -150,6 +158,56 @@ echo "files $(ls ./*.wav | wc -l)"
 RUNNER
 }
 
+write_panel_guard() {
+	cat >"$STAGE/guard.sh" <<'GUARD'
+#!/bin/sh
+D=/tmp/aec-night
+LOCK=/tmp/wallview-panel.lock
+echo $$ > "$D/guard.pid"
+i=0
+while [ "$i" -lt "$1" ]; do
+	sleep 5
+	i=$((i + 5))
+	[ -d "$D" ] || exit 0
+done
+M0=$(cat "$D/master0.txt" 2>/dev/null)
+if [ -f "$D/run.pid" ]; then
+	p=$(cat "$D/run.pid")
+	if tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q run.sh; then
+		kill "$p" 2>/dev/null
+		j=0
+		while kill -0 "$p" 2>/dev/null && [ "$j" -lt 20 ]; do sleep 1; j=$((j + 1)); done
+	fi
+fi
+[ -z "$M0" ] || amixer -c Pro sset Master playback "$M0" >/dev/null 2>&1
+rm -rf "$D"
+if [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$2" ]; then rm -rf "$LOCK"; fi
+GUARD
+}
+
+start_guard() {
+	remote "cat > $REMOTE_DIR/guard.sh" <"$STAGE/guard.sh"
+	remote "cd $REMOTE_DIR && setsid sh guard.sh $GUARD_S '$LOCK_TEXT' >/dev/null 2>&1 </dev/null &"
+	local i=0
+	while [ "$i" -lt 10 ]; do
+		GUARD_PID=$(remote "cat $REMOTE_DIR/guard.pid 2>/dev/null; true")
+		[ -z "$GUARD_PID" ] || break
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -n "$GUARD_PID" ] || { log "guard did not start"; exit 1; }
+	log "panel guard pid $GUARD_PID, acts after $GUARD_S s"
+}
+
+plan_need_kb() {
+	local file kb max=0
+	for file in "$STAGE/pass1.txt" "$STAGE/pass2.txt"; do
+		kb=$(awk -v rate="$CAPTURE_BYTES_PER_S" '{ s += $4 } END { printf "%d", s * rate / 1024 + 1 }' "$file")
+		[ "$kb" -le "$max" ] || max=$kb
+	done
+	echo "$max"
+}
+
 preflight() {
 	remote sh -s -- "$MIN_UPTIME_S" "$MIN_TMP_FREE_KB" "$MIN_MEM_AVAILABLE_KB" "$MAX_LOAD" "$REMOTE_DIR" <<'PREFLIGHT'
 set -u
@@ -164,7 +222,11 @@ mem=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
 [ "${mem:-0}" -ge "$3" ] || fail "MemAvailable ${mem} kB"
 free=$(df -k /tmp | awk 'NR == 2 { print $4 }')
 [ "${free:-0}" -ge "$2" ] || fail "/tmp free ${free} kB"
-if fuser /dev/snd/pcm* >/dev/null 2>&1; then fail "sound device busy: $(fuser /dev/snd/pcm* 2>/dev/null)"; fi
+if fuser /dev/snd/pcm* >/dev/null 2>&1; then fail "sound device busy (voice mode must be Off or Button): $(fuser /dev/snd/pcm* 2>/dev/null)"; fi
+for s in Pro/pcm0p Pro/pcm0c PDM/pcm0c; do
+	st=$(head -1 "/proc/asound/$s/sub0/status" 2>/dev/null)
+	[ "$st" = closed ] || fail "/proc/asound/$s/sub0/status is '${st}', not closed (voice mode must be Off or Button)"
+done
 boost=$(amixer -c Pro cget name='Mic Boost' 2>/dev/null | sed -n 's/.*: values=\([0-9,]*\).*/\1/p')
 case "$boost" in ''|*[!0,]*) fail "Mic Boost is '${boost}', expected 0" ;; esac
 master=$(amixer -c Pro sget Master 2>&1)
@@ -180,14 +242,29 @@ PREFLIGHT
 }
 
 run_pass() {
-	local pass=$1
+	local pass=$1 rc="" fails=0 waited=0
 	log "start $pass"
-	if ! remote "cd $REMOTE_DIR && sh run.sh $pass" 2>&1 | tee -a "$OUT/run.log"; then
-		log "$pass failed on the panel"
+	remote "cd $REMOTE_DIR && rm -f $pass.rc && setsid sh -c 'sh run.sh $pass >$pass.log 2>&1 </dev/null; echo \$? >$pass.rc' >/dev/null 2>&1 </dev/null &"
+	while [ -z "$rc" ]; do
+		sleep 5
+		waited=$((waited + 5))
+		if rc=$(remote "cat $REMOTE_DIR/$pass.rc 2>/dev/null; true" 2>/dev/null); then
+			fails=0
+		else
+			rc=""
+			fails=$((fails + 1))
+			[ "$fails" -lt 12 ] || { log "$pass: panel unreachable"; exit 1; }
+		fi
+		[ -n "$rc" ] || [ "$waited" -lt "$PASS_TIMEOUT_S" ] || { log "$pass: no result after $PASS_TIMEOUT_S s"; exit 1; }
+	done
+	remote "cat $REMOTE_DIR/$pass.log" 2>&1 | tee -a "$OUT/run.log" || true
+	if [ "$rc" != 0 ]; then
+		log "$pass failed on the panel, exit $rc"
+		remote "cd $REMOTE_DIR && tar -cf - $pass $pass.log" 2>/dev/null | tar -xf - -C "$OUT/captures" || true
 		exit 1
 	fi
 	PASS_END=$(date +%s)
-	remote "cd $REMOTE_DIR && tar -cf - $pass" | tar -xf - -C "$OUT/captures"
+	remote "cd $REMOTE_DIR && tar -cf - $pass $pass.log" | tar -xf - -C "$OUT/captures"
 	(cd "$OUT/captures/$pass" && shasum -a 256 -c SHA256SUMS >/dev/null) || { log "$pass checksums differ"; exit 1; }
 	SUMS_OK="$SUMS_OK $pass"
 	remote "rm -rf $REMOTE_DIR/$pass"
@@ -207,13 +284,19 @@ if ! python3 -I "$HELPER" plan --stage "$STAGE" --manifest "$OUT/manifest.json" 
 	exit 1
 fi
 write_panel_runner
+write_panel_guard
+NEED_KB=$(plan_need_kb)
+SIGNALS_KB=$(du -sk "$STAGE/signals" | cut -f1)
+MIN_MEM_AVAILABLE_KB=$((NEED_KB + SIGNALS_KB + MEM_MARGIN_KB))
+MIN_TMP_FREE_KB=$((NEED_KB + SIGNALS_KB + TMP_MARGIN_KB > MIN_TMP_FREE_KB ? NEED_KB + SIGNALS_KB + TMP_MARGIN_KB : MIN_TMP_FREE_KB))
+log "largest pass $NEED_KB kB, signals $SIGNALS_KB kB, need MemAvailable $MIN_MEM_AVAILABLE_KB kB and /tmp free $MIN_TMP_FREE_KB kB"
 if [ "$SIGNALS_ONLY" = 1 ]; then
 	log "signals only, panel not touched"
 	exit 0
 fi
 
 trap cleanup EXIT
-trap 'exit 130' INT TERM HUP
+trap 'exit 130' INT TERM HUP PIPE
 
 lock_status=$("$LOCK_TOOL" "$PANEL" status)
 [ "$lock_status" = free ] || { log "panel lock $lock_status"; exit 75; }
@@ -235,7 +318,10 @@ M0=$(printf '%s\n' "$preflight_out" | sed -n 's/^M0=\([0-9]*\)$/\1/p')
 remote "cat $REMOTE_DIR/mixer-before.txt" >"$OUT/mixer-before.txt"
 log "panel idle, Master playback $M0, Mic Boost 0"
 
-(cd "$STAGE" && COPYFILE_DISABLE=1 tar -cf - run.sh pass1.txt pass2.txt signals.sha256 signals) | remote "tar -xf - -C $REMOTE_DIR"
+TAR_OPTS=()
+if tar --help 2>&1 | grep -q -- --no-xattrs; then TAR_OPTS=(--no-xattrs); fi
+start_guard
+(cd "$STAGE" && COPYFILE_DISABLE=1 tar "${TAR_OPTS[@]+"${TAR_OPTS[@]}"}" -cf - run.sh pass1.txt pass2.txt signals.sha256 signals) | remote "tar -xf - -C $REMOTE_DIR"
 remote "cd $REMOTE_DIR && sha256sum -c signals.sha256 >/dev/null" || { log "signal upload checksums differ"; exit 1; }
 log "signals uploaded"
 
@@ -244,5 +330,5 @@ wait_s=$((REPEAT_GAP_S - ($(date +%s) - PASS_END)))
 [ "$wait_s" -le 0 ] || sleep "$wait_s"
 run_pass pass2
 
-python3 -I "$HELPER" analyse --stage "$STAGE" --captures "$OUT/captures" --out "$OUT/levels.json" 2>&1 | tee -a "$OUT/run.log" || true
+python3 -I "$HELPER" analyse --stage "$STAGE" --manifest "$OUT/manifest.json" --captures "$OUT/captures" --out "$OUT/levels.json" 2>&1 | tee -a "$OUT/run.log" || true
 log "captures complete"

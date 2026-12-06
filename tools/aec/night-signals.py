@@ -15,6 +15,7 @@ FULL32 = 2147483648.0
 BLOCK = RATE // 20
 PDM_SKIP_S = 0.4
 CAPTURE_MARGIN_S = 3
+PLAY_DELAY_S = 1.0
 
 
 def db(value):
@@ -266,7 +267,16 @@ def channel_stats(data, channels, channel, full, skip):
     }
 
 
-def capture_stats(path, expected_channels, expected_width, seconds):
+def window_rms_dbfs(data, channels, channel, full, start_s, end_s):
+    first = int(start_s * RATE)
+    last = int(end_s * RATE)
+    values = data[first * channels + channel:last * channels:channels]
+    if not values:
+        return -200.0
+    return round(db(math.sqrt(math.fsum(float(v) * v for v in values) / len(values)) / full), 2)
+
+
+def capture_stats(path, expected_channels, expected_width, seconds, window=None):
     if not os.path.isfile(path):
         return {"present": False}
     channels, width, rate, data = read_wav(path)
@@ -282,6 +292,8 @@ def capture_stats(path, expected_channels, expected_width, seconds):
     picks = (0,) if expected_channels == 2 else (2, 3)
     for channel in picks:
         result[f"ch{channel}"] = channel_stats(data, channels, channel, full, skip)
+        if window:
+            result[f"ch{channel}"]["active_rms_dbfs"] = window_rms_dbfs(data, channels, channel, full, window[0], window[1])
     return result
 
 
@@ -290,6 +302,8 @@ def analyse(args):
     failures = report["failures"]
     noise = {}
     entries = []
+    manifest = load_json(args.manifest) or {}
+    signal_sound_s = {name: level["sound_s"] for name, level in manifest.get("signals", {}).items()}
     for pass_name in ("pass1", "pass2"):
         with open(os.path.join(args.stage, f"{pass_name}.txt")) as src:
             for line in src:
@@ -297,7 +311,14 @@ def analyse(args):
                 entries.append((pass_name, name, source, int(seconds)))
     for pass_name, name, source, seconds in entries:
         base = os.path.join(args.captures, pass_name)
-        pdm = capture_stats(os.path.join(base, f"pdm_{name}.wav"), 8, 4, seconds)
+        window = None
+        if source != "-":
+            sound_s = signal_sound_s.get(source)
+            if sound_s is None:
+                failures.append(f"{name}: no sound length for {source} in the manifest")
+            else:
+                window = (PLAY_DELAY_S, PLAY_DELAY_S + sound_s)
+        pdm = capture_stats(os.path.join(base, f"pdm_{name}.wav"), 8, 4, seconds, window)
         pro = capture_stats(os.path.join(base, f"pro_{name}.wav"), 2, 2, seconds)
         report["captures"][name] = {"pass": pass_name, "source": source, "pdm": pdm, "pro": pro}
         for label, stats in (("pdm", pdm), ("pro", pro)):
@@ -328,8 +349,9 @@ def analyse(args):
         for channel in ("ch2", "ch3"):
             if pdm[channel]["peak_dbfs"] > args.mic_max:
                 failures.append(f"{name}: mic {channel} peak {pdm[channel]['peak_dbfs']} dBFS > {args.mic_max}")
-            if pdm[channel]["rms_dbfs"] < floor + args.mic_over_noise:
-                failures.append(f"{name}: mic {channel} RMS {pdm[channel]['rms_dbfs']} dBFS not {args.mic_over_noise} dB over silence")
+            active = pdm[channel].get("active_rms_dbfs")
+            if active is None or active < floor + args.mic_over_noise:
+                failures.append(f"{name}: mic {channel} RMS {active} dBFS over the sound window not {args.mic_over_noise} dB over silence")
     with open(args.out, "w") as out:
         json.dump(report, out, indent=2)
     for failure in failures:
@@ -405,6 +427,7 @@ def main():
     command.add_argument("--max-sound", type=float, default=90.0)
     command = commands.add_parser("analyse")
     command.add_argument("--stage", required=True)
+    command.add_argument("--manifest", required=True)
     command.add_argument("--captures", required=True)
     command.add_argument("--out", required=True)
     command.add_argument("--loop-min", type=float, default=-60.0)
