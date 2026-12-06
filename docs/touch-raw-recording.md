@@ -631,11 +631,11 @@ and up to two `ifnot-frame4 record 1 10 300 early`; `record 15 120 1000 late`; `
 
 F (Jakub at the panel): one guarded batch per item, driven from the Mac by the batch-F kit (8.4), which shows each
 step on a guide page, times the phases against the record start the guard reports, checks every item right after it
-and repeats only an item that fails its check. 17 finger and control items (F00-F16) and an optional stylus block
+and repeats only an item that fails its check. 15 finger and control items (F00-F16 without F01 and F10) and an optional, exploratory stylus block
 (S1-S4); the items, their batch lines, pass criteria and consumers are in 8.4. Two changes against the earlier
 single-batch plan: the mode-15 records use `max 2000` instead of 1000, because alternating modes 1 and 5 take about
-57 ms per dump and 1000 dumps would end the record at about 57 s, before the holds end; and three items are new (F10
-mode-0 drags, F13 mode-0 two fingers and palm, F14 rest then circles). About 21 min for the finger block, 5 min for
+57 ms per dump and 1000 dumps would end the record at about 57 s, before the holds end; and two items are new (F13
+mode-0 two fingers and palm, F14 rest then circles). About 19 min for the finger block, 5 min for
 the stylus block; afterwards one tap on the kiosk confirms touch end to end.
 
 ### 8.3 Steps (Mac)
@@ -734,26 +734,24 @@ C 240,240; paths A 150,203→330,203, B 240,100→240,380, C 180,185→300,295; 
 | Item | Batch line | Cap | Jakub does | Automatic pass | Used by |
 |---|---|---|---|---|---|
 | F00 | `reset`, `record 0 5 0 none` | 5 | nothing | info rows of image S; no pressed read; a release report | start identity |
-| F01 | `record 0 20 0 none` | 20 | taps T1, T1, T5 at 4, 8, 12 s | exactly 3 taps, each within 45 units of its target, in order | mapping check (T1 lies on the diagonal, so T5 tests swapped axes) |
 | F02 | `record 0 20 0 none` | 20 | 10 double taps at T1, one per 1.2 s | 9-12 bursts, at least 9 within 60 units of T1 (merged double taps are not penalised) | double-tap off-time (signal plan 5.6 item 4) |
-| F03 | `record 0 100 0 none` | 100 | extended guide: rest at C, circles, light drags, edges and corners | pressed in at least 40 % of the guided time, all four quadrants, 3 of 4 corners within 90 units | P-F3-1..8, G-TRK-2, simulator moving input |
-| F04 | `record 15 70 2000 late` | 70 | light holds T1-T5 | per hold: a mode-5 centroid at difference >= 12 in at least 70 % of dumps, median within 30 units | P-F1-2, P-F1-3, replay input for S and S7 |
-| F05 | `record 0 70 0 none` | 70 | light holds (mode-0 twin of F04) | per hold: pressed at least 30 % of the window, median within 30 units | report side of the same scene |
+| F03 | `record 0 100 0 none` | 100 | extended guide: rest at C, circles, light drags, edges and corners | pressed in at least 40 % of the guided time, all four quadrants, 3 of 4 corners within 90 units | P-F3-1..8, G-TRK-2, simulator moving input, mapping check (quadrants and corners) |
+| F04 | `record 15 70 2000 late` | 70 | light holds T1-T5 | per hold: a mode-5 centroid at difference >= 12 in at least 70 % of dumps, median within 45 units | P-F1-2, P-F1-3, replay input for S and S7 |
+| F05 | `record 0 70 0 none` | 70 | light holds (mode-0 twin of F04) | per hold: pressed at least 30 % of the window, median within 45 units | report side of the same scene |
 | F06 | `record 0 70 0 none` | 70 | firm holds | as F05 | report side of firm holds |
 | F07 | `record 15 70 2000 late` | 70 | firm holds | as F04 | P-F1-1, P-F1-2, replay input |
-| F08 | `record 15 60 2000 late` | 60 | coin (18-20 mm, metal) at T1-T4, one fingertip on its centre | as F04 | coin against tremor (signal plan 2.3) |
+| F08 | `record 15 60 2000 late` | 60 | a 1 Kč coin (20 mm, metal) at T1-T4, one fingertip on its centre | as F04 | coin against tremor (signal plan 2.3) |
 | F09 | `record 15 60 2000 late` | 60 | slow drags A, B, C behind the dot, 15 s each | per drag: centroid in at least 60 % of dumps, at least 60 % of the path covered | F2 drags, simulator moving footprint, replay input |
-| F10 | `record 0 60 0 none` | 60 | the same drags (new) | per drag: pressed at least 30 %, 60 % of the path, median distance from the path <= 40 | reports and dropouts of the F09 scene |
 | F11 | `record 0t 100 0 none` | 100 | extended guide again | as F03 | F3 second run, counter every 200 ms |
 | F12 | `record 15 30 2000 late` | 30 | two fingers on T1 and T6 for 10 s, then a flat palm at C for 6 s | two peaks within 100 units (summed) of T1 and T6 in half the dumps; palm: at least 12 nodes at difference >= 24 in half the dumps | F4, G-TRK-5 |
 | F13 | `record 0 25 0 none` | 25 | the same (new) | two points in at least 30 % of reads, near T1 and T6; palm: a palm report or a 3+ point report | G-TRK-5, palm INT pulse width (G-TIME-3 item 1) |
 | F14 | `record 15 45 2000 late` | 45 | finger at C at rest 15 s, then slow circles 20 s without lifting (new) | rest: centroid within 60 units of C in 70 % of dumps; circles: centroid in half the dumps, spread >= 20 on both axes | G-TIME-7 (lift or signal under threshold) |
 | F15 | `at <epoch> record 415 25 2000 late` | 25 | finger on T1 before the reset, 3 s after it, then lift | mode-4 snapshot present; the T1 node shows the finger after the lift (difference >= 12 in half the dumps, or a mode-1 step >= 12) | F5, simulator: the same nodes at two AFE settings |
 | F16 | `reset` | - | nothing | info rows of image S | end identity |
-| S1 | `record 15 60 2000 late` | 60 | rubber stylus: holds 6 s on, 2 s off at T1-T5, drag A 12 s | presence: median peak near the target >= 6 above idle or a centroid in half the dumps; drag: half the dumps | stylus predictions (draft) |
-| S2 | `record 0 50 0 none` | 50 | rubber stylus: 5 taps at T1, holds 4 s on, 1.5 s off, drag A 10 s | hands-off lead only; everything else is recorded as metrics | stylus predictions (draft) |
-| S3 | `record 15 60 2000 late` | 60 | disc stylus, as S1 | as S1 | stylus predictions (draft) |
-| S4 | `record 0 50 0 none` | 50 | disc stylus, as S2 | as S2 | stylus predictions (draft) |
+| S1 | `record 15 60 2000 late` | 60 | rubber stylus: holds 6 s on, 2 s off at T1-T5, drag A 12 s | presence: median peak near the target >= 6 above idle or a centroid in half the dumps; drag: half the dumps | exploratory |
+| S2 | `record 0 50 0 none` | 50 | rubber stylus: 5 taps at T1, holds 4 s on, 1.5 s off, drag A 10 s | hands-off lead only; everything else is recorded as metrics | exploratory |
+| S3 | `record 15 60 2000 late` | 60 | disc stylus, as S1 | as S1 | exploratory |
+| S4 | `record 0 50 0 none` | 50 | disc stylus, as S2 | as S2 | exploratory |
 
 Every mode-0 item also fails (redo) on a pressed read inside its hands-off lead less 0.5 s (the guide starts when the
 session sees `status` name the record, slightly before the tool's `T start`, so a prompt finger must not count as
@@ -763,32 +761,35 @@ coverage needs only 30 % (dropouts are what F3 measures); double taps that merge
 accepted after one check-based redo (runs stopped by Pauza, interrupted or refused do not count), because its signal
 strength is the quantity measured.
 
-**Time.** Caps add up to 830 s (finger and control) and 220 s (stylus). Per item about 25 s more: about 4 s from the
+**Time.** Caps add up to 750 s (finger and control) and 220 s (stylus). Per item about 25 s more: about 4 s from the
 guard start to the record, about 3 s of restore and 4 s of end sequence (measured in I3-2136), fetch and check about
-3 s, 3 s countdown and about 8 s of reading. Finger block about 21 min, stylus block about 5 min, one or two redos
-about 1.5 min each: about 30 min in all. The driver is unbound for the cap plus about 6 s per item (at most 106 s,
-F03 and F11); between items and during a pause touch works normally.
+3 s, 3 s countdown and about 8 s of reading. Finger block about 19 min, stylus block about 5 min, one or two redos
+about 1.5 min each: about 27 min in all. The driver is unbound for the cap plus about 6 s per item (at most 106 s,
+F03 and F11); between items and during a pause touch works normally. The rehearsal replaces the 25 s estimate with
+the measured overhead.
 
-**Guide on the panel or on a second device (question for Jakub).** The guide is served by `fkit.py` on the Mac
-(port 8470) and scales a 480×480 stage to any screen, so a phone or tablet works. On a second device, though, T1-T4 are
-only 30 raw units (about 5 mm) apart and cannot be aimed at by eye from a picture elsewhere; F04-F08 and F15 would lose
-their target accuracy, and a hold on the wrong one of two neighbouring targets can still pass the 30-unit check. On the
-panel the rings sit exactly where the finger goes. Showing it there needs a temporary kiosk URL: the agent's
-`navigate` command only accepts the configured dashboard path or the pair page of its origin, and the URL guard returns
-to the dashboard after 10 s, so the configured URL itself (`/data/wallview/url`, set through the integration's
-"Dashboard URL" text entity) would be changed to the Mac's guide address; the kiosk restarts, and its generated
-policies (HTTP allowlist, local network) follow the URL. Risks: the Home Assistant page is not modified, but the
-entity value and the kiosk change for about 35 min; if the Mac or `fkit.py` stops, the panel shows an error page and
-no dashboard until the URL is set back; whether the health supervisor treats a non-Home-Assistant page as healthy
-is not yet checked; the Mac's address must not be written into issue #7 or any file. Way back: set the entity back to
-the saved URL (the kiosk restarts with the dashboard), check with `cat /data/wallview/url` and a screenshot; Jakub can
-also do it from the Home Assistant UI; a power cycle does not undo it, because the URL is kept in `/data`. If Jakub
-chooses the panel display, the URL change is rehearsed under the panel lock before his session (URL changed, the
-health supervisor's reaction watched, URL set back and checked), with the way back above; otherwise the guide runs on
-a phone or tablet. Question:
-"Batch F: may the kiosk show the guide page from the Mac during the session (Dashboard URL changed for about 35 min,
-set back at the end, also from your Home Assistant UI), or do you prefer the guide on your phone, accepting lower
-target accuracy for the 5 mm targets?"
+**Decisions (2026-12-06, the kit thread; implementation details, so Jakub is not asked).**
+- The guide runs on a phone or tablet (`http://<Mac>:8470/`, a 480×480 stage scaled to the screen). The kiosk URL is
+  not changed, so no URL rehearsal under the panel lock and no risk to the dashboard. The price is aim: T1-T4 are
+  only 30 raw units (about 5 mm) apart and cannot be hit exactly from a picture elsewhere, so the hold checks of
+  F04-F08 accept a median within 45 units of the target, the guide says that a few millimetres off is fine, and the
+  analysis classifies each hold by its measured centroid (node centre or column boundary for P-F1-1), never by the
+  target it was meant for; a P-F1 entry with no hold in its class is "not measured".
+- The coin of F08 is a 1 Kč coin (20 mm, steel), the common Czech coin inside 18-20 mm.
+- F01 (mapping taps) is dropped: F03's quadrant and corner checks catch swapped or mirrored axes. F10 (mode-0 drags)
+  is dropped: F03 and F11 give mode-0 dropouts during drags, and F09 the raw side of the drag scene. F13 and F14 stay
+  (the only data for G-TRK-5 in mode 0 with the palm INT pulse, and for G-TIME-7).
+- `max 2000` stays in the record-15 lines; the cap, not the count, ends the record (checked in the rehearsal).
+- The stylus block is exploratory: every entry of `predictions-stylus-draft.json` is a guess with no stylus data
+  behind it, so it is not frozen; S1-S4 are recorded as metrics, nothing in them counts as a hit or a miss. The block
+  stays optional and is offered once.
+
+**What Jakub does, and what needs no person.** Only steps that need a finger remain for Jakub: F02-F09 and F11-F15,
+optionally S1-S4, and one tap at the end check. F00 and F16 (identity), preflight, uploads, the guard, checks,
+the end check and the panel restore run without him. Answered before his session without a person: the guard on
+the panel's BusyBox, the `at` line of F15 against the panel clock, the record-15 duration with `max 2000`, the
+checker on real no-touch records and the per-item overhead (rehearsal); the time-model entries for touched records
+(simulator file for F, frozen before the session); the guide display question (decided above).
 
 **Coverage.**
 
@@ -797,20 +798,20 @@ target accuracy for the 5 mm targets?"
 | P-F1-1..3 (signal v4, holds) | F04, F07; mode-0 twins F05, F06 | none |
 | P-F3-1..8 (counter after every report) | F03; cadence control F11 | none |
 | Double-tap off-time | F02 | none |
-| Coin against tremor | F08 | the coin is Jakub's choice (one coin, 18-20 mm) |
+| Coin against tremor | F08 | one coin (1 Kč, 20 mm) |
 | Simulator: the same nodes at two AFE settings | F15 | none |
-| Simulator: moving footprint | F09, F10, F03, F11 | none |
+| Simulator: moving footprint | F09, F03, F11 | none |
 | Replay input for S and S7 (front half) | F04, F07, F09 and their mode-0 twins | P-S7-* need the flash series; F records only their input |
 | G-TRK-2 (false lift-offs at node corners) | F03, F11 | corner crossings are guided, not placed on node corners |
 | G-TRK-5 (two fingers, palm, corners) | F12, F13, F03, F11 | water, wet finger and soak are not in F |
 | G-TIME-7 (gap: lift or undetected finger) | F14 | none |
 | G-TIME-3 (palm INT pulse; mode-0 clock) | F13 | the no-ack variant cannot be done with `cstfw-rec`; F gives no mode-0 clock discriminator |
 | Physical scale (raw unit in mm) | none | assumed 0.16 mm per unit; F does not measure it |
-| Stylus | S1-S4 | predictions are a draft (`predictions-stylus-draft.json`, not frozen) |
+| Stylus | S1-S4 | exploratory, no frozen predictions |
 
 **Tests (offline).** `selftest.py`: the checker on synthetic records of every item under good, none, wrong-target,
 early-touch and faint scenarios, plus guard stops, fail, refused lock, rc 4, `U` line, framing, a wrong root, a
-prompt finger inside the lead tolerance, an end reason other than `cap`, the guide gap and the halt texts (86 cases).
+prompt finger inside the lead tolerance, an end reason other than `cap`, the guide gap and the halt texts (78 cases).
 `e2e.py`: five sessions against a fake root with the pinned guard under `dash`, an SSH stub and a stub
 `cstfw-rec`: a full session with a failed check and its redo, a pause before an item, a pause during a record, the
 session killed during a record and resumed, a faint finger and a stylus without signal; a `U` line that halts; a
@@ -994,7 +995,7 @@ image would need a flash and is not part of phase 1.
 |---|---|---|---|
 | I2 | about 5 min of batch plus P1-P2 checks, about 15 min under the lock in all | no | after `predictions-U4.json` is frozen and Jakub's go |
 | I3 | the same, a later time of day than I2 | no | after `predictions-U5.json` is frozen |
-| F | about 17 min under the lock plus about 10 min of setup | about 30 min at the panel: guided pages on a second device, then one tap on the kiosk | after a simulator prediction file for F is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
+| F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after a simulator prediction file for F is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
 
 The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
 miss P-R2-1 stays on record. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
