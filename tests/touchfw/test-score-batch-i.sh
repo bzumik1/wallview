@@ -266,7 +266,8 @@ v5data() {
 	python3 -I -B - "$@" <<'EOF'
 import sys
 path, low, flip, flipval = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
-vals = [180 if i < 64 else low for i in range(104)]
+high = int(sys.argv[5]) if len(sys.argv) > 5 else 180
+vals = [high if i < 64 else low for i in range(104)]
 comp = [5] * 104
 if flip >= 0:
     comp[flip], vals[flip] = 6, flipval
@@ -358,6 +359,41 @@ expect5 v5norun P-R2-1a "I-15 no item: not measured | hit (decided on I-1; I-15 
 v5batch v5none 165 -1 0
 rm "$OUT/v5none/out/2-1.txt" "$OUT/v5none/out/3-1.txt"
 expect5 v5none P-R2-1b "| not measured$"
+
+python3 -I -B - "$OUT/signal5.json" "$OUT/signal6.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["version"] = 6
+d["definitions"]["R2 common mode"] = {"tolerance": 3}
+d["entries"] = [{"id": i} for i in ("P-R2-1a", "P-R2-1d", "P-R2-1c", "P-R2-2", "P-R3-1")]
+json.dump(d, open(sys.argv[2], "w"))
+EOF
+
+expect6() {
+	local name=$1 id=$2 want=$3 got
+	got=$(python3 -I -B "$HERE/score_batch_i.py" "$OUT/$name" --sim "$OUT/sim.json" --signal "$OUT/signal6.json" 2>&1 | grep "^$id |")
+	if echo "$got" | grep -q -- "$want"; then
+		echo "ok   $name: v6 $id has '$want'"
+	else
+		echo "FAIL $name: v6 $id wanted '$want'"
+		echo "$got"
+		FAILS=$((FAILS + 1))
+	fi
+}
+
+v5batch v6shift 171 -1 0 186
+expect5 v6shift P-R2-1b "I-1 share |r|<=4 0.000, max |r| 6.00"
+expect6 v6shift P-R2-1d "I-1 c +6.00; share |r|<=3 1.000, max |r| 0.00; 0 nodes off the modal code (clause not measured): hit"
+expect6 v6shift P-R2-1d "| hit$"
+expect6 v5ok P-R2-1d "I-15 c +0.00; share |r|<=3 1.000"
+expect6 v5stuck P-R2-1d "I-1 c +0.00; share |r|<=3 0.990, max |r| 35.90; 1 nodes off the modal code, max |r| 35.90: miss"
+expect6 v5nosnap P-R2-1d "I-15 no end snapshot: not measured | hit (decided on I-1; I-15 not measured)$"
+if score5 v6shift | grep -q "^P-R2-1d |"; then
+	echo "FAIL v6shift: P-R2-1d scored with a v5 signal file"
+	FAILS=$((FAILS + 1))
+else
+	echo "ok   v6shift: no P-R2-1d line with a v5 signal file"
+fi
 
 echo "failures: $FAILS"
 [ "$FAILS" = 0 ]

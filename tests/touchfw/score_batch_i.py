@@ -15,6 +15,7 @@ REFUTE_SPACING_MS = 45.0
 P_FIELDS = 8
 R2_IDS = ("P-R2-1", "P-R2-2", "P-R2-3", "P-R2-4", "P-R2-5")
 R2_V5_IDS = ("P-R2-1a", "P-R2-1b", "P-R2-1c")
+R2_V6_IDS = ("P-R2-1a", "P-R2-1d", "P-R2-1c")
 
 
 def label(it):
@@ -423,21 +424,26 @@ def r2_v5_item(means, n, comp, d):
     if comp is None:
         return o1a, ("no end snapshot", "not measured"), o1c
     r = [means[i] - (a[i] + step * comp[i]) for i in range(104)]
-    s = su.share([abs(x) <= 4 for x in r])
+    tol, lead = 4, ""
+    if "R2 common mode" in d:
+        c = statistics.median(r)
+        r = [x - c for x in r]
+        tol, lead = d["R2 common mode"]["tolerance"], "c %+.2f; " % c
+    s = su.share([abs(x) <= tol for x in r])
     off = [i for i in range(104) if comp[i] != modal[i]]
     if off:
         worst = max(abs(r[i]) for i in off)
         clause = "%d nodes off the modal code, max |r| %.2f" % (len(off), worst)
-        ok = s >= 0.95 and worst <= 4
+        ok = s >= 0.95 and worst <= tol
     else:
         clause = "0 nodes off the modal code (clause not measured)"
         ok = s >= 0.95
-    return o1a, ("share |r|<=4 %.3f, max |r| %.2f; %s" % (s, max(abs(x) for x in r), clause),
+    return o1a, ("%sshare |r|<=%g %.3f, max |r| %.2f; %s" % (lead, tol, s, max(abs(x) for x in r), clause),
                  "hit" if ok else "miss"), o1c
 
 
-def r2_v5_entries(runs, signal):
-    per = {e: [] for e in R2_V5_IDS}
+def r2_v5_entries(runs, signal, ids):
+    per = {e: [] for e in ids}
     for u in RUNS:
         if u not in runs:
             outs = [("no item", "not measured")] * 3
@@ -447,19 +453,20 @@ def r2_v5_entries(runs, signal):
                 outs = [("no mode-1 dumps with a counter and frame>=5", "not measured")] * 3
             else:
                 outs = r2_v5_item(means, n, end_comp(runs[u]["rows"]), signal["definitions"])
-        for e, o in zip(R2_V5_IDS, outs):
+        for e, o in zip(ids, outs):
             per[e].append((u, o))
     return [(e, "; ".join("%s %s: %s" % (u, m, o) for u, (m, o) in per[e]),
-             combine([(u, o) for u, (_, o) in per[e]])) for e in R2_V5_IDS]
+             combine([(u, o) for u, (_, o) in per[e]])) for e in ids]
 
 
 def signal_entries(runs, signal):
     v5 = any(x["id"] == "P-R2-1a" for x in signal["entries"])
+    ids = R2_V6_IDS if any(x["id"] == "P-R2-1d" for x in signal["entries"]) else R2_V5_IDS
     d270 = [(f, c) for u in RUNS if u in runs for _, f, c in dumps(runs[u]["rows"]) if f[6] == "270"]
     res = su.r2_entries(d270) if d270 else [(i, "no 270-byte dumps", "not measured") for i in R2_IDS]
     if v5:
-        res = r2_v5_entries(runs, signal) + [x for x in res if x[0] != "P-R2-1"]
-    other = [x["id"] for x in signal["entries"] if x["id"] not in R2_IDS + (R2_V5_IDS if v5 else ())]
+        res = r2_v5_entries(runs, signal, ids) + [x for x in res if x[0] != "P-R2-1"]
+    other = [x["id"] for x in signal["entries"] if x["id"] not in R2_IDS + (ids if v5 else ())]
     res.append((" ".join(other), "not measured (data not in batch I)", ""))
     return res
 

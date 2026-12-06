@@ -775,6 +775,15 @@ the measured overhead.
   F04-F08 accept a median within 45 units of the target, the guide says that a few millimetres off is fine, and the
   analysis classifies each hold by its measured centroid (node centre or column boundary for P-F1-1), never by the
   target it was meant for; a P-F1 entry with no hold in its class is "not measured".
+- The idle reference of P-F1-1 and P-F1-2 comes from the same item, never from batch U or I: the common-mode level of
+  mode-1 raw moves by up to 5 counts between sessions and about 1 count per 15 min within one (11, I5 correction).
+  `tests/touchfw/score_batch_f.py` (test `test-score-batch-f.sh`) takes the mean of the item's mode-1 dumps in the
+  hands-off lead (before 2.5 s) whose nearest mode-5 dump has no node at difference 12 or more; with fewer than 5 such
+  dumps it adds the quiet mode-1 dumps of the off gaps (1.5 s after the lift to 0.5 s before the next hold), and with
+  fewer than 5 in all the entry is "not measured" for that item. A hold counts when at least 70 % of its mode-5 dumps
+  (1.8 s after the planned start to 0.2 s before the end) have a centroid at difference 12; its class is node centre
+  (median centroid within 10 units of a column centre) or column boundary (within 10 units of a boundary between
+  columns), in both cases within a quarter row pitch of a row centre; other holds are not used.
 - The coin of F08 is a 1 Kč coin (20 mm, steel), the common Czech coin inside 18-20 mm.
 - F01 (mapping taps) is dropped: F03's quadrant and corner checks catch swapped or mirrored axes. F10 (mode-0 drags)
   is dropped: F03 and F11 give mode-0 dropouts during drags, and F09 the raw side of the drag scene. F13 and F14 stay
@@ -976,9 +985,20 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   Post hoc, no evidence and no basis for retuning: the mean residual against the frozen offsets is +2.58 / +2.71
   (row 0 about +4.0) against -0.93..+0.02 per item in I2, I3 and I4 (max `|r|` 2.16 there); the off-modal nodes are no
   worse than the others and 22 of the 23 cases are one code below modal. So the nodes moved up together and the claim
-  of a fixed offset per node did not hold in this session. Bytes 220, 238 and 241 of the mode-1 dump (meaning unknown)
-  read 5 / 9 / 4 in both items against 37 / 41 / 20 in I2, I3 and I4; the cause of either is not known. 1a and 1c hit,
-  but the same shift moves them. Posted on #67.
+  of a fixed offset per node did not hold in this session. 1a and 1c hit, but the same shift moves them. Posted on #67.
+  Correction (desk analysis of every recording with mode-1 dumps, #67): an earlier version of this note singled out
+  bytes 220, 238 and 241 of the mode-1 dump as different in I5. That is misleading. Bytes 215-250 hold statistics
+  copied from `0x200008be`; they are constant within a session and differ between every pair of sessions, and they do
+  not follow the shift: P-1241 has the same byte 220 (5) as I5 with the opposite shift, and P-1604 and U-1612 share all
+  of them with shifts +3.0 and +0.1. What the I5 miss shows is a per-session common-mode level c (median residual
+  against the frozen offsets): P-1241 -2.40, P-1604 +2.97, U-1612 +0.73 to +0.08, I2 -0.10 / +0.02, I3 -0.60 / -0.27,
+  I4 -0.62 / -0.93, F rehearsal -0.15 to -1.16, I5 +2.58 / +2.71. v5 fitted its offsets on sessions with c in -0.93 to
+  +0.79, so its 4-count tolerance held no between-session term. With c removed the alg 9 mechanism holds (per-item
+  residual sd 0.19-0.38, I5 0.82). c also drifts within one boot (F rehearsal -0.15 to -1.16 in 14 min, P-1604 to
+  U-1612 +2.97 to +0.7 in 8 min). Not its cause: the power cut before a session (I4 and I5 both followed one, with c
+  -0.6 and +2.6), the backlight (833 / 1666 in every guard log), `line_cal` and the AFE snapshot bytes (identical in
+  every session), listen noise and mean (no pattern) and the CPU temperature (HA 5-min means 47.5-52.6 °C, no relation).
+  Its physical source is open; signal v6 carries c as a per-item term and batch C looks for the source.
 
 ## 12. What is left for phase 1
 
@@ -1058,5 +1078,12 @@ with raw <= 204 and the fine steps only lower it while raw > 199, so every node 
 means in 156..201), P-R2-1b (each node within 4 of the frozen offset plus 35.9 times its code in the item's end
 snapshot, every node whose code differs from its modal code included; the real test) and P-R2-1c (0.45..0.85 of nodes
 in 175..205) are scored per item by `tests/touchfw/score_batch_i.py`. U-1612, I2, I3 and I4 are in sample; I5 tested
-v5 (11): 1a and 1c hit, 1b is a miss, session-confounded. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
+v5 (11): 1a and 1c hit, 1b is a miss, session-confounded. Signal v6 (`predictions-signal-v6.json`, frozen when
+posted on #67, before batch C and the F session) carries the common-mode level c found in that miss: P-R2-1d tests
+`|r_i - c| <= 3` with c the median residual of the item (reported, not gated; in sample every recording up to I5, max
+2.37 over the 22 items with at least 150 dumps, 3.50 in P-1604 with 5 dumps), and P-F1-1b / P-F1-2b take their idle
+reference from the same F item (8.4, decisions). 1a and 1c stay: the calibration keeps every node at or below 199 at
+the reset, so only drift after the reset moves them. `score_batch_i.py` scores 1d when the signal file has it. Batch C
+(`predictions-C.json`, frozen with v6) looks for the source of c with probes over drift, backlight, CPU heat, a warm
+reboot and optionally a power cycle, with decision rules fixed before the data. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
 same day as I2 or I3, but not in the same lock.
