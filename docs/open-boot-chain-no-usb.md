@@ -22,7 +22,7 @@ Only partly. Any fallback to the vendor chain needs the BootROM to boot copy 2, 
 
 | Failure | Protection without USB | Basis |
 |---|---|---|
-| mainline TPL fails DRAM init or hangs | none: patch 0003 enters download mode (a brick without USB); a hang loops or stays | the TPL has no eMMC driver and the BootROM has no known "try next copy" return |
+| mainline TPL fails DRAM init or hangs | none: patch 0002 enters download mode (a brick without USB); a hang loops or stays | the TPL has no eMMC driver and the BootROM has no known "try next copy" return |
 | SPL hangs before it arms the watchdog | none | — |
 | SPL, TF-A, U-Boot or kernel hangs after the SPL armed the watchdog and set a try marker | the next start's SPL sees the marker, zeroes sector 64, resets; copy 2 boots | [A] BootROM fallback; [P] a marker in `0x21c` survives a watchdog reset under `CRU_GLB_RST_CON` = `0x1` and the vendor chain (N0.3); the loader would need a watchdog-enabled DTB |
 | U-Boot proper runs, a later stage fails | today's `wv_guard`, but only after a power cycle (no watchdog) | [A] BootROM fallback |
@@ -164,12 +164,12 @@ What the real boot chain still needs, none of it tested by `kexec` (each step th
 - TPL (DRAM init or the vendor DDR blob), SPL and TF-A v2.15 on this board, from a cold BootROM start rather than the state Linux left; the BootROM fallback to copy 2 (section 2) cannot be tested on this panel.
 - The protection design of section 2: an SPL that arms the watchdog and sets a try marker in OS_REG7, the guard path instead of download mode, and a loader DTB with the watchdog enabled; `wv_guard` itself did not run in the trial.
 - `wv_boot` in `0001` from the real `bootcmd`, with the watchdog fed or armed the way the real chain arms it (the trial's feed points are trial-only, `0101`/`0102`).
-- The new RK809 state (`BUCK4_CMIN` `0x60`, `POWER_EN_SAVE0/1`) under a real reset. Since patch 0006 the SPL and U-Boot proper keep `CRU_GLB_RST_CON` at `0x1`, so the watchdog first global reset no longer occurs in the chain.
+- The new RK809 state (`BUCK4_CMIN` `0x60`, `POWER_EN_SAVE0/1`) under a real reset. Since patch 0005 the SPL and U-Boot proper keep `CRU_GLB_RST_CON` at `0x1`, so the watchdog first global reset no longer occurs in the chain.
 - A written way back for the first eMMC write (vendor copy 2 intact, the BootROM fallback as the only path without USB).
 
 ### Sixth trial build: the production U-Boot proper
 
-Trial 6 runs U-Boot proper as the real chain will (precondition 4 of the [write procedure](open-boot-chain-write.md)): patches 0001–0006 and the production defconfig, so `bootcmd` is `run wv_boot` (which no longer ends in `reset`, see M3), `MISC_INIT_R` and the ADC button are on, and there are no watchdog feeds and no progress codes. Two `kexec` artefacts are compensated, nothing else:
+Trial 6 runs U-Boot proper as the real chain will (precondition 4 of the [write procedure](open-boot-chain-write.md)): patches 0001–0006 as numbered then (today 0001–0005: the BOOT key read of the old 0002, built only into the TPL and SPL, is dropped, and 0003–0006 became 0002–0005) and the production defconfig, so `bootcmd` is `run wv_boot` (which no longer ends in `reset`, see M3), `MISC_INIT_R` and the ADC button are on, and there are no watchdog feeds and no progress codes. Two `kexec` artefacts are compensated, nothing else:
 - `fragments/kexec-production.config` adds only `POSITION_INDEPENDENT`; the resulting `.config` differs from the production one in that line alone (checked by `diff`).
 - Trial patch `0103` opens all clock gates in U-Boot proper's `arch_cpu_init`, as a cold reset leaves them (the clock part of `0101`; without it `misc_init_r` fails, trial 2). It is not combined with `0101`.
 

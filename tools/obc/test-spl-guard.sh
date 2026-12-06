@@ -7,7 +7,7 @@ cc=${CC:-cc}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for p in "$patches"/0004-*.patch "$patches"/0005-*.patch; do
+for p in "$patches"/0003-*.patch "$patches"/0004-*.patch; do
 	(cd "$tmp" && git apply --include='board/itead/nspanel_pro_86/boot_guard.*' "$p")
 done
 

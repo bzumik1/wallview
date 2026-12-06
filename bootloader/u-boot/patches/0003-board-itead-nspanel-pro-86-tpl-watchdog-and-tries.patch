@@ -20,13 +20,13 @@ index 985268a4..f60aeac7 100644
  	debug_uart_init();
  	/*
 diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
-index c672c116..9ac80eb5 100644
+index 411b3d1f..2046ed14 100644
 --- a/board/itead/nspanel_pro_86/Makefile
 +++ b/board/itead/nspanel_pro_86/Makefile
-@@ -2,3 +2,5 @@
+@@ -1,3 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0+
  
  obj-y	+= nspanel_pro_86.o
- obj-$(CONFIG_XPL_BUILD)	+= brom_key.o
 +obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
 +obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
 diff --git a/board/itead/nspanel_pro_86/boot_guard.c b/board/itead/nspanel_pro_86/boot_guard.c

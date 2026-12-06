@@ -325,7 +325,7 @@ For that case, in short:
 - **TF-A v2.15** has PSCI and sets `CRU_GLB_RST_CON`, but has no DRAM frequency calls. 666 MHz therefore needs rkbin's `px30_bl31_v1.37.elf` (its compatibility with patch `0005` is unknown) or an open TPL trained at 666 MHz ([DRAM at 666 MHz with an open boot chain](dram-666-open.md)). rkbin's only DDR blob is `px30_ddr_333MHz_v2.12.bin`.
 - **MaskROM by software:** the vendor and rkbin DDR blobs return to the BootROM in download mode when the register holds `0xEF08A53C` and the boot source is not USB. The mainline TPL does too, without the USB exemption. The vendor U-Boot writes that value on `rkdeveloptool rd 3` in Loader mode. A desk unit can thus boot the whole chain from RAM (`rockchip-ramboot.config`, `rkdeveloptool db`) before anything is written.
 - **Rules for an own first stage:**
-  - the escape (register and BOOT key, skipped over USB) runs first;
+  - the escape (boot mode register, skipped over USB) runs first; the production chain does not read the BOOT key in the TPL or SPL ([write procedure](open-boot-chain-write.md#4a-no-write-evidence-required-before-s1));
   - failures end in download mode instead of `hang()`;
   - only `idbloader.img` is written, never `u-boot-rockchip.bin`, which overwrites ID block copies 2–5 and vendor storage;
   - the header sector is written last;

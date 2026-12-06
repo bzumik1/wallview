@@ -221,34 +221,9 @@ panel_health
 echo "boot chain: vendor"
 
 check_lock
-saradc_loaded=no
-if ! on_panel 'ls /sys/bus/iio/devices/iio:device*/in_voltage2_raw' >/dev/null 2>&1; then
-	on_panel '[ ! -d /sys/module/rockchip_saradc ] && modprobe rockchip_saradc && [ -e /sys/module/rockchip_saradc/refcnt ]' &&
-		saradc_loaded=yes
-	on_panel 'ls /sys/bus/iio/devices/iio:device*/in_voltage2_raw' >/dev/null 2>&1 || fail "SARADC channel 2 cannot be read"
-fi
-read_key() {
-	on_panel 'cat /sys/bus/iio/devices/iio:device*/in_voltage2_raw' | head -n 1
-}
-released=$(read_key)
-wait_enter "Hold BOOT"
-pressed=$(read_key)
-wait_enter "Release BOOT"
-[ "$saradc_loaded" = no ] || on_panel 'modprobe -r rockchip_saradc' || echo "warning: cannot unload rockchip_saradc, which this script loaded"
-echo "BOOT released: $released, pressed: $pressed"
-[ -n "$released" ] && [ -n "$pressed" ] && [ "$released" -ge 500 ] && [ "$pressed" -le 100 ] ||
-	fail "the BOOT key does not read at most 100 pressed and at least 500 released"
-
 echo "Post the #7 Start with the way back (power cycle; the eMMC is not written) before going on."
 wait_enter "#7 Start posted, micro-USB connected to the Mac"
 enter_maskrom
-
-for n in 1 2 3; do
-	wait_enter "R1.$n: hold BOOT and keep holding it"
-	load_code "$out/wallview-ramboot.bin" "R1.$n" db-may-fail
-	if wait_mode Maskrom 15; then result PASS "R1.$n" "Maskrom again with BOOT held"; else result FAIL "R1.$n" "no Maskrom within 15 s"; fi
-	wait_enter "Release BOOT"
-done
 
 wait_enter "R3: BOOT not held"
 load_code "$test_out/wallview-ramboot.bin" R3

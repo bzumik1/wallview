@@ -1,9 +1,9 @@
 diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
-index 9ac80eb5..2dc1d73b 100644
+index 2046ed14..fbd9cb9f 100644
 --- a/board/itead/nspanel_pro_86/Makefile
 +++ b/board/itead/nspanel_pro_86/Makefile
-@@ -4,3 +4,4 @@ obj-y	+= nspanel_pro_86.o
- obj-$(CONFIG_XPL_BUILD)	+= brom_key.o
+@@ -3,3 +3,4 @@
+ obj-y	+= nspanel_pro_86.o
  obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
  obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
 +obj-$(CONFIG_SPL_BUILD)	+= spl_guard.o
