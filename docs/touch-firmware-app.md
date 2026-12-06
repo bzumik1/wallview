@@ -212,7 +212,7 @@ Tolerances per output (the simulator's comparison classes, touch-firmware-sim.md
 | bytes of every I²C transaction, number and order of transactions and INT edges | identical, except the stack-content reads of section 5 (one-address-byte reads at `b >= 0x60`, the read after a bare `0xD1xx`), which the scenarios either avoid or the comparison masks; under `ram_policy` `random` also one-address-byte reads of the unused bytes below, and the content of reads of report bytes that nothing wrote yet, for example the start-up release report (28-byte read at about 273 ms: random bytes on the vendor image, zeros with `0xAB` at byte 6 on ours); accepted, deliberate difference (G-BOOT-4 zeroing, row below) |
 | time of each host-visible event | shift at most one conversion quantum (0.77 ms), the `timing` class; mean frame period within 1 % of the vendor run |
 | `0xD040` counter values | identical sequence |
-| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7`, within the window of each step (section 7); under `ram_policy` `random` not compared in `0x20000000-0x2000006f` and `0x20000370-0x20000aef` where the vendor image has not written a byte yet: we zero both ranges at start (G-BOOT-4, deliberate) and the vendor image leaves about 1040 bytes in them uninitialised; accepted, deliberate difference. The rule applies per bit: a byte the vendor image only read-modify-writes keeps its random content in the bits it never sets or clears, so those bits are not compared either (for example `flags2` `0x20000ab1`, vendor `0x35` against our `0x05` from frame 0 on: bits 4-5 survive on the vendor image and are zero on ours). Under `zero` both ranges are compared in full, so a stray write of ours to a byte the vendor image never writes is caught there; under `kept` the `random` rule applies to the bytes the vendor image has not written since the reset, because they keep their content from before it while ours are zeroed. MMIO stays identical under every policy |
+| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7`, within the window of each step (section 7); under `ram_policy` `random` not compared in `0x20000000-0x2000006f` and `0x20000370-0x20000aef` where the vendor image has not written a byte yet: we zero both ranges at start (G-BOOT-4, deliberate) and the vendor image leaves about 1040 bytes in them uninitialised; accepted, deliberate difference. The rule applies per bit: a byte the vendor image only read-modify-writes keeps its random content in the bits outside the mask of every read-modify-write it has done since the reset, up to that frame, so those bits are not compared in that frame (for example `flags2` `0x20000ab1`, vendor `0x35` against our `0x05` from frame 0 on: bits 4-5 survive on the vendor image and are zero on ours). Under `zero` both ranges are compared in full, so a stray write of ours to a byte the vendor image never writes is caught there; under `kept` the `random` rule applies to the bytes and bits the vendor image has not written since the reset, because they keep their content from before it while ours are zeroed. MMIO stays identical under every policy |
 | `deep` profile ordered MMIO writes per frame | identical within the window of each step |
 | replayed reports (coordinates, ids, events) | identical to the vendor image on the same recording |
 
@@ -330,7 +330,7 @@ and before `secondary_scan`, and inside the scan `raised_map_counter` after `mai
 `ref_minus_raw`, then `young_limit`, the INT level, and `proximity`. `int_level` in `report.c` is shared with the
 proximity pulse (INT low, `delay(40)`, INT high, in any mode). `row_spread_stat` and `noise_stat_cm` use the fixed
 13 × 8 map of the pseudocode, not `cfg[0x03]`/`cfg[0x06]` (both 13 in every configuration we build). Round 1 fixes,
-after the corrections of algorithms 1, 7.1 and 7.3 and of the reference RAM map: `noise_stat_cm` stores `neg` at
+after the corrections of algorithms 0.1, 7.1 and 7.3 and of the reference RAM map: `noise_stat_cm` stores `neg` at
 `0x2000089e` and `pos` at `0x200008a0` right after the sums, and on a pass without a recalibration request writes the
 rest of the statistics block after the row loop (`+6` `detect_thr`, `+8` `row_spread` read at entry, `+0x0a` the
 palm hold-off after its update, `+0x0c` `0x20000003`, `+0x12`/`+0x14` the frame counter halves, `+0x16` `neg_peak`);
@@ -367,6 +367,16 @@ reach "near" only through `cand_count` from step 3. Mean frame periods differ by
 (step 3). Findings fixed since: `pos`/`neg` in swapped words, the missing statistics words, the signed compare in
 `row_spread_stat`, the 32-bit row sum; the step-2 order check now also requires the INT release (frame step 14)
 before `proximity`.
+
+Reviewer results on the fixed image (behaviour reviewer, round 2, image sha256 `02a7c62c...4a17`): stage-1 gate 0/1000
+in both modes; with the vendor's entry RAM injected, the four functions return identical RAM over about 2,100 calls,
+the whole statistics block included, also on the recalibration-request frames; per frame, the step-2 variables are
+identical over whole runs in `idle`, `recal` and `palm`, and the statistics block in every `idle` frame. The block
+differences from frame 47 on come from a different input difference map after the vendor's `baseline_drift` changes
+the reference in frame 40 (step 3). Mode-0 INT in `idle`: ours 273.156 / 285.197 ms against 273.338 / 285.448 ms,
+largest shift 246.5 µs. On the stock panel `row_spread` is 38 on the vendor image and 64 on ours from the first frame:
+the stock panel keys noise to 50 µs bins and our start-up is about 0.15 ms later (step 7), so the calibration frame
+samples different noise; on a panel model with noise keyed by frame and conversion both images give 46.
 
 - `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step2 --write`: the step-2
   acceptance (`idle`, `recal`, `standard`, `palm` with each RAM policy: frame steps in vendor order through
