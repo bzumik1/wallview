@@ -759,8 +759,41 @@ expect_no_call "userspace-up" 210
 expect_no_call "wallview-boot confirm" 210
 teardown
 
+setup "A/B trial: mark-good clears the boot chain try counter in OS_REG7"
+ab_slot trial 0
+echo 0x57565403 > "$ROOT/stub/os-reg7"
+trial_ready
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+expect_no_call "devmem 0xff01021c 32 0" 120
+alive_at 150
+expect_call "wallview-state mark-good" 150
+expect_call "devmem 0xff01021c 32 0" 150
+logged "boot chain confirmed: OS_REG7 was 0x57565403, now 0" || fail "confirmation not logged"
+[ "$(cat "$ROOT/stub/os-reg7")" = 0x00000000 ] || fail "OS_REG7 not cleared"
+teardown
+
+setup "A/B trial: a failed mark-good leaves the boot chain try counter"
+ab_slot trial 0
+echo 0x57565403 > "$ROOT/stub/os-reg7"
+echo 1 > "$ROOT/stub/state-rc-mark-good"
+trial_ready
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+alive_at 180
+expect_call "wallview-state mark-good" 180
+expect_no_call "devmem 0xff01021c 32 0" 180
+[ "$(cat "$ROOT/stub/os-reg7")" = 0x57565403 ] || fail "OS_REG7 changed without mark-good"
+teardown
+
 setup "A/B trial with the manual mark-good flag: only reported"
 ab_slot trial 1
+echo 0x57565401 > "$ROOT/stub/os-reg7"
 trial_ready
 start_guard
 alive_at 100
@@ -772,6 +805,7 @@ expect_no_call "userspace-up" 280
 logged "trial: health passed, waiting for manual mark-good" || fail "manual wait not reported"
 [ "$(grep -c "waiting for manual mark-good" "$ROOT/run/wallview/health.log")" = 1 ] || fail "manual wait reported more than once"
 [ -s "$ROOT/stub/usr1" ] && fail "guard signalled without mark-good"
+expect_no_call "devmem 0xff01021c 32 0" 280
 sed 's/^slot_a_status=trial/slot_a_status=good/' "$ROOT/stub/state-status" > "$ROOT/stub/state-status.new"
 mv "$ROOT/stub/state-status.new" "$ROOT/stub/state-status"
 alive_at 310

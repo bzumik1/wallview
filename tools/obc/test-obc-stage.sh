@@ -57,7 +57,7 @@ run() {
 }
 run_on_disk() {
 	udevadm settle 2>/dev/null || true
-	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" "$work/bin/sh" "$stage" "$@"
+	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" "$work/bin/sh" "$stage" "$@"
 }
 run_ok() {
 	run "$@" > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "$* exited non-zero"; }
@@ -127,6 +127,8 @@ backup_sha=$(sha256sum "$work/backup" | cut -d' ' -f1)
 loop=$(losetup -P --show -f "$disk")
 idb_sha=$(sha256sum "$idb" | cut -d' ' -f1)
 itb_sha=$(sha256sum "$itb" | cut -d' ' -f1)
+idb_pin=$idb_sha
+itb_pin=$itb_sha
 idb_n=$(($(wc -c < "$idb") / 512))
 itb_n=$((($(wc -c < "$itb") + 511) / 512))
 start=$(sectors 0 16384)
@@ -186,6 +188,23 @@ done
 unchanged "a bad itb wrote"
 rm "$work/bigfit"
 ok "bad itb: sha256, not a FIT, too large"
+
+idb_pin=0000
+for c in "state $I" "verify $B $I $T" "s2 $B $I $T" "arm $B $I $T"; do
+	run_stop $c
+	expect_stop "sha256 of $idb is not the pinned idbloader.img 0000"
+	wr_stop $c
+done
+idb_pin=$idb_sha
+itb_pin=0000
+for c in "verify $B $I $T" "s2 $B $I $T" "arm $B $I $T"; do
+	run_stop $c
+	expect_stop "sha256 of $itb is not the pinned u-boot.itb 0000"
+	wr_stop $c
+done
+itb_pin=$itb_sha
+unchanged "an idbloader or itb other than the pinned one wrote"
+ok "only the pinned idbloader and itb are accepted"
 
 cp "$work/backup" "$work/bad-backup"
 dd if=/dev/urandom of="$work/bad-backup" bs=512 seek=1500 count=1 conv=notrunc 2>/dev/null
@@ -417,7 +436,7 @@ for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
 	disk_dev=$d
 	for c in "--write --lock test-owner disarm" "state" "verify $B $I $T"; do
 		run_on_disk $c > "$work/out" 2>&1 && fail "$c on $d with test hooks"
-		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set with $d, the eMMC; they are for tests only"
+		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN or OBC_ITB_PIN set with $d, the eMMC; they are for tests only"
 	done
 done
 rm "$work/emmc" "$work/link-name" "$work/link-node"

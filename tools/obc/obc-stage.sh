@@ -5,6 +5,8 @@ DISK=${OBC_DISK:-/dev/mmcblk0}
 LOCK_DIR=${OBC_LOCK_DIR:-/tmp/wallview-panel.lock}
 REGS=${OBC_REGS:-yes}
 DEVMEM=${OBC_DEVMEM:-devmem}
+IDB_PIN=${OBC_IDB_PIN:-4d0e5e558e5620779fd86222c59bca13ac029e10dd3a94373f96d607f49b9719}
+ITB_PIN=${OBC_ITB_PIN:-cce7ba52d1f9cd6a1e18c84af759001133833e21823dfecb4fcd8394cdc2eccb}
 SMATEK_START=5850112
 SMATEK_SECTORS=32768
 MARKER_SECTOR=$((SMATEK_START + SMATEK_SECTORS - 1))
@@ -39,6 +41,7 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   tries4 BACKUP SHA256                OS_REG7 = $OS_REG7_TRIES4 (volatile)
   way-back BACKUP SHA256              sector $HEADER zero, marker zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup
   copy2 BACKUP SHA256                 needs a valid header in sector $HEADER and the marker zero: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
+IDBLOADER and ITB must be the pinned production images (idbloader.img $IDB_PIN, u-boot.itb $ITB_PIN).
 s1, s2, arm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 EOF
@@ -170,7 +173,7 @@ header_valid() {
 }
 
 check_idb() {
-	local magic offset init boot n
+	local magic offset init boot n file=$1 sha=$2
 	[ -f "$1" ] || die "no file $1"
 	[ "$(file_sha "$1")" = "$2" ] || die "sha256 of $1 is not $2"
 	n=$(file_sectors "$1")
@@ -181,6 +184,7 @@ check_idb() {
 	[ "$offset" -eq 4 ] || die "header0 init_offset is $offset, not 4"
 	[ "$init" -gt 0 ] && [ "$init" -lt "$boot" ] || die "header0 init_size $init and init_boot_size $boot are inconsistent"
 	[ $((offset + boot)) -eq "$n" ] || die "header0 init_offset $offset + init_boot_size $boot is not the file's $n sectors"
+	[ "$sha" = "$IDB_PIN" ] || die "sha256 of $file is not the pinned idbloader.img $IDB_PIN"
 	IDB_SECTORS=$n
 }
 
@@ -192,6 +196,7 @@ check_itb() {
 	dd if="$1" of="$TMP/itb" bs=512 conv=sync 2>/dev/null || die "cannot read $1"
 	n=$(file_sectors "$TMP/itb")
 	[ "$n" -lt "$SMATEK_SECTORS" ] || die "$1 does not fit smatek before the marker"
+	[ "$2" = "$ITB_PIN" ] || die "sha256 of $1 is not the pinned u-boot.itb $ITB_PIN"
 	ITB_SECTORS=$n
 }
 
@@ -414,8 +419,8 @@ is_emmc() {
 }
 
 check_hooks() {
-	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}" ] || return 0
-	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set with $DISK, the eMMC; they are for tests only"
+	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}" ] || return 0
+	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN or OBC_ITB_PIN set with $DISK, the eMMC; they are for tests only"
 }
 
 while [ $# -gt 0 ]; do
