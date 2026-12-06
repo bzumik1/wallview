@@ -928,6 +928,22 @@ trial_failing() {
 	[ -n "$TRIAL_WHY" ]
 }
 
+confirm_chain() {
+	local value
+	value=$(devmem 0xff01021c 32 2>/dev/null) || return 0
+	case $value in
+	0x00000000) ;;
+	0x575654??)
+		if devmem 0xff01021c 32 0; then
+			log "boot chain confirmed: OS_REG7 was $value, now 0"
+		else
+			log "boot chain confirmation failed: OS_REG7 is $value"
+		fi
+		;;
+	*) log "OS_REG7 is $value, left as it is" ;;
+	esac
+}
+
 mark_good() {
 	local pid
 	if ! guard_pids; then
@@ -947,6 +963,7 @@ mark_good() {
 	for pid in $GUARD; do
 		kill -USR1 "$pid" 2>/dev/null || log "SIGUSR1 to wallview-guard $pid failed"
 	done
+	confirm_chain
 	put trial "marked good"
 	put validated 1
 }
@@ -983,7 +1000,10 @@ userspace_up() {
 	rc=$?
 	[ "$rc" = 1 ] && [ "$SLOT_STATUS" = good ] && rc=refused-on-good
 	case $rc in
-	0) announce "userspace up, slot $BOOTED is good, boot counter reset" ;;
+	0)
+		announce "userspace up, slot $BOOTED is good, boot counter reset"
+		confirm_chain
+		;;
 	1) announce "userspace-up refused, nothing to do: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')" ;;
 	*)
 		transition userspace-up "$rc" && announce "wallview-state userspace-up failed with status $rc: $(head -c 300 "$STATE/probe/userspace-up/err" 2>/dev/null | tr '\n' ' ')"
