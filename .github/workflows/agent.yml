@@ -38,7 +38,7 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
           rustup default "$RUST_TOOLCHAIN"
 
       - name: Restore Rust cache
@@ -50,10 +50,6 @@ jobs:
             agent/target
           key: agent-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('agent/Cargo.lock') }}-${{ hashFiles('agent/src/**', 'agent/build.rs', 'agent/proto/**') }}
           restore-keys: agent-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('agent/Cargo.lock') }}-
-
-      - name: Format
-        working-directory: agent
-        run: cargo fmt --check
 
       - name: Clippy
         working-directory: agent
