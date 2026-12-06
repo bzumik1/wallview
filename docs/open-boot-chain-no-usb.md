@@ -22,7 +22,7 @@ Only partly. Any fallback to the vendor chain needs the BootROM to boot copy 2, 
 
 | Failure | Protection without USB | Basis |
 |---|---|---|
-| mainline TPL fails DRAM init or hangs | none: patch 0002 enters download mode (a brick without USB); a hang loops or stays | the TPL has no eMMC driver and the BootROM has no known "try next copy" return |
+| mainline TPL fails DRAM init or hangs | none: patch 0002 enters download mode (a brick without USB); gate training and the `dfi_init_done` wait are bounded (patch `0006`), and from the fourth start the watchdog is not armed before DRAM init (patch `0007`), so a failure stays in download mode; a hang loops three times, then stays | the TPL has no eMMC driver and the BootROM has no known "try next copy" return |
 | SPL hangs before it arms the watchdog | none | — |
 | SPL, TF-A, U-Boot or kernel hangs after the SPL armed the watchdog and set a try marker | the next start's SPL sees the marker, zeroes sector 64, resets; copy 2 boots | [A] BootROM fallback; [P] a marker in `0x21c` survives a watchdog reset under `CRU_GLB_RST_CON` = `0x1` and the vendor chain (N0.3); the loader would need a watchdog-enabled DTB |
 | U-Boot proper runs, a later stage fails | today's `wv_guard`, but only after a power cycle (no watchdog) | [A] BootROM fallback |
