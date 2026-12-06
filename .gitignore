@@ -27,6 +27,7 @@ __pycache__/
 *.tar.zst
 .env
 .env.*
+!.env.example
 .venv/
 venv/
 htmlcov/
