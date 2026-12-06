@@ -4,6 +4,7 @@ set -eu
 DISK=${OBC_DISK:-/dev/mmcblk0}
 LOCK_DIR=${OBC_LOCK_DIR:-/tmp/wallview-panel.lock}
 REGS=${OBC_REGS:-yes}
+DEVMEM=${OBC_DEVMEM:-devmem}
 SMATEK_START=5850112
 SMATEK_SECTORS=32768
 MARKER_SECTOR=$((SMATEK_START + SMATEK_SECTORS - 1))
@@ -25,14 +26,18 @@ usage() {
 	cat >&2 <<EOF
 usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   state [IDBLOADER SHA256]            read-only report of the boot areas
-  s1                                  zero sector $HEADER (the header of ID block copy 1)
-  s2 IDBLOADER SHA256 ITB SHA256      needs sector $HEADER zero: u-boot.itb to smatek, marker WTRY, idbloader body, then its header
-  arm IDBLOADER SHA256                needs the body on disk: marker TRIL, then the idbloader header to sector $HEADER
+  verify BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
+                                      read-only comparison of sectors 0-$((BACKUP_SECTORS - 1)) with the backup and of smatek with u-boot.itb
+  s1 BACKUP SHA256                    zero sector $HEADER (the header of ID block copy 1)
+  s2 BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
+                                      needs sector $HEADER zero: u-boot.itb to smatek, marker WTRY, idbloader body, then its header
+  arm IDBLOADER SHA256 ITB SHA256     needs the body and u-boot.itb on disk: marker TRIL, then the idbloader header to sector $HEADER
   rearm                               marker TRIL
   disarm                              marker zero
   tries4                              OS_REG7 = $OS_REG7_TRIES4 (volatile)
-  way-back BACKUP SHA256              marker zero, sector $HEADER zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup of sectors 0-$((BACKUP_SECTORS - 1))
-Without --write every command only checks and prints what it would write.
+  way-back BACKUP SHA256              sector $HEADER zero, marker zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup
+s1, s2 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
+BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 EOF
 	exit 2
 }
@@ -158,7 +163,7 @@ header_fields() {
 
 header_valid() {
 	set -- $(header_fields "$1")
-	[ "$1" = "$IDB_MAGIC" ] && [ "$2" -eq 4 ]
+	[ "$1" = "$IDB_MAGIC" ] && [ "$2" -eq 4 ] && [ "$3" -gt 0 ] && [ "$3" -lt "$4" ] && [ $(($2 + $4)) -le "$COPY1_SECTORS" ]
 }
 
 check_idb() {
@@ -185,6 +190,23 @@ check_itb() {
 	n=$(file_sectors "$TMP/itb")
 	[ "$n" -lt "$SMATEK_SECTORS" ] || die "$1 does not fit smatek before the marker"
 	ITB_SECTORS=$n
+}
+
+check_backup() {
+	[ -f "$1" ] || die "no file $1"
+	[ "$(file_sha "$1")" = "$2" ] || die "sha256 of $1 is not $2"
+	[ "$(file_sectors "$1")" -eq "$BACKUP_SECTORS" ] || die "$1 is not sectors 0-$((BACKUP_SECTORS - 1))"
+	slice "$1" "$HEADER" "$COPY1_SECTORS" "$TMP/bcopy1"
+	slice "$1" "$COPY2" "$COPY1_SECTORS" "$TMP/bcopy2"
+	header_valid "$TMP/bcopy1" || die "the backup has no valid header at $HEADER"
+	cmp -s "$TMP/bcopy1" "$TMP/bcopy2" || die "copies 1 and 2 of the backup differ"
+}
+
+check_copy2() {
+	drop_caches
+	read_disk "$COPY2" "$COPY1_SECTORS" "$TMP/copy2"
+	header_valid "$TMP/copy2" || die "ID block copy 2 on disk has no valid header; nothing written"
+	cmp -s "$TMP/copy2" "$TMP/bcopy1" || die "ID block copy 2 on disk differs from copy 1 of the backup; nothing written"
 }
 
 check_disk() {
@@ -232,7 +254,7 @@ zero_header() {
 
 reg() {
 	if [ "$REGS" = yes ]; then
-		devmem "$1" 32
+		"$DEVMEM" "$1" 32
 	else
 		echo n/a
 	fi
@@ -267,9 +289,48 @@ cmd_state() {
 	esac
 }
 
+disk_is() {
+	[ "$(disk_sha "$1" "$2")" = "$(file_sha "$3")" ]
+}
+
+cmd_verify() {
+	local h body rest
+	check_backup "$1" "$2"
+	check_idb "$3" "$4"
+	check_itb "$5" "$6"
+	slice "$3" 0 1 "$TMP/idbh"
+	slice "$3" 1 $((IDB_SECTORS - 1)) "$TMP/body"
+	slice "$1" "$HEADER" 1 "$TMP/bh"
+	slice "$1" $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/bbody"
+	slice "$1" 0 "$HEADER" "$TMP/b0"
+	slice "$1" $((HEADER + IDB_SECTORS)) $((BACKUP_SECTORS - HEADER - IDB_SECTORS)) "$TMP/brest"
+	if disk_is "$HEADER" 1 "$TMP/bh"; then h=backup
+	elif disk_is "$HEADER" 1 "$TMP/idbh"; then h=idbloader
+	else h=$(header_state); fi
+	if disk_is $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body"; then body=idbloader
+	elif disk_is $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/bbody"; then body=backup
+	else body=other; fi
+	rest=backup
+	disk_is 0 "$HEADER" "$TMP/b0" && disk_is $((HEADER + IDB_SECTORS)) $((BACKUP_SECTORS - HEADER - IDB_SECTORS)) "$TMP/brest" || rest=DIFFERS
+	say "sector $HEADER: $h"
+	say "sectors $((HEADER + 1))-$((HEADER + IDB_SECTORS - 1)): $body"
+	say "sectors 0-$((HEADER - 1)) and $((HEADER + IDB_SECTORS))-$((BACKUP_SECTORS - 1)): $rest"
+	if disk_is "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb"; then say "smatek: u-boot.itb"; else say "smatek: NOT u-boot.itb"; fi
+	say "marker (sector $MARKER_SECTOR): $(marker_of)"
+}
+
+cmd_s1() {
+	check_backup "$1" "$2"
+	check_copy2
+	zero_header
+}
+
 cmd_s2() {
+	check_backup "$1" "$2"
+	shift 2
 	check_idb "$1" "$2"
 	check_itb "$3" "$4"
+	check_copy2
 	need_header_zero
 	write_disk "$TMP/itb" 0 "$SMATEK_START" "$ITB_SECTORS" "u-boot.itb to smatek"
 	write_word "$MARKER_SECTOR" WTRY "marker WTRY"
@@ -277,13 +338,18 @@ cmd_s2() {
 	write_disk "$1" 0 "$HEADER" 1 "idbloader header"
 }
 
+on_disk_or_stop() {
+	disk_is "$1" "$2" "$3" && return
+	[ "$WRITE" = yes ] || { say "dry run: $4 on disk differs; with --write this stops here"; return; }
+	die "$4 on disk differs; run s2 or way-back"
+}
+
 cmd_arm() {
 	check_idb "$1" "$2"
+	check_itb "$3" "$4"
 	slice "$1" 1 $((IDB_SECTORS - 1)) "$TMP/body"
-	if [ "$(disk_sha $((HEADER + 1)) $((IDB_SECTORS - 1)))" != "$(file_sha "$TMP/body")" ]; then
-		[ "$WRITE" = yes ] || say "dry run: the idbloader body on disk differs from $1; with --write this stops here"
-		[ "$WRITE" != yes ] || die "the idbloader body on disk differs from $1; run s2 or way-back"
-	fi
+	on_disk_or_stop $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body" "the idbloader body"
+	on_disk_or_stop "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" "u-boot.itb in smatek"
 	write_word "$MARKER_SECTOR" TRIL "marker TRIL"
 	write_disk "$1" 0 "$HEADER" 1 "idbloader header"
 }
@@ -294,21 +360,16 @@ cmd_tries4() {
 		say "dry run: would write $OS_REG7_TRIES4 to OS_REG7 (now $(reg $OS_REG7))"
 		return
 	fi
-	devmem "$OS_REG7" 32 "$OS_REG7_TRIES4"
+	"$DEVMEM" "$OS_REG7" 32 "$OS_REG7_TRIES4"
 	[ "$(reg $OS_REG7)" = "$OS_REG7_TRIES4" ] || die "OS_REG7 reads $(reg $OS_REG7)"
 	say "OS_REG7 = $OS_REG7_TRIES4"
 }
 
 cmd_way_back() {
-	[ -f "$1" ] || die "no file $1"
-	[ "$(file_sha "$1")" = "$2" ] || die "sha256 of $1 is not $2"
-	[ "$(file_sectors "$1")" -eq "$BACKUP_SECTORS" ] || die "$1 is not sectors 0-$((BACKUP_SECTORS - 1))"
-	slice "$1" "$HEADER" 1 "$TMP/bh"
-	slice "$1" "$COPY2" 1 "$TMP/b2"
-	header_valid "$TMP/bh" || die "the backup has no valid header at $HEADER"
-	header_valid "$TMP/b2" || die "the backup has no valid header at $COPY2"
-	write_word "$MARKER_SECTOR" "" "zero to the marker"
+	check_backup "$1" "$2"
+	check_copy2
 	zero_header
+	write_word "$MARKER_SECTOR" "" "zero to the marker"
 	write_disk "$1" $((HEADER + 1)) $((HEADER + 1)) $((COPY1_SECTORS - 1)) "backup body of copy 1"
 	write_disk "$1" "$HEADER" "$HEADER" 1 "backup header of copy 1"
 }
@@ -328,9 +389,10 @@ check_lock
 
 case $cmd in
 state) [ $# -eq 0 ] || [ $# -eq 2 ] || usage; cmd_state "$@" ;;
-s1) [ $# -eq 0 ] || usage; zero_header ;;
-s2) [ $# -eq 4 ] || usage; cmd_s2 "$@" ;;
-arm) [ $# -eq 2 ] || usage; cmd_arm "$@" ;;
+verify) [ $# -eq 6 ] || usage; cmd_verify "$@" ;;
+s1) [ $# -eq 2 ] || usage; cmd_s1 "$@" ;;
+s2) [ $# -eq 6 ] || usage; cmd_s2 "$@" ;;
+arm) [ $# -eq 4 ] || usage; cmd_arm "$@" ;;
 rearm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" TRIL "marker TRIL" ;;
 disarm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
 tries4) [ $# -eq 0 ] || usage; cmd_tries4 ;;
