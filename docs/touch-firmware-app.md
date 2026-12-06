@@ -384,7 +384,7 @@ samples different noise; on a panel model with noise keyed by frame and conversi
   `noise_stat_cm` of its frame and `0xD04B` untouched; the proximity run; stack high-water), written to
   `attestation/step2.json`, checked in CI like steps 0 and 1. About 4.5 minutes.
 
-**Step 3 status (2026-12-06).** Built; the reviewer gate of step 3 has not run. New module `edge.c` (`cb_edge`,
+**Step 3 status (2026-12-06).** Built and reviewed: Opus code review clean after 3 rounds, behaviour reviewer results below. New module `edge.c` (`cb_edge`,
 touch-firmware.md 14.4 and algorithms 11 "Edge callback"): `x = min(|*inner| << 7 / *peak, 127)` through the signed
 divide with the `cb_div` contract (0 for a zero peak), `256 - x` when the index is != 0 (row for axis 1, column for
 axis 0), plus the signed offset `cfg[0x5b..0x5e]` read by the callback itself and chosen by the same index test,
