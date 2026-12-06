@@ -20,6 +20,10 @@ const CAPTURE_TO_OUTPUT: f64 = 1.0 / 65_536.0;
 const CAPTURE_DEVICE: &str = "hw:CARD=PDM,DEV=0";
 const PLAYBACK_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const REAP_POLL: Duration = Duration::from_millis(20);
+const FULL_SCALE: f64 = 32_768.0;
+const LEVEL_BINS: usize = 120;
+const LEVEL_BOTTOM_DB: f64 = -(LEVEL_BINS as f64);
+const NOISE_FLOOR_PERCENT: usize = 10;
 
 pub struct Conditioner {
     settle: usize,
@@ -55,6 +59,105 @@ impl Conditioner {
             chunks.push(self.pending.drain(..CHUNK_SAMPLES * 2).collect());
         }
         chunks
+    }
+}
+
+pub struct Levels {
+    streamed: usize,
+    counted: usize,
+    squares: f64,
+    peak: u32,
+    clipped: usize,
+    blocks: [usize; LEVEL_BINS],
+    gain_db: Option<(i32, i32)>,
+}
+
+#[derive(Debug)]
+pub struct LevelSummary {
+    pub streamed: Duration,
+    pub counted: Duration,
+    pub rms_dbfs: f64,
+    pub peak_dbfs: f64,
+    pub floor_dbfs: f64,
+    pub clipped: usize,
+    pub gain_db: (i32, i32),
+}
+
+fn dbfs(value: f64) -> f64 {
+    20.0 * (value / FULL_SCALE).log10()
+}
+
+impl Levels {
+    pub fn new() -> Self {
+        Levels { streamed: 0, counted: 0, squares: 0.0, peak: 0, clipped: 0, blocks: [0; LEVEL_BINS], gain_db: None }
+    }
+
+    fn stream(&mut self, block: &[u8], gain_db: i32) {
+        self.streamed += block.len() / 2;
+        self.gain_db = Some(self.gain_db.map_or((gain_db, gain_db), |(low, high)| (low.min(gain_db), high.max(gain_db))));
+    }
+
+    pub fn hold(&mut self, block: &[u8], gain_db: i32) {
+        self.stream(block, gain_db);
+    }
+
+    pub fn add(&mut self, block: &[u8], gain_db: i32) {
+        self.stream(block, gain_db);
+        let samples: Vec<i16> = block.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
+        if samples.iter().all(|&sample| sample == 0) {
+            return;
+        }
+        let squares: f64 = samples.iter().map(|&sample| (sample as f64).powi(2)).sum();
+        self.counted += samples.len();
+        self.squares += squares;
+        self.peak = samples.iter().map(|sample| sample.unsigned_abs() as u32).fold(self.peak, u32::max);
+        self.clipped += samples.iter().filter(|&&sample| sample == i16::MAX || sample == i16::MIN).count();
+        let level = dbfs((squares / samples.len() as f64).sqrt());
+        let bin = ((level - LEVEL_BOTTOM_DB).floor().max(0.0) as usize).min(LEVEL_BINS - 1);
+        self.blocks[bin] += 1;
+    }
+
+    pub fn finish(&mut self) -> Option<LevelSummary> {
+        if self.streamed == 0 {
+            return None;
+        }
+        let seconds = |samples: usize| Duration::from_secs_f64(samples as f64 / SAMPLE_RATE as f64);
+        let mut summary = LevelSummary {
+            streamed: seconds(self.streamed),
+            counted: seconds(self.counted),
+            rms_dbfs: f64::NEG_INFINITY,
+            peak_dbfs: f64::NEG_INFINITY,
+            floor_dbfs: f64::NEG_INFINITY,
+            clipped: self.clipped,
+            gain_db: self.gain_db.unwrap_or_default(),
+        };
+        if self.counted > 0 {
+            summary.rms_dbfs = dbfs((self.squares / self.counted as f64).sqrt());
+            summary.peak_dbfs = dbfs(self.peak as f64);
+            let total: usize = self.blocks.iter().sum();
+            let rank = (total * NOISE_FLOOR_PERCENT).div_ceil(100).max(1);
+            let mut seen = 0;
+            let bin = self.blocks.iter().position(|&count| {
+                seen += count;
+                seen >= rank
+            });
+            summary.floor_dbfs = LEVEL_BOTTOM_DB + bin.unwrap_or(0) as f64;
+        }
+        *self = Levels::new();
+        Some(summary)
+    }
+}
+
+impl std::fmt::Display for LevelSummary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(formatter, "{:.1} s, counted {:.1} s", self.streamed.as_secs_f64(), self.counted.as_secs_f64())?;
+        if self.counted > Duration::ZERO {
+            write!(formatter, ", rms {:.1} dBFS, peak {:.1} dBFS, floor {:.0} dBFS, clipped {}", self.rms_dbfs, self.peak_dbfs, self.floor_dbfs, self.clipped)?;
+        }
+        match self.gain_db {
+            (low, high) if low == high => write!(formatter, ", gain {low} dB"),
+            (low, high) => write!(formatter, ", gain {low}–{high} dB"),
+        }
     }
 }
 
@@ -331,6 +434,131 @@ mod tests {
         let mut conditioner = Conditioner::new();
         let chunks = conditioner.push(&capture(&loud), 30);
         assert_eq!(mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max(), Some(32768));
+    }
+
+    fn block(samples: impl IntoIterator<Item = i16>) -> Vec<u8> {
+        samples.into_iter().flat_map(i16::to_le_bytes).collect()
+    }
+
+    fn sine(amplitude: f64, samples: usize) -> Vec<u8> {
+        block((0..samples).map(|index| (amplitude * (2.0 * std::f64::consts::PI * 1_000.0 * index as f64 / SAMPLE_RATE as f64).sin()).round() as i16))
+    }
+
+    #[test]
+    fn a_sine_at_minus_twenty_dbfs_peak_reads_its_rms_and_peak() {
+        let mut levels = Levels::new();
+        let tone = sine(FULL_SCALE / 10.0, SAMPLE_RATE as usize);
+        for chunk in tone.chunks(CHUNK_SAMPLES * 2) {
+            levels.add(chunk, 18);
+        }
+        let summary = levels.finish().unwrap();
+        assert!((summary.rms_dbfs + 23.01).abs() < 0.05, "{}", summary.rms_dbfs);
+        assert!((summary.peak_dbfs + 20.0).abs() < 0.05, "{}", summary.peak_dbfs);
+        assert_eq!(summary.floor_dbfs, -24.0);
+        assert_eq!(summary.clipped, 0);
+        assert_eq!(summary.gain_db, (18, 18));
+        assert_eq!(summary.streamed, Duration::from_secs(1));
+        assert_eq!(summary.counted, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn counts_samples_at_either_rail_as_clipped() {
+        let mut levels = Levels::new();
+        levels.add(&block([i16::MAX, i16::MIN, 100, i16::MAX, -32_767]), 0);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.clipped, 3);
+        assert_eq!(summary.peak_dbfs, 0.0);
+    }
+
+    #[test]
+    fn zero_blocks_count_as_streamed_but_not_in_the_levels() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        let loud = sine(FULL_SCALE / 10.0, CHUNK_SAMPLES);
+        let silence = block(vec![0; CHUNK_SAMPLES]);
+        for chunk in [&quiet, &silence, &loud, &silence, &silence, &loud, &loud, &loud, &loud, &loud, &loud, &loud] {
+            levels.add(chunk, 0);
+        }
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.streamed, Duration::from_secs_f64(12.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert_eq!(summary.counted, Duration::from_secs_f64(9.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert_eq!(summary.floor_dbfs, -60.0);
+        assert!(summary.rms_dbfs > -24.0, "{}", summary.rms_dbfs);
+    }
+
+    #[test]
+    fn the_noise_floor_is_the_tenth_percentile_of_block_levels() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        let loud = sine(FULL_SCALE / 10.0, CHUNK_SAMPLES);
+        for index in 0..20 {
+            levels.add(if index < 2 { &quiet } else { &loud }, 0);
+        }
+        assert_eq!(levels.finish().unwrap().floor_dbfs, -60.0);
+        for index in 0..20 {
+            levels.add(if index < 1 { &quiet } else { &loud }, 0);
+        }
+        assert_eq!(levels.finish().unwrap().floor_dbfs, -24.0);
+    }
+
+    #[test]
+    fn nothing_streamed_gives_no_summary_and_finish_starts_a_new_run() {
+        let mut levels = Levels::new();
+        assert!(levels.finish().is_none());
+        levels.add(&sine(FULL_SCALE / 10.0, CHUNK_SAMPLES), 0);
+        assert!(levels.finish().is_some());
+        assert!(levels.finish().is_none());
+    }
+
+    #[test]
+    fn an_all_zero_run_reports_only_its_duration_and_gain() {
+        let mut levels = Levels::new();
+        levels.add(&block(vec![0; SAMPLE_RATE as usize / 2]), 24);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.counted, Duration::ZERO);
+        assert_eq!(summary.clipped, 0);
+        assert_eq!(summary.to_string(), "0.5 s, counted 0.0 s, gain 24 dB");
+    }
+
+    #[test]
+    fn the_summary_is_one_compact_line() {
+        let summary = LevelSummary {
+            streamed: Duration::from_millis(4_200),
+            counted: Duration::from_millis(3_100),
+            rms_dbfs: -32.14,
+            peak_dbfs: -8.36,
+            floor_dbfs: -58.0,
+            clipped: 2,
+            gain_db: (24, 24),
+        };
+        assert_eq!(summary.to_string(), "4.2 s, counted 3.1 s, rms -32.1 dBFS, peak -8.4 dBFS, floor -58 dBFS, clipped 2, gain 24 dB");
+    }
+
+    #[test]
+    fn held_blocks_count_only_as_streamed() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        let echo = sine(FULL_SCALE / 2.0, CHUNK_SAMPLES);
+        levels.add(&quiet, 12);
+        levels.hold(&echo, 12);
+        levels.hold(&echo, 12);
+        levels.add(&quiet, 12);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.streamed, Duration::from_secs_f64(4.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert_eq!(summary.counted, Duration::from_secs_f64(2.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert!(summary.peak_dbfs < -55.0, "{}", summary.peak_dbfs);
+    }
+
+    #[test]
+    fn a_gain_change_during_a_run_logs_its_range() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        levels.add(&quiet, 24);
+        levels.hold(&quiet, 12);
+        levels.add(&quiet, 18);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.gain_db, (12, 24));
+        assert!(summary.to_string().ends_with(", gain 12–24 dB"), "{summary}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::esphome::message_type;
 use crate::esphome::Sender;
 use crate::media::Claim;
 
-use super::audio::{self, Capture, Playback};
+use super::audio::{self, Capture, Levels, Playback};
 use super::pipeline::{Action, Event, Pipeline};
 use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
 
@@ -24,6 +24,7 @@ const INBOX: usize = 64;
 const SILENT_ANSWER: Duration = Duration::from_secs(60);
 const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
 const POST_RETRY: Duration = Duration::from_millis(10);
+const LEVEL_HOLD_OFF: Duration = Duration::from_millis(150);
 const EVENT_ERROR: i32 = 0;
 const EVENT_RUN_START: i32 = 1;
 const EVENT_RUN_END: i32 = 2;
@@ -121,6 +122,9 @@ struct Worker {
     capture: Option<Capture>,
     capture_generation: u64,
     capture_ready: bool,
+    levels: Levels,
+    levels_stage: Option<&'static str>,
+    levels_held_until: Instant,
     capture_retry: Instant,
     microphone_failed: bool,
     mode: Option<Mode>,
@@ -151,6 +155,9 @@ impl Worker {
             capture: None,
             capture_generation: 0,
             capture_ready: false,
+            levels: Levels::new(),
+            levels_stage: None,
+            levels_held_until: now,
             capture_retry: now,
             microphone_failed: false,
             mode: None,
@@ -179,6 +186,9 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => None,
             };
             let now = Instant::now();
+            if self.playback.is_some() {
+                self.levels_held_until = now + LEVEL_HOLD_OFF;
+            }
             let mut actions = match message {
                 Some(message) => self.receive(now, message),
                 None => Vec::new(),
@@ -208,9 +218,15 @@ impl Worker {
                 failed = true;
                 break;
             }
+            let stage = self.pipeline.streaming_stage();
+            if stage != self.levels_stage {
+                self.report_levels();
+                self.levels_stage = stage;
+            }
             self.device.voice.set_status(self.status(mode));
             self.hold_speaker();
         }
+        self.report_levels();
         if !failed && self.pipeline.wants_microphone() {
             failed = self.request(false, 0, String::new()).is_err();
         }
@@ -219,6 +235,12 @@ impl Worker {
             self.sender.close();
         }
         self.device.voice.set_status(STATUS_DISCONNECTED);
+    }
+
+    fn report_levels(&mut self) {
+        if let Some(summary) = self.levels.finish() {
+            crate::log_info!("voice: run levels {} {summary}", self.levels_stage.unwrap_or("speech"));
+        }
     }
 
     fn hold_speaker(&mut self) {
@@ -302,6 +324,11 @@ impl Worker {
                 if self.pipeline.streaming() {
                     if self.playback.is_some() {
                         chunk.fill(0);
+                    }
+                    if self.playback.is_some() || now < self.levels_held_until {
+                        self.levels.hold(&chunk, self.device.voice.gain());
+                    } else {
+                        self.levels.add(&chunk, self.device.voice.gain());
                     }
                     let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
                     if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
