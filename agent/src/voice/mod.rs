@@ -300,7 +300,7 @@ impl Voice {
 }
 
 pub fn listen(device: &Device) {
-    if !device.voice.request_listen() {
+    if !device.voice.request_listen() && device.voice.mode() != Mode::Off {
         crate::log_notice!("voice: Listen while Home Assistant has no voice session, playing the error tone");
         session::play_error_tone(device);
     }

@@ -355,7 +355,11 @@ impl Pipeline {
             return match event {
                 Event::RunStart => self.confirm(now),
                 Event::TtsStreamEnd => vec![Action::EndPlayback],
-                Event::Error { code } if stage == Stage::Speech && !self.previous_run_open && !SILENT_ERRORS.contains(&code.as_str()) => self.abort(now, Stage::Speech),
+                Event::Error { code } if stage == Stage::Speech && !self.previous_run_open && !SILENT_ERRORS.contains(&code.as_str()) => {
+                    let actions = self.abort(now, Stage::Speech);
+                    self.previous_run_open = false;
+                    actions
+                }
                 _ => Vec::new(),
             };
         }
@@ -1223,5 +1227,26 @@ mod tests {
         pipeline.event(later, Event::RunEnd);
         pipeline.listen(later, Mode::Button);
         assert_eq!(pipeline.event(later, Event::Error { code: "stt-provider-missing".into() }), vec![Action::Stop, Action::ErrorTone]);
+    }
+
+    #[test]
+    fn a_pipeline_that_always_fails_early_gives_every_press_the_error_tone_at_once() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        for _ in 0..2 {
+            assert_eq!(pipeline.listen(now, Mode::Button), vec![speech_start("")]);
+            assert_eq!(pipeline.event(now, Event::Error { code: "stt-provider-missing".into() }), vec![Action::Stop, Action::ErrorTone]);
+        }
+    }
+
+    #[test]
+    fn a_late_error_after_a_no_speech_abort_plays_no_second_tone() {
+        let now = Instant::now();
+        let mut pipeline = listening_run(now);
+        pipeline.listening(now);
+        assert_eq!(pipeline.tick(now + OPEN_MICROPHONE, Mode::Button), vec![Action::CheckSpeech]);
+        assert_eq!(pipeline.speech_checked(now + OPEN_MICROPHONE, None), vec![Action::Stop, Action::ErrorTone]);
+        assert!(pipeline.event(now + OPEN_MICROPHONE, Event::Error { code: "stt-stream-failed".into() }).is_empty());
+        assert!(pipeline.event(now + OPEN_MICROPHONE, Event::RunEnd).is_empty());
     }
 }

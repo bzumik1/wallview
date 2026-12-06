@@ -222,10 +222,12 @@ impl Worker {
                 if started.iter().any(|action| matches!(action, Action::Start { .. })) {
                     self.chime_held = false;
                     self.pending_press = Some(self.device.voice.last_listen().unwrap_or(now));
-                } else if mode != Mode::Off && self.pipeline.press_answered() {
+                } else if mode == Mode::Off {
+                    crate::log_info!("voice: Listen ignored while off");
+                } else if self.pipeline.press_answered() {
                     crate::log_info!("voice: Listen ignored, a Listen run is in progress");
                 } else {
-                    crate::log_notice!("voice: Listen refused while {}, playing the error tone", if mode == Mode::Off { "off" } else { "busy" });
+                    crate::log_notice!("voice: Listen refused while busy, playing the error tone");
                     self.error_tone();
                 }
                 actions.extend(started);
@@ -549,12 +551,10 @@ impl Worker {
     }
 
     fn error_tone(&mut self) {
-        if self.playback.is_none() {
-            self.play_sound(audio::error_tone(), false);
-        } else if self.playback_answer {
-            crate::log_info!("voice: error tone skipped, the answer of this run is playing");
-        } else {
-            self.pending_error_tone = true;
+        match tone_timing(self.playback.is_some(), self.playback_answer) {
+            ToneTiming::Now => self.play_sound(audio::error_tone(), false),
+            ToneTiming::Skip => crate::log_info!("voice: error tone skipped, the answer of this run is playing"),
+            ToneTiming::AfterSound => self.pending_error_tone = true,
         }
     }
 
@@ -753,6 +753,21 @@ pub fn play_error_tone(device: &Device) {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ToneTiming {
+    Now,
+    Skip,
+    AfterSound,
+}
+
+fn tone_timing(playing: bool, answer: bool) -> ToneTiming {
+    match (playing, answer) {
+        (false, _) => ToneTiming::Now,
+        (true, true) => ToneTiming::Skip,
+        (true, false) => ToneTiming::AfterSound,
+    }
+}
+
 fn cue_plays(follow_up: bool, wake_sound: bool) -> bool {
     follow_up || wake_sound
 }
@@ -767,6 +782,13 @@ mod tests {
             event_type,
             data: data.iter().map(|(name, value)| VoiceAssistantEventData { name: (*name).into(), value: (*value).into() }).collect(),
         }
+    }
+
+    #[test]
+    fn the_error_tone_waits_for_a_sound_and_is_skipped_only_behind_the_answer() {
+        assert_eq!(tone_timing(false, false), ToneTiming::Now);
+        assert_eq!(tone_timing(true, false), ToneTiming::AfterSound);
+        assert_eq!(tone_timing(true, true), ToneTiming::Skip);
     }
 
     #[test]
