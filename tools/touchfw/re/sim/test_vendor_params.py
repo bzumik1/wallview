@@ -6,7 +6,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "sim"))
 
-from system import IMAGES, load_vendor_params
+from system import IMAGES, boot_residue_spec, load_vendor_params
 
 CFG = 0x1604
 TX_POINTERS = 0x16CC
@@ -35,6 +35,18 @@ class VendorParams(unittest.TestCase):
                 if not Path(path).is_file():
                     self.skipTest(f"{path} missing (local images only)")
                 self.assertEqual(derive(Path(path).read_bytes()), wiring)
+
+    def test_boot_residue_is_the_trailer_checksum_word(self):
+        residue = load_vendor_params()["boot_residue"]
+        flash_at, length = int(residue["flash"], 16), residue["length"]
+        self.assertEqual((int(residue["ram"], 16), flash_at, length), (0x20000010, 0x1DFC, 4))
+        self.assertEqual(boot_residue_spec("checksum"), ((0x20000010, 0x1DFC, 4),))
+        for name, checksum in (("vendor", 0x99630E41), ("S", 0x42098F28)):
+            with self.subTest(image=name):
+                path = Path(IMAGES[name])
+                if not path.is_file():
+                    self.skipTest(f"{path} missing (local images only)")
+                self.assertEqual(struct.unpack_from("<I", path.read_bytes(), flash_at)[0], checksum)
 
 
 if __name__ == "__main__":

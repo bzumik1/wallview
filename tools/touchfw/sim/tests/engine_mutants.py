@@ -132,6 +132,14 @@ MUTANTS = [
     ("host.py", "probe ignores the check code", "    if chk & 0xFFFF0000 != CHECKCODE_HIGH:", "    if False:"),
     ("host.py", "no bus timeout", "            if not box.get(\"done\") and self.bus_timeout_ps:",
      "            if False:"),
+    ("chip.py", "boot residue only at power-on", "        for ram_address, flash_address, length in self.config.boot_residue:",
+     "        for ram_address, flash_address, length in (self.config.boot_residue if power_on else ()):"),
+    ("chip.py", "boot residue one byte short",
+     "bytes(self.flash[flash_address:flash_address + length])", "bytes(self.flash[flash_address:flash_address + length - 1])"),
+    ("system.py", "boot residue option ignored", "                     boot_residue=boot_residue_spec(opts[\"boot_residue\"]))",
+     "                     boot_residue=())"),
+    ("system.py", "boot residue accepts any name", "    if name != \"checksum\":\n        raise ValueError(\"boot_residue is none or checksum\")",
+     "    if name != \"checksum\":\n        return ()"),
 ]
 
 

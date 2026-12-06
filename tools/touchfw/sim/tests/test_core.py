@@ -15,7 +15,7 @@ import fwbuild
 from chip import MS, US
 from frontend import PanelModel
 from host import mainline_driver, write_bytes
-from system import System
+from system import System, boot_residue_spec
 
 DONE = 0xD0E
 RES = 0x20000300
@@ -24,6 +24,7 @@ BOOTS = 0x20000404
 PROBE = 0x20000408
 RESF = 0x20000340
 DELAYS = 0x20000700
+RESIDUE = 0x20000680
 LOG = 0x20000380
 LOGN = 0x2000037C
 TEST_WIRING = {
@@ -135,6 +136,31 @@ class Resets(unittest.TestCase):
         self.assertEqual(words(s, BOOTS, 1)[0], 2)
         period = 993 * US + 150 * US
         return s.chip.resets[0][0] - 28 * MS, period
+
+    def test_boot_residue_written_at_power_on_and_at_every_reset(self):
+        flash, _ = image()
+        for policy in ("kept", "zero"):
+            with self.subTest(ram_policy=policy):
+                s = system(3, ram_policy=policy, boot_residue=((RESIDUE, 4, 6),))
+                self.assertEqual(s.chip.read_ram(RESIDUE, 6), flash[4:10])
+                s.chip.write_ram(RESIDUE, b"\xa5" * 10)
+                s.run_ms(80)
+                self.assertEqual([c for _, c in s.chip.resets], ["SYSRESETREQ"])
+                tail = b"\xa5" * 4 if policy == "kept" else bytes(4)
+                self.assertEqual(s.chip.read_ram(RESIDUE, 10), flash[4:10] + tail)
+
+    def test_no_boot_residue_by_default(self):
+        s = system(3)
+        s.chip.write_ram(RESIDUE, b"\xa5" * 6)
+        s.run_ms(80)
+        self.assertEqual(s.chip.read_ram(RESIDUE, 6), b"\xa5" * 6)
+
+    def test_boot_residue_spec_names(self):
+        self.assertEqual(boot_residue_spec("none"), ())
+        self.assertEqual(boot_residue_spec([[0x20000680, 4, 6]]), ((0x20000680, 4, 6),))
+        for name in ("Checksum", "", "zero"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                boot_residue_spec(name)
 
     def test_watchdog_k1_resets_at_second_expiry(self):
         t, period = self.watchdog_reset_time(1)

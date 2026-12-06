@@ -1,7 +1,7 @@
 {
  "tier": "quick",
- "date": "2026-12-05",
- "source_sha256": "f7499c71374d762e27b3e90ae4eb766f30486f1a84248c8ad1b121c621bcd77b",
+ "date": "2026-12-06",
+ "source_sha256": "01576ed13312b6a417e817a21eba4b1c3a60464b0536675752e389ed90b32f3f",
  "images": {
   "vendor": "0496946b4abe9cf9ad1760011570614d2612c88614cd72fdc75b92b5ac4cbbf1",
   "S": "d2ddc8840897da5a1360681c99a0ec9f74a983dffa41be745bbcdecf8ee1ded7",
@@ -18,12 +18,12 @@
   {
    "name": "V1 self-tests and frame-source tests",
    "pass": true,
-   "wall_s": 10.6
+   "wall_s": 10.5
   },
   {
    "name": "V1 engine mutants",
    "pass": true,
-   "wall_s": 64.4
+   "wall_s": 67.0
   },
   {
    "name": "vendor parameters against the images",
@@ -33,7 +33,7 @@
   {
    "name": "V2 in-situ checks",
    "pass": true,
-   "wall_s": 51.7
+   "wall_s": 51.8
   },
   {
    "name": "V2 planted faults",
@@ -43,37 +43,37 @@
   {
    "name": "V3 null test S against S, re-synchronised",
    "pass": true,
-   "wall_s": 25.9
+   "wall_s": 25.6
   },
   {
    "name": "V3 vendor against S",
    "pass": true,
-   "wall_s": 24.9
+   "wall_s": 25.2
   },
   {
    "name": "V8 matrix (quick rows)",
    "pass": true,
-   "wall_s": 45.3
+   "wall_s": 45.6
   },
   {
    "name": "V4 calibration mutants",
    "pass": true,
-   "wall_s": 91.6
+   "wall_s": 91.5
   },
   {
    "name": "study h3 (S, S6, S7, two fault images)",
    "pass": true,
-   "wall_s": 146.3
+   "wall_s": 145.7
   },
   {
    "name": "study gaps (S, S7, two repetitions)",
    "pass": true,
-   "wall_s": 309.3
+   "wall_s": 312.9
   },
   {
    "name": "study w5b (S, S7, one repetition)",
    "pass": true,
-   "wall_s": 33.0
+   "wall_s": 33.1
   }
  ],
  "outputs": {

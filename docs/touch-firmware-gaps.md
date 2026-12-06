@@ -230,6 +230,15 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   therefore relies on the explicit stores in `init 0x01ce` (noise variables `0x20000001-0x2000000c`, `0x20000008 =
   1000`, `0x2000005b`, `0x2000005c`, `0x20000055/56`) and on the ROM init veneers `0xdfe8, 0xdfe0, 0xdfd8(60),
   0xdfd0, 0xdfc8, 0xdfc0` **[C]**. Whether the boot ROM clears RAM before the jump **[U]**.
+- **Partial evidence (batch F, 2026-12-06, image S, resets with RAM kept only):** after every reset the first
+  `0xD000` read has bytes 1-3 `8f 09 42`, bytes 1-3 of the S trailer checksum word (flash `0x1dfc`, LE
+  `28 8f 09 42`), and byte 4 equal to byte 4 of the last report before the reset (8 of 8) **[C measurement]**. So
+  `0x20000014` survives a reset, and something before the application writes the checksum word at `0x20000010`
+  (`report_buf`; byte 0 is rewritten by the application). The scatter table above targets `0x20000000`, not
+  `0x20000010`, and is never run, so it does not explain the bytes. Neither the application nor the ROM reads the
+  trailer rows for its own use (touch-firmware.md, lines 101-102) **[C]**, so the writer must be boot code outside the
+  dumped ROM, taken to be the boot loader **[I]**. Not seen: a power cycle (RAM after power-on) and an image with
+  another checksum. The simulator models this as `boot_residue=checksum` (touch-firmware-sim.md).
 - **Resolve by:** static for the ROM side (which RAM the six init functions write, G-ROMAPI-2; the ROM init
   functions `0x8e2c` and `0x8e92` initialise only part of the ROM's RAM); needs flash for the boot ROM: a
   trampoline image with a RAM read window over `0x20000000-0x20000aef`, read right after a reset pulse before the
