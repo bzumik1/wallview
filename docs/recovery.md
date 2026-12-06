@@ -6,10 +6,12 @@ Most steps below were written for the development setup. Two layouts exist: the 
 
 ## Safety first
 
-- **The panel runs on mains voltage (100–240 V AC).** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open ([bring-up guide](bring-up-guide.md#what-you-need)). Everything that needs USB or the BOOT button needs the panel opened.
+- **The panel runs on mains voltage (230 V AC).** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open ([bring-up guide](bring-up-guide.md#what-you-need)). Everything that needs USB or the BOOT button needs the panel opened.
 - **These steps can leave the panel without a way back. Do not take them to "try something":**
-  - writing a BCB command into `misc`, or anything else that makes the vendor U-Boot pick an image by itself: U-Boot hangs on a mainline device tree and then ignores the BOOT button ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md), [vendor U-Boot behaviour](phase0-findings.md#vendor-u-boot-behaviour));
-  - writing `recovery` with an image whose `RSCE` resource (block 13) does not hold the vendor device tree, or writing `uboot`, `trust` or the partition table ([two-stage boot](bring-up-guide.md#two-stage-boot), [OTA constraints](ota.md#constraints-and-facts));
+  - writing a BCB command into `misc` while `recovery` holds an image whose `RSCE` resource (block 13) does not carry the vendor device tree, or writing such an image into `recovery` while the BCB is set: U-Boot hangs on the mainline device tree and then ignores the BOOT button ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md), [vendor U-Boot behaviour](phase0-findings.md#vendor-u-boot-behaviour), [two-stage boot](bring-up-guide.md#two-stage-boot));
+  - on a panel you cannot open, writing `recovery` at all (`wallview-boot install loader`): an interrupted or broken write leaves only Loader mode ([OTA constraints](ota.md#constraints-and-facts));
+  - writing `uboot`, `trust` or the partition table ([OTA constraints](ota.md#constraints-and-facts));
+  - clearing the BCB (`wallview-boot android`) on the A/B layout: Android no longer exists there, so the panel boot-loops until it is opened for Loader mode ([migration M2](ota.md#migration-of-the-development-panel));
   - writing a slot while the system runs from it ([autoboot, slots and fallbacks](bring-up-guide.md#autoboot-slots-and-fallbacks));
   - flashing the touch controller ([flashing procedure](touch-controller.md#flashing-procedure), [`tools/touchfw/README.md`](../tools/touchfw/README.md));
   - changing the Zigbee radio firmware: the upgrade from the factory image is one-way, a generic Silicon Labs image locks the radio out, and a partial upload must never be reset or power-cycled ([way back](zigbee-radio-firmware.md#way-back)).
@@ -18,7 +20,7 @@ Most steps below were written for the development setup. Two layouts exist: the 
 ## Before anything goes wrong
 
 1. Take your own full eMMC backup in Loader mode, verify its hash and keep two copies ([step 1: full backup](bring-up-guide.md#step-1-full-backup)). It contains the original ITEAD firmware: **never publish or distribute it**, and do not ask for anyone else's ([README](../README.md#repository-layout)).
-2. The vendor files WallView needs come from that backup only: Bluetooth firmware ([step 2](bring-up-guide.md#step-2-build-the-test-image)), the touch controller image ([where the firmware is](touch-controller.md#where-the-firmware-is)), the radio's GBL ([Zigbee radio firmware](zigbee-radio-firmware.md)).
+2. The vendor files WallView needs come from your own panel, never from someone else: the Bluetooth firmware from your backup ([step 2](bring-up-guide.md#step-2-build-the-test-image)) or, for CI images, from the panel's own `vendor` partition ([OTA design](ota.md)); the touch controller image ([where the firmware is](touch-controller.md#where-the-firmware-is)); ITEAD's radio GBL, which only newer ITEAD firmware has in `oem` ([Zigbee radio firmware](zigbee-radio-firmware.md)).
 3. Before the panel is closed, check that BOOT + PC still gives Loader mode ([step 7](bring-up-guide.md#step-7-autoboot-and-assembly)).
 4. Keep a way in that does not depend on the change: SSH keys that golden can use ([golden, access from `/data`](ota.md#golden)), and a USB-UART adapter for the debug console ([board notes](board-nspanel-pro-86.md#debug-console)).
 5. Back up ZHA before any radio change ([before any flash](radio-modes.md#before-any-flash)).
@@ -40,9 +42,9 @@ SSH is a development feature: production images have it off, and the confirmatio
 
 ## Boot loop
 
-1. Wait. The loader counts every start; from the third start without a reset of the counter it boots golden, which starts Wi-Fi and SSH and, on the A/B layout, repairs the boot copy if it can ([autoboot, slots and fallbacks](bring-up-guide.md#autoboot-slots-and-fallbacks), [golden](ota.md#golden)). A kernel panic restarts by itself (`panic=5`), a hung kernel through the watchdog.
-2. On the A/B layout golden shows a message on the screen when it cannot repair (no good slot, 3 repairs reached). **(SSH)** Log in to the rescue system and read the logs ([logs](wallview-os.md#logs), [crash records](wallview-os.md#crash-records)).
-3. If the panel restarts with a working network every so often, it is the health supervisor; its reasons are in `/data/wallview/health.log`, and `/data/wallview/health-off` stops its actions ([unattended recovery](wallview-os.md#unattended-recovery), [pausing it](wallview-os.md#pausing-it)).
+1. Wait. The loader counts every start; from the third start without a reset of the counter it boots golden, which starts Wi-Fi and SSH and, on the A/B layout, repairs the boot copy if it can ([autoboot, slots and fallbacks](bring-up-guide.md#autoboot-slots-and-fallbacks), [golden](ota.md#golden)). A kernel panic restarts by itself (`panic=5`), a hung slot kernel through the watchdog after its first second; the loader phase is not covered ([health and recovery](bring-up-guide.md#autoboot-slots-and-fallbacks)). On the legacy layout golden stays until **(SSH)** `wallview-boot reset` and a reboot.
+2. On the A/B layout golden shows a message on the screen when it cannot repair (no good slot, 3 repairs reached). **(SSH)** Log in to the rescue system and read the last boot logs in `misc` ([logs without a network](bring-up-guide.md#logs-without-a-network)); golden does not mount the slot's logs on `/data` ([logs](wallview-os.md#logs), [crash records](wallview-os.md#crash-records)).
+3. Right after an update, a new version that is never marked good is restarted by the guard after its 10-minute trial ([update failed](#update-failed-or-rolled-back)). Otherwise, if the panel restarts with a working network every so often, it is the health supervisor; its reasons are in `/data/wallview/health.log`, and `/data/wallview/health-off` stops its actions ([unattended recovery](wallview-os.md#unattended-recovery), [pausing it](wallview-os.md#pausing-it)).
 4. If neither the slot nor golden can be loaded, the loader clears the BCB and reboots into Android. After the A/B migration Android no longer exists, so this is a boot loop that only Loader mode ends ([failure table](ota.md#power-cut-or-failure-at-each-step)): go to [Nothing boots](#nothing-boots-at-all).
 
 ## Update failed or rolled back
@@ -56,13 +58,13 @@ SSH is a development feature: production images have it off, and the confirmatio
 
 1. "Verifying" lasts until the new version is marked good, at most 10 minutes per try; a failed trial ends in the previous version after about 22 minutes. Wait that long first.
 2. "Last update" = unknown with an install still pending blocks further installs until the next restart ([install, uncertain ending](ota.md#implementation-install-step-7b)): restart the panel.
-3. Dark and not answering after that: a kernel that hangs before the watchdog starts is not reset by anything. Run the [breaker procedure](ota.md#breaker-procedure): switch the panel on, wait about 30 s, switch it off, twice; the next start is golden. The timing and its limits are in the linked section.
+3. Dark and not answering after that: a kernel that hangs before the watchdog starts is not reset by anything. Run the [breaker procedure](ota.md#breaker-procedure): switch the panel on, wait about 30 s, switch it off for at least 10 s, twice; the next start is golden. The timing and its limits are in the linked section.
 
 ## No network or SSH
 
 1. Wait. The health supervisor restarts Wi-Fi after 3 minutes, power-cycles the Wi-Fi chip and finally reboots; with the router off it waits 12 hours ([Wi-Fi](wallview-os.md#wi-fi)).
 2. Wi-Fi password or network changed: when the configured network gives no address within 120 s, the panel offers Improv over Bluetooth again ([adding the panel](home-assistant.md#adding-the-panel)). Without Bluetooth near the panel this does not work ([known risk](panel-ui.md#known-risk-no-bluetooth-near-the-panel)).
-3. Home Assistant lost the encryption key or moved: **(SSH)** delete `/data/wallview/api.key` and restart the agent, then add the panel again ([adding the panel](home-assistant.md#adding-the-panel)).
+3. Home Assistant moved: remove the panel's ESPHome device in the old Home Assistant first, which clears the key on the panel while it can still reach it; then add the panel again ([adding the panel](home-assistant.md#adding-the-panel)). Key lost or the old Home Assistant unreachable: **(SSH)** delete `/data/wallview/api.key` and restart the agent, then add the panel again.
 4. Finding the panel on the network: [step 5: log in](bring-up-guide.md#step-5-log-in). The rescue system makes a new host key at every boot.
 5. A slot that boots but cannot be reached: the [breaker procedure](ota.md#breaker-procedure) brings up golden with Wi-Fi and SSH.
 6. Without any network, the last boot logs are in `misc` and can be read in Loader mode ([logs without a network](bring-up-guide.md#logs-without-a-network)).
@@ -91,7 +93,7 @@ SSH is a development feature: production images have it off, and the confirmatio
 In this order:
 
 1. [Breaker procedure](ota.md#breaker-procedure), if golden may still be loadable.
-2. **Loader mode** (switch off mains, take the panel off the wall and open it): hold BOOT and plug into a PC; `rkdeveloptool ld` shows `Loader` ([how the vendor U-Boot is used](bring-up-guide.md#how-the-vendor-u-boot-is-used)). From there: read the logs in `misc` ([logs without a network](bring-up-guide.md#logs-without-a-network)), or write the original `recovery` back from your backup ([going back to stock](bring-up-guide.md#going-back-to-stock)). Every write must be checked against your backup first; read the [incident lessons](incident-2026-11-11-recovery-boot.md#lessons) before any write to `misc` or `recovery`.
+2. **Loader mode** (switch off mains, take the panel off the wall and open it): hold BOOT, plug into a PC and release BOOT; `rkdeveloptool ld` shows `Loader` ([how the vendor U-Boot is used](bring-up-guide.md#how-the-vendor-u-boot-is-used)). From there: read the logs in `misc` ([logs without a network](bring-up-guide.md#logs-without-a-network)), or, on the legacy layout only, write the original `recovery` back from your backup ([going back to stock](bring-up-guide.md#going-back-to-stock)); on the A/B layout that alone gives no working system (step 5). Every write must be checked against your backup first; read the [incident lessons](incident-2026-11-11-recovery-boot.md#lessons) before any write to `misc` or `recovery`.
 3. **No Loader mode** (U-Boot hangs before it checks the button): the UART console route of the [incident report](incident-2026-11-11-recovery-boot.md#recovery-procedure-once-a-usb-uart-adapter-is-available), with an adapter as in the [board notes](board-nspanel-pro-86.md#debug-console). It has not been carried out yet.
 4. **MaskROM**: not possible on this board without going under a shield ([board notes](board-nspanel-pro-86.md#maskrom)). The loader for it is described in [development environment](dev-environment.md#maskrom-loader).
 5. A complete return to Android after the A/B migration (which overwrites `system`) is not documented beyond restoring the partitions from the backup ([migration M2](ota.md#migration-of-the-development-panel)): open an issue before you try it.

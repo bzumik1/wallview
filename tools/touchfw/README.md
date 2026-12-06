@@ -6,9 +6,9 @@ Tools for the Hynitron CST226SE touch controller of the NSPanel Pro 86. Everythi
 > The mainline driver never writes the controller; only these tools do. A failed or wrong flash can leave a controller that no longer answers, and its way back depends on the controller's own boot loader, which is neither documented nor dumped. Beyond that there is only SWD with the panel opened or a replacement controller or board.
 >
 > The documented order is mandatory ([flashing procedure](../../docs/touch-controller.md#flashing-procedure)):
-> 1. `boot-check` passes on this panel with the same `cstfw` build, and `info` shows the expected rows.
+> 1. `boot-check` passes on this panel with the same `cstfw` build, and `info` shows the seven expected rows.
 > 2. A no-op re-flash of the vendor image succeeds before any modified image is flashed.
-> 3. After a failed flash (the marker `/data/wallview/cstfw-failed` exists), only `recover` with the vendor image touches the chip: do not power off, do not bind the driver, do not run `flash` or `boot-check` ([way back by hand](../../docs/touch-controller.md#way-back-by-hand)).
+> 3. After a failed flash (the marker `/data/wallview/cstfw-failed` exists), only `recover` with the vendor image touches the chip: do not power off, do not bind the driver, do not run `flash`, `boot-check` or `boot-checksum` ([way back by hand](../../docs/touch-controller.md#way-back-by-hand)).
 >
 > In this project every flash also needs the owner's explicit approval, an independent review of any modified image, the panel lock and a written way back.
 
