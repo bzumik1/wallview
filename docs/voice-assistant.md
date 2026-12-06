@@ -10,7 +10,7 @@ Study of 2026-11-29: can the panel be a voice satellite of Home Assistant Assist
 | Microphone | two PDM MEMS microphones about 2 cm apart on the PX30 PDM controller, channels 2 and 3 of the PDM card; not on the codec, whose ADC (MICL, differential) carries an electrical copy of the speaker signal, the echo reference the vendor calls `adc-for-loopback`. No DSP, no hardware echo cancellation ([measured facts](#measured-facts-pdm-card-164)) | vendor DTS, [#164](https://github.com/bzumik1/wallview/issues/164) |
 | Speaker | small speaker on the codec's class-D output `SPKO` (1 W class), no external amplifier and no amplifier enable GPIO | vendor DTS, test log |
 | Kernel | `CONFIG_SND_SOC_ROCKCHIP_I2S`, `CONFIG_SND_SOC_RK817`, `simple-audio-card` "NSPanel Pro" (ALSA id `Pro`) in our DTS with `Master`, `Mic Capture Gain`, `Mic Boost` (kernel patch `0010`), `Playback Mux` (HP/SPK). Since #164 also `CONFIG_SND_SOC_ROCKCHIP_PDM` and card "NSPanel Pro PDM" (ALSA id `PDM`, 8 channels, lanes sdi1-3) | `kernel/`, test log |
-| User space | `alsa-utils` in the rootfs, no sound server; `S20wallview-devices` selects SPK and sets `Master` 220 | `buildroot/` |
+| User space | `alsa-utils` in the rootfs, no sound server; `S20wallview-devices` selects SPK, sets `Master` 220 and `Mic Boost` 0 | `buildroot/` |
 
 What the 2026-11-25 test proved and what it did not:
 
@@ -32,7 +32,7 @@ Measured on the panel (dev43, 2026-12-06) with `arecord -D hw:CARD=PDM,DEV=0 -c 
 - The microphones lag the loopback by 9–11 ms, depending on how far apart the two streams start. The clock drift between the two cards is not measured yet.
 - `amixer sset Master N` without `playback` also moves the codec capture volume (the loopback); always use `amixer sset Master playback N`.
 
-The loopback clipped at loud playback (±7196 counts, 16 bit) because mainline `rk817_codec` forced the left microphone boost to maximum whenever capture ran (`AMIC_CFG0` = 0x8c). The vendor BSP, with `adc-for-loopback`, sets no boost, PGA 0 dB and ADC volume 0 dB. Kernel patch `0010` turns the boost into the mixer control `Mic Boost` (0–3, left and right; dB per step unknown) and keeps maximum as the default for other boards; `S20wallview-devices` and the initramfs set it to 0, so `AMIC_CFG0` reads 0x80 during capture ([upstream register](upstream.md)).
+The loopback clipped at loud playback (±7196 counts, 16 bit) because mainline `rk817_codec` forced the left microphone boost to maximum whenever capture ran (`AMIC_CFG0` = 0x8c). The vendor BSP, with `adc-for-loopback`, sets no boost, PGA 0 dB and ADC volume 0 dB. Kernel patch `0010` turns the boost into the mixer control `Mic Boost` (0–3, left and right; dB per step unknown) and keeps maximum as the default for other boards; on a normal boot `S20wallview-devices` sets it to 0 (the initramfs `configure_devices` does so only when `switch_root` did not happen), so `AMIC_CFG0` reads 0x80 during capture ([upstream register](upstream.md)).
 
 Expectations, as in the [project plan](plan/plan.md) (phase 8): two microphones in a wall box without beamforming. Good in a quiet room up to a few metres, much worse across a room with the TV on. Answers and chimes are fine on the speaker; music is not.
 
