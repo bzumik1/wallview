@@ -116,6 +116,7 @@ wait_healthy() {
 if [ "$mode" = trial ]; then
 	have_sum=$(shasum -a 256 "$bin" | cut -d' ' -f1)
 	[ "$have_sum" = "$want_sum" ] || fail "$bin has sha256 $have_sum, expected $want_sum"
+	[ "$production" = no ] || [ "$have_sum" = 827a24a29c544b0d23a49a96dabdb18ccef3b578b5a609502efe54f6a4fe5d95 ] || fail "--production runs only the pinned production u-boot.bin 827a24a2...5d95, not $have_sum"
 	[ "$(dd if="$bin" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "$bin has no arm64 Image header"
 	have_sum=$(shasum -a 256 "$cntvct_bin" | cut -d' ' -f1)
 	[ "$have_sum" = "$cntvct_sum" ] || fail "$cntvct_bin has sha256 $have_sum, expected $cntvct_sum"
@@ -150,13 +151,17 @@ print(f"Image header image_size {size:#x} -> {padded:#x}, file {len(data):#x}")
 		exec_cmd='kexec -e'
 	fi
 	segment_cmd='grep -E "kernel_segment|^segment\[[0-9]+\]\.mem(sz)? " /tmp/wv-kexec-d.log; grep -q "kernel_segment: 0000000000800000$" /tmp/wv-kexec-d.log && grep -q "^segment\[[0-9]*\]\.mem   = 0x800000$" /tmp/wv-kexec-d.log'
+	precheck_cmd='grep -E "^ *(clk_i2c0|pclk_i2c0) " /sys/kernel/debug/clk/clk_summary; echo "CRU_CLKGATE_CON12 $(devmem 0xff2b0230 32) CRU_CLKGATE_CON14 $(devmem 0xff2b0238 32)"; for p in /sys/devices/system/cpu/cpufreq/policy*; do echo "$p $(cat $p/scaling_governor) cur $(cat $p/scaling_cur_freq) min $(cat $p/scaling_min_freq) max $(cat $p/scaling_max_freq)"; done; for d in /sys/class/devfreq/*; do [ -e "$d/cur_freq" ] && echo "$d $(cat $d/governor) cur $(cat $d/cur_freq) min $(cat $d/min_freq) max $(cat $d/max_freq)"; done; true'
+	pin_cmd='r=/tmp/wv-freq-restore; : > $r; for p in /sys/devices/system/cpu/cpufreq/policy*; do f=$(cat $p/scaling_cur_freq) && echo "echo $(cat $p/scaling_max_freq) > $p/scaling_max_freq; echo $(cat $p/scaling_min_freq) > $p/scaling_min_freq" >> $r && echo $f > $p/scaling_min_freq && echo $f > $p/scaling_max_freq && echo "$p pinned at $f" || exit 1; done; for d in /sys/class/devfreq/*; do [ -e "$d/cur_freq" ] || continue; f=$(cat $d/cur_freq) && echo "echo $(cat $d/max_freq) > $d/max_freq; echo $(cat $d/min_freq) > $d/min_freq" >> $r && echo $f > $d/min_freq && echo $f > $d/max_freq && echo "$d pinned at $f" || exit 1; done'
 	kick_cmd="sync; end=\$((\$(date +%s) + 7)); last=\$(devmem 0xff1e0008); while [ \"\$(date +%s)\" -lt \"\$end\" ]; do now=\$(devmem 0xff1e0008); [ \$((now)) -gt \$((last)) ] && break; last=\$now; done; /tmp/wv-cntvct-k; (sleep 1; $exec_cmd) </dev/null >/dev/null 2>&1 &"
 
 	if [ "$dry_run" = yes ]; then
 		echo "DRY RUN: nothing is sent to $panel; the trial runs these commands on the panel, in this order, after the lock, health, reset bit, BUCK4_CMIN, RK809 and watchdog checks:"
 		echo "  $load_cmd"
 		[ "$production" = no ] || echo "  $segment_cmd   (otherwise kexec -u and stop)"
+		[ "$production" = no ] || echo "  $precheck_cmd   (read-only)"
 		echo "  echo on > /sys/bus/platform/devices/ff390000.mmc/power/control"
+		[ "$production" = no ] || echo "  $pin_cmd   (otherwise sh /tmp/wv-freq-restore, kexec -u and stop)"
 		echo "  $kick_cmd"
 		exit 0
 	fi
@@ -203,6 +208,12 @@ on_panel "$load_cmd" || { [ "$production" = no ] || on_panel 'tail -20 /tmp/wv-k
 if [ "$production" = yes ]; then
 	on_panel "$segment_cmd" || { on_panel 'kexec -u'; fail "the kernel segment is not at 0x00800000; kexec unloaded"; }
 	echo "kernel segment at 0x00800000"
+	on_panel "$precheck_cmd" | sed 's/^/before the gates: /'
+	f4=$(printf '%s\n' "$regs" | sed -n "s/^f4: //p")
+	case "$f4" in
+	[0-9a-f][0-9a-f]) if [ $((0x$f4 & 0x18)) = 16 ]; then echo "RK809 f4 $f4: SLPPIN already power-down, so the kexec -e shutdown writes nothing over I2C0 (regmap cache)"; else echo "WARNING: RK809 f4 $f4: the kexec -e shutdown writes f4 over I2C0, which closes the I2C0 gates again; a FAIL 8:0 is then not evidence against U-Boot proper"; fi ;;
+	*) echo "WARNING: RK809 f4 unreadable; the kexec -e shutdown may write it over I2C0" ;;
+	esac
 fi
 t0_start=$(date +%s)
 c0=$(counter_s)
@@ -214,9 +225,16 @@ on_panel "echo on > $emmc/control && [ \"\$(cat $emmc/runtime_status)\" = active
 echo "eMMC host held runtime active (clocks and PD_MMC_NAND on); if kexec -e does not run, reboot or write auto to $emmc/control"
 echo "loaded; starting kexec at $(date -u +%H:%M:%S) UTC"
 on_panel 'cat > /tmp/wv-cntvct-k && chmod 755 /tmp/wv-cntvct-k' <"$cntvct_bin" || { on_panel "echo auto > $emmc/control; kexec -u"; fail "cannot copy cntvct for the kexec moment; kexec unloaded"; }
+if [ "$production" = yes ]; then
+	on_panel "$pin_cmd" || { on_panel "sh /tmp/wv-freq-restore; echo auto > $emmc/control; kexec -u"; fail "cannot pin cpufreq and devfreq; limits restored, kexec unloaded"; }
+	echo "cpufreq and devfreq pinned at their current frequencies; if kexec -e does not run: sh /tmp/wv-freq-restore (or reboot)"
+fi
 ck=$(on_panel "$kick_cmd")
-echo "cntvct at the watchdog ping, kexec -e about 1 s later: ${ck:-none}"
-[ "$production" = no ] || echo "clock gates opened just before kexec -e; kexec -e runs only if all 20 writes succeeded"
+if [ "$production" = yes ]; then
+	echo "cntvct at the watchdog ping: ${ck:-none}; then a 1 s wait, the 20 gate writes (one devmem process each) and kexec -e, which runs only if all 20 succeeded"
+else
+	echo "cntvct at the watchdog ping, kexec -e about 1 s later: ${ck:-none}"
+fi
 ck16=$(printf '%s\n' "$ck" | sed -n 's/^counter_s=\([0-9.]*\) .*/\1/p' | awk '{ printf "%d", $1 * 16 }')
 ck_note=
 if [ -z "$ck16" ]; then
@@ -228,7 +246,7 @@ sleep 60
 wait_ssh 540 || fail "Linux not back on SSH within 10 minutes; power-cycle switch.zasuvka (off 15 s, then on again), then run $0 after-power-cycle"
 echo "Linux back at $(date -u +%H:%M:%S) UTC"
 new_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') && [ -n "$new_id" ] || fail "cannot read boot_id after the trial"
-[ "$new_id" != "$boot_id" ] || fail "same boot_id: kexec -e did not run; unload it with kexec -u"
+[ "$new_id" != "$boot_id" ] || fail "same boot_id: kexec -e did not run; unload it with kexec -u (with --production also sh /tmp/wv-freq-restore)"
 retake_lock
 t1_start=$(date +%s)
 c1=$(counter_s)
@@ -259,7 +277,7 @@ case "$rst:$cmin:$counter" in
 0:96:yes) result=pass ;;
 0:96:no) echo "UNKNOWN: BUCK4_CMIN 0x60 set and no reset bit, but the system counter restarted or could not be read" ;;
 8:96:*) echo "FAIL: U-Boot proper ran, then the watchdog reset through the vendor chain" ;;
-8:0:*) echo "FAIL: the watchdog reset before U-Boot proper probed the RK809" ;;
+8:0:*) echo "FAIL: the watchdog reset before U-Boot proper probed the RK809"; [ "$production" = no ] || echo "FAIL 8:0 with --production: Linux may have closed the I2C0 gates after the devmem writes (see the f4 and clock lines above); goes to Jakub and a re-review" ;;
 0:0:no) echo "UNKNOWN: no reset bit, BUCK4_CMIN 0x60 clear, the system counter restarted or could not be read (a PMIC restart?)" ;;
 *) echo "UNKNOWN: CRU_GLB_RST_ST bits 5:0 $rst, BUCK4_CMIN bits 0x60 $cmin" ;;
 esac
