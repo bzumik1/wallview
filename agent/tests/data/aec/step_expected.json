@@ -1,0 +1,45 @@
+{
+ "sample_rate": 16000,
+ "signal": "3.5 s: as the first vector, the echo delay steps from 10 ms to 7 ms at 1.8 s (spliced), near-end burst from 3.3 s",
+ "input": "step_input.wav: channel 0 reference, channel 1 microphone, i16, divide by 32768 to get the canceller input",
+ "expected": "step_expected.wav: canceller output, i16; divide by 32768 and by scale_out",
+ "scale_out": 6.452202806374513,
+ "output_delay_samples": 128,
+ "params": "BALANCED preset, precision mixed (adaptive filter in f32, RES in f64), delay_mode auto, comfort noise seed 0x2545F491",
+ "delay_locks_block_lag_delay": [
+  [
+   144,
+   164,
+   132
+  ],
+  [
+   304,
+   116,
+   84
+  ]
+ ],
+ "erle": [
+  {
+   "window_s": [
+    1.35,
+    1.75
+   ],
+   "out_db": 25.87,
+   "lin_db": 17.44
+  },
+  {
+   "window_s": [
+    3.0,
+    3.3
+   ],
+   "out_db": 41.17,
+   "lin_db": 17.85
+  }
+ ],
+ "erle_definition": "power ratio microphone to output in 300-7000 Hz (4th-order Butterworth applied forward and backward) over the window, output compared 128 samples later",
+ "tolerance": {
+  "output_snr_db": 50.0,
+  "erle_db": 0.2
+ },
+ "quantisation_snr_out_db": 75.6
+}

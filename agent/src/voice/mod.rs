@@ -1,4 +1,6 @@
+mod aec;
 mod audio;
+mod echo;
 mod pipeline;
 mod session;
 
@@ -7,6 +9,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use crate::storage;
+
+use aec::Preset;
 
 pub use session::Session;
 
@@ -78,12 +82,23 @@ struct Settings {
     wake_sound: bool,
     volume: u32,
     speaker_tuning: bool,
+    echo_cancellation: Option<Preset>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: DEFAULT_VOLUME, speaker_tuning: true }
+        Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: DEFAULT_VOLUME, speaker_tuning: true, echo_cancellation: None }
     }
+}
+
+const ECHO_CANCELLATION: [(Option<Preset>, &str); 4] = [(None, "off"), (Some(Preset::Balanced), "balanced"), (Some(Preset::Near), "near"), (Some(Preset::Strong), "strong")];
+
+fn echo_cancellation_key(preset: Option<Preset>) -> &'static str {
+    ECHO_CANCELLATION.iter().find(|(value, _)| *value == preset).map_or("off", |(_, key)| key)
+}
+
+fn echo_cancellation_from_key(key: &str) -> Option<Preset> {
+    ECHO_CANCELLATION.iter().find(|(_, name)| *name == key).and_then(|(value, _)| *value)
 }
 
 fn parse_settings(text: &str) -> Settings {
@@ -97,6 +112,7 @@ fn parse_settings(text: &str) -> Settings {
             "wake-sound" => settings.wake_sound = value.trim() != "off",
             "speaker-tuning" => settings.speaker_tuning = value.trim() != "off",
             "volume" => settings.volume = value.trim().parse::<u32>().unwrap_or(DEFAULT_VOLUME).min(MAXIMUM_VOLUME),
+            "echo-cancellation" => settings.echo_cancellation = echo_cancellation_from_key(value.trim()),
             _ => {}
         }
     }
@@ -108,13 +124,14 @@ fn parse_settings(text: &str) -> Settings {
 
 fn format_settings(settings: Settings) -> String {
     format!(
-        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\n",
+        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\necho-cancellation={}\n",
         SETTINGS_VERSION,
         settings.mode.key(),
         settings.gain,
         if settings.wake_sound { "on" } else { "off" },
         settings.volume,
-        if settings.speaker_tuning { "on" } else { "off" }
+        if settings.speaker_tuning { "on" } else { "off" },
+        echo_cancellation_key(settings.echo_cancellation)
     )
 }
 
@@ -159,6 +176,10 @@ impl Voice {
 
     pub fn speaker_tuning(&self) -> bool {
         self.shared.settings.lock().unwrap().speaker_tuning
+    }
+
+    pub fn echo_cancellation(&self) -> Option<Preset> {
+        self.shared.settings.lock().unwrap().echo_cancellation
     }
 
     pub fn volume(&self) -> u32 {
@@ -269,7 +290,7 @@ mod tests {
     #[test]
     fn settings_default_to_off_and_clamp_the_gain() {
         let defaults = Settings::default();
-        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: 85, speaker_tuning: true });
+        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: 85, speaker_tuning: true, echo_cancellation: None });
         assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, ..defaults });
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults });
@@ -292,9 +313,24 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         for mode in Mode::ALL {
-            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false };
+            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None };
             assert_eq!(parse_settings(&format_settings(settings)), settings);
         }
+        for (preset, _) in ECHO_CANCELLATION {
+            let settings = Settings { echo_cancellation: preset, ..Settings::default() };
+            assert_eq!(parse_settings(&format_settings(settings)), settings);
+        }
+    }
+
+    #[test]
+    fn echo_cancellation_defaults_to_off() {
+        assert_eq!(Settings::default().echo_cancellation, None);
+        assert_eq!(parse_settings("mode=wake-word\n").echo_cancellation, None);
+        assert_eq!(parse_settings("echo-cancellation=balanced\n").echo_cancellation, Some(Preset::Balanced));
+        assert_eq!(parse_settings("echo-cancellation=near\n").echo_cancellation, Some(Preset::Near));
+        assert_eq!(parse_settings("echo-cancellation=strong\n").echo_cancellation, Some(Preset::Strong));
+        assert_eq!(parse_settings("echo-cancellation=on\n").echo_cancellation, None);
+        assert!(format_settings(Settings::default()).ends_with("echo-cancellation=off\n"));
     }
 
     #[test]
