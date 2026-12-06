@@ -155,3 +155,14 @@ Cause, from the v2026.10 source [S]: the loader image is an Android boot image, 
 ### Fifth trial build: `abootimg addr` before `bootm`
 
 Fix in both places: `abootimg addr ${wv_img}` right before `bootm`, in `wv_boot` (`0001`) and in the trial `bootcmd` (`kexec-trial.config`). `abootimg addr` only sets the address, reads and writes nothing, and is not a `read` or `bootm`, so the five 4b feed points stay the same. Trial 5 is 4b (`0101` and `0102`) with this change; the tags show the next failing step if there is one. Build, review and run as trial 4 (same run procedure, trial 5 binary and lock text).
+
+### Result of 2026-12-06 02:23 CET: PASS, U-Boot proper started the loader kernel
+
+Trial 5 on 2026.12.1.dev43 slot A, binary `ad744dd2…1dbd` (branch head 89e0beb, run without the optional `0101` marker change). `kexec -e` at 01:23:51 UTC, Linux back on SSH at 01:24:53 UTC. OS_REG7 `0x90005B65`: tag 9, written after `cleanup_before_linux` right before `boot_jump_linux`, 4.00 s after the watchdog ping. `CRU_GLB_RST_ST` `0x00880000` (bits 5:0 clear, no reset), `BUCK4_CMIN` `0x64`, the system counter ran on through the trial (63 s counter, 63–64 s wall clock), and the slot came back healthy (tries 0). So mainline U-Boot proper read `recovery`, prepared the DTB, ran `bootm` of the Android v0 loader image and handed off to the loader kernel, which picked up the running watchdog in time and booted the slot by `kexec`. The `abootimg addr` fix is the cause of the change from trial 4b. The header command line with empty `bootargs` and the hand-off exception level worked in practice. Cleanup with the `switch.zasuvka` power cycle and `after-power-cycle` passed (reset bits and `0x60` clear, RK809 voltage registers as before, OS_REG7 0).
+
+What the real boot chain still needs, none of it tested by `kexec` (each step that writes the eMMC needs Jakub and `risk-reviewer`):
+- TPL (DRAM init or the vendor DDR blob), SPL and TF-A v2.15 on this board, from a cold BootROM start rather than the state Linux left; the BootROM fallback to copy 2 (section 2) cannot be tested on this panel.
+- The protection design of section 2: an SPL that arms the watchdog and sets a try marker in OS_REG7, the guard path instead of download mode, and a loader DTB with the watchdog enabled; `wv_guard` itself did not run in the trial.
+- `wv_boot` in `0001` from the real `bootcmd`, with the watchdog fed or armed the way the real chain arms it (the trial's feed points are trial-only, `0101`/`0102`).
+- The new RK809 state (`BUCK4_CMIN` `0x60`, `POWER_EN_SAVE0/1`) and `CRU_GLB_RST_CON` `0x3` under a real reset, and the first global reset path, which has never run here.
+- A written way back for the first eMMC write (vendor copy 2 intact, the BootROM fallback as the only path without USB).
