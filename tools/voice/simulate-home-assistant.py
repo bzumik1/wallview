@@ -18,6 +18,7 @@ stops = []
 finished = []
 failed = []
 states = {}
+refuse = []
 
 
 def handle_state(state):
@@ -26,6 +27,9 @@ def handle_state(state):
 
 async def handle_start(conversation_id, flags, audio_settings, wake_word_phrase):
     await starts.put((conversation_id, flags))
+    if refuse:
+        refuse.pop()
+        return None
     return 0
 
 
@@ -75,6 +79,10 @@ def played():
     return sorted(glob.glob(OUT + "/played-*.raw"))
 
 
+def error_tone_after(before, timeout=1.5):
+    return wait_for(lambda: len(played()) > before and os.path.getsize(played()[-1]) == ERROR_TONE_BYTES + TUNING_DELAY_BYTES, timeout)
+
+
 def mixer_calls():
     try:
         return open(OUT + "/amixer.args").read().splitlines()
@@ -99,7 +107,7 @@ async def main():
     check("voice entities listed", {"voice_assistant", "microphone_gain", "listen", "wake_sound", "follow_up_listening", "speaker_volume", "voice_status"} <= names.keys())
     cli.subscribe_states(handle_state)
     status = lambda: getattr(states.get(names["voice_status"].key), "state", None)
-    cli.subscribe_voice_assistant(
+    unsubscribe = cli.subscribe_voice_assistant(
         handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio, handle_announcement_finished=handle_announcement_finished
     )
 
@@ -190,9 +198,10 @@ async def main():
     check("off closes the microphone", await wait_for(lambda: not recorders()))
     info = await asyncio.wait_for(cli.device_info(), 2)
     check("off keeps the connection and the satellite", info.voice_assistant_feature_flags == 15)
+    before = len(played())
     cli.button_command(names["listen"].key)
-    await asyncio.sleep(0.5)
-    check("off ignores the button", starts.empty())
+    check("off answers the button with the error tone", await error_tone_after(before, 5))
+    check("off starts no run", starts.empty())
     check("status off", await wait_for(lambda: status() == "Off"))
     cli.select_command(names["voice_assistant"].key, "Button only")
     await asyncio.sleep(0.5)
@@ -220,6 +229,26 @@ async def main():
     await asyncio.sleep(1)
     check("without follow-up listening a question starts no run", starts.empty())
     check("and the microphone stays closed", not recorders())
+    before = len(played())
+    cli.button_command(names["listen"].key)
+    await next_start(cli)
+    check("the wake sound plays", await wait_for(lambda: len(played()) > before))
+    cli.send_voice_assistant_event(E.VOICE_ASSISTANT_ERROR, {"code": "stt-stream-failed", "message": "x"})
+    check("an error during the wake sound plays the error tone after it", await error_tone_after(before + 1, 3))
+    cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
+    await asyncio.sleep(0.3)
+    refuse.append(True)
+    before = len(played())
+    cli.button_command(names["listen"].key)
+    await asyncio.wait_for(starts.get(), 5)
+    check("a refused Listen start plays the error tone at once", await error_tone_after(before))
+    before = len(played())
+    stopped = len(stops)
+    cli.button_command(names["listen"].key)
+    await asyncio.wait_for(starts.get(), 2)
+    cli.send_voice_assistant_event(E.VOICE_ASSISTANT_ERROR, {"code": "stt-provider-missing", "message": "x"})
+    check("an error before RUN_START stops the run and plays the error tone at once", await error_tone_after(before) and len(stops) > stopped)
+    await asyncio.sleep(0.5)
     cli.switch_command(names["follow_up_listening"].key, True)
     cli.switch_command(names["wake_sound"].key, False)
     await asyncio.sleep(0.3)
@@ -236,8 +265,14 @@ async def main():
     check("with follow-up listening a question starts a follow-up run", flags == 0 and conv == "c3")
     cue_played = await wait_for(lambda: len(played()) > before and os.path.getsize(played()[-1]) == CUE_BYTES + TUNING_DELAY_BYTES)
     check("a follow-up run plays the wake sound even when it is off", cue_played)
+    before = len(played())
+    unsubscribe()
+    check("leaving during a run plays the error tone", await error_tone_after(before))
+    check("leaving closes the microphone", await wait_for(lambda: not recorders()))
+    before = len(played())
+    cli.button_command(names["listen"].key)
+    check("a press without a voice session plays the error tone", await error_tone_after(before))
     await cli.disconnect()
-    check("disconnect closes the microphone", await wait_for(lambda: not recorders()))
     print("failed:", ", ".join(failed) if failed else "none")
     sys.exit(1 if failed else 0)
 

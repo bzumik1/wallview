@@ -140,6 +140,7 @@ struct Worker {
     playing_until: Instant,
     playback_finishing: bool,
     pending_chime: bool,
+    pending_error_tone: bool,
     playback_chime: bool,
     chime_held: bool,
     cue_after_chime: bool,
@@ -155,7 +156,7 @@ struct Worker {
 impl Worker {
     fn new(sender: Sender, device: Device, inbox: mpsc::SyncSender<Inbound>) -> Self {
         let now = Instant::now();
-        let listen_requests = device.voice.listen_requests();
+        let listen_requests = device.voice.open_session();
         Worker {
             sender,
             device,
@@ -176,6 +177,7 @@ impl Worker {
             playing_until: now,
             playback_finishing: false,
             pending_chime: false,
+            pending_error_tone: false,
             playback_chime: false,
             chime_held: false,
             cue_after_chime: false,
@@ -216,8 +218,11 @@ impl Worker {
                 if started.iter().any(|action| matches!(action, Action::Start { .. })) {
                     self.chime_held = false;
                     self.pending_press = Some(self.device.voice.last_listen().unwrap_or(now));
+                } else if mode != Mode::Off && self.pipeline.press_answered() {
+                    crate::log_info!("voice: Listen ignored, a Listen run is in progress");
                 } else {
-                    crate::log_info!("voice: Listen ignored while {}", if mode == Mode::Off { "off" } else { "busy" });
+                    crate::log_notice!("voice: Listen refused while {}, playing the error tone", if mode == Mode::Off { "off" } else { "busy" });
+                    self.error_tone();
                 }
                 actions.extend(started);
             }
@@ -244,6 +249,8 @@ impl Worker {
             self.device.voice.set_status(self.status(mode));
             self.hold_speaker();
         }
+        let unheard = self.device.voice.close_session() != self.listen_requests;
+        let cut = self.pipeline.press_answered();
         self.report_levels();
         if let Some(run) = &mut self.run {
             run.fail("disconnected");
@@ -255,6 +262,11 @@ impl Worker {
         if failed {
             crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
             self.sender.close();
+        }
+        if cut || unheard {
+            crate::log_notice!("voice: Home Assistant left {}, playing the error tone", if cut { "during a Listen run" } else { "before a Listen press was seen" });
+            self.playback = None;
+            play_error_tone(&self.device);
         }
         self.device.voice.set_status(STATUS_DISCONNECTED);
     }
@@ -369,7 +381,9 @@ impl Worker {
             self.mark(Stage::PlaybackEnd);
         }
         let actions = self.pipeline.playback_finished(now, answer);
-        if std::mem::take(&mut self.pending_chime) {
+        if std::mem::take(&mut self.pending_error_tone) {
+            self.play_sound(audio::error_tone(), true);
+        } else if std::mem::take(&mut self.pending_chime) {
             self.play_sound(audio::chime(), true);
             self.playback_chime = self.playback.is_some();
             self.chime_held = self.playback_chime;
@@ -438,6 +452,7 @@ impl Worker {
             message_type::VOICE_ASSISTANT_RESPONSE => match VoiceAssistantResponse::decode(data) {
                 Ok(response) => {
                     if response.error && self.pipeline.awaiting_start() {
+                        crate::log_notice!("voice: Home Assistant refused to start the run");
                         self.fail_run("start-refused");
                     }
                     self.pipeline.response(now, response.error)
@@ -448,10 +463,19 @@ impl Worker {
                 Ok(response) => {
                     self.note_event(now, &response);
                     let event = event_from(&response);
-                    if let Event::Error { code } = &event {
+                    let code = match &event {
+                        Event::Error { code } => Some(code.clone()),
+                        _ => None,
+                    };
+                    if let Some(code) = &code {
                         crate::log_notice!("voice: Home Assistant reports {code}");
                     }
-                    self.pipeline.event(now, event)
+                    let awaiting_start = self.pipeline.awaiting_start();
+                    let actions = self.pipeline.event(now, event);
+                    if let Some(code) = code.as_deref().filter(|_| awaiting_start && actions.contains(&Action::ErrorTone)) {
+                        self.fail_run(code);
+                    }
+                    actions
                 }
                 Err(_) => Vec::new(),
             },
@@ -517,6 +541,16 @@ impl Worker {
         }
     }
 
+    fn error_tone(&mut self) {
+        if self.playback.is_none() {
+            self.play_sound(audio::error_tone(), false);
+        } else if self.playback_answer {
+            crate::log_info!("voice: error tone skipped, the answer of this run is playing");
+        } else {
+            self.pending_error_tone = true;
+        }
+    }
+
     fn answer_tap(&self) -> Option<std::fs::File> {
         let path = self.run.as_ref()?.answer_file()?;
         std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|error| crate::log_warning!("voice: cannot create the test answer: {error}")).ok()
@@ -545,6 +579,7 @@ impl Worker {
                 self.cue_after_chime = false;
                 let press = self.pending_press.take();
                 if flags & FLAG_USE_WAKE_WORD == 0 {
+                    self.pending_error_tone = false;
                     let (trigger, origin) = press.map_or_else(|| (Trigger::Continue, Instant::now()), |press| (Trigger::Button, press));
                     self.begin_run(trigger, origin);
                 } else {
@@ -598,7 +633,7 @@ impl Worker {
             }
             Action::ErrorTone => {
                 self.fail_run("timeout");
-                self.play_sound(audio::error_tone(), false);
+                self.error_tone();
                 Ok(())
             }
             Action::AnswerFinished => {
@@ -672,6 +707,28 @@ impl Worker {
                 self.pipeline.microphone_failed(now)
             }
         }
+    }
+}
+
+pub fn play_error_tone(device: &Device) {
+    let speaker = device.media.speaker().clone();
+    let spawned = thread::Builder::new().name("voice-tone".into()).spawn(move || {
+        let sound = audio::error_tone();
+        let length = audio::duration(sound.len());
+        let (done, finished) = mpsc::channel();
+        match Playback::start(speaker.claim(), None, move |_: &AtomicBool| {
+            let _ = done.send(());
+        }) {
+            Ok(mut playback) => {
+                playback.write(sound);
+                playback.finish();
+                let _ = finished.recv_timeout(length + PLAYBACK_GRACE);
+            }
+            Err(error) => crate::log_notice!("voice: cannot start the speaker: {error}"),
+        }
+    });
+    if let Err(error) = spawned {
+        crate::log_notice!("voice: cannot play the error tone: {error}");
     }
 }
 
