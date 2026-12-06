@@ -11,6 +11,7 @@ fi
 mkdir -p "$target"
 partial=$(mktemp -d)
 trap 'rm -rf "$partial"' EXIT
+trap 'exit 1' INT TERM
 while read -r name url sha256; do
     curl -fsSL --retry 3 -o "$partial/$name" "$url"
     actual=$(digest "$partial/$name")

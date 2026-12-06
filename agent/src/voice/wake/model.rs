@@ -27,6 +27,10 @@ const ACTIVATION_NONE: u8 = 0;
 const ACTIVATION_RELU: u8 = 1;
 
 const MAX_TENSOR_ELEMENTS: usize = 1 << 20;
+const MAX_TENSORS: usize = 4096;
+const MAX_OPERATORS: usize = 512;
+const MAX_MEMORY_BYTES: usize = 1 << 20;
+const MAX_WORK_PER_INVOKE: usize = 2_000_000;
 
 pub fn quantize_multiplier(value: f64) -> (i32, i32) {
     if value <= 0.0 || !value.is_finite() {
@@ -202,13 +206,72 @@ pub struct Model {
     pub features: usize,
 }
 
-fn activation_range(activation: u8, output: &Quantization, unsigned: bool) -> Result<(i32, i32), Error> {
-    let (low, high) = if unsigned { (0, 255) } else { (-128, 127) };
+impl Step {
+    fn aliased(&self) -> bool {
+        match self {
+            Step::Copy { from: Slot::Tensor(from), to: Slot::Tensor(to) } => from == to,
+            Step::Copy { .. } => false,
+            Step::Concatenate { inputs, output, .. } => inputs.iter().any(|&(input, _)| input == *output),
+            Step::Gather { input, output, .. } | Step::Lookup { input, output, .. } => input == output,
+            Step::Split { input, outputs, .. } => outputs.iter().any(|&(output, _)| output == *input),
+            Step::Convolve(convolution) => convolution.input == convolution.output,
+            Step::Dense(dense) => dense.input == dense.output,
+        }
+    }
+
+    fn footprint(&self) -> usize {
+        match self {
+            Step::Copy { .. } => 0,
+            Step::Concatenate { inputs, .. } => inputs.len() * 16,
+            Step::Gather { indices, .. } => indices.len() * 4,
+            Step::Split { outputs, .. } => outputs.len() * 16,
+            Step::Convolve(convolution) => convolution.filter.len() + convolution.bias.len() * 4 + convolution.multipliers.len() * 8,
+            Step::Dense(dense) => dense.weights.len() + dense.bias.len() * 4 + dense.multipliers.len() * 8,
+            Step::Lookup { .. } => 256,
+        }
+    }
+}
+
+fn product(values: &[usize]) -> usize {
+    values.iter().fold(1usize, |total, &value| total.saturating_mul(value))
+}
+
+fn activation_range(activation: u8, output: &Quantization) -> Result<(i32, i32), Error> {
     match activation {
-        ACTIVATION_NONE => Ok((low, high)),
-        ACTIVATION_RELU => Ok((low.max(output.zero_point()?), high)),
+        ACTIVATION_NONE => Ok((-128, 127)),
+        ACTIVATION_RELU => Ok((output.zero_point()?.clamp(-128, 127), 127)),
         other => error(format!("activation {other} is not supported")),
     }
+}
+
+fn zero_points_fit(kind: u8, quantization: &Quantization) -> bool {
+    let range = match kind {
+        INT8 => -128..=127,
+        UINT8 => 0..=255,
+        _ => return true,
+    };
+    quantization.zero_points.iter().all(|point| range.contains(point))
+}
+
+fn usable_scales(scales: &[f32], count: usize) -> Result<(), Error> {
+    if scales.len() != 1 && scales.len() != count {
+        return error("weight scales do not match the channels");
+    }
+    if scales.iter().any(|&scale| !(scale.is_finite() && scale > 0.0)) {
+        return error("weight scales must be finite and positive");
+    }
+    Ok(())
+}
+
+fn count(table: &Table, id: usize) -> Result<usize, Error> {
+    Ok(table.vector(id)?.map_or(0, |vector| vector.len))
+}
+
+fn operators<'a>(graph: &Table<'a>) -> Result<Vec<Table<'a>>, Error> {
+    if count(graph, 3)? > MAX_OPERATORS {
+        return error("model has too many operators");
+    }
+    graph.tables(3)
 }
 
 fn padding(kind: u8, input: usize, filter: usize, stride: usize, dilation: usize) -> Result<(usize, usize), Error> {
@@ -274,9 +337,22 @@ struct Builder<'a> {
     resources: HashMap<usize, usize>,
     names: HashMap<(String, String), usize>,
     variable_sizes: Vec<Option<usize>>,
+    memory: usize,
 }
 
 impl<'a> Builder<'a> {
+    fn new(tensors: Vec<TensorInfo<'a>>) -> Self {
+        Builder { tensors, resources: HashMap::new(), names: HashMap::new(), variable_sizes: Vec::new(), memory: 0 }
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<(), Error> {
+        self.memory = self.memory.saturating_add(bytes);
+        if self.memory > MAX_MEMORY_BYTES {
+            return error("model needs too much memory");
+        }
+        Ok(())
+    }
+
     fn variable(&mut self, container: String, name: String) -> usize {
         let next = self.names.len();
         let id = *self.names.entry((container, name)).or_insert(next);
@@ -299,7 +375,7 @@ impl<'a> Builder<'a> {
 
     fn activation(&self, index: usize) -> Result<(), Error> {
         let info = self.info(index);
-        if !info.constant.is_empty() || !(info.kind == INT8 || info.kind == UINT8) {
+        if !info.constant.is_empty() || info.kind != INT8 {
             return error(format!("tensor {index} must be a non-constant int8 tensor"));
         }
         Ok(())
@@ -392,9 +468,7 @@ impl<'a> Builder<'a> {
             return error("bias length does not match");
         }
         let filter_scales = &filter_info.quantization.scales;
-        if filter_scales.len() != 1 && filter_scales.len() != output_channels {
-            return error("filter scales do not match the channels");
-        }
+        usable_scales(filter_scales, output_channels)?;
         if filter_info.quantization.zero_points.iter().any(|&point| point != 0) {
             return error("filter zero points must be zero");
         }
@@ -406,7 +480,7 @@ impl<'a> Builder<'a> {
                 quantize_multiplier(input_scale * scale / output_scale)
             })
             .collect();
-        let (minimum, maximum) = activation_range(activation, &output_info.quantization, output_info.kind == UINT8)?;
+        let (minimum, maximum) = activation_range(activation, &output_info.quantization)?;
         Ok(Step::Convolve(Box::new(Convolution {
             input,
             output,
@@ -471,15 +545,13 @@ impl<'a> Builder<'a> {
             return error("bias length does not match");
         }
         let scales = &weight_info.quantization.scales;
-        if scales.len() != 1 && scales.len() != units {
-            return error("weight scales do not match the units");
-        }
+        usable_scales(scales, units)?;
         let input_scale = f64::from(input_info.quantization.scale()?);
         let output_scale = f64::from(output_info.quantization.scale()?);
         let multipliers = (0..units)
             .map(|unit| quantize_multiplier(input_scale * f64::from(scales[if scales.len() == 1 { 0 } else { unit }]) / output_scale))
             .collect();
-        let (minimum, maximum) = activation_range(activation, &output_info.quantization, output_info.kind == UINT8)?;
+        let (minimum, maximum) = activation_range(activation, &output_info.quantization)?;
         Ok(Step::Dense(Box::new(Dense {
             input,
             output,
@@ -605,6 +677,9 @@ impl<'a> Builder<'a> {
         if sizes.len() != outputs.len() {
             return error("split sizes do not match the outputs");
         }
+        if sizes.iter().any(|&size| size < -1) || sizes.iter().filter(|&&size| size == -1).count() > 1 {
+            return error("split sizes may hold one -1 and no other negative value");
+        }
         let outer: usize = shape[..dimension].iter().product();
         let mut parts = Vec::new();
         let mut along = 0;
@@ -632,9 +707,12 @@ impl<'a> Builder<'a> {
         let input = self.tensor(inputs, 0)?;
         let output = self.tensor(outputs, 0)?;
         self.activation(input)?;
-        self.activation(output)?;
-        if self.info(input).kind != INT8 || self.info(input).elements() != self.info(output).elements() {
-            return error("lookup operators need an int8 input of the output's size");
+        let output_info = self.info(output);
+        if !output_info.constant.is_empty() || !(output_info.kind == INT8 || output_info.kind == UINT8) {
+            return error(format!("tensor {output} must be a non-constant int8 or uint8 tensor"));
+        }
+        if self.info(input).elements() != output_info.elements() {
+            return error("lookup operators need an input of the output's size");
         }
         let input_quantization = &self.info(input).quantization;
         let output_quantization = &self.info(output).quantization;
@@ -649,6 +727,9 @@ impl<'a> Builder<'a> {
 }
 
 fn parse_tensors<'a>(data: &'a [u8], graph: &Table<'a>, buffers: &[Table<'a>]) -> Result<Vec<TensorInfo<'a>>, Error> {
+    if count(graph, 0)? > MAX_TENSORS {
+        return error("model has too many tensors");
+    }
     graph
         .tables(0)?
         .into_iter()
@@ -682,7 +763,11 @@ fn parse_tensors<'a>(data: &'a [u8], graph: &Table<'a>, buffers: &[Table<'a>]) -
                 Some(table) => Quantization { scales: table.f32s(2)?, zero_points: table.i64s(3)? },
                 None => Quantization::default(),
             };
-            Ok(TensorInfo { shape, kind: tensor.u8_or(1, 0)?, constant, quantization })
+            let kind = tensor.u8_or(1, 0)?;
+            if !zero_points_fit(kind, &quantization) {
+                return error("zero point out of range for its type");
+            }
+            Ok(TensorInfo { shape, kind, constant, quantization })
         })
         .collect()
 }
@@ -701,11 +786,11 @@ impl Model {
             Some(graph) => *graph,
             None => return error("model has no subgraph"),
         };
-        let mut builder = Builder { tensors: parse_tensors(data, &main, &buffers)?, resources: HashMap::new(), names: HashMap::new(), variable_sizes: Vec::new() };
+        let mut builder = Builder::new(parse_tensors(data, &main, &buffers)?);
         let mut initial_values: Vec<(usize, Vec<i8>)> = Vec::new();
         let mut steps = Vec::new();
         let mut initialised = false;
-        for operator in main.tables(3)? {
+        for operator in operators(&main)? {
             let index = operator.u32_or(0, 0)? as usize;
             let code = match codes.get(index) {
                 Some(&code) => code,
@@ -714,7 +799,7 @@ impl Model {
             let inputs = operator.i32s(1)?;
             let outputs = operator.i32s(2)?;
             let options = operator.table(4)?;
-            match code {
+            let step = match code {
                 CALL_ONCE => {
                     if initialised {
                         return error("more than one initialisation call");
@@ -726,6 +811,7 @@ impl Model {
                     };
                     initial_values = Self::initialisation(data, &graph, &buffers, &codes, &mut builder)?;
                     initialised = true;
+                    None
                 }
                 VAR_HANDLE => {
                     let output = builder.tensor(&outputs, 0)?;
@@ -738,20 +824,21 @@ impl Model {
                     };
                     let variable = builder.variable(container, name);
                     builder.resources.insert(output, variable);
+                    None
                 }
                 READ_VARIABLE => {
                     let variable = builder.resource(builder.tensor(&inputs, 0)?)?;
                     let output = builder.tensor(&outputs, 0)?;
                     builder.activation(output)?;
                     builder.variable_size(variable, builder.info(output).elements())?;
-                    steps.push(Step::Copy { from: Slot::Variable(variable), to: Slot::Tensor(output) });
+                    Some(Step::Copy { from: Slot::Variable(variable), to: Slot::Tensor(output) })
                 }
                 ASSIGN_VARIABLE => {
                     let variable = builder.resource(builder.tensor(&inputs, 0)?)?;
                     let value = builder.tensor(&inputs, 1)?;
                     builder.activation(value)?;
                     builder.variable_size(variable, builder.info(value).elements())?;
-                    steps.push(Step::Copy { from: Slot::Tensor(value), to: Slot::Variable(variable) });
+                    Some(Step::Copy { from: Slot::Tensor(value), to: Slot::Variable(variable) })
                 }
                 RESHAPE => {
                     let input = builder.tensor(&inputs, 0)?;
@@ -762,17 +849,24 @@ impl Model {
                     if builder.info(input).elements() != builder.info(output).elements() {
                         return error("reshape changes the size");
                     }
-                    steps.push(Step::Copy { from: Slot::Tensor(input), to: Slot::Tensor(output) });
+                    Some(Step::Copy { from: Slot::Tensor(input), to: Slot::Tensor(output) })
                 }
-                CONCATENATION => steps.push(builder.concatenation(&inputs, &outputs, options)?),
-                STRIDED_SLICE => steps.push(builder.strided_slice(&inputs, &outputs, options)?),
-                SPLIT_V => steps.push(builder.split(&inputs, &outputs)?),
-                CONV_2D => steps.push(builder.convolution(&inputs, &outputs, options, false)?),
-                DEPTHWISE_CONV_2D => steps.push(builder.convolution(&inputs, &outputs, options, true)?),
-                FULLY_CONNECTED => steps.push(builder.dense(&inputs, &outputs, options)?),
-                LOGISTIC => steps.push(builder.lookup(&inputs, &outputs, true)?),
-                QUANTIZE => steps.push(builder.lookup(&inputs, &outputs, false)?),
+                CONCATENATION => Some(builder.concatenation(&inputs, &outputs, options)?),
+                STRIDED_SLICE => Some(builder.strided_slice(&inputs, &outputs, options)?),
+                SPLIT_V => Some(builder.split(&inputs, &outputs)?),
+                CONV_2D => Some(builder.convolution(&inputs, &outputs, options, false)?),
+                DEPTHWISE_CONV_2D => Some(builder.convolution(&inputs, &outputs, options, true)?),
+                FULLY_CONNECTED => Some(builder.dense(&inputs, &outputs, options)?),
+                LOGISTIC => Some(builder.lookup(&inputs, &outputs, true)?),
+                QUANTIZE => Some(builder.lookup(&inputs, &outputs, false)?),
                 other => return error(format!("operator {other} is not supported")),
+            };
+            if let Some(step) = step {
+                if step.aliased() {
+                    return error("an operator writes into its own input");
+                }
+                builder.charge(step.footprint())?;
+                steps.push(step);
             }
         }
         let graph_inputs = main.i32s(1)?;
@@ -789,8 +883,8 @@ impl Model {
         }
         let (stride, features) = (input_info.shape[1], input_info.shape[2]);
         let output_info = builder.info(output);
-        if output_info.kind != UINT8 || output_info.elements() != 1 {
-            return error("model output must be a single uint8 value");
+        if output_info.kind != UINT8 || !output_info.constant.is_empty() || output_info.elements() != 1 {
+            return error("model output must be a single non-constant uint8 value");
         }
         let mut initial = vec![Vec::new(); builder.variable_sizes.len()];
         for (variable, value) in initial_values {
@@ -803,15 +897,36 @@ impl Model {
                 None => {}
             }
         }
+        let arena: usize = builder.tensors.iter().filter(|info| info.constant.is_empty()).map(TensorInfo::elements).sum();
+        let state: usize = initial.iter().map(Vec::len).sum();
+        builder.charge(arena.saturating_add(state))?;
         let tensors = builder.tensors.iter().map(|info| if info.constant.is_empty() { vec![0i8; info.elements()] } else { Vec::new() }).collect();
-        Ok(Model { steps, tensors, variables: initial.clone(), initial, input, output, stride, features })
+        let model = Model { steps, tensors, variables: initial.clone(), initial, input, output, stride, features };
+        if model.work() > MAX_WORK_PER_INVOKE {
+            return error("model needs too much work per inference");
+        }
+        Ok(model)
+    }
+
+    fn work(&self) -> usize {
+        self.steps
+            .iter()
+            .map(|step| match step {
+                Step::Copy { to: Slot::Tensor(index), .. } | Step::Concatenate { output: index, .. } | Step::Lookup { output: index, .. } => self.tensors[*index].len(),
+                Step::Copy { to: Slot::Variable(index), .. } => self.variables[*index].len(),
+                Step::Gather { indices, .. } => indices.len(),
+                Step::Split { input, .. } => self.tensors[*input].len(),
+                Step::Convolve(c) => product(&[c.output_height, c.output_width, c.output_channels, c.filter_height, c.filter_width, if c.depthwise { 1 } else { c.input_channels }]),
+                Step::Dense(dense) => product(&[dense.batches, dense.units, dense.depth]),
+            })
+            .fold(0, usize::saturating_add)
     }
 
     fn initialisation<'a>(data: &'a [u8], graph: &Table<'a>, buffers: &[Table<'a>], codes: &[i32], builder: &mut Builder<'a>) -> Result<Vec<(usize, Vec<i8>)>, Error> {
         let tensors = parse_tensors(data, graph, buffers)?;
         let mut handles = HashMap::new();
         let mut values = Vec::new();
-        for operator in graph.tables(3)? {
+        for operator in operators(graph)? {
             let code = match codes.get(operator.u32_or(0, 0)? as usize) {
                 Some(&code) => code,
                 None => return error("operator code index out of range"),
@@ -835,7 +950,9 @@ impl Model {
                         Some(&variable) => variable,
                         None => return error("initialisation assigns an unknown variable"),
                     };
-                    let value = tensors[at(&inputs, 1)?].int8()?;
+                    let source = &tensors[at(&inputs, 1)?];
+                    builder.charge(source.constant.len())?;
+                    let value = source.int8()?;
                     builder.variable_size(variable, value.len())?;
                     values.push((variable, value));
                 }
@@ -933,7 +1050,6 @@ impl Model {
 
 impl Convolution {
     fn run(&self, input: &[i8], output: &mut [i8]) {
-        let unsigned = self.minimum >= 0 && self.maximum > 127;
         for out_y in 0..self.output_height {
             for out_x in 0..self.output_width {
                 for channel in 0..self.output_channels {
@@ -965,7 +1081,7 @@ impl Convolution {
                     }
                     let (multiplier, shift) = self.multipliers[channel];
                     let scaled = (multiply_by_quantized_multiplier(sum, multiplier, shift) + self.output_offset).clamp(self.minimum, self.maximum);
-                    output[(out_y * self.output_width + out_x) * self.output_channels + channel] = if unsigned { scaled as u8 as i8 } else { scaled as i8 };
+                    output[(out_y * self.output_width + out_x) * self.output_channels + channel] = scaled as i8;
                 }
             }
         }
@@ -974,7 +1090,6 @@ impl Convolution {
 
 impl Dense {
     fn run(&self, input: &[i8], output: &mut [i8]) {
-        let unsigned = self.minimum >= 0 && self.maximum > 127;
         for batch in 0..self.batches {
             let values = &input[batch * self.depth..(batch + 1) * self.depth];
             for unit in 0..self.units {
@@ -985,7 +1100,7 @@ impl Dense {
                 }
                 let (multiplier, shift) = self.multipliers[unit];
                 let scaled = (multiply_by_quantized_multiplier(sum, multiplier, shift) + self.output_offset).clamp(self.minimum, self.maximum);
-                output[batch * self.units + unit] = if unsigned { scaled as u8 as i8 } else { scaled as i8 };
+                output[batch * self.units + unit] = scaled as i8;
             }
         }
     }
@@ -1047,6 +1162,82 @@ mod tests {
         assert_eq!(table[(-128i8) as u8 as usize], 0);
         assert_eq!(table[0], 128);
         assert_eq!(table[127], 255);
+    }
+
+    fn tensor(shape: &[usize], kind: u8, constant: &'static [u8], scale: f32) -> TensorInfo<'static> {
+        TensorInfo { shape: shape.to_vec(), kind, constant, quantization: Quantization { scales: vec![scale], zero_points: vec![0] } }
+    }
+
+    fn graph() -> Builder<'static> {
+        Builder::new(vec![
+            tensor(&[1, 4], INT8, &[], 0.1),
+            tensor(&[1, 4], INT8, &[], 0.1),
+            tensor(&[1, 4], UINT8, &[], 1.0 / 256.0),
+            tensor(&[4, 4], INT8, &[1; 16], 0.0),
+            tensor(&[4, 4], INT8, &[1; 16], f32::NAN),
+            tensor(&[4, 4], INT8, &[1; 16], 0.1),
+            tensor(&[1, 2], INT8, &[], 0.1),
+            tensor(&[1, 2], INT8, &[], 0.1),
+            tensor(&[2], INT32, &[255; 8], 0.0),
+            tensor(&[2], INT32, &[2, 0, 0, 0, 255, 255, 255, 255], 0.0),
+            tensor(&[2], INT32, &[2, 0, 0, 0, 254, 255, 255, 255], 0.0),
+            tensor(&[1], INT32, &[1, 0, 0, 0], 0.0),
+        ])
+    }
+
+    #[test]
+    fn refuses_unusable_weight_scales() {
+        let builder = graph();
+        assert!(builder.dense(&[0, 3], &[1], None).is_err());
+        assert!(builder.dense(&[0, 4], &[1], None).is_err());
+        assert!(builder.dense(&[0, 5], &[1], None).is_ok());
+    }
+
+    #[test]
+    fn uint8_is_only_a_lookup_output() {
+        let builder = graph();
+        assert!(builder.dense(&[0, 5], &[2], None).is_err());
+        assert!(builder.dense(&[2, 5], &[1], None).is_err());
+        assert!(builder.lookup(&[0], &[2], false).is_ok());
+        assert!(builder.lookup(&[2], &[0], false).is_err());
+        assert!(builder.lookup(&[0], &[5], false).is_err());
+    }
+
+    #[test]
+    fn split_sizes_hold_at_most_one_wildcard() {
+        let builder = graph();
+        assert!(builder.split(&[0, 8, 11], &[6, 7]).is_err());
+        assert!(builder.split(&[0, 9, 11], &[6, 7]).is_ok());
+        assert!(builder.split(&[0, 10, 11], &[6, 7]).is_err());
+    }
+
+    #[test]
+    fn steps_never_write_into_their_input() {
+        let builder = graph();
+        assert!(builder.lookup(&[0], &[0], false).unwrap().aliased());
+        assert!(!builder.lookup(&[0], &[1], false).unwrap().aliased());
+        assert!(Step::Split { input: 0, outputs: vec![(1, 2), (0, 2)], outer: 1 }.aliased());
+        assert!(Step::Concatenate { inputs: vec![(6, 2), (7, 2)], output: 7, outer: 1 }.aliased());
+        assert!(Step::Copy { from: Slot::Tensor(1), to: Slot::Tensor(1) }.aliased());
+        assert!(!Step::Copy { from: Slot::Variable(1), to: Slot::Tensor(1) }.aliased());
+    }
+
+    #[test]
+    fn zero_points_and_activation_ranges_stay_in_range() {
+        let quantization = |point| Quantization { scales: vec![0.1], zero_points: vec![point] };
+        assert!(zero_points_fit(INT8, &quantization(-128)));
+        assert!(!zero_points_fit(INT8, &quantization(128)));
+        assert!(zero_points_fit(UINT8, &quantization(255)));
+        assert!(!zero_points_fit(UINT8, &quantization(-1)));
+        assert_eq!(activation_range(ACTIVATION_RELU, &quantization(127)).unwrap(), (127, 127));
+        assert_eq!(activation_range(ACTIVATION_RELU, &quantization(200)).unwrap(), (127, 127));
+    }
+
+    #[test]
+    fn memory_has_a_budget() {
+        let mut builder = graph();
+        assert!(builder.charge(MAX_MEMORY_BYTES).is_ok());
+        assert!(builder.charge(1).is_err());
     }
 
     #[test]
