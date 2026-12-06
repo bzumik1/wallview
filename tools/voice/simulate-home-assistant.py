@@ -4,13 +4,16 @@ import math
 import os
 import struct
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from aioesphomeapi import APIClient, VoiceAssistantEventType as E, VoiceAssistantTimerEventType as T
 
 OUT = os.environ["SIM_OUT"]
 CUE_BYTES = 2 * 16000 * 160 // 1000
 ERROR_TONE_BYTES = 2 * 16000 * 320 // 1000
+CHIME_BYTES = 3 * 2 * 16000 * 1030 // 1000
 TUNING_DELAY_BYTES = 2 * 16000 * 5 // 1000
 starts = asyncio.Queue()
 audio = []
@@ -47,6 +50,35 @@ async def handle_announcement_finished(message):
 
 def tone(seconds):
     return b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 500 * i / 16000))) for i in range(int(16000 * seconds)))
+
+
+def wav(rate, seconds):
+    samples = b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * 600 * i / rate))) for i in range(int(rate * seconds)))
+    return b"RIFF" + struct.pack("<I", 0xFFFFFFFF) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", 0xFFFFFFFF) + samples
+
+
+MEDIA = {"/chime.wav": wav(48000, 0.25), "/message.wav": wav(16000, 0.3), "/message.mp3": b"ID3\x04" + bytes(400)}
+
+
+class Media(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = MEDIA.get(self.path)
+        if body is None:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def serve_media():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Media)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}"
 
 
 def check(name, condition):
@@ -101,7 +133,7 @@ async def main():
     cli = APIClient("127.0.0.1", 6053, None)
     await cli.connect(login=True)
     info = await cli.device_info()
-    check("feature flags 15", info.voice_assistant_feature_flags == 15)
+    check("feature flags 31", info.voice_assistant_feature_flags == 31)
     entities, _ = await cli.list_entities_services()
     names = {e.object_id: e for e in entities}
     check("voice entities listed", {"voice_assistant", "microphone_gain", "listen", "wake_sound", "follow_up_listening", "speaker_volume", "voice_status"} <= names.keys())
@@ -184,6 +216,28 @@ async def main():
     cfg = await cli.get_voice_assistant_configuration(5)
     check("configuration answered", cfg.max_active_wake_words == 2 and not cfg.available_wake_words and not cfg.active_wake_words)
 
+    media = serve_media()
+    check("the timer chime ends", await wait_for(lambda: os.path.getsize(played()[-1]) == CHIME_BYTES + TUNING_DELAY_BYTES, 5))
+    await asyncio.sleep(0.5)
+    check("a wake word run streams before the announcement", starts.empty() and await wait_for(lambda: bool(recorders())))
+    before, stopped, reported = len(played()), len(stops), len(finished)
+    announced = asyncio.ensure_future(cli.send_voice_assistant_announcement_await_response(media + "/message.wav", 10, "Test", preannounce_media_id=media + "/chime.wav"))
+    check("an announcement stops the wake word run", await wait_for(lambda: len(stops) > stopped))
+    response = await asyncio.wait_for(announced, 10)
+    check("no run starts during the announcement", starts.empty())
+    check("an announcement is reported played", response.success and finished[reported:] == [True])
+    plays = played()[before:]
+    args = open(OUT + "/aplay.args").read().splitlines()[-2:]
+    check("the chime and the message play in their own formats", len(plays) == 2 and "-r 48000 -c 1" in args[0] and "-r 16000 -c 1" in args[1])
+    check("each part plays completely", [os.path.getsize(path) for path in plays] == [24000 + 480, 9600 + 160])
+    conv, flags = await next_start(cli)
+    check("the wake word run starts again after it", flags == 2)
+    before = len(played())
+    response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.mp3", 10, "Test"), 10)
+    check("an announcement that is not WAV is reported failed", not response.success)
+    check("and plays the error tone", await error_tone_after(before, 2))
+    conv, flags = await next_start(cli)
+
     cli.number_command(names["microphone_gain"].key, 6)
     cli.number_command(names["speaker_volume"].key, 40)
     cli.switch_command(names["wake_sound"].key, False)
@@ -197,7 +251,7 @@ async def main():
     check("off stops the run", await wait_for(lambda: len(stops) > stopped))
     check("off closes the microphone", await wait_for(lambda: not recorders()))
     info = await asyncio.wait_for(cli.device_info(), 2)
-    check("off keeps the connection and the satellite", info.voice_assistant_feature_flags == 15)
+    check("off keeps the connection and the satellite", info.voice_assistant_feature_flags == 31)
     cli.button_command(names["listen"].key)
     await asyncio.sleep(0.5)
     check("off ignores the button", starts.empty())
