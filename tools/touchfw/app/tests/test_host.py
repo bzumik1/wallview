@@ -587,6 +587,17 @@ class HostModules(unittest.TestCase):
         self.assertEqual(len(set(out)), 1)
         self.assertEqual(out[0], 256 - (30 * 128 // 90) - 10)
 
+    def test_edge_axis_of_length_one(self):
+        offsets = (3, 0xF0, 5, 0xE0)
+        cases = [(offsets, 0xF0, 0, 100, 50, 4, 0), (offsets, 0xE0, 1, 100, 50, 0, 4)]
+        self.assertEqual(self.check_edges(cases), [64 + 3, 64 + 5])
+
+    def test_edge_inner_minimum(self):
+        v = VENDOR_EDGE_OFFSETS
+        cases = [(v, 0, 0, 32767, -32768, 0, 0), (v, 0, 1, 250, -32768, 12, 0), (v, 0, 0, -32768, -32768, 0, 0),
+                 (v, 0, 0, -32768, -32768, 0, 7), (v, 0, 0, -1, -32768, 0, 0)]
+        self.assertEqual(self.check_edges(cases), [127 + 10, 256 - 127 - 10, 0, 256, 0])
+
     def test_edge_random(self):
         rng = random.Random(11)
         cases = []

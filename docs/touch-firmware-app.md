@@ -386,21 +386,24 @@ samples different noise; on a panel model with noise keyed by frame and conversi
 
 **Step 3 status (2026-12-06).** Built; the reviewer gate of step 3 has not run. New module `edge.c` (`cb_edge`,
 touch-firmware.md 14.4 and algorithms 11 "Edge callback"): `x = min(|*inner| << 7 / *peak, 127)` through the signed
-divide with the `cb_div` contract (0 for a zero peak), `256 - x` at the last row (axis 1, row != 0) or last column
-(axis 0, col != 0), plus the signed offset `cfg[0x5b..0x5e]` read by the callback itself, clamped to 0..256; r0 is
-ignored, as on the vendor image. `app_init` stores it in `0x20000abc` between `cb_mod` and `cb_row`, the vendor order.
+divide with the `cb_div` contract (0 for a zero peak), `256 - x` when the index is != 0 (row for axis 1, column for
+axis 0), plus the signed offset `cfg[0x5b..0x5e]` read by the callback itself and chosen by the same index test,
+clamped to 0..256; r0 is ignored, as on the vendor image. This is the corrected 14.4 / algorithms 11 text ("Edge
+callback" and "Edge cases"): 32-bit `|*inner|` (-32768 gives 32768), signed compare at 127, zero peak gives 0, and on
+an axis of length 1 the near byte without the mirror although the ROM passes the far byte in r0; the host tests
+cover each of these. `app_init` stores it in `0x20000abc` between `cb_mod` and `cb_row`, the vendor order.
 The frame loop now runs section 5 steps 1-16, 18 and 19: after `proximity` it calls `baseline_drift`, `key_handler`,
 `detect` and `frame_period` inside the scan branch, so a frame skipped at step 8 runs none of them (it goes straight
-to `publish`). Choices the documents leave open **[I]**: `detect` gets `noise_stat_cm` (Thumb bit) as its hook, like
-the vendor, not 0: the hook is called only in the second detection pass (`cfg[0x22]` != 0), where a 0 hook would
-branch to address 0; `|*inner|` is taken in 32 bits (so -32768 gives 32768) and the cap at 127 is a signed compare,
-so a negative peak gives a negative ratio that the mirror and the clamp then bound; the offset byte is chosen by
-the mirror condition, which equals the ROM's `idx == len - 1` choice for every panel size above 1. `edge.c`, its host
-tests and the `accept.py` reference formula share these choices (offset byte by the mirror condition, signed compare
-at 127, zero peak gives 0), so only the behaviour run against the vendor image confirms them; a peak that reaches the
-callback from the ROM is always `>= detect_thr > 0`, so the zero and negative peak cases are reached only by the host
-tests. clang inlines
-`cb_div` into `cb_edge` (the call goes to the shared signed divide, same result). The stack bound of `rom_delay` is
+to `publish`). `detect` gets `noise_stat_cm` (Thumb bit) as its hook because the vendor
+passes it: a 0 hook would also be safe, since `detect_core` skips a zero hook with any `cfg[0x22]` (touch-firmware.md
+5 and 14.4), but with `cfg[0x22]` != 0 and the second detection pass the vendor runs `noise_stat_cm` again, and so
+do we. `edge.c`, its host tests and the `accept.py` reference formula all follow the same text, so the vendor-image
+run is the independent confirmation; a peak that reaches the callback from the ROM is always `>= detect_thr > 0`, so
+the zero and negative peak cases are reached only by the host tests. The vendor `cb_edge` divides through the
+`cb_div` slot (12.5); ours calls the divide helper directly (clang inlines `cb_div`, zero test included), which gives
+the same result while the slot holds our `cb_div`; the stack graph follows the call our build makes (`cb_edge` 16
++ `sdivmod` 16 + `udivmod` 16 = 48 bytes), which bounds what runs; a slot call would add the 8-byte `cb_div` frame
+(56), still inside the 68-byte margin. The stack bound of `rom_delay` is
 now 0, from the reference ROM table (`0xd516` own frame 0, worst path 0, direct call), instead of the assumed 520;
 `rom.py` names `noise_stat_cm` as the `detect` hook edge (`rom.DETECT_HOOK`; `accept.py` checks that `detect` gets
 exactly that function in r0), and the stack check now fails when a callback or hook named on a ROM entry the image
@@ -419,9 +422,8 @@ in the 1.5 s touch runs. Mode-0 INT in `idle`: low 273.384 ms, high 285.424 ms. 
 `cb_edge` is called for both axes at the corners (60-62 calls), only axis 1 at the row 0 and row 12 midpoints, only
 axis 0 at the column 0 and column 7 midpoints, never in the middle; in `standard` 50 calls; every return equals the
 reference formula computed from the call's arguments in the emulator. `palm` and `standard` now reach proximity
-"near" through `cand_count` (INT pulses of 0.40 ms). Scan skip: with `cfg[0x21]` = `0x10` the period is already 12
-when step 8 tests it in the first frame, set inside `secondary_scan` **[I]** (reference: `sec_helper_a` "cfg[0x21]
-bit4 period hold"), so most frames are skipped: in `accept.py` (`idle` panel, 4 s) 229 skipped and 7 full frames,
+"near" through `cand_count` (INT pulses of 0.40 ms). Scan skip: with `cfg[0x21]` = `0x10` the period hold of
+touch-firmware.md 5.3 applies (one full frame in 33 while nothing wakes the panel), so most frames are skipped: in `accept.py` (`idle` panel, 4 s) 229 skipped and 7 full frames,
 mean period 14.8 ms; a full frame, with the scan, `detect` and `frame_period`, runs every 33 frames (the 33rd, 66th,
 ... frame after the first `frame_start`, the first starting at 1495 ms). A
 skipped frame runs `row_spread_stat` (step 6) and not `raised_map_counter`, `noise_stat_cm` or `proximity`, which
