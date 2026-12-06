@@ -1068,6 +1068,7 @@ image would need a flash and is not part of phase 1.
 | I3 | the same, a later time of day than I2 | no | after `predictions-U5.json` is frozen |
 | I4 | the same as I3 | no | done (I4-0117, every U6 entry hits; 11) |
 | I5 | the same as I4 | no | done (I5-0148; signal v5: P-R2-1b miss, session-confounded, every other measured entry hits; 11) |
+| C | about 53 min under the lock for A-D, 70-95 min in all; E adds about 10 min under the lock | no | after v6, `predictions-C.json`, the scorer and the kit hashes are posted on #67 and the coordinator's go |
 | F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after `predictions-F-sim.json` (`ff77d1cd…`) is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
 
 The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
@@ -1083,7 +1084,23 @@ posted on #67, before batch C and the F session) carries the common-mode level c
 `|r_i - c| <= 3` with c the median residual of the item (reported, not gated; in sample every recording up to I5, max
 2.37 over the 22 items with at least 150 dumps, 3.50 in P-1604 with 5 dumps), and P-F1-1b / P-F1-2b take their idle
 reference from the same F item (8.4, decisions). 1a and 1c stay: the calibration keeps every node at or below 199 at
-the reset, so only drift after the reset moves them. `score_batch_i.py` scores 1d when the signal file has it. Batch C
-(`predictions-C.json`, frozen with v6) looks for the source of c with probes over drift, backlight, CPU heat, a warm
-reboot and optionally a power cycle, with decision rules fixed before the data. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
-same day as I2 or I3, but not in the same lock.
+the reset, so only drift after the reset moves them. `score_batch_i.py` scores 1d when the signal file has it. I2 and
+I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the same day as
+I2 or I3, but not in the same lock.
+
+Batch C (`predictions-C.json`, frozen with v6) looks for the source of c. The kit is in
+`local/touchfw-sim-scratch-20261202/touchrec/C-kit/` (not committed) and uses the pinned `cstfw-rec` and guard; every
+probe is `reset` plus `record 1 60 300 late`. Segments: A drift (5 probes, 2.5 min apart), B backlight (`bl_power` on,
+off, on, off, on), C CPU heat (probes at 0, 150, 300, 450, 750 and 900 s, two busy loops from 120 to 600 s, stopped
+above 75 °C on `soc-thermal` or `gpu-thermal`), D0 (2 probes at least 10 min after C), a warm reboot through
+`wallview-boot reboot` without `--force`, D (3 probes) and optionally E (3 probes after a 15 s power cut, switched by the
+controlling agent between two driver commands, so no script holds a Home Assistant credential). The backlight is changed
+and the load run only while the guard holds the panel lock, by a script on the panel that restores `bl_power` and kills
+the load by PID; nothing persistent is written. `tests/touchfw/score_batch_c.py` (test `test-score-batch-c.sh`)
+computes c per probe, the entries C-1 to C-6 and the decision rules, fixed before the data: D-T (temperature: the
+drift-corrected step of c under load is at least 0.8 and 3 times the drift term, has one sign at every loaded probe and
+returns by half), D-D (backlight: both off probes differ from their neighbouring on probes by at least 0.5 in one
+direction), D-B (boot or power history: a step of at least 1.0 plus twice the drift over the gap) and D-none. Each rule
+is supported, not supported or not measured; more than one can be supported, and D-none needs all three measured.
+C-6 registers an unproven lead (the row-0 excess over the other rows grows with c), so that a P-R2-1d miss from row 0
+alone, 8 of 104 nodes, can be attributed.
