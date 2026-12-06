@@ -963,6 +963,22 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   margin of about 9 of 7584 nodes, after 0.993 (I2) and 0.9888 (I3): it flips around its bound and is no evidence for
   v4. The scorer reads "converted" as non-zero and the zero-rows part only as at most 7 non-zero rows; I4 has 26 dumps
   with 3 to 5 non-zero rows (5 in I3). Posted on #67.
+- I5-0148 (batch I5, 2026-12-06 01:48 UTC, image 2026.12.1.dev43 slot A, development panel, unattended): 4 items, every
+  rc 0, no stop, S info rows before and after, restore 5/5; binary, guard and batch as in I4. U-Boot kexec trial 5
+  (#133) rebooted and power-cycled the panel between I4 and I5. The out-of-sample test of `predictions-signal-v5.json`
+  (`ae8ad1d6…`), scored once together with U6 (`reviewer`, 1a to 1c recomputed from the raw files, same numbers): S2
+  and RK not refuted; all 21 simulator entries hit, no time-model miss (SIM-U6-3 6.392 / 6.397 ms, SIM-U6-9c 30.682 /
+  30.577 ms, parity 0.999 / 0.993). Signal v5: P-R2-1a (share 1.000 of node means in 156..201), P-R2-1c (0.663 /
+  0.615), P-R2-2 to P-R2-5 hit (P-R2-3 0.9924); P-R2-1b **miss, session-confounded** (the label from the file's own
+  rule, since the node offsets are fitted data of other sessions; the scorer prints `miss`). Its share part holds
+  barely, `|r| <= 4` in 100 of 104 nodes (I-1) and 99 (I-15, the minimum for >= 0.95); the clause for nodes off their
+  modal code fails in both items, max `|r|` 4.31 (10 nodes) and 4.35 (13 nodes) against <= 4.
+  Post hoc, no evidence and no basis for retuning: the mean residual against the frozen offsets is +2.58 / +2.71
+  (row 0 about +4.0) against -0.93..+0.02 per item in I2, I3 and I4 (max `|r|` 2.16 there); the off-modal nodes are no
+  worse than the others and 22 of the 23 cases are one code below modal. So the nodes moved up together and the claim
+  of a fixed offset per node did not hold in this session. Bytes 220, 238 and 241 of the mode-1 dump (meaning unknown)
+  read 5 / 9 / 4 in both items against 37 / 41 / 20 in I2, I3 and I4; the cause of either is not known. 1a and 1c hit,
+  but the same shift moves them. Posted on #67.
 
 ## 12. What is left for phase 1
 
@@ -1031,7 +1047,7 @@ image would need a flash and is not part of phase 1.
 | I2 | about 5 min of batch plus P1-P2 checks, about 15 min under the lock in all | no | after `predictions-U4.json` is frozen and Jakub's go |
 | I3 | the same, a later time of day than I2 | no | after `predictions-U5.json` is frozen |
 | I4 | the same as I3 | no | done (I4-0117, every U6 entry hits; 11) |
-| I5 | the same as I4 | no | after `predictions-signal-v5.json` is frozen; tests signal v5 out of sample |
+| I5 | the same as I4 | no | done (I5-0148; signal v5: P-R2-1b miss, session-confounded, every other measured entry hits; 11) |
 | F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after `predictions-F-sim.json` (`ff77d1cd…`) is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
 
 The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
@@ -1041,6 +1057,6 @@ with raw <= 204 and the fine steps only lower it while raw > 199, so every node 
 <= 199, one code step is about 35.9 raw, and a node's mean is its fixed offset plus 35.9 times its code. P-R2-1a (node
 means in 156..201), P-R2-1b (each node within 4 of the frozen offset plus 35.9 times its code in the item's end
 snapshot, every node whose code differs from its modal code included; the real test) and P-R2-1c (0.45..0.85 of nodes
-in 175..205) are scored per item by `tests/touchfw/score_batch_i.py`. U-1612, I2, I3 and I4 are in sample; I5 tests
-v5. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
+in 175..205) are scored per item by `tests/touchfw/score_batch_i.py`. U-1612, I2, I3 and I4 are in sample; I5 tested
+v5 (11): 1a and 1c hit, 1b is a miss, session-confounded. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
 same day as I2 or I3, but not in the same lock.
