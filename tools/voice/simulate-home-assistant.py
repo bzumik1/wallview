@@ -57,7 +57,7 @@ def wav(rate, seconds):
     return b"RIFF" + struct.pack("<I", 0xFFFFFFFF) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", 0xFFFFFFFF) + samples
 
 
-MEDIA = {"/chime.wav": wav(48000, 0.25), "/message.wav": wav(16000, 0.3), "/message.mp3": b"ID3\x04" + bytes(400)}
+MEDIA = {"/chime.wav": wav(48000, 0.25), "/message.wav": wav(16000, 0.3), "/message.ogg": b"OggS" + bytes(400)}
 
 
 class Media(BaseHTTPRequestHandler):
@@ -233,8 +233,8 @@ async def main():
     conv, flags = await next_start(cli)
     check("the wake word run starts again after it", flags == 2)
     before = len(played())
-    response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.mp3", 10, "Test"), 10)
-    check("an announcement that is not WAV is reported failed", not response.success)
+    response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.ogg", 10, "Test"), 10)
+    check("an announcement that is neither WAV nor MP3 is reported failed", not response.success)
     check("and plays the error tone", await error_tone_after(before, 2))
     conv, flags = await next_start(cli)
 
