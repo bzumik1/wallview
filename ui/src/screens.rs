@@ -37,7 +37,7 @@ const WIFI_OFF: Icon = Icon(&[
 ]);
 const CHECK: Icon = Icon(&["M5 12.5l4.5 4.5L19 7.5"]);
 const NEXT: Icon = Icon(&["M9 18l6-6-6-6"]);
-const BAR_DOT: Icon = Icon(&["circle 12 19 1.6"]);
+const BAR_DOT: Icon = Icon(&["dot 12 19 2"]);
 const BARS: [Icon; 3] =
     [Icon(&["M8.6 15.6a4.8 4.8 0 0 1 6.8 0"]), Icon(&["M5.4 12.4a9.3 9.3 0 0 1 13.2 0"]), Icon(&["M2.2 9.2a13.8 13.8 0 0 1 19.6 0"])];
 
@@ -79,7 +79,7 @@ pub fn draw(canvas: &mut Canvas, view: &View) {
 }
 
 fn info_button(canvas: &mut Canvas) {
-    canvas.icon(&INFO, 287.0, 287.0, 22.0, rgb(TEXT_3), 2.0);
+    canvas.icon(&INFO, 288.0, 288.0, 20.0, rgb(TEXT_3), 2.0);
 }
 
 fn colors(base: u32) -> (Color, Color) {
@@ -261,7 +261,7 @@ fn setup(canvas: &mut Canvas, view: &View) {
         let style = Style::new(Weight::SemiBold, 14.0, 17.0);
         let label = plain(strings.other_language);
         let width = canvas.measure(&label, &style) + 20.0;
-        let left = 296.0 - width;
+        let left = 308.0 - width;
         canvas.rounded_rect(left, 9.5, width, 29.0, 10.0, rgb(SURFACE), Some(rgb(BORDER)));
         canvas.text(&label, style, Frame::new(left + 10.0, 15.5, width - 20.0, 1), colors(TEXT_2));
         name_right = left - 8.0;
