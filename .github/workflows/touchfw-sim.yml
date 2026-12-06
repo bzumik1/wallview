@@ -7,12 +7,14 @@ on:
     paths:
       - "tools/touchfw/sim/**"
       - "tools/touchfw/re/**"
+      - "tools/touchfw/app/link.py"
       - "docs/touch-firmware-sim.md"
       - ".github/workflows/touchfw-sim.yml"
   pull_request:
     paths:
       - "tools/touchfw/sim/**"
       - "tools/touchfw/re/**"
+      - "tools/touchfw/app/link.py"
       - "docs/touch-firmware-sim.md"
       - ".github/workflows/touchfw-sim.yml"
 

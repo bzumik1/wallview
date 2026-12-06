@@ -89,7 +89,13 @@ the 14.5 `ROMFN` kind, which are indirect calls.
 The worst path that must fit is the vendor's shape: `main` → frame loop → `detect` → `centroid` `0xa344` → `cb_edge` →
 `cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `i2c_slave` → `d1xx_dispatch`) and IRQ1
 nested on top, each with its 32-byte exception frame (vendor total 676 bytes **[I]**, G-MEM-2). Any other indirect call
-fails the check. The emulator high-water mark (fill pattern) is a second, measured check.
+fails the check. The check has the two phases of 12.5: IRQ3 occurs only while conversions run, so it is counted on top
+of a main path that enters only the ROM entries marked `scan` in `rom.py` (`prescan_setup`, `recal`,
+`secondary_scan`, `noise_listen`, `main_scan`, `mode6_stream`; `main_scan` has the 12.5 frames, the other five carry
+a placeholder of 248 that 12.5 does not support: pending measurement in the emulator, gate for step 1), and outside those entries IRQ4 and IRQ1 are counted without IRQ3; the peak is the larger total. `detect`
+also has the edge to the flash `detect_hook` of 14.4. Step 0 gives 184 bytes in the scan phase and 668 outside it
+(main path 536 through `clock_afe_init` at its assumed 520); projected for step 1 (pending the measurement above), scan phase 280 + IRQ3 112
+(frame 36 + 76) + IRQ4 96 + IRQ1 36 = 524, and by step 3 about 684 outside the scan (the 552-byte `detect` path). The emulator high-water mark (fill pattern) is a second, measured check.
 
 Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): zero `0x20000000-0x2000006f` and `0x20000370-0x20000aef`,
 then the `app_init` sequence in vendor order, then the frame loop. Nothing touches the I²C pins or their pad
@@ -243,6 +249,32 @@ must be attributable to a missing function.
 
 The step-0 image is the stage-1 image of touch-firmware.md 14.7; the step-8 images (vendor and S configuration) are
 stages 2 and 3.
+
+**Status (2026-12-06).** Step 0 is built; the reviewer gate of step 0 has not run yet. The `D10E` halt `wfi` of 5.1
+step 4 moved from step 6 into step 0: without a scan the frame is too short for the 1-unit timer to expire before the
+next `frame_start` feeds the watchdog, so `D10E` resets only with the halt in place. The frame loop also sets the tick
+to 24 when the halt flag is set (touch-firmware.md 5, step 2, `0x02f2`), as the vendor does; `D10E` itself sets it
+in the I²C handler (8.2), so the step only matters for a halt flag set between `frame_start` and `frame_wait`.
+
+Frame rate: until `frame_period` arrives (step 3) the period stays `cfg[0x6b]` = 9 units, so the step-0 image runs
+at about 110 frames/s, and `accept.py` checks the `0xD040` counter against the period read from the image. For our
+image the stage-1 criterion of touch-firmware.md 14.7 ("about 83 frames/s") is therefore about 110 frames/s.
+
+Timing for step 7: in `idle` our first frame starts 0.149 ms later than the vendor's (48.176 against 48.027 ms
+after reset), which bears on precondition (b) of touch-firmware.md 14.7.
+
+Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
+one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
+another clang, checks the source hash only. Commands, from the repository root with the simulator requirements
+installed:
+
+- `python -B -m unittest discover -s tools/touchfw/app/tests -t tools/touchfw/app/tests`: host tests, clang, no ROM.
+- `python -B tools/touchfw/app/build.py --cfg vendor` (or `--cfg S`): image and checks in `out/touchfw-app/<cfg>/`
+  (`app.bin`, `app.map`, `checks.txt`).
+- `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --write`: the step-0 acceptance on our
+  image only (`idle` and `i2c` with each RAM policy, a host probe of the step-0 items, the `record` twin), written
+  to `tools/touchfw/app/attestation/step0.json`; CI checks with `accept.py check` that the attestation matches the
+  sources of `tools/touchfw/app`, `tools/touchfw/sim` and `cstimg.py`.
 
 ## 8. Flash readiness (not part of this work)
 

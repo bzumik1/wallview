@@ -1,0 +1,6 @@
+#include "init.c"
+#include "irq.c"
+#include "i2c.c"
+#include "loop.c"
+#include "trailer.c"
+#include "../cfg/cfg.c"

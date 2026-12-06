@@ -1,0 +1,44 @@
+name: Touch firmware application
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/touchfw/app/**"
+      - "tools/touchfw/cstimg.py"
+      - "tools/touchfw/sim/**"
+      - "docs/touch-firmware-app.md"
+      - ".github/workflows/touchfw-app.yml"
+  pull_request:
+    paths:
+      - "tools/touchfw/app/**"
+      - "tools/touchfw/cstimg.py"
+      - "tools/touchfw/sim/**"
+      - "docs/touch-firmware-app.md"
+      - ".github/workflows/touchfw-app.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install the pinned simulator requirements (capstone for the instruction check)
+        run: pip install --require-hashes -r tools/touchfw/sim/requirements.txt
+      - name: Compiler (clang with the ARM target)
+        run: |
+          clang --version
+          echo 'int f(void){return 0;}' | clang --target=armv6m-none-eabi -mcpu=cortex-m0 -mthumb -x c -c - -o /dev/null
+      - name: Host tests (linker, packer, checksum, layout, RAM, stack and instruction checks, full build)
+        run: python -B -m unittest discover -s tools/touchfw/app/tests -t tools/touchfw/app/tests -v
+      - name: Build the vendor configuration
+        run: python -B tools/touchfw/app/build.py --cfg vendor
+      - name: Build the S configuration
+        run: python -B tools/touchfw/app/build.py --cfg S
+      - name: Step 0 emulator acceptance matches the tree (accept.py run, run locally with the factory ROM)
+        run: python -B tools/touchfw/app/accept.py check --step step0

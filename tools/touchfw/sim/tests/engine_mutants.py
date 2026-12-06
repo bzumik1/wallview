@@ -150,6 +150,8 @@ def run_one(index, mutant, base):
         root = Path(tmp)
         shutil.copytree(SIM, root / "tools" / "touchfw" / "sim",
                         ignore=shutil.ignore_patterns("__pycache__"))
+        (root / "tools" / "touchfw" / "app").mkdir()
+        shutil.copy2(SIM.parent / "app" / "link.py", root / "tools" / "touchfw" / "app" / "link.py")
         if old is not None and not apply(root, fname, old, new):
             return index, name, "not applied", ""
         tests = root / "tools" / "touchfw" / "sim" / "tests"
