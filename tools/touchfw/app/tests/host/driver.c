@@ -6,6 +6,7 @@
 #include "../../src/div.c"
 #include "../../src/row.c"
 #include "../../src/afe.c"
+#include "../../src/edge.c"
 #include "../../src/report.c"
 #include "../../src/stats.c"
 #include "../../src/post.c"
@@ -213,6 +214,21 @@ static void run_prox(void)
            delay_units, delay_int_port);
 }
 
+static void run_edge(void)
+{
+    for (uint32_t i = 0; i < 4; i++)
+        cfg[CFG_EDGE_X_NEAR + i] = (uint8_t)next_number();
+    uint32_t off_u8 = (uint32_t)next_number();
+    uint32_t axis = (uint32_t)next_number();
+    int16_t *nodes = malloc(2 * sizeof *nodes);
+    nodes[0] = (int16_t)next_number();
+    nodes[1] = (int16_t)next_number();
+    uint32_t row = (uint32_t)next_number();
+    uint32_t col = (uint32_t)next_number();
+    printf("%" PRIu32 "\n", cb_edge(off_u8, axis, &nodes[0], &nodes[1], row, col));
+    free(nodes);
+}
+
 static void set_report_state(void)
 {
     cfg[CFG_INT_PIN] = (uint8_t)next_number();
@@ -273,6 +289,8 @@ int main(void)
             run_noise();
         else if (strcmp(command, "prox") == 0)
             run_prox();
+        else if (strcmp(command, "edge") == 0)
+            run_edge();
         else
             return 2;
     }

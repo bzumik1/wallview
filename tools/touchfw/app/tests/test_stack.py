@@ -46,8 +46,8 @@ class Stack(unittest.TestCase):
         self.assertEqual(result.peak, max(scan.total, outside.total))
 
     def test_detect_hook_edge(self):
-        functions = dict(FUNCS, detect_hook=(0x200, 4))
-        sizes = {"reset": 8, "detect_hook": 50}
+        functions = dict(FUNCS, **{rom.DETECT_HOOK: (0x200, 4)})
+        sizes = {"reset": 8, rom.DETECT_HOOK: 50}
         result = stack.analyse(sizes, functions, [("reset", "rom_detect")], {"reset": "reset"})
         self.assertEqual(result.phases[1].main[0], 8 + rom.BY_SYMBOL["rom_detect"].stack + 50)
 

@@ -384,6 +384,48 @@ samples different noise; on a panel model with noise keyed by frame and conversi
   `noise_stat_cm` of its frame and `0xD04B` untouched; the proximity run; stack high-water), written to
   `attestation/step2.json`, checked in CI like steps 0 and 1. About 4.5 minutes.
 
+**Step 3 status (2026-12-06).** Built; the reviewer gate of step 3 has not run. New module `edge.c` (`cb_edge`,
+touch-firmware.md 14.4 and algorithms 11 "Edge callback"): `x = min(|*inner| << 7 / *peak, 127)` through the signed
+divide with the `cb_div` contract (0 for a zero peak), `256 - x` at the last row (axis 1, row != 0) or last column
+(axis 0, col != 0), plus the signed offset `cfg[0x5b..0x5e]` read by the callback itself, clamped to 0..256; r0 is
+ignored, as on the vendor image. `app_init` stores it in `0x20000abc` between `cb_mod` and `cb_row`, the vendor order.
+The frame loop now runs section 5 steps 1-16, 18 and 19: after `proximity` it calls `baseline_drift`, `key_handler`,
+`detect` and `frame_period` inside the scan branch, so a frame skipped at step 8 runs none of them (it goes straight
+to `publish`). Choices the documents leave open **[I]**: `detect` gets `noise_stat_cm` (Thumb bit) as its hook, like
+the vendor, not 0: the hook is called only in the second detection pass (`cfg[0x22]` != 0), where a 0 hook would
+branch to address 0; `|*inner|` is taken in 32 bits (so -32768 gives 32768) and the cap at 127 is a signed compare,
+so a negative peak gives a negative ratio that the mirror and the clamp then bound; the offset byte is chosen by
+the mirror condition, which equals the ROM's `idx == len - 1` choice for every panel size above 1. clang inlines
+`cb_div` into `cb_edge` (the call goes to the shared signed divide, same result). The stack bound of `rom_delay` is
+now 0, from the reference ROM table (`0xd516` own frame 0, worst path 0, direct call), instead of the assumed 520;
+`rom.py` names `noise_stat_cm` as the `detect` hook edge. `baseline_drift`, `key_handler` and `frame_period` keep the
+assumed 520.
+
+Results (ours): static stack peak 700 of 768 bytes, unchanged; outside the scan 568 through `rom_detect` 512 +
+`cb_edge` 16 + the divide 32 (and equally through the assumed 520 of `baseline_drift` + `cb_mod`), plus IRQ4 96 and
+IRQ1 36; scan phase 676 as before. Measured below `rom_detect` with our callbacks, veneer included: 528 bytes on edge
+and corner touches, 520 in the middle (static bound 560). Stack high-water 280 bytes in `idle`, 592 in `recal` and
+`palm`, 536 in the single-touch runs (528 for the middle touch). Mean frame period with `frame_period`: 9.94 ms in
+`idle` (period 12 after 200 quiet frames), 16.9 ms in `recal`, 11.9 ms in `standard`, 13.0 ms in `palm`, 10.2-10.8 ms
+in the 1.5 s touch runs. Mode-0 INT in `idle`: low 273.384 ms, high 285.424 ms. Single-touch runs (amplitude 150,
+700-1100 ms, one per corner, edge midpoint and the middle): `detect` finds one candidate in 23-30 frames of each;
+`cb_edge` is called for both axes at the corners (60-62 calls), only axis 1 at the row 0 and row 12 midpoints, only
+axis 0 at the column 0 and column 7 midpoints, never in the middle; in `standard` 50 calls; every return equals the
+reference formula computed from the call's arguments in the emulator. `palm` and `standard` now reach proximity
+"near" through `cand_count` (INT pulses of 0.40 ms). Scan skip: with `cfg[0x21]` = `0x10` the period is already 12
+when step 8 tests it in the first frame, set inside `secondary_scan` **[I]** (reference: `sec_helper_a` "cfg[0x21]
+bit4 period hold"), so every frame is skipped (229 frames in 4 s, mean period 14.8 ms) and the scan, `detect` and
+`frame_period` never run; a skipped frame runs `row_spread_stat` (step 6) and not `raised_map_counter`,
+`noise_stat_cm` or `proximity`, which answers the step-2 question; findings only the `afe_duration` model gap of
+`secondary_scan`.
+
+- `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step3 --write`: the step-3
+  acceptance (`idle`, `recal`, `standard`, `palm` with each RAM policy: frame steps in vendor order through
+  `frame_period` and `publish`, callback slots with `cb_edge`, the `detect` hook, every `cb_edge` return against the
+  formula, the step-1 INT items in `idle` and `recal`; nine single-touch runs with stack high-water and the depth
+  below `rom_detect`; the `cfg[0x21]` = `0x10` skip run), written to `attestation/step3.json`, checked in CI like
+  steps 0-2. About 5 minutes.
+
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
 another clang, checks the source hash only. Commands, from the repository root with the simulator requirements

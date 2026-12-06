@@ -1,0 +1,1169 @@
+{
+ "format": 1,
+ "step": "step3",
+ "date": "2026-12-06",
+ "source_sha256": "097666d57e8aace22325438bb3b8948a0c5fd56a24e327e3d1dad3b5b7025d74",
+ "variant": "vendor",
+ "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "image_sha256": "81ae524f3b75c5185fdba913fa6053f5f10230220f49918157b1c38650cc2000",
+ "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
+ "python": "3.15.2",
+ "platform": "Darwin arm64",
+ "checks": [
+  {
+   "name": "step3 idle ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "mean_period_ms": 9.936,
+   "detect_calls": 275,
+   "cand_count_max": 0,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "int_problems": []
+  },
+  {
+   "name": "step3 recal ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 500,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "890b22d931be85e3",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     2274.948,
+     0
+    ],
+    [
+     2287.047,
+     1
+    ]
+   ],
+   "int_edge_count": 4,
+   "frame_order_problems": [],
+   "mean_period_ms": 16.912,
+   "detect_calls": 496,
+   "cand_count_max": 2,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "int_problems": []
+  },
+  {
+   "name": "step3 standard ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 621,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "515b831ee021bd21",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     3086.618,
+     0
+    ],
+    [
+     3087.022,
+     1
+    ],
+    [
+     3796.296,
+     0
+    ],
+    [
+     3796.698,
+     1
+    ]
+   ],
+   "int_edge_count": 12,
+   "frame_order_problems": [],
+   "mean_period_ms": 11.901,
+   "detect_calls": 618,
+   "cand_count_max": 4,
+   "edge_calls": 50,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    209,
+    210,
+    211,
+    212,
+    213,
+    215,
+    216,
+    217,
+    218,
+    219,
+    220,
+    232
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 palm ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 353,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "60ba8328e4bce25f",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     755.861,
+     0
+    ],
+    [
+     756.263,
+     1
+    ],
+    [
+     1367.219,
+     0
+    ],
+    [
+     1367.621,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.035,
+   "detect_calls": 350,
+   "cand_count_max": 4,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 idle ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "mean_period_ms": 9.936,
+   "detect_calls": 275,
+   "cand_count_max": 0,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "int_problems": []
+  },
+  {
+   "name": "step3 recal ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 500,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "890b22d931be85e3",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     2274.948,
+     0
+    ],
+    [
+     2287.047,
+     1
+    ]
+   ],
+   "int_edge_count": 4,
+   "frame_order_problems": [],
+   "mean_period_ms": 16.912,
+   "detect_calls": 496,
+   "cand_count_max": 2,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "int_problems": []
+  },
+  {
+   "name": "step3 standard ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 621,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "515b831ee021bd21",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     3086.618,
+     0
+    ],
+    [
+     3087.022,
+     1
+    ],
+    [
+     3796.296,
+     0
+    ],
+    [
+     3796.698,
+     1
+    ]
+   ],
+   "int_edge_count": 12,
+   "frame_order_problems": [],
+   "mean_period_ms": 11.901,
+   "detect_calls": 618,
+   "cand_count_max": 4,
+   "edge_calls": 50,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    209,
+    210,
+    211,
+    212,
+    213,
+    215,
+    216,
+    217,
+    218,
+    219,
+    220,
+    232
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 palm ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 353,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "60ba8328e4bce25f",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     755.861,
+     0
+    ],
+    [
+     756.263,
+     1
+    ],
+    [
+     1367.219,
+     0
+    ],
+    [
+     1367.621,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.035,
+   "detect_calls": 350,
+   "cand_count_max": 4,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 idle ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "mean_period_ms": 9.936,
+   "detect_calls": 275,
+   "cand_count_max": 0,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "int_problems": []
+  },
+  {
+   "name": "step3 recal ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 500,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "890b22d931be85e3",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     2274.948,
+     0
+    ],
+    [
+     2287.047,
+     1
+    ]
+   ],
+   "int_edge_count": 4,
+   "frame_order_problems": [],
+   "mean_period_ms": 16.912,
+   "detect_calls": 496,
+   "cand_count_max": 2,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "int_problems": []
+  },
+  {
+   "name": "step3 standard ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 621,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "515b831ee021bd21",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     3086.618,
+     0
+    ],
+    [
+     3087.022,
+     1
+    ],
+    [
+     3796.296,
+     0
+    ],
+    [
+     3796.698,
+     1
+    ]
+   ],
+   "int_edge_count": 12,
+   "frame_order_problems": [],
+   "mean_period_ms": 11.901,
+   "detect_calls": 618,
+   "cand_count_max": 4,
+   "edge_calls": 50,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    209,
+    210,
+    211,
+    212,
+    213,
+    215,
+    216,
+    217,
+    218,
+    219,
+    220,
+    232
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 palm ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 353,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "60ba8328e4bce25f",
+   "int_edges_ms": [
+    [
+     273.384,
+     0
+    ],
+    [
+     285.424,
+     1
+    ],
+    [
+     755.861,
+     0
+    ],
+    [
+     756.263,
+     1
+    ],
+    [
+     1367.219,
+     0
+    ],
+    [
+     1367.621,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.035,
+   "detect_calls": 350,
+   "cand_count_max": 4,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch corner row 0 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [0, 1] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 30,
+   "mean_period_ms": 10.217,
+   "detect_calls": 121,
+   "cand_count_max": 1,
+   "edge_calls": 62,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ]
+   ],
+   "edge_values": [
+    27,
+    37,
+    38,
+    39,
+    45,
+    46,
+    47,
+    48
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch corner row 0 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [0, 1] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 30,
+   "mean_period_ms": 10.219,
+   "detect_calls": 121,
+   "cand_count_max": 1,
+   "edge_calls": 62,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     0,
+     7
+    ],
+    [
+     1,
+     0,
+     7
+    ]
+   ],
+   "edge_values": [
+    27,
+    45,
+    46,
+    47,
+    216,
+    217,
+    218,
+    219
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch corner row 12 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [0, 1] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 30,
+   "mean_period_ms": 10.21,
+   "detect_calls": 121,
+   "cand_count_max": 1,
+   "edge_calls": 60,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     0
+    ],
+    [
+     1,
+     12,
+     0
+    ]
+   ],
+   "edge_values": [
+    37,
+    38,
+    39,
+    40,
+    210,
+    211,
+    212,
+    213,
+    231
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch corner row 12 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [0, 1] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 30,
+   "mean_period_ms": 10.212,
+   "detect_calls": 121,
+   "cand_count_max": 1,
+   "edge_calls": 60,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    209,
+    210,
+    211,
+    217,
+    218,
+    219,
+    231
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch edge row 0 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [1] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 30,
+   "mean_period_ms": 10.223,
+   "detect_calls": 121,
+   "cand_count_max": 1,
+   "edge_calls": 31,
+   "edge_axes": [
+    1
+   ],
+   "edge_nodes": [
+    [
+     1,
+     0,
+     3
+    ]
+   ],
+   "edge_values": [
+    24,
+    42,
+    43,
+    44,
+    45
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch edge row 6 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [0] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 23,
+   "mean_period_ms": 10.838,
+   "detect_calls": 115,
+   "cand_count_max": 1,
+   "edge_calls": 24,
+   "edge_axes": [
+    0
+   ],
+   "edge_nodes": [
+    [
+     0,
+     6,
+     0
+    ]
+   ],
+   "edge_values": [
+    37,
+    38,
+    39
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch edge row 6 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [0] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 23,
+   "mean_period_ms": 10.84,
+   "detect_calls": 115,
+   "cand_count_max": 1,
+   "edge_calls": 24,
+   "edge_axes": [
+    0
+   ],
+   "edge_nodes": [
+    [
+     0,
+     6,
+     7
+    ]
+   ],
+   "edge_values": [
+    216,
+    217,
+    218,
+    219
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch edge row 12 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [1] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "detect_depth": 528,
+   "touched_frames_with_candidate": 30,
+   "mean_period_ms": 10.177,
+   "detect_calls": 121,
+   "cand_count_max": 1,
+   "edge_calls": 30,
+   "edge_axes": [
+    1
+   ],
+   "edge_nodes": [
+    [
+     1,
+     12,
+     3
+    ]
+   ],
+   "edge_values": [
+    212,
+    213,
+    214,
+    215,
+    230
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 touch middle row 6 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "detect finds a candidate while the finger is down": true,
+    "cb_edge called for axes [] only": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 528,
+   "detect_depth": 520,
+   "touched_frames_with_candidate": 23,
+   "mean_period_ms": 10.845,
+   "detect_calls": 115,
+   "cand_count_max": 1,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194
+  },
+  {
+   "name": "step3 cfg[0x21] = 0x10: scan-skipped frames (section 5 step 8)",
+   "pass": true,
+   "items": {
+    "no reset other than the reset line": true,
+    "no finding other than the simulator model gap ['afe_duration']": true,
+    "every frame is either a full frame or a skipped frame (row_spread_stat, secondary_scan, publish; no raised_map_counter, noise_stat_cm, proximity, detect or frame_period)": true,
+    "the skip is reached (period 0x20000a1e != cfg[0x6b] at the test)": true
+   },
+   "frames": 237,
+   "skipped_frames": 229,
+   "first_skipped_frame": 0,
+   "first_skipped_ms": 48.194,
+   "periods_seen": [
+    12
+   ],
+   "frame_order_problems": [],
+   "findings": [
+    "afe_duration"
+   ],
+   "unexpected_resets": [],
+   "mean_period_ms": 14.806
+  }
+ ]
+}

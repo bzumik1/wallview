@@ -3,6 +3,7 @@
 #include "i2c.c"
 #include "div.c"
 #include "afe.c"
+#include "edge.c"
 #include "row.c"
 #include "report.c"
 #include "stats.c"

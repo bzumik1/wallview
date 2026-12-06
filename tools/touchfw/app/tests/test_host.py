@@ -187,6 +187,21 @@ def ref_prox(pin, keys, port, state, hold, cands, diff):
     return [state, hold, port, 0, 0, 0]
 
 
+VENDOR_EDGE_OFFSETS = (10, 0xF6, 10, 0xF6)
+
+
+def s8(value):
+    value &= 0xFF
+    return value - 0x100 if value >> 7 else value
+
+
+def ref_edge(offsets, axis, peak, inner, row, col):
+    ratio = min(toward_zero(abs(inner) << 7, peak) if peak else 0, 127)
+    far = (row if axis else col) != 0
+    position = (256 - ratio if far else ratio) + s8(offsets[2 * axis + far])
+    return max(0, min(256, position))
+
+
 @needs_clang
 class HostModules(unittest.TestCase):
     @classmethod
@@ -520,6 +535,74 @@ class HostModules(unittest.TestCase):
         self.assertEqual(out[1][:4], [0x81, 20, 0x0F, 0])
         self.assertEqual(out[2], [0x81, 20, 0x0F, 1, 40, 0x0B])
         self.assertEqual(out[8][:4], [0x80, 0, 0x0F, 1])
+
+    def check_edges(self, cases):
+        out = self.run_driver(["edge " + " ".join(str(v) for v in (*c[0], c[1], *c[2:])) for c in cases])
+        for c, got in zip(cases, out):
+            self.assertEqual(got, [ref_edge(c[0], *c[2:])], c)
+        return [got[0] for got in out]
+
+    def test_edge_vendor_offsets(self):
+        v = VENDOR_EDGE_OFFSETS
+        cases = [(v, 0, 0, 100, 50, 5, 0), (v, 0, 0, 100, 50, 5, 7), (v, 0, 1, 100, 50, 0, 3),
+                 (v, 0, 1, 100, 50, 12, 3), (v, 0, 0, 100, -50, 0, 0), (v, 0, 0, 100, 0, 0, 7),
+                 (v, 0, 1, 100, 0, 0, 0), (v, 0, 1, 100, 0, 12, 7), (v, 0, 0, 100, 100, 0, 0),
+                 (v, 0, 0, 100, 1000, 0, 7), (v, 0, 1, 100, -1000, 12, 0), (v, 0, 0, 0, 50, 0, 0),
+                 (v, 0, 0, 0, 50, 0, 7), (v, 0, 1, 0, 50, 12, 0), (v, 0, 0, -100, 50, 0, 0),
+                 (v, 0, 0, -100, 50, 0, 7), (v, 0, 0, 100, -32768, 0, 0), (v, 0, 0, 1, 32767, 0, 7)]
+        out = self.check_edges(cases)
+        self.assertEqual(out[:4], [64 + 10, 256 - 64 - 10, 64 + 10, 256 - 64 - 10])
+        self.assertEqual(out[4], 64 + 10)
+        self.assertEqual(out[5:8], [246, 10, 246])
+        self.assertEqual(out[8:11], [127 + 10, 256 - 127 - 10, 256 - 127 - 10])
+        self.assertEqual(out[11:14], [10, 246, 246])
+        self.assertEqual(out[14:16], [0, 256])
+        self.assertEqual(out[16:], [127 + 10, 256 - 127 - 10])
+
+    def test_edge_mirror_follows_axis(self):
+        v = (0, 0, 0, 0)
+        cases = [(v, 0, axis, 80, 20, row, col) for axis in (0, 1) for row in (0, 1, 6, 12) for col in (0, 1, 3, 7)]
+        out = self.check_edges(cases)
+        for c, got in zip(cases, out):
+            far = c[5] if c[2] else c[6]
+            self.assertEqual(got, 256 - 32 if far else 32, c)
+
+    def test_edge_offsets_signed_and_clamped(self):
+        cases = []
+        for offset in (0, 1, 0x7F, 0x80, 0x81, 0xF6, 0xFF):
+            for axis in (0, 1):
+                for far in (0, 1):
+                    offsets = [0x55, 0x66, 0x77, 0x88]
+                    offsets[2 * axis + far] = offset
+                    row, col = (12 * far, 4) if axis else (4, 7 * far)
+                    for inner in (0, 40, 400):
+                        cases.append((tuple(offsets), 0xAA, axis, 100, inner, row, col))
+        out = self.check_edges(cases)
+        self.assertEqual(min(out), 0)
+        self.assertEqual(max(out), 256)
+
+    def test_edge_ignores_r0(self):
+        v = VENDOR_EDGE_OFFSETS
+        out = self.check_edges([(v, r0, 0, 90, 30, 3, 7) for r0 in (0, 10, 0xF6, 0xFF)])
+        self.assertEqual(len(set(out)), 1)
+        self.assertEqual(out[0], 256 - (30 * 128 // 90) - 10)
+
+    def test_edge_random(self):
+        rng = random.Random(11)
+        cases = []
+        for _ in range(3000):
+            axis = rng.randrange(2)
+            far = rng.randrange(2)
+            row, col = rng.randrange(13), rng.randrange(8)
+            if axis:
+                row = 12 * far
+            else:
+                col = 7 * far
+            peak = rng.choice((0, rng.randrange(1, 600), s16(rng.getrandbits(16))))
+            inner = rng.choice((0, rng.randrange(-600, 600), s16(rng.getrandbits(16))))
+            offsets = tuple(rng.choice((10, 0xF6, rng.getrandbits(8))) for _ in range(4))
+            cases.append((offsets, rng.getrandbits(8), axis, peak, inner, row, col))
+        self.check_edges(cases)
 
 
 if __name__ == "__main__":

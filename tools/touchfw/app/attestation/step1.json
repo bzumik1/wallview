@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step1",
  "date": "2026-12-06",
- "source_sha256": "f28b5d9d4c2b1eece5ba9354fb547f747cf071c5ff4b06a88bb2a2a43c413354",
+ "source_sha256": "097666d57e8aace22325438bb3b8948a0c5fd56a24e327e3d1dad3b5b7025d74",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "02a7c62c0d4d81687107dd222bcd54cd7e60f6f817f182c47df2077aaa704a17",
+ "image_sha256": "81ae524f3b75c5185fdba913fa6053f5f10230220f49918157b1c38650cc2000",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -22,7 +22,7 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 302,
+   "frames": 278,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -32,18 +32,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.16,
+     273.384,
      0
     ],
     [
-     285.2,
+     285.424,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 9.092,
-   "irq3_entries": 4637,
+   "mean_period_ms": 9.936,
+   "irq3_entries": 4284,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -61,36 +61,36 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 511,
+   "frames": 500,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "b5bfb472814ff624",
+   "host_content_digest": "890b22d931be85e3",
    "int_edges_ms": [
     [
-     273.16,
+     273.384,
      0
     ],
     [
-     285.2,
+     285.424,
      1
     ],
     [
-     2256.442,
+     2274.948,
      0
     ],
     [
-     2268.542,
+     2287.047,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.543,
-   "irq3_entries": 13029,
+   "mean_period_ms": 16.912,
+   "irq3_entries": 12729,
    "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
@@ -108,7 +108,7 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 302,
+   "frames": 278,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -118,18 +118,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.16,
+     273.384,
      0
     ],
     [
-     285.2,
+     285.424,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 9.092,
-   "irq3_entries": 4637,
+   "mean_period_ms": 9.936,
+   "irq3_entries": 4284,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -147,36 +147,36 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 511,
+   "frames": 500,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "b5bfb472814ff624",
+   "host_content_digest": "890b22d931be85e3",
    "int_edges_ms": [
     [
-     273.16,
+     273.384,
      0
     ],
     [
-     285.2,
+     285.424,
      1
     ],
     [
-     2256.442,
+     2274.948,
      0
     ],
     [
-     2268.542,
+     2287.047,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.543,
-   "irq3_entries": 13029,
+   "mean_period_ms": 16.912,
+   "irq3_entries": 12729,
    "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
@@ -194,7 +194,7 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 302,
+   "frames": 278,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -204,18 +204,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.16,
+     273.384,
      0
     ],
     [
-     285.2,
+     285.424,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 9.092,
-   "irq3_entries": 4637,
+   "mean_period_ms": 9.936,
+   "irq3_entries": 4284,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -233,36 +233,36 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 511,
+   "frames": 500,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "b5bfb472814ff624",
+   "host_content_digest": "890b22d931be85e3",
    "int_edges_ms": [
     [
-     273.16,
+     273.384,
      0
     ],
     [
-     285.2,
+     285.424,
      1
     ],
     [
-     2256.442,
+     2274.948,
      0
     ],
     [
-     2268.542,
+     2287.047,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.543,
-   "irq3_entries": 13029,
+   "mean_period_ms": 16.912,
+   "irq3_entries": 12729,
    "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
@@ -280,15 +280,15 @@
    },
    "int_edges_ms": [
     [
-     263.149,
+     263.148,
      0
     ],
     [
-     263.155,
+     263.379,
      1
     ],
     [
-     275.181,
+     275.404,
      0
     ]
    ],
@@ -310,7 +310,7 @@
    "name": "step1 stack high-water (idle and recal, every instruction)",
    "high_water": {
     "idle": 280,
-    "recal": 304
+    "recal": 592
    },
    "entry_depth": {
     "prescan_setup": 32,
@@ -323,7 +323,7 @@
    "pass": true,
    "items": {
     "high-water 280 bytes in idle within the static peak 700": true,
-    "high-water 304 bytes in recal within the static peak 700": true
+    "high-water 592 bytes in recal within the static peak 700": true
    }
   },
   {
@@ -335,7 +335,7 @@
     "secondary_scan called with cfg[0x21] = 1": true,
     "depth below rom_secondary_scan within the stated bound 376": true
    },
-   "secondary_scan_calls": 100,
+   "secondary_scan_calls": 99,
    "depth": 184,
    "high_water": 244,
    "entry_depth": {
@@ -359,7 +359,7 @@
     "afe_duration"
    ],
    "unexpected_resets": [],
-   "frames": 102,
+   "frames": 101,
    "ms": 1500
   }
  ]

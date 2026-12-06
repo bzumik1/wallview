@@ -10,7 +10,7 @@ SLOT_MOD = "cb_mod"
 SLOT_EDGE = "cb_edge"
 SLOT_ROW = "cb_row"
 SLOT_AFE = "cb_afe_loader"
-DETECT_HOOK = "detect_hook"
+DETECT_HOOK = "noise_stat_cm"
 
 ASSUMED_MAIN = ("[I] no deeper than the rest of the touch-firmware.md 12.5 main path "
                 "(552 - main 8 - frame loop 24 = 520, veneer included)")
@@ -75,7 +75,9 @@ ENTRIES = (
              "[I] 12.5 IRQ3 frame use of 76 bytes above the exception frame (vendor wrapper, veneer and 0xcfe4)"),
     RomEntry("d1xx_dispatch", 0x8A28, None, IRQ4_DISPATCH, "[C] 12.5: d1xx_dispatch 20 + switch8 8"),
     RomEntry("deep_sleep", 0x8F4A, None, MAIN_PATH_REST, ASSUMED_MAIN),
-    RomEntry("delay", 0xD516, None, MAIN_PATH_REST, ASSUMED_MAIN),
+    RomEntry("delay", 0xD516, None, 0,
+             "[C] touch-firmware-reference.md ROM function table: delay 0xd516 own frame 0, worst path 0 (a busy "
+             "loop that calls nothing); called directly, no veneer"),
     RomEntry("trk_cost", 0x9CB4, None, MAIN_PATH_REST, ASSUMED_MAIN, (SLOT_DIV,)),
     RomEntry("trk_assign", 0x9AD0, None, MAIN_PATH_REST, ASSUMED_MAIN),
     RomEntry("trk_update", 0x98AC, None, MAIN_PATH_REST, ASSUMED_MAIN),

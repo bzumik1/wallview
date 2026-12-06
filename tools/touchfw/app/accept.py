@@ -21,12 +21,13 @@ CFG_BASE = 0x1604
 CFG_FRAME_PERIOD = CFG_BASE + 0x6B
 CFG_SECONDARY_SCAN = CFG_BASE + 0x21
 MS_PS = 10 ** 9
-STEPS = ("step0", "step1", "step2")
+STEPS = ("step0", "step1", "step2", "step3")
 IRQ3_EXCEPTION = 16 + 3
 AFE_IRQ_STATUS = 0x40001084
 STACK_TOP = 0x20000370
 STACK_BOTTOM = 0x20000070
 CALLBACK_SLOTS = 0x20000AB4
+CALLBACK_NAMES = ("cb_div", "cb_mod", "cb_edge", "cb_row", "cb_afe_loader")
 FRAME_ENTRIES = ("frame_start", "prescan_setup", "recal", "secondary_scan", "noise_listen", "main_scan",
                  "ref_minus_raw", "publish_hook")
 DEPTH_ENTRIES = ("prescan_setup", "recal", "secondary_scan", "noise_listen", "main_scan", "ref_minus_raw")
@@ -61,6 +62,25 @@ PROX_PULSE_MS = (0.2, 0.8)
 PROX_ENABLE_MS = 400
 PROX_RUN_MS = 3000
 PROX_FINGERS = ((1000, 1600, 1.5, 3.5, 120, 2.0), (2200, 2500, 1.0, 3.0, 120, 2.0))
+STEP3_ENTRIES = ("baseline_drift", "key_handler", "detect", "frame_period")
+STEP3_ORDER = STEP2_ORDER + list(STEP3_ENTRIES) + ["publish"]
+STEP3_SKIPPED_ORDER = ["frame_start", "prescan_setup", "recal", "row_spread_stat", "secondary_scan", "publish"]
+CAND_COUNT = 0x20000A1F
+TICK_PERIOD = 0x20000A1E
+CFG_EDGE_OFFSETS = CFG_BASE + 0x5B
+TOUCH_MS = (700, 1100)
+TOUCH_RUN_MS = 1500
+TOUCH_AMPLITUDE = 150
+TOUCH_PLACES = (
+    ("corner row 0 col 0", 0.0, 0.0, {0, 1}), ("corner row 0 col 7", 0.0, 7.0, {0, 1}),
+    ("corner row 12 col 0", 12.0, 0.0, {0, 1}), ("corner row 12 col 7", 12.0, 7.0, {0, 1}),
+    ("edge row 0 col 3", 0.0, 3.0, {1}), ("edge row 6 col 0", 6.0, 0.0, {0}),
+    ("edge row 6 col 7", 6.0, 7.0, {0}), ("edge row 12 col 3", 12.0, 3.0, {1}),
+    ("middle row 6 col 3", 6.0, 3.0, set()),
+)
+SKIP_CFG21 = 0x10
+SKIP_RUN_MS = 4000
+STEP3_SKIP_CHECK = f"step3 cfg[0x21] = {SKIP_CFG21:#04x}: scan-skipped frames (section 5 step 8)"
 
 
 def source_files(repo=REPO):
@@ -122,6 +142,9 @@ def expected_names(step):
     if step == "step2":
         return ([f"step2 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
                 + [STEP2_PROXIMITY_CHECK, STEP2_STACK_CHECK])
+    if step == "step3":
+        return ([f"step3 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
+                + [f"step3 touch {place[0]}" for place in TOUCH_PLACES] + [STEP3_SKIP_CHECK])
     return []
 
 
@@ -284,10 +307,10 @@ def map_symbols(map_path):
     return out
 
 
-def rom_veneers():
+def rom_veneers(names=FRAME_ENTRIES + ("irq3_line_done",)):
     sys.path.insert(0, str(HERE))
     import rom
-    return {name: rom.BY_SYMBOL["rom_" + name].target for name in FRAME_ENTRIES + ("irq3_line_done",)}
+    return {name: rom.BY_SYMBOL["rom_" + name].target for name in names}
 
 
 class Window:
@@ -314,8 +337,7 @@ class Step1Probe:
         self.afe_depth = None
         self.ref_minus_raw_returns = []
         self.expected_afe = expected_afe_writes(image)
-        self.callbacks = [symbols[n] | 1 for n in ("cb_div", "cb_mod")] + [0] + [symbols[n] | 1 for n in
-                                                                                 ("cb_row", "cb_afe_loader")]
+        self.callbacks = [symbols[n] | 1 if n in symbols else 0 for n in CALLBACK_NAMES]
         chip = self.chip
         chip.listen(self.on_event)
         chip.mmio_listeners.append(self.on_write)
@@ -441,7 +463,7 @@ class StackProbe:
         self.open = {}
         self.depth = {name: None for name in entries}
         self.calls = {name: 0 for name in entries}
-        veneers = rom_veneers()
+        veneers = rom_veneers(entries)
         for name in entries:
             self.chip.add_call_watch(veneers[name], Window(lambda c, n=name: self.enter(n),
                                                            lambda c, tok, n=name: self.leave(n)))
@@ -729,6 +751,224 @@ def step2_checks(image_path):
     return checks
 
 
+def s8(value):
+    return value - 0x100 if value & 0x80 else value
+
+
+def edge_reference(offsets, axis, peak, inner, row, col):
+    magnitude = abs(inner) << 7
+    ratio = 0 if peak == 0 else (abs(magnitude) // abs(peak)) * (1 if peak > 0 else -1)
+    ratio = min(ratio, 127)
+    far = (row if axis else col) != 0
+    position = (256 - ratio if far else ratio) + s8(offsets[2 * axis + far])
+    return max(0, min(256, position))
+
+
+class Step3Probe(Step2Probe):
+    def __init__(self, sim, symbols, image):
+        super().__init__(sim, symbols, image)
+        from unicorn import arm_const
+        self.regs = arm_const
+        self.offsets = image[CFG_EDGE_OFFSETS:CFG_EDGE_OFFSETS + 4]
+        self.hook = symbols["noise_stat_cm"] | 1
+        self.detect_hooks = set()
+        self.cand_counts = []
+        self.edge_calls = []
+        self.edge_mismatches = []
+        veneers = rom_veneers(STEP3_ENTRIES)
+        for name in STEP3_ENTRIES:
+            self.chip.add_call_watch(veneers[name], Window(lambda c, n=name: self.step3_entry(c, n),
+                                                           lambda c, tok, n=name: self.step3_return(c, n)))
+        self.chip.add_call_watch(symbols["publish"], Window(lambda c: self.calls.append((c.now(), "publish")),
+                                                            lambda c, tok: None))
+        self.chip.add_call_watch(symbols["cb_edge"], Window(self.edge_entry, self.edge_return))
+
+    def reg(self, name):
+        return self.chip.mu.reg_read(getattr(self.regs, "UC_ARM_REG_" + name))
+
+    def s16(self, address):
+        return int.from_bytes(self.chip.read_ram(address, 2), "little", signed=True)
+
+    def step3_entry(self, chip, name):
+        self.calls.append((chip.now(), name))
+        if name == "detect":
+            self.detect_hooks.add(self.reg("R0"))
+        return True
+
+    def step3_return(self, chip, name):
+        if name == "detect":
+            self.cand_counts.append((chip.now(), chip.read_ram(CAND_COUNT, 1)[0]))
+
+    def edge_entry(self, chip):
+        sp = self.reg("SP")
+        axis, peak, inner = self.reg("R1"), self.s16(self.reg("R2")), self.s16(self.reg("R3"))
+        row, col = struct.unpack("<2I", chip.read_ram(sp, 8))
+        return axis, row, col, edge_reference(self.offsets, axis, peak, inner, row, col)
+
+    def edge_return(self, chip, token):
+        axis, row, col, expected = token
+        got = self.reg("R0")
+        self.edge_calls.append((chip.now(), axis, row, col, got))
+        if got != expected:
+            self.edge_mismatches.append((round(chip.now() / 1e9, 3), axis, row, col, got, expected))
+
+    def order_problems(self, expected=STEP3_ORDER, skipped=None):
+        frames = self.frames()
+        problems = [k for k, f in enumerate(frames[:-1]) if f != expected and f != skipped]
+        return problems, len(frames)
+
+    def periods(self):
+        starts = sorted(t for t, n in self.calls if n == "frame_start")
+        gaps = [(b - a) / 1e9 for a, b in zip(starts[10:], starts[11:])]
+        return starts, (round(sum(gaps) / len(gaps), 3) if gaps else None)
+
+    def step3_items(self):
+        return {
+            "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)":
+                list(struct.unpack("<5I", self.chip.read_ram(CALLBACK_SLOTS, 20))) == self.callbacks
+                and self.callbacks[2] != 0,
+            "detect called with r0 = noise_stat_cm (Thumb bit), every frame": self.detect_hooks == {self.hook},
+            "cb_edge returns the documented value on every call": not self.edge_mismatches,
+        }
+
+    def step3_info(self):
+        starts, mean = self.periods()
+        return {"mean_period_ms": mean, "detect_calls": sum(1 for _, n in self.calls if n == "detect"),
+                "cand_count_max": max((c for _, c in self.cand_counts), default=None),
+                "edge_calls": len(self.edge_calls),
+                "edge_axes": sorted({a for _, a, _, _, _ in self.edge_calls}),
+                "edge_nodes": sorted({(a, r, c) for _, a, r, c, _ in self.edge_calls})[:12],
+                "edge_values": sorted({v for *_, v in self.edge_calls})[:12],
+                "edge_mismatches": self.edge_mismatches[:5],
+                "first_frame_ms": round(starts[0] / 1e9, 3) if starts else None}
+
+
+def step3_scenario(image_path, symbols, name, ram_policy):
+    chip, core_scenarios, _, system = sim_imports()
+    factory = lambda panel=None, **options: system.vendor_system(str(image_path), panel=panel, **options)
+    sim, duration = core_scenarios.build(factory, name, 1, ram_policy=ram_policy)
+    probe = Step3Probe(sim, symbols, image_path.read_bytes())
+    sim.run_ms(duration)
+    resets = [(round(t / chip.MS, 2), cause) for t, cause in sim.chip.resets]
+    unexpected = [r for r in resets if r[1] != "reset line"]
+    wrong_order, frame_count = probe.order_problems()
+    items = {"frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, "
+             "frame_period, publish), every frame": not wrong_order and frame_count > 2,
+             **probe.step3_items(),
+             "no finding, fault or unexpected reset": not sim.chip.findings and not unexpected}
+    info = {"int_edges_ms": [[round(t / 1e9, 3), level] for t, level in sim.int_edges[:6]],
+            "int_edge_count": len(sim.int_edges), "frame_order_problems": wrong_order[:5], **probe.step3_info()}
+    if name in STEP1_SCENARIOS:
+        step1_items, step1_info = probe.evaluate()
+        del step1_items["frame steps in vendor order (frame_start .. ref_minus_raw), every frame"]
+        del step1_items["callback slots 0x20000ab4-0x20000ac4"]
+        items.update(step1_items)
+        rise = probe.int_rise_problems()
+        items["INT high only after noise_stat_cm of its frame"] = not rise
+        info["int_problems"] = step1_info["int_problems"] + rise[:5]
+    return {"name": f"step3 {name} ram={ram_policy}", "pass": all(items.values()), "items": items,
+            "frames": sim.timer.reload_count, "findings": [f["kind"] for f in sim.chip.findings[:10]],
+            "reset_causes": sorted({c for _, c in resets}), "unexpected_resets": unexpected,
+            "host_errors": len(sim.host.errors), "host_content_digest": sim.host_digest(False), **info}
+
+
+def static_depth(image_path, name):
+    sys.path.insert(0, str(HERE))
+    import link
+    import rom
+    import stack
+    work = image_path.parent
+    linked = link.link_object((work / "app.o").read_bytes(), rom.symbols())
+    graph = stack.Graph(stack.parse_su((work / "app.su").read_text()), linked.functions, linked.calls)
+    return graph.depth(name)[0]
+
+
+def touch_check(image_path, symbols, budget, place):
+    label, row, col, axes = place
+    detect_bound = static_depth(image_path, "rom_detect")
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel, Finger
+    from host import mainline_driver
+    panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
+    sim = system.vendor_system(str(image_path), panel=panel, take_point="instr")
+    probe = Step3Probe(sim, symbols, image_path.read_bytes())
+    stack = StackProbe(sim, ("detect",))
+    sim.host.start("driver", mainline_driver)
+    sim.run_ms(TOUCH_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    wrong_order, frame_count = probe.order_problems()
+    touch = (TOUCH_MS[0] * MS_PS, TOUCH_MS[1] * MS_PS)
+    touched = [c for t, c in probe.cand_counts if touch[0] <= t <= touch[1]]
+    edge_axes = {a for t, a, *_ in probe.edge_calls if touch[0] <= t <= touch[1] + 50 * MS_PS}
+    high_water = STACK_TOP - stack.lowest
+    items = {
+        "frame steps in vendor order, every frame": not wrong_order and frame_count > 2,
+        **probe.step3_items(),
+        "detect finds a candidate while the finger is down": any(c >= 1 for c in touched),
+        f"cb_edge called for axes {sorted(axes)} only": edge_axes == axes,
+        f"high-water within the static peak {budget}": high_water <= budget,
+        f"depth below rom_detect within its static bound {detect_bound} (rom.py bound plus our callbacks)":
+            stack.depth["detect"] is not None and stack.depth["detect"] <= detect_bound,
+        "no finding, fault or unexpected reset": not sim.chip.findings and not resets,
+    }
+    return {"name": f"step3 touch {label}", "pass": all(items.values()), "items": items,
+            "frames": sim.timer.reload_count, "findings": [f["kind"] for f in sim.chip.findings[:10]],
+            "unexpected_resets": resets, "high_water": high_water, "detect_depth": stack.depth["detect"],
+            "touched_frames_with_candidate": sum(1 for c in touched if c >= 1), **probe.step3_info()}
+
+
+def skip_check(image_path, symbols):
+    image = bytearray(image_path.read_bytes())
+    sys.path.insert(0, str(REPO / "tools" / "touchfw"))
+    import cstimg
+    image[CFG_SECONDARY_SCAN] = SKIP_CFG21
+    image[-4:] = cstimg.checksum(bytes(image)).to_bytes(4, "little")
+    patched = REPO / "out" / "touchfw-app" / "app-skip.bin"
+    patched.parent.mkdir(parents=True, exist_ok=True)
+    patched.write_bytes(bytes(image))
+    chip, core_scenarios, _, system = sim_imports()
+    factory = lambda panel=None, **options: system.vendor_system(str(patched), panel=panel, **options)
+    sim, _ = core_scenarios.build(factory, "idle", 1)
+    probe = Step3Probe(sim, symbols, bytes(image))
+    periods = []
+    probe.chip.add_call_watch(symbols["publish"], Window(
+        lambda c: periods.append((c.now(), c.read_ram(TICK_PERIOD, 1)[0])) and None, lambda c, tok: None))
+    sim.run_ms(SKIP_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    frames = probe.frames()
+    wrong_order, frame_count = probe.order_problems(STEP3_ORDER[:3] + ["row_spread_stat", "secondary_scan"]
+                                                    + STEP3_ORDER[4:], STEP3_SKIPPED_ORDER)
+    skipped = [k for k, f in enumerate(frames[:-1]) if f == STEP3_SKIPPED_ORDER]
+    other = sorted({f["kind"] for f in sim.chip.findings} - SECONDARY_MODEL_GAPS)
+    items = {
+        "no reset other than the reset line": not resets,
+        f"no finding other than the simulator model gap {sorted(SECONDARY_MODEL_GAPS)}": not other,
+        "every frame is either a full frame or a skipped frame (row_spread_stat, secondary_scan, publish; "
+        "no raised_map_counter, noise_stat_cm, proximity, detect or frame_period)": not wrong_order,
+        "the skip is reached (period 0x20000a1e != cfg[0x6b] at the test)": bool(skipped),
+    }
+    first_skip = skipped[0] if skipped else None
+    return {"name": STEP3_SKIP_CHECK, "pass": all(items.values()), "items": items, "frames": frame_count,
+            "skipped_frames": len(skipped), "first_skipped_frame": first_skip,
+            "first_skipped_ms": round(sorted(t for t, n in probe.calls if n == "frame_start")[first_skip] / 1e9, 3)
+            if first_skip is not None else None,
+            "periods_seen": sorted({p for _, p in periods}), "frame_order_problems": wrong_order[:5],
+            "findings": sorted({f["kind"] for f in sim.chip.findings}), "unexpected_resets": resets,
+            "mean_period_ms": probe.periods()[1]}
+
+
+def step3_checks(image_path):
+    symbols, budget = step_inputs(image_path)
+    checks = []
+    for policy in RAM_POLICIES:
+        for name in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS:
+            checks.append(step3_scenario(image_path, symbols, name, policy))
+    for place in TOUCH_PLACES:
+        checks.append(touch_check(image_path, symbols, budget, place))
+    checks.append(skip_check(image_path, symbols))
+    return checks
+
+
 def step_inputs(image_path):
     map_path = image_path.with_name("app.map")
     if not map_path.is_file():
@@ -761,7 +1001,10 @@ def step1_checks(image_path):
 INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries", "afe_loader_calls", "high_water",
              "entry_depth", "depth", "secondary_scan_calls", "row_spread_before_first_ref_minus_raw_ends_ms",
              "end_state", "palm_holdoff_max", "raised_frames_max", "proximity_states", "frame_order_problems",
-             "int_problems", "d04b_reads", "state_changes_ms", "pulses_ms")
+             "int_problems", "d04b_reads", "state_changes_ms", "pulses_ms", "detect_calls", "cand_count_max",
+             "edge_calls", "edge_axes", "edge_nodes", "edge_values", "edge_mismatches", "detect_depth",
+             "touched_frames_with_candidate", "skipped_frames", "first_skipped_frame", "first_skipped_ms",
+             "periods_seen")
 
 
 def show(checks):
@@ -780,7 +1023,7 @@ def run(step, image_path, variant, write):
     sys.path.insert(0, str(HERE))
     import build
     image = image_path.read_bytes()
-    checks = {"step0": step0_checks, "step1": step1_checks, "step2": step2_checks}[step](image_path)
+    checks = {"step0": step0_checks, "step1": step1_checks, "step2": step2_checks, "step3": step3_checks}[step](image_path)
     show(checks)
     att = {"format": 1, "step": step, "date": datetime.date.today().isoformat(),
            "source_sha256": source_hash(), "variant": variant, "compiler": build.compiler_version(),

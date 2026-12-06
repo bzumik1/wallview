@@ -37,7 +37,7 @@ static void set_callbacks(void)
 {
     CB_DIV = (uint32_t)cb_div;
     CB_MOD = (uint32_t)cb_mod;
-    CB_EDGE = 0;
+    CB_EDGE = (uint32_t)cb_edge;
     CB_ROW = (uint32_t)cb_row;
     CB_AFE = (uint32_t)cb_afe_loader;
 }

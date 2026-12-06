@@ -41,6 +41,10 @@ static void scan(void)
     YOUNG_LIMIT = 1;
     int_release();
     proximity();
+    rom_baseline_drift();
+    rom_key_handler();
+    rom_detect(noise_stat_cm);
+    rom_frame_period();
 }
 
 static void frame(void)

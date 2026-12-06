@@ -9,6 +9,8 @@
 #define CFG_ALT_CHANNELS 0x07u
 #define CFG_SECONDARY_SCAN 0x21u
 #define CFG_INT_PIN 0x26u
+#define CFG_EDGE_X_NEAR 0x5bu
+#define CFG_EDGE_Y_NEAR 0x5du
 #define CFG_AFE_1088_LO 0x64u
 #define CFG_AFE_108A_LO 0x65u
 #define CFG_AFE_1088_HI 0x66u

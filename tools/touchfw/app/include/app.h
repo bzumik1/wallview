@@ -17,6 +17,8 @@ int32_t cb_div(int32_t a, int32_t b);
 int32_t cb_mod(int32_t a, int32_t b);
 void cb_row(uint16_t *samples, uint32_t row, uint64_t *marks);
 void cb_afe_loader(void);
+uint32_t cb_edge(uint32_t off_u8, uint32_t axis, const int16_t *peak, const int16_t *inner, uint32_t row,
+                 uint32_t col);
 
 int32_t __aeabi_idiv(int32_t a, int32_t b);
 uint32_t __aeabi_uidiv(uint32_t a, uint32_t b);
