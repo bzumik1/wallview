@@ -179,7 +179,8 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 - The PDM card has the microphones on channels 2 and 3, about 2 cm apart, 24-bit data in 32-bit samples, controller high-pass on. Noise is about −92 dBFS (300 Hz–4 kHz).
 - Every PDM stream starts with garbage: about 45–90 ms at 48 kHz, up to 0.36 s raw at 16 kHz with 4 channels (including a DC ramp); after a 100 Hz Butterworth high-pass it is gone by 180 ms.
 - A −20 dBFS sweep at `Master` 220 peaks at −27 dBFS on the microphone.
-- The microphone lags the loopback by 9–11 ms.
+- The microphone lags the loopback by 9.2 and 10.9 ms in the probe and 4.0–17.5 ms in the speaker run (two `arecord` processes, start skew). The PDM and codec cards share a clock: drift ≤ 0.11 ppm (sync pips, 7 runs).
+- #168 (dev45): `AMIC_CFG0` reads 0x80 during capture with `Mic Boost` 0; at `Master` 240 and a −14 dBFS source the loopback peaks at −21.5 dBFS with THD 0.13 % (no clipping). `Mic Boost` 0–3 gives +12.2, +8.1 and +8.7 dB per step (1 kHz tone). The loopback is the source plus `Master` in dB minus about 2 dB (−2.1 dB at 200, −2.0 dB at 240), cause unknown.
 - The microphone spectrum has a hump at 19.6 kHz.
 - Speaker THD measured through the microphone: 13–37 % at 500–1000 Hz (#162).
 - Aliasing at 16 kHz (`hw`, 4 channels): no folded hump (2–5 kHz matches the 48 kHz recording within 0.5 dB); a 12 kHz tone at −70 dBFS on the microphone gives no 4 kHz alias above the −115 dBFS floor (rejection more than 45 dB). With `-c 4` channels 0–1 are digital zero, 2–3 are the microphones (−92 dBFS, within 0.5 dB of each other).
