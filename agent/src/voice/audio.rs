@@ -12,9 +12,11 @@ use super::aec::Preset;
 use super::echo::{self, EchoPath, Reference, ReferenceConditioner, SharedLoopback};
 use super::measure::{self, InjectedInput};
 use super::microphone::{high_pass, Conditioner, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
-use crate::media::{Claim, Speaker, Tuning};
+use crate::media::{Claim, Format, Speaker, Tuning};
 
 pub use super::microphone::{CHUNK_SAMPLES, SAMPLE_RATE};
+
+pub const VOICE_FORMAT: Format = Format { rate: SAMPLE_RATE, channels: 1 };
 
 const CAPTURE_DEVICE: &str = "hw:CARD=PDM,DEV=0";
 const PLAYBACK_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
@@ -397,9 +399,9 @@ pub struct Playback {
 }
 
 impl Playback {
-    pub fn start(speaker: Claim, tap: Option<File>, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+    pub fn start(speaker: Claim, format: Format, tap: Option<File>, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
         let mut child = Command::new("aplay")
-            .args(["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
+            .args(["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &format.rate.to_string(), "-c", &format.channels.to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -417,7 +419,7 @@ impl Playback {
         let first_written = Arc::new(OnceLock::new());
         let written = first_written.clone();
         let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
-            write_all(stdin, received, &output, tap, &written);
+            write_all(stdin, received, &output, format, tap, &written);
             reap(&waiting);
             if !stopped.load(Ordering::SeqCst) {
                 finished(&stopped);
@@ -474,8 +476,8 @@ fn record(tap: &mut Option<File>, data: &[u8]) {
     }
 }
 
-fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker, mut tap: Option<File>, first_written: &OnceLock<Instant>) {
-    let mut tuning = Tuning::new(SAMPLE_RATE, 1, speaker.tuned());
+fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker, format: Format, mut tap: Option<File>, first_written: &OnceLock<Instant>) {
+    let mut tuning = Tuning::new(format.rate, format.channels, speaker.tuned());
     for data in received {
         tuning.set_enabled(speaker.tuned());
         let tuned = tuning.process(&data);
@@ -534,7 +536,11 @@ pub fn error_tone() -> Vec<u8> {
 }
 
 pub fn duration(sound_bytes: usize) -> Duration {
-    Duration::from_secs_f64(sound_bytes as f64 / 2.0 / SAMPLE_RATE as f64)
+    duration_in(VOICE_FORMAT, sound_bytes)
+}
+
+pub fn duration_in(format: Format, bytes: usize) -> Duration {
+    Duration::from_secs_f64(bytes as f64 / format.frame_bytes() as f64 / format.rate as f64)
 }
 
 #[cfg(test)]

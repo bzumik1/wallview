@@ -900,9 +900,10 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
         }
         VOICE_ASSISTANT_CONFIGURATION_REQUEST => send_message(sender, VOICE_ASSISTANT_CONFIGURATION_RESPONSE, voice::wake_word_configuration(&device.voice))?,
         VOICE_ASSISTANT_SET_CONFIGURATION => voice::set_wake_word_configuration(&device.voice, data),
-        VOICE_ASSISTANT_ANNOUNCE_REQUEST => {
-            send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?
-        }
+        VOICE_ASSISTANT_ANNOUNCE_REQUEST => match &subscriptions.voice {
+            Some(session) => session.deliver(message_type, data),
+            None => send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?,
+        },
         EXECUTE_SERVICE_REQUEST => execute_service(context, data, subscriptions, session)?,
         SUBSCRIBE_LOGS_REQUEST => subscribe_logs(context, data, subscriptions),
         TEXT_COMMAND_REQUEST => {

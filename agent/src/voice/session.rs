@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 use prost::Message;
 
 use crate::api::{
-    VoiceAssistantAnnounceFinished, VoiceAssistantAudio, VoiceAssistantAudioSettings, VoiceAssistantEventResponse, VoiceAssistantRequest, VoiceAssistantResponse,
+    VoiceAssistantAnnounceFinished, VoiceAssistantAnnounceRequest, VoiceAssistantAudio, VoiceAssistantAudioSettings, VoiceAssistantEventResponse, VoiceAssistantRequest, VoiceAssistantResponse,
     VoiceAssistantTimerEventResponse,
 };
 use crate::device::Device;
 use crate::esphome::message_type;
 use crate::esphome::Sender;
-use crate::media::Claim;
+use crate::media::{Claim, Download, Format};
 
+use super::announce::{self, Announcement, Part, Received, Source};
 use super::audio::{self, Capture, Levels, Playback, SpeechDetector};
 use super::listener::{self, Counter, Heard, Listener};
 use super::measure::{self, Injection, Run, Stage, Trigger};
@@ -149,6 +150,9 @@ struct Worker {
     pending_cue: bool,
     playback: Option<Playback>,
     playback_answer: bool,
+    announcement: Option<Announcement>,
+    announcement_source: Option<Source>,
+    playback_announcement: bool,
     playing_until: Instant,
     playback_finishing: bool,
     pending_chime: bool,
@@ -192,6 +196,9 @@ impl Worker {
             pending_cue: false,
             playback: None,
             playback_answer: false,
+            announcement: None,
+            announcement_source: None,
+            playback_announcement: false,
             playing_until: now,
             playback_finishing: false,
             pending_chime: false,
@@ -238,6 +245,8 @@ impl Worker {
                     self.pending_press = Some(self.device.voice.last_listen().unwrap_or(now));
                 } else if mode == Mode::Off {
                     crate::log_info!("voice: Listen ignored while off");
+                } else if self.pipeline.announcing() {
+                    crate::log_info!("voice: Listen ignored during an announcement");
                 } else if self.pipeline.press_answered() {
                     crate::log_info!("voice: Listen ignored, a Listen run is in progress");
                 } else {
@@ -247,6 +256,7 @@ impl Worker {
                 actions.extend(started);
             }
             actions.extend(self.pipeline.tick(now, mode));
+            actions.extend(self.feed_announcement(now));
             actions.extend(self.watch_playback(now));
             if actions.into_iter().any(|action| self.apply(action).is_err()) {
                 failed = true;
@@ -356,7 +366,7 @@ impl Worker {
     }
 
     fn hold_speaker(&mut self) {
-        let talking = self.pipeline.in_conversation();
+        let talking = self.pipeline.in_conversation() || self.pipeline.announcing();
         if talking != self.conversation.is_some() {
             self.conversation = talking.then(|| self.device.media.speaker().hold());
         }
@@ -388,6 +398,9 @@ impl Worker {
         let Some(playback) = &mut self.playback else {
             return Vec::new();
         };
+        if self.playback_announcement && !self.playback_finishing {
+            return Vec::new();
+        }
         if self.playback_answer && !self.playback_finishing && now.duration_since(self.last_answer_audio) >= SILENT_ANSWER {
             playback.finish();
             self.playback_finishing = true;
@@ -405,6 +418,10 @@ impl Worker {
         self.playback = None;
         self.playback_chime = false;
         self.chime_held = false;
+        if std::mem::take(&mut self.playback_announcement) {
+            self.announcement_source = None;
+            return self.feed_announcement(now);
+        }
         let answer = std::mem::take(&mut self.playback_answer);
         if answer {
             self.mark(Stage::PlaybackEnd);
@@ -522,6 +539,10 @@ impl Worker {
                 }
                 Vec::new()
             }
+            message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST => match VoiceAssistantAnnounceRequest::decode(data) {
+                Ok(request) => self.announce(now, &request),
+                Err(_) => vec![Action::AnnouncementFinished { success: false }],
+            },
             message_type::VOICE_ASSISTANT_TIMER_EVENT_RESPONSE => {
                 if VoiceAssistantTimerEventResponse::decode(data).is_ok_and(|timer| timer.event_type == TIMER_FINISHED) {
                     self.ring();
@@ -620,9 +641,113 @@ impl Worker {
         }
     }
 
+    fn announce(&mut self, now: Instant, request: &VoiceAssistantAnnounceRequest) -> Vec<Action> {
+        crate::log_info!("voice: announcement{}", if request.preannounce_media_id.is_empty() { "" } else { " with the chime" });
+        self.device.set_backlight(true);
+        if self.playback_chime {
+            self.pending_chime = true;
+        }
+        self.playback = None;
+        self.playback_answer = false;
+        self.playback_announcement = false;
+        self.playback_chime = false;
+        self.chime_held = false;
+        self.pending_cue = false;
+        self.cue_after_chime = false;
+        self.pending_error_tone = false;
+        self.fail_run("announcement");
+        self.announcement_source = None;
+        self.announcement = Some(Announcement::new(request));
+        let mut actions = self.pipeline.announce(now);
+        actions.extend(self.feed_announcement(now));
+        actions
+    }
+
+    fn feed_announcement(&mut self, now: Instant) -> Vec<Action> {
+        let Some(mut announcement) = self.announcement.take() else {
+            return Vec::new();
+        };
+        loop {
+            if self.playback_announcement && self.playback_finishing {
+                break;
+            }
+            if self.announcement_source.is_none() {
+                self.announcement_source = announcement.next(now, Download::start);
+                if self.announcement_source.is_none() {
+                    return self.finish_announcement(now, announcement);
+                }
+            }
+            if self.playback_announcement && self.playing_until >= now + announce::LEAD {
+                break;
+            }
+            let Some(source) = &mut self.announcement_source else {
+                break;
+            };
+            let part = source.part;
+            match source.receive(now) {
+                Received::Nothing => break,
+                Received::Data(format, chunk) => self.play_announcement(&mut announcement, part, format, chunk),
+                Received::End if !self.playback_announcement => {
+                    announcement.failed(part, "no audio");
+                    self.announcement_source = None;
+                }
+                Received::End => self.end_announcement_part(),
+                Received::Failed(reason) => {
+                    announcement.failed(part, &reason);
+                    self.end_announcement_part();
+                }
+            }
+        }
+        self.announcement = Some(announcement);
+        Vec::new()
+    }
+
+    fn play_announcement(&mut self, announcement: &mut Announcement, part: Part, format: Format, chunk: Vec<u8>) {
+        if !self.playback_announcement {
+            self.playback = None;
+            self.playback_chime = false;
+            self.chime_held = false;
+            self.playback = self.start_playback(format, None);
+            self.playback_announcement = self.playback.is_some();
+            if !self.playback_announcement {
+                announcement.failed(part, "the speaker did not start");
+                self.announcement_source = None;
+                return;
+            }
+        }
+        self.playing_until = self.playing_until.max(Instant::now()) + audio::duration_in(format, chunk.len());
+        if let Some(playback) = &self.playback {
+            playback.write(chunk);
+        }
+    }
+
+    fn end_announcement_part(&mut self) {
+        match (&mut self.playback, self.playback_announcement) {
+            (Some(playback), true) => {
+                playback.finish();
+                self.playback_finishing = true;
+            }
+            _ => self.announcement_source = None,
+        }
+    }
+
+    fn finish_announcement(&mut self, now: Instant, announcement: Announcement) -> Vec<Action> {
+        let success = announcement.succeeded();
+        crate::log_info!("voice: announcement {}", if success { "played" } else { "failed" });
+        self.pipeline.announcement_finished(now);
+        if std::mem::take(&mut self.pending_chime) {
+            self.play_sound(audio::chime(), true);
+            self.playback_chime = self.playback.is_some();
+            self.chime_held = self.playback_chime;
+        } else if !success {
+            self.play_sound(audio::error_tone(), true);
+        }
+        vec![Action::AnnouncementFinished { success }]
+    }
+
     fn ring(&mut self) {
         self.device.set_backlight(true);
-        if self.playback_answer {
+        if self.playback_answer || self.pipeline.announcing() {
             self.pending_chime = true;
         } else {
             self.play_sound(audio::chime(), true);
@@ -631,13 +756,13 @@ impl Worker {
     }
 
     fn play_sound(&mut self, sound: Vec<u8>, replace: bool) {
-        if self.playback.is_some() && (self.playback_answer || !replace) {
+        if self.pipeline.announcing() || (self.playback.is_some() && (self.playback_answer || !replace)) {
             return;
         }
         self.playback = None;
         self.playback_chime = false;
         self.chime_held = false;
-        if let Some(mut playback) = self.start_playback(None) {
+        if let Some(mut playback) = self.start_playback(audio::VOICE_FORMAT, None) {
             self.playing_until = Instant::now() + audio::duration(sound.len());
             playback.write(sound);
             playback.finish();
@@ -648,7 +773,8 @@ impl Worker {
     }
 
     fn error_tone(&mut self) {
-        match tone_timing(self.playback.is_some(), self.playback_answer) {
+        let announcing = self.pipeline.announcing();
+        match tone_timing(self.playback.is_some() || announcing, self.playback_answer || announcing) {
             ToneTiming::Now => self.play_sound(audio::error_tone(), false),
             ToneTiming::Skip => crate::log_info!("voice: error tone skipped, the answer of this run is playing"),
             ToneTiming::AfterSound => self.pending_error_tone = true,
@@ -660,14 +786,14 @@ impl Worker {
         std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|error| crate::log_warning!("voice: cannot create the test answer: {error}")).ok()
     }
 
-    fn start_playback(&mut self, tap: Option<std::fs::File>) -> Option<Playback> {
+    fn start_playback(&mut self, format: Format, tap: Option<std::fs::File>) -> Option<Playback> {
         self.generation += 1;
         let generation = self.generation;
         let inbox = self.inbox.clone();
         self.playing_until = Instant::now();
         self.playback_finishing = false;
         let speaker = self.device.media.speaker().claim();
-        match Playback::start(speaker, tap, move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
+        match Playback::start(speaker, format, tap, move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
             Ok(playback) => Some(playback),
             Err(error) => {
                 crate::log_notice!("voice: cannot start the speaker: {error}");
@@ -729,7 +855,7 @@ impl Worker {
                 self.playback = None;
                 self.last_answer_audio = Instant::now();
                 let tap = self.answer_tap();
-                self.playback = self.start_playback(tap);
+                self.playback = self.start_playback(audio::VOICE_FORMAT, tap);
                 self.playback_answer = self.playback.is_some();
                 if let (Some(run), Some(playback)) = (&mut self.run, &self.playback) {
                     run.watch_first_audio(playback.first_written());
@@ -775,6 +901,10 @@ impl Worker {
             }
             Action::AnswerFinished => {
                 let finished = VoiceAssistantAnnounceFinished { success: true };
+                self.sender.send(message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED, &finished.encode_to_vec())
+            }
+            Action::AnnouncementFinished { success } => {
+                let finished = VoiceAssistantAnnounceFinished { success };
                 self.sender.send(message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED, &finished.encode_to_vec())
             }
             Action::EndPlayback => {
@@ -863,7 +993,7 @@ pub fn play_error_tone(device: &Device) {
         let sound = audio::error_tone();
         let length = audio::duration(sound.len());
         let (done, finished) = mpsc::channel();
-        match Playback::start(speaker.claim(), None, move |_: &AtomicBool| {
+        match Playback::start(speaker.claim(), audio::VOICE_FORMAT, None, move |_: &AtomicBool| {
             let _ = done.send(());
         }) {
             Ok(mut playback) => {
