@@ -5,8 +5,8 @@ simulator (issue #67, phase 1 of #66) can replay real data and be validated agai
 the controller's flash or talks to its boot loader; image S (checksum `0x42098f28`) is on the chip before, during and
 after every batch.
 
-Status: tool, guard and tests written and passing offline (section 6); run on the panel in pilots P-1241 and P-1604 and batch U (U-1612,
-section 11); I2, I3 and F are open (section 12). The plan was reviewed
+Status: tool, guard and tests written and passing offline (section 6); run on the panel in pilots P-1241 and P-1604
+and batches U, I2-I5, C and F (section 11); what is left is in section 12. The plan was reviewed
 in three rounds (senior embedded firmware, touch sensing, verification, licensing; all "safe after fixes", fixes
 applied). The implementation reviews of commit `9e75718` (firmware, verification) were "safe after fixes"; this
 revision carries their fixes to the guard and the tests, the panel-side steps of 8.0, and fixes in the tool for four
@@ -636,7 +636,8 @@ and repeats only an item that fails its check. 15 finger and control items (F00-
 single-batch plan: the mode-15 records use `max 2000` instead of 1000, because alternating modes 1 and 5 take about
 57 ms per dump and 1000 dumps would end the record at about 57 s, before the holds end; and two items are new (F13
 mode-0 two fingers and palm, F14 rest then circles). About 19 min for the finger block, 5 min for
-the stylus block; afterwards one tap on the kiosk confirms touch end to end.
+the stylus block; afterwards one tap on the kiosk confirms touch end to end. Run on 2026-12-06 (session
+`F-view-20261206-1359`, 14:02-14:36 UTC, 19 items passed, scored once; section 11).
 
 ### 8.3 Steps (Mac)
 
@@ -1035,6 +1036,145 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   fixed value. The A step of 0.73 is the C-4 miss, and by the frozen rule it leaves D-B not measured.
   Not tested: ambient, the cover glass. Posted on #67.
 
+### Batch F (2026-12-06)
+
+Session `F-view-20261206-1359`, development panel, 2026-12-06 14:02-14:36 UTC, the batch-F kit (8.4) with Jakub at the
+panel. The guide pages were shown on the panel's own display (the kit's `view` switch), not on a phone or tablet as
+decided in 8.4. 19 items passed: F00, F02-F09, F11-F15, F16 and the stylus items S1-S4. F08 and F15 needed one redo
+each (the later run is the accepted one: F08-141735 after F08-141515, F15-142746 after F15-142625). Read-only: no
+flash, no boot-loader traffic, no Home Assistant change. Scored once by `tests/touchfw/score_batch_f2.py` against the
+frozen `predictions-signal-v6.json` (`d8d81d54…`) and `predictions-F-sim.json` (`ff77d1cd…`); the verdicts are the
+frozen rules' own. The scorer was reviewed; the stylus metrics (`tests/touchfw/stylus_metrics_f.py`) and the
+common-mode analysis (`tests/touchfw/analyze_common_mode.py`) are exploratory and carry no predictions. Output in
+`local/f-analysis/` (`score-F.txt`, `stylus-F.txt`, `common-mode.txt`; not committed).
+
+| Entry | Predicted (frozen) | Measured | Outcome |
+|---|---|---|---|
+| P-F1-1b | boundary / node-centre raw ratio 0.45..0.75 (F07) | one node-centre hold (hold 1, centre 217,209: raw 124.4, post 118.5), no column-boundary hold | not measured |
+| P-F1-2b | post / raw: light boundary 0.60..0.85, firm centre >= 0.95 | light boundary: no hold in the class; firm centre 0.953 over 1 hold | hit, light clause not measured |
+| P-F1-3 | share of dumps without a candidate at T4 >= T1 + 0.20 (F04) | holds 1-5 centroids 210,207 / 270,210 / 210,232 / 262,232 / 450,203, all node centre; 0 of 59, 3 of 61, 0 of 57, 2 of 62, 1 of 55 dumps without a candidate; no hold in the T4 class | not measured |
+| P-F3-1 | no resolved step above 3 inside a contact (F03) | 13 contacts, 2757 resolved steps; 5 steps of 4, all with counter difference <= 3 and dt 48.22-55.05 ms; 4 unresolved steps with counter difference 4 (dt 70.83-76.42 ms) | **miss** |
+| P-F3-2 | event-0 read 1 frame after a pressed read that is 3 frames after the one before | 11 of 11 (3, 1) | hit |
+| P-F3-3 | count-0 read in a dropout at least 2 frames after the event-0 read | 7 dropouts, 4 with a count-0 read, all at step 2 | hit |
+| P-F3-4 | share of dropouts with step to the next pressed read <= 3: 0.37..0.68 | 1 of 6 resolved: 0.167 (steps 3, 4, 5, 6, 6, 12) | **miss** |
+| P-F3-5 | share with step >= 4 and no count-0 read <= 0.12 | 1 of 6: 0.167 | **miss** |
+| P-F3-6 | among steps <= 3, share of step 3 0.15..0.50 | one dropout with step <= 3, at step 3: 1.000 (n = 1) | **miss** |
+| P-F3-7 | last 3 real reports before a corner dropout fall by >= 25 % in >= 0.60 | 7 dropouts, 6 at a four-node corner (proxy), 5 with 3 real reports and a reference: falls in 0 of 5 (changes -0.24, -0.05, +0.01, -0.07, -0.01) | **miss** |
+| P-F3-8 | all 3 `detect_thr` in 37..46 before >= 0.80 of dropouts | 5 of 7 (0.714); values 46 (19), 47 (2) | **miss** |
+| SIM-F-1 | H2 R to F median 0.57 [0.51, 0.63] ms | F05 0.709, F06 0.709 ms | **miss** both |
+| SIM-F-2 | counter step 3 between every pair of dumps | F04 1130 of 1130, F07 980 of 980, F15 435 of 435 | hit all three |
+| SIM-F-3 | read end to F -0.08 [-0.2, 1.1] ms, framing aligned, every P line | 11 runs, 8784 P lines: median 0.014, max 1.448 ms, 2 lines outside; framing aligned, `shift1` 0 | **miss**; S2 refuted by the file's rule |
+| SIM-F-4 | F15 snapshots: fixed bytes; F to R even 6.33 [6.0, 6.6], odd 7.14 [6.9, 7.4] ms | bytes 2 of 2; start 12.053 ms (counter 13, odd; `K d10c` 0.050 ms after the F); end 18.462 ms (`K d10c` 18.066 ms after the F) | bytes hit; start **miss**; end not scored (late `K d10c`) |
+| SIM-F-5 | (a) bytes 5-6 `00 ab`; (b) bytes 1-4 equal the last D line of the item; (c) start and restore bytes 1-4 equal | (a) 81 post-reset D lines in 21 runs; (b) unequal in 8 of 8 mode-0 runs with points; (c) equal in 11 of 11 record 15 / 415 runs | (a) hit (S2 + RK); (b) **miss** (report buffer); (c) hit (RK) |
+
+  F03 note (reported, not in the frozen file): 2966 reads, 2945 pressed, 11 event-0, 10 count-0, no palm report; of
+  991 consecutive contact reads at most 13.6 ms apart, 0 differ in the counter by other than 1.
+
+  What the P-F1 outcomes do and do not say. Every hold was classed by its measured centroid, as 8.4 decided, and none
+  fell in the boundary or corner class. The holds planned on the column boundary (T2 and T4, raw x 240) read to its
+  right with the finger and with both styluses alike: the scorer's mode-5 centroids in F04 lie at x 270 and 262, and
+  the gap analysis (`local/f-analysis/gap-analysis.md`) gives medians of +20 and +22 units in x for the finger and +13
+  and +17 for the stylus (mode 0: +18 and +14 finger, +13 and +14 stylus), T1 and T3 within 0-8 units, and T5 right in
+  mode 15 but +21 in mode 0 for every tool. The mode-5 centroid snaps to the column centre, so the offset belongs to
+  the column grid and the firmware's position mapping, not to the hand [I]; F09's drag B (planned line x = 240) shows
+  the same: its centroids lie 29.4 units off the line (median), and 0.97 of them within 10 units of a node column
+  centre. So no hold was classed as a column boundary or a four-node corner, the boundary and corner physics of
+  P-F1-1b and P-F1-3 were not tested, and F says nothing for or against the corner hypothesis of G-TRK-2 by this
+  route. By the planned targets T4 - T1 would have been +0.032 against the predicted +0.20; that figure is not an
+  outcome, because the holds did not land on the classes. The hit of P-F1-2b rests on one hold, 0.953 against >= 0.95.
+
+
+  What the P-F3 outcomes say. The lift path of alg 12.5 holds in F03 (P-F3-2, P-F3-3). The five steps of 4 that make
+  P-F3-1 a miss by the rule are an artefact of its 9.08 ms window: they have a counter difference of at most 3 and the
+  touched frames take a median of 14.68 ms per counter step (14.1 ms light and 19.1 ms firm in the dc = 1 steps of the
+  holds, up to 47.6 ms per counted frame). What does contradict "no step above 3" is 4 steps whose counter difference
+  is 4 and that the rule leaves unresolved; post hoc and not counting, the counter difference alone is above 3 in 4 of
+  2927 steps and never above 4. Dropouts came back after steps of 3 to 12 frames, not mostly within 3 (P-F3-4 to
+  P-F3-6; `v6` names no fit data for them, so the misses are plain misses). The amplitude of the last real reports did
+  not fall before the corner dropouts (P-F3-7), and `detect_thr` was 46 or 47 where 37..46 was predicted (P-F3-8); the
+  draft v7 reads the dropouts as a rejection of a candidate whose amplitude holds (P-F3-7b) and the raised
+  `detect_thr` as the negative-node term the interval left out (P-DT-1) [I].
+
+  Stylus (S1 and S3 record 15, rubber and disc; S2 and S4 record 0; exploratory, one run per tool and mode, so 1 to 2
+  holds per cell, classes by target geometry, not by measured centroid):
+  - Node-centre holds (T1, T5): mode-5 peak median 88 (rubber) and 90 (disc) against 106 (finger light) and 125
+    (finger firm), at or above the detection threshold 37 in every dump.
+  - Column-boundary holds (T2, T4): peak median 40 (rubber), 35 (disc), 72 (light), 108 (firm); peak >= 37 in 0.61 and
+    0.47 of the dumps for the styluses, 1.00 for the finger. At T4 both styluses peak at 33, below 37 (0.23 and 0.29
+    of the dumps at or above it).
+  - Mode 0 at T2 and T4: pressed in 0.60-0.74 of the reads, 4-6 pressed episodes and 2-6 releases per hold, pressed
+    reads at 15.0-18.7 per second of covered time; at T1, T3 and T5 one episode, no release, 59.6-73.9 per second
+    (finger, all five targets: light 52.2-58.1, firm 35.4-46.0, no release at any target).
+  - Drag A (150,203 to 330,203): the centroids cover the path (span 0.98-1.01), median 0.1-2.0 units off the line;
+    mode 5 detects in 0.99-1.00 of the dumps at difference 12 and 0.89-0.96 at 37; mode 0 has 14-17 pressed episodes
+    with gaps of at most 0.21 s.
+  - Taps: 5 of 5 separate clusters in S2 and S4, 0.07-0.15 s each, within 0.5-8.5 units of T1.
+
+  The weak signal at T2 and T4 and the mode-0 releases at the same targets go together; with 1 to 2 holds per cell and
+  the classes taken from the targets, not from the measured centroids, they are no measurement of footprint width [I].
+
+  Common-mode level c. The F items have c (v6 definition, from the mode-1 dumps without a finger) of +7.61 in the
+  first item (F04-140637, uptime 35,013 s) rising to +16.37 in the last (S3-143339, uptime 36,635 s): +4.78 per 1000 s
+  (se 0.68) over 1623 s. All earlier sessions lie between -2.30 (P-1241) and +4.88 (batch C probe 5, under load); the
+  F rehearsal without a person, earlier the same day (00:29-00:46 UTC), stayed at -0.14 to -1.12. Within an item c
+  moved by -0.89 to +1.37 counts from the first to the last 5 s bin. In the 39 items of the sessions without a person,
+  c does not follow the hour (Pearson +0.04) or the uptime (-0.11); over all 48 items the uptime correlation is +0.93,
+  so adding the nine F items changes it from -0.11 to +0.93. F differs from the earlier sessions in several ways at
+  once: a person at the panel, the guide pages on the panel's display, an uptime of 35,013-36,635 s against at most
+  14,300 s before (P-1241), and the afternoon; the data do not separate them. The delayed-temperature fit of batch C
+  (delay about 420 s, k +0.567 counts per °C, rms 0.40 over 24 items, from one heat test) cannot be checked on F: the
+  F records hold no temperature, and +8.8 counts would need a delayed rise of about 15 °C at that k (arithmetic on the
+  fit, not a measurement). The spatial pattern of the residual map correlates 0.59-0.85 with the batch C fingerprint
+  but is larger (standard deviation 1.77-4.17 counts after the common level, against at most 1.25 in every earlier
+  item). The source of c stays open; the plan to find it is 12.1.
+
+  What this means for P-R2-1d: it is not scored on F (the scorer takes the P-F entries and SIM-F entries only, and F
+  records are touched). P-R2-1d was derived on items with c between -2.30 and +2.87 and missed in the two batch C
+  probes at c +3.33 and +3.48; F's c is 2.6 to 5.7 times the largest in-sample value, so a P-R2-1d result at such a
+  level would test the scalar-c reading beyond the range it was derived on [I]. For the idle-reference rule (8.4,
+  decisions): the rule stands. A reference from another item would have been off by up to 8.8 counts in this session,
+  7 % of the 124 raw of the firm centre hold, and a scalar c correction of such a reference would not remove the
+  spatial pattern. Taken from the item's own lead, the reference is wrong by what c moves between the lead and the
+  hold: in F07 +11.50 at 2 s and +11.90 at 12 s, 0.4 counts or 0.003 of 124 raw, which is the size of the 0.003
+  margin of P-F1-2b (arithmetic on the numbers above).
+
+  What changed in the model after F (drafts, nothing frozen: each is frozen only when its hash is posted on #67, and
+  only data after that are tests; the in-sample labels are the files' own):
+  - `predictions-signal-v7.json` (draft, sha256 `fd45dc9c…`): the step rule replaced by the v7 rule
+    (`simmetrics.step_rule_v7`, option `rule` of `frame_steps`; the v6 rule stays the default): the step is the
+    counter difference s when (s - 1) * 9.08 ms - 8 ms <= dt <= s * 50 ms. On F it rejects 0 of 10,241 contact steps
+    (the v6 rule: 524 unresolved, 433 moved), so in practice it takes the counter difference; the bound has no
+    discriminating power there (largest two-frame step 95.16 ms against 100 ms) and cannot catch a counter read that
+    lands one frame late; steps of 4 (60.73-94.65 ms) rest on the counter alone. The 50 ms bound and the corner box of
+    +-15 x +-9 units are fitted or chosen on F, in sample. P-F3-1, P-S7-1, P-F3-7 and P-F3-8 are retired (their F
+    outcomes stay); new: P-F3-1b (no resolved step above 4; 16 steps of exactly 4 among the 10,241 contact steps in F;
+    in sample), P-F3-7b (the last 3 real reports fall by >= 25 % in under 0.30 of corner dropouts, the rejection
+    reading; F 0 of 5; in sample) and P-DT-1 (`detect_thr` <= 46 + below10 // 2, above 46 only with below10 >= 2; with
+    -10 as the limit of the dumped difference no failure in 3744 dumps of the 9 F record-15 items, with the code's -20
+    the formula fails on 114 of 182 dumps with `detect_thr` above 46; the -10 is fitted on F, in sample, and the
+    reason, a second common-mode step after the counting, is unchecked [I]). P-F1-1b and P-F1-3 are carried unchanged,
+    as are the other v6 entries.
+  - `predictions-F2-sim.json` (draft, sha256 `239741e3…`): SIM-F2-1 (every post-reset D line after a reset with RAM
+    kept: bytes 1-3 `8f 09 42`, byte 4 equal to byte 4 of the last D line before the reset, bytes 5-6 `00 ab`; fitted
+    on F, 8 of 8, in sample), SIM-F2-1b (out of sample: after a reset on another image, bytes 1-3 of that image's
+    trailer checksum, `0e 63 99` for the vendor image; not measured unless such a run exists) and SIM-F2-2 (counter
+    step 3 in the single-finger hold items, carried from SIM-F-2). Not predicted: the touched frame period in mode 0
+    (the replay of F04 and F07 through S gives dc = 1 medians of 11.3 and 13.8 ms against the panel's 14.05 ms in F05
+    and 19.12 ms in F06, so the simulator is 20-30 % fast, cause not identified), event-0 reads in holds (F07 replay
+    2-11 per hold, the panel's F05 and F06 none to one), H2, and the start snapshot time with the finger on before the
+    reset (mechanism not identified).
+  - Simulator, option `boot_residue=checksum` (default `none`) [I]: after the RAM policy at power-on and at every
+    reset the trailer checksum word (flash `0x1dfc`, 4 bytes) is written to `report_buf` (`0x20000010`). Evidence:
+    after every reset in F the first post-reset D line has bytes 1-3 `8f 09 42`, which are bytes 1-3 of image S's
+    checksum word, and byte 4 of the last report before the reset (8 of 8) [C measurement]; the boot loader as the
+    writer is inferred [I]; fitted on F, in sample; untested: the power-on case (F saw only resets with RAM kept) and
+    another image (SIM-F2-1b).
+
+  A miss stays a miss. P-F3-1, P-F3-4 to P-F3-8, SIM-F-1, SIM-F-3, SIM-F-4 (start) and SIM-F-5 (b) keep their outcomes
+  whatever the drafts say; a retired entry is not turned into a hit by its replacement; P-F1-1b and P-F1-3 stay "not
+  measured" and are carried to the next batch with holds on the right class; the entries added after F carry their
+  in-sample labels and count for nothing on F; the draft files are never edited after their hashes are posted.
+
 ## 12. What is left for phase 1
 
 Phase 1 of #66 (issue #67) is done when the simulator runs image S and the vendor image against recorded panel data
@@ -1081,8 +1221,9 @@ batch U this needs:
 3. **I3 against `predictions-U5.json`, done** (I3-2136, every simulator entry hits; 11): tests whether the frame-time correction replicates at another time of day
    (same batch as I2), not the time model of `plan-simulator.md` 4; with I2 also the second half of the signal role's
    V5 equivalence test (fit on U mode-1 data, test on U mode 5, I2 and I3).
-4. **Batch F** (8.2): the only batch with touch; it gives the raw frames for replay and the F-series entries of the
-   signal file. Replay of F through S and S7 (`cfg[0x2d]` = 7, built locally, not flashed) is the first use.
+4. **Batch F, done** (8.2; `F-view-20261206-1359`, scored once, section 11): the only batch with touch; it gives the
+   raw frames for replay and the F-series entries of the signal file. Replay of F through S and S7 (`cfg[0x2d]` = 7,
+   built locally, not flashed) is the first use.
    Simulator entries: `predictions-F-sim.json` (sha256 `ff77d1cd…`, `reviewer` 2 rounds, frozen when posted on #67;
    U6 model with synthetic touch, touched-record time entries only, no overlap with signal v4): SIM-F-1 H2 R → F 0.57
    [0.51, 0.63] ms (an expected miss, carried from U6), SIM-F-2 step 3 in F04, F07 and F15, SIM-F-3 S2 framing under
@@ -1091,6 +1232,19 @@ batch U this needs:
    simulator's report-buffer mechanism and not part of RK). Every reset in U-1612, I2 and I3 read `8f 09 42 10` in
    bytes 1-4 21-60 min after a panel boot; no record shows whether the panel was touched in between, so those runs
    neither support nor refute (b).
+
+   Left after F, from the results in section 11 (a replay through S7 is not reported there):
+   - P-F1-1b and P-F1-3 are not measured, because no hold was classed as a column boundary or a corner by its
+     measured centroid; a boundary or corner hold needs a target placed by the measured centroid response, not a
+     corrected aim (12.1 B).
+   - The drafts `predictions-signal-v7.json` and `predictions-F2-sim.json` are frozen only when their hashes are
+     posted on #67; until then no entry in them counts.
+   - The time model under touch is not calibrated: H2 R to F is 0.709 ms against 0.57 (SIM-F-1 miss), the start
+     snapshot with a finger on before the reset took 12.053 ms against 6.9-7.4, and the replay of F04 and F07 through
+     S gives touched frames 20-30 % shorter than the panel's (11.3 and 13.8 ms against 14.05 and 19.12 ms); no
+     mechanism is chosen for any of them.
+   - The source of the common-mode level c (+7.6 to +16.4 in F) is open (12.1 A).
+
 5. Review, CI and merge of PR #73; gaps into `touch-firmware-gaps.md`.
 
 No batch records with the vendor image on the chip (image S stays on it, no flash). The vendor image is checked only
@@ -1104,7 +1258,7 @@ image would need a flash and is not part of phase 1.
 | I4 | the same as I3 | no | done (I4-0117, every U6 entry hits; 11) |
 | I5 | the same as I4 | no | done (I5-0148; signal v5: P-R2-1b miss, session-confounded, every other measured entry hits; 11) |
 | C | about 53 min under the lock for A-D, 70-95 min in all; E adds about 10 min under the lock | no | after v6, `predictions-C.json`, the scorer and the kit hashes are posted on #67 and the coordinator's go |
-| F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after `predictions-F-sim.json` (`ff77d1cd…`) is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
+| F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | done 2026-12-06 14:02-14:36 UTC (`F-view-20261206-1359`, 19 items, guide pages on the panel's own display), scored once against `predictions-F-sim.json` (`ff77d1cd…`) and signal v6 (11) |
 
 The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
 miss P-R2-1 stays on record. Signal v5 (`predictions-signal-v5.json`, sha256 `ae8ad1d6…`, `reviewer` 2 rounds,
@@ -1139,3 +1293,74 @@ direction), D-B (boot or power history: a step of at least 1.0 plus twice the dr
 is supported, not supported or not measured; more than one can be supported, and D-none needs all three measured.
 C-6 registers an unproven lead (the row-0 excess over the other rows grows with c), so that a P-R2-1d miss from row 0
 alone, 8 of 104 nodes, can be attributed.
+
+### 12.1 Next panel slot (not before 2026-12-08 03:00 CET)
+
+Plan of 2026-12-06 for the next free slot; nothing in it has run. Times are UTC unless marked. Everything is
+read-only, flashes nothing and uses only the pinned `cstfw-rec` and its guard; the guard takes and releases the lock
+itself and appends ` · <run id>` to the owner text (8.3). Before the first batch: the hashes of the drafts
+`predictions-signal-v7.json` (sha256 `fd45dc9cd6649c2f7901ca15922e12f5e30d46cbbe402fcacde21ba665339290`) and
+`predictions-F2-sim.json` (sha256 `239741e392379c8bee320ed836d4937d44c38b206e6b3dcdc62afd24a1d88580`, both as of
+2026-12-06) posted on #67, a Start comment in issue #7, and the coordinator's go. The analysis of U-B is frozen and
+its hash posted before the run, as for batch C.
+
+**A. Unattended, in this order.**
+
+- U-A, no-person afternoon control. Repeat the F rehearsal (the F items without any finger, `fkit.py --rehearsal`,
+  same kit, no view switch) starting at about 14:00 UTC, so that c can be compared with F (+7.6 to +16.4) at the same
+  time of day and, as far as the boot allows, the same uptime (F: 35,013-36,635 s). Lock text:
+  `t3-mac · touch raw recording #67 · F rehearsal, no finger, read-only, no flash`. Duration: about 22-25 min (the
+  rehearsal of 2026-12-06 took 22 min 09 s, 19 guards, the lock held about 70 % of the time). Way back: nothing to
+  undo; the guard and its dead-man rebind the driver and free the lock, and a halt is handled by `steps.txt` step 10.
+  Decides: if c stays near -1..+1 (the rehearsal of 2026-12-06 gave -0.14 to -1.12), the clock and the uptime did not
+  raise c in F, and the person or the guide pages on the panel's display (F used the `view` switch) did; this batch
+  alone does not separate those two. If c rises without a person, B is not needed for c. To separate them, repeat
+  it as U-A2 right after, the same items without a finger but with the guide pages on the display (`touchview on`,
+  its guard and deadline as in F; a halt in the browser restart rolls back by itself, so U-A2 is run only if U-A was
+  clean). c in U-A2 above U-A with no finger points to the display content (backlit pixels beside the sensor);
+  equal c in both points to the person.
+- U-B, common-mode logger. A daytime window of several hours (not 24-48 h, to limit lock cycles). Under the lock, one
+  batch C probe (`reset` and `record 1 60 300 late`) every 10-20 min, about 30 s each, so 2.5-5 % of the window under
+  the lock. Without the lock, a read-only sampler on the panel every 10 s: SoC and GPU temperature, uptime, load,
+  backlight power and brightness, the touch interrupt count from `/proc/interrupts` and the raw SARADC channels (a
+  proxy for the supply). The analysis is frozen beforehand: predict c from the batch C delayed-temperature model (k
+  0.57 counts per °C, delay 420 s, the offset fitted on the first 3 probes of each boot) and read the leftover. Lock
+  text: `t3-mac · touch raw recording #67 · common-mode probes, unattended, read-only, no flash`. Way back: nothing to
+  undo; the sampler writes to `/tmp` only and is stopped by its PID, its output is copied to the Mac and then removed.
+  Decides: whether the delayed temperature carries c over hours of ordinary operation (the fit's error of 0.40 rests
+  on one heat test) and what the leftover follows (backlight, load, supply proxy, boot).
+- U-C, the heat test again, at night, with a long tail: 8 min of load, probes every 150 s from -5 to +50 min (0 is the
+  start of the load), about 60 min under the lock. Lock text:
+  `t3-mac · touch raw recording #67 · heat test and probes, unattended, read-only, no flash`. Way back as in batch C:
+  the load is killed by its PID, the stop above 75 °C on `soc-thermal` or `gpu-thermal` stays (the maximum in batch C
+  was 70.8 °C), nothing persistent is written. Decides: k and the delay, with a tail long enough to see the cooling.
+- Desk step: a Home Assistant history read (panel CPU temperature, room sensors, weather) for every session, F
+  included (its records hold no temperature). It needs the OK of Jakub or the coordinator.
+
+**B. With a person, only if A shows c stable without one.** A short session of about 10 min. Lock text:
+`t3-mac · touch raw recording #67 · finger, read-only, no flash`. Way back: the guard and its dead-man restore the
+panel; the guide page on the panel's display is taken off with `sh /tmp/touchview/touchview.sh off` or a reboot.
+- B1, boundary and corner holds for P-F1-1b and P-F1-3 (repeat F04 and F07). The offsets of F are not aim: finger and
+  stylus both read 13-22 units to the right of the column boundary x = 240 and the mode-5 centroid snaps to the column
+  centre. A hold on a boundary or a corner therefore needs a target placed by the measured centroid response, for
+  example a pre-run sweep or positioning scan across the boundary, not a corrected aim. Decides P-F1-1b and P-F1-3
+  (the physics test of the corner hypothesis of G-TRK-2), if the holds land in the classes.
+- Options from `local/f-analysis/gap-analysis.md`, each for the same session or a later one: (1) bring back F10,
+  mode-0 finger drags behind the dot on paths A and B with the firmware's reports, for the finger part of G-TRK-8 and
+  the column staircase; (2) F15 again with the target on a converted row or a two-node target and a lighter finger
+  (the redo held T1 at raw 182, no finger signal), plus one run at a second AFE setting for the two-AFE item; (3) the
+  palm INT pulse with edge-timestamped INT or the no-ack variant (G-TIME-3 item 1), and in the same slot a mode-0 rate
+  check with and without the counter read after every report, to explain 52 delivered reports/s now against about 80
+  on series S.
+- Drop the coin item F08 from future batches: its peak is about 38 (finger light 92), its scatter 27-47 units against
+  5.8, and 35-48 % of its dumps lie below the threshold 37; it is a worse stimulus than a finger, not a tremor-free
+  one.
+- Optionally a few stylus positions across a node pitch.
+
+Recommendation: B1 is worth Jakub's time only for P-F1-1b and
+  P-F1-3. The data for G-TRK-2 from the dropouts of F03 and F11 already exist (9 dropouts, 8 at a four-node corner,
+  all within 15 units of a column boundary, all while moving), so a repeat for that is optional and low priority; the
+  options above are the better use of a session with a person.
+
+**C. Nothing flashes.** No `cstfw` flash, no boot-loader traffic, no change to the controller beyond the read-only
+recording of the pinned tool; every batch ends with the controller reset and the driver bound.

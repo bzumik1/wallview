@@ -83,7 +83,7 @@ The controller reports at an irregular interval (vendor configuration: new coord
 
 | Item | State | Evidence |
 |---|---|---|
-| Controller image | **S** (`snap-P.bin`), version `0x03000001`, checksum `0x42098f28`, sha256 `d2ddc8840897da5a1360681c99a0ec9f74a983dffa41be745bbcdecf8ee1ded7` | boot-loader verified after the last write, 2026-11-30 (issue #7; `local/touchfw-flash-count.txt` line 86) [C]; read again on 2026-12-01 in the read-only probe session (`boot-checksum` `0x42098f28` before, at the checkpoint and at the end; the S info rows in every `info` block; issue #7 Done of 11:37 UTC) [C] |
+| Controller image | **S** (`snap-P.bin`), version `0x03000001`, checksum `0x42098f28`, sha256 `d2ddc8840897da5a1360681c99a0ec9f74a983dffa41be745bbcdecf8ee1ded7` | boot-loader verified after the last write, 2026-11-30 (issue #7; `local/touchfw-flash-count.txt` line 86) [C]; read again on 2026-12-01 in the read-only probe session (`boot-checksum` `0x42098f28` before, at the checkpoint and at the end; the S info rows in every `info` block; issue #7 Done of 11:37 UTC) [C]; the identity items F00 and F16 of the read-only batch F on 2026-12-06 read the S info rows again (no flash in between) [C] |
 | What S is | vendor image + `cfg[0xae]` = 0 (dead band off, `0x16b2`) + `cfg[0xb2]` = -40 (`0x16b6`: `f4 ff` -> `d8 ff`) + neighbour-row marking off (`0x0f70` `09 d0` -> `09 e0`, `0x0f8a` `0b d2` -> `0b e0`) + the (0,0)-candidate hook (`0x126a` `0e 27 0e 88` -> `00 f0 89 fb`, 36 bytes at `0x1980-0x19a3`) + checksum | byte diff against the vendor image, 2026-12-01 [C] |
 | Rebuild | `cstimg.py set <vendor> F.bin 0x16b2=0:u16 0x16b6=65496:u16` (F, `0x99070e41`), then `series/mkpatch.py F.bin P.bin tools/touchfw` (P, `0xa7071e41`), then `snapfix/mkpatch-snap.py P.bin S.bin tools/touchfw` (S): reproduces `snap-P.bin` byte for byte (run offline 2026-12-01). The two `mkpatch` scripts are on PR #24 only. | [C] |
 | History of the default | vendor -> A (2026-11-29 16:42) -> H (21:12) -> F (21:48) -> P (22:29) -> S (23:45; 00:45 local on 2026-11-30) -> ROM-read trampoline and back to S (2026-11-30, evening) | flash log [C] |
@@ -303,7 +303,7 @@ What they add to this documentation set:
   Only 1857 of the 7680 bytes are equal at the same offset, so it is a different build, not a variant of ours.
 - **Datasheet** [I]: no CPU, memory map, register, clock or AFE detail; nothing for G-HW-1. Features: mutual capacitance with a DSP block, built-in watchdog, I²C master and slave, up to 26 channels, typical refresh 80 Hz, 8 V TX drive (the second repost says 0.5-20 pF per node at 7 V drive).
 
-## Experiment history, 2026-11-25 to 2026-12-01
+## Experiment history, 2026-11-25 to 2026-12-06
 
 All on the development panel ("panel 2" in the test log), driver unbound during measurements, Jakub's finger unless noted. Rates in the tables of 2026-11-29 up to series 7 are the `0xD040` frame counter ("frames/s"), which overstates what is delivered (review 2); from series P on they are delivered pressed reports per second (`touchmetrics.py`).
 
@@ -331,6 +331,7 @@ All on the development panel ("panel 2" in the test log), driver unbound during 
 | 2026-11-30 evening | ROM read: trampoline image, dump, back to S | ROM `0x8000-0xDFFF` dumped twice identically |
 | 2026-11-30 / 12-01 | first ROM notes, then the full analysis (PR #40, six reviews) | [touch-firmware.md](touch-firmware.md) |
 | 2026-12-01 11:27-11:37 | read-only probe session (PR #45 `cstfw` subcommands; no flash, no finger) | boot window 6.1-27.9 ms after reset; `D1 0E` opens it without the reset line; CPU clock about 24.2 MHz in mode 1; `D1 06` has no effect at idle; image S unchanged |
+| 2026-12-06 14:02-14:36 | batch F: read-only recording with a finger and two styluses (no flash; [touch-raw-recording.md](touch-raw-recording.md) section 11) | see "2026-12-06: batch F" below |
 
 ### Image catalogue
 
@@ -572,6 +573,37 @@ Results ([touch-readonly-probes.md](touch-readonly-probes.md) section 12, recomp
 | (new) | every reset is followed by one INT low pulse of 10.2-11.4 ms, about 0.3 s after reset release (302.6 ms after `D1 0E`; 0.21 s after the start of a `watch` that follows `cstfw reset`), and the same after a wake by `D1 06` |
 
 Dropped from the plan: G-SIG-7 and the G-I2C-4 reproduction (both need a touch), and current draw in sleep (needs an instrument).
+
+### 2026-12-06: batch F, read-only recording with a finger and styluses (no flash)
+
+Goal: raw frames and report streams of image S under a finger and two passive styluses, as replay input for the
+simulator and for the F entries of the signal predictions. Plan, results and scoring:
+[touch-raw-recording.md](touch-raw-recording.md) section 11 and the batch-F kit in its section 8.4.
+- **Run:** session `F-view-20261206-1359`, 14:02-14:36 UTC, under the panel lock, the touch driver unbound for each
+  item and rebound by the guard after it; the guide pages were shown on the panel's own display. 19 items passed:
+  identity rows (F00, F16), double taps (F02), two guided paths in mode 0 (F03, F11), light and firm holds in modes 15
+  and 0 (F04-F07), a coin (F08), drags (F09), two fingers and a palm (F12, F13), rest then circles (F14), a finger on
+  before the reset (F15) and the stylus block (S1-S4). F08 and F15 needed one redo each.
+- **Safety:** no flash command, no boot-loader traffic, no Home Assistant change. Image S stays on the chip; F00 and
+  F16 read its info rows.
+- **Counter after every report (F03, mode 0):** the lift path of touch-firmware-algorithms.md section 12.5 held (an
+  event-0 read one frame after a pressed read that was 3 frames after the one before it, 11 of 11; a count-0 read 2
+  frames after it, 4 of 4). Four steps of 4 frames inside a contact contradicted "no step above 3"; dropouts came back
+  after 3 to 12 frames. Seven dropouts, 6 of them at a four-node corner by a proxy (G-TRK-2), with no fall of the last
+  amplitude bytes and `detect_thr` 46 or 47. Touched frames take 14.1 ms (light) and 19.1 ms (firm) per counted frame
+  at the median, against 9.08 ms assumed.
+- **Not tested:** the holds planned on a column boundary read 13-22 raw units to its right with finger and stylus
+  alike (the mode-5 centroid snaps to the column centre), so no hold was classed as a boundary or corner and the
+  boundary and corner footprint predictions (P-F1-1b, P-F1-3) are not measured.
+- **Common mode:** the common-mode level of mode-1 raw rose from +7.6 to +16.4 counts over 27 min with a person
+  present (earlier sessions -2.30 to +4.88; the F rehearsal without a finger, the same items, -0.14 to -1.12); the
+  source is open.
+- **Stylus (exploratory):** rubber and disc tips give 88-90 at node centres against 106 (finger light) and 125 (firm),
+  and 35-40 on the boundary targets, near the detection threshold 37; there mode 0 shows 2-6 releases per hold, none
+  for the finger.
+- **After a reset** the first `0xD000` read has bytes 1-3 `8f 09 42`, bytes 1-3 of S's checksum word (8 of 8) [C
+  measurement]; the boot loader as the writer is inferred [I].
+- **Raw files:** on the Mac under `local/`, not committed.
 
 ### Corrections at a glance
 
