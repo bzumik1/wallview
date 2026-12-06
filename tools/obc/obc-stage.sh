@@ -36,10 +36,10 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
                                       needs the body and u-boot.itb on disk: marker TRIL, then the idbloader header to sector $HEADER
   rearm                               marker TRIL
   disarm                              marker zero
-  tries4                              OS_REG7 = $OS_REG7_TRIES4 (volatile)
+  tries4 BACKUP SHA256                OS_REG7 = $OS_REG7_TRIES4 (volatile)
   way-back BACKUP SHA256              sector $HEADER zero, marker zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup
   copy2 BACKUP SHA256                 needs a valid header in sector $HEADER and the marker zero: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
-s1, s2, arm and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
+s1, s2, arm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 EOF
 	exit 2
@@ -366,6 +366,8 @@ cmd_arm() {
 
 cmd_tries4() {
 	[ "$REGS" = yes ] || die "tries4 needs the panel's registers"
+	check_backup "$1" "$2"
+	check_copy2
 	if [ "$WRITE" != yes ]; then
 		say "dry run: would write $OS_REG7_TRIES4 to OS_REG7 (now $(reg $OS_REG7))"
 		return
@@ -438,7 +440,7 @@ s2) [ $# -eq 6 ] || usage; cmd_s2 "$@" ;;
 arm) [ $# -eq 6 ] || usage; cmd_arm "$@" ;;
 rearm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" TRIL "marker TRIL" ;;
 disarm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
-tries4) [ $# -eq 0 ] || usage; cmd_tries4 ;;
+tries4) [ $# -eq 2 ] || usage; cmd_tries4 "$@" ;;
 way-back) [ $# -eq 2 ] || usage; cmd_way_back "$@" ;;
 copy2) [ $# -eq 2 ] || usage; cmd_copy2 "$@" ;;
 *) usage ;;

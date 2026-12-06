@@ -369,17 +369,27 @@ wr way-back $B
 [ "$(sectors 0 16384)" = "$start" ] || fail "way-back after copy2"
 ok "bad copy 2 under the armed chain: way-back stops, disarm, copy2, way-back restores"
 
-run_stop tries4
-wr_stop tries4
+run_stop tries4 $B
+wr_stop tries4 $B
 regs=yes
-run_ok tries4
+run_ok tries4 $B
 [ ! -e "$work/regs/0xff01021c" ] || fail "tries4 dry run wrote OS_REG7"
-wr tries4
+wr_stop tries4 "$work/backup" 0000
+dd if=/dev/urandom of="$loop" bs=512 seek=1500 count=1 conv=notrunc,fsync 2>/dev/null
+wr_stop tries4 $B
+expect_stop "ID block copy 2 on disk differs from copy 1 of the backup"
+zero 1088 1
+wr_stop tries4 $B
+expect_stop "ID block copy 2 on disk has no valid header"
+[ ! -e "$work/regs/0xff01021c" ] || fail "tries4 wrote OS_REG7 with a bad backup or copy 2"
+put "$work/backup" 1088 1088 1024
+[ "$(sectors 0 16384)" = "$start" ] || fail "copy 2 not restored after the tries4 checks"
+wr tries4 $B
 [ "$(cat "$work/regs/0xff01021c")" = 0x57565404 ] || fail "tries4 value"
 run_ok state
 expect_out "OS_REG7: 0x57565404"
 regs=no
-ok "tries4: needs the registers, dry run, write and read back"
+ok "tries4: needs the registers, the backup and copy 2 checks, dry run, write and read back"
 
 truncate -s $((15269888 * 512)) "$work/disk2.img"
 sgdisk -a 1 -n 16:5850112:5882879 -c 16:other "$work/disk2.img" > /dev/null
