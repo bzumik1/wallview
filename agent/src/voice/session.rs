@@ -138,6 +138,7 @@ struct Worker {
     listener: Option<Listener>,
     listener_for: Option<Vec<String>>,
     pending_wake: Option<(String, Instant)>,
+    conversation_wake_word: String,
     levels: Levels,
     speech: SpeechDetector,
     levels_stage: Option<&'static str>,
@@ -180,6 +181,7 @@ impl Worker {
             listener: None,
             listener_for: None,
             pending_wake: None,
+            conversation_wake_word: String::new(),
             levels: Levels::new(),
             speech: SpeechDetector::new(),
             levels_stage: None,
@@ -535,13 +537,15 @@ impl Worker {
         let Some(listener) = &mut self.listener else {
             return Vec::new();
         };
+        if let (true, Some(capture)) = (self.pipeline.ready_for_wake_word(), &self.capture) {
+            capture.start_test_input();
+        }
         match listener.hear(&listener::samples(chunk), armed) {
             Heard::Nothing => Vec::new(),
             Heard::CountingEnded => {
                 crate::log_notice!("voice: wake word counting ended, the test flag is gone");
                 self.listener = None;
                 self.listener_for = None;
-                self.capture = None;
                 Vec::new()
             }
             Heard::WakeWord(detection) => self.wake_word_heard(now, detection),
@@ -685,14 +689,21 @@ impl Worker {
                     self.pending_error_tone = false;
                     let (trigger, origin) = match (wake, press) {
                         (Some((phrase, heard)), _) => {
+                            self.conversation_wake_word = phrase.clone();
                             wake_word_phrase = phrase;
                             (Trigger::PanelWakeWord, heard)
                         }
-                        (None, Some(press)) => (Trigger::Button, press),
-                        (None, None) => (Trigger::Continue, Instant::now()),
+                        (None, Some(press)) => {
+                            self.conversation_wake_word.clear();
+                            (Trigger::Button, press)
+                        }
+                        (None, None) => {
+                            wake_word_phrase = self.conversation_wake_word.clone();
+                            (Trigger::Continue, Instant::now())
+                        }
                     };
                     self.begin_run(trigger, origin);
-                    if let (Some(run), Some(capture), false) = (&mut self.run, &self.capture, wake_word_phrase.is_empty()) {
+                    if let (Some(run), Some(capture), Trigger::PanelWakeWord) = (&mut self.run, &self.capture, trigger) {
                         run.set_injected(capture.injected());
                     }
                 } else {
