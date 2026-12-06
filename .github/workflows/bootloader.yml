@@ -1,0 +1,92 @@
+name: WallView bootloader
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "bootloader/**"
+      - "kernel/dts/px30-itead-nspanel-pro.dts"
+      - "tools/build-bootloader.sh"
+      - "tools/obc/**"
+      - ".github/workflows/bootloader.yml"
+  pull_request:
+    paths:
+      - "bootloader/**"
+      - "kernel/dts/px30-itead-nspanel-pro.dts"
+      - "tools/build-bootloader.sh"
+      - "tools/obc/**"
+      - ".github/workflows/bootloader.yml"
+
+permissions:
+  contents: read
+
+env:
+  RKBIN_COMMIT: 3e288fe814e059dd06833495f845cab04ac20a5c
+  CROSS_COMPILE: aarch64-linux-gnu-
+  OMP_NUM_THREADS: 4
+
+jobs:
+  bootloader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential gcc-aarch64-linux-gnu bc bison flex swig python3-dev python3-pyelftools python3-setuptools libssl-dev libgnutls28-dev uuid-dev device-tree-compiler shellcheck
+
+      - name: Check scripts
+        run: |
+          sh -n tools/build-bootloader.sh
+          sh -n tools/obc/stage-r.sh
+          shellcheck -S warning tools/build-bootloader.sh tools/obc/stage-r.sh
+          python3 -I -m py_compile tools/obc/idb-check.py
+
+      - name: Fetch rkbin
+        run: |
+          git init -q "$HOME/rkbin"
+          cd "$HOME/rkbin"
+          git remote add origin https://github.com/rockchip-linux/rkbin.git
+          git sparse-checkout set --no-cone /tools/boot_merger /RKBOOT/PX30MINIALL.ini '/bin/rk33/px30_*'
+          git fetch -q --depth 1 --filter=blob:none origin "$RKBIN_COMMIT"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$RKBIN_COMMIT" ]
+
+      - name: Build twice
+        run: |
+          RKBIN="$HOME/rkbin" sh tools/build-bootloader.sh "$HOME/out/a"
+          RKBIN="$HOME/rkbin" sh tools/build-bootloader.sh "$HOME/out/b"
+          for d in a b; do
+            grep -v -e wallview-ramboot.bin -e px30-rescue-loader.bin "$HOME/out/$d/SHA256SUMS" > "$HOME/out/$d.images"
+          done
+          diff "$HOME/out/a.images" "$HOME/out/b.images"
+
+      - name: Build the SPL eMMC test variant
+        run: |
+          UBOOT_FRAGMENT="$GITHUB_WORKSPACE/bootloader/u-boot/fragments/spl-emmc-test.config" RKBIN="$HOME/rkbin" sh tools/build-bootloader.sh "$HOME/out/spl-emmc-test"
+
+      - name: Check the images
+        run: |
+          rk="$HOME/rkbin/bin/rk33"
+          for d in a spl-emmc-test; do
+            out="$HOME/out/$d"
+            grep -qx '# CONFIG_WATCHDOG is not set' "$out/u-boot.config"
+            echo "$d: TPL $(wc -c < "$out/u-boot-rockchip-usb471.bin") bytes"
+            python3 -I tools/obc/idb-check.py loader "$out/wallview-ramboot.bin" --471 "$out/u-boot-rockchip-usb471.bin" --472 "$out/u-boot-rockchip-usb472.bin" --loader "$out/u-boot-rockchip-usb471.bin" --loader "$out/u-boot-rockchip-usb472.bin"
+            python3 -I tools/obc/idb-check.py loader "$out/px30-rescue-loader.bin" --471 "$rk/px30_ddr_333MHz_v2.12.bin" --472 "$rk/px30_usbplug_v1.42.bin" --loader "$rk/px30_ddr_333MHz_v2.12.bin" --loader "$rk/px30_miniloader_v1.35.bin"
+          done
+          grep -qx '# CONFIG_SPL_RAM_DEVICE is not set' "$HOME/out/spl-emmc-test/u-boot.config"
+          strings "$HOME/out/a/u-boot.bin" | grep -q 'wv_boot=mw.l 0xff2b00c0 1;'
+
+      - name: Upload images
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallview-bootloader
+          path: |
+            /home/runner/out/a
+            /home/runner/out/spl-emmc-test
+            !/home/runner/out/*/work
+          retention-days: 30

@@ -1,0 +1,447 @@
+#!/bin/sh
+set -eu
+
+usage() {
+	echo "usage: sudo $0 IDBLOADER ITB [BACKUP]   (Linux host with losetup, sgdisk, busybox; BACKUP: a local copy of sectors 0-16383)" >&2
+	exit 2
+}
+
+[ $# -eq 2 ] || [ $# -eq 3 ] || usage
+[ "$(id -u)" -eq 0 ] || usage
+idb=$(readlink -f "$1")
+itb=$(readlink -f "$2")
+real=
+[ $# -eq 2 ] || real=$(readlink -f "$3")
+stage=$(readlink -f "$(dirname "$0")/obc-stage.sh")
+work=$(mktemp -d)
+loop=
+loop2=
+
+cleanup() {
+	[ -z "$loop" ] || losetup -d "$loop"
+	[ -z "$loop2" ] || losetup -d "$loop2"
+	rm -rf "$work"
+}
+trap cleanup EXIT
+
+mkdir "$work/bin" "$work/lock" "$work/regs"
+for applet in sh dd od awk tr cut wc cmp sha256sum mktemp basename grep sed cat rm sync printf readlink stat; do
+	ln -s "$(command -v busybox)" "$work/bin/$applet"
+done
+echo "test owner" > "$work/lock/owner"
+cat > "$work/devmem" <<END
+#!$work/bin/sh
+f=$work/regs/\$1
+if [ \$# -eq 3 ]; then
+	echo "\$3" > "\$f"
+else
+	printf '0x%08X\n' "\$(cat "\$f" 2>/dev/null || echo 0)"
+fi
+END
+chmod +x "$work/devmem"
+
+pass=0
+fail() {
+	echo "FAIL: $*" >&2
+	exit 1
+}
+ok() {
+	pass=$((pass + 1))
+	echo "ok $pass $*"
+}
+
+regs=no
+run() {
+	disk_dev=$loop
+	run_on_disk "$@"
+}
+run_on_disk() {
+	udevadm settle 2>/dev/null || true
+	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" "$work/bin/sh" "$stage" "$@"
+}
+run_ok() {
+	run "$@" > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "$* exited non-zero"; }
+}
+run_stop() {
+	if run "$@" > "$work/out" 2>&1; then
+		cat "$work/out" >&2
+		fail "$* did not stop"
+	fi
+	grep -q '^STOP: ' "$work/out" || { cat "$work/out" >&2; fail "$* failed without STOP"; }
+}
+wr() {
+	run_ok --write --lock "test owner" "$@"
+}
+wr_stop() {
+	run_stop --write --lock "test owner" "$@"
+}
+sectors() {
+	dd if="$loop" bs=512 skip="$1" count="$2" 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+file_sectors() {
+	dd if="$1" bs=512 skip="$2" count="$3" 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+zero_sha() {
+	file_sectors /dev/zero 0 "$1"
+}
+put() {
+	dd if="$1" of="$loop" bs=512 skip="$2" seek="$3" count="$4" conv=notrunc,fsync 2>/dev/null
+}
+zero() {
+	dd if=/dev/zero of="$loop" bs=512 seek="$1" count="$2" conv=notrunc,fsync 2>/dev/null
+}
+marker() {
+	zero 5882879 1
+	printf '%s' "$1" | dd of="$loop" bs=512 seek=5882879 conv=notrunc,fsync 2>/dev/null
+}
+order() {
+	grep -o '^wrote [^:]*' "$work/out" | tr '\n' '|'
+}
+expect_out() {
+	grep -qx "$1" "$work/out" || { cat "$work/out" >&2; fail "output lacks \"$1\""; }
+}
+expect_stop() {
+	grep -q "^STOP: $1" "$work/out" || { cat "$work/out" >&2; fail "output lacks \"STOP: $1\""; }
+}
+expect_state() {
+	run_ok state "$idb" "$idb_sha"
+	expect_out "$1"
+}
+unchanged() {
+	[ "$(sectors 0 16384)" = "$start" ] && [ "$(sectors 5850112 32768)" = "$smatek_start" ] || fail "$1"
+}
+
+disk=$work/disk.img
+truncate -s $((15269888 * 512)) "$disk"
+if [ -n "$real" ]; then
+	dd if="$real" of="$disk" bs=512 count=16384 conv=notrunc 2>/dev/null
+else
+	sgdisk -a 1 -n 1:16384:+1M -n 16:5850112:5882879 -c 16:smatek "$disk" > /dev/null
+	head -c $((1024 * 512)) /dev/urandom > "$work/vendor-body"
+	dd if="$idb" of="$disk" bs=512 count=1 seek=64 conv=notrunc 2>/dev/null
+	dd if="$work/vendor-body" of="$disk" bs=512 skip=1 seek=65 count=1023 conv=notrunc 2>/dev/null
+	dd if="$disk" of="$disk" bs=512 skip=64 seek=1088 count=1024 conv=notrunc 2>/dev/null
+fi
+dd if="$disk" of="$work/backup" bs=512 count=16384 2>/dev/null
+backup_sha=$(sha256sum "$work/backup" | cut -d' ' -f1)
+loop=$(losetup -P --show -f "$disk")
+idb_sha=$(sha256sum "$idb" | cut -d' ' -f1)
+itb_sha=$(sha256sum "$itb" | cut -d' ' -f1)
+idb_pin=$idb_sha
+itb_pin=$itb_sha
+idb_n=$(($(wc -c < "$idb") / 512))
+itb_n=$((($(wc -c < "$itb") + 511) / 512))
+start=$(sectors 0 16384)
+smatek_start=$(sectors 5850112 32768)
+B="$work/backup $backup_sha"
+I="$idb $idb_sha"
+T="$itb $itb_sha"
+dd if="$itb" of="$work/itb.pad" bs=512 conv=sync 2>/dev/null
+dd if="$disk" of="$work/c2h" bs=512 skip=1088 count=1 2>/dev/null
+
+run_ok state
+expect_out 'header (sector 64): other-valid'
+expect_out 'copy 2 header (sector 1088): valid'
+expect_out 'marker (sector 5882879): zero'
+ok "state of the vendor layout${real:+ from the local backup}"
+
+for c in "s1 $B" "s2 $B $I $T" "arm $B $I $T" "rearm" "disarm" "way-back $B" "verify $B $I $T" "copy2 $B"; do
+	run_ok $c
+	unchanged "dry run $c wrote"
+done
+ok "dry runs write nothing"
+
+run_ok way-back $B
+[ "$(order)" = "" ] || fail "way-back dry run wrote"
+expect_out "dry run: would write zero to sector 64: 1 sectors to 64-64"
+ok "way-back dry run passes the backup and copy 2 checks"
+
+run_ok verify $B $I $T
+expect_out "sector 64: backup"
+expect_out "sectors 65-$((63 + idb_n)): backup"
+expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+expect_out "sectors 1088-16383: backup"
+expect_out "smatek: NOT u-boot.itb"
+ok "verify of the vendor layout"
+
+run_stop --write s1 $B
+run_stop --write --lock "other owner" s1 $B
+ok "--write needs the held lock"
+
+wr_stop s2 $B $I $T
+unchanged "s2 wrote with the header in place"
+ok "s2 stops while sector 64 holds a header"
+
+head -c $(((idb_n - 1) * 512)) "$idb" > "$work/short.img"
+run_stop state "$work/short.img" "$(sha256sum "$work/short.img" | cut -d' ' -f1)"
+run_stop state "$idb" 0000
+ok "idbloader size, header0 and sha256 checks"
+
+head -c $((itb_n * 512)) /dev/urandom > "$work/notfit"
+nf_sha=$(sha256sum "$work/notfit" | cut -d' ' -f1)
+{ printf '\320\015\376\355'; head -c $((32768 * 512)) /dev/zero; } > "$work/bigfit"
+bf_sha=$(sha256sum "$work/bigfit" | cut -d' ' -f1)
+for c in "s2 $B $I $itb 0000" "s2 $B $I $work/notfit $nf_sha" "s2 $B $I $work/bigfit $bf_sha" "arm $B $I $itb 0000" "arm $B $I $work/notfit $nf_sha"; do
+	run_stop $c
+	wr_stop $c
+done
+unchanged "a bad itb wrote"
+rm "$work/bigfit"
+ok "bad itb: sha256, not a FIT, too large"
+
+idb_pin=0000
+for c in "state $I" "verify $B $I $T" "s2 $B $I $T" "arm $B $I $T"; do
+	run_stop $c
+	expect_stop "sha256 of $idb is not the pinned idbloader.img 0000"
+	wr_stop $c
+done
+idb_pin=$idb_sha
+itb_pin=0000
+for c in "verify $B $I $T" "s2 $B $I $T" "arm $B $I $T"; do
+	run_stop $c
+	expect_stop "sha256 of $itb is not the pinned u-boot.itb 0000"
+	wr_stop $c
+done
+itb_pin=$itb_sha
+unchanged "an idbloader or itb other than the pinned one wrote"
+ok "only the pinned idbloader and itb are accepted"
+
+cp "$work/backup" "$work/bad-backup"
+dd if=/dev/urandom of="$work/bad-backup" bs=512 seek=1500 count=1 conv=notrunc 2>/dev/null
+bb_sha=$(sha256sum "$work/bad-backup" | cut -d' ' -f1)
+for c in "s1 $work/bad-backup $bb_sha" "way-back $work/bad-backup $bb_sha" "s1 $work/backup 0000" "way-back $work/backup 0000"; do
+	wr_stop $c
+done
+unchanged "a bad backup wrote"
+ok "bad backup: copies 1 and 2 differ, sha256"
+
+advice="Do not reboot. If the marker is not zero, run disarm; if sector 64 holds a valid header, run copy2 BACKUP SHA256, otherwise tell Jakub"
+zero 1088 1
+for c in "s1 $B" "way-back $B" "arm $B $I $T"; do
+	run_stop $c
+	wr_stop $c
+	expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
+done
+put "$work/c2h" 0 1088 1
+dd if=/dev/urandom of="$loop" bs=512 seek=2000 count=1 conv=notrunc,fsync 2>/dev/null
+for c in "s1 $B" "way-back $B" "arm $B $I $T"; do
+	wr_stop $c
+	expect_stop "ID block copy 2 on disk differs from copy 1 of the backup; nothing written. $advice\$"
+done
+put "$work/backup" 2000 2000 1
+unchanged "a bad copy 2 let a command write"
+ok "s1, arm and way-back stop on a bad copy 2 before any write and say what to do"
+
+zero 1088 1
+dd if=/dev/urandom of="$loop" bs=512 seek=2000 count=1 conv=notrunc,fsync 2>/dev/null
+damaged=$(sectors 0 16384)
+run_ok verify $B $I $T
+expect_out "sector 64: backup"
+expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+expect_out "sectors 1088-16383: DIFFERS"
+for m in WTRY TRIL; do
+	marker $m
+	run_ok copy2 $B
+	expect_out "dry run: the marker is $m, not zero; with --write this stops here (run disarm first)"
+	wr_stop copy2 $B
+	expect_stop "the marker is $m, not zero; nothing written. Do not reboot, run disarm first\$"
+	[ "$(sectors 0 16384)" = "$damaged" ] || fail "copy2 wrote with the marker $m"
+done
+zero 5882879 1
+ok "verify shows a bad copy 2 apart from copy 1; copy2 refuses with the marker WTRY or TRIL"
+
+run_ok copy2 $B
+expect_out "dry run: would write copy 1 of the backup to ID block copy 2: 1024 sectors to 1088-2111"
+[ "$(sectors 0 16384)" = "$damaged" ] || fail "copy2 dry run wrote"
+wr copy2 $B
+[ "$(order)" = "wrote copy 1 of the backup to ID block copy 2|" ] || fail "copy2 order: $(order)"
+expect_out "ID block copy 2 equals copy 1 of the backup"
+unchanged "copy2 did not restore exactly sectors 1088-2111"
+wr copy2 $B
+unchanged "a second copy2"
+wr_stop copy2 "$work/bad-backup" $bb_sha
+wr_stop copy2 "$work/backup" 0000
+unchanged "copy2 with a bad backup wrote"
+ok "copy2 restores sectors 1088-2111 from the backup under a valid copy 1, read back, rerunnable"
+
+wr s1 $B
+[ "$(sectors 64 1)" = "$(zero_sha 1)" ] || fail "s1 did not zero 64"
+[ "$(sectors 65 16319)" = "$(file_sectors "$work/backup" 65 16319)" ] || fail "s1 touched 65+"
+expect_state 'next start: vendor chain from copy 2'
+ok "s1 zeroes only sector 64"
+
+zero 1088 1
+run_stop s2 $B $I $T
+wr_stop s2 $B $I $T
+expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
+put "$work/c2h" 0 1088 1
+[ "$(sectors 65 16319)" = "$(file_sectors "$work/backup" 65 16319)" ] && [ "$(sectors 5850112 32768)" = "$smatek_start" ] || fail "s2 wrote with a bad copy 2"
+ok "s2 stops on a bad copy 2 before any write"
+
+wr_stop arm $B $I $T
+[ "$(sectors 64 1)" = "$(zero_sha 1)" ] || fail "arm wrote the header over a vendor body"
+ok "arm stops while the body is not the idbloader's"
+
+wr s2 $B $I $T
+[ "$(order)" = "wrote u-boot.itb to smatek|wrote marker WTRY|wrote idbloader body|wrote idbloader header|" ] || fail "s2 order: $(order)"
+[ "$(sectors 64 "$idb_n")" = "$(file_sectors "$idb" 0 "$idb_n")" ] || fail "idbloader not at 64"
+[ "$(sectors $((64 + idb_n)) $((1024 - idb_n)))" = "$(file_sectors "$work/backup" $((64 + idb_n)) $((1024 - idb_n)))" ] || fail "s2 wrote past the idbloader"
+[ "$(sectors 1088 15296)" = "$(file_sectors "$work/backup" 1088 15296)" ] || fail "s2 touched copies 2-5"
+[ "$(sectors 5850112 "$itb_n")" = "$(file_sectors "$work/itb.pad" 0 "$itb_n")" ] || fail "itb not in smatek"
+grep -q "wrote idbloader body: $((idb_n - 1)) sectors to 65-$((63 + idb_n))" "$work/out" || fail "body count"
+expect_state 'marker (sector 5882879): WTRY'
+expect_state 'header (sector 64): idbloader'
+ok "s2 writes itb, WTRY, $((idb_n - 1)) body sectors, then the header, in this order"
+
+zero 64 1
+zero 5882879 1
+run_ok verify $B $I $T
+expect_out "sector 64: zero"
+expect_out "sectors 65-$((63 + idb_n)): idbloader"
+expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+expect_out "sectors 1088-16383: backup"
+expect_out "smatek: u-boot.itb"
+expect_out "marker (sector 5882879): zero"
+ok "verify after a guard run (the S2 pass check)"
+
+zero 1088 1
+for c in "arm $B $I $T" "way-back $B"; do
+	wr_stop $c
+	expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
+done
+[ "$(sectors 64 1)" = "$(zero_sha 1)" ] && [ "$(sectors 5882879 1)" = "$(zero_sha 1)" ] || fail "arm or way-back wrote with a bad copy 2"
+wr_stop copy2 $B
+expect_stop "sector 64 holds no valid header, so copy 2 is the only ID block; nothing written. Do not reboot, tell Jakub\$"
+[ "$(sectors 1088 1)" = "$(zero_sha 1)" ] || fail "copy2 wrote under a zero sector 64"
+put "$work/c2h" 0 1088 1
+ok "arm stops on a bad copy 2 after s2; copy2 refuses under a zero sector 64"
+
+dd if=/dev/urandom of="$loop" bs=512 seek=5850112 count=1 conv=notrunc,fsync 2>/dev/null
+run_ok arm $B $I $T
+expect_out "dry run: u-boot.itb in smatek on disk differs; with --write this stops here"
+wr_stop arm $B $I $T
+[ "$(sectors 64 1)" = "$(zero_sha 1)" ] && [ "$(sectors 5882879 1)" = "$(zero_sha 1)" ] || fail "arm wrote with a damaged itb"
+put "$work/itb.pad" 0 5850112 1
+ok "arm re-verifies u-boot.itb in smatek"
+
+wr arm $B $I $T
+expect_state 'marker (sector 5882879): TRIL'
+expect_state 'header (sector 64): idbloader'
+wr disarm
+expect_state 'marker (sector 5882879): zero'
+wr rearm
+expect_state 'marker (sector 5882879): TRIL'
+ok "arm, disarm, rearm"
+
+zero 64 1
+zero 65 $((idb_n - 1))
+expect_state 'next start: vendor chain from copy 2'
+wr_stop arm $B $I $T
+wr s2 $B $I $T
+expect_state 'header (sector 64): idbloader'
+ok "s2 cut off after the itb and WTRY: header zero, vendor chain, s2 reruns"
+
+zero 64 1
+expect_state 'next start: vendor chain from copy 2'
+wr s2 $B $I $T
+expect_state 'header (sector 64): idbloader'
+ok "s2 cut off before the header: header zero, vendor chain, s2 reruns"
+
+wr_stop way-back "$work/backup" 0000
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back did not restore sectors 0-16383"
+[ "$(order)" = "wrote zero to sector 64|wrote zero to the marker|wrote backup body of copy 1|wrote backup header of copy 1|" ] || fail "way-back order: $(order)"
+expect_state 'marker (sector 5882879): zero'
+ok "way-back order: header zero, marker zero, body, header; sectors 0-16383 restored"
+
+wr s1 $B
+wr s2 $B $I $T
+wr arm $B $I $T
+zero 64 1
+expect_state 'next start: vendor chain from copy 2'
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back after a cut after the header zero"
+wr s1 $B
+wr s2 $B $I $T
+zero 64 1
+zero 5882879 1
+zero 65 100
+expect_state 'next start: vendor chain from copy 2'
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back after a cut within the body"
+ok "way-back cut off after the header zero or within the body: vendor chain, way-back reruns"
+
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "second way-back"
+ok "way-back is idempotent"
+
+wr s1 $B
+wr s2 $B $I $T
+wr arm $B $I $T
+dd if=/dev/urandom of="$loop" bs=512 seek=1500 count=1 conv=notrunc,fsync 2>/dev/null
+wr_stop way-back $B
+expect_state 'header (sector 64): idbloader'
+wr disarm
+wr copy2 $B
+expect_state 'next start: open chain from copy 1'
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back after copy2"
+ok "bad copy 2 under the armed chain: way-back stops, disarm, copy2, way-back restores"
+
+run_stop tries4 $B
+wr_stop tries4 $B
+regs=yes
+run_ok tries4 $B
+[ ! -e "$work/regs/0xff01021c" ] || fail "tries4 dry run wrote OS_REG7"
+wr_stop tries4 "$work/backup" 0000
+dd if=/dev/urandom of="$loop" bs=512 seek=1500 count=1 conv=notrunc,fsync 2>/dev/null
+wr_stop tries4 $B
+expect_stop "ID block copy 2 on disk differs from copy 1 of the backup"
+zero 1088 1
+wr_stop tries4 $B
+expect_stop "ID block copy 2 on disk has no valid header"
+[ ! -e "$work/regs/0xff01021c" ] || fail "tries4 wrote OS_REG7 with a bad backup or copy 2"
+put "$work/backup" 1088 1088 1024
+[ "$(sectors 0 16384)" = "$start" ] || fail "copy 2 not restored after the tries4 checks"
+wr tries4 $B
+[ "$(cat "$work/regs/0xff01021c")" = 0x57565404 ] || fail "tries4 value"
+run_ok state
+expect_out "OS_REG7: 0x57565404"
+regs=no
+ok "tries4: needs the registers, the backup and copy 2 checks, dry run, write and read back"
+
+truncate -s $((15269888 * 512)) "$work/disk2.img"
+sgdisk -a 1 -n 16:5850112:5882879 -c 16:other "$work/disk2.img" > /dev/null
+loop2=$(losetup -P --show -f "$work/disk2.img")
+disk_dev=$loop2
+run_on_disk state > "$work/out" 2>&1 && fail "p16 not named smatek"
+expect_out "STOP: $(basename "$loop2")p16 is not named smatek"
+losetup -d "$loop2"
+loop2=
+sgdisk -Z "$work/disk2.img" > /dev/null
+sgdisk -a 1 -n 16:5850113:5882879 -c 16:smatek "$work/disk2.img" > /dev/null
+loop2=$(losetup -P --show -f "$work/disk2.img")
+disk_dev=$loop2
+run_on_disk state > "$work/out" 2>&1 && fail "p16 at the wrong start"
+expect_out "STOP: $(basename "$loop2")p16 does not start at 5850112"
+disk_dev=$work/disk2.img
+run_on_disk state > "$work/out" 2>&1 && fail "a file as the disk"
+expect_out "STOP: $work/disk2.img is not a block device"
+ok "bad disk: p16 name, p16 start, not a block device"
+
+mknod "$work/emmc" b 179 0
+ln -s /dev/mmcblk0 "$work/link-name"
+ln -s "$work/emmc" "$work/link-node"
+for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
+	disk_dev=$d
+	for c in "--write --lock test-owner disarm" "state" "verify $B $I $T"; do
+		run_on_disk $c > "$work/out" 2>&1 && fail "$c on $d with test hooks"
+		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN or OBC_ITB_PIN set with $d, the eMMC; they are for tests only"
+	done
+done
+rm "$work/emmc" "$work/link-name" "$work/link-node"
+disk_dev=$loop
+run_on_disk state > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "the hook check stopped a loop device"; }
+ok "the test hooks are refused on the eMMC: its name, 179:0, and symlinks to either"
+
+echo "all $pass passed"
