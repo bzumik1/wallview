@@ -120,7 +120,7 @@ else
 	mkdir -p "$dir"
 fi
 trap '[ "$published" = 1 ] || rm -rf "$dir"' EXIT
-limactl shell "$LIMA_INSTANCE" -- test -d "$dir" || die "the build VM $LIMA_INSTANCE does not see $dir: RELEASES must be inside the checkout the VM mounts"
+limactl shell "$LIMA_INSTANCE" -- test -d "$dir" || die "the build VM $LIMA_INSTANCE is not running or does not see $dir: RELEASES must be inside the checkout the VM mounts"
 gh run download "$run" -R "$GH_REPO" -n "$ARTIFACT" -D "$dir/artifact"
 
 ci_bundle=
