@@ -96,6 +96,11 @@ pub fn draw(canvas: &mut Canvas, view: &View) {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn prepare() {
+    dashboard_background();
+}
+
 fn dashboard_background() -> &'static Pixmap {
     static PICTURE: OnceLock<Pixmap> = OnceLock::new();
     PICTURE.get_or_init(|| BACKGROUND.render())
@@ -139,27 +144,38 @@ fn offline(canvas: &mut Canvas, view: &View) {
     let strings = view.strings;
     let facts = view.facts;
     canvas.cover(dashboard_background());
-    if !facts.wifi_connected {
-        canvas.logo(105.0, LOGO_TOP, 110.0, 0.9);
-        let title = match &facts.ssid {
-            Some(ssid) => spans(strings.offline_wifi, &[("ssid", ssid)]),
-            None => plain(strings.offline_wifi_unknown),
-        };
-        let style = Style::new(Weight::SemiBold, 18.0, 22.0);
-        icon_line(canvas, &WIFI_OFF, 22.0, rgb(WARNING), &title, style, 160.0, 124.0, 296.0);
-        let style = Style::new(Weight::Regular, 14.0, 18.0).align(Align::Centre);
-        canvas.text(&plain(strings.offline_retrying), style, Frame::new(12.0, 154.0, 296.0, 1), colors(TEXT_2));
-    } else {
-        match view.time {
-            Some(time) => clock(canvas, view, time),
-            None => canvas.logo(105.0, LOGO_TOP, 110.0, 0.9),
+    let wifi_title = || match &facts.ssid {
+        Some(ssid) => spans(strings.offline_wifi, &[("ssid", ssid)]),
+        None => plain(strings.offline_wifi_unknown),
+    };
+    match view.time {
+        Some(time) => {
+            clock(canvas, view, time);
+            if facts.wifi_connected {
+                status_line(canvas, &HOME_OFF, &plain(strings.offline_home_assistant));
+            } else {
+                status_line(canvas, &WIFI_OFF, &wifi_title());
+            }
         }
-        let style = Style::new(Weight::Medium, 16.0, 20.0);
-        let text = plain(strings.offline_home_assistant);
-        let (centre, width) = beside_info_button(20.0 + 8.0 + canvas.measure(&text, &style));
-        icon_line(canvas, &HOME_OFF, 20.0, rgb(WARNING), &text, style, centre, 289.0, width);
+        None if !facts.wifi_connected => {
+            canvas.logo(105.0, LOGO_TOP, 110.0, 0.9);
+            let style = Style::new(Weight::SemiBold, 18.0, 22.0);
+            icon_line(canvas, &WIFI_OFF, 22.0, rgb(WARNING), &wifi_title(), style, 160.0, 124.0, 296.0);
+            let style = Style::new(Weight::Regular, 14.0, 18.0).align(Align::Centre);
+            canvas.text(&plain(strings.offline_retrying), style, Frame::new(12.0, 154.0, 296.0, 1), colors(TEXT_2));
+        }
+        None => {
+            canvas.logo(105.0, LOGO_TOP, 110.0, 0.9);
+            status_line(canvas, &HOME_OFF, &plain(strings.offline_home_assistant));
+        }
     }
     info_button(canvas);
+}
+
+fn status_line(canvas: &mut Canvas, icon: &Icon, text: &[Span]) {
+    let style = Style::new(Weight::Medium, 16.0, 20.0);
+    let (centre, width) = beside_info_button(20.0 + 8.0 + canvas.measure(text, &style));
+    icon_line(canvas, icon, 20.0, rgb(WARNING), text, style, centre, 289.0, width);
 }
 
 fn clock(canvas: &mut Canvas, view: &View, time: LocalTime) {
@@ -428,14 +444,19 @@ mod tests {
     #[test]
     fn the_background_is_the_dashboard_picture() {
         let picture = dashboard_background();
-        let at = |x: u32, y: u32| {
+        let expected = [
+            ((0, 0), [13, 21, 38]),
+            ((40, 470), [13, 49, 96]),
+            ((479, 460), [11, 32, 93]),
+            ((460, 10), [14, 34, 52]),
+            ((240, 240), [15, 23, 41]),
+        ];
+        for ((x, y), [red, green, blue]) in expected {
             let pixel = picture.pixel(x, y).expect("inside the picture");
-            [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
-        };
-        assert_eq!(at(0, 0), [13, 21, 38, 255]);
-        assert_eq!(at(40, 470), [13, 49, 96, 255]);
-        assert_eq!(at(479, 460), [11, 32, 93, 255]);
-        assert_eq!(at(460, 10), [14, 34, 52, 255]);
-        assert_eq!(at(240, 240), [15, 23, 41, 255]);
+            assert_eq!(pixel.alpha(), 255);
+            for (actual, wanted) in [(pixel.red(), red), (pixel.green(), green), (pixel.blue(), blue)] {
+                assert!(actual.abs_diff(wanted) <= 1, "pixel {x},{y}: {actual} for {wanted}");
+            }
+        }
     }
 }

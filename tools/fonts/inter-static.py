@@ -6,12 +6,7 @@ from fontTools.subset import Options, Subsetter
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
-INSTANCES = {
-    "Light": {"wght": 300, "opsz": 32},
-    "Regular": {"wght": 400, "opsz": 14},
-    "Medium": {"wght": 500, "opsz": 14},
-    "SemiBold": {"wght": 600, "opsz": 14},
-}
+WEIGHTS = {"Light": 300, "Regular": 400, "Medium": 500, "SemiBold": 600}
 
 UNICODES = [
     *range(0x20, 0x7F),
@@ -23,10 +18,12 @@ UNICODES = [
 FEATURES = ["kern", "liga", "calt", "ccmp", "locl", "mark", "mkmk", "tnum", "case"]
 
 
-def build(source, output):
+def build(source, output, optical_size):
     output.mkdir(parents=True, exist_ok=True)
-    for name, axes in INSTANCES.items():
-        font = instantiateVariableFont(TTFont(source), axes, inplace=False)
+    for name, weight in WEIGHTS.items():
+        font = instantiateVariableFont(
+            TTFont(source), {"wght": weight, "opsz": optical_size}, inplace=False
+        )
         font.flavor = None
         options = Options()
         options.layout_features = FEATURES
@@ -44,8 +41,9 @@ def main():
     )
     parser.add_argument("source", type=pathlib.Path)
     parser.add_argument("output", type=pathlib.Path)
+    parser.add_argument("--optical-size", type=float, default=14.0)
     arguments = parser.parse_args()
-    build(arguments.source, arguments.output)
+    build(arguments.source, arguments.output, arguments.optical_size)
 
 
 if __name__ == "__main__":
