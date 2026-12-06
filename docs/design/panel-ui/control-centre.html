@@ -70,12 +70,11 @@ svg.i.s { width: 18px; height: 18px; }
 .chipbtn { margin-left: auto; height: 44px; display: grid; place-items: center; }
 .chipbtn span { height: 32px; min-width: 76px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 600; background: var(--elevated); border: 1px solid var(--border); color: var(--text-2); transition: background 150ms, color 150ms, border-color 150ms; }
 .chipbtn.on span { background: var(--primary-fill); border-color: var(--primary-fill); color: #fff; }
-.chipbtn span { position: relative; }
-.chipbtn .badge { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; border-radius: 50%; background: #fff; color: var(--primary-fill); font-size: 13px; font-weight: 700; line-height: 16px; text-align: center; }
 .slider { position: absolute; left: 12px; right: 12px; border-radius: 16px; background: var(--elevated); border: 1px solid var(--border); overflow: hidden; }
 .slider .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #0047C2, var(--primary-fill)); }
 .slider .ico { position: absolute; left: 14px; top: 0; bottom: 0; display: flex; align-items: center; color: #fff; }
-.slider .tick { position: absolute; top: 9px; bottom: 9px; width: 2px; margin-left: -1px; border-radius: 1px; background: rgba(255,255,255,0.9); }
+.slider .tick { --notch: rgba(255,255,255,0.9); position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: linear-gradient(var(--notch) 0 8px, transparent 8px calc(100% - 8px), var(--notch) calc(100% - 8px)); }
+.slider .mark { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,0.35); }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--text); }
 .slider.bri { top: 50px; height: 56px; }
 .slider.vol { top: 114px; height: 44px; border-radius: 14px; }
@@ -100,8 +99,8 @@ svg.i.s { width: 18px; height: 18px; }
 .night .slider .fill, .night .slider.vol .fill { background: #1E3A5F; box-shadow: inset -2px 0 0 #3D6A9E; }
 .night .slider .ico { color: #8A94A6; }
 .night .seg div.on, .night .chipbtn.on span { background: #1E3A5F; border-color: #3D6A9E; box-shadow: inset 0 0 0 2px #3D6A9E; color: #C3CDDC; font-weight: 600; }
-.night .chipbtn .badge { background: #1A2333; box-shadow: inset 0 0 0 1px #3D6A9E; color: #C3CDDC; }
-.night .slider .tick { background: #8A94A6; }
+.night .slider .tick { --notch: #8A94A6; }
+.night .slider .mark { background: #3A475B; }
 .night .micbtn.muted { background: #4A1A1E; border-color: #7F1D1D; color: #E5A3A3; }
 .night .mutedbar { background: #2A1012; border-color: #5A1A1E; color: #E5A3A3; }
 .night .ibtn { color: #6B7588; }
@@ -135,7 +134,7 @@ svg.i.s { width: 18px; height: 18px; }
 <div class="grid" id="cs"></div>
 
 <h2>Prototype</h2>
-<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step; with Auto on, brightness is an adjustment that the Home Assistant buttons on the right clear), tap Auto, the segments, the microphone, Display off; swipe up or tap the dimmed strip to close; it closes by itself 10 s after the last touch. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (at most 8 a second per slider, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
+<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step; with Auto on, brightness is an adjustment that the Home Assistant buttons on the right clear), tap Auto (while adjusted it clears the adjustment), the segments, the microphone, Display off; swipe up or tap the dimmed strip to close; it closes by itself 10 s after the last touch. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (at most 8 a second per slider, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
 <div class="proto">
 	<div><div class="screen" id="proto"></div></div>
 	<div class="panelside">
@@ -178,10 +177,9 @@ const T = {
 const SHEET_H = 276;
 const sliderFraction = percent => (Math.sqrt(Math.max(1, percent) / 100) - 0.1) / 0.9;
 const percentOf = fraction => { const perceived = Math.min(1, Math.max(0, fraction)) * 0.9 + 0.1; return Math.min(100, Math.max(1, Math.round(perceived * perceived * 100))); };
-const SNAP = 0.03 / 0.9;
+const SNAP = 0.03;
 const clampTrack = (fraction, s) => Math.min(sliderFraction(s.max), Math.max(sliderFraction(s.min), fraction));
 const autoGoal = s => percentOf(clampTrack(sliderFraction(s.autoLevel) + s.adj / 100, s));
-const signed = n => `${n > 0 ? '+' : '−'}${Math.abs(n)}`;
 
 function dashboard(lang) {
 	const t = T[lang];
@@ -194,17 +192,17 @@ function dashboard(lang) {
 
 function sheet(s) {
 	const t = T[s.lang];
-	const value = !s.auto ? `${s.bri} %` : s.limit ? `${t.auto} · ${t[s.limit]}` : s.adj ? `${t.auto} · ${signed(s.adj)} %` : `${t.auto} · ${s.bri} %`;
-	const badge = s.auto && s.adj ? `<i class="badge">${s.adj > 0 ? '+' : '−'}</i>` : '';
+	const value = !s.auto ? `${s.bri} %` : s.limit ? `${t.auto} · ${t[s.limit]}` : s.adj ? `${t.auto} ${s.adj > 0 ? '↑' : '↓'} ${s.bri} %` : `${t.auto} · ${s.bri} %`;
 	const tick = s.auto && s.adj ? `<div class="tick" style="left:${sliderFraction(s.autoLevel) * 100}%"></div>` : '';
+	const mark = s.auto && s.max < 100 ? `<div class="mark" style="left:${sliderFraction(s.max) * 100}%"></div>` : '';
 	const seg = s.muted
 		? `<div class="mutedbar">${t.micOff}</div>`
 		: `<div class="seg">${[['off', t.off], ['button', t.button], ['wake', t.wake]].map(([key, label]) =>
 			`<div data-ctl="mode:${key}" class="${s.mode === key ? 'on' : ''}">${label}${key === 'wake' && s.wakeWarn ? ic('warn') : ''}</div>`).join('')}</div>`;
 	return `<div class="sheet" style="transform: translateY(${(s.open - 1) * SHEET_H}px)">
 		<div class="hrow"><span class="lbl">${t.bri}</span><span class="val">${value}</span>
-			<div class="chipbtn ${s.auto ? 'on' : ''}" data-ctl="auto"><span>${ic('auto', 's')}${t.auto}${badge}</span></div></div>
-		<div class="slider bri" data-ctl="bri"><div class="fill" style="width:${sliderFraction(s.bri) * 100}%"></div>${tick}<div class="ico">${ic('sun')}</div></div>
+			<div class="chipbtn ${s.auto ? 'on' : ''}" data-ctl="auto"><span>${ic('auto', 's')}${t.auto}</span></div></div>
+		<div class="slider bri" data-ctl="bri"><div class="fill" style="width:${sliderFraction(s.bri) * 100}%"></div>${mark}${tick}<div class="ico">${ic('sun')}</div></div>
 		<div class="slider vol" data-ctl="vol"><div class="fill" style="width:${s.vol}%"></div><div class="ico">${ic(s.mediaMuted ? 'volx' : 'vol', 's')}</div><div class="num">${s.vol} %</div></div>
 		<div class="vrow">${seg}</div>
 		<div class="brow"><div class="micbtn ${s.muted ? 'muted' : ''}" data-ctl="mute">${ic(s.muted ? 'micoff' : 'mic', 's')}${s.muted ? t.muted : t.mute}</div><div class="offbtn" data-ctl="displayoff">${t.displayOff}</div><div class="ibtn" data-ctl="info">${ic('info')}</div></div>
@@ -219,13 +217,16 @@ function screen(s, extra = '') {
 const BASE = { lang: 'en', open: 1, bri: 62, auto: false, autoLevel: 34, adj: 0, min: 5, max: 100, limit: null, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, night: false };
 const STATES = [
 	{ id: 'auto', title: 'Open, Auto brightness on', text: 'The slider follows the backlight as Auto ramps it; the value line says so. The default state a person finds.', s: { auto: true, bri: 34 } },
-	{ id: 'adjusted', title: 'Auto, adjusted brighter', text: 'Dragged while Auto was on: Auto stays on and the panel follows the room light 20 % of the track brighter, until the display turns off, the screensaver starts or the room turns dark. The badge on the chip and the value line say so; the tick marks plain Auto, and dragging back to it ends the adjustment. Home Assistant shows Auto brightness on, effect “Auto (adjusted)”, Display brightness 58 %.', s: { auto: true, autoLevel: 34, adj: 20, bri: 58 }, finger: [218, 78] },
-	{ id: 'limit', title: 'Auto, pushed past its maximum', text: 'With Auto on, the slider stops at the Auto minimum and maximum (here a maximum of 70 %), and the value line says so while the finger pushes on. A brightness beyond needs Auto off.', s: { auto: true, autoLevel: 34, max: 70, adj: 28, bri: 70, limit: 'maximum' }, finger: [300, 78] },
+	{ id: 'adjusted', title: 'Auto, adjusted brighter', text: 'Dragged while Auto was on: Auto stays on and the panel follows the room light, brighter by the drag, until the display turns off, the screensaver starts or the room turns dark. The value line shows the brightness Home Assistant shows, with the direction; the notches at the track’s edges mark plain Auto. A tap on Auto, or a drag back to the notches, ends the adjustment. Home Assistant shows Auto brightness on, effect “Auto (adjusted)”, Display brightness 58 %.', s: { auto: true, autoLevel: 34, adj: 20 }, finger: [218, 78] },
+	{ id: 'limit', title: 'Auto, pushed past its maximum', text: 'With Auto on, the slider stops at the Auto minimum and maximum; a maximum below 100 % (here 70 %) has a 1 dp mark on the track, and the value line says so while the finger pushes on. A brightness beyond needs Auto off.', s: { auto: true, autoLevel: 34, max: 70, adj: 28, limit: 'maximum' }, finger: [300, 78] },
 	{ id: 'muted', title: 'Microphone muted', text: 'The labelled Mute toggle turns red with a crossed microphone and “Muted”, and an inert “Microphone off” bar replaces the voice modes: impossible to mistake for the mode Off. Only the toggle unmutes; the mode stays stored and returns. Home Assistant: Microphone mute on, Voice status “Microphone off”.', s: { muted: true, mode: 'wake' } },
 	{ id: 'wake', title: 'Wake word mode, not working', text: 'Wake word selects the wake word mode last chosen in Home Assistant; the glyph shows while Voice status says the wake word is not working. The speaker icon is crossed while the media player is muted.', s: { mode: 'wake', wakeWarn: true, mediaMuted: true, auto: true, autoLevel: 48, bri: 48 } },
 	{ id: 'night', title: 'Night palette', text: 'Dark room (the light sensor at or below 1 lx for 1 min, which also ends an adjustment): near-black sheet, no white area, text at 5.6:1, the dashboard dimmed to 25 %; filled controls get a 2 dp edge so the level and the active mode read at 3:1. Opening never changes the backlight.', s: { night: true, auto: true, autoLevel: 5, bri: 5, vol: 20 } },
+	{ id: 'night-adjusted', title: 'Night palette, adjusted', text: 'An adjustment made in a room that is already dark lasts until the display turns off. The notches stay grey, apart from the fill’s blue edge.', s: { night: true, auto: true, autoLevel: 5, adj: 12 } },
 	{ id: 'night-muted', title: 'Night palette, microphone muted', text: 'The mute stays unmistakable at night: crossed microphone, red border, words.', s: { night: true, auto: true, autoLevel: 5, bri: 5, muted: true } },
 ];
+
+const withAuto = s => s.auto ? { ...s, bri: autoGoal(s) } : s;
 
 function figure(id, s, title, text, extra = '') {
 	return `<figure><div class="screen ${s.night ? 'night' : ''}" data-shot="${id}">${screen(s, extra)}</div><figcaption><b>${title}.</b> ${text}</figcaption></figure>`;
@@ -242,7 +243,7 @@ document.getElementById('gesture').innerHTML = [
 
 for (const lang of ['en', 'cs']) {
 	document.getElementById(lang).innerHTML = STATES.map(({ id, title, text, s, finger }) =>
-		figure(`${id}-${lang}`, { ...BASE, ...s, lang }, title, text, finger ? `<div class="finger" style="left:${finger[0]}px;top:${finger[1]}px"></div>` : '')).join('');
+		figure(`${id}-${lang}`, withAuto({ ...BASE, ...s, lang }), title, text, finger ? `<div class="finger" style="left:${finger[0]}px;top:${finger[1]}px"></div>` : '')).join('');
 }
 
 const shot = new URLSearchParams(location.search).get('shot');
@@ -354,11 +355,10 @@ function rampAuto() {
 }
 
 function adjustTo(fraction) {
-	const plain = sliderFraction(P.autoLevel);
-	const offset = clampTrack(fraction, P) - plain;
+	const offset = clampTrack(fraction, P) - sliderFraction(P.autoLevel);
 	P.limit = fraction > sliderFraction(P.max) ? 'maximum' : fraction < sliderFraction(P.min) ? 'minimum' : null;
 	P.adj = Math.abs(offset) < SNAP ? 0 : Math.round(offset * 100);
-	P.bri = autoGoal(P);
+	P.bri = P.adj ? autoGoal(P) : P.autoLevel;
 }
 
 function clearAdjustment() {
@@ -372,7 +372,7 @@ function setBrightness(fraction, phase) {
 	if (P.auto) adjustTo(fraction);
 	else P.bri = percentOf(fraction);
 	if (phase === 'end') P.limit = null;
-	const percent = percentOf(fraction);
+	const percent = P.auto ? P.bri : percentOf(fraction);
 	phase === 'end' ? send('brightness', percent, 'end') : sendThrottled('brightness', percent);
 }
 
@@ -384,7 +384,7 @@ function setVolume(volume, phase) {
 function tapControl(control, at) {
 	if (!control) return;
 	if (control === 'auto') {
-		P.auto = !P.auto;
+		P.auto = !P.auto || P.adj !== 0;
 		P.adj = 0;
 		P.limit = null;
 		send('auto_brightness', P.auto);
