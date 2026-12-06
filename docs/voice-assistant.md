@@ -20,7 +20,7 @@ What the 2026-11-25 test proved and what it did not:
 
 What #164 found (2026-12-06, dev40): on card 0, channel 0 follows the speaker signal electrically ((L+R)/2, flat to 25 Hz, delay-free), and channel 1 hears a tone from the panel's own speaker 73 dB below channel 0, which no microphone in the same front plate would. Neither card 0 channel is a microphone. The vendor DT runs I2S1 for playback only and captures over the PDM controller, with the codec ADC as the loopback. The microphones are therefore expected on the PDM card; until a capture there proves it, the panel has no working microphone on WallView.
 
-Expectations, as in the [project plan](plan/plan.md) (phase 8): one microphone in a wall box without beamforming. Good in a quiet room up to a few metres, much worse across a room with the TV on. Answers and chimes are fine on the speaker; music is not.
+Expectations, as in the [project plan](plan/plan.md) (phase 8): one or a few microphones in a wall box without beamforming (the count is open, #164). Good in a quiet room up to a few metres, much worse across a room with the TV on. Answers and chimes are fine on the speaker; music is not.
 
 ## How Home Assistant talks to a voice satellite
 
@@ -113,7 +113,7 @@ The panel announces `VOICE_ASSISTANT | SPEAKER | API_AUDIO | TIMERS` (15) in `De
 
 ## Plan
 
-1. **Acoustic microphone check (panel, under the lock, Jakub speaks):** record 10 s with `arecord -D hw:0 -r 16000 -c 2 -f S16_LE` while speaking at 1 m and 3 m and in silence; compute RMS and SNR per channel; sweep `Mic Capture Gain`. Then a tone with `Playback Mux` = HP (speaker off) to tell the internal loopback from the acoustic path. Nothing is installed; way back: `S20wallview-devices` restores the mixer. Result goes into the test log.
+1. **Microphone check (#164):** card 0 has no microphone (its channel 0 is the speaker loopback). With the PDM card, capture `arecord -D hw:CARD=PDM,DEV=0 -c 8 -r 16000 -f S32_LE` in silence and while the panel plays a quiet sweep, then with `Playback Mux` = HP (speaker off); a channel that follows the sweep only with the speaker on is a microphone. Use 8 channels: channels 0/1 come from PDM lane 0, which is not connected, so a capture of 2 channels or fewer reads only that lane. Speech at 1 m and 3 m stays for a person. Result goes into the test log.
 2. **Done (not yet on the panel):** voice in the agent, wake word in Home Assistant, Listen button, Voice assistant select, wake sound, speaker volume.
 3. **Timers: done. Announcements:** `announce` / `start_conversation` need playback of a media URL; Home Assistant converts to WAV or FLAC when the device has a media player that declares those formats, so this comes with a media player entity.
 4. **Wake word on the panel:** microWakeWord models (streaming TFLite, the ones HA's voice devices use, e.g. "Okay Nabu", "Hey Jarvis") through TensorFlow Lite (Buildroot `tensorflow-lite`) linked into the agent, offered through `VoiceAssistantConfigurationResponse`; measure its CPU next to the dashboard. Then no audio leaves the panel until the wake word.

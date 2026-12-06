@@ -173,7 +173,7 @@ impl Voice {
 
     pub fn apply_volume(&self) {
         let level = master_level(self.volume()).to_string();
-        match Command::new("amixer").args(["-q", "-c", "0", "sset", "Master", "playback", &level]).status() {
+        match Command::new("amixer").args(["-q", "-c", "Pro", "sset", "Master", "playback", &level]).status() {
             Ok(status) if status.success() => {}
             Ok(status) => crate::log_warning!("voice: amixer failed: {status}"),
             Err(error) => crate::log_warning!("voice: cannot run amixer: {error}"),

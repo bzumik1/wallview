@@ -144,7 +144,7 @@ async def main():
     check("a redirect is followed", await wait_for(lambda: state() == S.PLAYING, 2) and await wait_for(lambda: state() == S.IDLE, 5))
 
     cli.media_player_command(key, volume=0.25)
-    check("volume sets Master", await wait_for(lambda: last_mixer_call() == "-q -c 0 sset Master playback 156", 2))
+    check("volume sets Master", await wait_for(lambda: last_mixer_call() == "-q -c Pro sset Master playback 156", 2))
     check("volume reported", await wait_for(lambda: abs(states[key].volume - 0.25) < 0.01, 2))
     check("speaker volume follows", await wait_for(lambda: getattr(states.get(names["speaker_volume"].key), "state", None) == 25, 2))
     cli.media_player_command(key, command=C.VOLUME_UP)

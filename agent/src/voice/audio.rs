@@ -14,7 +14,7 @@ const CAPTURE_CHANNELS: usize = 2;
 const MICROPHONE_CHANNEL: usize = 0;
 const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 2;
 const DC_POLE: f32 = 0.995;
-const PCM_DEVICE: &str = "plughw:0,0";
+const PCM_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const REAP_POLL: Duration = Duration::from_millis(20);
 
 pub struct Conditioner {
