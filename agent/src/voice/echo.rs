@@ -91,24 +91,26 @@ impl ReferenceConditioner {
     }
 }
 
+pub fn deliver(conditioner: &mut ReferenceConditioner, interleaved: &[u8], loopback: &SharedLoopback) {
+    let samples = conditioner.push(interleaved);
+    if !samples.is_empty() {
+        let mut shared = loopback.lock().unwrap();
+        shared.samples.extend(samples);
+        shared.received = true;
+        if shared.samples.len() > REFERENCE_LIMIT {
+            let excess = shared.samples.len() - REFERENCE_LIMIT;
+            shared.samples.drain(..excess);
+            shared.overflowed = true;
+        }
+    }
+}
+
 pub fn read_reference(mut stdout: impl Read, mut conditioner: ReferenceConditioner, loopback: &SharedLoopback) {
     let mut buffer = vec![0u8; 6144];
     loop {
         match stdout.read(&mut buffer) {
             Ok(0) | Err(_) => break,
-            Ok(length) => {
-                let samples = conditioner.push(&buffer[..length]);
-                if !samples.is_empty() {
-                    let mut shared = loopback.lock().unwrap();
-                    shared.samples.extend(samples);
-                    shared.received = true;
-                    if shared.samples.len() > REFERENCE_LIMIT {
-                        let excess = shared.samples.len() - REFERENCE_LIMIT;
-                        shared.samples.drain(..excess);
-                        shared.overflowed = true;
-                    }
-                }
-            }
+            Ok(length) => deliver(&mut conditioner, &buffer[..length], loopback),
         }
     }
     loopback.lock().unwrap().ended = true;
@@ -148,6 +150,7 @@ pub struct EchoPath {
     was_locked: bool,
     resyncs: u64,
     last_change: Option<(u64, usize, usize)>,
+    linear: Option<Vec<f32>>,
 }
 
 impl EchoPath {
@@ -165,6 +168,7 @@ impl EchoPath {
             was_locked: false,
             resyncs: 0,
             last_change: None,
+            linear: None,
         }
     }
 
@@ -236,6 +240,9 @@ impl EchoPath {
 
     fn process(&mut self, reference: &[f32], microphone: &[f32]) -> [f32; BLOCK] {
         let cancelled = self.canceller.process(reference, microphone);
+        if let Some(linear) = &mut self.linear {
+            linear.extend_from_slice(self.canceller.linear());
+        }
         let delayed = self.previous;
         self.previous.copy_from_slice(microphone);
         self.holding = true;
@@ -257,6 +264,29 @@ impl EchoPath {
         };
         self.was_locked = locked;
         output
+    }
+}
+
+#[allow(dead_code)]
+impl EchoPath {
+    pub fn record_linear(&mut self) {
+        self.linear = Some(Vec::new());
+    }
+
+    pub fn take_linear(&mut self) -> Vec<f32> {
+        self.linear.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    pub fn queued(&self) -> usize {
+        self.microphone.len()
+    }
+
+    pub fn last_change(&self) -> Option<(u64, usize, usize)> {
+        self.last_change
+    }
+
+    pub fn resyncs(&self) -> u64 {
+        self.resyncs
     }
 }
 

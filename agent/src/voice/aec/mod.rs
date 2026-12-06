@@ -1,5 +1,5 @@
 mod delay;
-mod fft;
+pub mod fft;
 mod mdf;
 mod res;
 
@@ -66,7 +66,6 @@ pub struct Canceller {
     snapshot_microphone: f64,
     snapshot_error: f64,
     last_change: Option<(u64, usize, usize)>,
-    #[cfg(test)]
     linear: [f32; BLOCK],
 }
 
@@ -86,7 +85,6 @@ impl Canceller {
             snapshot_microphone: 0.0,
             snapshot_error: 0.0,
             last_change: None,
-            #[cfg(test)]
             linear: [0.0; BLOCK],
         }
     }
@@ -99,7 +97,6 @@ impl Canceller {
         self.last_change
     }
 
-    #[cfg(test)]
     pub fn linear(&self) -> &[f32; BLOCK] {
         &self.linear
     }
@@ -125,10 +122,7 @@ impl Canceller {
         self.snapshot(microphone, &error);
         let error = deemphasise(&error, &mut self.error_last);
         let echo = deemphasise(&echo, &mut self.echo_last);
-        #[cfg(test)]
-        {
-            self.linear = error;
-        }
+        self.linear = error;
         self.res.process(&error, &echo, microphone)
     }
 

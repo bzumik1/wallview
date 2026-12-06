@@ -198,7 +198,7 @@ The bench (Python, numpy/scipy) is kept outside the repository with the recordin
 
 ## Night recording additions
 
-Material to add to the night test ([aec-night-test.md](aec-night-test.md)):
+Material for the night test, recorded in its agent pass through the agent's capture path and scored by `aec-replay` ([aec-night-test.md](aec-night-test.md#agent-replay-aec-replay)):
 - doorbell-chime-like tones;
 - DTMF and ring-like tones;
 - a short music-like synthetic clip;
@@ -219,7 +219,7 @@ Pass criteria, `BALANCED`, per capture after the delay lock:
 
 - Two-tone and chime-like sounds with strong intermodulation: the linear filter removes 0–8 dB and the RES does not model intermodulation products, so three captures stay at 0.5–1.8 dB output ERLE (never amplified). In v1 a doorbell chime or a two-tone signal is therefore reduced by only about 0.5–2 dB in the worst cases. A broadband distortion regressor would help them and costs 1–3 dB of near-end in double talk. Turning the switch on by default waits for the night recording.
 - Held-out data are a second recording of the same utterances (run 3 is the material of run 4); the night recordings are the first new material, and no bench number counts as a result before them.
-- The production front end (48 kHz loopback through the agent's decimator, two `arecord` streams with their own start skew) differs from the bench's scipy-decimated captures; the night recording validates it.
+- The production front end (48 kHz loopback through the agent's decimator, two `arecord` streams with their own start skew) differs from the bench's scipy-decimated captures; the night recording's agent pass validates it offline with the agent's own code (`aec-replay`), but not the live threads, the agent's CPU load on the panel or a real `overrun`.
 - Whether the `Pro` card accepts a 48 kHz capture while playback runs at another rate is not tested on the panel; if it fails, the agent logs it and runs without the canceller.
 - The double-talk near-end in the bench is speech replayed by the panel's own speaker. A person speaking at 1 m and 3 m is needed for a real double-talk test and to decide on the second microphone.
 - The estimator needs one quiet window to learn its floors; a canceller started in the middle of continuous playback without pauses would not lock until a pause.
