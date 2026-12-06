@@ -422,6 +422,7 @@ def random_track(rng, slots=None):
     cfg[0xAE] = rng.choice((64, 0, 3, 4, 255))
     cfg[0xAF] = rng.choice((0, 0, 1))
     cfg[0xA0], cfg[0xA2] = rng.choice((480 & 0xFF, 0, 100)), rng.choice((480 & 0xFF, 0, 100))
+    cfg[0xA1], cfg[0xA3] = rng.choice((1, 1, 0, 0x7F, 0x80, 0xFF)), rng.choice((1, 1, 0, 0x7F, 0x80, 0xFF))
     st = Track(cfg, mode=rng.choice((0, 0, 1, 2, 5)), cand_count=rng.randrange(7), touch_count=rng.choice((0, 1, 2, 3)),
                young_limit=rng.choice((1, 1, 0, 2, 3)), no_cand=rng.choice((0, 20, 21, 999, 1000, 1001)),
                gesture_state=rng.choice((0, 1)), tick_period=9, quiet=rng.randrange(256),
@@ -917,6 +918,7 @@ class HostModules(unittest.TestCase):
             st.cfg[0x1C] = rng.choice((150, 0, 1, 255))
             st.cfg[0x2D] = rng.choice((5, 0, 1, 255))
             st.cfg[0x8D] = rng.choice((20, 0, 255))
+            st.cfg[0x1B] = rng.choice((40, 0, 1, 39, 41, 255))
             states.append(st)
             args.append((rng.choice((0, 1, 5, 0xFF)), rng.randrange(6)))
         self.track_run(states, 1, args)

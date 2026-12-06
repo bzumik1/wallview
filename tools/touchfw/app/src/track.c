@@ -15,7 +15,6 @@
 #define SMOOTH_EXTRAPOLATE 9u
 #define MATCH_NONE 0u
 #define MATCH_SINGLE 1u
-#define MODE_TRACKER_OFF 5u
 #define NO_CAND_CAP 1000u
 #define SPEED_INVALID 0xffff
 #define SLOW_MIN_AGE 10u
@@ -197,7 +196,7 @@ void tracker(void)
 {
     if (MODE == MODE_TRACKER_OFF)
         return;
-    volatile uint8_t *s2c = &RAW_DIFF[TRK_S2C_OFFSET];
+    uint8_t *s2c = scratch(TRK_S2C_OFFSET);
     for (uint32_t s = 0; s < slot_count(); s++) {
         s2c[s] = NO_SLOT;
         if (SLOT_U8(s, SLOT_HOLD) == 0)

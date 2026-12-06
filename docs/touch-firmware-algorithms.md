@@ -1226,6 +1226,11 @@ end: ;
 }
 ```
 
+The last test reads `pressed_count` and the slots after `trk_smooth_post`: `no_cand_frames` is cleared in every
+frame that ends with `pressed_count` ≠ 0 and no slot with state 1 and flags 3; while such a slot exists, and while
+`pressed_count` is 0, it only counts up in frames without a candidate [C, emulation: route A step-4 behaviour
+review 2026-12-06].
+
 The scratch arrays `s2c`, `c2s` and `cost` live in the first 84 bytes of `raw_diff` (rows 0-5; `0x20000668`, flash
 literal `0x143c`; `trk_cost` clears `cfg[0x0b]`² words from `0x20000674`) [C]: the difference map is destroyed by
 the tracker, so an application that wants the map after detection must copy it before calling `0x12e0`.
@@ -1346,6 +1351,10 @@ int trk_rule(int s, int j)
 }
 ```
 
+`slot[s].x`, `slot[s].y` are the output position at `+0x0e`, `+0x10` (§12.1), not the raw candidate position
+[C, emulation: route A step-4 behaviour review 2026-12-06: perturbing `+0x0e`/`+0x10` changes the births,
+perturbing `+0x18-0x23` does not].
+
 The ROM original `rom_trk_rule` (`0x9a30`, called only by the unused `rom_tracker` `0x9e9c`) differs in three
 places [C, read (not executed: only the unused `rom_tracker` calls it), `0x9a30-0x9ace`]: its slow-young test uses `age ≥ 5` instead of 10; it has no `2 × cfg[0x1c]` /
 `no_cand_frames` clause; and a track no longer at its touch-down point always continues (no `8 × cfg[0x1c]` limit):
@@ -1430,6 +1439,11 @@ report:
 }
 ```
 
+The clamp compares 32-bit signed values, the position sign-extended and the limit zero-extended, so a limit of
+`0x8000` or more never clamps from above [C, emulation: route A step-4 behaviour review 2026-12-06, limits 480,
+`0x8000` and `0xff00` over the s16 range]. In the dead band the sum of the moves wraps to s16; with
+`cfg16(0xae) >> 2` ≤ 16383 the signedness of the cfg value cannot be observed.
+
 So `0x20` never survives the pass: either pass 2 clears it while it searches, or pass 3 rewrites every state. A
 slot marked `0x20` blocks reporting only when no other reportable slot comes before it in pass 2 [C].
 
@@ -1504,8 +1518,10 @@ measured effect of `cfg[0xae]` ([touch-controller.md](touch-controller.md#2026-1
   The earlier name "gesture" is wrong; the gesture recogniser is `gesture` (`0x9378`).
 - `gesture_post` (flash `0x096c`) [C]: when `gesture_state` `0x20000a71` ≠ 0 and the gesture mask `*(u32*)0x17fc` (`0x8000ffff`) ≠ 0, calls
   `0xdf48 → 9378` (track-shape recogniser, tables `0x1836`, `0x1848`, `0x1924`). Result `0xff`: wake (period
-  `cfg[0x6a]`, `0x20000a31 = 2`, `quiet_frames = 0`, all slots freed); `0` / `0xfe`: nothing; `n`: if bit `n-1` of the
-  mask is set, `0x20000a71 = 0`. **This never happens in this firmware [C]:** `0x20000a71` is written only by
+  `cfg[0x6a]`, `0x20000a31 = 2`, `quiet_frames = 0`, and only the id byte `+0` of each slot i < `cfg[0x0b]` set to
+  `0x0f`; `touch_count` and `0x20000a71` unchanged); `0` / `0xfe`: nothing; `n` in 1-32: if bit `n-1` of the
+  mask is set, `0x20000a71 = 0`; any other code (33 and up) leaves it set [C, emulation: route A step-4 behaviour
+  review 2026-12-06, codes 0, 1, 16, 17, 31, 32, 33, 40, 64, `0x80`, `0xfe`, `0xff` with the mask `0x8000ffff`]. **This never happens in this firmware [C]:** `0x20000a71` is written only by
   `slots_init` (`0x8e2c`, 0 at `0x8e8e`), by flash `0x09e4` (0) and inside `9378`; `9378` is reached only through
   its veneer `0xdf48`, called only at `0x0986` inside `0x096c`, which returns while `0x20000a71` = 0
   (`0x0972-0x0976`); the byte lies outside the I²C window `0x20000010-0x20000060`, and no `0xD1xx` case writes it

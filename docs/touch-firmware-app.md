@@ -81,8 +81,11 @@ in an allowed region:
 **Stack check.** Static, in `build.py`: per-function frame sizes from clang `-fstack-usage`, the call graph from the
 `R_ARM_THM_CALL` relocations, hand-written edges for the calls the ROM makes into our callback slots (`cb_div`,
 `cb_mod`, `cb_edge`, `cb_row`, `cb_afe_loader`, with the ROM callers of touch-firmware.md 12.1 and 14.4), and a stated
-stack bound for every ROM entry we call: the frame sizes of touch-firmware.md 12.5 where it gives them, otherwise
-"no deeper than the 12.5 path" **[I]**, listed per entry in `build.py` so the reviewer can see each assumption. So
+stack bound for every ROM entry we call: the own frame and worst path of the ROM function table in
+touch-firmware-reference.md where it lists the entry (`delay`, `trk_cost`, `trk_assign`, `trk_update`, `smooth`,
+`gesture`; callbacks and the veneer counted on top), otherwise the frame sizes of touch-firmware.md 12.5 where it
+gives them, otherwise "no deeper than the 12.5 path" **[I]**, listed per entry with its basis in `rom.py` so the
+reviewer can see each assumption. So
 that the graph is complete, ROM functions are called as `bl` to absolute symbols that `link.py` defines from one
 table of names and addresses (`R_ARM_THM_CALL` relocations, range-checked), never through function-pointer casts of
 the 14.5 `ROMFN` kind, which are indirect calls.
@@ -463,7 +466,7 @@ the first "near" in `standard` at 3074.2 ms ours against 3074.7 ms vendor. Not a
 entry of `baseline_drift` differ from the vendor's (the four entries take no argument besides the `detect` hook),
 with no effect on any output. Not covered: the `kept` and `random` RAM policies in the lockstep.
 
-**Step 4 status (2026-12-06).** Built, reviews pending (Opus code review and behaviour reviewer). New module
+**Step 4 status (2026-12-06).** Built and reviewed: Opus code review clean (round 1 nits fixed), behaviour reviewer results below. New module
 `track.c` with `tracker` (flash `0x12e0`), `trk_rule` (flash `0x1222`) and `trk_smooth_post` (flash `0x1086`), and `gesture_post`
 (`0x096c`) in `post.c`, written from touch-firmware.md 5 and algorithms 12. Frame step 17 runs `tracker` and then
 `gesture_post` after `frame_period` inside the scan branch, so a frame skipped at step 8 runs neither. `tracker`
@@ -501,24 +504,48 @@ tracker ROM entry, `trk_assign` included, within its static bound; with `D10D` d
 nothing and calls no ROM entry, and `gesture_post` still runs. Mean frame period 9.94 ms in `idle`, 16.96 ms in
 `recal`, 11.95 ms in `standard`, 13.07 ms in `palm`. In `recal`, one track (the finger at 700-6700 ms) stays
 reported until the end of the run at 8600 ms because `detect` keeps one candidate there after the recalibration at
-about 2.3 s ([I] a stale candidate from the baseline, not the tracker); `accept.py` therefore does not require a
+about 2.3 s; the vendor image does the same (reviewer results below); `accept.py` therefore does not require a
 release to be reached in `recal`, only that every release it reaches frees the slots.
 
-Questions for the behaviour reviewer: (1) `trk_rule` reads the slot position at `+0x0e` (the reported position) as
-"slot.x"; is that the field the vendor compares, or the raw position? (2) The `no_cand_frames` reset: we reset it
-when `touch_count` != 0 and no slot has state 1 with flags 3, the literal reading of algorithms 12; is the
-condition negated? (3) Gesture wake "frees every slot": we write only the id `0x0f`; does the vendor clear more
-fields? (4) `gesture_post` with a code above 32: we leave `0x20000a71` set; the order of the gate tests. (5) Clamp
-when `cfg16(0xa0)` is negative as s16: we read the position as s16 and the limit as
-unsigned 16-bit and test below 0 first. (6) Should publish write
-`0x55` to `0x20000064` already while a report is wanted? (7) The dead band compares the unsigned `cfg16(0xae) >> 2`
-with the s16 sum of the moves. (8) The `recal` stale candidate above.
+The questions written for the behaviour reviewer are settled (results below) and the answers are in
+touch-firmware-algorithms.md: `trk_rule` compares the output position `+0x0e`/`+0x10` (12.3); the `no_cand_frames`
+reset is the literal reading (12.2); the gesture wake writes only the id byte, and codes outside 1-32 leave
+`0x20000a71` set (15); the clamp takes the limit zero-extended (12.5); the dead band matches, the signedness of the
+cfg value cannot be observed. The vendor writes `0x55` to `0x20000064` at the first publish with `touch_count` != 0
+and keeps it while touching: step 5 adds that with the report path.
 
 - `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step4 --write`: the step-4
   acceptance (`idle`, `recal`, `standard`, `palm` with each RAM policy: frame order through `tracker`,
   `gesture_post` and `publish`, the tracker items above; nine single-touch runs with the lift sequence and the depth
   below `rom_detect` and the tracker ROM entries; the `standard` stack run at every instruction; the mode-5 run),
   written to `attestation/step4.json`, checked in CI like steps 0-3. About 12 minutes.
+
+Reviewer results on the step-4 image (behaviour reviewer, 2026-12-06, image sha256 `db071444...831a`): stage-1 gate
+`check_i2c.py` 0/1000 in both modes (`--rom-dispatch` `timer_load` 0/2000). Lockstep: RAM identical at every
+snapshot (`frame_start`, `tracker`, `gesture_post`, `publish` entry and return) inside the window; in `idle` all 278
+frames, the whole call sequence (4135 calls) and the MMIO writes outside I²C (97,738) identical, host stream largest
+shift 65.6 µs. Single-touch runs identical until the first frame after the lift at 1100 ms (frame 71, 1102-1104 ms,
+for the middle and row-6 edges; frame 78, about 1110 ms, for corners 00 and 07 and edge 03 with keyed noise; corners
+120 and 127 and edge 123 identical to the end at 1500 ms), with the same call sequence in all nine (24-31
+`trk_cost`/`trk_update`, 3 `smooth`, 0 `trk_assign`). `standard`: first difference at frame 101 (1506 ms, after the
+first lift), 145 tracker frames in the same order. `recal`: frame 95 (1515-1519 ms); the recalibration at 2259.8 ms
+vendor against 2277.5 ms ours, both with 3 `state_reset`. `palm`: frame 94 (1919 ms) with keyed noise, frame 107
+(2313 ms) without noise. Every first difference is in the tracker inputs (difference map, scan data) and comes from
+the shifted frame boundary: the vendor `publish` runs the report path (step 5) and is 1.0-1.6 ms behind at the lift
+in the single-touch runs, 2.7 ms in `standard`, about 10 ms in `recal`. The first MMIO difference outside I²C is
+the vendor's report INT write in frame 51 (about 725-730 ms), step 5. Slot records, `touch_count`, `no_cand_frames`,
+the scratch `0x20000668-0x200006bb`, `quiet_frames`, the tick period, the period hold and `gesture_state` identical
+inside the window; the step-3 differences in `no_cand_frames` and the `0xFF` scratch are gone. Per-frame
+input/output check (vendor RAM injected at the `tracker` entry): 0 differences over about 3,500 unperturbed frames
+and over about 1,700 frames each of seven perturbation families (reported position, raw fields, rule inputs, dead
+band, clamp, all of them, gestures), and 0 with clamp limits `0xFF00` and `0x8000` and `cfg16(0xae)` = `0xFFFC`.
+`recal`: the vendor also keeps a track (born at about 3520 ms, ours 3516 ms) reported to the end at 8600 ms. Gesture
+wake (`0xff`): only slot byte `+0` becomes `0x0f`, the tick period goes from 9 to 12 and the period hold from 0 to 2,
+`touch_count` and `gesture_state` stay; `0x20000a71` stays set for codes 0, 17, 31, 33, 40, 64, `0x80`, `0xfe`,
+`0xff` and is cleared for 1, 16 and 32 (mask `0x8000ffff`); the order of the gate tests cannot be observed. Not a
+bug: leftover registers differ without effect (r2/r3 at `smooth`, r3 at `trk_update`, r1 the stack address passed
+to `trk_cost`). Not covered: the `kept` and `random` RAM policies, the stock time-binned noise, mode 5 against the
+vendor.
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
