@@ -6,11 +6,11 @@ on:
     tags: ["v*"]
     paths:
       - "buildroot/**"
-      - "!buildroot/configs/wallview_initramfs_defconfig"
-      - "!buildroot/board/wallview/initramfs/**"
       - "!buildroot/board/wallview/chromium/**"
       - "buildroot/board/wallview/chromium/pin"
       - "agent/**"
+      - "ui/**"
+      - "tools/fonts/**"
       - "initramfs/**"
       - "kernel/**"
       - "reference/vendor/**"
