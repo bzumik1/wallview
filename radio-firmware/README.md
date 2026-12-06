@@ -2,14 +2,19 @@
 
 Build manifests for the EFR32MG21 radio of the NSPanel Pro 86: Zigbee NCP, Zigbee router and OpenThread RCP. How the images are used and flashed is in [docs/zigbee-radio-firmware.md](../docs/zigbee-radio-firmware.md) and [docs/radio-modes.md](../docs/radio-modes.md).
 
-`.github/workflows/radio-firmware.yml` builds them with [NabuCasa/silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) at a pinned commit, against the Silicon Labs Simplicity SDK named in each manifest. The `.gbl` images are kept as workflow artefacts for 30 days; they are not part of the WallView OS image or of any release.
+`.github/workflows/radio-firmware.yml` builds them with [NabuCasa/silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) at a pinned commit, against the Silicon Labs Simplicity SDK named in each manifest, on every push that changes `radio-firmware/` (on any branch) and on manual runs. The `.gbl` images are kept as workflow artefacts for 30 days, and any signed-in GitHub user can download them from this public repository. Today they are not part of the WallView OS image or of a release; [docs/radio-modes.md](../docs/radio-modes.md) plans both, which waits for the decision below.
 
 ## Licences
 
 | Part | Licence |
 |---|---|
 | `manifests/*.yaml` | MIT, like the rest of the repository |
-| silabs-firmware-builder and its SDK extensions (`xncp`, `xncp_common`, vendor `nabucasa`) | Apache-2.0, the licence of that repository |
-| Simplicity SDK (EmberZNet, OpenThread port, RAIL, platform code) | Silicon Labs [Master Software License Agreement](https://www.silabs.com/about-us/legal/master-software-license-agreement) (MSLA) by default; some files carry their own licence, for example Zlib for the RAIL library or the original licence of third-party code (`License.txt` of the SDK) |
+| Nabu Casa's own code in silabs-firmware-builder (SDK extensions, SDK patches, build tooling) | Apache-2.0, the licence of that repository |
+| Base projects under `src/` of the builder, taken from Silicon Labs examples | as marked in each file: the Silicon Labs [Master Software License Agreement](https://www.silabs.com/about-us/legal/master-software-license-agreement) (MSLA) for `zigbee_ncp/app.c` and `zigbee_router/app.c`, Zlib for `main.c` and `openthread_rcp/app.c` |
+| Simplicity SDK | per file, as listed in the SDK's `License.txt`: the EmberZNet stack libraries are under the MSLA; the RAIL library and most platform drivers and services under Zlib; OpenThread and its EFR32 port under BSD-3-Clause |
 
-A built `.gbl` therefore contains code under the MSLA and is not MIT. The MSLA (version 20210909 was checked) allows the compiled programs to be used only with Silicon Labs devices (§5.1.4) and to be distributed to end users only in object code, for use with an application that contains such a device, "not on a standalone basis" (§4.1.6, §4.2.5); it requires that recipients may not redistribute, modify or reverse engineer them further (§5.4). Whether and how WallView publishes built radio images is decided by the maintainer and tracked in #198; until then the images exist only as short-lived CI artefacts for the panel's own radio.
+The Zigbee images (NCP and router) therefore contain code under the MSLA and are not MIT. The RCP image consists mostly of BSD-3-Clause and Zlib code; BSD-3-Clause requires its copyright notice to go with a binary.
+
+The MSLA version read is 20210909, as published in [zephyrproject-rtos/hal_silabs](https://github.com/zephyrproject-rtos/hal_silabs) (`LICENSES/LicenseRef-Silabs-MSLA.txt`); the SDK package may carry a newer version. It allows the compiled programs to be used only with Silicon Labs devices (§5.1.4), and to be distributed to end users only in object code as part of an application that works with such a device, "not on a standalone basis" (§4.1.6, §4.2.5). A distributor must bind the recipients not to redistribute, modify or reverse engineer them (§5.4).
+
+The artefacts above can already be downloaded on their own. Whether and how WallView distributes built radio images is decided by the maintainer and tracked in #198.
