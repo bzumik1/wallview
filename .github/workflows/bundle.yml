@@ -18,8 +18,6 @@ on:
       - "tools/mkbootimg.py"
       - "tools/test-loader-abi.sh"
       - "tools/check-initramfs.sh"
-      - "buildroot/configs/wallview_initramfs_defconfig"
-      - "buildroot/board/wallview/initramfs/**"
       - "VERSION"
       - "MIN_VERSION"
       - ".github/workflows/rootfs.yml"
