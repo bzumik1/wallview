@@ -201,7 +201,7 @@ impl Mdf {
         self.microphone_floor.push(input_energy);
         let see_floor = self.microphone_floor.floor() + BLOCK as f64 * EPS;
         self.reference_active = sxx > REFERENCE_ACTIVITY * self.reference_floor.floor() + BLOCK as f64 * EPS;
-        let reference_power: Vec<f32> = self.spectra[0].iter().map(|&value| norm(value)).collect();
+        let reference_power: [f32; BINS] = self.spectra[0].map(norm);
         let foreground_output = self.filter_output(false);
         let mut foreground_error = [0.0f32; BLOCK];
         for index in 0..BLOCK {
@@ -265,8 +265,8 @@ impl Mdf {
         let sey = dot(&error_step, &echo_step);
         let syy = dot(&echo_step, &echo_step);
         let see = see.max(see_floor);
-        let error_power: Vec<f32> = self.error.iter().map(|&value| norm(value)).collect();
-        let echo_power: Vec<f32> = echo_spectrum.iter().map(|&value| norm(value)).collect();
+        let error_power: [f32; BINS] = self.error.map(norm);
+        let echo_power: [f32; BINS] = echo_spectrum.map(norm);
         let (keep, take) = ((1.0 - POWER_SMOOTHING) as f32, POWER_SMOOTHING as f32);
         for bin in 0..BINS {
             self.power[bin] = keep * self.power[bin] + take * reference_power[bin];

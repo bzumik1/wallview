@@ -114,6 +114,8 @@ pub struct DelayEstimator {
     microphone_decimator: Decimator,
     pending_reference: Vec<f64>,
     pending_microphone: Vec<f64>,
+    reference_input: Vec<f64>,
+    microphone_input: Vec<f64>,
     reference_history: Vec<f64>,
     microphone_history: Vec<f64>,
     band: Vec<f64>,
@@ -151,6 +153,8 @@ impl DelayEstimator {
             microphone_decimator: Decimator::new(filter),
             pending_reference: Vec::with_capacity(WINDOW),
             pending_microphone: Vec::with_capacity(WINDOW),
+            reference_input: Vec::new(),
+            microphone_input: Vec::new(),
             reference_history: vec![0.0; WINDOW + MAX_LAG],
             microphone_history: vec![0.0; WINDOW],
             band,
@@ -172,10 +176,12 @@ impl DelayEstimator {
     }
 
     pub fn push(&mut self, reference: &[f32], microphone: &[f32]) -> Option<usize> {
-        let reference: Vec<f64> = reference.iter().map(|&sample| sample as f64).collect();
-        let microphone: Vec<f64> = microphone.iter().map(|&sample| sample as f64).collect();
-        self.reference_decimator.run(&reference, &mut self.pending_reference);
-        self.microphone_decimator.run(&microphone, &mut self.pending_microphone);
+        self.reference_input.clear();
+        self.reference_input.extend(reference.iter().map(|&sample| sample as f64));
+        self.microphone_input.clear();
+        self.microphone_input.extend(microphone.iter().map(|&sample| sample as f64));
+        self.reference_decimator.run(&self.reference_input, &mut self.pending_reference);
+        self.microphone_decimator.run(&self.microphone_input, &mut self.pending_microphone);
         if self.pending_reference.len() < WINDOW {
             return None;
         }

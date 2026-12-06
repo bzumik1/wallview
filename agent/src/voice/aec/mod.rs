@@ -104,10 +104,12 @@ impl Canceller {
         &self.linear
     }
 
-    fn emphasised(&self, delay: usize, blocks: usize) -> Vec<f32> {
+    fn emphasise(&self, delay: usize, output: &mut [f32]) {
         let end = HISTORY - delay;
-        let start = end - blocks * BLOCK - 1;
-        self.history[start..end].windows(2).map(|pair| (pair[1] as f64 - PRE_EMPHASIS * pair[0] as f64) as f32).collect()
+        let start = end - output.len() - 1;
+        for (slot, pair) in output.iter_mut().zip(self.history[start..end].windows(2)) {
+            *slot = (pair[1] as f64 - PRE_EMPHASIS * pair[0] as f64) as f32;
+        }
     }
 
     pub fn process(&mut self, reference: &[f32], microphone: &[f32]) -> [f32; BLOCK] {
@@ -117,7 +119,8 @@ impl Canceller {
         if let Some(lag) = self.estimator.push(reference, microphone) {
             self.apply_lag(lag);
         }
-        let recent = self.emphasised(self.delay, 2);
+        let mut recent = [0.0f32; 2 * BLOCK];
+        self.emphasise(self.delay, &mut recent);
         let (error, echo) = self.mdf.process(&recent[..BLOCK], &recent[BLOCK..], microphone);
         self.snapshot(microphone, &error);
         let error = deemphasise(&error, &mut self.error_last);
@@ -150,7 +153,8 @@ impl Canceller {
             };
             self.mdf.shift_filters(delta);
             self.delay = delay;
-            let blocks = self.emphasised(delay, HISTORY_BLOCKS);
+            let mut blocks = vec![0.0f32; HISTORY_BLOCKS * BLOCK];
+            self.emphasise(delay, &mut blocks);
             let slices: Vec<&[f32]> = blocks.as_chunks::<BLOCK>().0.iter().map(|block| block.as_slice()).collect();
             self.mdf.set_history(&slices);
         }

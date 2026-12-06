@@ -269,8 +269,14 @@ impl Capture {
             Ok(reader) => Ok(Capture { child, reader: Some(reader), stopping, reference, watcher }),
             Err(error) => {
                 stop(&mut child);
+                if let Some(watcher) = watcher {
+                    let _ = watcher.join();
+                }
                 if let Some(mut reference) = reference {
                     stop(&mut reference.child);
+                    for thread in reference.threads {
+                        let _ = thread.join();
+                    }
                 }
                 Err(error)
             }

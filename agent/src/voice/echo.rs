@@ -20,6 +20,7 @@ const DECIMATOR_HZ: f64 = 7600.0;
 const DECIMATOR_BETA: f64 = 7.0;
 const ALIGNMENT_MARGIN: usize = 256;
 const FIFO_LIMIT: usize = 4096;
+const REFERENCE_LIMIT: usize = 2 * (FIFO_LIMIT + ALIGNMENT_MARGIN);
 const FULL_SCALE: f64 = 32_768.0;
 
 pub struct Decimator {
@@ -52,6 +53,7 @@ impl Decimator {
 pub struct Loopback {
     samples: VecDeque<f32>,
     received: bool,
+    overflowed: bool,
     ended: bool,
 }
 
@@ -100,6 +102,11 @@ pub fn read_reference(mut stdout: impl Read, mut conditioner: ReferenceCondition
                     let mut shared = loopback.lock().unwrap();
                     shared.samples.extend(samples);
                     shared.received = true;
+                    if shared.samples.len() > REFERENCE_LIMIT {
+                        let excess = shared.samples.len() - REFERENCE_LIMIT;
+                        shared.samples.drain(..excess);
+                        shared.overflowed = true;
+                    }
                 }
             }
         }
@@ -136,6 +143,8 @@ pub struct EchoPath {
     synced: bool,
     skip: usize,
     previous: [f32; BLOCK],
+    holding: bool,
+    drop_next: bool,
     was_locked: bool,
     resyncs: u64,
     last_change: Option<(u64, usize, usize)>,
@@ -151,6 +160,8 @@ impl EchoPath {
             synced: false,
             skip: 0,
             previous: [0.0; BLOCK],
+            holding: false,
+            drop_next: false,
             was_locked: false,
             resyncs: 0,
             last_change: None,
@@ -162,22 +173,22 @@ impl EchoPath {
         let mut shared = loopback.lock().unwrap();
         let mut output = Vec::new();
         if shared.ended {
-            output.extend(self.microphone.drain(..));
+            self.flush(&mut output);
             output.extend_from_slice(samples);
             return Echo::Ended(output);
         }
         let overrun = self.overruns.iter().fold(false, |any, flag| flag.swap(false, Ordering::SeqCst) | any);
-        let overfull = shared.samples.len() > FIFO_LIMIT + ALIGNMENT_MARGIN || self.microphone.len() > FIFO_LIMIT;
+        let overfull = shared.overflowed || shared.samples.len() > FIFO_LIMIT + ALIGNMENT_MARGIN || self.microphone.len() > FIFO_LIMIT;
         if self.synced && (overrun || overfull) {
             self.resyncs += 1;
             crate::log_notice!("voice: echo canceller streams realigned ({}, {} so far)", if overrun { "overrun" } else { "buffer limit" }, self.resyncs);
-            output.extend(self.microphone.drain(..));
+            self.flush(&mut output);
             output.extend_from_slice(samples);
             self.align(&mut shared);
             return Echo::Samples(output);
         }
         if !self.synced {
-            if !shared.received {
+            if !shared.received || samples.is_empty() {
                 return Echo::Samples(samples.to_vec());
             }
             self.align(&mut shared);
@@ -188,15 +199,36 @@ impl EchoPath {
             self.skip -= 1;
         }
         while self.skip == 0 && self.microphone.len() >= BLOCK && shared.samples.len() >= BLOCK {
-            let reference: Vec<f32> = shared.samples.drain(..BLOCK).collect();
-            let microphone: Vec<f32> = self.microphone.drain(..BLOCK).collect();
-            output.extend(self.process(&reference, &microphone));
+            let mut reference = [0.0f32; BLOCK];
+            let mut microphone = [0.0f32; BLOCK];
+            for (slot, sample) in reference.iter_mut().zip(shared.samples.drain(..BLOCK)) {
+                *slot = sample;
+            }
+            for (slot, sample) in microphone.iter_mut().zip(self.microphone.drain(..BLOCK)) {
+                *slot = sample;
+            }
+            let block = self.process(&reference, &microphone);
+            if self.drop_next {
+                self.drop_next = false;
+            } else {
+                output.extend(block);
+            }
         }
         Echo::Samples(output)
     }
 
+    fn flush(&mut self, output: &mut Vec<f32>) {
+        if self.holding {
+            output.extend(self.previous);
+            self.holding = false;
+            self.drop_next = true;
+        }
+        output.extend(self.microphone.drain(..));
+    }
+
     fn align(&mut self, shared: &mut Loopback) {
         shared.samples.clear();
+        shared.overflowed = false;
         self.skip = ALIGNMENT_MARGIN;
         self.synced = true;
     }
@@ -205,6 +237,7 @@ impl EchoPath {
         let cancelled = self.canceller.process(reference, microphone);
         let delayed = self.previous;
         self.previous.copy_from_slice(microphone);
+        self.holding = true;
         let change = self.canceller.last_change();
         if change != self.last_change {
             if let Some((_, lag, delay)) = change {
@@ -292,13 +325,68 @@ mod tests {
         path.push(&[0.0; 512]);
         overrun.store(true, Ordering::SeqCst);
         feed(&loopback, 512);
-        assert_eq!(samples(path.push(&[0.0; 512])).len(), 1024);
+        assert_eq!(samples(path.push(&[0.0; 512])).len(), BLOCK + 1024);
         assert_eq!(path.resyncs, 1);
         assert_eq!(path.skip, ALIGNMENT_MARGIN);
         feed(&loopback, FIFO_LIMIT + 2 * ALIGNMENT_MARGIN + 1);
         path.push(&[0.0; 512]);
         assert_eq!(path.resyncs, 2);
         assert!(loopback.lock().unwrap().samples.is_empty());
+    }
+
+    #[test]
+    fn alignment_waits_for_the_first_microphone_samples() {
+        let (mut path, loopback, _) = path();
+        feed(&loopback, 2000);
+        assert!(samples(path.push(&[])).is_empty());
+        feed(&loopback, 2000);
+        assert!(samples(path.push(&[])).is_empty());
+        assert!(!path.synced);
+        assert!(samples(path.push(&[0.0; 512])).is_empty());
+        assert!(path.synced);
+        assert_eq!(path.skip, ALIGNMENT_MARGIN);
+        assert_eq!(path.microphone.len(), 512);
+        assert!(loopback.lock().unwrap().samples.is_empty());
+    }
+
+    #[test]
+    fn a_stalled_microphone_bounds_the_reference_and_realigns() {
+        let shared = SharedLoopback::default();
+        let conditioner = ReferenceConditioner::new(Biquad::high_pass(16_000.0, 100.0, std::f64::consts::FRAC_1_SQRT_2), 0);
+        let bytes = DECIMATION * REFERENCE_CHANNELS * REFERENCE_SAMPLE_BYTES * (REFERENCE_LIMIT + 1000);
+        read_reference(std::io::Cursor::new(vec![0u8; bytes]), conditioner, &shared);
+        let shared = shared.lock().unwrap();
+        assert_eq!(shared.samples.len(), REFERENCE_LIMIT);
+        assert!(shared.overflowed);
+        let (mut path, loopback, _) = path();
+        feed(&loopback, 1);
+        path.push(&[0.0; 512]);
+        loopback.lock().unwrap().overflowed = true;
+        assert_eq!(samples(path.push(&[0.0; 512])).len(), 1024);
+        assert_eq!(path.resyncs, 1);
+        assert!(!loopback.lock().unwrap().overflowed);
+    }
+
+    #[test]
+    fn a_realignment_and_an_end_keep_the_held_block_in_order() {
+        let (mut path, loopback, overrun) = path();
+        let ramp: Vec<f32> = (0..2048).map(|index| index as f32 / 10_000.0).collect();
+        feed(&loopback, 1);
+        let mut output = samples(path.push(&ramp[..512]));
+        feed(&loopback, ALIGNMENT_MARGIN + 384);
+        output.extend(samples(path.push(&ramp[512..1024])));
+        overrun.store(true, Ordering::SeqCst);
+        output.extend(samples(path.push(&ramp[1024..1536])));
+        assert_eq!(path.resyncs, 1);
+        feed(&loopback, ALIGNMENT_MARGIN + 256);
+        output.extend(samples(path.push(&ramp[1536..])));
+        loopback.lock().unwrap().ended = true;
+        match path.push(&[]) {
+            Echo::Ended(rest) => output.extend(rest),
+            Echo::Samples(_) => panic!("not ended"),
+        }
+        let expected: Vec<f32> = std::iter::repeat_n(0.0, BLOCK).chain(ramp.iter().copied()).collect();
+        assert_eq!(output, expected);
     }
 
     #[test]
