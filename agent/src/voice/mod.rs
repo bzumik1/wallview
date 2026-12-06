@@ -1,6 +1,7 @@
 mod aec;
 mod audio;
 mod echo;
+mod measure;
 mod microphone;
 mod pipeline;
 mod session;
@@ -9,6 +10,7 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use crate::storage;
 
 use aec::Preset;
@@ -142,6 +144,7 @@ struct Shared {
     status: Mutex<&'static str>,
     changes: AtomicU64,
     listen_requests: AtomicU64,
+    last_listen: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -159,6 +162,7 @@ impl Voice {
                 status: Mutex::new(STATUS_DISCONNECTED),
                 changes: AtomicU64::new(0),
                 listen_requests: AtomicU64::new(0),
+                last_listen: Mutex::new(None),
             }),
         }
     }
@@ -230,7 +234,12 @@ impl Voice {
     }
 
     pub fn request_listen(&self) {
+        *self.shared.last_listen.lock().unwrap() = Some(Instant::now());
         self.shared.listen_requests.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn last_listen(&self) -> Option<Instant> {
+        *self.shared.last_listen.lock().unwrap()
     }
 
     pub fn set_mode(&self, mode: Mode) {

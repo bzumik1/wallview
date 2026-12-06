@@ -15,7 +15,8 @@ use crate::esphome::Sender;
 use crate::media::Claim;
 
 use super::audio::{self, Capture, Levels, Playback};
-use super::pipeline::{Action, Event, Pipeline};
+use super::measure::{self, Run, Stage, Trigger};
+use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD};
 use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
 
 const TICK: Duration = Duration::from_millis(50);
@@ -30,6 +31,7 @@ const EVENT_RUN_START: i32 = 1;
 const EVENT_RUN_END: i32 = 2;
 const EVENT_STT_END: i32 = 4;
 const EVENT_INTENT_END: i32 = 6;
+const EVENT_TTS_START: i32 = 7;
 const EVENT_TTS_END: i32 = 8;
 const EVENT_WAKE_WORD_END: i32 = 10;
 const EVENT_STT_VAD_END: i32 = 12;
@@ -95,8 +97,12 @@ fn post(inbox: &mpsc::SyncSender<Inbound>, mut message: Inbound, stopping: &Atom
     }
 }
 
+fn event_value(response: &VoiceAssistantEventResponse, name: &str) -> String {
+    response.data.iter().find(|data| data.name == name).map(|data| data.value.clone()).unwrap_or_default()
+}
+
 pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
-    let value = |name: &str| response.data.iter().find(|data| data.name == name).map(|data| data.value.clone()).unwrap_or_default();
+    let value = |name: &str| event_value(response, name);
     match response.event_type {
         EVENT_ERROR => Event::Error { code: value("code") },
         EVENT_RUN_START => Event::RunStart,
@@ -141,6 +147,9 @@ struct Worker {
     generation: u64,
     listen_requests: u64,
     conversation: Option<Claim>,
+    run: Option<Run>,
+    pending_press: Option<Instant>,
+    levels_run: Option<u64>,
 }
 
 impl Worker {
@@ -174,6 +183,9 @@ impl Worker {
             generation: 0,
             listen_requests,
             conversation: None,
+            run: None,
+            pending_press: None,
+            levels_run: None,
         }
     }
 
@@ -202,6 +214,7 @@ impl Worker {
                 let started = self.pipeline.listen(now, mode);
                 if started.iter().any(|action| matches!(action, Action::Start { .. })) {
                     self.chime_held = false;
+                    self.pending_press = Some(self.device.voice.last_listen().unwrap_or(now));
                 } else {
                     crate::log_info!("voice: Listen ignored while {}", if mode == Mode::Off { "off" } else { "busy" });
                 }
@@ -222,11 +235,19 @@ impl Worker {
             if stage != self.levels_stage {
                 self.report_levels();
                 self.levels_stage = stage;
+                self.levels_run = if stage == Some("speech") { self.run.as_ref().map(Run::id) } else { None };
+            }
+            if self.run.is_some() && !self.pipeline.in_conversation() {
+                self.finish_run();
             }
             self.device.voice.set_status(self.status(mode));
             self.hold_speaker();
         }
         self.report_levels();
+        if let Some(run) = &mut self.run {
+            run.fail("disconnected");
+        }
+        self.finish_run();
         if !failed && self.pipeline.wants_microphone() {
             failed = self.request(false, 0, String::new()).is_err();
         }
@@ -239,7 +260,62 @@ impl Worker {
 
     fn report_levels(&mut self) {
         if let Some(summary) = self.levels.finish() {
-            crate::log_info!("voice: run levels {} {summary}", self.levels_stage.unwrap_or("speech"));
+            let id = self.levels_run.map_or_else(|| "-".to_string(), |id| id.to_string());
+            crate::log_info!("voice: run levels id={id} {} {summary}", self.levels_stage.unwrap_or("speech"));
+            if let Some(run) = self.run.as_mut().filter(|run| Some(run.id()) == self.levels_run) {
+                run.set_levels(summary);
+            }
+        }
+    }
+
+    fn begin_run(&mut self, trigger: Trigger, origin: Instant) {
+        self.finish_run();
+        self.run = Some(Run::start(trigger, origin, measure::test_directory()));
+    }
+
+    fn finish_run(&mut self) {
+        if let Some(run) = self.run.take() {
+            crate::log_info!("voice: {}", run.finish());
+        }
+    }
+
+    fn mark(&mut self, stage: Stage) {
+        if let Some(run) = &mut self.run {
+            run.mark(stage, Instant::now());
+        }
+    }
+
+    fn fail_run(&mut self, code: &str) {
+        if let Some(run) = &mut self.run {
+            run.fail(code);
+        }
+    }
+
+    fn note_event(&mut self, now: Instant, response: &VoiceAssistantEventResponse) {
+        if response.event_type == EVENT_WAKE_WORD_END && self.pipeline.streaming_stage() == Some("wake") {
+            self.begin_run(Trigger::WakeWord, now);
+        }
+        if self.pipeline.awaiting_start() && response.event_type != EVENT_RUN_START {
+            return;
+        }
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        match response.event_type {
+            EVENT_ERROR => run.fail(&event_value(response, "code")),
+            EVENT_RUN_START => run.mark(Stage::RunStart, now),
+            EVENT_STT_END => {
+                run.mark(Stage::SttEnd, now);
+                run.set_stt_text(event_value(response, "text"));
+            }
+            EVENT_INTENT_END => run.mark(Stage::IntentEnd, now),
+            EVENT_TTS_START => {
+                run.mark(Stage::TtsStart, now);
+                run.set_response_text(event_value(response, "text"));
+            }
+            EVENT_TTS_STREAM_START => run.mark(Stage::TtsStream, now),
+            EVENT_RUN_END => run.mark(Stage::RunEnd, now),
+            _ => {}
         }
     }
 
@@ -288,13 +364,16 @@ impl Worker {
         self.playback_chime = false;
         self.chime_held = false;
         let answer = std::mem::take(&mut self.playback_answer);
+        if answer {
+            self.mark(Stage::PlaybackEnd);
+        }
         let actions = self.pipeline.playback_finished(now, answer);
         if std::mem::take(&mut self.pending_chime) {
             self.play_sound(audio::chime(), true);
             self.playback_chime = self.playback.is_some();
             self.chime_held = self.playback_chime;
         } else if std::mem::take(&mut self.cue_after_chime) && self.pipeline.streaming() {
-            self.play_sound(audio::cue(), true);
+            self.play_cue();
         }
         actions
     }
@@ -307,6 +386,7 @@ impl Worker {
                     self.capture = None;
                     self.microphone_failed = true;
                     self.capture_retry = now + MICROPHONE_RETRY;
+                    self.fail_run("microphone");
                     crate::log_notice!("voice: the microphone stopped");
                     return self.pipeline.microphone_failed(now);
                 }
@@ -350,11 +430,17 @@ impl Worker {
     fn receive_api(&mut self, now: Instant, message_type: u16, data: &[u8]) -> Vec<Action> {
         match message_type {
             message_type::VOICE_ASSISTANT_RESPONSE => match VoiceAssistantResponse::decode(data) {
-                Ok(response) => self.pipeline.response(now, response.error),
+                Ok(response) => {
+                    if response.error {
+                        self.fail_run("start-refused");
+                    }
+                    self.pipeline.response(now, response.error)
+                }
                 Err(_) => Vec::new(),
             },
             message_type::VOICE_ASSISTANT_EVENT_RESPONSE => match VoiceAssistantEventResponse::decode(data) {
                 Ok(response) => {
+                    self.note_event(now, &response);
                     let event = event_from(&response);
                     if let Event::Error { code } = &event {
                         crate::log_notice!("voice: Home Assistant reports {code}");
@@ -387,7 +473,14 @@ impl Worker {
         if self.chime_held {
             self.cue_after_chime = true;
         } else {
-            self.play_sound(audio::cue(), true);
+            self.play_cue();
+        }
+    }
+
+    fn play_cue(&mut self) {
+        self.play_sound(audio::cue(), true);
+        if self.playback.is_some() && !self.playback_answer {
+            self.mark(Stage::Cue);
         }
     }
 
@@ -408,7 +501,7 @@ impl Worker {
         self.playback = None;
         self.playback_chime = false;
         self.chime_held = false;
-        if let Some(mut playback) = self.start_playback() {
+        if let Some(mut playback) = self.start_playback(None) {
             self.playing_until = Instant::now() + audio::duration(sound.len());
             playback.write(sound);
             playback.finish();
@@ -418,14 +511,19 @@ impl Worker {
         }
     }
 
-    fn start_playback(&mut self) -> Option<Playback> {
+    fn answer_tap(&self) -> Option<std::fs::File> {
+        let path = self.run.as_ref()?.answer_file()?;
+        std::fs::File::create(&path).map_err(|error| crate::log_warning!("voice: cannot create the test answer: {error}")).ok()
+    }
+
+    fn start_playback(&mut self, tap: Option<std::fs::File>) -> Option<Playback> {
         self.generation += 1;
         let generation = self.generation;
         let inbox = self.inbox.clone();
         self.playing_until = Instant::now();
         self.playback_finishing = false;
         let speaker = self.device.media.speaker().claim();
-        match Playback::start(speaker, move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
+        match Playback::start(speaker, tap, move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
             Ok(playback) => Some(playback),
             Err(error) => {
                 crate::log_notice!("voice: cannot start the speaker: {error}");
@@ -439,6 +537,13 @@ impl Worker {
             Action::Start { flags, conversation_id } => {
                 self.pending_cue = false;
                 self.cue_after_chime = false;
+                let press = self.pending_press.take();
+                if flags & FLAG_USE_WAKE_WORD == 0 {
+                    let (trigger, origin) = press.map_or_else(|| (Trigger::Continue, Instant::now()), |press| (Trigger::Button, press));
+                    self.begin_run(trigger, origin);
+                } else {
+                    self.finish_run();
+                }
                 self.request(true, flags, conversation_id)
             }
             Action::Stop => {
@@ -447,6 +552,7 @@ impl Worker {
                 self.request(false, 0, String::new())
             }
             Action::EndAudio => {
+                self.mark(Stage::SpeechEnd);
                 let audio = VoiceAssistantAudio { end: true, ..Default::default() };
                 self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec())
             }
@@ -457,8 +563,12 @@ impl Worker {
                 self.chime_held = false;
                 self.playback = None;
                 self.last_answer_audio = Instant::now();
-                self.playback = self.start_playback();
+                let tap = self.answer_tap();
+                self.playback = self.start_playback(tap);
                 self.playback_answer = self.playback.is_some();
+                if let (Some(run), Some(playback)) = (&mut self.run, &self.playback) {
+                    run.watch_first_audio(playback.first_written());
+                }
                 if self.playback.is_none() {
                     self.pending_chime = false;
                     for action in self.pipeline.playback_finished(Instant::now(), true) {
@@ -481,6 +591,7 @@ impl Worker {
                 Ok(())
             }
             Action::ErrorTone => {
+                self.fail_run("timeout");
                 self.play_sound(audio::error_tone(), false);
                 Ok(())
             }
@@ -536,10 +647,14 @@ impl Worker {
         let echo_cancellation = voice.echo_cancellation();
         match Capture::open(move || voice.gain(), echo_cancellation, deliver, ended) {
             Ok(capture) => {
+                if let Some(run) = &mut self.run {
+                    run.set_injected(capture.injected());
+                }
                 self.capture = Some(capture);
                 Vec::new()
             }
             Err(error) => {
+                self.fail_run("microphone");
                 crate::log_warning!("voice: cannot open the microphone: {error}");
                 self.microphone_failed = true;
                 self.capture_retry = now + MICROPHONE_RETRY;

@@ -1,13 +1,16 @@
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use std::thread::{self, JoinHandle};
 
 use super::aec::Preset;
 use super::echo::{self, EchoPath, Reference, ReferenceConditioner, SharedLoopback};
+use super::measure::{self, InjectedInput};
 use super::microphone::{high_pass, Conditioner, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
 use crate::media::{Claim, Speaker, Tuning};
 
@@ -121,20 +124,59 @@ impl std::fmt::Display for LevelSummary {
 }
 
 pub struct Capture {
-    child: Child,
+    child: Option<Child>,
     reader: Option<JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
     reference: Option<Reference>,
     watcher: Option<JoinHandle<()>>,
 }
 
+fn spawn_reader(
+    mut source: impl Read + Send + 'static,
+    mut conditioner: Conditioner,
+    gain: impl Fn() -> i32 + Send + 'static,
+    deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
+    ended: impl FnOnce(&AtomicBool) + Send + 'static,
+    stopping: Arc<AtomicBool>,
+) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new().name("voice-capture".into()).spawn(move || {
+        let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES];
+        loop {
+            match source.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(length) => {
+                    for chunk in conditioner.push(&buffer[..length], gain()) {
+                        if !deliver(chunk) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        if !stopping.load(Ordering::SeqCst) {
+            ended(&stopping);
+        }
+    })
+}
+
 impl Capture {
+    pub fn injected(&self) -> bool {
+        self.child.is_none()
+    }
+
     pub fn open(
         gain: impl Fn() -> i32 + Send + 'static,
         echo_cancellation: Option<Preset>,
         deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
         ended: impl FnOnce(&AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
+        if let Some(file) = measure::take_input(Path::new(measure::TEST_DIRECTORY)) {
+            crate::log_info!("voice: capture from the test input");
+            let stopping = Arc::new(AtomicBool::new(false));
+            let input = InjectedInput::new(file, stopping.clone());
+            let reader = spawn_reader(input, Conditioner::new(), gain, deliver, ended, stopping.clone())?;
+            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None });
+        }
         let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
         let mut arguments = vec!["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &rate, "-c", &channels];
         if echo_cancellation.is_some() {
@@ -146,7 +188,7 @@ impl Capture {
             .stdout(Stdio::piped())
             .stderr(if echo_cancellation.is_some() { Stdio::piped() } else { Stdio::inherit() })
             .spawn()?;
-        let Some(mut stdout) = child.stdout.take() else {
+        let Some(stdout) = child.stdout.take() else {
             stop(&mut child);
             return Err(io::Error::other("arecord has no output"));
         };
@@ -173,27 +215,8 @@ impl Capture {
             }
         }
         let stopping = Arc::new(AtomicBool::new(false));
-        let stopped = stopping.clone();
-        let reader = thread::Builder::new().name("voice-capture".into()).spawn(move || {
-            let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES];
-            loop {
-                match stdout.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(length) => {
-                        for chunk in conditioner.push(&buffer[..length], gain()) {
-                            if !deliver(chunk) {
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-            if !stopped.load(Ordering::SeqCst) {
-                ended(&stopped);
-            }
-        });
-        match reader {
-            Ok(reader) => Ok(Capture { child, reader: Some(reader), stopping, reference, watcher }),
+        match spawn_reader(stdout, conditioner, gain, deliver, ended, stopping.clone()) {
+            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference, watcher }),
             Err(error) => {
                 stop(&mut child);
                 if let Some(watcher) = watcher {
@@ -252,7 +275,9 @@ fn stop(child: &mut Child) {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
-        stop(&mut self.child);
+        if let Some(child) = &mut self.child {
+            stop(child);
+        }
         if let Some(reference) = &mut self.reference {
             stop(&mut reference.child);
         }
@@ -275,11 +300,12 @@ pub struct Playback {
     writer: Option<JoinHandle<()>>,
     child: Arc<Mutex<Option<Child>>>,
     stopping: Arc<AtomicBool>,
+    first_written: Arc<OnceLock<Instant>>,
     _speaker: Claim,
 }
 
 impl Playback {
-    pub fn start(speaker: Claim, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+    pub fn start(speaker: Claim, tap: Option<File>, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
         let mut child = Command::new("aplay")
             .args(["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
             .stdin(Stdio::piped())
@@ -296,15 +322,17 @@ impl Playback {
         let waiting = child.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = stopping.clone();
+        let first_written = Arc::new(OnceLock::new());
+        let written = first_written.clone();
         let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
-            write_all(stdin, received, &output);
+            write_all(stdin, received, &output, tap, &written);
             reap(&waiting);
             if !stopped.load(Ordering::SeqCst) {
                 finished(&stopped);
             }
         });
         match writer {
-            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping, _speaker: speaker }),
+            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping, first_written, _speaker: speaker }),
             Err(error) => {
                 if let Some(mut child) = child.lock().unwrap().take() {
                     stop(&mut child);
@@ -322,6 +350,10 @@ impl Playback {
 
     pub fn finish(&mut self) {
         self.samples = None;
+    }
+
+    pub fn first_written(&self) -> Arc<OnceLock<Instant>> {
+        self.first_written.clone()
     }
 }
 
@@ -341,15 +373,32 @@ fn reap(child: &Mutex<Option<Child>>) {
     }
 }
 
-fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker) {
+fn record(tap: &mut Option<File>, data: &[u8]) {
+    if let Some(file) = tap {
+        if let Err(error) = file.write_all(data) {
+            crate::log_warning!("voice: cannot write the test answer: {error}");
+            *tap = None;
+        }
+    }
+}
+
+fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker, mut tap: Option<File>, first_written: &OnceLock<Instant>) {
     let mut tuning = Tuning::new(SAMPLE_RATE, 1, speaker.tuned());
     for data in received {
         tuning.set_enabled(speaker.tuned());
-        if stdin.write_all(&tuning.process(&data)).is_err() {
+        let tuned = tuning.process(&data);
+        if stdin.write_all(&tuned).is_err() {
             return;
         }
+        if !tuned.is_empty() {
+            let _ = first_written.set(Instant::now());
+        }
+        record(&mut tap, &tuned);
     }
-    let _ = stdin.write_all(&tuning.tail());
+    let tail = tuning.tail();
+    if stdin.write_all(&tail).is_ok() {
+        record(&mut tap, &tail);
+    }
 }
 
 impl Drop for Playback {

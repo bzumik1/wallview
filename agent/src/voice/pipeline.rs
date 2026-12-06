@@ -100,6 +100,10 @@ impl Pipeline {
         }
     }
 
+    pub fn awaiting_start(&self) -> bool {
+        matches!(self.phase, Phase::Starting { .. } | Phase::Confirming { .. })
+    }
+
     pub fn wants_microphone(&self) -> bool {
         matches!(self.phase, Phase::Starting { .. } | Phase::Confirming { .. } | Phase::Streaming { .. })
     }
