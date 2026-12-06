@@ -10,11 +10,14 @@ use crate::media::{Claim, Speaker, Tuning};
 
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const CHUNK_SAMPLES: usize = 512;
-const CAPTURE_CHANNELS: usize = 2;
-const MICROPHONE_CHANNEL: usize = 0;
-const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 2;
-const DC_POLE: f32 = 0.995;
-const PCM_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
+const CAPTURE_CHANNELS: usize = 8;
+const CAPTURE_SAMPLE_BYTES: usize = 4;
+const MICROPHONE_CHANNEL: usize = 2;
+const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 10;
+const HIGH_PASS_POLE: f32 = 0.961;
+const CAPTURE_TO_OUTPUT: f32 = 1.0 / 65_536.0;
+const CAPTURE_DEVICE: &str = "plughw:CARD=PDM,DEV=0";
+const PLAYBACK_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const REAP_POLL: Duration = Duration::from_millis(20);
 
 pub struct Conditioner {
@@ -32,14 +35,14 @@ impl Conditioner {
 
     pub fn push(&mut self, interleaved: &[u8], gain_db: i32) -> Vec<Vec<u8>> {
         let factor = 10f32.powf(gain_db as f32 / 20.0);
-        let frame_bytes = CAPTURE_CHANNELS * 2;
+        let frame_bytes = CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES;
         self.partial.extend_from_slice(interleaved);
         let whole = self.partial.len() / frame_bytes * frame_bytes;
         let frames: Vec<u8> = self.partial.drain(..whole).collect();
         for frame in frames.chunks_exact(frame_bytes) {
-            let offset = MICROPHONE_CHANNEL * 2;
-            let input = i16::from_le_bytes([frame[offset], frame[offset + 1]]) as f32;
-            let output = input - self.previous_input + DC_POLE * self.previous_output;
+            let offset = MICROPHONE_CHANNEL * CAPTURE_SAMPLE_BYTES;
+            let input = i32::from_le_bytes([frame[offset], frame[offset + 1], frame[offset + 2], frame[offset + 3]]) as f32 * CAPTURE_TO_OUTPUT;
+            let output = input - self.previous_input + HIGH_PASS_POLE * self.previous_output;
             self.previous_input = input;
             self.previous_output = output;
             if self.settle > 0 {
@@ -70,7 +73,7 @@ impl Capture {
         ended: impl FnOnce(&AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
         let mut child = Command::new("arecord")
-            .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", &CAPTURE_CHANNELS.to_string()])
+            .args(["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &SAMPLE_RATE.to_string(), "-c", &CAPTURE_CHANNELS.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -83,7 +86,7 @@ impl Capture {
         let stopped = stopping.clone();
         let reader = thread::Builder::new().name("voice-capture".into()).spawn(move || {
             let mut conditioner = Conditioner::new();
-            let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * 2];
+            let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES];
             loop {
                 match stdout.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
@@ -136,7 +139,7 @@ pub struct Playback {
 impl Playback {
     pub fn start(speaker: Claim, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
         let mut child = Command::new("aplay")
-            .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
+            .args(["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -255,8 +258,16 @@ pub fn duration(sound_bytes: usize) -> Duration {
 mod tests {
     use super::*;
 
-    fn stereo(frames: &[(i16, i16)]) -> Vec<u8> {
-        frames.iter().flat_map(|(left, right)| [left.to_le_bytes(), right.to_le_bytes()].concat()).collect()
+    fn capture(frames: &[(i16, i16)]) -> Vec<u8> {
+        frames
+            .iter()
+            .flat_map(|&(microphone, other)| {
+                (0..CAPTURE_CHANNELS).flat_map(move |channel| {
+                    let sample = if channel == MICROPHONE_CHANNEL { microphone } else { other };
+                    ((sample as i32) << 16).to_le_bytes()
+                })
+            })
+            .collect()
     }
 
     fn mono(chunk: &[u8]) -> Vec<i16> {
@@ -264,9 +275,9 @@ mod tests {
     }
 
     #[test]
-    fn drops_the_settling_half_second_and_delivers_512_sample_chunks() {
+    fn drops_the_first_100_ms_and_delivers_512_sample_chunks() {
         let mut conditioner = Conditioner::new();
-        let second = stereo(&vec![(0, 0); SAMPLE_RATE as usize]);
+        let second = capture(&vec![(0, 0); SAMPLE_RATE as usize]);
         let chunks = conditioner.push(&second, 0);
         assert_eq!(chunks.len(), (SAMPLE_RATE as usize - SETTLE_SAMPLES) / CHUNK_SAMPLES);
         assert!(chunks.iter().all(|chunk| chunk.len() == CHUNK_SAMPLES * 2));
@@ -275,16 +286,16 @@ mod tests {
     #[test]
     fn keeps_partial_frames_between_reads() {
         let mut conditioner = Conditioner::new();
-        let data = stereo(&vec![(0, 0); SETTLE_SAMPLES + CHUNK_SAMPLES]);
+        let data = capture(&vec![(0, 0); SETTLE_SAMPLES + CHUNK_SAMPLES]);
         let (first, second) = data.split_at(3);
         assert!(conditioner.push(first, 0).is_empty());
         assert_eq!(conditioner.push(second, 0).len(), 1);
     }
 
     #[test]
-    fn removes_the_microphone_offset_and_ignores_the_other_channel() {
+    fn removes_an_offset_and_ignores_the_other_channels() {
         let mut conditioner = Conditioner::new();
-        let data = stereo(&vec![(2075, 9000); SAMPLE_RATE as usize * 2]);
+        let data = capture(&vec![(2075, 9000); SAMPLE_RATE as usize * 2]);
         let chunks = conditioner.push(&data, 0);
         let last = mono(chunks.last().unwrap());
         assert!(last.iter().all(|sample| sample.abs() <= 1), "{:?}", &last[..8]);
@@ -297,7 +308,7 @@ mod tests {
             .collect();
         let peak = |gain| {
             let mut conditioner = Conditioner::new();
-            let chunks = conditioner.push(&stereo(&tone), gain);
+            let chunks = conditioner.push(&capture(&tone), gain);
             mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max().unwrap()
         };
         let plain = peak(0) as f32;
@@ -305,7 +316,7 @@ mod tests {
         assert!((louder / plain - 10.0).abs() < 0.2, "{plain} {louder}");
         let loud: Vec<(i16, i16)> = tone.iter().map(|(sample, other)| (sample.saturating_mul(30), *other)).collect();
         let mut conditioner = Conditioner::new();
-        let chunks = conditioner.push(&stereo(&loud), 30);
+        let chunks = conditioner.push(&capture(&loud), 30);
         assert_eq!(mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max(), Some(32768));
     }
 
