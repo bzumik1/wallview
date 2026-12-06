@@ -101,6 +101,17 @@ class Isa(unittest.TestCase):
         self.assertIsNotNone(isa.judge(2, "cbz", "r0, #4"))
         self.assertIsNotNone(isa.judge(2, "cpsid", "i"))
         self.assertIn("PRIMASK", isa.judge(4, "msr", "primask, r0"))
+        for target in ("msp", "psp", "control", "basepri"):
+            self.assertIn("special register", isa.judge(4, "msr", f"{target}, r0"), target)
+        self.assertIsNone(isa.judge(4, "mrs", "r0, primask"))
+        for mnemonic, size in (("udf", 2), ("udf.w", 4)):
+            self.assertIn("trap", isa.judge(size, mnemonic, "#0"), mnemonic)
+        for mnemonic, op_str in (("pop", "{r4, r5, pc}"), ("pop", "{r7, pc}"), ("ldr", "r0, [pc, #0x1c]"),
+                                 ("add", "r0, pc"), ("adr", "r0, #8"), ("mov", "r0, lr")):
+            self.assertIsNone(isa.judge(2, mnemonic, op_str), (mnemonic, op_str))
+        for mnemonic, op_str in (("mov", "pc, r0"), ("add", "pc, r3"), ("ldr", "pc, [sp, #4]"),
+                                 ("ldm", "r0!, {r1, pc}"), ("sub", "pc, #4")):
+            self.assertIn("write to pc", isa.judge(2, mnemonic, op_str), (mnemonic, op_str))
         self.assertIn("32-bit", isa.judge(4, "add.w", "r0, r1, r2"))
 
 

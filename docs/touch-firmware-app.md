@@ -82,8 +82,8 @@ in an allowed region:
 `R_ARM_THM_CALL` relocations, hand-written edges for the calls the ROM makes into our callback slots (`cb_div`,
 `cb_mod`, `cb_edge`, `cb_row`, `cb_afe_loader`, with the ROM callers of touch-firmware.md 12.1 and 14.4), and a stated
 stack bound for every ROM entry we call: the own frame and worst path of the ROM function table in
-touch-firmware-reference.md where it lists the entry (`delay`, `trk_cost`, `trk_assign`, `trk_update`, `smooth`,
-`gesture`; callbacks and the veneer counted on top), otherwise the frame sizes of touch-firmware.md 12.5 where it
+touch-firmware-reference.md where it lists the entry (every entry we call except the scan entries, `detect`,
+`timer_load`, `irq3_line_done` and `d1xx_dispatch`; callbacks and the veneer counted on top), otherwise the frame sizes of touch-firmware.md 12.5 where it
 gives them, otherwise "no deeper than the 12.5 path" **[I]**, listed per entry with its basis in `rom.py` so the
 reviewer can see each assumption. So
 that the graph is complete, ROM functions are called as `bl` to absolute symbols that `link.py` defines from one
@@ -466,7 +466,7 @@ the first "near" in `standard` at 3074.2 ms ours against 3074.7 ms vendor. Not a
 entry of `baseline_drift` differ from the vendor's (the four entries take no argument besides the `detect` hook),
 with no effect on any output. Not covered: the `kept` and `random` RAM policies in the lockstep.
 
-**Step 4 status (2026-12-06).** Built and reviewed: Opus code review clean (round 1 nits fixed), behaviour reviewer results below. New module
+**Step 4 status (2026-12-06).** Built and reviewed: Opus code review clean (round 1 nits fixed; round 2 changes A-D below), behaviour reviewer results below. New module
 `track.c` with `tracker` (flash `0x12e0`), `trk_rule` (flash `0x1222`) and `trk_smooth_post` (flash `0x1086`), and `gesture_post`
 (`0x096c`) in `post.c`, written from touch-firmware.md 5 and algorithms 12. Frame step 17 runs `tracker` and then
 `gesture_post` after `frame_period` inside the scan branch, so a frame skipped at step 8 runs neither. `tracker`
@@ -487,12 +487,35 @@ Stack (`rom.py`, every bound with its basis): `trk_cost` 72, `trk_assign` 84, `t
 the call of `smooth`), `smooth` 48, each plus the `cb_div` slot (12.2 lists slot `+0x04` for the tracking entries;
 for `trk_assign` this is a conservative choice), all from the reference ROM function table. Deviation: `gesture` is
 now 92 (worst path 84 plus the veneer `0xdf48`) instead of the assumed 520, which with 520 made the gesture path the
-peak (716, margin 52). Static peak 700 of 768 bytes, margin 68, unchanged; the tightest path is still `rom_detect`
-(560 with `cb_edge` and the divide) and equally `baseline_drift` (assumed 520) + `cb_mod`, 568 outside the scan
-plus IRQ4 96 and IRQ1 36: detect path margin 68. Tracker path: `frame_loop` 8 + `tracker` 24 + `trk_assign` 84 +
+peak (716, margin 52). Round 2 replaced the last assumed 520s by the same table (worst path plus the veneer 8,
+callbacks on top): `slots_init` 24, `state_reset` 24, `i2c_init` 24, `clock_afe_init` 8, `nvic_init` 16,
+`frame_start` 16, `ref_minus_raw` 144 (+ `cb_div`), `baseline_drift` 64 (+ `cb_mod`), `key_handler` 44,
+`frame_period` 28, `report_build` 60, `publish_hook` 96, `deep_sleep` 8 (direct); `rom.py` no longer has an assumed
+bound. `ref_minus_raw` with `cb_div` is 184, equal to the depth measured below it, and the step-1 stack check now
+requires every measured depth to stay within its static bound. Static peak 700 of 768 bytes, margin 68, unchanged;
+the tightest path is now only `rom_detect` (560 with `cb_edge` and the divide), 568 outside the scan plus IRQ4 96
+and IRQ1 36: detect path margin 68. Below `frame_loop` (8) the next calls outside the scan go 184 deep
+(`ref_minus_raw`), 148 (`tracker`, `gesture_post`) and 112 (`publish`); in the scan phase the main path is 424
+through `secondary_scan` (376). Tracker path: `frame_loop` 8 + `tracker` 24 + `trk_assign` 84 +
 `cb_div` 40 = 156, with the interrupts 288, margin 480. Measured, veneer and our callbacks included: below
 `trk_update` 112, `trk_cost` 112 at most, `trk_assign` 84, `smooth` 88, `rom_detect` 520-528; stack high-water 592
 bytes in `standard`, 528-536 in the single-touch runs.
+
+Round 2 (2026-12-07). (A) Every `accept.py` run of our image, all steps, now has the simulator's `alignment_check`
+on, so an unaligned halfword or word access by our code, or by the ROM under our callbacks, stops the run as a
+fault; steps 0-4 pass with it, so no unaligned access was found. (B) The stack bounds above. (C) Build guardrails:
+`pack.check_vectors` requires every handler slot (reset, HardFault, IRQ0-IRQ4) to be non-zero, Thumb and inside
+placed code (IRQ2 points at `irq_spin` until step 6); `link.place` fails unless `.vectors`, `.cfg` and `.trailer`
+are each placed exactly once; `isa.judge` also rejects every `msr` (our image needs none), `udf`, and any write
+to pc other than `bl`, `b`, `bx lr` and `pop {..., pc}` (`mov pc`, `add pc`, `ldr pc`, `ldm {..., pc}`); unit
+tests in `test_pack.py`, `test_link.py` and `test_stack.py`. The images did not change. (D) The step-4 acceptance
+also runs the simulator's `targeted` scenario (several fingers) with each RAM policy: `touch_count` up to 3, up to
+4 live slots, `trk_assign` 42 calls, every one with 3 live slots (the scenario has at most three fingers down at
+once, so 4-6 live slots in `trk_assign` remain untested), 3 releases checked and none stuck. The `i2c` event
+function now has the host tests that section 6 lists: `i2c_slave` and the IRQ4 wrapper `irq4_i2c` against a model
+of touch-firmware.md 8.2 (each event, the masked status, the `0xD1xx` commands with `D10E`, `0xD040`, the
+trailer windows, `0xD000-0xD050`, the sentinel and the cap, the 8-bit count wrap, the polled-mode branch) and
+2000 random transaction sequences.
 
 Results (ours): `idle`, `recal`, `standard` and `palm` pass under each RAM policy (tracker ROM calls only inside
 `tracker`, slot records plausible after every `tracker`, no release report while `touch_count` != 0, `touch_count`
@@ -515,7 +538,7 @@ cfg value cannot be observed. The vendor writes `0x55` to `0x20000064` at the fi
 and keeps it while touching: step 5 adds that with the report path.
 
 - `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step4 --write`: the step-4
-  acceptance (`idle`, `recal`, `standard`, `palm` with each RAM policy: frame order through `tracker`,
+  acceptance (`idle`, `recal`, `standard`, `palm`, `targeted` with each RAM policy: frame order through `tracker`,
   `gesture_post` and `publish`, the tracker items above; nine single-touch runs with the lift sequence and the depth
   below `rom_detect` and the tracker ROM entries; the `standard` stack run at every instruction; the mode-5 run),
   written to `attestation/step4.json`, checked in CI like steps 0-3. About 12 minutes.

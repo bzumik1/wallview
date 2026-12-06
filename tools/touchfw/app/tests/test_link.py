@@ -53,29 +53,41 @@ class ThumbCall(unittest.TestCase):
 class Placement(unittest.TestCase):
     def test_largest_first_with_alignment(self):
         sections = [section("", 0, flags=0), section(".text.a", 6), section(".text.b", 10), section(".text.c", 2)]
-        placements, _, free = link.place(sections, ((0x100, 0x120),))
+        placements, _, free = link.place(sections, ((0x100, 0x120),), ())
         at = {p.name: p.address for p in placements}
         self.assertEqual(at, {".text.b": 0x100, ".text.a": 0x10C, ".text.c": 0x114})
         self.assertEqual(free, [(0x10A, 0x10C), (0x112, 0x114), (0x116, 0x120)])
 
     def test_second_region_and_overflow(self):
         sections = [section(".text.a", 0x18), section(".text.b", 0x18)]
-        placements, _, _ = link.place(sections, ((0x100, 0x120), (0x200, 0x220)))
+        placements, _, _ = link.place(sections, ((0x100, 0x120), (0x200, 0x220)), ())
         self.assertEqual(sorted(p.address for p in placements), [0x100, 0x200])
         with self.assertRaises(link.LinkError):
-            link.place(sections + [section(".text.c", 0x18)], ((0x100, 0x120), (0x200, 0x220)))
+            link.place(sections + [section(".text.c", 0x18)], ((0x100, 0x120), (0x200, 0x220)), ())
 
     def test_fixed_sections(self):
-        placements, _, _ = link.place([section(".cfg", 0x34C)])
+        placements, _, _ = link.place([section(".cfg", 0x34C)], required=())
         self.assertEqual(placements[0].address, 0x1604)
         with self.assertRaises(link.LinkError):
-            link.place([section(".cfg", 0x34B)])
+            link.place([section(".cfg", 0x34B)], required=())
+
+    def test_fixed_sections_exactly_once(self):
+        layout = [section(".vectors", 0x54), section(".cfg", 0x34C), section(".trailer", 0x28)]
+        placements, _, _ = link.place(layout)
+        self.assertEqual(sorted(p.name for p in placements), [".cfg", ".trailer", ".vectors"])
+        for k, (name, _, _) in enumerate(link.FIXED):
+            with self.assertRaisesRegex(link.LinkError, f"{name} placed 0 times"):
+                link.place(layout[:k] + layout[k + 1:])
+            with self.assertRaisesRegex(link.LinkError, f"{name} placed 2 times"):
+                link.place(layout + [layout[k]])
+            with self.assertRaisesRegex(link.LinkError, f"{name} placed 2 times"):
+                link.place([layout[k], layout[k]], required=())
 
     def test_refused_and_dropped(self):
         for bad in (section(".data.x", 4), section(".bss.x", 4, kind=link.SHT_NOBITS), section(".weird", 4)):
             with self.assertRaises(link.LinkError, msg=bad["name"]):
-                link.place([bad])
-        _, dropped, _ = link.place([section(".ARM.exidx.text.f", 8)])
+                link.place([bad], required=())
+        _, dropped, _ = link.place([section(".ARM.exidx.text.f", 8)], required=())
         self.assertEqual(dropped, [".ARM.exidx.text.f"])
 
 
@@ -107,7 +119,7 @@ class CallTargets(unittest.TestCase):
 @needs_clang
 class LinkObject(unittest.TestCase):
     def link(self, source, absolute=None, extra=()):
-        return link.link_object(compile_snippet(source, extra), absolute or {})
+        return link.link_object(compile_snippet(source, extra), absolute or {}, required=())
 
     def test_calls_vectors_and_absolute(self):
         linked = self.link(VECTORS + """

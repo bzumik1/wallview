@@ -2,7 +2,7 @@
  "format": 1,
  "step": "step1",
  "date": "2026-12-06",
- "source_sha256": "38993636ad645a71af0c809d1065cf19e143a270814281b0ad1b18013a922e68",
+ "source_sha256": "65d1f516b83037fc1f48e4d9133c9af1546578bc93ed321199e3e16b6d5d44d8",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
  "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
@@ -320,11 +320,19 @@
     "ref_minus_raw": 184
    },
    "static_peak": 700,
-   "pass": true,
+   "static_bounds": {
+    "prescan_setup": 32,
+    "recal": 152,
+    "noise_listen": 88,
+    "main_scan": 304,
+    "ref_minus_raw": 184
+   },
    "items": {
     "high-water 304 bytes in idle within the static peak 700": true,
-    "high-water 592 bytes in recal within the static peak 700": true
-   }
+    "high-water 592 bytes in recal within the static peak 700": true,
+    "depth below each measured ROM entry within its static bound (rom.py bound plus our callbacks)": true
+   },
+   "pass": true
   },
   {
    "name": "step1 cfg[0x21] = 1: depth below rom_secondary_scan",

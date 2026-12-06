@@ -11,15 +11,19 @@
 #include "../../src/stats.c"
 #include "../../src/post.c"
 #include "../../src/track.c"
+#include "../../src/i2c.c"
+#include "../../src/irq.c"
 
 #define RAM_BASE 0x20000000u
 #define RAM_SIZE 0xb00u
 #define IO_BASE 0x40000000u
 #define IO_SIZE 0x3000u
+#define FLASH_SIZE 0x2000u
 
 uint8_t cfg[CFG_SIZE];
 static _Alignas(8) uint8_t ram[RAM_SIZE];
 static _Alignas(8) uint8_t io[IO_SIZE];
+static _Alignas(8) uint8_t flash[FLASH_SIZE];
 
 volatile uint8_t *host_address(uint32_t address)
 {
@@ -27,6 +31,8 @@ volatile uint8_t *host_address(uint32_t address)
         return &ram[address - RAM_BASE];
     if (address - IO_BASE < IO_SIZE)
         return &io[address - IO_BASE];
+    if (address < FLASH_SIZE)
+        return &flash[address];
     fprintf(stderr, "address %#" PRIx32 " is not mapped\n", address);
     abort();
 }
@@ -400,6 +406,70 @@ static void run_trk(void)
     printf("\n");
 }
 
+#define I2C_WINDOW 0x20000010u
+#define I2C_WINDOW_SIZE 0x100u
+#define I2C_MAX_CALLS 64u
+
+static uint32_t i2c_calls[I2C_MAX_CALLS][3];
+static uint32_t i2c_call_count;
+
+static void log_i2c_call(uint32_t kind, uint32_t value)
+{
+    if (i2c_call_count == I2C_MAX_CALLS) {
+        fprintf(stderr, "too many calls\n");
+        abort();
+    }
+    uint32_t *call = i2c_calls[i2c_call_count++];
+    call[0] = kind;
+    call[1] = value;
+    call[2] = TICK;
+}
+
+void rom_d1xx_dispatch(uint32_t command)
+{
+    log_i2c_call(1, command);
+}
+
+void rom_timer_load(uint32_t units)
+{
+    log_i2c_call(2, units);
+}
+
+void rom_irq3_line_done(void)
+{
+    abort();
+}
+
+static void run_i2c(void)
+{
+    for (uint32_t i = 0; i < FLASH_SIZE; i++)
+        flash[i] = (uint8_t)(i * 7u + 3u);
+    i2c_call_count = 0;
+    read_bytes(MEMBYTES(I2C_WINDOW), I2C_WINDOW_SIZE);
+    FLAGS = (uint8_t)next_number();
+    I2C_BASE = (uint32_t)next_number();
+    I2C_INDEX = (uint32_t)next_number();
+    I2C_BYTE_COUNT = (uint8_t)next_number();
+    FRAME_COUNTER = (uint32_t)next_number();
+    TICK = (uint8_t)next_number();
+    HALT_FLAG = (uint8_t)next_number();
+    I2C_CONTROL = (uint16_t)next_number();
+    uint32_t events = (uint32_t)next_number();
+    for (uint32_t e = 0; e < events; e++) {
+        I2C_EVENT = (uint16_t)next_number();
+        I2C_DATA = (uint16_t)next_number();
+        irq4_i2c();
+        printf("%s%u %u %" PRIu32 " %" PRIu32 " %u %u %u", e ? " " : "", I2C_EVENT, I2C_DATA, I2C_BASE, I2C_INDEX,
+               I2C_BYTE_COUNT, FLAGS, I2C_CONTROL);
+    }
+    printf(" %u %u", TICK, HALT_FLAG);
+    print_bytes(MEMBYTES(I2C_WINDOW), I2C_WINDOW_SIZE);
+    printf(" %" PRIu32, i2c_call_count);
+    for (uint32_t i = 0; i < i2c_call_count; i++)
+        printf(" %" PRIu32 " %" PRIu32 " %" PRIu32, i2c_calls[i][0], i2c_calls[i][1], i2c_calls[i][2]);
+    printf("\n");
+}
+
 int main(void)
 {
     char command[16];
@@ -428,6 +498,8 @@ int main(void)
             run_edge();
         else if (strcmp(command, "trk") == 0)
             run_trk();
+        else if (strcmp(command, "i2c") == 0)
+            run_i2c();
         else
             return 2;
     }

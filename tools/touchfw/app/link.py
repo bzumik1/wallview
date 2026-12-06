@@ -147,7 +147,7 @@ def fit(free, size, align):
     return None
 
 
-def place(sections, regions=CODE_REGIONS):
+def place(sections, regions=CODE_REGIONS, required=FIXED):
     placements = []
     dropped = []
     code = []
@@ -168,6 +168,7 @@ def place(sections, regions=CODE_REGIONS):
             raise LinkError(f"allocated section {s['name']} has no place in the layout")
         else:
             code.append((idx, s))
+    check_fixed(placements, required)
     free = list(regions)
     for idx, s in sorted(code, key=lambda item: (-item[1]["size"], item[1]["name"])):
         at = fit(free, s["size"], max(4, s["align"]))
@@ -175,6 +176,13 @@ def place(sections, regions=CODE_REGIONS):
             raise LinkError(f"{s['name']} ({s['size']} bytes) does not fit the free code space")
         placements.append(Placement(s["name"], idx, at, s["size"]))
     return sorted(placements, key=lambda p: p.address), dropped, free
+
+
+def check_fixed(placements, required):
+    for name, _, _ in FIXED:
+        count = sum(1 for p in placements if p.name == name)
+        if count > 1 or (count == 0 and any(name == r[0] for r in required)):
+            raise LinkError(f"{name} placed {count} times, the layout needs it exactly once")
 
 
 def function_at(functions_by_section, shndx, offset):
@@ -185,12 +193,12 @@ def function_at(functions_by_section, shndx, offset):
     return None
 
 
-def link_object(data, absolute, regions=CODE_REGIONS, image_size=IMAGE_SIZE):
+def link_object(data, absolute, regions=CODE_REGIONS, image_size=IMAGE_SIZE, required=FIXED):
     sections, symbols = parse_elf(data)
     for sym in symbols:
         if sym["shndx"] == SHN_COMMON:
             raise LinkError(f"COMMON symbol {sym['name']!r} is not supported: declare RAM in include/ram.h")
-    placements, dropped, free = place(sections, regions)
+    placements, dropped, free = place(sections, regions, required)
     at = {p.index: p.address for p in placements}
     image = bytearray(image_size)
     for p in placements:

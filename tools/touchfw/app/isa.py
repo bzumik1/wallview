@@ -2,8 +2,9 @@ import re
 
 from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 
-WIDE_ALLOWED = {"bl", "mrs", "msr", "dmb", "dsb", "isb", "udf.w", "udf"}
-FORBIDDEN = {"cbz", "cbnz", "cpsid", "blx", "svc", "bkpt"}
+WIDE_ALLOWED = {"bl", "mrs", "dmb", "dsb", "isb"}
+FORBIDDEN = {"cbz", "cbnz", "cpsid", "blx", "svc", "bkpt", "udf"}
+PC_WRITERS_ALLOWED = {"pop", "bl", "b", "bx"}
 
 
 def mapping_ranges(symbols, shndx, size):
@@ -39,16 +40,23 @@ def scan(image, sections, symbols, placements):
     return count, problems
 
 
+def writes_pc(op_str):
+    registers = op_str.split("{", 1)[1].split("}")[0] if "{" in op_str else ""
+    return op_str.split(",")[0].strip() == "pc" or "pc" in registers.replace(" ", "").split(",")
+
+
 def judge(size, mnemonic, op_str):
-    base = mnemonic.split(".")[0] if mnemonic != "udf.w" else mnemonic
+    base = mnemonic.split(".")[0]
     if re.fullmatch(r"it[te]{0,3}", base):
         return "IT block is not ARMv6-M"
     if base == "bx" and op_str.strip() != "lr":
         return "indirect branch other than the return bx lr"
     if base in FORBIDDEN:
         return "not allowed in the application (indirect call, interrupt masking or trap)"
-    if base == "msr" and "primask" in op_str:
-        return "PRIMASK write"
+    if base == "msr":
+        return "special register write (MSP, PSP, CONTROL, PRIMASK): the application needs none"
+    if base not in PC_WRITERS_ALLOWED and writes_pc(op_str):
+        return "write to pc other than bl, bx lr or pop {..., pc}"
     if size == 4 and mnemonic not in WIDE_ALLOWED:
         return "32-bit encoding that ARMv6-M does not have"
     return None

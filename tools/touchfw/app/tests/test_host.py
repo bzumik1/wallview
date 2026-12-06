@@ -445,6 +445,146 @@ def random_track(rng, slots=None):
     return st
 
 
+I2C_WINDOW = 0x20000010
+I2C_SENTINEL = 0xFFFF
+I2C_CAP = 0x51
+
+
+def flash_byte(address):
+    return (address * 7 + 3) & 0xFF
+
+
+class I2c:
+    def __init__(self, flags=0, base=I2C_WINDOW, index=0, count=0, frame_counter=0, tick=0, control=0x80,
+                 window=None):
+        self.flags, self.base, self.index, self.count = flags, base, index, count
+        self.frame_counter, self.tick, self.control = frame_counter, tick, control
+        self.window = bytearray(window if window is not None else bytes(range(256)))
+        self.flash = {}
+        self.calls = []
+        self.rows = []
+
+    def line(self, events):
+        head = [self.flags, self.base, self.index, self.count, self.frame_counter, self.tick, self.window[0x5C],
+                self.control]
+        flat = [v for event in events for v in event]
+        return " ".join(map(str, ["i2c", *self.window, *head, len(events), *flat]))
+
+    def read8(self, address):
+        if I2C_WINDOW <= address < I2C_WINDOW + 256:
+            return self.window[address - I2C_WINDOW]
+        assert address < 0x2000, hex(address)
+        return self.flash.get(address, flash_byte(address))
+
+    def write8(self, address, value):
+        if I2C_WINDOW <= address < I2C_WINDOW + 256:
+            self.window[address - I2C_WINDOW] = value & 0xFF
+        else:
+            assert address < 0x2000, hex(address)
+            self.flash[address] = value & 0xFF
+
+    def advance(self, nxt):
+        self.index = I2C_SENTINEL if nxt >= I2C_CAP else nxt
+
+    def send(self):
+        if self.index == I2C_SENTINEL:
+            self.data = 0xA5
+        else:
+            self.data = self.read8(self.base + self.index)
+            self.advance(self.index + 1)
+        self.event = 0x14
+
+    def decode(self, reg):
+        if (reg - 0xD100) & U32 <= 0x20:
+            self.calls.append((1, reg & 0xFF, self.tick))
+            if reg == 0xD10E:
+                self.calls.append((2, 1, self.tick))
+                self.tick = 24
+                self.window[0x5C] = 1
+        elif reg == 0xD040:
+            self.index = 0x40
+            block = self.frame_counter.to_bytes(4, "big")
+            self.window[0x40:0x44] = block
+            check = sum(block) + 0xA5
+            self.window[0x44], self.window[0x45] = (check >> 8) & 0xFF, check & 0xFF
+        elif (reg - 0xD1F0) & U32 <= 0x23:
+            self.index, self.base = reg - 0xD1F0, 0x1DE0
+        elif (reg - 0xD220) & U32 <= 0x20:
+            self.index, self.base = reg - 0xD220, 0x1DC0
+        elif (reg - 0xD000) & U32 <= 0x50:
+            self.index = reg - 0xD000
+        else:
+            self.index = I2C_SENTINEL
+
+    def received(self):
+        if self.count >= 2:
+            if self.index != I2C_SENTINEL:
+                self.write8(self.base + self.index, self.data)
+                self.advance(self.index + 1)
+        elif self.count == 0:
+            self.base, self.index = I2C_WINDOW, self.data
+        else:
+            self.decode(((self.index << 8) + self.data) & 0xFFFF)
+        self.count = (self.count + 1) & 0xFF
+        self.event = 0x10
+
+    def step(self, status, data):
+        self.event, self.data = status, data
+        if self.flags & 0x40:
+            self.flags |= 0x80
+            self.control &= ~0x80 & 0xFFFF
+        else:
+            kind = status & 0xCF
+            if kind == 1:
+                self.received()
+            elif kind == 5:
+                self.send()
+            elif kind == 9:
+                self.count = 0
+                if data & 1:
+                    self.send()
+                else:
+                    self.event = 0x10
+            else:
+                self.event = 0
+        self.rows.append([self.event, self.data, self.base, self.index, self.count, self.flags, self.control])
+
+    def run(self, events):
+        for status, data in events:
+            self.step(status, data)
+        out = [v for row in self.rows for v in row] + [self.tick, self.window[0x5C], *self.window, len(self.calls)]
+        return out + [v for call in self.calls for v in call]
+
+
+def write(*data, address=0x2A):
+    return [(9, address << 1)] + [(1, d) for d in data]
+
+
+def read(n, address=0x2A):
+    return [(9, (address << 1) | 1)] + [(5, 0)] * (n - 1)
+
+
+def random_i2c(rng):
+    state = I2c(flags=rng.choice((0, 0, 0, 0x40, 0x41, 0x80)), base=rng.choice((I2C_WINDOW, 0x1DE0, 0x1DC0)),
+                index=rng.choice((0, 0x10, 0x50, 0x51, 0xFF, I2C_SENTINEL)), count=rng.choice((0, 1, 2, 255)),
+                frame_counter=rng.getrandbits(32), tick=rng.randrange(256), control=rng.choice((0x80, 0x81, 0)),
+                window=bytes(rng.getrandbits(8) for _ in range(256)))
+    events = []
+    for _ in range(rng.randrange(1, 6)):
+        kind = rng.randrange(4)
+        if kind == 0:
+            reg = rng.choice((0xD000, 0xD040, 0xD050, 0xD051, 0xD10E, 0xD100, 0xD120, 0xD121, 0xD0FF, 0xD1EF,
+                              0xD1F0, 0xD213, 0xD214, 0xD220, 0xD240, 0xD241, 0xA003, rng.randrange(0x10000)))
+            events += write(reg >> 8, reg & 0xFF, *[rng.randrange(256) for _ in range(rng.randrange(3))])
+        elif kind == 1:
+            events += write(rng.randrange(256))
+        elif kind == 2:
+            events += read(rng.randrange(1, 8))
+        else:
+            events.append((rng.choice((0, 2, 0x11, 0x31, 0x105, 0x15, 0x19, 0x0D, 0xFF)), rng.randrange(256)))
+    return state, events
+
+
 @needs_clang
 class HostModules(unittest.TestCase):
     @classmethod
@@ -466,6 +606,65 @@ class HostModules(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
         return [list(map(int, line.split())) for line in r.stdout.splitlines()]
+
+
+    def i2c_run(self, cases):
+        out = self.run_driver([state.line(events) for state, events in cases])
+        results = []
+        for (state, events), got in zip(cases, out):
+            self.assertEqual(got, state.run(events), events)
+            results.append(state)
+        return results
+
+    def test_i2c_events(self):
+        ack, = self.i2c_run([(I2c(), write(0xD0, 0x00, 0xAB))])
+        self.assertEqual((ack.window[0], ack.index, ack.count, ack.rows[-1][0]), (0xAB, 1, 3, 0x10))
+        st, = self.i2c_run([(I2c(), write(0xD0, 0x4E) + read(5))])
+        self.assertEqual([row[1] for row in st.rows[-5:]], [0x4E, 0x4F, 0x50, 0xA5, 0xA5])
+        self.assertEqual([row[0] for row in st.rows[-5:]], [0x14] * 5)
+        st, = self.i2c_run([(I2c(), write(0x70) + read(3))])
+        self.assertEqual([row[1] for row in st.rows[-3:]], [0x70, 0xA5, 0xA5])
+        st, = self.i2c_run([(I2c(frame_counter=0x01020304), write(0xD0, 0x40) + read(6))])
+        self.assertEqual([row[1] for row in st.rows[-6:]], [1, 2, 3, 4, 0, 0xAF])
+        st, = self.i2c_run([(I2c(), write(0xD1, 0xF0) + read(3) + write(0xD2, 0x20) + read(2))])
+        self.assertEqual([row[1] for row in st.rows[3:6]], [flash_byte(0x1DE0 + k) for k in range(3)])
+        self.assertEqual([row[1] for row in st.rows[-2:]], [flash_byte(0x1DC0), flash_byte(0x1DC1)])
+        st, = self.i2c_run([(I2c(index=0x10, count=5), [(9, 0x54), (9, 0x54)] + read(2))])
+        self.assertEqual([row[1] for row in st.rows[-2:]], [0x10, 0x11])
+        st, = self.i2c_run([(I2c(), write(0xA0, 0x03, 0x77) + read(2))])
+        self.assertEqual(st.index, I2C_SENTINEL)
+        self.assertEqual([row[1] for row in st.rows[-2:]], [0xA5, 0xA5])
+        st, = self.i2c_run([(I2c(), [(0, 7), (2, 7), (0x0D, 7), (0xFF, 7)])])
+        self.assertEqual([row[0] for row in st.rows], [0, 0, 0, 0])
+        st, = self.i2c_run([(I2c(), [(0x31, 0xD0), (0x101, 0x05), (0x35, 0)])])
+        self.assertEqual((st.rows[0][0], st.rows[1][3], st.rows[2][1]), (0x10, 5, 5))
+
+    def test_i2c_commands(self):
+        st, = self.i2c_run([(I2c(tick=7), write(0xD1, 0x0E))])
+        self.assertEqual(st.calls, [(1, 0x0E, 7), (2, 1, 7)])
+        self.assertEqual((st.tick, st.window[0x5C], st.rows[-1][0], st.index, st.base), (24, 1, 0x10, 0xD1, I2C_WINDOW))
+        for low in (0x00, 0x01, 0x02, 0x05, 0x06, 0x09, 0x0A, 0x20):
+            st, = self.i2c_run([(I2c(tick=3), write(0xD1, low, 0x99) + read(2))])
+            self.assertEqual((st.calls, st.tick, st.window[0x5C]), ([(1, low, 3)], 3, 0x5C))
+            self.assertEqual((st.window[0xD1], [row[1] for row in st.rows[-2:]]), (0x99, [0xA5, 0xA5]))
+        st, = self.i2c_run([(I2c(), write(0xD1, 0x21))])
+        self.assertEqual(st.calls, [])
+        st, = self.i2c_run([(I2c(), write(0xD0, 0x45, 0x11, 0x22))])
+        self.assertEqual((st.window[0x45], st.window[0x46]), (0x11, 0x22))
+
+    def test_i2c_byte_count_wraps(self):
+        st, = self.i2c_run([(I2c(), write(0xD0, 0x00, *([0x33] * 254), 0xD0, 0x20) + read(1))])
+        self.assertEqual((st.rows[-2][3], st.rows[-2][4]), (0x20, 2))
+        self.assertEqual((st.rows[-1][1], st.rows[-1][3]), (0x33, 0x21))
+
+    def test_i2c_polled_mode(self):
+        st, = self.i2c_run([(I2c(flags=0x41, control=0x81, index=3), write(0xD0, 0x00, 0x12) + read(2))])
+        self.assertEqual((st.flags, st.control, st.index, st.count, st.window[0]), (0xC1, 0x01, 3, 0, 0))
+        self.assertEqual([row[:2] for row in st.rows], [[9, 0x54], [1, 0xD0], [1, 0], [1, 0x12], [9, 0x55], [5, 0]])
+
+    def test_i2c_random(self):
+        rng = random.Random(8)
+        self.i2c_run([random_i2c(rng) for _ in range(2000)])
 
     def test_signed_divide(self):
         rng = random.Random(1)

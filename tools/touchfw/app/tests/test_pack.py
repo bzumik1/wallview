@@ -16,8 +16,10 @@ DOCUMENTED_TRAILER = bytes.fromhex(
 
 def image(reset=0x55):
     out = bytearray(pack.IMAGE_SIZE)
-    struct.pack_into("<2I", out, 0, pack.INITIAL_SP, reset)
-    struct.pack_into("<I", out, 0x40, 0x61)
+    struct.pack_into("<I", out, 0, pack.INITIAL_SP)
+    for slot in pack.HANDLER_SLOTS:
+        struct.pack_into("<I", out, 4 * slot, 0x61)
+    struct.pack_into("<I", out, 4, reset)
     out[pack.TRAILER_AT:pack.CHECKSUM_AT] = pack.TRAILER
     return out
 
@@ -73,6 +75,13 @@ class Vectors(unittest.TestCase):
         }
         for text, edit in cases.items():
             self.assertTrue(any(text in p for p in self.problems(edit)), text)
+
+    def test_every_handler_slot_set(self):
+        for slot, name in pack.HANDLER_SLOTS.items():
+            for word, text in ((0, f"{name} vector is zero"), (0x60, "lacks the Thumb bit"),
+                               (0x101, "placed code")):
+                problems = self.problems(lambda b: struct.pack_into("<I", b, 4 * slot, word))
+                self.assertTrue(any(text in p for p in problems), (name, text, problems))
 
 
 if __name__ == "__main__":

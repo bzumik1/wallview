@@ -50,6 +50,8 @@ STEP2_FUNCTIONS = ("row_spread_stat", "raised_map_counter", "noise_stat_cm", "in
 STEP2_ORDER = ["frame_start", "prescan_setup", "recal", "row_spread_stat", "noise_listen", "main_scan",
                "raised_map_counter", "ref_minus_raw", "noise_stat_cm", "int_release", "proximity"]
 STEP2_TOUCH_SCENARIOS = ("standard", "palm")
+STEP4_MULTI_SCENARIOS = ("targeted",)
+MULTI_LIVE_MIN = 3
 STEP2_STACK_SCENARIOS = ("idle", "recal", "palm")
 STEP2_STACK_CHECK = "step2 stack high-water (idle, recal, palm, every instruction)"
 STEP2_PROXIMITY_CHECK = "step2 proximity (D04B written, hover near rows 0-3)"
@@ -163,7 +165,8 @@ def expected_names(step):
         return ([f"step3 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
                 + [f"step3 touch {place[0]}" for place in TOUCH_PLACES] + [STEP3_SKIP_CHECK])
     if step == "step4":
-        return ([f"step4 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
+        return ([f"step4 {s} ram={p}" for p in RAM_POLICIES
+                 for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS + STEP4_MULTI_SCENARIOS]
                 + [f"step4 touch {place[0]}" for place in TOUCH_PLACES] + [STEP4_STACK_CHECK, STEP4_MODE5_CHECK])
     return []
 
@@ -191,7 +194,18 @@ def sim_imports():
     import core_scenarios
     import recording
     import system
-    return chip, core_scenarios, recording, system
+    return chip, core_scenarios, recording, AlignedSystem(system)
+
+
+class AlignedSystem:
+    def __init__(self, module):
+        self.module = module
+
+    def __getattr__(self, name):
+        return getattr(self.module, name)
+
+    def vendor_system(self, path, **options):
+        return self.module.vendor_system(path, **{"alignment_check": True, **options})
 
 
 def run_scenario(image_path, name, ram_policy):
@@ -536,9 +550,12 @@ def stack_check(image_path, budget):
                 out["entry_depth"][entry] = max(depth, out["entry_depth"].get(entry, 0))
         ok = ok and not sim.chip.findings and not resets and used <= budget
     out["static_peak"] = budget
-    out["pass"] = ok
+    out["static_bounds"] = {entry: static_depth(image_path, "rom_" + entry) for entry in out["entry_depth"]}
     out["items"] = {f"high-water {v} bytes in {k} within the static peak {budget}": v <= budget
                     for k, v in out["high_water"].items()}
+    out["items"]["depth below each measured ROM entry within its static bound (rom.py bound plus our callbacks)"] = all(
+        depth <= out["static_bounds"][entry] for entry, depth in out["entry_depth"].items())
+    out["pass"] = ok and all(out["items"].values())
     return out
 
 
@@ -1011,6 +1028,7 @@ class Step4Probe(Step3Probe):
         self.rom_calls = {name: 0 for name in TRACK_ENTRIES}
         self.rom_times = []
         self.rom_outside = []
+        self.assign_live = []
         self.publish_windows = []
         self.mode5_changes = []
         for name in STEP4_FUNCTIONS:
@@ -1047,6 +1065,8 @@ class Step4Probe(Step3Probe):
     def rom_entry(self, chip, name):
         self.rom_calls[name] += 1
         self.rom_times.append((chip.now(), name))
+        if name == "trk_assign":
+            self.assign_live.append(chip.reg("r2") & 0xFF)
         if not self.in_tracker:
             self.rom_outside.append((round(chip.now() / 1e9, 3), name))
         return True
@@ -1117,7 +1137,10 @@ class Step4Probe(Step3Probe):
                 "no_cand_frames_end": self.track_frames[-1]["no_cand"] if self.track_frames else None,
                 "slot_problems": self.slot_problems()[:5], "rom_outside_tracker": self.rom_outside[:5],
                 "release_while_touched_ms": self.release_while_touched()[:5],
-                "releases_checked": self.release_checks()[0], "releases_stuck_ms": self.release_checks()[1][:5]}
+                "releases_checked": self.release_checks()[0], "releases_stuck_ms": self.release_checks()[1][:5],
+                "trk_assign_live_slots": {k: self.assign_live.count(k) for k in sorted(set(self.assign_live))},
+                "max_live_slots": max((sum(rec["id"] != 0x0F for rec in f["slots"]) for f in self.track_frames),
+                                      default=0)}
 
 
 def step4_scenario(image_path, symbols, name, ram_policy):
@@ -1133,6 +1156,9 @@ def step4_scenario(image_path, symbols, name, ram_policy):
              "every frame": not wrong_order and frame_count > 2,
              **probe.step3_items(), **probe.step4_items(name != "idle", name != "recal"),
              "no finding, fault or unexpected reset": not sim.chip.findings and not unexpected}
+    if name in STEP4_MULTI_SCENARIOS:
+        items[f"trk_assign called with at least {MULTI_LIVE_MIN} live slots"] = (
+            max(probe.assign_live, default=0) >= MULTI_LIVE_MIN)
     info = {"int_edges_ms": [[round(t / 1e9, 3), level] for t, level in sim.int_edges[:6]],
             "int_edge_count": len(sim.int_edges), "frame_order_problems": wrong_order[:5], **probe.step3_info(),
             **probe.step4_info()}
@@ -1263,7 +1289,7 @@ def step4_checks(image_path):
     symbols, budget = step_inputs(image_path)
     checks = []
     for policy in RAM_POLICIES:
-        for name in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS:
+        for name in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS + STEP4_MULTI_SCENARIOS:
             checks.append(step4_scenario(image_path, symbols, name, policy))
     for place in TOUCH_PLACES:
         checks.append(touch4_check(image_path, symbols, budget, place))
@@ -1310,7 +1336,7 @@ INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries",
              "full_frames", "full_frames_ms",
              "periods_seen", "tracker_calls", "track_rom_calls", "touch_count_max", "touched_frames",
              "no_cand_frames_end", "slot_problems", "rom_outside_tracker", "release_while_touched_ms",
-             "static_bounds", "track", "releases_checked", "releases_stuck_ms", "mode5_tracker_calls", "first_mode5_frame_ms", "touch_count_in_mode5")
+             "static_bounds", "track", "releases_checked", "releases_stuck_ms", "trk_assign_live_slots", "max_live_slots", "mode5_tracker_calls", "first_mode5_frame_ms", "touch_count_in_mode5")
 
 
 def show(checks):

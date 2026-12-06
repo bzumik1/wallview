@@ -59,10 +59,8 @@ def check_vectors(image, code_ranges):
             if word:
                 problems.append(f"vector word {slot} must be zero, is {word:#x}")
             continue
-        if slot == 1 and not word:
-            problems.append("reset vector is zero")
-            continue
         if not word:
+            problems.append(f"{HANDLER_SLOTS[slot]} vector is zero")
             continue
         if not word & 1:
             problems.append(f"{HANDLER_SLOTS[slot]} vector {word:#x} lacks the Thumb bit")

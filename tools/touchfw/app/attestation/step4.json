@@ -1,8 +1,8 @@
 {
  "format": 1,
  "step": "step4",
- "date": "2026-12-06",
- "source_sha256": "38993636ad645a71af0c809d1065cf19e143a270814281b0ad1b18013a922e68",
+ "date": "2026-12-07",
+ "source_sha256": "65d1f516b83037fc1f48e4d9133c9af1546578bc93ed321199e3e16b6d5d44d8",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
  "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
@@ -73,6 +73,8 @@
    "release_while_touched_ms": [],
    "releases_checked": 0,
    "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 0,
    "int_problems": []
   },
   {
@@ -146,6 +148,11 @@
    "release_while_touched_ms": [],
    "releases_checked": 1,
    "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "1": 2,
+    "2": 50
+   },
+   "max_live_slots": 2,
    "int_problems": []
   },
   {
@@ -244,7 +251,13 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 5,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "1": 1,
+    "2": 21,
+    "3": 1
+   },
+   "max_live_slots": 3
   },
   {
    "name": "step4 palm ram=zero",
@@ -319,7 +332,114 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 4,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "2": 10
+   },
+   "max_live_slots": 3
+  },
+  {
+   "name": "step4 targeted ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true,
+    "trk_assign called with at least 3 live slots": true
+   },
+   "frames": 351,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "35e6980306ca64a4",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     723.382,
+     0
+    ],
+    [
+     723.783,
+     1
+    ],
+    [
+     2105.381,
+     0
+    ],
+    [
+     2105.782,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.398,
+   "detect_calls": 349,
+   "cand_count_max": 4,
+   "edge_calls": 3,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     1,
+     7
+    ],
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    169,
+    192,
+    212
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 348,
+   "track_rom_calls": {
+    "trk_cost": 69,
+    "trk_assign": 42,
+    "trk_update": 158,
+    "smooth": 33
+   },
+   "touch_count_max": 3,
+   "touched_frames": 72,
+   "no_cand_frames_end": 180,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 3,
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "3": 42
+   },
+   "max_live_slots": 4
   },
   {
    "name": "step4 idle ram=kept",
@@ -384,6 +504,8 @@
    "release_while_touched_ms": [],
    "releases_checked": 0,
    "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 0,
    "int_problems": []
   },
   {
@@ -457,6 +579,11 @@
    "release_while_touched_ms": [],
    "releases_checked": 1,
    "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "1": 2,
+    "2": 50
+   },
+   "max_live_slots": 2,
    "int_problems": []
   },
   {
@@ -555,7 +682,13 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 5,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "1": 1,
+    "2": 21,
+    "3": 1
+   },
+   "max_live_slots": 3
   },
   {
    "name": "step4 palm ram=kept",
@@ -630,7 +763,114 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 4,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "2": 10
+   },
+   "max_live_slots": 3
+  },
+  {
+   "name": "step4 targeted ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true,
+    "trk_assign called with at least 3 live slots": true
+   },
+   "frames": 351,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "35e6980306ca64a4",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     723.382,
+     0
+    ],
+    [
+     723.783,
+     1
+    ],
+    [
+     2105.381,
+     0
+    ],
+    [
+     2105.782,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.398,
+   "detect_calls": 349,
+   "cand_count_max": 4,
+   "edge_calls": 3,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     1,
+     7
+    ],
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    169,
+    192,
+    212
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 348,
+   "track_rom_calls": {
+    "trk_cost": 69,
+    "trk_assign": 42,
+    "trk_update": 158,
+    "smooth": 33
+   },
+   "touch_count_max": 3,
+   "touched_frames": 72,
+   "no_cand_frames_end": 180,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 3,
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "3": 42
+   },
+   "max_live_slots": 4
   },
   {
    "name": "step4 idle ram=random",
@@ -695,6 +935,8 @@
    "release_while_touched_ms": [],
    "releases_checked": 0,
    "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 0,
    "int_problems": []
   },
   {
@@ -768,6 +1010,11 @@
    "release_while_touched_ms": [],
    "releases_checked": 1,
    "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "1": 2,
+    "2": 50
+   },
+   "max_live_slots": 2,
    "int_problems": []
   },
   {
@@ -866,7 +1113,13 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 5,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "1": 1,
+    "2": 21,
+    "3": 1
+   },
+   "max_live_slots": 3
   },
   {
    "name": "step4 palm ram=random",
@@ -941,7 +1194,114 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 4,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "2": 10
+   },
+   "max_live_slots": 3
+  },
+  {
+   "name": "step4 targeted ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true,
+    "trk_assign called with at least 3 live slots": true
+   },
+   "frames": 351,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "35e6980306ca64a4",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     723.382,
+     0
+    ],
+    [
+     723.783,
+     1
+    ],
+    [
+     2105.381,
+     0
+    ],
+    [
+     2105.782,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.398,
+   "detect_calls": 349,
+   "cand_count_max": 4,
+   "edge_calls": 3,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     1,
+     7
+    ],
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    169,
+    192,
+    212
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 348,
+   "track_rom_calls": {
+    "trk_cost": 69,
+    "trk_assign": 42,
+    "trk_update": 158,
+    "smooth": 33
+   },
+   "touch_count_max": 3,
+   "touched_frames": 72,
+   "no_cand_frames_end": 180,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 3,
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {
+    "3": 42
+   },
+   "max_live_slots": 4
   },
   {
    "name": "step4 touch corner row 0 col 0",
@@ -1038,7 +1398,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch corner row 0 col 7",
@@ -1135,7 +1497,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch corner row 12 col 0",
@@ -1232,7 +1596,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch corner row 12 col 7",
@@ -1329,7 +1695,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch edge row 0 col 3",
@@ -1426,7 +1794,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch edge row 6 col 0",
@@ -1523,7 +1893,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch edge row 6 col 7",
@@ -1620,7 +1992,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch edge row 12 col 3",
@@ -1717,7 +2091,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 touch middle row 6 col 3",
@@ -1814,7 +2190,9 @@
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 1,
-   "releases_stuck_ms": []
+   "releases_stuck_ms": [],
+   "trk_assign_live_slots": {},
+   "max_live_slots": 1
   },
   {
    "name": "step4 stack (standard, every instruction): high-water and depth below the tracker ROM entries",
