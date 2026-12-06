@@ -68,14 +68,14 @@ aec-replay --microphone pdm_<name>.raw --reference pro_<name>.raw <start_s> [--r
 `night-signals.py agent-score` computes the start offsets from the trigger times and the periods from `hw_params`, runs the replay for every agent-pass capture and applies the criteria below (`aec.json`, the replays in `aec/`). The agent crate builds only on Linux, so the replay runs in the build VM. For the scoring the binary is built from `main` (the canceller code that is merged), in a target directory of the thread that scores, for example:
 
 ```sh
-rm -rf ~/WallView/out/aec-165/replay-src && mkdir -p ~/WallView/out/aec-165/replay-src
-git -C ~/WallView archive origin/main agent | tar -x -C ~/WallView/out/aec-165/replay-src
-limactl shell wallview -- bash -c 'cd ~/WallView/out/aec-165/replay-src/agent && CARGO_TARGET_DIR=~/WallView/out/aec-replay-target cargo build --release --locked -j3 --bin aec-replay'
+mkdir OUT/replay-src
+git -C ~/WallView archive origin/main agent | tar -x -C OUT/replay-src
+limactl shell wallview -- bash -c 'cd OUT/replay-src/agent && CARGO_TARGET_DIR=~/WallView/out/aec-replay-target cargo build --release --locked -j3 --bin aec-replay'
 python3 tools/aec/night-signals.py agent-score --manifest OUT/manifest.json --captures OUT/captures --out OUT/aec.json \
   --replay "limactl shell wallview -- $HOME/WallView/out/aec-replay-target/release/aec-replay"
 ```
 
-The source comes from `origin/main` by `git archive`, never from the working tree of `~/WallView`, which may hold other agents' work. `OUT` must be under `~/WallView`, which the VM mounts at the same path. With `--replay` the night script does the same right after the captures, so the night needs nothing else; without it the scoring is a daytime step on the saved captures. The replay's unit tests check that it gives the same output and lag changes as the same `Conditioner`, `ReferenceConditioner` and `EchoPath` fed by hand in the same order, that a second loopback stream realigns once without a reset, and the band levels of a sine.
+`OUT` is the absolute path of the run's output directory. The source comes from `origin/main` by `git archive` into the run's own directory (removed with `OUT/replay-src` after the scoring), never from the working tree of `~/WallView`, which may hold other agents' work. `OUT` must be under `~/WallView`, which the VM mounts at the same path. With `--replay` the night script does the same right after the captures, so the night needs nothing else; without it the scoring is a daytime step on the saved captures. The replay's unit tests check that it gives the same output and lag changes as the same `Conditioner`, `ReferenceConditioner` and `EchoPath` fed by hand in the same order, that a second loopback stream realigns once without a reset, and the band levels of a sine.
 
 ## Running it
 
@@ -170,14 +170,14 @@ Agent pass, scored by `night-signals.py agent-score` through `aec-replay` with `
 
 A one-shot scheduled task with `freshSession: true`, bound to a short dedicated thread, at a time inside the night slot the coordinator gave.
 
-The run never uses the working tree of `~/WallView`: it may hold other agents' uncommitted work, which nobody moves or cleans. The task makes its own detached worktree of `origin/main` at `~/.t3/worktrees/WallView/aec-night-<YYYYmmdd-HHMM>` (`W` below), reads this procedure and runs the script from there, and removes that one worktree at the end with `git worktree remove` (a captured path, never a pattern). The captures go to `~/WallView/out/aec-165/night-<date>/` as before (ignored by git, checked by the script). If the run is still going when the task stops waiting, the worktree stays until the run has ended and is removed by whoever posts the `Done`.
+The run never uses the working tree of `~/WallView`: it may hold other agents' uncommitted work, which nobody moves or cleans. The task makes its own detached worktree of `origin/main` and runs everything from it. Shell variables and `cd` do not last from one tool call to the next, so the coordinator writes the worktree's literal absolute path into the prompt when scheduling: `/Users/jakub/.t3/worktrees/WallView/aec-night-<YYYYmmdd>` with the night's date, written as `<W>` below, and every command names that path. At the end the task removes that one worktree with `git worktree remove` (never `--force`, never a pattern). The captures go to `~/WallView/out/aec-165/night-<date>/` as before (ignored by git, checked by the script). If the run is still going when the task stops waiting, the worktree stays; the coordinator removes it once the run has ended (`git -C ~/WallView worktree remove <W>`), as the task's `Note` says.
 
-Prompt, at most five lines:
+Prompt, at most five lines, with `<W>` replaced by the literal path:
 
 ```
-Run `git -C ~/WallView fetch origin` and `W=~/.t3/worktrees/WallView/aec-night-$(date +%Y%m%d-%H%M); git -C ~/WallView worktree add --detach "$W" origin/main`; never touch ~/WallView's working tree; follow "$W/docs/aec-night-test.md" ("Running it" to "Way back") exactly, and if that file is missing stop and report.
-Check that #7 has the coordinator's GO for tonight, that `git -C "$W" status --porcelain` is empty, that its HEAD equals origin/main and contains ad276b8 (`merge-base --is-ancestor ad276b8 HEAD`); otherwise post a Note, remove "$W" and stop; do not improvise.
-From "$W", with WALLVIEW_PANEL from this Mac's local environment, run `caffeinate -i tools/aec/night-erle.sh`, plus --no-tonal unless the GO says "tonal OK", with run_in_background; wait at most 40 min, and if it still runs then leave it and "$W" in place and post a Note in #7.
+Run `git -C ~/WallView fetch origin` and `git -C ~/WallView worktree add --detach <W> origin/main`; never touch ~/WallView's working tree; follow <W>/docs/aec-night-test.md ("Running it" to "Way back") exactly, and if that file is missing stop and report.
+Check that #7 has the coordinator's GO for tonight, that `git -C <W> status --porcelain` is empty, that `git -C <W> rev-parse HEAD` equals `git -C ~/WallView rev-parse origin/main`, and `git -C <W> merge-base --is-ancestor ad276b8 HEAD`; otherwise post a Note, run `git -C ~/WallView worktree remove <W>` and stop; do not improvise.
+Run as one command with run_in_background: `cd <W> && caffeinate -i tools/aec/night-erle.sh` (WALLVIEW_PANEL comes from this Mac's local environment), plus --no-tonal unless the GO says "tonal OK"; wait at most 40 min; if it still runs then, leave it and <W> in place and post a Note in #7 that asks the coordinator to run `git -C ~/WallView worktree remove <W>` after it ends.
 Post Start before and Done or Note after in #7 with the texts from that file (the Done carries its way back inline); never break a held lock.
-Then `git -C ~/WallView worktree remove "$W"` (only that path) and report summary.json's run_pass and failures to the coordinator in at most ten lines.
+Then `git -C ~/WallView worktree remove <W>` (that path only) and report summary.json's run_pass and failures to the coordinator in at most ten lines.
 ```
