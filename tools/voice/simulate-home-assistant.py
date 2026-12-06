@@ -206,7 +206,7 @@ async def main():
     started = time.monotonic()
     check("button only starts at speech", flags == 0 and await wait_for(lambda: bool(recorders())))
     cue_played = await wait_for(lambda: len(played()) > before)
-    check("the cue waits until the microphone has settled", cue_played and time.monotonic() - started >= 0.09)
+    check("the cue waits until the microphone has settled", cue_played and time.monotonic() - started >= 0.24)
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_STT_VAD_END, {})
     check("the microphone closes after speech in button only", await wait_for(lambda: not recorders()))
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
