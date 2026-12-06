@@ -73,13 +73,13 @@ jobs:
           rk="$HOME/rkbin/bin/rk33"
           for d in a spl-emmc-test; do
             out="$HOME/out/$d"
-            grep -qx '# CONFIG_WATCHDOG_AUTOSTART is not set' "$out/u-boot.config"
+            grep -qx '# CONFIG_WATCHDOG is not set' "$out/u-boot.config"
             echo "$d: TPL $(wc -c < "$out/u-boot-rockchip-usb471.bin") bytes"
             python3 -I tools/obc/idb-check.py loader "$out/wallview-ramboot.bin" --471 "$out/u-boot-rockchip-usb471.bin" --472 "$out/u-boot-rockchip-usb472.bin" --loader "$out/u-boot-rockchip-usb471.bin" --loader "$out/u-boot-rockchip-usb472.bin"
             python3 -I tools/obc/idb-check.py loader "$out/px30-rescue-loader.bin" --471 "$rk/px30_ddr_333MHz_v2.12.bin" --472 "$rk/px30_usbplug_v1.42.bin" --loader "$rk/px30_ddr_333MHz_v2.12.bin" --loader "$rk/px30_miniloader_v1.35.bin"
           done
           grep -qx '# CONFIG_SPL_RAM_DEVICE is not set' "$HOME/out/spl-emmc-test/u-boot.config"
-          strings "$HOME/out/a/u-boot.bin" | grep -q 'wv_boot=run wv_guard;'
+          strings "$HOME/out/a/u-boot.bin" | grep -q 'wv_boot=mw.l 0xff2b00c0 1;'
 
       - name: Upload images
         uses: actions/upload-artifact@v4
