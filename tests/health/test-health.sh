@@ -101,6 +101,7 @@ EOF
 echo "devmem \$*" >> "$ROOT/calls"
 [ "\$1" = 0xff01021c ] || exit 1
 if [ \$# -eq 3 ]; then
+	[ -e "$ROOT/stub/devmem-write-fails" ] && exit 1
 	printf '0x%08X\n' "\$3" > "$ROOT/stub/os-reg7"
 else
 	cat "$ROOT/stub/os-reg7"
@@ -791,6 +792,43 @@ expect_no_call "devmem 0xff01021c 32 0" 180
 [ "$(cat "$ROOT/stub/os-reg7")" = 0x57565403 ] || fail "OS_REG7 changed without mark-good"
 teardown
 
+setup "A/B trial: mark-good with OS_REG7 at 0 writes nothing"
+ab_slot trial 0
+trial_ready
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+alive_at 180
+expect_call "wallview-state mark-good" 180
+expect_call "devmem 0xff01021c 32$" 180
+expect_no_call "devmem 0xff01021c 32 0" 180
+logged "OS_REG7" && fail "OS_REG7 at 0 logged"
+[ "$(cat "$ROOT/stub/os-reg7")" = 0x00000000 ] || fail "OS_REG7 changed"
+teardown
+
+setup "A/B trial: a failed OS_REG7 clear is logged and mark-good is not retried"
+ab_slot trial 0
+echo 0x57565403 > "$ROOT/stub/os-reg7"
+touch "$ROOT/stub/devmem-write-fails"
+trial_ready
+start_guard
+alive_at 60
+alive_at 90
+alive_at 120
+alive_at 150
+expect_call "wallview-state mark-good" 150
+expect_call "devmem 0xff01021c 32 0" 150
+logged "boot chain confirmation failed: OS_REG7 is 0x57565403" || fail "failed clear not logged"
+[ -f "$ROOT/run/wallview/health/validated" ] || fail "not validated after a failed clear"
+alive_at 180
+alive_at 210
+[ "$(count_calls "wallview-state mark-good")" = 1 ] || fail "mark-good ran more than once"
+[ "$(count_calls "devmem 0xff01021c 32 0")" = 1 ] || fail "OS_REG7 clear retried"
+[ "$(cat "$ROOT/stub/os-reg7")" = 0x57565403 ] || fail "OS_REG7 changed"
+teardown
+
 setup "A/B trial with the manual mark-good flag: only reported"
 ab_slot trial 1
 echo 0x57565401 > "$ROOT/stub/os-reg7"
@@ -810,6 +848,7 @@ sed 's/^slot_a_status=trial/slot_a_status=good/' "$ROOT/stub/state-status" > "$R
 mv "$ROOT/stub/state-status.new" "$ROOT/stub/state-status"
 alive_at 310
 expect_call "wallview-state userspace-up" 310
+expect_call "devmem 0xff01021c 32 0" 310
 expect_no_call "wallview-state mark-good" 310
 teardown
 
