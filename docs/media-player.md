@@ -49,6 +49,8 @@ The **Speaker tuning** switch is stored in `/data/wallview/voice` (`speaker-tuni
 
 A measurement with the panel's own microphone (2026-12-06; sweeps and tones played with `aplay` directly, without the agent and its tuning, at `Master` 220, recorded with `arecord` at 16 kHz) gave no acoustic data. While the speaker plays, capture channel 0 carries an electrical loopback of the playback: at −20 dBFS input it matches the input level within 0.5 dB, it is within 3 dB down to 50 Hz, and left-only and right-only are each 6 dB below both channels, so the loopback carries the (L+R)/2 mix. At −8 dBFS input the loopback is 3.4 dB short and distorted (22 % THD), not yet explained. Channel 1, taken then for the microphone (the microphones are on the PDM card, #164; −50 dBFS noise in the silent capture), is at −93 dBFS in every capture with playback; in the first one it falls when playback starts. The codec card's capture therefore cannot measure the speaker and the coefficients stay as designed. The PDM microphones can (#164): they measured the speaker's THD at 13–37 % at 500–1000 Hz (see [#162](https://github.com/bzumik1/wallview/issues/162)).
 
+The measurements behind these coefficients, the candidate chains and the open items are in [speaker-acoustics.md](speaker-acoustics.md).
+
 ## Formats and the stream
 
 - The entity lists two formats: `wav`, 48 kHz, mono, 16-bit, once for music (purpose default) and once for announcements. Home Assistant (2024.10 or later) then does not pass the source URL to the panel but a URL of its own ffmpeg proxy (`/api/esphome/ffmpeg_proxy/…`) that transcodes any source (MP3, AAC, a radio stream) to that format. Music Assistant skips the proxy (above). 48 kHz mono 16-bit is 768 kbit/s.
