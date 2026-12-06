@@ -82,6 +82,7 @@ One rule for every tile, so guests and children learn it once:
 ## Interaction
 
 - **Touch rules:** pointer events only (no `touchstart`, `touchmove` or `wheel` listeners); `touch-action: pan-x` on the pager, `pan-y` on lists, `none` on drag surfaces (dimmer, window, volume) with `setPointerCapture`. The root prevents the browser's context menu and text selection (`contextmenu`, `user-select: none`, `-webkit-touch-callout: none`, images not draggable); Chromium 156 cannot remove the menu itself.
+- **Top edge:** the top 8 dp (`space.edge-gesture` in the tokens) belong to the panel's [control centre](panel-ui.md#control-centre) strip and never reach the page, so no touch target starts above 8 dp: the bar's buttons (back arrow, close, room title, "All off") start at 8 dp, and the bar's 52 dp leave room for a 44 dp target below that. Home Assistant's own pages and its more-info dialog lose their top 8 dp the same way.
 - **Tap:** acts on touch-up within 10 dp of touch-down. The pressed look (a flat 8 % lighter overlay) appears 60 ms after touch-down if the finger has not moved, or at touch-up for a quicker tap and stays 80 ms, so a swipe that starts on a tile does not repaint it twice.
 - **Long press:** 600 ms opens the details as an accelerator for "⋯"; it opens at the threshold and never toggles afterwards.
 - **Swipe** sideways between pages; dots at the bottom (8 dp, at most seven shown, the rest windowed) show the position; a tap on the dots strip opens the room index. Lists scroll vertically inside overlays; nothing scrolls vertically on pages.

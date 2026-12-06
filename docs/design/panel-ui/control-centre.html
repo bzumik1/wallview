@@ -15,6 +15,7 @@
 	--primary: #0A84FF;
 	--primary-light: #5AC8FF;
 	--primary-dark: #003DFF;
+	--primary-fill: #0066D6;
 	--surface: #0F172A;
 	--elevated: #1E293B;
 	--border: #2E3A4D;
@@ -69,20 +70,20 @@ svg.i.s { width: 18px; height: 18px; }
 .hrow .val.flash { color: var(--primary-light); }
 .chipbtn { margin-left: auto; height: 44px; display: grid; place-items: center; }
 .chipbtn span { height: 32px; min-width: 76px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 600; background: var(--elevated); border: 1px solid var(--border); color: var(--text-2); transition: background 150ms, color 150ms, border-color 150ms; }
-.chipbtn.on span { background: var(--primary); border-color: var(--primary); color: #fff; }
+.chipbtn.on span { background: var(--primary-fill); border-color: var(--primary-fill); color: #fff; }
 .slider { position: absolute; left: 12px; right: 12px; border-radius: 16px; background: var(--elevated); border: 1px solid var(--border); overflow: hidden; }
-.slider .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, var(--primary-dark), var(--primary)); }
+.slider .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #0047C2, var(--primary-fill)); }
 .slider .ico { position: absolute; left: 14px; top: 0; bottom: 0; display: flex; align-items: center; color: #fff; }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--text); }
 .slider.bri { top: 50px; height: 56px; }
 .slider.vol { top: 114px; height: 44px; border-radius: 14px; }
 .slider.vol .fill { background: linear-gradient(90deg, #1D4ED8, #3B82F6); }
 .vrow { position: absolute; left: 12px; right: 12px; top: 166px; height: 44px; display: flex; gap: 8px; }
-.micbtn { width: 52px; height: 44px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: grid; place-items: center; color: var(--text); flex: none; }
-.micbtn.muted { background: rgba(239,68,68,0.24); border: 2px solid var(--error); color: #FCA5A5; }
+.micbtn { width: 112px; height: 44px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 16px; font-weight: 500; color: var(--text); flex: none; white-space: nowrap; }
+.micbtn.muted { background: rgba(239,68,68,0.24); border: 2px solid var(--error); color: #FCA5A5; font-weight: 600; }
 .seg { flex: 1; display: flex; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); padding: 3px; gap: 3px; }
 .seg div { flex: 1 1 auto; padding: 0 7px; border-radius: 11px; display: flex; align-items: center; justify-content: center; gap: 3px; font-size: 14px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
-.seg div.on { background: var(--primary); color: #fff; font-weight: 600; }
+.seg div.on { background: var(--primary-fill); color: #fff; font-weight: 600; }
 .seg div svg { width: 13px; height: 13px; color: var(--warning); }
 .seg div.on svg { color: #FDE68A; }
 .mutedbar { flex: 1; border-radius: 14px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.6); display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 600; color: #FCA5A5; white-space: nowrap; }
@@ -95,9 +96,9 @@ svg.i.s { width: 18px; height: 18px; }
 .night .scrim { opacity: 0.75; }
 .night .hrow .lbl, .night .hrow .val, .night .slider .num, .night .offbtn, .night .micbtn, .night .seg div, .night .chipbtn span { color: #8A94A6; }
 .night .slider, .night .micbtn, .night .seg, .night .offbtn, .night .chipbtn span { background: #0B1220; border-color: #1A2333; }
-.night .slider .fill, .night .slider.vol .fill { background: #1E3A5F; }
+.night .slider .fill, .night .slider.vol .fill { background: #1E3A5F; box-shadow: inset -2px 0 0 #3D6A9E; }
 .night .slider .ico { color: #8A94A6; }
-.night .seg div.on, .night .chipbtn.on span { background: #1E3A5F; border-color: #1E3A5F; color: #A9B4C6; }
+.night .seg div.on, .night .chipbtn.on span { background: #1E3A5F; border-color: #3D6A9E; box-shadow: inset 0 0 0 2px #3D6A9E; color: #C3CDDC; font-weight: 600; }
 .night .micbtn.muted { background: #4A1A1E; border-color: #7F1D1D; color: #E5A3A3; }
 .night .mutedbar { background: #2A1012; border-color: #5A1A1E; color: #E5A3A3; }
 .night .ibtn { color: #6B7588; }
@@ -165,13 +166,13 @@ const ICON = {
 const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICON[name]}</svg>`;
 
 const T = {
-	en: { bri: 'Brightness', auto: 'Auto', autoOff: 'Auto off', vol: 'Volume', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off' },
-	cs: { bri: 'Jas', auto: 'Auto', autoOff: 'Auto vypnuto', vol: 'Hlasitost', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', displayOff: 'Vypnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá' },
+	en: { bri: 'Brightness', auto: 'Auto', manual: 'Manual', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off' },
+	cs: { bri: 'Jas', auto: 'Auto', manual: 'ručně', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', displayOff: 'Zhasnout', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá' },
 };
 
 const SHEET_H = 276;
-const sliderFraction = percent => Math.sqrt(Math.max(1, percent) / 100);
-const percentOf = fraction => Math.min(100, Math.max(1, Math.round(fraction * fraction * 100)));
+const sliderFraction = percent => (Math.sqrt(Math.max(1, percent) / 100) - 0.1) / 0.9;
+const percentOf = fraction => { const perceived = Math.min(1, Math.max(0, fraction)) * 0.9 + 0.1; return Math.min(100, Math.max(1, Math.round(perceived * perceived * 100))); };
 
 function dashboard(lang) {
 	const t = T[lang];
@@ -184,9 +185,9 @@ function dashboard(lang) {
 
 function sheet(s) {
 	const t = T[s.lang];
-	const value = s.flashAutoOff ? `${s.bri} % · ${t.autoOff}` : s.auto ? `${t.auto} · ${s.bri} %` : `${s.bri} %`;
+	const value = s.flashAutoOff ? `${s.bri} % · ${t.manual}` : s.auto ? `${t.auto} · ${s.bri} %` : `${s.bri} %`;
 	const seg = s.muted
-		? `<div class="mutedbar" data-ctl="mute">${t.micOff}</div>`
+		? `<div class="mutedbar">${t.micOff}</div>`
 		: `<div class="seg">${[['off', t.off], ['button', t.button], ['wake', t.wake]].map(([key, label]) =>
 			`<div data-ctl="mode:${key}" class="${s.mode === key ? 'on' : ''}">${label}${key === 'wake' && s.wakeWarn ? ic('warn') : ''}</div>`).join('')}</div>`;
 	return `<div class="sheet" style="transform: translateY(${(s.open - 1) * SHEET_H}px)">
@@ -194,8 +195,8 @@ function sheet(s) {
 			<div class="chipbtn ${s.auto ? 'on' : ''}" data-ctl="auto"><span>${ic('auto', 's')}${t.auto}</span></div></div>
 		<div class="slider bri" data-ctl="bri"><div class="fill" style="width:${sliderFraction(s.bri) * 100}%"></div><div class="ico">${ic('sun')}</div></div>
 		<div class="slider vol" data-ctl="vol"><div class="fill" style="width:${s.vol}%"></div><div class="ico">${ic(s.mediaMuted ? 'volx' : 'vol', 's')}</div><div class="num">${s.vol} %</div></div>
-		<div class="vrow"><div class="micbtn ${s.muted ? 'muted' : ''}" data-ctl="mute">${ic(s.muted ? 'micoff' : 'mic')}</div>${seg}</div>
-		<div class="brow"><div class="offbtn" data-ctl="displayoff">${ic('moon', 's')}${t.displayOff}</div><div class="ibtn" data-ctl="info">${ic('info')}</div></div>
+		<div class="vrow">${seg}</div>
+		<div class="brow"><div class="micbtn ${s.muted ? 'muted' : ''}" data-ctl="mute">${ic(s.muted ? 'micoff' : 'mic', 's')}${s.muted ? t.muted : t.mute}</div><div class="offbtn" data-ctl="displayoff">${ic('moon', 's')}${t.displayOff}</div><div class="ibtn" data-ctl="info">${ic('info')}</div></div>
 		<div class="grab"></div></div>`;
 }
 
@@ -207,10 +208,10 @@ function screen(s, extra = '') {
 const BASE = { lang: 'en', open: 1, bri: 62, auto: false, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, night: false, flashAutoOff: false };
 const STATES = [
 	{ id: 'auto', title: 'Open, Auto brightness on', text: 'The slider follows the backlight as Auto ramps it; the value line says so. The default state a person finds.', s: { auto: true, bri: 34 } },
-	{ id: 'drag', title: 'Brightness dragged while Auto was on', text: 'The first drag command turns Auto off, as Home Assistant’s Display brightness does today; the value line says “Auto off” for 2 s. Home Assistant shows Auto brightness off, effect Manual, Display brightness 62 %.', s: { bri: 62, flashAutoOff: true }, finger: [230, 78] },
-	{ id: 'muted', title: 'Microphone muted', text: 'Red button with a crossed microphone, and “Microphone off” in place of the voice modes: impossible to mistake for the mode Off. The mode stays stored and returns on unmute. Home Assistant: Microphone mute on, Voice status “Microphone off”.', s: { muted: true, mode: 'wake' } },
+	{ id: 'drag', title: 'Brightness dragged while Auto was on', text: 'The first drag command turns Auto off, as Home Assistant’s Display brightness does today; the value line says “Manual” for 2 s. Home Assistant shows Auto brightness off, effect Manual, Display brightness 62 %.', s: { bri: 62, flashAutoOff: true }, finger: [230, 78] },
+	{ id: 'muted', title: 'Microphone muted', text: 'The labelled Mute toggle turns red with a crossed microphone and “Muted”, and an inert “Microphone off” bar replaces the voice modes: impossible to mistake for the mode Off. Only the toggle unmutes; the mode stays stored and returns. Home Assistant: Microphone mute on, Voice status “Microphone off”.', s: { muted: true, mode: 'wake' } },
 	{ id: 'wake', title: 'Wake word mode, not working', text: 'Wake word selects the wake word mode last chosen in Home Assistant; the glyph shows while Voice status says the wake word is not working. The speaker icon is crossed while the media player is muted.', s: { mode: 'wake', wakeWarn: true, mediaMuted: true, auto: true, bri: 48 } },
-	{ id: 'night', title: 'Night palette', text: 'Dark room (Auto at its minimum for 1 min): near-black sheet, no white area, text at 5.6:1, the dashboard dimmed to 25 %. Opening never changes the backlight.', s: { night: true, auto: true, bri: 3, vol: 20 } },
+	{ id: 'night', title: 'Night palette', text: 'Dark room (Auto at its minimum for 1 min): near-black sheet, no white area, text at 5.6:1, the dashboard dimmed to 25 %; filled controls get a 2 dp edge so the level and the active mode read at 3:1. Opening never changes the backlight.', s: { night: true, auto: true, bri: 3, vol: 20 } },
 	{ id: 'night-muted', title: 'Night palette, microphone muted', text: 'The mute stays unmistakable at night: crossed microphone, red border, words.', s: { night: true, auto: true, bri: 3, muted: true } },
 ];
 
@@ -395,7 +396,7 @@ proto.addEventListener('pointerdown', event => {
 	if (P.open === 0 && at.y < 8) {
 		gesture = { kind: 'pull', start: at, last: at, velocity: 0, pulling: false };
 	} else if (P.open === 1 && settled) {
-		armIdle();
+		clearTimeout(idleTimer);
 		const control = at.y >= SHEET_H ? 'scrim' : controlAt(event);
 		gesture = { kind: 'sheet', start: at, last: at, velocity: 0, control, mode: null, bri: sliderFraction(P.bri), vol: P.vol };
 	}
@@ -407,7 +408,9 @@ proto.addEventListener('pointermove', event => {
 	const dx = at.x - gesture.start.x;
 	const dy = at.y - gesture.start.y;
 	const dt = Math.max(1, at.t - gesture.last.t);
-	gesture.velocity = (at.y - gesture.last.y) / dt;
+	gesture.samples = (gesture.samples || []).concat([at]).filter(sample => at.t - sample.t <= 80);
+	const first = gesture.samples[0];
+	gesture.velocity = gesture.samples.length > 1 ? (at.y - first.y) / Math.max(1, at.t - first.t) : (at.y - gesture.last.y) / dt;
 	gesture.last = at;
 	if (gesture.kind === 'pull') {
 		if (!gesture.pulling) {
@@ -428,7 +431,8 @@ proto.addEventListener('pointermove', event => {
 		const slider = gesture.control === 'bri' || gesture.control === 'vol';
 		if (slider && Math.abs(dx) >= Math.abs(dy)) gesture.mode = 'slide';
 		else if (dy < 0 && Math.abs(dy) >= Math.abs(dx)) gesture.mode = 'close';
-		else gesture.mode = 'none';
+		else if (Math.hypot(dx, dy) > 8) gesture.mode = 'none';
+		else return;
 	}
 	if (gesture.mode === 'slide' && gesture.control === 'bri') {
 		setBrightness(percentOf(Math.min(1, Math.max(0, gesture.bri + dx / 296))), 'drag');
@@ -454,6 +458,7 @@ function endGesture(event) {
 		animateOpen(opens ? 1 : 0, opens ? 180 : 150);
 		return;
 	}
+	armIdle();
 	if (current.mode === 'slide') {
 		current.control === 'bri' ? setBrightness(P.bri, 'end') : setVolume(P.vol, 'end');
 		render();
@@ -473,7 +478,7 @@ document.querySelectorAll('[data-ha]').forEach(button => button.addEventListener
 	if (action === 'bri80') { P.bri = 80; P.auto = false; }
 	if (action === 'auto') { P.auto = true; rampAuto(); }
 	if (action === 'mute') P.muted = !P.muted;
-	if (action === 'mode') { P.mode = 'wake'; P.muted = false; }
+	if (action === 'mode') P.mode = 'wake';
 	if (action === 'dark') { P.night = !P.night; P.autoLevel = P.night ? 3 : 34; if (P.auto) rampAuto(); }
 	if (action === 'lang') P.lang = P.lang === 'en' ? 'cs' : 'en';
 	render();
