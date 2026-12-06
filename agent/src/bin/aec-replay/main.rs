@@ -134,7 +134,8 @@ fn report(options: &Options) -> Result<Value, String> {
     };
     let result = replay::run(&input, options.preset);
     write_wav(&options.output, &result.output).map_err(|error| format!("{}: {error}", options.output))?;
-    let segments: Vec<Value> = replay::segments(&result, &input.references)
+    let conditioned = replay::condition(&input.references);
+    let segments: Vec<Value> = replay::segments(&result, &conditioned)
         .iter()
         .map(|segment| {
             json!({
@@ -155,7 +156,7 @@ fn report(options: &Options) -> Result<Value, String> {
         "microphone_s": round(result.microphone.len() as f64 / SAMPLE_RATE as f64),
         "first_sample_s": replay::microphone_time(0),
         "output_offset_samples": voice::aec::BLOCK,
-        "reference_onset_s": replay::reference_onset(&input.references).map(round),
+        "reference_onset_s": replay::reference_onset(&conditioned).map(round),
         "lag_changes": result.changes.iter().map(|change| json!({"time_s": round(change.time_s), "lag": change.lag, "delay": change.delay})).collect::<Vec<_>>(),
         "resyncs_s": result.resyncs.iter().map(|&time| round(time)).collect::<Vec<_>>(),
         "blocks": result.blocks,

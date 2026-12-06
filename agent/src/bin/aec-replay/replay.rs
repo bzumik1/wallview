@@ -6,7 +6,7 @@ use num_complex::Complex64;
 
 use crate::voice::aec::fft::Fft;
 use crate::voice::aec::{Preset, BLOCK};
-use crate::voice::echo::{self, EchoPath, ReferenceConditioner, SharedLoopback, REFERENCE_CHANNELS, REFERENCE_RATE};
+use crate::voice::echo::{self, EchoPath, ReferenceConditioner, SharedLoopback, DECIMATION, DECIMATOR_TAPS, REFERENCE_CHANNELS, REFERENCE_RATE};
 use crate::voice::microphone::{high_pass, Conditioner, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SAMPLE_RATE, SETTLE_SAMPLES};
 
 pub const MICROPHONE_PERIOD: usize = 512;
@@ -211,16 +211,31 @@ pub struct Segment {
     pub linear_db: Option<Vec<f64>>,
 }
 
-pub fn reference_dbfs(references: &[Stream], start_s: f64, end_s: f64) -> f64 {
+pub struct Conditioned {
+    pub first_s: f64,
+    pub samples: Vec<f64>,
+}
+
+pub fn condition(references: &[Stream]) -> Vec<Conditioned> {
+    let group_delay = (DECIMATOR_TAPS - 1) as f64 / 2.0 - (DECIMATION - 1) as f64;
+    references
+        .iter()
+        .map(|stream| {
+            let mut conditioner = ReferenceConditioner::new(high_pass(), SETTLE_SAMPLES);
+            let whole = stream.data.len() / REFERENCE_FRAME_BYTES * REFERENCE_FRAME_BYTES;
+            let samples = conditioner.push(&stream.data[..whole]).iter().map(|&value| value as f64 * FULL_SCALE).collect();
+            let first_s = stream.start_s + ((SETTLE_SAMPLES * DECIMATION) as f64 - group_delay) / REFERENCE_RATE as f64;
+            Conditioned { first_s, samples }
+        })
+        .collect()
+}
+
+pub fn reference_dbfs(references: &[Conditioned], start_s: f64, end_s: f64) -> f64 {
     let mut squares = 0.0;
     let mut count = 0usize;
     for stream in references {
-        let frames = stream.data.len() / REFERENCE_FRAME_BYTES;
-        let first = ((start_s - stream.start_s) * REFERENCE_RATE as f64).max(0.0) as usize;
-        let last = (((end_s - stream.start_s) * REFERENCE_RATE as f64).max(0.0) as usize).min(frames);
-        for frame in first..last {
-            let offset = frame * REFERENCE_FRAME_BYTES;
-            let value = i16::from_le_bytes([stream.data[offset], stream.data[offset + 1]]) as f64;
+        let index = |time_s: f64| (((time_s - stream.first_s) * SAMPLE_RATE as f64).ceil().max(0.0) as usize).min(stream.samples.len());
+        for value in &stream.samples[index(start_s)..index(end_s)] {
             squares += value * value;
             count += 1;
         }
@@ -231,20 +246,14 @@ pub fn reference_dbfs(references: &[Stream], start_s: f64, end_s: f64) -> f64 {
     10.0 * (squares / count as f64 / (FULL_SCALE * FULL_SCALE) + 1e-30).log10()
 }
 
-pub fn reference_onset(references: &[Stream]) -> Option<f64> {
+pub fn reference_onset(references: &[Conditioned]) -> Option<f64> {
     references
         .iter()
-        .filter_map(|stream| {
-            stream
-                .data
-                .chunks_exact(REFERENCE_FRAME_BYTES)
-                .position(|frame| (i16::from_le_bytes([frame[0], frame[1]]) as f64).abs() > ONSET_LEVEL)
-                .map(|frame| stream.start_s + frame as f64 / REFERENCE_RATE as f64)
-        })
+        .filter_map(|stream| stream.samples.iter().position(|value| value.abs() > ONSET_LEVEL).map(|index| stream.first_s + index as f64 / SAMPLE_RATE as f64))
         .min_by(f64::total_cmp)
 }
 
-pub fn segments(replay: &Replay, references: &[Stream]) -> Vec<Segment> {
+pub fn segments(replay: &Replay, references: &[Conditioned]) -> Vec<Segment> {
     let mut spectrum = Spectrum::new();
     let count = replay.microphone.len().min(replay.output.len().saturating_sub(BLOCK));
     let mut result = Vec::new();
@@ -349,6 +358,35 @@ mod tests {
         let replay = run(&input, Preset::Balanced);
         assert_eq!(replay.resyncs.len(), 1);
         assert!(replay.changes.first().is_some_and(|change| change.time_s < replay.resyncs[0]));
+    }
+
+    fn loopback_with_offset(seconds: f64, sound_s: f64) -> Vec<u8> {
+        let frames = (seconds * REFERENCE_RATE as f64) as usize;
+        let mut state = 0x2468_ace1u32;
+        (0..frames)
+            .flat_map(|frame| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let time = frame as f64 / REFERENCE_RATE as f64;
+                let opening = if time < 0.1 { -400.0 * (1.0 - time / 0.1) } else { 0.0 };
+                let noise = 8.0 * (state as f64 / u32::MAX as f64 - 0.5);
+                let tone = if time >= sound_s { 300.0 * (2.0 * std::f64::consts::PI * 1000.0 * time).sin() } else { 0.0 };
+                let value = (-40.0 + opening + noise + tone).round() as i16;
+                [value.to_le_bytes(), 0i16.to_le_bytes()].concat()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_onset_ignores_a_loopback_offset() {
+        let streams = [Stream { data: loopback_with_offset(4.0, 2.0), start_s: 0.012 }];
+        let conditioned = condition(&streams);
+        let onset = reference_onset(&conditioned).unwrap();
+        assert!((onset - 2.012).abs() < 0.002, "{onset}");
+        assert!(reference_dbfs(&conditioned, 1.0, 1.25) < -70.0, "{}", reference_dbfs(&conditioned, 1.0, 1.25));
+        let tone = reference_dbfs(&conditioned, 3.0, 3.25);
+        assert!((tone - 20.0 * (300.0 / FULL_SCALE / 2f64.sqrt()).log10()).abs() < 0.3, "{tone}");
     }
 
     #[test]
