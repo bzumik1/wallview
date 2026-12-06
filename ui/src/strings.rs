@@ -155,7 +155,7 @@ pub static CZECH: Strings = Strings {
     not_added: "zatím nepřidán",
     synchronised: "synchronizován",
     not_synchronised: "nesynchronizován",
-    update_good: "{version} · aktualizace v\u{a0}pořádku",
+    update_good: "{version} · aktualizováno",
     update_rolled_back: "{version} · vráceno zpět",
     update_failed: "{version} · aktualizace selhala",
     no_address: "žádná",
