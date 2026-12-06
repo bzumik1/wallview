@@ -1,0 +1,88 @@
+name: Agent
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "agent/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
+      - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/chromium/policies.json"
+      - ".github/workflows/agent.yml"
+  pull_request:
+    paths:
+      - "agent/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
+      - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/chromium/policies.json"
+      - ".github/workflows/agent.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  AIOESPHOMEAPI_VERSION: 46.33.0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libdbus-1-dev pkg-config dbus python3-dbus python3-gi e2fsprogs
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Restore Rust cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            agent/target
+          key: agent-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('agent/Cargo.lock') }}
+
+      - name: Clippy
+        continue-on-error: true
+        working-directory: agent
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Unit tests
+        working-directory: agent
+        run: cargo test --locked
+
+      - name: Build the agent
+        working-directory: agent
+        run: cargo build --locked --bin wallview-agent
+
+      - name: Install aioesphomeapi
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "aioesphomeapi==$AIOESPHOMEAPI_VERSION"
+
+      - name: End-to-end tests
+        run: |
+          sudo mkdir -p /data
+          failed=
+          for script in agent/e2e/*.sh; do
+            name=$(basename "$script" .sh)
+            case $name in kiosk-*|update-install) continue ;; esac
+            echo "::group::$name"
+            sudo timeout 600 sh "$script" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "failed:$failed" >&2; exit 1; }
