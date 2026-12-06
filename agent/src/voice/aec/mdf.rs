@@ -14,6 +14,7 @@ const INITIAL_RATE: f64 = 0.25;
 const REFERENCE_ACTIVITY: f64 = 10.0;
 const FLOOR_WINDOW: usize = 64;
 const FLOOR_COUNT: usize = 4;
+const FLOOR_DROP: f64 = 0.1;
 const POWER_SMOOTHING: f64 = 0.35 / PARTITIONS as f64;
 const SPECTRUM_SMOOTHING: f64 = BLOCK as f64 / SAMPLE_RATE as f64;
 const LEAK_BETA: f64 = 2.0 * BLOCK as f64 / SAMPLE_RATE as f64;
@@ -53,6 +54,13 @@ pub struct Mdf {
 
 fn empty_filter() -> Filter {
     vec![[Complex32::default(); BINS]; PARTITIONS]
+}
+
+fn push_floor(floor: &mut MinTracker, energy: f64, playing: bool) {
+    let current = floor.floor();
+    if !playing || (FLOOR_DROP * current..current).contains(&energy) {
+        floor.push(energy);
+    }
 }
 
 fn norm(value: Complex32) -> f32 {
@@ -216,13 +224,8 @@ impl Mdf {
         self.spectra[0] = self.transform(previous, reference);
         let sxx = dot(reference, reference);
         let input_energy = dot(&input, &input);
-        let quiet = !self.reference_active;
-        if quiet || sxx < self.reference_floor.floor() {
-            self.reference_floor.push(sxx);
-        }
-        if quiet || input_energy < self.microphone_floor.floor() {
-            self.microphone_floor.push(input_energy);
-        }
+        push_floor(&mut self.reference_floor, sxx, self.reference_active);
+        push_floor(&mut self.microphone_floor, input_energy, self.reference_active);
         let see_floor = self.microphone_floor.floor() + BLOCK as f64 * EPS;
         self.reference_active = sxx > REFERENCE_ACTIVITY * self.reference_floor.floor() + BLOCK as f64 * EPS;
         let reference_power: [f32; BINS] = self.spectra[0].map(norm);

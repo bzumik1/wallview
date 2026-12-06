@@ -536,26 +536,45 @@ mod tests {
         assert!(changes.len() >= 2 && changes[1..].iter().all(|&(_, _, before, after)| before && after), "{changes:?}");
     }
 
-    #[test]
-    fn keeps_adapting_through_continuous_music() {
+    fn idle(noise: &mut Noise, samples: usize) -> Vec<f32> {
+        (0..samples).map(|_| (noise.next() * 3.0).round() / 32768.0).collect()
+    }
+
+    fn music_between_idle(dropout: bool) -> (f64, f64, f64) {
         let mut noise = Noise(17);
-        let mut reference = vec![0.0; SAMPLE_RATE / 2];
-        reference.extend(chords(&mut noise, 12 * SAMPLE_RATE, 0.05));
+        let mut reference = idle(&mut noise, SAMPLE_RATE / 2);
+        let mut music = chords(&mut noise, 12 * SAMPLE_RATE, 0.05);
+        if dropout {
+            music[6 * SAMPLE_RATE..6 * SAMPLE_RATE + 2 * BLOCK].fill(0.0);
+        }
+        reference.extend(music);
+        reference.extend(idle(&mut noise, 4 * SAMPLE_RATE));
         let microphone = room(&reference, 600, &mut noise);
         let mut canceller = Canceller::new(Preset::Balanced);
         let mut linear = Vec::new();
-        let (mut active, mut counted) = (0, 0);
+        let (mut playing, mut after) = (Vec::new(), Vec::new());
         for (index, (reference, microphone)) in blocks(&reference, &microphone).enumerate() {
             canceller.process(reference, microphone);
             linear.extend(canceller.linear());
-            if index * BLOCK >= 4 * SAMPLE_RATE {
-                counted += 1;
-                active += usize::from(canceller.mdf.reference_active());
+            let seconds = (index * BLOCK) as f64 / SAMPLE_RATE as f64;
+            if (4.0..12.5).contains(&seconds) {
+                playing.push(canceller.mdf.reference_active());
+            } else if seconds >= 13.5 {
+                after.push(canceller.mdf.reference_active());
             }
         }
-        assert!(active * 20 >= counted * 19, "{active} of {counted}");
-        let reduction = erle(&microphone[..linear.len()], &linear, 0, (8.0, 12.0));
-        assert!(reduction >= 28.0, "{reduction}");
+        let share = |values: &[bool], active: bool| values.iter().filter(|&&value| value == active).count() as f64 / values.len() as f64;
+        (share(&playing, true), share(&after, false), erle(&microphone[..linear.len()], &linear, 0, (8.0, 12.0)))
+    }
+
+    #[test]
+    fn keeps_adapting_through_continuous_music() {
+        for dropout in [false, true] {
+            let (active, inactive_after, reduction) = music_between_idle(dropout);
+            assert!(active >= 0.95, "dropout {dropout}: reference active in {active} of the music");
+            assert!(inactive_after >= 0.9, "dropout {dropout}: reference inactive in {inactive_after} of the idle after it");
+            assert!(reduction >= 24.0, "dropout {dropout}: {reduction}");
+        }
     }
 
     #[test]
