@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-WALLVIEW=/Users/jakub/WallView
+WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 OUT=${OUT:-$WALLVIEW/out}
 ROOTFS=${ROOTFS:-$HOME/build/br/images/rootfs.erofs}
 BOOT_AREA=$((64 * 1048576))

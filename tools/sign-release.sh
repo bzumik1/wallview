@@ -20,13 +20,14 @@ tag=${args[0]}
 expected_sha=${args[1]}
 notes=${args[2]:-}
 
+here=$(cd "$(dirname "$0")/.." && pwd)
 GH_REPO=${GH_REPO:-bzumik1/wallview}
-OPENSSL=${OPENSSL:-/opt/homebrew/bin/openssl}
-KEYS=${KEYS:-/Users/jakub/WallView/local/keys}
+OPENSSL=${OPENSSL:-$(command -v openssl || true)}
+KEYS=${KEYS:-$here/local/keys}
 RELEASE_KEY=${RELEASE_KEY:-release-signing}
 LIMA_INSTANCE=${LIMA_INSTANCE:-wallview}
 VM_RAUC=${VM_RAUC:-/var/tmp/wallview-rauc-host/host/bin/rauc}
-RELEASES=${RELEASES:-/Users/jakub/WallView/out/release}
+RELEASES=${RELEASES:-$here/out/release}
 BUNDLE_WORKFLOW=bundle.yml
 BUNDLE_JOB=bundle
 ARTIFACT=wallview-bundle
@@ -63,6 +64,7 @@ version=${tag#v}
 printf '%s\n' "$version" | grep -Eq '^[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*)?$' || die "'$version' is not a release version"
 printf '%s\n' "$expected_sha" | grep -Eqx '[0-9a-f]{64}' || die "'$expected_sha' is not a SHA-256 in lower-case hex"
 
+"${OPENSSL:-openssl}" version 2>/dev/null | grep -q '^OpenSSL ' || die "OpenSSL is required (not LibreSSL): set OPENSSL"
 cert=$KEYS/$RELEASE_KEY.crt
 key=$KEYS/$RELEASE_KEY.key
 [ -f "$cert" ] && [ -f "$key" ] || die "$cert and $key are required"
@@ -79,7 +81,6 @@ if [ -n "$notes" ]; then
 fi
 [ "$dry_run" = 1 ] || [ ! -e "${RELEASES:?}/$version" ] || die "${RELEASES}/$version exists"
 
-here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 
 git rev-parse -q --verify "refs/tags/$tag" > /dev/null || die "the tag $tag does not exist locally"

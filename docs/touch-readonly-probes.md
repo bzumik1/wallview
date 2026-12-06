@@ -122,7 +122,7 @@ checks; the candidate is `t0` in `boot_poll`), **stop and do not patch it for th
 back to review. The coordinator builds the binary from that commit, on the Mac:
 
 ```sh
-cd /Users/jakub/WallView/out/wt/touch-readonly-probes
+cd <worktree of this branch>
 shasum -a 256 tools/touchfw/cstfw.c
 git status --short tools/touchfw/cstfw.c
 mkdir -p out/cstfw
@@ -212,11 +212,11 @@ literal values, created once from bash with `B` set to the binary of 2.3; every 
 `bash -c 'source <OUT>/session.sh; <commands>'`:
 
 ```sh
-cd /Users/jakub/WallView/out/wt/touch-readonly-probes
+cd <worktree of this branch>
 OUT_NOW="$PWD/local/touchprobe/readonly-$(date +%Y%m%d-%H%M)"
 mkdir -p "$OUT_NOW"
 cat > "$OUT_NOW/session.sh" <<SESSION
-cd /Users/jakub/WallView/out/wt/touch-readonly-probes
+cd <worktree of this branch>
 PANEL=root@<address found at run time>
 OWNER="<agent> · touch read-only probes, no flash"
 SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
