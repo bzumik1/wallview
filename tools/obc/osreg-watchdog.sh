@@ -2,14 +2,19 @@
 set -u
 
 usage() {
-	echo "usage: $0 root@PANEL 'LOCK OWNER TEXT'" >&2
+	echo "usage: $0 root@PANEL 'LOCK OWNER TEXT' [watchdog|reboot]" >&2
 	exit 2
 }
 
-[ $# -eq 2 ] || usage
+[ $# -eq 2 ] || [ $# -eq 3 ] || usage
 
 panel=$1
 owner=$2
+mode=${3:-watchdog}
+case "$mode" in
+watchdog | reboot) ;;
+*) usage ;;
+esac
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 reg=0xff01021c
 marker=0x5756A5C3
@@ -44,8 +49,13 @@ echo "before: $(regs)"
 on_panel "devmem $reg 32 $marker"
 [ "$(on_panel "devmem $reg 32")" = "$marker" ] || { on_panel "devmem $reg 32 0"; fail "marker did not read back; cleared"; }
 echo "marker set: $(regs)"
-echo "killing the watchdog feeder at $(date -u +%H:%M:%S) UTC"
-on_panel 'sync; kill -9 $(pidof wallview-guard)'
+if [ "$mode" = reboot ]; then
+	echo "reboot at $(date -u +%H:%M:%S) UTC"
+	on_panel 'sync; reboot'
+else
+	echo "killing the watchdog feeder at $(date -u +%H:%M:%S) UTC"
+	on_panel 'sync; kill -9 $(pidof wallview-guard)'
+fi
 
 sleep 45
 seconds=300
@@ -60,7 +70,7 @@ echo "Linux back at $(date -u +%H:%M:%S) UTC"
 after=$(regs)
 echo "after: $after"
 case "$after" in
-*"0xff01021c=$marker "*) echo "RESULT: the marker survived the watchdog reset" ;;
+*"0xff01021c=$marker "*) echo "RESULT: the marker survived the $mode reset" ;;
 *"0xff01021c=0x00000000 "*) echo "RESULT: the register was cleared" ;;
 *) echo "RESULT: the register holds another value" ;;
 esac
