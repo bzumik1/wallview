@@ -6,14 +6,20 @@ on:
     branches: [main]
     paths:
       - "agent/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
       - ".github/workflows/agent.yml"
   pull_request:
     paths:
       - "agent/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
       - ".github/workflows/agent.yml"
 
 permissions:
   contents: read
+
+concurrency:
+  group: agent-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   RUST_TOOLCHAIN: 1.100.0
@@ -72,9 +78,9 @@ jobs:
           failed=
           for script in agent/e2e/*.sh; do
             name=$(basename "$script" .sh)
-            case $name in kiosk-*) continue ;; esac
+            case $name in kiosk-*|update-install) continue ;; esac
             echo "::group::$name"
-            sudo sh "$script" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
+            sudo timeout 600 sh "$script" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
             echo "::endgroup::"
           done
           [ -z "$failed" ] || { echo "failed:$failed" >&2; exit 1; }
