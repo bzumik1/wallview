@@ -292,11 +292,11 @@ impl Worker {
     }
 
     fn note_event(&mut self, now: Instant, response: &VoiceAssistantEventResponse) {
-        if response.event_type == EVENT_WAKE_WORD_END && self.pipeline.streaming_stage() == Some("wake") {
-            self.begin_run(Trigger::WakeWord, now);
-        }
         if self.pipeline.awaiting_start() && response.event_type != EVENT_RUN_START {
             return;
+        }
+        if response.event_type == EVENT_WAKE_WORD_END && self.pipeline.streaming_stage() == Some("wake") {
+            self.begin_run(Trigger::WakeWord, now);
         }
         let Some(run) = &mut self.run else {
             return;
@@ -404,6 +404,10 @@ impl Worker {
                 if self.pipeline.streaming() {
                     if self.playback.is_some() {
                         chunk.fill(0);
+                    } else if !self.pipeline.awaiting_start() {
+                        if let Some(capture) = &self.capture {
+                            capture.start_test_input();
+                        }
                     }
                     if self.playback.is_some() || now < self.levels_held_until {
                         self.levels.hold(&chunk, self.device.voice.gain());
@@ -431,7 +435,7 @@ impl Worker {
         match message_type {
             message_type::VOICE_ASSISTANT_RESPONSE => match VoiceAssistantResponse::decode(data) {
                 Ok(response) => {
-                    if response.error {
+                    if response.error && self.pipeline.awaiting_start() {
                         self.fail_run("start-refused");
                     }
                     self.pipeline.response(now, response.error)
@@ -513,7 +517,7 @@ impl Worker {
 
     fn answer_tap(&self) -> Option<std::fs::File> {
         let path = self.run.as_ref()?.answer_file()?;
-        std::fs::File::create(&path).map_err(|error| crate::log_warning!("voice: cannot create the test answer: {error}")).ok()
+        std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|error| crate::log_warning!("voice: cannot create the test answer: {error}")).ok()
     }
 
     fn start_playback(&mut self, tap: Option<std::fs::File>) -> Option<Playback> {
@@ -634,7 +638,11 @@ impl Worker {
             return Vec::new();
         }
         if now < self.capture_retry && mode == Mode::WakeWord {
-            return if self.microphone_failed { self.pipeline.microphone_failed(now) } else { Vec::new() };
+            if !self.microphone_failed {
+                return Vec::new();
+            }
+            self.fail_run("microphone");
+            return self.pipeline.microphone_failed(now);
         }
         self.capture_generation += 1;
         self.capture_ready = false;
@@ -645,7 +653,7 @@ impl Worker {
         let deliver = move |chunk: Vec<u8>| !matches!(chunks.try_send(Inbound::Microphone(generation, chunk)), Err(mpsc::TrySendError::Disconnected(_)));
         let ended = move |stopping: &AtomicBool| post(&ends, Inbound::MicrophoneEnded(generation), stopping);
         let echo_cancellation = voice.echo_cancellation();
-        match Capture::open(move || voice.gain(), echo_cancellation, deliver, ended) {
+        match Capture::open(move || voice.gain(), echo_cancellation, mode == Mode::Button, deliver, ended) {
             Ok(capture) => {
                 if let Some(run) = &mut self.run {
                     run.set_injected(capture.injected());

@@ -129,6 +129,7 @@ pub struct Capture {
     stopping: Arc<AtomicBool>,
     reference: Option<Reference>,
     watcher: Option<JoinHandle<()>>,
+    test_input: Option<Arc<AtomicBool>>,
 }
 
 fn spawn_reader(
@@ -161,21 +162,29 @@ fn spawn_reader(
 
 impl Capture {
     pub fn injected(&self) -> bool {
-        self.child.is_none()
+        self.test_input.is_some()
+    }
+
+    pub fn start_test_input(&self) {
+        if let Some(feeding) = &self.test_input {
+            feeding.store(true, Ordering::SeqCst);
+        }
     }
 
     pub fn open(
         gain: impl Fn() -> i32 + Send + 'static,
         echo_cancellation: Option<Preset>,
+        test_input: bool,
         deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
         ended: impl FnOnce(&AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
-        if let Some(file) = measure::take_input(Path::new(measure::TEST_DIRECTORY)) {
+        if let Some(file) = test_input.then(|| measure::take_input(Path::new(measure::TEST_DIRECTORY))).flatten() {
             crate::log_info!("voice: capture from the test input");
             let stopping = Arc::new(AtomicBool::new(false));
-            let input = InjectedInput::new(file, stopping.clone());
+            let feeding = Arc::new(AtomicBool::new(false));
+            let input = InjectedInput::new(file, feeding.clone(), stopping.clone());
             let reader = spawn_reader(input, Conditioner::new(), gain, deliver, ended, stopping.clone())?;
-            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None });
+            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None, test_input: Some(feeding) });
         }
         let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
         let mut arguments = vec!["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &rate, "-c", &channels];
@@ -216,7 +225,7 @@ impl Capture {
         }
         let stopping = Arc::new(AtomicBool::new(false));
         match spawn_reader(stdout, conditioner, gain, deliver, ended, stopping.clone()) {
-            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference, watcher }),
+            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference, watcher, test_input: None }),
             Err(error) => {
                 stop(&mut child);
                 if let Some(watcher) = watcher {

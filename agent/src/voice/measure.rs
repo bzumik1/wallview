@@ -19,7 +19,7 @@ const ANSWER_CHANNELS: u32 = 1;
 const PACING_STEP: Duration = Duration::from_millis(20);
 const LONGEST_CODE: usize = 64;
 
-static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+static LAST_RUN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -88,6 +88,18 @@ pub fn test_directory() -> Option<PathBuf> {
     directory.is_dir().then_some(directory)
 }
 
+fn next_id() -> u64 {
+    let boot_milliseconds = (crate::clock::uptime() * 1000.0) as u64;
+    let mut last = LAST_RUN.load(Ordering::SeqCst);
+    loop {
+        let id = boot_milliseconds.max(last + 1);
+        match LAST_RUN.compare_exchange(last, id, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return id,
+            Err(current) => last = current,
+        }
+    }
+}
+
 fn index(stage: Stage) -> usize {
     STAGES.iter().position(|(known, _)| *known == stage).unwrap_or_default()
 }
@@ -105,7 +117,7 @@ fn clean_code(code: &str) -> String {
 impl Run {
     pub fn start(trigger: Trigger, origin: Instant, directory: Option<PathBuf>) -> Self {
         Run {
-            id: NEXT_RUN.fetch_add(1, Ordering::SeqCst),
+            id: next_id(),
             trigger,
             origin,
             marks: [None; STAGES.len()],
@@ -270,14 +282,15 @@ pub fn take_input(directory: &Path) -> Option<File> {
 
 pub struct InjectedInput<R> {
     source: Option<R>,
+    feeding: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
     started: Option<Instant>,
     frames: u64,
 }
 
 impl<R: Read> InjectedInput<R> {
-    pub fn new(source: R, stopping: Arc<AtomicBool>) -> Self {
-        InjectedInput { source: Some(source), stopping, started: None, frames: 0 }
+    pub fn new(source: R, feeding: Arc<AtomicBool>, stopping: Arc<AtomicBool>) -> Self {
+        InjectedInput { source: Some(source), feeding, stopping, started: None, frames: 0 }
     }
 
     fn fill(&mut self, buffer: &mut [u8]) -> usize {
@@ -319,7 +332,7 @@ impl<R: Read> Read for InjectedInput<R> {
             }
             thread::sleep((due - now).min(PACING_STEP));
         }
-        let length = self.fill(&mut buffer[..wanted]);
+        let length = if self.feeding.load(Ordering::SeqCst) { self.fill(&mut buffer[..wanted]) } else { 0 };
         buffer[length..wanted].fill(0);
         self.frames += (wanted / frame_bytes) as u64;
         Ok(wanted)
@@ -477,7 +490,7 @@ mod tests {
         let chunk = CHUNK_SAMPLES * frame_bytes;
         let mut file = vec![7u8; chunk * 2];
         file.extend_from_slice(&[9u8; 6]);
-        let mut input = InjectedInput::new(io::Cursor::new(file), Arc::new(AtomicBool::new(false)));
+        let mut input = InjectedInput::new(io::Cursor::new(file), Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
         let mut buffer = vec![0xffu8; chunk + 100];
         let started = Instant::now();
         assert_eq!(input.read(&mut buffer).unwrap(), chunk);
@@ -493,9 +506,34 @@ mod tests {
     }
 
     #[test]
+    fn injected_input_sends_zeros_until_the_session_starts_feeding() {
+        let chunk = CHUNK_SAMPLES * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES;
+        let feeding = Arc::new(AtomicBool::new(false));
+        let mut input = InjectedInput::new(io::Cursor::new(vec![5u8; chunk]), feeding.clone(), Arc::new(AtomicBool::new(false)));
+        let mut buffer = vec![0xffu8; chunk];
+        assert_eq!(input.read(&mut buffer).unwrap(), chunk);
+        assert!(buffer.iter().all(|&byte| byte == 0));
+        assert_eq!(input.read(&mut buffer).unwrap(), chunk);
+        assert!(buffer.iter().all(|&byte| byte == 0));
+        feeding.store(true, Ordering::SeqCst);
+        assert_eq!(input.read(&mut buffer).unwrap(), chunk);
+        assert!(buffer.iter().all(|&byte| byte == 5));
+        assert_eq!(input.read(&mut buffer).unwrap(), chunk);
+        assert!(buffer.iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn run_ids_are_boot_milliseconds() {
+        let id = Run::start(Trigger::Button, Instant::now(), None).id();
+        let now = (crate::clock::uptime() * 1000.0) as u64;
+        assert!(id <= now + 1000);
+        assert!(id + 60_000 > now);
+    }
+
+    #[test]
     fn injected_input_reads_whole_frames_only() {
         let frame_bytes = CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES;
-        let mut input = InjectedInput::new(io::Cursor::new(vec![1u8; 100]), Arc::new(AtomicBool::new(false)));
+        let mut input = InjectedInput::new(io::Cursor::new(vec![1u8; 100]), Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
         let mut buffer = vec![0u8; frame_bytes * 3 + 5];
         assert_eq!(input.read(&mut buffer).unwrap(), frame_bytes * 3);
         let mut small = vec![0u8; frame_bytes - 1];
@@ -505,7 +543,7 @@ mod tests {
     #[test]
     fn injected_input_stops_when_the_capture_closes() {
         let stopping = Arc::new(AtomicBool::new(false));
-        let mut input = InjectedInput::new(io::empty(), stopping.clone());
+        let mut input = InjectedInput::new(io::empty(), Arc::new(AtomicBool::new(true)), stopping.clone());
         let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES];
         assert!(input.read(&mut buffer).unwrap() > 0);
         stopping.store(true, Ordering::SeqCst);
