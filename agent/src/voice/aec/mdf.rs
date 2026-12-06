@@ -216,8 +216,13 @@ impl Mdf {
         self.spectra[0] = self.transform(previous, reference);
         let sxx = dot(reference, reference);
         let input_energy = dot(&input, &input);
-        self.reference_floor.push(sxx);
-        self.microphone_floor.push(input_energy);
+        let quiet = !self.reference_active;
+        if quiet || sxx < self.reference_floor.floor() {
+            self.reference_floor.push(sxx);
+        }
+        if quiet || input_energy < self.microphone_floor.floor() {
+            self.microphone_floor.push(input_energy);
+        }
         let see_floor = self.microphone_floor.floor() + BLOCK as f64 * EPS;
         self.reference_active = sxx > REFERENCE_ACTIVITY * self.reference_floor.floor() + BLOCK as f64 * EPS;
         let reference_power: [f32; BINS] = self.spectra[0].map(norm);

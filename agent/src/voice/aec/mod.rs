@@ -452,6 +452,29 @@ mod tests {
         signal
     }
 
+    fn chords(noise: &mut Noise, samples: usize, amplitude: f32) -> Vec<f32> {
+        let chord = SAMPLE_RATE / 2;
+        let mut phases = [0.0f64; 3];
+        let mut frequencies = [0.0f64; 3];
+        let mut output = Vec::with_capacity(samples);
+        for index in 0..samples {
+            if index % chord == 0 {
+                for frequency in frequencies.iter_mut() {
+                    *frequency = 110.0 * 2f64.powf(2.5 * (noise.next() as f64 + 1.0) / 2.0);
+                }
+            }
+            let mut sample = 0.0;
+            for (phase, frequency) in phases.iter_mut().zip(frequencies) {
+                *phase += 2.0 * std::f64::consts::PI * frequency / SAMPLE_RATE as f64;
+                for harmonic in (1..=6).filter(|&harmonic| frequency * harmonic as f64 <= 7000.0) {
+                    sample += (*phase * harmonic as f64).sin() / harmonic as f64;
+                }
+            }
+            output.push(amplitude * sample as f32 + 0.01 * amplitude * noise.next());
+        }
+        output
+    }
+
     fn room(reference: &[f32], lag: usize, noise: &mut Noise) -> Vec<f32> {
         let response: Vec<f32> = (0..400).map(|tap| if tap == 0 { 1.0 } else { 0.05 * noise.next() * (-(tap as f32) / 60.0).exp() }).collect();
         (0..reference.len())
@@ -511,6 +534,28 @@ mod tests {
         }
         let changes = locks(&[(0, 400), (5 * SAMPLE_RATE, 1300)], 7, 23).changes;
         assert!(changes.len() >= 2 && changes[1..].iter().all(|&(_, _, before, after)| before && after), "{changes:?}");
+    }
+
+    #[test]
+    fn keeps_adapting_through_continuous_music() {
+        let mut noise = Noise(17);
+        let mut reference = vec![0.0; SAMPLE_RATE / 2];
+        reference.extend(chords(&mut noise, 12 * SAMPLE_RATE, 0.05));
+        let microphone = room(&reference, 600, &mut noise);
+        let mut canceller = Canceller::new(Preset::Balanced);
+        let mut linear = Vec::new();
+        let (mut active, mut counted) = (0, 0);
+        for (index, (reference, microphone)) in blocks(&reference, &microphone).enumerate() {
+            canceller.process(reference, microphone);
+            linear.extend(canceller.linear());
+            if index * BLOCK >= 4 * SAMPLE_RATE {
+                counted += 1;
+                active += usize::from(canceller.mdf.reference_active());
+            }
+        }
+        assert!(active * 20 >= counted * 19, "{active} of {counted}");
+        let reduction = erle(&microphone[..linear.len()], &linear, 0, (8.0, 12.0));
+        assert!(reduction >= 28.0, "{reduction}");
     }
 
     #[test]
