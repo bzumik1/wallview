@@ -200,6 +200,33 @@ class HostModules(unittest.TestCase):
                                    (hi88 << 8) | lo88, (hi6e << 8) | lo6e])
         self.assertEqual(out[0], [0x0004, 0x102, 339, 0x1406, 0x0C0A])
 
+    def test_int_release(self):
+        modes = (0, 1, 2, 3, 6, 7, 0xA)
+        cases = [(pin, mode, port) for pin in (2, 0, 7) for mode in modes for port in (0x00, 0xFF, 0x5A)]
+        out = self.run_driver([f"release {pin} {mode} {port}" for pin, mode, port in cases])
+        for (pin, mode, port), got in zip(cases, out):
+            expected = port | (1 << pin) if mode == 0 else port & ~(1 << pin) & 0xFF if mode == 2 else port
+            self.assertEqual(got, [expected], (pin, mode, port))
+
+    def test_publish(self):
+        cases = []
+        for mode in (0, 1, 2, 3, 7, 0xC):
+            for hook in (0, 1):
+                for recal, sent, quiet in ((0x55, 0, 0), (0, 0x55, 6), (0, 0x55, 5), (0, 0, 6), (0x54, 0x55, 7),
+                                           (0x55, 0x55, 6)):
+                    cases.append((2, mode, 0x0F, hook, recal, sent, quiet))
+        out = self.run_driver(["publish " + " ".join(map(str, c)) for c in cases])
+        for (pin, mode, port, hook, recal, sent, quiet), got in zip(cases, out):
+            calls = 1 if mode != 0 else 0
+            if mode != 0 and hook:
+                expected = [port, recal, sent, 0x11, 0x55, 0x66, calls]
+            elif recal == 0x55 or (sent == 0x55 and quiet == 6):
+                level = port & ~(1 << pin) if mode == 0 else port | (1 << pin)
+                expected = [level & 0xFF, 0, 0, 0, 0, 0xAB, calls]
+            else:
+                expected = [port, recal, sent, 0x11, 0x55, 0x66, calls]
+            self.assertEqual(got, expected, (mode, hook, recal, sent, quiet))
+
 
 if __name__ == "__main__":
     unittest.main()

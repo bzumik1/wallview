@@ -97,8 +97,9 @@ emulator on the vendor image (2026-12-06): the lowest stack pointer below the RO
 nested interrupts excluded, plus the 8-byte veneer, which the measurement does not include (`main_scan` 224 + 8 equals
 its 12.5 frame sum): `prescan_setup` 32, `recal` 152, `noise_listen` 88, `main_scan` 232, `mode6_stream` 376,
 `detect` 512. Our callbacks are added on top, so the vendor callbacks are counted twice, which errs on the safe side.
-`secondary_scan` was not reached (`cfg[0x21]` is 0) and carries the deepest measured scan bound, 376, until a run of
-our image with `cfg[0x21]` != 0 measures it. `detect` also has the edge to the flash `detect_hook` of 14.4. Step 0
+`secondary_scan` was not reached on the vendor image (`cfg[0x21]` is 0); on our image with `cfg[0x21]` = 1 it measured
+184 bytes (our callbacks, step-1 `accept.py`), and its bound stays at the deepest vendor-measured scan entry, 376, on
+the safe side. `detect` also has the edge to the flash `detect_hook` of 14.4. Step 0
 gives 184 bytes in the scan phase and 668 outside it (main path 536 through `clock_afe_init` at its assumed 520).
 `mode6_stream` (376) is deeper than the old assumption and is the one to watch in step 6. The emulator high-water
 mark (fill pattern) is a second, measured check.
@@ -208,10 +209,10 @@ Tolerances per output (the simulator's comparison classes, touch-firmware-sim.md
 
 | Output | Tolerance |
 |---|---|
-| bytes of every I²C transaction, number and order of transactions and INT edges | identical, except the stack-content reads of section 5 (one-address-byte reads at `b >= 0x60`, the read after a bare `0xD1xx`), which the scenarios either avoid or the comparison masks; under `ram_policy` `random` also one-address-byte reads of the unused bytes below |
+| bytes of every I²C transaction, number and order of transactions and INT edges | identical, except the stack-content reads of section 5 (one-address-byte reads at `b >= 0x60`, the read after a bare `0xD1xx`), which the scenarios either avoid or the comparison masks; under `ram_policy` `random` also one-address-byte reads of the unused bytes below, and the content of reads of report bytes that nothing wrote yet, for example the start-up release report (28-byte read at about 273 ms: random bytes on the vendor image, zeros with `0xAB` at byte 6 on ours); accepted, deliberate difference (G-BOOT-4 zeroing, row below) |
 | time of each host-visible event | shift at most one conversion quantum (0.77 ms), the `timing` class; mean frame period within 1 % of the vendor run |
 | `0xD040` counter values | identical sequence |
-| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7`, within the window of each step (section 7); under `ram_policy` `random` also outside the unused bytes `0x20000061-0x20000063`, `0x20000067`, `0x2000006d-0x2000006f`, which we zero at start and the vendor does not (G-BOOT-4) |
+| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7`, within the window of each step (section 7); under `ram_policy` `random` not compared in `0x20000000-0x2000006f` and `0x20000370-0x20000aef` where the vendor image has not written a byte yet: we zero both ranges at start (G-BOOT-4, deliberate) and the vendor image leaves about 1040 bytes in them uninitialised; accepted, deliberate difference. MMIO stays identical under every policy |
 | `deep` profile ordered MMIO writes per frame | identical within the window of each step |
 | replayed reports (coordinates, ids, events) | identical to the vendor image on the same recording |
 
@@ -244,7 +245,7 @@ must be attributable to a missing function.
 | Step | Content | Acceptance (developers / reviewer window) | High-risk aspects |
 |---|---|---|---|
 | 0 | build chain (`link.py`, `build.py`, packer, checksum, layout and stack checks, helper inventory by compiling every module); minimal image: vectors, reset with RAM zeroing, init in vendor order, IRQ1, IRQ4 with `i2c_slave`, HardFault, timer-paced loop with `frame_start`, `0xD040` counter, `frame_wait`, no scan | developers: build checks in CI; `idle` and `i2c` clean, trailer rows and `0xD040` as specified, `D101`/`D109` accepted, `A5` filler, `D10E` resets, `record` twin `info` passes. Reviewer: the stage-1 gate of touch-firmware.md 14.7, `check_i2c.py --flash <image> --entry vector` and with `--rom-dispatch`, 0 mismatches; host stream of `i2c` against the vendor | flash layout, boot and start-up, I²C and IRQ timing |
-| 1 | `cb_div`/`cb_mod` and the helpers, `cb_afe_loader`, `cb_row`, IRQ3 wrapper, frame steps 1-14 (scan through `ref_minus_raw`, INT levels), `publish` for modes other than 0 | developers: host tests; `idle`, `recal` clean. Reviewer window: from reset to the end of `ref_minus_raw` in the first frame, MMIO writes and RAM identical; in later frames of `idle` until the first difference | IRQ3 handling, INT levels, AFE register order |
+| 1 | `cb_div`/`cb_mod` and the helpers, `cb_afe_loader`, `cb_row`, IRQ3 wrapper, frame steps 1-14 (scan through `ref_minus_raw`, INT levels), `publish` for modes other than 0 and the mode-0 release path | developers: host tests; `idle`, `recal` clean. Reviewer window: from reset to the end of `ref_minus_raw` in the first frame, MMIO writes and RAM identical; in later frames of `idle` until the first difference | IRQ3 handling, INT levels, AFE register order |
 | 2 | `row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, `proximity` | host tests. Window: every frame through `proximity` on `idle` and `recal`, and on `standard`, `palm` up to the first frame with a candidate | — |
 | 3 | `cb_edge`, `baseline_drift`, `key_handler`, `detect`, `frame_period` in the loop | host tests. Window: from reset through `detect` of the first frame with a candidate, over short runs that each start one touch at a different place (corners, edges, middle) | — |
 | 4 | `tracker`, `trk_rule`, `trk_smooth_post` with the dead band, `gesture_post` | host tests. Window: all frames of the touch scenarios, RAM identical except the variables `publish` owns (`0x20000010-0x20000060`, `0x20000064`, `0x20000065`, `0x20000aec`), until the first shift of a frame boundary | — |
@@ -294,15 +295,33 @@ Results: static stack peak 700 of 768 bytes (scan phase 676 through `secondary_s
 every instruction (`take_point` `instr`), nested interrupts excluded, veneer included: `prescan_setup` 32, `recal`
 152, `noise_listen` 88, `main_scan` 232 (equal to the vendor-image bounds of section 2, now with our callbacks),
 `ref_minus_raw` 184 (stated bound 520), and with `cfg[0x21]` = 1 `secondary_scan` 184 over 100 calls (stated bound
-376, which can be replaced by this measurement in `rom.py`; that simulator run reports `afe_duration` findings
+376, kept on the safe side in `rom.py`; `accept.py` fails that run on a reset or on any finding other than this
+simulator model gap: it reports `afe_duration` findings
 because the model knows no conversion time for `0x40001086 = 0x101`, the `cfg16(0xaa)` value `secondary_scan`
 writes). Stack high-water over whole runs: 280 bytes in `idle`, 304 in `recal`. Timing: the first frame starts
 48.19 ms after reset, the start-up release report pulls INT low at 272.8 ms (the vendor's measured pulse came
 0.2-0.3 s after reset, algorithms 16), INT goes high again at 284.5 ms after `ref_minus_raw` of the next frame;
 mean frame period 9.09 ms in `idle` (period 9 until `frame_period`, step 3) and 15.8 ms in `recal`, where marked
-rows get 3 conversions. The step-0 host probe now starts 400 ms after reset instead of 60 ms: with the scan the
-first frame is the calibration frame (about 225 ms), during which the `0xD040` counter stays at 1, as on the
-vendor image.
+rows get 3 conversions. The step-0 host probe keeps its read-only checks (`D101`, `D1F0-D20F`, `D220-D240`, `A5`
+filler) at about 60 ms after reset, inside the calibration frame when the Linux driver probes, and measures the
+`0xD040` counter rate only from 410 ms: during the calibration frame (about 225 ms) the counter stays at 1, as on
+the vendor image. Mode runs: `D108` during the calibration frame (mode 2) gives INT low after `ref_minus_raw` of
+frame 1, high from the release report in frame 1 (`int_signal` in a non-zero mode), low again after
+`ref_minus_raw` of frame 2 and no further edge; `D10B` (mode 3) makes `publish_hook` return non-zero, so no release
+report is sent, the recal mark stays `0x55` and INT never moves. Mode 7 (`D101`) runs in the step-0 probe without an
+INT check.
+
+Reviewer results on the step-1 image (behaviour reviewer, 2026-12-06): the stage-1 gate `check_i2c.py` 0/1000 in
+both modes. Step-1 window (reset to the end of the first `ref_minus_raw`) with panel noise 0: MMIO identical in
+order, width and value, RAM identical except `row_spread` `0x20000001`, which the vendor sets about 11.7 ms before
+the first `ref_minus_raw` ends (the step-2 window must expect it there). With the scenario noise the window differs
+only because our start-up is about 149 µs later and the noise is time-binned (a step-7 topic). Later `idle` frames:
+MMIO identical per frame through 190 frames; the RAM differences from frame 2 on are all step-2 or step-3
+variables. Mode-0 INT edges: vendor low 273.337 ms, high 285.447 ms; ours 272.801 ms and 284.483 ms. The rise is
+963 µs early, outside the 0.77 ms quantum, because the vendor runs the step-2 statistics between `ref_minus_raw`
+and the INT edge; it is expected to come into tolerance with step 2. Divide `INT_MIN / -1` identical (quotient
+`INT_MIN`, remainder 0); access widths identical (`0x40001084` 16-bit, INT 8-bit). `recal`: the first host-visible
+difference is the mode-0 report path at about 730-747 ms (step 5).
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with

@@ -20,6 +20,7 @@ RAM_POLICIES = ("zero", "kept", "random")
 CFG_BASE = 0x1604
 CFG_FRAME_PERIOD = CFG_BASE + 0x6B
 CFG_SECONDARY_SCAN = CFG_BASE + 0x21
+MS_PS = 10 ** 9
 STEPS = ("step0", "step1")
 IRQ3_EXCEPTION = 16 + 3
 AFE_IRQ_STATUS = 0x40001084
@@ -31,7 +32,19 @@ FRAME_ENTRIES = ("frame_start", "prescan_setup", "recal", "secondary_scan", "noi
 DEPTH_ENTRIES = ("prescan_setup", "recal", "secondary_scan", "noise_listen", "main_scan", "ref_minus_raw")
 STEP1_SCENARIOS = ("idle", "recal")
 SECONDARY_SCAN_MS = 1500
-STEP0_PROBE_START_MS = 400
+SECONDARY_MODEL_GAPS = {"afe_duration"}
+STACK_CHECK = "step1 stack high-water (idle and recal, every instruction)"
+SECONDARY_CHECK = "step1 cfg[0x21] = 1: depth below rom_secondary_scan"
+INT_PORT = 0x40001000
+RECAL_MARK = 0x20000065
+MODE_BYTE = 0x20000AB2
+MODE_COMMAND_MS = 70
+MODE_RUN_MS = 1200
+MODE_RUNS = (
+    {"name": "2 (D108 during the calibration frame)", "command": 0x08, "mode": 2, "hook_nonzero": False},
+    {"name": "3 (D10B during the calibration frame)", "command": 0x0B, "mode": 3, "hook_nonzero": True},
+)
+STEP0_COUNTER_START_MS = 410
 
 
 def source_files(repo=REPO):
@@ -65,6 +78,12 @@ def check(step, repo=REPO):
     tree = source_hash(repo)
     if att.get("source_sha256") != tree:
         problems.append(f"source hash {tree[:16]} does not match the attested {str(att.get('source_sha256'))[:16]}")
+    if att.get("step") != step:
+        problems.append(f"the attestation is for {att.get('step')!r}, not {step!r}")
+    names = [c.get("name") for c in att.get("checks", [])]
+    missing = [n for n in expected_names(step) if n not in names]
+    if missing:
+        problems.append("checks missing from the attestation: " + ", ".join(missing))
     failed = [c["name"] for c in att.get("checks", []) if not c.get("pass")]
     if failed:
         problems.append("failed in the attestation: " + ", ".join(failed))
@@ -75,6 +94,16 @@ def check(step, repo=REPO):
         print(p)
     print(f"{step} attestation of {att.get('date')}: {'matches the tree' if not problems else 'NOT valid'}")
     return 1 if problems else 0
+
+
+def expected_names(step):
+    if step == "step0":
+        return ([f"{s} ram={p}" for p in RAM_POLICIES for s in ("idle", "i2c")]
+                + ["step0 probe", "record twin reset (info rows)"])
+    if step == "step1":
+        return ([f"step1 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS]
+                + [f"step1 mode {m['name']}" for m in MODE_RUNS] + [STACK_CHECK, SECONDARY_CHECK])
+    return []
 
 
 def image_problems(att):
@@ -135,16 +164,17 @@ def step0_probe(runner, prog, out):
         return tr
 
     yield ("reset", 10 * MS)
-    yield ("sleep", STEP0_PROBE_START_MS * MS)
+    yield ("sleep", 60 * MS)
     out["d101"] = (yield from write(0xD1, 0x01))["ok"]
     yield ("sleep", 10 * MS)
     out["d1f0"] = yield from read(0xD1F0, 32)
     out["d220"] = yield from read(0xD220, 33)
+    out["outside_d300"] = yield from read(0xD300, 4)
+    out["outside_1234"] = yield from read(0x1234, 4)
+    yield ("until", STEP0_COUNTER_START_MS * MS)
     out["block1"] = yield from read(0xD040, 13)
     yield ("sleep", 100 * MS)
     out["block2"] = yield from read(0xD040, 6)
-    out["outside_d300"] = yield from read(0xD300, 4)
-    out["outside_1234"] = yield from read(0x1234, 4)
     yield from write(0xD0, 0x4B, 0x01)
     out["d04b_written"] = yield from read(0xD04B, 1)
     yield from write(0xD0, 0x4B, 0x00)
@@ -433,7 +463,7 @@ def stack_run(image_path, name, entries, duration_ms=None, label=None):
 
 
 def stack_check(image_path, budget):
-    out = {"name": "step1 stack high-water (idle and recal, every instruction)", "high_water": {},
+    out = {"name": STACK_CHECK, "high_water": {},
            "entry_depth": {}}
     ok = True
     for name in STEP1_SCENARIOS:
@@ -462,16 +492,71 @@ def secondary_scan_check(image_path, bound):
     patched.write_bytes(bytes(image))
     sim, probe, resets = stack_run(patched, "idle", DEPTH_ENTRIES, SECONDARY_SCAN_MS)
     depth = probe.depth["secondary_scan"]
+    other = sorted({f["kind"] for f in sim.chip.findings} - SECONDARY_MODEL_GAPS)
     items = {
+        "no reset other than the reset line": not resets,
+        f"no finding other than the simulator model gap {sorted(SECONDARY_MODEL_GAPS)}": not other,
         "secondary_scan called with cfg[0x21] = 1": probe.calls["secondary_scan"] > 0 and depth is not None,
         f"depth below rom_secondary_scan within the stated bound {bound}": depth is not None and depth <= bound,
     }
-    return {"name": "step1 cfg[0x21] = 1: depth below rom_secondary_scan", "pass": all(items.values()),
+    return {"name": SECONDARY_CHECK, "pass": all(items.values()),
             "items": items, "secondary_scan_calls": probe.calls["secondary_scan"], "depth": depth,
             "high_water": STACK_TOP - probe.lowest, "entry_depth": {k: v for k, v in probe.depth.items()
                                                                      if v is not None},
             "findings": [f["kind"] for f in sim.chip.findings[:10]], "unexpected_resets": resets,
             "frames": sim.timer.reload_count, "ms": SECONDARY_SCAN_MS}
+
+
+def mode_host(runner, prog, command):
+    yield ("reset", 10 * MS_PS)
+    yield ("until", MODE_COMMAND_MS * MS_PS)
+    tr = yield ("xfer", [("w", [0xD1, command])])
+    runner.log("K", tr["t0"] // 1000, f"d1{command:02x}", int(tr["ok"]))
+
+
+def mode_check(image_path, symbols, run):
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel
+    image = image_path.read_bytes()
+    sim = system.vendor_system(str(image_path), panel=AffinePanel(seed=1))
+    probe = Step1Probe(sim, symbols, image)
+    int_bit = 1 << image[CFG_BASE + 0x26]
+    port_writes = []
+    sim.chip.mmio_listeners.append(lambda a, s, v: port_writes.append((sim.chip.now(), v & int_bit))
+                                   if a == INT_PORT else None)
+    hook_calls = []
+    sim.chip.add_call_watch(probe.veneers["publish_hook"], Window(lambda c: True,
+                                                                  lambda c, tok: hook_calls.append(c.now())))
+    sim.host.start("mode", mode_host, command=run["command"])
+    sim.run_ms(MODE_RUN_MS)
+    frames = probe.frames()
+    starts = sorted(t for t, n in probe.calls if n == "frame_start")
+    edges = list(sim.int_edges)
+    mode = sim.chip.read_ram(MODE_BYTE, 1)[0]
+    mark = sim.chip.read_ram(RECAL_MARK, 1)[0]
+    accepted = any(line[0] == "K" and line[-1] == 1 for line in sim.host.lines)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    frame_of = lambda moment: sum(1 for s in starts if s < moment)
+    items = {
+        f"D1{run['command']:02X} accepted, mode byte {run['mode']}": accepted and mode == run["mode"],
+        "publish_hook called once per frame": len(hook_calls) >= len(frames) - 1 > 2,
+        "no finding, fault or unexpected reset": not sim.chip.findings and not resets,
+    }
+    if run["hook_nonzero"]:
+        items["publish_hook non-zero: no release report, recal mark 0x55 kept, INT never moves"] = (
+            mark == 0x55 and not edges)
+    else:
+        lows = [t for t, level in edges if level == 0]
+        highs = [t for t, level in edges if level == 1]
+        items["mode 2: release report in frame 1 drives INT high (int_signal in a non-zero mode)"] = (
+            mark == 0 and len(highs) == 1 and frame_of(highs[0]) == 1
+            and any(r < highs[0] and frame_of(r) == 1 for r in probe.ref_minus_raw_returns))
+        items["mode 2: frame step 14 drives INT low after ref_minus_raw, frames 1 and 2 only"] = (
+            [frame_of(t) for t in lows] == [1, 2] and edges[-1][1] == 0
+            and all(any(r < t and frame_of(r) == frame_of(t) for r in probe.ref_minus_raw_returns) for t in lows))
+    return {"name": f"step1 mode {run['name']}", "pass": all(items.values()), "items": items,
+            "int_edges_ms": [[round(t / 1e9, 3), level] for t, level in edges[:6]],
+            "findings": [f["kind"] for f in sim.chip.findings[:10]]}
 
 
 def step1_checks(image_path):
@@ -487,6 +572,8 @@ def step1_checks(image_path):
     for policy in RAM_POLICIES:
         for name in STEP1_SCENARIOS:
             checks.append(step1_scenario(image_path, symbols, name, policy))
+    for run in MODE_RUNS:
+        checks.append(mode_check(image_path, symbols, run))
     checks.append(stack_check(image_path, budget))
     checks.append(secondary_scan_check(image_path, rom.BY_SYMBOL["rom_secondary_scan"].stack))
     return checks

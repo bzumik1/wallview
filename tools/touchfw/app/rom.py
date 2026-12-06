@@ -14,8 +14,8 @@ DETECT_HOOK = "detect_hook"
 
 ASSUMED_MAIN = ("[I] no deeper than the rest of the touch-firmware.md 12.5 main path "
                 "(552 - main 8 - frame loop 24 = 520, veneer included)")
-UNREACHED_SCAN = ("[U] PENDING MEASUREMENT on our image with cfg[0x21] != 0: never reached in the emulator, "
-                  "bound set to the deepest measured scan entry (mode6_stream 376)")
+UNREACHED_SCAN = ("[C] 184 bytes measured on our image with cfg[0x21] = 1 (our callbacks, step-1 accept.py); "
+                  "the bound stays at the deepest vendor-measured scan entry (mode6_stream 376), on the safe side")
 
 
 def measured(own):

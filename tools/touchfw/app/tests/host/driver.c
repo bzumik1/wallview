@@ -6,6 +6,7 @@
 #include "../../src/div.c"
 #include "../../src/row.c"
 #include "../../src/afe.c"
+#include "../../src/report.c"
 
 #define RAM_BASE 0x20000000u
 #define RAM_SIZE 0xb00u
@@ -24,6 +25,15 @@ volatile uint8_t *host_address(uint32_t address)
         return &io[address - IO_BASE];
     fprintf(stderr, "address %#" PRIx32 " is not mapped\n", address);
     abort();
+}
+
+static uint32_t hook_result;
+static uint32_t hook_calls;
+
+uint32_t rom_publish_hook(void)
+{
+    hook_calls++;
+    return hook_result;
 }
 
 static long long next_number(void)
@@ -107,6 +117,42 @@ static void run_afe(void)
     printf("%u %u %u %u %u\n", AFE_REG_108A, AFE_MODE, AFE_CONVERSION_TIME, AFE_REG_1088, AFE_GAIN);
 }
 
+static void set_report_state(void)
+{
+    cfg[CFG_INT_PIN] = (uint8_t)next_number();
+    MODE = (uint8_t)next_number();
+    INT_PORT = (uint8_t)next_number();
+}
+
+static void print_report_state(void)
+{
+    printf("%u %u %u %u %u %u %" PRIu32 "\n", INT_PORT, RECAL_MARK, REPORT_SENT, REPORT[0], REPORT[5], REPORT[6],
+           hook_calls);
+}
+
+static void run_publish(void)
+{
+    set_report_state();
+    hook_result = (uint32_t)next_number();
+    RECAL_MARK = (uint8_t)next_number();
+    REPORT_SENT = (uint8_t)next_number();
+    QUIET_FRAMES = (uint8_t)next_number();
+    REPORT[0] = 0x11;
+    REPORT[5] = 0x55;
+    REPORT[6] = 0x66;
+    hook_calls = 0;
+    publish();
+    print_report_state();
+}
+
+static void run_release(void)
+{
+    set_report_state();
+    hook_calls = 0;
+    int_release();
+    printf("%u\n", INT_PORT);
+}
+
 int main(void)
 {
     char command[16];
@@ -119,6 +165,10 @@ int main(void)
             run_row();
         else if (strcmp(command, "afe") == 0)
             run_afe();
+        else if (strcmp(command, "publish") == 0)
+            run_publish();
+        else if (strcmp(command, "release") == 0)
+            run_release();
         else
             return 2;
     }
