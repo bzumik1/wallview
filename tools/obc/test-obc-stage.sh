@@ -25,7 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir "$work/bin" "$work/lock" "$work/regs"
-for applet in sh dd od awk tr cut wc cmp sha256sum mktemp basename grep sed cat rm sync printf; do
+for applet in sh dd od awk tr cut wc cmp sha256sum mktemp basename grep sed cat rm sync printf readlink stat; do
 	ln -s "$(command -v busybox)" "$work/bin/$applet"
 done
 echo "test owner" > "$work/lock/owner"
@@ -90,6 +90,10 @@ put() {
 zero() {
 	dd if=/dev/zero of="$loop" bs=512 seek="$1" count="$2" conv=notrunc,fsync 2>/dev/null
 }
+marker() {
+	zero 5882879 1
+	printf '%s' "$1" | dd of="$loop" bs=512 seek=5882879 conv=notrunc,fsync 2>/dev/null
+}
 order() {
 	grep -o '^wrote [^:]*' "$work/out" | tr '\n' '|'
 }
@@ -153,7 +157,8 @@ ok "way-back dry run passes the backup and copy 2 checks"
 run_ok verify $B $I $T
 expect_out "sector 64: backup"
 expect_out "sectors 65-$((63 + idb_n)): backup"
-expect_out "sectors 0-63 and $((64 + idb_n))-16383: backup"
+expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+expect_out "sectors 1088-16383: backup"
 expect_out "smatek: NOT u-boot.itb"
 ok "verify of the vendor layout"
 
@@ -211,6 +216,21 @@ ok "s1, arm and way-back stop on a bad copy 2 before any write and say what to d
 zero 1088 1
 dd if=/dev/urandom of="$loop" bs=512 seek=2000 count=1 conv=notrunc,fsync 2>/dev/null
 damaged=$(sectors 0 16384)
+run_ok verify $B $I $T
+expect_out "sector 64: backup"
+expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+expect_out "sectors 1088-16383: DIFFERS"
+for m in WTRY TRIL; do
+	marker $m
+	run_ok copy2 $B
+	expect_out "dry run: the marker is $m, not zero; with --write this stops here (run disarm first)"
+	wr_stop copy2 $B
+	expect_stop "the marker is $m, not zero; nothing written. Do not reboot, run disarm first\$"
+	[ "$(sectors 0 16384)" = "$damaged" ] || fail "copy2 wrote with the marker $m"
+done
+zero 5882879 1
+ok "verify shows a bad copy 2 apart from copy 1; copy2 refuses with the marker WTRY or TRIL"
+
 run_ok copy2 $B
 expect_out "dry run: would write copy 1 of the backup to ID block copy 2: 1024 sectors to 1088-2111"
 [ "$(sectors 0 16384)" = "$damaged" ] || fail "copy2 dry run wrote"
@@ -259,7 +279,8 @@ zero 5882879 1
 run_ok verify $B $I $T
 expect_out "sector 64: zero"
 expect_out "sectors 65-$((63 + idb_n)): idbloader"
-expect_out "sectors 0-63 and $((64 + idb_n))-16383: backup"
+expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+expect_out "sectors 1088-16383: backup"
 expect_out "smatek: u-boot.itb"
 expect_out "marker (sector 5882879): zero"
 ok "verify after a guard run (the S2 pass check)"
@@ -379,11 +400,19 @@ run_on_disk state > "$work/out" 2>&1 && fail "a file as the disk"
 expect_out "STOP: $work/disk2.img is not a block device"
 ok "bad disk: p16 name, p16 start, not a block device"
 
-disk_dev=/dev/mmcblk0
-run_on_disk --write --lock "test owner" disarm > "$work/out" 2>&1 && fail "--write to /dev/mmcblk0 with test hooks"
-expect_out "STOP: --write to /dev/mmcblk0 with OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set"
-run_on_disk state > "$work/out" 2>&1 || true
-grep -q 'OBC_LOCK_DIR' "$work/out" && fail "the hook check stopped a dry run"
-ok "--write to /dev/mmcblk0 refuses the test hooks"
+mknod "$work/emmc" b 179 0
+ln -s /dev/mmcblk0 "$work/link-name"
+ln -s "$work/emmc" "$work/link-node"
+for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
+	disk_dev=$d
+	for c in "--write --lock test-owner disarm" "state" "verify $B $I $T"; do
+		run_on_disk $c > "$work/out" 2>&1 && fail "$c on $d with test hooks"
+		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set with $d, the eMMC; they are for tests only"
+	done
+done
+rm "$work/emmc" "$work/link-name" "$work/link-node"
+disk_dev=$loop
+run_on_disk state > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "the hook check stopped a loop device"; }
+ok "the test hooks are refused on the eMMC: its name, 179:0, and symlinks to either"
 
 echo "all $pass passed"

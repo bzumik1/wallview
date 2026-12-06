@@ -38,7 +38,7 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   disarm                              marker zero
   tries4                              OS_REG7 = $OS_REG7_TRIES4 (volatile)
   way-back BACKUP SHA256              sector $HEADER zero, marker zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup
-  copy2 BACKUP SHA256                 needs a valid header in sector $HEADER: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
+  copy2 BACKUP SHA256                 needs a valid header in sector $HEADER and the marker zero: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
 s1, s2, arm and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 EOF
@@ -306,18 +306,22 @@ cmd_verify() {
 	slice "$1" "$HEADER" 1 "$TMP/bh"
 	slice "$1" $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/bbody"
 	slice "$1" 0 "$HEADER" "$TMP/b0"
-	slice "$1" $((HEADER + IDB_SECTORS)) $((BACKUP_SECTORS - HEADER - IDB_SECTORS)) "$TMP/brest"
+	slice "$1" $((HEADER + IDB_SECTORS)) $((COPY2 - HEADER - IDB_SECTORS)) "$TMP/btail"
+	slice "$1" "$COPY2" $((BACKUP_SECTORS - COPY2)) "$TMP/brest"
 	if disk_is "$HEADER" 1 "$TMP/bh"; then h=backup
 	elif disk_is "$HEADER" 1 "$TMP/idbh"; then h=idbloader
 	else h=$(header_state); fi
 	if disk_is $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body"; then body=idbloader
 	elif disk_is $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/bbody"; then body=backup
 	else body=other; fi
+	tail=backup
+	disk_is 0 "$HEADER" "$TMP/b0" && disk_is $((HEADER + IDB_SECTORS)) $((COPY2 - HEADER - IDB_SECTORS)) "$TMP/btail" || tail=DIFFERS
 	rest=backup
-	disk_is 0 "$HEADER" "$TMP/b0" && disk_is $((HEADER + IDB_SECTORS)) $((BACKUP_SECTORS - HEADER - IDB_SECTORS)) "$TMP/brest" || rest=DIFFERS
+	disk_is "$COPY2" $((BACKUP_SECTORS - COPY2)) "$TMP/brest" || rest=DIFFERS
 	say "sector $HEADER: $h"
 	say "sectors $((HEADER + 1))-$((HEADER + IDB_SECTORS - 1)): $body"
-	say "sectors 0-$((HEADER - 1)) and $((HEADER + IDB_SECTORS))-$((BACKUP_SECTORS - 1)): $rest"
+	say "sectors 0-$((HEADER - 1)) and $((HEADER + IDB_SECTORS))-$((COPY2 - 1)): $tail"
+	say "sectors $COPY2-$((BACKUP_SECTORS - 1)): $rest"
 	if disk_is "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb"; then say "smatek: u-boot.itb"; else say "smatek: NOT u-boot.itb"; fi
 	say "marker (sector $MARKER_SECTOR): $(marker_of)"
 }
@@ -381,19 +385,35 @@ cmd_way_back() {
 }
 
 cmd_copy2() {
+	local marker
 	check_backup "$1" "$2"
 	drop_caches
 	read_disk "$HEADER" 1 "$TMP/h"
 	header_valid "$TMP/h" || die "sector $HEADER holds no valid header, so copy 2 is the only ID block; nothing written. Do not reboot, tell Jakub"
+	marker=$(marker_of)
+	if [ "$marker" != zero ]; then
+		[ "$WRITE" = yes ] || { say "dry run: the marker is $marker, not zero; with --write this stops here (run disarm first)"; return; }
+		die "the marker is $marker, not zero; nothing written. Do not reboot, run disarm first"
+	fi
 	write_disk "$TMP/bcopy1" 0 "$COPY2" "$COPY1_SECTORS" "copy 1 of the backup to ID block copy 2"
 	[ "$WRITE" = yes ] || return 0
 	check_copy2
 	say "ID block copy 2 equals copy 1 of the backup"
 }
 
+is_emmc() {
+	local target id
+	target=$(readlink -f "$1" 2>/dev/null) || target=$1
+	[ "$target" != /dev/mmcblk0 ] || return 0
+	[ -b "$target" ] || return 1
+	id=$(stat -L -c '%t:%T' "$target")
+	[ "$id" = b3:0 ] && return 0
+	[ -b /dev/mmcblk0 ] && [ "$id" = "$(stat -L -c '%t:%T' /dev/mmcblk0)" ]
+}
+
 check_hooks() {
-	[ "$WRITE" = yes ] && [ "$DISK" = /dev/mmcblk0 ] || return 0
-	[ -z "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}" ] || die "--write to /dev/mmcblk0 with OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set"
+	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}" ] || return 0
+	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set with $DISK, the eMMC; they are for tests only"
 }
 
 while [ $# -gt 0 ]; do
