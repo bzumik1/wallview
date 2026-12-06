@@ -25,7 +25,7 @@ const LEVEL_BOTTOM_DB: f64 = -(LEVEL_BINS as f64);
 const NOISE_FLOOR_PERCENT: usize = 10;
 const SPEECH_ABOVE_FLOOR_DB: f64 = 8.0;
 const SPEECH_LOWEST_DBFS: f64 = -65.0;
-const SPEECH_BLOCKS: usize = 2;
+const SPEECH_RUN_BLOCKS: usize = 3;
 
 pub struct Levels {
     streamed: usize,
@@ -33,17 +33,8 @@ pub struct Levels {
     squares: f64,
     peak: u32,
     clipped: usize,
-    zeros: usize,
     blocks: [usize; LEVEL_BINS],
     gain_db: Option<(i32, i32)>,
-}
-
-#[derive(Debug)]
-pub struct SpeechCheck {
-    pub heard: bool,
-    pub peak_dbfs: f64,
-    pub loudest_block_dbfs: f64,
-    pub threshold_dbfs: f64,
 }
 
 #[derive(Debug)]
@@ -63,7 +54,7 @@ fn dbfs(value: f64) -> f64 {
 
 impl Levels {
     pub fn new() -> Self {
-        Levels { streamed: 0, counted: 0, squares: 0.0, peak: 0, clipped: 0, zeros: 0, blocks: [0; LEVEL_BINS], gain_db: None }
+        Levels { streamed: 0, counted: 0, squares: 0.0, peak: 0, clipped: 0, blocks: [0; LEVEL_BINS], gain_db: None }
     }
 
     fn stream(&mut self, block: &[u8], gain_db: i32) {
@@ -79,7 +70,6 @@ impl Levels {
         self.stream(block, gain_db);
         let samples: Vec<i16> = block.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
         if samples.iter().all(|&sample| sample == 0) {
-            self.zeros += 1;
             return;
         }
         let squares: f64 = samples.iter().map(|&sample| (sample as f64).powi(2)).sum();
@@ -90,21 +80,6 @@ impl Levels {
         let level = dbfs((squares / samples.len() as f64).sqrt());
         let bin = ((level - LEVEL_BOTTOM_DB).floor().max(0.0) as usize).min(LEVEL_BINS - 1);
         self.blocks[bin] += 1;
-    }
-
-    pub fn speech(&self) -> SpeechCheck {
-        let level = |bin: usize| LEVEL_BOTTOM_DB + bin as f64;
-        let quietest = self.blocks.iter().position(|&count| count > 0);
-        let loudest = self.blocks.iter().rposition(|&count| count > 0);
-        let floor = if self.zeros > 0 { None } else { quietest.map(level) };
-        let threshold_dbfs = floor.map_or(SPEECH_LOWEST_DBFS, |floor| (floor + SPEECH_ABOVE_FLOOR_DB).max(SPEECH_LOWEST_DBFS));
-        let loud: usize = self.blocks.iter().enumerate().filter(|&(bin, _)| level(bin) + 1.0 > threshold_dbfs).map(|(_, &count)| count).sum();
-        SpeechCheck {
-            heard: loud >= SPEECH_BLOCKS,
-            peak_dbfs: if self.peak > 0 { dbfs(self.peak as f64) } else { f64::NEG_INFINITY },
-            loudest_block_dbfs: loudest.map_or(f64::NEG_INFINITY, level),
-            threshold_dbfs,
-        }
     }
 
     pub fn finish(&mut self) -> Option<LevelSummary> {
@@ -151,9 +126,77 @@ impl std::fmt::Display for LevelSummary {
     }
 }
 
+pub struct SpeechDetector {
+    blocks: Vec<(Instant, Option<f64>)>,
+    quietest: f64,
+    zeros: bool,
+    peak: u32,
+}
+
+#[derive(Debug)]
+pub struct SpeechCheck {
+    pub last_speech: Option<Instant>,
+    pub peak_dbfs: f64,
+    pub loudest_block_dbfs: f64,
+    pub threshold_dbfs: f64,
+}
+
+impl SpeechDetector {
+    pub fn new() -> Self {
+        SpeechDetector { blocks: Vec::new(), quietest: f64::INFINITY, zeros: false, peak: 0 }
+    }
+
+    pub fn clear(&mut self) {
+        *self = SpeechDetector::new();
+    }
+
+    pub fn add(&mut self, now: Instant, block: &[u8]) -> bool {
+        let samples: Vec<i16> = block.as_chunks::<2>().0.iter().map(|&pair| i16::from_le_bytes(pair)).collect();
+        self.peak = samples.iter().map(|sample| sample.unsigned_abs() as u32).fold(self.peak, u32::max);
+        let level = (!samples.is_empty() && samples.iter().any(|&sample| sample != 0))
+            .then(|| dbfs((samples.iter().map(|&sample| (sample as f64).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()));
+        self.blocks.push((now, level));
+        match level {
+            Some(level) => self.quietest = self.quietest.min(level),
+            None => self.zeros = true,
+        }
+        level.is_some_and(|level| level >= self.threshold())
+    }
+
+    fn threshold(&self) -> f64 {
+        if self.zeros {
+            SPEECH_LOWEST_DBFS
+        } else {
+            (self.quietest + SPEECH_ABOVE_FLOOR_DB).max(SPEECH_LOWEST_DBFS)
+        }
+    }
+
+    pub fn check(&self) -> SpeechCheck {
+        let threshold_dbfs = self.threshold();
+        let mut run = 0;
+        let mut heard = false;
+        let mut last_speech = None;
+        for &(at, level) in &self.blocks {
+            if level.is_some_and(|level| level >= threshold_dbfs) {
+                run += 1;
+                heard |= run >= SPEECH_RUN_BLOCKS;
+                last_speech = Some(at);
+            } else {
+                run = 0;
+            }
+        }
+        SpeechCheck {
+            last_speech: last_speech.filter(|_| heard),
+            peak_dbfs: if self.peak > 0 { dbfs(self.peak as f64) } else { f64::NEG_INFINITY },
+            loudest_block_dbfs: self.blocks.iter().filter_map(|&(_, level)| level).fold(f64::NEG_INFINITY, f64::max),
+            threshold_dbfs,
+        }
+    }
+}
+
 impl std::fmt::Display for SpeechCheck {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(formatter, "peak {:.1} dBFS, loudest block {:.0} dBFS, speech from {:.0} dBFS", self.peak_dbfs, self.loudest_block_dbfs, self.threshold_dbfs)
+        write!(formatter, "peak {:.1} dBFS, loudest block {:.1} dBFS, speech from {:.1} dBFS", self.peak_dbfs, self.loudest_block_dbfs, self.threshold_dbfs)
     }
 }
 
@@ -561,63 +604,87 @@ mod tests {
         assert_eq!(levels.finish().unwrap().floor_dbfs, -24.0);
     }
 
+    const BLOCK: Duration = Duration::from_millis(32);
+
     fn at(dbfs: f64) -> Vec<u8> {
         sine(FULL_SCALE * std::f64::consts::SQRT_2 * 10f64.powf(dbfs / 20.0), CHUNK_SAMPLES)
     }
 
-    fn heard(blocks: &[&[u8]]) -> SpeechCheck {
-        let mut levels = Levels::new();
-        for block in blocks {
-            levels.add(block, 12);
+    fn detect(start: Instant, blocks: &[&[u8]]) -> SpeechCheck {
+        let mut detector = SpeechDetector::new();
+        for (index, block) in blocks.iter().enumerate() {
+            detector.add(start + BLOCK * index as u32, block);
         }
-        levels.speech()
+        detector.check()
     }
 
     #[test]
     fn a_word_in_the_first_unmuted_blocks_is_heard_against_the_quiet_after_it() {
-        let (word, room) = (at(-45.5), at(-70.5));
-        let mut blocks: Vec<&[u8]> = vec![&word, &word];
+        let start = Instant::now();
+        let (word, room) = (at(-45.0), at(-70.0));
+        let mut blocks: Vec<&[u8]> = vec![&word; 4];
         blocks.extend(std::iter::repeat_n(room.as_slice(), 100));
-        let check = heard(&blocks);
-        assert!(check.heard);
-        assert_eq!(check.threshold_dbfs, -63.0);
-        assert_eq!(check.loudest_block_dbfs, -46.0);
+        let check = detect(start, &blocks);
+        assert_eq!(check.last_speech, Some(start + BLOCK * 3));
+        assert!((check.threshold_dbfs + 62.0).abs() < 0.2, "{}", check.threshold_dbfs);
+        assert!((check.loudest_block_dbfs + 45.0).abs() < 0.2, "{}", check.loudest_block_dbfs);
     }
 
     #[test]
     fn speech_counts_from_eight_db_above_the_quietest_block() {
-        let room = at(-62.5);
-        let (above, below) = (at(-53.5), at(-58.5));
-        assert_eq!(heard(&[&room, &above, &above]).threshold_dbfs, -55.0);
-        assert!(heard(&[&room, &above, &above]).heard);
-        assert!(!heard(&[&room, &below, &below]).heard);
-        assert!(!heard(&[&room, &above, &below]).heard);
+        let start = Instant::now();
+        let room = at(-62.0);
+        let (above, below) = (at(-52.0), at(-56.0));
+        assert!(detect(start, &[&room, &above, &above, &above, &room]).last_speech.is_some());
+        assert!(detect(start, &[&room, &below, &below, &below, &room]).last_speech.is_none());
     }
 
     #[test]
     fn quiet_speech_counts_from_minus_sixty_five_dbfs_in_a_quiet_room() {
-        let room = at(-75.5);
-        assert!(heard(&[&room, &at(-63.5), &at(-63.5)]).heard);
-        assert!(!heard(&[&room, &at(-67.5), &at(-67.5)]).heard);
+        let start = Instant::now();
+        let room = at(-76.0);
+        assert!(detect(start, &[&room, &at(-63.0), &at(-63.0), &at(-63.0)]).last_speech.is_some());
+        assert!(detect(start, &[&room, &at(-67.0), &at(-67.0), &at(-67.0)]).last_speech.is_none());
+    }
+
+    #[test]
+    fn knocks_and_clicks_are_not_speech() {
+        let start = Instant::now();
+        let (room, knock) = (at(-70.0), at(-30.0));
+        assert!(detect(start, &[&room, &knock, &room, &knock, &room, &knock, &knock, &room]).last_speech.is_none());
+        assert!(detect(start, &[&room, &knock, &knock, &knock, &room]).last_speech.is_some());
     }
 
     #[test]
     fn an_injected_file_with_zero_padding_uses_the_absolute_threshold() {
+        let start = Instant::now();
         let zeros = block(vec![0; CHUNK_SAMPLES]);
-        let word = at(-60.5);
-        let check = heard(&[&zeros, &zeros, &word, &word, &zeros]);
-        assert!(check.heard);
+        let word = at(-60.0);
+        let check = detect(start, &[&zeros, &word, &word, &word, &zeros]);
+        assert_eq!(check.last_speech, Some(start + BLOCK * 3));
         assert_eq!(check.threshold_dbfs, -65.0);
-        assert!(!heard(&[&zeros, &at(-70.5), &at(-70.5), &zeros]).heard);
-        let silence = heard(&[&zeros, &zeros]);
-        assert!(!silence.heard);
+        assert!(detect(start, &[&zeros, &at(-70.0), &at(-70.0), &at(-70.0), &zeros]).last_speech.is_none());
+        let silence = detect(start, &[&zeros, &zeros]);
+        assert!(silence.last_speech.is_none());
         assert_eq!(silence.peak_dbfs, f64::NEG_INFINITY);
     }
 
     #[test]
     fn a_steady_sound_is_not_speech() {
-        let hum = at(-40.5);
-        assert!(!heard(&vec![hum.as_slice(); 100]).heard);
+        let hum = at(-40.0);
+        assert!(detect(Instant::now(), &vec![hum.as_slice(); 100]).last_speech.is_none());
+    }
+
+    #[test]
+    fn each_new_block_is_judged_against_the_floor_so_far() {
+        let start = Instant::now();
+        let mut detector = SpeechDetector::new();
+        assert!(!detector.add(start, &at(-70.0)));
+        assert!(detector.add(start + BLOCK, &at(-50.0)));
+        assert!(!detector.add(start + BLOCK * 2, &at(-66.0)));
+        assert!(!detector.add(start + BLOCK * 3, &block(vec![0; CHUNK_SAMPLES])));
+        detector.clear();
+        assert!(detector.check().last_speech.is_none());
     }
 
     #[test]

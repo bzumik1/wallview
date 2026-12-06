@@ -242,16 +242,27 @@ async def main():
     check("a run nobody speaks in is aborted after 3.5 s of open microphone", await wait_for(lambda: len(stops) > stopped, 7) and stops[-1] is True and time.monotonic() - started >= 3.5)
     check("and plays the error tone", await wait_for(lambda: len(played()) > before and os.path.getsize(played()[-1]) == ERROR_TONE_BYTES + TUNING_DELAY_BYTES))
     check("and closes the microphone", await wait_for(lambda: not recorders()))
-    for name, amplitude in (("a word", 3000), ("a quiet word", 60)):
-        open(OUT + "/arecord.word", "w").write(str(amplitude))
+    cases = (
+        ("a word Home Assistant's VAD missed ends the stream at the deadline", "3000 1 1.5", False, 3.3, 5),
+        ("a quiet word Home Assistant's VAD missed ends the stream at the deadline", "60 1 1.5", False, 3.3, 5),
+        ("speech that starts just before the deadline ends 1 s after it, not at the deadline", "3000 3.4 5.4", False, 6.0, 7.5),
+        ("two knocks are no speech", "3000 1 1.032\n3000 2 2.032", True, 3.3, 5),
+    )
+    for name, segments, abort, earliest, latest in cases:
+        open(OUT + "/arecord.word", "w").write(segments + "\n")
         await asyncio.sleep(0.5)
         cli.button_command(names["listen"].key)
         conv, flags = await next_start(cli)
         stopped = len(stops)
         started = time.monotonic()
-        ended = await wait_for(lambda: len(stops) > stopped, 6) and stops[-1] is False
-        check(name + " Home Assistant's VAD missed ends the stream at the deadline", ended and 3.3 <= time.monotonic() - started <= 5)
-        cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
+        ended = await wait_for(lambda: len(stops) > stopped, 9) and stops[-1] is abort
+        elapsed = time.monotonic() - started
+        check(name, ended and earliest <= elapsed <= latest)
+        if not (ended and earliest <= elapsed <= latest):
+            print(f"     ended={ended} abort={stops[-1]} after {elapsed:.2f} s", flush=True)
+        if not abort:
+            cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_END, {})
+        await wait_for(lambda: not recorders())
     os.remove(OUT + "/arecord.word")
     await asyncio.sleep(0.5)
     cli.button_command(names["listen"].key)
