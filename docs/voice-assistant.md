@@ -122,6 +122,7 @@ The panel announces `VOICE_ASSISTANT | SPEAKER | API_AUDIO | TIMERS` (15) in `De
 - The agent is the only audio user, so no sound server and no `asound.conf`. `alsa-utils` (`aplay`, `arecord`, `amixer`) is already in the rootfs.
 - `VoiceAssistantAudioSettings` is sent with no noise suppression, no auto gain and multiplier 1. Home Assistant 2026.2 does not use these values; its pipeline applies its own audio processing.
 - Privacy: audio goes only to the paired Home Assistant over the encrypted API; in wake word mode it goes there continuously while the mode is on, which ends with step 4 of the plan.
+- Level log (#164): when a run stops streaming, the agent writes one info line to its log (syslog, `wallview-agent`), for tuning the gain from logs, for example `voice: run levels 4.2 s, counted 3.1 s, rms -32.1 dBFS, peak -8.4 dBFS, floor -58 dBFS, clipped 2, gain 24 dB`. It is computed from the 16-bit samples sent to Home Assistant, in blocks of 512 samples (32 ms). A block that is all zeros (the panel sends zeros while it plays a sound) counts only in the first duration and nowhere else. RMS is over all counted samples, the peak is the largest sample, dBFS is relative to 32768 (a full-scale sine reads −3 dBFS), clipped counts samples at either 16-bit limit, and the floor is the 10th percentile of the block RMS levels, rounded down to whole dB. A run that was all zeros logs only the durations and the gain. Only these numbers are logged: never samples, audio, transcripts or anything about what was said or who spoke.
 
 ### Testing without a panel
 

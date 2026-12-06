@@ -14,7 +14,7 @@ use crate::esphome::message_type;
 use crate::esphome::Sender;
 use crate::media::Claim;
 
-use super::audio::{self, Capture, Playback};
+use super::audio::{self, Capture, Levels, Playback};
 use super::pipeline::{Action, Event, Pipeline};
 use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
 
@@ -121,6 +121,7 @@ struct Worker {
     capture: Option<Capture>,
     capture_generation: u64,
     capture_ready: bool,
+    levels: Levels,
     capture_retry: Instant,
     microphone_failed: bool,
     mode: Option<Mode>,
@@ -151,6 +152,7 @@ impl Worker {
             capture: None,
             capture_generation: 0,
             capture_ready: false,
+            levels: Levels::new(),
             capture_retry: now,
             microphone_failed: false,
             mode: None,
@@ -208,9 +210,13 @@ impl Worker {
                 failed = true;
                 break;
             }
+            if !self.pipeline.streaming() {
+                self.report_levels();
+            }
             self.device.voice.set_status(self.status(mode));
             self.hold_speaker();
         }
+        self.report_levels();
         if !failed && self.pipeline.wants_microphone() {
             failed = self.request(false, 0, String::new()).is_err();
         }
@@ -219,6 +225,12 @@ impl Worker {
             self.sender.close();
         }
         self.device.voice.set_status(STATUS_DISCONNECTED);
+    }
+
+    fn report_levels(&mut self) {
+        if let Some(summary) = self.levels.finish() {
+            crate::log_info!("voice: {summary}");
+        }
     }
 
     fn hold_speaker(&mut self) {
@@ -303,6 +315,7 @@ impl Worker {
                     if self.playback.is_some() {
                         chunk.fill(0);
                     }
+                    self.levels.add(&chunk, self.device.voice.gain());
                     let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
                     if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
                         return vec![Action::Stop];
