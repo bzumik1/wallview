@@ -630,7 +630,8 @@ impl Worker {
 
     fn manage_microphone(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
         let wanted = mode == Mode::WakeWord || self.pipeline.wants_microphone();
-        if !wanted {
+        let injected_outside_button = mode != Mode::Button && self.capture.as_ref().is_some_and(|capture| capture.injected());
+        if !wanted || injected_outside_button {
             self.capture = None;
             return Vec::new();
         }
