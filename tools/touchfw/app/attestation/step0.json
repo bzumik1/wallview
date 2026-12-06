@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step0",
  "date": "2026-12-06",
- "source_sha256": "cc652b3afb980386ce93a04ce5e803f99a3bdfd8a1ba7b76f58585dfaaf0c09e",
+ "source_sha256": "b3312148305837893172ec94e62b8d8428c713b815dd248ebac97d21d23aa062",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "2b8e2b2855e3efc87138d156a1f64fc981ad2430a7e9d8ab62a2c9e54bf09a3c",
+ "image_sha256": "6db8c04967ee6f0ff046d88acca6a36fe53d5ff728b519b724b190a2a91059c1",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -13,74 +13,77 @@
   {
    "name": "idle ram=zero",
    "pass": true,
-   "frames": 326,
+   "frames": 303,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a1c833074255da65"
+   "host_content_digest": "8f839ab4942a8bf6"
   },
   {
    "name": "i2c ram=zero",
    "pass": true,
-   "frames": 1406,
+   "frames": 908,
    "findings": [],
    "reset_causes": [
-    "reset line"
+    "reset line",
+    "watchdog"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "6c07726ef16a461e"
+   "host_content_digest": "a6bbcd161782b9f2"
   },
   {
    "name": "idle ram=kept",
    "pass": true,
-   "frames": 326,
+   "frames": 303,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a1c833074255da65"
+   "host_content_digest": "8f839ab4942a8bf6"
   },
   {
    "name": "i2c ram=kept",
    "pass": true,
-   "frames": 1406,
+   "frames": 908,
    "findings": [],
    "reset_causes": [
-    "reset line"
+    "reset line",
+    "watchdog"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "6c07726ef16a461e"
+   "host_content_digest": "a6bbcd161782b9f2"
   },
   {
    "name": "idle ram=random",
    "pass": true,
-   "frames": 326,
+   "frames": 303,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a1c833074255da65"
+   "host_content_digest": "8f839ab4942a8bf6"
   },
   {
    "name": "i2c ram=random",
    "pass": true,
-   "frames": 1406,
+   "frames": 908,
    "findings": [],
    "reset_causes": [
-    "reset line"
+    "reset line",
+    "watchdog"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "6c07726ef16a461e"
+   "host_content_digest": "a6bbcd161782b9f2"
   },
   {
    "name": "step0 probe",

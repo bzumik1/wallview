@@ -1,14 +1,29 @@
 #ifndef APP_H
 #define APP_H
 
+#include <stdint.h>
+
 void reset_handler(void);
 void app_init(void);
 void frame_loop(void);
 void hardfault_handler(void);
 void irq_spin(void);
 void irq1_tick(void);
-void irq3_ack(void);
+void irq3_afe(void);
 void irq4_i2c(void);
 void i2c_slave(void);
+
+int32_t cb_div(int32_t a, int32_t b);
+int32_t cb_mod(int32_t a, int32_t b);
+void cb_row(uint16_t *samples, uint32_t row, uint64_t *marks);
+void cb_afe_loader(void);
+
+int32_t __aeabi_idiv(int32_t a, int32_t b);
+uint32_t __aeabi_uidiv(uint32_t a, uint32_t b);
+uint64_t __aeabi_idivmod(int32_t a, int32_t b);
+uint64_t __aeabi_uidivmod(uint32_t a, uint32_t b);
+
+void int_release(void);
+void publish(void);
 
 #endif

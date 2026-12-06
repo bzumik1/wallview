@@ -12,7 +12,7 @@ __attribute__((section(".vectors"), used)) const handler_t vectors[21] = {
     [16] = irq_spin,
     [17] = irq1_tick,
     [18] = irq_spin,
-    [19] = irq3_ack,
+    [19] = irq3_afe,
     [20] = irq4_i2c,
 };
 
@@ -31,6 +31,15 @@ static void set_table_pointers(void)
     TAB_LINEARITY_Y = (uint32_t)&cfg[CFG_LINEARITY_Y];
     TAB_LINEARITY_X = (uint32_t)&cfg[CFG_LINEARITY_X];
     I2C_BASE = REPORT_ADDRESS;
+}
+
+static void set_callbacks(void)
+{
+    CB_DIV = (uint32_t)cb_div;
+    CB_MOD = (uint32_t)cb_mod;
+    CB_EDGE = 0;
+    CB_ROW = (uint32_t)cb_row;
+    CB_AFE = (uint32_t)cb_afe_loader;
 }
 
 static void init_app_variables(void)
@@ -55,11 +64,11 @@ static void init_status_bytes(void)
 
 static void int_pin_init(void)
 {
-    uint8_t mask = (uint8_t)(1u << cfg[CFG_INT_PIN]);
+    uint8_t mask = (uint8_t)(1u << cfg_u8(CFG_INT_PIN));
 
     GPIO_PORT(2) &= (uint8_t)~mask;
     GPIO_PORT(1) &= (uint8_t)~mask;
-    GPIO_PORT(0) |= mask;
+    INT_PORT |= mask;
     GPIO_PORT(4) |= mask;
     GPIO_PORT(5) &= (uint8_t)~mask;
     GPIO_PORT(3) |= mask;
@@ -78,6 +87,7 @@ static void i2c_vars_init(void)
 void app_init(void)
 {
     set_table_pointers();
+    set_callbacks();
     init_app_variables();
     AFE_REG_1036 = 0xf0;
     init_status_bytes();

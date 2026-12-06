@@ -16,6 +16,8 @@ class Build(unittest.TestCase):
                 summary, report = build.build(variant, tmp)
                 self.assertTrue(summary["pass"], "\n".join(report))
                 self.assertIn("runtime helpers needed: none", report)
+                self.assertTrue(any(line.strip().startswith("rom_secondary_scan ") for line in report),
+                                "cfg[0x21] must be read at run time, not folded by the compiler")
                 self.assertLessEqual(summary["stack_peak"], summary["stack_budget"])
                 with open(summary["image"], "rb") as f:
                     images[variant] = f.read()

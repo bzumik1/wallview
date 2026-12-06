@@ -42,3 +42,5 @@ jobs:
         run: python -B tools/touchfw/app/build.py --cfg S
       - name: Step 0 emulator acceptance matches the tree (accept.py run, run locally with the factory ROM)
         run: python -B tools/touchfw/app/accept.py check --step step0
+      - name: Step 1 emulator acceptance matches the tree (accept.py run --step step1, run locally with the factory ROM)
+        run: python -B tools/touchfw/app/accept.py check --step step1

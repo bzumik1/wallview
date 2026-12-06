@@ -1,4 +1,5 @@
 #include "app.h"
+#include "cfg.h"
 #include "ram.h"
 #include "rom.h"
 
@@ -24,14 +25,42 @@ static void frame_wait(void)
     }
 }
 
+static int scan_skipped(void)
+{
+    return (cfg_u8(CFG_SECONDARY_SCAN) >> 4) != 0 && TICK_PERIOD != cfg_u8(CFG_TOUCHED_PERIOD);
+}
+
+static void scan(void)
+{
+    rom_noise_listen();
+    PASS_MARKER = 0;
+    rom_main_scan();
+    rom_ref_minus_raw();
+    YOUNG_LIMIT = 1;
+    int_release();
+}
+
+static void frame(void)
+{
+    rom_frame_start();
+    FRAME_COUNTER = FRAME_COUNTER + 1;
+    if (HALT_FLAG != 0)
+        TICK = TICK_WATCHDOG_STOP;
+    rom_prescan_setup();
+    if (FLAGS & FLAG_RECAL)
+        RECAL_MARK = MARKER_RELEASE;
+    rom_recal();
+    if (cfg_u8(CFG_SECONDARY_SCAN) != 0)
+        rom_secondary_scan();
+    if (!scan_skipped())
+        scan();
+    publish();
+    frame_wait();
+}
+
 void frame_loop(void)
 {
     FLAGS |= FLAG_RECAL;
-    for (;;) {
-        rom_frame_start();
-        FRAME_COUNTER = FRAME_COUNTER + 1;
-        if (HALT_FLAG != 0)
-            TICK = TICK_WATCHDOG_STOP;
-        frame_wait();
-    }
+    for (;;)
+        frame();
 }

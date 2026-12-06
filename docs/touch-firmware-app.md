@@ -269,6 +269,41 @@ image the stage-1 criterion of touch-firmware.md 14.7 ("about 83 frames/s") is t
 Timing for step 7: in `idle` our first frame starts 0.149 ms later than the vendor's (48.176 against 48.027 ms
 after reset), which bears on precondition (b) of touch-firmware.md 14.7.
 
+**Step 1 status (2026-12-06).** Built; the reviewer gate of step 1 has not run. New modules: `div.c` (`cb_div`,
+`cb_mod`, `__aeabi_idiv`, `__aeabi_uidiv`, `__aeabi_idivmod`, `__aeabi_uidivmod`: restoring shift-subtract on
+magnitudes; zero divisor gives quotient 0 and remainder = dividend; `INT_MIN / -1` wraps to `INT_MIN`, remainder 0,
+the two's-complement result libgcc gives **[I]**), `afe.c` (`cb_afe_loader`, the five 16-bit writes in the 14.4
+order `0x4000108a`, `0x40001082`, `0x40001086`, `0x40001088`, `0x4000106e`), `row.c` (`cb_row`, algorithms 4),
+`report.c` (`int_release` for frame step 14 and `publish`), and in `irq.c` the IRQ3 handler `irq3_afe`
+(`0x40001084 |= 0x80`, then `bl rom_irq3_line_done`; the exception frame saves r0-r3, r12, lr, pc, xPSR, the
+handler pushes 8 bytes, the ROM preserves r4-r7, nothing masks interrupts). `app_init` stores the callback slots
+after the table pointers, as `0x01ce` step 2; `0x20000abc` stays 0 until `cb_edge` (step 3), harmless while `detect`
+is not called. The frame loop runs touch-firmware.md section 5 steps 1-5, 7-10, 12, 14, 18, 19; steps 6, 11 and 13
+(flash statistics) are step 2, steps 15-17 later. `recal` is called every frame and acts only on flag bit 0
+(12.2). Deviations: `publish` has the `publish_hook` call for modes other than 0 and the release path (recal mark
+`0x55`, or `0x20000064 == 0x55` with `quiet_frames == 6`) in every mode, which the step-1 row needs for the INT
+levels of 8.5; the report-wanted branch (acknowledge wait, palm, `report_build`) is step 5 and cannot run before
+it, because only the flash tracker writes `touch_count`. Every configuration byte is now read at run time through
+`cfg_u8` (a volatile read): with `cfg` visible in the one translation unit clang folded `cfg[0x21]` to 0 and
+deleted the `secondary_scan` call, so a `cstimg.py set` of such a byte would not have reached our code; the step-0
+INT pin set-up reads `cfg[0x26]` the same way now, and `test_build` checks that `rom_secondary_scan` stays in the
+call graph.
+
+Results: static stack peak 700 of 768 bytes (scan phase 676 through `secondary_scan` 376 + `cb_div` 40; outside it
+568 through the assumed 520 of `ref_minus_raw` + `cb_div` 40, plus IRQ4 96 and IRQ1 36). Measured on our image with
+every instruction (`take_point` `instr`), nested interrupts excluded, veneer included: `prescan_setup` 32, `recal`
+152, `noise_listen` 88, `main_scan` 232 (equal to the vendor-image bounds of section 2, now with our callbacks),
+`ref_minus_raw` 184 (stated bound 520), and with `cfg[0x21]` = 1 `secondary_scan` 184 over 100 calls (stated bound
+376, which can be replaced by this measurement in `rom.py`; that simulator run reports `afe_duration` findings
+because the model knows no conversion time for `0x40001086 = 0x101`, the `cfg16(0xaa)` value `secondary_scan`
+writes). Stack high-water over whole runs: 280 bytes in `idle`, 304 in `recal`. Timing: the first frame starts
+48.19 ms after reset, the start-up release report pulls INT low at 272.8 ms (the vendor's measured pulse came
+0.2-0.3 s after reset, algorithms 16), INT goes high again at 284.5 ms after `ref_minus_raw` of the next frame;
+mean frame period 9.09 ms in `idle` (period 9 until `frame_period`, step 3) and 15.8 ms in `recal`, where marked
+rows get 3 conversions. The step-0 host probe now starts 400 ms after reset instead of 60 ms: with the scan the
+first frame is the calibration frame (about 225 ms), during which the `0xD040` counter stays at 1, as on the
+vendor image.
+
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
 another clang, checks the source hash only. Commands, from the repository root with the simulator requirements
@@ -281,6 +316,10 @@ installed:
   image only (`idle` and `i2c` with each RAM policy, a host probe of the step-0 items, the `record` twin), written
   to `tools/touchfw/app/attestation/step0.json`; CI checks with `accept.py check` that the attestation matches the
   sources of `tools/touchfw/app`, `tools/touchfw/sim` and `cstimg.py`.
+- `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step1 --write`: the step-1
+  acceptance (`idle` and `recal` with each RAM policy: frame steps in order, INT levels, IRQ3 acknowledge before the
+  ROM call, `cb_afe_loader` write order, callback slots; stack high-water and per-entry depth; the `cfg[0x21]` = 1
+  run), written to `attestation/step1.json`, checked in CI like step 0. About 3 minutes.
 
 ## 8. Flash readiness (not part of this work)
 

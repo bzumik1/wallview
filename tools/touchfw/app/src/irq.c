@@ -1,5 +1,6 @@
 #include "app.h"
 #include "ram.h"
+#include "rom.h"
 
 void hardfault_handler(void)
 {
@@ -26,9 +27,10 @@ void irq1_tick(void)
         WATCHDOG_FEED = 0;
 }
 
-void irq3_ack(void)
+void irq3_afe(void)
 {
     AFE_IRQ_STATUS |= AFE_IRQ_ACK;
+    rom_irq3_line_done();
 }
 
 void irq4_i2c(void)

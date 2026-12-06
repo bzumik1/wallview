@@ -4,6 +4,8 @@ import datetime
 import hashlib
 import json
 import platform
+import re
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -15,7 +17,21 @@ ATTESTATIONS = HERE / "attestation"
 HASHED = ("tools/touchfw/app", "tools/touchfw/sim", "tools/touchfw/cstimg.py")
 SKIPPED = ("tools/touchfw/app/attestation/", "tools/touchfw/sim/attestation/")
 RAM_POLICIES = ("zero", "kept", "random")
-CFG_FRAME_PERIOD = 0x1604 + 0x6B
+CFG_BASE = 0x1604
+CFG_FRAME_PERIOD = CFG_BASE + 0x6B
+CFG_SECONDARY_SCAN = CFG_BASE + 0x21
+STEPS = ("step0", "step1")
+IRQ3_EXCEPTION = 16 + 3
+AFE_IRQ_STATUS = 0x40001084
+STACK_TOP = 0x20000370
+STACK_BOTTOM = 0x20000070
+CALLBACK_SLOTS = 0x20000AB4
+FRAME_ENTRIES = ("frame_start", "prescan_setup", "recal", "secondary_scan", "noise_listen", "main_scan",
+                 "ref_minus_raw", "publish_hook")
+DEPTH_ENTRIES = ("prescan_setup", "recal", "secondary_scan", "noise_listen", "main_scan", "ref_minus_raw")
+STEP1_SCENARIOS = ("idle", "recal")
+SECONDARY_SCAN_MS = 1500
+STEP0_PROBE_START_MS = 400
 
 
 def source_files(repo=REPO):
@@ -119,7 +135,7 @@ def step0_probe(runner, prog, out):
         return tr
 
     yield ("reset", 10 * MS)
-    yield ("sleep", 60 * MS)
+    yield ("sleep", STEP0_PROBE_START_MS * MS)
     out["d101"] = (yield from write(0xD1, 0x01))["ok"]
     yield ("sleep", 10 * MS)
     out["d1f0"] = yield from read(0xD1F0, 32)
@@ -200,22 +216,304 @@ def record_check(image_path):
             "findings": [f["kind"] for f in sim.chip.findings[:10]]}
 
 
-def run(step, image_path, variant, write):
-    _, _, _, system = sim_imports()
-    sys.path.insert(0, str(HERE))
-    import build
-    image = image_path.read_bytes()
+def step0_checks(image_path):
     checks = []
     for policy in RAM_POLICIES:
         checks.append(scenario_check(image_path, "idle", policy, {"reset line"}))
         checks.append(scenario_check(image_path, "i2c", policy, {"reset line", "watchdog"}))
     checks.append(probe_check(image_path))
     checks.append(record_check(image_path))
+    return checks
+
+
+def map_symbols(map_path):
+    out = {}
+    for line in map_path.read_text().splitlines():
+        m = re.fullmatch(r"\s+0x([0-9a-f]+) (\w+)(?: \(thumb\))?", line)
+        if m:
+            out[m.group(2)] = int(m.group(1), 16)
+    return out
+
+
+def rom_veneers():
+    sys.path.insert(0, str(HERE))
+    import rom
+    return {name: rom.BY_SYMBOL["rom_" + name].target for name in FRAME_ENTRIES + ("irq3_line_done",)}
+
+
+class Window:
+    def __init__(self, on_entry, on_return):
+        self.entry, self.ret = on_entry, on_return
+
+    def on_entry(self, chip):
+        return self.entry(chip)
+
+    def on_return(self, chip, token):
+        self.ret(chip, token)
+
+
+class Step1Probe:
+    def __init__(self, sim, symbols, image):
+        self.sim, self.chip = sim, sim.chip
+        self.veneers = rom_veneers()
+        self.calls = []
+        self.irq3_entries = 0
+        self.irq3_rom_calls = 0
+        self.irq3_first = []
+        self.irq3_waiting = False
+        self.afe_calls = []
+        self.afe_depth = None
+        self.ref_minus_raw_returns = []
+        self.expected_afe = expected_afe_writes(image)
+        self.callbacks = [symbols[n] | 1 for n in ("cb_div", "cb_mod")] + [0] + [symbols[n] | 1 for n in
+                                                                                 ("cb_row", "cb_afe_loader")]
+        chip = self.chip
+        chip.listen(self.on_event)
+        chip.mmio_listeners.append(self.on_write)
+        for name in FRAME_ENTRIES:
+            chip.add_call_watch(self.veneers[name], Window(lambda c, n=name: self.calls.append((c.now(), n)),
+                                                           lambda c, tok: None))
+        chip.add_call_watch(self.veneers["ref_minus_raw"],
+                            Window(lambda c: True, lambda c, tok: self.ref_minus_raw_returns.append(c.now())))
+        chip.add_call_watch(self.veneers["irq3_line_done"], Window(self.on_irq3_rom, lambda c, tok: None))
+        chip.add_call_watch(symbols["cb_afe_loader"], Window(self.afe_entry, self.afe_return))
+
+    def on_event(self, event, t, data):
+        if event == "exception" and data.get("exc") == IRQ3_EXCEPTION:
+            self.irq3_entries += 1
+            self.irq3_waiting = True
+
+    def on_irq3_rom(self, chip):
+        self.irq3_rom_calls += 1
+        if self.irq3_waiting:
+            self.irq3_first.append(("rom call before the acknowledge",))
+            self.irq3_waiting = False
+
+    def on_write(self, address, size, value):
+        chip = self.chip
+        if self.irq3_waiting and chip.active and chip.active[-1][0] == IRQ3_EXCEPTION:
+            self.irq3_waiting = False
+            if not (address == AFE_IRQ_STATUS and size == 2 and value & 0x80):
+                self.irq3_first.append((hex(address), size, hex(value)))
+        if self.afe_depth is not None and len(chip.active) == self.afe_depth:
+            self.afe_calls[-1].append((address, size, value))
+
+    def afe_entry(self, chip):
+        self.afe_depth = len(chip.active)
+        self.afe_calls.append([])
+        return True
+
+    def afe_return(self, chip, token):
+        self.afe_depth = None
+
+    def frames(self):
+        out = []
+        for t, name in self.calls:
+            if name == "frame_start" or not out:
+                out.append([])
+            out[-1].append(name)
+        return out
+
+    def evaluate(self):
+        sim = self.sim
+        frames = self.frames()
+        expected = ["frame_start", "prescan_setup", "recal", "noise_listen", "main_scan", "ref_minus_raw"]
+        wrong_order = [k for k, f in enumerate(frames[:-1]) if f != expected]
+        edges = [(t, level) for t, level in sim.int_edges]
+        starts = sorted(t for t, n in self.calls if n == "frame_start")
+        int_problems = []
+        if not edges or edges[0][1] != 0:
+            int_problems.append("no start-up release (first INT edge is not low)")
+        for k, (t, level) in enumerate(edges):
+            if level != (0 if k % 2 == 0 else 1):
+                int_problems.append(f"edge {k} at {t / 1e9:.3f} ms does not alternate")
+        for (t_low, _), (t_high, _) in zip(edges[0::2], edges[1::2]):
+            between = [s for s in starts if t_low < s < t_high]
+            if len(between) != 1:
+                int_problems.append(f"INT low {t_low / 1e9:.3f}-{t_high / 1e9:.3f} ms spans {len(between)} frame starts")
+            elif not any(between[0] < r <= t_high for r in self.ref_minus_raw_returns):
+                int_problems.append(f"INT high at {t_high / 1e9:.3f} ms before ref_minus_raw of its frame")
+        slots = list(struct.unpack("<5I", self.chip.read_ram(CALLBACK_SLOTS, 20)))
+        afe_bad = [calls for calls in self.afe_calls if calls != self.expected_afe]
+        release_reads = [line for line in sim.host.lines if line[0] == "D" and is_release(bytes.fromhex(line[-1]))]
+        periods = [(b - a) / 1e9 for a, b in zip(starts[10:], starts[11:])]
+        items = {
+            "frame steps in vendor order (frame_start .. ref_minus_raw), every frame": not wrong_order
+                                                                                    and len(frames) > 2,
+            "INT: low with the release report, high after ref_minus_raw of the next frame": not int_problems,
+            "host read the start-up release report": bool(release_reads),
+            "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry":
+                not self.irq3_first and self.irq3_entries > 0 and abs(self.irq3_entries - self.irq3_rom_calls) <= 1,
+            "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": bool(self.afe_calls) and not afe_bad,
+            "callback slots 0x20000ab4-0x20000ac4": slots == self.callbacks,
+        }
+        info = {"int_edges_ms": [[round(t / 1e9, 3), level] for t, level in edges[:6]], "int_edge_count": len(edges),
+                "first_frame_ms": round(starts[0] / 1e9, 3) if starts else None,
+                "mean_period_ms": round(sum(periods) / len(periods), 3) if periods else None,
+                "irq3_entries": self.irq3_entries, "afe_loader_calls": len(self.afe_calls),
+                "frame_order_problems": wrong_order[:5], "int_problems": int_problems[:5],
+                "irq3_problems": self.irq3_first[:5]}
+        return items, info
+
+
+def is_release(report):
+    return len(report) > 6 and report[0] == 0 and report[5] == 0 and report[6] == 0xAB
+
+
+def expected_afe_writes(image):
+    c = lambda n: image[CFG_BASE + n]
+    return [(0x4000108A, 2, (c(0x9C) << 8) | c(0x65)), (0x40001082, 2, 0x122 if c(0x9C) else 0x102),
+            (0x40001086, 2, c(0xB4) | (c(0xB5) << 8)), (0x40001088, 2, (c(0x66) << 8) | c(0x64)),
+            (0x4000106E, 2, (c(0x68) << 8) | c(0x67))]
+
+
+def step1_scenario(image_path, symbols, name, ram_policy):
+    chip, core_scenarios, _, system = sim_imports()
+    factory = lambda panel=None, **options: system.vendor_system(str(image_path), panel=panel, **options)
+    sim, duration = core_scenarios.build(factory, name, 1, ram_policy=ram_policy)
+    probe = Step1Probe(sim, symbols, image_path.read_bytes())
+    sim.run_ms(duration)
+    resets = [(round(t / chip.MS, 2), cause) for t, cause in sim.chip.resets]
+    unexpected = [r for r in resets if r[1] != "reset line"]
+    items, info = probe.evaluate()
+    items["no finding, fault or unexpected reset"] = not sim.chip.findings and not unexpected
+    return {"name": f"step1 {name} ram={ram_policy}", "pass": all(items.values()), "items": items,
+            "frames": sim.timer.reload_count, "findings": [f["kind"] for f in sim.chip.findings[:10]],
+            "reset_causes": sorted({c for _, c in resets}), "unexpected_resets": unexpected,
+            "host_errors": len(sim.host.errors), "host_content_digest": sim.host_digest(False), **info}
+
+
+class StackProbe:
+    def __init__(self, sim, entries):
+        from unicorn import arm_const
+        self.chip = sim.chip
+        self.sp_reg = arm_const.UC_ARM_REG_SP
+        self.lowest = STACK_TOP
+        self.open = {}
+        self.depth = {name: None for name in entries}
+        self.calls = {name: 0 for name in entries}
+        veneers = rom_veneers()
+        for name in entries:
+            self.chip.add_call_watch(veneers[name], Window(lambda c, n=name: self.enter(n),
+                                                           lambda c, tok, n=name: self.leave(n)))
+        self.chip.insn_listeners.append(self.step)
+
+    def enter(self, name):
+        self.calls[name] += 1
+        sp = self.chip.mu.reg_read(self.sp_reg)
+        self.open[name] = [sp, sp, len(self.chip.active)]
+        return True
+
+    def leave(self, name):
+        entry = self.open.pop(name, None)
+        if entry:
+            depth = entry[0] - entry[1]
+            if self.depth[name] is None or depth > self.depth[name]:
+                self.depth[name] = depth
+
+    def step(self, address):
+        sp = self.chip.mu.reg_read(self.sp_reg)
+        if sp < self.lowest:
+            self.lowest = sp
+        if self.open:
+            level = len(self.chip.active)
+            for entry in self.open.values():
+                if level == entry[2] and sp < entry[1]:
+                    entry[1] = sp
+
+
+def stack_run(image_path, name, entries, duration_ms=None, label=None):
+    chip, core_scenarios, _, system = sim_imports()
+    factory = lambda panel=None, **options: system.vendor_system(str(image_path), panel=panel, **options)
+    sim, duration = core_scenarios.build(factory, name, 1, ram_policy="zero", take_point="instr")
+    probe = StackProbe(sim, entries)
+    sim.run_ms(duration_ms or duration)
+    resets = [cause for _, cause in sim.chip.resets if cause != "reset line"]
+    return sim, probe, resets
+
+
+def stack_check(image_path, budget):
+    out = {"name": "step1 stack high-water (idle and recal, every instruction)", "high_water": {},
+           "entry_depth": {}}
+    ok = True
+    for name in STEP1_SCENARIOS:
+        sim, probe, resets = stack_run(image_path, name, DEPTH_ENTRIES)
+        used = STACK_TOP - probe.lowest
+        out["high_water"][name] = used
+        for entry, depth in probe.depth.items():
+            if depth is not None:
+                out["entry_depth"][entry] = max(depth, out["entry_depth"].get(entry, 0))
+        ok = ok and not sim.chip.findings and not resets and used <= budget
+    out["static_peak"] = budget
+    out["pass"] = ok
+    out["items"] = {f"high-water {v} bytes in {k} within the static peak {budget}": v <= budget
+                    for k, v in out["high_water"].items()}
+    return out
+
+
+def secondary_scan_check(image_path, bound):
+    image = bytearray(image_path.read_bytes())
+    sys.path.insert(0, str(REPO / "tools" / "touchfw"))
+    import cstimg
+    image[CFG_SECONDARY_SCAN] = 1
+    image[-4:] = cstimg.checksum(bytes(image)).to_bytes(4, "little")
+    patched = REPO / "out" / "touchfw-app" / "app-cfg21.bin"
+    patched.parent.mkdir(parents=True, exist_ok=True)
+    patched.write_bytes(bytes(image))
+    sim, probe, resets = stack_run(patched, "idle", DEPTH_ENTRIES, SECONDARY_SCAN_MS)
+    depth = probe.depth["secondary_scan"]
+    items = {
+        "secondary_scan called with cfg[0x21] = 1": probe.calls["secondary_scan"] > 0 and depth is not None,
+        f"depth below rom_secondary_scan within the stated bound {bound}": depth is not None and depth <= bound,
+    }
+    return {"name": "step1 cfg[0x21] = 1: depth below rom_secondary_scan", "pass": all(items.values()),
+            "items": items, "secondary_scan_calls": probe.calls["secondary_scan"], "depth": depth,
+            "high_water": STACK_TOP - probe.lowest, "entry_depth": {k: v for k, v in probe.depth.items()
+                                                                     if v is not None},
+            "findings": [f["kind"] for f in sim.chip.findings[:10]], "unexpected_resets": resets,
+            "frames": sim.timer.reload_count, "ms": SECONDARY_SCAN_MS}
+
+
+def step1_checks(image_path):
+    sys.path.insert(0, str(HERE))
+    import rom
+    map_path = image_path.with_name("app.map")
+    if not map_path.is_file():
+        raise SystemExit(f"{map_path}: the step-1 acceptance needs the map file next to the image")
+    symbols = map_symbols(map_path)
+    summary_path = image_path.with_name("summary.json")
+    budget = json.loads(summary_path.read_text())["stack_peak"] if summary_path.is_file() else 768
+    checks = []
+    for policy in RAM_POLICIES:
+        for name in STEP1_SCENARIOS:
+            checks.append(step1_scenario(image_path, symbols, name, policy))
+    checks.append(stack_check(image_path, budget))
+    checks.append(secondary_scan_check(image_path, rom.BY_SYMBOL["rom_secondary_scan"].stack))
+    return checks
+
+
+INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries", "afe_loader_calls", "high_water",
+             "entry_depth", "depth", "secondary_scan_calls")
+
+
+def show(checks):
     for c in checks:
         print(f"{'PASS' if c['pass'] else 'FAIL'} {c['name']}" + (
-            f" frames {c['frames']} findings {c['findings']} resets {c['reset_causes']}" if "frames" in c else ""))
+            f" frames {c['frames']} findings {c['findings']} resets {c['reset_causes']}" if "reset_causes" in c else ""))
         for item, ok in c.get("items", {}).items():
             print(f"     {'ok ' if ok else 'BAD'} {item}")
+        for key in INFO_KEYS + (() if "reset_causes" in c else ("findings",)):
+            if key in c:
+                print(f"     {key}: {c[key]}")
+
+
+def run(step, image_path, variant, write):
+    _, _, _, system = sim_imports()
+    sys.path.insert(0, str(HERE))
+    import build
+    image = image_path.read_bytes()
+    checks = step0_checks(image_path) if step == "step0" else step1_checks(image_path)
+    show(checks)
     att = {"format": 1, "step": step, "date": datetime.date.today().isoformat(),
            "source_sha256": source_hash(), "variant": variant, "compiler": build.compiler_version(),
            "image_sha256": hashlib.sha256(image).hexdigest(),
@@ -232,7 +530,7 @@ def main():
     p = argparse.ArgumentParser(description="emulator acceptance of the route A application (our image only)")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("--step", default="step0", choices=["step0"])
+    r.add_argument("--step", default="step0", choices=STEPS)
     r.add_argument("--cfg", default="vendor", choices=["vendor", "S"])
     r.add_argument("--image", help="default: out/touchfw-app/<cfg>/app.bin")
     r.add_argument("--write", action="store_true", help="write tools/touchfw/app/attestation/<step>.json")
