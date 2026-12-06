@@ -81,14 +81,19 @@ in an allowed region:
 **Stack check.** Static, in `build.py`: per-function frame sizes from clang `-fstack-usage`, the call graph from the
 `R_ARM_THM_CALL` relocations, hand-written edges for the calls the ROM makes into our callback slots (`cb_div`,
 `cb_mod`, `cb_edge`, `cb_row`, `cb_afe_loader`, with the ROM callers of touch-firmware.md 12.1 and 14.4), and a stated
-stack bound for every ROM entry we call: the own frame and worst path of the ROM function table in
-touch-firmware-reference.md where it lists the entry (every entry we call except the scan entries, `detect`,
-`timer_load`, `irq3_line_done` and `d1xx_dispatch`; callbacks and the veneer counted on top), otherwise the frame sizes of touch-firmware.md 12.5 where it
-gives them, otherwise "no deeper than the 12.5 path" **[I]**, listed per entry with its basis in `rom.py` so the
-reviewer can see each assumption. So
+stack bound for every ROM entry we call, listed per entry with its basis in `rom.py` so the reviewer can see each
+one. The ROM function table in touch-firmware-reference.md gives the own frame and worst path of every entry we
+call; for most of them the bound is that worst path plus the veneer, callbacks counted on top. The scan entries,
+`detect`, `timer_load`, `irq3_line_done` and `d1xx_dispatch` keep a bound measured on the vendor image or taken
+from touch-firmware.md 12.5, each at least the table's worst path plus the veneer (`timer_load` 28 against 0 + 8,
+`detect` 512 against 496 + 8, `irq3_line_done` 76 against 60 + 8, `d1xx_dispatch` 28 against 20, `prescan_setup`
+32, `recal` 152, `noise_listen` 88, `main_scan` 232 equal to it, `secondary_scan` 376 against 152 + 8,
+`mode6_stream` 376 equal to it). So
 that the graph is complete, ROM functions are called as `bl` to absolute symbols that `link.py` defines from one
 table of names and addresses (`R_ARM_THM_CALL` relocations, range-checked), never through function-pointer casts of
-the 14.5 `ROMFN` kind, which are indirect calls.
+the 14.5 `ROMFN` kind, which are indirect calls. For the same reason `build.py` compiles with `-fno-jump-tables`:
+at `-Os` clang may turn a `switch` into a Thumb-1 jump table that branches with `mov pc, rN`, an indirect jump that
+the graph cannot follow and that `isa.py` rejects (the flag did not change the current images).
 The worst path that must fit is the vendor's shape: `main` → frame loop → `detect` → `centroid` `0xa344` → `cb_edge` →
 `cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `i2c_slave` → `d1xx_dispatch`) and IRQ1
 nested on top, each with its 32-byte exception frame (vendor total 676 bytes **[I]**, G-MEM-2). Any other indirect call
@@ -194,7 +199,10 @@ addresses and size, the callback slot values, stack content, and therefore the b
 read at `b >= 0x60` (RAM `0x20000010 + b`, inside the stack) and from a read after a bare `0xD1xx` command (one byte
 from `0x200000e1`) (8.2); dead vendor code (Keil start-up, scatter table, the uncalled flash function, the gesture
 recogniser path that cannot run); the bytes `0x1dc0-0x1dd3` behind `0xD220-0xD233` (zero on the vendor image; a build
-id could go there, open decision for Jakub, **[I]** that no host relies on zeros). Any change of behaviour beyond these
+id could go there, open decision for Jakub, **[I]** that no host relies on zeros); RAM the vendor leaves
+uninitialised at start, which ours zeroes (section 2, G-BOOT-4), so a report read before the first report is built
+returns zeros on ours (with `0xAB` at `D006` on both) and power-on content on the vendor (step-4 reviewer results,
+round 2). Any change of behaviour beyond these
 (other frame period, scan order, thresholds) is a separate, later PR with its own measurement plan; route A first
 reproduces the vendor.
 
@@ -466,7 +474,7 @@ the first "near" in `standard` at 3074.2 ms ours against 3074.7 ms vendor. Not a
 entry of `baseline_drift` differ from the vendor's (the four entries take no argument besides the `detect` hook),
 with no effect on any output. Not covered: the `kept` and `random` RAM policies in the lockstep.
 
-**Step 4 status (2026-12-06).** Built and reviewed: Opus code review clean (round 1 nits fixed; round 2 changes A-D below), behaviour reviewer results below. New module
+**Step 4 status (2026-12-06).** Built and reviewed: Opus code review clean (round 1 nits fixed in round 2, the changes A-D of round 2 reviewed and its nits fixed in round 3), behaviour reviewer results below. New module
 `track.c` with `tracker` (flash `0x12e0`), `trk_rule` (flash `0x1222`) and `trk_smooth_post` (flash `0x1086`), and `gesture_post`
 (`0x096c`) in `post.c`, written from touch-firmware.md 5 and algorithms 12. Frame step 17 runs `tracker` and then
 `gesture_post` after `frame_period` inside the scan branch, so a frame skipped at step 8 runs neither. `tracker`
@@ -511,7 +519,7 @@ to pc other than `bl`, `b`, `bx lr` and `pop {..., pc}` (`mov pc`, `add pc`, `ld
 tests in `test_pack.py`, `test_link.py` and `test_stack.py`. The images did not change. (D) The step-4 acceptance
 also runs the simulator's `targeted` scenario (several fingers) with each RAM policy: `touch_count` up to 3, up to
 4 live slots, `trk_assign` 42 calls, every one with 3 live slots (the scenario has at most three fingers down at
-once, so 4-6 live slots in `trk_assign` remain untested), 3 releases checked and none stuck. The `i2c` event
+once; 4-6 live slots are covered by the reviewer's probes, reviewer results round 2), 3 releases checked and none stuck. The `i2c` event
 function now has the host tests that section 6 lists: `i2c_slave` and the IRQ4 wrapper `irq4_i2c` against a model
 of touch-firmware.md 8.2 (each event, the masked status, the `0xD1xx` commands with `D10E`, `0xD040`, the
 trailer windows, `0xD000-0xD050`, the sentinel and the cap, the 8-bit count wrap, the polled-mode branch) and
@@ -569,6 +577,22 @@ wake (`0xff`): only slot byte `+0` becomes `0x0f`, the tick period goes from 9 t
 bug: leftover registers differ without effect (r2/r3 at `smooth`, r3 at `trk_update`, r1 the stack address passed
 to `trk_cost`). Not covered: the `kept` and `random` RAM policies, the stock time-binned noise, mode 5 against the
 vendor.
+
+Reviewer results, round 2 (behaviour reviewer, 2026-12-07, image rebuilt at ba3ef1a and identical): `targeted`: RAM
+identical at every snapshot until the `tracker` entry of frame 127 (2605.8 ms vendor, 2606.6 ms ours, keyed noise)
+or frame 69 (1304 ms, no noise); the first differences are in the tracker inputs after the frame-boundary shift from
+the vendor's report path (step 5); the injection check found 0 differences over 346 and 348 frames (69-72
+`trk_cost`, 42-43 `trk_assign`, 158-161 `trk_update`). The reviewer's own 4-, 5- and 6-finger probes: injection 0
+differences in both noise modes (about 220 frames each, 75-80 `trk_assign` calls with every live-slot count from 1
+to N, `touch_count` up to 4, 5 and 6, up to 362 `trk_update`); window to frame 53 (789.6 ms, keyed) and frame 56
+(867.4 ms). `alignment_check` on both images over `idle`, `recal`, `standard`, `palm`, `targeted`, the 6-finger probe
+and the nine single-touch runs: no finding on either. `kept` RAM policy: identical to `zero` (first difference in
+the same frame at the same time). `random` RAM policy: about 1764 bytes differ at the first `frame_start` because the
+vendor leaves RAM uninitialised where ours zeroes it (section 2, G-BOOT-4); tracking is not affected (injection 0
+differences over 113 frames in the middle touch and 578 in `standard`; a vendor birth keeps garbage in the
+undocumented slot byte `+0x09` and a stale velocity `+0x14`/`+0x16` for one frame). One host-visible difference: the
+first 28-byte report read at 273.5 ms returns uninitialised RAM on the vendor and zeros on ours except byte 6
+(`0xAB` on both), a consequence of our RAM zeroing; accepted deviation, listed in section 5 under "may differ".
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with

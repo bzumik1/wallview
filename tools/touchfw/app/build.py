@@ -22,7 +22,7 @@ OUT = REPO / "out" / "touchfw-app"
 CSTIMG = REPO / "tools" / "touchfw" / "cstimg.py"
 CFLAGS = ["--target=armv6m-none-eabi", "-mcpu=cortex-m0", "-mthumb", "-mfloat-abi=soft", "-Os", "-std=gnu11",
           "-ffreestanding", "-fno-builtin", "-nostdlib", "-ffunction-sections", "-fdata-sections",
-          "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-common",
+          "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-common", "-fno-jump-tables",
           "-Wall", "-Wextra", "-Werror", "-I", str(HERE / "include"), "-c"]
 VARIANTS = {"vendor": (), "S": ("CFG_S",)}
 VECTOR_NAMES = {1: "reset", 3: "HardFault", 16: "IRQ0", 17: "IRQ1", 18: "IRQ2", 19: "IRQ3", 20: "IRQ4"}

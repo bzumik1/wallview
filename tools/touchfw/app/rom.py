@@ -57,8 +57,9 @@ ENTRIES = (
     table_entry("slots_init", 0x8E2C, 0xDFE8, 16, 16),
     table_entry("state_reset", 0x8E92, 0xDFE0, 16, 16),
     RomEntry("timer_load", 0xB4B4, 0xDFD8, VENEER + LEAF_PUSH,
-             "[I] leaf: touch-firmware.md 7 and 12.2 list only register accesses and no call, so at most a "
-             "push {r4-r7, lr} of 20 bytes, plus the veneer 8"),
+             "[C] touch-firmware-reference.md ROM function table: timer_load 0xb4b4 own frame 0, worst path 0; "
+             "the bound keeps the earlier leaf allowance (push {r4-r7, lr} 20 plus the veneer 8), above the "
+             "table's 0 plus the veneer 8"),
     table_entry("i2c_init", 0x8D80, 0xDFD0, 16, 16),
     table_entry("clock_afe_init", 0x8F8E, 0xDFC8, 0, 0),
     table_entry("nvic_init", 0x8FBC, 0xDFC0, 8, 8),

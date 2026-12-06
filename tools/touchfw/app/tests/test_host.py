@@ -448,6 +448,7 @@ def random_track(rng, slots=None):
 I2C_WINDOW = 0x20000010
 I2C_SENTINEL = 0xFFFF
 I2C_CAP = 0x51
+I2C_WINDOW_SIZE = 0x200
 
 
 def flash_byte(address):
@@ -459,7 +460,7 @@ class I2c:
                  window=None):
         self.flags, self.base, self.index, self.count = flags, base, index, count
         self.frame_counter, self.tick, self.control = frame_counter, tick, control
-        self.window = bytearray(window if window is not None else bytes(range(256)))
+        self.window = bytearray(window if window is not None else bytes(k & 0xFF for k in range(I2C_WINDOW_SIZE)))
         self.flash = {}
         self.calls = []
         self.rows = []
@@ -471,13 +472,13 @@ class I2c:
         return " ".join(map(str, ["i2c", *self.window, *head, len(events), *flat]))
 
     def read8(self, address):
-        if I2C_WINDOW <= address < I2C_WINDOW + 256:
+        if I2C_WINDOW <= address < I2C_WINDOW + I2C_WINDOW_SIZE:
             return self.window[address - I2C_WINDOW]
         assert address < 0x2000, hex(address)
         return self.flash.get(address, flash_byte(address))
 
     def write8(self, address, value):
-        if I2C_WINDOW <= address < I2C_WINDOW + 256:
+        if I2C_WINDOW <= address < I2C_WINDOW + I2C_WINDOW_SIZE:
             self.window[address - I2C_WINDOW] = value & 0xFF
         else:
             assert address < 0x2000, hex(address)
@@ -568,16 +569,19 @@ def random_i2c(rng):
     state = I2c(flags=rng.choice((0, 0, 0, 0x40, 0x41, 0x80)), base=rng.choice((I2C_WINDOW, 0x1DE0, 0x1DC0)),
                 index=rng.choice((0, 0x10, 0x50, 0x51, 0xFF, I2C_SENTINEL)), count=rng.choice((0, 1, 2, 255)),
                 frame_counter=rng.getrandbits(32), tick=rng.randrange(256), control=rng.choice((0x80, 0x81, 0)),
-                window=bytes(rng.getrandbits(8) for _ in range(256)))
+                window=bytes(rng.getrandbits(8) for _ in range(I2C_WINDOW_SIZE)))
     events = []
     for _ in range(rng.randrange(1, 6)):
         kind = rng.randrange(4)
         if kind == 0:
             reg = rng.choice((0xD000, 0xD040, 0xD050, 0xD051, 0xD10E, 0xD100, 0xD120, 0xD121, 0xD0FF, 0xD1EF,
                               0xD1F0, 0xD213, 0xD214, 0xD220, 0xD240, 0xD241, 0xA003, rng.randrange(0x10000)))
-            events += write(reg >> 8, reg & 0xFF, *[rng.randrange(256) for _ in range(rng.randrange(3))])
+            high = rng.choice((0, 0, 0x100))
+            low = rng.choice((0, 0, 0x100, 0x8000))
+            events += write((reg >> 8) | high, (reg & 0xFF) | low,
+                            *[rng.randrange(256) | rng.choice((0, 0x100, 0xFF00)) for _ in range(rng.randrange(3))])
         elif kind == 1:
-            events += write(rng.randrange(256))
+            events += write(rng.randrange(256) | rng.choice((0, 0x100)))
         elif kind == 2:
             events += read(rng.randrange(1, 8))
         else:
@@ -651,6 +655,17 @@ class HostModules(unittest.TestCase):
         self.assertEqual(st.calls, [])
         st, = self.i2c_run([(I2c(), write(0xD0, 0x45, 0x11, 0x22))])
         self.assertEqual((st.window[0x45], st.window[0x46]), (0x11, 0x22))
+
+    def test_i2c_sixteen_bit_data(self):
+        st, = self.i2c_run([(I2c(), write(0x1AB) + read(2))])
+        self.assertEqual((st.rows[1][3], st.base), (0x1AB, I2C_WINDOW))
+        self.assertEqual([row[1] for row in st.rows[-2:]], [st.window[0x1AB], 0xA5])
+        st, = self.i2c_run([(I2c(tick=5), write(0x1D1, 0x0E))])
+        self.assertEqual((st.calls, st.tick), ([(1, 0x0E, 5), (2, 1, 5)], 24))
+        st, = self.i2c_run([(I2c(), write(0x100, 0x140))])
+        self.assertEqual(st.index, I2C_SENTINEL)
+        st, = self.i2c_run([(I2c(), write(0xD0, 0x05, 0xFF77, 0x0166))])
+        self.assertEqual((st.window[0x05], st.window[0x06]), (0x77, 0x66))
 
     def test_i2c_byte_count_wraps(self):
         st, = self.i2c_run([(I2c(), write(0xD0, 0x00, *([0x33] * 254), 0xD0, 0x20) + read(1))])

@@ -407,7 +407,7 @@ static void run_trk(void)
 }
 
 #define I2C_WINDOW 0x20000010u
-#define I2C_WINDOW_SIZE 0x100u
+#define I2C_WINDOW_SIZE 0x200u
 #define I2C_MAX_CALLS 64u
 
 static uint32_t i2c_calls[I2C_MAX_CALLS][3];
