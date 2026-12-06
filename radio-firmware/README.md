@@ -2,18 +2,18 @@
 
 Build manifests for the EFR32MG21 radio of the NSPanel Pro 86: Zigbee NCP, Zigbee router and OpenThread RCP. How the images are used and flashed is in [docs/zigbee-radio-firmware.md](../docs/zigbee-radio-firmware.md) and [docs/radio-modes.md](../docs/radio-modes.md).
 
-`.github/workflows/radio-firmware.yml` builds them with [NabuCasa/silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) at a pinned commit, against the Silicon Labs Simplicity SDK named in each manifest, on every push that changes `radio-firmware/` (on any branch) and on manual runs. The `.gbl` images are kept as workflow artefacts for 30 days, and any signed-in GitHub user can download them from this public repository. Today they are not part of the WallView OS image or of a release; [docs/radio-modes.md](../docs/radio-modes.md) plans both, which waits for the decision below.
+`.github/workflows/radio-firmware.yml` builds them with [NabuCasa/silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) at a pinned commit, against the Silicon Labs Simplicity SDK named in each manifest, on every push that changes `radio-firmware/` or the workflow (on any branch) and on manual runs. The `.gbl` images are kept as workflow artefacts for 30 days, and any signed-in GitHub user can download them from this public repository. Today they are not part of the WallView OS image or of a release; [docs/radio-modes.md](../docs/radio-modes.md) plans both, which waits for the decision below.
 
 ## Licences
 
 | Part | Licence |
 |---|---|
 | `manifests/*.yaml` | MIT, like the rest of the repository |
-| Nabu Casa's own code in silabs-firmware-builder (SDK extensions, SDK patches, build tooling) | Apache-2.0, the licence of that repository |
-| Base projects under `src/` of the builder, taken from Silicon Labs examples | as marked in each file: the Silicon Labs [Master Software License Agreement](https://www.silabs.com/about-us/legal/master-software-license-agreement) (MSLA) for `zigbee_ncp/app.c` and `zigbee_router/app.c`, Zlib for `main.c` and `openthread_rcp/app.c` |
-| Simplicity SDK | per file, as listed in the SDK's `License.txt`: the EmberZNet stack libraries are under the MSLA; the RAIL library and most platform drivers and services under Zlib; OpenThread and its EFR32 port under BSD-3-Clause |
+| Nabu Casa's own code in silabs-firmware-builder (SDK extensions, SDK patches, build tooling) | Apache-2.0, the licence of that repository; files changed by its SDK patches keep their own licence |
+| Base projects under `src/` of the builder, taken from Silicon Labs examples | as marked in each file: the Silicon Labs [Master Software License Agreement](https://www.silabs.com/about-us/legal/master-software-license-agreement) (MSLA) for `zigbee_ncp/app.c` and `zigbee_router/app.c`, Zlib for `main.c` and `openthread_rcp/app.c`, BSD-3-Clause for `openthread_rcp/reset_util.h` |
+| Simplicity SDK | per file, as the file headers and the SDK's component metadata say (`License.txt` makes the MSLA the default): the EmberZNet stack libraries and the OpenThread library `libsl_openthread_cm33_gcc.a` are under the MSLA; most platform drivers and services under Zlib; OpenThread sources and their EFR32 port under BSD-3-Clause; other third-party code under its own licence, for example Mbed TLS (Apache-2.0 or GPL-2.0-or-later). For the RAIL library, `License.txt` says Zlib and the component metadata says MSLA |
 
-The Zigbee images (NCP and router) therefore contain code under the MSLA and are not MIT. The RCP image consists mostly of BSD-3-Clause and Zlib code; BSD-3-Clause requires its copyright notice to go with a binary.
+All three images therefore contain object code under the MSLA and are not MIT: the Zigbee images through the EmberZNet stack, the RCP image through the OpenThread platform library. They also contain BSD-3-Clause code, whose copyright notice has to go with a binary.
 
 The MSLA version read is 20210909, as published in [zephyrproject-rtos/hal_silabs](https://github.com/zephyrproject-rtos/hal_silabs) (`LICENSES/LicenseRef-Silabs-MSLA.txt`); the SDK package may carry a newer version. It allows the compiled programs to be used only with Silicon Labs devices (§5.1.4), and to be distributed to end users only in object code as part of an application that works with such a device, "not on a standalone basis" (§4.1.6, §4.2.5). A distributor must bind the recipients not to redistribute, modify or reverse engineer them (§5.4).
 
