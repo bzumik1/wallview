@@ -1,0 +1,27 @@
+{
+ "sample_rate": 16000,
+ "input": "input.wav: channel 0 reference, channel 1 microphone, i16, divide by 32768 to get the canceller input",
+ "expected": "expected.wav: canceller output, i16; divide by 32768 and by scale_out",
+ "scale_out": 12.400805658356564,
+ "output_delay_samples": 128,
+ "params": "BALANCED preset, precision mixed (adaptive filter in f32, RES in f64), delay_mode auto, comfort noise seed 0x2545F491",
+ "delay_locks_block_lag_delay": [
+  [
+   144,
+   160,
+   128
+  ]
+ ],
+ "erle_out_db": 30.2,
+ "erle_lin_db": 17.59,
+ "erle_window_s": [
+  1.35,
+  1.75
+ ],
+ "erle_definition": "power ratio microphone to output in 300-7000 Hz (4th-order Butterworth applied forward and backward) over the window, output compared 128 samples later",
+ "tolerance": {
+  "output_snr_db": 50.0,
+  "erle_db": 0.2
+ },
+ "quantisation_snr_out_db": 74.1
+}
