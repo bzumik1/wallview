@@ -6,8 +6,8 @@ n = 0
 while True:
     frames = bytearray()
     for i in range(512):
-        v = int(2075 + 3000 * math.sin(2 * math.pi * 440 * n / 16000))
-        frames += struct.pack("<hh", v, 9000)
+        v = int(2075 + 3000 * math.sin(2 * math.pi * 440 * n / 16000)) << 16
+        frames += struct.pack("<4i", 9000 << 16, 9000 << 16, v, 0)
         n += 1
     try:
         out.write(frames); out.flush()

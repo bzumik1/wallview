@@ -80,7 +80,7 @@ Goal: find out whether the BCB path (U-Boot running on our DTB) is safe, without
 
 - DTS following the RK3326 Odroid Go layout: RK809 codec (`rk817` driver, `rockchip,mic-in-differential`) on I2S1 with `simple-audio-card` "NSPanel Pro", MCLK from `SCLK_I2S1_OUT`, routing Mic → MICL, SPKO → Speaker. No external amplifier GPIO in the vendor DTS.
 - Result: card 0 "NSPanel Pro" (`ff070000.i2s-rk817-hifi`), mixer controls `Master`, `Mic Capture Gain`, `Playback Mux` (HP/SPK, default HP).
-- Capture (16 kHz stereo): after about 0.5 s of ADC settling, channel 0 (microphone) has DC 2075 and 14 LSB RMS noise in a quiet room, channel 1 7.8 LSB.
+- Capture (16 kHz stereo): after about 0.5 s of ADC settling, channel 0 (taken then for the microphone; #164 showed it is the speaker loopback) has DC 2075 and 14 LSB RMS noise in a quiet room, channel 1 7.8 LSB.
 - Speaker (`Playback Mux` = SPK): a 1 kHz tone at −26 dBFS with `Master` 200 (−20.5 dB) was heard, and recording at the same time showed the 1 kHz component exactly during the tone (0.01 → 155). The level was suspiciously constant, so part of it may be an internal codec loopback rather than the acoustic path. A chime (440/660/880 Hz) at −14 dBFS with `Master` 240 (−5.6 dB) sounded clean. `init` now selects SPK and sets `Master` to 220.
 - `alsa-utils` (`aplay`, `arecord`, `amixer`) and the ALSA configuration (without UCM) are in the initramfs; the image is 59.3 MiB of the 64 MiB `recovery` partition.
 
@@ -172,3 +172,14 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 - Critical trip through `kexec` device trees with `ramoops`: at 72 °C on a running system an orderly reboot in 2.9 s; at 62 °C during boot the orderly reboot hung and the kernel forced a restart after 10 s.
 - Hardware tshut at 70 °C through a `kexec` device tree: the SoC reset at 69.2 °C (last `ramoops` line), then the panel stayed off until its power was cut. With `CRU_GLB_RST_CON` bit 0 set (first global reset for the TSADC) it came back by itself within a minute, twice, the second time with the bit set only by the new initramfs.
 - `schedutil` vs `performance`, tap to first new frame on the sign-in screen: median about 31 ms for both.
+
+## 2026-12-06 – panel 2: first PDM microphone measurements (issue #164, 2026.12.1.dev43, slot A)
+
+- The codec card `Pro` has no microphone: capture channel 0 is the electrical loopback of the speaker output (the echo reference), channel 1 is empty, and the mic bias register 0x28 changes nothing.
+- The PDM card has the microphones on channels 2 and 3, about 2 cm apart, 24-bit data in 32-bit samples, controller high-pass on. Noise is about −92 dBFS (300 Hz–4 kHz).
+- Every PDM stream starts with garbage: about 45–90 ms at 48 kHz, up to 0.36 s raw at 16 kHz with 4 channels (including a DC ramp); after a 100 Hz Butterworth high-pass it is gone by 180 ms.
+- A −20 dBFS sweep at `Master` 220 peaks at −27 dBFS on the microphone.
+- The microphone lags the loopback by 9–11 ms.
+- The microphone spectrum has a hump at 19.6 kHz.
+- Speaker THD measured through the microphone: 13–37 % at 500–1000 Hz (#162).
+- Aliasing at 16 kHz (`hw`, 4 channels): no folded hump (2–5 kHz matches the 48 kHz recording within 0.5 dB); a 12 kHz tone at −70 dBFS on the microphone gives no 4 kHz alias above the −115 dBFS floor (rejection more than 45 dB). With `-c 4` channels 0–1 are digital zero, 2–3 are the microphones (−92 dBFS, within 0.5 dB of each other).

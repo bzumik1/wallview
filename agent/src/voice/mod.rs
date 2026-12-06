@@ -13,7 +13,7 @@ pub use session::Session;
 const SETTINGS_FILE: &str = "/data/wallview/voice";
 pub const MINIMUM_GAIN: i32 = 0;
 pub const MAXIMUM_GAIN: i32 = 30;
-pub const DEFAULT_GAIN: i32 = 0;
+pub const DEFAULT_GAIN: i32 = 12;
 pub const MAXIMUM_VOLUME: u32 = 100;
 pub const DEFAULT_VOLUME: u32 = 85;
 const MASTER_TOP: u32 = 240;
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn settings_default_to_off_and_clamp_the_gain() {
         let defaults = Settings::default();
-        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: 0, wake_sound: true, volume: 85, speaker_tuning: true });
+        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: 85, speaker_tuning: true });
         assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, ..defaults });
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults });
