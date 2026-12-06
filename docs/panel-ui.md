@@ -48,7 +48,7 @@ Animations make the panel feel alive and show that it is working, but a wall dis
 
 - **Animate changes**: entrances, steps completing, screen transitions. **Loops** (the drifting networks, the pulsing step, the breathing logo outside boot) run for the first 2 min of a state, or while Presence is on (on the no-Wi-Fi screen: after a touch), then settle into a static frame with the pixel shift.
 - **One moving element per screen.** While the networks drift, the active step does not pulse. Time-based and locked to vblank, eased (`ease-out` 200–400 ms for entrances, `ease-in-out` for movement); opacity, position and scale of pre-rendered layers only, no animated blur.
-- **Calm states**: no motion in a dark room, on the screensaver, while the backlight is off, or on prompts (only the countdown, the arming and the hold fill move).
+- **Calm states**: no motion in a dark room, on the screensaver, while the backlight is off, or on prompts (only the countdown, the arming and the hold fill move). The Voice screen is the exception in a dark room: someone is talking to the panel, so it moves as by day at night brightness ([night](design/voice-assistant-screen.md#night-and-dark-room)).
 - **Degrade, never stutter**: when a frame misses its vblank or the CPU is thermally capped, loops stop and transitions become cuts.
 
 | Where | Animation |

@@ -210,6 +210,11 @@ const CX = 240, CY = 210, EYE_W = 60, EYE_H = 108, EYE_DX = 60, CLOSED = 6 / 72;
 const HALO = { core: 90, outer: 142, coreA: 0.18, coreMidA: 0.08, outerA: 0.09 };
 const NIGHT = { eyes: 0.4, glow: 0.3, text: 0.6 };
 const TAP_GUARD = 150, WORDS_MS = 3000, WORDS_OUT = 300;
+const LEVEL = { wire: [-70, -10], in: [-54, -12], out: [-46, -10], shape: 1.35, lead: 50 };
+const EYE_SPRING = { w: 20, z: 0.9 };
+const SACCADE = { first: 250, dart: 160, holds: [900, 800, 1000, 850], dx: 21, lag: 16 };
+const BREATH = { amount: 0.02, period: 3600 };
+const BAND = { rest: 0.45, listening: 0.6, speaking: 0.3 };
 
 function bezier(x1, y1, x2, y2) {
 	const s = (a, b, u) => 3 * a * u * (1 - u) * (1 - u) + 3 * b * u * u * (1 - u) + u * u * u;
@@ -260,7 +265,7 @@ function jump(name, v) { params[name].base = v; params[name].segs = []; }
 function target(name) { const p = params[name]; return p.segs.length ? p.segs[p.segs.length - 1].to : p.base; }
 [["backdrop", 0], ["eyes", 0], ["open", CLOSED], ["scale", 1], ["gx", 0], ["gy", 0], ["squint", 1], ["tilt", 0], ["raise", 1],
 	["glowA", 0], ["gr", 34], ["gg", 211], ["gb", 238], ["haloIn", 0], ["haloOut", 0], ["haloFixed", 0], ["grey", 0], ["dim", 1],
-	["glance", 0], ["bob", 0], ["sway", 0], ["blinkOn", 0], ["levelH", 0]].forEach(([n, v]) => param(n, v));
+	["glance", 0], ["bob", 0], ["sway", 0], ["blinkOn", 0], ["levelH", 0], ["asym", 0], ["band", BAND.rest]].forEach(([n, v]) => param(n, v));
 
 function value(name, now) {
 	const p = params[name];
@@ -274,8 +279,13 @@ function value(name, now) {
 }
 function motionMode() {
 	if (opts.fps === "static") return "static";
-	if (opts.reduced || opts.night) return "reduced";
+	if (opts.reduced) return "reduced";
 	return "full";
+}
+function span(dur) {
+	const mode = motionMode();
+	if (mode === "static") return 0;
+	return mode === "reduced" && dur > 0 ? 150 : dur;
 }
 function set(name, to, dur = 0, ease = "move", delay = 0) {
 	const now = performance.now();
@@ -317,6 +327,7 @@ let stateChip = null;
 let wordsUntil = 0;
 let shownEnd = null;
 let refusal = null;
+const since = { listening: 0, thinking: 0, timer: 0 };
 
 function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
 function clearTimers() { timers.forEach(clearTimeout); timers = []; clearThink(); }
@@ -401,24 +412,27 @@ function showOverlay(opening) {
 		return opening;
 	}
 	if (!fromLeave) jump("open", CLOSED);
-	const delay = fromLeave ? 0 : 60;
+	const delay = fromLeave ? 0 : 30;
 	set("eyes", 1, 100, "enter", delay);
 	set("open", 1, 320, "spring", delay);
 	setGlow(opening === "sound" ? COLOR.violet : COLOR.cyan, 0.7, 320, delay);
 	return opening;
 }
-function resetPose(keepGlow) {
+function resetPose(keepGlow, keep = []) {
+	const tilted = value("tilt", performance.now()) > 0.1;
 	set("scale", 1, 240);
 	set("gx", 0, 240);
-	set("gy", 0, 240);
-	set("squint", 1, 240);
-	set("tilt", 0, 240);
+	if (!keep.includes("gy")) set("gy", 0, 240);
+	set("tilt", 0, 90);
+	set("squint", 1, 240, "move", tilted && motionMode() === "reduced" ? 100 : 0);
+	set("asym", 0, 240);
+	set("band", BAND.rest, 300);
 	set("grey", 0, 300);
 	set("dim", 1, 240);
 	set("haloIn", 0, 200, "exit");
 	set("haloOut", 0, 200, "exit");
 	set("haloFixed", 0, 200, "exit");
-	set("glance", 0, 300);
+	set("glance", 0, 240);
 	set("bob", 0, 200);
 	set("sway", 0, 200);
 	set("levelH", 0, 200);
@@ -452,32 +466,43 @@ function enter(next) {
 	case "exit":
 		leave();
 		return;
-	case "wake":
+	case "wake": {
 		facts.phase = "waking";
+		const wasOpen = !opening && value("open", performance.now()) > 0.9;
 		resetPose(true);
 		if (!opening) setGlow(COLOR.cyan, 0.7, 300);
+		if (wasOpen && motionMode() === "full") {
+			set("raise", 1.1, 100, "enter");
+			set("raise", 1, 160, "move", span(100));
+		}
 		break;
+	}
 	case "listening":
 	case "followup":
 		facts.phase = "listening";
+		since.listening = performance.now();
 		resetPose(true);
 		setGlow(COLOR.cyan, 0.7, 300);
-		set("scale", 1.04, 200);
+		set("scale", 1.06, 200);
+		set("band", BAND.listening, 300);
 		set("haloIn", 1, 200, "enter");
 		set("levelH", 1, 200);
 		set("blinkOn", 1, 0);
-		if (next === "followup" && motionMode() === "full") {
-			set("raise", 1.1, 120, "enter");
-			set("raise", 1, 180, "move", 120);
-		}
 		break;
 	case "thinking": {
 		facts.phase = "thinking";
-		resetPose(true);
+		const now = performance.now();
+		since.thinking = now;
+		resetPose(true, ["gy"]);
 		setGlow(COLOR.blue, 0.7, 400);
-		set("gy", -12, 300);
-		set("squint", 0.85, 300);
-		set("glance", 1, 600, "move", 300);
+		const dip = params.gy.segs.find(seg => seg.to > 0 && seg.t0 + seg.dur > now);
+		if (dip) {
+			params.gy.segs = [dip];
+			set("gy", -21, 240, "enter", dip.t0 + dip.dur - now);
+		} else set("gy", -21, 240, "enter");
+		set("squint", 0.74, 300);
+		set("asym", 0.06, 300);
+		set("glance", 1, 0);
 		const soon = motionMode() === "full" ? 4000 : 1500;
 		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking", "dots", TEXT2, true); }, soon));
 		thinkTimers.push(setTimeout(() => { stateChip = chipSpec("thinking_long", "dots", TEXT2, true); }, 15000));
@@ -488,6 +513,7 @@ function enter(next) {
 		facts.phase = next;
 		resetPose(true);
 		setGlow(COLOR.violet, 0.75, 400);
+		set("band", BAND.speaking, 300);
 		set("haloOut", 1, 240, "enter");
 		set("bob", 1, 240);
 		set("blinkOn", 1, 0);
@@ -496,6 +522,7 @@ function enter(next) {
 		break;
 	case "timer":
 		facts.phase = "timer";
+		since.timer = performance.now();
 		resetPose(true);
 		setGlow(COLOR.violet, 0.7, 400);
 		set("haloFixed", 0.3, 300, "enter");
@@ -506,8 +533,8 @@ function enter(next) {
 		facts.phase = "idle";
 		resetPose(true);
 		setGlow(COLOR.grey, 0.5, 300);
-		set("squint", 0.42, 260);
-		set("tilt", 10, 200, "move", 260);
+		set("squint", 0.36, 240, "enter");
+		set("tilt", 15, 200, "enter", 140);
 		set("grey", 1, 300);
 		break;
 	case "unreachable":
@@ -537,9 +564,9 @@ function enter(next) {
 	if (next !== "micoff" && target("open") !== 1) set("open", 1, 200, "enter");
 	if (opening === "cut") settle();
 	if (next === "busy") {
-		const d = opening === "cut" ? 180 : 0;
-		set("squint", 0.8, 100, "move", d);
-		set("squint", 1, 100, "move", d + 100);
+		const d = opening === "cut" ? span(180) : 0;
+		set("squint", 0.72, 100, "enter", d);
+		set("squint", 0.82, 140, "move", d + span(100));
 	}
 	markButtons();
 }
@@ -558,9 +585,9 @@ function leave() {
 	set("haloOut", 0, 140, "exit");
 	set("haloFixed", 0, 140, "exit");
 	set("glowA", 0, 140, "exit");
-	const wait = motionMode() === "static" ? 30 : 270;
+	const wait = motionMode() === "static" ? 30 : 100;
 	if (startedDark) dash.classList.remove("off");
-	set("backdrop", 0, 200, "move", wait);
+	set("backdrop", 0, 150, "move", wait);
 	leaveTimer = setTimeout(() => {
 		hideNow();
 		if (!startedDark) return;
@@ -571,7 +598,7 @@ function leave() {
 			note("Display off again 10 s after the run ended (the run started with the display off).");
 		}, Math.max(0, left));
 		note("The run started with the display off: the dashboard shows, and the display goes off 10 s after the run ended unless someone touches the panel.");
-	}, wait + (motionMode() === "static" ? 0 : 210));
+	}, wait + (motionMode() === "static" ? 0 : 160));
 	markButtons();
 }
 function hideNow() {
@@ -584,6 +611,7 @@ function hideNow() {
 	stateChip = null;
 	refusal = null;
 	wordsUntil = 0;
+	blinkStart = -1;
 	markButtons();
 }
 
@@ -630,7 +658,7 @@ function startListening(base, followUp) {
 	later(base + 450, () => enter(followUp ? "followup" : "listening"));
 }
 function endOfSpeech(at) {
-	later(at, () => { setMicrophone(null); nod(); });
+	later(at, () => { setMicrophone(null); nod(); enter("thinking"); });
 }
 
 const RUNS = {
@@ -640,7 +668,6 @@ const RUNS = {
 		later(base + 850, () => { userSpeaking = true; });
 		later(base + 3400, () => { userSpeaking = false; });
 		endOfSpeech(base + 4400);
-		later(base + 4700, () => enter("thinking"));
 		later(base + 5100, () => hear("heard_1"));
 		later(base + 6500, () => enter("speaking"));
 		later(base + 9700, () => outcome("ok", 500));
@@ -651,7 +678,6 @@ const RUNS = {
 		later(850, () => { userSpeaking = true; });
 		later(2800, () => { userSpeaking = false; });
 		endOfSpeech(3800);
-		later(4100, () => enter("thinking"));
 		later(4500, () => hear("heard_1"));
 		later(5700, () => enter("speaking"));
 		later(8300, () => outcome("ok", 500));
@@ -659,7 +685,6 @@ const RUNS = {
 		later(9300, () => { userSpeaking = true; });
 		later(10400, () => { userSpeaking = false; });
 		endOfSpeech(11400);
-		later(11700, () => enter("thinking"));
 		later(12100, () => hear("heard_2"));
 		later(12900, () => enter("speaking"));
 		later(14900, () => outcome("ok", 500));
@@ -670,7 +695,6 @@ const RUNS = {
 		later(850, () => { userSpeaking = true; });
 		later(2600, () => { userSpeaking = false; });
 		endOfSpeech(3600);
-		later(3900, () => enter("thinking"));
 		later(4300, () => hear("heard_long"));
 		later(20900, () => enter("speaking"));
 		later(23500, () => outcome("ok", 500));
@@ -686,7 +710,6 @@ const RUNS = {
 		later(850, () => { userSpeaking = true; });
 		later(2200, () => { userSpeaking = false; });
 		endOfSpeech(3200);
-		later(3500, () => enter("thinking"));
 		later(4300, () => outcome("not-understood", 2500));
 	},
 	announcement() {
@@ -710,8 +733,8 @@ const RUNS = {
 
 function nod() {
 	if (motionMode() !== "full") return;
-	set("gy", 6, 130, "move");
-	set("gy", 0, 130, "move", 130);
+	set("gy", 9, 90, "enter");
+	set("gy", 0, 160, "move", 90);
 }
 
 function stopByTap() {
@@ -776,7 +799,7 @@ document.querySelectorAll("[data-state]").forEach(b => b.addEventListener("click
 	answerPlaying = s === "speaking" || s === "announcing";
 	if (s === "thinking") {
 		hear("heard_1");
-		note("The recognised words show for 3 s; the chip says “One moment” after 4 s (at once at night or with reduced motion) and “Still working on it” after 15 s.");
+		note("The recognised words show for 3 s; the chip says “One moment” after 4 s (after 1.5 s with reduced motion) and “Still working on it” after 15 s.");
 	}
 	enter(s);
 }));
@@ -803,12 +826,20 @@ document.querySelectorAll("input[name=fps]").forEach(r => r.addEventListener("ch
 document.querySelectorAll("input[name=src]").forEach(r => r.addEventListener("change", e => { opts.src = e.target.value; }));
 const slider = document.getElementById("slider");
 
-function speechEnvelope() {
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+function toWire(db) { return Math.round(255 * clamp01((db - LEVEL.wire[0]) / (LEVEL.wire[1] - LEVEL.wire[0]))); }
+function fromWire(raw, range) {
+	if (raw === null) return 0;
+	const db = LEVEL.wire[0] + (LEVEL.wire[1] - LEVEL.wire[0]) * raw / 255;
+	return Math.pow(clamp01((db - range[0]) / (range[1] - range[0])), LEVEL.shape);
+}
+function powerSum(a, b) { return 10 * Math.log10(Math.pow(10, a / 10) + Math.pow(10, b / 10)); }
+function speechEnvelope(peakDb, floorDb) {
 	let next = 0, words = [];
 	return now => {
 		while (now > next) {
 			const syllables = 2 + Math.floor(Math.random() * 3);
-			let t0 = next;
+			let t0 = Math.max(next, now - 400);
 			for (let i = 0; i < syllables; i++) {
 				const len = 160 + Math.random() * 90;
 				words.push({ t0, len, a: 0.55 + Math.random() * 0.45 });
@@ -817,37 +848,58 @@ function speechEnvelope() {
 			next = t0 + 120 + Math.random() * 260;
 		}
 		words = words.filter(w => w.t0 + w.len > now - 50);
-		let v = 0.04 + Math.random() * 0.03;
+		let a = 0;
 		for (const w of words) {
 			const p = (now - w.t0) / w.len;
-			if (p >= 0 && p <= 1) v = Math.max(v, w.a * Math.sin(Math.PI * p) * (0.85 + Math.random() * 0.15));
+			if (p >= 0 && p <= 1) a = Math.max(a, w.a * Math.sin(Math.PI * p) * (0.85 + Math.random() * 0.15));
 		}
-		return Math.min(1, v);
+		const floor = floorDb + (Math.random() - 0.5) * 4;
+		return a > 0.001 ? powerSum(floor, peakDb + 20 * Math.log10(a)) : floor;
 	};
 }
-const userVoice = speechEnvelope();
-const answerVoice = speechEnvelope();
-const level = { inRaw: null, outRaw: null, inF: 0, outF: 0, lastBlock: 0 };
+const ROOM_DB = -52;
+const userVoice = speechEnvelope(-18, ROOM_DB);
+const answerVoice = speechEnvelope(-12, -75);
+const level = { inRaw: null, outRaw: null, inF: 0, outF: 0, inE: { x: 0, v: 0 }, outE: { x: 0, v: 0 }, lastBlock: 0, outQ: [], outNext: 0 };
+function sliderWire() { return Math.round(slider.value / 100 * 255); }
 function sampleLevels(now) {
+	if (answerPlaying && (state === "speaking" || state === "announcing")) {
+		if (!level.outQ.length) level.outNext = now;
+		while (level.outNext <= now + LEVEL.lead + 32) {
+			const raw = opts.src === "speech" ? toWire(answerVoice(level.outNext)) : opts.src === "slider" ? sliderWire() : 0;
+			level.outQ.push({ at: level.outNext, raw });
+			level.outNext += 32;
+		}
+		level.outQ = level.outQ.filter(b => b.at > now - 64);
+	} else {
+		level.outQ = [];
+	}
+	level.outRaw = outAt(now);
 	if (now - level.lastBlock < 32) return;
 	level.lastBlock = now;
-	const manual = opts.src === "slider" ? slider.value / 100 : 0;
 	if (facts.microphone === "speech" && (state === "listening" || state === "followup")) {
-		const v = opts.src === "speech" ? (userSpeaking ? userVoice(now) : 0.03 + Math.random() * 0.03) : opts.src === "slider" ? manual : 0.02;
-		level.inRaw = Math.round(v * 255);
+		const db = opts.src === "speech" ? (userSpeaking ? userVoice(now) : ROOM_DB + (Math.random() - 0.5) * 4) : ROOM_DB;
+		level.inRaw = opts.src === "slider" ? sliderWire() : toWire(db);
 	} else {
 		level.inRaw = null;
 	}
-	if (answerPlaying && (state === "speaking" || state === "announcing")) {
-		const v = opts.src === "speech" ? answerVoice(now) : opts.src === "slider" ? manual : 0;
-		level.outRaw = Math.round(v * 255);
-	} else {
-		level.outRaw = null;
-	}
+}
+function outAt(t) {
+	let raw = null;
+	for (const b of level.outQ) if (b.at <= t) raw = b.raw;
+	return raw;
 }
 function follow(current, target, dt) {
 	const tau = target > current ? 80 : 300;
 	return current + (target - current) * (1 - Math.exp(-dt / tau));
+}
+function spring(s, target, dt) {
+	const { w, z } = EYE_SPRING;
+	for (let left = dt / 1000; left > 1e-9; left -= 0.004) {
+		const h = Math.min(0.004, left);
+		s.v += (w * w * (target - s.x) - 2 * z * w * s.v) * h;
+		s.x += s.v * h;
+	}
 }
 
 const MOVES = ["gx", "gy", "scale", "open", "squint", "raise", "tilt"];
@@ -856,9 +908,9 @@ function moving(now) {
 }
 let blinkAt = 0, blinkStart = -1, blinkArmed = false;
 function blinkFactor(now, enabled) {
-	if (!enabled) { blinkArmed = false; blinkStart = -1; return 1; }
-	if (!blinkArmed) { blinkArmed = true; blinkAt = now + 2000 + Math.random() * 2500; }
-	if (blinkStart < 0 && now >= blinkAt) {
+	if (!enabled) blinkArmed = false;
+	else if (!blinkArmed) { blinkArmed = true; blinkAt = now + 2000 + Math.random() * 2500; }
+	if (enabled && blinkStart < 0 && now >= blinkAt) {
 		if (moving(now)) blinkAt = now + 300;
 		else blinkStart = now;
 	}
@@ -870,6 +922,24 @@ function blinkFactor(now, enabled) {
 		blinkAt = now + 3500 + Math.random() * 2500;
 	}
 	return 1;
+}
+
+function saccade(t) {
+	if (t <= 0) return 0;
+	let at = 0, from = 0, to = SACCADE.dx;
+	for (let i = 0; ; i++) {
+		if (t < at + SACCADE.dart) return from + (to - from) * EASE.enter((t - at) / SACCADE.dart);
+		const hold = SACCADE.holds[i % SACCADE.holds.length];
+		if (t < at + SACCADE.dart + hold) return to;
+		at += SACCADE.dart + hold;
+		from = to;
+		to = -to;
+	}
+}
+function gazeX(now, side) {
+	const t = now - since.thinking - SACCADE.first;
+	const lead = saccade(t), trail = saccade(t - SACCADE.lag);
+	return side * (lead - trail) >= 0 ? lead : trail;
 }
 
 function capsule(c, x, y, w, h) {
@@ -909,10 +979,11 @@ function frame(now) {
 	const dt = Math.min(100, now - lastFrame);
 	lastFrame = now;
 	sampleLevels(now);
-	const inTarget = level.inRaw === null ? 0 : level.inRaw / 255;
-	const outTarget = level.outRaw === null ? 0 : level.outRaw / 255;
+	const inTarget = fromWire(level.inRaw, LEVEL.in);
 	level.inF = follow(level.inF, inTarget, dt);
-	level.outF = follow(level.outF, outTarget, dt);
+	level.outF = follow(level.outF, fromWire(level.outRaw, LEVEL.out), dt);
+	spring(level.inE, inTarget, dt);
+	spring(level.outE, fromWire(outAt(now + LEVEL.lead), LEVEL.out), dt);
 	updateChip(now);
 	updateWords(now);
 	document.getElementById("badge").classList.toggle("show", facts.microphone === "wake");
@@ -939,15 +1010,18 @@ function draw(now) {
 	const night = opts.night;
 	const inL = live ? level.inF : 0;
 	const outL = live ? level.outF : 0;
+	const inE = live ? clamp01(level.inE.x) : 0;
+	const outE = live ? clamp01(level.outE.x) : 0;
 	const eyes = value("eyes", now);
 	const dim = value("dim", now) * eyes * (night ? NIGHT.eyes : 1);
 	const glow = [value("gr", now), value("gg", now), value("gb", now)].map(Math.round);
 	const glowA = value("glowA", now) * value("dim", now) * eyes * (night ? NIGHT.glow : 1);
 
-	let halo = value("haloIn", now) * (0.25 + 0.75 * inL) + value("haloOut", now) * (0.15 + 0.6 * outL) + value("haloFixed", now);
+	const haloIn = value("haloIn", now);
+	let halo = haloIn * (0.25 + 0.75 * inL) + value("haloOut", now) * (0.15 + 0.6 * outL) + value("haloFixed", now);
 	halo *= b * eyes;
 	if (night) halo = 0;
-	if (mode === "static") halo = Math.min(halo, value("haloIn", now) * 0.4 + value("haloOut", now) * 0.3 + value("haloFixed", now));
+	if (mode === "static") halo = Math.min(halo, haloIn * 0.4 + value("haloOut", now) * 0.3 + value("haloFixed", now));
 	if (halo > 0.001) {
 		ctx.globalCompositeOperation = "lighter";
 		const core = ctx.createRadialGradient(CX, CY, 0, CX, CY, HALO.core);
@@ -956,7 +1030,7 @@ function draw(now) {
 		core.addColorStop(1, rgba(glow, 0));
 		ctx.fillStyle = core;
 		ctx.fillRect(CX - HALO.core, CY - HALO.core, 2 * HALO.core, 2 * HALO.core);
-		const outerGain = value("haloIn", now) > 0.5 ? 0.6 + 0.4 * inL : 1;
+		const outerGain = 1 - haloIn * 0.4 * (1 - inL);
 		const outer = ctx.createRadialGradient(CX, CY, 40, CX, CY, HALO.outer);
 		outer.addColorStop(0, rgba(glow, HALO.outerA * halo * outerGain));
 		outer.addColorStop(1, rgba(glow, 0));
@@ -964,41 +1038,49 @@ function draw(now) {
 		ctx.fillRect(CX - HALO.outer, CY - HALO.outer, 2 * HALO.outer, 2 * HALO.outer);
 	}
 
-	const glance = full ? value("glance", now) * 9 * Math.sin(now / 2800 * 2 * Math.PI) : 0;
-	const sway = full ? value("sway", now) * 6 * Math.sin(now / 1000 * 2 * Math.PI) : 0;
+	const glance = full ? value("glance", now) : 0;
+	const sway = full ? value("sway", now) * 6 * Math.sin((now - since.timer) / 1000 * 2 * Math.PI) : 0;
 	const bobAmt = value("bob", now);
 	const levelH = value("levelH", now);
 	const scale = value("scale", now);
-	const gx = value("gx", now) + glance + sway;
-	const gy = value("gy", now) - (full ? 4.5 * outL * bobAmt : 0);
-	const heightGain = 1 + (night ? 0.03 : (full ? 0.06 : 0)) * (inL * levelH + outL * bobAmt);
-	const widthGain = 1 - (full ? 0.03 * outL * bobAmt : 0);
+	const gy = value("gy", now) - (full ? 10.5 * outE * bobAmt : 0);
+	let heightGain = 1, widthGain = 1;
+	if (full) {
+		const breath = BREATH.amount * levelH * (1 - inE) * Math.sin((now - since.listening) / BREATH.period * 2 * Math.PI);
+		heightGain = 1 + 0.12 * inE * levelH + 0.15 * outE * bobAmt + breath;
+		widthGain = 1 - 0.05 * inE * levelH - 0.06 * outE * bobAmt;
+	} else if (night && live) {
+		heightGain = 1 + 0.03 * (inE * levelH + outE * bobAmt);
+	}
 	const blink = blinkFactor(now, full && value("blinkOn", now) > 0.5);
-	const open = value("open", now);
-	const h = Math.max(9, EYE_H * scale * open * value("squint", now) * value("raise", now) * blink * heightGain);
-	const w = EYE_W * scale * widthGain;
+	const stretch = value("open", now) * value("raise", now) * blink;
+	const squash = full ? Math.max(0.94, Math.min(1.12, 1 + 0.12 * (1 - stretch))) : 1;
+	const squint = value("squint", now), asym = value("asym", now);
+	const w = EYE_W * scale * widthGain * squash;
 	const tilt = value("tilt", now) * Math.PI / 180;
 	const grey = value("grey", now);
+	const band = value("band", now);
 	const top = mix(COLOR.eyeTop, COLOR.greyTop, grey);
 	const mid = mix(COLOR.eyeMid, COLOR.greyMid, grey);
 	const bottom = mix(COLOR.eyeBottom, COLOR.greyBottom, grey);
 
 	for (const side of [-1, 1]) {
-		const x = CX + side * EYE_DX * scale + gx;
+		const h = Math.max(9, EYE_H * scale * stretch * (squint - side * asym) * heightGain);
+		const x = CX + side * EYE_DX * scale + value("gx", now) + (glance > 0.001 ? glance * gazeX(now, side) : 0) + sway;
 		const y = CY + gy;
 		ctx.save();
 		ctx.translate(x, y);
 		ctx.rotate(side * tilt);
 		if (glowA > 0.001) {
 			ctx.globalCompositeOperation = "lighter";
-			const sprite = glowSprite(w, h, glow, glowA);
+			const sprite = glowSprite(EYE_W, h, glow, glowA);
 			ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
 		}
 		ctx.globalCompositeOperation = "source-over";
 		ctx.globalAlpha = Math.max(0, Math.min(1, dim));
 		const g = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
 		g.addColorStop(0, rgba(top, 1));
-		g.addColorStop(0.45, rgba(mid, 1));
+		g.addColorStop(band, rgba(mid, 1));
 		g.addColorStop(1, rgba(bottom, 1));
 		ctx.fillStyle = g;
 		capsule(ctx, 0, 0, w, h);
