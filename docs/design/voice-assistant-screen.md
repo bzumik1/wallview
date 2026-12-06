@@ -11,7 +11,7 @@ Jakub's direction (2026-12-06): a character made of two glowing eyes on a dark b
 Reconciled with the WallView design system:
 
 - **Bare capsules, no pupils.** The capsule is the logo's band shape (flat strokes with round ends, [`README.md`](README.md#logo)), it reads at 2 m, and it stays calm and premium rather than cartoonish. Without pupils the eyes never stare at someone in the room; gaze is shown by moving and squashing the whole pair.
-- **Colours from the tokens.** The eye body is a vertical gradient from a light tint of Accent `#22D3EE` at the top to a light tint of Media `#8B5CF6` at the bottom (each mixed 60 % with Text `#F8FAFC`: `#A2EAF6` to `#CCBBFA`), the mood board's cyan-to-violet. The glow around the eyes carries the state: Accent cyan while the panel takes sound in, Primary `#0A84FF` while it thinks, Media violet while it gives sound out. Shape and words carry the same meaning, so no state depends on colour alone.
+- **Colours from the tokens.** The eye body is a vertical gradient from a light tint of Accent `#22D3EE` at the top to a light tint of Media `#8B5CF6` at the bottom (each mixed 40 % with Text `#F8FAFC`: `#78E3F4` to `#B79BF8`, with a near-white `#E8F6FF` band at 45 % of the height), the mood board's cyan-to-violet. The glow around the eyes carries the state: Accent cyan while the panel takes sound in, Primary `#0A84FF` while it thinks, Media violet while it gives sound out. Shape and words carry the same meaning, so no state depends on colour alone.
 - **No head outline.** The mood board's dim circle becomes the halo: a soft light behind the eyes that only exists while there is sound.
 - **Background** is the tokens' base gradient (`background.base`) without its corner glows, so the halo is the only light on the screen. It is the same pre-rendered picture as the other native screens, minus the glows.
 
@@ -59,7 +59,7 @@ The UI picks the pose from the agent's voice facts ([below](#agent-facts-over-ui
 | Follow-up | phase `listening` with `follow_up` (switch on, #182) | a quick "eyebrow raise": height 1.1 and back (300 ms Spring), then Listening | as Listening | **mic icon + "Listening again"** | wake sound, always (#181) |
 | Announcement | phase `announcing` (#189) | Wake, then Speaking with the output level | violet | speaker icon + "Announcement" | chime, then the message |
 | Timer | phase `timer` | Wake, then a gentle sway of the pair, 4 dp each way, once per chime (1 s period) | violet, halo at 0.3 steady | bell icon + "Timer finished" | chime three times |
-| Error | outcome `error:*` | eyes narrow to 55 % height and the inner ends dip 4 dp (an apologetic look, 260 ms Move); no shake | glow desaturates to Text secondary `#94A3B8` (300 ms Move); no halo | warning triangle in Warning `#F59E0B` + "I didn't hear anything" (no speech), "Sorry, I didn't get that" (not understood) or "Something went wrong" (any other failure) | the falling error tone |
+| Error | outcome `error:*` | eyes narrow to 42 % height and tilt 10° apart so their outer ends droop (an apologetic look, 260 ms Move); no shake | glow desaturates to Text secondary `#94A3B8` (300 ms Move); no halo | warning triangle in Warning `#F59E0B` + "I didn't hear anything" (no speech), "Sorry, I didn't get that" (not understood) or "Something went wrong" (any other failure) | the falling error tone |
 | Home Assistant unreachable | outcome `refused:no-session`, or a wake word with Home Assistant offline | half open (50 % height), dim (60 %) | glow `#94A3B8` at 40 % | cloud with a slash + "Home Assistant is not reachable" | error tone |
 | Microphone off | outcome `refused:off` (Listen while the voice mode is Off), the mode switched Off during a run, or `refused:microphone` | closed: 6 dp lines | none | microphone with a slash + "Microphone is off" or "Microphone not working" | error tone where the agent plays one |
 | Busy | outcome `refused:busy` | Wake, a short squint (200 ms) | as Thinking | "Try again in a moment" | error tone |
@@ -138,7 +138,7 @@ The UI draws in software today (tiny-skia into `wl_shm` buffers, [state of `wall
 | Backdrop | the base gradient, 480×480, at start | copied into the dirty rectangle (restores what the last frame drew) |
 | Halo | two 8-bit alpha masks (core 210 px, outer 375 px across), blurred once at start | added onto the backdrop by a tight row loop: `out = backdrop + mask × k`, with `k` the colour × level × fade, 3 multipliers per frame; the colour can change continuously without re-rendering anything |
 | Eye glow | one 8-bit mask of a blurred capsule (60 × 108 px plus 24 px of blur each side) at start, scaled only in height | added the same way, once per eye |
-| Eye body | anti-aliased capsule path with a two-stop linear gradient | filled by tiny-skia, twice |
+| Eye body | anti-aliased capsule path with a three-stop linear gradient | filled by tiny-skia, twice |
 | Chip | text and icon, on change only | blitted once into its own rectangle, outside the dirty rectangle of the eyes |
 
 Additive light on the dark backdrop needs no read of the destination buffer beyond the backdrop copy, and no runtime blur exists anywhere. The masks take about 0.2 MB.
