@@ -14,6 +14,10 @@ use super::microphone::{CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES};
 pub const TEST_DIRECTORY: &str = "/run/wallview/voice-test";
 const INPUT: &str = "input.raw";
 const INPUT_USED: &str = "input.used";
+const WAKE_INPUT: &str = "wake-input.raw";
+const WAKE_INPUT_USED: &str = "wake-input.used";
+const WAKE_COUNT: &str = "wake-count";
+const WAKE_COUNTS: &str = "wake-counts.json";
 const ANSWER_FORMAT: &str = "S16_LE";
 const ANSWER_CHANNELS: u32 = 1;
 const PACING_STEP: Duration = Duration::from_millis(20);
@@ -52,7 +56,23 @@ const STAGES: [(Stage, &str); 10] = [
 pub enum Trigger {
     Button,
     WakeWord,
+    PanelWakeWord,
     Continue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Injection {
+    Command,
+    WakeWord,
+}
+
+impl Injection {
+    fn files(self) -> (&'static str, &'static str) {
+        match self {
+            Injection::Command => (INPUT, INPUT_USED),
+            Injection::WakeWord => (WAKE_INPUT, WAKE_INPUT_USED),
+        }
+    }
 }
 
 impl Trigger {
@@ -60,6 +80,7 @@ impl Trigger {
         match self {
             Trigger::Button => "button",
             Trigger::WakeWord => "wake",
+            Trigger::PanelWakeWord => "panel",
             Trigger::Continue => "continue",
         }
     }
@@ -260,11 +281,18 @@ impl Run {
     }
 }
 
-pub fn take_input(directory: &Path) -> Option<File> {
+pub fn wake_count_files() -> Option<(PathBuf, PathBuf)> {
+    let directory = test_directory()?;
+    let flag = directory.join(WAKE_COUNT);
+    flag.is_file().then(|| (directory.join(WAKE_COUNTS), flag))
+}
+
+pub fn take_input(directory: &Path, injection: Injection) -> Option<File> {
     if !directory.is_dir() {
         return None;
     }
-    let path = directory.join(INPUT);
+    let (input, used) = injection.files();
+    let path = directory.join(input);
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
@@ -273,7 +301,7 @@ pub fn take_input(directory: &Path) -> Option<File> {
             return None;
         }
     };
-    if let Err(error) = fs::rename(&path, directory.join(INPUT_USED)) {
+    if let Err(error) = fs::rename(&path, directory.join(used)) {
         crate::log_warning!("voice: cannot rename the test input, not using it: {error}");
         return None;
     }
@@ -471,16 +499,22 @@ mod tests {
     #[test]
     fn takes_the_input_once_and_renames_it() {
         let directory = scratch("input");
-        assert!(take_input(&directory).is_none());
+        assert!(take_input(&directory, Injection::Command).is_none());
+        fs::write(directory.join(WAKE_INPUT), [9u8]).unwrap();
+        assert!(take_input(&directory, Injection::Command).is_none());
         fs::write(directory.join(INPUT), [1u8, 2, 3]).unwrap();
-        let mut file = take_input(&directory).unwrap();
+        let mut file = take_input(&directory, Injection::Command).unwrap();
         assert!(!directory.join(INPUT).exists());
         assert!(directory.join(INPUT_USED).exists());
         let mut content = Vec::new();
         file.read_to_end(&mut content).unwrap();
         assert_eq!(content, [1, 2, 3]);
-        assert!(take_input(&directory).is_none());
-        assert!(take_input(&directory.join("missing")).is_none());
+        assert!(take_input(&directory, Injection::Command).is_none());
+        assert!(take_input(&directory.join("missing"), Injection::Command).is_none());
+        assert!(take_input(&directory, Injection::WakeWord).is_some());
+        assert!(!directory.join(WAKE_INPUT).exists());
+        assert!(directory.join(WAKE_INPUT_USED).exists());
+        assert!(take_input(&directory, Injection::WakeWord).is_none());
         fs::remove_dir_all(directory).unwrap();
     }
 

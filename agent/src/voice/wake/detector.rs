@@ -69,11 +69,12 @@ struct Smoother {
     last: usize,
     ignore: i32,
     fresh: bool,
+    highest: u8,
 }
 
 impl Smoother {
     fn new(cutoff: f32, window: usize) -> Self {
-        Smoother { cutoff: (cutoff * 255.0) as u8, values: vec![0; window], last: 0, ignore: -COOL_OFF_SLICES, fresh: false }
+        Smoother { cutoff: (cutoff * 255.0) as u8, values: vec![0; window], last: 0, ignore: -COOL_OFF_SLICES, fresh: false, highest: 0 }
     }
 
     fn clear(&mut self) {
@@ -87,11 +88,17 @@ impl Smoother {
         self.fresh = false;
     }
 
+    fn mean(&self) -> u8 {
+        let sum: u32 = self.values.iter().map(|&value| u32::from(value)).sum();
+        (sum / self.values.len() as u32) as u8
+    }
+
     fn slice(&mut self, probability: Option<u8>) -> Option<(u8, u8)> {
         if let Some(probability) = probability {
             self.last = (self.last + 1) % self.values.len();
             self.values[self.last] = probability;
             self.fresh = true;
+            self.highest = self.highest.max(self.mean());
         }
         if self.values[self.last] < self.cutoff {
             self.ignore = (self.ignore + 1).min(0);
@@ -194,6 +201,10 @@ impl Detector {
 
     pub fn words(&self) -> &[WakeWord] {
         &self.words
+    }
+
+    pub fn take_highest(&mut self) -> Vec<f32> {
+        self.words.iter_mut().map(|word| f32::from(std::mem::take(&mut word.smoother.highest)) / 255.0).collect()
     }
 
     pub fn reset(&mut self, position: u64) {
@@ -313,5 +324,15 @@ mod tests {
         smoother.ignore = -1;
         assert_eq!(smoother.slice(Some(255)), None);
         assert_eq!(smoother.slice(Some(100)), Some((177, 255)));
+    }
+
+    #[test]
+    fn keeps_the_highest_window_average_also_in_the_cool_off() {
+        let mut smoother = Smoother::new(0.9, 2);
+        run(&mut smoother, &[Some(100), Some(200), None, Some(0)]);
+        assert_eq!(smoother.ignore, -COOL_OFF_SLICES + 4);
+        assert_eq!(smoother.highest, 150);
+        smoother.restart();
+        assert_eq!(smoother.highest, 150);
     }
 }

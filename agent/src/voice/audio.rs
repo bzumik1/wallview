@@ -248,17 +248,23 @@ impl Capture {
         }
     }
 
+    pub fn pause_test_input(&self) {
+        if let Some(feeding) = &self.test_input {
+            feeding.store(false, Ordering::SeqCst);
+        }
+    }
+
     pub fn open(
         gain: impl Fn() -> i32 + Send + 'static,
         echo_cancellation: Option<Preset>,
-        test_input: bool,
+        injection: Option<measure::Injection>,
         deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
         ended: impl FnOnce(&AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
-        if let Some(file) = test_input.then(|| measure::take_input(Path::new(measure::TEST_DIRECTORY))).flatten() {
+        if let Some((injection, file)) = injection.and_then(|injection| Some((injection, measure::take_input(Path::new(measure::TEST_DIRECTORY), injection)?))) {
             crate::log_info!("voice: capture from the test input");
             let stopping = Arc::new(AtomicBool::new(false));
-            let feeding = Arc::new(AtomicBool::new(false));
+            let feeding = Arc::new(AtomicBool::new(injection == measure::Injection::WakeWord));
             let input = InjectedInput::new(file, feeding.clone(), stopping.clone());
             let reader = spawn_reader(input, Conditioner::new(), gain, deliver, ended, stopping.clone())?;
             return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None, test_input: Some(feeding) });

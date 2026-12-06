@@ -362,6 +362,9 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
         "display": {
             "on": device.backlight_on(),
         },
+        "voice": {
+            "streaming": device.voice.streaming(),
+        },
         "update": {
             "state": update.phase.text(),
             "version": update.version,

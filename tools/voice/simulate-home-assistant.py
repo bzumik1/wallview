@@ -182,7 +182,7 @@ async def main():
     check("microphone sends silence while the speaker plays", await wait_for(lambda: audio[-1] == bytes(1024), 2))
 
     cfg = await cli.get_voice_assistant_configuration(5)
-    check("configuration answered", cfg.max_active_wake_words == 0 and not cfg.available_wake_words)
+    check("configuration answered", cfg.max_active_wake_words == 2 and not cfg.available_wake_words and not cfg.active_wake_words)
 
     cli.number_command(names["microphone_gain"].key, 6)
     cli.number_command(names["speaker_volume"].key, 40)

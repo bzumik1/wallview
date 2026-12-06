@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
@@ -15,9 +16,12 @@ use crate::esphome::Sender;
 use crate::media::Claim;
 
 use super::audio::{self, Capture, Levels, Playback, SpeechDetector};
-use super::measure::{self, Run, Stage, Trigger};
+use super::listener::{self, Counter, Heard, Listener};
+use super::measure::{self, Injection, Run, Stage, Trigger};
+use super::microphone::SETTLE_SAMPLES;
 use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD, OPEN_MICROPHONE, TRAILING_QUIET};
-use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
+use super::wake::detector::Detection;
+use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_PANEL_WAKE_WORD, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
 
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
@@ -130,6 +134,10 @@ struct Worker {
     capture: Option<Capture>,
     capture_generation: u64,
     capture_ready: bool,
+    capture_mode: Mode,
+    listener: Option<Listener>,
+    listener_for: Option<Vec<String>>,
+    pending_wake: Option<(String, Instant)>,
     levels: Levels,
     speech: SpeechDetector,
     levels_stage: Option<&'static str>,
@@ -168,6 +176,10 @@ impl Worker {
             capture: None,
             capture_generation: 0,
             capture_ready: false,
+            capture_mode: Mode::Off,
+            listener: None,
+            listener_for: None,
+            pending_wake: None,
             levels: Levels::new(),
             speech: SpeechDetector::new(),
             levels_stage: None,
@@ -238,6 +250,7 @@ impl Worker {
                 failed = true;
                 break;
             }
+            self.manage_listener(mode);
             let actions = self.manage_microphone(now, mode);
             if actions.into_iter().any(|action| self.apply(action).is_err()) {
                 failed = true;
@@ -253,6 +266,7 @@ impl Worker {
                 self.finish_run();
             }
             self.device.voice.set_status(self.status(mode));
+            self.device.voice.set_streaming(self.pipeline.streaming());
             self.hold_speaker();
         }
         let unheard = self.device.voice.close_session() != self.listen_requests;
@@ -263,8 +277,9 @@ impl Worker {
         }
         self.finish_run();
         if !failed && self.pipeline.wants_microphone() {
-            failed = self.request(false, 0, String::new()).is_err();
+            failed = self.request(false, 0, String::new(), String::new()).is_err();
         }
+        self.device.voice.set_streaming(false);
         if failed {
             crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
             self.sender.close();
@@ -354,6 +369,12 @@ impl Worker {
             STATUS_CONVERSATION
         } else if mode == Mode::Button {
             STATUS_BUTTON
+        } else if mode == Mode::PanelWakeWord {
+            if self.listener.is_some() {
+                STATUS_WAKE_WORD
+            } else {
+                STATUS_NO_PANEL_WAKE_WORD
+            }
         } else if self.pipeline.wake_word_unavailable() {
             STATUS_NO_WAKE_WORD
         } else {
@@ -419,6 +440,7 @@ impl Worker {
                 }
                 self.capture_ready = true;
                 self.microphone_failed = false;
+                let actions = self.hear(now, &chunk);
                 if std::mem::take(&mut self.pending_cue) {
                     self.cue();
                 }
@@ -444,7 +466,7 @@ impl Worker {
                         return vec![Action::Stop];
                     }
                 }
-                Vec::new()
+                actions
             }
             Inbound::PlaybackFinished(generation) => {
                 if generation != self.generation || self.playback.is_none() {
@@ -506,6 +528,77 @@ impl Worker {
             }
             _ => Vec::new(),
         }
+    }
+
+    fn hear(&mut self, now: Instant, chunk: &[u8]) -> Vec<Action> {
+        let armed = self.pipeline.ready_for_wake_word() && self.playback.is_none() && now >= self.levels_held_until;
+        let Some(listener) = &mut self.listener else {
+            return Vec::new();
+        };
+        match listener.hear(&listener::samples(chunk), armed) {
+            Heard::Nothing => Vec::new(),
+            Heard::CountingEnded => {
+                crate::log_notice!("voice: wake word counting ended, the test flag is gone");
+                self.listener = None;
+                self.listener_for = None;
+                self.capture = None;
+                Vec::new()
+            }
+            Heard::WakeWord(detection) => self.wake_word_heard(now, detection),
+        }
+    }
+
+    fn wake_word_heard(&mut self, now: Instant, detection: Detection) -> Vec<Action> {
+        let actions = self.pipeline.wake_word(now, self.device.voice.mode());
+        if !actions.iter().any(|action| matches!(action, Action::Start { .. })) {
+            return actions;
+        }
+        crate::log_info!("voice: wake word {} heard on the panel, probability {:.2}, cutoff {:.2}", detection.id, detection.probability, detection.cutoff);
+        self.chime_held = false;
+        if let Some(capture) = &self.capture {
+            capture.pause_test_input();
+        }
+        self.pending_wake = Some((detection.phrase, now));
+        actions
+    }
+
+    fn manage_listener(&mut self, mode: Mode) {
+        if mode != Mode::PanelWakeWord {
+            self.listener = None;
+            self.listener_for = None;
+            return;
+        }
+        if self.listener.as_ref().is_some_and(Listener::counting) {
+            return;
+        }
+        let active = self.device.voice.wake_words();
+        if self.listener_for.as_ref() == Some(&active) {
+            return;
+        }
+        self.listener_for = Some(active.clone());
+        self.listener = None;
+        let directory = Path::new(listener::MODEL_DIRECTORY);
+        let counter = measure::wake_count_files().map(|(counts, flag)| Counter::new(counts, flag));
+        let ids = match counter {
+            Some(_) => listener::installed_wake_words(directory).into_iter().map(|word| word.id).collect(),
+            None => active,
+        };
+        let (words, problems) = listener::load(directory, &ids);
+        for problem in problems {
+            crate::log_warning!("voice: cannot load the wake word {problem}");
+        }
+        if words.is_empty() {
+            return;
+        }
+        if counter.is_some() {
+            crate::log_notice!("voice: counting wake words only for a test, no run starts on a detection");
+        }
+        let mut listener = Listener::new(words, counter);
+        crate::log_info!("voice: listening on the panel for {}", listener.ids().join(", "));
+        if let Some(capture) = &self.capture {
+            listener.restart(SETTLE_SAMPLES as u64, capture.injected());
+        }
+        self.listener = Some(listener);
     }
 
     fn cue(&mut self) {
@@ -586,19 +679,31 @@ impl Worker {
                 self.pending_cue = false;
                 self.cue_after_chime = false;
                 let press = self.pending_press.take();
+                let wake = self.pending_wake.take();
+                let mut wake_word_phrase = String::new();
                 if flags & FLAG_USE_WAKE_WORD == 0 {
                     self.pending_error_tone = false;
-                    let (trigger, origin) = press.map_or_else(|| (Trigger::Continue, Instant::now()), |press| (Trigger::Button, press));
+                    let (trigger, origin) = match (wake, press) {
+                        (Some((phrase, heard)), _) => {
+                            wake_word_phrase = phrase;
+                            (Trigger::PanelWakeWord, heard)
+                        }
+                        (None, Some(press)) => (Trigger::Button, press),
+                        (None, None) => (Trigger::Continue, Instant::now()),
+                    };
                     self.begin_run(trigger, origin);
+                    if let (Some(run), Some(capture), false) = (&mut self.run, &self.capture, wake_word_phrase.is_empty()) {
+                        run.set_injected(capture.injected());
+                    }
                 } else {
                     self.finish_run();
                 }
-                self.request(true, flags, conversation_id)
+                self.request(true, flags, conversation_id, wake_word_phrase)
             }
             Action::Stop => {
                 self.pending_cue = false;
                 self.cue_after_chime = false;
-                self.request(false, 0, String::new())
+                self.request(false, 0, String::new(), String::new())
             }
             Action::EndAudio => {
                 self.mark(Stage::SpeechEnd);
@@ -675,11 +780,12 @@ impl Worker {
         }
     }
 
-    fn request(&self, start: bool, flags: u32, conversation_id: String) -> std::io::Result<()> {
+    fn request(&self, start: bool, flags: u32, conversation_id: String, wake_word_phrase: String) -> std::io::Result<()> {
         let request = VoiceAssistantRequest {
             start,
             conversation_id,
             flags,
+            wake_word_phrase,
             audio_settings: start.then_some(VoiceAssistantAudioSettings { noise_suppression_level: 0, auto_gain: 0, volume_multiplier: 1.0 }),
             ..Default::default()
         };
@@ -687,16 +793,16 @@ impl Worker {
     }
 
     fn manage_microphone(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
-        let wanted = mode == Mode::WakeWord || self.pipeline.wants_microphone();
-        let injected_outside_button = mode != Mode::Button && self.capture.as_ref().is_some_and(|capture| capture.injected());
-        if !wanted || injected_outside_button {
+        let wanted = mode == Mode::WakeWord || (mode == Mode::PanelWakeWord && self.listener.is_some()) || self.pipeline.wants_microphone();
+        let injected_for_another_mode = self.capture_mode != mode && self.capture.as_ref().is_some_and(|capture| capture.injected());
+        if !wanted || injected_for_another_mode {
             self.capture = None;
             return Vec::new();
         }
         if self.capture.is_some() {
             return Vec::new();
         }
-        if now < self.capture_retry && mode == Mode::WakeWord {
+        if now < self.capture_retry && mode.listens_continuously() {
             if !self.microphone_failed {
                 return Vec::new();
             }
@@ -712,11 +818,20 @@ impl Worker {
         let deliver = move |chunk: Vec<u8>| !matches!(chunks.try_send(Inbound::Microphone(generation, chunk)), Err(mpsc::TrySendError::Disconnected(_)));
         let ended = move |stopping: &AtomicBool| post(&ends, Inbound::MicrophoneEnded(generation), stopping);
         let echo_cancellation = voice.echo_cancellation();
-        match Capture::open(move || voice.gain(), echo_cancellation, mode == Mode::Button, deliver, ended) {
+        let injection = match mode {
+            Mode::Button => Some(Injection::Command),
+            Mode::PanelWakeWord if self.listener.is_some() => Some(Injection::WakeWord),
+            _ => None,
+        };
+        match Capture::open(move || voice.gain(), echo_cancellation, injection, deliver, ended) {
             Ok(capture) => {
                 if let Some(run) = &mut self.run {
                     run.set_injected(capture.injected());
                 }
+                if let Some(listener) = &mut self.listener {
+                    listener.restart(SETTLE_SAMPLES as u64, capture.injected());
+                }
+                self.capture_mode = mode;
                 self.capture = Some(capture);
                 Vec::new()
             }
