@@ -195,7 +195,7 @@ function sheet(s) {
 		<div class="slider bri" data-ctl="bri"><div class="fill" style="width:${sliderFraction(s.bri) * 100}%"></div><div class="ico">${ic('sun')}</div></div>
 		<div class="slider vol" data-ctl="vol"><div class="fill" style="width:${s.vol}%"></div><div class="ico">${ic(s.mediaMuted ? 'volx' : 'vol', 's')}</div><div class="num">${s.vol} %</div></div>
 		<div class="vrow">${seg}</div>
-		<div class="brow"><div class="micbtn ${s.muted ? 'muted' : ''}" data-ctl="mute">${ic(s.muted ? 'micoff' : 'mic', 's')}${s.muted ? t.muted : t.mute}</div><div class="offbtn" data-ctl="displayoff">${ic('moon', 's')}${t.displayOff}</div><div class="ibtn" data-ctl="info">${ic('info')}</div></div>
+		<div class="brow"><div class="micbtn ${s.muted ? 'muted' : ''}" data-ctl="mute">${ic(s.muted ? 'micoff' : 'mic', 's')}${s.muted ? t.muted : t.mute}</div><div class="offbtn" data-ctl="displayoff">${t.displayOff}</div><div class="ibtn" data-ctl="info">${ic('info')}</div></div>
 		<div class="grab"></div></div>`;
 }
 
