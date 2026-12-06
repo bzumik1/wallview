@@ -153,6 +153,7 @@ svg.i.l { width: 30px; height: 30px; }
 .status svg { width: 20px; height: 20px; }
 .kv { display: flex; align-items: flex-start; gap: 10px; padding: 7px 16px; line-height: 17px; box-shadow: inset 0 1px rgba(46, 58, 77, 0.7); font-size: 14px; }
 .kv:first-child { box-shadow: none; }
+.facts.tight .kv { padding: 4px 16px; }
 .kv .k { width: 110px; color: var(--text-2); flex: none; }
 .kv .v { flex: 1; text-align: right; }
 .diag { margin: 0 12px 8px; padding: 10px; border-radius: 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); display: flex; gap: 8px; align-items: flex-start; font-size: 16px; font-weight: 500; line-height: 1.32; letter-spacing: -0.011em; }
@@ -301,7 +302,7 @@ svg.i.l { width: 30px; height: 30px; }
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step, in red because what was sent was wrong. The typed name is quoted, since it came from outside. Without a close match: “The panel works with 2.4 GHz only.” Also: wrong password, no address from the router, timeout.</figcaption>
+<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step, in red because the Wi-Fi the person sent did not work. The typed name is quoted, since it came from outside. Without a close match: “The panel works with 2.4 GHz only.” Also: wrong password, no address from the router, timeout.</figcaption>
 </figure>
 
 <figure>
@@ -512,17 +513,17 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col">
 		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
 		<div class="diag"><svg class="i"><use href="#i-alert"/></svg><div data-cs="Wi-Fi funguje, ale Home Assistant neodpovídá.">Wi-Fi works, but Home Assistant does not answer.</div></div>
-		<div>
+		<div class="facts tight">
 			<div class="kv"><span class="k">Wi-Fi</span><span class="v" data-cs="HomeNet · dobrý signál">HomeNet · good signal</span></div>
 			<div class="kv"><span class="k">Home Assistant</span><span class="v" style="color:#FBBF24" data-cs="neodpovídá od 14:05">no answer since 14:05</span></div>
 			<div class="kv"><span class="k" data-cs="Čas">Time</span><span class="v" data-cs="synchronizován">synchronised</span></div>
-			<div class="kv"><span class="k" data-cs="Verze">Version</span><span class="v" data-cs="2026.12.1 · aktualizováno">2026.12.1 · update good</span></div>
+			<div class="kv"><span class="k" data-cs="Verze">Version</span><span class="v" data-cs="2026.12.1 · aktualizace v pořádku">2026.12.1 · update good</span></div>
 			<div class="kv"><span class="k" data-cs="Adresa">Address</span><span class="v">192.0.2.41</span></div>
 		</div>
-		<div class="min" style="padding:0 16px;margin-top:auto;margin-bottom:10px" data-cs="Panel restartujete tak, že mu jednou na 10 s vypnete napájení.">To restart the panel, switch its power off for 10 s, once.</div>
+		<div class="min" style="padding:10px 16px 0;margin-top:auto;margin-bottom:10px" data-cs="Panel restartujete tak, že mu jednou na 10 s vypnete napájení.">To restart the panel, switch its power off for 10 s, once.</div>
 	</div>
 </div>
-<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. “No answer since 14:05” is amber like the offline status. Other diagnoses: “Home Assistant no longer has this panel’s key” (15a, with the key-reset prompt, 21a), overheating, storage, “Back on HomeNet: the new network did not work”, what the health supervisor is about to do. Closes after 60 s.</figcaption>
+<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. The restart note keeps 10 dp from the rows and 10 dp from the bottom edge; when the diagnosis and the rows leave no room for it, the row padding shrinks from 7 to 4 dp (as here), and if that is still not enough the note is dropped. “No answer since 14:05” is amber like the offline status. Other diagnoses: “Home Assistant no longer has this panel’s key” (15a, with the key-reset prompt, 21a), overheating, storage, “Back on HomeNet: the new network did not work”, what the health supervisor is about to do. Closes after 60 s.</figcaption>
 </figure>
 
 <figure>
@@ -686,7 +687,7 @@ svg.i.l { width: 30px; height: 30px; }
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>23 · Update failed.</b> Before the restart only. Amber, not red: nothing the person entered was wrong; nothing was changed and the panel returns to the previous screen by itself after 30 s. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
+<figcaption><b>23 · Update failed.</b> Before the restart only. Amber, not red: it is not something the person entered; nothing was changed and the panel returns to the previous screen by itself after 30 s. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
 </figure>
 
 </div>
@@ -716,7 +717,7 @@ svg.i.l { width: 30px; height: 30px; }
 <p>Every screen with text again in Czech, about 30 % longer than English, so each label is checked to fit its button or line. Wording follows the panel’s string table and Czech Home Assistant (Nastavení › Zařízení a služby, Objeveno, Přidat, Odeslat). The page builds these copies from each element’s <code>data-cs</code> text, and one typesetting pass joins one-letter Czech words (v, k, s, z, o, u, a, i) to the next word, keeps “Home Assistant”, the panel’s name and a number with its unit together, and keeps hyphenated words such as Wi-Fi and sign-in whole.</p>
 <div class="grid" id="czech" lang="cs"></div>
 
-<p class="legend">Colour: red only when something the person entered or chose was wrong (the setup Wi-Fi errors); amber for everything else that is not normal, whether the panel recovers by itself or the person acts in Home Assistant (offline, signed out, dashboard problem, Info’s diagnoses, update failed). The red on the factory reset prompt marks its destructive answer, not a status. Mockups only: the panel draws these natively in Rust on the GPU (see <code>docs/panel-ui.md</code>), so the final pixels come from the renderer. Names, addresses and networks are examples (documentation ranges).</p>
+<p class="legend">Colour: red only when what the person entered or chose did not work (the Wi-Fi sent during setup); amber for every other abnormal state, whether the panel recovers by itself or the person acts in Home Assistant (offline, signed out, dashboard problem, Info’s diagnoses, update failed). The red on the factory reset prompt marks its destructive answer, not a status. Mockups only: the panel draws these natively in Rust on the GPU (see <code>docs/panel-ui.md</code>), so the final pixels come from the renderer. Names, addresses and networks are examples (documentation ranges).</p>
 </div>
 <script>
 const JOINS = [
@@ -727,14 +728,14 @@ const JOINS = [
 	[/(\p{L}) (?=\d{1,2}:\d{2})/gu, "$1\u00A0"],
 ];
 const CZECH_ONE_LETTER = /(?<=^|[\s\u00A0(\u201E])([vkszouaiVKSZOUAI]) /g;
-const CZECH_BEFORE_TIME = /(?<=^|[\s\u00A0])(od|do|za|ve|ze|po) /gi;
+const CZECH_JOIN_NEXT = /(?<=^|[\s\u00A0])(od|do|za|ve|ze|po) /gi;
 
 function typeset(root, czech) {
 	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 		let text = node.nodeValue;
 		for (const [pattern, replacement] of JOINS) text = text.replace(pattern, replacement);
-		if (czech) text = text.replace(CZECH_ONE_LETTER, "$1\u00A0").replace(CZECH_BEFORE_TIME, "$1\u00A0");
+		if (czech) text = text.replace(CZECH_ONE_LETTER, "$1\u00A0").replace(CZECH_JOIN_NEXT, "$1\u00A0");
 		node.nodeValue = text;
 	}
 }
