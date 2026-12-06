@@ -371,6 +371,10 @@ The agent's update state ([`ota.md`](ota.md#agent-and-home-assistant)) drives a 
 - **Night:** brightness follows the light sensor through Auto brightness (exists). In a dark room (Auto brightness at its minimum for 1 min) the clock uses the night palette (text at about 40 %, no glow, no motion).
 - WebKit mode differs ([WebKit mode](#webkit-mode)).
 
+### Voice assistant
+
+While someone talks to the voice assistant, the Voice screen shows two glowing eyes that listen, think and speak over the dashboard, with the microphone indicator of #181; priority 4 in the screen manager once implemented. Design, states, timing, render budget and the agent facts: [`design/voice-assistant-screen.md`](design/voice-assistant-screen.md) (#191).
+
 ## Home Assistant entities
 
 New on the panel's ESPHome device; config entities unless noted. Every entity that changes the panel is refused while no API key is provisioned.

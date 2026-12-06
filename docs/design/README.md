@@ -30,6 +30,10 @@ Animation (chosen 2026-11-27, "breathing"): the logo stands still while a blurre
 
 ![Boot screen](boot-screen.png)
 
+## Voice assistant screen
+
+Two glowing capsule eyes, cyan to violet, that appear over the dashboard while someone talks to the assistant: [`voice-assistant-screen.md`](voice-assistant-screen.md), prototype in [`panel-ui/voice-assistant.html`](panel-ui/voice-assistant.html).
+
 ## Colour tokens
 
 | Token | Hex |
