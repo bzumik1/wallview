@@ -833,6 +833,17 @@ no-touch records (F00 and F16 pass; the other items end as "rehearsed" for want 
 dead-man wait before removal, and the real overhead per item (to replace the 25 s estimate). Way back: the guard and
 its dead-man restore the panel by themselves; a halt is handled by `steps.txt` step 10.
 
+**Rehearsal result (2026-12-06, 2026.12.1.dev42, development panel).** P1 first, under its own lock: `sh -n` clean, no
+applet missing, `ROOT` unset, the `wallview-boot` reboot form present, BusyBox `date -r` works, dry run 15 ok and 0
+failures. Then `fkit.py --rehearsal`: 22 min 09 s, 19 guards, every item rc 0, no halt and no stop; F00, F16, S2 and S4
+pass (S2 and S4 are no-touch controls), every finger and stylus item ends as "rehearsed". Every `guard.result` reads
+`ok; driver bound, input device yes, wallview-touch yes`, and each run directory was removed only after its dead-man
+exited; no reboot, lock free and `/tmp/touchrec` empty at the end. The panel and Mac clocks agreed to the second, and
+the F15 guard (`at` 12 s ahead, `record 415 25 2000`) took 46 s. Record 15 with `max 2000` is time-bound: 70 s gave
+1235 dumps (about 57 ms each), 45 s gave 796. Measured overhead: 1329 s in all against 970 s of caps, about 19 s per
+item with nobody reading (about 10 s inside each guard beyond the record, 7-8 s between guards for fetch, check and
+start); with about 8 s of reading per item the 25 s estimate stands, and Jakub's session stays at about 27 min.
+
 Recordings stay in `local/touchrec/<id>/` on the Mac (git-ignored), with a second copy on private storage of Jakub's
 choice (until he names one, `local/touchrec-copy/<id>/`), never a public or shared place. The repository gets this
 format and a manifest: per file the name relative to `local/touchrec/`, size, sha256 and run parameters (batch, item,
@@ -970,21 +981,34 @@ batch U this needs:
    even and an odd interval. A physical refit consistent with C2 and H2 (a faster clock with ROM-fetch wait states
    fixed by C2, or a fixed per-frame part of the listen conversions checked against C6) is still required before
    phase 1 closes.
-   Physical refit candidate U6 (offline, 2026-12-05, not frozen, not reviewed): the host parts of each gap (read end
+   Physical refit U6 (offline, 2026-12-05): the host parts of each gap (read end
    to INT fall, INT rise to request) agree between panel and simulator in sum, so the whole -0.55 ms is chip time. The
    simulator used the measured per-row step of 0.771 ms as the conversion length and added 0.038 ms CPU per row on
    top; a conversion of 0.733 ms (step 0.771) fixes that and the 7th-row cost (simulator 0.80, panel 0.81 ms). With it
    the unmeasured `q_listen` (prior 0.06 ms) fits at about 0.0225 ms: residual mean +0.020, rms 0.044 ms over 36 class
    medians of I2, I3 and U-1612 (U5: 0.038 at s = 1.44), with C2 (33.07 ms) kept and H2 unchanged at 0.568 ms (a miss
    that predates U5, not made worse). Open: the touched comb step (simulator 0.80, panel 0.771-0.779 ms), the even end
-   snapshot, and C6, which needs a touched capture (batch F). Next: one simulator run at `q_listen` 0.0225 and
-   `q_row` 0.733 ms with the host constants as fixed inputs gives `predictions-U6.json` for an unattended batch I4;
-   `reviewer` before it is frozen.
+   snapshot, and C6, which needs a touched capture (batch F).
+   `predictions-U6.json` (sha256 `33f77811…`, `reviewer` 2 rounds, frozen when posted on #67) is that run: s = 1,
+   `q_listen` 0.0225 and `q_row` 0.733 ms, the host constants (0.018 + 0.052 = 0.070 ms per gap) as fixed inputs, not
+   patched into the simulator; same entries and rule as U5 (SIM-U6-n is SIM-U5-n), for an unattended batch I4. In-sample
+   (U-1612, I2 and I3 were fitted, so not evidence): 36 gap class medians mean -0.001, rms 0.040 ms; every SIM-U6 entry
+   hits on I2 and I3 with the real scorer. Risks stated at freeze: the even snapshot interval [6.0, 6.6] holds 6.552 and
+   6.578 ms only through outward rounding (6.540 → 6.6); the simulated 0.14 ms snapshot difference between I-1 and I-15
+   is not seen on the panel; the odd branch rests on one simulated value; C2 kept, H2 unchanged (0.567 ms, a miss).
 3. **I3 against `predictions-U5.json`, done** (I3-2136, every simulator entry hits; 11): tests whether the frame-time correction replicates at another time of day
    (same batch as I2), not the time model of `plan-simulator.md` 4; with I2 also the second half of the signal role's
    V5 equivalence test (fit on U mode-1 data, test on U mode 5, I2 and I3).
 4. **Batch F** (8.2): the only batch with touch; it gives the raw frames for replay and the F-series entries of the
    signal file. Replay of F through S and S7 (`cfg[0x2d]` = 7, built locally, not flashed) is the first use.
+   Simulator entries: `predictions-F-sim.json` (sha256 `ff77d1cd…`, `reviewer` 2 rounds, frozen when posted on #67;
+   U6 model with synthetic touch, touched-record time entries only, no overlap with signal v4): SIM-F-1 H2 R → F 0.57
+   [0.51, 0.63] ms (an expected miss, carried from U6), SIM-F-2 step 3 in F04, F07 and F15, SIM-F-3 S2 framing under
+   touch, SIM-F-4 F15 snapshots even 6.33 [6.0, 6.6] / odd 7.14 [6.9, 7.4] ms, SIM-F-5 post-reset D lines (bytes 5-6
+   `00 ab`; RK across the guard's reset; (b) after a touched item, bytes 1-4 repeat the item's last D line, the
+   simulator's report-buffer mechanism and not part of RK). Every reset in U-1612, I2 and I3 read `8f 09 42 10` in
+   bytes 1-4 21-60 min after a panel boot; no record shows whether the panel was touched in between, so those runs
+   neither support nor refute (b).
 5. Review, CI and merge of PR #73; gaps into `touch-firmware-gaps.md`.
 
 No batch records with the vendor image on the chip (image S stays on it, no flash). The vendor image is checked only
@@ -995,7 +1019,8 @@ image would need a flash and is not part of phase 1.
 |---|---|---|---|
 | I2 | about 5 min of batch plus P1-P2 checks, about 15 min under the lock in all | no | after `predictions-U4.json` is frozen and Jakub's go |
 | I3 | the same, a later time of day than I2 | no | after `predictions-U5.json` is frozen |
-| F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after a simulator prediction file for F is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
+| I4 | the same as I3 | no | after `predictions-U6.json` is frozen; tests U6 out of sample |
+| F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after `predictions-F-sim.json` (`ff77d1cd…`) is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
 
 The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
 miss P-R2-1 stays on record. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
