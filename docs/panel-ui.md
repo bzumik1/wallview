@@ -403,7 +403,7 @@ A sheet pulled down from the top edge with the settings a person at the panel ne
 | 50–106 | brightness slider, 56 dp tall, full width less 12 dp margins, radius 16, sun icon inside at the left |
 | 114–158 | volume slider, 44 dp, speaker icon at the left (crossed while the media player is muted), value at the right inside |
 | 166–210 | the voice mode as three segments across the full width: Off, Button, Wake word |
-| 218–262 | Mute (a labelled toggle with a microphone, 96 dp, the same width muted and unmuted), Display off (words only), and (i) (44×44 dp) |
+| 218–262 | Mute (a labelled toggle with a microphone, 104 dp, the same width muted and unmuted), Display off (words only), and (i) (44×44 dp) |
 | 262–276 | grabber (36×4 dp pill), the sheet's rounded bottom (radius 20) |
 | 276–320 | the dashboard, dimmed to 45 %: tapping it closes the sheet |
 
