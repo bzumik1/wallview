@@ -217,14 +217,13 @@ pub struct Conditioned {
 }
 
 pub fn condition(references: &[Stream]) -> Vec<Conditioned> {
-    let group_delay = (DECIMATOR_TAPS - 1) as f64 / 2.0 - (DECIMATION - 1) as f64;
+    let output_delay = (DECIMATOR_TAPS - 1) as f64 / 2.0 - (DECIMATION - 1) as f64;
     references
         .iter()
         .map(|stream| {
             let mut conditioner = ReferenceConditioner::new(high_pass(), SETTLE_SAMPLES);
-            let whole = stream.data.len() / REFERENCE_FRAME_BYTES * REFERENCE_FRAME_BYTES;
-            let samples = conditioner.push(&stream.data[..whole]).iter().map(|&value| value as f64 * FULL_SCALE).collect();
-            let first_s = stream.start_s + ((SETTLE_SAMPLES * DECIMATION) as f64 - group_delay) / REFERENCE_RATE as f64;
+            let samples = conditioner.push(&stream.data).iter().map(|&value| value as f64 * FULL_SCALE).collect();
+            let first_s = stream.start_s + ((SETTLE_SAMPLES * DECIMATION) as f64 - output_delay) / REFERENCE_RATE as f64;
             Conditioned { first_s, samples }
         })
         .collect()
@@ -383,7 +382,7 @@ mod tests {
         let streams = [Stream { data: loopback_with_offset(4.0, 2.0), start_s: 0.012 }];
         let conditioned = condition(&streams);
         let onset = reference_onset(&conditioned).unwrap();
-        assert!((onset - 2.012).abs() < 0.002, "{onset}");
+        assert!((onset - 2.01204).abs() < 0.00015, "{onset}");
         assert!(reference_dbfs(&conditioned, 1.0, 1.25) < -70.0, "{}", reference_dbfs(&conditioned, 1.0, 1.25));
         let tone = reference_dbfs(&conditioned, 3.0, 3.25);
         assert!((tone - 20.0 * (300.0 / FULL_SCALE / 2f64.sqrt()).log10()).abs() < 0.3, "{tone}");
