@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::thread::{self, JoinHandle};
 
+use super::aec::Preset;
+use super::echo::{self, Echo, EchoPath, Reference, ReferenceConditioner, SharedLoopback};
 use crate::media::{Biquad, Claim, Speaker, Tuning};
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -30,11 +32,25 @@ pub struct Conditioner {
     high_pass: Biquad,
     pending: Vec<u8>,
     partial: Vec<u8>,
+    echo: Option<EchoPath>,
+}
+
+fn high_pass() -> Biquad {
+    Biquad::high_pass(SAMPLE_RATE as f64, HIGH_PASS_HZ, HIGH_PASS_Q)
+}
+
+fn emit(pending: &mut Vec<u8>, output: f32, factor: f32) {
+    let sample = (output * factor).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    pending.extend_from_slice(&sample.to_le_bytes());
 }
 
 impl Conditioner {
     pub fn new() -> Self {
-        Conditioner { settle: SETTLE_SAMPLES, high_pass: Biquad::high_pass(SAMPLE_RATE as f64, HIGH_PASS_HZ, HIGH_PASS_Q), pending: Vec::new(), partial: Vec::new() }
+        Conditioner { settle: SETTLE_SAMPLES, high_pass: high_pass(), pending: Vec::new(), partial: Vec::new(), echo: None }
+    }
+
+    fn with_echo(echo: EchoPath) -> Self {
+        Conditioner { echo: Some(echo), ..Conditioner::new() }
     }
 
     pub fn push(&mut self, interleaved: &[u8], gain_db: i32) -> Vec<Vec<u8>> {
@@ -43,6 +59,7 @@ impl Conditioner {
         self.partial.extend_from_slice(interleaved);
         let whole = self.partial.len() / frame_bytes * frame_bytes;
         let frames: Vec<u8> = self.partial.drain(..whole).collect();
+        let mut normalised = Vec::new();
         for frame in frames.chunks_exact(frame_bytes) {
             let offset = MICROPHONE_CHANNEL * CAPTURE_SAMPLE_BYTES;
             let input = i32::from_le_bytes([frame[offset], frame[offset + 1], frame[offset + 2], frame[offset + 3]]) as f64 * CAPTURE_TO_OUTPUT;
@@ -51,8 +68,23 @@ impl Conditioner {
                 self.settle -= 1;
                 continue;
             }
-            let sample = (output * factor).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-            self.pending.extend_from_slice(&sample.to_le_bytes());
+            match self.echo {
+                None => emit(&mut self.pending, output, factor),
+                Some(_) => normalised.push(output / FULL_SCALE as f32),
+            }
+        }
+        if let Some(path) = &mut self.echo {
+            let processed = match path.push(&normalised) {
+                Echo::Samples(samples) => samples,
+                Echo::Ended(samples) => {
+                    crate::log_warning!("voice: the speaker loopback ended, echo cancellation off until the microphone reopens");
+                    self.echo = None;
+                    samples
+                }
+            };
+            for sample in processed {
+                emit(&mut self.pending, sample * FULL_SCALE as f32, factor);
+            }
         }
         let mut chunks = Vec::new();
         while self.pending.len() >= CHUNK_SAMPLES * 2 {
@@ -165,28 +197,57 @@ pub struct Capture {
     child: Child,
     reader: Option<JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
+    reference: Option<Reference>,
+    watcher: Option<JoinHandle<()>>,
 }
 
 impl Capture {
     pub fn open(
         gain: impl Fn() -> i32 + Send + 'static,
+        echo_cancellation: Option<Preset>,
         deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
         ended: impl FnOnce(&AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
+        let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
+        let mut arguments = vec!["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &rate, "-c", &channels];
+        if echo_cancellation.is_some() {
+            arguments.extend(["-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS]);
+        }
         let mut child = Command::new("arecord")
-            .args(["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &SAMPLE_RATE.to_string(), "-c", &CAPTURE_CHANNELS.to_string()])
+            .args(&arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(if echo_cancellation.is_some() { Stdio::piped() } else { Stdio::inherit() })
             .spawn()?;
         let Some(mut stdout) = child.stdout.take() else {
             stop(&mut child);
             return Err(io::Error::other("arecord has no output"));
         };
+        let mut conditioner = Conditioner::new();
+        let mut reference = None;
+        let mut watcher = None;
+        if let Some(preset) = echo_cancellation {
+            let microphone_overrun = Arc::new(AtomicBool::new(false));
+            if let Some(stderr) = child.stderr.take() {
+                match echo::watch_overruns(stderr, "voice-capture-log", microphone_overrun.clone()) {
+                    Ok(thread) => watcher = Some(thread),
+                    Err(error) => {
+                        stop(&mut child);
+                        return Err(error);
+                    }
+                }
+            }
+            match open_reference() {
+                Ok((opened, loopback, reference_overrun)) => {
+                    conditioner = Conditioner::with_echo(EchoPath::new(preset, loopback, vec![microphone_overrun, reference_overrun]));
+                    reference = Some(opened);
+                }
+                Err(error) => crate::log_warning!("voice: cannot open the speaker loopback, echo cancellation off: {error}"),
+            }
+        }
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = stopping.clone();
         let reader = thread::Builder::new().name("voice-capture".into()).spawn(move || {
-            let mut conditioner = Conditioner::new();
             let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES];
             loop {
                 match stdout.read(&mut buffer) {
@@ -205,13 +266,55 @@ impl Capture {
             }
         });
         match reader {
-            Ok(reader) => Ok(Capture { child, reader: Some(reader), stopping }),
+            Ok(reader) => Ok(Capture { child, reader: Some(reader), stopping, reference, watcher }),
             Err(error) => {
                 stop(&mut child);
+                if let Some(watcher) = watcher {
+                    let _ = watcher.join();
+                }
+                if let Some(mut reference) = reference {
+                    stop(&mut reference.child);
+                    for thread in reference.threads {
+                        let _ = thread.join();
+                    }
+                }
                 Err(error)
             }
         }
     }
+}
+
+fn open_reference() -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>)> {
+    let (rate, channels) = (echo::REFERENCE_RATE.to_string(), echo::REFERENCE_CHANNELS.to_string());
+    let mut child = Command::new("arecord")
+        .args(["-q", "-D", echo::REFERENCE_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", &channels, "-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        stop(&mut child);
+        return Err(io::Error::other("arecord has no output"));
+    };
+    let loopback = SharedLoopback::default();
+    let overrun = Arc::new(AtomicBool::new(false));
+    let shared = loopback.clone();
+    let conditioner = ReferenceConditioner::new(high_pass(), SETTLE_SAMPLES);
+    let mut threads = Vec::new();
+    let spawned = thread::Builder::new()
+        .name("voice-reference".into())
+        .spawn(move || echo::read_reference(stdout, conditioner, &shared))
+        .map(|reader| threads.push(reader))
+        .and_then(|()| echo::watch_overruns(stderr, "voice-reference-log", overrun.clone()))
+        .map(|watcher| threads.push(watcher));
+    if let Err(error) = spawned {
+        stop(&mut child);
+        for thread in threads {
+            let _ = thread.join();
+        }
+        return Err(error);
+    }
+    Ok((Reference { child, threads }, loopback, overrun))
 }
 
 fn stop(child: &mut Child) {
@@ -223,8 +326,19 @@ impl Drop for Capture {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
         stop(&mut self.child);
+        if let Some(reference) = &mut self.reference {
+            stop(&mut reference.child);
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+        if let Some(reference) = self.reference.take() {
+            for thread in reference.threads {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -397,6 +511,15 @@ mod tests {
         let chunks = conditioner.push(&data, 0);
         let last = mono(chunks.last().unwrap());
         assert!(last.iter().any(|sample| sample.abs() == 2), "{:?}", &last[..8]);
+    }
+
+    #[test]
+    fn echo_cancellation_without_a_reference_keeps_the_bytes() {
+        let tone: Vec<(i16, i16)> = (0..SAMPLE_RATE as usize).map(|index| (((index as f32 * 0.31).sin() * 3000.0) as i16, 0)).collect();
+        let data = capture(&tone);
+        let plain = Conditioner::new().push(&data, 12);
+        let mut echo = Conditioner::with_echo(EchoPath::new(Preset::Balanced, SharedLoopback::default(), Vec::new()));
+        assert_eq!(echo.push(&data, 12), plain);
     }
 
     #[test]

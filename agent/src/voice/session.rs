@@ -533,7 +533,8 @@ impl Worker {
         let ends = self.inbox.clone();
         let deliver = move |chunk: Vec<u8>| !matches!(chunks.try_send(Inbound::Microphone(generation, chunk)), Err(mpsc::TrySendError::Disconnected(_)));
         let ended = move |stopping: &AtomicBool| post(&ends, Inbound::MicrophoneEnded(generation), stopping);
-        match Capture::open(move || voice.gain(), deliver, ended) {
+        let echo_cancellation = voice.echo_cancellation();
+        match Capture::open(move || voice.gain(), echo_cancellation, deliver, ended) {
             Ok(capture) => {
                 self.capture = Some(capture);
                 Vec::new()
