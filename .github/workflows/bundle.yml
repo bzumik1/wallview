@@ -37,6 +37,7 @@ concurrency:
 
 env:
   BUILDROOT_VERSION: 2026.02.3
+  BUILDROOT_COMMIT: 679b9ead7620bbf193620d1ebf56f53c1764d37a
   RAUC_TEST_CACHE: /home/runner/rauc-host
 
 jobs:
@@ -47,7 +48,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       variant: ${{ steps.version.outputs.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
@@ -103,18 +104,18 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       VARIANT: ${{ needs.version.outputs.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
       - name: Download the root file system
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: wallview-rootfs
           path: ${{ runner.temp }}/rootfs
 
       - name: Download the boot image
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: wallview-boot-image
           path: ${{ runner.temp }}/boot
@@ -138,7 +139,7 @@ jobs:
 
       - name: Restore the host RAUC
         id: host-rauc
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/rauc-host/host
           key: host-rauc-1.15.2-buildroot-${{ env.BUILDROOT_VERSION }}-v1
@@ -148,6 +149,7 @@ jobs:
         run: |
           set -eu
           git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+          [ "$(git -C "$HOME/buildroot" rev-parse HEAD)" = "$BUILDROOT_COMMIT" ] || { echo "Buildroot $BUILDROOT_VERSION is not commit $BUILDROOT_COMMIT" >&2; exit 1; }
           mkdir -p "$RAUC_TEST_CACHE" "$HOME/br-dl"
           export BR2_DL_DIR=$HOME/br-dl
           printf 'BR2_PACKAGE_HOST_RAUC=y\n' > "$RAUC_TEST_CACHE/host-rauc.defconfig"
@@ -182,7 +184,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/dev-signing.key"
 
       - name: Upload the bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: wallview-bundle
           path: |
@@ -202,12 +204,12 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
       - name: Download the bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: wallview-bundle
           path: ${{ runner.temp }}/bundle

@@ -18,8 +18,12 @@ on:
         type: string
         default: dev
 
+permissions:
+  contents: read
+
 env:
   BUILDROOT_VERSION: 2026.02.3
+  BUILDROOT_COMMIT: 679b9ead7620bbf193620d1ebf56f53c1764d37a
   BR2_DL_DIR: /home/runner/br-dl
 
 jobs:
@@ -30,7 +34,7 @@ jobs:
       group: rootfs-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Free disk space
         run: |
@@ -47,10 +51,12 @@ jobs:
           sudo apt-get install -y -qq build-essential file cpio unzip rsync bc wget python3 python3-venv libncurses-dev wpasupplicant libdbus-1-dev pkg-config
 
       - name: Install Rust
-        run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
 
       - name: Restore Rust cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             /home/runner/.cargo/registry
@@ -61,7 +67,9 @@ jobs:
           restore-keys: agent-ui-${{ hashFiles('agent/Cargo.lock', 'ui/Cargo.lock') }}-
 
       - name: Fetch Buildroot
-        run: git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+        run: |
+          git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+          [ "$(git -C "$HOME/buildroot" rev-parse HEAD)" = "$BUILDROOT_COMMIT" ] || { echo "Buildroot $BUILDROOT_VERSION is not commit $BUILDROOT_COMMIT" >&2; exit 1; }
 
       - name: Compute Buildroot output cache key
         id: key
@@ -70,14 +78,14 @@ jobs:
       - name: Restore Buildroot output
         id: output
         if: inputs.variant != 'release'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/br
           key: ${{ steps.key.outputs.output }}
 
       - name: Restore downloads and compiler cache
         if: steps.output.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             /home/runner/br-dl
@@ -133,7 +141,7 @@ jobs:
 
       - name: Save downloads and compiler cache
         if: always() && steps.output.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             /home/runner/br-dl
@@ -150,7 +158,7 @@ jobs:
 
       - name: Save Buildroot output
         if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/br
           key: ${{ steps.key.outputs.output }}
@@ -160,14 +168,14 @@ jobs:
         run: mv "$HOME/images" "$HOME/br/images"
 
       - name: Upload root file system
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: wallview-rootfs
           path: /home/runner/br/images/rootfs.erofs
           retention-days: 30
 
       - name: Upload WebKit symbols
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: webkit-symbols
           path: /home/runner/br/host/aarch64-buildroot-linux-gnu/sysroot/usr/lib/libWPEWebKit-2.0.so.1.*
@@ -176,7 +184,7 @@ jobs:
 
       - name: Upload build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: build-log
           path: build.log

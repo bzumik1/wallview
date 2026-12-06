@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
 
@@ -45,7 +45,7 @@ jobs:
           sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev device-tree-compiler cpio file rsync unzip wget python3 busybox-static alsa-utils
 
       - name: Restore downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/dl
           key: boot-sources-${{ env.LINUX_VERSION }}-${{ env.LINUX_FIRMWARE_TAG }}
@@ -68,7 +68,7 @@ jobs:
 
       - name: Restore initramfs base
         id: initramfs
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/initramfs-base
           key: initramfs-base-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('buildroot/configs/wallview_initramfs_defconfig', 'buildroot/board/wallview/initramfs/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}
@@ -90,14 +90,14 @@ jobs:
 
       - name: Save initramfs base
         if: steps.initramfs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/initramfs-base
           key: ${{ steps.initramfs.outputs.cache-primary-key }}
 
       - name: Upload Buildroot log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: br-initramfs-log
           path: br-initramfs.log
@@ -126,7 +126,7 @@ jobs:
           sha256sum recovery-wallview.img Image px30-itead-nspanel-pro.dtb initramfs.cpio.gz cmdline kernel.config commit > SHA256SUMS
 
       - name: Upload boot image
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: wallview-boot-image
           path: |

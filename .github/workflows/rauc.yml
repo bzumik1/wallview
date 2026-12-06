@@ -41,6 +41,7 @@ permissions:
 
 env:
   BUILDROOT_VERSION: 2026.02.3
+  BUILDROOT_COMMIT: 679b9ead7620bbf193620d1ebf56f53c1764d37a
   RAUC_TEST_CACHE: /home/runner/rauc-host
   CARGO_TARGET_DIR: /home/runner/rauc-host/agent-target
 
@@ -49,7 +50,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
 
@@ -59,10 +60,12 @@ jobs:
           sudo apt-get install -y -qq build-essential file cpio unzip rsync bc wget python3 busybox-static dmsetup fdisk util-linux libdbus-1-dev pkg-config
 
       - name: Install Rust
-        run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
 
       - name: Restore Rust cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             /home/runner/.cargo/registry
@@ -76,13 +79,15 @@ jobs:
 
       - name: Restore the host RAUC
         id: host-rauc
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/rauc-host/host
           key: host-rauc-1.15.2-buildroot-${{ env.BUILDROOT_VERSION }}-v1
 
       - name: Fetch Buildroot
-        run: git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+        run: |
+          git clone -q --depth 1 --branch "$BUILDROOT_VERSION" https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+          [ "$(git -C "$HOME/buildroot" rev-parse HEAD)" = "$BUILDROOT_COMMIT" ] || { echo "Buildroot $BUILDROOT_VERSION is not commit $BUILDROOT_COMMIT" >&2; exit 1; }
 
       - name: Test the RAUC integration
         env:
