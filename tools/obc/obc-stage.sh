@@ -5,7 +5,9 @@ DISK=${OBC_DISK:-/dev/mmcblk0}
 LOCK_DIR=${OBC_LOCK_DIR:-/tmp/wallview-panel.lock}
 REGS=${OBC_REGS:-yes}
 DEVMEM=${OBC_DEVMEM:-devmem}
-IDB_PIN=${OBC_IDB_PIN:-4d0e5e558e5620779fd86222c59bca13ac029e10dd3a94373f96d607f49b9719}
+BOOT_TOOL=${OBC_BOOT_TOOL:-wallview-boot}
+HOLD_SECONDS=900
+IDB_PIN=${OBC_IDB_PIN:-adfa2b84d6a71150961fe15879586e5ef5486c2fec61490669281a874c0f3fd6}
 ITB_PIN=${OBC_ITB_PIN:-cce7ba52d1f9cd6a1e18c84af759001133833e21823dfecb4fcd8394cdc2eccb}
 SMATEK_START=5850112
 SMATEK_SECTORS=32768
@@ -36,14 +38,15 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
                                       needs sector $HEADER zero: u-boot.itb to smatek, marker WTRY, idbloader body, then its header
   arm BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
                                       needs the body and u-boot.itb on disk: marker TRIL, then the idbloader header to sector $HEADER
-  rearm                               marker TRIL
+  rearm BACKUP SHA256                 marker TRIL
   disarm                              marker zero
   tries4 BACKUP SHA256                OS_REG7 = $OS_REG7_TRIES4 (volatile)
   way-back BACKUP SHA256              sector $HEADER zero, marker zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup
   copy2 BACKUP SHA256                 needs a valid header in sector $HEADER and the marker zero: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
 IDBLOADER and ITB must be the pinned production images (idbloader.img $IDB_PIN, u-boot.itb $ITB_PIN).
-s1, s2, arm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
+s1, s2, arm, rearm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
+With --write, reboots by $BOOT_TOOL and the health supervisor are held for up to $HOLD_SECONDS s and released when the command succeeds.
 EOF
 	exit 2
 }
@@ -168,17 +171,20 @@ header_fields() {
 }
 
 header_valid() {
-	set -- $(header_fields "$1")
+	local fields
+	fields=$(header_fields "$1")
+	set -- $fields
 	[ "$1" = "$IDB_MAGIC" ] && [ "$2" -eq 4 ] && [ "$3" -gt 0 ] && [ "$3" -lt "$4" ] && [ $(($2 + $4)) -le "$COPY1_SECTORS" ]
 }
 
 check_idb() {
-	local magic offset init boot n file=$1 sha=$2
+	local magic offset init boot n fields file=$1 sha=$2
 	[ -f "$1" ] || die "no file $1"
 	[ "$(file_sha "$1")" = "$2" ] || die "sha256 of $1 is not $2"
 	n=$(file_sectors "$1")
 	[ "$n" -ge 8 ] && [ $((HEADER + n)) -le "$COPY2" ] || die "$1 has $n sectors, it must fit sectors $HEADER-$((COPY2 - 1))"
-	set -- $(header_fields "$1")
+	fields=$(header_fields "$1")
+	set -- $fields
 	magic=$1 offset=$2 init=$3 boot=$4
 	[ "$magic" = "$IDB_MAGIC" ] || die "header0 magic is wrong"
 	[ "$offset" -eq 4 ] || die "header0 init_offset is $offset, not 4"
@@ -232,6 +238,17 @@ check_lock() {
 	[ "$WRITE" = yes ] || return 0
 	[ -n "$OWNER" ] || die "--write needs --lock"
 	[ "$(cat "$LOCK_DIR/owner" 2>/dev/null)" = "$OWNER" ] || die "the panel lock is not held by \"$OWNER\""
+}
+
+hold_reboots() {
+	command -v "$BOOT_TOOL" >/dev/null 2>&1 || die "no $BOOT_TOOL to hold reboots; nothing written"
+	[ "$WRITE" = yes ] || { say "dry run: would hold reboots for $HOLD_SECONDS s ($BOOT_TOOL hold)"; return; }
+	"$BOOT_TOOL" hold "$HOLD_SECONDS" || die "$BOOT_TOOL hold $HOLD_SECONDS failed; nothing written"
+}
+
+release_reboots() {
+	[ "$WRITE" = yes ] || return 0
+	"$BOOT_TOOL" release || say "WARNING: $BOOT_TOOL release failed; the hold ends by itself within $HOLD_SECONDS s"
 }
 
 header_state() {
@@ -302,7 +319,7 @@ disk_is() {
 }
 
 cmd_verify() {
-	local h body rest
+	local h body tail rest
 	check_backup "$1" "$2"
 	check_idb "$3" "$4"
 	check_itb "$5" "$6"
@@ -362,6 +379,7 @@ cmd_arm() {
 	check_idb "$1" "$2"
 	check_itb "$3" "$4"
 	check_copy2
+	need_header_zero
 	slice "$1" 1 $((IDB_SECTORS - 1)) "$TMP/body"
 	on_disk_or_stop $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body" "the idbloader body"
 	on_disk_or_stop "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" "u-boot.itb in smatek"
@@ -370,6 +388,7 @@ cmd_arm() {
 }
 
 cmd_tries4() {
+	local value
 	[ "$REGS" = yes ] || die "tries4 needs the panel's registers"
 	check_backup "$1" "$2"
 	check_copy2
@@ -378,8 +397,19 @@ cmd_tries4() {
 		return
 	fi
 	"$DEVMEM" "$OS_REG7" 32 "$OS_REG7_TRIES4"
-	[ "$(reg $OS_REG7)" = "$OS_REG7_TRIES4" ] || die "OS_REG7 reads $(reg $OS_REG7)"
+	value=$(reg $OS_REG7)
+	case $value in
+	0x*) ;;
+	*) die "OS_REG7 reads $value" ;;
+	esac
+	[ $((value)) -eq $((OS_REG7_TRIES4)) ] || die "OS_REG7 reads $value"
 	say "OS_REG7 = $OS_REG7_TRIES4"
+}
+
+cmd_rearm() {
+	check_backup "$1" "$2"
+	check_copy2
+	write_word "$MARKER_SECTOR" TRIL "marker TRIL"
 }
 
 cmd_way_back() {
@@ -419,8 +449,8 @@ is_emmc() {
 }
 
 check_hooks() {
-	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}" ] || return 0
-	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN or OBC_ITB_PIN set with $DISK, the eMMC; they are for tests only"
+	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}${OBC_BOOT_TOOL+x}" ] || return 0
+	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN or OBC_BOOT_TOOL set with $DISK, the eMMC; they are for tests only"
 }
 
 while [ $# -gt 0 ]; do
@@ -436,6 +466,10 @@ shift
 check_hooks
 check_disk
 check_lock
+case $cmd in
+state | verify) ;;
+*) hold_reboots ;;
+esac
 
 case $cmd in
 state) [ $# -eq 0 ] || [ $# -eq 2 ] || usage; cmd_state "$@" ;;
@@ -443,10 +477,11 @@ verify) [ $# -eq 6 ] || usage; cmd_verify "$@" ;;
 s1) [ $# -eq 2 ] || usage; cmd_s1 "$@" ;;
 s2) [ $# -eq 6 ] || usage; cmd_s2 "$@" ;;
 arm) [ $# -eq 6 ] || usage; cmd_arm "$@" ;;
-rearm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" TRIL "marker TRIL" ;;
+rearm) [ $# -eq 2 ] || usage; cmd_rearm "$@" ;;
 disarm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
 tries4) [ $# -eq 2 ] || usage; cmd_tries4 "$@" ;;
 way-back) [ $# -eq 2 ] || usage; cmd_way_back "$@" ;;
 copy2) [ $# -eq 2 ] || usage; cmd_copy2 "$@" ;;
 *) usage ;;
 esac
+release_reboots

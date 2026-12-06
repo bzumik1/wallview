@@ -7,7 +7,7 @@ cc=${CC:-cc}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for p in "$patches"/0003-*.patch "$patches"/0004-*.patch; do
+for p in "$patches"/0003-*.patch "$patches"/0004-*.patch "$patches"/0007-*.patch; do
 	(cd "$tmp" && git apply --include='board/itead/nspanel_pro_86/boot_guard.*' "$p")
 done
 
@@ -66,6 +66,7 @@ int main(void)
 		int guard = n > 3;
 
 		check_value("wv_tries", reg, wv_tries(reg), n);
+		check_value("wv_tpl_wdt_before_dram", reg, wv_tpl_wdt_before_dram(reg), !guard);
 		check_value("wv_tries_next", reg, wv_tries_next(reg),
 			    WV_OS_REG7_TRIES | (n < 0xff ? n + 1 : 0xff));
 		check_decide(reg, 0, 1, guard ? WV_GUARD : WV_CONTINUE,
@@ -87,6 +88,7 @@ int main(void)
 
 	for (i = 0; i < sizeof(noise) / sizeof(noise[0]); i++) {
 		check_value("wv_tries", noise[i], wv_tries(noise[i]), 0);
+		check_value("wv_tpl_wdt_before_dram", noise[i], wv_tpl_wdt_before_dram(noise[i]), 1);
 		check_value("wv_tries_next", noise[i], wv_tries_next(noise[i]),
 			    WV_OS_REG7_TRIES | 1);
 		check_decide(noise[i], 0, 1, WV_CONTINUE, WV_REASON_NONE);

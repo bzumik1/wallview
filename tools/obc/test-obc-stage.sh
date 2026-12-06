@@ -39,6 +39,16 @@ else
 fi
 END
 chmod +x "$work/devmem"
+cat > "$work/boot-tool" <<END
+#!$work/bin/sh
+echo "\$*" >> "$work/holds"
+END
+cat > "$work/boot-tool-fails" <<END
+#!$work/bin/sh
+exit 1
+END
+chmod +x "$work/boot-tool" "$work/boot-tool-fails"
+boot_tool=$work/boot-tool
 
 pass=0
 fail() {
@@ -57,7 +67,7 @@ run() {
 }
 run_on_disk() {
 	udevadm settle 2>/dev/null || true
-	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" "$work/bin/sh" "$stage" "$@"
+	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" OBC_BOOT_TOOL="$boot_tool" "$work/bin/sh" "$stage" "$@"
 }
 run_ok() {
 	run "$@" > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "$* exited non-zero"; }
@@ -145,11 +155,25 @@ expect_out 'copy 2 header (sector 1088): valid'
 expect_out 'marker (sector 5882879): zero'
 ok "state of the vendor layout${real:+ from the local backup}"
 
-for c in "s1 $B" "s2 $B $I $T" "arm $B $I $T" "rearm" "disarm" "way-back $B" "verify $B $I $T" "copy2 $B"; do
+for c in "s1 $B" "s2 $B $I $T" "arm $B $I $T" "rearm $B" "disarm" "way-back $B" "verify $B $I $T" "copy2 $B"; do
 	run_ok $c
 	unchanged "dry run $c wrote"
 done
+[ ! -e "$work/holds" ] || fail "a dry run held reboots"
 ok "dry runs write nothing"
+
+wr disarm
+[ "$(cat "$work/holds")" = "$(printf 'hold 900\nrelease')" ] || fail "disarm did not hold and release reboots: $(cat "$work/holds")"
+rm "$work/holds"
+boot_tool=$work/boot-tool-fails
+wr_stop disarm
+expect_stop "$work/boot-tool-fails hold 900 failed; nothing written"
+boot_tool=$work/missing
+run_stop disarm
+expect_stop "no $work/missing to hold reboots; nothing written"
+boot_tool=$work/boot-tool
+unchanged "a write without a hold"
+ok "writes hold reboots and release them; no hold, no write"
 
 run_ok way-back $B
 [ "$(order)" = "" ] || fail "way-back dry run wrote"
@@ -329,9 +353,28 @@ expect_state 'marker (sector 5882879): TRIL'
 expect_state 'header (sector 64): idbloader'
 wr disarm
 expect_state 'marker (sector 5882879): zero'
-wr rearm
+wr rearm $B
 expect_state 'marker (sector 5882879): TRIL'
 ok "arm, disarm, rearm"
+
+run_ok arm $B $I $T
+expect_out "dry run: sector 64 is other-valid, not zero; with --write this stops here (run s1 first)"
+wr_stop arm $B $I $T
+expect_stop "sector 64 is other-valid, not zero; run s1 first"
+expect_state 'marker (sector 5882879): TRIL'
+ok "arm stops while sector 64 holds a header"
+
+wr disarm
+zero 1088 1
+wr_stop rearm $B
+expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
+put "$work/c2h" 0 1088 1
+wr_stop rearm "$work/bad-backup" $bb_sha
+wr_stop rearm "$work/backup" 0000
+expect_state 'marker (sector 5882879): zero'
+wr rearm $B
+expect_state 'marker (sector 5882879): TRIL'
+ok "rearm stops on a bad copy 2 or backup before writing the marker"
 
 zero 64 1
 zero 65 $((idb_n - 1))
@@ -356,6 +399,7 @@ ok "way-back order: header zero, marker zero, body, header; sectors 0-16383 rest
 
 wr s1 $B
 wr s2 $B $I $T
+zero 64 1
 wr arm $B $I $T
 zero 64 1
 expect_state 'next start: vendor chain from copy 2'
@@ -377,6 +421,7 @@ ok "way-back is idempotent"
 
 wr s1 $B
 wr s2 $B $I $T
+zero 64 1
 wr arm $B $I $T
 dd if=/dev/urandom of="$loop" bs=512 seek=1500 count=1 conv=notrunc,fsync 2>/dev/null
 wr_stop way-back $B
@@ -436,7 +481,7 @@ for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
 	disk_dev=$d
 	for c in "--write --lock test-owner disarm" "state" "verify $B $I $T"; do
 		run_on_disk $c > "$work/out" 2>&1 && fail "$c on $d with test hooks"
-		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN or OBC_ITB_PIN set with $d, the eMMC; they are for tests only"
+		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN or OBC_BOOT_TOOL set with $d, the eMMC; they are for tests only"
 	done
 done
 rm "$work/emmc" "$work/link-name" "$work/link-node"

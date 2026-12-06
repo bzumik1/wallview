@@ -246,7 +246,7 @@ sleep 60
 wait_ssh 540 || fail "Linux not back on SSH within 10 minutes; power-cycle switch.zasuvka (off 15 s, then on again), then run $0 after-power-cycle"
 echo "Linux back at $(date -u +%H:%M:%S) UTC"
 new_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') && [ -n "$new_id" ] || fail "cannot read boot_id after the trial"
-[ "$new_id" != "$boot_id" ] || fail "same boot_id: kexec -e did not run; unload it with kexec -u (with --production also sh /tmp/wv-freq-restore)"
+[ "$new_id" != "$boot_id" ] || fail "same boot_id: kexec -e did not run; unload it with kexec -u, write auto to $emmc/control (with --production also sh /tmp/wv-freq-restore)"
 retake_lock
 t1_start=$(date +%s)
 c1=$(counter_s)
