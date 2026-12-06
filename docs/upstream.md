@@ -133,4 +133,4 @@ Debian packages in the Chromium tree (`tools/build-chromium-root.sh`) are assemb
 ## Not upstream projects
 
 - Touch controller firmware changes and `tools/touchfw/snapfix/` (draft PR #24): they change the vendor's closed firmware and our own `wallview-touch`.
-- `reference/vendor/`: decompiled vendor device tree, reference only.
+- `reference/vendor/`: decompiled vendor device tree; a hardware reference, and compiled unchanged into the `RSCE` resource of our boot images for the vendor U-Boot (`reference/vendor/README.md`).
