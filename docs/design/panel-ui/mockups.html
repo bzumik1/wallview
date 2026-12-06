@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Panel UI mockups</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap">
 <style>
 @font-face {
 	font-family: "Inter";
@@ -13,6 +13,9 @@
 }
 :root {
 	--primary: #0A84FF;
+	--primary-fill: #0066D6;
+	--safe-fill: #E2E8F0;
+	--safe-text: #0F172A;
 	--primary-light: #5AC8FF;
 	--surface: #0F172A;
 	--elevated: #1E293B;
@@ -64,15 +67,18 @@ svg.i.l { width: 30px; height: 30px; }
 .body { font-size: 16px; line-height: 1.38; color: var(--text-2); }
 .sec { font-size: 14px; line-height: 1.38; color: var(--text-2); }
 .min { font-size: 13px; line-height: 1.35; color: var(--text-2); }
-.btn { height: 46px; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 600; flex: 1; position: relative; overflow: hidden; }
+.btn { height: 46px; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 600; flex: 1; position: relative; overflow: hidden; padding: 0 12px; white-space: nowrap; }
 .btn span { position: relative; }
-.btn.primary { background: var(--primary); }
+.btn.primary { background: var(--primary-fill); }
+.btn.safe { background: var(--safe-fill); color: var(--safe-text); }
 .btn.secondary { background: var(--elevated); border: 1px solid var(--border); font-weight: 500; }
 .btn.danger { background: #3A1518; border: 1px solid #7F1D1D; color: #FCA5A5; }
 .btn .fillbar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(255, 255, 255, 0.25); animation: holdfill 2.6s ease-in-out infinite; }
 .btn.danger .fillbar { background: rgba(239, 68, 68, 0.5); }
 @keyframes holdfill { 0%, 15% { width: 0; } 75%, 100% { width: 100%; } }
-.btns { display: flex; gap: 10px; }
+.btns { display: flex; gap: 12px; }
+.btns.stack { flex-direction: column; }
+.btns.stack .btn { flex: none; }
 .infobtn { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; display: grid; place-items: center; color: var(--text-3); }
 .sh { height: 48px; display: flex; align-items: center; gap: 9px; padding: 0 12px 0 14px; flex: none; }
 .sh .nm { font-size: 18px; font-weight: 600; }
@@ -104,6 +110,10 @@ svg.i.l { width: 30px; height: 30px; }
 .as.err { border-color: rgba(239, 68, 68, 0.6); background: rgba(239, 68, 68, 0.08); }
 .as.err .lbl { color: #F87171; }
 .as.ask { border-color: rgba(10, 132, 255, 0.7); background: rgba(10, 132, 255, 0.1); }
+.as.ask { padding: 8px 12px; }
+.as.ask .t { margin-top: 2px; }
+.as.ask .b { margin-top: 2px; line-height: 1.3; }
+.as.ask > .btn, .as.ask > .btns { margin-top: 8px; }
 .drift { position: relative; height: 44px; overflow: hidden; flex: 1; margin: 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); }
 .drift .track { display: flex; gap: 8px; width: max-content; animation: drift 26s linear infinite; }
 @keyframes drift { to { transform: translateX(-50%); } }
@@ -142,21 +152,21 @@ svg.i.l { width: 30px; height: 30px; }
 .asof { font-size: 13px; color: var(--text-3); text-align: center; margin-top: 5px; }
 .status { position: absolute; left: 0; right: 44px; bottom: 11px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 500; color: var(--text); padding-left: 12px; white-space: nowrap; }
 .status svg { width: 20px; height: 20px; }
-.kv { display: flex; align-items: center; gap: 10px; height: 31px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 14px; }
+.kv { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 14px; }
 .kv:first-child { border-top: none; }
 .kv .k { width: 110px; color: var(--text-2); flex: none; }
-.kv .v { flex: 1; text-align: right; white-space: nowrap; overflow: hidden; }
-.diag { margin: 0 12px 8px; padding: 10px 12px; border-radius: 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); display: flex; gap: 10px; align-items: flex-start; font-size: 16px; font-weight: 500; line-height: 1.32; }
+.kv .v { flex: 1; text-align: right; line-height: 1.3; padding: 3px 0; }
+.diag { margin: 0 10px 8px; padding: 10px; border-radius: 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); display: flex; gap: 8px; align-items: flex-start; font-size: 16px; font-weight: 500; line-height: 1.32; letter-spacing: -0.011em; }
 .diag svg { color: var(--warning); margin-top: 1px; }
 .card { background: var(--elevated); border: 1px solid var(--border); border-radius: 14px; }
-.ring { position: absolute; top: 10px; right: 10px; width: 40px; height: 40px; }
-.ring svg { width: 40px; height: 40px; transform: rotate(-90deg); }
+.ring { position: absolute; top: 22px; right: 16px; width: 36px; height: 36px; }
+.ring svg { width: 36px; height: 36px; transform: rotate(-90deg); }
 .ring circle { fill: none; stroke-width: 3; }
 .ring .bg { stroke: #334155; }
-.ring .fg { stroke: var(--text-2); stroke-linecap: round; stroke-dasharray: 106.8; animation: countdown 60s linear infinite; }
-@keyframes countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 106.8; } }
+.ring .fg { stroke: var(--text-2); stroke-linecap: round; stroke-dasharray: 97.4; animation: countdown 60s linear infinite; }
+@keyframes countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 97.4; } }
 .ring b { position: absolute; inset: 0; display: grid; place-items: center; font-size: 13px; font-weight: 500; color: var(--text-2); }
-.mono { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: 14px; line-height: 1.45; }
+.fp { font-size: 14px; font-weight: 500; line-height: 1.4; letter-spacing: 0.2px; font-feature-settings: "zero", "cv05", "cv08", "tnum"; white-space: nowrap; }
 .check { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #52617A; flex: none; }
 .bar { height: 8px; border-radius: 4px; background: #1E293B; overflow: hidden; position: relative; }
 .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 42%; border-radius: 4px; background: linear-gradient(90deg, var(--primary), var(--accent)); overflow: hidden; }
@@ -172,6 +182,27 @@ svg.i.l { width: 30px; height: 30px; }
 .stepsl li { counter-increment: st; display: flex; gap: 10px; font-size: 14px; line-height: 1.36; color: var(--text); }
 .stepsl li::before { content: counter(st); flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--elevated); border: 1px solid var(--border); display: grid; place-items: center; font-size: 13px; font-weight: 600; color: var(--text-2); }
 .stepsl em { font-style: normal; color: var(--primary-light); }
+.nw { white-space: nowrap; }
+.hl { color: var(--text); }
+.prompt .p-icon { position: absolute; left: 16px; top: 16px; width: 48px; height: 48px; animation: none; }
+.prompt .p-text { position: absolute; left: 16px; right: 16px; top: 72px; bottom: 132px; display: flex; flex-direction: column; gap: 6px; }
+.prompt .p-text .sec { line-height: 1.33; }
+.prompt .p-btns { position: absolute; left: 16px; right: 16px; bottom: 16px; flex-direction: column; }
+.prompt .p-btns .btn { flex: none; }
+.prompt.compact .p-icon { width: 32px; height: 32px; top: 24px; }
+.prompt.compact .p-head { position: absolute; left: 58px; right: 60px; top: 22px; height: 36px; display: flex; align-items: center; font-size: 18px; font-weight: 600; line-height: 1.2; }
+.prompt.compact .p-text { top: 66px; bottom: 74px; }
+.prompt .p-btns.pair { flex-direction: row; }
+.prompt .p-btns.pair .safe { flex: 2; }
+.prompt .p-btns.pair .secondary { flex: 3; }
+.key { padding: 8px; }
+.key .min { margin-top: 2px; }
+.keep { display: flex; align-items: center; gap: 10px; height: 44px; margin-top: -8px; flex: none; font-size: 14px; }
+.night .logo { opacity: 0.4; }
+.night .clock, .night .date, .night .vchip .n, .night .vchip .x, .night .asof, .night .status { color: #69788F; }
+.night .vchip { background: #0B1019; border-color: #1A2231; }
+.night .status svg { color: #9A6A16; }
+.night .infobtn { color: #4D5B70; }
 .legend { font-size: 12px; color: var(--page-muted); margin-top: 28px; line-height: 1.5; max-width: 720px; }
 </style>
 </head>
@@ -200,59 +231,59 @@ svg.i.l { width: 30px; height: 30px; }
 <div class="page">
 
 <h2>1 · First start</h2>
-<p>Everything is configured from Home Assistant: Wi-Fi over Bluetooth, then Home Assistant adds the panel, then the WallView integration signs the kiosk in. The panel shows where it is and what to do next. Each screen is the panel's full 480×480 px (layout in dp, 1 dp = 1.5 px); the animations run as on the panel.</p>
+<p>Everything is configured from Home Assistant: Wi-Fi over Bluetooth, then Home Assistant adds the panel, then the WallView integration signs the kiosk in. The panel shows where it is and what to do next. Each screen is the panel’s full 480×480 px (layout in dp, 1 dp = 1.5 px); the animations run as on the panel. Every screen is shown again in Czech in section 7.</p>
 <div class="grid">
 
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
-			<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t">Send Wi-Fi from Home Assistant</div><div class="b">In <em>Settings › Devices &amp; services</em>, under <em>Discovered</em>.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg>2.4 GHz Wi-Fi only</div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
+			<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t" data-cs="Pošlete Wi-Fi z Home Assistantu">Send Wi-Fi from Home Assistant</div><div class="b" data-cs="V <em>Nastavení › Zařízení a služby</em>, v části <em>Objeveno</em>.">In <em>Settings › Devices &amp; services</em>, under <em>Discovered</em>.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg><span data-cs="Jen Wi-Fi 2,4 GHz">2.4 GHz Wi-Fi only</span></div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
-		<div class="inrange"><span class="lb">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
+		<div class="inrange"><span class="lb" data-cs="V dosahu:">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>1 · Setup, step 1.</b> Waits for Wi-Fi over Bluetooth and says where to find the panel in Home Assistant. Below, the 2.4 GHz networks the panel sees drift by: if yours is not among them, it is probably 5 GHz only. Tap the row for the full list. The loop stops after 2 min unless someone is in front of the panel. After 2 min: "Not there? Home Assistant needs Bluetooth near this panel. Or open the Home Assistant app on your phone, here at the panel."</figcaption>
+<figcaption><b>1 · Setup, step 1.</b> Waits for Wi-Fi over Bluetooth and says where to find the panel in Home Assistant. Below, the 2.4 GHz networks the panel sees drift by: if yours is not among them, it is probably 5 GHz only. Tap the row for the full list. The loop stops after 2 min unless someone is in front of the panel. After 2 min, the help in 1a.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>English</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
-			<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t">Pošlete Wi-Fi z Home Assistantu</div><div class="b">Není v <em>Objeveno</em>? Home Assistant potřebuje Bluetooth blízko panelu. Nebo otevřete aplikaci Home Assistant v telefonu tady u panelu.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg>Jen Wi-Fi 2,4 GHz</div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
+			<div class="as"><div class="lbl"><span class="pulse"></span>1 · WI-FI</div><div class="t" data-cs="Pošlete Wi-Fi z Home Assistantu">Send Wi-Fi from Home Assistant</div><div class="b" data-cs="Není v <em>Objeveno</em>? Home Assistant potřebuje Bluetooth blízko panelu. Nebo otevřete aplikaci Home Assistant v telefonu tady u panelu.">Not under <em>Discovered</em>? Home Assistant needs Bluetooth near this panel. Or open the Home Assistant app on your phone, here at the panel.</div><div class="w"><svg class="i s"><use href="#i-info"/></svg><span data-cs="Jen Wi-Fi 2,4 GHz">2.4 GHz Wi-Fi only</span></div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>1a · Step 1 after 2 min, in Czech.</b> The help replaces the step's text instead of being added below it, the later steps share one line, and the "In range:" row gives way. Checks that the longest step text fits in Czech.</figcaption>
+<figcaption><b>1a · Step 1 after 2 min.</b> The help replaces the step’s text instead of being added below it, the later steps share one line, and the “In range:” row gives way. Its Czech version checks that the longest step text fits.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
-			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>1 · WI-FI</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. Allow only if you started this.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>1 · WI-FI</div><div class="t" data-cs="Povolit nastavení Wi-Fi?">Allow Wi-Fi setup?</div><div class="b" data-cs="Home Assistant je připojen přes Bluetooth. Povolte, jen pokud jste to spustili vy.">Home Assistant is connected over Bluetooth. Allow only if you started this.</div><div class="btn primary"><div class="arm"></div><span data-cs="Povolit">Allow</span></div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>2 · Bluetooth client connected.</b> Home Assistant's Improv flow asks to "press the authorization button" after its Wi-Fi form; the request shows while that client is connected; Home Assistant's client drops the connection after 90 s idle and comes back, which counts as a pause (one client at a time). The button arms after 1 s with no touch, shown by the fill. A tap authorises this connection only.</figcaption>
+<figcaption><b>2 · Bluetooth client connected.</b> Home Assistant’s Improv flow asks to “press the authorization button” after its Wi-Fi form; the request shows while that client is connected; Home Assistant’s client drops the connection after 90 s idle and comes back, which counts as a pause (one client at a time). The button arms after 1 s with no touch, shown by the fill. A tap authorises this connection only.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
-			<div class="as"><div class="lbl"><span class="spin"></span>1 · WI-FI</div><div class="t">Connecting to HomeNet…</div><div class="b">Wi-Fi settings received from Home Assistant.</div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
+			<div class="as"><div class="lbl"><span class="spin"></span>1 · WI-FI</div><div class="t" data-cs="Připojuji se k síti HomeNet…">Connecting to HomeNet…</div><div class="b" data-cs="Nastavení Wi-Fi přišlo z Home Assistantu.">Wi-Fi settings received from Home Assistant.</div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
@@ -263,30 +294,30 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
-			<div class="as err"><div class="lbl"><svg class="i s"><use href="#i-alert-c"/></svg>1 · WI-FI</div><div class="t">“Homenet” was not found</div><div class="b">Check the spelling; capitals matter. The panel sees <em>“HomeNet”</em>. Send Wi-Fi from Home Assistant again.</div></div>
-			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div>Dashboard</div>
+			<div class="as err"><div class="lbl"><svg class="i s"><use href="#i-alert-c"/></svg>1 · WI-FI</div><div class="t" data-cs="Síť „Homenet“ nebyla nalezena">“Homenet” was not found</div><div class="b" data-cs="Zkontrolujte pravopis, záleží na velikosti písmen. Panel vidí <em>„HomeNet“</em>. Pošlete Wi-Fi z Home Assistantu znovu.">Check the spelling; capitals matter. The panel sees <em>“HomeNet”</em>. Send Wi-Fi from Home Assistant again.</div></div>
+			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step. The typed name is quoted, since it came from outside. Without a close match: "The panel works with 2.4 GHz only." Also: wrong password, no address from the router, timeout.</figcaption>
+<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step, in red because only the person can fix it. The typed name is quoted, since it came from outside. Without a close match: “The panel works with 2.4 GHz only.” Also: wrong password, no address from the router, timeout.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span>Česky</span></div></div>
+		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
 			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-			<div class="as"><div class="lbl"><span class="pulse"></span>2 · HOME ASSISTANT</div><div class="t">Add the panel in Home Assistant</div><div class="b">A second card appears under <em>Discovered</em> (ESPHome). Choose <em>Add</em>.</div></div>
-			<div class="sr todo"><div class="ic">3</div>Dashboard</div>
+			<div class="as"><div class="lbl"><span class="pulse"></span>2 · HOME ASSISTANT</div><div class="t" data-cs="Přidejte panel v Home Assistantu">Add the panel in Home Assistant</div><div class="b" data-cs="V části <em>Objeveno</em> se objeví druhá karta (ESPHome). Zvolte <em>Přidat</em>.">A second card appears under <em>Discovered</em> (ESPHome). Choose <em>Add</em>.</div></div>
+			<div class="sr todo"><div class="ic">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>5 · Setup, step 2.</b> Home Assistant finds the panel by itself. After 2 min: "Not there? The panel and Home Assistant must be on the same network. You can also add it by address: 192.0.2.41."</figcaption>
+<figcaption><b>5 · Setup, step 2.</b> Home Assistant finds the panel by itself. After 2 min: “Not there? The panel and Home Assistant must be on the same network. You can also add it by address: 192.0.2.41.”</figcaption>
 </figure>
 
 <figure>
@@ -295,13 +326,13 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
 		<div class="steps">
 			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">connected</span></div>
-			<div class="as"><div class="lbl"><span class="pulse"></span>3 · DASHBOARD</div><div class="t">Approve the kiosk sign-in</div><div class="b">Under <em>Discovered</em>, choose <em>Kiosk sign-in for WallView A1B2</em> and press <em>Submit</em>.</div></div>
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv" data-cs="připojeno">connected</span></div>
+			<div class="as"><div class="lbl"><span class="pulse"></span><span data-cs="3 · NÁSTĚNKA">3 · DASHBOARD</span></div><div class="t" data-cs="Schvalte přihlášení kiosku">Approve the kiosk sign-in</div><div class="b" data-cs="V části <em>Objeveno</em> zvolte <em class=nw>Přihlášení kiosku WallView A1B2</em> a stiskněte <em>Odeslat</em>.">Under <em>Discovered</em>, choose <em class="nw">Kiosk sign-in for WallView A1B2</em> and press <em>Submit</em>.</div></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>6 · Setup, step 3.</b> The WallView integration answers, so the panel only needs the approval. The panel then signs in by itself and the dashboard appears after its first fresh frame, with a 150 ms fade.</figcaption>
+<figcaption><b>6 · Setup, step 3.</b> The WallView integration answers, so the panel only needs the approval. The card is named as Home Assistant shows it in the panel’s language (Czech: “Přihlášení kiosku WallView A1B2”) and never breaks inside. The panel then signs in by itself and the dashboard appears after its first fresh frame, with a 150 ms fade.</figcaption>
 </figure>
 
 <figure>
@@ -310,20 +341,20 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span></div>
 		<div class="steps">
 			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv">connected</span></div>
-			<div class="as" style="display:flex;gap:12px;align-items:center"><div class="qr"><svg viewBox="0 0 25 25" shape-rendering="crispEdges"><g fill="#0F172A"><path d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM18 0h7v7h-7zm1 1v5h5V1zm1 1h3v3h-3zM0 18h7v7H0zm1 1v5h5v-5zm1 1h3v3H2z"/><path d="M8 0h1v1H8zM10 0h2v1h-2zM13 1h1v2h-1zM9 2h2v1H9zM15 0h1v3h-1zM8 4h3v1H8zM12 4h1v2h-1zM14 4h2v1h-2zM9 6h1v2H9zM11 6h1v1h-1zM13 6h1v1h-1zM15 6h1v2h-1zM0 8h2v1H0zM3 8h3v1H3zM7 8h1v2H7zM10 8h2v1h-2zM13 8h1v2h-1zM16 8h3v1h-3zM20 8h1v1h-1zM22 8h3v1h-3zM1 10h1v2H1zM4 10h2v1H4zM8 10h1v1H8zM11 10h1v3h-1zM14 10h2v1h-2zM18 10h1v2h-1zM21 10h2v1h-2zM24 10h1v2h-1zM0 12h1v1H0zM3 12h1v2H3zM5 12h2v1H5zM9 12h1v1H9zM13 12h1v2h-1zM15 12h2v1h-2zM19 12h2v1h-2zM22 12h1v3h-1zM2 14h1v1H2zM6 14h2v1H6zM10 14h2v1h-2zM14 14h1v1h-1zM17 14h2v2h-2zM20 14h1v1h-1zM24 14h1v2h-1zM0 16h2v1H0zM4 16h1v1H4zM8 16h1v2H8zM11 16h3v1h-3zM15 16h1v1h-1zM20 16h2v1h-2zM9 18h2v1H9zM12 18h1v2h-1zM14 18h2v1h-2zM17 18h1v3h-1zM19 18h3v1h-3zM23 18h2v1h-2zM8 20h3v1H8zM14 20h2v2h-2zM19 20h1v2h-1zM21 20h2v1h-2zM9 22h1v3H9zM11 22h2v1h-2zM16 22h1v1h-1zM18 22h1v1h-1zM20 22h3v1h-3zM24 22h1v3h-1zM11 24h3v1h-3zM15 24h2v1h-2zM18 24h2v1h-2zM21 24h1v1h-1z"/></g></svg></div><div><div style="font-size:13px;font-weight:600;color:var(--primary-light);letter-spacing:.3px">3 · DASHBOARD</div><div style="font-size:16px;font-weight:600;margin-top:4px;line-height:1.25">Install WallView from HACS</div><div class="b" style="font-size:13px;margin-top:3px">Then choose <em>Kiosk sign-in for WallView A1B2</em> under <em>Discovered</em>.</div></div></div>
+			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Home Assistant<span class="rv" data-cs="připojeno">connected</span></div>
+			<div class="as" style="display:flex;gap:12px;align-items:center"><div class="qr"><svg viewBox="0 0 25 25" shape-rendering="crispEdges"><g fill="#0F172A"><path d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM18 0h7v7h-7zm1 1v5h5V1zm1 1h3v3h-3zM0 18h7v7H0zm1 1v5h5v-5zm1 1h3v3H2z"/><path d="M8 0h1v1H8zM10 0h2v1h-2zM13 1h1v2h-1zM9 2h2v1H9zM15 0h1v3h-1zM8 4h3v1H8zM12 4h1v2h-1zM14 4h2v1h-2zM9 6h1v2H9zM11 6h1v1h-1zM13 6h1v1h-1zM15 6h1v2h-1zM0 8h2v1H0zM3 8h3v1H3zM7 8h1v2H7zM10 8h2v1h-2zM13 8h1v2h-1zM16 8h3v1h-3zM20 8h1v1h-1zM22 8h3v1h-3zM1 10h1v2H1zM4 10h2v1H4zM8 10h1v1H8zM11 10h1v3h-1zM14 10h2v1h-2zM18 10h1v2h-1zM21 10h2v1h-2zM24 10h1v2h-1zM0 12h1v1H0zM3 12h1v2H3zM5 12h2v1H5zM9 12h1v1H9zM13 12h1v2h-1zM15 12h2v1h-2zM19 12h2v1h-2zM22 12h1v3h-1zM2 14h1v1H2zM6 14h2v1H6zM10 14h2v1h-2zM14 14h1v1h-1zM17 14h2v2h-2zM20 14h1v1h-1zM24 14h1v2h-1zM0 16h2v1H0zM4 16h1v1H4zM8 16h1v2H8zM11 16h3v1h-3zM15 16h1v1h-1zM20 16h2v1h-2zM9 18h2v1H9zM12 18h1v2h-1zM14 18h2v1h-2zM17 18h1v3h-1zM19 18h3v1h-3zM23 18h2v1h-2zM8 20h3v1H8zM14 20h2v2h-2zM19 20h1v2h-1zM21 20h2v1h-2zM9 22h1v3H9zM11 22h2v1h-2zM16 22h1v1h-1zM18 22h1v1h-1zM20 22h3v1h-3zM24 22h1v3h-1zM11 24h3v1h-3zM15 24h2v1h-2zM18 24h2v1h-2zM21 24h1v1h-1z"/></g></svg></div><div><div style="font-size:13px;font-weight:600;color:var(--primary-light);letter-spacing:.3px" data-cs="3 · NÁSTĚNKA">3 · DASHBOARD</div><div style="font-size:16px;font-weight:600;margin-top:4px;line-height:1.25" data-cs="Nainstalujte WallView z HACS">Install WallView from HACS</div><div class="b" style="font-size:13px;margin-top:3px" data-cs="Pak v části <em>Objeveno</em> zvolte <em>Přihlášení kiosku WallView A1B2</em>.">Then choose <em>Kiosk sign-in for WallView A1B2</em> under <em>Discovered</em>.</div></div></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>7 · Integration missing.</b> When the integration does not answer, both instructions show at once, with a QR code to the installation guide. "Not installed" and "no panel approved yet" look the same from the panel.</figcaption>
+<figcaption><b>7 · Integration missing.</b> When the integration does not answer, both instructions show at once, with a QR code to the installation guide. “Not installed” and “no panel approved yet” look the same from the panel. The column next to the code is too narrow for the card’s name on one line, so it breaks only between words.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="hdr"><div class="ib"><svg class="i"><use href="#i-back"/></svg></div><div class="t">Networks the panel sees</div></div>
-		<div class="banner"><svg class="i"><use href="#i-info"/></svg><div><b>Yours is missing?</b> It is probably 5 GHz only. Turn on 2.4 GHz, or give the 2.4 GHz network a separate name.</div></div>
+		<div class="hdr"><div class="ib"><svg class="i"><use href="#i-back"/></svg></div><div class="t" data-cs="Sítě, které panel vidí">Networks the panel sees</div></div>
+		<div class="banner"><svg class="i"><use href="#i-info"/></svg><div data-cs="<b>Vaše chybí?</b> Nejspíš je jen 5 GHz. Zapněte 2,4 GHz, nebo dejte síti 2,4 GHz vlastní název."><b>Yours is missing?</b> It is probably 5 GHz only. Turn on 2.4 GHz, or give the 2.4 GHz network a separate name.</div></div>
 		<div>
 			<div class="row"><svg class="bars"><use href="#bars"/></svg>HomeNet</div>
 			<div class="row"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</div>
@@ -340,8 +371,8 @@ svg.i.l { width: 30px; height: 30px; }
 <div class="screen glow">
 	<div class="fill col center">
 		<div class="badge ok"><svg class="i l"><use href="#i-check"/></svg></div>
-		<div class="title" style="margin-top:18px">WallView is ready</div>
-		<div class="body" style="margin-top:6px">Opening your dashboard…</div>
+		<div class="title" style="margin-top:18px" data-cs="WallView je připraven">WallView is ready</div>
+		<div class="body" style="margin-top:6px" data-cs="Otevírám nástěnku…">Opening your dashboard…</div>
 	</div>
 </div>
 <figcaption><b>9 · Done.</b> The check draws itself; about 1.5 s later the dashboard appears.</figcaption>
@@ -350,7 +381,7 @@ svg.i.l { width: 30px; height: 30px; }
 </div>
 
 <h2>2 · Boot and problem screens</h2>
-<p>The splash's breathing logo continues phase-locked into the UI. Boot leads to the dashboard, to setup, to offline after its delay, or to one of the problem screens.</p>
+<p>The splash’s breathing logo continues phase-locked into the UI. Boot leads to the dashboard, to setup, to offline after its delay, or to one of the problem screens.</p>
 <div class="grid">
 
 <figure>
@@ -358,7 +389,7 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col center">
 		<div class="logo-wrap" style="width:140px"><div class="halo"></div><img class="main" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="140" alt=""></div>
 	</div>
-	<div class="status" style="font-size:14px;font-weight:500;color:var(--text-2)">Connecting to Wi-Fi HomeNet…</div>
+	<div class="status" style="font-size:14px;font-weight:500;color:var(--text-2)" data-cs="Připojuji se k Wi-Fi HomeNet…">Connecting to Wi-Fi HomeNet…</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
 <figcaption><b>10 · Boot.</b> Continues the splash at the same phase; the status line appears after 3 s. Also covers a browser restart, so the screen is never black or white.</figcaption>
@@ -368,20 +399,20 @@ svg.i.l { width: 30px; height: 30px; }
 <div class="screen">
 	<div class="fill col center" style="padding:0 26px">
 		<div class="badge warn"><svg class="i l"><use href="#i-user-off"/></svg></div>
-		<div class="title" style="margin-top:16px">Signed out of Home Assistant</div>
-		<div class="body" style="margin-top:8px">Press <span style="color:var(--text)">Sign in again</span> on the panel's page in Home Assistant.</div>
+		<div class="title" style="margin-top:16px" data-cs="Odhlášeno z Home Assistantu">Signed out of Home Assistant</div>
+		<div class="body" style="margin-top:8px" data-cs="Na stránce panelu v Home Assistantu stiskněte <span class=hl>Sign in again</span>.">Press <span class="hl">Sign in again</span> on the panel’s page in Home Assistant.</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>11 · Signed out.</b> First "Signing in to Home Assistant again…" while the integration sends a new pairing; this after 2 min without one.</figcaption>
+<figcaption><b>11 · Signed out.</b> First “Signing in to Home Assistant again…” while the integration sends a new pairing; this after 2 min without one. “Sign in again” is the ESPHome button’s own name, so it stays English in Czech.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col center" style="padding:0 24px">
 		<div class="badge warn"><svg class="i l"><use href="#i-monitor-x"/></svg></div>
-		<div class="title" style="margin-top:16px">The dashboard does not open</div>
-		<div class="body" style="margin-top:8px">Home Assistant answers, but the page fails. Check <span style="color:var(--text)">Dashboard path</span> on the panel's page in Home Assistant.</div>
+		<div class="title" style="margin-top:16px" data-cs="Nástěnka se neotevře">The dashboard does not open</div>
+		<div class="body" style="margin-top:8px" data-cs="Home Assistant odpovídá, ale stránka se nenačte. Zkontrolujte <span class=hl>Dashboard path</span> na stránce panelu v Home Assistantu.">Home Assistant answers, but the page fails. Check <span class="hl">Dashboard path</span> on the panel’s page in Home Assistant.</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
@@ -391,7 +422,7 @@ svg.i.l { width: 30px; height: 30px; }
 </div>
 
 <h2>3 · Offline and Info</h2>
-<p>Offline appears after 20 s without Wi-Fi or 45 s without Home Assistant and leaves at the first successful probe. The clock appears only with time synchronised in this boot and a known time zone. Tapping anywhere, or (i), opens Info.</p>
+<p>Offline appears after 20 s without Wi-Fi or 45 s without Home Assistant and leaves at the first successful probe. The clock appears only with time synchronised in this boot and a known time zone. Tapping anywhere, or (i), opens Info. Amber marks states the panel recovers from by itself; red is kept for failures only the person can fix.</p>
 <div class="grid">
 
 <figure>
@@ -399,31 +430,52 @@ svg.i.l { width: 30px; height: 30px; }
 	<img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="30" style="position:absolute;left:16px;top:16px;opacity:.85" alt="">
 	<div class="fill col center" style="padding-bottom:40px">
 		<div class="clock">14:27</div>
-		<div class="date" style="margin-top:6px">Monday, 1 December</div>
+		<div class="date" style="margin-top:6px" data-cs="pondělí 1. prosince">Monday, 1 December</div>
 		<div style="margin-top:18px">
 			<div class="vals">
-				<div class="vchip"><div class="n">Living room</div><div class="x">21.5 °C</div></div>
-				<div class="vchip"><div class="n">Outside</div><div class="x">3.4 °C</div></div>
-				<div class="vchip"><div class="n">Humidity</div><div class="x">48 %</div></div>
+				<div class="vchip"><div class="n" data-cs="Obývák">Living room</div><div class="x" data-cs="21,5 °C">21.5 °C</div></div>
+				<div class="vchip"><div class="n" data-cs="Venku">Outside</div><div class="x" data-cs="3,4 °C">3.4 °C</div></div>
+				<div class="vchip"><div class="n" data-cs="Vlhkost">Humidity</div><div class="x">48 %</div></div>
 			</div>
-			<div class="asof">as of 14:05</div>
+			<div class="asof" data-cs="stav ze 14:05">as of 14:05</div>
 		</div>
 	</div>
-	<div class="status"><svg class="i" style="color:#F87171"><use href="#i-home-off"/></svg>Can't reach Home Assistant</div>
+	<div class="status"><svg class="i" style="color:var(--warning)"><use href="#i-home-off"/></svg><span data-cs="Home Assistant neodpovídá">Can’t reach Home Assistant</span></div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>13 · Offline.</b> Large clock and date, up to four last known values (dimmed, with their time), status at 16 dp with a shaped icon. Calm: only the minute changes. Shifts a few pixels every few minutes.</figcaption>
+<figcaption><b>13 · Offline.</b> Large clock and date, up to four last known values (dimmed, with their time), status at 16 dp with a shaped icon, amber because the panel reconnects by itself. Calm: only the minute changes. Shifts a few pixels every few minutes.</figcaption>
+</figure>
+
+<figure>
+<div class="screen black night">
+	<img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="30" class="logo" style="position:absolute;left:16px;top:16px" alt="">
+	<div class="fill col center" style="padding-bottom:40px;transform:translate(-3px,2px)">
+		<div class="clock">14:27</div>
+		<div class="date" style="margin-top:6px" data-cs="pondělí 1. prosince">Monday, 1 December</div>
+		<div style="margin-top:18px">
+			<div class="vals">
+				<div class="vchip"><div class="n" data-cs="Obývák">Living room</div><div class="x" data-cs="21,5 °C">21.5 °C</div></div>
+				<div class="vchip"><div class="n" data-cs="Venku">Outside</div><div class="x" data-cs="3,4 °C">3.4 °C</div></div>
+				<div class="vchip"><div class="n" data-cs="Vlhkost">Humidity</div><div class="x">48 %</div></div>
+			</div>
+			<div class="asof" data-cs="stav ze 14:05">as of 14:05</div>
+		</div>
+	</div>
+	<div class="status"><svg class="i"><use href="#i-home-off"/></svg><span data-cs="Home Assistant neodpovídá">Can’t reach Home Assistant</span></div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>13a · Offline in a dark room.</b> The night palette of the night clock (25): lowest auto brightness, text at about 40 %, no glow, no motion, the amber icon dimmed with it. In a dark room every native screen without a pending action uses the night palette; prompts and inline requests stay in the day palette.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col center" style="padding-bottom:34px">
 		<img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="110" alt="" style="opacity:.9">
-		<div style="display:flex;align-items:center;gap:8px;margin-top:26px;font-size:18px;font-weight:600"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg>No Wi-Fi · HomeNet</div>
-		<div class="sec" style="margin-top:6px">Trying to reconnect</div>
-		<div class="sec" style="margin-top:12px;display:flex;align-items:center;gap:6px;color:var(--text)"><svg class="i s" style="color:var(--primary-light)"><use href="#i-bt"/></svg>Send new Wi-Fi from Home Assistant</div>
+		<div style="display:flex;align-items:center;gap:8px;margin-top:26px;font-size:18px;font-weight:600"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span data-cs="Bez Wi-Fi · HomeNet">No Wi-Fi · HomeNet</span></div>
+		<div class="sec" style="margin-top:6px" data-cs="Zkouším se znovu připojit">Trying to reconnect</div>
+		<div class="sec" style="margin-top:12px;display:flex;align-items:center;gap:6px;color:var(--text)"><svg class="i s" style="color:var(--primary-light)"><use href="#i-bt"/></svg><span data-cs="Pošlete novou Wi-Fi z Home Assistantu">Send new Wi-Fi from Home Assistant</span></div>
 	</div>
-	<div class="inrange" style="position:absolute;left:0;right:0;bottom:0;margin:0 44px 0 0"><span class="lb">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
+	<div class="inrange" style="position:absolute;left:0;right:0;bottom:0;margin:0 44px 0 0"><span class="lb" data-cs="V dosahu:">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>DIRECT-42-Printer</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
 <figcaption><b>14 · No Wi-Fi, no time.</b> After a power cut without network: no clock. After 10 min Bluetooth setup starts and its line appears; the networks the panel sees drift by (HomeNet is not among them, which already says something).</figcaption>
@@ -432,11 +484,11 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span class="nm">No Wi-Fi · HomeNet</span></div>
+		<div class="sh"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span class="nm" data-cs="Bez Wi-Fi · HomeNet">No Wi-Fi · HomeNet</span></div>
 		<div class="steps">
-			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>BLUETOOTH</div><div class="t">Allow Wi-Fi setup?</div><div class="b">Home Assistant is connected over Bluetooth. After you send the Wi-Fi, confirm the network here.</div><div class="btn primary" style="margin-top:10px;height:44px"><div class="arm"></div><span>Allow</span></div></div>
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-bt"/></svg>BLUETOOTH</div><div class="t" data-cs="Povolit nastavení Wi-Fi?">Allow Wi-Fi setup?</div><div class="b" data-cs="Home Assistant je připojen přes Bluetooth. Po odeslání Wi-Fi potvrďte síť tady.">Home Assistant is connected over Bluetooth. After you send the Wi-Fi, confirm the network here.</div><div class="btn primary"><div class="arm"></div><span data-cs="Povolit">Allow</span></div></div>
 		</div>
-		<div class="inrange" style="margin-top:auto;margin-bottom:0"><span class="lb">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-2</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-2</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
+		<div class="inrange" style="margin-top:auto;margin-bottom:0"><span class="lb" data-cs="V dosahu:">In range:</span><div class="drift"><div class="track"><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-2</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span><span class="net"><svg class="bars" style="--b3:.25;--b2:.25"><use href="#bars"/></svg>Novak 2.4G</span><span class="net"><svg class="bars"><use href="#bars"/></svg>HomeNet-2</span><span class="net"><svg class="bars" style="--b3:.25"><use href="#bars"/></svg>Office-Secure</span></div></div><svg class="i s chev"><use href="#i-next"/></svg></div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
@@ -446,81 +498,81 @@ svg.i.l { width: 30px; height: 30px; }
 <figure>
 <div class="screen">
 	<div class="fill col">
-		<div class="sh"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span class="nm">No Wi-Fi · HomeNet</span></div>
+		<div class="sh"><svg class="i" style="color:var(--warning)"><use href="#i-wifi-off"/></svg><span class="nm" data-cs="Bez Wi-Fi · HomeNet">No Wi-Fi · HomeNet</span></div>
 		<div class="steps">
-			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-wifi"/></svg>NEW NETWORK</div><div class="t">Connect to “HomeNet-2”?</div><div class="b">Received over Bluetooth. HomeNet is not in range; if this one does not work, send Wi-Fi again.</div><div class="btns" style="margin-top:10px"><div class="btn primary" style="height:44px"><span>Cancel</span></div><div class="btn secondary" style="height:44px"><div class="fillbar"></div><span>Hold to connect</span></div></div></div>
+			<div class="as ask"><div class="lbl"><svg class="i s"><use href="#i-wifi"/></svg><span data-cs="NOVÁ SÍŤ">NEW NETWORK</span></div><div class="t" data-cs="Připojit k „HomeNet-2“?">Connect to “HomeNet-2”?</div><div class="b" data-cs="Přijato přes Bluetooth. HomeNet není v dosahu; pokud tato síť nebude fungovat, pošlete Wi-Fi znovu.">Received over Bluetooth. HomeNet is not in range; if this one does not work, send Wi-Fi again.</div><div class="btns stack"><div class="btn safe"><span data-cs="Zrušit">Cancel</span></div><div class="btn secondary"><div class="fillbar"></div><span data-cs="Podržením připojit">Hold to connect</span></div></div></div>
 		</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>14c · Confirm the new network.</b> On a panel with an API key: inline, with a hold, for as long as Home Assistant stays connected (the panel's keep-alive notifications keep it connected while the person walks over). Then the network gate: the browser starts only once Home Assistant has connected with the panel's key.</figcaption>
+<figcaption><b>14c · Confirm the new network.</b> On a panel with an API key: inline, with a hold, for as long as Home Assistant stays connected (the panel’s keep-alive notifications keep it connected while the person walks over). Then the network gate: the browser starts only once Home Assistant has connected with the panel’s key.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
 		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
-		<div class="diag"><svg class="i"><use href="#i-alert"/></svg><div>Wi-Fi works, but Home Assistant does not answer.</div></div>
+		<div class="diag"><svg class="i"><use href="#i-alert"/></svg><div data-cs="Wi-Fi funguje, ale Home Assistant neodpovídá.">Wi-Fi works, but Home Assistant does not answer.</div></div>
 		<div>
-			<div class="kv"><span class="k">Wi-Fi</span><span class="v">HomeNet · good signal</span></div>
-			<div class="kv"><span class="k">Home Assistant</span><span class="v" style="color:#F87171">no answer since 14:05</span></div>
-			<div class="kv"><span class="k">Time</span><span class="v">synchronised</span></div>
-			<div class="kv"><span class="k">Version</span><span class="v">2026.12.1 · update good</span></div>
-			<div class="kv"><span class="k">Address</span><span class="v">192.0.2.41</span></div>
+			<div class="kv"><span class="k">Wi-Fi</span><span class="v" data-cs="HomeNet · dobrý signál">HomeNet · good signal</span></div>
+			<div class="kv"><span class="k">Home Assistant</span><span class="v" style="color:#FBBF24" data-cs="neodpovídá od 14:05">no answer since 14:05</span></div>
+			<div class="kv"><span class="k" data-cs="Čas">Time</span><span class="v" data-cs="synchronizován">synchronised</span></div>
+			<div class="kv"><span class="k" data-cs="Verze">Version</span><span class="v" data-cs="2026.12.1 · aktualizace v pořádku">2026.12.1 · update good</span></div>
+			<div class="kv"><span class="k" data-cs="Adresa">Address</span><span class="v">192.0.2.41</span></div>
 		</div>
-		<div class="min" style="padding:7px 16px 0;margin-top:auto;margin-bottom:10px">To restart the panel, switch its power off for 10 s, once.</div>
+		<div class="min" style="padding:6px 16px 0;margin-top:auto;margin-bottom:8px" data-cs="Panel restartujete tak, že mu jednou na 10 s vypnete napájení.">To restart the panel, switch its power off for 10 s, once.</div>
 	</div>
 </div>
-<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. Other diagnoses: "Home Assistant no longer has this panel's key" (with the key-reset prompt, 21a), overheating, storage, "Back on HomeNet: the new network did not work", what the health supervisor is about to do. Closes after 60 s.</figcaption>
+<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. “No answer since 14:05” is amber like the offline status: the panel keeps trying. Other diagnoses: “Home Assistant no longer has this panel’s key” (15a, with the key-reset prompt, 21a), overheating, storage, “Back on HomeNet: the new network did not work”, what the health supervisor is about to do. Closes after 60 s.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
 		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
-		<div class="diag" style="margin-bottom:12px"><svg class="i"><use href="#i-key"/></svg><div>Home Assistant už nemá klíč tohoto panelu.</div></div>
+		<div class="diag" style="margin-bottom:12px"><svg class="i"><use href="#i-key"/></svg><div data-cs="Home Assistant už nemá klíč tohoto panelu.">Home Assistant no longer has this panel’s key.</div></div>
 		<ol class="stepsl">
-			<li><span>V Home Assistantu znovu načtěte záznam ESPHome <em>WallView A1B2</em>. Pokud chybí, přidejte panel adresou 192.0.2.41 (ne z Objeveno).</span></li>
-			<li><span>Do 10 min se dotkněte panelu a podržte <em>Povolit</em>.</span></li>
-			<li><span>Zopakujte krok 1, a když se Home Assistant zeptá, potvrďte „encryption removed“.</span></li>
+			<li><span data-cs="V Home Assistantu znovu načtěte záznam ESPHome <em>WallView A1B2</em>. Pokud chybí, přidejte panel adresou 192.0.2.41 (ne z Objeveno).">In Home Assistant, reload the ESPHome entry of <em>WallView A1B2</em>. If it is not listed, add the panel by address: 192.0.2.41 (not from Discovered).</span></li>
+			<li><span data-cs="Do 10 min se dotkněte panelu a podržte <em>Povolit</em>.">Within 10 min, touch this panel and hold <em>Allow</em>.</span></li>
+			<li><span data-cs="Zopakujte krok 1, a když se Home Assistant zeptá, potvrďte „encryption removed“.">Repeat step 1, and confirm “encryption removed” if Home Assistant asks.</span></li>
 		</ol>
 	</div>
 </div>
-<figcaption><b>15a · Info with steps: key, in Czech.</b> A diagnosis with steps takes the whole screen: one line of diagnosis, numbered steps at 14 dp, no fact rows. The order is the one that works in Home Assistant.</figcaption>
+<figcaption><b>15a · Info with steps: key.</b> A diagnosis with steps takes the whole screen: one line of diagnosis, numbered steps at 14 dp, no fact rows. The order is the one that works in Home Assistant. “Encryption removed” is Home Assistant’s English prompt, so it stays English in Czech.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col">
 		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
-		<div class="diag" style="margin-bottom:8px"><svg class="i"><use href="#i-home-off"/></svg><div>Home Assistant neodpovídá od pátku 14:05.</div></div>
-		<div class="min" style="padding:0 16px 10px">Jen pokud má panel patřit jinému Home Assistantu, nebo ten jeho už nebude. Smaže Wi-Fi a spojení:</div>
+		<div class="diag" style="margin-bottom:8px"><svg class="i"><use href="#i-home-off"/></svg><div data-cs="Home Assistant neodpovídá od pátku 14:05.">Home Assistant has not answered since Friday 14:05.</div></div>
+		<div class="min" style="padding:0 16px 10px" data-cs="Jen pokud má panel patřit jinému Home Assistantu, nebo ten jeho už nebude. Smaže Wi-Fi a spojení:">Only if the panel should join another Home Assistant, or its Home Assistant is gone for good. This erases Wi-Fi and the connection:</div>
 		<ol class="stepsl">
-			<li><span>Vypněte panel.</span></li>
-			<li><span>Zapněte, počkejte na logo, vypněte. Dvakrát.</span></li>
-			<li><span>Zapněte a na záchranné obrazovce podržte <em>Obnovit</em>.</span></li>
+			<li><span data-cs="Vypněte panel.">Switch the panel off.</span></li>
+			<li><span data-cs="Zapněte, počkejte na logo, vypněte. Dvakrát.">On, wait for the logo, off. Twice.</span></li>
+			<li><span data-cs="Zapněte a na záchranné obrazovce podržte <em>Obnovit</em>.">Switch on and hold <em>Reset</em> on the rescue screen.</span></li>
 		</ol>
 	</div>
 </div>
-<figcaption><b>15b · Info with steps: last resort, in Czech.</b> Shown only after 24 h without Home Assistant or after a failed network gate: the outage first, then when the reset applies and what it erases. The steps are the OTA design's breaker procedure into golden's rescue screen.</figcaption>
+<figcaption><b>15b · Info with steps: last resort.</b> Shown only after 24 h without Home Assistant or after a failed network gate: the outage first, then when the reset applies and what it erases. The steps are the OTA design’s breaker procedure into golden’s rescue screen.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col center" style="padding:0 26px">
 		<div class="badge info"><svg class="i l"><use href="#i-wifi"/></svg></div>
-		<div class="title" style="margin-top:16px">Wi-Fi changed</div>
-		<div class="body" style="margin-top:8px">Connected to “Guest-Net”. Waiting for Home Assistant to confirm this panel…</div>
+		<div class="title" style="margin-top:16px" data-cs="Wi-Fi se změnila">Wi-Fi changed</div>
+		<div class="body" style="margin-top:8px" data-cs="Připojeno k „Guest-Net“. Čekám, až Home Assistant potvrdí tento panel…">Connected to “Guest-Net”. Waiting for Home Assistant to confirm this panel…</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>16 · Wi-Fi changed.</b> On a new network the browser starts only after Home Assistant has connected with the panel's key (or the dashboard is https), so a foreign network never sees the kiosk's sign-in. If Home Assistant does not come within 10 min, the panel goes back to the previous network with its sign-in intact.</figcaption>
+<figcaption><b>16 · Wi-Fi changed.</b> On a new network the browser starts only after Home Assistant has connected with the panel’s key (or the dashboard is https), so a foreign network never sees the kiosk’s sign-in. If Home Assistant does not come within 10 min, the panel goes back to the previous network with its sign-in intact.</figcaption>
 </figure>
 
 </div>
 
 <h2>4 · Identify and confirmations</h2>
-<p>Prompts are the only input the panel asks for. They sit in a protected top layer above the browser, which gets no touches and, for SSH and reset, is paused. Buttons arm after 1 s with no contact (the fill); risky answers need a 2 s hold.</p>
+<p>Prompts are the only input the panel asks for. They sit in a protected top layer above the browser, which gets no touches and, for SSH and reset, is paused. Buttons arm after 1 s with no contact (the fill); risky answers need a 2 s hold. Every prompt uses one template: a 48 dp icon disc at the top left, the countdown ring at the top right when the prompt has a deadline, the title at one fixed height, and the two answers stacked full width, 46 dp high, 12 dp apart and 16 dp above the bottom edge. The safe answer is the light filled button; blue is kept for going ahead.</p>
 <div class="grid">
 
 <figure>
@@ -529,79 +581,79 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col center">
 		<img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="64" alt="" style="opacity:.9">
 		<div style="font-size:32px;font-weight:600;margin-top:22px;letter-spacing:-0.3px">WallView A1B2</div>
-		<div class="body" style="margin-top:6px">This panel</div>
+		<div class="body" style="margin-top:6px" data-cs="Tento panel">This panel</div>
 	</div>
 </div>
-<figcaption><b>17 · Identify.</b> From the button in Home Assistant or Improv's identify: the name for 10 s at full brightness, the border glowing, at most once a minute.</figcaption>
+<figcaption><b>17 · Identify.</b> From the button in Home Assistant or Improv’s identify: the name for 10 s at full brightness, the border glowing, at most once a minute.</figcaption>
 </figure>
 
 <figure>
-<div class="screen">
-		<div class="fill col" style="padding:18px 16px 14px">
-		<div class="badge info" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-bt"/></svg></div>
-		<div class="title" style="margin-top:12px;padding-right:40px">Allow Wi-Fi setup for WallView A1B2?</div>
-		<div class="sec" style="margin-top:6px">Home Assistant or a phone nearby is connected over Bluetooth. Allow only if you started this.</div>
-		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
+<div class="screen prompt">
+	<div class="badge info p-icon"><svg class="i"><use href="#i-bt"/></svg></div>
+	<div class="p-text">
+		<div class="title" data-cs="Povolit nastavení Wi-Fi pro WallView A1B2?">Allow Wi-Fi setup for WallView A1B2?</div>
+		<div class="sec" data-cs="Přes Bluetooth je připojen Home Assistant nebo telefon poblíž. Povolte, jen pokud jste to spustili vy.">Home Assistant or a phone nearby is connected over Bluetooth. Allow only if you started this.</div>
 	</div>
+	<div class="btns p-btns"><div class="btn safe"><span data-cs="Zamítnout">Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span data-cs="Podržením povolit">Hold to allow</span></div></div>
 </div>
-<figcaption><b>18 · Bluetooth over the dashboard.</b> Only after "Change Wi-Fi" in Home Assistant: hold to allow, Deny emphasised; a disconnect without Deny pauses it. The received network is then shown before it is applied (19).</figcaption>
+<figcaption><b>18 · Bluetooth over the dashboard.</b> Only after “Change Wi-Fi” in Home Assistant: hold to allow, Deny emphasised; a disconnect without Deny pauses it, so there is no deadline and no ring. The received network is then shown before it is applied (19).</figcaption>
 </figure>
 
 <figure>
-<div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17" style="animation-duration:30s"/></svg><b>30</b></div>
-	<div class="fill col" style="padding:22px 16px 14px">
-		<div class="badge info" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-wifi"/></svg></div>
-		<div class="title" style="margin-top:12px">Connect to “Guest-Net”?</div>
-		<div class="sec" style="margin-top:6px">Received over Bluetooth. If it does not work, the panel goes back to HomeNet.</div>
-		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Cancel</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to connect</span></div></div>
+<div class="screen prompt">
+	<div class="ring"><svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="15.5"/><circle class="fg" cx="18" cy="18" r="15.5" style="animation-duration:30s"/></svg><b>30</b></div>
+	<div class="badge info p-icon"><svg class="i"><use href="#i-wifi"/></svg></div>
+	<div class="p-text">
+		<div class="title" data-cs="Připojit k „Guest-Net“?">Connect to “Guest-Net”?</div>
+		<div class="sec" data-cs="Přijato přes Bluetooth. Pokud síť nebude fungovat, panel se vrátí k HomeNet.">Received over Bluetooth. If it does not work, the panel goes back to HomeNet.</div>
 	</div>
+	<div class="btns p-btns"><div class="btn safe"><span data-cs="Zrušit">Cancel</span></div><div class="btn secondary"><div class="fillbar"></div><span data-cs="Podržením připojit">Hold to connect</span></div></div>
 </div>
 <figcaption><b>19 · New network.</b> On any panel with an API key, before the received network is applied: hold, Cancel emphasised; over the dashboard 30 s, on the no-Wi-Fi screen inline while the client is connected. The name is quoted because it came from outside.</figcaption>
 </figure>
 
 <figure>
-<div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>60</b></div>
-	<div class="fill col" style="padding:14px 14px 12px">
-		<div class="badge warn" style="width:40px;height:40px;animation:none"><svg class="i"><use href="#i-key"/></svg></div>
-		<div class="title" style="margin-top:8px">Allow SSH access?</div>
-		<div class="sec" style="margin-top:4px">Gives full control of this panel (root) to the owner of this key.</div>
-		<div class="card" style="margin-top:7px;padding:6px 11px">
-			<div class="mono">SHA256:Xk3n9QdP2Lr 7vWm1TfYb0Q<br>zH5sJ8uKcAe N4gR6pD1oI</div>
-			<div class="min" style="margin-top:2px">ed25519 · “laptop” · name given by the requester, not verified</div>
+<div class="screen prompt compact">
+	<div class="ring"><svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="15.5"/><circle class="fg" cx="18" cy="18" r="15.5"/></svg><b>60</b></div>
+	<div class="badge warn p-icon"><svg class="i s"><use href="#i-key"/></svg></div>
+	<div class="p-head" data-cs="Povolit přístup SSH?">Allow SSH access?</div>
+	<div class="p-text">
+		<div class="sec" data-cs="Vlastník tohoto klíče získá plnou kontrolu nad panelem (root).">Gives full control of this panel (root) to the owner of this key.</div>
+		<div class="card key">
+			<div class="fp">SHA256:Xk3n9QdP2Lr 7vWm1TfYb0Q<br>zH5sJ8uKcAe N4gR6pD1oI</div>
+			<div class="min" data-cs="ed25519 · „laptop“ · jméno zadal žadatel, neověřeno">ed25519 · “laptop” · name given by the requester, not verified</div>
 		</div>
-		<div style="display:flex;align-items:center;gap:10px;height:44px;font-size:15px"><span class="check"></span>Keep after restart</div>
-		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
+		<div class="keep"><span class="check"></span><span data-cs="Ponechat i po restartu">Keep after restart</span></div>
 	</div>
+	<div class="btns p-btns pair"><div class="btn safe"><span data-cs="Zamítnout">Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span data-cs="Podržením povolit">Hold to allow</span></div></div>
 </div>
-<figcaption><b>20 · SSH access.</b> The fingerprint first, in groups of 11, the same as Home Assistant shows; the key's comment smaller and marked unverified. The browser is paused while this shows.</figcaption>
+<figcaption><b>20 · SSH access.</b> The fingerprint first, in groups of 11, the same as Home Assistant shows, in Inter with a slashed zero, a tailed l and a serifed I so look-alike characters differ; the key’s comment smaller and marked unverified. A compact header (32 dp icon, 18 dp title beside the ring) makes room for the key. The browser is paused while this shows.</figcaption>
 </figure>
 
 <figure>
-<div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>60</b></div>
-	<div class="fill col" style="padding:18px 16px 12px">
-		<div class="badge err" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-reset"/></svg></div>
-		<div class="title" style="margin-top:12px">Reset to factory settings?</div>
-		<div class="sec" style="margin-top:6px">Erases Wi-Fi, the Home Assistant connection, settings and SSH keys. The installed version stays. Afterwards, add the panel in Home Assistant again.</div>
-		<div class="col" style="gap:8px;margin-top:auto"><div class="btn primary" style="flex:none;height:44px"><span>Cancel</span></div><div class="btn danger" style="flex:none;height:44px"><div class="fillbar"></div><span>Hold to reset</span></div></div>
+<div class="screen prompt">
+	<div class="ring"><svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="15.5"/><circle class="fg" cx="18" cy="18" r="15.5"/></svg><b>60</b></div>
+	<div class="badge err p-icon"><svg class="i"><use href="#i-reset"/></svg></div>
+	<div class="p-text">
+		<div class="title" data-cs="Obnovit tovární nastavení?">Reset to factory settings?</div>
+		<div class="sec" data-cs="Smaže Wi-Fi, spojení s Home Assistantem, nastavení a klíče SSH. Nainstalovaná verze zůstane. Potom panel znovu přidejte v Home Assistantu.">Erases Wi-Fi, the Home Assistant connection, settings and SSH keys. The installed version stays. Afterwards, add the panel in Home Assistant again.</div>
 	</div>
+	<div class="btns p-btns"><div class="btn safe"><span data-cs="Zrušit">Cancel</span></div><div class="btn danger"><div class="fillbar"></div><span data-cs="Podržením obnovit">Hold to reset</span></div></div>
 </div>
-<figcaption><b>21 · Factory reset.</b> Opened by the button in Home Assistant. Hold buttons are full width so Czech fits ("Podržením obnovit").</figcaption>
+<figcaption><b>21 · Factory reset.</b> Opened by the button in Home Assistant. The destructive hold stays red.</figcaption>
 </figure>
 
 <figure>
-<div class="screen">
-	<div class="ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="17"/><circle class="fg" cx="20" cy="20" r="17"/></svg><b>60</b></div>
-	<div class="fill col" style="padding:18px 16px 12px">
-		<div class="badge warn" style="width:48px;height:48px;animation:none"><svg class="i"><use href="#i-key"/></svg></div>
-		<div class="title" style="margin-top:12px;padding-right:30px">Let Home Assistant add this panel again?</div>
-		<div class="sec" style="margin-top:6px">Home Assistant no longer has this panel's key. This forgets the key and the kiosk's sign-in; Wi-Fi and settings stay.</div>
-		<div class="btns" style="margin-top:auto"><div class="btn primary"><span>Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span>Hold to allow</span></div></div>
+<div class="screen prompt">
+	<div class="ring"><svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="15.5"/><circle class="fg" cx="18" cy="18" r="15.5"/></svg><b>60</b></div>
+	<div class="badge warn p-icon"><svg class="i"><use href="#i-key"/></svg></div>
+	<div class="p-text">
+		<div class="title" data-cs="Má Home Assistant znovu přidat tento panel?">Let Home Assistant add this panel again?</div>
+		<div class="sec" data-cs="Home Assistant už nemá klíč tohoto panelu. Panel zapomene klíč i přihlášení kiosku; Wi-Fi a nastavení zůstanou.">Home Assistant no longer has this panel’s key. This forgets the key and the kiosk’s sign-in; Wi-Fi and settings stay.</div>
 	</div>
+	<div class="btns p-btns"><div class="btn safe"><span data-cs="Zamítnout">Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span data-cs="Podržením povolit">Hold to allow</span></div></div>
 </div>
-<figcaption><b>21a · Key reset.</b> After a Home Assistant restore or reinstall: shown once on the next touch, and again when Home Assistant tries to add the panel by address. After Allow the panel says what to do in Home Assistant: reload the ESPHome entry and confirm "encryption removed". The browser is paused while it shows. Without it, the way out is golden's rescue screen (the breaker procedure).</figcaption>
+<figcaption><b>21a · Key reset.</b> After a Home Assistant restore or reinstall: shown once on the next touch, and again when Home Assistant tries to add the panel by address. After Allow the panel says what to do in Home Assistant: reload the ESPHome entry and confirm “encryption removed”. The browser is paused while it shows. Without it, the way out is golden’s rescue screen (the breaker procedure).</figcaption>
 </figure>
 
 </div>
@@ -614,28 +666,28 @@ svg.i.l { width: 30px; height: 30px; }
 <div class="screen glow">
 	<div class="fill col center" style="padding:0 26px">
 		<div class="logo-wrap" style="width:96px"><div class="halo" style="animation:none;opacity:.45"></div><img class="main" src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="96" alt=""></div>
-		<div class="title" style="margin-top:22px">Updating WallView</div>
+		<div class="title" style="margin-top:22px" data-cs="Aktualizuji WallView">Updating WallView</div>
 		<div class="body" style="margin-top:2px;font-variant-numeric:tabular-nums">2026.12.1 → 2026.12.2</div>
 		<div style="width:100%;margin-top:18px"><div class="bar"><i></i></div></div>
-		<div style="display:flex;justify-content:space-between;width:100%;margin-top:7px;font-size:14px;color:var(--text-2);font-variant-numeric:tabular-nums"><span>Downloading</span><span>42 %</span></div>
-		<div class="min" style="margin-top:14px">The panel restarts by itself. If the new version does not work, it goes back to 2026.12.1 automatically.</div>
+		<div style="display:flex;justify-content:space-between;width:100%;margin-top:7px;font-size:14px;color:var(--text-2);font-variant-numeric:tabular-nums"><span data-cs="Stahuji">Downloading</span><span>42 %</span></div>
+		<div class="min" style="margin-top:14px" data-cs="Panel se restartuje sám. Pokud nová verze nebude fungovat, automaticky se vrátí k verzi 2026.12.1.">The panel restarts by itself. If the new version does not work, it goes back to 2026.12.1 automatically.</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>22 · Updating.</b> The bar's light sweeps and the logo stays still (one moving element); while restarting, without a bar, the logo breathes. Steps: Downloading, Installing, Restarting. "Restarting…" and "Resetting…" use the same layout without the bar.</figcaption>
+<figcaption><b>22 · Updating.</b> The bar’s light sweeps and the logo stays still (one moving element); while restarting, without a bar, the logo breathes. Steps: Downloading, Installing, Restarting. “Restarting…” and “Resetting…” use the same layout without the bar.</figcaption>
 </figure>
 
 <figure>
 <div class="screen">
 	<div class="fill col center" style="padding:0 24px">
 		<div class="badge warn"><svg class="i l"><use href="#i-alert"/></svg></div>
-		<div class="title" style="margin-top:14px">Update failed</div>
-		<div class="body" style="margin-top:6px">Nothing was changed. The update's signature is not valid.</div>
-		<div class="min" style="margin-top:16px">Details are in Home Assistant · back in 30 s</div>
+		<div class="title" style="margin-top:14px" data-cs="Aktualizace selhala">Update failed</div>
+		<div class="body" style="margin-top:6px" data-cs="Nic se nezměnilo. Podpis aktualizace není platný.">Nothing was changed. The update’s signature is not valid.</div>
+		<div class="min" style="margin-top:16px" data-cs="Podrobnosti jsou v Home Assistantu · zpět za 30 s">Details are in Home Assistant · back in 30 s</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>23 · Update failed.</b> Before the restart only. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
+<figcaption><b>23 · Update failed.</b> Before the restart only. Amber, not red: nothing was changed and the panel returns to the previous screen by itself after 30 s. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
 </figure>
 
 </div>
@@ -650,10 +702,10 @@ svg.i.l { width: 30px; height: 30px; }
 </figure>
 
 <figure>
-<div class="screen black">
+<div class="screen black night">
 	<div class="fill col center" style="padding-bottom:10px;transform:translate(3px,-4px)">
-		<div class="clock" style="color:#69788F">02:14</div>
-		<div class="date" style="margin-top:6px;color:#4D5B70">Tuesday, 2 December</div>
+		<div class="clock">02:14</div>
+		<div class="date" style="margin-top:6px" data-cs="úterý 2. prosince">Tuesday, 2 December</div>
 	</div>
 </div>
 <figcaption><b>25 · Night clock.</b> The Clock screensaver in a dark room: lowest auto brightness, text at about 40 %, no glow, no motion, shifted a few pixels every few minutes.</figcaption>
@@ -661,7 +713,50 @@ svg.i.l { width: 30px; height: 30px; }
 
 </div>
 
+<h2>7 · Czech</h2>
+<p>Every screen with text again in Czech, about 30 % longer than English, so each label is checked to fit its button or line. Wording follows the panel’s string table and Czech Home Assistant (Nastavení › Zařízení a služby, Objeveno, Přidat, Odeslat). The page builds these copies from each element’s <code>data-cs</code> text, and one typesetting pass joins one-letter Czech words (v, k, s, z, o, u, a, i) to the next word, keeps “Home Assistant”, the panel’s name and a number with its unit together, and keeps hyphenated words such as Wi-Fi and sign-in whole.</p>
+<div class="grid" id="czech" lang="cs"></div>
+
 <p class="legend">Mockups only: the panel draws these natively in Rust on the GPU (see <code>docs/panel-ui.md</code>), so the final pixels come from the renderer. Names, addresses and networks are examples (documentation ranges).</p>
 </div>
+<script>
+const JOINS = [
+	[/Home Assistant/g, "Home Assistant"],
+	[/WallView A1B2/g, "WallView A1B2"],
+	[/(\d) (s|min|h|GHz|%|°C)(?!\p{L})/gu, "$1 $2"],
+	[/(\p{L})-(\p{L})/gu, "$1‑$2"],
+];
+const CZECH_ONE_LETTER = /(?<=^|[\s („])([vkszouaiVKSZOUAI]) /g;
+
+function typeset(root, czech) {
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		let text = node.nodeValue;
+		for (const [pattern, replacement] of JOINS) text = text.replace(pattern, replacement);
+		if (czech) text = text.replace(CZECH_ONE_LETTER, "$1 ");
+		node.nodeValue = text;
+	}
+}
+
+function slug(text) {
+	return text.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 50);
+}
+
+const czechGrid = document.getElementById("czech");
+document.querySelectorAll(".grid:not(#czech) > figure").forEach((figure, index) => {
+	const label = figure.querySelector("figcaption b");
+	const name = String(index + 1).padStart(2, "0") + "_" + slug(label.textContent);
+	figure.querySelector(".screen").dataset.shot = name;
+	if (!figure.querySelector("[data-cs]")) return;
+	const copy = figure.cloneNode(true);
+	copy.querySelectorAll("[data-cs]").forEach((element) => {
+		element.innerHTML = element.dataset.cs;
+	});
+	copy.querySelector(".screen").dataset.shot = name + "_cs";
+	copy.querySelector("figcaption").replaceChildren(label.cloneNode(true));
+	czechGrid.append(copy);
+});
+document.querySelectorAll(".screen").forEach((screen) => typeset(screen, Boolean(screen.closest("[lang='cs']"))));
+</script>
 </body>
 </html>
