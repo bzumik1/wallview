@@ -35,9 +35,12 @@ static void scan(void)
     rom_noise_listen();
     PASS_MARKER = 0;
     rom_main_scan();
+    raised_map_counter();
     rom_ref_minus_raw();
+    noise_stat_cm();
     YOUNG_LIMIT = 1;
     int_release();
+    proximity();
 }
 
 static void frame(void)
@@ -50,6 +53,7 @@ static void frame(void)
     if (FLAGS & FLAG_RECAL)
         RECAL_MARK = MARKER_RELEASE;
     rom_recal();
+    row_spread_stat();
     if (cfg_u8(CFG_SECONDARY_SCAN) != 0)
         rom_secondary_scan();
     if (!scan_skipped())

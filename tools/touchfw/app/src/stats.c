@@ -1,0 +1,235 @@
+#include "app.h"
+#include "cfg.h"
+#include "ram.h"
+#include "rom.h"
+
+#define SPREAD_UNEVEN 25
+#define NEG_NODE (-40)
+#define POS_NODE 40
+#define PALM_NODE 30
+#define RECAL_NEG_UNEVEN (-500)
+#define RECAL_NEG_EVEN (-400)
+#define PEAK_NEG (-200)
+#define NEG_PEAK_EVENT 6000u
+#define RECAL_DELAY 5000u
+#define RAISED_RECAL 20u
+#define RAISED_POS_LIMIT 600u
+#define RAISED_CAP 100u
+#define RAISED_FIRST_FRAME 10u
+#define RAISED_SATURATED 255u
+#define RAISED_ROW_LOW 11u
+#define RAISED_ROW_HIGH 59u
+#define PALM_NODES_ON 30u
+#define PALM_NODES_KEEP 10u
+#define PALM_FIRST_FRAME 100u
+#define PALM_REARM_BELOW 10u
+#define PALM_FRAMES 60u
+#define STRONG_NODE 60
+
+static int32_t diff_at(uint32_t index)
+{
+    return (int16_t)DIFF_AT(index);
+}
+
+static uint32_t cal_spread(uint32_t row)
+{
+    uint32_t base = 8u * LINE_CAL[row];
+    volatile const uint8_t *comp = &COMP_MAP[row * MAP_COLUMNS];
+    uint32_t high = (uint16_t)(base - comp[0]);
+    uint32_t low = high;
+    for (uint32_t c = 1; c < MAP_COLUMNS; c++) {
+        uint32_t v = (uint16_t)(base - comp[c]);
+        if (v > high)
+            high = v;
+        if (v < low)
+            low = v;
+    }
+    return (uint8_t)(high - low);
+}
+
+void row_spread_stat(void)
+{
+    uint8_t spread[MAP_ROWS];
+    uint32_t lowest = 0xff;
+    for (uint32_t row = 0; row < MAP_ROWS; row++) {
+        spread[row] = (uint8_t)cal_spread(row);
+        if (spread[row] < lowest)
+            lowest = spread[row];
+    }
+    uint32_t sum = 0;
+    for (uint32_t row = 0; row < MAP_ROWS; row++)
+        sum += spread[row] - lowest;
+    ROW_SPREAD = (uint8_t)sum;
+}
+
+static int raw_image_raised(void)
+{
+    for (uint32_t row = 0; row < MAP_ROWS; row++) {
+        volatile const uint8_t *hist = &HIST1[row * MAP_COLUMNS];
+        uint32_t high = 0;
+        for (uint32_t c = 0; c < MAP_COLUMNS; c++) {
+            uint32_t sample = hist[c];
+            if (sample == RAISED_SATURATED)
+                return 1;
+            if (sample > high)
+                high = sample;
+        }
+        if (high >= RAISED_ROW_LOW && high <= RAISED_ROW_HIGH)
+            return 1;
+    }
+    return 0;
+}
+
+void raised_map_counter(void)
+{
+    if (FRAME_COUNTER <= RAISED_FIRST_FRAME)
+        return;
+    if (!raw_image_raised()) {
+        RAISED_FRAMES = 0;
+        return;
+    }
+    uint32_t raised = RAISED_FRAMES;
+    if (PALM_HOLDOFF == 0 && raised < RAISED_CAP)
+        RAISED_FRAMES = (uint8_t)(raised + 1);
+}
+
+struct diff_sums {
+    int32_t neg;
+    uint32_t pos;
+    uint32_t over30;
+};
+
+static struct diff_sums diff_sums(void)
+{
+    struct diff_sums s = {0, 0, 0};
+    for (uint32_t i = 0; i < MAP_NODES; i++) {
+        int32_t d = diff_at(i);
+        if (d < NEG_NODE)
+            s.neg = (int16_t)(s.neg + d);
+        if (d > POS_NODE)
+            s.pos = (uint16_t)(s.pos + (uint32_t)d);
+        if (d > PALM_NODE)
+            s.over30 = (uint16_t)(s.over30 + 1);
+    }
+    return s;
+}
+
+static void raise_neg_peak(int32_t neg)
+{
+    if (neg < PEAK_NEG && (uint32_t)-neg > NEG_PEAK)
+        NEG_PEAK = (uint16_t)-neg;
+}
+
+static void request_recal(void)
+{
+    FLAGS |= FLAG_RECAL;
+    NEG_PEAK = NEG_PEAK_EVENT;
+}
+
+static int negative_image_check(const struct diff_sums *s, uint32_t row_spread)
+{
+    int32_t neg = s->neg;
+    uint32_t magnitude = (uint32_t)-neg;
+    if (row_spread > SPREAD_UNEVEN) {
+        if (neg < RECAL_NEG_UNEVEN && magnitude > s->pos) {
+            FLAGS |= FLAG_RECAL;
+            WATCHDOG_FEED = 0;
+            rom_delay(RECAL_DELAY);
+            NEG_PEAK = NEG_PEAK_EVENT;
+            return 1;
+        }
+        raise_neg_peak(neg);
+    } else if (magnitude > s->pos && neg < RECAL_NEG_EVEN) {
+        NEG_PEAK = NEG_PEAK_EVENT;
+    } else {
+        raise_neg_peak(neg);
+    }
+    return 0;
+}
+
+static int raised_image_check(const struct diff_sums *s)
+{
+    if (RAISED_FRAMES > RAISED_RECAL && PALM_HOLDOFF == 0 && NOISE_FLAG3 == 0 && s->pos < RAISED_POS_LIMIT) {
+        request_recal();
+        RAISED_FRAMES = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void palm_holdoff_update(const struct diff_sums *s)
+{
+    uint32_t palm = PALM_HOLDOFF;
+    if (s->over30 > PALM_NODES_ON && !(FLAGS & FLAG_SLEEP) && FRAME_COUNTER > PALM_FIRST_FRAME) {
+        if (palm < PALM_REARM_BELOW)
+            palm = PALM_FRAMES;
+    } else if (s->over30 > PALM_NODES_KEEP && palm != 0 && palm < PALM_REARM_BELOW) {
+        palm = PALM_FRAMES;
+    }
+    if (palm != 0)
+        palm--;
+    PALM_HOLDOFF = (uint8_t)palm;
+}
+
+static int32_t corrected(int32_t d, int32_t avg)
+{
+    if (avg > 0) {
+        if (d >= avg) {
+            if (NOISE_FLAG3 != 0)
+                return d - avg;
+            if (d < STRONG_NODE)
+                return d - avg / 2;
+            return d;
+        }
+        return d > 0 ? 1 : d;
+    }
+    if (d <= avg)
+        return d - avg;
+    return d < 0 ? -1 : d;
+}
+
+static void row_common_mode(uint32_t row)
+{
+    uint32_t first = row * MAP_COLUMNS;
+    int32_t sum = 0;
+    int32_t high = diff_at(first);
+    for (uint32_t c = 0; c < MAP_COLUMNS; c++) {
+        int32_t d = diff_at(first + c);
+        sum = (int16_t)(sum + d);
+        if (d > high)
+            high = d;
+    }
+    int32_t avg = sum / (int32_t)MAP_COLUMNS;
+    if (high > STRONG_NODE)
+        QUIET_FRAMES = 0;
+    for (uint32_t c = 0; c < MAP_COLUMNS; c++)
+        DIFF_AT(first + c) = (uint16_t)corrected(diff_at(first + c), avg);
+}
+
+static void store_statistics(uint32_t row_spread)
+{
+    uint32_t frame = FRAME_COUNTER;
+    STAT_DETECT_THR = DETECT_THR;
+    STAT_ROW_SPREAD = (uint16_t)row_spread;
+    STAT_PALM = PALM_HOLDOFF;
+    STAT_FLAG3 = NOISE_FLAG3;
+    STAT_FRAME_LO = (uint16_t)frame;
+    STAT_FRAME_HI = (uint16_t)(frame >> 16);
+    STAT_NEG_PEAK = NEG_PEAK;
+}
+
+void noise_stat_cm(void)
+{
+    uint32_t row_spread = ROW_SPREAD;
+    struct diff_sums s = diff_sums();
+    STAT_NEG = (uint16_t)s.neg;
+    STAT_POS = (uint16_t)s.pos;
+    if (negative_image_check(&s, row_spread))
+        return;
+    if (raised_image_check(&s))
+        return;
+    palm_holdoff_update(&s);
+    for (uint32_t row = 0; row < MAP_ROWS; row++)
+        row_common_mode(row);
+    store_statistics(row_spread);
+}

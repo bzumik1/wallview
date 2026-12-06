@@ -21,7 +21,7 @@ CFG_BASE = 0x1604
 CFG_FRAME_PERIOD = CFG_BASE + 0x6B
 CFG_SECONDARY_SCAN = CFG_BASE + 0x21
 MS_PS = 10 ** 9
-STEPS = ("step0", "step1")
+STEPS = ("step0", "step1", "step2")
 IRQ3_EXCEPTION = 16 + 3
 AFE_IRQ_STATUS = 0x40001084
 STACK_TOP = 0x20000370
@@ -45,6 +45,22 @@ MODE_RUNS = (
     {"name": "3 (D10B during the calibration frame)", "command": 0x0B, "mode": 3, "hook_nonzero": True},
 )
 STEP0_COUNTER_START_MS = 410
+STEP2_FUNCTIONS = ("row_spread_stat", "raised_map_counter", "noise_stat_cm", "int_release", "proximity")
+STEP2_ORDER = ["frame_start", "prescan_setup", "recal", "row_spread_stat", "noise_listen", "main_scan",
+               "raised_map_counter", "ref_minus_raw", "noise_stat_cm", "int_release", "proximity"]
+STEP2_TOUCH_SCENARIOS = ("standard", "palm")
+STEP2_STACK_SCENARIOS = ("idle", "recal", "palm")
+STEP2_STACK_CHECK = "step2 stack high-water (idle, recal, palm, every instruction)"
+STEP2_PROXIMITY_CHECK = "step2 proximity (D04B written, hover near rows 0-3)"
+ROW_SPREAD = 0x20000001
+PALM_HOLDOFF = 0x20000002
+RAISED_FRAMES = 0x20000005
+NEG_PEAK = 0x20000008
+PROXIMITY_STATE = 0x2000005B
+PROX_PULSE_MS = (0.2, 0.8)
+PROX_ENABLE_MS = 400
+PROX_RUN_MS = 3000
+PROX_FINGERS = ((1000, 1600, 1.5, 3.5, 120, 2.0), (2200, 2500, 1.0, 3.0, 120, 2.0))
 
 
 def source_files(repo=REPO):
@@ -103,6 +119,9 @@ def expected_names(step):
     if step == "step1":
         return ([f"step1 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS]
                 + [f"step1 mode {m['name']}" for m in MODE_RUNS] + [STACK_CHECK, SECONDARY_CHECK])
+    if step == "step2":
+        return ([f"step2 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
+                + [STEP2_PROXIMITY_CHECK, STEP2_STACK_CHECK])
     return []
 
 
@@ -559,6 +578,166 @@ def mode_check(image_path, symbols, run):
             "findings": [f["kind"] for f in sim.chip.findings[:10]]}
 
 
+class Step2Probe(Step1Probe):
+    def __init__(self, sim, symbols, image):
+        super().__init__(sim, symbols, image)
+        self.returns = {name: [] for name in STEP2_FUNCTIONS}
+        self.after_proximity = []
+        for name in STEP2_FUNCTIONS:
+            self.chip.add_call_watch(symbols[name], Window(lambda c, n=name: self.calls.append((c.now(), n)) or True,
+                                                           lambda c, tok, n=name: self.returned(c, n)))
+
+    def returned(self, chip, name):
+        self.returns[name].append(chip.now())
+        if name == "proximity":
+            ram = lambda a, n=1: int.from_bytes(chip.read_ram(a, n), "little")
+            self.after_proximity.append((chip.now(), ram(PROXIMITY_STATE), ram(PALM_HOLDOFF), ram(RAISED_FRAMES),
+                                         ram(ROW_SPREAD), ram(NEG_PEAK, 2)))
+
+    def order_problems(self):
+        frames = self.frames()
+        return [k for k, f in enumerate(frames[:-1]) if f != STEP2_ORDER], len(frames)
+
+    def int_rise_problems(self):
+        edges = list(self.sim.int_edges)
+        starts = sorted(t for t, n in self.calls if n == "frame_start")
+        problems = []
+        for (t_low, _), (t_high, _) in zip(edges[0::2], edges[1::2]):
+            frame = [s for s in starts if s < t_high]
+            if not frame or not any(frame[-1] < r <= t_high for r in self.returns["noise_stat_cm"]):
+                problems.append(f"INT high at {t_high / 1e9:.3f} ms before noise_stat_cm of its frame")
+        return problems
+
+    def statistics(self):
+        last = self.after_proximity[-1] if self.after_proximity else None
+        first_spread = self.returns["row_spread_stat"][:1]
+        first_diff = self.ref_minus_raw_returns[:1]
+        lead = (first_diff[0] - first_spread[0]) / 1e9 if first_spread and first_diff else None
+        return {"row_spread_before_first_ref_minus_raw_ends_ms": None if lead is None else round(lead, 3),
+                "end_state": None if last is None else {"d04b": last[1], "palm_holdoff": last[2],
+                                                         "raised_frames": last[3], "row_spread": last[4],
+                                                         "neg_peak": last[5]},
+                "palm_holdoff_max": max((s[2] for s in self.after_proximity), default=None),
+                "raised_frames_max": max((s[3] for s in self.after_proximity), default=None),
+                "proximity_states": sorted({s[1] for s in self.after_proximity})}
+
+
+def step2_scenario(image_path, symbols, name, ram_policy):
+    chip, core_scenarios, _, system = sim_imports()
+    factory = lambda panel=None, **options: system.vendor_system(str(image_path), panel=panel, **options)
+    sim, duration = core_scenarios.build(factory, name, 1, ram_policy=ram_policy)
+    probe = Step2Probe(sim, symbols, image_path.read_bytes())
+    sim.run_ms(duration)
+    resets = [(round(t / chip.MS, 2), cause) for t, cause in sim.chip.resets]
+    unexpected = [r for r in resets if r[1] != "reset line"]
+    wrong_order, frame_count = probe.order_problems()
+    stats = probe.statistics()
+    starts = sorted(t for t, n in probe.calls if n == "frame_start")
+    periods = [(b - a) / 1e9 for a, b in zip(starts[10:], starts[11:])]
+    items = {"frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": not wrong_order
+                                                                                   and frame_count > 2,
+             "no finding, fault or unexpected reset": not sim.chip.findings and not unexpected}
+    info = {"int_edges_ms": [[round(t / 1e9, 3), level] for t, level in sim.int_edges[:6]],
+            "int_edge_count": len(sim.int_edges), "first_frame_ms": round(starts[0] / 1e9, 3) if starts else None,
+            "mean_period_ms": round(sum(periods) / len(periods), 3) if periods else None,
+            "frame_order_problems": wrong_order[:5], **stats}
+    if name in STEP1_SCENARIOS:
+        step1_items, step1_info = probe.evaluate()
+        del step1_items["frame steps in vendor order (frame_start .. ref_minus_raw), every frame"]
+        items.update(step1_items)
+        rise = probe.int_rise_problems()
+        items["INT high only after noise_stat_cm of its frame"] = not rise
+        items["proximity off without a D04B write"] = stats["proximity_states"] == [0]
+        info["int_problems"] = step1_info["int_problems"] + rise[:5]
+    else:
+        items["proximity enabled by the D04B write: only 0x80 and 0x81 after it"] = (
+            set(stats["proximity_states"]) - {0} <= {0x80, 0x81} and bool(set(stats["proximity_states"]) - {0}))
+    return {"name": f"step2 {name} ram={ram_policy}", "pass": all(items.values()), "items": items,
+            "frames": sim.timer.reload_count, "findings": [f["kind"] for f in sim.chip.findings[:10]],
+            "reset_causes": sorted({c for _, c in resets}), "unexpected_resets": unexpected,
+            "host_errors": len(sim.host.errors), "host_content_digest": sim.host_digest(False), **info}
+
+
+def proximity_host(runner, prog):
+    yield ("reset", 10 * MS_PS)
+    yield ("until", PROX_ENABLE_MS * MS_PS)
+    tr = yield ("xfer", [("w", [0xD0, 0x4B, 0x01])])
+    runner.log("K", tr["t0"] // 1000, "d04b01", int(tr["ok"]))
+    while True:
+        yield ("sleep", 100 * MS_PS)
+        tr = yield ("xfer", [("w", [0xD0, 0x4B]), ("r", 1)])
+        runner.log("X", tr["t0"] // 1000, bytes(tr["reads"][0]).hex() if tr["ok"] else "error")
+
+
+def proximity_check(image_path, symbols):
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel, Finger
+    fingers = [Finger(t0, t1, row, col, amp, sigma=sigma) for t0, t1, row, col, amp, sigma in PROX_FINGERS]
+    sim = system.vendor_system(str(image_path), panel=AffinePanel(seed=1, fingers=fingers))
+    probe = Step2Probe(sim, symbols, image_path.read_bytes())
+    sim.host.start("prox", proximity_host)
+    sim.run_ms(PROX_RUN_MS)
+    enable_ps = PROX_ENABLE_MS * MS_PS
+    after = [(s[0], s[1]) for s in probe.after_proximity if s[0] > enable_ps]
+    changes = [after[k][0] for k in range(1, len(after))
+               if {after[k - 1][1], after[k][1]} == {0x80, 0x81}]
+    edges = [(t, level) for t, level in sim.int_edges if t > enable_ps]
+    pulses = [(lo, hi) for (lo, l0), (hi, l1) in zip(edges[0::2], edges[1::2]) if l0 == 0 and l1 == 1]
+    widths = [round((hi - lo) / 1e9, 3) for lo, hi in pulses]
+    reads = [line[-1] for line in sim.host.lines if line[0] == "X"]
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    items = {
+        "first change from the host value 1 to 0x80 without a pulse": bool(after) and after[0][1] == 0x80,
+        "near (0x81) while the finger hovers, far (0x80) after the 20-frame hold": "81" in reads and reads[-1] == "80"
+                                                                                   and after[-1][1] == 0x80,
+        "one INT low pulse per 0x80/0x81 change": len(pulses) == len(changes) >= 2 and len(edges) == 2 * len(pulses),
+        f"pulse width {PROX_PULSE_MS[0]}-{PROX_PULSE_MS[1]} ms (delay(40))": bool(widths) and all(
+            PROX_PULSE_MS[0] <= w <= PROX_PULSE_MS[1] for w in widths),
+        "each pulse inside the proximity call that changed the state": all(
+            any(lo < r and r - lo < 2 * MS_PS for r in probe.returns["proximity"]) for lo, _ in pulses),
+        "no finding, fault or unexpected reset": not sim.chip.findings and not resets,
+    }
+    return {"name": STEP2_PROXIMITY_CHECK, "pass": all(items.values()), "items": items,
+            "d04b_reads": reads, "state_changes_ms": [round(t / 1e9, 3) for t in changes],
+            "pulses_ms": [[round(lo / 1e9, 3), w] for (lo, _), w in zip(pulses, widths)],
+            "findings": [f["kind"] for f in sim.chip.findings[:10]]}
+
+
+def step2_stack_check(image_path, budget):
+    out = {"name": STEP2_STACK_CHECK, "high_water": {}}
+    ok = True
+    for name in STEP2_STACK_SCENARIOS:
+        sim, probe, resets = stack_run(image_path, name, ())
+        used = STACK_TOP - probe.lowest
+        out["high_water"][name] = used
+        ok = ok and not sim.chip.findings and not resets and used <= budget
+    out["static_peak"] = budget
+    out["pass"] = ok
+    out["items"] = {f"high-water {v} bytes in {k} within the static peak {budget}": v <= budget
+                    for k, v in out["high_water"].items()}
+    return out
+
+
+def step2_checks(image_path):
+    symbols, budget = step_inputs(image_path)
+    checks = []
+    for policy in RAM_POLICIES:
+        for name in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS:
+            checks.append(step2_scenario(image_path, symbols, name, policy))
+    checks.append(proximity_check(image_path, symbols))
+    checks.append(step2_stack_check(image_path, budget))
+    return checks
+
+
+def step_inputs(image_path):
+    map_path = image_path.with_name("app.map")
+    if not map_path.is_file():
+        raise SystemExit(f"{map_path}: the acceptance needs the map file next to the image")
+    summary_path = image_path.with_name("summary.json")
+    budget = json.loads(summary_path.read_text())["stack_peak"] if summary_path.is_file() else 768
+    return map_symbols(map_path), budget
+
+
 def step1_checks(image_path):
     sys.path.insert(0, str(HERE))
     import rom
@@ -580,7 +759,9 @@ def step1_checks(image_path):
 
 
 INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries", "afe_loader_calls", "high_water",
-             "entry_depth", "depth", "secondary_scan_calls")
+             "entry_depth", "depth", "secondary_scan_calls", "row_spread_before_first_ref_minus_raw_ends_ms",
+             "end_state", "palm_holdoff_max", "raised_frames_max", "proximity_states", "frame_order_problems",
+             "int_problems", "d04b_reads", "state_changes_ms", "pulses_ms")
 
 
 def show(checks):
@@ -599,7 +780,7 @@ def run(step, image_path, variant, write):
     sys.path.insert(0, str(HERE))
     import build
     image = image_path.read_bytes()
-    checks = step0_checks(image_path) if step == "step0" else step1_checks(image_path)
+    checks = {"step0": step0_checks, "step1": step1_checks, "step2": step2_checks}[step](image_path)
     show(checks)
     att = {"format": 1, "step": step, "date": datetime.date.today().isoformat(),
            "source_sha256": source_hash(), "variant": variant, "compiler": build.compiler_version(),

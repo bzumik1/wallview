@@ -7,6 +7,8 @@
 #include "../../src/row.c"
 #include "../../src/afe.c"
 #include "../../src/report.c"
+#include "../../src/stats.c"
+#include "../../src/post.c"
 
 #define RAM_BASE 0x20000000u
 #define RAM_SIZE 0xb00u
@@ -29,6 +31,18 @@ volatile uint8_t *host_address(uint32_t address)
 
 static uint32_t hook_result;
 static uint32_t hook_calls;
+static uint32_t delay_calls;
+static uint32_t delay_units;
+static uint32_t delay_int_port;
+static uint32_t delay_feed;
+
+void rom_delay(uint32_t units)
+{
+    delay_calls++;
+    delay_units = units;
+    delay_int_port = INT_PORT;
+    delay_feed = WATCHDOG_FEED;
+}
 
 uint32_t rom_publish_hook(void)
 {
@@ -117,6 +131,88 @@ static void run_afe(void)
     printf("%u %u %u %u %u\n", AFE_REG_108A, AFE_MODE, AFE_CONVERSION_TIME, AFE_REG_1088, AFE_GAIN);
 }
 
+static void read_diff(void)
+{
+    for (uint32_t i = 0; i < MAP_NODES; i++)
+        DIFF_AT(i) = (uint16_t)next_number();
+}
+
+static void print_diff(void)
+{
+    for (uint32_t i = 0; i < MAP_NODES; i++)
+        printf(" %d", (int16_t)DIFF_AT(i));
+}
+
+static void reset_delay(void)
+{
+    delay_calls = 0;
+    delay_units = 0;
+    delay_int_port = 0;
+    delay_feed = 0;
+}
+
+static void run_spread(void)
+{
+    ROW_SPREAD = 0x77;
+    read_bytes(LINE_CAL, MAP_ROWS);
+    read_bytes(COMP_MAP, MAP_NODES);
+    row_spread_stat();
+    printf("%u\n", ROW_SPREAD);
+}
+
+static void run_raised(void)
+{
+    FRAME_COUNTER = (uint32_t)next_number();
+    PALM_HOLDOFF = (uint8_t)next_number();
+    RAISED_FRAMES = (uint8_t)next_number();
+    read_bytes(HIST1, MAP_NODES);
+    raised_map_counter();
+    printf("%u %u\n", RAISED_FRAMES, PALM_HOLDOFF);
+}
+
+#define STATS_BLOCK 0x20000890u
+#define STATS_WORDS 12u
+
+static void run_noise(void)
+{
+    ROW_SPREAD = (uint8_t)next_number();
+    PALM_HOLDOFF = (uint8_t)next_number();
+    NOISE_FLAG3 = (uint8_t)next_number();
+    RAISED_FRAMES = (uint8_t)next_number();
+    NEG_PEAK = (uint16_t)next_number();
+    FLAGS = (uint8_t)next_number();
+    FRAME_COUNTER = (uint32_t)next_number();
+    QUIET_FRAMES = (uint8_t)next_number();
+    DETECT_THR = (uint8_t)next_number();
+    read_diff();
+    for (uint32_t k = 0; k < STATS_WORDS; k++)
+        RAM_U16(STATS_BLOCK + 2 * k) = (uint16_t)(0xa000 + k);
+    WATCHDOG_FEED = 0xffff;
+    reset_delay();
+    noise_stat_cm();
+    printf("%u %u %u %u %u %u %" PRIu32 " %" PRIu32 " %" PRIu32, PALM_HOLDOFF, RAISED_FRAMES, NEG_PEAK, FLAGS,
+           QUIET_FRAMES, WATCHDOG_FEED, delay_calls, delay_units, delay_feed);
+    for (uint32_t k = 0; k < STATS_WORDS; k++)
+        printf(" %u", RAM_U16(STATS_BLOCK + 2 * k));
+    print_diff();
+    printf("\n");
+}
+
+static void run_prox(void)
+{
+    cfg[CFG_INT_PIN] = (uint8_t)next_number();
+    cfg[CFG_ALT_CHANNELS] = (uint8_t)next_number();
+    INT_PORT = (uint8_t)next_number();
+    REPORT[REPORT_PROXIMITY] = (uint8_t)next_number();
+    PROX_HOLD = (uint8_t)next_number();
+    CAND_COUNT = (uint8_t)next_number();
+    read_diff();
+    reset_delay();
+    proximity();
+    printf("%u %u %u %" PRIu32 " %" PRIu32 " %" PRIu32 "\n", REPORT[REPORT_PROXIMITY], PROX_HOLD, INT_PORT, delay_calls,
+           delay_units, delay_int_port);
+}
+
 static void set_report_state(void)
 {
     cfg[CFG_INT_PIN] = (uint8_t)next_number();
@@ -169,6 +265,14 @@ int main(void)
             run_publish();
         else if (strcmp(command, "release") == 0)
             run_release();
+        else if (strcmp(command, "spread") == 0)
+            run_spread();
+        else if (strcmp(command, "raised") == 0)
+            run_raised();
+        else if (strcmp(command, "noise") == 0)
+            run_noise();
+        else if (strcmp(command, "prox") == 0)
+            run_prox();
         else
             return 2;
     }

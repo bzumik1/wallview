@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step1",
  "date": "2026-12-06",
- "source_sha256": "5c363f669a5640510fa2de2f1dfcd776f1af745b2ad861821f4e201c49fde80d",
+ "source_sha256": "f28b5d9d4c2b1eece5ba9354fb547f747cf071c5ff4b06a88bb2a2a43c413354",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "6db8c04967ee6f0ff046d88acca6a36fe53d5ff728b519b724b190a2a91059c1",
+ "image_sha256": "02a7c62c0d4d81687107dd222bcd54cd7e60f6f817f182c47df2077aaa704a17",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -22,7 +22,7 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 303,
+   "frames": 302,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -32,18 +32,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     272.801,
+     273.16,
      0
     ],
     [
-     284.483,
+     285.2,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
    "mean_period_ms": 9.092,
-   "irq3_entries": 4645,
+   "irq3_entries": 4637,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -61,29 +61,37 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 533,
+   "frames": 511,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "0a02b22742a2322b",
+   "host_content_digest": "b5bfb472814ff624",
    "int_edges_ms": [
     [
-     272.801,
+     273.16,
      0
     ],
     [
-     284.483,
+     285.2,
+     1
+    ],
+    [
+     2256.442,
+     0
+    ],
+    [
+     2268.542,
      1
     ]
    ],
-   "int_edge_count": 2,
+   "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 15.837,
-   "irq3_entries": 13540,
-   "afe_loader_calls": 1,
+   "mean_period_ms": 16.543,
+   "irq3_entries": 13029,
+   "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
    "irq3_problems": []
@@ -100,7 +108,7 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 303,
+   "frames": 302,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -110,18 +118,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     272.801,
+     273.16,
      0
     ],
     [
-     284.483,
+     285.2,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
    "mean_period_ms": 9.092,
-   "irq3_entries": 4645,
+   "irq3_entries": 4637,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -139,29 +147,37 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 533,
+   "frames": 511,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "0a02b22742a2322b",
+   "host_content_digest": "b5bfb472814ff624",
    "int_edges_ms": [
     [
-     272.801,
+     273.16,
      0
     ],
     [
-     284.483,
+     285.2,
+     1
+    ],
+    [
+     2256.442,
+     0
+    ],
+    [
+     2268.542,
      1
     ]
    ],
-   "int_edge_count": 2,
+   "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 15.837,
-   "irq3_entries": 13540,
-   "afe_loader_calls": 1,
+   "mean_period_ms": 16.543,
+   "irq3_entries": 13029,
+   "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
    "irq3_problems": []
@@ -178,7 +194,7 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 303,
+   "frames": 302,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -188,18 +204,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     272.801,
+     273.16,
      0
     ],
     [
-     284.483,
+     285.2,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
    "mean_period_ms": 9.092,
-   "irq3_entries": 4645,
+   "irq3_entries": 4637,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -217,29 +233,37 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 533,
+   "frames": 511,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "0a02b22742a2322b",
+   "host_content_digest": "b5bfb472814ff624",
    "int_edges_ms": [
     [
-     272.801,
+     273.16,
      0
     ],
     [
-     284.483,
+     285.2,
+     1
+    ],
+    [
+     2256.442,
+     0
+    ],
+    [
+     2268.542,
      1
     ]
    ],
-   "int_edge_count": 2,
+   "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 15.837,
-   "irq3_entries": 13540,
-   "afe_loader_calls": 1,
+   "mean_period_ms": 16.543,
+   "irq3_entries": 13029,
+   "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
    "irq3_problems": []
@@ -256,15 +280,15 @@
    },
    "int_edges_ms": [
     [
-     262.791,
+     263.149,
      0
     ],
     [
-     262.796,
+     263.155,
      1
     ],
     [
-     274.464,
+     275.181,
      0
     ]
    ],

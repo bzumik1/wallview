@@ -23,7 +23,13 @@ uint32_t __aeabi_uidiv(uint32_t a, uint32_t b);
 uint64_t __aeabi_idivmod(int32_t a, int32_t b);
 uint64_t __aeabi_uidivmod(uint32_t a, uint32_t b);
 
+void int_level(int high);
 void int_release(void);
 void publish(void);
+
+void row_spread_stat(void);
+void raised_map_counter(void);
+void noise_stat_cm(void);
+void proximity(void);
 
 #endif

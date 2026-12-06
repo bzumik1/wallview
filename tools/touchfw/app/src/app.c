@@ -5,6 +5,8 @@
 #include "afe.c"
 #include "row.c"
 #include "report.c"
+#include "stats.c"
+#include "post.c"
 #include "loop.c"
 #include "trailer.c"
 #include "../cfg/cfg.c"

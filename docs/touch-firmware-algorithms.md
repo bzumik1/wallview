@@ -103,7 +103,7 @@ an intermediate to s16 (wraps, no saturation) [C, with the emulation or read tag
 | Row callback (§4) | raw samples of one row, row, pass marker | marks; filtered samples in place | `map_hist1`/`map_hist2`/`ref_map`: u8[13][8]; `0x20000000`: u8 | `d = ref_map - sample` sxth; filter `avg = (s + a + b) / 3` signed, truncating; `(3*b + avg) >> 2` arithmetic; history stores keep the low byte |
 | Noise classification (§5) | `listen_min`, `listen_max`, `cfg[0x11]`, `0x12`, `0x13`, `0x00`, `0x01` | `noise_mask`, level masks, level, `detect_thr` base | `0x20000370`, `0x2000037a`: u8[8]; `0x20000384`: s16[8] (`listen_acc`, stored with strh after sxth); `0x20000ac8`, `0x20000a48`, `0x20000a49`, `0x20000a4a`: u8; `0x20000acc-0x20000adc`: u32 masks; `0x20000ae4-0x20000ae6`: u8 | `pp = listen_max - listen_min` sxth, clamped above at 255 only; `listen_acc >> 2` arithmetic; `listen_noise - min_half` stored as u8 (cannot go negative); hold `5 << (prev - level)` stored as u8 |
 | Difference image (§6) | `raw_diff` (raw), `ref_map`, row set, `cfg[0x00]`, `0x01`, `0x2f`, `0x59`, `0x9a`, `0xb2` | `raw_diff` as s16 difference, `line_forced`, `detect_thr`, column masks | `0x20000a1a`: u8; `0x20000a16/0x20000a18`: s16 (zeroed in frames 1-4); `0x20000a54/0x20000a58`: u32 | `d` sxth; row `sum` sxth after every add; `cnt` u8; `avg = sum / cnt` signed truncating (0 when `cnt ≤ 2`); thresholds `cfg[0x01] >> 1` logical and `cfgS16(0xb2) >> 1` arithmetic; `below` u8; `detect_thr = min(min(detect_thr,46) + (below >> 1), 80)` |
-| Flash statistics (§7) | `raw_diff` (difference), `map_hist1`, `line_cal`, `comp_map`, frame counter | corrected `raw_diff`, recalibration request, palm hold-off | `0x20000001-0x20000008` (u8, u8, u8, u8, u8, u16 `0x20000006`, u16 `0x20000008`); `0x20000890-0x200008a7`: u16 statistics | `neg` sxth, `pos` and `n30` u16; row `avg = sum / 8` toward zero; `avg / 2` toward zero (`(x + (x < 0)) >> 1`); spread sum stored as u8 (wraps) |
+| Flash statistics (§7) | `raw_diff` (difference), `map_hist1`, `line_cal`, `comp_map`, frame counter | corrected `raw_diff`, recalibration request, palm hold-off | `0x20000001-0x20000008` (u8, u8, u8, u8, u8, u16 `0x20000006`, u16 `0x20000008`); `0x20000890-0x200008a7`: u16 statistics (§7.3) | `neg` sxth, `pos` and `n30` u16; row `sum` sxth; row `avg = sum / 8` toward zero; `avg / 2` toward zero (`(x + (x < 0)) >> 1`); spread sum stored as u8 (wraps) |
 | Drift (§8) | `raw_diff`, `ref_map`, `quiet_frames`, `cfg[0x01]` | `ref_map` | `0x20000a16/0x20000a18`: s16 accumulators (wrap) | `ref_map` is u8 and wraps: `ref_map--` at 0 gives 255 (no saturation); `quiet_frames % 100` signed modulo |
 | Calibration (§9) | AFE conversions, `cfg[0x2a]`, `0x2b`, `cfg16(0xa4)` | `line_cal`, `comp_map` | `0x20000884`: u8[13]; `0x200007d0`: u8[13][8] | SAR on u8 codes; comparisons on unclamped results (shift `cfg[0x0e] \| 0x80`) |
 | Detection (§10, §11) | `raw_diff`, `detect_thr`, `comp_map` flags, `cfg[0x00]`, `0x01`, `0x05`, `0x06`, `0x08`, `0x0b`, `0x18`, `0x19`, `0x9b`, `0xc0`, `0xc4`, `0xa0`, `0xa2`, tables `0x1804`, `0x1824`, edge offsets | candidate list, `S[0]` bit 2 | `0x2000091a + 6i`: {u16, u16, u16}; `0x2000090e + 2i`: {u8, u8}; `0x20000a1f`: u8; `comp_map` bits 6-7 | `Sd`, `Sx`, `Sy` s32; `(Sx << 8) / Sd` signed, 0 when `Sd` = 0; `pos * k` in 32 bits, negative → 0, then `>> 16`, clamp to the limit; amplitude `Sd >> cfg[0x08]` stored u16 |
@@ -627,8 +627,9 @@ coupling) is subtracted from the non-touch nodes, a negative one from the nodes 
 
 ### 7.1 Calibration spread `row_spread_stat` (`0x025c`, every frame) [C, emulation: `check_signal.py row_spread_stat`]
 
-For each row: spread = max − min over the 8 nodes of `8 * line_cal[row] - comp_map[row][c]`, stored as u8 (`0x029e`) before
-the minimum is taken; then
+For each row: spread = max − min over the 8 nodes of `8 * line_cal[row] - comp_map[row][c]` (the whole `comp_map` byte,
+bits 6-7 included), each node value truncated to u16 and compared unsigned, so a node with `comp_map` above
+`8 * line_cal` wraps to a large value; the spread is stored as u8 (`0x029e`) before the minimum is taken; then
 `row_spread` `0x20000001 = Σ (spread[row] - min spread)`, stored as u8 (wraps). Inputs are the calibration results of §9, so
 the value changes only after a calibration [C]. This corrects the PR #24 description ("what the two arrays hold
 is not known"): they are `line_cal` and `comp_map`. Interpretation [I]: a measure of how uneven the per-node
@@ -646,7 +647,8 @@ raw image (conductive contamination, a broken line, or a stale calibration).
 statistics words and both recalibration returns]
 
 Over the 104 nodes of the difference image (after `d0ba`):
-`neg = Σ d (d < -40)`, `pos = Σ d (d > 40)`, `n30 = #(d > 30)`; `pos`/`neg` are also stored at `0x2000089e/0x200008a0`.
+`neg = Σ d (d < -40)` (s16, wraps), `pos = Σ d (d > 40)` (u16, wraps), `n30 = #(d > 30)` (u16). Right after the sums,
+before either recalibration return, `neg` is stored as u16 at `0x2000089e` and `pos` at `0x200008a0`.
 
 ```c
 row_spread = *(u8*)0x20000001;  neg_peak = *(u16*)0x20000008; /* neg_peak: init 1000 (0x0218) */
@@ -664,16 +666,25 @@ if (n30 > 30 && !(S[0] & 8) && frame_counter > 100) { if (palm < 10) palm = 60; 
 else if (n30 > 10 && palm != 0 && palm < 10) palm = 60;
 if (palm) palm--;
 for (row = 0; row < 13; row++) {
-    sum = Σ map[row][c]; avg = sum / 8 (toward zero);
+    sum = Σ map[row][c] (s16, wraps); avg = sum / 8 (toward zero);
     if (max d in row > 60) idle_frames = 0;                 /* 0x20000a1d: keeps the touched period */
     for (c = 0; c < 8; c++) { d = map[row][c];
         if (avg > 0) { if (d >= avg) { if (*(u8*)0x20000003) d -= avg; else if (d < 60) d -= avg / 2; }
                        else if (d > 0) d = 1; }
         else         { if (d <= avg) d -= avg; else if (d < 0) d = -1; }
-        map[row][c] = d; }
+        map[row][c] = d; }                                 /* stored as s16, wraps */
 }
-statistics into 0x20000890.. (0x200008a6 = neg_peak, write-only)
+statistics into 0x20000890..                                /* only here, after the row loop, see below */
 ```
+
+Statistics block `noise_stats` `0x20000890`, all u16 stores, in this order after the row loop: `+0x06` `detect_thr`
+(`0x20000a1a`, u8 zero-extended), `+0x08` `row_spread` (u8 read at entry), `+0x0a` `palm` after this frame's update
+and decrement, `+0x0c` `*(u8*)0x20000003`, `+0x12` bits 0-15 and `+0x14` bits 16-31 of `frame_counter` `0x2000000c`
+(two u16 halves, not one u32; `+0x14` reads 0 while the counter is below 65536), `+0x16` `neg_peak`. `+0x0e` (`neg`)
+and `+0x10` (`pos`) are written earlier, on every call. A call that takes either recalibration return writes only
+`+0x0e`/`+0x10`; the other words keep the values of the last full pass. `0x068a` never writes `+0x00..+0x05` [C,
+emulation: `check_signal.py noise_stat_cm` compares all twelve words, from random start values, on both paths].
+`0x200008a6` is write-only [C].
 
 All constants are immediates (`±40` at `0x069c`/`0x06b8`, `30`, `-200`, `-400`, `-500` literal `0x0898`, `25`, `20`,
 `600`, `60` at `0x08ac`, `10`, `100`) or literal-pool words (`5000` at `0x08a0`, `6000` at `0x08a4`) [C]. `0x20000003`

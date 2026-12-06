@@ -6,6 +6,7 @@
 #define CFG_SIZE 0x34cu
 #define CFG_MARK_THRESHOLD 0x01u
 #define CFG_ROWS 0x06u
+#define CFG_ALT_CHANNELS 0x07u
 #define CFG_SECONDARY_SCAN 0x21u
 #define CFG_INT_PIN 0x26u
 #define CFG_AFE_1088_LO 0x64u

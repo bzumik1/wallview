@@ -3,7 +3,7 @@
 #include "ram.h"
 #include "rom.h"
 
-static void int_level(int high)
+void int_level(int high)
 {
     uint8_t mask = (uint8_t)(1u << cfg_u8(CFG_INT_PIN));
     if (high)

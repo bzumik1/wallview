@@ -212,7 +212,7 @@ Tolerances per output (the simulator's comparison classes, touch-firmware-sim.md
 | bytes of every I²C transaction, number and order of transactions and INT edges | identical, except the stack-content reads of section 5 (one-address-byte reads at `b >= 0x60`, the read after a bare `0xD1xx`), which the scenarios either avoid or the comparison masks; under `ram_policy` `random` also one-address-byte reads of the unused bytes below, and the content of reads of report bytes that nothing wrote yet, for example the start-up release report (28-byte read at about 273 ms: random bytes on the vendor image, zeros with `0xAB` at byte 6 on ours); accepted, deliberate difference (G-BOOT-4 zeroing, row below) |
 | time of each host-visible event | shift at most one conversion quantum (0.77 ms), the `timing` class; mean frame period within 1 % of the vendor run |
 | `0xD040` counter values | identical sequence |
-| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7`, within the window of each step (section 7); under `ram_policy` `random` not compared in `0x20000000-0x2000006f` and `0x20000370-0x20000aef` where the vendor image has not written a byte yet: we zero both ranges at start (G-BOOT-4, deliberate) and the vendor image leaves about 1040 bytes in them uninitialised; accepted, deliberate difference. Under `zero` both ranges are compared in full, so a stray write of ours to a byte the vendor image never writes is caught there; under `kept` the `random` rule applies to the bytes the vendor image has not written since the reset, because they keep their content from before it while ours are zeroed. MMIO stays identical under every policy |
+| `deep` profile RAM per frame | identical outside the stack and the callback slots `0x20000ab4-0x20000ac7`, within the window of each step (section 7); under `ram_policy` `random` not compared in `0x20000000-0x2000006f` and `0x20000370-0x20000aef` where the vendor image has not written a byte yet: we zero both ranges at start (G-BOOT-4, deliberate) and the vendor image leaves about 1040 bytes in them uninitialised; accepted, deliberate difference. The rule applies per bit: a byte the vendor image only read-modify-writes keeps its random content in the bits it never sets or clears, so those bits are not compared either (for example `flags2` `0x20000ab1`, vendor `0x35` against our `0x05` from frame 0 on: bits 4-5 survive on the vendor image and are zero on ours). Under `zero` both ranges are compared in full, so a stray write of ours to a byte the vendor image never writes is caught there; under `kept` the `random` rule applies to the bytes the vendor image has not written since the reset, because they keep their content from before it while ours are zeroed. MMIO stays identical under every policy |
 | `deep` profile ordered MMIO writes per frame | identical within the window of each step |
 | replayed reports (coordinates, ids, events) | identical to the vendor image on the same recording |
 
@@ -322,6 +322,57 @@ variables. Mode-0 INT edges: vendor low 273.337 ms, high 285.447 ms; ours 272.80
 and the INT edge; it is expected to come into tolerance with step 2. Divide `INT_MIN / -1` identical (quotient
 `INT_MIN`, remainder 0); access widths identical (`0x40001084` 16-bit, INT 8-bit). `recal`: the first host-visible
 difference is the mode-0 report path at about 730-747 ms (step 5).
+
+**Step 2 status (2026-12-06).** Built; review round 1 done, its findings fixed (below). New modules: `stats.c`
+(`row_spread_stat`, `raised_map_counter`, `noise_stat_cm`, algorithms 7.1-7.3) and `post.c` (`proximity`, algorithms
+15). The frame loop now runs touch-firmware.md section 5 steps 1-15, 18 and 19: `row_spread_stat` after `recal`
+and before `secondary_scan`, and inside the scan `raised_map_counter` after `main_scan`, `noise_stat_cm` after
+`ref_minus_raw`, then `young_limit`, the INT level, and `proximity`. `int_level` in `report.c` is shared with the
+proximity pulse (INT low, `delay(40)`, INT high, in any mode). `row_spread_stat` and `noise_stat_cm` use the fixed
+13 × 8 map of the pseudocode, not `cfg[0x03]`/`cfg[0x06]` (both 13 in every configuration we build). Round 1 fixes,
+after the corrections of algorithms 1, 7.1 and 7.3 and of the reference RAM map: `noise_stat_cm` stores `neg` at
+`0x2000089e` and `pos` at `0x200008a0` right after the sums, and on a pass without a recalibration request writes the
+rest of the statistics block after the row loop (`+6` `detect_thr`, `+8` `row_spread` read at entry, `+0x0a` the
+palm hold-off after its update, `+0x0c` `0x20000003`, `+0x12`/`+0x14` the frame counter halves, `+0x16` `neg_peak`);
+`row_spread_stat` truncates each node value to u16 and compares unsigned; the row sum of the common-mode correction
+wraps as s16. The host-test reference models were rewritten from the corrected text, with tests of the block on a
+full pass and on both recalibration returns, the u16 wrap in `row_spread_stat` and the s16 wrap of the row sum.
+Choices the documents leave open **[I]**: `raised_map_counter` leaves `raised_frames` unchanged when the raw image is
+abnormal but the palm hold-off runs, and does not count past 100 (a value above 100 is never written). Whether the
+statistic runs on a frame whose scan is skipped (step 8 of section 5) is not tested: the skip needs a period other
+than `cfg[0x6b]`, which only `frame_period` (step 3) sets.
+
+Results (ours): static stack peak 700 of 768 bytes, unchanged (scan phase 676 through `secondary_scan`; outside it
+568 through `noise_stat_cm` 40 + the assumed 520 of `delay`, which touch-firmware-reference.md lists with 0 bytes,
+plus IRQ4 96 and IRQ1 36). Stack high-water 280 bytes in `idle`, 304 in `recal` and `palm`. `row_spread_stat` of
+the first frame returns 11.69 ms before the first `ref_minus_raw` ends. Mode-0 INT in `idle`: low 273.160 ms, high
+285.200 ms. Mean frame period 9.09 ms in `idle`, 16.5 ms in `recal`, 11.7 ms in `standard`, 12.8 ms in `palm` (period
+9 until `frame_period`, step 3). In `recal` the negative finger holds `raised_frames` up to 20 and the next frame
+requests a calibration (INT low again at 2256.4 ms); in `standard` and `palm` the palm hold-off reaches 59.
+`proximity` with `0xD04B` = 1 and a hover over rows 0-3 (own run, no driver): the first change from the host's 1 to
+`0x80` gives no pulse, then four changes between `0x80` and `0x81` give four INT low pulses of 0.386 ms each; in
+`standard` and `palm` it stays `0x80`, because `cand_count` is 0 until `detect` (step 3). The uneven-calibration path
+of `noise_stat_cm` (`row_spread` > 25, watchdog feed and `delay(5000)`) is reached only by the host tests.
+
+Reviewer results on the round-1 image (behaviour reviewer, 2026-12-06, before the fixes above): stage-1 gate
+`check_i2c.py` 0/1000 in both modes (`--rom-dispatch` `timer_load` 0/2000). MMIO identical through the window: `idle`
+through frame 200, until the step-3 period change at 2092.7 ms; `recal` and `standard` through frame 48, `palm`
+through frame 47, the first differences coming from steps 3 and 5. With the vendor's entry RAM injected, 0 return
+differences over about 2,100 calls of the four functions apart from the host-timed `0xD040` bytes; row common-mode
+correction identical. `row_spread` 46, first stored at 261.071 ms on the vendor image and 261.189 ms on ours;
+`raised_frames` peak 20; palm hold-off maximum 59; recalibration request in frame 114 and recalibration in frame 115
+on both. Mode-0 INT in `idle`: vendor 273.338/285.448 ms, ours 273.141/285.167 ms, within the 0.77 ms quantum.
+Proximity state changes in the same frames on both, 4 pulses of 0.386 ms; on the vendor image `palm` and `standard`
+reach "near" only through `cand_count` from step 3. Mean frame periods differ by 1.7-8.6 % until `frame_period`
+(step 3). Findings fixed since: `pos`/`neg` in swapped words, the missing statistics words, the signed compare in
+`row_spread_stat`, the 32-bit row sum; the step-2 order check now also requires the INT release (frame step 14)
+before `proximity`.
+
+- `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step2 --write`: the step-2
+  acceptance (`idle`, `recal`, `standard`, `palm` with each RAM policy: frame steps in vendor order through
+  `noise_stat_cm`, the INT release and `proximity`, no finding or unexpected reset; in `idle` and `recal` also the step-1 items, INT high only after
+  `noise_stat_cm` of its frame and `0xD04B` untouched; the proximity run; stack high-water), written to
+  `attestation/step2.json`, checked in CI like steps 0 and 1. About 4.5 minutes.
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
