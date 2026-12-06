@@ -77,9 +77,8 @@ svg.i.s { width: 18px; height: 18px; }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--text); }
 .slider.bri { top: 50px; height: 56px; }
 .slider.vol { top: 114px; height: 44px; border-radius: 14px; }
-.slider.vol .fill { background: linear-gradient(90deg, #1D4ED8, #3B82F6); }
 .vrow { position: absolute; left: 12px; right: 12px; top: 166px; height: 44px; display: flex; gap: 8px; }
-.micbtn { width: 112px; height: 44px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 16px; font-weight: 500; color: var(--text); flex: none; white-space: nowrap; }
+.micbtn { width: 96px; padding: 0 6px; height: 44px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 500; color: var(--text); flex: none; white-space: nowrap; }
 .micbtn.muted { background: rgba(239,68,68,0.24); border: 2px solid var(--error); color: #FCA5A5; font-weight: 600; }
 .seg { flex: 1; display: flex; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); padding: 3px; gap: 3px; }
 .seg div { flex: 1 1 auto; padding: 0 7px; border-radius: 11px; display: flex; align-items: center; justify-content: center; gap: 3px; font-size: 14px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
@@ -88,7 +87,7 @@ svg.i.s { width: 18px; height: 18px; }
 .seg div.on svg { color: #FDE68A; }
 .mutedbar { flex: 1; border-radius: 14px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.6); display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 600; color: #FCA5A5; white-space: nowrap; }
 .brow { position: absolute; left: 12px; right: 12px; top: 218px; height: 44px; display: flex; gap: 8px; }
-.offbtn { flex: 1; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 500; white-space: nowrap; }
+.offbtn { flex: 1; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 500; white-space: nowrap; }
 .ibtn { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; color: var(--text-3); flex: none; }
 .grab { position: absolute; left: 50%; bottom: 5px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: #3A475B; }
 
@@ -167,7 +166,7 @@ const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICON
 
 const T = {
 	en: { bri: 'Brightness', auto: 'Auto', manual: 'Manual', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off' },
-	cs: { bri: 'Jas', auto: 'Auto', manual: 'ručně', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', displayOff: 'Zhasnout', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá' },
+	cs: { bri: 'Jas', auto: 'Auto', manual: 'ručně', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá' },
 };
 
 const SHEET_H = 276;
