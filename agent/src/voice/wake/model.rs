@@ -29,6 +29,8 @@ const ACTIVATION_RELU: u8 = 1;
 const MAX_TENSOR_ELEMENTS: usize = 1 << 20;
 const MAX_TENSORS: usize = 4096;
 const MAX_OPERATORS: usize = 512;
+const MAX_RANK: usize = 6;
+const MAX_QUANTIZATION_PARAMETERS: usize = 1 << 16;
 const MAX_MEMORY_BYTES: usize = 1 << 20;
 const MAX_WORK_PER_INVOKE: usize = 2_000_000;
 
@@ -546,6 +548,9 @@ impl<'a> Builder<'a> {
         }
         let scales = &weight_info.quantization.scales;
         usable_scales(scales, units)?;
+        if weight_info.quantization.zero_points.windows(2).any(|pair| pair[0] != pair[1]) {
+            return error("fully connected weights need one zero point");
+        }
         let input_scale = f64::from(input_info.quantization.scale()?);
         let output_scale = f64::from(output_info.quantization.scale()?);
         let multipliers = (0..units)
@@ -730,10 +735,14 @@ fn parse_tensors<'a>(data: &'a [u8], graph: &Table<'a>, buffers: &[Table<'a>]) -
     if count(graph, 0)? > MAX_TENSORS {
         return error("model has too many tensors");
     }
+    let mut parameters = 0usize;
     graph
         .tables(0)?
         .into_iter()
         .map(|tensor| {
+            if count(&tensor, 0)? > MAX_RANK {
+                return error("tensor rank too high");
+            }
             let shape: Vec<usize> = tensor
                 .i32s(0)?
                 .into_iter()
@@ -760,7 +769,13 @@ fn parse_tensors<'a>(data: &'a [u8], graph: &Table<'a>, buffers: &[Table<'a>]) -
                 None => return error("tensor buffer index out of range"),
             };
             let quantization = match tensor.table(4)? {
-                Some(table) => Quantization { scales: table.f32s(2)?, zero_points: table.i64s(3)? },
+                Some(table) => {
+                    parameters = parameters.saturating_add(count(&table, 2)?).saturating_add(count(&table, 3)?);
+                    if parameters > MAX_QUANTIZATION_PARAMETERS {
+                        return error("model has too many quantization parameters");
+                    }
+                    Quantization { scales: table.f32s(2)?, zero_points: table.i64s(3)? }
+                }
                 None => Quantization::default(),
             };
             let kind = tensor.u8_or(1, 0)?;
@@ -1190,6 +1205,11 @@ mod tests {
         let builder = graph();
         assert!(builder.dense(&[0, 3], &[1], None).is_err());
         assert!(builder.dense(&[0, 4], &[1], None).is_err());
+        assert!(builder.dense(&[0, 5], &[1], None).is_ok());
+        let mut builder = graph();
+        builder.tensors[5].quantization = Quantization { scales: vec![0.1; 4], zero_points: vec![0, 0, 1, 0] };
+        assert!(builder.dense(&[0, 5], &[1], None).is_err());
+        builder.tensors[5].quantization.zero_points = vec![1; 4];
         assert!(builder.dense(&[0, 5], &[1], None).is_ok());
     }
 
