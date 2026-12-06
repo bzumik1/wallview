@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 
 MAIN_PATH_REST = 552 - 8 - 24
-SCAN_PATH_REST = 280 - 8 - 24
 IRQ4_DISPATCH = 20 + 8
 VENEER = 8
 LEAF_PUSH = 20
@@ -15,9 +14,13 @@ DETECT_HOOK = "detect_hook"
 
 ASSUMED_MAIN = ("[I] no deeper than the rest of the touch-firmware.md 12.5 main path "
                 "(552 - main 8 - frame loop 24 = 520, veneer included)")
-ASSUMED_SCAN = ("PENDING MEASUREMENT, gate for step 1: placeholder 248 (280 - main 8 - frame loop 24), "
-                "not supported by touch-firmware.md 12.5, which gives frames only for main_scan; "
-                "the emulator measurement replaces it")
+UNREACHED_SCAN = ("[U] PENDING MEASUREMENT on our image with cfg[0x21] != 0: never reached in the emulator, "
+                  "bound set to the deepest measured scan entry (mode6_stream 376)")
+
+
+def measured(own):
+    return (f"[C] emulator on the vendor image, 2026-12-06: {own} bytes below the ROM entry, vendor callbacks "
+            f"included, plus the veneer {VENEER}; nested IRQs excluded, counted per level")
 
 
 @dataclass(frozen=True)
@@ -49,24 +52,25 @@ ENTRIES = (
     RomEntry("clock_afe_init", 0x8F8E, 0xDFC8, MAIN_PATH_REST, ASSUMED_MAIN),
     RomEntry("nvic_init", 0x8FBC, 0xDFC0, MAIN_PATH_REST, ASSUMED_MAIN),
     RomEntry("frame_start", 0x8E12, 0xDFB8, MAIN_PATH_REST, ASSUMED_MAIN),
-    RomEntry("prescan_setup", 0xB6E6, 0xDFB0, SCAN_PATH_REST, ASSUMED_SCAN, scan=True),
-    RomEntry("recal", 0xB3D0, 0xDFA8, SCAN_PATH_REST, ASSUMED_SCAN, (SLOT_AFE,), scan=True),
-    RomEntry("secondary_scan", 0xCA68, 0xDFA0, SCAN_PATH_REST, ASSUMED_SCAN, (SLOT_DIV,), scan=True),
-    RomEntry("noise_listen", 0xCB88, 0xDF98, SCAN_PATH_REST, ASSUMED_SCAN, scan=True),
-    RomEntry("main_scan", 0xC2C8, 0xDF90, VENEER + 24 + 88 + 112,
-             "[C] 12.5 frames: veneer 8 + main_scan 24 + scan_passes 88 + noise_classify 112",
+    RomEntry("prescan_setup", 0xB6E6, 0xDFB0, VENEER + 24, measured(24), scan=True),
+    RomEntry("recal", 0xB3D0, 0xDFA8, VENEER + 144, measured(144), (SLOT_AFE,), scan=True),
+    RomEntry("secondary_scan", 0xCA68, 0xDFA0, VENEER + 368, UNREACHED_SCAN, (SLOT_DIV,), scan=True),
+    RomEntry("noise_listen", 0xCB88, 0xDF98, VENEER + 80, measured(80), scan=True),
+    RomEntry("main_scan", 0xC2C8, 0xDF90, VENEER + 224,
+             measured(224) + "; equal to the 12.5 frames veneer 8 + main_scan 24 + scan_passes 88 + "
+             "noise_classify 112",
              (SLOT_ROW, SLOT_DIV), scan=True),
     RomEntry("ref_minus_raw", 0xD0BA, 0xDF88, MAIN_PATH_REST, ASSUMED_MAIN, (SLOT_DIV,)),
     RomEntry("baseline_drift", 0xCEE8, 0xDF80, MAIN_PATH_REST, ASSUMED_MAIN, (SLOT_MOD,)),
     RomEntry("key_handler", 0x9116, 0xDF68, MAIN_PATH_REST, ASSUMED_MAIN),
-    RomEntry("detect", 0xB022, 0xDF60, VENEER + 16 + 104 + 352,
-             "[C] 12.5 frames: veneer 8 + detect 16 + detect_core 104 + centroid 352",
+    RomEntry("detect", 0xB022, 0xDF60, VENEER + 504,
+             measured(504) + "; above the 12.5 frames veneer 8 + detect 16 + detect_core 104 + centroid 352",
              (SLOT_DIV, SLOT_MOD, SLOT_EDGE, DETECT_HOOK)),
     RomEntry("frame_period", 0xD49E, 0xDF58, MAIN_PATH_REST, ASSUMED_MAIN),
     RomEntry("gesture", 0x9378, 0xDF48, MAIN_PATH_REST, ASSUMED_MAIN, (SLOT_DIV,)),
     RomEntry("report_build", 0x894C, 0xDF40, MAIN_PATH_REST, ASSUMED_MAIN),
     RomEntry("publish_hook", 0x887A, 0xDF38, MAIN_PATH_REST, ASSUMED_MAIN),
-    RomEntry("mode6_stream", 0x8452, 0xDF28, SCAN_PATH_REST, ASSUMED_SCAN, (SLOT_AFE,), scan=True),
+    RomEntry("mode6_stream", 0x8452, 0xDF28, VENEER + 368, measured(368), (SLOT_AFE,), scan=True),
     RomEntry("irq3_line_done", 0xCFE4, 0xDF20, 76,
              "[I] 12.5 IRQ3 frame use of 76 bytes above the exception frame (vendor wrapper, veneer and 0xcfe4)"),
     RomEntry("d1xx_dispatch", 0x8A28, None, IRQ4_DISPATCH, "[C] 12.5: d1xx_dispatch 20 + switch8 8"),

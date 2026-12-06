@@ -91,11 +91,17 @@ The worst path that must fit is the vendor's shape: `main` → frame loop → `d
 nested on top, each with its 32-byte exception frame (vendor total 676 bytes **[I]**, G-MEM-2). Any other indirect call
 fails the check. The check has the two phases of 12.5: IRQ3 occurs only while conversions run, so it is counted on top
 of a main path that enters only the ROM entries marked `scan` in `rom.py` (`prescan_setup`, `recal`,
-`secondary_scan`, `noise_listen`, `main_scan`, `mode6_stream`; `main_scan` has the 12.5 frames, the other five carry
-a placeholder of 248 that 12.5 does not support: pending measurement in the emulator, gate for step 1), and outside those entries IRQ4 and IRQ1 are counted without IRQ3; the peak is the larger total. `detect`
-also has the edge to the flash `detect_hook` of 14.4. Step 0 gives 184 bytes in the scan phase and 668 outside it
-(main path 536 through `clock_afe_init` at its assumed 520); projected for step 1 (pending the measurement above), scan phase 280 + IRQ3 112
-(frame 36 + 76) + IRQ4 96 + IRQ1 36 = 524, and by step 3 about 684 outside the scan (the 552-byte `detect` path). The emulator high-water mark (fill pattern) is a second, measured check.
+`secondary_scan`, `noise_listen`, `main_scan`, `mode6_stream`), and outside those entries IRQ4 and IRQ1 are counted
+without IRQ3; the peak is the larger total. The bounds of the scan entries and of `detect` are measured in the
+emulator on the vendor image (2026-12-06): the lowest stack pointer below the ROM entry, vendor callbacks included,
+nested interrupts excluded, plus the 8-byte veneer, which the measurement does not include (`main_scan` 224 + 8 equals
+its 12.5 frame sum): `prescan_setup` 32, `recal` 152, `noise_listen` 88, `main_scan` 232, `mode6_stream` 376,
+`detect` 512. Our callbacks are added on top, so the vendor callbacks are counted twice, which errs on the safe side.
+`secondary_scan` was not reached (`cfg[0x21]` is 0) and carries the deepest measured scan bound, 376, until a run of
+our image with `cfg[0x21]` != 0 measures it. `detect` also has the edge to the flash `detect_hook` of 14.4. Step 0
+gives 184 bytes in the scan phase and 668 outside it (main path 536 through `clock_afe_init` at its assumed 520).
+`mode6_stream` (376) is deeper than the old assumption and is the one to watch in step 6. The emulator high-water
+mark (fill pattern) is a second, measured check.
 
 Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): zero `0x20000000-0x2000006f` and `0x20000370-0x20000aef`,
 then the `app_init` sequence in vendor order, then the frame loop. Nothing touches the I²C pins or their pad
