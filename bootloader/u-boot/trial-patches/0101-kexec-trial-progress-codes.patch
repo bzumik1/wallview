@@ -82,7 +82,7 @@ index 5a5c1193..e7164814 100644
  }
  
 diff --git a/boot/bootm.c b/boot/bootm.c
-index 3bce8586..354baeca 100644
+index 3bce8586..612b9ff7 100644
 --- a/boot/bootm.c
 +++ b/boot/bootm.c
 @@ -19,6 +19,7 @@
@@ -141,7 +141,7 @@ index 3bce8586..354baeca 100644
  	/* From now on, we need the OS boot function */
 -	if (ret)
 +	if (ret) {
-+		wv_progress(0xd, 0x801);
++		wv_progress_fail(0xd);
  		return ret;
 +	}
 +	wv_progress(0xd, 7);
@@ -152,7 +152,7 @@ index 3bce8586..354baeca 100644
  	if (boot_fn == NULL && need_boot_fn) {
  		if (iflag)
  			enable_interrupts();
-+		wv_progress(0xd, 0x802);
++		wv_progress_fail(0xd);
  		printf("ERROR: booting os '%s' (%d) is not supported\n",
  		       genimg_get_os_name(images->os.os), images->os.os);
  		bootstage_error(BOOTSTAGE_ID_CHECK_BOOT_OS);
@@ -176,7 +176,7 @@ index 3bce8586..354baeca 100644
  
  	/* Check for unsupported subcommand. */
  	if (ret) {
-+		wv_progress(0xd, 0x803);
++		wv_progress_fail(0xd);
  		printf("subcommand failed (err=%d)\n", ret);
  		return ret;
  	}
@@ -188,7 +188,7 @@ index 3bce8586..354baeca 100644
  
  	/* Deal with any fallout */
  err:
-+	wv_progress(0xd, 0x804);
++	wv_progress_fail(0xd);
  	if (iflag)
  		enable_interrupts();
  
@@ -266,7 +266,7 @@ index a397e209..e6f7461e 100644
  #include <kgdb.h>
  #include <irq_func.h>
 diff --git a/common/command.c b/common/command.c
-index eb2c2123..11a76bba 100644
+index eb2c2123..aaaf0916 100644
 --- a/common/command.c
 +++ b/common/command.c
 @@ -19,6 +19,8 @@
@@ -278,7 +278,7 @@ index eb2c2123..11a76bba 100644
  
  DECLARE_GLOBAL_DATA_PTR;
  
-@@ -581,9 +583,12 @@ int cmd_discard_repeatable(struct cmd_tbl *cmdtp, int flag, int argc,
+@@ -581,9 +583,13 @@ int cmd_discard_repeatable(struct cmd_tbl *cmdtp, int flag, int argc,
  static int cmd_call(struct cmd_tbl *cmdtp, int flag, int argc,
  		    char *const argv[], int *repeatable)
  {
@@ -287,7 +287,8 @@ index eb2c2123..11a76bba 100644
  
 +	wv_progress(0xc, idx & 0x3ff);
  	result = cmdtp->cmd_rep(cmdtp, flag, argc, argv, repeatable);
-+	wv_progress(0xc, 0x800 | (result ? 0x400 : 0) | (idx & 0x3ff));
++	if (!result || !wv_progress_failed())
++		wv_progress(0xc, 0x800 | (result ? 0x400 : 0) | (idx & 0x3ff));
  	if (result)
  		debug("Command failed, result=%d\n", result);
  	return result;
@@ -364,10 +365,10 @@ index 220a55ad..97754543 100644
  			hang(); \
 diff --git a/include/wv_progress.h b/include/wv_progress.h
 new file mode 100644
-index 00000000..2194d9f9
+index 00000000..d25c01e9
 --- /dev/null
 +++ b/include/wv_progress.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,68 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef __WV_PROGRESS_H
 +#define __WV_PROGRESS_H
@@ -378,6 +379,15 @@ index 00000000..2194d9f9
 +
 +#if defined(CONFIG_XPL_BUILD)
 +static inline void wv_progress(unsigned int tag, unsigned long code)
++{
++}
++
++static inline int wv_progress_failed(void)
++{
++	return 0;
++}
++
++static inline void wv_progress_fail(unsigned int tag)
 +{
 +}
 +
@@ -403,6 +413,26 @@ index 00000000..2194d9f9
 +
 +	if (tag != 3 && tag != 5 && tag != 0xb)
 +		wv_progress(0xa, 0);
++}
++
++static inline int wv_progress_failed(void)
++{
++	unsigned int v = readl((void *)WV_PROGRESS_REG);
++	unsigned int tag = v >> 28;
++	unsigned int code = (v >> 16) & 0xfff;
++
++	return (tag == 0xc && (code & 0xc00) == 0xc00) ||
++	       (tag == 0xd && (code & 0x800));
++}
++
++static inline void wv_progress_fail(unsigned int tag)
++{
++	unsigned int v = readl((void *)WV_PROGRESS_REG);
++	unsigned int code = (v >> 16) & 0xfff;
++
++	if (v >> 28 != tag || code & 0x800)
++		code = 0x7ff;
++	wv_progress(tag, 0x800 | code);
 +}
 +#endif
 +

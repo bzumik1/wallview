@@ -58,9 +58,9 @@ progress() {
 	echo "OS_REG7: $v tag $tag code $code ($(printf '0x%x' "$code")) counter_16 $((v & 0xffff))"
 	case $tag in
 	12) if [ $((code & 0x800)) = 0 ]; then echo "OS_REG7: command $((code & 0x3ff)) started, did not return"; elif [ $((code & 0x400)) = 0 ]; then echo "OS_REG7: command $((code & 0x3ff)) returned 0"; else echo "OS_REG7: command $((code & 0x3ff)) failed"; fi ;;
-	13) echo "OS_REG7: bootm step $(printf '0x%x' "$code")" ;;
+	13) if [ $((code & 0x800)) = 0 ]; then echo "OS_REG7: bootm step $(printf '0x%x' "$code") reached"; else echo "OS_REG7: bootm failed after step $(printf '0x%x' $((code & 0x7ff))) (0x7ff: unknown)"; fi ;;
 	esac
-	[ -z "${ck16:-}" ] || [ $((v)) = 0 ] || awk -v w=$((v & 0xffff)) -v k="$ck16" 'BEGIN { d = (w - k % 65536 + 65536) % 65536; printf "OS_REG7: written %.2f s (mod 4096) after kexec -e (the last watchdog feed)\n", d / 16 }'
+	[ -z "${ck16:-}" ] || [ $((v)) = 0 ] || awk -v w=$((v & 0xffff)) -v k="$ck16" -v n="$ck_note" 'BEGIN { d = (w - k % 65536 + 65536) % 65536; printf "OS_REG7: written %.2f s (mod 4096) after the watchdog ping before kexec -e%s\n", d / 16, n }'
 }
 
 retake_lock() {
@@ -110,7 +110,11 @@ if [ "$mode" = trial ]; then
 fi
 
 check_lock
-healthy || fail "the panel is not healthy (tries=0 and booted slot good)"
+if [ "$mode" = trial ]; then
+	healthy || fail "the panel is not healthy (tries=0 and booted slot good)"
+else
+	wait_healthy 900 || fail "not healthy within 15 minutes after the power cycle"
+fi
 [ "$(rst_bits)" = 0 ] || fail "CRU_GLB_RST_ST bits 5:0 are not 0; run reboot first"
 [ "$(cmin_bits)" = 0 ] || fail "BUCK4_CMIN bits 0x60 are not 0; power-cycle switch.zasuvka first (a reboot does not clear them)"
 echo "before: lock held, healthy, CRU_GLB_RST_ST bits 5:0 and BUCK4_CMIN bits 0x60 are 0"
@@ -164,13 +168,17 @@ on_panel "echo on > $emmc/control && [ \"\$(cat $emmc/runtime_status)\" = active
 echo "eMMC host held runtime active (clocks and PD_MMC_NAND on); if kexec -e does not run, reboot or write auto to $emmc/control"
 echo "loaded; starting kexec at $(date -u +%H:%M:%S) UTC"
 on_panel 'cat > /tmp/wv-cntvct-k && chmod 755 /tmp/wv-cntvct-k' <"$cntvct_bin" || { on_panel "echo auto > $emmc/control; kexec -u"; fail "cannot copy cntvct for the kexec moment; kexec unloaded"; }
-ck=$(on_panel 'sync; end=$(($(date +%s) + 7)); last=$(devmem 0xff1e0008); while [ "$(date +%s)" -lt "$end" ]; do now=$(devmem 0xff1e0008); [ $((now)) -gt $((last)) ] && break; last=$now; done; /tmp/wv-cntvct-k; (kexec -e) </dev/null >/dev/null 2>&1 &')
-echo "cntvct at kexec -e: ${ck:-none}"
+ck=$(on_panel 'sync; end=$(($(date +%s) + 7)); last=$(devmem 0xff1e0008); while [ "$(date +%s)" -lt "$end" ]; do now=$(devmem 0xff1e0008); [ $((now)) -gt $((last)) ] && break; last=$now; done; /tmp/wv-cntvct-k; (sleep 1; kexec -e) </dev/null >/dev/null 2>&1 &')
+echo "cntvct at the watchdog ping, kexec -e about 1 s later: ${ck:-none}"
 ck16=$(printf '%s\n' "$ck" | sed -n 's/^counter_s=\([0-9.]*\) .*/\1/p' | awk '{ printf "%d", $1 * 16 }')
-[ -n "$ck16" ] || ck16=$(((c0 + 1) * 16))
+ck_note=
+if [ -z "$ck16" ]; then
+	ck16=$((c0 * 16))
+	ck_note=" (APPROXIMATE: no counter at the ping, measured from the read after kexec -l, which came about 2-9 s earlier, so these times are too long by that)"
+fi
 
 sleep 60
-wait_ssh 300 || fail "Linux not back on SSH within 6 minutes; power-cycle switch.zasuvka"
+wait_ssh 540 || fail "Linux not back on SSH within 10 minutes; power-cycle switch.zasuvka (off 15 s, then on again), then run $0 after-power-cycle"
 echo "Linux back at $(date -u +%H:%M:%S) UTC"
 new_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') && [ -n "$new_id" ] || fail "cannot read boot_id after the trial"
 [ "$new_id" != "$boot_id" ] || fail "same boot_id: kexec -e did not run; unload it with kexec -u"

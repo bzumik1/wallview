@@ -40,7 +40,7 @@ index e7164814..b56b37b4 100644
  {
  	struct px30_cru * const cru = (void *)CRU_BASE;
 diff --git a/boot/bootm.c b/boot/bootm.c
-index 354baeca..9f72800d 100644
+index 612b9ff7..3e2061a5 100644
 --- a/boot/bootm.c
 +++ b/boot/bootm.c
 @@ -1035,8 +1035,10 @@ int bootm_run_states(struct bootm_info *bmi, int states)
@@ -88,7 +88,7 @@ index d54a95d8..7cf82b40 100644
  
  #if !defined(CONFIG_ARM) && !defined(CONFIG_SANDBOX) && \
 diff --git a/include/wv_progress.h b/include/wv_progress.h
-index 2194d9f9..48a751a8 100644
+index d25c01e9..0305eb4c 100644
 --- a/include/wv_progress.h
 +++ b/include/wv_progress.h
 @@ -5,6 +5,9 @@
@@ -101,7 +101,7 @@ index 2194d9f9..48a751a8 100644
  
  #if defined(CONFIG_XPL_BUILD)
  static inline void wv_progress(unsigned int tag, unsigned long code)
-@@ -14,7 +17,13 @@ static inline void wv_progress(unsigned int tag, unsigned long code)
+@@ -23,7 +26,13 @@ static inline void wv_progress_fail(unsigned int tag)
  static inline void wv_progress_hang(void)
  {
  }
