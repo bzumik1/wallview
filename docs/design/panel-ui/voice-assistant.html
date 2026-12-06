@@ -315,6 +315,7 @@ let answerPlaying = false;
 let logText = "";
 let stateChip = null;
 let wordsUntil = 0;
+let shownEnd = null;
 let refusal = null;
 
 function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
@@ -531,7 +532,7 @@ function enter(next) {
 		set("grey", 1, 300);
 		break;
 	}
-	const o = OUTCOME[facts.outcome];
+	const o = OUTCOME[shownEnd];
 	if (o && o[0] === next) stateChip = chipSpec(o[1], o[2], o[3]);
 	if (next !== "micoff" && target("open") !== 1) set("open", 1, 200, "enter");
 	if (opening === "cut") settle();
@@ -591,15 +592,20 @@ function refuse(o, hold) {
 	facts.refused = o;
 	if (state !== "hidden" && state !== "leaving") {
 		refusal = { chip: chipSpec(o2[1], o2[2], o2[3]), until: performance.now() + 2000 };
+		wordsUntil = 0;
 		note("Refused while a run shows (" + o + "): only the chip changes for 2 s; the run's pose, outcome and microphone stay.");
 		return;
 	}
-	outcome(o, hold);
+	showEnd(o, hold);
 }
 function outcome(o, hold) {
-	const run = facts.run;
 	facts.outcome = o;
 	facts.ended_at = Math.round(performance.now());
+	showEnd(o, hold);
+}
+function showEnd(o, hold) {
+	const run = facts.run;
+	shownEnd = o;
 	facts.phase = "idle";
 	answerPlaying = false;
 	setMicrophone(idleMicrophone());
@@ -613,6 +619,7 @@ function newRun(followUp) {
 	facts.run += 1;
 	facts.outcome = null;
 	facts.ended_at = null;
+	shownEnd = null;
 	facts.follow_up = !!followUp;
 	refusal = null;
 	heard = null;
@@ -712,7 +719,11 @@ function stopByTap() {
 	if (performance.now() - shownAt < TAP_GUARD) { note("Tap ignored: within " + TAP_GUARD + " ms of the screen appearing."); return true; }
 	if (facts.phase === "idle") {
 		clearTimers();
-		note("Hold dismissed on the panel; the run had ended, so nothing is sent.");
+		if (stopSentFor === facts.run) note("Hold dismissed on the panel; voice_stop was already sent for run " + facts.run + ".");
+		else {
+			stopSentFor = facts.run;
+			note("Hold dismissed; voice_stop for the ended run " + facts.run + " only cancels its pending follow-up.");
+		}
 		enter("exit");
 		return true;
 	}
@@ -757,7 +768,9 @@ document.querySelectorAll("[data-state]").forEach(b => b.addEventListener("click
 	if (s === "exit") { if (state !== "hidden") enter("exit"); return; }
 	if (s === "hidden") { setMicrophone(idleMicrophone()); enter("hidden"); return; }
 	newRun(s === "followup");
-	facts.outcome = HOLD_OUTCOME[s] ?? null;
+	shownEnd = HOLD_OUTCOME[s] ?? null;
+	if (shownEnd && shownEnd.startsWith("refused:")) facts.refused = shownEnd;
+	else facts.outcome = shownEnd;
 	setMicrophone(s === "wake" || s === "listening" || s === "followup" ? "speech" : idleMicrophone());
 	userSpeaking = s === "listening" || s === "followup";
 	answerPlaying = s === "speaking" || s === "announcing";
