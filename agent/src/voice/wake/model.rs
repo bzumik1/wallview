@@ -31,6 +31,7 @@ const MAX_TENSORS: usize = 4096;
 const MAX_OPERATORS: usize = 512;
 const MAX_RANK: usize = 6;
 const MAX_QUANTIZATION_PARAMETERS: usize = 1 << 16;
+const MAX_NAME_BYTES: usize = 256;
 const MAX_MEMORY_BYTES: usize = 1 << 20;
 const MAX_WORK_PER_INVOKE: usize = 2_000_000;
 
@@ -267,6 +268,13 @@ fn usable_scales(scales: &[f32], count: usize) -> Result<(), Error> {
 
 fn count(table: &Table, id: usize) -> Result<usize, Error> {
     Ok(table.vector(id)?.map_or(0, |vector| vector.len))
+}
+
+fn short_string(table: &Table, id: usize) -> Result<String, Error> {
+    if count(table, id)? > MAX_NAME_BYTES {
+        return error("variable name too long");
+    }
+    table.string(id)
 }
 
 fn operators<'a>(graph: &Table<'a>) -> Result<Vec<Table<'a>>, Error> {
@@ -834,7 +842,7 @@ impl Model {
                         return error("variable handle output must be a resource");
                     }
                     let (container, name) = match options {
-                        Some(table) => (table.string(0)?, table.string(1)?),
+                        Some(table) => (short_string(&table, 0)?, short_string(&table, 1)?),
                         None => (String::new(), String::new()),
                     };
                     let variable = builder.variable(container, name);
@@ -955,7 +963,7 @@ impl Model {
             match code {
                 VAR_HANDLE => {
                     let (container, name) = match operator.table(4)? {
-                        Some(table) => (table.string(0)?, table.string(1)?),
+                        Some(table) => (short_string(&table, 0)?, short_string(&table, 1)?),
                         None => (String::new(), String::new()),
                     };
                     handles.insert(at(&outputs, 0)?, builder.variable(container, name));
