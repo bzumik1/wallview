@@ -208,7 +208,7 @@ mod tests {
     fn streams_a_wav_part_in_its_own_format() {
         let (url, server) = serve(vec![wav(48_000, 6000)]);
         let mut announcement = Announcement::new(Instant::now(), &request("", &url));
-        let mut source = announcement.next(Instant::now(), Download::start).unwrap();
+        let mut source = announcement.next(Instant::now(), Download::start_wav_or_mp3).unwrap();
         assert_eq!(source.part, Part::Media);
         let (chunks, end) = drain(&mut source);
         server.join().unwrap();
@@ -219,15 +219,35 @@ mod tests {
     }
 
     #[test]
-    fn a_part_that_is_not_wav_fails() {
-        let mp3 = b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\nID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00\x00\x00".to_vec();
-        let (url, server) = serve(vec![mp3]);
+    fn streams_an_mp3_part_decoded_in_its_own_format() {
+        let body = crate::media::sine_mp3(44_100, 2, 22_050);
+        let mut response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len()).into_bytes();
+        response.extend(body);
+        response.extend(b"\r\n0\r\n\r\n");
+        let (url, server) = serve(vec![response]);
         let mut announcement = Announcement::new(Instant::now(), &request("", &url));
-        let mut source = announcement.next(Instant::now(), Download::start).unwrap();
+        let mut source = announcement.next(Instant::now(), Download::start_wav_or_mp3).unwrap();
+        let (chunks, end) = drain(&mut source);
+        server.join().unwrap();
+        assert_eq!(end, Received::End);
+        assert!(chunks.iter().all(|(format, length)| *format == Format { rate: 44_100, channels: 2 } && length % 4 == 0));
+        let frames = chunks.iter().map(|(_, length)| length / 4).sum::<usize>();
+        assert!((22_050..22_050 + 3 * 1152).contains(&frames), "{frames}");
+        assert!(announcement.succeeded());
+    }
+
+    #[test]
+    fn a_part_that_is_neither_wav_nor_mp3_fails() {
+        let ogg = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00".repeat(64);
+        let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", ogg.len()).into_bytes();
+        response.extend(ogg);
+        let (url, server) = serve(vec![response]);
+        let mut announcement = Announcement::new(Instant::now(), &request("", &url));
+        let mut source = announcement.next(Instant::now(), Download::start_wav_or_mp3).unwrap();
         let (chunks, end) = drain(&mut source);
         server.join().unwrap();
         assert!(chunks.is_empty());
-        assert!(matches!(end, Received::Failed(reason) if reason.contains("WAV")));
+        assert!(matches!(end, Received::Failed(reason) if reason.contains("not a WAV or MP3 stream")));
     }
 
     #[test]
@@ -248,7 +268,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{}/a", listener.local_addr().unwrap().port());
         let mut announcement = Announcement::new(Instant::now(), &request("", &url));
         let start = Instant::now();
-        let mut source = announcement.next(start, Download::start).unwrap();
+        let mut source = announcement.next(start, Download::start_wav_or_mp3).unwrap();
         assert_eq!(source.receive(start + Duration::from_secs(29)), Received::Nothing);
         assert!(matches!(source.receive(start + STALL), Received::Failed(_)));
         drop(listener);

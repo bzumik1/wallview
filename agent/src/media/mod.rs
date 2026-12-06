@@ -1,4 +1,5 @@
 mod http;
+mod mp3;
 mod speaker;
 mod tuning;
 mod wav;
@@ -16,6 +17,8 @@ pub use speaker::{Claim, Speaker};
 pub(crate) use tuning::Biquad;
 pub use tuning::Tuning;
 pub use wav::Format;
+#[cfg(test)]
+pub use mp3::sine as sine_mp3;
 
 const PCM_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const CHUNK_BYTES: usize = 4096;
@@ -136,8 +139,29 @@ fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
-fn fetch(url: &str, socket: &Mutex<Option<TcpStream>>, data: &SyncSender<Fetched>) -> io::Result<()> {
+fn fetch_mp3(body: impl Read + Send + 'static, data: &SyncSender<Fetched>) -> io::Result<()> {
+    let mut decoder = mp3::Decoder::new(body)?;
+    let mut sent = None;
+    while let Some((format, chunk)) = decoder.next()? {
+        if sent != Some(format) && data.send(Fetched::Format(format)).is_err() {
+            return Ok(());
+        }
+        sent = Some(format);
+        if data.send(Fetched::Data(chunk)).is_err() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn fetch(url: &str, accepts_mp3: bool, socket: &Mutex<Option<TcpStream>>, data: &SyncSender<Fetched>) -> io::Result<()> {
     let mut body = http::get(url, |stream| *socket.lock().unwrap() = stream.try_clone().ok())?;
+    let mut start = [0u8; 4];
+    let started = read_full(&mut body, &mut start)?;
+    let mut body = io::Cursor::new(start[..started].to_vec()).chain(body);
+    if accepts_mp3 && &start != b"RIFF" {
+        return fetch_mp3(body, data);
+    }
     let format = wav::read_header(&mut body)?;
     if data.send(Fetched::Format(format)).is_err() {
         return Ok(());
@@ -162,11 +186,19 @@ pub struct Download {
 
 impl Download {
     pub fn start(url: String) -> io::Result<Download> {
+        Download::spawn(url, false)
+    }
+
+    pub fn start_wav_or_mp3(url: String) -> io::Result<Download> {
+        Download::spawn(url, true)
+    }
+
+    fn spawn(url: String, accepts_mp3: bool) -> io::Result<Download> {
         let (sender, data) = mpsc::sync_channel(BUFFER_CHUNKS);
         let socket = Arc::new(Mutex::new(None));
         let fetcher_socket = socket.clone();
         thread::Builder::new().name("media-fetch".into()).spawn(move || {
-            let result = fetch(&url, &fetcher_socket, &sender);
+            let result = fetch(&url, accepts_mp3, &fetcher_socket, &sender);
             let _ = sender.send(Fetched::End(result));
         })?;
         Ok(Download { data, socket })
@@ -465,12 +497,56 @@ mod tests {
         });
         let (sender, received) = mpsc::sync_channel(BUFFER_CHUNKS);
         let socket = Mutex::new(None);
-        fetch(&format!("http://127.0.0.1:{port}/a.wav"), &socket, &sender).unwrap();
+        fetch(&format!("http://127.0.0.1:{port}/a.wav"), false, &socket, &sender).unwrap();
         server.join().unwrap();
         assert!(matches!(received.try_recv(), Ok(Fetched::Format(Format { rate: 16_000, channels: 1 }))));
         assert!(matches!(received.try_recv(), Ok(Fetched::Data(chunk)) if chunk.len() == CHUNK_BYTES));
         assert!(matches!(received.try_recv(), Ok(Fetched::Data(chunk)) if chunk == [7, 7]));
         assert!(received.try_recv().is_err());
         assert!(socket.lock().unwrap().is_some());
+    }
+
+    fn serve_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/a", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = connection.read(&mut request).unwrap();
+            let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+            response.extend(body);
+            let _ = connection.write_all(&response);
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn only_a_download_that_accepts_mp3_decodes_it() {
+        let mp3 = sine_mp3(48_000, 1, 4_800);
+        let (url, server) = serve_once(mp3.clone());
+        let (sender, _received) = mpsc::sync_channel(BUFFER_CHUNKS);
+        let refused = fetch(&url, false, &Mutex::new(None), &sender).unwrap_err();
+        server.join().unwrap();
+        assert!(refused.to_string().contains("not a WAV stream"), "{refused}");
+        let (url, server) = serve_once(mp3);
+        let (sender, received) = mpsc::sync_channel(BUFFER_CHUNKS);
+        fetch(&url, true, &Mutex::new(None), &sender).unwrap();
+        server.join().unwrap();
+        assert!(matches!(received.try_recv(), Ok(Fetched::Format(Format { rate: 48_000, channels: 1 }))));
+        let bytes = received.try_iter().map(|fetched| if let Fetched::Data(chunk) = fetched { chunk.len() } else { panic!("a second format") }).sum::<usize>();
+        assert!((9_600..9_600 + 6 * 1152).contains(&bytes), "{bytes}");
+    }
+
+    #[test]
+    fn a_download_that_accepts_mp3_still_reads_wav() {
+        let mut wav = wav::header(16_000, 1);
+        wav.extend([1, 0, 2, 0, 3]);
+        let (url, server) = serve_once(wav);
+        let (sender, received) = mpsc::sync_channel(BUFFER_CHUNKS);
+        fetch(&url, true, &Mutex::new(None), &sender).unwrap();
+        server.join().unwrap();
+        assert!(matches!(received.try_recv(), Ok(Fetched::Format(Format { rate: 16_000, channels: 1 }))));
+        assert!(matches!(received.try_recv(), Ok(Fetched::Data(chunk)) if chunk == [1, 0, 2, 0]));
+        assert!(received.try_recv().is_err());
     }
 }
