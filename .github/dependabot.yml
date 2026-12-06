@@ -4,27 +4,42 @@ updates:
     directory: /
     schedule:
       interval: monthly
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: CI
     groups:
       actions:
         update-types: [minor, patch]
 
   - package-ecosystem: cargo
-    directories:
-      - /agent
-      - /ui
+    directory: /agent
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
+    commit-message:
+      prefix: Agent
     groups:
-      crates:
-        update-types: [minor, patch]
+      agent-crates:
+        update-types: [patch]
+
+  - package-ecosystem: cargo
+    directory: /ui
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: Panel UI
+    groups:
+      ui-crates:
+        update-types: [patch]
 
   - package-ecosystem: npm
     directory: /frontend
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
+    commit-message:
+      prefix: Frontend
     groups:
       npm:
         update-types: [minor, patch]
@@ -34,6 +49,8 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
+    commit-message:
+      prefix: Integration
     groups:
       python:
         patterns: ["*"]
