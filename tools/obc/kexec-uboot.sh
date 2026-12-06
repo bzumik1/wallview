@@ -135,7 +135,11 @@ if [ "$mode" = after-power-cycle ]; then
 	echo "after power cycle: lock held, healthy, reset bits and BUCK4_CMIN 0x60 clear, RK809 voltage registers as before the trial, OS_REG7 0"
 	exit 0
 fi
-echo "watchdog: timeout $(on_panel 'cat /sys/class/watchdog/watchdog0/timeout') s, timeleft $(on_panel 'cat /sys/class/watchdog/watchdog0/timeleft 2>/dev/null || echo unknown') s, WDT_TORR $(on_panel 'devmem 0xff1e0004 32'), WDT_CR $(on_panel 'devmem 0xff1e0000 32')"
+wdt_torr=$(on_panel 'devmem 0xff1e0004 32') || fail "cannot read WDT_TORR"
+wdt_cr=$(on_panel 'devmem 0xff1e0000 32') || fail "cannot read WDT_CR"
+echo "watchdog: timeout $(on_panel 'cat /sys/class/watchdog/watchdog0/timeout') s, timeleft $(on_panel 'cat /sys/class/watchdog/watchdog0/timeleft 2>/dev/null || echo unknown') s, WDT_TORR $wdt_torr, WDT_CR $wdt_cr"
+[ $((wdt_cr & 3)) = 1 ] || fail "WDT_CR $wdt_cr: the watchdog is not enabled in reset mode (EN=1, RMOD=0); stop"
+[ $((wdt_torr & 15)) = 15 ] || fail "WDT_TORR $wdt_torr: the timeout is not the maximum (TOP 15); stop"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
