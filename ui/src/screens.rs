@@ -224,15 +224,15 @@ fn info(canvas: &mut Canvas, view: &View) {
         (strings.info_version, version_value, TEXT),
         (strings.info_address, plain(facts.address.as_deref().unwrap_or(strings.no_address)), TEXT),
     ];
-    let key_style = Style::new(Weight::Regular, 14.0, 17.0);
-    let value_style = Style::new(Weight::Regular, 14.0, 17.0).align(Align::Right);
+    let key_style = Style::new(Weight::Regular, 14.0, 19.0);
+    let value_style = Style::new(Weight::Regular, 14.0, 19.0).align(Align::Right);
     for (index, (key, value, color)) in rows.iter().enumerate() {
         if index > 0 {
             canvas.line(0.0, y + 0.5, WIDTH, y + 0.5, rgba(BORDER, 0.7));
         }
-        canvas.text(&plain(key), key_style, Frame::new(16.0, y + 7.0, 110.0, 1), colors(TEXT_2));
-        let height = canvas.text(value, value_style, Frame::new(136.0, y + 7.0, 168.0, 2), colors(*color));
-        y += 14.0 + height;
+        canvas.text(&plain(key), key_style, Frame::new(16.0, y + 6.0, 110.0, 1), colors(TEXT_2));
+        let height = canvas.text(value, value_style, Frame::new(136.0, y + 6.0, 168.0, 2), colors(*color));
+        y += 12.0 + height;
     }
 
     let hint = Style::new(Weight::Regular, 13.0, 17.6);

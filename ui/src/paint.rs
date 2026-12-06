@@ -42,15 +42,20 @@ impl<'a> Canvas<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn rounded_rect(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32, fill: Color, border: Option<Color>) {
-        let Some(path) = rounded_rect_path(x, y, width, height, radius) else {
+        let left = device_edge(x);
+        let top = device_edge(y);
+        let width = device_edge(x + width) - left;
+        let height = device_edge(y + height) - top;
+        let radius = radius * SCALE;
+        let Some(path) = rounded_rect_path(left, top, width, height, radius) else {
             return;
         };
-        self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, self.transform, None);
+        self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, Transform::identity(), None);
         if let Some(border) = border {
-            let inset = rounded_rect_path(x + 0.5, y + 0.5, width - 1.0, height - 1.0, (radius - 0.5).max(0.0));
+            let inset = rounded_rect_path(left + 0.5, top + 0.5, width - 1.0, height - 1.0, (radius - 0.5).max(0.0));
             if let Some(inset) = inset {
                 let stroke = Stroke { width: 1.0, ..Stroke::default() };
-                self.pixmap.stroke_path(&inset, &Self::solid(border), &stroke, self.transform, None);
+                self.pixmap.stroke_path(&inset, &Self::solid(border), &stroke, Transform::identity(), None);
             }
         }
     }
@@ -69,12 +74,14 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, color: Color) {
+        let (x1, x2) = device_line(x1, x2);
+        let (y1, y2) = device_line(y1, y2);
         let mut builder = PathBuilder::new();
         builder.move_to(x1, y1);
         builder.line_to(x2, y2);
         if let Some(path) = builder.finish() {
             let stroke = Stroke { width: 1.0, ..Stroke::default() };
-            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, self.transform, None);
+            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, Transform::identity(), None);
         }
     }
 
@@ -159,7 +166,7 @@ impl<'a> Canvas<'a> {
                 Align::Centre => frame.x + (frame.width - line.width) / 2.0,
                 Align::Right => frame.x + frame.width - line.width,
             };
-            let line_baseline = frame.y + index as f32 * style.line_height + baseline;
+            let line_baseline = whole_pixel(frame.y + index as f32 * style.line_height + baseline);
             for run in &line.runs {
                 if let Some(path) = self.fonts.outlines(run, &style, left, line_baseline) {
                     let color = if run.emphasis { colors.1 } else { colors.0 };
@@ -175,6 +182,23 @@ impl<'a> Canvas<'a> {
     pub fn measure(&self, spans: &[Span], style: &Style) -> f32 {
         self.fonts.layout(spans, style, f32::MAX, 1).width()
     }
+}
+
+fn device_edge(position: f32) -> f32 {
+    (position * SCALE).round()
+}
+
+fn device_line(start: f32, end: f32) -> (f32, f32) {
+    if start == end {
+        let centre = (start * SCALE).floor() + 0.5;
+        (centre, centre)
+    } else {
+        (start * SCALE, end * SCALE)
+    }
+}
+
+fn whole_pixel(position: f32) -> f32 {
+    (position * SCALE).round() / SCALE
 }
 
 fn frame_mask(frame: &Frame, line_height: f32, transform: Transform) -> Option<Mask> {
@@ -263,5 +287,19 @@ mod tests {
         assert_eq!(at(111.0, 25.0), 0);
         assert_eq!(at(9.0, 25.0), 0);
         assert_eq!(at(50.0, 55.0), 0);
+    }
+
+    #[test]
+    fn hairlines_sit_on_pixel_centres() {
+        assert_eq!(device_line(56.5, 56.5), (84.5, 84.5));
+        assert_eq!(device_line(57.5, 57.5), (86.5, 86.5));
+        assert_eq!(device_line(0.0, 320.0), (0.0, 480.0));
+    }
+
+    #[test]
+    fn baselines_land_on_whole_pixels() {
+        assert!((whole_pixel(13.5) * SCALE - 20.0).abs() < 1e-4);
+        assert!((whole_pixel(20.0) * SCALE - 30.0).abs() < 1e-4);
+        assert_eq!(device_edge(9.5), 14.0);
     }
 }
