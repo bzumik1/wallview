@@ -9,13 +9,13 @@
 
 ## Source and licence
 
-The device tree is built from sources that ITEAD publishes in [itead/NSPro_Kernel](https://github.com/itead/NSPro_Kernel): `arch/arm64/boot/dts/rockchip/px30-evb-ddr3-v10.dts` with `px30.dtsi` and `px30-android.dtsi` (same model string `Rockchip PX30 evb ddr3 board` and the same ST7701S `panel-init-sequence` as the decompiled file). Their headers say:
+The device tree matches the sources that ITEAD publishes in [itead/NSPro_Kernel](https://github.com/itead/NSPro_Kernel), and we treat it as built from them: `arch/arm64/boot/dts/rockchip/px30-evb-ddr3-v10.dts` with `px30.dtsi`, `px30-android.dtsi` and `px30-dram-default-timing.dtsi` (the `ddr_timing` node), with the same model string `Rockchip PX30 evb ddr3 board`, the same ST7701S `panel-init-sequence` and the same compatible strings as the decompiled file. The firmware may have been built from a tree that differs in details from the published one. The headers of these sources say:
 
 ```
-Copyright (c) 2017 Fuzhou Rockchip Electronics Co., Ltd
+Copyright (c) 2017-2018 Fuzhou Rockchip Electronics Co., Ltd
 SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 ```
 
-The decompiled file is distributed under the terms of those sources, `GPL-2.0-or-later OR MIT`; the copyright stays with Fuzhou Rockchip Electronics Co., Ltd and the authors of ITEAD's changes. The `dtc` output carries no comments, so the notice is here rather than in the file.
+The decompiled file is distributed under the terms of those sources, `GPL-2.0-or-later OR MIT`; the copyright stays with Fuzhou Rockchip Electronics Co., Ltd and the authors of ITEAD's changes. The `dt-bindings` headers these sources include are not all dual-licensed (some are GPL-2.0 only), but they contribute only numeric constants to the compiled tree. The `dtc` output carries no comments, so the notice is here rather than in the file.
 
 No other part of the original firmware is distributed in this repository.

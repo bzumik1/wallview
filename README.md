@@ -76,4 +76,4 @@ MIT (`LICENSE`), with these exceptions:
 - `kernel/patches/`: GPL-2.0, like the Linux kernel they apply to.
 - `kernel/dts/`: GPL-2.0-or-later OR MIT, as stated in the file header (the usual licence of Linux device trees).
 - `agent/proto/`: from aioesphomeapi, MIT, unchanged.
-- `reference/vendor/`: decompiled from the vendor firmware, built from Rockchip's device tree sources that ITEAD publishes, GPL-2.0-or-later OR MIT; compiled into the boot images for the vendor U-Boot (`reference/vendor/README.md`).
+- `reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts`: decompiled from the vendor firmware, matching Rockchip's device tree sources that ITEAD publishes, GPL-2.0-or-later OR MIT; compiled into the boot images for the vendor U-Boot (`reference/vendor/README.md`).
