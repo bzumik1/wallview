@@ -17,3 +17,17 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 /frontend/node_modules
+*.key
+*.pem
+*.p12
+*.raucb
+*.erofs
+*.dtb
+*.dtbo
+*.tar.zst
+.env
+.env.*
+.venv/
+venv/
+htmlcov/
+coverage.xml
