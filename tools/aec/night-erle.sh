@@ -9,8 +9,8 @@ MIN_UPTIME_S=600
 MIN_TMP_FREE_KB=262144
 TMP_MARGIN_KB=131072
 MEM_MARGIN_KB=307200
-CAPTURE_BYTES_PER_S=$((48000 * (8 * 4 + 2 * 2)))
-GUARD_S=900
+GUARD_S=1200
+REPLAY_TIMEOUT_S=120
 PASS_TIMEOUT_S=300
 MAX_LOAD=2.0
 
@@ -20,7 +20,7 @@ HELPER="$HERE/night-signals.py"
 LOCK_TOOL="$ROOT/tools/panel-lock.sh"
 
 usage() {
-	echo "usage: $0 [--panel root@PANEL] [--out DIR] [--render-current BIN --render-r2m BIN] [--signals-only]" >&2
+	echo "usage: $0 [--panel root@PANEL] [--out DIR] [--render-current BIN --render-r2m BIN] [--replay COMMAND] [--no-tonal] [--signals-only]" >&2
 	echo "       the panel can also come from WALLVIEW_PANEL" >&2
 	exit 2
 }
@@ -29,13 +29,17 @@ PANEL=${WALLVIEW_PANEL:-}
 OUT=""
 RENDER_CURRENT=""
 RENDER_R2M=""
+REPLAY=""
 SIGNALS_ONLY=0
+TONAL=()
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--panel) [ $# -ge 2 ] || usage; PANEL=$2; shift 2 ;;
 	--out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
 	--render-current) [ $# -ge 2 ] || usage; RENDER_CURRENT=$2; shift 2 ;;
 	--render-r2m) [ $# -ge 2 ] || usage; RENDER_R2M=$2; shift 2 ;;
+	--replay) [ $# -ge 2 ] || usage; REPLAY=$2; shift 2 ;;
+	--no-tonal) TONAL=(--no-tonal); shift ;;
 	--signals-only) SIGNALS_ONLY=1; shift ;;
 	*) usage ;;
 	esac
@@ -71,35 +75,47 @@ remote() {
 	ssh "${SSH_OPTS[@]}" "$PANEL" "$@"
 }
 
+release_panel() {
+	[ "$LOCKED" = 1 ] || return 0
+	local errexit=""
+	case $- in *e*) errexit=1 ;; esac
+	set +e
+	if [ "$REMOTE_MADE" = 1 ]; then
+		if [ -n "$GUARD_PID" ]; then
+			remote "if tr '\\0' ' ' </proc/$GUARD_PID/cmdline 2>/dev/null | grep -q guard.sh; then kill $GUARD_PID; fi" 2>&1 | tee -a "$OUT/run.log"
+		fi
+		remote "if [ -f $REMOTE_DIR/run.pid ]; then p=\$(cat $REMOTE_DIR/run.pid); if tr '\\0' ' ' </proc/\$p/cmdline 2>/dev/null | grep -q run.sh; then kill \$p 2>/dev/null; i=0; while kill -0 \$p 2>/dev/null && [ \$i -lt 30 ]; do sleep 1; i=\$((i+1)); done; fi; fi" 2>&1 | tee -a "$OUT/run.log"
+		if [ -n "$M0" ]; then
+			if remote "amixer -c Pro sset Master playback $M0 >/dev/null && amixer -c Pro" >"$OUT/mixer-final.txt" 2>>"$OUT/run.log" && cmp -s "$OUT/mixer-before.txt" "$OUT/mixer-final.txt"; then
+				MIXER_RESTORED=true
+			else
+				MIXER_RESTORED=false
+			fi
+			log "mixer restored: $MIXER_RESTORED"
+		fi
+		if remote "rm -rf $REMOTE_DIR && [ ! -e $REMOTE_DIR ]"; then TMP_REMOVED=true; else TMP_REMOVED=false; fi
+		log "panel $REMOTE_DIR removed: $TMP_REMOVED"
+	else
+		TMP_REMOVED=true
+		MIXER_RESTORED=true
+	fi
+	if "$LOCK_TOOL" "$PANEL" release "$LOCK_TEXT" 2>&1 | tee -a "$OUT/run.log"; then LOCK_RELEASED=true; else LOCK_RELEASED=false; fi
+	LOCKED=0
+	[ -z "$errexit" ] || set -e
+}
+
+write_summary() {
+	python3 -I "$HELPER" summary --out-dir "$OUT" --rc "$1" --started "$STARTED" --finished "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+		--master-before "$M0" --sums-ok "$SUMS_OK" --mixer-restored "$MIXER_RESTORED" --tmp-removed "$TMP_REMOVED" \
+		--lock-released "$LOCK_RELEASED" 2>&1 | tee -a "$OUT/run.log"
+}
+
 cleanup() {
 	local rc=$?
 	trap - EXIT INT TERM HUP PIPE
 	set +e
-	if [ "$LOCKED" = 1 ]; then
-		if [ "$REMOTE_MADE" = 1 ]; then
-			if [ -n "$GUARD_PID" ]; then
-				remote "if tr '\\0' ' ' </proc/$GUARD_PID/cmdline 2>/dev/null | grep -q guard.sh; then kill $GUARD_PID; fi" 2>&1 | tee -a "$OUT/run.log"
-			fi
-			remote "if [ -f $REMOTE_DIR/run.pid ]; then p=\$(cat $REMOTE_DIR/run.pid); if tr '\\0' ' ' </proc/\$p/cmdline 2>/dev/null | grep -q run.sh; then kill \$p 2>/dev/null; i=0; while kill -0 \$p 2>/dev/null && [ \$i -lt 30 ]; do sleep 1; i=\$((i+1)); done; fi; fi" 2>&1 | tee -a "$OUT/run.log"
-			if [ -n "$M0" ]; then
-				if remote "amixer -c Pro sset Master playback $M0 >/dev/null && amixer -c Pro" >"$OUT/mixer-final.txt" 2>>"$OUT/run.log" && cmp -s "$OUT/mixer-before.txt" "$OUT/mixer-final.txt"; then
-					MIXER_RESTORED=true
-				else
-					MIXER_RESTORED=false
-				fi
-				log "mixer restored: $MIXER_RESTORED"
-			fi
-			if remote "rm -rf $REMOTE_DIR && [ ! -e $REMOTE_DIR ]"; then TMP_REMOVED=true; else TMP_REMOVED=false; fi
-			log "panel $REMOTE_DIR removed: $TMP_REMOVED"
-		else
-			TMP_REMOVED=true
-			MIXER_RESTORED=true
-		fi
-		if "$LOCK_TOOL" "$PANEL" release "$LOCK_TEXT" 2>&1 | tee -a "$OUT/run.log"; then LOCK_RELEASED=true; else LOCK_RELEASED=false; fi
-	fi
-	python3 -I "$HELPER" summary --out-dir "$OUT" --rc "$rc" --started "$STARTED" --finished "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
-		--master-before "$M0" --sums-ok "$SUMS_OK" --mixer-restored "$MIXER_RESTORED" --tmp-removed "$TMP_REMOVED" \
-		--lock-released "$LOCK_RELEASED" 2>&1 | tee -a "$OUT/run.log"
+	release_panel
+	write_summary "$rc"
 	log "exit $rc, summary $OUT/summary.json"
 	exit "$rc"
 }
@@ -135,26 +151,58 @@ rec() {
 	sleep 1
 	{ cat /proc/asound/PDM/pcm0c/sub0/status; echo; cat /proc/asound/Pro/pcm0c/sub0/status; } > "$P/status_$1.txt" 2>&1
 }
+snap() {
+	cat "/proc/asound/$3/pcm0c/sub0/status" "/proc/asound/$3/pcm0c/sub0/hw_params" > "$P/status_$1_$2.txt" 2>&1
+}
+rec_pro() {
+	arecord -q -D hw:CARD=Pro,DEV=0 -t raw -f S16_LE -r 48000 -c 2 -F 32000 -B 256000 -d "$2" </dev/null >"$P/pro_$1.raw" 2>"$P/pro_$1.err" & p2=$!
+}
+rec_agent() {
+	arecord -q -D hw:CARD=PDM,DEV=0 -t raw -f S32_LE -r 16000 -c 4 -F 32000 -B 256000 -d "$2" </dev/null >"$P/pdm_$1.raw" 2>"$P/pdm_$1.err" & p1=$!
+	rec_pro "$1" "$2"
+	sleep 1
+	snap "$1" pdm PDM
+	snap "$1" pro Pro
+}
+event() {
+	sleep "$3"
+	case "$4" in
+	step)
+		amixer -c Pro sset Master playback "$5" >/dev/null || exit 1
+		echo "step $1 $5"
+		;;
+	restart)
+		tr '\0' ' ' 2>/dev/null <"/proc/$p2/cmdline" | grep -q arecord || { echo "restart $1: $p2 is not arecord"; exit 1; }
+		kill "$p2"
+		wait "$p2"
+		rec_pro "$1_b" $(($2 - $3 - 1))
+		echo "restart $1"
+		sleep 1
+		snap "$1" pro_b Pro
+		;;
+	esac
+}
 finish() {
 	wait "$p1"; r1=$?; p1=""
 	wait "$p2"; r2=$?; p2=""
 	[ "$r1" -eq 0 ] && [ "$r2" -eq 0 ] || { echo "arecord failed $1 pdm=$r1 pro=$r2"; exit 1; }
 	echo "ok $1"
 }
-while read -r name file master secs; do
+while read -r name file master secs kind at action value; do
 	[ -n "$name" ] || continue
 	amixer -c Pro sset Master playback "$master" >/dev/null || exit 1
-	rec "$name" "$secs"
+	if [ "$kind" = agent ]; then rec_agent "$name" "$secs"; else rec "$name" "$secs"; fi
 	if [ "$file" != "-" ]; then
 		aplay -q -D plughw:CARD=Pro,DEV=0 "signals/$file" </dev/null & pa=$!
+		[ "$action" = "-" ] || event "$name" "$secs" "$at" "$action" "$value"
 		wait "$pa"; ra=$?; pa=""
 		[ "$ra" -eq 0 ] || { echo "aplay failed $name"; exit 1; }
 	fi
 	finish "$name"
 done < "$P.txt"
 restore
-cd "$P" && sha256sum ./*.wav ./*.txt > SHA256SUMS
-echo "files $(ls ./*.wav | wc -l)"
+cd "$P" && sha256sum $(ls ./*.wav ./*.raw ./*.err ./*.txt 2>/dev/null) > SHA256SUMS
+echo "files $(ls ./*.wav ./*.raw 2>/dev/null | wc -l)"
 RUNNER
 }
 
@@ -197,15 +245,6 @@ start_guard() {
 	done
 	[ -n "$GUARD_PID" ] || { log "guard did not start"; exit 1; }
 	log "panel guard pid $GUARD_PID, acts after $GUARD_S s"
-}
-
-plan_need_kb() {
-	local file kb max=0
-	for file in "$STAGE/pass1.txt" "$STAGE/pass2.txt"; do
-		kb=$(awk -v rate="$CAPTURE_BYTES_PER_S" '{ s += $4 } END { printf "%d", s * rate / 1024 + 1 }' "$file")
-		[ "$kb" -le "$max" ] || max=$kb
-	done
-	echo "$max"
 }
 
 preflight() {
@@ -272,20 +311,20 @@ run_pass() {
 }
 
 log "out $OUT"
-python3 -I "$HELPER" generate "$STAGE/signals"
+python3 -I "$HELPER" generate "$STAGE/signals" "${TONAL[@]+"${TONAL[@]}"}"
 VARIANTS=()
 if [ -n "$RENDER_CURRENT" ]; then
 	"$RENDER_CURRENT" render "$STAGE/signals/far_off.wav" "$STAGE/signals/far_cur.wav"
 	"$RENDER_R2M" render "$STAGE/signals/far_off.wav" "$STAGE/signals/far_r2m.wav"
 	VARIANTS=(--variants)
 fi
-if ! python3 -I "$HELPER" plan --stage "$STAGE" --manifest "$OUT/manifest.json" --master "$MASTER" "${VARIANTS[@]+"${VARIANTS[@]}"}" 2>&1 | tee -a "$OUT/run.log"; then
+write_panel_runner
+write_panel_guard
+if ! python3 -I "$HELPER" plan --stage "$STAGE" --manifest "$OUT/manifest.json" --master "$MASTER" --root "$ROOT" "${VARIANTS[@]+"${VARIANTS[@]}"}" 2>&1 | tee -a "$OUT/run.log"; then
 	log "signal check failed"
 	exit 1
 fi
-write_panel_runner
-write_panel_guard
-NEED_KB=$(plan_need_kb)
+NEED_KB=$(cat "$STAGE/need_kb.txt")
 SIGNALS_KB=$(du -sk "$STAGE/signals" | cut -f1)
 MIN_MEM_AVAILABLE_KB=$((NEED_KB + SIGNALS_KB + MEM_MARGIN_KB))
 MIN_TMP_FREE_KB=$((NEED_KB + SIGNALS_KB + TMP_MARGIN_KB > MIN_TMP_FREE_KB ? NEED_KB + SIGNALS_KB + TMP_MARGIN_KB : MIN_TMP_FREE_KB))
@@ -321,14 +360,22 @@ log "panel idle, Master playback $M0, Mic Boost 0"
 TAR_OPTS=()
 if tar --help 2>&1 | grep -q -- --no-xattrs; then TAR_OPTS=(--no-xattrs); fi
 start_guard
-(cd "$STAGE" && COPYFILE_DISABLE=1 tar "${TAR_OPTS[@]+"${TAR_OPTS[@]}"}" -cf - run.sh pass1.txt pass2.txt signals.sha256 signals) | remote "tar -xf - -C $REMOTE_DIR"
+(cd "$STAGE" && COPYFILE_DISABLE=1 tar "${TAR_OPTS[@]+"${TAR_OPTS[@]}"}" -cf - run.sh pass1.txt pass2.txt pass3.txt signals.sha256 signals) | remote "tar -xf - -C $REMOTE_DIR"
 remote "cd $REMOTE_DIR && sha256sum -c signals.sha256 >/dev/null" || { log "signal upload checksums differ"; exit 1; }
 log "signals uploaded"
 
 run_pass pass1
-wait_s=$((REPEAT_GAP_S - ($(date +%s) - PASS_END)))
-[ "$wait_s" -le 0 ] || sleep "$wait_s"
-run_pass pass2
+for pass in pass2 pass3; do
+	wait_s=$((REPEAT_GAP_S - ($(date +%s) - PASS_END)))
+	[ "$wait_s" -le 0 ] || sleep "$wait_s"
+	run_pass "$pass"
+done
 
-python3 -I "$HELPER" analyse --stage "$STAGE" --manifest "$OUT/manifest.json" --captures "$OUT/captures" --out "$OUT/levels.json" 2>&1 | tee -a "$OUT/run.log" || true
+release_panel
+write_summary 0
+log "panel released, analysing on the Mac"
+python3 -I "$HELPER" analyse --manifest "$OUT/manifest.json" --captures "$OUT/captures" --out "$OUT/levels.json" 2>&1 | tee -a "$OUT/run.log" || true
 log "captures complete"
+if [ -n "$REPLAY" ]; then
+	python3 -I "$HELPER" agent-score --manifest "$OUT/manifest.json" --captures "$OUT/captures" --out "$OUT/aec.json" --replay "$REPLAY" --timeout "$REPLAY_TIMEOUT_S" --no-fail 2>&1 | tee -a "$OUT/run.log" || true
+fi

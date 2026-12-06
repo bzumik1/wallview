@@ -1,6 +1,7 @@
 mod aec;
 mod audio;
 mod echo;
+mod microphone;
 mod pipeline;
 mod session;
 
