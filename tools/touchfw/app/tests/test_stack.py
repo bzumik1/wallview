@@ -5,12 +5,14 @@ import isa
 import rom
 import stack
 
+CALLBACKS = (rom.SLOT_DIV, rom.SLOT_MOD, rom.SLOT_EDGE, rom.SLOT_ROW, rom.SLOT_AFE, rom.DETECT_HOOK)
 FUNCS = {name: (0x100 + 4 * k, 4) for k, name in enumerate(
-    ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div"))}
+    ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div") + CALLBACKS)}
 
 
 def analyse(calls, frames=None, handlers=None):
-    sizes = {"reset": 8, "loop": 16, "leaf": 40, "tick": 8, "i2c": 24, "spin": 0, "fault": 0, "div": 12}
+    sizes = {"reset": 8, "loop": 16, "leaf": 40, "tick": 8, "i2c": 24, "spin": 0, "fault": 0, "div": 12,
+             **{name: 0 for name in CALLBACKS}}
     sizes.update(frames or {})
     return stack.analyse(sizes, FUNCS, calls, handlers or {"reset": "reset", "IRQ1": "tick", "IRQ4": "i2c",
                                                            "IRQ3": "spin", "HardFault": "fault"})
@@ -46,9 +48,8 @@ class Stack(unittest.TestCase):
         self.assertEqual(result.peak, max(scan.total, outside.total))
 
     def test_detect_hook_edge(self):
-        functions = dict(FUNCS, **{rom.DETECT_HOOK: (0x200, 4)})
-        sizes = {"reset": 8, rom.DETECT_HOOK: 50}
-        result = stack.analyse(sizes, functions, [("reset", "rom_detect")], {"reset": "reset"})
+        sizes = {"reset": 8, **{name: 0 for name in CALLBACKS}, rom.DETECT_HOOK: 50}
+        result = stack.analyse(sizes, FUNCS, [("reset", "rom_detect")], {"reset": "reset"})
         self.assertEqual(result.phases[1].main[0], 8 + rom.BY_SYMBOL["rom_detect"].stack + 50)
 
     def test_rom_callbacks_count(self):
@@ -56,11 +57,19 @@ class Stack(unittest.TestCase):
         self.assertIn(rom.SLOT_ROW, entry.callbacks)
         result = analyse([("reset", "rom_main_scan")], handlers={"reset": "reset"})
         self.assertEqual(result.peak, 8 + entry.stack)
-        functions = dict(FUNCS, cb_row=(0x200, 4))
-        sizes = {"reset": 8, "cb_row": 100}
-        with_callback = stack.analyse(sizes, functions, [("reset", "rom_main_scan")], {"reset": "reset"})
+        sizes = {"reset": 8, **{name: 0 for name in CALLBACKS}, "cb_row": 100}
+        with_callback = stack.analyse(sizes, FUNCS, [("reset", "rom_main_scan")], {"reset": "reset"})
         self.assertEqual(with_callback.peak, 8 + entry.stack + 100)
         self.assertEqual(with_callback.rom_used, ["rom_main_scan"])
+
+    def test_unresolved_callback_is_an_error(self):
+        for missing in (rom.DETECT_HOOK, rom.SLOT_EDGE):
+            functions = {k: v for k, v in FUNCS.items() if k != missing}
+            with self.assertRaisesRegex(stack.StackError, f"rom_detect: callback or hook {missing} "):
+                stack.analyse({"reset": 8}, functions, [("reset", "rom_detect")], {"reset": "reset"})
+        functions = {k: v for k, v in FUNCS.items() if k != rom.SLOT_EDGE}
+        result = stack.analyse({"reset": 8}, functions, [("reset", "rom_noise_listen")], {"reset": "reset"})
+        self.assertEqual(result.peak, 8 + rom.BY_SYMBOL["rom_noise_listen"].stack)
 
     def test_budget(self):
         result = analyse([("reset", "leaf")], frames={"leaf": 1000})

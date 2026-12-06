@@ -395,10 +395,17 @@ to `publish`). Choices the documents leave open **[I]**: `detect` gets `noise_st
 the vendor, not 0: the hook is called only in the second detection pass (`cfg[0x22]` != 0), where a 0 hook would
 branch to address 0; `|*inner|` is taken in 32 bits (so -32768 gives 32768) and the cap at 127 is a signed compare,
 so a negative peak gives a negative ratio that the mirror and the clamp then bound; the offset byte is chosen by
-the mirror condition, which equals the ROM's `idx == len - 1` choice for every panel size above 1. clang inlines
+the mirror condition, which equals the ROM's `idx == len - 1` choice for every panel size above 1. `edge.c`, its host
+tests and the `accept.py` reference formula share these choices (offset byte by the mirror condition, signed compare
+at 127, zero peak gives 0), so only the behaviour run against the vendor image confirms them; a peak that reaches the
+callback from the ROM is always `>= detect_thr > 0`, so the zero and negative peak cases are reached only by the host
+tests. clang inlines
 `cb_div` into `cb_edge` (the call goes to the shared signed divide, same result). The stack bound of `rom_delay` is
 now 0, from the reference ROM table (`0xd516` own frame 0, worst path 0, direct call), instead of the assumed 520;
-`rom.py` names `noise_stat_cm` as the `detect` hook edge. `baseline_drift`, `key_handler` and `frame_period` keep the
+`rom.py` names `noise_stat_cm` as the `detect` hook edge (`rom.DETECT_HOOK`; `accept.py` checks that `detect` gets
+exactly that function in r0), and the stack check now fails when a callback or hook named on a ROM entry the image
+calls is not a function of the image (until step 3 the hook was named `detect_hook`, which matched nothing and was
+skipped silently). `baseline_drift`, `key_handler` and `frame_period` keep the
 assumed 520.
 
 Results (ours): static stack peak 700 of 768 bytes, unchanged; outside the scan 568 through `rom_detect` 512 +
@@ -414,10 +421,12 @@ axis 0 at the column 0 and column 7 midpoints, never in the middle; in `standard
 reference formula computed from the call's arguments in the emulator. `palm` and `standard` now reach proximity
 "near" through `cand_count` (INT pulses of 0.40 ms). Scan skip: with `cfg[0x21]` = `0x10` the period is already 12
 when step 8 tests it in the first frame, set inside `secondary_scan` **[I]** (reference: `sec_helper_a` "cfg[0x21]
-bit4 period hold"), so every frame is skipped (229 frames in 4 s, mean period 14.8 ms) and the scan, `detect` and
-`frame_period` never run; a skipped frame runs `row_spread_stat` (step 6) and not `raised_map_counter`,
-`noise_stat_cm` or `proximity`, which answers the step-2 question; findings only the `afe_duration` model gap of
-`secondary_scan`.
+bit4 period hold"), so most frames are skipped: in `accept.py` (`idle` panel, 4 s) 229 skipped and 7 full frames,
+mean period 14.8 ms; a full frame, with the scan, `detect` and `frame_period`, runs every 33 frames (the 33rd, 66th,
+... frame after the first `frame_start`, from 1495 ms; the reviewer's run counts frames 35, 68, ... from 1547 ms). A
+skipped frame runs `row_spread_stat` (step 6) and not `raised_map_counter`, `noise_stat_cm` or `proximity`, which
+answers the step-2 question; findings only the `afe_duration` model gap of `secondary_scan`. `accept.py` requires
+every frame to be one of the two kinds, at least one of each, and lists the full frames.
 
 - `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step3 --write`: the step-3
   acceptance (`idle`, `recal`, `standard`, `palm` with each RAM policy: frame steps in vendor order through
@@ -425,6 +434,31 @@ bit4 period hold"), so every frame is skipped (229 frames in 4 s, mean period 14
   formula, the step-1 INT items in `idle` and `recal`; nine single-touch runs with stack high-water and the depth
   below `rom_detect`; the `cfg[0x21]` = `0x10` skip run), written to `attestation/step3.json`, checked in CI like
   steps 0-2. About 5 minutes.
+
+Reviewer results on the step-3 image (behaviour reviewer, 2026-12-06, image sha256 `81ae524f...2000`): stage-1 gate
+`check_i2c.py` 0/1000 in both modes (`--rom-dispatch` `timer_load` 0/2000). Lockstep on `idle`, `recal`,
+`standard`, `palm` and the nine single-touch runs, with quiet noise and with noise keyed by frame: the window ends at
+`detect` of the first frame with a candidate (frame 50, about 712-728 ms; `idle` has none, so the whole run). MMIO
+identical in order, width and value (for example 22451 writes on both in the middle run); RAM identical at every
+`detect` return except `no_cand_frames` `0x20000006` from frame 4 (tracker, step 4); at frame boundaries the vendor
+writes `0xFF` over `raw_diff` `0x20000668-0x2000066d` after `frame_period` (tracker scratch, step 4). Per frame
+`cand_count`, the candidate list, `ref_map` and the drift accumulators and the period `0x20000a1e` identical, and
+the four step-3 ROM calls in the same order every frame. First differences after the window: frame 51 (725-730 ms)
+the mode-0 report INT and report buffer (step 5), `touch_count` `0x20000a23` from frame 49 (step 4); in `palm` the
+scan data at frame 76 (1517 ms), after a drift of about 3 µs per frame over the long palm frames. A per-frame
+input/output check over 1949 frames found 0 frames with equal step-3 inputs and different outputs. With the stock
+time-binned noise the window differs from the calibration frame on (`0x40001058` `0xfa0` against `0xfe0`,
+`row_spread`), the step-7 start-up shift. `cb_edge`: call counts equal to the vendor's (corners 62/60, edge
+midpoints 31, 24, 24, 30, middle 0, `standard` 48) with identical arguments and returns; an injected oracle gave 0
+mismatches over 100,000 calls (25 offset sets, random r0, negative inner, zero and negative peak, both axes,
+out-of-range axis, row and column), and a control with every offset +1 gave 2000 mismatches in 2000. Mean frame
+period in `idle` 9.9303 ms vendor against 9.9293 ms ours (-0.01 %); the touch runs and `recal` within 0.35 %.
+Mode-0 INT in `idle`: vendor 273.337/285.447 ms, ours 273.384/285.424 ms, largest shift 47.3 µs. Scan skip with
+`cfg[0x21]` = `0x10`: 228 skipped and 7 full frames over 4 s on both images, with the same ROM call sequence per
+frame. Proximity "near" through `cand_count`: 4 pulses on both in `palm` and `standard`, 0.401 against 0.402 ms;
+the first "near" in `standard` at 3074.2 ms ours against 3074.7 ms vendor. Not a bug: the leftover r0/r1 at the
+entry of `baseline_drift` differ from the vendor's (the four entries take no argument besides the `detect` hook),
+with no effect on any output. Not covered: the `kept` and `random` RAM policies in the lockstep.
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with

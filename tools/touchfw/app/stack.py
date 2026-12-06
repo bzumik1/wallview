@@ -85,12 +85,14 @@ class Graph:
     def rom_depth(self, name, stack):
         entry = rom.BY_SYMBOL[name]
         self.rom_used.add(name)
+        missing = [callback for callback in entry.callbacks if callback not in self.functions]
+        if missing:
+            raise StackError(f"{name}: callback or hook {', '.join(missing)} is not a function of the image")
         if self.scan_only and not entry.scan:
             return 0, ()
         best = (0, ())
         for callback in entry.callbacks:
-            if callback in self.functions:
-                best = max(best, self.depth(callback, stack + (name,)), key=lambda d: d[0])
+            best = max(best, self.depth(callback, stack + (name,)), key=lambda d: d[0])
         return entry.stack + best[0], (f"{name}[{entry.stack}]",) + best[1]
 
 

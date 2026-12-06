@@ -2,7 +2,7 @@
  "format": 1,
  "step": "step3",
  "date": "2026-12-06",
- "source_sha256": "097666d57e8aace22325438bb3b8948a0c5fd56a24e327e3d1dad3b5b7025d74",
+ "source_sha256": "61d17426d72e2ba4a3cb6055fec20b81ea1e6198ef5162bc93ef693f8a689b21",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
  "image_sha256": "81ae524f3b75c5185fdba913fa6053f5f10230220f49918157b1c38650cc2000",
@@ -16,7 +16,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -62,7 +62,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -116,7 +116,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
@@ -199,7 +199,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
@@ -255,7 +255,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -301,7 +301,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -355,7 +355,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
@@ -438,7 +438,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
@@ -494,7 +494,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -540,7 +540,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -594,7 +594,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
@@ -677,7 +677,7 @@
    "items": {
     "frame steps in vendor order (frame_start .. proximity, baseline_drift, key_handler, detect, frame_period, publish), every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
@@ -733,7 +733,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
@@ -786,7 +786,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
@@ -839,7 +839,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
@@ -893,7 +893,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
@@ -945,7 +945,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [1] only": true,
@@ -989,7 +989,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0] only": true,
@@ -1031,7 +1031,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0] only": true,
@@ -1074,7 +1074,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [1] only": true,
@@ -1118,7 +1118,7 @@
    "items": {
     "frame steps in vendor order, every frame": true,
     "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
-    "detect called with r0 = noise_stat_cm (Thumb bit), every frame": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [] only": true,
@@ -1149,12 +1149,31 @@
     "no reset other than the reset line": true,
     "no finding other than the simulator model gap ['afe_duration']": true,
     "every frame is either a full frame or a skipped frame (row_spread_stat, secondary_scan, publish; no raised_map_counter, noise_stat_cm, proximity, detect or frame_period)": true,
-    "the skip is reached (period 0x20000a1e != cfg[0x6b] at the test)": true
+    "the skip is reached (period 0x20000a1e != cfg[0x6b] at the test)": true,
+    "full frames (scan through detect and frame_period) still run between skipped ones": true
    },
    "frames": 237,
    "skipped_frames": 229,
    "first_skipped_frame": 0,
    "first_skipped_ms": 48.194,
+   "full_frames": [
+    32,
+    65,
+    98,
+    131,
+    164,
+    197,
+    230
+   ],
+   "full_frames_ms": [
+    1495.422,
+    1932.64,
+    2333.114,
+    2733.551,
+    3134.02,
+    3528.738,
+    3924.286
+   ],
    "periods_seen": [
     12
    ],

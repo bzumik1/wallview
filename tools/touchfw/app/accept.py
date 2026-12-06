@@ -337,7 +337,7 @@ class Step1Probe:
         self.afe_depth = None
         self.ref_minus_raw_returns = []
         self.expected_afe = expected_afe_writes(image)
-        self.callbacks = [symbols[n] | 1 if n in symbols else 0 for n in CALLBACK_NAMES]
+        self.callbacks = [symbols[n] | 1 for n in CALLBACK_NAMES]
         chip = self.chip
         chip.listen(self.on_event)
         chip.mmio_listeners.append(self.on_write)
@@ -770,7 +770,9 @@ class Step3Probe(Step2Probe):
         from unicorn import arm_const
         self.regs = arm_const
         self.offsets = image[CFG_EDGE_OFFSETS:CFG_EDGE_OFFSETS + 4]
-        self.hook = symbols["noise_stat_cm"] | 1
+        sys.path.insert(0, str(HERE))
+        import rom
+        self.hook = symbols[rom.DETECT_HOOK] | 1
         self.detect_hooks = set()
         self.cand_counts = []
         self.edge_calls = []
@@ -827,7 +829,7 @@ class Step3Probe(Step2Probe):
             "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)":
                 list(struct.unpack("<5I", self.chip.read_ram(CALLBACK_SLOTS, 20))) == self.callbacks
                 and self.callbacks[2] != 0,
-            "detect called with r0 = noise_stat_cm (Thumb bit), every frame": self.detect_hooks == {self.hook},
+            "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": self.detect_hooks == {self.hook},
             "cb_edge returns the documented value on every call": not self.edge_mismatches,
         }
 
@@ -939,6 +941,8 @@ def skip_check(image_path, symbols):
     wrong_order, frame_count = probe.order_problems(STEP3_ORDER[:3] + ["row_spread_stat", "secondary_scan"]
                                                     + STEP3_ORDER[4:], STEP3_SKIPPED_ORDER)
     skipped = [k for k, f in enumerate(frames[:-1]) if f == STEP3_SKIPPED_ORDER]
+    full = [k for k, f in enumerate(frames[:-1]) if f != STEP3_SKIPPED_ORDER]
+    starts = sorted(t for t, n in probe.calls if n == "frame_start")
     other = sorted({f["kind"] for f in sim.chip.findings} - SECONDARY_MODEL_GAPS)
     items = {
         "no reset other than the reset line": not resets,
@@ -946,12 +950,13 @@ def skip_check(image_path, symbols):
         "every frame is either a full frame or a skipped frame (row_spread_stat, secondary_scan, publish; "
         "no raised_map_counter, noise_stat_cm, proximity, detect or frame_period)": not wrong_order,
         "the skip is reached (period 0x20000a1e != cfg[0x6b] at the test)": bool(skipped),
+        "full frames (scan through detect and frame_period) still run between skipped ones": bool(full),
     }
     first_skip = skipped[0] if skipped else None
     return {"name": STEP3_SKIP_CHECK, "pass": all(items.values()), "items": items, "frames": frame_count,
             "skipped_frames": len(skipped), "first_skipped_frame": first_skip,
-            "first_skipped_ms": round(sorted(t for t, n in probe.calls if n == "frame_start")[first_skip] / 1e9, 3)
-            if first_skip is not None else None,
+            "first_skipped_ms": round(starts[first_skip] / 1e9, 3) if first_skip is not None else None,
+            "full_frames": full, "full_frames_ms": [round(starts[k] / 1e9, 3) for k in full],
             "periods_seen": sorted({p for _, p in periods}), "frame_order_problems": wrong_order[:5],
             "findings": sorted({f["kind"] for f in sim.chip.findings}), "unexpected_resets": resets,
             "mean_period_ms": probe.periods()[1]}
@@ -1004,6 +1009,7 @@ INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries",
              "int_problems", "d04b_reads", "state_changes_ms", "pulses_ms", "detect_calls", "cand_count_max",
              "edge_calls", "edge_axes", "edge_nodes", "edge_values", "edge_mismatches", "detect_depth",
              "touched_frames_with_candidate", "skipped_frames", "first_skipped_frame", "first_skipped_ms",
+             "full_frames", "full_frames_ms",
              "periods_seen")
 
 
