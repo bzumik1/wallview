@@ -98,7 +98,7 @@ Extracted from the `resource` partition (also embedded in `boot`) and decompiled
 | UART5 (`ttyS5`) | 115200, no RTS/CTS | Zigbee SM-044 (EFR32MG21), EZSP NCP | – |
 | UART2 | 1500000 | debug console | – |
 | SDIO | – | RTL8723DS Wi-Fi | `rtw88_8723ds` |
-| I2S1 + PDM | – | RK809 codec: speaker, differential analog microphone | `rk817` codec |
+| I2S1 + PDM | – | RK809 codec: speaker, ADC as speaker loopback; PDM: two MEMS microphones (#164) | `rk817` codec, `rockchip_pdm` |
 
 ### Display (ST7701S over DSI)
 
