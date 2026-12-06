@@ -434,6 +434,46 @@ mod tests {
         assert!(reduction > 30.0, "{reduction}");
     }
 
+    fn syllables(noise: &mut Noise, samples: usize, amplitude: f32) -> Vec<f32> {
+        let mut signal = vec![0.0; samples];
+        let mut start = 0;
+        while start < samples {
+            let length = 2400 + (noise.next().abs() * 2400.0) as usize;
+            for index in 0..length.min(samples - start) {
+                let shape = (std::f32::consts::PI * index as f32 / length as f32).sin();
+                signal[start + index] = noise.next() * amplitude * shape;
+            }
+            start += length + 800 + (noise.next().abs() * 1600.0) as usize;
+        }
+        signal
+    }
+
+    fn room(reference: &[f32], lag: usize, noise: &mut Noise) -> Vec<f32> {
+        let response: Vec<f32> = (0..400).map(|tap| if tap == 0 { 1.0 } else { 0.05 * noise.next() * (-(tap as f32) / 60.0).exp() }).collect();
+        (0..reference.len())
+            .map(|index| {
+                let echo: f32 = response.iter().enumerate().filter(|(tap, _)| index >= lag + tap).map(|(tap, weight)| weight * reference[index - lag - tap]).sum();
+                0.5 * echo + noise.next() * 1e-4
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reconverges_quickly_after_a_first_lock_beyond_the_filter() {
+        for lag in [900, 1300, 2400] {
+            let mut noise = Noise(17 + lag as u64);
+            let mut reference = vec![0.0; SAMPLE_RATE];
+            reference.extend(syllables(&mut noise, 6 * SAMPLE_RATE, 0.1));
+            let microphone = room(&reference, lag, &mut noise);
+            let Run { linear, changes, .. } = run(&reference, &microphone);
+            let lock = changes.first().map(|change| change.0 as usize * BLOCK).expect("locks");
+            let window = lock + SAMPLE_RATE / 4..lock + 3 * SAMPLE_RATE / 4;
+            let reduction = 10.0 * (power(&microphone[window.clone()]) / power(&linear[window])).log10();
+            eprintln!("lag {lag}: lock at {:.2} s, linear ERLE {reduction:.1} dB in 0.25-0.75 s after it", lock as f64 / SAMPLE_RATE as f64);
+            assert!(reduction > 7.5, "lag {lag}: {reduction}");
+        }
+    }
+
     #[test]
     #[ignore]
     fn time_per_block() {

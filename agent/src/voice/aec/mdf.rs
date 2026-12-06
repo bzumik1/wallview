@@ -169,6 +169,14 @@ impl Mdf {
             }
         }
         self.difference = [0.0; 4];
+        self.error = [Complex32::default(); BINS];
+        if delta.unsigned_abs() as usize >= length {
+            self.adapted = false;
+            self.adapted_sum = 0.0;
+            self.pey = 0.0;
+            self.pyy = 0.0;
+            self.leak = 0.0;
+        }
     }
 
     fn adjust_proportion(&mut self) {

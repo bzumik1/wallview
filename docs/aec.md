@@ -125,7 +125,7 @@ The Rust port (`agent/src/voice/aec/`) reproduces the bench's `mixed` precision 
 - A returned lag L is kept if L − delay is within 16–48 samples; otherwise the new delay is clamp(L − 32, 0, 3200).
 - First lock: shift both filters by new − old.
 - Later change: restore the snapshot with the highest quality into both filters and shift them by (its L − its delay) − (L − new delay).
-- Shifting means converting the partitions to 768 taps (first half of each partition's inverse), moving them by the given number of samples with zero fill, transforming back, and resetting the two-path statistics.
+- Shifting means converting the partitions to 768 taps (first half of each partition's inverse), moving them by the given number of samples with zero fill, transforming back, and resetting the two-path statistics and the stored error spectrum. A shift by at least the filter length (768 taps) leaves an empty filter, so it also restarts adaptation: adapted, Σrate, Pey, Pyy and leak go back to their initial values, and the filter converges with the pre-adaptation step instead of the step of the filter it replaced.
 - After a change, the reference spectra are rebuilt from the history at the new delay.
 - Snapshots: every 64 blocks, if the reference was active in that period, store (Σmic²/Σerror² over active blocks, foreground filter, L − delay); keep 6.
 
