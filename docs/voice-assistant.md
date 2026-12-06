@@ -232,15 +232,18 @@ Panel measurements (after the coordinator's GO, under the panel lock, synthetic 
   - A running run is stopped with `VoiceAssistantRequest` without `start`, and its record gets `error:announcement`.
   - A pending follow-up is dropped, and a wake sound, answer or error tone stops. A timer chime that was ringing rings again afterwards.
   - The chime and then the media play through the voice playback at the stream's own rate and channels. That is the same path as an answer: the **Speaker volume** mixer level, the speaker tuning and its limiter (ceiling -1 dBFS). An announcement is therefore never louder than an answer at the same volume.
-  - Music from the media player pauses and resumes afterwards. The audio is fetched about 1 s ahead of what plays.
+  - Music from the media player pauses and resumes afterwards, but not after more than 60 s, and music that also comes through Home Assistant's ffmpeg proxy may end instead: Home Assistant keeps at most two conversions per device, and an announcement with the chime starts two. The audio is fetched about 1 s ahead of what plays.
   - Then the panel sends `VoiceAssistantAnnounceFinished`. The log says `voice: announcement with the chime` and `voice: announcement played`.
 - **Microphone and wake word.** No run starts until the announcement has finished: no wake word run, no follow-up and no Listen run (a press logs `voice: Listen ignored during an announcement`). Events of the cancelled run are ignored. The panel's wake word detector is deaf during the announcement and starts clean 150 ms after it. In Wake word in Home Assistant mode the streaming run is stopped and starts again 200 ms after the announcement.
 - **Failures.** A part is skipped with `voice: announcement media not played: …` (or `chime`) when it:
   - is not 16-bit PCM WAV (8–96 kHz, 1–2 channels);
-  - cannot be fetched;
-  - sends no audio for 30 s.
+  - cannot be fetched (the connection times out after 10 s without data);
+  - sends no audio for 30 s (a trickle that never fills a read);
+  - stops playing before its audio has ended (`the speaker stopped`).
 
-  If the media did not play, `success` is false and the error tone plays. Home Assistant ignores `success` (`aioesphomeapi` only waits for the message), so the tone is the only sign. A playback that hangs is stopped 5 s after its audio should have ended.
+  An announcement longer than 5 min, Home Assistant's own wait, is cut: the part that plays ends and the rest is skipped (`longer than 300 s`).
+
+  If the media did not play, `success` is false and the error tone plays (a timer chime that rang meanwhile plays instead). If the voice session ends during an announcement while the connection still works, the panel sends `VoiceAssistantAnnounceFinished` with `success` false, so Home Assistant does not wait the full 5 min. Home Assistant ignores `success` (`aioesphomeapi` only waits for the message), so the tone is the only sign. A playback that hangs is stopped 5 s after its audio should have ended.
 - **Not covered.** The media player's **Mute** does not apply, as for answers. `media_player.play_media` with `announce: true` on the panel's Speaker is the media player's own path: it does not go through the voice session, and the wake word detector keeps listening then.
 
 #### Announcement limit: MP3

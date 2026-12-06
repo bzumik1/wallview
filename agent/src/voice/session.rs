@@ -291,6 +291,10 @@ impl Worker {
         if !failed && self.pipeline.wants_microphone() {
             failed = self.request(false, 0, String::new(), String::new()).is_err();
         }
+        if !failed && self.announcement.take().is_some() {
+            crate::log_info!("voice: announcement failed, the session ended");
+            failed = self.apply(Action::AnnouncementFinished { success: false }).is_err();
+        }
         self.device.voice.set_streaming(false);
         if failed {
             crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
@@ -419,7 +423,10 @@ impl Worker {
         self.playback_chime = false;
         self.chime_held = false;
         if std::mem::take(&mut self.playback_announcement) {
-            self.announcement_source = None;
+            let source = self.announcement_source.take();
+            if let (Some(announcement), Some(source), false) = (&mut self.announcement, source, self.playback_finishing) {
+                announcement.failed(source.part, "the speaker stopped");
+            }
             return self.feed_announcement(now);
         }
         let answer = std::mem::take(&mut self.playback_answer);
@@ -657,7 +664,7 @@ impl Worker {
         self.pending_error_tone = false;
         self.fail_run("announcement");
         self.announcement_source = None;
-        self.announcement = Some(Announcement::new(request));
+        self.announcement = Some(Announcement::new(now, request));
         let mut actions = self.pipeline.announce(now);
         actions.extend(self.feed_announcement(now));
         actions
@@ -670,6 +677,13 @@ impl Worker {
         loop {
             if self.playback_announcement && self.playback_finishing {
                 break;
+            }
+            if announcement.expire(now, self.announcement_source.as_ref().map(|source| source.part)) {
+                self.announcement_source = None;
+                if self.playback_announcement {
+                    self.end_announcement_part();
+                    break;
+                }
             }
             if self.announcement_source.is_none() {
                 self.announcement_source = announcement.next(now, Download::start);
