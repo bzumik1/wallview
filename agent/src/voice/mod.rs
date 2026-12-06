@@ -281,6 +281,10 @@ mod tests {
         assert_eq!(parse_settings("mode=off\ngain=0\nvolume=32\n").gain, DEFAULT_GAIN);
         assert_eq!(parse_settings("gain=5\n").gain, 5);
         assert_eq!(parse_settings("version=2\ngain=0\n").gain, 0);
+        assert_eq!(parse_settings("gain=0\nversion=2\n").gain, 0);
+        assert_eq!(parse_settings("version=3\ngain=0\n").gain, 0);
+        assert_eq!(parse_settings("version=x\ngain=0\n").gain, DEFAULT_GAIN);
+        assert_eq!(parse_settings("version=2\nmode=off\n").gain, DEFAULT_GAIN);
         let silent = Settings { gain: 0, ..Settings::default() };
         assert_eq!(parse_settings(&format_settings(silent)), silent);
     }
