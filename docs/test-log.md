@@ -173,7 +173,7 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 - Hardware tshut at 70 °C through a `kexec` device tree: the SoC reset at 69.2 °C (last `ramoops` line), then the panel stayed off until its power was cut. With `CRU_GLB_RST_CON` bit 0 set (first global reset for the TSADC) it came back by itself within a minute, twice, the second time with the bit set only by the new initramfs.
 - `schedutil` vs `performance`, tap to first new frame on the sign-in screen: median about 31 ms for both.
 
-## 2026-12-06 – panel 2: first PDM microphone measurements (issue #164, 2026.12.1.dev43 and dev45, slot A)
+## 2026-12-06 – panel 2: first PDM microphone measurements (issue #164, 2026.12.1.dev43 in slot A; #168 on dev45, slot not recorded)
 
 - The codec card `Pro` has no microphone: capture channel 0 is the electrical loopback of the speaker output (the echo reference), channel 1 is empty, and the mic bias register 0x28 changes nothing.
 - The PDM card has the microphones on channels 2 and 3, about 2 cm apart, 24-bit data in 32-bit samples, controller high-pass on. Noise is about −92 dBFS (300 Hz–4 kHz).
