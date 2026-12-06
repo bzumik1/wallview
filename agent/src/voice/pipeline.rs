@@ -93,6 +93,13 @@ impl Pipeline {
         matches!(self.phase, Phase::Confirming { .. } | Phase::Streaming { .. })
     }
 
+    pub fn streaming_stage(&self) -> Option<&'static str> {
+        match self.phase {
+            Phase::Confirming { stage, .. } | Phase::Streaming { stage, .. } => Some(if stage == Stage::WakeWord { "wake" } else { "speech" }),
+            _ => None,
+        }
+    }
+
     pub fn wants_microphone(&self) -> bool {
         matches!(self.phase, Phase::Starting { .. } | Phase::Confirming { .. } | Phase::Streaming { .. })
     }

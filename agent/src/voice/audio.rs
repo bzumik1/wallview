@@ -69,7 +69,7 @@ pub struct Levels {
     peak: u32,
     clipped: usize,
     blocks: [usize; LEVEL_BINS],
-    gain_db: i32,
+    gain_db: Option<(i32, i32)>,
 }
 
 #[derive(Debug)]
@@ -80,7 +80,7 @@ pub struct LevelSummary {
     pub peak_dbfs: f64,
     pub floor_dbfs: f64,
     pub clipped: usize,
-    pub gain_db: i32,
+    pub gain_db: (i32, i32),
 }
 
 fn dbfs(value: f64) -> f64 {
@@ -89,13 +89,21 @@ fn dbfs(value: f64) -> f64 {
 
 impl Levels {
     pub fn new() -> Self {
-        Levels { streamed: 0, counted: 0, squares: 0.0, peak: 0, clipped: 0, blocks: [0; LEVEL_BINS], gain_db: 0 }
+        Levels { streamed: 0, counted: 0, squares: 0.0, peak: 0, clipped: 0, blocks: [0; LEVEL_BINS], gain_db: None }
+    }
+
+    fn stream(&mut self, block: &[u8], gain_db: i32) {
+        self.streamed += block.len() / 2;
+        self.gain_db = Some(self.gain_db.map_or((gain_db, gain_db), |(low, high)| (low.min(gain_db), high.max(gain_db))));
+    }
+
+    pub fn hold(&mut self, block: &[u8], gain_db: i32) {
+        self.stream(block, gain_db);
     }
 
     pub fn add(&mut self, block: &[u8], gain_db: i32) {
+        self.stream(block, gain_db);
         let samples: Vec<i16> = block.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
-        self.streamed += samples.len();
-        self.gain_db = gain_db;
         if samples.iter().all(|&sample| sample == 0) {
             return;
         }
@@ -121,7 +129,7 @@ impl Levels {
             peak_dbfs: f64::NEG_INFINITY,
             floor_dbfs: f64::NEG_INFINITY,
             clipped: self.clipped,
-            gain_db: self.gain_db,
+            gain_db: self.gain_db.unwrap_or_default(),
         };
         if self.counted > 0 {
             summary.rms_dbfs = dbfs((self.squares / self.counted as f64).sqrt());
@@ -142,11 +150,14 @@ impl Levels {
 
 impl std::fmt::Display for LevelSummary {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(formatter, "run levels {:.1} s, counted {:.1} s", self.streamed.as_secs_f64(), self.counted.as_secs_f64())?;
+        write!(formatter, "{:.1} s, counted {:.1} s", self.streamed.as_secs_f64(), self.counted.as_secs_f64())?;
         if self.counted > Duration::ZERO {
             write!(formatter, ", rms {:.1} dBFS, peak {:.1} dBFS, floor {:.0} dBFS, clipped {}", self.rms_dbfs, self.peak_dbfs, self.floor_dbfs, self.clipped)?;
         }
-        write!(formatter, ", gain {} dB", self.gain_db)
+        match self.gain_db {
+            (low, high) if low == high => write!(formatter, ", gain {low} dB"),
+            (low, high) => write!(formatter, ", gain {low}–{high} dB"),
+        }
     }
 }
 
@@ -445,7 +456,7 @@ mod tests {
         assert!((summary.peak_dbfs + 20.0).abs() < 0.05, "{}", summary.peak_dbfs);
         assert_eq!(summary.floor_dbfs, -24.0);
         assert_eq!(summary.clipped, 0);
-        assert_eq!(summary.gain_db, 18);
+        assert_eq!(summary.gain_db, (18, 18));
         assert_eq!(summary.streamed, Duration::from_secs(1));
         assert_eq!(summary.counted, Duration::from_secs(1));
     }
@@ -506,7 +517,7 @@ mod tests {
         let summary = levels.finish().unwrap();
         assert_eq!(summary.counted, Duration::ZERO);
         assert_eq!(summary.clipped, 0);
-        assert_eq!(summary.to_string(), "run levels 0.5 s, counted 0.0 s, gain 24 dB");
+        assert_eq!(summary.to_string(), "0.5 s, counted 0.0 s, gain 24 dB");
     }
 
     #[test]
@@ -518,9 +529,36 @@ mod tests {
             peak_dbfs: -8.36,
             floor_dbfs: -58.0,
             clipped: 2,
-            gain_db: 24,
+            gain_db: (24, 24),
         };
-        assert_eq!(summary.to_string(), "run levels 4.2 s, counted 3.1 s, rms -32.1 dBFS, peak -8.4 dBFS, floor -58 dBFS, clipped 2, gain 24 dB");
+        assert_eq!(summary.to_string(), "4.2 s, counted 3.1 s, rms -32.1 dBFS, peak -8.4 dBFS, floor -58 dBFS, clipped 2, gain 24 dB");
+    }
+
+    #[test]
+    fn held_blocks_count_only_as_streamed() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        let echo = sine(FULL_SCALE / 2.0, CHUNK_SAMPLES);
+        levels.add(&quiet, 12);
+        levels.hold(&echo, 12);
+        levels.hold(&echo, 12);
+        levels.add(&quiet, 12);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.streamed, Duration::from_secs_f64(4.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert_eq!(summary.counted, Duration::from_secs_f64(2.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert!(summary.peak_dbfs < -55.0, "{}", summary.peak_dbfs);
+    }
+
+    #[test]
+    fn a_gain_change_during_a_run_logs_its_range() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        levels.add(&quiet, 24);
+        levels.hold(&quiet, 12);
+        levels.add(&quiet, 18);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.gain_db, (12, 24));
+        assert!(summary.to_string().ends_with(", gain 12–24 dB"), "{summary}");
     }
 
     #[test]
