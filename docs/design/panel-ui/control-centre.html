@@ -68,21 +68,21 @@ svg.i.s { width: 18px; height: 18px; }
 .hrow .val { font-size: 16px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hrow .val.warn { color: var(--warning); }
 .chipbtn { margin-left: auto; padding-left: 8px; height: 44px; display: grid; place-items: center; flex: none; }
-.chipbtn span { position: relative; height: 32px; min-width: 76px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 600; background: var(--elevated); border: 1px solid var(--border); color: var(--text-2); transition: background 150ms, color 150ms, border-color 150ms; }
+.chipbtn span { position: relative; height: 32px; min-width: 76px; padding: 0 12px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 600; background: var(--elevated); border: 1px solid var(--border); color: var(--text-2); transition: background 150ms, color 150ms, border-color 150ms; }
 .chipbtn.on span { background: var(--primary-fill); border-color: var(--primary-fill); color: #fff; }
 .slider { position: absolute; left: 10px; right: 10px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); overflow: hidden; }
 .slider .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--primary-fill); }
 .slider .ico { position: absolute; left: 14px; top: 0; bottom: 0; display: flex; align-items: center; color: #fff; }
 .slider .tick, .slider .mark { --notch: rgba(255,255,255,0.9); position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: linear-gradient(var(--notch) 0 8px, transparent 8px calc(100% - 8px), var(--notch) calc(100% - 8px)); }
-.slider .mark { --notch: rgba(255,255,255,0.35); width: 1px; margin-left: 0; }
+.slider .mark { --notch: #FFFFFF; width: calc(2px / 1.5); margin-left: 0; background: linear-gradient(var(--notch) 0 6px, transparent 6px calc(100% - 6px), var(--notch) calc(100% - 6px)); }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: #fff; }
 .slider.bri { top: 50px; height: 56px; }
 .slider.vol { top: 114px; height: 44px; }
 .slider.vol.mm .fill { background: #334155; }
-.slider.vol.mm .ico, .slider.vol.mm .num { color: #94A3B8; }
+.slider.vol.mm .ico, .slider.vol.mm .num { color: var(--text-2); }
 .vrow { position: absolute; left: 10px; right: 10px; top: 166px; height: 44px; display: flex; gap: 6px; }
-.seg { flex: 1; display: flex; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); padding: 3px; gap: 3px; }
-.seg div { position: relative; flex: 1 1 auto; padding: 0 8px; border-radius: 11px; display: flex; align-items: center; justify-content: center; gap: 3px; font-size: 14px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+.seg { flex: 1; display: flex; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); padding: 4px; gap: 4px; }
+.seg div { position: relative; flex: 1 1 auto; padding: 0 8px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 3px; font-size: 14px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
 .seg div.on { background: var(--primary-fill); color: #fff; font-weight: 600; }
 .seg div.dis { opacity: 0.4; }
 .seg div svg { width: 13px; height: 13px; color: var(--warning); }
@@ -102,14 +102,15 @@ svg.i.s { width: 18px; height: 18px; }
 .night .scrim { opacity: 0.75; }
 .night .hrow .lbl, .night .hrow .val, .night .slider .num, .night .offbtn, .night .micbtn, .night .seg div, .night .chipbtn span { color: #8A94A6; }
 .night .hrow .val.warn { color: #C9A35A; }
-.night .slider, .night .micbtn, .night .seg, .night .offbtn, .night .chipbtn span { background: #0B1220; border-color: #1A2333; }
+.night .slider, .night .micbtn, .night .seg, .night .offbtn { background: #0B1220; border-color: #1A2333; }
+.night .chipbtn span { background: transparent; border-color: #1A2333; font-weight: 400; transition: none; }
 .night .slider .fill { background: #1E3A5F; box-shadow: inset -2px 0 0 #3D6A9E; }
 .night .slider.noedge .fill { box-shadow: none; }
 .night .slider .ico, .night .slider.over .num { color: #C3CDDC; }
 .night .slider .tick { --notch: #8A94A6; }
-.night .slider .mark { --notch: #3A475B; }
+.night .slider .mark { --notch: #8A94A6; }
 .night .slider.vol.mm .fill { background: #182233; box-shadow: none; }
-.night .slider.vol.mm .ico, .night .slider.vol.mm .num { color: #94A3B8; }
+.night .slider.vol.mm .ico, .night .slider.vol.mm .num { color: #8A94A6; }
 .night .seg div.on, .night .chipbtn.on span { background: #1E3A5F; border-color: #3D6A9E; box-shadow: inset 0 0 0 2px #3D6A9E; color: #C3CDDC; font-weight: 600; }
 .night .micbtn.muted { background: #4A1A1E; border-color: #7F1D1D; color: #E5A3A3; }
 .night .status.mic { background: #2A1012; color: #E5A3A3; }
@@ -146,7 +147,7 @@ svg.i.s { width: 18px; height: 18px; }
 <div class="grid" id="cs"></div>
 
 <h2>Prototype</h2>
-<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step; with Auto on, brightness is an adjustment that the Home Assistant buttons on the right clear), tap Auto (while adjusted it clears the adjustment), the segments, the microphone, Display off; swipe up or tap the dimmed strip to close (on a slider only a swipe at least 1.5 times as much up as sideways closes); it closes by itself 10 s after the last touch. Opening and closing ease out and can be caught: a touch on the moving sheet holds it under the finger. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (at most 8 a second per slider, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
+<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step; with Auto on, brightness is an adjustment, which Auto brightness on, Display light off and Room dark on the right clear, while Display brightness 80 % sets one), tap Auto (while adjusted it clears the adjustment), the segments, the microphone, Display off; swipe up or tap the dimmed strip to close (on a slider only a swipe at least 1.5 times as much up as sideways closes); it closes by itself 10 s after the last touch. Opening and closing ease out and can be caught: a touch on the moving sheet holds it under the finger. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (at most 8 a second per slider, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
 <div class="proto">
 	<div><div class="screen" id="proto"></div></div>
 	<div class="panelside">
@@ -183,14 +184,13 @@ const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICON
 
 const NBSP = ' ';
 const T = {
-	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', notSaved: 'Not saved', minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
-	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', notSaved: 'Neuloženo', minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', notSaved: 'Not saved', controls: { bri: 'Brightness', vol: 'Volume', mute: 'Microphone', mode: 'Assistant' }, minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', notSaved: 'Neuloženo', controls: { bri: 'Jas', vol: 'Hlasitost', mute: 'Mikrofon', mode: 'Asistent' }, minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
 };
 
 const SHEET_H = 280;
 const TRACK = 298;
-const BRI_MIN_FILL = 48;
-const VOL_MIN_FILL = 44;
+const MIN_FILL = 48;
 const SCRIM_STEPS = 32;
 const SNAP = 0.03;
 const pct = value => `${value}${NBSP}%`;
@@ -199,9 +199,10 @@ const sliderFraction = percent => (Math.sqrt(Math.max(1, percent) / 100) - 0.1) 
 const percentOf = fraction => { const perceived = clamp(fraction, 0, 1) * 0.9 + 0.1; return clamp(Math.round(perceived * perceived * 100), 1, 100); };
 const clampTrack = (fraction, s) => clamp(fraction, sliderFraction(s.min), sliderFraction(s.max));
 const autoGoal = s => percentOf(clampTrack(sliderFraction(s.autoLevel) + s.adj / 100, s));
-const trackPx = fraction => BRI_MIN_FILL + fraction * (TRACK - BRI_MIN_FILL);
+const trackPx = fraction => MIN_FILL + fraction * (TRACK - MIN_FILL);
 const briFill = percent => trackPx(sliderFraction(percent));
-const volFill = volume => volume <= 0 ? 0 : VOL_MIN_FILL + (volume - 1) / 99 * (TRACK - VOL_MIN_FILL);
+const onPanelPixel = x => (Math.round(16.5 + x * 1.5) - 16.5) / 1.5;
+const volFill = volume => volume <= 0 ? 0 : MIN_FILL + (volume - 1) / 99 * (TRACK - MIN_FILL);
 
 function dashboard(lang) {
 	const t = T[lang];
@@ -214,19 +215,21 @@ function dashboard(lang) {
 
 function header(s) {
 	const t = T[s.lang];
-	if (s.notSaved) return `<span class="val warn">· ${t.notSaved}</span>`;
-	if (s.auto && s.limit) return `<span class="val">· ${t[s.limit]}</span>`;
-	return '';
+	if (s.notSaved) return `<span class="lbl">${t.controls[s.notSaved]}</span><span class="val warn">· ${t.notSaved}</span>`;
+	if (s.auto && s.limit) return `<span class="lbl">${t.bri}</span><span class="val">· ${t[s.limit]}</span>`;
+	return `<span class="lbl">${t.bri}</span>`;
 }
 
+const showsAdjustment = s => s.auto && s.adj && s.bri !== s.autoLevel;
+
 function brightnessValue(s) {
-	const arrow = s.auto && s.adj ? `${s.adj > 0 ? '↑' : '↓'}${NBSP}` : '';
+	const arrow = showsAdjustment(s) ? `${s.adj > 0 ? '↑' : '↓'}${NBSP}` : '';
 	return `${arrow}${pct(s.bri)}`;
 }
 
 function brightnessMarks(s) {
-	const mark = s.auto && s.max < 100 ? `<div class="mark" style="left:${trackPx(sliderFraction(s.max))}px"></div>` : '';
-	const tick = s.auto && s.adj ? `<div class="tick" style="left:${trackPx(sliderFraction(s.autoLevel))}px"></div>` : '';
+	const mark = s.auto && s.max < 100 ? `<div class="mark" style="left:${onPanelPixel(trackPx(sliderFraction(s.max)))}px"></div>` : '';
+	const tick = showsAdjustment(s) ? `<div class="tick" style="left:${trackPx(sliderFraction(s.autoLevel))}px"></div>` : '';
 	return mark + tick;
 }
 
@@ -244,7 +247,7 @@ function sheet(s) {
 	const t = T[s.lang];
 	const pressed = key => s.pressed === key ? 'pressed' : '';
 	return `<div class="sheet" style="transform: translateY(${(s.open - 1) * SHEET_H}px)">
-		<div class="hrow"><span class="lbl">${t.bri}</span>${header(s)}
+		<div class="hrow">${header(s)}
 			<div class="chipbtn ${s.auto ? 'on' : ''} ${pressed('auto')}" data-ctl="auto"><span>${ic('auto', 's')}${t.auto}</span></div></div>
 		<div class="slider bri ${pressed('bri')}" data-ctl="bri"><div class="fill" style="width:${briFill(s.bri)}px"></div>${brightnessMarks(s)}<div class="ico">${ic('sun')}</div><div class="num">${brightnessValue(s)}</div></div>
 		<div class="slider vol ${s.mediaMuted ? 'mm' : ''} ${pressed('vol')}" data-ctl="vol"><div class="fill" style="width:${volFill(s.vol)}px"></div><div class="ico">${ic(s.mediaMuted ? 'volx' : 'vol', 's')}</div><div class="num">${pct(s.vol)}</div></div>
@@ -268,20 +271,21 @@ function fitSliders(root) {
 	});
 }
 
-const BASE = { lang: 'en', open: 1, bri: 62, auto: false, autoLevel: 34, adj: 0, min: 5, max: 100, limit: null, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, noWake: false, banner: false, notSaved: false, night: false, pressed: null };
+const BASE = { lang: 'en', open: 1, bri: 62, auto: false, autoLevel: 34, adj: 0, min: 5, max: 100, limit: null, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, noWake: false, banner: false, notSaved: null, night: false, pressed: null };
 const STATES = [
 	{ id: 'auto', title: 'Open, Auto brightness on', text: 'The slider and its value follow the backlight as Auto ramps it; the filled chip says Auto, so the line above is only “Brightness”. The default state a person finds.', s: { auto: true, bri: 34 } },
 	{ id: 'adjusted', title: 'Auto, adjusted brighter', text: 'Dragged while Auto was on: Auto stays on and the panel follows the room light, brighter by the drag, until the display turns off, the screensaver starts or the room turns dark. The value inside the track is the brightness Home Assistant shows, with the direction of the adjustment; the notches at the track’s edges mark plain Auto. A tap on Auto, or a drag back to the notches, ends the adjustment. Home Assistant shows Auto brightness on, effect “Auto (adjusted)”, Display brightness 43 %.', s: { auto: true, autoLevel: 34, adj: 8 }, finger: [213, 78] },
-	{ id: 'limit', title: 'Auto, pushed past its maximum', text: 'With Auto on, the slider stops at the Auto minimum and maximum; a maximum below 100 % (here 70 %) has 1 dp notches at the track’s edges, and the line above says so while the finger pushes on. A brightness beyond needs Auto off.', s: { auto: true, autoLevel: 34, max: 70, adj: 28, limit: 'maximum' }, finger: [302, 98] },
+	{ id: 'limit', title: 'Auto, pushed past its maximum', text: 'With Auto on, the slider stops at the Auto minimum and maximum; a maximum below 100 % (here 70 %) has short 2 px white notches at the track’s edges, visible on the fill and on the track, and the line above says so while the finger pushes on. A brightness beyond needs Auto off.', s: { auto: true, autoLevel: 34, max: 70, adj: 28, limit: 'maximum' }, finger: [302, 98] },
 	{ id: 'muted', title: 'Microphone muted', text: 'The labelled Mute toggle turns red with a crossed microphone and “Muted”; a flat “Microphone off” status strip, not a button, replaces the voice modes, so it cannot be mistaken for the mode Off. Only the toggle unmutes; the mode stays stored and returns. Home Assistant: Microphone mute on, Voice status “Microphone off”.', s: { muted: true, mode: 'wake' } },
 	{ id: 'wake', title: 'Wake word mode, not working', text: 'Wake word selects the wake word mode last chosen in Home Assistant; the glyph shows while Voice status says the wake word is not working. While the media player is muted, the speaker icon is crossed and the volume fill turns grey.', s: { mode: 'wake', wakeWarn: true, mediaMuted: true, auto: true, autoLevel: 48, bri: 48 } },
 	{ id: 'status', title: 'Voice problem on opening', text: 'While Voice status reports a problem, opening the sheet shows it in words in place of the segments for 3 s, then the segments with the glyph on the affected one.', s: { mode: 'wake', banner: true, auto: true } },
 	{ id: 'nowake', title: 'No wake word mode available', text: 'No model installed and none set up in Home Assistant: the Wake word segment is dimmed, and a tap on it says “Set up in Home Assistant” for 3 s.', s: { mode: 'button', noWake: true, auto: true } },
-	{ id: 'notsaved', title: 'Not saved', text: 'The agent did not confirm a value within 3 s: the control returns to the agent’s value and the line above says “· Not saved” for 4 s. The agent is local, so this is a fault path.', s: { auto: false, bri: 62, notSaved: true } },
-	{ id: 'low', title: 'Lowest values, Auto off', text: 'Brightness 1 % still fills the track under the sun icon (48 dp), so the icon never sits on an edge; volume 1 fills 44 dp, volume 0 is empty.', s: { auto: false, bri: 1, vol: 1 } },
+	{ id: 'notsaved', title: 'Volume not saved', text: 'The agent did not confirm a value within 3 s: the control returns to the agent’s value and the line above names it for 4 s, here “Volume · Not saved” in place of “Brightness”. The agent is local, so this is a fault path.', s: { auto: false, bri: 62, vol: 32, notSaved: 'vol' } },
+	{ id: 'low', title: 'Lowest values, Auto off', text: 'Brightness 1 % and volume 1 both fill the same 48 dp under their icons, so the icons never sit on an edge and the two fills line up; volume 0 is empty.', s: { auto: false, bri: 1, vol: 1 } },
 	{ id: 'high', title: 'Highest values, Auto off', text: 'Full fills; the value stays white on the fill, and at night no edge line is drawn within 8 dp of it.', s: { auto: false, bri: 100, vol: 100 } },
 	{ id: 'night', title: 'Night palette', text: 'Dark room (the light sensor at or below 1 lx for 1 min, which also ends an adjustment): near-black sheet, no white area, text at 5.6:1, the dashboard dimmed to 25 %; filled controls get a 2 dp edge so the level and the active mode read at 3:1, and the icon and value over a fill are #C3CDDC. Opening never changes the backlight.', s: { night: true, auto: true, autoLevel: 5, bri: 5, vol: 20 } },
 	{ id: 'night-adjusted', title: 'Night palette, adjusted', text: 'An adjustment made in a room that is already dark lasts until the display turns off. The notches stay grey, apart from the fill’s blue edge.', s: { night: true, auto: true, autoLevel: 5, adj: 12 } },
+	{ id: 'night-off', title: 'Night palette, Auto off', text: 'Auto off at night: the chip has no fill, a 1 dp border and regular grey text, against the filled chip with a 2 dp edge and light semibold text while Auto is on. Values change without easing; at night only what the finger moves moves.', s: { night: true, auto: false, bri: 8, vol: 20 } },
 	{ id: 'night-muted', title: 'Night palette, microphone muted', text: 'The mute stays unmistakable at night: crossed microphone, red border, words.', s: { night: true, auto: true, autoLevel: 5, bri: 5, muted: true } },
 ];
 
@@ -476,11 +480,11 @@ function tapControl(control, at) {
 	} else if (control === 'info') {
 		close();
 	} else if (control === 'bri') {
-		const target = (trackX(at) - BRI_MIN_FILL) / (TRACK - BRI_MIN_FILL);
+		const target = (trackX(at) - MIN_FILL) / (TRACK - MIN_FILL);
 		const current = sliderFraction(P.bri);
 		setBrightness(clamp(current + Math.sign(target - current) * 0.05, 0, 1), 'end');
 	} else if (control === 'vol') {
-		const target = trackX(at) < VOL_MIN_FILL ? 0 : 1 + (trackX(at) - VOL_MIN_FILL) / (TRACK - VOL_MIN_FILL) * 99;
+		const target = trackX(at) < MIN_FILL ? 0 : 1 + (trackX(at) - MIN_FILL) / (TRACK - MIN_FILL) * 99;
 		setVolume(clamp(P.vol + Math.sign(target - P.vol) * 5, 0, 100), 'end');
 	}
 }
@@ -551,11 +555,11 @@ proto.addEventListener('pointermove', event => {
 		press(null);
 	}
 	if (gesture.mode === 'slide' && gesture.control === 'bri') {
-		gesture.fraction = clamp(gesture.bri + dx / (TRACK - BRI_MIN_FILL), 0, 1);
+		gesture.fraction = clamp(gesture.bri + dx / (TRACK - MIN_FILL), 0, 1);
 		setBrightness(gesture.fraction, 'drag');
 		render();
 	} else if (gesture.mode === 'slide' && gesture.control === 'vol') {
-		setVolume(clamp(Math.round(gesture.vol + dx / (TRACK - VOL_MIN_FILL) * 99), 0, 100), 'drag');
+		setVolume(clamp(Math.round(gesture.vol + dx / (TRACK - MIN_FILL) * 99), 0, 100), 'drag');
 		render();
 	} else if (gesture.mode === 'close') {
 		P.open = clamp(1 + dy / SHEET_H, 0, 1);
