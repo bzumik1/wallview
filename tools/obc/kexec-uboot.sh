@@ -2,14 +2,26 @@
 set -u
 
 usage() {
-	echo "usage: $0 root@PANEL U_BOOT_BIN SHA256 CNTVCT_BIN CNTVCT_SHA256 'LOCK OWNER TEXT'" >&2
+	echo "usage: $0 [--dry-run] [--production] root@PANEL U_BOOT_BIN SHA256 CNTVCT_BIN CNTVCT_SHA256 'LOCK OWNER TEXT'" >&2
 	echo "       $0 after-power-cycle root@PANEL 'LOCK OWNER TEXT'" >&2
 	exit 2
 }
 
+dry_run=no
+production=no
+while :; do
+	case "${1:-}" in
+	--dry-run) dry_run=yes ;;
+	--production) production=yes ;;
+	*) break ;;
+	esac
+	shift
+done
+
 mode=trial
 if [ "${1:-}" = after-power-cycle ]; then
 	[ $# -eq 3 ] || usage
+	[ "$dry_run$production" = nono ] || usage
 	mode=after-power-cycle
 	shift
 	set -- "$1" - - - - "$2"
@@ -107,6 +119,47 @@ if [ "$mode" = trial ]; then
 	[ "$(dd if="$bin" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "$bin has no arm64 Image header"
 	have_sum=$(shasum -a 256 "$cntvct_bin" | cut -d' ' -f1)
 	[ "$have_sum" = "$cntvct_sum" ] || fail "$cntvct_bin has sha256 $have_sum, expected $cntvct_sum"
+
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
+	python3 -I -c '
+import struct
+import sys
+
+data = bytearray(open(sys.argv[1], "rb").read())
+size = struct.unpack_from("<Q", data, 16)[0]
+padded = max(size, (len(data) + 0xfff) & ~0xfff)
+struct.pack_into("<Q", data, 16, padded)
+open(sys.argv[2], "wb").write(data)
+print(f"Image header image_size {size:#x} -> {padded:#x}, file {len(data):#x}")
+' "$bin" "$work/wv-uboot.bin" || fail "cannot pad the Image header"
+	kexec_sum=$(shasum -a 256 "$work/wv-uboot.bin" | cut -d' ' -f1)
+
+	if [ "$production" = yes ]; then
+		load_cmd='kexec -d -c -l --mem-min=0x00800000 --mem-max=0x009fffff /tmp/wv-uboot.bin 2>/tmp/wv-kexec-d.log'
+		gates=
+		i=0
+		while [ "$i" -lt 18 ]; do
+			gates="$gates$(printf 'devmem 0x%08x 32 0xffff0000' $((0xff2b0200 + 4 * i))) && "
+			i=$((i + 1))
+		done
+		gates="${gates}devmem 0xff2bc080 32 0xffff0000 && devmem 0xff2bc084 32 0xffff0000 && "
+		exec_cmd="${gates}kexec -e"
+	else
+		load_cmd='kexec -c -l /tmp/wv-uboot.bin'
+		exec_cmd='kexec -e'
+	fi
+	segment_cmd='grep -E "kernel_segment|^segment\[[0-9]+\]\.mem(sz)? " /tmp/wv-kexec-d.log; grep -q "kernel_segment: 0000000000800000$" /tmp/wv-kexec-d.log && grep -q "^segment\[[0-9]*\]\.mem   = 0x800000$" /tmp/wv-kexec-d.log'
+	kick_cmd="sync; end=\$((\$(date +%s) + 7)); last=\$(devmem 0xff1e0008); while [ \"\$(date +%s)\" -lt \"\$end\" ]; do now=\$(devmem 0xff1e0008); [ \$((now)) -gt \$((last)) ] && break; last=\$now; done; /tmp/wv-cntvct-k; (sleep 1; $exec_cmd) </dev/null >/dev/null 2>&1 &"
+
+	if [ "$dry_run" = yes ]; then
+		echo "DRY RUN: nothing is sent to $panel; the trial runs these commands on the panel, in this order, after the lock, health, reset bit, BUCK4_CMIN, RK809 and watchdog checks:"
+		echo "  $load_cmd"
+		[ "$production" = no ] || echo "  $segment_cmd   (otherwise kexec -u and stop)"
+		echo "  echo on > /sys/bus/platform/devices/ff390000.mmc/power/control"
+		echo "  $kick_cmd"
+		exit 0
+	fi
 fi
 
 check_lock
@@ -141,27 +194,16 @@ echo "watchdog: timeout $(on_panel 'cat /sys/class/watchdog/watchdog0/timeout') 
 [ $((wdt_cr & 3)) = 1 ] || fail "WDT_CR $wdt_cr: the watchdog is not enabled in reset mode (EN=1, RMOD=0); stop"
 [ $((wdt_torr & 15)) = 15 ] || fail "WDT_TORR $wdt_torr: the timeout is not the maximum (TOP 15); stop"
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-python3 -I -c '
-import struct
-import sys
-
-data = bytearray(open(sys.argv[1], "rb").read())
-size = struct.unpack_from("<Q", data, 16)[0]
-padded = max(size, (len(data) + 0xfff) & ~0xfff)
-struct.pack_into("<Q", data, 16, padded)
-open(sys.argv[2], "wb").write(data)
-print(f"Image header image_size {size:#x} -> {padded:#x}, file {len(data):#x}")
-' "$bin" "$work/wv-uboot.bin" || fail "cannot pad the Image header"
-kexec_sum=$(shasum -a 256 "$work/wv-uboot.bin" | cut -d' ' -f1)
-
 boot_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') || fail "cannot read boot_id"
 echo "RK809 BUCK4_CMIN before: $(on_panel 'grep ^c6: /sys/kernel/debug/regmap/0-0020/registers')"
 echo "CRU_GLB_RST_CON before: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST before: $(on_panel 'devmem 0xff2b00b4 32')"
 on_panel 'cat > /tmp/wv-uboot.bin' <"$work/wv-uboot.bin" || fail "copy to the panel failed"
 on_panel "sha256sum /tmp/wv-uboot.bin | grep -q '^$kexec_sum '" || fail "copy on the panel does not match"
-on_panel 'kexec -c -l /tmp/wv-uboot.bin' || fail "kexec load failed; nothing changed"
+on_panel "$load_cmd" || { [ "$production" = no ] || on_panel 'tail -20 /tmp/wv-kexec-d.log'; fail "kexec load failed; nothing changed"; }
+if [ "$production" = yes ]; then
+	on_panel "$segment_cmd" || { on_panel 'kexec -u'; fail "the kernel segment is not at 0x00800000; kexec unloaded"; }
+	echo "kernel segment at 0x00800000"
+fi
 t0_start=$(date +%s)
 c0=$(counter_s)
 t0_end=$(date +%s)
@@ -172,8 +214,9 @@ on_panel "echo on > $emmc/control && [ \"\$(cat $emmc/runtime_status)\" = active
 echo "eMMC host held runtime active (clocks and PD_MMC_NAND on); if kexec -e does not run, reboot or write auto to $emmc/control"
 echo "loaded; starting kexec at $(date -u +%H:%M:%S) UTC"
 on_panel 'cat > /tmp/wv-cntvct-k && chmod 755 /tmp/wv-cntvct-k' <"$cntvct_bin" || { on_panel "echo auto > $emmc/control; kexec -u"; fail "cannot copy cntvct for the kexec moment; kexec unloaded"; }
-ck=$(on_panel 'sync; end=$(($(date +%s) + 7)); last=$(devmem 0xff1e0008); while [ "$(date +%s)" -lt "$end" ]; do now=$(devmem 0xff1e0008); [ $((now)) -gt $((last)) ] && break; last=$now; done; /tmp/wv-cntvct-k; (sleep 1; kexec -e) </dev/null >/dev/null 2>&1 &')
+ck=$(on_panel "$kick_cmd")
 echo "cntvct at the watchdog ping, kexec -e about 1 s later: ${ck:-none}"
+[ "$production" = no ] || echo "clock gates opened just before kexec -e; kexec -e runs only if all 20 writes succeeded"
 ck16=$(printf '%s\n' "$ck" | sed -n 's/^counter_s=\([0-9.]*\) .*/\1/p' | awk '{ printf "%d", $1 * 16 }')
 ck_note=
 if [ -z "$ck16" ]; then
