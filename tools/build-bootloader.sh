@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-	echo "usage: [UBOOT_FRAGMENT=file] [UBOOT_TRIAL_PATCH=file] $0 OUT_DIR [UBOOT_GIT] [TFA_GIT]" >&2
+	echo "usage: [UBOOT_FRAGMENT=file] [UBOOT_TRIAL_PATCH='file ...'] $0 OUT_DIR [UBOOT_GIT] [TFA_GIT]" >&2
 	exit 2
 }
 
@@ -42,9 +42,9 @@ for p in "$repo"/bootloader/u-boot/patches/*.patch; do
 	[ -e "$p" ] || continue
 	git -C "$ub" apply --whitespace=nowarn "$p"
 done
-if [ -n "${UBOOT_TRIAL_PATCH:-}" ]; then
-	git -C "$ub" apply --whitespace=nowarn "$UBOOT_TRIAL_PATCH"
-fi
+for p in ${UBOOT_TRIAL_PATCH:-}; do
+	git -C "$ub" apply --whitespace=nowarn "$p"
+done
 cp "$repo/kernel/dts/px30-itead-nspanel-pro.dts" "$ub/arch/arm/dts/"
 cp "$repo/bootloader/u-boot/dts/px30-itead-nspanel-pro-u-boot.dtsi" "$ub/arch/arm/dts/"
 cp "$repo/bootloader/u-boot/configs/nspanel-pro-86_defconfig" "$ub/configs/"

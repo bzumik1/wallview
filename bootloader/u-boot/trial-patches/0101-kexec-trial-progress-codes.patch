@@ -1,5 +1,5 @@
 diff --git a/arch/arm/lib/bootm.c b/arch/arm/lib/bootm.c
-index 9a115cc6..be1559dc 100644
+index 9a115cc6..28c7b273 100644
 --- a/arch/arm/lib/bootm.c
 +++ b/arch/arm/lib/bootm.c
 @@ -32,6 +32,7 @@
@@ -10,9 +10,21 @@ index 9a115cc6..be1559dc 100644
  
  #ifdef CONFIG_ARMV7_NONSEC
  #include <asm/armv7.h>
-@@ -267,6 +268,7 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
+@@ -161,6 +162,7 @@ static void boot_prep_linux(struct bootm_headers *images)
  
+ 	if (CONFIG_IS_ENABLED(OF_LIBFDT) && IS_ENABLED(CONFIG_LMB) && images->ft_len) {
+ 		debug("using: FDT\n");
++		wv_progress(0xd, 0x20);
+ 		if (image_setup_linux(images)) {
+ 			panic("FDT creation failed!");
+ 		}
+@@ -265,8 +267,11 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
+ 		(ulong) kernel_entry);
+ 	bootstage_mark(BOOTSTAGE_ID_RUN_OS);
+ 
++	wv_progress(0xd, 0x22);
  	bootm_final(flag);
++	wv_progress(0xd, 0x23);
  	cleanup_before_linux();
 +	wv_progress(9, 0);
  
@@ -69,6 +81,158 @@ index 5a5c1193..e7164814 100644
  	return 0;
  }
  
+diff --git a/boot/bootm.c b/boot/bootm.c
+index 3bce8586..354baeca 100644
+--- a/boot/bootm.c
++++ b/boot/bootm.c
+@@ -19,6 +19,7 @@
+ #include <log.h>
+ #include <malloc.h>
+ #include <mapmem.h>
++#include <wv_progress.h>
+ #include <net.h>
+ #include <asm/cache.h>
+ #include <asm/global_data.h>
+@@ -1033,15 +1034,18 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 	 * Work through the states and see how far we get. We stop on
+ 	 * any error.
+ 	 */
++	wv_progress(0xd, 1);
+ 	if (states & BOOTM_STATE_START)
+ 		ret = bootm_start();
+ 
+ 	if (!ret && (states & BOOTM_STATE_PRE_LOAD))
+ 		ret = bootm_pre_load(bmi->addr_img);
+ 
++	wv_progress(0xd, 2);
+ 	if (!ret && (states & BOOTM_STATE_FINDOS))
+ 		ret = bootm_find_os(bmi->cmd_name, bmi->addr_img);
+ 
++	wv_progress(0xd, 3);
+ 	if (!ret && (states & BOOTM_STATE_FINDOTHER)) {
+ 		ulong img_addr;
+ 
+@@ -1058,6 +1062,7 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 	/* Load the OS */
+ 	if (!ret && (states & BOOTM_STATE_LOADOS)) {
+ 		iflag = bootm_disable_interrupts();
++		wv_progress(0xd, 4);
+ 		ret = bootm_load_os(images, 0);
+ 		if (ret && ret != BOOTM_ERR_OVERLAP)
+ 			goto err;
+@@ -1070,6 +1075,7 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 	if (!ret && (states & BOOTM_STATE_RAMDISK)) {
+ 		ulong rd_len = images->rd_end - images->rd_start;
+ 
++		wv_progress(0xd, 5);
+ 		ret = boot_ramdisk_high(images->rd_start, rd_len,
+ 					&images->initrd_start,
+ 					&images->initrd_end);
+@@ -1081,14 +1087,18 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ #endif
+ #if CONFIG_IS_ENABLED(OF_LIBFDT) && CONFIG_IS_ENABLED(LMB)
+ 	if (!ret && (states & BOOTM_STATE_FDT)) {
++		wv_progress(0xd, 6);
+ 		boot_fdt_add_mem_rsv_regions(images->ft_addr);
+ 		ret = boot_relocate_fdt(&images->ft_addr, &images->ft_len);
+ 	}
+ #endif
+ 
+ 	/* From now on, we need the OS boot function */
+-	if (ret)
++	if (ret) {
++		wv_progress(0xd, 0x801);
+ 		return ret;
++	}
++	wv_progress(0xd, 7);
+ 	boot_fn = bootm_os_get_boot_func(images->os.os);
+ 	need_boot_fn = states & (BOOTM_STATE_OS_CMDLINE |
+ 			BOOTM_STATE_OS_BD_T | BOOTM_STATE_OS_PREP |
+@@ -1096,6 +1106,7 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 	if (boot_fn == NULL && need_boot_fn) {
+ 		if (iflag)
+ 			enable_interrupts();
++		wv_progress(0xd, 0x802);
+ 		printf("ERROR: booting os '%s' (%d) is not supported\n",
+ 		       genimg_get_os_name(images->os.os), images->os.os);
+ 		bootstage_error(BOOTSTAGE_ID_CHECK_BOOT_OS);
+@@ -1112,6 +1123,7 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 		/* For Linux OS do all substitutions at console processing */
+ 		if (images->os.os == IH_OS_LINUX)
+ 			flags = BOOTM_CL_ALL;
++		wv_progress(0xd, 8);
+ 		ret = fit_verity_apply_bootargs(images);
+ 		if (ret) {
+ 			printf("dm-verity bootargs failed (err=%d)\n", ret);
+@@ -1124,6 +1136,7 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 			ret = CMD_RET_FAILURE;
+ 			goto err;
+ 		}
++		wv_progress(0xd, 9);
+ 		ret = boot_fn(BOOTM_STATE_OS_PREP, bmi);
+ 	}
+ 
+@@ -1140,16 +1153,19 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 
+ 	/* Check for unsupported subcommand. */
+ 	if (ret) {
++		wv_progress(0xd, 0x803);
+ 		printf("subcommand failed (err=%d)\n", ret);
+ 		return ret;
+ 	}
+ 
+ 	/* Now run the OS! We hope this doesn't return */
++	wv_progress(0xd, 10);
+ 	if (!ret && (states & BOOTM_STATE_OS_GO))
+ 		ret = boot_selected_os(BOOTM_STATE_OS_GO, bmi, boot_fn);
+ 
+ 	/* Deal with any fallout */
+ err:
++	wv_progress(0xd, 0x804);
+ 	if (iflag)
+ 		enable_interrupts();
+ 
+@@ -1256,6 +1272,7 @@ void bootm_final(int flag)
+ 	if (IS_ENABLED(CONFIG_BOOTSTAGE_REPORT))
+ 		bootstage_report();
+ 
++	wv_progress(0xd, 0x24);
+ 	board_quiesce_devices();
+ 
+ 	/*
+diff --git a/boot/image-board.c b/boot/image-board.c
+index 67938fdd..6b864728 100644
+--- a/boot/image-board.c
++++ b/boot/image-board.c
+@@ -21,6 +21,7 @@
+ #include <mapmem.h>
+ #include <rtc.h>
+ #include <watchdog.h>
++#include <wv_progress.h>
+ #include <asm/cache.h>
+ #include <asm/global_data.h>
+ 
+@@ -931,17 +932,20 @@ int image_setup_linux(struct bootm_headers *images)
+ 	}
+ 
+ 	if (CONFIG_IS_ENABLED(OF_LIBFDT)) {
++		wv_progress(0xd, 0x30);
+ 		ret = boot_relocate_fdt(of_flat_tree, &of_size);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 
+ 	if (CONFIG_IS_ENABLED(OF_LIBFDT) && of_size) {
++		wv_progress(0xd, 0x31);
+ 		ret = image_setup_libfdt(images, *of_flat_tree, true);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 
++	wv_progress(0xd, 0x32);
+ 	return 0;
+ }
+ 
 diff --git a/common/board_f.c b/common/board_f.c
 index 9efcd949..d54a95d8 100644
 --- a/common/board_f.c
@@ -101,6 +265,32 @@ index a397e209..e6f7461e 100644
  #include <initcall.h>
  #include <kgdb.h>
  #include <irq_func.h>
+diff --git a/common/command.c b/common/command.c
+index eb2c2123..11a76bba 100644
+--- a/common/command.c
++++ b/common/command.c
+@@ -19,6 +19,8 @@
+ #include <time.h>
+ #include <asm/global_data.h>
+ #include <linux/ctype.h>
++#include <linker_lists.h>
++#include <wv_progress.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -581,9 +583,12 @@ int cmd_discard_repeatable(struct cmd_tbl *cmdtp, int flag, int argc,
+ static int cmd_call(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		    char *const argv[], int *repeatable)
+ {
++	unsigned long idx = cmdtp - ll_entry_start(struct cmd_tbl, cmd);
+ 	int result;
+ 
++	wv_progress(0xc, idx & 0x3ff);
+ 	result = cmdtp->cmd_rep(cmdtp, flag, argc, argv, repeatable);
++	wv_progress(0xc, 0x800 | (result ? 0x400 : 0) | (idx & 0x3ff));
+ 	if (result)
+ 		debug("Command failed, result=%d\n", result);
+ 	return result;
 diff --git a/drivers/core/device.c b/drivers/core/device.c
 index 6024534f..91dd1e8c 100644
 --- a/drivers/core/device.c

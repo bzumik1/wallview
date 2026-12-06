@@ -3,9 +3,17 @@ set -u
 
 usage() {
 	echo "usage: $0 root@PANEL U_BOOT_BIN SHA256 CNTVCT_BIN CNTVCT_SHA256 'LOCK OWNER TEXT'" >&2
+	echo "       $0 after-power-cycle root@PANEL 'LOCK OWNER TEXT'" >&2
 	exit 2
 }
 
+mode=trial
+if [ "${1:-}" = after-power-cycle ]; then
+	[ $# -eq 3 ] || usage
+	mode=after-power-cycle
+	shift
+	set -- "$1" - - - - "$2"
+fi
 [ $# -eq 6 ] || usage
 
 panel=$1
@@ -45,23 +53,18 @@ counter_s() {
 
 progress() {
 	v=$(on_panel 'devmem 0xff01021c 32') || { echo "OS_REG7: cannot read"; return; }
-	echo "OS_REG7: $v tag $(((v >> 28) & 15)) code $(((v >> 16) & 0xfff)) counter_16 $((v & 0xffff))"
-	[ -z "${c0:-}" ] || [ $((v)) = 0 ] || [ $(((v >> 28) & 15)) = 12 ] || echo "OS_REG7: written about $(((((v & 0xffff) / 16) - c0 % 4096 + 4096) % 4096)) s (mod 4096) after the counter read before kexec -e"
+	tag=$(((v >> 28) & 15))
+	code=$(((v >> 16) & 0xfff))
+	echo "OS_REG7: $v tag $tag code $code ($(printf '0x%x' "$code")) counter_16 $((v & 0xffff))"
+	case $tag in
+	12) if [ $((code & 0x800)) = 0 ]; then echo "OS_REG7: command $((code & 0x3ff)) started, did not return"; elif [ $((code & 0x400)) = 0 ]; then echo "OS_REG7: command $((code & 0x3ff)) returned 0"; else echo "OS_REG7: command $((code & 0x3ff)) failed"; fi ;;
+	13) echo "OS_REG7: bootm step $(printf '0x%x' "$code")" ;;
+	esac
+	[ -z "${ck16:-}" ] || [ $((v)) = 0 ] || awk -v w=$((v & 0xffff)) -v k="$ck16" 'BEGIN { d = (w - k % 65536 + 65536) % 65536; printf "OS_REG7: written %.2f s (mod 4096) after kexec -e (the last watchdog feed)\n", d / 16 }'
 }
 
 retake_lock() {
 	"$repo/tools/panel-lock.sh" "$panel" acquire "$owner" >/dev/null || echo "WARNING: could not retake the lock"
-}
-
-wait_new_boot() {
-	seconds=$2
-	while [ "$seconds" -gt 0 ]; do
-		id=$(on_panel 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)
-		[ -n "$id" ] && [ "$id" != "$1" ] && return 0
-		sleep 10
-		seconds=$((seconds - 10))
-	done
-	return 1
 }
 
 wait_ssh() {
@@ -98,16 +101,18 @@ wait_healthy() {
 	return 1
 }
 
-have_sum=$(shasum -a 256 "$bin" | cut -d' ' -f1)
-[ "$have_sum" = "$want_sum" ] || fail "$bin has sha256 $have_sum, expected $want_sum"
-[ "$(dd if="$bin" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "$bin has no arm64 Image header"
-have_sum=$(shasum -a 256 "$cntvct_bin" | cut -d' ' -f1)
-[ "$have_sum" = "$cntvct_sum" ] || fail "$cntvct_bin has sha256 $have_sum, expected $cntvct_sum"
+if [ "$mode" = trial ]; then
+	have_sum=$(shasum -a 256 "$bin" | cut -d' ' -f1)
+	[ "$have_sum" = "$want_sum" ] || fail "$bin has sha256 $have_sum, expected $want_sum"
+	[ "$(dd if="$bin" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "$bin has no arm64 Image header"
+	have_sum=$(shasum -a 256 "$cntvct_bin" | cut -d' ' -f1)
+	[ "$have_sum" = "$cntvct_sum" ] || fail "$cntvct_bin has sha256 $have_sum, expected $cntvct_sum"
+fi
 
 check_lock
 healthy || fail "the panel is not healthy (tries=0 and booted slot good)"
 [ "$(rst_bits)" = 0 ] || fail "CRU_GLB_RST_ST bits 5:0 are not 0; run reboot first"
-[ "$(cmin_bits)" = 0 ] || fail "BUCK4_CMIN bits 0x60 are not 0; run reboot first"
+[ "$(cmin_bits)" = 0 ] || fail "BUCK4_CMIN bits 0x60 are not 0; power-cycle switch.zasuvka first (a reboot does not clear them)"
 echo "before: lock held, healthy, CRU_GLB_RST_ST bits 5:0 and BUCK4_CMIN bits 0x60 are 0"
 regs=$(on_panel 'cat /sys/kernel/debug/regmap/0-0020/registers') || fail "cannot read the RK809 registers"
 for want in c4:5f cc:10 ce:30 d0:10 d2:60 d8:6c da:30 dc:60; do
@@ -122,6 +127,11 @@ echo "RK809 voltage registers equal what the U-Boot autoset writes"
 progress
 on_panel 'devmem 0xff01021c 32 0'
 [ "$(on_panel 'devmem 0xff01021c 32')" = 0x00000000 ] || fail "OS_REG7 did not clear"
+if [ "$mode" = after-power-cycle ]; then
+	echo "after power cycle: lock held, healthy, reset bits and BUCK4_CMIN 0x60 clear, RK809 voltage registers as before the trial, OS_REG7 0"
+	exit 0
+fi
+echo "watchdog: timeout $(on_panel 'cat /sys/class/watchdog/watchdog0/timeout') s, timeleft $(on_panel 'cat /sys/class/watchdog/watchdog0/timeleft 2>/dev/null || echo unknown') s, WDT_TORR $(on_panel 'devmem 0xff1e0004 32'), WDT_CR $(on_panel 'devmem 0xff1e0000 32')"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -153,7 +163,11 @@ emmc=/sys/bus/platform/devices/ff390000.mmc/power
 on_panel "echo on > $emmc/control && [ \"\$(cat $emmc/runtime_status)\" = active ]" || { on_panel "echo auto > $emmc/control; kexec -u"; fail "the eMMC host did not stay runtime active; kexec unloaded"; }
 echo "eMMC host held runtime active (clocks and PD_MMC_NAND on); if kexec -e does not run, reboot or write auto to $emmc/control"
 echo "loaded; starting kexec at $(date -u +%H:%M:%S) UTC"
-on_panel 'sync; (end=$(($(date +%s) + 7)); last=$(devmem 0xff1e0008); while [ "$(date +%s)" -lt "$end" ]; do now=$(devmem 0xff1e0008); [ $((now)) -gt $((last)) ] && break; last=$now; done; kexec -e) </dev/null >/dev/null 2>&1 &'
+on_panel 'cat > /tmp/wv-cntvct-k && chmod 755 /tmp/wv-cntvct-k' <"$cntvct_bin" || { on_panel "echo auto > $emmc/control; kexec -u"; fail "cannot copy cntvct for the kexec moment; kexec unloaded"; }
+ck=$(on_panel 'sync; end=$(($(date +%s) + 7)); last=$(devmem 0xff1e0008); while [ "$(date +%s)" -lt "$end" ]; do now=$(devmem 0xff1e0008); [ $((now)) -gt $((last)) ] && break; last=$now; done; /tmp/wv-cntvct-k; (kexec -e) </dev/null >/dev/null 2>&1 &')
+echo "cntvct at kexec -e: ${ck:-none}"
+ck16=$(printf '%s\n' "$ck" | sed -n 's/^counter_s=\([0-9.]*\) .*/\1/p' | awk '{ printf "%d", $1 * 16 }')
+[ -n "$ck16" ] || ck16=$(((c0 + 1) * 16))
 
 sleep 60
 wait_ssh 300 || fail "Linux not back on SSH within 6 minutes; power-cycle switch.zasuvka"
@@ -195,17 +209,9 @@ case "$rst:$cmin:$counter" in
 *) echo "UNKNOWN: CRU_GLB_RST_ST bits 5:0 $rst, BUCK4_CMIN bits 0x60 $cmin" ;;
 esac
 if [ "$result" != pass ]; then
-	[ "$cmin" != 96 ] || echo "BUCK4_CMIN bits 0x60 are set: reboot and check they cleared, otherwise power-cycle switch.zasuvka"
+	[ "$cmin" != 96 ] || echo "BUCK4_CMIN bits 0x60 are set: power-cycle switch.zasuvka (off 15 s, then on again), then run $0 after-power-cycle"
 	exit 1
 fi
 
-echo "PASS: U-Boot proper ran, the loader and the slot started without a reset; reboot to clear BUCK4_CMIN"
-boot_id=$(on_panel 'cat /proc/sys/kernel/random/boot_id') || fail "cannot read boot_id; reboot and check BUCK4_CMIN by hand"
-check_lock
-on_panel 'reboot' </dev/null >/dev/null 2>&1
-sleep 60
-wait_new_boot "$boot_id" 300 || fail "no new boot on SSH within 6 minutes after reboot; power-cycle switch.zasuvka"
-retake_lock
-[ "$(cmin_bits)" = 0 ] || fail "BUCK4_CMIN bits 0x60 still set after reboot; power-cycle switch.zasuvka"
-wait_healthy 900 || fail "not healthy within 15 minutes after reboot"
-echo "after reboot: BUCK4_CMIN bits 0x60 cleared, healthy"
+echo "PASS: U-Boot proper ran, the loader and the slot started without a reset"
+echo "BUCK4_CMIN bits 0x60 stay set until a power cycle: power-cycle switch.zasuvka (off 15 s, then on again), then run $0 after-power-cycle"

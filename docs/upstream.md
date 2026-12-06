@@ -64,7 +64,8 @@ Against U-Boot v2026.10, applied by `tools/build-bootloader.sh`. PR #135 states 
 | `patches/0003-rockchip-failures-enter-download-mode.patch` | TPL and SPL failures enter BootROM download mode instead of hanging. | not sent | hardware test; changes generic `common/spl` for every board with the BootROM helper, so it likely needs an option; Signed-off-by |
 | `configs/nspanel-pro-86_defconfig`, `dts/px30-itead-nspanel-pro-u-boot.dtsi`, our kernel DTS | Board configuration and device tree. | not sent | goes with the board patch; DTS upstream in Linux first |
 | `fragments/*.config` | Trial builds (kexec, SPL eMMC test). | not for upstream: test configuration | |
-| `trial-patches/0101-kexec-trial-progress-codes.patch` | Trial builds only (`UBOOT_TRIAL_PATCH`): progress codes in PMU GRF OS_REG7 and no `CRU_GLB_RST_CON` write in `arch_cpu_init`, for the kexec trial ([open boot chain](open-boot-chain-no-usb.md#second-trial-build-progress-codes-in-os_reg7)). | not for upstream: debugging aid | |
+| `trial-patches/0101-kexec-trial-progress-codes.patch` | Trial builds only (`UBOOT_TRIAL_PATCH`): progress codes in PMU GRF OS_REG7 (since trial 4 also at every command and inside `bootm`), all clock gates open and no `CRU_GLB_RST_CON` write in `arch_cpu_init`, for the kexec trial ([open boot chain](open-boot-chain-no-usb.md#second-trial-build-progress-codes-in-os_reg7)). | not for upstream: debugging aid | |
+| `trial-patches/0102-kexec-trial-watchdog-feeds.patch` | Trial builds only, on top of `0101`: at most 5 restarts of the running `dw_wdt` at one-shot progress points, so the kexec trial is not cut by the watchdog budget ([open boot chain](open-boot-chain-no-usb.md#fourth-trial-build-counters-in-every-command-and-in-bootm)). | not for upstream: debugging aid | |
 
 TF-A v2.15.0 is built for `PLAT=px30` without changes.
 
