@@ -64,7 +64,7 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Listen | button | starts a voice command without a wake word (ignored while Off, while a command is already running and while an answer plays) |
 | Speaker volume | number (%) | speaker volume of answers, chimes and the Speaker media player, in `/data/wallview/voice` |
 | Speaker | media player | plays a URL through Home Assistant's ffmpeg proxy; pause, stop, volume, mute, announcements, see [Media player](media-player.md) |
-| Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
+| Wake sound, Follow-up listening, Microphone gain | switches, number (dB); config | voice settings in `/data/wallview/voice`; Follow-up listening (default off) lets the panel listen again without a press when an answer ends with a question, see [Follow-up listening](voice-assistant.md#follow-up-listening) |
 | Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
 | Incident | event, no category | fires with the incident kind as its event type; with it comes the bus event `esphome.wallview_incident`, see [Incidents](logging.md#delivery-to-home-assistant) |
 | Last restart reason, Last restart detail | text sensors, diagnostic | the reason and detail of `/run/wallview/last-boot` (the boot record), redacted; unknown without it |

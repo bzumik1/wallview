@@ -206,6 +206,7 @@ impl Worker {
                 None => Vec::new(),
             };
             let mode = self.device.voice.mode();
+            actions.extend(self.pipeline.set_follow_up(now, self.device.voice.follow_up()));
             if self.mode.replace(mode) != Some(mode) {
                 self.microphone_failed = false;
             }
@@ -402,7 +403,8 @@ impl Worker {
                     self.cue();
                 }
                 if self.pipeline.streaming() {
-                    if self.playback.is_some() {
+                    let cue_due = self.pipeline.speech_starting() && cue_plays(self.pipeline.follow_up_run(), self.device.voice.wake_sound());
+                    if self.playback.is_some() || cue_due {
                         chunk.fill(0);
                     } else if !self.pipeline.awaiting_start() {
                         if let Some(capture) = &self.capture {
@@ -581,8 +583,8 @@ impl Worker {
                 }
                 Ok(())
             }
-            Action::Cue => {
-                if self.device.voice.wake_sound() {
+            Action::Cue | Action::FollowUpCue => {
+                if cue_plays(action == Action::FollowUpCue, self.device.voice.wake_sound()) {
                     if self.capture_ready {
                         self.cue();
                     } else {
@@ -673,6 +675,10 @@ impl Worker {
     }
 }
 
+fn cue_plays(follow_up: bool, wake_sound: bool) -> bool {
+    follow_up || wake_sound
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,6 +689,14 @@ mod tests {
             event_type,
             data: data.iter().map(|(name, value)| VoiceAssistantEventData { name: (*name).into(), value: (*value).into() }).collect(),
         }
+    }
+
+    #[test]
+    fn a_follow_up_cue_plays_even_with_the_wake_sound_off() {
+        assert!(cue_plays(true, false));
+        assert!(cue_plays(true, true));
+        assert!(cue_plays(false, true));
+        assert!(!cue_plays(false, false));
     }
 
     #[test]

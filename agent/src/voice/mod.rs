@@ -86,11 +86,12 @@ struct Settings {
     volume: u32,
     speaker_tuning: bool,
     echo_cancellation: Option<Preset>,
+    follow_up: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: DEFAULT_VOLUME, speaker_tuning: true, echo_cancellation: None }
+        Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: DEFAULT_VOLUME, speaker_tuning: true, echo_cancellation: None, follow_up: false }
     }
 }
 
@@ -116,6 +117,7 @@ fn parse_settings(text: &str) -> Settings {
             "speaker-tuning" => settings.speaker_tuning = value.trim() != "off",
             "volume" => settings.volume = value.trim().parse::<u32>().unwrap_or(DEFAULT_VOLUME).min(MAXIMUM_VOLUME),
             "echo-cancellation" => settings.echo_cancellation = echo_cancellation_from_key(value.trim()),
+            "follow-up" => settings.follow_up = value.trim() == "on",
             _ => {}
         }
     }
@@ -127,14 +129,15 @@ fn parse_settings(text: &str) -> Settings {
 
 fn format_settings(settings: Settings) -> String {
     format!(
-        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\necho-cancellation={}\n",
+        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\necho-cancellation={}\nfollow-up={}\n",
         SETTINGS_VERSION,
         settings.mode.key(),
         settings.gain,
         if settings.wake_sound { "on" } else { "off" },
         settings.volume,
         if settings.speaker_tuning { "on" } else { "off" },
-        echo_cancellation_key(settings.echo_cancellation)
+        echo_cancellation_key(settings.echo_cancellation),
+        if settings.follow_up { "on" } else { "off" }
     )
 }
 
@@ -179,6 +182,10 @@ impl Voice {
         self.shared.settings.lock().unwrap().wake_sound
     }
 
+    pub fn follow_up(&self) -> bool {
+        self.shared.settings.lock().unwrap().follow_up
+    }
+
     pub fn speaker_tuning(&self) -> bool {
         self.shared.settings.lock().unwrap().speaker_tuning
     }
@@ -205,6 +212,10 @@ impl Voice {
 
     pub fn set_wake_sound(&self, on: bool) {
         self.update(|settings| settings.wake_sound = on);
+    }
+
+    pub fn set_follow_up(&self, on: bool) {
+        self.update(|settings| settings.follow_up = on);
     }
 
     pub fn set_speaker_tuning(&self, on: bool) {
@@ -300,7 +311,7 @@ mod tests {
     #[test]
     fn settings_default_to_off_and_clamp_the_gain() {
         let defaults = Settings::default();
-        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: 85, speaker_tuning: true, echo_cancellation: None });
+        assert_eq!(parse_settings(""), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: true, volume: 85, speaker_tuning: true, echo_cancellation: None, follow_up: false });
         assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, ..defaults });
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults });
@@ -323,13 +334,23 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         for mode in Mode::ALL {
-            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None };
+            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None, follow_up: true };
             assert_eq!(parse_settings(&format_settings(settings)), settings);
         }
         for (preset, _) in ECHO_CANCELLATION {
             let settings = Settings { echo_cancellation: preset, ..Settings::default() };
             assert_eq!(parse_settings(&format_settings(settings)), settings);
         }
+    }
+
+    #[test]
+    fn follow_up_defaults_to_off() {
+        assert!(!Settings::default().follow_up);
+        assert!(!parse_settings("version=3\nmode=button\nwake-sound=on\n").follow_up);
+        assert!(!parse_settings("follow-up=yes\n").follow_up);
+        assert!(!parse_settings("follow-up=off\n").follow_up);
+        assert!(parse_settings("follow-up=on\n").follow_up);
+        assert!(format_settings(Settings::default()).ends_with("follow-up=off\n"));
     }
 
     #[test]
@@ -340,7 +361,7 @@ mod tests {
         assert_eq!(parse_settings("echo-cancellation=near\n").echo_cancellation, Some(Preset::Near));
         assert_eq!(parse_settings("echo-cancellation=strong\n").echo_cancellation, Some(Preset::Strong));
         assert_eq!(parse_settings("echo-cancellation=on\n").echo_cancellation, None);
-        assert!(format_settings(Settings::default()).ends_with("echo-cancellation=off\n"));
+        assert!(format_settings(Settings::default()).contains("\necho-cancellation=off\n"));
     }
 
     #[test]
