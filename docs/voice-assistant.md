@@ -7,16 +7,18 @@ Study of 2026-11-29: can the panel be a voice satellite of Home Assistant Assist
 | Part | What we know | Source |
 |---|---|---|
 | Codec | RK809 PMIC with the RK817 codec block, I2C0 0x20, audio on I2S1 (2 channels), MCLK from `SCLK_I2S1_OUT` | vendor DTS, [phase 0](phase0-findings.md) |
-| Microphone | one analog microphone, differential into MICL (`rockchip,mic-in-differential` in the vendor DTS); no microphone array, no DSP, no hardware echo cancellation | vendor DTS, test log |
+| Microphone | not on the codec: the codec's ADC (MICL, differential) carries an electrical copy of the speaker signal, the echo reference the vendor calls `adc-for-loopback`. The microphones are most likely PDM MEMS on the PX30 PDM controller (vendor DT: lanes sdi1-3 with clk1); their number is not known yet. No DSP, no hardware echo cancellation | vendor DTS, [#164](https://github.com/bzumik1/wallview/issues/164) |
 | Speaker | small speaker on the codec's class-D output `SPKO` (1 W class), no external amplifier and no amplifier enable GPIO | vendor DTS, test log |
-| Kernel | `CONFIG_SND_SOC_ROCKCHIP_I2S`, `CONFIG_SND_SOC_RK817`, `simple-audio-card` "NSPanel Pro" in our DTS; card 0 with `Master`, `Mic Capture Gain`, `Playback Mux` (HP/SPK) | `kernel/`, test log |
+| Kernel | `CONFIG_SND_SOC_ROCKCHIP_I2S`, `CONFIG_SND_SOC_RK817`, `simple-audio-card` "NSPanel Pro" in our DTS; card 0 with `Master`, `Mic Capture Gain`, `Playback Mux` (HP/SPK). Since #164 also `CONFIG_SND_SOC_ROCKCHIP_PDM` and card "NSPanel Pro PDM" (8 channels, lanes sdi1-3) | `kernel/`, test log |
 | User space | `alsa-utils` in the rootfs, no sound server; `S20wallview-devices` selects SPK and sets `Master` 220 | `buildroot/` |
 
 What the 2026-11-25 test proved and what it did not:
 
-- Capture works: 16 kHz, channel 0 is the microphone, 14 LSB RMS noise in a quiet room after 0.5 s of ADC settling.
+- Capture works: 16 kHz, 14 LSB RMS noise in a quiet room after 0.5 s of ADC settling. Channel 0 was taken for the microphone; #164 showed that it is not (below).
 - Playback works and sounds clean up to `Master` 240.
 - **Not proved:** that the microphone hears the room. The 1 kHz tone showed up in the recording at a suspiciously constant level, so it may have been an internal codec loopback. No speech has been recorded yet. This is the first thing to test (Plan, step 1).
+
+What #164 found (2026-12-06, dev40): on card 0, channel 0 follows the speaker signal electrically ((L+R)/2, flat to 25 Hz, delay-free), and channel 1 hears a tone from the panel's own speaker 73 dB below channel 0, which no microphone in the same front plate would. Neither card 0 channel is a microphone. The vendor DT runs I2S1 for playback only and captures over the PDM controller, with the codec ADC as the loopback. The microphones are therefore expected on the PDM card; until a capture there proves it, the panel has no working microphone on WallView.
 
 Expectations, as in the [project plan](plan/plan.md) (phase 8): one microphone in a wall box without beamforming. Good in a quiet room up to a few metres, much worse across a room with the TV on. Answers and chimes are fine on the speaker; music is not.
 
@@ -97,7 +99,7 @@ The panel announces `VOICE_ASSISTANT | SPEAKER | API_AUDIO | TIMERS` (15) in `De
 
 ### Audio on the panel
 
-- Capture: `arecord -D plughw:0,0`, 16 kHz, 2 channels, channel 0 kept (the microphone in the 2026-11-25 test). The first 0.5 s after opening are dropped (ADC settling), a one-pole high-pass at about 13 Hz removes the DC offset (about 2075 counts), then the gain is applied with clipping.
+- Capture: `arecord -D plughw:0,0`, 16 kHz, 2 channels, channel 0 kept (taken for the microphone in the 2026-11-25 test; #164 showed it is the speaker loopback, so this changes to the PDM card once its microphone channels are known). The first 0.5 s after opening are dropped (ADC settling), a one-pole high-pass at about 13 Hz removes the DC offset (about 2075 counts), then the gain is applied with clipping.
 - In wake word mode the microphone stays open, so a run starts without settling; in button mode it is opened per run, and the wake sound waits until the 0.5 s of settling are over, so speech that starts at the cue is not lost. If `arecord` cannot open or exits by itself, the panel logs it, **Voice status** says "Microphone unavailable", a Listen run ends at once with the error tone instead of sending Home Assistant silence; in wake word mode the panel tries again after 5 s, in Button only at the next press; closing it on purpose does not count. The microphone queue holds 64 chunks (2 s); when the connection stalls, newer chunks are dropped instead of piling up, and every API write gives up after 10 s.
 - Playback: `aplay -D plughw:0,0`, 16 kHz mono; a playback that is replaced or interrupted is killed, not drained. Voice sounds have priority over the Speaker media player: music pauses during a voice command and while a sound plays ([media-player.md](media-player.md#states-and-voice)).
 - Threads: the API connection hands voice messages to one voice thread; the capture and playback threads report back without ever blocking on its queue once it closes them, so closing never waits on a full queue. If the voice thread cannot write to Home Assistant, it closes the connection, so Home Assistant reconnects instead of keeping a satellite that hears nothing. The settings file is written to a temporary file, synced, renamed and the directory synced.
@@ -122,6 +124,6 @@ Steps 2–5 touch only the agent and the rootfs (no kernel, firmware or boot cha
 ## Open questions
 
 - Does the microphone hear the room at all, and how far (step 1)?
-- Which channel carries MICL, and what `Mic Capture Gain` is right for 1–3 m?
+- How many PDM microphones are there, which channels carry them, and what gain is right for 1–3 m (#164)?
 - Is the speaker loud enough for answers across a room at `Master` ≤ 240 without distortion?
 - CPU cost of streaming plus (later) the wake word while the dashboard scrolls: measured in step 2 and 4 against [performance](performance.md).
