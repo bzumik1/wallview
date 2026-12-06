@@ -54,9 +54,11 @@ Other crates looked at: `aec3` (MIT or BSD-3, a second AEC3 port), `fdaf-aec` (M
 |---|---|
 | capture period (both streams, `-F 32000`) | 32 ms, as without the canceller |
 | MDF block | 0 ms: a 512-sample chunk is exactly four blocks, processed when it arrives |
-| RES overlap-add | 8 ms |
-| waiting for the reference | 0 ms when the loopback leads (the alignment margin makes it lead); otherwise up to one reference period |
-| total added by the canceller | 8 ms (128 samples), also before the delay lock |
+| RES overlap-add | 8 ms (before the lock the microphone is delayed by the same block) |
+| waiting for the reference | 32 or 64 ms: the alignment skips 256 reference samples (16 ms) so that the reference leads the echo, and a microphone block is processed only once the reference samples of the same time are in the FIFO; they arrive in 32 ms loopback periods, so the microphone waits for one or two of them |
+| total added by the canceller | 40–72 ms, also before the delay lock |
+
+Measured with `aec-replay`'s delivery schedule (each stream's period k delivered at its trigger time + (k + 1) periods) on a synthetic capture, counting the samples the canceller has released against the plain microphone path: with the two streams triggered together the canceller holds back 32 ms (mean 31.8 ms); with the loopback triggered 5, 10, 20 or 31 ms after the microphone, as the agent starts them, 32–64 ms (mean 63.8 ms). The 8 ms block comes on top. The live agent's threads add their own scheduling jitter, which is not measured. For the voice assistant the delay only shifts the end of speech; for two-way talk (#165) it adds to the call's delay.
 
 ## CPU
 
