@@ -23,6 +23,7 @@ use crate::storage;
 use aec::Preset;
 
 use listener::{installed_wake_words, InstalledWakeWord, MAX_ACTIVE_WAKE_WORDS};
+use session::Control;
 pub use session::Session;
 
 const SETTINGS_FILE: &str = "/data/wallview/voice";
@@ -199,6 +200,7 @@ struct Shared {
     changes: AtomicU64,
     presses: Mutex<Presses>,
     streaming: AtomicBool,
+    session: Mutex<Option<Arc<Control>>>,
 }
 
 #[derive(Clone)]
@@ -217,6 +219,7 @@ impl Voice {
                 changes: AtomicU64::new(0),
                 presses: Mutex::new(Presses::default()),
                 streaming: AtomicBool::new(false),
+                session: Mutex::new(None),
             }),
         }
     }
@@ -270,7 +273,7 @@ impl Voice {
         *self.shared.status.lock().unwrap()
     }
 
-    pub fn set_status(&self, status: &'static str) {
+    fn set_status(&self, status: &'static str) {
         let mut current = self.shared.status.lock().unwrap();
         if *current != status {
             *current = status;
@@ -321,6 +324,25 @@ impl Voice {
 
     pub fn last_listen(&self) -> Option<Instant> {
         self.shared.presses.lock().unwrap().last
+    }
+
+    fn replace_session(&self, control: Arc<Control>) -> Option<Arc<Control>> {
+        self.shared.session.lock().unwrap().replace(control)
+    }
+
+    fn end_session(&self, control: &Arc<Control>) {
+        let mut current = self.shared.session.lock().unwrap();
+        if current.as_ref().is_some_and(|current| Arc::ptr_eq(current, control)) {
+            *current = None;
+        }
+    }
+
+    fn report_session(&self, control: &Arc<Control>, status: &'static str, streaming: bool) {
+        let current = self.shared.session.lock().unwrap();
+        if current.as_ref().is_some_and(|current| Arc::ptr_eq(current, control)) {
+            self.set_status(status);
+            self.set_streaming(streaming);
+        }
     }
 
     fn open_session(&self) -> u64 {
