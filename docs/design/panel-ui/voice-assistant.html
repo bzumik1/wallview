@@ -83,7 +83,7 @@ pre { font-family: "JetBrains Mono", monospace; font-size: 12px; line-height: 1.
 <body>
 <div class="page">
 <h1>Voice assistant screen</h1>
-<p class="lead">Prototype of the native voice assistant screen at the panel's 480×480 px (one CSS px = one panel px). Pick a state or play a run; tap the screen to stop a run (taps in the first 150 ms are ignored); the dashboard's Assistant tile starts a run as a Listen press would. Levels are simulated speech, sampled every 32 ms as the agent would send them, then smoothed by the level follower. Design: <code>docs/design/voice-assistant-screen.md</code>.</p>
+<p class="lead">Prototype of the native voice assistant screen at the panel's 480×480 px (one CSS px = one panel px). Pick a state or play a run; tap the screen to stop a run (taps in the first 150 ms are ignored); the dashboard's Assistant tile starts a run as a Listen press would. Levels are simulated speech, sampled every 32 ms as the agent would send them, then smoothed by the halo follower and the eye follower. Design: <code>docs/design/voice-assistant-screen.md</code>.</p>
 <div class="layout">
 	<div class="bezel" id="bezel">
 		<div class="screen hidden-overlay" id="screen">
@@ -339,6 +339,7 @@ function setMicrophone(v) {
 	if (v !== "speech") {
 		userSpeaking = false;
 		set("haloIn", 0, 200, "exit");
+		set("levelH", 0, 200);
 	}
 }
 function chipSpec(key, icon, color, waitsForWords = false) { return { key, icon, color, waitsForWords }; }
@@ -453,6 +454,7 @@ const OUTCOME = {
 };
 
 function enter(next) {
+	const prev = state;
 	let opening = null;
 	if (next !== "hidden" && next !== "exit") opening = showOverlay(OPENING[next]);
 	state = next;
@@ -492,7 +494,7 @@ function enter(next) {
 	case "thinking": {
 		facts.phase = "thinking";
 		const now = performance.now();
-		since.thinking = now;
+		if (prev !== "thinking") since.thinking = now;
 		resetPose(true, ["gy"]);
 		setGlow(COLOR.blue, 0.7, 400);
 		const dip = params.gy.segs.find(seg => seg.to > 0 && seg.t0 + seg.dur > now);
@@ -580,7 +582,7 @@ function leave() {
 	state = "leaving";
 	set("blinkOn", 0, 0);
 	set("open", CLOSED, 140, "exit");
-	set("eyes", 0, 100, "exit", 140);
+	set("eyes", 0, 100, "exit", span(140));
 	set("haloIn", 0, 140, "exit");
 	set("haloOut", 0, 140, "exit");
 	set("haloFixed", 0, 140, "exit");
@@ -598,7 +600,7 @@ function leave() {
 			note("Display off again 10 s after the run ended (the run started with the display off).");
 		}, Math.max(0, left));
 		note("The run started with the display off: the dashboard shows, and the display goes off 10 s after the run ended unless someone touches the panel.");
-	}, wait + (motionMode() === "static" ? 0 : 160));
+	}, Math.max(span(140) + span(100), wait + span(150)) + 10);
 	markButtons();
 }
 function hideNow() {
