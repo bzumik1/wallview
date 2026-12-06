@@ -2,7 +2,7 @@
 set -u
 
 usage() {
-	echo "usage: $0 root@PANEL 'LOCK OWNER TEXT' [watchdog|reboot]" >&2
+	echo "usage: $0 root@PANEL 'LOCK OWNER TEXT' [watchdog|watchdog-first|reboot]" >&2
 	exit 2
 }
 
@@ -12,7 +12,7 @@ panel=$1
 owner=$2
 mode=${3:-watchdog}
 case "$mode" in
-watchdog | reboot) ;;
+watchdog | watchdog-first | reboot) ;;
 *) usage ;;
 esac
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -49,6 +49,13 @@ echo "before: $(regs)"
 on_panel "devmem $reg 32 $marker"
 [ "$(on_panel "devmem $reg 32")" = "$marker" ] || { on_panel "devmem $reg 32 0"; fail "marker did not read back; cleared"; }
 echo "marker set: $(regs)"
+if [ "$mode" = watchdog-first ]; then
+	con=$(on_panel 'devmem 0xff2b00c0 32') || { on_panel "devmem $reg 32 0"; fail "cannot read CRU_GLB_RST_CON; marker cleared"; }
+	[ $((con & 3)) = 1 ] || { on_panel "devmem $reg 32 0"; fail "CRU_GLB_RST_CON is $con, expected bits 1:0 = 1; marker cleared"; }
+	on_panel "devmem 0xff2b00c0 32 $((con | 2))"
+	[ $(($(on_panel 'devmem 0xff2b00c0 32') & 3)) = 3 ] || { on_panel "devmem 0xff2b00c0 32 $con; devmem $reg 32 0"; fail "CRU_GLB_RST_CON bit 1 did not set; restored, marker cleared"; }
+	echo "watchdog set to a first global reset: $(regs)"
+fi
 if [ "$mode" = reboot ]; then
 	echo "reboot at $(date -u +%H:%M:%S) UTC"
 	on_panel 'sync; reboot'

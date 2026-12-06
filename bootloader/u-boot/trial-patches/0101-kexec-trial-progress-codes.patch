@@ -55,8 +55,7 @@ index 5a5c1193..e7164814 100644
  int arch_cpu_init(void)
  {
  	static struct px30_grf * const grf = (void *)GRF_BASE;
--	static struct px30_cru * const cru = (void *)CRU_BASE;
-+	static struct px30_cru * const cru __maybe_unused = (void *)CRU_BASE;
+ 	static struct px30_cru * const cru = (void *)CRU_BASE;
  	u32 __maybe_unused val;
  
  #ifdef CONFIG_XPL_BUILD
@@ -71,16 +70,6 @@ index 5a5c1193..e7164814 100644
  #endif
  
  	/* Enable PD_VO (default disable at reset) */
-@@ -298,9 +316,6 @@ int arch_cpu_init(void)
- 	/* Clear the force_jtag */
- 	rk_clrreg(&grf->cpu_con[1], 1 << 7);
- 
--	/* Make TSADC and WDT trigger a first global reset */
--	clrsetbits_le32(&cru->glb_rst_con, 0x3, 0x3);
--
- 	return 0;
- }
- 
 diff --git a/boot/bootm.c b/boot/bootm.c
 index 3bce8586..612b9ff7 100644
 --- a/boot/bootm.c

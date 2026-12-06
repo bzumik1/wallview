@@ -164,5 +164,25 @@ What the real boot chain still needs, none of it tested by `kexec` (each step th
 - TPL (DRAM init or the vendor DDR blob), SPL and TF-A v2.15 on this board, from a cold BootROM start rather than the state Linux left; the BootROM fallback to copy 2 (section 2) cannot be tested on this panel.
 - The protection design of section 2: an SPL that arms the watchdog and sets a try marker in OS_REG7, the guard path instead of download mode, and a loader DTB with the watchdog enabled; `wv_guard` itself did not run in the trial.
 - `wv_boot` in `0001` from the real `bootcmd`, with the watchdog fed or armed the way the real chain arms it (the trial's feed points are trial-only, `0101`/`0102`).
-- The new RK809 state (`BUCK4_CMIN` `0x60`, `POWER_EN_SAVE0/1`) and `CRU_GLB_RST_CON` `0x3` under a real reset, and the first global reset path, which has never run here.
+- The new RK809 state (`BUCK4_CMIN` `0x60`, `POWER_EN_SAVE0/1`) under a real reset. Since patch 0006 the SPL and U-Boot proper keep `CRU_GLB_RST_CON` at `0x1`, so the watchdog first global reset no longer occurs in the chain.
 - A written way back for the first eMMC write (vendor copy 2 intact, the BootROM fallback as the only path without USB).
+
+### Sixth trial build: the production U-Boot proper
+
+Trial 6 runs U-Boot proper as the real chain will (precondition 4 of the [write procedure](open-boot-chain-write.md)): patches 0001–0006 and the production defconfig, so `bootcmd` is `run wv_boot` (with its trailing `reset`), `MISC_INIT_R` and the ADC button are on, and there are no watchdog feeds and no progress codes. Two `kexec` artefacts are compensated, nothing else:
+- `fragments/kexec-production.config` adds only `POSITION_INDEPENDENT`; the resulting `.config` differs from the production one in that line alone (checked by `diff`).
+- Trial patch `0103` opens all clock gates in U-Boot proper's `arch_cpu_init`, as a cold reset leaves them (the clock part of `0101`; without it `misc_init_r` fails, trial 2). It is not combined with `0101`.
+
+New against trial 5: `misc_init_r` with open gates, `CRU_GLB_RST_CON` kept at `0x1` by `arch_cpu_init` (0006, checked in the disassembly), and the watchdog budget without feeds: from the last ping before `kexec -e` to the loader kernel's `dw_wdt` probe, against about 21.5 s. Trial 5 reached the jump 4.0 s after the ping, with feeds.
+
+Build: `UBOOT_FRAGMENT=bootloader/u-boot/fragments/kexec-production.config UBOOT_TRIAL_PATCH=bootloader/u-boot/trial-patches/0103-kexec-trial-open-clock-gates.patch tools/build-bootloader.sh OUT`. Two builds give the same `u-boot.bin`, sha256 `380b30bf…e269`. `System.map`: no eMMC write, RPMB or watchdog symbol; `misc_init_r` and `open_clock_gates` present.
+
+Evidence: OS_REG7 stays 0, so `kexec-uboot.sh` decides from the reset bits, `BUCK4_CMIN` `0x60` and the system counter, as in trials 1–5; PASS is unchanged. A failure gives no step: bit 3 with `0x60` means U-Boot proper ran and the watchdog reset later; another reset bit with `0x60` most likely means `wv_boot` reached its `reset` (a CRU first global soft reset) after a failed `wv_load` or `bootm` [S].
+
+Run procedure: as trial 4, with the lock text `T3 Code · U-Boot kexec trial 6` and `sh tools/obc/kexec-uboot.sh root@PANEL ~/WallView/out/obc-trial6/u-boot.bin 380b30bf…e269 ~/WallView/out/obc-cntvct 95a0815c…c38a "T3 Code · U-Boot kexec trial 6"`; the cleanup power cycle and `after-power-cycle` are planned for every result with `0x60` set, PASS included.
+
+Way back: as trial 4. No eMMC, ID block, env or BCB write; U-Boot proper has no eMMC write code. Everything it changes is volatile: the slot's running watchdog resets through the vendor chain at most about 21.5 s after the last ping, `wv_boot`'s `reset` also boots the vendor chain, and the plug `switch.zasuvka` clears the RK809 state and OS_REG7.
+
+### M3: OS_REG7 across a watchdog first global reset
+
+TF-A v2.15 sets `CRU_GLB_RST_CON` bits 0, 1, 6 and 7 in `soc_reset_config_all` [S], so in the open chain a watchdog reset is a first global reset from BL31 until U-Boot proper's `arch_cpu_init` writes `0x1` back. A hang of BL31 or of early U-Boot proper falls in that window, and N0.3 measured OS_REG7 only under the second global reset. `tools/obc/osreg-watchdog.sh root@PANEL "LOCK" watchdog-first` measures it from Linux: it sets the marker in OS_REG7 and bit 1 of `CRU_GLB_RST_CON`, kills `wallview-guard` and reads OS_REG7 after the reset. Nothing is written to the eMMC. Way back: the reset itself boots the vendor chain; the plug if SSH does not return within 6 minutes. If OS_REG7 is cleared, the try counter misses hangs in that window and only the marker catches them (armed until S4 of the [write procedure](open-boot-chain-write.md)).

@@ -1,0 +1,37 @@
+diff --git a/arch/arm/mach-rockchip/px30/Kconfig b/arch/arm/mach-rockchip/px30/Kconfig
+index 0f335dd0..1006b3ca 100644
+--- a/arch/arm/mach-rockchip/px30/Kconfig
++++ b/arch/arm/mach-rockchip/px30/Kconfig
+@@ -72,6 +72,15 @@ config ROCKCHIP_BOOT_MODE_REG
+ config ROCKCHIP_STIMER_BASE
+ 	default 0xff220020
+ 
++config ROCKCHIP_PX30_WDT_FIRST_GLOBAL_RESET
++	bool "Watchdog triggers a first global reset"
++	default y
++	help
++	  The TSADC always triggers a first global reset. Say Y to let the
++	  watchdog trigger a first global reset as well. Say N to keep the
++	  watchdog on the second global reset, as the Rockchip vendor boot
++	  chain does.
++
+ config SYS_SOC
+ 	default "px30"
+ 
+diff --git a/arch/arm/mach-rockchip/px30/px30.c b/arch/arm/mach-rockchip/px30/px30.c
+index 5a5c1193..096db5f8 100644
+--- a/arch/arm/mach-rockchip/px30/px30.c
++++ b/arch/arm/mach-rockchip/px30/px30.c
+@@ -298,8 +298,10 @@ int arch_cpu_init(void)
+ 	/* Clear the force_jtag */
+ 	rk_clrreg(&grf->cpu_con[1], 1 << 7);
+ 
+-	/* Make TSADC and WDT trigger a first global reset */
+-	clrsetbits_le32(&cru->glb_rst_con, 0x3, 0x3);
++	if (IS_ENABLED(CONFIG_ROCKCHIP_PX30_WDT_FIRST_GLOBAL_RESET))
++		clrsetbits_le32(&cru->glb_rst_con, 0x3, 0x3);
++	else
++		clrsetbits_le32(&cru->glb_rst_con, 0x3, 0x1);
+ 
+ 	return 0;
+ }

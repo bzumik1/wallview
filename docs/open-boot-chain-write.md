@@ -19,6 +19,7 @@ Nothing else is written: ID block copies 2-5 (sectors 1088, 2112, 3136, 4160), v
 The chain protects itself with the watchdog, a try counter in a register that survives a watchdog reset, and the BootROM's fallback to vendor copy 2 when copy 1 is invalid.
 
 - **TPL**, first code of the chain, before DRAM init: writes `CRU_GLB_RST_CON` = `0x1` (the vendor value, under which a watchdog reset is calibrated [P]), increments the try counter in OS_REG7 (`0xff01021c`, value `0x575654nn`, `nn` = starts since the last confirmation) and arms `dw_wdt` with the longest timeout (`WDT_CR` `0x9`, `TORR` TOP 15, as Linux leaves it).
+- **SPL and U-Boot proper** keep `CRU_GLB_RST_CON` at `0x1` in `arch_cpu_init` (patch 0006). Upstream writes `0x3` there, which makes a watchdog reset a first global reset: never run on this panel, and not known to keep OS_REG7. Without 0006 the guard's own wait for the watchdog would be such a reset.
 - **SPL**: restarts the watchdog and decides. If there have been more than 3 starts without confirmation, or the marker reads `WTRY`, it runs the **guard**: it zeroes sector 64 (the header of copy 1), then the marker, writes `0x575647rr` to OS_REG7 (`rr` = reason: 1 tries, 2 marker, 3 SPL load failure) and waits for the watchdog. If the marker reads `TRIL`, the SPL writes `WTRY` and boots on. An SPL that cannot load the FIT also takes the guard (reason 3) instead of download mode. If the write of sector 64 fails, the SPL writes nothing more and boots on.
 - **U-Boot proper**: has no eMMC write code and no watchdog driver, so it can neither write the eMMC nor stop the watchdog. `wv_boot` reads `recovery`, enables the watchdog node in the loader's DTB and runs `bootm`, the sequence that passed kexec trial 5 [P].
 - **Loader and slot**: the loader kernel takes over the running watchdog (`watchdog.open_timeout=180`) [P, trial 5], and the slot's `wallview-guard` feeds it [P]. A slot marked good writes 0 to OS_REG7 (the **confirmation**; a slot change that must be installed before the write). Under the vendor chain OS_REG7 is always 0 [P], so the change is harmless there.
@@ -31,7 +32,7 @@ A power cycle clears OS_REG7 [P], and so does the RK809 restart path of `reboot`
 1. Jakub's explicit sentence in his own thread that the panel may be lost for good, after reading section 7.
 2. A `risk-reviewer` (Fable) GO on this document and on the patches of the commit named in PR #135.
 3. Images from two identical builds of that commit (`SHA256SUMS` equal for `idbloader.img`, `u-boot.itb`, `u-boot.bin`), the host test of the guard decision passed, and the ELF checks: no eMMC write or watchdog symbol in U-Boot proper, and the OS_REG7 and watchdog writes in the TPL.
-4. M1 done (2026-12-06, OS_REG7 cleared by `reboot`), and trial 6 (the production `u-boot.bin` by `kexec`) PASS.
+4. M1 done (2026-12-06, OS_REG7 cleared by `reboot`), and trial 6 (the production U-Boot proper by `kexec`, [no USB](open-boot-chain-no-usb.md#sixth-trial-build-the-production-u-boot-proper)) PASS, and M3 (OS_REG7 across a watchdog first global reset) measured.
 5. The OS_REG7 confirmation installed in the running slot and in golden, through the normal OTA install by the coordinator.
 6. The panel lock, a #7 `Start` with the way back, retaken and checked after every reboot (the lock lives in `/tmp`), and agent context below 100 k.
 
@@ -68,8 +69,9 @@ Way back from any stage: from Linux, `dd` sectors 64-263 from the backup and zer
 | SPL guard write fails | the SPL boots on; next failure repeats | — | as the next rows |
 | SPL cannot load the FIT | guard reason 3, copy 2 | — | automatic, then restore from Linux |
 | TF-A v2.15, U-Boot proper, the loader kernel hang | watchdog reset, counter +1; after 3 the SPL guard; the marker catches the first start even across power cycles | — | automatic (R3, needs R1) |
-| slot kernel fails under TF-A v2.15 (patch 0005 calls vendor SiP services TF-A v2.15 lacks) | the loader's `WALLVIEW-TRIES` take golden after 3; if golden fails too: watchdog resets count, the SPL guard, copy 2 | — | automatic for watchdog resets; for panic restarts only while the marker is armed (M1) |
+| slot kernel fails under TF-A v2.15 (kernel patch 0005 calls vendor SiP services TF-A v2.15 lacks) | the loader's `WALLVIEW-TRIES` take golden after 3; if golden fails too: watchdog resets count, the SPL guard, copy 2 | — | automatic for watchdog resets; for panic restarts only while the marker is armed (M1) |
 | panic or `reboot` loop through RK809 restarts after the marker is zeroed | the counter is cleared each time (M1) | — | **not covered** after the marker is zeroed; it stays armed until S4 has passed, and later loops are the loader's golden fallback, as under the vendor chain |
+| BL31 or early U-Boot proper hangs | TF-A v2.15 sets the watchdog to a first global reset until U-Boot proper's `arch_cpu_init` writes `0x1`, so the reset is a first global reset | — | automatic while the marker is armed; the counter only if OS_REG7 survives that reset (M3 in [no USB](open-boot-chain-no-usb.md#m3-os_reg7-across-a-watchdog-first-global-reset)) |
 | watchdog budget: SPL kick to the loader kernel's `dw_wdt` probe longer than the timeout | watchdog reset, counter +1, guard after 3 | — | automatic; trial 5 measured U-Boot proper start to the kernel jump at 4.0 s [P] |
 | the guard zeroes copy 1 after a transient fault | the vendor chain runs, as today | — | rewrite sector 64 from Linux |
 
