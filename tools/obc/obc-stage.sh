@@ -21,6 +21,7 @@ RK809_REGISTERS=/sys/kernel/debug/regmap/0-0020/registers
 
 WRITE=no
 OWNER=
+COPY2_ADVICE="Do not reboot. If the marker is not zero, run disarm; if sector $HEADER holds a valid header, run copy2 BACKUP SHA256, otherwise tell Jakub"
 
 usage() {
 	cat >&2 <<EOF
@@ -31,12 +32,14 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   s1 BACKUP SHA256                    zero sector $HEADER (the header of ID block copy 1)
   s2 BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
                                       needs sector $HEADER zero: u-boot.itb to smatek, marker WTRY, idbloader body, then its header
-  arm IDBLOADER SHA256 ITB SHA256     needs the body and u-boot.itb on disk: marker TRIL, then the idbloader header to sector $HEADER
+  arm BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
+                                      needs the body and u-boot.itb on disk: marker TRIL, then the idbloader header to sector $HEADER
   rearm                               marker TRIL
   disarm                              marker zero
   tries4                              OS_REG7 = $OS_REG7_TRIES4 (volatile)
   way-back BACKUP SHA256              sector $HEADER zero, marker zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup
-s1, s2 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
+  copy2 BACKUP SHA256                 needs a valid header in sector $HEADER: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
+s1, s2, arm and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 EOF
 	exit 2
@@ -205,8 +208,8 @@ check_backup() {
 check_copy2() {
 	drop_caches
 	read_disk "$COPY2" "$COPY1_SECTORS" "$TMP/copy2"
-	header_valid "$TMP/copy2" || die "ID block copy 2 on disk has no valid header; nothing written"
-	cmp -s "$TMP/copy2" "$TMP/bcopy1" || die "ID block copy 2 on disk differs from copy 1 of the backup; nothing written"
+	header_valid "$TMP/copy2" || die "ID block copy 2 on disk has no valid header; nothing written. $COPY2_ADVICE"
+	cmp -s "$TMP/copy2" "$TMP/bcopy1" || die "ID block copy 2 on disk differs from copy 1 of the backup; nothing written. $COPY2_ADVICE"
 }
 
 check_disk() {
@@ -345,8 +348,11 @@ on_disk_or_stop() {
 }
 
 cmd_arm() {
+	check_backup "$1" "$2"
+	shift 2
 	check_idb "$1" "$2"
 	check_itb "$3" "$4"
+	check_copy2
 	slice "$1" 1 $((IDB_SECTORS - 1)) "$TMP/body"
 	on_disk_or_stop $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body" "the idbloader body"
 	on_disk_or_stop "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" "u-boot.itb in smatek"
@@ -374,6 +380,22 @@ cmd_way_back() {
 	write_disk "$1" "$HEADER" "$HEADER" 1 "backup header of copy 1"
 }
 
+cmd_copy2() {
+	check_backup "$1" "$2"
+	drop_caches
+	read_disk "$HEADER" 1 "$TMP/h"
+	header_valid "$TMP/h" || die "sector $HEADER holds no valid header, so copy 2 is the only ID block; nothing written. Do not reboot, tell Jakub"
+	write_disk "$TMP/bcopy1" 0 "$COPY2" "$COPY1_SECTORS" "copy 1 of the backup to ID block copy 2"
+	[ "$WRITE" = yes ] || return 0
+	check_copy2
+	say "ID block copy 2 equals copy 1 of the backup"
+}
+
+check_hooks() {
+	[ "$WRITE" = yes ] && [ "$DISK" = /dev/mmcblk0 ] || return 0
+	[ -z "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}" ] || die "--write to /dev/mmcblk0 with OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set"
+}
+
 while [ $# -gt 0 ]; do
 	case $1 in
 	--write) WRITE=yes; shift ;;
@@ -384,6 +406,7 @@ done
 [ $# -ge 1 ] || usage
 cmd=$1
 shift
+check_hooks
 check_disk
 check_lock
 
@@ -392,10 +415,11 @@ state) [ $# -eq 0 ] || [ $# -eq 2 ] || usage; cmd_state "$@" ;;
 verify) [ $# -eq 6 ] || usage; cmd_verify "$@" ;;
 s1) [ $# -eq 2 ] || usage; cmd_s1 "$@" ;;
 s2) [ $# -eq 6 ] || usage; cmd_s2 "$@" ;;
-arm) [ $# -eq 4 ] || usage; cmd_arm "$@" ;;
+arm) [ $# -eq 6 ] || usage; cmd_arm "$@" ;;
 rearm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" TRIL "marker TRIL" ;;
 disarm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
 tries4) [ $# -eq 0 ] || usage; cmd_tries4 ;;
 way-back) [ $# -eq 2 ] || usage; cmd_way_back "$@" ;;
+copy2) [ $# -eq 2 ] || usage; cmd_copy2 "$@" ;;
 *) usage ;;
 esac

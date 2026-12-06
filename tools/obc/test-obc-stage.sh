@@ -96,6 +96,9 @@ order() {
 expect_out() {
 	grep -qx "$1" "$work/out" || { cat "$work/out" >&2; fail "output lacks \"$1\""; }
 }
+expect_stop() {
+	grep -q "^STOP: $1" "$work/out" || { cat "$work/out" >&2; fail "output lacks \"STOP: $1\""; }
+}
 expect_state() {
 	run_ok state "$idb" "$idb_sha"
 	expect_out "$1"
@@ -136,7 +139,7 @@ expect_out 'copy 2 header (sector 1088): valid'
 expect_out 'marker (sector 5882879): zero'
 ok "state of the vendor layout${real:+ from the local backup}"
 
-for c in "s1 $B" "s2 $B $I $T" "arm $I $T" "rearm" "disarm" "way-back $B" "verify $B $I $T"; do
+for c in "s1 $B" "s2 $B $I $T" "arm $B $I $T" "rearm" "disarm" "way-back $B" "verify $B $I $T" "copy2 $B"; do
 	run_ok $c
 	unchanged "dry run $c wrote"
 done
@@ -171,7 +174,7 @@ head -c $((itb_n * 512)) /dev/urandom > "$work/notfit"
 nf_sha=$(sha256sum "$work/notfit" | cut -d' ' -f1)
 { printf '\320\015\376\355'; head -c $((32768 * 512)) /dev/zero; } > "$work/bigfit"
 bf_sha=$(sha256sum "$work/bigfit" | cut -d' ' -f1)
-for c in "s2 $B $I $itb 0000" "s2 $B $I $work/notfit $nf_sha" "s2 $B $I $work/bigfit $bf_sha" "arm $I $itb 0000" "arm $I $work/notfit $nf_sha"; do
+for c in "s2 $B $I $itb 0000" "s2 $B $I $work/notfit $nf_sha" "s2 $B $I $work/bigfit $bf_sha" "arm $B $I $itb 0000" "arm $B $I $work/notfit $nf_sha"; do
 	run_stop $c
 	wr_stop $c
 done
@@ -188,21 +191,39 @@ done
 unchanged "a bad backup wrote"
 ok "bad backup: copies 1 and 2 differ, sha256"
 
+advice="Do not reboot. If the marker is not zero, run disarm; if sector 64 holds a valid header, run copy2 BACKUP SHA256, otherwise tell Jakub"
 zero 1088 1
-for c in "s1 $B" "way-back $B"; do
+for c in "s1 $B" "way-back $B" "arm $B $I $T"; do
 	run_stop $c
 	wr_stop $c
-	expect_out "STOP: ID block copy 2 on disk has no valid header; nothing written"
+	expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
 done
 put "$work/c2h" 0 1088 1
 dd if=/dev/urandom of="$loop" bs=512 seek=2000 count=1 conv=notrunc,fsync 2>/dev/null
-for c in "s1 $B" "way-back $B"; do
+for c in "s1 $B" "way-back $B" "arm $B $I $T"; do
 	wr_stop $c
-	expect_out "STOP: ID block copy 2 on disk differs from copy 1 of the backup; nothing written"
+	expect_stop "ID block copy 2 on disk differs from copy 1 of the backup; nothing written. $advice\$"
 done
 put "$work/backup" 2000 2000 1
 unchanged "a bad copy 2 let a command write"
-ok "s1 and way-back stop on a bad copy 2 before any write"
+ok "s1, arm and way-back stop on a bad copy 2 before any write and say what to do"
+
+zero 1088 1
+dd if=/dev/urandom of="$loop" bs=512 seek=2000 count=1 conv=notrunc,fsync 2>/dev/null
+damaged=$(sectors 0 16384)
+run_ok copy2 $B
+expect_out "dry run: would write copy 1 of the backup to ID block copy 2: 1024 sectors to 1088-2111"
+[ "$(sectors 0 16384)" = "$damaged" ] || fail "copy2 dry run wrote"
+wr copy2 $B
+[ "$(order)" = "wrote copy 1 of the backup to ID block copy 2|" ] || fail "copy2 order: $(order)"
+expect_out "ID block copy 2 equals copy 1 of the backup"
+unchanged "copy2 did not restore exactly sectors 1088-2111"
+wr copy2 $B
+unchanged "a second copy2"
+wr_stop copy2 "$work/bad-backup" $bb_sha
+wr_stop copy2 "$work/backup" 0000
+unchanged "copy2 with a bad backup wrote"
+ok "copy2 restores sectors 1088-2111 from the backup under a valid copy 1, read back, rerunnable"
 
 wr s1 $B
 [ "$(sectors 64 1)" = "$(zero_sha 1)" ] || fail "s1 did not zero 64"
@@ -213,12 +234,12 @@ ok "s1 zeroes only sector 64"
 zero 1088 1
 run_stop s2 $B $I $T
 wr_stop s2 $B $I $T
-expect_out "STOP: ID block copy 2 on disk has no valid header; nothing written"
+expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
 put "$work/c2h" 0 1088 1
 [ "$(sectors 65 16319)" = "$(file_sectors "$work/backup" 65 16319)" ] && [ "$(sectors 5850112 32768)" = "$smatek_start" ] || fail "s2 wrote with a bad copy 2"
 ok "s2 stops on a bad copy 2 before any write"
 
-wr_stop arm $I $T
+wr_stop arm $B $I $T
 [ "$(sectors 64 1)" = "$(zero_sha 1)" ] || fail "arm wrote the header over a vendor body"
 ok "arm stops while the body is not the idbloader's"
 
@@ -243,15 +264,27 @@ expect_out "smatek: u-boot.itb"
 expect_out "marker (sector 5882879): zero"
 ok "verify after a guard run (the S2 pass check)"
 
+zero 1088 1
+for c in "arm $B $I $T" "way-back $B"; do
+	wr_stop $c
+	expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
+done
+[ "$(sectors 64 1)" = "$(zero_sha 1)" ] && [ "$(sectors 5882879 1)" = "$(zero_sha 1)" ] || fail "arm or way-back wrote with a bad copy 2"
+wr_stop copy2 $B
+expect_stop "sector 64 holds no valid header, so copy 2 is the only ID block; nothing written. Do not reboot, tell Jakub\$"
+[ "$(sectors 1088 1)" = "$(zero_sha 1)" ] || fail "copy2 wrote under a zero sector 64"
+put "$work/c2h" 0 1088 1
+ok "arm stops on a bad copy 2 after s2; copy2 refuses under a zero sector 64"
+
 dd if=/dev/urandom of="$loop" bs=512 seek=5850112 count=1 conv=notrunc,fsync 2>/dev/null
-run_ok arm $I $T
+run_ok arm $B $I $T
 expect_out "dry run: u-boot.itb in smatek on disk differs; with --write this stops here"
-wr_stop arm $I $T
+wr_stop arm $B $I $T
 [ "$(sectors 64 1)" = "$(zero_sha 1)" ] && [ "$(sectors 5882879 1)" = "$(zero_sha 1)" ] || fail "arm wrote with a damaged itb"
 put "$work/itb.pad" 0 5850112 1
 ok "arm re-verifies u-boot.itb in smatek"
 
-wr arm $I $T
+wr arm $B $I $T
 expect_state 'marker (sector 5882879): TRIL'
 expect_state 'header (sector 64): idbloader'
 wr disarm
@@ -263,7 +296,7 @@ ok "arm, disarm, rearm"
 zero 64 1
 zero 65 $((idb_n - 1))
 expect_state 'next start: vendor chain from copy 2'
-wr_stop arm $I $T
+wr_stop arm $B $I $T
 wr s2 $B $I $T
 expect_state 'header (sector 64): idbloader'
 ok "s2 cut off after the itb and WTRY: header zero, vendor chain, s2 reruns"
@@ -283,7 +316,7 @@ ok "way-back order: header zero, marker zero, body, header; sectors 0-16383 rest
 
 wr s1 $B
 wr s2 $B $I $T
-wr arm $I $T
+wr arm $B $I $T
 zero 64 1
 expect_state 'next start: vendor chain from copy 2'
 wr way-back $B
@@ -301,6 +334,19 @@ ok "way-back cut off after the header zero or within the body: vendor chain, way
 wr way-back $B
 [ "$(sectors 0 16384)" = "$start" ] || fail "second way-back"
 ok "way-back is idempotent"
+
+wr s1 $B
+wr s2 $B $I $T
+wr arm $B $I $T
+dd if=/dev/urandom of="$loop" bs=512 seek=1500 count=1 conv=notrunc,fsync 2>/dev/null
+wr_stop way-back $B
+expect_state 'header (sector 64): idbloader'
+wr disarm
+wr copy2 $B
+expect_state 'next start: open chain from copy 1'
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back after copy2"
+ok "bad copy 2 under the armed chain: way-back stops, disarm, copy2, way-back restores"
 
 run_stop tries4
 wr_stop tries4
@@ -332,5 +378,12 @@ disk_dev=$work/disk2.img
 run_on_disk state > "$work/out" 2>&1 && fail "a file as the disk"
 expect_out "STOP: $work/disk2.img is not a block device"
 ok "bad disk: p16 name, p16 start, not a block device"
+
+disk_dev=/dev/mmcblk0
+run_on_disk --write --lock "test owner" disarm > "$work/out" 2>&1 && fail "--write to /dev/mmcblk0 with test hooks"
+expect_out "STOP: --write to /dev/mmcblk0 with OBC_LOCK_DIR, OBC_REGS or OBC_DEVMEM set"
+run_on_disk state > "$work/out" 2>&1 || true
+grep -q 'OBC_LOCK_DIR' "$work/out" && fail "the hook check stopped a dry run"
+ok "--write to /dev/mmcblk0 refuses the test hooks"
 
 echo "all $pass passed"
