@@ -12,6 +12,8 @@ Jakub's direction (2026-12-01):
 - Everything is configured from Home Assistant: Wi-Fi through Improv over Bluetooth, settings on the panel's device page, kiosk sign-in through the WallView integration. The panel asks for input only where physical presence is the point: confirmation prompts.
 - There is no USB access to installed panels, so every path, including recovery, works over the air.
 
+Jakub's decision (2026-12-06), extending the direction above: a person standing at the panel can change the brightness right there, not only through Home Assistant. Everything that can be set on the panel can also be set from Home Assistant, and the two stay in sync: a change on the panel shows on the Home Assistant entity and the other way round. The [control centre](#control-centre) is where this input lives; configuration (Wi-Fi, sign-in, limits, timers) stays in Home Assistant.
+
 | Question | Decision |
 |---|---|
 | Improv authorisation | a tap on the panel, every time (Jakub) |
@@ -25,6 +27,7 @@ Jakub's direction (2026-12-01):
 | Factory reset | the Home Assistant button plus a hold on the panel, or golden's rescue screen; no power-cycle trigger ([factory reset](#factory-reset)) |
 | Screensaver on the panel | local timer with Off, Black, Clock; photos only in Home Assistant; default Black after 2 min, wake on presence on |
 | Rollback notice | in Home Assistant and on the Info screen, not as its own screen |
+| Settings at the panel | a pull-down control centre from the top edge: brightness and Auto brightness, volume, voice mode, microphone mute, display off, (i); each mirrors a Home Assistant entity (Jakub, 2026-12-06) |
 
 ## Writing for the screen
 
