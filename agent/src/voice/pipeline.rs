@@ -94,11 +94,28 @@ impl Pipeline {
         }
     }
 
-    pub fn set_follow_up(&mut self, on: bool) {
+    pub fn set_follow_up(&mut self, now: Instant, on: bool) -> Vec<Action> {
         self.follow_up = on;
-        if !on {
-            self.continue_conversation = false;
+        if on {
+            return Vec::new();
         }
+        self.continue_conversation = false;
+        let listening = matches!(self.phase, Phase::Starting { .. } | Phase::Confirming { .. } | Phase::Streaming { .. });
+        if !(self.follow_up_run && listening) {
+            return Vec::new();
+        }
+        self.follow_up_run = false;
+        self.phase = Phase::Idle;
+        self.next_start = now + NEXT_RUN;
+        vec![Action::Stop]
+    }
+
+    pub fn follow_up_run(&self) -> bool {
+        self.follow_up_run
+    }
+
+    pub fn speech_starting(&self) -> bool {
+        matches!(self.phase, Phase::Starting { stage: Stage::Speech, .. } | Phase::Confirming { stage: Stage::Speech, .. })
     }
 
     pub fn streaming(&self) -> bool {
@@ -577,7 +594,7 @@ mod tests {
     fn a_follow_up_question_is_forgotten_when_the_mode_changes() {
         let now = Instant::now();
         let mut pipeline = Pipeline::new(now);
-        pipeline.set_follow_up(true);
+        pipeline.set_follow_up(now, true);
         pipeline.tick(now, Mode::Button);
         pipeline.listen(now, Mode::Button);
         started(&mut pipeline, now);
@@ -709,7 +726,7 @@ mod tests {
     fn a_follow_up_question_continues_the_conversation_after_the_answer() {
         let now = Instant::now();
         let mut pipeline = Pipeline::new(now);
-        pipeline.set_follow_up(true);
+        pipeline.set_follow_up(now, true);
         pipeline.listen(now, Mode::Button);
         started(&mut pipeline, now);
         pipeline.event(now, Event::SpeechEnd);
@@ -729,6 +746,37 @@ mod tests {
         pipeline.listen(now + NEXT_RUN, Mode::Button);
         assert!(pipeline.response(now, false).is_empty());
         assert_eq!(pipeline.event(now, Event::RunStart), vec![Action::WakeDisplay, Action::Cue]);
+    }
+
+    #[test]
+    fn turning_follow_up_off_ends_a_follow_up_run() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.set_follow_up(now, true);
+        pipeline.listen(now, Mode::Button);
+        assert!(pipeline.set_follow_up(now, true).is_empty());
+        answered_with_a_question(&mut pipeline, now);
+        assert_eq!(pipeline.tick(now, Mode::Button), vec![speech_start("c1")]);
+        assert!(pipeline.follow_up_run() && pipeline.speech_starting());
+        assert!(pipeline.response(now, false).is_empty());
+        assert_eq!(pipeline.event(now, Event::RunStart), vec![Action::WakeDisplay, Action::FollowUpCue]);
+        assert!(!pipeline.speech_starting());
+        assert_eq!(pipeline.set_follow_up(now, false), vec![Action::Stop]);
+        assert!(!pipeline.wants_microphone() && !pipeline.follow_up_run());
+        assert!(pipeline.event(now, Event::RunEnd).is_empty());
+        assert!(pipeline.tick(now + NEXT_RUN, Mode::Button).is_empty());
+    }
+
+    #[test]
+    fn turning_follow_up_off_keeps_a_pressed_run() {
+        let now = Instant::now();
+        let mut pipeline = Pipeline::new(now);
+        pipeline.set_follow_up(now, true);
+        pipeline.listen(now, Mode::Button);
+        assert!(pipeline.speech_starting() && !pipeline.follow_up_run());
+        started(&mut pipeline, now);
+        assert!(pipeline.set_follow_up(now, false).is_empty());
+        assert!(pipeline.wants_microphone());
     }
 
     fn answered_with_a_question(pipeline: &mut Pipeline, now: Instant) {
@@ -776,7 +824,7 @@ mod tests {
     fn turning_follow_up_off_drops_a_pending_question() {
         let now = Instant::now();
         let mut pipeline = Pipeline::new(now);
-        pipeline.set_follow_up(true);
+        pipeline.set_follow_up(now, true);
         pipeline.listen(now, Mode::Button);
         started(&mut pipeline, now);
         pipeline.event(now, Event::SpeechEnd);
@@ -784,9 +832,9 @@ mod tests {
         pipeline.event(now, Event::TtsEnd { has_audio: true });
         pipeline.event(now, Event::TtsStreamStart);
         pipeline.event(now, Event::RunEnd);
-        pipeline.set_follow_up(false);
+        pipeline.set_follow_up(now, false);
         pipeline.playback_finished(now, true);
-        pipeline.set_follow_up(true);
+        pipeline.set_follow_up(now, true);
         assert!(pipeline.tick(now + NEXT_RUN, Mode::Button).is_empty());
         assert!(!pipeline.wants_microphone());
     }
