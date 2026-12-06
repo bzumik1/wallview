@@ -952,6 +952,17 @@ interface headers under `tests/touchfw/fake-include/` are our own minimal defini
   hits, no time-model miss (SIM-U5-3 6.448 / 6.578 ms, SIM-U5-9c 30.751 / 30.651 ms, parity 0.994 / 1.000). Signal v4:
   P-R2-2, P-R2-4, P-R2-5 hit, **miss** P-R2-1 (0.625 of nodes in 175..205) and **miss** P-R2-3 (|d| <= 2 in 0.9888
   of nodes in non-zero rows against >= 0.99; 0.993 in I2). Posted on #67.
+- I4-0117 (batch I4, 2026-12-06 01:17 UTC, image 2026.12.1.dev43 slot A with the PDM microphone card, browser
+  Chromium): 4 items, every rc 0, no stop, S info rows before and after, restore 5/5. The first out-of-sample test of
+  `predictions-U6.json` (`33f77811…`, frozen on #67 before the run). Scored once against U6 and
+  `predictions-signal-v4.json` (`reviewer`, no finding on the scoring): S2 and RK not refuted; all 21 simulator entries
+  hit, no time-model miss. SIM-U6-3 6.311 / 6.412 ms, inside even the unrounded [6.003, 6.540]; SIM-U6-13a to 13d, the
+  sharp time tests, within about 0.06 ms of their predicted values; SIM-U6-9a hits only through its wide two-mode
+  interval (24.99 / 25.13 against 25.36 predicted); SIM-U6-9c 30.677 / 30.653 ms; parity 0.997 / 1.000. Signal v4:
+  P-R2-2, P-R2-4, P-R2-5 hit, **miss** P-R2-1 (0.683 of nodes in 175..205); P-R2-3 hits at 0.9913 against >= 0.99, a
+  margin of about 9 of 7584 nodes, after 0.993 (I2) and 0.9888 (I3): it flips around its bound and is no evidence for
+  v4. The scorer reads "converted" as non-zero and the zero-rows part only as at most 7 non-zero rows; I4 has 26 dumps
+  with 3 to 5 non-zero rows (5 in I3). Posted on #67.
 
 ## 12. What is left for phase 1
 
@@ -1019,7 +1030,7 @@ image would need a flash and is not part of phase 1.
 |---|---|---|---|
 | I2 | about 5 min of batch plus P1-P2 checks, about 15 min under the lock in all | no | after `predictions-U4.json` is frozen and Jakub's go |
 | I3 | the same, a later time of day than I2 | no | after `predictions-U5.json` is frozen |
-| I4 | the same as I3 | no | after `predictions-U6.json` is frozen; tests U6 out of sample |
+| I4 | the same as I3 | no | done (I4-0117, every U6 entry hits; 11) |
 | F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after `predictions-F-sim.json` (`ff77d1cd…`) is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
 
 The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
