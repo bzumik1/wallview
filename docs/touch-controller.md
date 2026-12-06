@@ -590,14 +590,15 @@ simulator and for the F entries of the signal predictions. Plan, results and sco
   event-0 read one frame after a pressed read that was 3 frames after the one before it, 11 of 11; a count-0 read 2
   frames after it, 4 of 4). Four steps of 4 frames inside a contact contradicted "no step above 3"; dropouts came back
   after 3 to 12 frames. Seven dropouts, 6 of them at a four-node corner by a proxy (G-TRK-2), with no fall of the last
-  amplitude bytes and `detect_thr` 46 or 47. Touched frames take 14.1 ms (light) and 19.1 ms (firm) per counted frame
-  at the median, against 9.08 ms assumed.
+  amplitude bytes and `detect_thr` 46 or 47. Touched frames take a median of 14.68 ms per counted frame in F03, and
+  14.1 ms (light, F05) and 19.1 ms (firm, F06) in the one-frame steps of the holds, against 9.08 ms assumed.
 - **Not tested:** the holds planned on a column boundary read 13-22 raw units to its right with finger and stylus
   alike (the mode-5 centroid snaps to the column centre), so no hold was classed as a boundary or corner and the
   boundary and corner footprint predictions (P-F1-1b, P-F1-3) are not measured.
 - **Common mode:** the common-mode level of mode-1 raw rose from +7.6 to +16.4 counts over 27 min with a person
-  present (earlier sessions -2.30 to +4.88; the F rehearsal without a finger, the same items, -0.14 to -1.12); the
-  source is open.
+  present, the guide pages on the display, an uptime of 35,013-36,635 s and in the afternoon (earlier sessions -2.30
+  to +4.88; the F rehearsal without a finger, the same items, -0.14 to -1.12); these are not separated, the source is
+  open (G-SIG-10).
 - **Stylus (exploratory):** rubber and disc tips give 88-90 at node centres against 106 (finger light) and 125 (firm),
   and 35-40 on the boundary targets, near the detection threshold 37; there mode 0 shows 2-6 releases per hold, none
   for the finger.

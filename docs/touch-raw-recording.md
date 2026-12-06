@@ -1074,26 +1074,25 @@ common-mode analysis (`tests/touchfw/analyze_common_mode.py`) are exploratory an
   fell in the boundary or corner class. The holds planned on the column boundary (T2 and T4, raw x 240) read to its
   right with the finger and with both styluses alike: the scorer's mode-5 centroids in F04 lie at x 270 and 262, and
   the gap analysis (`local/f-analysis/gap-analysis.md`) gives medians of +20 and +22 units in x for the finger and +13
-  and +17 for the stylus (mode 0: +18 and +14 finger, +13 and +14 stylus), T1 and T3 within 0-8 units, and T5 right in
-  mode 15 but +21 in mode 0 for every tool. The mode-5 centroid snaps to the column centre, so the offset belongs to
-  the column grid and the firmware's position mapping, not to the hand [I]; F09's drag B (planned line x = 240) shows
-  the same: its centroids lie 29.4 units off the line (median), and 0.97 of them within 10 units of a node column
-  centre. So no hold was classed as a column boundary or a four-node corner, the boundary and corner physics of
+  and +17 for the stylus (mode 0: +18 and +14 finger, +13 and +14 stylus), T1 and T3 within 0-8 units, and T5 on
+  target in mode 15 but +21 in mode 0 for every tool. The mode-5 centroid snaps to the column centre, so the offset
+  belongs to the column grid and the firmware's position mapping, not to the hand [I]; F09's drag B (planned line x =
+  240) shows the same: its centroids lie 29.4 units off the line (median), and 0.97 of them within 10 units of a node
+  column centre. So no hold was classed as a column boundary or a four-node corner, the boundary and corner physics of
   P-F1-1b and P-F1-3 were not tested, and F says nothing for or against the corner hypothesis of G-TRK-2 by this
   route. By the planned targets T4 - T1 would have been +0.032 against the predicted +0.20; that figure is not an
   outcome, because the holds did not land on the classes. The hit of P-F1-2b rests on one hold, 0.953 against >= 0.95.
 
-
   What the P-F3 outcomes say. The lift path of alg 12.5 holds in F03 (P-F3-2, P-F3-3). The five steps of 4 that make
   P-F3-1 a miss by the rule are an artefact of its 9.08 ms window: they have a counter difference of at most 3 and the
   touched frames take a median of 14.68 ms per counter step (14.1 ms light and 19.1 ms firm in the dc = 1 steps of the
-  holds, up to 47.6 ms per counted frame). What does contradict "no step above 3" is 4 steps whose counter difference
-  is 4 and that the rule leaves unresolved; post hoc and not counting, the counter difference alone is above 3 in 4 of
-  2927 steps and never above 4. Dropouts came back after steps of 3 to 12 frames, not mostly within 3 (P-F3-4 to
-  P-F3-6; `v6` names no fit data for them, so the misses are plain misses). The amplitude of the last real reports did
-  not fall before the corner dropouts (P-F3-7), and `detect_thr` was 46 or 47 where 37..46 was predicted (P-F3-8); the
-  draft v7 reads the dropouts as a rejection of a candidate whose amplitude holds (P-F3-7b) and the raised
-  `detect_thr` as the negative-node term the interval left out (P-DT-1) [I].
+  F05 and F06 holds, up to 47.6 ms per counted frame). What does contradict "no step above 3" is 4 steps whose counter
+  difference is 4 and that the rule leaves unresolved; post hoc and not counting, the counter difference alone is
+  above 3 in 4 of 2927 steps and never above 4. Dropouts came back after steps of 3 to 12 frames, not mostly within 3
+  (P-F3-4 to P-F3-6; `v6` names no fit data for them, so the misses are plain misses). The amplitude of the last real
+  reports did not fall before the corner dropouts (P-F3-7), and `detect_thr` was 46 or 47 where 37..46 was predicted
+  (P-F3-8); the draft v7 reads the dropouts as a rejection of a candidate whose amplitude holds (P-F3-7b) and the
+  raised `detect_thr` as the negative-node term the interval left out (P-DT-1) [I].
 
   Stylus (S1 and S3 record 15, rubber and disc; S2 and S4 record 0; exploratory, one run per tool and mode, so 1 to 2
   holds per cell, classes by target geometry, not by measured centroid):
@@ -1312,21 +1311,24 @@ its hash posted before the run, as for batch C.
   `t3-mac · touch raw recording #67 · F rehearsal, no finger, read-only, no flash`. Duration: about 22-25 min (the
   rehearsal of 2026-12-06 took 22 min 09 s, 19 guards, the lock held about 70 % of the time). Way back: nothing to
   undo; the guard and its dead-man rebind the driver and free the lock, and a halt is handled by `steps.txt` step 10.
-  Decides: if c stays near -1..+1 (the rehearsal of 2026-12-06 gave -0.14 to -1.12), the clock and the uptime did not
-  raise c in F, and the person or the guide pages on the panel's display (F used the `view` switch) did; this batch
-  alone does not separate those two. If c rises without a person, B is not needed for c. To separate them, repeat
-  it as U-A2 right after, the same items without a finger but with the guide pages on the display (`touchview on`,
-  its guard and deadline as in F; a halt in the browser restart rolls back by itself, so U-A2 is run only if U-A was
-  clean). c in U-A2 above U-A with no finger points to the display content (backlit pixels beside the sensor);
-  equal c in both points to the person.
+  Decides: if c stays near -1..+1 (the rehearsal of 2026-12-06 gave -0.14 to -1.12), the time of day did not raise c
+  in F, and neither did the uptime if U-A's uptime lands in the F range (35,013-36,635 s); otherwise U-A rules out
+  the time of day only. What remains is the person or the guide pages on the panel's display (F used the `view`
+  switch); this batch alone does not separate those two. If c rises without a person, B is not needed for c. To
+  separate them, repeat it as U-A2 right after, the same items without a finger but with the guide pages on the
+  display (`touchview on`, its guard and deadline as in F; a halt in the browser restart rolls back by itself, so U-A2
+  is run only if U-A was clean). c in U-A2 above U-A with no finger points to the display content (backlit pixels
+  beside the sensor); equal c in both points to the person.
 - U-B, common-mode logger. A daytime window of several hours (not 24-48 h, to limit lock cycles). Under the lock, one
   batch C probe (`reset` and `record 1 60 300 late`) every 10-20 min, about 30 s each, so 2.5-5 % of the window under
   the lock. Without the lock, a read-only sampler on the panel every 10 s: SoC and GPU temperature, uptime, load,
   backlight power and brightness, the touch interrupt count from `/proc/interrupts` and the raw SARADC channels (a
   proxy for the supply). The analysis is frozen beforehand: predict c from the batch C delayed-temperature model (k
   0.57 counts per °C, delay 420 s, the offset fitted on the first 3 probes of each boot) and read the leftover. Lock
-  text: `t3-mac · touch raw recording #67 · common-mode probes, unattended, read-only, no flash`. Way back: nothing to
-  undo; the sampler writes to `/tmp` only and is stopped by its PID, its output is copied to the Mac and then removed.
+  text: `t3-mac · touch raw recording #67 · common-mode probes, unattended, read-only, no flash`. A probe skips, and
+  does not wait, when another agent holds the lock; a probe during which someone touches the panel (the touch
+  interrupt count rose) is discarded. Way back: nothing to undo; the sampler writes to `/tmp` only and is stopped by
+  its PID, its output is copied to the Mac and then removed.
   Decides: whether the delayed temperature carries c over hours of ordinary operation (the fit's error of 0.40 rests
   on one heat test) and what the leftover follows (backlight, load, supply proxy, boot).
 - U-C, the heat test again, at night, with a long tail: 8 min of load, probes every 150 s from -5 to +50 min (0 is the
@@ -1357,10 +1359,15 @@ panel; the guide page on the panel's display is taken off with `sh /tmp/touchvie
   one.
 - Optionally a few stylus positions across a node pitch.
 
-Recommendation: B1 is worth Jakub's time only for P-F1-1b and
-  P-F1-3. The data for G-TRK-2 from the dropouts of F03 and F11 already exist (9 dropouts, 8 at a four-node corner,
-  all within 15 units of a column boundary, all while moving), so a repeat for that is optional and low priority; the
-  options above are the better use of a session with a person.
+Recommendation: B1 is the one item worth a person's time, if A shows c stable. The dropouts of F03 and F11 (9
+dropouts, 8 at a four-node corner, all within 15 units of a column boundary, all while moving) do not replace it: the
+corner box was chosen on F, so that count is in sample, and the P-F1-3 corner holds are the only out-of-sample test of
+the corner hypothesis of G-TRK-2. The options above are the lesser use of a session with a person.
+
+Review and reports: `touchview.sh`, the kiosk-URL switch used in F, stays local, is not in the repository and has been
+reviewed only for the F session; it halted once in the rehearsal and rolled back by itself. Before U-A2 or B it needs
+a `reviewer` pass of the version used (not `risk-reviewer`), and so do the new U-B sampler and probe scheduler. None
+of the batches in 12.1 needs `risk-reviewer`. A `Done` comment in issue #7 follows each batch.
 
 **C. Nothing flashes.** No `cstfw` flash, no boot-loader traffic, no change to the controller beyond the read-only
 recording of the pinned tool; every batch ends with the controller reset and the driver bound.
