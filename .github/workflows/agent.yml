@@ -7,19 +7,21 @@ on:
     paths:
       - "agent/**"
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
+      - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/chromium/policies.json"
       - ".github/workflows/agent.yml"
   pull_request:
     paths:
       - "agent/**"
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
+      - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/chromium/policies.json"
       - ".github/workflows/agent.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: agent-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: agent-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   RUST_TOOLCHAIN: 1.100.0
