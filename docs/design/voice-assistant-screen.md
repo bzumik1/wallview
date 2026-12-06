@@ -11,7 +11,7 @@ Jakub's direction (2026-12-06): a character made of two glowing eyes on a dark b
 Reconciled with the WallView design system:
 
 - **Bare capsules, no pupils.** The capsule is the logo's band shape (flat strokes with round ends, [`README.md`](README.md#logo)), it reads at 2 m, and it stays calm and premium rather than cartoonish. Without pupils the eyes never stare at someone in the room; gaze is shown by moving and squashing the whole pair.
-- **Colours from the tokens.** The eye body is a vertical gradient from a light tint of Accent `#22D3EE` at the top to a light tint of Media `#8B5CF6` at the bottom (each mixed 40 % with Text `#F8FAFC`: `#78E3F4` to `#B79BF8`, with a near-white `#E8F6FF` band at 45 % of the height), the mood board's cyan-to-violet. The glow around the eyes carries the state: Accent cyan while the panel takes sound in, Primary `#0A84FF` while it thinks, Media violet while it gives sound out. Shape and words carry the same meaning, so no state depends on colour alone.
+- **Colours from the tokens.** The eye body is a vertical gradient from a light tint of Accent `#22D3EE` at the top to a light tint of Media `#8B5CF6` at the bottom (each mixed 40 % with Text `#F8FAFC`: `#78E3F4` to `#B79BF8`, with a near-white `#E8F6FF` band at 45 % of the height), the mood board's cyan-to-violet. The glow around the eyes carries the state: Accent cyan while the microphone is open for a run, Primary `#0A84FF` while the panel thinks, Media violet while it gives sound out, Text secondary `#94A3B8` grey for errors and refusals. Shape and words carry the same meaning, so no state depends on colour alone.
 - **No head outline.** The mood board's dim circle becomes the halo: a soft light behind the eyes that only exists while there is sound.
 - **Background** is the tokens' base gradient (`background.base`) without its corner glows, so the halo is the only light on the screen. It is the same pre-rendered picture as the other native screens, minus the glows.
 
@@ -23,12 +23,14 @@ All sizes in dp (1 dp = 1.5 px, [physical frame](../panel-ui.md#physical-frame))
 |---|---|
 | Eye | capsule 40 × 72 dp (60 × 108 px), corner radius 20 dp |
 | Eyes' centres | x = 120 and 200 dp, y = 140 dp; inner gap 40 dp |
-| Eye glow | the eye's shape blurred by 12 dp, 70 % alpha at rest |
-| Halo | two radial layers centred on (160, 140) dp: core radius 70 dp, outer radius 125 dp |
-| Status chip | centred, top at 236 dp, height 40 dp, pill radius 20 dp; icon 20 dp and label 16 dp Medium; Card `rgba(30, 41, 59, 0.66)` with a 1 dp Card line |
+| Eye glow | the eye's shape blurred twice and added: σ 12 dp at the glow alpha, σ 4.7 dp at 0.8 × it; glow alpha 0.7 (cyan, blue, timer violet), 0.75 (speaking violet), 0.5 (error and busy grey), 0.4 (unreachable grey), 0 (microphone off) |
+| Halo | two radial layers centred on (160, 140) dp, multiplied by the halo intensity: core radius 60 dp, alpha 0.22 at the centre, 0.10 at half the radius, 0 at the edge; outer from 27 to 95 dp, alpha 0.11 to 0. It ends at 235 dp, above the chip |
+| Status chip | centred, top at 236 dp, height 40 dp (48 dp for the one two-line string), pill radius 20 dp; icon 20 dp and label 16 dp Medium, line height 18.7 dp; Card `rgba(30, 41, 59, 0.66)` with a 1 dp Card line |
+| Recognised words | in the chip's place: centred, width 280 dp, at most two lines of 16 dp Regular (line height 22 dp) in Text secondary, in quotation marks |
+| Badge | 24 dp circle, 8 dp from the top and right edges, `rgba(15, 23, 42, 0.7)`, microphone icon 14 dp in Accent; the whole badge at 60 % |
 | Free | the top 60 dp and the bottom 36 dp stay empty, so nothing competes with the eyes |
 
-The chip is the only text. Status that has to be read from 2 m is 16 dp Medium with a shaped icon, as everywhere on the panel.
+The chip and the words are the only text. Status that has to be read from 2 m is 16 dp Medium with a shaped icon, as everywhere on the panel.
 
 ## Motion vocabulary
 
@@ -40,72 +42,90 @@ The chip is the only text. Status that has to be read from 2 m is 16 dp Medium w
 | Spring | `cubic-bezier(0.34, 1.56, 0.64, 1)` | eyes opening (about 8 % overshoot) |
 | Level follower | one-pole filter, attack 80 ms, release 300 ms | every value driven by an audio level |
 
-- **Blink:** close 70 ms Exit, open 110 ms Enter, to 8 % of the height; at random every 3.5–6 s, only while listening or speaking, never during a gaze move.
-- **Level mapping:** the agent's level (block RMS, −70 to −10 dBFS mapped to 0–1) goes through the level follower. The follower's attack and release keep any luminance change below about 3 per second (see [no flashing](#accessibility)).
+- **Blink:** close 70 ms Exit, open 110 ms Enter, to 8 % of the height; only while listening or speaking. The first blink comes 2–4.5 s after such a state is entered, the next ones every 3.5–6 s at random. A blink that falls due while the eyes move (gaze, nod, lean, squint, raise, tilt, opening) waits until 60 ms after the move and is checked again every 300 ms.
+- **Level mapping:** the agent's level (block RMS, −70 to −10 dBFS mapped to 0–1) goes through the level follower, which smooths the 32 ms steps; the bound on brightness changes is set by the halo's strength ([no flashing](#accessibility)), not by the filter.
 - Everything is time-based on the presentation clock, so a dropped frame shortens a step instead of slowing it.
 
 ## States
 
-The UI picks the pose from the agent's voice facts ([below](#agent-facts-over-uisock)). Each row is one state with its entrance; the timings are measured from the fact arriving.
+The UI picks the pose from the agent's voice facts ([below](#agent-facts-over-uisock)). Timings are measured from the fact arriving.
+
+**How the screen opens** depends on what the run does, so the cyan listening look only ever starts with an open microphone:
+
+- **Wake** (eyes open from 6 dp lines with Spring, cyan glow): only runs that open the microphone, that is `microphone` becoming `speech` (Listen accepted, wake word heard, a follow-up run).
+- **Violet opening** (the same Spring, violet glow from the first frame): Timer and Announcement, which never open the microphone.
+- **Cut in** (the eyes fade in with the backdrop, 180 ms Enter, already in their pose; no Spring, no cyan): Microphone off, Busy, Home Assistant unreachable, and any error outcome that arrives while the screen is hidden.
+
+When the screen already shows, every change morphs from the current pose.
 
 | State | Trigger | Eyes | Glow and halo | Chip | Sound (agent, today) |
 |---|---|---|---|---|---|
 | Hidden | no run | not drawn; the UI's surface is unmapped and the dashboard shows | – | – | – |
-| Wake | wake word heard, Listen accepted | the backdrop fades in (180 ms Enter); from 60 ms the eyes open from 6 dp lines to full height (320 ms Spring), centred | eye glow from 0 to cyan 70 % with the eyes | none yet: the microphone may still be settling or playing the wake sound | wake sound |
-| Listening | `streaming` and phase `listening` | lean in: scale 1.04 (200 ms Move); height +0–6 % with the input level; blinks | halo cyan, intensity 0.25 + 0.75 × level; core follows the level, outer layer at 60 % of it | **mic icon + "Listening"**, cyan icon, fades in 150 ms | – |
-| End of speech | `streaming` turns false (Home Assistant's end of speech, the panel's 1 s of quiet, 30 s cut) | a nod: down 4 dp and back (260 ms Move) | halo decays to 0 (200 ms Exit) | the listening chip is removed **on the next frame**, no fade | – |
-| Thinking | phase `thinking` | gaze up: the pair moves up 8 dp and squints to 85 % height (300 ms Move), then glances between left and right, 6 dp each way, period 2.8 s Move; no blink | eye glow crossfades to Primary blue (400 ms Move); no halo | after 4 s "One moment", after 15 s "Still working on it" | – |
-| Speaking | phase `speaking` (answer audio playing) | gaze back to the centre (240 ms Move); bob with the output level: up 0–3 dp, height +0–6 %, width −0–3 %; blinks | eye glow and halo violet, halo 0.15 + 0.6 × output level | none | the answer |
-| Follow-up | phase `listening` with `follow_up` (switch on, #182) | a quick "eyebrow raise": height 1.1 and back (300 ms Spring), then Listening | as Listening | **mic icon + "Listening again"** | wake sound, always (#181) |
-| Announcement | phase `announcing` (#189) | Wake, then Speaking with the output level | violet | speaker icon + "Announcement" | chime, then the message |
-| Timer | phase `timer` | Wake, then a gentle sway of the pair, 4 dp each way, once per chime (1 s period) | violet, halo at 0.3 steady | bell icon + "Timer finished" | chime three times |
-| Error | outcome `error:*` | eyes narrow to 42 % height and tilt 10° apart so their outer ends droop (an apologetic look, 260 ms Move); no shake | glow desaturates to Text secondary `#94A3B8` (300 ms Move); no halo | warning triangle in Warning `#F59E0B` + "I didn't hear anything" (no speech), "Sorry, I didn't get that" (not understood) or "Something went wrong" (any other failure) | the falling error tone |
-| Home Assistant unreachable | outcome `refused:no-session`, or a wake word with Home Assistant offline | half open (50 % height), dim (60 %) | glow `#94A3B8` at 40 % | cloud with a slash + "Home Assistant is not reachable" | error tone |
-| Microphone off | outcome `refused:off` (Listen while the voice mode is Off), the mode switched Off during a run, or `refused:microphone` | closed: 6 dp lines | none | microphone with a slash + "Microphone is off" or "Microphone not working" | error tone where the agent plays one |
-| Busy | outcome `refused:busy` | Wake, a short squint (200 ms) | as Thinking | "Try again in a moment" | error tone |
+| Wake | `microphone` becomes `speech` (phase `waking`) | the backdrop fades in (180 ms Enter); from 60 ms the eyes open from 6 dp lines to full height (320 ms Spring), centred | eye glow from 0 to cyan 0.7 with the eyes | **microphone icon + "Listening"** at once ([privacy](#privacy-181)) | wake sound |
+| Listening | phase `listening` | lean in: scale 1.04 (200 ms Move); height +0–6 % with the input level; blinks | halo cyan, intensity 0.25 + 0.75 × level; the outer layer also × (0.6 + 0.4 × level) | "Listening", from `microphone` | – |
+| End of speech | `microphone` leaves `speech` (Home Assistant's end of speech, the panel's 1 s of quiet, 30 s cut) | a nod: down 4 dp and back (2 × 130 ms Move) | halo decays to 0 (200 ms Exit) | the listening chip is removed **on the next frame**, no fade | – |
+| Thinking | phase `thinking` | gaze up: the pair moves up 8 dp and squints to 85 % height (300 ms Move), then glances between left and right, 6 dp each way, period 2.8 s Move; no blink | eye glow crossfades to Primary blue (400 ms Move); no halo | the recognised words for 3 s when they arrive; "One moment" after 4 s (at once at night and with Reduce motion), "Still working on it" after 15 s; a chip that falls due while the words show waits until they have faded | – |
+| Speaking | phase `speaking` (this run's answer audio only) | gaze back to the centre (240 ms Move); bob with the output level: up 0–3 dp, height +0–6 %, width −0–3 %; blinks | eye glow and halo violet (glow 0.75), halo 0.15 + 0.6 × output level | none | the answer |
+| Follow-up | a new `run` with `follow_up`, after the previous run's outcome `ok` | Wake from the speaking pose (glow back to cyan, 300 ms Move), then on phase `listening` an "eyebrow raise": height up to 1.1 in 120 ms (Enter) and back in 180 ms (Move), then as Listening | as Listening | **microphone icon + "Listening again"** at once | wake sound, always (#181) |
+| Announcement | phase `announcing` (#189) | violet opening, then as Speaking with the output level | violet | speaker icon + "Announcement" | chime, then the message |
+| Timer | phase `timer` | violet opening, then a gentle sway of the pair, 4 dp each way, 1 s period | violet glow 0.7, halo at a steady 0.3 | bell icon + "Timer finished" | chime three times |
+| Error | outcome `no-speech`, `not-understood` or `failed` | eyes narrow to 42 % height and tilt 10° so their **outer ends droop** (the left eye turns counter-clockwise, the right one clockwise, as seen on the screen; an apologetic look, 260 ms Move); no shake | glow to grey 0.5 (300 ms Move), eye bodies to their grey tint; no halo | warning triangle in Warning `#F59E0B` + "I didn't hear anything" (no speech), "Sorry, I didn't get that" (not understood) or "Something went wrong." / "Try again" on two lines (failed) | the falling error tone |
+| Home Assistant unreachable | outcome `unreachable` or `refused:no-session` | cut in or morph: half open (50 % height), dim (60 %) | grey glow 0.4 | cloud with a slash + "Home Assistant is not reachable" | error tone |
+| Microphone off | outcome `refused:off` (Listen while the voice mode is Off), the mode switched Off during a run, or `refused:microphone` | cut in or morph: closed, 6 dp lines | none | microphone with a slash + "Microphone is off" or "Microphone not working" | error tone where the agent plays one |
+| Busy | outcome `refused:busy` | cut in or morph, then a short squint to 80 % and back (2 × 100 ms Move) | grey glow 0.5 | clock icon + "Try again in a moment" | error tone |
 | Exit | outcome `ok` or `stopped`, or a hold ran out | eyes close to 6 dp (140 ms Exit), the line fades (100 ms) | glow and halo out with the eyes | out with the eyes | – |
 
-Holds before Exit: after an answer 500 ms (a follow-up run starts about 200 ms after the answer, so the screen does not leave and come back), after Error, Microphone off and Busy 2.5 s, after Home Assistant unreachable 3 s, after an announcement 500 ms, after a timer 2 s.
+The tilt was disputed in review round 1; a render with the tilt raised to 30° settled it: the prototype's earlier `rotate(-side × tilt)` drooped the inner ends (an angry look), `rotate(side × tilt)` droops the outer ends.
+
+**Holds** before Exit, counted from the outcome's `ended_at`: after an answer 500 ms, after Error, Microphone off and Busy 2.5 s, after Home Assistant unreachable 3 s, after an announcement 500 ms, after a timer 2 s, after `stopped` none. **A new `run`, or any phase other than `idle`, cancels a pending Exit**: the agent ends a run with its outcome and starts a follow-up run about 200 ms later, inside the 500 ms hold, so the screen goes from Speaking straight to the follow-up's Wake without leaving. An outcome is shown only while its hold lasts; one that arrives with an `ended_at` older than its hold (a reconnect) is ignored.
 
 ### Privacy (#181)
 
-- The **listening chip is the microphone indicator**. It shows exactly while the agent's `voice.streaming` is true in a run, and only then: its icon is a microphone and its words say "Listening". Wake, Thinking, Speaking, Announcement and every error pose never show it.
-- The level-reactive halo exists only while `streaming` is true. Levels that arrive without `streaming` are ignored, and the UI never infers listening from a level, a phase or a timer.
-- `streaming` turning false removes the chip on the very next frame, without a fade, in every frame-rate mode; this is the one change that never waits for an animation.
-- The indicator is a layer above every native screen, not part of the voice screen alone: if a prompt or the update screen wins over the voice screen while a run streams, the chip is drawn over that screen too.
-- A follow-up run always shows "Listening again" with the wake sound, so a microphone that reopens without a press is both heard and seen.
-- If the UI loses `ui.sock` or the agent's state goes stale, the voice screen leaves; the agent's microphone is its child process and stops with it.
-- **Wake word in Home Assistant** streams all the time, so the full screen cannot show for it. Proposal (Jakub to decide, [follow-up](#follow-up-slices) 5): a small persistent microphone badge, 24 dp, cyan at 60 %, in the top-right corner over the dashboard while that mode is on. **Wake word on the panel** (#188) and **Button only** stream only during a run, so they need no badge.
+- **The listening chip is the microphone indicator.** It shows exactly while the agent's `voice.microphone` is `speech`, and only then: from the moment the agent accepts a run that will stream speech (a Listen press, a wake word, a follow-up run), through the microphone's settling, the wake sound and the 150 ms after it, until the speech stage stops (end of speech, the 30 s cut, an abort, a stop). Its icon is a microphone and its words say "Listening" or "Listening again". Wake shows it; Thinking, Speaking, Announcement, Timer and every error pose never do.
+- `voice.streaming` from #188 is **not** the source: it is true in both stages, always true in "Wake word in Home Assistant", and true during the wake sound while zeros are sent.
+- The chip is drawn at full opacity on the first frame after `microphone` becomes `speech`, and removed on the first frame after it stops being `speech`, without a fade, in every frame-rate mode. The UI derives it in one place from that fact alone; no phase, level or timer can show or hide it. Levels that arrive while `microphone` is not `speech` are ignored.
+- **The badge** shows exactly while `microphone` is `wake`: audio goes to Home Assistant's wake word engine ("Wake word in Home Assistant"). It is drawn over the dashboard and over the voice screen alike, so it also shows during the holds of that mode, after the wake stream has restarted. **Wake word on the panel** (#188) and **Button only** send nothing before a run, so they show nothing between runs.
+- The indicator is a layer above every native screen, not part of the voice screen alone: if a prompt or the update screen wins over the voice screen while `microphone` is `speech`, the chip is drawn over that screen too.
+- **The facts arrive at once.** Voice facts are pushed to the UI as events, not with the state snapshot's 1 s cadence ([delivery](#delivery)).
+- **The agent opens the microphone only after the UI has shown the indicator.** For every run the UI answers with `voice_shown` (the run and `speech`) once `wp_presentation` reports the first frame with the chip on screen. Until that arrives for this run, the agent does not open the microphone (Button only) or keeps sending zeros (both wake word modes); a follow-up run needs its own `voice_shown`, an earlier run's does not count. The answer takes about one frame after the fact (about 50 ms), well inside the 0.25 s of settling and the wake sound, so in practice it adds nothing; without the wake sound in a wake word mode, the first 50 ms after the wake word are zeros.
+- **No answer within 500 ms** (UI not running, UI `off`, WebKit mode, a stuck UI): a run that a person started (a Listen press or a wake word) goes on with the **backlight sign**, and a follow-up run is not started: the conversation ends, logged as `voice: follow-up dropped, no indicator`. The same applies when the UI's `ui.sock` connection closes while `microphone` is `speech` (a UI crash): the backlight sign starts with the next 32 ms block. A UI that hangs keeps its last presented frame, which shows the chip; the UI heartbeat ([reliability](../panel-ui.md#reliability-and-updates)) restarts it.
+- **The backlight sign**, the fallback that needs no UI: while `microphone` is `speech` without a confirmed chip, the agent breathes the backlight between its current level and 40 % of it (1 s down, 1 s up, Move; at the lowest step, between it and 2.5 × it), and back to the level at once when the speech stage ends. It is the same kind of signal as WebKit mode's Identify pulse, slow (0.5 Hz) and never a flash. With it the wake sound plays for every run, even with **Wake sound** off, and **Follow-up listening** acts as off. In **WebKit mode** and with the UI `off`, this is the only sign, so the screen never shows the microphone open without either the chip or the breathing backlight.
+- **Wake word in Home Assistant without the badge.** The badge is confirmed the same way (`voice_shown` with `wake`, within 2 s of the mode starting or the UI connecting). Without it (WebKit mode, UI `off`, UI not running) the agent does not stream to Home Assistant's wake word engine: it listens for a wake word on the panel when one is chosen, otherwise it waits for Listen presses, and Voice status says "Wake word in Home Assistant needs the panel's screen". A continuous stream with a continuously breathing backlight would not be usable.
+- **The backlight stays on** while `microphone` is `speech`: Home Assistant's display off, the screensaver and the idle timer wait until the speech stage ends, so the chip cannot be hidden by a dark display.
 
 ### Over the dashboard
 
-- **Appear:** the UI maps its surface without an opaque region and fades its backdrop from 0 to 100 % over 180 ms (Enter), so the dashboard dims away under the eyes instead of cutting. At 100 % it sets the opaque region, and the browser is occluded and gets no more frame callbacks ([display sharing](../panel-ui.md#display-sharing)), which keeps the CPU free for audio while the panel listens and speaks. This differs from the other native screens (one frame): a voice run is started by a person who expects a reaction, not by a fault.
-- **Leave:** after the eyes' Exit, the standard hide sequence: the UI clears its opaque region, waits for the browser's fresh frame (cage's below-committed event, median 11–12 ms in the [spike](../panel-ui.md#spike-results-cage-side-2026-12-05-pr-141)), then fades the backdrop out over 200 ms (Move) and destroys the surface. From the last answer sample to the dashboard: hold 500 ms + about 250 ms + 200 ms.
-- **Display off:** while the display is off a black UI surface is mapped already. A wake word turns the backlight on (the agent does so today at `WAKE_WORD_END` and Listen); the backdrop is already black, so the eyes open directly from black and the dashboard is never seen in between. Proposal: when a run started with the display off, the panel goes back to display off 10 s after the run instead of waiting for the whole idle delay (the agent's idle timer; Jakub to decide).
+- **Appear:** the UI maps its surface without an opaque region and fades its backdrop from 0 to 100 % over 180 ms (Enter), so the dashboard dims away under the eyes instead of cutting; the buffer is translucent with premultiplied alpha during the fade ([pixel format](#pixel-format-and-compositing)). At 100 % it sets the opaque region, and the browser is occluded and gets no more frame callbacks ([display sharing](../panel-ui.md#display-sharing)), which keeps the CPU free for audio while the panel listens and speaks. This differs from the other native screens (one frame): a voice run is started by a person who expects a reaction, not by a fault.
+- **Leave:** after the eyes' Exit, the standard hide sequence: the UI clears its opaque region, waits for the browser's fresh frame, then fades the backdrop out over 200 ms (Move) and destroys the surface. The "below committed" event the hide sequence waits for is not implemented in cage yet; the spike's median of 11–12 ms ([spike](../panel-ui.md#spike-results-cage-side-2026-12-05-pr-141)) is from unmapping to the browser's next frame, so this step is an estimate until slice 3. From the last answer sample to the dashboard: hold 500 ms + about 250 ms + 200 ms.
+- **Display off:** while the display is off a black UI surface is mapped already. A wake word turns the backlight on (the agent does so today at `WAKE_WORD_END` and Listen); the backdrop is already black, so the eyes open directly from black and the dashboard is never seen in between. **After a run that started with the display off** (decided by default, below), the screen leaves to the dashboard as after any run, so the result of the command can be seen, and the display goes off again 10 s after the run ended instead of after the whole idle delay; a touch in those 10 s brings back the normal idle delay. The agent's idle timer does this; the UI only reports nothing new.
 - **Screen manager:** a new screen **Voice** at priority 4, below Prompt, Update and Restart and above Identify, Info, Setup, Display off, Offline and the rest, shown while a run is in progress or an outcome is holding. Over the Offline screen it shows its pose and hands back to Offline when it leaves.
 
 ### Touch
 
-- **A tap anywhere stops** the run and the screen leaves at once (the eyes' Exit starts on the touch-up frame): listening and thinking abort the run without the error tone, speaking stops the answer, an announcement stops and is reported finished, a timer chime stops; error and other holds are dismissed. The agent needs a "stop" command for this ([facts](#agent-facts-over-uisock)).
-- A tap that started within the first 400 ms of the screen appearing is ignored, so the tap on a dashboard Listen button that started the run cannot stop it.
+- **A tap anywhere stops** the run and the screen leaves at once (decided by default): the eyes' Exit starts on the touch-up frame. Listening and thinking abort the run without the error tone, speaking stops the answer, an announcement stops and is reported finished, a timer chime stops; error and other holds are dismissed. The UI sends one `voice_stop` per run and ignores further taps until the screen has left.
+- A touch that starts in the first 150 ms after the screen is mapped is ignored. A touch that began on the dashboard (the Listen tile that started the run) stays with the browser until it lifts (cage's implicit grab), so the guard only has to cover a second touch that lands as the surface appears.
 - No other gestures. Touches never reach the dashboard while the screen is mapped (cage routes them to the UI's surface), including during the 180 ms fade-in.
 
 ### Night and dark room
 
 In a dark room (Auto brightness at its minimum for 1 min, as for the [night clock](../panel-ui.md#display-off-screensaver-and-night)) the screen keeps the backlight where it is and uses the night palette:
 
-- eyes and their glow at 40 %, no halo, backdrop black;
-- the listening chip at 60 %, so the microphone indicator stays clearly visible;
-- motion reduced as below; the level shows only as the eye height (±3 %).
+- eye bodies at 40 %, their glow at 30 %, no halo, backdrop black;
+- every chip and the recognised words at 60 % (the words in Text instead of Text secondary), so the microphone indicator and the error text stay clearly readable (Text on Card at 60 % over black: about 6:1);
+- motion reduced as below, with the input and output levels shown as the eye height (±3 %).
 
 A voice run is the one exception to "no motion in a dark room": someone is talking to the panel, so it has to answer visibly.
 
 ### Accessibility
 
-- **Reduced motion:** a new config switch "Reduce motion" on the panel's device page (default off) for every native screen. With it, and at night: no Spring, blink, glance, bob, sway or nod; every pose change is a 150 ms crossfade; the level shows as halo brightness only (or eye height at night). States stay distinct by shape, icon and words.
-- **No flashing:** levels go through the follower (attack 80 ms, release 300 ms), which passes nothing faster than about 3 changes per second; the halo's peak is a soft light under 30 % of white luminance at its centre, and fades over its whole area, so no level pattern can produce a flash in the WCAG 2.3.1 sense. No state blinks the backlight, inverts or uses red for the eyes.
+- **Reduced motion:** a new config switch "Reduce motion" on the panel's device page (default off) for every native screen. With it, and at night: no Spring, blink, glance, bob, sway or nod; every pose change is a 150 ms Move transition without overshoot. Poses keep their offsets, so Thinking (up 8 dp, 85 % height, blue) and Speaking (centred, violet) differ by shape as well as colour; "One moment" shows as soon as Thinking starts. The level shows as halo brightness only with Reduce motion, and as eye height at night.
+- **No flashing:** WCAG 2.3.1 counts a flash only when the relative luminance changes by 0.1 or more. The halo is kept below that: in the prototype, Listening from level 0 to full level changes no pixel outside the eyes by more than 0.09 (at the centre between the eyes; Speaking, violet, 0.03), so the level-driven light cannot flash at any rate. The eyes' level-driven height change touches only about 700 px at their ends (0.3 % of the screen); colour changes are single 300–400 ms transitions. Slice 3 checks the bound in CI from the sprites at full level. No state blinks the backlight, inverts or uses red for the eyes; the backlight sign breathes at 0.5 Hz.
 - **Colour:** every state has its own shape, icon and words; colour only adds to them. Chip text is Text on Card, above 4.5:1.
-- **Hearing:** the chip shows every state that has only a sound today (error tone, timer chime); the answer itself is spoken only (see [open questions](#open-questions)).
+- **Hearing:** the chip shows every state that has only a sound today (error tone, timer chime), and the recognised words show what the panel heard. The answer itself is spoken only.
+
+### Recognised words
+
+Decided by default: what speech-to-text heard (Home Assistant's `STT_END` text) shows under the eyes for 3 s (fade in 150 ms Enter, out 300 ms Exit), in the chip's place, in quotation marks (English "…", Czech „…“), at most two lines; a longer text is cut at the start with "…" so its end stays. It helps people who do not hear well and shows at once when the panel misheard. No answer text. The words are visible to anyone in the room; they never show while the listening chip does, are never logged by the agent or the UI, and are dropped when they have been shown.
 
 ### Strings
 
@@ -118,95 +138,145 @@ A voice run is the one exception to "no motion in a dark room": someone is talki
 | voice.announcement | Announcement | Oznámení |
 | voice.timer | Timer finished | Časovač doběhl |
 | voice.no_speech | I didn't hear anything | Nic nebylo slyšet |
-| voice.not_understood | Sorry, I didn't get that | Tomu nerozumím |
-| voice.failed | Something went wrong | Něco se pokazilo |
+| voice.not_understood | Sorry, I didn't get that | Promiňte, tomu nerozumím |
+| voice.failed | Something went wrong. / Try again | Něco se pokazilo. / Zkuste to znovu |
 | voice.unreachable | Home Assistant is not reachable | Home Assistant není dostupný |
 | voice.microphone_off | Microphone is off | Mikrofon je vypnutý |
 | voice.microphone_failed | Microphone not working | Mikrofon nefunguje |
 | voice.busy | Try again in a moment | Zkuste to za chvíli |
+| voice.badge (accessible name) | Microphone on for the wake word | Mikrofon zapnutý pro probouzecí slovo |
 
-The Czech strings avoid past-tense verbs, which would give the assistant a grammatical gender. They go into the UI's string table, and the CI render fails on any clipped one.
+"/" is a line break; `voice.failed` is the one two-line chip. The Czech strings avoid past-tense verbs, which would give the assistant a grammatical gender. They go into the UI's string table, and the CI render fails on any clipped one.
 
 ## Feasibility on the panel
 
-The UI draws in software today (tiny-skia into `wl_shm` buffers, [state of `wallview-ui`](../panel-ui.md#state-of-wallview-ui)), and it redraws and damages the whole 480×480 buffer per frame. The voice screen has to hold its frame rate on one Cortex-A35 core throttled to 816 MHz while the agent captures, streams and plays audio and `wallview-touch` reads touch. Approach: everything soft is rendered once, and a frame only copies, adds and fills small areas.
+The voice screen has to hold its frame rate on one Cortex-A35 core, at 816 MHz in the box and lower under the thermal cap, while the agent captures, streams and plays audio and `wallview-touch` reads touch. Approach: everything soft is rendered at build time, and a frame only adds pre-rendered light onto a cached backdrop in one pass over a small rectangle.
+
+### Rendering (decided by default)
+
+[`panel-ui.md`](../panel-ui.md#rendering) gives motion to the GPU presenter (femtovg) and keeps the software presenter to static screens. The GPU presenter does not exist yet (`wallview-ui` draws with tiny-skia into `wl_shm` buffers, [state of `wallview-ui`](../panel-ui.md#state-of-wallview-ui)), and the voice screen is wanted before it. Decided by default, pending Jakub: **this screen animates in software**, with glow sprites pre-rendered at build time and small dirty regions, under the gate below; `panel-ui.md` records the exception. When the femtovg presenter lands, the same layers become GL textures blended additively (`glBlendFunc(GL_ONE, GL_ONE)`) with the same parameters, and the screen moves to the GPU like the rest. To change the decision: keep slice 2 (static poses) and wait for femtovg before slice 3.
 
 ### Layers
 
 | Layer | Made | Per frame |
 |---|---|---|
-| Backdrop | the base gradient, 480×480, at start | copied into the dirty rectangle (restores what the last frame drew) |
-| Halo | two 8-bit alpha masks (core 210 px, outer 375 px across), blurred once at start | added onto the backdrop by a tight row loop: `out = backdrop + mask × k`, with `k` the colour × level × fade, 3 multipliers per frame; the colour can change continuously without re-rendering anything |
-| Eye glow | one 8-bit mask of a blurred capsule (60 × 108 px plus 24 px of blur each side) at start, scaled only in height | added the same way, once per eye |
-| Eye body | anti-aliased capsule path with a three-stop linear gradient | filled by tiny-skia, twice |
-| Chip | text and icon, on change only | blitted once into its own rectangle, outside the dirty rectangle of the eyes |
+| Backdrop | the base gradient (black at night), 480×480 RGBA, at start | read in the fused pass |
+| Halo | two 8-bit alpha masks, core 180 px and outer 285 px across, built by a script at build time and installed with the fonts | added in the fused pass: `out = backdrop + core × k1 + outer × k2`, with `k` = colour × intensity × fade; the colour can change continuously without re-rendering anything |
+| Eye glow | one 8-bit mask of the blurred capsule (60 × 108 px plus 48 px of blur each side), built at build time, stretched only in height (row lookup) | added in the fused pass, once per eye |
+| Eye body | none: a vertical gradient has one colour per row | a row loop: each row is one colour over a span whose two ends come from the capsule's circle equation with coverage anti-aliasing; at a tilt, the tilted capsule is filled with tiny-skia instead (error poses only, static after 260 ms) |
+| Chip, words | text and icon with the existing text layout, on change only | blitted into their own rectangle; redrawn only on change, since nothing that moves reaches them |
 
-Additive light on the dark backdrop needs no read of the destination buffer beyond the backdrop copy, and no runtime blur exists anywhere. The masks take about 0.2 MB.
+No blur runs on the panel; the masks take about 0.2 MB.
+
+### Pixel format and compositing
+
+- **Draw straight into the `wl_shm` buffer** as `ABGR8888` (bytes R, G, B, A in memory, tiny-skia's order), premultiplied, so no conversion pass is needed. Today `copy_pixmap` (`ui/src/wayland.rs:314`) swizzles the whole buffer into ARGB8888 and forces alpha to 255, which makes a translucent fade impossible; the voice screen does not use it. If cage does not advertise `ABGR8888` in `wl_shm.format`, the screen uses `ARGB8888` with the swizzle folded into the fused pass.
+- **One fused pass** over the dirty rectangle per frame: read the backdrop pixel, add the halo, the eye glows and nothing else, write once. Additions saturate at 255 per channel. During the fades the backdrop is scaled by the fade, and the result's alpha is `max(a, r, g, b)` so the premultiplied pixel stays valid where light is added onto a translucent backdrop (light makes the pixel more opaque, which is what it looks like).
+- **A 4×4 ordered dither** on the added light against banding in the dark gradients. Slice 4 checks whether the panel's bus format is RGB666 (6 bits per channel), where banding is worse.
 
 ### Budget per frame
 
-At 60 fps on one core at 816 MHz. The numbers are estimates from the pixel counts, to be measured in [follow-up](#follow-up-slices) 4.
+Estimates for one core at 816 MHz in scalar code, to be measured in [slice 4](#follow-up-slices):
 
 | Work | Pixels | Estimate |
 |---|---|---|
-| Backdrop copy into the dirty rectangle | at most 380 × 380 (halo states), 200 × 180 (eyes only) | 0.5 ms |
-| Halo, two masks | 380 × 380 | 1.5 ms |
-| Eye glows | 2 × 108 × 156 | 0.4 ms |
-| Eye bodies | 2 × 60 × 108 | 0.6 ms |
-| **Total** | at most 145 k pixels, 63 % of the screen | **about 3 ms typical; gate: worst frame under 8 ms** |
+| Fused pass over the halo rectangle (backdrop read, two halo masks, two eye glows, dither, write) | 285 × 285 = 81 k | 2–3 ms |
+| Fused pass over the eyes only (Thinking, Error, the holds: no halo) | about 280 × 230 = 64 k | 1.5–2 ms |
+| Eye bodies, row loop | 2 × 60 × 115 | 0.2 ms |
+| Chip or words, on change only | up to 420 × 72 | 0.3 ms |
+| **Fade frames** (11 at entry, 12 at exit): the whole buffer, backdrop × fade plus the eyes | 480 × 480 = 230 k | 3–4 ms |
 
-- The gate is stricter than the 12 ms of the other animations, because this screen runs while audio runs.
-- **Damage:** the dirty rectangle is the union of the previous and the current bounds of the eyes and, while it changes, the halo; the UI sends exactly that to `wl_surface.damage_buffer` and keeps one dirty rectangle per buffer (three buffers rotate). cage uploads only the damaged part of a `wl_shm` buffer to the GPU, at most 580 kB per frame; to check in the measurement.
-- **States without a halo** (Thinking, Error, the holds) keep a cached backdrop with the last halo, so their frames only touch the eyes' 200 × 180 px.
+**Gate**, replacing a wall-clock worst frame: p99 of the UI thread's CPU time per frame (`CLOCK_THREAD_CPUTIME_ID`) at most 6 ms with the CPU at 600 MHz; `wallview-ui` and cage together at most 30 % of one core during a run; zero capture overruns and playback underruns; all measured with **Wake word on the panel and echo cancellation on**, the heaviest audio load. NEON in the fused pass is the first optimisation if the gate fails.
+
+- **Buffers and damage:** two buffers alternate. Damage is relative to the previous commit, so each frame sends `wl_surface.damage_buffer` for this frame's rectangle (the union of the previous and the current bounds of everything that moved), and the buffer being drawn repaints the union of every rectangle damaged since it was last used: this frame's and the previous frame's. wlroots 0.19 uploads only the damaged rectangles of a `wl_shm` buffer.
+- **cage's upload:** a Panfrost texture update can stall cage's thread, which also routes touch; slice 4 measures touch latency on the voice screen and right after it leaves.
 - **Static poses** (the holds after the motion settles) draw nothing: no frame callback is requested until a fact changes.
-- **Pacing:** the UI draws when `wl_surface.frame` fires and stamps the frame with the presentation time; levels are interpolated to that time, so 31 level updates per second still give smooth 60 fps motion.
-- **Priorities:** `wallview-ui` runs at nice 10; the agent's capture and playback and `wallview-touch` keep their priority. The UI never blocks on `ui.sock`: level lines are read without waiting, and a missed one means the follower keeps decaying.
+- **Pacing:** the UI draws when `wl_surface.frame` fires and stamps the frame with the presentation time; levels are interpolated to that time, so 31.25 level updates per second still give smooth motion. Today's service loop (`ui/src/service.rs`) ignores frame events; slice 3 rewrites it.
+- **Priorities:** `wallview-ui` runs at nice 10; the agent's capture and playback and `wallview-touch` keep their priority. The UI never blocks on `ui.sock`: lines are read without waiting, and a missed level line means the follower keeps decaying.
 
 ### When frames are missed
 
-| Mode | Enters when | What changes | Leaves when |
-|---|---|---|---|
-| 60 fps | default | everything above | – |
-| 30 fps | 3 frames over 8 ms, or 3 missed vblanks, within 2 s | draws every second frame callback; all timing stays time-based | 10 s without a miss at 30 fps, and no thermal cap |
-| Static | misses at 30 fps, the thermal cap (CPU limited and above 70 °C, [`wallview-os.md`](../wallview-os.md#thermal-protection)), or the agent reports audio under- or overruns during a run | one pre-rendered pose per state, changes are cuts, no level reaction | the next run, if none of the causes holds |
+| Mode | Enters when | What changes |
+|---|---|---|
+| 60 fps | default at boot | everything above |
+| 30 fps | the p99 CPU time over the last 2 s above 6 ms, or 3 missed vblanks within 2 s | draws every second frame callback; all timing stays time-based |
+| Static | misses at 30 fps, the agent's `problems.overheating` (the CPU held at its minimum frequency for 60 s, the existing fact), or `audio_trouble` growing during a run | one pre-rendered pose per state, changes are cuts, no level reaction |
 
-The listening chip and its removal are drawn on the state change in every mode, so the microphone indicator never depends on the frame rate.
+The mode holds for the rest of the boot and steps back up one level after 10 min without a cause, so it is not decided again from scratch for every run. `audio_trouble` comes from the agent reading `arecord`'s and `aplay`'s stderr for every run (today only with echo cancellation, `voice/echo.rs`) and counting `overrun!!!` and `underrun!!!` lines. The listening chip, the badge and their removal are drawn on the state change in every mode, so the microphone indicator never depends on the frame rate.
 
 ### Agent facts over `ui.sock`
 
-New facts and messages, in the style of the existing protocol (one JSON object per line, `type` set):
+#### Delivery
 
-- **In the state snapshot**, a `voice` object (today only `streaming`, from #188):
-  - `mode`: `off`, `button`, `home_assistant_wake_word`, `panel_wake_word`;
-  - `streaming`: audio goes to Home Assistant now (exists in #188); the only source of the listening indicator;
-  - `run`: a counter that changes with every run, follow-ups included;
-  - `phase`: `idle`, `waking` (wake word heard or Listen accepted, until the first unmuted block), `listening`, `thinking` (from the end of the audio until the answer's first sample plays), `speaking`, `announcing`, `timer`;
-  - `follow_up`: this run is a follow-up;
-  - `outcome` with its `run`: `ok`, `stopped`, `error:no-speech`, `error:not-understood`, `error:failed`, `refused:off`, `refused:no-session`, `refused:microphone`, `refused:busy`; sent once when the run ends, so the UI holds the matching pose;
-  - `audio_trouble`: a counter of capture overruns and playback underruns, for the static mode.
-- **In `display`:** `dark_room` (the night palette, already planned in [`panel-ui.md`](../panel-ui.md#ui-and-agent)) and `reduce_motion` (the new switch).
-- **Level lines**, `{"type": "voice_level", "run": 12, "in": 143, "out": null, "at": 812345}`:
-  - `in`: the RMS of each 32 ms block sent to Home Assistant, after the gain, mapped −70 to −10 dBFS to 0–255; only while `streaming`; 31.25 lines per second;
-  - `out`: the same for each 32 ms block of the answer, announcement or chime, stamped with the time it is heard (the time it was written to `aplay` plus the playback latency, measured once with the codec's loopback channel, [echo reference](../voice-assistant.md#echo-reference-164));
-  - `at`: `CLOCK_MONOTONIC` in ms;
-  - sent only while the UI has asked for them and only during a run; the socket's rate limit has to allow them. Levels are an envelope only (no samples), never logged and never leave the panel.
-- **UI to agent:** `{"type": "voice_levels", "on": true}` when the voice screen shows and `false` when it leaves; `{"type": "voice_stop", "run": 12}` on a tap (the agent aborts the run without the error tone, stops playback, sends `VoiceAssistantAnnounceFinished` where Home Assistant waits for it, and logs `voice: stopped on the panel`).
+Today (`agent/src/ui.rs`) the agent rebuilds the whole state once a second (`TICK`) into one deduplicated "latest" line, and each client thread looks at it only when its `poll` returns, at least once a second (`POLL_MS`): a voice fact reaches the UI 0–2 s late, and a phase shorter than a second can be lost. Messages from the UI are parsed and dropped. The change:
+
+1. **Wake on change.** Each client thread polls its socket and its own `eventfd`; publishing a changed line writes to every client's `eventfd`, so the line goes out at once. The voice thread does not build the state: when `microphone`, `phase`, `run` or the outcome changes it writes to the state thread's `eventfd` (non-blocking, it never waits), and the state thread rebuilds and publishes at once instead of at its next tick. The voice thread signals at the change itself, not at its 50 ms tick (#188). Target: at most 10 ms from the change to the line on the socket, checked by a host test. The 1 s tick stays for everything else.
+2. **Events in a queue.** Lines that must not be merged into the latest state (`voice_level`, `voice_heard`, `voice_outcome`) go into a bounded queue per client, 64 lines (about 2 s of levels), written by the client thread after the snapshot. The voice thread pushes without waiting (a single-producer ring, or a lock held only for the push); a full queue drops its oldest level line, never an outcome.
+3. **Commands to the voice thread.** The client thread hands `voice_levels`, `voice_shown` and `voice_stop` to the voice thread over a channel (a new path; nothing reaches it today). The limit of 20 lines per second from a client stays, and exceeding it still disconnects the client; the UI sends a few lines per run.
+
+#### Facts
+
+In the state snapshot, a `voice` object:
+
+- `mode`: the agent's own keys, `off`, `button`, `wake-word`, `panel-wake-word`;
+- `microphone`: `speech`, `wake` or `null`, the only source of the chip and the badge ([privacy](#privacy-181)); in the agent, `speech` while `Pipeline::speech_starting()` or `streaming_stage() == Some("speech")`, `wake` while `streaming_stage() == Some("wake")`;
+- `run`: a counter that changes with every run, follow-ups included; `follow_up`: this run is a follow-up;
+- `phase`: `idle`, `waking` (the run accepted, until the first unmuted block), `listening`, `thinking` (from the end of the audio until the answer's first sample is heard), `speaking` (this run's answer audio only: not the wake sound, the error tone or a chime), `announcing`, `timer`;
+- `outcome`: `{run, result, ended_at}`, also sent as a `voice_outcome` event; `ended_at` in `CLOCK_MONOTONIC` ms;
+- `audio_trouble`: the counter of capture overruns and playback underruns.
+
+`result` and where it comes from:
+
+| `result` | Agent |
+|---|---|
+| `ok` | the run ended with an answer, including Home Assistant's spoken "Sorry, I couldn't understand that", which is an answer and shows as Speaking |
+| `stopped` | `voice_stop` from the UI |
+| `no-speech` | the panel's own decision, `no-speech` (nobody spoke within 3.5 s) |
+| `not-understood` | `stt-no-text-recognized` (sound, but no words) |
+| `unreachable` | `disconnected` (the Home Assistant connection went during the run) |
+| `failed` | every other code: `stt-stream-failed`, `timeout`, `start-refused`, `intent-failed`, `tts-failed`, `incomplete` and the rest |
+| `refused:off`, `refused:no-session`, `refused:busy` | a refused Listen press: voice mode Off, no Assist session, a run already busy |
+| `refused:microphone` | `microphone` (the microphone did not open or stopped) |
+
+In `display`: `dark_room` (the night palette, already planned in [`panel-ui.md`](../panel-ui.md#ui-and-agent)) and `reduce_motion` (the new switch).
+
+#### Event lines
+
+- **`voice_level`** `{"type": "voice_level", "run": 12, "in": 143, "out": null, "at": 812345}`, one line per 32 ms block (31.25 per second), only while the UI has asked for them and only during a run:
+  - `in`: the RMS of the block sent to Home Assistant, after the gain, −70 to −10 dBFS mapped to 0–255; only while `microphone` is `speech`;
+  - `out`: the same for the block of the answer, announcement or chime that is heard at `at`. `aplay`'s pipe holds up to 64 kB (2 s), so the write time is not the time it is heard: the agent stamps each block with the time the first sample was heard plus the samples written before the block divided by the rate. The time the first sample is heard is the first write plus `aplay`'s start latency, measured once with the codec's loopback channel ([echo reference](../voice-assistant.md#echo-reference-164));
+  - `at`: `CLOCK_MONOTONIC` in ms.
+  Levels are an envelope only (no samples), never logged and never leave the panel.
+- **`voice_heard`** `{"type": "voice_heard", "run": 12, "text": "…"}`: the `STT_END` text, at most 200 bytes of UTF-8 (cut at a character boundary, the start replaced by "…"), sent once and only while the voice screen shows, never logged or stored.
+- **`voice_outcome`**: the outcome above, once per run.
+
+#### UI to agent
+
+- `{"type": "voice_levels", "on": true}` when the voice screen shows, `false` when it leaves.
+- `{"type": "voice_shown", "run": 12, "microphone": "speech"}` once the first frame with the chip has been presented (`wp_presentation`); `"microphone": "wake"` with `run: null` for the badge. The agent waits for it before using the microphone ([privacy](#privacy-181)).
+- `{"type": "voice_stop", "run": 12}` on a tap, once per run: the agent aborts the run without the error tone, stops playback, sends `VoiceAssistantAnnounceFinished` where Home Assistant waits for it, and logs `voice: stopped on the panel`.
 
 ## Follow-up slices
 
-1. **Agent:** the `voice` facts, the level lines, `voice_levels` and `voice_stop`, `dark_room`, the "Reduce motion" switch; host tests and the Home Assistant simulation (`tools/voice/simulate-home-assistant.py`).
-2. **UI, static:** the Voice screen in the screen manager (priority 4, table tests), one static pose per state and the chip in both languages, rendered by CI; this is also the static fallback mode.
-3. **UI, motion:** frame-callback pacing, a dirty rectangle per buffer instead of full damage, the additive mask compositor, the level follower, the fallback ladder and a frame-time log; a host benchmark of every state at a fixed level pattern.
-4. **Panel measurement** under the lock: worst frame time per state at 816 MHz during real runs, cage's CPU, audio overruns and underruns (none allowed), touch-to-photon on the dashboard right after the screen leaves, the output latency for `out`.
-5. **Badge for Wake word in Home Assistant** (Jakub to decide): a transparent UI surface with an empty input region over the dashboard; a cage check that touches pass through and that the browser's frame rate does not drop.
+1. **Agent:** the `ui.sock` delivery (wake on change, event queues, the command path), the `voice` facts, the event lines, `voice_shown` before the microphone, the backlight sign and the backlight kept on, `voice_stop`, the overrun and underrun count, `dark_room`, the "Reduce motion" switch; host tests and the Home Assistant simulation (`tools/voice/simulate-home-assistant.py`), including a run where the UI never answers.
+2. **UI, static:** the Voice screen in the screen manager (priority 4, table tests), one static pose per state, the chip, the words and the badge in both languages with `voice_shown`, rendered by CI; this is also the static fallback mode.
+3. **UI, motion:** a new service loop driven by frame callbacks (today's ignores them), `ABGR8888` drawn in place, the sprites built at build time, the fused pass, damage per buffer, the level follower, the fallback ladder and a frame-time log; a host benchmark of every state at a fixed level pattern, and the CI check of the halo's luminance bound.
+4. **Panel measurement** under the lock: the gate (CPU time per frame at 600 MHz, UI and cage CPU, overruns and underruns) during real runs with Wake word on the panel and echo cancellation on; touch latency on the voice screen and on the dashboard right after it leaves; the panel's bus format (RGB666 or not); `aplay`'s start latency for `out`.
+5. **Badge for Wake word in Home Assistant:** a transparent fullscreen UI surface with an empty input region over the dashboard, damaging only the badge; a cage check that touches pass through and that the browser's frame rate does not drop.
 
-## Open questions
+## Decided by default
 
-- Show the recognised words or the answer as text under the eyes? It helps people who do not hear well, but anyone in the room can read it on the wall; the agent would also pass outside text through `ui.sock` (bounded fields). Not in this design.
-- A tap stops the run: confirm.
-- After a run started with the display off, go back to off after 10 s: confirm.
-- The persistent badge in Wake word in Home Assistant mode.
+The coordinator's defaults while Jakub has not decided (2026-12-06). Each is easy to change and touches only the parts named.
+
+| Decision | Default | To change |
+|---|---|---|
+| How the screen draws | software, pre-rendered sprites, small dirty regions; GPU later through femtovg | stop after slice 2 and wait for femtovg ([rendering](#rendering-decided-by-default)) |
+| Text under the eyes | the recognised words for 3 s; no answer text | drop `voice_heard` and the words layer, or add the answer the same way |
+| A tap during a run | stops it | ignore taps; `voice_stop` stays for Home Assistant |
+| After a run that started with the display off | the dashboard, then display off 10 s after the run ended | another delay in the agent's idle timer, or stay black |
+| Wake word in Home Assistant | a persistent badge; without the badge the mode does not stream | drop slice 5; the mode's fallback stays |
+| Without the UI (WebKit mode, UI off) | the backlight sign, the wake sound forced on, no follow-up runs | the backlight sign is the minimum the #181 rules allow |
 
 ## Way back
 
-This is design only. Reverting its pull request removes the document and the prototype; nothing on the panel changes.
+This is design only. Reverting its pull request removes the document, the prototype and the pointers; nothing on the panel changes.
