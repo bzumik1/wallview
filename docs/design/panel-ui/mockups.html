@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Panel UI mockups</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap">
 <style>
 @font-face {
 	font-family: "Inter";
@@ -82,7 +81,7 @@ svg.i.l { width: 30px; height: 30px; }
 .infobtn { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; display: grid; place-items: center; color: var(--text-3); }
 .sh { height: 48px; display: flex; align-items: center; gap: 9px; padding: 0 12px 0 14px; flex: none; }
 .sh .nm { font-size: 18px; font-weight: 600; }
-.langbtn { margin-left: auto; height: 44px; padding: 0 12px; display: grid; place-items: center; font-size: 14px; font-weight: 600; color: var(--text-2); border-radius: 12px; }
+.langbtn { margin-left: auto; height: 44px; padding: 0 0 0 12px; display: grid; place-items: center; font-size: 14px; font-weight: 600; color: var(--text-2); border-radius: 12px; }
 .langbtn span { border: 1px solid var(--border); border-radius: 10px; padding: 5px 10px; }
 .lang { margin-left: auto; display: flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; height: 30px; font-size: 13px; font-weight: 600; }
 .lang span { padding: 0 9px; display: grid; place-items: center; color: var(--text-3); }
@@ -152,11 +151,11 @@ svg.i.l { width: 30px; height: 30px; }
 .asof { font-size: 13px; color: var(--text-3); text-align: center; margin-top: 5px; }
 .status { position: absolute; left: 0; right: 44px; bottom: 11px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; font-weight: 500; color: var(--text); padding-left: 12px; white-space: nowrap; }
 .status svg { width: 20px; height: 20px; }
-.kv { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 0 16px; border-top: 1px solid rgba(46, 58, 77, 0.7); font-size: 14px; }
-.kv:first-child { border-top: none; }
+.kv { display: flex; align-items: flex-start; gap: 10px; padding: 7px 16px; line-height: 17px; box-shadow: inset 0 1px rgba(46, 58, 77, 0.7); font-size: 14px; }
+.kv:first-child { box-shadow: none; }
 .kv .k { width: 110px; color: var(--text-2); flex: none; }
-.kv .v { flex: 1; text-align: right; line-height: 1.3; padding: 3px 0; }
-.diag { margin: 0 10px 8px; padding: 10px; border-radius: 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); display: flex; gap: 8px; align-items: flex-start; font-size: 16px; font-weight: 500; line-height: 1.32; letter-spacing: -0.011em; }
+.kv .v { flex: 1; text-align: right; }
+.diag { margin: 0 12px 8px; padding: 10px; border-radius: 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); display: flex; gap: 8px; align-items: flex-start; font-size: 16px; font-weight: 500; line-height: 1.32; letter-spacing: -0.011em; }
 .diag svg { color: var(--warning); margin-top: 1px; }
 .card { background: var(--elevated); border: 1px solid var(--border); border-radius: 14px; }
 .ring { position: absolute; top: 22px; right: 16px; width: 36px; height: 36px; }
@@ -200,7 +199,7 @@ svg.i.l { width: 30px; height: 30px; }
 .keep { display: flex; align-items: center; gap: 10px; height: 44px; margin-top: -8px; flex: none; font-size: 14px; }
 .night .logo { opacity: 0.4; }
 .night .clock, .night .date, .night .vchip .n, .night .vchip .x, .night .asof, .night .status { color: #69788F; }
-.night .vchip { background: #0B1019; border-color: #1A2231; }
+.night .vchip { background: #000; border-color: #1A2231; }
 .night .status svg { color: #9A6A16; }
 .night .infobtn { color: #4D5B70; }
 .legend { font-size: 12px; color: var(--page-muted); margin-top: 28px; line-height: 1.5; max-width: 720px; }
@@ -282,7 +281,7 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col">
 		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
-			<div class="as"><div class="lbl"><span class="spin"></span>1 · WI-FI</div><div class="t" data-cs="Připojuji se k síti HomeNet…">Connecting to HomeNet…</div><div class="b" data-cs="Nastavení Wi-Fi přišlo z Home Assistantu.">Wi-Fi settings received from Home Assistant.</div></div>
+			<div class="as"><div class="lbl"><span class="spin"></span>1 · WI-FI</div><div class="t" data-cs="Připojuji se k Wi-Fi HomeNet…">Connecting to HomeNet…</div><div class="b" data-cs="Nastavení Wi-Fi přišlo z Home Assistantu.">Wi-Fi settings received from Home Assistant.</div></div>
 			<div class="sr todo"><div class="ic">2</div>Home Assistant<div class="ic" style="margin-left:14px">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
 	</div>
@@ -302,7 +301,7 @@ svg.i.l { width: 30px; height: 30px; }
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step, in red because only the person can fix it. The typed name is quoted, since it came from outside. Without a close match: “The panel works with 2.4 GHz only.” Also: wrong password, no address from the router, timeout.</figcaption>
+<figcaption><b>4 · Wi-Fi error.</b> The cause in plain words and the next step, in red because what was sent was wrong. The typed name is quoted, since it came from outside. Without a close match: “The panel works with 2.4 GHz only.” Also: wrong password, no address from the router, timeout.</figcaption>
 </figure>
 
 <figure>
@@ -311,7 +310,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="sh"><img src="../../../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/logo.svg" width="28" alt=""><span class="nm">WallView A1B2</span><div class="langbtn"><span data-cs="English">Česky</span></div></div>
 		<div class="steps">
 			<div class="sr done"><div class="ic"><svg class="i s"><use href="#i-check"/></svg></div>Wi-Fi<span class="rv">HomeNet</span></div>
-			<div class="as"><div class="lbl"><span class="pulse"></span>2 · HOME ASSISTANT</div><div class="t" data-cs="Přidejte panel v Home Assistantu">Add the panel in Home Assistant</div><div class="b" data-cs="V části <em>Objeveno</em> se objeví druhá karta (ESPHome). Zvolte <em>Přidat</em>.">A second card appears under <em>Discovered</em> (ESPHome). Choose <em>Add</em>.</div></div>
+			<div class="as"><div class="lbl"><span class="pulse"></span>2 · HOME ASSISTANT</div><div class="t" data-cs="Přidejte panel v Home Assistantu">Add the panel in Home Assistant</div><div class="b" data-cs="V části <em>Objeveno</em> se zobrazí druhá karta (ESPHome). Zvolte <em>Přidat</em>.">A second card appears under <em>Discovered</em> (ESPHome). Choose <em>Add</em>.</div></div>
 			<div class="sr todo"><div class="ic">3</div><span data-cs="Nástěnka">Dashboard</span></div>
 		</div>
 	</div>
@@ -354,7 +353,7 @@ svg.i.l { width: 30px; height: 30px; }
 <div class="screen">
 	<div class="fill col">
 		<div class="hdr"><div class="ib"><svg class="i"><use href="#i-back"/></svg></div><div class="t" data-cs="Sítě, které panel vidí">Networks the panel sees</div></div>
-		<div class="banner"><svg class="i"><use href="#i-info"/></svg><div data-cs="<b>Vaše chybí?</b> Nejspíš je jen 5 GHz. Zapněte 2,4 GHz, nebo dejte síti 2,4 GHz vlastní název."><b>Yours is missing?</b> It is probably 5 GHz only. Turn on 2.4 GHz, or give the 2.4 GHz network a separate name.</div></div>
+		<div class="banner"><svg class="i"><use href="#i-info"/></svg><div data-cs="<b>Chybí vaše síť?</b> Nejspíš vysílá jen na 5 GHz. Zapněte 2,4 GHz, nebo dejte síti 2,4 GHz vlastní název."><b>Yours is missing?</b> It is probably 5 GHz only. Turn on 2.4 GHz, or give the 2.4 GHz network a separate name.</div></div>
 		<div>
 			<div class="row"><svg class="bars"><use href="#bars"/></svg>HomeNet</div>
 			<div class="row"><svg class="bars"><use href="#bars"/></svg>HomeNet-Guest</div>
@@ -422,7 +421,7 @@ svg.i.l { width: 30px; height: 30px; }
 </div>
 
 <h2>3 · Offline and Info</h2>
-<p>Offline appears after 20 s without Wi-Fi or 45 s without Home Assistant and leaves at the first successful probe. The clock appears only with time synchronised in this boot and a known time zone. Tapping anywhere, or (i), opens Info. Amber marks states the panel recovers from by itself; red is kept for failures only the person can fix.</p>
+<p>Offline appears after 20 s without Wi-Fi or 45 s without Home Assistant and leaves at the first successful probe. The clock appears only with time synchronised in this boot and a known time zone. Tapping anywhere, or (i), opens Info.</p>
 <div class="grid">
 
 <figure>
@@ -443,7 +442,7 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="status"><svg class="i" style="color:var(--warning)"><use href="#i-home-off"/></svg><span data-cs="Home Assistant neodpovídá">Can’t reach Home Assistant</span></div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>13 · Offline.</b> Large clock and date, up to four last known values (dimmed, with their time), status at 16 dp with a shaped icon, amber because the panel reconnects by itself. Calm: only the minute changes. Shifts a few pixels every few minutes.</figcaption>
+<figcaption><b>13 · Offline.</b> Large clock and date, up to four last known values (dimmed, with their time), status at 16 dp with a shaped icon, amber like every state that is not normal. Calm: only the minute changes. Shifts a few pixels every few minutes.</figcaption>
 </figure>
 
 <figure>
@@ -517,13 +516,13 @@ svg.i.l { width: 30px; height: 30px; }
 			<div class="kv"><span class="k">Wi-Fi</span><span class="v" data-cs="HomeNet · dobrý signál">HomeNet · good signal</span></div>
 			<div class="kv"><span class="k">Home Assistant</span><span class="v" style="color:#FBBF24" data-cs="neodpovídá od 14:05">no answer since 14:05</span></div>
 			<div class="kv"><span class="k" data-cs="Čas">Time</span><span class="v" data-cs="synchronizován">synchronised</span></div>
-			<div class="kv"><span class="k" data-cs="Verze">Version</span><span class="v" data-cs="2026.12.1 · aktualizace v pořádku">2026.12.1 · update good</span></div>
+			<div class="kv"><span class="k" data-cs="Verze">Version</span><span class="v" data-cs="2026.12.1 · aktualizováno">2026.12.1 · update good</span></div>
 			<div class="kv"><span class="k" data-cs="Adresa">Address</span><span class="v">192.0.2.41</span></div>
 		</div>
-		<div class="min" style="padding:6px 16px 0;margin-top:auto;margin-bottom:8px" data-cs="Panel restartujete tak, že mu jednou na 10 s vypnete napájení.">To restart the panel, switch its power off for 10 s, once.</div>
+		<div class="min" style="padding:0 16px;margin-top:auto;margin-bottom:10px" data-cs="Panel restartujete tak, že mu jednou na 10 s vypnete napájení.">To restart the panel, switch its power off for 10 s, once.</div>
 	</div>
 </div>
-<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. “No answer since 14:05” is amber like the offline status: the panel keeps trying. Other diagnoses: “Home Assistant no longer has this panel’s key” (15a, with the key-reset prompt, 21a), overheating, storage, “Back on HomeNet: the new network did not work”, what the health supervisor is about to do. Closes after 60 s.</figcaption>
+<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words; no actions. “No answer since 14:05” is amber like the offline status. Other diagnoses: “Home Assistant no longer has this panel’s key” (15a, with the key-reset prompt, 21a), overheating, storage, “Back on HomeNet: the new network did not work”, what the health supervisor is about to do. Closes after 60 s.</figcaption>
 </figure>
 
 <figure>
@@ -532,7 +531,7 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="hdr"><div class="t solo">WallView A1B2</div><div class="ib"><svg class="i"><use href="#i-close"/></svg></div></div>
 		<div class="diag" style="margin-bottom:12px"><svg class="i"><use href="#i-key"/></svg><div data-cs="Home Assistant už nemá klíč tohoto panelu.">Home Assistant no longer has this panel’s key.</div></div>
 		<ol class="stepsl">
-			<li><span data-cs="V Home Assistantu znovu načtěte záznam ESPHome <em>WallView A1B2</em>. Pokud chybí, přidejte panel adresou 192.0.2.41 (ne z Objeveno).">In Home Assistant, reload the ESPHome entry of <em>WallView A1B2</em>. If it is not listed, add the panel by address: 192.0.2.41 (not from Discovered).</span></li>
+			<li><span data-cs="V Home Assistantu znovu načtěte záznam ESPHome <em>WallView A1B2</em>. Pokud chybí, přidejte panel adresou 192.0.2.41 (ne z části Objeveno).">In Home Assistant, reload the ESPHome entry of <em>WallView A1B2</em>. If it is not listed, add the panel by address: 192.0.2.41 (not from Discovered).</span></li>
 			<li><span data-cs="Do 10 min se dotkněte panelu a podržte <em>Povolit</em>.">Within 10 min, touch this panel and hold <em>Allow</em>.</span></li>
 			<li><span data-cs="Zopakujte krok 1, a když se Home Assistant zeptá, potvrďte „encryption removed“.">Repeat step 1, and confirm “encryption removed” if Home Assistant asks.</span></li>
 		</ol>
@@ -683,11 +682,11 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="badge warn"><svg class="i l"><use href="#i-alert"/></svg></div>
 		<div class="title" style="margin-top:14px" data-cs="Aktualizace selhala">Update failed</div>
 		<div class="body" style="margin-top:6px" data-cs="Nic se nezměnilo. Podpis aktualizace není platný.">Nothing was changed. The update’s signature is not valid.</div>
-		<div class="min" style="margin-top:16px" data-cs="Podrobnosti jsou v Home Assistantu · zpět za 30 s">Details are in Home Assistant · back in 30 s</div>
+		<div class="min" style="margin-top:16px" data-cs="Podrobnosti jsou v Home Assistantu · <span class=nw>zpět za 30 s</span>">Details are in Home Assistant · <span class="nw">back in 30 s</span></div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>23 · Update failed.</b> Before the restart only. Amber, not red: nothing was changed and the panel returns to the previous screen by itself after 30 s. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
+<figcaption><b>23 · Update failed.</b> Before the restart only. Amber, not red: nothing the person entered was wrong; nothing was changed and the panel returns to the previous screen by itself after 30 s. A rollback after the restart is reported in Home Assistant and on Info, not as its own screen.</figcaption>
 </figure>
 
 </div>
@@ -717,23 +716,25 @@ svg.i.l { width: 30px; height: 30px; }
 <p>Every screen with text again in Czech, about 30 % longer than English, so each label is checked to fit its button or line. Wording follows the panel’s string table and Czech Home Assistant (Nastavení › Zařízení a služby, Objeveno, Přidat, Odeslat). The page builds these copies from each element’s <code>data-cs</code> text, and one typesetting pass joins one-letter Czech words (v, k, s, z, o, u, a, i) to the next word, keeps “Home Assistant”, the panel’s name and a number with its unit together, and keeps hyphenated words such as Wi-Fi and sign-in whole.</p>
 <div class="grid" id="czech" lang="cs"></div>
 
-<p class="legend">Mockups only: the panel draws these natively in Rust on the GPU (see <code>docs/panel-ui.md</code>), so the final pixels come from the renderer. Names, addresses and networks are examples (documentation ranges).</p>
+<p class="legend">Colour: red only when something the person entered or chose was wrong (the setup Wi-Fi errors); amber for everything else that is not normal, whether the panel recovers by itself or the person acts in Home Assistant (offline, signed out, dashboard problem, Info’s diagnoses, update failed). The red on the factory reset prompt marks its destructive answer, not a status. Mockups only: the panel draws these natively in Rust on the GPU (see <code>docs/panel-ui.md</code>), so the final pixels come from the renderer. Names, addresses and networks are examples (documentation ranges).</p>
 </div>
 <script>
 const JOINS = [
-	[/Home Assistant/g, "Home Assistant"],
-	[/WallView A1B2/g, "WallView A1B2"],
-	[/(\d) (s|min|h|GHz|%|°C)(?!\p{L})/gu, "$1 $2"],
-	[/(\p{L})-(\p{L})/gu, "$1‑$2"],
+	[/Home Assistant/g, "Home\u00A0Assistant"],
+	[/WallView A1B2/g, "WallView\u00A0A1B2"],
+	[/(\d) (s|min|h|GHz|%|°C)(?!\p{L})/gu, "$1\u00A0$2"],
+	[/(\p{L})-(\p{L})/gu, "$1\u2011$2"],
+	[/(\p{L}) (?=\d{1,2}:\d{2})/gu, "$1\u00A0"],
 ];
-const CZECH_ONE_LETTER = /(?<=^|[\s („])([vkszouaiVKSZOUAI]) /g;
+const CZECH_ONE_LETTER = /(?<=^|[\s\u00A0(\u201E])([vkszouaiVKSZOUAI]) /g;
+const CZECH_BEFORE_TIME = /(?<=^|[\s\u00A0])(od|do|za|ve|ze|po) /gi;
 
 function typeset(root, czech) {
 	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 		let text = node.nodeValue;
 		for (const [pattern, replacement] of JOINS) text = text.replace(pattern, replacement);
-		if (czech) text = text.replace(CZECH_ONE_LETTER, "$1 ");
+		if (czech) text = text.replace(CZECH_ONE_LETTER, "$1\u00A0").replace(CZECH_BEFORE_TIME, "$1\u00A0");
 		node.nodeValue = text;
 	}
 }
