@@ -135,10 +135,10 @@ Every orderly `reboot`, `halt` and `poweroff` is armed the same way (issue #86):
 
 ## Root file system
 
-Built with Buildroot 2026.02 (LTS) from the `BR2_EXTERNAL` tree in `buildroot/` (`$WALLVIEW` is the absolute path of the checkout, which the build VM sees at the same path, see [the development environment](dev-environment.md)):
+Built with Buildroot 2026.02 (LTS) from the `BR2_EXTERNAL` tree in `buildroot/` (`<checkout>` is the absolute path of the checkout on the Mac, which the build VM sees at the same path, see [the development environment](dev-environment.md)):
 
 ```
-make -C ~/src/buildroot O=$HOME/build/br BR2_EXTERNAL=$WALLVIEW/buildroot wallview_defconfig
+make -C ~/src/buildroot O=$HOME/build/br BR2_EXTERNAL=<checkout>/buildroot wallview_defconfig
 make -C ~/src/buildroot O=$HOME/build/br
 ```
 
@@ -372,7 +372,7 @@ With the root file system from CI (GitHub Actions, artifact `wallview-rootfs`; r
 
 ```
 gh run download -R bzumik1/wallview <run-id> -n wallview-rootfs -D ~/WallView/out/ci
-limactl shell wallview -- env ROOTFS=$WALLVIEW/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
+limactl shell wallview -- env ROOTFS=$HOME/WallView/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
 ```
 
 Take `<run-id>` from a "WallView OS bundle" run (`gh run list -R bzumik1/wallview -w bundle.yml`); the same run holds `wallview-boot-image` and `wallview-bundle` (`-n wallview-bundle`: the `.raucb`, `SHA256SUMS`, `manifest.raucm` and `rauc-info.json`).
@@ -405,9 +405,9 @@ The CI boot image has no `local/` files: no Wi-Fi credentials, no SSH key, and n
 The Buildroot initramfs base can be built in the VM too (inside `limactl shell wallview`), in its own output directory, and passed to the build:
 
 ```
-make -C ~/src/buildroot O=$HOME/build/br-initramfs BR2_EXTERNAL=$WALLVIEW/buildroot wallview_initramfs_defconfig
+make -C ~/src/buildroot O=$HOME/build/br-initramfs BR2_EXTERNAL=<checkout>/buildroot wallview_initramfs_defconfig
 make -C ~/src/buildroot O=$HOME/build/br-initramfs
-INITRAMFS_BASE=$HOME/build/br-initramfs/images/rootfs.tar bash $WALLVIEW/tools/build-recovery.sh
+INITRAMFS_BASE=$HOME/build/br-initramfs/images/rootfs.tar bash <checkout>/tools/build-recovery.sh
 ```
 
 A kernel tree that is reused across builds keeps options from earlier builds in its `.config`, because the build script only merges `kernel/config/*.config` into it. CI starts from `defconfig` every time. The kernel installed on 2026-12-01 was built in the shared tree and differs from a fresh build only by the panic-on-oops, lockup and hung-task options of the first version of PR #26. With PR #26 merged, the lockup and hung-task detectors are in `main`. The panic options come from `/etc/sysctl.d` instead (see [Crash records](#crash-records)), and the fragment explicitly unsets the Kconfig ones, so a reused tree drops them at its next build.

@@ -64,7 +64,7 @@ version=${tag#v}
 printf '%s\n' "$version" | grep -Eq '^[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(b[1-9][0-9]*)?$' || die "'$version' is not a release version"
 printf '%s\n' "$expected_sha" | grep -Eqx '[0-9a-f]{64}' || die "'$expected_sha' is not a SHA-256 in lower-case hex"
 
-"${OPENSSL:-openssl}" version 2>/dev/null | grep -q '^OpenSSL ' || die "OpenSSL is required (not LibreSSL): set OPENSSL"
+"${OPENSSL:-openssl}" version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.' || die "OpenSSL 3 or newer is required (not LibreSSL): set OPENSSL"
 cert=$KEYS/$RELEASE_KEY.crt
 key=$KEYS/$RELEASE_KEY.key
 [ -f "$cert" ] && [ -f "$key" ] || die "$cert and $key are required"
@@ -120,6 +120,7 @@ else
 	mkdir -p "$dir"
 fi
 trap '[ "$published" = 1 ] || rm -rf "$dir"' EXIT
+limactl shell "$LIMA_INSTANCE" -- test -d "$dir" || die "the build VM $LIMA_INSTANCE does not see $dir: RELEASES must be inside the checkout the VM mounts"
 gh run download "$run" -R "$GH_REPO" -n "$ARTIFACT" -D "$dir/artifact"
 
 ci_bundle=
