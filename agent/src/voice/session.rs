@@ -206,6 +206,7 @@ impl Worker {
                 None => Vec::new(),
             };
             let mode = self.device.voice.mode();
+            self.pipeline.set_follow_up(self.device.voice.follow_up());
             if self.mode.replace(mode) != Some(mode) {
                 self.microphone_failed = false;
             }
@@ -581,8 +582,8 @@ impl Worker {
                 }
                 Ok(())
             }
-            Action::Cue => {
-                if self.device.voice.wake_sound() {
+            Action::Cue | Action::FollowUpCue => {
+                if action == Action::FollowUpCue || self.device.voice.wake_sound() {
                     if self.capture_ready {
                         self.cue();
                     } else {
