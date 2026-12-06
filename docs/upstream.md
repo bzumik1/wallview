@@ -129,14 +129,14 @@ Debian packages in the Chromium tree (`tools/build-chromium-root.sh`) are assemb
 | Home Assistant frontend | The loading spinner animates an SVG stroke dash forever, costing a frame's layout (#10). We fix the engine instead (WebKit `0008`). | not sent | whether the frontend should change is not decided |
 | Linux `dw-mipi-dsi` | No interrupt handler, so link errors are never reported ([display refresh](display-refresh.md)). A gap, not a confirmed bug. | not sent | patch |
 | Linux and TF-A, PX30 DRAM frequency scaling | Neither has it ([DRAM at 666 MHz](dram-666-open.md)). A missing feature. | not sent | open implementation; a 666 MHz table for the U-Boot TPL is planned in #133 |
-| Home Assistant ESPHome integration (2026.12.0) | A device with the voice assistant `SPEAKER` feature gets its WAV TTS options only when a run starts, so announcement text before the first run comes in the TTS engine's default format, MP3 for most engines (#192). Our agent decodes MP3 since PR #196. | not sent | [proposed patch](#home-assistant-esphome-speaker-tts-options-at-setup-192); check current Home Assistant; an upstream test |
+| Home Assistant ESPHome integration (2026.12.0) | A device with the voice assistant `SPEAKER` feature gets its WAV TTS options only when a run starts, so announcement text before the first run comes in the TTS engine's default format, MP3 for most engines (#192). Only native API clients other than ESPHome firmware have both features. Our agent decodes MP3 since PR #196. | not sent | [proposed patch](#home-assistant-esphome-speaker-tts-options-at-setup-192); check current Home Assistant; an upstream test |
 
 
 ### Home Assistant ESPHome: speaker TTS options at setup (#192)
 
 Checked against core 2026.12.0, `homeassistant/components/esphome/assist_satellite.py`.
 
-- **Problem.** `handle_pipeline_start` sets `_attr_tts_options` to WAV, 16 kHz, mono, 16-bit for a device with `VoiceAssistantFeature.SPEAKER`. `async_added_to_hass` sets TTS options only for a device without `SPEAKER`, through `_update_tts_format()`. So after setup, and until the first pipeline run, a speaker device has `tts_options` `None`. `AssistSatelliteEntity._resolve_announcement_media_id` (`assist_satellite/entity.py`) synthesises an announcement's text with those options, so the text comes in the TTS engine's default format: MP3 for Home Assistant Cloud, Google Cloud and ElevenLabs. Media files and the pre-announce sound go through the ffmpeg proxy in the announcement format, but TTS media does not. A device that plays only WAV, like our panel before PR #196, plays the announcement text only after a run.
+- **Problem.** `handle_pipeline_start` sets `_attr_tts_options` to WAV, 16 kHz, mono, 16-bit for a device with `VoiceAssistantFeature.SPEAKER`. `async_added_to_hass` sets TTS options only for a device without `SPEAKER`, through `_update_tts_format()`. So after setup, and until the first pipeline run, a speaker device has `tts_options` `None`. `AssistSatelliteEntity._resolve_announcement_media_id` (`assist_satellite/entity.py`) synthesises an announcement's text with those options, so the text comes in the TTS engine's default format: MP3 for Home Assistant Cloud, Google Cloud and ElevenLabs. Media files and the pre-announce sound go through the ffmpeg proxy in the announcement format, but TTS media does not. A device that plays only WAV, like our panel before PR #196, plays the announcement text only after a run. ESPHome firmware itself cannot have both features: its `voice_assistant` makes `speaker` and `media_player` exclusive, and it announces `ANNOUNCE` only with a media player (`esphome/components/voice_assistant`, `dev` branch). So only other clients of the native API, like our agent, are affected, and upstream may see the combination as unsupported.
 - **Fix.** Set the same options at setup as at the start of a run, from one helper. The diff below omits the hunk line numbers:
 
 ```diff
@@ -180,7 +180,7 @@ Checked against core 2026.12.0, `homeassistant/components/esphome/assist_satelli
 - **Missing before sending.**
   - Check the current `dev` branch.
   - Add a test in `tests/components/esphome/test_assist_satellite.py`: after setup of a device with `SPEAKER`, `tts_options` are the WAV options, and an announcement's TTS stream is created with them.
-  - Say how common `SPEAKER` with `ANNOUNCE` is among ESPHome devices (unknown; devices that announce through a media player are not affected).
+  - Explain why a non-ESPHome client announces `SPEAKER` with `ANNOUNCE`, since no ESPHome firmware does.
   - Jakub's decision to send it.
 
 ## Not upstream projects

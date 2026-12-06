@@ -141,12 +141,11 @@ fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
 
 fn fetch_mp3(body: impl Read + Send + 'static, data: &SyncSender<Fetched>) -> io::Result<()> {
     let mut decoder = mp3::Decoder::new(body)?;
-    let mut sent = None;
+    let mut started = false;
     while let Some((format, chunk)) = decoder.next()? {
-        if sent != Some(format) && data.send(Fetched::Format(format)).is_err() {
+        if !std::mem::replace(&mut started, true) && data.send(Fetched::Format(format)).is_err() {
             return Ok(());
         }
-        sent = Some(format);
         if data.send(Fetched::Data(chunk)).is_err() {
             return Ok(());
         }
@@ -506,18 +505,35 @@ mod tests {
         assert!(socket.lock().unwrap().is_some());
     }
 
-    fn serve_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+    fn serve_response(response: Vec<u8>) -> (String, thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/a", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
             let (mut connection, _) = listener.accept().unwrap();
             let mut request = [0u8; 1024];
             let _ = connection.read(&mut request).unwrap();
-            let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
-            response.extend(body);
             let _ = connection.write_all(&response);
         });
         (url, server)
+    }
+
+    fn serve_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+        let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        response.extend(body);
+        serve_response(response)
+    }
+
+    #[test]
+    fn an_mp3_whose_connection_drops_in_a_chunk_fails() {
+        let mp3 = sine_mp3(44_100, 2, 44_100);
+        let mut response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", mp3.len()).into_bytes();
+        response.extend(&mp3[..mp3.len() / 2]);
+        let (url, server) = serve_response(response);
+        let (sender, received) = mpsc::sync_channel(1024);
+        let error = fetch(&url, true, &Mutex::new(None), &sender).unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains("broke off"), "{error}");
+        assert!(matches!(received.try_recv(), Ok(Fetched::Format(_))));
     }
 
     #[test]

@@ -10,18 +10,26 @@ use symphonia::default::formats::MpaReader;
 
 use super::wav::Format;
 
+const UNDECODABLE_IN_A_ROW: usize = 50;
+
 struct Body<R>(Mutex<R>);
 
 impl<R: Read> Read for Body<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.get_mut().unwrap_or_else(PoisonError::into_inner).read(buffer)
+        let body = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match body.read(buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Err(io::Error::other(format!("the stream broke off: {error}"))),
+                result => return result,
+            }
+        }
     }
 }
 
 pub struct Decoder {
     reader: MpaReader<'static>,
     decoder: MpaDecoder,
-    format: Option<Format>,
     samples: Vec<i16>,
 }
 
@@ -39,13 +47,17 @@ fn invalid(message: &str) -> io::Error {
 impl Decoder {
     pub fn new(body: impl Read + Send + 'static) -> io::Result<Decoder> {
         let source = MediaSourceStream::new(Box::new(ReadOnlySource::new(Body(Mutex::new(body)))), Default::default());
-        let reader = MpaReader::try_new(source, FormatOptions::default()).map_err(|error| invalid(&format!("not a WAV or MP3 stream: {}", failure(error))))?;
+        let reader = MpaReader::try_new(source, FormatOptions::default()).map_err(|error| match error {
+            Error::IoError(error) if error.kind() != io::ErrorKind::UnexpectedEof => error,
+            error => invalid(&format!("not a WAV or MP3 stream: {}", failure(error))),
+        })?;
         let parameters = reader.default_track(TrackType::Audio).and_then(|track| track.codec_params.as_ref()).and_then(|parameters| parameters.audio()).ok_or_else(|| invalid("MP3 without an audio track"))?;
-        let decoder = MpaDecoder::try_new(parameters, &AudioDecoderOptions::default()).map_err(failure)?;
-        Ok(Decoder { reader, decoder, format: None, samples: Vec::new() })
+        let decoder = MpaDecoder::try_new(parameters, &AudioDecoderOptions::default().gapless(false)).map_err(failure)?;
+        Ok(Decoder { reader, decoder, samples: Vec::new() })
     }
 
     pub fn next(&mut self) -> io::Result<Option<(Format, Vec<u8>)>> {
+        let mut undecodable = 0;
         loop {
             let packet = match self.reader.next_packet() {
                 Ok(Some(packet)) => packet,
@@ -55,7 +67,11 @@ impl Decoder {
             };
             let decoded = match self.decoder.decode(&packet) {
                 Ok(decoded) => decoded,
-                Err(Error::DecodeError(_)) => continue,
+                Err(Error::DecodeError(_)) if undecodable + 1 < UNDECODABLE_IN_A_ROW => {
+                    undecodable += 1;
+                    continue;
+                }
+                Err(Error::DecodeError(reason)) => return Err(invalid(&format!("{UNDECODABLE_IN_A_ROW} MP3 frames in a row cannot be decoded: {reason}"))),
                 Err(error) => return Err(failure(error)),
             };
             if decoded.frames() == 0 {
@@ -65,9 +81,6 @@ impl Decoder {
             let format = Format { rate: spec.rate(), channels: spec.channels().count() as u16 };
             if !(1..=2).contains(&format.channels) || !(8_000..=48_000).contains(&format.rate) {
                 return Err(invalid("unsupported MP3 format"));
-            }
-            if *self.format.get_or_insert(format) != format {
-                return Err(invalid("MP3 format changed"));
             }
             decoded.copy_to_vec_interleaved(&mut self.samples);
             return Ok(Some((format, self.samples.iter().flat_map(|sample| sample.to_le_bytes()).collect())));
@@ -79,6 +92,7 @@ impl Decoder {
 pub fn sine(rate: u32, channels: u8, frames: usize) -> Vec<u8> {
     use audio2mp3_core::{Bitrate, EncoderConfig, Mp3Encoder};
     let mut encoder = Mp3Encoder::new(EncoderConfig { sample_rate: rate, channels, bitrate: Bitrate::Kbps128 }).unwrap();
+    encoder.enable_info_frame().unwrap();
     let pcm = (0..frames)
         .flat_map(|frame| {
             let value = (2.0 * std::f64::consts::PI * 1000.0 * frame as f64 / rate as f64).sin() * 0.5 * i16::MAX as f64;
@@ -88,6 +102,8 @@ pub fn sine(rate: u32, channels: u8, frames: usize) -> Vec<u8> {
     let mut mp3 = Vec::new();
     encoder.encode(&pcm, &mut mp3).unwrap();
     encoder.flush(&mut mp3).unwrap();
+    let size = encoder.info_frame_size();
+    encoder.info_frame_into(&mut mp3[..size]).unwrap();
     mp3
 }
 
@@ -162,6 +178,47 @@ mod tests {
         let mp3 = sine(48_000, 1, 48_000);
         let (_, samples) = decode(mp3[..mp3.len() / 2 + 7].to_vec()).unwrap();
         assert!((20_000..28_000).contains(&samples.len()), "{}", samples.len());
+    }
+
+    #[test]
+    fn joined_files_with_frame_counts_play_in_full() {
+        let mut joined = sine(48_000, 1, 24_000);
+        joined.extend(sine(48_000, 1, 24_000));
+        let (_, samples) = decode(joined).unwrap();
+        assert!(samples.len() >= 48_000, "{}", samples.len());
+    }
+
+    #[test]
+    fn frames_in_another_format_fail_the_stream() {
+        let mut joined = sine(44_100, 2, 44_100);
+        joined.extend(sine(32_000, 1, 96_000));
+        let error = decode(joined).unwrap_err();
+        assert!(error.to_string().contains("in a row cannot be decoded"), "{error}");
+    }
+
+    struct BreaksOff(io::Cursor<Vec<u8>>);
+
+    impl Read for BreaksOff {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(buffer)? {
+                0 => Err(io::ErrorKind::UnexpectedEof.into()),
+                read => Ok(read),
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_that_breaks_off_is_an_error_not_the_end() {
+        let mp3 = sine(48_000, 1, 48_000);
+        let mut decoder = Decoder::new(BreaksOff(io::Cursor::new(mp3[..mp3.len() / 2].to_vec()))).unwrap();
+        let error = loop {
+            match decoder.next() {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("ended cleanly"),
+                Err(error) => break error,
+            }
+        };
+        assert!(error.to_string().contains("broke off"), "{error}");
     }
 
     #[test]
