@@ -116,7 +116,7 @@ new file mode 100644
 index 00000000..c2ef5802
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/nspanel_pro_86.env
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,40 @@
 +wv_iface=mmc
 +wv_part=0#recovery
 +wv_img=0x201ff800
@@ -130,8 +130,7 @@ index 00000000..c2ef5802
 +		fdt set /reserved-memory/optee@8400000 no-map &&
 +		abootimg addr ${wv_img} &&
 +		bootm ${wv_img} ${wv_img} 0x0b000000;
-+	fi;
-+	reset
++	fi
 +wv_load=
 +	read ${wv_iface} ${wv_part} ${wv_img} 0 4 &&
 +	run wv_layout &&
