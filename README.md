@@ -48,6 +48,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 - [Display refresh rate](docs/display-refresh.md): limits of the display chain, whether 75 or 90 Hz is possible and how to try it
 - [Voice assistant](docs/voice-assistant.md): audio hardware, Home Assistant Assist satellite design and plan
 - [Media player](docs/media-player.md): the panel as a Home Assistant speaker
+- [Speaker acoustics](docs/speaker-acoustics.md): speaker measurements with the panel's microphones, the tuning chain and its evidence, open items
 - [Development environment](docs/dev-environment.md): macOS test station, Lima build VM, tools
 - [Design](docs/design/README.md): WallView OS design kit, logo, colour tokens, typography
 - [Upstream register](docs/upstream.md): every change we carry against an upstream project and upstream bugs without a patch
