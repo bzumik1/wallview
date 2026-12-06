@@ -210,10 +210,11 @@ Material for the night test, recorded in its agent pass through the agent's capt
 
 Pass criteria, `BALANCED`, per capture after the delay lock:
 - no 250 ms segment with output more than 1 dB above the microphone, in total or in any band;
-- linear ERLE p10 ≥ 0 dB on tonal material;
+- linear ERLE p10 ≥ 0 dB on tonal material (when the night run plays it; without Jakub's OK for that night it runs with `--no-tonal`);
 - speech output ERLE mean ≥ 20 dB and p10 ≥ 12 dB at `Master` 168;
 - near-end loss ≤ 3 dB at −18 dB NER and ≤ 1 dB at 0 dB NER (bench double talk on the new material);
-- the delay estimator re-locks within 1.5 s after the `arecord` restart, with no false lock in silence.
+- after the `arecord` restart the second loopback stream realigns the streams, and the delay estimator re-locks (reports a lag change) within 1.5 s of the realign, or, if it reports none because the new lag is within its 4-sample dead band of the old one, the output ERLE over 0.5–1.5 s after the realign is at least 12 dB;
+- no false lock in silence.
 
 ## Open risks
 

@@ -10,6 +10,7 @@ MIN_TMP_FREE_KB=262144
 TMP_MARGIN_KB=131072
 MEM_MARGIN_KB=307200
 GUARD_S=1200
+REPLAY_TIMEOUT_S=120
 PASS_TIMEOUT_S=300
 MAX_LOAD=2.0
 
@@ -19,7 +20,7 @@ HELPER="$HERE/night-signals.py"
 LOCK_TOOL="$ROOT/tools/panel-lock.sh"
 
 usage() {
-	echo "usage: $0 [--panel root@PANEL] [--out DIR] [--render-current BIN --render-r2m BIN] [--replay COMMAND] [--signals-only]" >&2
+	echo "usage: $0 [--panel root@PANEL] [--out DIR] [--render-current BIN --render-r2m BIN] [--replay COMMAND] [--no-tonal] [--signals-only]" >&2
 	echo "       the panel can also come from WALLVIEW_PANEL" >&2
 	exit 2
 }
@@ -30,6 +31,7 @@ RENDER_CURRENT=""
 RENDER_R2M=""
 REPLAY=""
 SIGNALS_ONLY=0
+TONAL=()
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--panel) [ $# -ge 2 ] || usage; PANEL=$2; shift 2 ;;
@@ -37,6 +39,7 @@ while [ $# -gt 0 ]; do
 	--render-current) [ $# -ge 2 ] || usage; RENDER_CURRENT=$2; shift 2 ;;
 	--render-r2m) [ $# -ge 2 ] || usage; RENDER_R2M=$2; shift 2 ;;
 	--replay) [ $# -ge 2 ] || usage; REPLAY=$2; shift 2 ;;
+	--no-tonal) TONAL=(--no-tonal); shift ;;
 	--signals-only) SIGNALS_ONLY=1; shift ;;
 	*) usage ;;
 	esac
@@ -72,35 +75,47 @@ remote() {
 	ssh "${SSH_OPTS[@]}" "$PANEL" "$@"
 }
 
+release_panel() {
+	[ "$LOCKED" = 1 ] || return 0
+	local errexit=""
+	case $- in *e*) errexit=1 ;; esac
+	set +e
+	if [ "$REMOTE_MADE" = 1 ]; then
+		if [ -n "$GUARD_PID" ]; then
+			remote "if tr '\\0' ' ' </proc/$GUARD_PID/cmdline 2>/dev/null | grep -q guard.sh; then kill $GUARD_PID; fi" 2>&1 | tee -a "$OUT/run.log"
+		fi
+		remote "if [ -f $REMOTE_DIR/run.pid ]; then p=\$(cat $REMOTE_DIR/run.pid); if tr '\\0' ' ' </proc/\$p/cmdline 2>/dev/null | grep -q run.sh; then kill \$p 2>/dev/null; i=0; while kill -0 \$p 2>/dev/null && [ \$i -lt 30 ]; do sleep 1; i=\$((i+1)); done; fi; fi" 2>&1 | tee -a "$OUT/run.log"
+		if [ -n "$M0" ]; then
+			if remote "amixer -c Pro sset Master playback $M0 >/dev/null && amixer -c Pro" >"$OUT/mixer-final.txt" 2>>"$OUT/run.log" && cmp -s "$OUT/mixer-before.txt" "$OUT/mixer-final.txt"; then
+				MIXER_RESTORED=true
+			else
+				MIXER_RESTORED=false
+			fi
+			log "mixer restored: $MIXER_RESTORED"
+		fi
+		if remote "rm -rf $REMOTE_DIR && [ ! -e $REMOTE_DIR ]"; then TMP_REMOVED=true; else TMP_REMOVED=false; fi
+		log "panel $REMOTE_DIR removed: $TMP_REMOVED"
+	else
+		TMP_REMOVED=true
+		MIXER_RESTORED=true
+	fi
+	if "$LOCK_TOOL" "$PANEL" release "$LOCK_TEXT" 2>&1 | tee -a "$OUT/run.log"; then LOCK_RELEASED=true; else LOCK_RELEASED=false; fi
+	LOCKED=0
+	[ -z "$errexit" ] || set -e
+}
+
+write_summary() {
+	python3 -I "$HELPER" summary --out-dir "$OUT" --rc "$1" --started "$STARTED" --finished "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+		--master-before "$M0" --sums-ok "$SUMS_OK" --mixer-restored "$MIXER_RESTORED" --tmp-removed "$TMP_REMOVED" \
+		--lock-released "$LOCK_RELEASED" 2>&1 | tee -a "$OUT/run.log"
+}
+
 cleanup() {
 	local rc=$?
 	trap - EXIT INT TERM HUP PIPE
 	set +e
-	if [ "$LOCKED" = 1 ]; then
-		if [ "$REMOTE_MADE" = 1 ]; then
-			if [ -n "$GUARD_PID" ]; then
-				remote "if tr '\\0' ' ' </proc/$GUARD_PID/cmdline 2>/dev/null | grep -q guard.sh; then kill $GUARD_PID; fi" 2>&1 | tee -a "$OUT/run.log"
-			fi
-			remote "if [ -f $REMOTE_DIR/run.pid ]; then p=\$(cat $REMOTE_DIR/run.pid); if tr '\\0' ' ' </proc/\$p/cmdline 2>/dev/null | grep -q run.sh; then kill \$p 2>/dev/null; i=0; while kill -0 \$p 2>/dev/null && [ \$i -lt 30 ]; do sleep 1; i=\$((i+1)); done; fi; fi" 2>&1 | tee -a "$OUT/run.log"
-			if [ -n "$M0" ]; then
-				if remote "amixer -c Pro sset Master playback $M0 >/dev/null && amixer -c Pro" >"$OUT/mixer-final.txt" 2>>"$OUT/run.log" && cmp -s "$OUT/mixer-before.txt" "$OUT/mixer-final.txt"; then
-					MIXER_RESTORED=true
-				else
-					MIXER_RESTORED=false
-				fi
-				log "mixer restored: $MIXER_RESTORED"
-			fi
-			if remote "rm -rf $REMOTE_DIR && [ ! -e $REMOTE_DIR ]"; then TMP_REMOVED=true; else TMP_REMOVED=false; fi
-			log "panel $REMOTE_DIR removed: $TMP_REMOVED"
-		else
-			TMP_REMOVED=true
-			MIXER_RESTORED=true
-		fi
-		if "$LOCK_TOOL" "$PANEL" release "$LOCK_TEXT" 2>&1 | tee -a "$OUT/run.log"; then LOCK_RELEASED=true; else LOCK_RELEASED=false; fi
-	fi
-	python3 -I "$HELPER" summary --out-dir "$OUT" --rc "$rc" --started "$STARTED" --finished "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
-		--master-before "$M0" --sums-ok "$SUMS_OK" --mixer-restored "$MIXER_RESTORED" --tmp-removed "$TMP_REMOVED" \
-		--lock-released "$LOCK_RELEASED" 2>&1 | tee -a "$OUT/run.log"
+	release_panel
+	write_summary "$rc"
 	log "exit $rc, summary $OUT/summary.json"
 	exit "$rc"
 }
@@ -157,6 +172,7 @@ event() {
 		echo "step $1 $5"
 		;;
 	restart)
+		tr '\0' ' ' 2>/dev/null <"/proc/$p2/cmdline" | grep -q arecord || { echo "restart $1: $p2 is not arecord"; exit 1; }
 		kill "$p2"
 		wait "$p2"
 		rec_pro "$1_b" $(($2 - $3 - 1))
@@ -295,7 +311,7 @@ run_pass() {
 }
 
 log "out $OUT"
-python3 -I "$HELPER" generate "$STAGE/signals"
+python3 -I "$HELPER" generate "$STAGE/signals" "${TONAL[@]+"${TONAL[@]}"}"
 VARIANTS=()
 if [ -n "$RENDER_CURRENT" ]; then
 	"$RENDER_CURRENT" render "$STAGE/signals/far_off.wav" "$STAGE/signals/far_cur.wav"
@@ -355,8 +371,11 @@ for pass in pass2 pass3; do
 	run_pass "$pass"
 done
 
+release_panel
+write_summary 0
+log "panel released, analysing on the Mac"
 python3 -I "$HELPER" analyse --manifest "$OUT/manifest.json" --captures "$OUT/captures" --out "$OUT/levels.json" 2>&1 | tee -a "$OUT/run.log" || true
 log "captures complete"
 if [ -n "$REPLAY" ]; then
-	python3 -I "$HELPER" agent-score --manifest "$OUT/manifest.json" --captures "$OUT/captures" --out "$OUT/aec.json" --replay "$REPLAY" --no-fail 2>&1 | tee -a "$OUT/run.log" || true
+	python3 -I "$HELPER" agent-score --manifest "$OUT/manifest.json" --captures "$OUT/captures" --out "$OUT/aec.json" --replay "$REPLAY" --timeout "$REPLAY_TIMEOUT_S" --no-fail 2>&1 | tee -a "$OUT/run.log" || true
 fi

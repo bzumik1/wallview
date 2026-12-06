@@ -308,26 +308,26 @@ def assemble(parts, lead_s=1.0, tail_s=1.5):
     return signal, sections
 
 
-def agent_material():
+def agent_material(tonal=True):
     rng = random.Random(AGENT_SEED)
     bell = chime()
     tones = dtmf_ring()
     song = music(rng)
     speech = [fade(voiced_speech(rng, seconds), 0.05) for seconds in (8.0, 6.0, 8.0, 8.0)]
+    ring = [("chime", "tonal", scaled(bell, -6.0), 1.0), ("dtmf_ring", "tonal", scaled(tones, -6.0), 1.0)]
+    quiet_ring = [("chime", "tonal", scaled(bell, -18.0), 1.0), ("dtmf_ring", "tonal", scaled(tones, -18.0), 1.0)]
+    if not tonal:
+        ring = quiet_ring = []
     files = {}
-    files["agent168.wav"] = assemble([
-        ("chime", "tonal", scaled(bell, -6.0), 1.0),
-        ("dtmf_ring", "tonal", scaled(tones, -6.0), 1.0),
+    files["agent168.wav"] = assemble(ring + [
         ("music", "music", scaled(song, -5.0), 1.0),
-        ("speech", "speech", limited(speech[0], -20.0, -3.0), 0.0),
+        ("speech", "speech", limited(speech[0], -21.0, -7.0), 0.0),
     ])
-    files["agent200.wav"] = assemble([
-        ("chime", "tonal", scaled(bell, -18.0), 1.0),
-        ("dtmf_ring", "tonal", scaled(tones, -18.0), 1.0),
-        ("speech", "speech", limited(speech[1], -32.0, -15.0), 0.0),
+    files["agent200.wav"] = assemble(quiet_ring + [
+        ("speech", "speech", limited(speech[1], -33.0, -19.0), 0.0),
     ])
-    files["agent_step.wav"] = assemble([("speech", "speech", limited(speech[2], -27.0, -12.6), 0.0)])
-    files["agent_restart.wav"] = assemble([("speech", "speech", limited(speech[3], -20.0, -3.0), 0.0)])
+    files["agent_step.wav"] = assemble([("speech", "speech", limited(speech[2], -30.0, -19.6), 0.0)])
+    files["agent_restart.wav"] = assemble([("speech", "speech", limited(speech[3], -21.0, -7.0), 0.0)])
     return files
 
 
@@ -339,7 +339,7 @@ def generate(args):
     write_wav(os.path.join(args.dir, "pink_hi.wav"), pink_bursts(rng, -14.0))
     write_wav(os.path.join(args.dir, "far_off.wav"), speech_shaped(rng))
     sections = {}
-    for name, (signal, parts) in agent_material().items():
+    for name, (signal, parts) in agent_material(not args.no_tonal).items():
         write_wav(os.path.join(args.dir, name), signal)
         sections[name] = parts
     with open(os.path.join(os.path.dirname(os.path.abspath(args.dir)), "sections.json"), "w") as out:
@@ -358,12 +358,15 @@ def file_levels(path):
     blocks = [left[i:i + BLOCK] for i in range(0, len(left), BLOCK)]
     active = [b for b in blocks if rms(b) > 10 ** (-60 / 20.0)]
     active_rms = rms([v for b in active for v in b])
+    window = RATE // 10
+    loudest = max((rms(left[i:i + window]) for i in range(0, max(len(left) - window, 0) + 1, window // 2)), default=0.0)
     return {
         "duration_s": round(len(left) / RATE, 3),
         "sound_start_s": round(loud[0] / RATE, 3) if loud else 0.0,
         "sound_s": round(span, 3),
         "peak_dbfs": round(db(peak), 2),
         "active_rms_dbfs": round(db(active_rms), 2),
+        "rms100_max_dbfs": round(db(loudest), 2),
     }
 
 
@@ -481,13 +484,17 @@ def plan(args):
         gain = master_db(master)
         dac_peak = level["peak_dbfs"] + gain
         dac_rms = level["active_rms_dbfs"] + gain
+        dac_rms100 = level["rms100_max_dbfs"] + gain
         level["master"] = master
         level["dac_peak_db"] = round(dac_peak, 2)
         level["dac_rms_db"] = round(dac_rms, 2)
+        level["dac_rms100_db"] = round(dac_rms100, 2)
         if dac_peak > args.max_dac_peak:
             failures.append(f"{name}: DAC peak {dac_peak:.1f} dB > {args.max_dac_peak} at Master {master}")
         if dac_rms > args.max_dac_rms:
             failures.append(f"{name}: DAC active RMS {dac_rms:.1f} dB > {args.max_dac_rms} at Master {master}")
+        if dac_rms100 > args.max_dac_rms100:
+            failures.append(f"{name}: DAC 100 ms RMS {dac_rms100:.1f} dB > {args.max_dac_rms100} at Master {master}")
     total_sound = 0.0
     sound_per_pass = {}
     need_bytes = {}
@@ -526,7 +533,7 @@ def plan(args):
     manifest = {
         "master": args.master,
         "master_db": master_db(args.master),
-        "limits": {"dac_peak_db": args.max_dac_peak, "dac_rms_db": args.max_dac_rms, "sound_s": args.max_sound},
+        "limits": {"dac_peak_db": args.max_dac_peak, "dac_rms_db": args.max_dac_rms, "dac_rms100_db": args.max_dac_rms100, "sound_s": args.max_sound},
         "total_sound_s": round(total_sound, 2),
         "sound_per_pass_s": sound_per_pass,
         "capture_bytes_per_pass": need_bytes,
@@ -539,7 +546,7 @@ def plan(args):
     with open(args.manifest, "w") as out:
         json.dump(manifest, out, indent=2)
     for name, level in levels.items():
-        print(f"{name:18s} {level['duration_s']:6.2f} s  sound {level['sound_s']:5.2f} s  peak {level['peak_dbfs']:6.1f} dBFS  rms {level['active_rms_dbfs']:6.1f} dBFS  Master {level['master']}  DAC peak {level['dac_peak_db']:6.1f} dB  rms {level['dac_rms_db']:6.1f} dB")
+        print(f"{name:18s} {level['duration_s']:6.2f} s  sound {level['sound_s']:5.2f} s  peak {level['peak_dbfs']:6.1f} dBFS  rms {level['active_rms_dbfs']:6.1f} dBFS  Master {level['master']}  DAC peak {level['dac_peak_db']:6.1f} dB  rms {level['dac_rms_db']:6.1f} dB  100 ms {level['dac_rms100_db']:6.1f} dB")
     print("sound per pass " + ", ".join(f"{k} {v:.1f} s" for k, v in sound_per_pass.items()) + f", total {total_sound:.1f} s")
     print("captures per pass " + ", ".join(f"{k} {v / 1e6:.1f} MB" for k, v in need_bytes.items()))
     for failure in failures:
@@ -787,7 +794,10 @@ def replay_capture(args, base, name, out_dir):
             periods += [flag, value]
     output = os.path.join(out_dir, f"{name}.json")
     command = shlex.split(args.replay) + ["--microphone", files["pdm"]] + references + periods + ["--preset", args.preset, "--output", os.path.join(out_dir, f"{name}.wav"), "--json", output]
-    result = subprocess.run(command, capture_output=True, text=True)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        return None, f"aec-replay timed out after {args.timeout:.0f} s"
     if result.returncode != 0:
         return None, f"aec-replay exit {result.returncode}: {result.stderr.strip()[-300:]}"
     return load_json(output), None
@@ -979,6 +989,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("generate")
     command.add_argument("dir")
+    command.add_argument("--no-tonal", action="store_true")
     command = commands.add_parser("plan")
     command.add_argument("--stage", required=True)
     command.add_argument("--manifest", required=True)
@@ -988,6 +999,7 @@ def main():
     command.add_argument("--silence-s", type=int, default=11)
     command.add_argument("--max-dac-peak", type=float, default=-33.0)
     command.add_argument("--max-dac-rms", type=float, default=-44.0)
+    command.add_argument("--max-dac-rms100", type=float, default=-44.0)
     command.add_argument("--max-sound", type=float, default=125.0)
     command = commands.add_parser("analyse")
     command.add_argument("--manifest", required=True)
@@ -1010,6 +1022,7 @@ def main():
     command.add_argument("--speech-p10", type=float, default=12.0)
     command.add_argument("--relock-s", type=float, default=1.5)
     command.add_argument("--min-segments", type=int, default=4)
+    command.add_argument("--timeout", type=float, default=120.0)
     command.add_argument("--no-fail", action="store_true")
     command = commands.add_parser("summary")
     command.add_argument("--out-dir", required=True)
