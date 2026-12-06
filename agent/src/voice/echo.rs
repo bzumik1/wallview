@@ -210,6 +210,7 @@ impl EchoPath {
             let block = self.process(&reference, &microphone);
             if self.drop_next {
                 self.drop_next = false;
+                self.was_locked = false;
             } else {
                 output.extend(block);
             }
