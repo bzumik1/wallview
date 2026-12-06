@@ -43,9 +43,17 @@ static void send_release(void)
     int_signal();
 }
 
+static int report_wanted(void)
+{
+    int key_event = KEY_COUNT >= cfg_u8(CFG_KEY_REPORT) && (KEY_STATE & KEY_ACTIVE) != 0;
+    return (TOUCH_COUNT != 0 || key_event) && GESTURE_STATE == 0;
+}
+
 void publish(void)
 {
     if (MODE != MODE_NORMAL && rom_publish_hook() != 0)
+        return;
+    if (report_wanted())
         return;
     if (release_due())
         send_release();

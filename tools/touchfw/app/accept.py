@@ -21,7 +21,7 @@ CFG_BASE = 0x1604
 CFG_FRAME_PERIOD = CFG_BASE + 0x6B
 CFG_SECONDARY_SCAN = CFG_BASE + 0x21
 MS_PS = 10 ** 9
-STEPS = ("step0", "step1", "step2", "step3")
+STEPS = ("step0", "step1", "step2", "step3", "step4")
 IRQ3_EXCEPTION = 16 + 3
 AFE_IRQ_STATUS = 0x40001084
 STACK_TOP = 0x20000370
@@ -81,6 +81,23 @@ TOUCH_PLACES = (
 SKIP_CFG21 = 0x10
 SKIP_RUN_MS = 4000
 STEP3_SKIP_CHECK = f"step3 cfg[0x21] = {SKIP_CFG21:#04x}: scan-skipped frames (section 5 step 8)"
+STEP4_FUNCTIONS = ("tracker", "gesture_post")
+STEP4_ORDER = STEP3_ORDER[:-1] + list(STEP4_FUNCTIONS) + ["publish"]
+TRACK_ENTRIES = ("trk_cost", "trk_assign", "trk_update", "smooth")
+TOUCH_COUNT = 0x20000A23
+NO_CAND_FRAMES = 0x20000006
+SLOT_RECORDS = 0x2000093E
+SLOT_BYTES = 36
+SLOTS = 6
+CFG_MAX_X = CFG_BASE + 0xA0
+STEP4_STACK_CHECK = "step4 stack (standard, every instruction): high-water and depth below the tracker ROM entries"
+STEP4_MODE5_CHECK = "step4 mode 5 (D10D during a touch): tracker skipped, gesture_post kept"
+MODE5_COMMAND_MS = 900
+MODE5_RUN_MS = 1500
+TRACK_SETTLE_FRAMES = 3
+TRACK_POSITION_SPREAD = 40
+RELEASE_FRAMES = 5
+LIFT_SEQUENCE = [(0, []), (0, []), (1, [3]), (1, [0]), (0, [])]
 
 
 def source_files(repo=REPO):
@@ -145,6 +162,9 @@ def expected_names(step):
     if step == "step3":
         return ([f"step3 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
                 + [f"step3 touch {place[0]}" for place in TOUCH_PLACES] + [STEP3_SKIP_CHECK])
+    if step == "step4":
+        return ([f"step4 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
+                + [f"step4 touch {place[0]}" for place in TOUCH_PLACES] + [STEP4_STACK_CHECK, STEP4_MODE5_CHECK])
     return []
 
 
@@ -974,6 +994,284 @@ def step3_checks(image_path):
     return checks
 
 
+def slot_fields(raw, s):
+    rec = raw[s * SLOT_BYTES:(s + 1) * SLOT_BYTES]
+    x, y = struct.unpack_from("<hh", rec, 0x0E)
+    return {"id": rec[0], "flags": rec[1], "state": rec[2], "age": rec[3], "hold": rec[7], "x": x, "y": y}
+
+
+class Step4Probe(Step3Probe):
+    def __init__(self, sim, symbols, image):
+        super().__init__(sim, symbols, image)
+        self.max_xy = struct.unpack_from("<HH", image, CFG_MAX_X)
+        self.int_bit = 1 << image[CFG_BASE + 0x26]
+        self.in_tracker = False
+        self.tracker_entry = None
+        self.track_frames = []
+        self.rom_calls = {name: 0 for name in TRACK_ENTRIES}
+        self.rom_times = []
+        self.rom_outside = []
+        self.publish_windows = []
+        self.mode5_changes = []
+        for name in STEP4_FUNCTIONS:
+            self.chip.add_call_watch(symbols[name], Window(lambda c, n=name: self.step4_entry(c, n),
+                                                           lambda c, tok, n=name: self.step4_return(c, n)))
+        self.chip.add_call_watch(symbols["publish"], Window(self.publish_entry, self.publish_return))
+        for name, address in rom_veneers(TRACK_ENTRIES).items():
+            self.chip.add_call_watch(address, Window(lambda c, n=name: self.rom_entry(c, n), lambda c, tok: None))
+
+    def ram(self, address, size=1):
+        return int.from_bytes(self.chip.read_ram(address, size), "little")
+
+    def step4_entry(self, chip, name):
+        self.calls.append((chip.now(), name))
+        if name == "tracker":
+            self.in_tracker = True
+            self.tracker_entry = (self.ram(MODE_BYTE), bytes(chip.read_ram(SLOT_RECORDS, SLOTS * SLOT_BYTES)),
+                                  self.ram(NO_CAND_FRAMES, 2), self.ram(TOUCH_COUNT))
+        return True
+
+    def step4_return(self, chip, name):
+        if name != "tracker":
+            return
+        self.in_tracker = False
+        mode, before, no_cand_before, touch_before = self.tracker_entry
+        after = bytes(chip.read_ram(SLOT_RECORDS, SLOTS * SLOT_BYTES))
+        if mode == 5:
+            self.mode5_changes.append(after != before or self.ram(NO_CAND_FRAMES, 2) != no_cand_before
+                                      or self.ram(TOUCH_COUNT) != touch_before)
+        self.track_frames.append({"t": chip.now(), "mode": mode, "cand_count": self.ram(CAND_COUNT),
+                                  "touch_count": self.ram(TOUCH_COUNT), "no_cand": self.ram(NO_CAND_FRAMES, 2),
+                                  "slots": [slot_fields(after, s) for s in range(SLOTS)]})
+
+    def rom_entry(self, chip, name):
+        self.rom_calls[name] += 1
+        self.rom_times.append((chip.now(), name))
+        if not self.in_tracker:
+            self.rom_outside.append((round(chip.now() / 1e9, 3), name))
+        return True
+
+    def publish_entry(self, chip):
+        return chip.now(), self.ram(TOUCH_COUNT)
+
+    def publish_return(self, chip, token):
+        self.publish_windows.append((token[0], chip.now(), token[1]))
+
+    def slot_problems(self):
+        problems = []
+        for k, f in enumerate(self.track_frames):
+            if f["mode"] == 5:
+                continue
+            reported = [s for s, rec in enumerate(f["slots"]) if rec["state"] == 1]
+            if f["touch_count"] != len(reported):
+                problems.append((k, "touch_count", f["touch_count"], len(reported)))
+            for s, rec in enumerate(f["slots"]):
+                if rec["id"] not in (s, 0x0F) or rec["flags"] not in (0, 3) or rec["state"] not in (0, 1):
+                    problems.append((k, "slot", s, rec))
+                if rec["state"] == 1 and not (0 <= rec["x"] <= self.max_xy[0] and 0 <= rec["y"] <= self.max_xy[1]):
+                    problems.append((k, "position", s, rec["x"], rec["y"]))
+        return problems
+
+    def release_checks(self):
+        frames = [f for f in self.track_frames if f["mode"] != 5]
+        checked, stuck = 0, []
+        for k in range(RELEASE_FRAMES, len(frames)):
+            window = frames[k - RELEASE_FRAMES + 1:k + 1]
+            if any(f["cand_count"] for f in window) or not frames[k - RELEASE_FRAMES]["cand_count"]:
+                continue
+            checked += 1
+            f = frames[k]
+            if f["touch_count"] or any(rec["id"] != 0x0F for rec in f["slots"]):
+                stuck.append(round(f["t"] / 1e9, 3))
+        return checked, stuck
+
+    def release_while_touched(self):
+        lows = [t for t, level in self.sim.int_edges if level == 0]
+        return [round(t / 1e9, 3) for t in lows
+                if any(a <= t <= b and touches for a, b, touches in self.publish_windows)]
+
+    def step4_items(self, touched, release_required=True):
+        items = {
+            "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker":
+                not self.rom_outside,
+            "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions "
+            "inside 0..cfg16(0xa0/0xa2))": not self.slot_problems(),
+            "publish sends no release report (INT low) while touch_count != 0": not self.release_while_touched(),
+        }
+        if touched:
+            checked, stuck = self.release_checks()
+            items[f"touch_count > 0 while touched; after {RELEASE_FRAMES} frames without a candidate touch_count 0 "
+                  "and every slot free (death on missed frame 4, freed on frame 5)"
+                  + (", reached at least once" if release_required else "")] = (
+                any(f["touch_count"] for f in self.track_frames) and not stuck
+                and (checked > 0 or not release_required))
+        else:
+            items["no candidate, no tracker ROM call, touch_count 0 throughout"] = (
+                not any(self.rom_calls.values()) and not any(f["touch_count"] for f in self.track_frames))
+        return items
+
+    def step4_info(self):
+        return {"tracker_calls": len(self.track_frames), "track_rom_calls": dict(self.rom_calls),
+                "touch_count_max": max((f["touch_count"] for f in self.track_frames), default=None),
+                "touched_frames": sum(1 for f in self.track_frames if f["touch_count"]),
+                "no_cand_frames_end": self.track_frames[-1]["no_cand"] if self.track_frames else None,
+                "slot_problems": self.slot_problems()[:5], "rom_outside_tracker": self.rom_outside[:5],
+                "release_while_touched_ms": self.release_while_touched()[:5],
+                "releases_checked": self.release_checks()[0], "releases_stuck_ms": self.release_checks()[1][:5]}
+
+
+def step4_scenario(image_path, symbols, name, ram_policy):
+    chip, core_scenarios, _, system = sim_imports()
+    factory = lambda panel=None, **options: system.vendor_system(str(image_path), panel=panel, **options)
+    sim, duration = core_scenarios.build(factory, name, 1, ram_policy=ram_policy)
+    probe = Step4Probe(sim, symbols, image_path.read_bytes())
+    sim.run_ms(duration)
+    resets = [(round(t / chip.MS, 2), cause) for t, cause in sim.chip.resets]
+    unexpected = [r for r in resets if r[1] != "reset line"]
+    wrong_order, frame_count = probe.order_problems(STEP4_ORDER)
+    items = {"frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), "
+             "every frame": not wrong_order and frame_count > 2,
+             **probe.step3_items(), **probe.step4_items(name != "idle", name != "recal"),
+             "no finding, fault or unexpected reset": not sim.chip.findings and not unexpected}
+    info = {"int_edges_ms": [[round(t / 1e9, 3), level] for t, level in sim.int_edges[:6]],
+            "int_edge_count": len(sim.int_edges), "frame_order_problems": wrong_order[:5], **probe.step3_info(),
+            **probe.step4_info()}
+    if name in STEP1_SCENARIOS:
+        step1_items, step1_info = probe.evaluate()
+        del step1_items["frame steps in vendor order (frame_start .. ref_minus_raw), every frame"]
+        del step1_items["callback slots 0x20000ab4-0x20000ac4"]
+        items.update(step1_items)
+        rise = probe.int_rise_problems()
+        items["INT high only after noise_stat_cm of its frame"] = not rise
+        info["int_problems"] = step1_info["int_problems"] + rise[:5]
+    return {"name": f"step4 {name} ram={ram_policy}", "pass": all(items.values()), "items": items,
+            "frames": sim.timer.reload_count, "findings": [f["kind"] for f in sim.chip.findings[:10]],
+            "reset_causes": sorted({c for _, c in resets}), "unexpected_resets": unexpected,
+            "host_errors": len(sim.host.errors), "host_content_digest": sim.host_digest(False), **info}
+
+
+def single_track(probe, touch):
+    frames = [f for f in probe.track_frames if touch[0] <= f["t"] <= touch[1] and f["touch_count"]]
+    ids = {s for f in frames for s, rec in enumerate(f["slots"]) if rec["state"] == 1}
+    settled = frames[TRACK_SETTLE_FRAMES:]
+    xs = [rec["x"] for f in settled for rec in f["slots"] if rec["state"] == 1]
+    ys = [rec["y"] for f in settled for rec in f["slots"] if rec["state"] == 1]
+    last = max((k for k, f in enumerate(probe.track_frames) if f["cand_count"]), default=None)
+    lift = [] if last is None else probe.track_frames[last + 1:last + 1 + len(LIFT_SEQUENCE)]
+    seen = [(f["touch_count"], sorted({rec["flags"] for rec in f["slots"] if rec["state"] == 1})) for f in lift]
+    return {"frames": len(frames), "ids": sorted(ids), "max_touch_count": max((f["touch_count"] for f in frames),
+                                                                               default=0),
+            "x_range": [min(xs), max(xs)] if xs else None, "y_range": [min(ys), max(ys)] if ys else None,
+            "last_candidate_ms": None if last is None else round(probe.track_frames[last]["t"] / 1e9, 3),
+            "lift": seen, "lift_as_documented": seen == LIFT_SEQUENCE,
+            "end_free": bool(probe.track_frames) and all(rec["id"] == 0x0F for rec in probe.track_frames[-1]["slots"])}
+
+
+def touch4_check(image_path, symbols, budget, place):
+    label, row, col, _ = place
+    bounds = {name: static_depth(image_path, "rom_" + name) for name in ("detect",) + TRACK_ENTRIES}
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel, Finger
+    from host import mainline_driver
+    panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
+    sim = system.vendor_system(str(image_path), panel=panel, take_point="instr")
+    probe = Step4Probe(sim, symbols, image_path.read_bytes())
+    stack = StackProbe(sim, ("detect",) + TRACK_ENTRIES)
+    sim.host.start("driver", mainline_driver)
+    sim.run_ms(TOUCH_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    wrong_order, frame_count = probe.order_problems(STEP4_ORDER)
+    touch = (TOUCH_MS[0] * MS_PS, TOUCH_MS[1] * MS_PS)
+    track = single_track(probe, touch)
+    high_water = STACK_TOP - stack.lowest
+    spread = lambda r: r is not None and r[1] - r[0] <= TRACK_POSITION_SPREAD
+    items = {
+        "frame steps in vendor order, every frame": not wrong_order and frame_count > 2,
+        **probe.step3_items(), **probe.step4_items(True),
+        "one track follows the touch (one slot reported, touch_count 1)": track["ids"] == [track["ids"][0]]
+                                                                         if track["ids"] else False,
+        f"reported position steady while the finger rests (spread <= {TRACK_POSITION_SPREAD} per axis after "
+        f"{TRACK_SETTLE_FRAMES} frames)": spread(track["x_range"]) and spread(track["y_range"]),
+        "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing":
+            track["lift_as_documented"] and track["end_free"],
+        f"high-water within the static peak {budget}": high_water <= budget,
+        "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our "
+        "callbacks)": all(stack.depth[n] is None or stack.depth[n] <= bounds[n] for n in bounds)
+                      and stack.depth["detect"] is not None and stack.depth["trk_update"] is not None,
+        "no finding, fault or unexpected reset": not sim.chip.findings and not resets,
+    }
+    return {"name": f"step4 touch {label}", "pass": all(items.values()), "items": items,
+            "frames": sim.timer.reload_count, "findings": [f["kind"] for f in sim.chip.findings[:10]],
+            "unexpected_resets": resets, "high_water": high_water, "depth": stack.depth, "static_bounds": bounds,
+            "track": track, **probe.step4_info()}
+
+
+def mode5_host(runner, prog):
+    yield ("reset", 10 * MS_PS)
+    yield ("until", MODE5_COMMAND_MS * MS_PS)
+    tr = yield ("xfer", [("w", [0xD1, 0x0D])])
+    runner.log("K", tr["t0"] // 1000, "d10d", int(tr["ok"]))
+
+
+def mode5_check(image_path, symbols):
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel, Finger
+    label, row, col, _ = TOUCH_PLACES[-1]
+    panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
+    sim = system.vendor_system(str(image_path), panel=panel)
+    probe = Step4Probe(sim, symbols, image_path.read_bytes())
+    sim.host.start("mode5", mode5_host)
+    sim.run_ms(MODE5_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    mode5 = [f for f in probe.track_frames if f["mode"] == 5]
+    first5 = mode5[0]["t"] if mode5 else None
+    calls_after = [n for t, n in probe.calls if first5 is not None and t >= first5]
+    before = [f for f in probe.track_frames if first5 is not None and f["t"] < first5]
+    items = {
+        "D10D accepted, mode byte 5": any(line[0] == "K" and line[-1] == 1 for line in sim.host.lines)
+                                     and sim.chip.read_ram(MODE_BYTE, 1)[0] == 5,
+        "touch_count > 0 before the mode change": any(f["touch_count"] for f in before),
+        "tracker called but changes nothing in mode 5 (slots, touch_count, no_cand_frames)":
+            bool(mode5) and not any(probe.mode5_changes),
+        "no tracker ROM entry in mode 5": not any(t >= first5 for t, n in probe.rom_times) if mode5 else False,
+        "gesture_post still runs after tracker in mode 5": calls_after.count("gesture_post") >= len(mode5) > 2,
+        "no finding, fault or unexpected reset": not sim.chip.findings and not resets,
+    }
+    return {"name": STEP4_MODE5_CHECK, "pass": all(items.values()), "items": items,
+            "frames": sim.timer.reload_count, "findings": [f["kind"] for f in sim.chip.findings[:10]],
+            "unexpected_resets": resets, "mode5_tracker_calls": len(mode5),
+            "first_mode5_frame_ms": round(first5 / 1e9, 3) if first5 is not None else None,
+            "touch_count_in_mode5": sorted({f["touch_count"] for f in mode5})}
+
+
+def step4_stack_check(image_path, budget):
+    names = ("detect",) + TRACK_ENTRIES
+    bounds = {name: static_depth(image_path, "rom_" + name) for name in names}
+    sim, probe, resets = stack_run(image_path, "standard", names)
+    used = STACK_TOP - probe.lowest
+    items = {f"high-water {used} bytes in standard within the static peak {budget}": used <= budget,
+             "every tracker ROM entry reached, trk_assign included": all(probe.depth[n] is not None for n in names),
+             "depth below each entry within its static bound (rom.py bound plus our callbacks)":
+                 all(probe.depth[n] is None or probe.depth[n] <= bounds[n] for n in names),
+             "no finding, fault or unexpected reset": not sim.chip.findings and not resets}
+    return {"name": STEP4_STACK_CHECK, "pass": all(items.values()), "items": items, "high_water": used,
+            "static_peak": budget, "depth": probe.depth, "static_bounds": bounds, "calls": probe.calls,
+            "findings": [f["kind"] for f in sim.chip.findings[:10]]}
+
+
+def step4_checks(image_path):
+    symbols, budget = step_inputs(image_path)
+    checks = []
+    for policy in RAM_POLICIES:
+        for name in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS:
+            checks.append(step4_scenario(image_path, symbols, name, policy))
+    for place in TOUCH_PLACES:
+        checks.append(touch4_check(image_path, symbols, budget, place))
+    checks.append(step4_stack_check(image_path, budget))
+    checks.append(mode5_check(image_path, symbols))
+    return checks
+
+
 def step_inputs(image_path):
     map_path = image_path.with_name("app.map")
     if not map_path.is_file():
@@ -1010,7 +1308,9 @@ INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries",
              "edge_calls", "edge_axes", "edge_nodes", "edge_values", "edge_mismatches", "detect_depth",
              "touched_frames_with_candidate", "skipped_frames", "first_skipped_frame", "first_skipped_ms",
              "full_frames", "full_frames_ms",
-             "periods_seen")
+             "periods_seen", "tracker_calls", "track_rom_calls", "touch_count_max", "touched_frames",
+             "no_cand_frames_end", "slot_problems", "rom_outside_tracker", "release_while_touched_ms",
+             "static_bounds", "track", "releases_checked", "releases_stuck_ms", "mode5_tracker_calls", "first_mode5_frame_ms", "touch_count_in_mode5")
 
 
 def show(checks):
@@ -1029,7 +1329,8 @@ def run(step, image_path, variant, write):
     sys.path.insert(0, str(HERE))
     import build
     image = image_path.read_bytes()
-    checks = {"step0": step0_checks, "step1": step1_checks, "step2": step2_checks, "step3": step3_checks}[step](image_path)
+    checks = {"step0": step0_checks, "step1": step1_checks, "step2": step2_checks, "step3": step3_checks,
+              "step4": step4_checks}[step](image_path)
     show(checks)
     att = {"format": 1, "step": step, "date": datetime.date.today().isoformat(),
            "source_sha256": source_hash(), "variant": variant, "compiler": build.compiler_version(),

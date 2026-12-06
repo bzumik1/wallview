@@ -13,6 +13,11 @@
 #define PROX_KEEP_NODES 6u
 #define PROX_HOLD_FRAMES 20u
 #define PROX_PULSE_DELAY 40u
+#define GESTURE_NONE 0u
+#define GESTURE_UNKNOWN 0xfeu
+#define GESTURE_WAKE 0xffu
+#define GESTURE_CODES 32u
+#define GESTURE_PERIOD_HOLD 2u
 
 static uint32_t near_nodes(void)
 {
@@ -51,4 +56,32 @@ void proximity(void)
     }
     if (pulse)
         int_pulse();
+}
+
+static void gesture_wake(void)
+{
+    TICK_PERIOD = (uint8_t)cfg_u8(CFG_IDLE_PERIOD);
+    PERIOD_HOLD = GESTURE_PERIOD_HOLD;
+    QUIET_FRAMES = 0;
+    for (uint32_t s = 0; s < cfg_u8(CFG_SLOTS); s++)
+        SLOT_U8(s, SLOT_ID) = SLOT_FREE;
+}
+
+static int gesture_enabled(uint32_t mask, uint32_t code)
+{
+    return code <= GESTURE_CODES && ((mask >> (code - 1)) & 1u) != 0;
+}
+
+void gesture_post(void)
+{
+    if (GESTURE_STATE == 0)
+        return;
+    uint32_t mask = cfg_u32(CFG_GESTURE_MASK);
+    if (mask == 0)
+        return;
+    uint32_t code = (uint8_t)rom_gesture();
+    if (code == GESTURE_WAKE)
+        gesture_wake();
+    else if (code != GESTURE_NONE && code != GESTURE_UNKNOWN && gesture_enabled(mask, code))
+        GESTURE_STATE = 0;
 }

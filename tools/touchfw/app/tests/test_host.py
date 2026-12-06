@@ -202,6 +202,248 @@ def ref_edge(offsets, axis, peak, inner, row, col):
     return max(0, min(256, position))
 
 
+SLOT_BYTES = 36
+SLOTS = 6
+SCRATCH = 84
+SCALARS = ("mode", "cand_count", "touch_count", "young_limit", "no_cand", "gesture_state", "tick_period", "quiet",
+           "period_hold")
+VENDOR_TRACK_CFG = {0x0B: 6, 0x1B: 40, 0x1C: 150, 0x2D: 5, 0x6A: 12, 0x8D: 20, 0xA0: 480 & 0xFF, 0xA1: 480 >> 8,
+                    0xA2: 480 & 0xFF, 0xA3: 480 >> 8, 0xAE: 64, 0xAF: 0, 0x1F8: 0xFF, 0x1F9: 0xFF, 0x1FA: 0,
+                    0x1FB: 0x80}
+
+
+class Track:
+    def __init__(self, cfg=None, **scalars):
+        self.cfg = dict(VENDOR_TRACK_CFG if cfg is None else cfg)
+        self.v = {name: 0 for name in SCALARS}
+        self.v["young_limit"] = 1
+        self.v.update(scalars)
+        self.slots = bytearray([0x0F if k % SLOT_BYTES == 0 else 0 for k in range(SLOTS * SLOT_BYTES)])
+        self.cands = bytearray(36)
+        self.scratch = bytearray(SCRATCH)
+        self.script = {"cost": 0, "live": 0, "s2c": [0xFF] * 6, "c2s": [0xFF] * 6, "dx": 0, "dy": 0, "gesture": 0}
+        self.calls = []
+
+    def copy(self):
+        other = Track(self.cfg, **self.v)
+        other.slots, other.cands, other.scratch = bytearray(self.slots), bytearray(self.cands), bytearray(self.scratch)
+        other.script = dict(self.script, s2c=list(self.script["s2c"]), c2s=list(self.script["c2s"]))
+        return other
+
+    def c8(self, offset):
+        return self.cfg.get(offset, 0)
+
+    def c16(self, offset):
+        return self.c8(offset) | self.c8(offset + 1) << 8
+
+    def b(self, s, field):
+        return self.slots[s * SLOT_BYTES + field]
+
+    def set_b(self, s, field, value):
+        self.slots[s * SLOT_BYTES + field] = value & 0xFF
+
+    def w(self, s, field):
+        return s16(self.slots[s * SLOT_BYTES + field] | self.slots[s * SLOT_BYTES + field + 1] << 8)
+
+    def set_w(self, s, field, value):
+        self.set_b(s, field, value)
+        self.set_b(s, field + 1, (value & 0xFFFF) >> 8)
+
+    def slot(self, s, **fields):
+        offsets = {"id": (0, 1), "flags": (1, 1), "state": (2, 1), "age": (3, 1), "col": (4, 1), "row": (5, 1),
+                   "at_down": (6, 1), "hold": (7, 1), "db": (8, 1), "x": (0x0E, 2), "y": (0x10, 2),
+                   "vx": (0x14, 2), "vy": (0x16, 2)}
+        for name, value in fields.items():
+            offset, size = offsets[name]
+            (self.set_w if size == 2 else self.set_b)(s, offset, value)
+        return self
+
+    def cand(self, j, x, y, amp=100):
+        self.cands[6 * j:6 * j + 6] = bytes([x & 0xFF, x >> 8 & 0xFF, y & 0xFF, y >> 8 & 0xFF, amp & 0xFF, amp >> 8])
+        return self
+
+    def cx(self, j):
+        return self.cands[6 * j] | self.cands[6 * j + 1] << 8
+
+    def cy(self, j):
+        return self.cands[6 * j + 2] | self.cands[6 * j + 3] << 8
+
+    def line(self, function, a=0, b=0):
+        cfg = sorted(self.cfg.items())
+        sc = self.script
+        values = [function, a, b, len(cfg), *[x for pair in cfg for x in pair], *[self.v[n] for n in SCALARS],
+                  *self.slots, *self.cands, *self.scratch, sc["cost"], sc["live"], *sc["s2c"], *sc["c2s"],
+                  sc["dx"], sc["dy"], sc["gesture"]]
+        return "trk " + " ".join(str(v) for v in values)
+
+    def result(self, ret=0):
+        flat = [ret, *[self.v[n] for n in SCALARS], *self.slots, *self.scratch, len(self.calls)]
+        for call in self.calls:
+            flat += list(call)
+        return flat
+
+    def load(self, out):
+        state = self.copy()
+        state.v = dict(zip(SCALARS, out[1:10]))
+        state.slots = bytearray(out[10:10 + SLOTS * SLOT_BYTES])
+        state.scratch = bytearray(out[10 + SLOTS * SLOT_BYTES:10 + SLOTS * SLOT_BYTES + SCRATCH])
+        state.calls = []
+        return state
+
+
+def ref_rule(st, s, j):
+    if s == 0xFF:
+        return 0
+    speed = abs(st.w(s, 0x14)) + abs(st.w(s, 0x16))
+    if speed >= 0xFFFF:
+        speed = 0
+    d = abs(st.cx(j) - st.w(s, 0x0E)) + abs(st.cy(j) - st.w(s, 0x10))
+    step = st.c8(0x1C)
+    if d < step:
+        return 1
+    if st.b(s, 6) == 1:
+        if st.b(s, 7) < st.c8(0x2D) - 1:
+            return 0
+        if speed <= st.c8(0x1B) and st.b(s, 3) <= st.c8(0x8D) and st.b(s, 3) >= 10:
+            return 0
+        if d >= 2 * step and st.c8(0x8D) >= st.v["no_cand"]:
+            return 0
+        return int(d < 4 * step)
+    return int(d < 8 * step)
+
+
+def ref_post(st):
+    n = st.c8(0x0B)
+    young = st.v["young_limit"]
+    for s in range(n):
+        if st.b(s, 0) == 0x0F:
+            continue
+        h = st.b(s, 7)
+        if not h & 0x80:
+            if h == 2:
+                ox, oy = st.w(s, 0x0E), st.w(s, 0x10)
+                st.calls.append((4, s, 9, 0, 0))
+                st.set_w(s, 0x0E, ox + st.script["dx"])
+                st.set_w(s, 0x10, oy + st.script["dy"])
+                moved = s16(s16(abs(st.w(s, 0x0E) - ox)) + abs(st.w(s, 0x10) - oy))
+                if st.c16(0xAE) >> 2 > moved:
+                    st.set_w(s, 0x0E, ox)
+                    st.set_w(s, 0x10, oy)
+            elif st.v["touch_count"] < 2:
+                st.set_b(s, 2, 0x20)
+            st.set_b(s, 4, 0xFF)
+            st.set_b(s, 5, 0xFF)
+            if st.b(s, 3) <= young:
+                st.set_b(s, 7, 0)
+        h = st.b(s, 7) & 0x7F
+        if h:
+            h -= 1
+        st.set_b(s, 7, h)
+        if h == 0:
+            st.set_b(s, 1, st.b(s, 1) & ~3)
+            st.set_b(s, 2, 0)
+    st.v["touch_count"] = 0
+    reportable = lambda s: st.b(s, 0) < n and (st.b(s, 3) & 0x7F) > young
+    for s in range(n):
+        if reportable(s) and st.b(s, 2) != 0x20:
+            break
+        st.set_b(s, 2, 0)
+    else:
+        return st
+    for s in range(n):
+        st.set_b(s, 2, 0)
+        if reportable(s):
+            st.set_b(s, 2, 1)
+            st.v["touch_count"] = (st.v["touch_count"] + 1) & 0xFF
+            for field, limit in ((0x0E, st.c16(0xA0)), (0x10, st.c16(0xA2))):
+                if st.w(s, field) < 0:
+                    st.set_w(s, field, 0)
+                elif st.w(s, field) > limit:
+                    st.set_w(s, field, limit)
+    return st
+
+
+def ref_tracker(st):
+    if st.v["mode"] == 5:
+        return st
+    n = st.c8(0x0B)
+    for s in range(n):
+        st.scratch[s] = 0xFF
+        if st.b(s, 7) == 0:
+            st.set_b(s, 0, 0x0F)
+    count = st.v["cand_count"]
+    if count:
+        st.calls.append((1, 12, 0, 0, 0))
+        st.scratch[0:6] = bytes(st.script["s2c"])
+        m = st.script["cost"] & 0xFF
+        if m == 0:
+            for j in range(count):
+                st.calls.append((3, 1, 0xFF, j, 0))
+        elif m == 1:
+            s = st.scratch[0]
+            st.calls.append((3, 1 - ref_rule(st, s, 0), s, 0, 0))
+        else:
+            st.calls.append((2, 12, 6, st.script["live"], count))
+            st.scratch[6:12] = bytes(st.script["c2s"])
+            for j in range(count):
+                c = st.scratch[6 + j]
+                s = 0xFF if c == 0xFF else st.scratch[c]
+                st.calls.append((3, 1 - ref_rule(st, s, j), s, j, 0))
+    ref_post(st)
+    if count == 0 and st.v["no_cand"] < 1000:
+        st.v["no_cand"] += 1
+    if st.v["touch_count"] and not any(st.b(s, 2) == 1 and st.b(s, 1) == 3 for s in range(n)):
+        st.v["no_cand"] = 0
+    return st
+
+
+def ref_gesture_post(st):
+    if st.v["gesture_state"] == 0:
+        return st
+    mask = st.c16(0x1F8) | st.c16(0x1FA) << 16
+    if mask == 0:
+        return st
+    st.calls.append((5, 0, 0, 0, 0))
+    code = st.script["gesture"] & 0xFF
+    if code == 0xFF:
+        st.v["tick_period"] = st.c8(0x6A)
+        st.v["period_hold"] = 2
+        st.v["quiet"] = 0
+        for s in range(st.c8(0x0B)):
+            st.set_b(s, 0, 0x0F)
+    elif code not in (0, 0xFE) and code <= 32 and mask >> (code - 1) & 1:
+        st.v["gesture_state"] = 0
+    return st
+
+
+def random_track(rng, slots=None):
+    cfg = dict(VENDOR_TRACK_CFG)
+    cfg[0x0B] = rng.choice((6, 6, 6, 1, 3, 0)) if slots is None else slots
+    cfg[0xAE] = rng.choice((64, 0, 3, 4, 255))
+    cfg[0xAF] = rng.choice((0, 0, 1))
+    cfg[0xA0], cfg[0xA2] = rng.choice((480 & 0xFF, 0, 100)), rng.choice((480 & 0xFF, 0, 100))
+    st = Track(cfg, mode=rng.choice((0, 0, 1, 2, 5)), cand_count=rng.randrange(7), touch_count=rng.choice((0, 1, 2, 3)),
+               young_limit=rng.choice((1, 1, 0, 2, 3)), no_cand=rng.choice((0, 20, 21, 999, 1000, 1001)),
+               gesture_state=rng.choice((0, 1)), tick_period=9, quiet=rng.randrange(256),
+               period_hold=rng.randrange(3))
+    for s in range(SLOTS):
+        st.slot(s, id=rng.choice((s, s, 0x0F, 0x0E, 7)), flags=rng.choice((3, 0, 1)), state=rng.choice((0, 1, 0x20)),
+                age=rng.choice((0, 1, 2, 3, 10, 20, 21, 127, 0x81)), col=rng.randrange(256), row=rng.randrange(256),
+                at_down=rng.choice((0, 1, 2)), hold=rng.choice((0, 1, 2, 3, 4, 5, 0x82, 0x85, 0x80)),
+                x=rng.choice((0, 240, 480, 481, -1, -32768, rng.randrange(-600, 600))),
+                y=rng.choice((0, 240, 480, 481, -1, 32767, rng.randrange(-600, 600))),
+                vx=rng.choice((0, 20, -20, 40, -32768, 32767)), vy=rng.choice((0, 20, -21, 32767, -32768)))
+    for j in range(6):
+        st.cand(j, rng.choice((0, 480, 65535, rng.randrange(600))), rng.choice((0, 480, rng.randrange(600))))
+    st.scratch = bytearray(rng.getrandbits(8) for _ in range(SCRATCH))
+    st.script = {"cost": rng.choice((0, 1, 2, 3, 6, 0x102)), "live": rng.randrange(7),
+                 "s2c": [rng.choice((0, 1, 2, 3, 4, 5, 0xFF)) for _ in range(6)],
+                 "c2s": [rng.choice((0, 1, 2, 3, 4, 5, 0xFF)) for _ in range(6)],
+                 "dx": rng.choice((0, 3, 15, 16, 17, -16, 100)), "dy": rng.choice((0, -1, 1, 8, -100)),
+                 "gesture": rng.choice((0, 0xFE, 0xFF, 1, 16, 17, 31, 32, 33, 0x1FF))}
+    return st
+
+
 @needs_clang
 class HostModules(unittest.TestCase):
     @classmethod
@@ -342,22 +584,27 @@ class HostModules(unittest.TestCase):
 
     def test_publish(self):
         cases = []
+        gates = ((0, 6, 0, 0, 0), (1, 6, 0, 0, 0), (0, 6, 6, 0x80, 0), (0, 6, 5, 0x80, 0), (0, 6, 6, 0x7F, 0),
+                 (3, 6, 0, 0, 1), (0, 6, 6, 0x80, 1), (0, 0, 0, 0x80, 0), (0, 0, 0, 0, 0), (2, 0, 0, 0, 0))
         for mode in (0, 1, 2, 3, 7, 0xC):
             for hook in (0, 1):
                 for recal, sent, quiet in ((0x55, 0, 0), (0, 0x55, 6), (0, 0x55, 5), (0, 0, 6), (0x54, 0x55, 7),
                                            (0x55, 0x55, 6)):
-                    cases.append((2, mode, 0x0F, hook, recal, sent, quiet))
+                    for gate in gates:
+                        cases.append((2, mode, 0x0F, hook, recal, sent, quiet, *gate))
         out = self.run_driver(["publish " + " ".join(map(str, c)) for c in cases])
-        for (pin, mode, port, hook, recal, sent, quiet), got in zip(cases, out):
+        for (pin, mode, port, hook, recal, sent, quiet, touches, key_report, keys, key_state, gesture), got in zip(
+                cases, out):
             calls = 1 if mode != 0 else 0
-            if mode != 0 and hook:
+            wanted = (touches != 0 or (keys >= key_report and key_state & 0x80)) and gesture == 0
+            if (mode != 0 and hook) or wanted:
                 expected = [port, recal, sent, 0x11, 0x55, 0x66, calls]
             elif recal == 0x55 or (sent == 0x55 and quiet == 6):
                 level = port & ~(1 << pin) if mode == 0 else port | (1 << pin)
                 expected = [level & 0xFF, 0, 0, 0, 0, 0xAB, calls]
             else:
                 expected = [port, recal, sent, 0x11, 0x55, 0x66, calls]
-            self.assertEqual(got, expected, (mode, hook, recal, sent, quiet))
+            self.assertEqual(got, expected, (mode, hook, recal, sent, quiet, touches, keys, key_state, gesture))
 
     def test_row_spread(self):
         rng = random.Random(4)
@@ -614,6 +861,251 @@ class HostModules(unittest.TestCase):
             offsets = tuple(rng.choice((10, 0xF6, rng.getrandbits(8))) for _ in range(4))
             cases.append((offsets, rng.getrandbits(8), axis, peak, inner, row, col))
         self.check_edges(cases)
+
+    def track_run(self, states, function, args=None, reference=None):
+        args = args or [(0, 0)] * len(states)
+        out = self.run_driver([st.line(function, *a) for st, a in zip(states, args)])
+        results = []
+        for st, (a, b), got in zip(states, args, out):
+            expected_state = st.copy()
+            ret = 0
+            if function == 0:
+                ref_tracker(expected_state)
+            elif function == 1:
+                ret = ref_rule(expected_state, a, b)
+            elif function == 2:
+                ref_post(expected_state)
+            else:
+                ref_gesture_post(expected_state)
+            self.assertEqual(got, expected_state.result(ret), (function, a, b, st.v, st.script))
+            results.append(st.load(got))
+            results[-1].ret = got[0]
+            results[-1].calls = [tuple(got[11 + SLOTS * SLOT_BYTES + SCRATCH + 5 * k:
+                                           16 + SLOTS * SLOT_BYTES + SCRATCH + 5 * k]) for k in range(got[10 + SLOTS * SLOT_BYTES + SCRATCH])]
+        return results
+
+    def rule(self, st, s, j):
+        return self.track_run([st], 1, [(s, j)])[0].ret
+
+    def test_trk_rule_branches(self):
+        base = lambda **kw: Track(no_cand=kw.pop("no_cand", 0)).cand(0, 300, 300).slot(0, **{
+            "id": 0, "x": 300, "y": 300, "at_down": 1, "hold": 4, "age": 5, "vx": 100, "vy": 0, **kw})
+        self.assertEqual(self.rule(base(), 0xFF, 0), 0)
+        self.assertEqual(self.rule(base(x=151), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=150, at_down=0), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=150, hold=3), 0, 0), 0)
+        self.assertEqual(self.rule(base(x=150, hold=4), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=150, vx=40, age=10), 0, 0), 0)
+        self.assertEqual(self.rule(base(x=150, vx=40, age=9), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=150, vx=40, age=21), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=150, vx=41, age=10), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=150, vx=-32768, vy=-32767, age=10), 0, 0), 0)
+        self.assertEqual(self.rule(base(x=0, no_cand=20), 0, 0), 0)
+        self.assertEqual(self.rule(base(x=0, no_cand=21), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=1, no_cand=20), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=-300, no_cand=21), 0, 0), 0)
+        self.assertEqual(self.rule(base(x=-299, no_cand=21), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=-899, at_down=0), 0, 0), 1)
+        self.assertEqual(self.rule(base(x=-900, at_down=0), 0, 0), 0)
+        self.assertEqual(self.rule(base(x=300, y=-900, at_down=2), 0, 0), 0)
+
+    def test_trk_rule_random(self):
+        rng = random.Random(21)
+        states, args = [], []
+        for _ in range(3000):
+            st = random_track(rng)
+            st.cfg[0x1C] = rng.choice((150, 0, 1, 255))
+            st.cfg[0x2D] = rng.choice((5, 0, 1, 255))
+            st.cfg[0x8D] = rng.choice((20, 0, 255))
+            states.append(st)
+            args.append((rng.choice((0, 1, 5, 0xFF)), rng.randrange(6)))
+        self.track_run(states, 1, args)
+
+    def lift(self, slots, frames):
+        out = []
+        st = Track(touch_count=1).slot(0, id=0, flags=3, age=5, hold=0x85, x=200, y=200, col=3, row=6)
+        for k in range(slots):
+            st.slot(k, id=k, flags=3, age=5, hold=0x85, x=200 + 50 * k, y=200, col=3, row=6)
+        st.v["touch_count"] = slots
+        st.script.update(dx=20, dy=0)
+        for _ in range(frames):
+            st = self.track_run([st], 0)[0]
+            out.append((st.v["touch_count"], [(st.b(k, 2), st.b(k, 1), st.b(k, 7), st.w(k, 0x0E)) for k in range(slots)],
+                        st.calls))
+        return out
+
+    def test_trk_post_single_lift(self):
+        frames = self.lift(1, 6)
+        self.assertEqual([f[0] for f in frames], [1, 0, 0, 1, 1, 0])
+        self.assertEqual(frames[0][1], [(1, 3, 4, 200)])
+        self.assertEqual(frames[1][1], [(0, 3, 3, 200)])
+        self.assertEqual(frames[2][1], [(0, 3, 2, 200)])
+        self.assertEqual(frames[3][1], [(1, 3, 1, 220)])
+        self.assertEqual(frames[3][2], [(4, 0, 9, 0, 0)])
+        self.assertEqual(frames[4][1], [(1, 0, 0, 220)])
+        self.assertEqual(frames[5][1], [(0, 0, 0, 220)])
+
+    def test_trk_post_two_touches_keep_reporting(self):
+        frames = self.lift(2, 6)
+        self.assertEqual([f[0] for f in frames], [2, 2, 2, 2, 2, 0])
+        self.assertEqual([f[1][0][2] for f in frames], [4, 3, 2, 1, 0, 0])
+        self.assertEqual([f[1][0][1] for f in frames], [3, 3, 3, 3, 0, 0])
+        self.assertEqual([len(f[2]) for f in frames], [0, 0, 0, 2, 0, 0])
+
+    def test_trk_post_dead_band(self):
+        states = []
+        for band in (64, 0, 63, 65, 255):
+            for dx, dy in ((15, 0), (16, 0), (17, 0), (8, 7), (8, 8), (-16, 0), (0, -15), (-10, -6), (0, 0)):
+                st = Track(touch_count=1).slot(0, id=0, flags=3, age=5, hold=2, x=200, y=200)
+                st.cfg[0xAE] = band
+                st.script.update(dx=dx, dy=dy)
+                states.append((band, dx, dy, st))
+        out = self.track_run([s for *_, s in states], 2)
+        for (band, dx, dy, _), got in zip(states, out):
+            kept = (band >> 2) > abs(dx) + abs(dy)
+            self.assertEqual((got.w(0, 0x0E), got.w(0, 0x10)), (200, 200) if kept else (200 + dx, 200 + dy),
+                             (band, dx, dy))
+        high = Track(touch_count=1).slot(0, id=0, flags=3, age=5, hold=2, x=200, y=200)
+        high.cfg[0xAE], high.cfg[0xAF] = 0, 1
+        high.script.update(dx=63, dy=0)
+        self.assertEqual(self.track_run([high], 2)[0].w(0, 0x0E), 200)
+
+    def test_trk_post_young_and_free(self):
+        states = []
+        for young in (0, 1, 2):
+            for age in (0, 1, 2, 3, 0x81, 0x82):
+                for hold in (0x85, 4, 2):
+                    st = Track(touch_count=1, young_limit=young).slot(0, id=0, flags=3, age=age, hold=hold)
+                    st.slot(1, id=0x0F, flags=3, age=9, hold=4, state=0x20)
+                    states.append(st)
+        out = self.track_run(states, 2)
+        for st, got in zip(states, out):
+            self.assertEqual(got.b(1, 7), 4)
+            self.assertEqual(got.b(1, 2), 0)
+        st = Track(touch_count=1, young_limit=1).slot(0, id=0, flags=3, age=1, hold=4)
+        self.assertEqual(self.track_run([st], 2)[0].b(0, 7), 0)
+
+    def test_trk_post_clamp_and_slot_counts(self):
+        states = []
+        for slots in (0, 1, 2, 5, 6):
+            st = Track(touch_count=0)
+            st.cfg[0x0B] = slots
+            for k in range(6):
+                st.slot(k, id=k, flags=3, age=4, hold=0x85, x=(-5, 600, 480, 0, 481, 240)[k],
+                        y=(700, -1, 0, 480, 32767, -32768)[k])
+            states.append(st)
+        out = self.track_run(states, 2)
+        for slots, got in zip((0, 1, 2, 5, 6), out):
+            self.assertEqual(got.v["touch_count"], slots)
+            for k in range(6):
+                self.assertEqual(got.b(k, 2), 1 if k < slots else 0)
+                self.assertEqual(got.b(k, 7), 4 if k < slots else 0x85)
+        self.assertEqual([(out[4].w(k, 0x0E), out[4].w(k, 0x10)) for k in range(6)],
+                         [(0, 480), (480, 0), (480, 0), (0, 480), (480, 480), (240, 0)])
+
+    def test_trk_post_marker_order(self):
+        st = Track(touch_count=1)
+        st.slot(0, id=0, flags=3, age=5, hold=4).slot(1, id=1, flags=3, age=5, hold=0x85)
+        got = self.track_run([st], 2)[0]
+        self.assertEqual((got.v["touch_count"], got.b(0, 2), got.b(1, 2)), (2, 1, 1))
+        st = Track(touch_count=1).slot(0, id=0, flags=3, age=5, hold=4)
+        got = self.track_run([st], 2)[0]
+        self.assertEqual((got.v["touch_count"], got.b(0, 2)), (0, 0))
+
+    def test_trk_post_random(self):
+        rng = random.Random(22)
+        self.track_run([random_track(rng) for _ in range(2000)], 2)
+
+    def test_tracker_paths(self):
+        states = []
+        for mode in (0, 5, 1, 2):
+            for count in range(7):
+                for cost in (0, 1, 2, 6, 0x100, 0x101):
+                    st = Track(mode=mode, cand_count=count, no_cand=7)
+                    st.slot(0, id=0, flags=3, age=5, hold=4, x=100, y=100).slot(3, id=3, hold=0, flags=3)
+                    for j in range(count):
+                        st.cand(j, 100 + 200 * j, 100)
+                    st.scratch = bytearray(range(SCRATCH))
+                    st.script.update(cost=cost, live=2, s2c=[0, 3, 0xFF, 0xFF, 0xFF, 0xFF],
+                                     c2s=[1, 0xFF, 0, 0xFF, 0xFF, 0xFF])
+                    states.append((mode, count, cost, st))
+        out = self.track_run([s for *_, s in states], 0)
+        for (mode, count, cost, st), got in zip(states, out):
+            if mode == 5:
+                self.assertEqual(got.calls, [])
+                self.assertEqual(got.slots, st.slots)
+                self.assertEqual(got.scratch, st.scratch)
+                self.assertEqual(got.v, st.v)
+                continue
+            self.assertEqual(got.b(3, 0), 0x0F)
+            self.assertEqual(got.v["no_cand"], 8 if count == 0 else 7)
+            kinds = [c[0] for c in got.calls]
+            if count == 0:
+                self.assertEqual(kinds, [])
+            elif cost & 0xFF == 0:
+                self.assertEqual(kinds, [1] + [3] * count)
+                self.assertEqual({c[1:3] for c in got.calls[1:]}, {(1, 0xFF)})
+            elif cost & 0xFF == 1:
+                self.assertEqual(kinds, [1, 3])
+            else:
+                self.assertEqual(kinds, [1, 2] + [3] * count)
+                self.assertEqual(got.calls[1], (2, 12, 6, 2, count))
+
+    def test_tracker_no_cand_frames(self):
+        states = []
+        for no_cand in (0, 998, 999, 1000, 1001, 0xFFFF):
+            for count, slot in ((0, None), (0, dict(id=0, flags=3, age=5, hold=0x85)),
+                                (0, dict(id=0, flags=3, age=5, hold=1)), (1, dict(id=0, flags=3, age=5, hold=1))):
+                st = Track(cand_count=count, no_cand=no_cand, touch_count=2)
+                if slot:
+                    st.slot(0, **slot)
+                states.append((no_cand, count, slot, st))
+        out = self.track_run([s for *_, s in states], 0)
+        for (no_cand, count, slot, st), got in zip(states, out):
+            counted = no_cand + 1 if count == 0 and no_cand < 1000 else no_cand
+            dying = slot is not None and slot["hold"] == 1
+            self.assertEqual(got.v["no_cand"], 0 if dying else counted, (no_cand, count, slot))
+
+    def test_tracker_slot_counts(self):
+        states = []
+        for slots in (0, 1, 6):
+            st = Track(cand_count=0)
+            st.cfg[0x0B] = slots
+            for k in range(6):
+                st.slot(k, id=k, hold=0)
+            st.script.update(cost=0)
+            states.append(st)
+        out = self.track_run(states, 0)
+        for slots, got in zip((0, 1, 6), out):
+            self.assertEqual(list(got.scratch[:6]), [0xFF] * slots + [0] * (6 - slots))
+            self.assertEqual([got.b(k, 0) for k in range(6)], [0x0F] * slots + list(range(slots, 6)))
+
+    def test_tracker_random(self):
+        rng = random.Random(23)
+        self.track_run([random_track(rng) for _ in range(3000)], 0)
+
+    def test_gesture_post(self):
+        states = []
+        for gesture_state in (0, 1, 0x80):
+            for mask in (0x8000FFFF, 0, 1, 0x80000000):
+                for code in (0, 0xFE, 0xFF, 1, 2, 16, 17, 31, 32, 33, 0x101):
+                    st = Track(gesture_state=gesture_state, tick_period=9, quiet=50, period_hold=1)
+                    st.cfg.update({0x1F8: mask & 0xFF, 0x1F9: mask >> 8 & 0xFF, 0x1FA: mask >> 16 & 0xFF,
+                                   0x1FB: mask >> 24})
+                    for k in range(6):
+                        st.slot(k, id=k, hold=4, flags=3)
+                    st.script.update(gesture=code)
+                    states.append((gesture_state, mask, code, st))
+        out = self.track_run([s for *_, s in states], 3)
+        for (gesture_state, mask, code, st), got in zip(states, out):
+            called = gesture_state != 0 and mask != 0
+            self.assertEqual(got.calls, [(5, 0, 0, 0, 0)] if called else [])
+            woke = called and code & 0xFF == 0xFF
+            self.assertEqual((got.v["tick_period"], got.v["period_hold"], got.v["quiet"]),
+                             (12, 2, 0) if woke else (9, 1, 50))
+            self.assertEqual([got.b(k, 0) for k in range(6)], [0x0F] * 6 if woke else list(range(6)))
+        rng = random.Random(24)
+        self.track_run([random_track(rng) for _ in range(1000)], 3)
 
 
 if __name__ == "__main__":

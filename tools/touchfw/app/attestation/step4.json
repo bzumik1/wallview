@@ -1,0 +1,1874 @@
+{
+ "format": 1,
+ "step": "step4",
+ "date": "2026-12-06",
+ "source_sha256": "89836041ee36b93586280ae8e7ee4ca57e5cedef47d863cf021d5f52d5f2c209",
+ "variant": "vendor",
+ "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
+ "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
+ "python": "3.15.2",
+ "platform": "Darwin arm64",
+ "checks": [
+  {
+   "name": "step4 idle ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "no candidate, no tracker ROM call, touch_count 0 throughout": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "mean_period_ms": 9.936,
+   "detect_calls": 275,
+   "cand_count_max": 0,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 275,
+   "track_rom_calls": {
+    "trk_cost": 0,
+    "trk_assign": 0,
+    "trk_update": 0,
+    "smooth": 0
+   },
+   "touch_count_max": 0,
+   "touched_frames": 0,
+   "no_cand_frames_end": 275,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 0,
+   "releases_stuck_ms": [],
+   "int_problems": []
+  },
+  {
+   "name": "step4 recal ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 498,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "03a293eed205c161",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     2277.819,
+     0
+    ],
+    [
+     2289.919,
+     1
+    ]
+   ],
+   "int_edge_count": 4,
+   "frame_order_problems": [],
+   "mean_period_ms": 16.961,
+   "detect_calls": 494,
+   "cand_count_max": 2,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 494,
+   "track_rom_calls": {
+    "trk_cost": 313,
+    "trk_assign": 52,
+    "trk_update": 357,
+    "smooth": 11
+   },
+   "touch_count_max": 2,
+   "touched_frames": 313,
+   "no_cand_frames_end": 130,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": [],
+   "int_problems": []
+  },
+  {
+   "name": "step4 standard ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 619,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "a194f070de536d30",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     3059.444,
+     0
+    ],
+    [
+     3059.848,
+     1
+    ],
+    [
+     3801.234,
+     0
+    ],
+    [
+     3801.635,
+     1
+    ]
+   ],
+   "int_edge_count": 12,
+   "frame_order_problems": [],
+   "mean_period_ms": 11.948,
+   "detect_calls": 615,
+   "cand_count_max": 3,
+   "edge_calls": 48,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 615,
+   "track_rom_calls": {
+    "trk_cost": 172,
+    "trk_assign": 23,
+    "trk_update": 194,
+    "smooth": 61
+   },
+   "touch_count_max": 2,
+   "touched_frames": 179,
+   "no_cand_frames_end": 250,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 5,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 palm ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 352,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "60ba8328e4bce25f",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     756.003,
+     0
+    ],
+    [
+     756.405,
+     1
+    ],
+    [
+     1358.906,
+     0
+    ],
+    [
+     1359.307,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.066,
+   "detect_calls": 349,
+   "cand_count_max": 3,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 349,
+   "track_rom_calls": {
+    "trk_cost": 31,
+    "trk_assign": 10,
+    "trk_update": 46,
+    "smooth": 9
+   },
+   "touch_count_max": 2,
+   "touched_frames": 33,
+   "no_cand_frames_end": 212,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 4,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 idle ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "no candidate, no tracker ROM call, touch_count 0 throughout": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "mean_period_ms": 9.936,
+   "detect_calls": 275,
+   "cand_count_max": 0,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 275,
+   "track_rom_calls": {
+    "trk_cost": 0,
+    "trk_assign": 0,
+    "trk_update": 0,
+    "smooth": 0
+   },
+   "touch_count_max": 0,
+   "touched_frames": 0,
+   "no_cand_frames_end": 275,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 0,
+   "releases_stuck_ms": [],
+   "int_problems": []
+  },
+  {
+   "name": "step4 recal ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 498,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "03a293eed205c161",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     2277.819,
+     0
+    ],
+    [
+     2289.919,
+     1
+    ]
+   ],
+   "int_edge_count": 4,
+   "frame_order_problems": [],
+   "mean_period_ms": 16.961,
+   "detect_calls": 494,
+   "cand_count_max": 2,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 494,
+   "track_rom_calls": {
+    "trk_cost": 313,
+    "trk_assign": 52,
+    "trk_update": 357,
+    "smooth": 11
+   },
+   "touch_count_max": 2,
+   "touched_frames": 313,
+   "no_cand_frames_end": 130,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": [],
+   "int_problems": []
+  },
+  {
+   "name": "step4 standard ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 619,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "a194f070de536d30",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     3059.444,
+     0
+    ],
+    [
+     3059.848,
+     1
+    ],
+    [
+     3801.234,
+     0
+    ],
+    [
+     3801.635,
+     1
+    ]
+   ],
+   "int_edge_count": 12,
+   "frame_order_problems": [],
+   "mean_period_ms": 11.948,
+   "detect_calls": 615,
+   "cand_count_max": 3,
+   "edge_calls": 48,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 615,
+   "track_rom_calls": {
+    "trk_cost": 172,
+    "trk_assign": 23,
+    "trk_update": 194,
+    "smooth": 61
+   },
+   "touch_count_max": 2,
+   "touched_frames": 179,
+   "no_cand_frames_end": 250,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 5,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 palm ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 352,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "60ba8328e4bce25f",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     756.003,
+     0
+    ],
+    [
+     756.405,
+     1
+    ],
+    [
+     1358.906,
+     0
+    ],
+    [
+     1359.307,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.066,
+   "detect_calls": 349,
+   "cand_count_max": 3,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 349,
+   "track_rom_calls": {
+    "trk_cost": 31,
+    "trk_assign": 10,
+    "trk_update": 46,
+    "smooth": 9
+   },
+   "touch_count_max": 2,
+   "touched_frames": 33,
+   "no_cand_frames_end": 212,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 4,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 idle ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "no candidate, no tracker ROM call, touch_count 0 throughout": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "mean_period_ms": 9.936,
+   "detect_calls": 275,
+   "cand_count_max": 0,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 275,
+   "track_rom_calls": {
+    "trk_cost": 0,
+    "trk_assign": 0,
+    "trk_update": 0,
+    "smooth": 0
+   },
+   "touch_count_max": 0,
+   "touched_frames": 0,
+   "no_cand_frames_end": 275,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 0,
+   "releases_stuck_ms": [],
+   "int_problems": []
+  },
+  {
+   "name": "step4 recal ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "INT high only after noise_stat_cm of its frame": true
+   },
+   "frames": 498,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "03a293eed205c161",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     2277.819,
+     0
+    ],
+    [
+     2289.919,
+     1
+    ]
+   ],
+   "int_edge_count": 4,
+   "frame_order_problems": [],
+   "mean_period_ms": 16.961,
+   "detect_calls": 494,
+   "cand_count_max": 2,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 494,
+   "track_rom_calls": {
+    "trk_cost": 313,
+    "trk_assign": 52,
+    "trk_update": 357,
+    "smooth": 11
+   },
+   "touch_count_max": 2,
+   "touched_frames": 313,
+   "no_cand_frames_end": 130,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": [],
+   "int_problems": []
+  },
+  {
+   "name": "step4 standard ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 619,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "a194f070de536d30",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     3059.444,
+     0
+    ],
+    [
+     3059.848,
+     1
+    ],
+    [
+     3801.234,
+     0
+    ],
+    [
+     3801.635,
+     1
+    ]
+   ],
+   "int_edge_count": 12,
+   "frame_order_problems": [],
+   "mean_period_ms": 11.948,
+   "detect_calls": 615,
+   "cand_count_max": 3,
+   "edge_calls": 48,
+   "edge_axes": [
+    0,
+    1
+   ],
+   "edge_nodes": [
+    [
+     0,
+     12,
+     7
+    ],
+    [
+     1,
+     12,
+     7
+    ]
+   ],
+   "edge_values": [
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218
+   ],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 615,
+   "track_rom_calls": {
+    "trk_cost": 172,
+    "trk_assign": 23,
+    "trk_update": 194,
+    "smooth": 61
+   },
+   "touch_count_max": 2,
+   "touched_frames": 179,
+   "no_cand_frames_end": 250,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 5,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 palm ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. detect, frame_period, tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 352,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "60ba8328e4bce25f",
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     756.003,
+     0
+    ],
+    [
+     756.405,
+     1
+    ],
+    [
+     1358.906,
+     0
+    ],
+    [
+     1359.307,
+     1
+    ]
+   ],
+   "int_edge_count": 10,
+   "frame_order_problems": [],
+   "mean_period_ms": 13.066,
+   "detect_calls": 349,
+   "cand_count_max": 3,
+   "edge_calls": 0,
+   "edge_axes": [],
+   "edge_nodes": [],
+   "edge_values": [],
+   "edge_mismatches": [],
+   "first_frame_ms": 48.194,
+   "tracker_calls": 349,
+   "track_rom_calls": {
+    "trk_cost": 31,
+    "trk_assign": 10,
+    "trk_update": 46,
+    "smooth": 9
+   },
+   "touch_count_max": 2,
+   "touched_frames": 33,
+   "no_cand_frames_end": 212,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 4,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch corner row 0 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 123,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 29,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     25,
+     25
+    ],
+    "y_range": [
+     12,
+     12
+    ],
+    "last_candidate_ms": 1109.292,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 121,
+   "track_rom_calls": {
+    "trk_cost": 31,
+    "trk_assign": 0,
+    "trk_update": 31,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 32,
+   "no_cand_frames_end": 39,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch corner row 0 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 123,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 29,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     454,
+     454
+    ],
+    "y_range": [
+     12,
+     12
+    ],
+    "last_candidate_ms": 1109.488,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 121,
+   "track_rom_calls": {
+    "trk_cost": 31,
+    "trk_assign": 0,
+    "trk_update": 31,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 32,
+   "no_cand_frames_end": 39,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch corner row 12 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 29,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     23,
+     23
+    ],
+    "y_range": [
+     467,
+     467
+    ],
+    "last_candidate_ms": 1095.027,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 121,
+   "track_rom_calls": {
+    "trk_cost": 30,
+    "trk_assign": 0,
+    "trk_update": 30,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 31,
+   "no_cand_frames_end": 40,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch corner row 12 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 29,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     455,
+     455
+    ],
+    "y_range": [
+     467,
+     467
+    ],
+    "last_candidate_ms": 1095.263,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 121,
+   "track_rom_calls": {
+    "trk_cost": 30,
+    "trk_assign": 0,
+    "trk_update": 30,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 31,
+   "no_cand_frames_end": 40,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch edge row 0 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 123,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 29,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     210,
+     210
+    ],
+    "y_range": [
+     12,
+     12
+    ],
+    "last_candidate_ms": 1109.945,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 121,
+   "track_rom_calls": {
+    "trk_cost": 31,
+    "trk_assign": 0,
+    "trk_update": 31,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 32,
+   "no_cand_frames_end": 39,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch edge row 6 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 22,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     25,
+     25
+    ],
+    "y_range": [
+     239,
+     239
+    ],
+    "last_candidate_ms": 1101.981,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 115,
+   "track_rom_calls": {
+    "trk_cost": 24,
+    "trk_assign": 0,
+    "trk_update": 24,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 25,
+   "no_cand_frames_end": 40,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch edge row 6 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 22,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     455,
+     455
+    ],
+    "y_range": [
+     239,
+     239
+    ],
+    "last_candidate_ms": 1102.152,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 115,
+   "track_rom_calls": {
+    "trk_cost": 24,
+    "trk_assign": 0,
+    "trk_update": 24,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 25,
+   "no_cand_frames_end": 40,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch edge row 12 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 29,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     209,
+     209
+    ],
+    "y_range": [
+     467,
+     467
+    ],
+    "last_candidate_ms": 1095.64,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 121,
+   "track_rom_calls": {
+    "trk_cost": 30,
+    "trk_assign": 0,
+    "trk_update": 30,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 31,
+   "no_cand_frames_end": 40,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 touch middle row 6 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report (INT low) while touch_count != 0": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "one track follows the touch (one slot reported, touch_count 1)": true,
+    "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect and each tracker ROM entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "high_water": 528,
+   "depth": {
+    "detect": 520,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "track": {
+    "frames": 22,
+    "ids": [
+     0
+    ],
+    "max_touch_count": 1,
+    "x_range": [
+     210,
+     210
+    ],
+    "y_range": [
+     240,
+     240
+    ],
+    "last_candidate_ms": 1102.684,
+    "lift": [
+     [
+      0,
+      []
+     ],
+     [
+      0,
+      []
+     ],
+     [
+      1,
+      [
+       3
+      ]
+     ],
+     [
+      1,
+      [
+       0
+      ]
+     ],
+     [
+      0,
+      []
+     ]
+    ],
+    "lift_as_documented": true,
+    "end_free": true
+   },
+   "tracker_calls": 114,
+   "track_rom_calls": {
+    "trk_cost": 24,
+    "trk_assign": 0,
+    "trk_update": 24,
+    "smooth": 3
+   },
+   "touch_count_max": 1,
+   "touched_frames": 25,
+   "no_cand_frames_end": 39,
+   "slot_problems": [],
+   "rom_outside_tracker": [],
+   "release_while_touched_ms": [],
+   "releases_checked": 1,
+   "releases_stuck_ms": []
+  },
+  {
+   "name": "step4 stack (standard, every instruction): high-water and depth below the tracker ROM entries",
+   "pass": true,
+   "items": {
+    "high-water 592 bytes in standard within the static peak 700": true,
+    "every tracker ROM entry reached, trk_assign included": true,
+    "depth below each entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "high_water": 592,
+   "static_peak": 700,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 112,
+    "trk_assign": 84,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88
+   },
+   "calls": {
+    "detect": 616,
+    "trk_cost": 174,
+    "trk_assign": 24,
+    "trk_update": 197,
+    "smooth": 59
+   },
+   "findings": []
+  },
+  {
+   "name": "step4 mode 5 (D10D during a touch): tracker skipped, gesture_post kept",
+   "pass": true,
+   "items": {
+    "D10D accepted, mode byte 5": true,
+    "touch_count > 0 before the mode change": true,
+    "tracker called but changes nothing in mode 5 (slots, touch_count, no_cand_frames)": true,
+    "no tracker ROM entry in mode 5": true,
+    "gesture_post still runs after tracker in mode 5": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 90,
+   "findings": [],
+   "unexpected_resets": [],
+   "mode5_tracker_calls": 28,
+   "first_mode5_frame_ms": 902.767,
+   "touch_count_in_mode5": [
+    1
+   ]
+  }
+ ]
+}

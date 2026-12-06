@@ -33,5 +33,10 @@ void row_spread_stat(void);
 void raised_map_counter(void);
 void noise_stat_cm(void);
 void proximity(void);
+void gesture_post(void);
+
+uint32_t trk_rule(uint32_t slot, uint32_t candidate);
+void trk_smooth_post(uint32_t matched);
+void tracker(void);
 
 #endif

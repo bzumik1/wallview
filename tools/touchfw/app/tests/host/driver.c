@@ -10,6 +10,7 @@
 #include "../../src/report.c"
 #include "../../src/stats.c"
 #include "../../src/post.c"
+#include "../../src/track.c"
 
 #define RAM_BASE 0x20000000u
 #define RAM_SIZE 0xb00u
@@ -49,6 +50,77 @@ uint32_t rom_publish_hook(void)
 {
     hook_calls++;
     return hook_result;
+}
+
+#define TRK_SCALARS 9u
+#define TRK_SCRATCH 84u
+#define TRK_CALL_FIELDS 5u
+#define TRK_MAX_CALLS 64u
+
+static struct {
+    uint32_t cost_result;
+    uint32_t cost_live;
+    uint8_t cost_s2c[6];
+    uint8_t assign_c2s[6];
+    int32_t smooth_dx;
+    int32_t smooth_dy;
+    uint32_t gesture_result;
+} script;
+
+static uint32_t trk_calls[TRK_MAX_CALLS][TRK_CALL_FIELDS];
+static uint32_t trk_call_count;
+
+static void log_call(uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    if (trk_call_count == TRK_MAX_CALLS) {
+        fprintf(stderr, "too many calls\n");
+        abort();
+    }
+    uint32_t *call = trk_calls[trk_call_count++];
+    call[0] = kind;
+    call[1] = a;
+    call[2] = b;
+    call[3] = c;
+    call[4] = d;
+}
+
+static uint32_t scratch_offset(const void *pointer)
+{
+    return (uint32_t)((const volatile uint8_t *)pointer - &RAW_DIFF[0]);
+}
+
+uint32_t rom_trk_cost(uint16_t *cost, uint8_t *k, uint8_t *s2c)
+{
+    log_call(1, scratch_offset(cost), scratch_offset(s2c), 0, 0);
+    *k = (uint8_t)script.cost_live;
+    memcpy(s2c, script.cost_s2c, sizeof script.cost_s2c);
+    return script.cost_result;
+}
+
+void rom_trk_assign(const uint16_t *cost, uint8_t *c2s, uint32_t k, uint32_t n)
+{
+    log_call(2, scratch_offset(cost), scratch_offset(c2s), k, n);
+    memcpy(c2s, script.assign_c2s, sizeof script.assign_c2s);
+}
+
+void rom_trk_update(uint32_t is_new, uint32_t slot, uint32_t candidate)
+{
+    log_call(3, is_new, slot, candidate, 0);
+}
+
+void rom_smooth(uint8_t *slot, uint32_t k)
+{
+    uint32_t offset = (uint32_t)((volatile uint8_t *)slot - &SLOT_RECORDS[0]);
+    uint32_t s = offset / SLOT_SIZE;
+    log_call(4, s, k, offset % SLOT_SIZE, 0);
+    SLOT_U16(s, SLOT_POS_X) = (uint16_t)(SLOT_U16(s, SLOT_POS_X) + script.smooth_dx);
+    SLOT_U16(s, SLOT_POS_Y) = (uint16_t)(SLOT_U16(s, SLOT_POS_Y) + script.smooth_dy);
+}
+
+uint32_t rom_gesture(void)
+{
+    log_call(5, 0, 0, 0, 0);
+    return script.gesture_result;
 }
 
 static long long next_number(void)
@@ -249,6 +321,11 @@ static void run_publish(void)
     RECAL_MARK = (uint8_t)next_number();
     REPORT_SENT = (uint8_t)next_number();
     QUIET_FRAMES = (uint8_t)next_number();
+    TOUCH_COUNT = (uint8_t)next_number();
+    cfg[CFG_KEY_REPORT] = (uint8_t)next_number();
+    KEY_COUNT = (uint8_t)next_number();
+    KEY_STATE = (uint8_t)next_number();
+    GESTURE_STATE = (uint8_t)next_number();
     REPORT[0] = 0x11;
     REPORT[5] = 0x55;
     REPORT[6] = 0x66;
@@ -263,6 +340,64 @@ static void run_release(void)
     hook_calls = 0;
     int_release();
     printf("%u\n", INT_PORT);
+}
+
+static volatile uint8_t *trk_scalar(uint32_t k)
+{
+    static const uint32_t addresses[TRK_SCALARS] = {0x20000ab2, 0x20000a1f, 0x20000a23, 0x20000a49, 0x20000006,
+                                                    0x20000a71, 0x20000a1e, 0x20000a1d, 0x20000a31};
+    return host_address(addresses[k]);
+}
+
+static void run_trk(void)
+{
+    uint32_t function = (uint32_t)next_number();
+    uint32_t a = (uint32_t)next_number();
+    uint32_t b = (uint32_t)next_number();
+    memset(cfg, 0, sizeof cfg);
+    uint32_t pairs = (uint32_t)next_number();
+    for (uint32_t i = 0; i < pairs; i++) {
+        uint32_t offset = (uint32_t)next_number();
+        cfg[offset] = (uint8_t)next_number();
+    }
+    for (uint32_t k = 0; k < TRK_SCALARS; k++) {
+        if (k == 4)
+            NO_CAND_FRAMES = (uint16_t)next_number();
+        else
+            *trk_scalar(k) = (uint8_t)next_number();
+    }
+    read_bytes(SLOT_RECORDS, 6 * SLOT_SIZE);
+    read_bytes(CANDIDATES, 6 * CAND_SIZE);
+    read_bytes(RAW_DIFF, TRK_SCRATCH);
+    script.cost_result = (uint32_t)next_number();
+    script.cost_live = (uint32_t)next_number();
+    for (uint32_t i = 0; i < 6; i++)
+        script.cost_s2c[i] = (uint8_t)next_number();
+    for (uint32_t i = 0; i < 6; i++)
+        script.assign_c2s[i] = (uint8_t)next_number();
+    script.smooth_dx = (int32_t)next_number();
+    script.smooth_dy = (int32_t)next_number();
+    script.gesture_result = (uint32_t)next_number();
+    trk_call_count = 0;
+    uint32_t result = 0;
+    if (function == 0)
+        tracker();
+    else if (function == 1)
+        result = trk_rule(a, b);
+    else if (function == 2)
+        trk_smooth_post(a);
+    else
+        gesture_post();
+    printf("%" PRIu32, result);
+    for (uint32_t k = 0; k < TRK_SCALARS; k++)
+        printf(" %u", k == 4 ? NO_CAND_FRAMES : *trk_scalar(k));
+    print_bytes(SLOT_RECORDS, 6 * SLOT_SIZE);
+    print_bytes(RAW_DIFF, TRK_SCRATCH);
+    printf(" %" PRIu32, trk_call_count);
+    for (uint32_t i = 0; i < trk_call_count; i++)
+        for (uint32_t f = 0; f < TRK_CALL_FIELDS; f++)
+            printf(" %" PRIu32, trk_calls[i][f]);
+    printf("\n");
 }
 
 int main(void)
@@ -291,6 +426,8 @@ int main(void)
             run_prox();
         else if (strcmp(command, "edge") == 0)
             run_edge();
+        else if (strcmp(command, "trk") == 0)
+            run_trk();
         else
             return 2;
     }

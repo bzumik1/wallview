@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step1",
  "date": "2026-12-06",
- "source_sha256": "dc5ff7802700d086f33f590ac245d0e7be83d112e4dc72b83c4ea0136ecc262a",
+ "source_sha256": "89836041ee36b93586280ae8e7ee4ca57e5cedef47d863cf021d5f52d5f2c209",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "81ae524f3b75c5185fdba913fa6053f5f10230220f49918157b1c38650cc2000",
+ "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -32,18 +32,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
    "mean_period_ms": 9.936,
-   "irq3_entries": 4284,
+   "irq3_entries": 4283,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -61,36 +61,36 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 500,
+   "frames": 498,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "890b22d931be85e3",
+   "host_content_digest": "03a293eed205c161",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     2274.948,
+     2277.819,
      0
     ],
     [
-     2287.047,
+     2289.919,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.912,
-   "irq3_entries": 12729,
+   "mean_period_ms": 16.961,
+   "irq3_entries": 12696,
    "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
@@ -118,18 +118,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
    "mean_period_ms": 9.936,
-   "irq3_entries": 4284,
+   "irq3_entries": 4283,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -147,36 +147,36 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 500,
+   "frames": 498,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "890b22d931be85e3",
+   "host_content_digest": "03a293eed205c161",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     2274.948,
+     2277.819,
      0
     ],
     [
-     2287.047,
+     2289.919,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.912,
-   "irq3_entries": 12729,
+   "mean_period_ms": 16.961,
+   "irq3_entries": 12696,
    "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
@@ -204,18 +204,18 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ]
    ],
    "int_edge_count": 2,
    "first_frame_ms": 48.194,
    "mean_period_ms": 9.936,
-   "irq3_entries": 4284,
+   "irq3_entries": 4283,
    "afe_loader_calls": 1,
    "frame_order_problems": [],
    "int_problems": [],
@@ -233,36 +233,36 @@
     "callback slots 0x20000ab4-0x20000ac4": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 500,
+   "frames": 498,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "890b22d931be85e3",
+   "host_content_digest": "03a293eed205c161",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     2274.948,
+     2277.819,
      0
     ],
     [
-     2287.047,
+     2289.919,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.912,
-   "irq3_entries": 12729,
+   "mean_period_ms": 16.961,
+   "irq3_entries": 12696,
    "afe_loader_calls": 2,
    "frame_order_problems": [],
    "int_problems": [],
@@ -284,11 +284,11 @@
      0
     ],
     [
-     263.379,
+     263.399,
      1
     ],
     [
-     275.404,
+     275.425,
      0
     ]
    ],
@@ -309,7 +309,7 @@
   {
    "name": "step1 stack high-water (idle and recal, every instruction)",
    "high_water": {
-    "idle": 280,
+    "idle": 304,
     "recal": 592
    },
    "entry_depth": {
@@ -322,7 +322,7 @@
    "static_peak": 700,
    "pass": true,
    "items": {
-    "high-water 280 bytes in idle within the static peak 700": true,
+    "high-water 304 bytes in idle within the static peak 700": true,
     "high-water 592 bytes in recal within the static peak 700": true
    }
   },

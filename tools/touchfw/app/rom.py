@@ -18,6 +18,12 @@ UNREACHED_SCAN = ("[C] 184 bytes measured on our image with cfg[0x21] = 1 (our c
                   "the bound stays at the deepest vendor-measured scan entry (mode6_stream 376), on the safe side")
 
 
+def reference_table(name, own, worst):
+    return (f"[C] touch-firmware-reference.md ROM function table: {name} own frame {own}, worst path {worst}, "
+            f"callbacks not included; called directly, no veneer; the divide callback slot is counted on top "
+            f"(touch-firmware.md 12.2 lists slot +0x04 for the tracking entries)")
+
+
 def measured(own):
     return (f"[C] emulator on the vendor image, 2026-12-06: {own} bytes below the ROM entry, vendor callbacks "
             f"included, plus the veneer {VENEER}; nested IRQs excluded, counted per level")
@@ -67,7 +73,12 @@ ENTRIES = (
              measured(504) + "; above the 12.5 frames veneer 8 + detect 16 + detect_core 104 + centroid 352",
              (SLOT_DIV, SLOT_MOD, SLOT_EDGE, DETECT_HOOK)),
     RomEntry("frame_period", 0xD49E, 0xDF58, MAIN_PATH_REST, ASSUMED_MAIN),
-    RomEntry("gesture", 0x9378, 0xDF48, MAIN_PATH_REST, ASSUMED_MAIN, (SLOT_DIV,)),
+    RomEntry("gesture", 0x9378, 0xDF48, VENEER + 84,
+             "[C] touch-firmware-reference.md ROM function table: gesture 0x9378 own frame 32, worst path 84, "
+             "callbacks not included, plus the veneer 8 (0xdf48); the divide callback slot +0x04 (touch-firmware.md "
+             "12.2) is counted on top; reached only from gesture_post while gesture_state != 0, never in the vendor "
+             "configuration",
+             (SLOT_DIV,)),
     RomEntry("report_build", 0x894C, 0xDF40, MAIN_PATH_REST, ASSUMED_MAIN),
     RomEntry("publish_hook", 0x887A, 0xDF38, MAIN_PATH_REST, ASSUMED_MAIN),
     RomEntry("mode6_stream", 0x8452, 0xDF28, VENEER + 368, measured(368), (SLOT_AFE,), scan=True),
@@ -78,10 +89,12 @@ ENTRIES = (
     RomEntry("delay", 0xD516, None, 0,
              "[C] touch-firmware-reference.md ROM function table: delay 0xd516 own frame 0, worst path 0 (a busy "
              "loop that calls nothing); called directly, no veneer"),
-    RomEntry("trk_cost", 0x9CB4, None, MAIN_PATH_REST, ASSUMED_MAIN, (SLOT_DIV,)),
-    RomEntry("trk_assign", 0x9AD0, None, MAIN_PATH_REST, ASSUMED_MAIN),
-    RomEntry("trk_update", 0x98AC, None, MAIN_PATH_REST, ASSUMED_MAIN),
-    RomEntry("smooth", 0x95A4, None, MAIN_PATH_REST, ASSUMED_MAIN, (SLOT_DIV,)),
+    RomEntry("trk_cost", 0x9CB4, None, 72, reference_table("trk_cost 0x9cb4", 72, 72), (SLOT_DIV,)),
+    RomEntry("trk_assign", 0x9AD0, None, 84, reference_table("trk_assign 0x9ad0", 84, 84), (SLOT_DIV,)),
+    RomEntry("trk_update", 0x98AC, None, 72,
+             reference_table("trk_update 0x98ac", 24, 72) + "; the worst path is the call of smooth 0x95a4 (48)",
+             (SLOT_DIV,)),
+    RomEntry("smooth", 0x95A4, None, 48, reference_table("smooth 0x95a4", 48, 48), (SLOT_DIV,)),
 )
 
 BY_SYMBOL = {e.symbol: e for e in ENTRIES}

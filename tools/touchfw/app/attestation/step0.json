@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step0",
  "date": "2026-12-06",
- "source_sha256": "dc5ff7802700d086f33f590ac245d0e7be83d112e4dc72b83c4ea0136ecc262a",
+ "source_sha256": "89836041ee36b93586280ae8e7ee4ca57e5cedef47d863cf021d5f52d5f2c209",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "81ae524f3b75c5185fdba913fa6053f5f10230220f49918157b1c38650cc2000",
+ "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -105,7 +105,7 @@
    },
    "d040_per_100ms": 11,
    "expected_per_100ms": 11.0,
-   "d10e_reset_after_ms": 2.203,
+   "d10e_reset_after_ms": 2.204,
    "findings": []
   },
   {

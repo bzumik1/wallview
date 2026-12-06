@@ -463,6 +463,63 @@ the first "near" in `standard` at 3074.2 ms ours against 3074.7 ms vendor. Not a
 entry of `baseline_drift` differ from the vendor's (the four entries take no argument besides the `detect` hook),
 with no effect on any output. Not covered: the `kept` and `random` RAM policies in the lockstep.
 
+**Step 4 status (2026-12-06).** Built, reviews pending (Opus code review and behaviour reviewer). New module
+`track.c` with `tracker` (flash `0x12e0`), `trk_rule` (flash `0x1222`) and `trk_smooth_post` (flash `0x1086`), and `gesture_post`
+(`0x096c`) in `post.c`, written from touch-firmware.md 5 and algorithms 12. Frame step 17 runs `tracker` and then
+`gesture_post` after `frame_period` inside the scan branch, so a frame skipped at step 8 runs neither. `tracker`
+returns at once in mode 5; otherwise it frees each slot whose hold is 0, calls `trk_cost`, `trk_assign`,
+`trk_update` and `smooth` of the ROM directly (no veneer), decides continue or birth with `trk_rule`, and the
+post-pass extrapolates a slot on its third missed frame through `smooth(slot, 9)` with the flash dead band
+(`cfg16(0xae) >> 2` against `|dx| + |dy|`), counts the hold down, reports the slots that are old enough and clamps
+their position to `0..cfg16(0xa0/0xa2)`. `gesture_post` calls the ROM gesture entry only while `0x20000a71` is set
+and the mask `cfg32(0x1f8)` is not 0; `0xff` (wake) sets the period from `cfg[0x6a]`, the period hold to 2, the quiet
+frames to 0 and frees every slot; a code 1-32 whose mask bit is set clears `0x20000a71`.
+
+Publish while `touch_count` != 0 (or a key event of `cfg[0x28]` presses, or a gesture pending): until step 5 it
+returns after the hook check without writing `0x20000064`, without an acknowledge wait, without a report and without
+an INT edge, so a held touch never produces a release report. The release path is unchanged once `touch_count` is 0.
+Step 5 adds the touch report in that branch.
+
+Stack (`rom.py`, every bound with its basis): `trk_cost` 72, `trk_assign` 84, `trk_update` 72 (its worst path is
+the call of `smooth`), `smooth` 48, each plus the `cb_div` slot (12.2 lists slot `+0x04` for the tracking entries;
+for `trk_assign` this is a conservative choice), all from the reference ROM function table. Deviation: `gesture` is
+now 92 (worst path 84 plus the veneer `0xdf48`) instead of the assumed 520, which with 520 made the gesture path the
+peak (716, margin 52). Static peak 700 of 768 bytes, margin 68, unchanged; the tightest path is still `rom_detect`
+(560 with `cb_edge` and the divide) and equally `baseline_drift` (assumed 520) + `cb_mod`, 568 outside the scan
+plus IRQ4 96 and IRQ1 36: detect path margin 68. Tracker path: `frame_loop` 8 + `tracker` 24 + `trk_assign` 84 +
+`cb_div` 40 = 156, with the interrupts 288, margin 480. Measured, veneer and our callbacks included: below
+`trk_update` 112, `trk_cost` 112 at most, `trk_assign` 84, `smooth` 88, `rom_detect` 520-528; stack high-water 592
+bytes in `standard`, 528-536 in the single-touch runs.
+
+Results (ours): `idle`, `recal`, `standard` and `palm` pass under each RAM policy (tracker ROM calls only inside
+`tracker`, slot records plausible after every `tracker`, no release report while `touch_count` != 0, `touch_count`
+up to 2 in the touch scenarios, 0 and no ROM tracker call in `idle`; after 5 frames without a candidate following a
+candidate frame, `touch_count` 0 and every slot free: 5 such releases in `standard`, 4 in `palm`, 1 in `recal`). The
+nine single-touch runs give one id, a position spread below 40 and the lift sequence of algorithms 12.5 (missed frames
+1-2 silent, 3 reported pressed with flags 3, 4 reported released with flags 0, 5 nothing; slot free at the end). The stack run reaches every
+tracker ROM entry, `trk_assign` included, within its static bound; with `D10D` during a touch `tracker` changes
+nothing and calls no ROM entry, and `gesture_post` still runs. Mean frame period 9.94 ms in `idle`, 16.96 ms in
+`recal`, 11.95 ms in `standard`, 13.07 ms in `palm`. In `recal`, one track (the finger at 700-6700 ms) stays
+reported until the end of the run at 8600 ms because `detect` keeps one candidate there after the recalibration at
+about 2.3 s ([I] a stale candidate from the baseline, not the tracker); `accept.py` therefore does not require a
+release to be reached in `recal`, only that every release it reaches frees the slots.
+
+Questions for the behaviour reviewer: (1) `trk_rule` reads the slot position at `+0x0e` (the reported position) as
+"slot.x"; is that the field the vendor compares, or the raw position? (2) The `no_cand_frames` reset: we reset it
+when `touch_count` != 0 and no slot has state 1 with flags 3, the literal reading of algorithms 12; is the
+condition negated? (3) Gesture wake "frees every slot": we write only the id `0x0f`; does the vendor clear more
+fields? (4) `gesture_post` with a code above 32: we leave `0x20000a71` set; the order of the gate tests. (5) Clamp
+when `cfg16(0xa0)` is negative as s16: we read the position as s16 and the limit as
+unsigned 16-bit and test below 0 first. (6) Should publish write
+`0x55` to `0x20000064` already while a report is wanted? (7) The dead band compares the unsigned `cfg16(0xae) >> 2`
+with the s16 sum of the moves. (8) The `recal` stale candidate above.
+
+- `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step4 --write`: the step-4
+  acceptance (`idle`, `recal`, `standard`, `palm` with each RAM policy: frame order through `tracker`,
+  `gesture_post` and `publish`, the tracker items above; nine single-touch runs with the lift sequence and the depth
+  below `rom_detect` and the tracker ROM entries; the `standard` stack run at every instruction; the mode-5 run),
+  written to `attestation/step4.json`, checked in CI like steps 0-3. About 12 minutes.
+
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
 another clang, checks the source hash only. Commands, from the repository root with the simulator requirements

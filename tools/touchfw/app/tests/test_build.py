@@ -18,7 +18,8 @@ class Build(unittest.TestCase):
                 self.assertIn("runtime helpers needed: none", report)
                 self.assertTrue(any(line.strip().startswith("rom_secondary_scan ") for line in report),
                                 "cfg[0x21] must be read at run time, not folded by the compiler")
-                for entry in ("rom_baseline_drift", "rom_key_handler", "rom_detect", "rom_frame_period"):
+                for entry in ("rom_baseline_drift", "rom_key_handler", "rom_detect", "rom_frame_period", "rom_trk_cost",
+                              "rom_trk_assign", "rom_trk_update", "rom_smooth", "rom_gesture"):
                     self.assertTrue(any(line.strip().startswith(entry + " ") for line in report), entry)
                 self.assertLessEqual(summary["stack_peak"], summary["stack_budget"])
                 with open(summary["image"], "rb") as f:

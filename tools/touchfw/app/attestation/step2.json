@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step2",
  "date": "2026-12-06",
- "source_sha256": "dc5ff7802700d086f33f590ac245d0e7be83d112e4dc72b83c4ea0136ecc262a",
+ "source_sha256": "89836041ee36b93586280ae8e7ee4ca57e5cedef47d863cf021d5f52d5f2c209",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "81ae524f3b75c5185fdba913fa6053f5f10230220f49918157b1c38650cc2000",
+ "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -34,11 +34,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ]
    ],
@@ -75,42 +75,42 @@
     "INT high only after noise_stat_cm of its frame": true,
     "proximity off without a D04B write": true
    },
-   "frames": 500,
+   "frames": 498,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "890b22d931be85e3",
+   "host_content_digest": "03a293eed205c161",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     2274.948,
+     2277.819,
      0
     ],
     [
-     2287.047,
+     2289.919,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.912,
+   "mean_period_ms": 16.961,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
     "d04b": 0,
     "palm_holdoff": 0,
     "raised_frames": 0,
-    "row_spread": 27,
+    "row_spread": 35,
     "neg_peak": 6000
    },
    "palm_holdoff_max": 0,
@@ -128,50 +128,50 @@
     "no finding, fault or unexpected reset": true,
     "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
    },
-   "frames": 621,
+   "frames": 619,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "515b831ee021bd21",
+   "host_content_digest": "a194f070de536d30",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     3086.618,
+     3059.444,
      0
     ],
     [
-     3087.022,
+     3059.848,
      1
     ],
     [
-     3796.296,
+     3801.234,
      0
     ],
     [
-     3796.698,
+     3801.635,
      1
     ]
    ],
    "int_edge_count": 12,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 11.901,
+   "mean_period_ms": 11.948,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
     "d04b": 128,
     "palm_holdoff": 0,
     "raised_frames": 0,
-    "row_spread": 60,
+    "row_spread": 39,
     "neg_peak": 6000
    },
    "palm_holdoff_max": 59,
@@ -190,7 +190,7 @@
     "no finding, fault or unexpected reset": true,
     "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
    },
-   "frames": 353,
+   "frames": 352,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -200,33 +200,33 @@
    "host_content_digest": "60ba8328e4bce25f",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     755.861,
+     756.003,
      0
     ],
     [
-     756.263,
+     756.405,
      1
     ],
     [
-     1367.219,
+     1358.906,
      0
     ],
     [
-     1367.621,
+     1359.307,
      1
     ]
    ],
    "int_edge_count": 10,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 13.035,
+   "mean_period_ms": 13.066,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
@@ -268,11 +268,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ]
    ],
@@ -309,42 +309,42 @@
     "INT high only after noise_stat_cm of its frame": true,
     "proximity off without a D04B write": true
    },
-   "frames": 500,
+   "frames": 498,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "890b22d931be85e3",
+   "host_content_digest": "03a293eed205c161",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     2274.948,
+     2277.819,
      0
     ],
     [
-     2287.047,
+     2289.919,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.912,
+   "mean_period_ms": 16.961,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
     "d04b": 0,
     "palm_holdoff": 0,
     "raised_frames": 0,
-    "row_spread": 27,
+    "row_spread": 35,
     "neg_peak": 6000
    },
    "palm_holdoff_max": 0,
@@ -362,50 +362,50 @@
     "no finding, fault or unexpected reset": true,
     "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
    },
-   "frames": 621,
+   "frames": 619,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "515b831ee021bd21",
+   "host_content_digest": "a194f070de536d30",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     3086.618,
+     3059.444,
      0
     ],
     [
-     3087.022,
+     3059.848,
      1
     ],
     [
-     3796.296,
+     3801.234,
      0
     ],
     [
-     3796.698,
+     3801.635,
      1
     ]
    ],
    "int_edge_count": 12,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 11.901,
+   "mean_period_ms": 11.948,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
     "d04b": 128,
     "palm_holdoff": 0,
     "raised_frames": 0,
-    "row_spread": 60,
+    "row_spread": 39,
     "neg_peak": 6000
    },
    "palm_holdoff_max": 59,
@@ -424,7 +424,7 @@
     "no finding, fault or unexpected reset": true,
     "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
    },
-   "frames": 353,
+   "frames": 352,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -434,33 +434,33 @@
    "host_content_digest": "60ba8328e4bce25f",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     755.861,
+     756.003,
      0
     ],
     [
-     756.263,
+     756.405,
      1
     ],
     [
-     1367.219,
+     1358.906,
      0
     ],
     [
-     1367.621,
+     1359.307,
      1
     ]
    ],
    "int_edge_count": 10,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 13.035,
+   "mean_period_ms": 13.066,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
@@ -502,11 +502,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ]
    ],
@@ -543,42 +543,42 @@
     "INT high only after noise_stat_cm of its frame": true,
     "proximity off without a D04B write": true
    },
-   "frames": 500,
+   "frames": 498,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "890b22d931be85e3",
+   "host_content_digest": "03a293eed205c161",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     2274.948,
+     2277.819,
      0
     ],
     [
-     2287.047,
+     2289.919,
      1
     ]
    ],
    "int_edge_count": 4,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 16.912,
+   "mean_period_ms": 16.961,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
     "d04b": 0,
     "palm_holdoff": 0,
     "raised_frames": 0,
-    "row_spread": 27,
+    "row_spread": 35,
     "neg_peak": 6000
    },
    "palm_holdoff_max": 0,
@@ -596,50 +596,50 @@
     "no finding, fault or unexpected reset": true,
     "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
    },
-   "frames": 621,
+   "frames": 619,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "515b831ee021bd21",
+   "host_content_digest": "a194f070de536d30",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     3086.618,
+     3059.444,
      0
     ],
     [
-     3087.022,
+     3059.848,
      1
     ],
     [
-     3796.296,
+     3801.234,
      0
     ],
     [
-     3796.698,
+     3801.635,
      1
     ]
    ],
    "int_edge_count": 12,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 11.901,
+   "mean_period_ms": 11.948,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
     "d04b": 128,
     "palm_holdoff": 0,
     "raised_frames": 0,
-    "row_spread": 60,
+    "row_spread": 39,
     "neg_peak": 6000
    },
    "palm_holdoff_max": 59,
@@ -658,7 +658,7 @@
     "no finding, fault or unexpected reset": true,
     "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
    },
-   "frames": 353,
+   "frames": 352,
    "findings": [],
    "reset_causes": [
     "reset line"
@@ -668,33 +668,33 @@
    "host_content_digest": "60ba8328e4bce25f",
    "int_edges_ms": [
     [
-     273.384,
+     273.404,
      0
     ],
     [
-     285.424,
+     285.445,
      1
     ],
     [
-     755.861,
+     756.003,
      0
     ],
     [
-     756.263,
+     756.405,
      1
     ],
     [
-     1367.219,
+     1358.906,
      0
     ],
     [
-     1367.621,
+     1359.307,
      1
     ]
    ],
    "int_edge_count": 10,
    "first_frame_ms": 48.194,
-   "mean_period_ms": 13.035,
+   "mean_period_ms": 13.066,
    "frame_order_problems": [],
    "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
    "end_state": {
@@ -751,26 +751,26 @@
     "80"
    ],
    "state_changes_ms": [
-    1017.924,
-    1801.21,
-    2218.044,
-    2700.954
+    1018.003,
+    1803.378,
+    2220.226,
+    2701.333
    ],
    "pulses_ms": [
     [
-     1017.537,
+     1017.616,
      0.386
     ],
     [
-     1800.823,
+     1802.991,
      0.386
     ],
     [
-     2217.657,
+     2219.84,
      0.386
     ],
     [
-     2700.567,
+     2700.947,
      0.386
     ]
    ],
@@ -779,14 +779,14 @@
   {
    "name": "step2 stack high-water (idle, recal, palm, every instruction)",
    "high_water": {
-    "idle": 280,
+    "idle": 304,
     "recal": 592,
     "palm": 592
    },
    "static_peak": 700,
    "pass": true,
    "items": {
-    "high-water 280 bytes in idle within the static peak 700": true,
+    "high-water 304 bytes in idle within the static peak 700": true,
     "high-water 592 bytes in recal within the static peak 700": true,
     "high-water 592 bytes in palm within the static peak 700": true
    }

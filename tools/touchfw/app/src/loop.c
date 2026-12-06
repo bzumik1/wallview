@@ -45,6 +45,8 @@ static void scan(void)
     rom_key_handler();
     rom_detect(noise_stat_cm);
     rom_frame_period();
+    tracker();
+    gesture_post();
 }
 
 static void frame(void)
