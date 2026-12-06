@@ -82,7 +82,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/rauc-host/host
-          key: host-rauc-1.15.2-buildroot-${{ env.BUILDROOT_VERSION }}-v1
+          key: host-rauc-1.15.2-buildroot-${{ env.BUILDROOT_COMMIT }}
 
       - name: Fetch Buildroot
         run: |
