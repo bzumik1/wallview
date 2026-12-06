@@ -16,7 +16,7 @@ use crate::media::Claim;
 
 use super::audio::{self, Capture, Levels, Playback};
 use super::measure::{self, Run, Stage, Trigger};
-use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD};
+use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD, OPEN_MICROPHONE};
 use super::{Mode, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_MICROPHONE, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
 
 const TICK: Duration = Duration::from_millis(50);
@@ -34,6 +34,7 @@ const EVENT_INTENT_END: i32 = 6;
 const EVENT_TTS_START: i32 = 7;
 const EVENT_TTS_END: i32 = 8;
 const EVENT_WAKE_WORD_END: i32 = 10;
+const EVENT_STT_VAD_START: i32 = 11;
 const EVENT_STT_VAD_END: i32 = 12;
 const EVENT_TTS_STREAM_START: i32 = 98;
 const EVENT_TTS_STREAM_END: i32 = 99;
@@ -109,6 +110,7 @@ pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
         EVENT_RUN_END => Event::RunEnd,
         EVENT_TTS_END => Event::TtsEnd { has_audio: !value("url").is_empty() },
         EVENT_WAKE_WORD_END => Event::WakeWordEnd,
+        EVENT_STT_VAD_START => Event::SpeechStart,
         EVENT_STT_VAD_END | EVENT_STT_END => Event::SpeechEnd,
         EVENT_INTENT_END => Event::IntentEnd {
             conversation_id: value("conversation_id"),
@@ -411,10 +413,11 @@ impl Worker {
                             capture.start_test_input();
                         }
                     }
-                    if self.playback.is_some() || now < self.levels_held_until {
+                    if self.playback.is_some() || cue_due || now < self.levels_held_until {
                         self.levels.hold(&chunk, self.device.voice.gain());
                     } else {
                         self.levels.add(&chunk, self.device.voice.gain());
+                        self.pipeline.listening(now);
                     }
                     let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
                     if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
@@ -601,6 +604,19 @@ impl Worker {
                 self.play_sound(audio::error_tone(), false);
                 Ok(())
             }
+            Action::CheckSpeech => {
+                let check = self.levels.speech();
+                if check.heard {
+                    crate::log_info!("voice: speech heard only on the panel ({check}), ending the stream");
+                } else {
+                    self.fail_run("no-speech");
+                    crate::log_info!("voice: no speech in {:.1} s ({check}), ending the run", OPEN_MICROPHONE.as_secs_f64());
+                }
+                for action in self.pipeline.speech_checked(Instant::now(), check.heard) {
+                    self.apply(action)?;
+                }
+                Ok(())
+            }
             Action::AnswerFinished => {
                 let finished = VoiceAssistantAnnounceFinished { success: true };
                 self.sender.send(message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED, &finished.encode_to_vec())
@@ -706,6 +722,7 @@ mod tests {
         assert_eq!(event_from(&response(2, &[])), Event::RunEnd);
         assert_eq!(event_from(&response(8, &[("url", "http://x")])), Event::TtsEnd { has_audio: true });
         assert_eq!(event_from(&response(10, &[])), Event::WakeWordEnd);
+        assert_eq!(event_from(&response(11, &[])), Event::SpeechStart);
         assert_eq!(event_from(&response(12, &[])), Event::SpeechEnd);
         assert_eq!(event_from(&response(4, &[("text", "hi")])), Event::SpeechEnd);
         assert_eq!(
