@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::thread::{self, JoinHandle};
 
-use crate::media::{Claim, Speaker, Tuning};
+use crate::media::{Biquad, Claim, Speaker, Tuning};
 
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const CHUNK_SAMPLES: usize = 512;
@@ -14,23 +14,23 @@ const CAPTURE_CHANNELS: usize = 8;
 const CAPTURE_SAMPLE_BYTES: usize = 4;
 const MICROPHONE_CHANNEL: usize = 2;
 const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 10;
-const HIGH_PASS_POLE: f32 = 0.961;
-const CAPTURE_TO_OUTPUT: f32 = 1.0 / 65_536.0;
-const CAPTURE_DEVICE: &str = "plughw:CARD=PDM,DEV=0";
+const HIGH_PASS_HZ: f64 = 100.0;
+const HIGH_PASS_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const CAPTURE_TO_OUTPUT: f64 = 1.0 / 65_536.0;
+const CAPTURE_DEVICE: &str = "hw:CARD=PDM,DEV=0";
 const PLAYBACK_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const REAP_POLL: Duration = Duration::from_millis(20);
 
 pub struct Conditioner {
     settle: usize,
-    previous_input: f32,
-    previous_output: f32,
+    high_pass: Biquad,
     pending: Vec<u8>,
     partial: Vec<u8>,
 }
 
 impl Conditioner {
     pub fn new() -> Self {
-        Conditioner { settle: SETTLE_SAMPLES, previous_input: 0.0, previous_output: 0.0, pending: Vec::new(), partial: Vec::new() }
+        Conditioner { settle: SETTLE_SAMPLES, high_pass: Biquad::high_pass(SAMPLE_RATE as f64, HIGH_PASS_HZ, HIGH_PASS_Q), pending: Vec::new(), partial: Vec::new() }
     }
 
     pub fn push(&mut self, interleaved: &[u8], gain_db: i32) -> Vec<Vec<u8>> {
@@ -41,10 +41,8 @@ impl Conditioner {
         let frames: Vec<u8> = self.partial.drain(..whole).collect();
         for frame in frames.chunks_exact(frame_bytes) {
             let offset = MICROPHONE_CHANNEL * CAPTURE_SAMPLE_BYTES;
-            let input = i32::from_le_bytes([frame[offset], frame[offset + 1], frame[offset + 2], frame[offset + 3]]) as f32 * CAPTURE_TO_OUTPUT;
-            let output = input - self.previous_input + HIGH_PASS_POLE * self.previous_output;
-            self.previous_input = input;
-            self.previous_output = output;
+            let input = i32::from_le_bytes([frame[offset], frame[offset + 1], frame[offset + 2], frame[offset + 3]]) as f64 * CAPTURE_TO_OUTPUT;
+            let output = self.high_pass.run(input) as f32;
             if self.settle > 0 {
                 self.settle -= 1;
                 continue;
@@ -281,6 +279,21 @@ mod tests {
         let chunks = conditioner.push(&second, 0);
         assert_eq!(chunks.len(), (SAMPLE_RATE as usize - SETTLE_SAMPLES) / CHUNK_SAMPLES);
         assert!(chunks.iter().all(|chunk| chunk.len() == CHUNK_SAMPLES * 2));
+    }
+
+    #[test]
+    fn keeps_the_low_24_bits_before_rounding() {
+        let mut conditioner = Conditioner::new();
+        let frame = |raw: i32| -> Vec<u8> {
+            (0..CAPTURE_CHANNELS).flat_map(|channel| (if channel == MICROPHONE_CHANNEL { raw } else { 0 }).to_le_bytes()).collect()
+        };
+        let mut data = Vec::new();
+        for index in 0..SETTLE_SAMPLES + CHUNK_SAMPLES {
+            data.extend(frame(if index % 2 == 0 { 0x0001_A000 } else { -0x0001_A000 }));
+        }
+        let chunks = conditioner.push(&data, 0);
+        let last = mono(chunks.last().unwrap());
+        assert!(last.iter().any(|sample| sample.abs() == 2), "{:?}", &last[..8]);
     }
 
     #[test]

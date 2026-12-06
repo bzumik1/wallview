@@ -25,7 +25,7 @@ fn linear(decibels: f64) -> f64 {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Biquad {
+pub(crate) struct Biquad {
     b0: f64,
     b1: f64,
     b2: f64,
@@ -42,7 +42,7 @@ impl Biquad {
         Biquad { b0: b[0] / a[0], b1: b[1] / a[0], b2: b[2] / a[0], a1: a[1] / a[0], a2: a[2] / a[0], x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
     }
 
-    fn high_pass(rate: f64, hz: f64, q: f64) -> Self {
+    pub(crate) fn high_pass(rate: f64, hz: f64, q: f64) -> Self {
         let omega = 2.0 * PI * hz / rate;
         let (cosine, alpha) = (omega.cos(), omega.sin() / (2.0 * q));
         Biquad::new([(1.0 + cosine) / 2.0, -(1.0 + cosine), (1.0 + cosine) / 2.0], [1.0 + alpha, -2.0 * cosine, 1.0 - alpha])
@@ -58,7 +58,7 @@ impl Biquad {
         )
     }
 
-    fn run(&mut self, x: f64) -> f64 {
+    pub(crate) fn run(&mut self, x: f64) -> f64 {
         let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
         (self.x2, self.x1, self.y2, self.y1) = (self.x1, x, self.y1, y);
         y

@@ -172,3 +172,13 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 - Critical trip through `kexec` device trees with `ramoops`: at 72 °C on a running system an orderly reboot in 2.9 s; at 62 °C during boot the orderly reboot hung and the kernel forced a restart after 10 s.
 - Hardware tshut at 70 °C through a `kexec` device tree: the SoC reset at 69.2 °C (last `ramoops` line), then the panel stayed off until its power was cut. With `CRU_GLB_RST_CON` bit 0 set (first global reset for the TSADC) it came back by itself within a minute, twice, the second time with the bit set only by the new initramfs.
 - `schedutil` vs `performance`, tap to first new frame on the sign-in screen: median about 31 ms for both.
+
+## 2026-12-06 – panel 2: first PDM microphone measurements (issue #164, 2026.12.1.dev43, slot A)
+
+- The codec card `Pro` has no microphone: capture channel 0 is the electrical loopback of the speaker output (the echo reference), channel 1 is empty, and the mic bias register 0x28 changes nothing.
+- The PDM card has the microphones on channels 2 and 3, about 2 cm apart, 24-bit data in 32-bit samples, controller high-pass on. Noise is about −92 dBFS (300 Hz–4 kHz).
+- Every PDM stream starts with about 45 ms of garbage.
+- A −20 dBFS sweep at `Master` 220 peaks at −27 dBFS on the microphone.
+- The microphone lags the loopback by 9–11 ms.
+- The microphone spectrum has a hump at 19.6 kHz.
+- Speaker THD measured through the microphone: 13–37 % at 500–1000 Hz (#162).
