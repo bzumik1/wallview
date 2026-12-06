@@ -11,6 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use crate::device::Device;
 use crate::storage;
 
 use aec::Preset;
@@ -141,13 +142,19 @@ fn format_settings(settings: Settings) -> String {
     )
 }
 
+#[derive(Default)]
+struct Presses {
+    count: u64,
+    last: Option<Instant>,
+    sessions: u32,
+}
+
 struct Shared {
     settings: Mutex<Settings>,
     store: Mutex<()>,
     status: Mutex<&'static str>,
     changes: AtomicU64,
-    listen_requests: AtomicU64,
-    last_listen: Mutex<Option<Instant>>,
+    presses: Mutex<Presses>,
 }
 
 #[derive(Clone)]
@@ -164,8 +171,7 @@ impl Voice {
                 store: Mutex::new(()),
                 status: Mutex::new(STATUS_DISCONNECTED),
                 changes: AtomicU64::new(0),
-                listen_requests: AtomicU64::new(0),
-                last_listen: Mutex::new(None),
+                presses: Mutex::new(Presses::default()),
             }),
         }
     }
@@ -241,16 +247,30 @@ impl Voice {
     }
 
     pub fn listen_requests(&self) -> u64 {
-        self.shared.listen_requests.load(Ordering::SeqCst)
+        self.shared.presses.lock().unwrap().count
     }
 
-    pub fn request_listen(&self) {
-        *self.shared.last_listen.lock().unwrap() = Some(Instant::now());
-        self.shared.listen_requests.fetch_add(1, Ordering::SeqCst);
+    fn request_listen(&self) -> bool {
+        let mut presses = self.shared.presses.lock().unwrap();
+        presses.count += 1;
+        presses.last = Some(Instant::now());
+        presses.sessions > 0
     }
 
     pub fn last_listen(&self) -> Option<Instant> {
-        *self.shared.last_listen.lock().unwrap()
+        self.shared.presses.lock().unwrap().last
+    }
+
+    fn open_session(&self) -> u64 {
+        let mut presses = self.shared.presses.lock().unwrap();
+        presses.sessions += 1;
+        presses.count
+    }
+
+    fn close_session(&self) -> u64 {
+        let mut presses = self.shared.presses.lock().unwrap();
+        presses.sessions = presses.sessions.saturating_sub(1);
+        presses.count
     }
 
     pub fn set_mode(&self, mode: Mode) {
@@ -276,6 +296,13 @@ impl Voice {
             }
         }
         self.shared.changes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+pub fn listen(device: &Device) {
+    if !device.voice.request_listen() && device.voice.mode() != Mode::Off {
+        crate::log_notice!("voice: Listen while Home Assistant has no voice session, playing the error tone");
+        session::play_error_tone(device);
     }
 }
 
@@ -370,6 +397,18 @@ mod tests {
             assert_eq!(Mode::from_label(mode.label()), Some(mode));
         }
         assert_eq!(Mode::from_label("Loud"), None);
+    }
+
+    #[test]
+    fn a_press_without_a_session_is_refused_and_one_after_the_last_look_is_seen_at_close() {
+        let voice = Voice::load();
+        assert!(!voice.request_listen());
+        let seen = voice.open_session();
+        assert_eq!(seen, 1);
+        assert!(voice.request_listen());
+        assert!(voice.last_listen().is_some());
+        assert_ne!(voice.close_session(), seen);
+        assert!(!voice.request_listen());
     }
 
     #[test]

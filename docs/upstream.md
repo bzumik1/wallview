@@ -9,7 +9,7 @@ Status values:
 - **merged**: with a link or commit.
 - **not for upstream**: with the reason.
 
-Nothing in this register has been sent upstream, as far as the repository records. Whether newer upstream versions already contain an equivalent change has not been checked for any entry (unknown). Sending anything upstream needs Jakub.
+Only the Home Assistant intents bug report has been sent upstream, as far as the repository records. Whether newer upstream versions already contain an equivalent change has not been checked for any entry (unknown). Sending anything upstream needs Jakub.
 
 ## Closest to submittable
 
@@ -123,6 +123,7 @@ Debian packages in the Chromium tree (`tools/build-chromium-root.sh`) are assemb
 | U-Boot, PX30 SDRAM (source reading, [DRAM at 666 MHz](dram-666-open.md)) | `sdram_px30.c` retries gate training without limit; `tpl.c` calls `hang()` on an error. | not sent | patch; `0003` of PR #135 does not cap the retries |
 | Linux `rtw88_8723ds` | Once, a `kexec`ed kernel had no Wi-Fi: `failed to dump efuse logical map`. Worked around in the initramfs with an SDIO power cycle ([test log](test-log.md)). | not sent | root cause unknown; reproducer; check a current kernel |
 | Home Assistant ESPHome integration (2026.11.3) | `media_player.py` maps only the media player states idle, playing and paused; a device that reports `MediaPlayerState.ANNOUNCING` (4, in the ESPHome API) raises `KeyError` in the state update (seen on the panel 2026-12-05, #41). Worked around in our agent since PR #154: announcements are reported as `playing`. | not sent | check current Home Assistant; whether the API state should be mapped or never sent |
+| Home Assistant intents (`cs`, Home Assistant 2026.11.3, unchanged in 2026.12.0) | `HassBroadcast` sentence `<oznam> [<vsude>] [že] {message}` with `oznam: (oznam\|řekni)` matches any sentence that starts with „řekni“: „řekni mi kdy přijde úterní dodávka“ became a broadcast of „mi kdy přijde úterní dodávka“ (checked with the `conversation/agent/homeassistant/debug` WebSocket command). With "Prefer handling commands locally" on, such questions never reach the LLM agent; Home Assistant answers „Hotovo“ and broadcasts the text to the other satellites. | sent: [OHF-Voice/intents#4420](https://github.com/OHF-Voice/intents/issues/4420) | upstream fix |
 | Linux `stk3310` | Chip id `0x5f` is unknown to the driver (register map works); the default gain and integration time read 0 indoors. | not sent | patch for the id; part identification |
 | Cog | The DRM `modeset` renderer crashed (SIGSEGV) loading Home Assistant on 2026-11-26; we use `gles`. | not sent | backtrace, version, check a current release; cause unknown |
 | Home Assistant frontend | The loading spinner animates an SVG stroke dash forever, costing a frame's layout (#10). We fix the engine instead (WebKit `0008`). | not sent | whether the frontend should change is not decided |

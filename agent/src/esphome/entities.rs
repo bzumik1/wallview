@@ -953,7 +953,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         RESTART_PANEL => device.reboot(),
         RESTART_KIOSK => device.restart_kiosk(),
         SIGN_IN_AGAIN => device.sign_in_again(),
-        LISTEN => device.voice.request_listen(),
+        LISTEN => voice::listen(device),
         CHECK_FOR_UPDATES => device.update.check_now(true),
         PREVIOUS_VERSION => device.update.previous_version(),
         _ => {}
