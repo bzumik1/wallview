@@ -173,7 +173,7 @@ Trial 6 runs U-Boot proper as the real chain will (precondition 4 of the [write 
 - `fragments/kexec-production.config` adds only `POSITION_INDEPENDENT`; the resulting `.config` differs from the production one in that line alone (checked by `diff`).
 - Trial patch `0103` opens all clock gates in U-Boot proper's `arch_cpu_init`, as a cold reset leaves them (the clock part of `0101`; without it `misc_init_r` fails, trial 2). It is not combined with `0101`.
 
-New against trial 5: `misc_init_r` with open gates, `CRU_GLB_RST_CON` kept at `0x1` by `arch_cpu_init` (0006, checked in the disassembly), and the watchdog budget without feeds: from the last ping before `kexec -e` to the loader kernel's `dw_wdt` probe, against about 21.5 s. Trial 5 reached the jump 4.0 s after the ping, with feeds.
+New against trial 5: `misc_init_r` with open gates, `CRU_GLB_RST_CON` kept at `0x1` by `arch_cpu_init` (0006, today 0005, checked in the disassembly), and the watchdog budget without feeds: from the last ping before `kexec -e` to the loader kernel's `dw_wdt` probe, against about 21.5 s. Trial 5 reached the jump 4.0 s after the ping, with feeds.
 
 Build: `UBOOT_FRAGMENT=bootloader/u-boot/fragments/kexec-production.config UBOOT_TRIAL_PATCH=bootloader/u-boot/trial-patches/0103-kexec-trial-open-clock-gates.patch tools/build-bootloader.sh OUT`. Two builds give the same `u-boot.bin`, sha256 `faf70643…997c`. `System.map`: no eMMC write, RPMB or watchdog symbol; `misc_init_r` and `open_clock_gates` present.
 

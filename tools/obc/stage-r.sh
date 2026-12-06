@@ -225,7 +225,7 @@ echo "Post the #7 Start with the way back (power cycle; the eMMC is not written)
 wait_enter "#7 Start posted, micro-USB connected to the Mac"
 enter_maskrom
 
-wait_enter "R3: BOOT not held"
+wait_enter "R3: ready to load the test image"
 load_code "$test_out/wallview-ramboot.bin" R3
 if wait_mode Maskrom 30; then result PASS R3 "the SPL found no FIT in smatek and returned to Maskrom"; else result FAIL R3 "no Maskrom within 30 s"; fi
 
@@ -246,7 +246,7 @@ boot_check vendor
 
 for n in 1 2; do
 	enter_maskrom
-	wait_enter "R4.$n: BOOT not held"
+	wait_enter "R4.$n: ready to load the image"
 	rkdeveloptool db "$out/wallview-ramboot.bin" || fail "R4.$n: rkdeveloptool db failed"
 	boot_check open
 	check_panel_disk
