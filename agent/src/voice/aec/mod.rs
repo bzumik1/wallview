@@ -131,7 +131,12 @@ impl Canceller {
         let delay = if (KEEP_LOW..=KEEP_HIGH).contains(&relative) { self.delay } else { lag.saturating_sub(TARGET_DELAY).min(MAX_DELAY) };
         if delay != self.delay {
             let delta = match self.lag {
-                None => delay as i64 - self.delay as i64,
+                None => {
+                    if lag.saturating_sub(self.delay) >= PARTITIONS * BLOCK {
+                        self.mdf.restart();
+                    }
+                    delay as i64 - self.delay as i64
+                }
                 Some(previous) => {
                     let best = self.snapshots.iter().filter(|snapshot| snapshot.position.is_some()).fold(None::<&Snapshot>, |best, snapshot| match best {
                         Some(current) if current.quality >= snapshot.quality => Some(current),
@@ -465,8 +470,18 @@ mod tests {
             let mut reference = vec![0.0; SAMPLE_RATE];
             reference.extend(syllables(&mut noise, 6 * SAMPLE_RATE, 0.1));
             let microphone = room(&reference, lag, &mut noise);
-            let Run { linear, changes, .. } = run(&reference, &microphone);
-            let lock = changes.first().map(|change| change.0 as usize * BLOCK).expect("locks");
+            let mut canceller = Canceller::new(Preset::Balanced);
+            let mut linear = Vec::new();
+            let mut first = None;
+            for (reference, microphone) in blocks(&reference, &microphone) {
+                canceller.process(reference, microphone);
+                linear.extend(canceller.linear());
+                if first.is_none() && canceller.last_change().is_some() {
+                    first = canceller.last_change();
+                    assert!(!canceller.mdf.adapted(), "lag {lag}: still adapted after the lock");
+                }
+            }
+            let lock = first.map(|change| change.0 as usize * BLOCK).expect("locks");
             let window = lock + SAMPLE_RATE / 4..lock + 3 * SAMPLE_RATE / 4;
             let reduction = 10.0 * (power(&microphone[window.clone()]) / power(&linear[window])).log10();
             eprintln!("lag {lag}: lock at {:.2} s, linear ERLE {reduction:.1} dB in 0.25-0.75 s after it", lock as f64 / SAMPLE_RATE as f64);

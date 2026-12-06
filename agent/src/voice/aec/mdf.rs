@@ -138,6 +138,23 @@ impl Mdf {
         }
     }
 
+    pub fn restart(&mut self) {
+        self.background = empty_filter();
+        self.foreground = empty_filter();
+        self.error_history = [0.0; BINS];
+        self.echo_history = [0.0; BINS];
+        self.pey = 0.0;
+        self.pyy = 0.0;
+        self.leak = 0.0;
+        self.adapted_sum = 0.0;
+        self.adapted = false;
+    }
+
+    #[cfg(test)]
+    pub fn adapted(&self) -> bool {
+        self.adapted
+    }
+
     pub fn shift_filters(&mut self, delta: i64) {
         if delta == 0 {
             return;
@@ -170,13 +187,6 @@ impl Mdf {
         }
         self.difference = [0.0; 4];
         self.error = [Complex32::default(); BINS];
-        if delta.unsigned_abs() as usize >= length {
-            self.adapted = false;
-            self.adapted_sum = 0.0;
-            self.pey = 0.0;
-            self.pyy = 0.0;
-            self.leak = 0.0;
-        }
     }
 
     fn adjust_proportion(&mut self) {
