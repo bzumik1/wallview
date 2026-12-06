@@ -126,6 +126,7 @@ class Panel:
         self.client = None
         self.states = {}
         self.history = {}
+        self.received = {}
         self.events = []
         self.changed = asyncio.Event()
         self.entities = {}
@@ -143,6 +144,7 @@ class Panel:
     async def connect(self):
         self.states = {}
         self.history = {}
+        self.received = {}
         self.events = []
         self.client = APIClient("127.0.0.1", 6053, None)
         await self.client.connect(login=True)
@@ -163,6 +165,7 @@ class Panel:
     def on_state(self, state):
         self.states[state.key] = state
         self.history.setdefault(state.key, []).append(state)
+        self.received[state.key] = max(self.received.values(), default=0) + 1
         self.changed.set()
 
     def on_service(self, call):
@@ -190,8 +193,11 @@ class Panel:
                 pass
         return True
 
-    async def last_update(self, phase, timeout=15):
-        await self.wait(lambda: self.text(LAST_UPDATE) == phase, timeout)
+    def detail_follows_phase(self):
+        return self.received.get(LAST_UPDATE_DETAIL, 0) > self.received.get(LAST_UPDATE, 0)
+
+    async def last_update(self, phase, timeout=15, detail=None):
+        await self.wait(lambda: self.text(LAST_UPDATE) == phase and self.detail_follows_phase() and detail in (None, self.text(LAST_UPDATE_DETAIL)), timeout)
         return self.text(LAST_UPDATE), self.text(LAST_UPDATE_DETAIL) or ""
 
     async def install(self, phase, timeout=30):
@@ -200,9 +206,10 @@ class Panel:
         self.client.update_command(key=update.key, command=UpdateCommand.CHECK)
         await asyncio.sleep(2)
         self.client.update_command(key=update.key, command=UpdateCommand.INSTALL)
-        if phase != "installing":
-            await self.wait(lambda: fields(RESULT).get("id") != before, timeout)
-        return await self.last_update(phase, timeout)
+        if phase == "installing":
+            return await self.last_update(phase, timeout)
+        await self.wait(lambda: fields(RESULT).get("id") != before, timeout)
+        return await self.last_update(phase, timeout, fields(RESULT).get("reason"))
 
 
 async def main():

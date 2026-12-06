@@ -80,7 +80,7 @@ jobs:
           failed=
           for script in agent/e2e/*.sh; do
             name=$(basename "$script" .sh)
-            case $name in kiosk-*|update-install) continue ;; esac
+            case $name in kiosk-*) continue ;; esac
             echo "::group::$name"
             sudo timeout 600 sh "$script" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
             echo "::endgroup::"
