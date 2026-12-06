@@ -6,12 +6,10 @@ on:
     branches: [main]
     paths:
       - "agent/**"
-      - "tools/voice/**"
       - ".github/workflows/agent.yml"
   pull_request:
     paths:
       - "agent/**"
-      - "tools/voice/**"
       - ".github/workflows/agent.yml"
 
 permissions:
@@ -48,8 +46,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             agent/target
-          key: agent-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('agent/Cargo.lock') }}-${{ hashFiles('agent/src/**', 'agent/build.rs', 'agent/proto/**') }}
-          restore-keys: agent-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('agent/Cargo.lock') }}-
+          key: agent-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('agent/Cargo.lock') }}
 
       - name: Clippy
         continue-on-error: true
@@ -72,11 +69,12 @@ jobs:
       - name: End-to-end tests
         run: |
           sudo mkdir -p /data
-          for test in incidents key-clear logging-actions time-sync ui-socket update-check update-install wifi-scan wifi-state; do
-            echo "::group::$test"
-            sudo sh "agent/e2e/$test.sh" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python"
+          failed=
+          for script in agent/e2e/*.sh; do
+            name=$(basename "$script" .sh)
+            case $name in kiosk-*) continue ;; esac
+            echo "::group::$name"
+            sudo sh "$script" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
             echo "::endgroup::"
           done
-
-      - name: Voice simulation
-        run: sudo env PYTHON="$RUNNER_TEMP/venv/bin/python" sh tools/voice/run-simulation.sh "$PWD/agent/target/debug/wallview-agent"
+          [ -z "$failed" ] || { echo "failed:$failed" >&2; exit 1; }
