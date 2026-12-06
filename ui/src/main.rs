@@ -170,6 +170,20 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
         ("info", Kind::Info, facts.clone(), None),
         ("info-overheating", Kind::Info, Facts { overheating: true, update_state: "rolled back".into(), ..facts.clone() }, None),
         ("info-wifi-lost", Kind::Info, Facts { home_assistant_connected: false, ..wifi_lost }, None),
+        ("info-overheating-wrapped", Kind::Info, Facts { overheating: true, ..facts.clone() }, None),
+        (
+            "info-long-values",
+            Kind::Info,
+            Facts {
+                storage_problem: true,
+                ssid: Some("Vodafone-ABCD1234".into()),
+                signal_dbm: Some(-80),
+                version: "2026.12.10.dev3".into(),
+                update_state: "failed".into(),
+                ..facts.clone()
+            },
+            None,
+        ),
     ]
 }
 

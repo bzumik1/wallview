@@ -37,6 +37,11 @@ impl Fonts {
         Ok(Fonts { faces })
     }
 
+    #[cfg(test)]
+    pub fn empty() -> Fonts {
+        Fonts { faces: Vec::new() }
+    }
+
     fn face(&self, weight: Weight) -> &Face<'static> {
         &self.faces.iter().find(|(candidate, _)| *candidate == weight).expect("every weight is loaded").1
     }

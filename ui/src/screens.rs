@@ -226,22 +226,29 @@ fn info(canvas: &mut Canvas, view: &View) {
     ];
     let key_style = Style::new(Weight::Regular, 14.0, 19.0);
     let value_style = Style::new(Weight::Regular, 14.0, 19.0).align(Align::Right);
-    for (index, (key, value, color)) in rows.iter().enumerate() {
-        if index > 0 {
-            canvas.line(0.0, y + 0.5, WIDTH, y + 0.5, rgba(BORDER, 0.7));
-        }
-        canvas.text(&plain(key), key_style, Frame::new(16.0, y + 6.0, 110.0, 1), colors(TEXT_2));
-        let height = canvas.text(value, value_style, Frame::new(136.0, y + 6.0, 168.0, 2), colors(*color));
-        y += 12.0 + height;
-    }
-
+    let value_heights: Vec<f32> =
+        rows.iter().map(|(_, value, _)| canvas.fonts.layout(value, &value_style, 168.0, 2).height(&value_style)).collect();
+    let content: f32 = value_heights.iter().sum();
     let hint = Style::new(Weight::Regular, 13.0, 17.6);
-    let layout = canvas.fonts.layout(&plain(strings.restart_hint), &hint, 288.0, 2);
-    let top = 320.0 - 10.0 - layout.height(&hint);
-    if y > top {
-        canvas.clipped.push(format!("Info rows end at {y} dp, below the hint at {top} dp"));
+    let hint_top = 320.0 - 10.0 - canvas.fonts.layout(&plain(strings.restart_hint), &hint, 288.0, 2).height(&hint);
+    let padding_above = |bottom: f32| (((bottom - y - content) / rows.len() as f32).floor() / 2.0).min(6.0);
+    let show_hint = padding_above(hint_top) >= 4.0;
+    let bottom = if show_hint { hint_top } else { 310.0 };
+    let padding = padding_above(bottom).max(0.0);
+    for (index, ((key, value, color), height)) in rows.iter().zip(value_heights).enumerate() {
+        if index > 0 {
+            canvas.line(0.0, y + 0.5, WIDTH, y + 0.5, rgb(BORDER));
+        }
+        canvas.text(&plain(key), key_style, Frame::new(16.0, y + padding, 110.0, 1), colors(TEXT_2));
+        canvas.text(value, value_style, Frame::new(136.0, y + padding, 168.0, 2), colors(*color));
+        y += 2.0 * padding + height;
     }
-    canvas.text(&plain(strings.restart_hint), hint, Frame::new(16.0, top, 288.0, 2), colors(TEXT_2));
+    if y > bottom {
+        canvas.clipped.push(format!("Info rows end at {y} dp, below {bottom} dp"));
+    }
+    if show_hint {
+        canvas.text(&plain(strings.restart_hint), hint, Frame::new(16.0, hint_top, 288.0, 2), colors(TEXT_2));
+    }
 }
 
 fn setup(canvas: &mut Canvas, view: &View) {
