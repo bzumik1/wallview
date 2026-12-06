@@ -1031,8 +1031,16 @@ image would need a flash and is not part of phase 1.
 | I2 | about 5 min of batch plus P1-P2 checks, about 15 min under the lock in all | no | after `predictions-U4.json` is frozen and Jakub's go |
 | I3 | the same, a later time of day than I2 | no | after `predictions-U5.json` is frozen |
 | I4 | the same as I3 | no | done (I4-0117, every U6 entry hits; 11) |
+| I5 | the same as I4 | no | after `predictions-signal-v5.json` is frozen; tests signal v5 out of sample |
 | F | about 17 min under the lock plus about 10 min of setup | about 27 min at the panel: guided pages on a phone or tablet, then one tap on the kiosk | after `predictions-F-sim.json` (`ff77d1cd…`) is frozen (the signal file v4 already holds the F1, F3, S7 and W6 entries); blocks nothing else |
 
 The signal file v4 (`39bad8fe…`) stays the signal gate for I2 and I3 unless the signal role freezes a newer one; its
-miss P-R2-1 stays on record. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
+miss P-R2-1 stays on record. Signal v5 (`predictions-signal-v5.json`, sha256 `ae8ad1d6…`, `reviewer` 2 rounds,
+frozen when posted on #67) replaces P-R2-1 by a mechanism from algorithm 9: the coarse search keeps the largest code
+with raw <= 204 and the fine steps only lower it while raw > 199, so every node ends at the largest code that reads
+<= 199, one code step is about 35.9 raw, and a node's mean is its fixed offset plus 35.9 times its code. P-R2-1a (node
+means in 156..201), P-R2-1b (each node within 4 of the frozen offset plus 35.9 times its code in the item's end
+snapshot, every node whose code differs from its modal code included; the real test) and P-R2-1c (0.45..0.85 of nodes
+in 175..205) are scored per item by `tests/touchfw/score_batch_i.py`. U-1612, I2, I3 and I4 are in sample; I5 tests
+v5. I2 and I3 run unattended and need only a free panel and Jakub's go. F needs Jakub's finger once; it can run on the
 same day as I2 or I3, but not in the same lock.

@@ -253,5 +253,111 @@ else
 	FAILS=$((FAILS + 1))
 fi
 
+python3 -I -B - "$OUT/signal5.json" <<'EOF'
+import json, sys
+a = [round((180 if i < 64 else 165) - 35.9 * 5, 1) for i in range(104)]
+json.dump({"version": 5, "definitions": {"R2 node offsets": {"a": a}, "R2 modal codes": {"comp": [5] * 104},
+                                         "R2 comp step": {"delta": 35.9}},
+           "entries": [{"id": i} for i in ("P-R2-1a", "P-R2-1b", "P-R2-1c", "P-R2-2", "P-R3-1")]},
+          open(sys.argv[1], "w"))
+EOF
+
+v5data() {
+	python3 -I -B - "$@" <<'EOF'
+import sys
+path, low, flip, flipval = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+vals = [180 if i < 64 else low for i in range(104)]
+comp = [5] * 104
+if flip >= 0:
+    comp[flip], vals[flip] = 6, flipval
+out = []
+for line in open(path).read().splitlines():
+    f = line.split()
+    if f and f[0] == "P" and len(f) >= 8 and f[1] in "14":
+        b = bytes.fromhex(f[7])
+        f[7] = (bytes(vals if f[1] == "1" else comp) + b[104:]).hex()
+        line = " ".join(f)
+    out.append(line)
+open(path, "w").write("\n".join(out) + "\n")
+EOF
+}
+
+v5batch() {
+	local name=$1
+	shift
+	batch "$name"
+	v5data "$OUT/$name/out/2-1.txt" "$@"
+	v5data "$OUT/$name/out/3-1.txt" 165 -1 0
+}
+
+score5() {
+	python3 -I -B "$HERE/score_batch_i.py" "$OUT/$1" --sim "$OUT/sim.json" --signal "$OUT/signal5.json"
+}
+expect5() {
+	local name=$1 id=$2 want=$3 got
+	got=$(score5 "$name" 2>&1 | grep "^$id |")
+	if echo "$got" | grep -q -- "$want"; then
+		echo "ok   $name: $id has '$want'"
+	else
+		echo "FAIL $name: $id wanted '$want'"
+		echo "$got"
+		FAILS=$((FAILS + 1))
+	fi
+}
+
+v5batch v5ok 165 -1 0
+expect5 v5ok P-R2-1a "share 156..201 1.000 (means 165.0..180.0): hit; I-15 .*: hit | hit$"
+expect5 v5ok P-R2-1b "I-1 share |r|<=4 1.000, max |r| 0.00; 0 nodes off the modal code (clause not measured): hit"
+expect5 v5ok P-R2-1b "| hit$"
+expect5 v5ok P-R2-1c "share 175..205 0.615: hit; I-15 .*| hit$"
+expect5 v5ok "P-R3-1" "not measured"
+if score5 v5ok | grep -q "^P-R2-1 |"; then
+	echo "FAIL v5ok: v4 P-R2-1 scored with a v5 signal file"
+	FAILS=$((FAILS + 1))
+else
+	echo "ok   v5ok: no v4 P-R2-1 line with a v5 signal file"
+fi
+if score v5ok | grep -q "^P-R2-1[abc] |"; then
+	echo "FAIL v5ok: v5 entries scored with a v4 signal file"
+	FAILS=$((FAILS + 1))
+else
+	echo "ok   v5ok: no v5 lines with a v4 signal file"
+fi
+
+v5batch v5flip 165 64 201
+expect5 v5flip P-R2-1b "I-1 share |r|<=4 1.000, max |r| 0.10; 1 nodes off the modal code, max |r| 0.10: hit"
+expect5 v5flip P-R2-1b "| hit$"
+
+v5batch v5stuck 165 64 165
+expect5 v5stuck P-R2-1b "I-1 share |r|<=4 0.990, max |r| 35.90; 1 nodes off the modal code, max |r| 35.90: miss"
+expect5 v5stuck P-R2-1b "| miss$"
+expect5 v5stuck P-R2-1a "| hit$"
+
+v5batch v5low 150 -1 0
+expect5 v5low P-R2-1a "I-1 .*share 156..201 0.615 (means 150.0..180.0): miss"
+expect5 v5low P-R2-1a "| miss$"
+expect5 v5low P-R2-1b "I-1 share |r|<=4 0.615, max |r| 15.00"
+
+v5batch v5flat 180 -1 0
+expect5 v5flat P-R2-1c "I-1 [0-9]* dumps, share 175..205 1.000: miss"
+
+v5batch v5nosnap 165 -1 0
+awk '!($1 == "P" && $2 == "4")' "$OUT/v5nosnap/out/3-1.txt" >"$OUT/v5nosnap.tmp"
+mv "$OUT/v5nosnap.tmp" "$OUT/v5nosnap/out/3-1.txt"
+expect5 v5nosnap P-R2-1b "I-15 no end snapshot: not measured | hit (decided on I-1; I-15 not measured)$"
+
+v5batch v5late 165 -1 0
+awk '$1 == "P" && $2 == "4" { held = $0; next } { print } / end count / { print held }' "$OUT/v5late/out/2-1.txt" >"$OUT/v5late.tmp"
+mv "$OUT/v5late.tmp" "$OUT/v5late/out/2-1.txt"
+expect5 v5late P-R2-1b "I-1 no end snapshot: not measured"
+
+v5batch v5norun 165 -1 0
+rm "$OUT/v5norun/out/3-1.txt"
+expect5 v5norun P-R2-1a "I-15 no item: not measured | hit (decided on I-1; I-15 not measured)$"
+
+v5batch v5none 165 -1 0
+rm "$OUT/v5none/out/2-1.txt" "$OUT/v5none/out/3-1.txt"
+expect5 v5none P-R2-1b "| not measured$"
+
 echo "failures: $FAILS"
 [ "$FAILS" = 0 ]

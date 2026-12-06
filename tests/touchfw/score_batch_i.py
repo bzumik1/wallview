@@ -14,6 +14,7 @@ FALL_BEFORE_READ_END_NS = 500000
 REFUTE_SPACING_MS = 45.0
 P_FIELDS = 8
 R2_IDS = ("P-R2-1", "P-R2-2", "P-R2-3", "P-R2-4", "P-R2-5")
+R2_V5_IDS = ("P-R2-1a", "P-R2-1b", "P-R2-1c")
 
 
 def label(it):
@@ -389,10 +390,76 @@ def sim_entries(run_dir, runs, preds):
     return res
 
 
+def node_means(rows):
+    m1 = [su.hb(f) for _, f, c in dumps(rows) if f[1] == "1" and f[6] == "270" and c is not None and int(c[3]) - 1 >= 5]
+    if not m1:
+        return None, 0
+    return [statistics.fmean(b[i] for b in m1) for i in range(104)], len(m1)
+
+
+def end_comp(rows):
+    s4 = [f for f in rows if f[0] == "P" and f[1] == "4" and whole(f) and f[6] == "152"]
+    return [x & 0x3F for x in su.hb(s4[-1])[:104]] if s4 else None
+
+
+def combine(per):
+    decided = [(u, o) for u, o in per if o != "not measured"]
+    if not decided:
+        return "not measured"
+    out = "miss" if any(o == "miss" for _, o in decided) else "hit"
+    skipped = [u for u, o in per if o == "not measured"]
+    if skipped:
+        out += " (decided on %s; %s not measured)" % (", ".join(u for u, _ in decided), ", ".join(skipped))
+    return out
+
+
+def r2_v5_item(means, n, comp, d):
+    a, modal, step = d["R2 node offsets"]["a"], d["R2 modal codes"]["comp"], d["R2 comp step"]["delta"]
+    s1a = su.share([156 <= m <= 201 for m in means])
+    s1c = su.share([175 <= m <= 205 for m in means])
+    o1a = ("%d dumps, share 156..201 %.3f (means %.1f..%.1f)" % (n, s1a, min(means), max(means)),
+           "hit" if s1a >= 0.98 else "miss")
+    o1c = ("%d dumps, share 175..205 %.3f" % (n, s1c), "hit" if 0.45 <= s1c <= 0.85 else "miss")
+    if comp is None:
+        return o1a, ("no end snapshot", "not measured"), o1c
+    r = [means[i] - (a[i] + step * comp[i]) for i in range(104)]
+    s = su.share([abs(x) <= 4 for x in r])
+    off = [i for i in range(104) if comp[i] != modal[i]]
+    if off:
+        worst = max(abs(r[i]) for i in off)
+        clause = "%d nodes off the modal code, max |r| %.2f" % (len(off), worst)
+        ok = s >= 0.95 and worst <= 4
+    else:
+        clause = "0 nodes off the modal code (clause not measured)"
+        ok = s >= 0.95
+    return o1a, ("share |r|<=4 %.3f, max |r| %.2f; %s" % (s, max(abs(x) for x in r), clause),
+                 "hit" if ok else "miss"), o1c
+
+
+def r2_v5_entries(runs, signal):
+    per = {e: [] for e in R2_V5_IDS}
+    for u in RUNS:
+        if u not in runs:
+            outs = [("no item", "not measured")] * 3
+        else:
+            means, n = node_means(runs[u]["rows"])
+            if means is None:
+                outs = [("no mode-1 dumps with a counter and frame>=5", "not measured")] * 3
+            else:
+                outs = r2_v5_item(means, n, end_comp(runs[u]["rows"]), signal["definitions"])
+        for e, o in zip(R2_V5_IDS, outs):
+            per[e].append((u, o))
+    return [(e, "; ".join("%s %s: %s" % (u, m, o) for u, (m, o) in per[e]),
+             combine([(u, o) for u, (_, o) in per[e]])) for e in R2_V5_IDS]
+
+
 def signal_entries(runs, signal):
+    v5 = any(x["id"] == "P-R2-1a" for x in signal["entries"])
     d270 = [(f, c) for u in RUNS if u in runs for _, f, c in dumps(runs[u]["rows"]) if f[6] == "270"]
     res = su.r2_entries(d270) if d270 else [(i, "no 270-byte dumps", "not measured") for i in R2_IDS]
-    other = [x["id"] for x in signal["entries"] if x["id"] not in R2_IDS]
+    if v5:
+        res = r2_v5_entries(runs, signal) + [x for x in res if x[0] != "P-R2-1"]
+    other = [x["id"] for x in signal["entries"] if x["id"] not in R2_IDS + (R2_V5_IDS if v5 else ())]
     res.append((" ".join(other), "not measured (data not in batch I)", ""))
     return res
 
