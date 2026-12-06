@@ -37,7 +37,7 @@ const WIFI_OFF: Icon = Icon(&[
 ]);
 const CHECK: Icon = Icon(&["M5 12.5l4.5 4.5L19 7.5"]);
 const NEXT: Icon = Icon(&["M9 18l6-6-6-6"]);
-const BAR_DOT: Icon = Icon(&["dot 12 19 2"]);
+const BAR_DOT: Icon = Icon(&["dot 12 19 1.6"]);
 const BARS: [Icon; 3] =
     [Icon(&["M8.6 15.6a4.8 4.8 0 0 1 6.8 0"]), Icon(&["M5.4 12.4a9.3 9.3 0 0 1 13.2 0"]), Icon(&["M2.2 9.2a13.8 13.8 0 0 1 19.6 0"])];
 
