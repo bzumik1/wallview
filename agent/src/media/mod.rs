@@ -16,7 +16,7 @@ pub use speaker::{Claim, Speaker};
 pub use tuning::Tuning;
 use wav::Format;
 
-const PCM_DEVICE: &str = "plughw:0,0";
+const PCM_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const CHUNK_BYTES: usize = 4096;
 const BUFFER_CHUNKS: usize = 48;
 const POLL: Duration = Duration::from_millis(50);
