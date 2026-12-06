@@ -65,9 +65,9 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | `buildroot/` | Buildroot `BR2_EXTERNAL` tree for the WallView OS root file system |
 | `agent/` | `wallview-agent`: Home Assistant integration over the ESPHome native API, optional MQTT (Rust) |
 | `tools/` | Android boot image builder, test image build script, kexec deploy scripts |
-| `reference/vendor/` | decompiled vendor device tree: hardware reference, and the DTB the vendor U-Boot boots our images with |
+| `reference/vendor/` | decompiled vendor device tree: hardware reference, and the DTB our images carry for the vendor U-Boot |
 
-Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed; everyone backs up their own unit.
+Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit.
 
 ## Licence
 
