@@ -2,7 +2,7 @@
  "format": 1,
  "step": "step6",
  "date": "2026-12-07",
- "source_sha256": "adf56791f9a95bdae809040b39877af006c7d1a2e86b2b6ad6e402ae69390146",
+ "source_sha256": "1ff97d033d9105829c6f22a61356346068945682ee18f02f03aa99f9ac37f0b5",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
  "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
@@ -15,7 +15,7 @@
    "pass": true,
    "items": {
     "deep_sleep entered once, at most 3 frames after D105": true,
-    "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "20 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -88,7 +88,7 @@
    "pass": true,
    "items": {
     "deep_sleep entered once, at most 3 frames after D105": true,
-    "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "20 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -161,7 +161,7 @@
    "pass": true,
    "items": {
     "deep_sleep entered once, at most 3 frames after D105": true,
-    "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "20 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -236,6 +236,7 @@
     "D10E accepted": true,
     "exactly one watchdog reset, 1.3-2.5 ms after the D10E write ends": true,
     "the image boots again and runs frames (at least 3 frame_start)": true,
+    "the main line reaches the halt wfi after D10E, before the reset": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 172,
@@ -253,7 +254,7 @@
    "pass": true,
    "items": {
     "sleep: deep_sleep entered once, at most 3 frames after D105": true,
-    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "sleep: 0 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -327,7 +328,7 @@
    "pass": true,
    "items": {
     "sleep: deep_sleep entered once, at most 3 frames after D105": true,
-    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "sleep: 0 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -380,7 +381,7 @@
    "items": {
     "step0: no finding, only reset-line and watchdog resets, frames run": true,
     "sleep: deep_sleep entered once, at most 3 frames after D105": true,
-    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "sleep: 3 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -435,7 +436,7 @@
    "items": {
     "step0: no finding, only reset-line and watchdog resets, frames run": true,
     "sleep: deep_sleep entered once, at most 3 frames after D105": true,
-    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "sleep: 3 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -490,7 +491,7 @@
    "items": {
     "step0: no finding, only reset-line and watchdog resets, frames run": true,
     "sleep: deep_sleep entered once, at most 3 frames after D105": true,
-    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written": true,
+    "sleep: 0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line write to 0x40001038, 0x40000000 or the INT port in between": true,
     "sleep: 3 D040 reads in sleep return the frozen counter with valid check bytes": true,
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
@@ -649,7 +650,7 @@
     "rom_mode6_stream entered once": true,
     "D109 sets mode 0 in IRQ4; the watchdog resets the chip before rom_mode6_stream returns (no frame in between), then the image boots and runs at least 3 frames": true,
     "the only findings are afe_duration 0x40001086 = 0x81 (simulator model gap)": true,
-    "the only reset is one watchdog reset after D109": true
+    "the only reset is one watchdog reset 218-240 ms after D109": true
    },
    "frames": 44,
    "findings": [

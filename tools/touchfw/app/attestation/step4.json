@@ -2,7 +2,7 @@
  "format": 1,
  "step": "step4",
  "date": "2026-12-07",
- "source_sha256": "adf56791f9a95bdae809040b39877af006c7d1a2e86b2b6ad6e402ae69390146",
+ "source_sha256": "1ff97d033d9105829c6f22a61356346068945682ee18f02f03aa99f9ac37f0b5",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
  "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",

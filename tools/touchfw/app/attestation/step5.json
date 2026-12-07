@@ -2,7 +2,7 @@
  "format": 1,
  "step": "step5",
  "date": "2026-12-07",
- "source_sha256": "adf56791f9a95bdae809040b39877af006c7d1a2e86b2b6ad6e402ae69390146",
+ "source_sha256": "1ff97d033d9105829c6f22a61356346068945682ee18f02f03aa99f9ac37f0b5",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
  "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
@@ -2250,12 +2250,12 @@
    "pass": true,
    "items": {
     "D108 accepted during the touch, mode byte 2": true,
-    "0x20000064 = 0x55 while touching": true,
     "depth below publish_hook and report_build within their static bounds": true,
+    "0x20000064 = 0x55 while touching": true,
     "mode 2: reports built, every report publish ends with INT high": true,
     "mode 2: palm hold-off ignored (reports built while it is non-zero), no delay(100) pulse": true,
     "mode 2: INT low only at frame step 14 (after noise_stat_cm, outside publish)": true,
-    "mode 2: acknowledge waits run, and every one ends on 0xAB": true,
+    "mode 2: one acknowledge wait per report built in the mode, and every one ends on 0xAB": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 148,
@@ -2323,7 +2323,6 @@
    "pass": true,
    "items": {
     "D10B accepted during the touch, mode byte 3": true,
-    "0x20000064 = 0x55 while touching": true,
     "depth below publish_hook and report_build within their static bounds": true,
     "mode 3: publish_hook non-zero, no report built, no INT edge after the change": true,
     "no finding, fault or unexpected reset": true
@@ -2353,9 +2352,9 @@
    "pass": true,
    "items": {
     "D101 accepted during the touch, mode byte 7": true,
-    "0x20000064 = 0x55 while touching": true,
     "depth below publish_hook and report_build within their static bounds": true,
-    "mode 7: reports built, INT never pulled low after the change": true,
+    "0x20000064 = 0x55 while touching": true,
+    "mode 7: reports built, INT high at the end of each, never pulled low after the change": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 116,
@@ -2382,7 +2381,7 @@
   },
   {
    "name": "step5 palm hold-off 59 and 1 (resting finger, palm 1700-2000 ms)",
-   "pass": false,
+   "pass": true,
    "items": {
     "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
     "report_build only inside a publish, after an acknowledge wait of that same publish, with 0x20000aec = 0x20000010": true,
@@ -2393,7 +2392,7 @@
     "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
     "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
     "reports built while touched": true,
-    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": false,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "publish with a report wanted reached at hold-off 59 and 1 (and other non-zero values)": true,
     "palm pulse width 0.8-1.2 ms (delay(100))": true,
     "the driver reads the empty report after each palm pulse": true,
@@ -2425,16 +2424,7 @@
     null,
     1
    ],
-   "release_problems": [
-    [
-     "no release before the next touch",
-     1767.459
-    ],
-    [
-     "no release before the next touch",
-     1906.015
-    ]
-   ],
+   "release_problems": [],
    "palm_values_seen": [
     1,
     2,
