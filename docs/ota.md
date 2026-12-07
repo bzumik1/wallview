@@ -1,6 +1,6 @@
 # Over-the-air updates
 
-Design of phase 6 "Updates" of the [project plan](plan/plan.md): the panel updates itself from Home Assistant, safely and for years. Status: design approved by Jakub on 2026-12-01, not implemented. Nothing in this document has been written to a panel yet.
+Design of phase 6 "Updates" of the [project plan](plan/plan.md): the panel updates itself from Home Assistant, safely and for years. Status: design approved by Jakub on 2026-12-01 and implemented. Items 1–8 of the [implementation order](#implementation-order) are done: the development panel has run the A/B layout since the [migration](#migration-of-the-development-panel) ended with M6 on 2026-12-04 and updates through the update entity. Item 9, production access, is only partly done ([production image and development access](#production-image-and-development-access)).
 
 The design was reviewed before approval by independent reviewers on Fable 5.2: two rounds by an embedded Linux reviewer, then four rounds by an embedded Linux expert and a Home Assistant / ESPHome expert, who also cross-checked each other's findings, until neither had findings left. The migration was then reworked for a development panel without USB or BOOT access and reviewed by both experts again, in two rounds plus a final check, until neither had findings left.
 
