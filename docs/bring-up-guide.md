@@ -1,6 +1,6 @@
 # Bring-up guide: mainline Linux on an NSPanel Pro 86 without a serial console
 
-This is the procedure that works on an unmodified NSPanel Pro 86 (Gen1) with the original ITEAD firmware. Steps 1–6 write only the `recovery` partition, plus WallView's boot counter and logs in `misc` outside the BCB area; they never change the bootloader, `boot`, `system` or the BCB. Step 7 also writes the BCB, `cache` and `backup`. Every step can be undone from the backup ([going back to stock](#going-back-to-stock)).
+This is the procedure that works on an unmodified NSPanel Pro 86 (Gen1) with the original ITEAD firmware. It never changes the bootloader, `boot`, `kernel` or `resource`; the partitions it and Android may write are listed in [going back to stock](#going-back-to-stock). Every step can be undone from the backup ([going back to stock](#going-back-to-stock)).
 
 Read the [vendor U-Boot notes](phase0-findings.md#vendor-u-boot-behaviour) and the [incident report](incident-2026-11-11-recovery-boot.md) first. They explain why the obvious approach (BCB `boot-recovery` in `misc`) is dangerous on this panel.
 
@@ -253,7 +253,7 @@ The order matters: clear the BCB first, then write `recovery`, then the rest. Wi
    ```
    shasum -a 256 -c nspanel-emmc-full.img.sha256
    ```
-2. Compare the boot chain and the unit's own partitions with the backup; WallView writes none of them. Every line must end in `same`; `short` means the PC's disk is full or the backup is cut off. If one says `DIFFERS`, stop and write nothing: writing `uboot`, `trust`, `resource`, `kernel` or `boot` is not covered here and can take away Loader mode ([safety first](recovery.md#safety-first)), and a difference in `security`, `frp`, `smatek`, `keypart` or `STSN` means the backup is from another unit or Android changed it, and this unit's copy may be the only one; [open an issue](https://github.com/bzumik1/wallview/issues) with the output. A match shows that the firmware matches the backup; it cannot prove the unit, since another unit with the same release passes the boot chain, and `smatek` and `STSN` were all zeros on the unit in the phase 0 notes. The first 16384 sectors (partition table, loader, vendor storage) are not compared; WallView never writes them.
+2. Compare the boot chain and the unit's own partitions with the backup; WallView writes none of them. Every line must end in `same`; `short` means the PC's disk is full or the backup is cut off. A failed read also shows as `DIFFERS`, so check `rkdeveloptool ld` first. If one says `DIFFERS`, stop and write nothing: writing `uboot`, `trust`, `resource`, `kernel` or `boot` is not covered here and can take away Loader mode ([safety first](recovery.md#safety-first)), and a difference in `security`, `frp`, `smatek`, `keypart` or `STSN` may mean that the backup is from another unit or that Android changed it, and this unit's copy may be the only one; [open an issue](https://github.com/bzumik1/wallview/issues) with the output. A match shows that the firmware matches the backup; it cannot prove the unit, since another unit with the same release passes the boot chain, and `smatek` and `STSN` were all zeros on the unit in the phase 0 notes. The first 16384 sectors (partition table, loader, vendor storage) and the backup partition table in the last 33 sectors are not compared; WallView never writes them.
    ```
    for p in uboot:16384:8192 trust:24576:8192 resource:40960:32768 kernel:73728:65536 boot:139264:65536 security:565248:8192 frp:5849088:1024 smatek:5850112:32768 keypart:5882880:512 STSN:5883392:512; do
      set -- $(echo "$p" | tr : ' ')
@@ -269,6 +269,7 @@ The order matters: clear the BCB first, then write `recovery`, then the rest. Wi
    ```
    head -c 32768 /dev/zero > misc-zero-restore.img
    rkdeveloptool wl 32768 misc-zero-restore.img
+   rm -f misc-readback.img
    rkdeveloptool rl 32768 64 misc-readback.img
    cmp misc-zero-restore.img misc-readback.img && echo "BCB cleared"
    ```
