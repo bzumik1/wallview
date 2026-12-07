@@ -2,7 +2,7 @@
 
 Design of the screens WallView OS shows on the panel itself, the part of phase 4 of the [project plan](plan/plan.md) that has to work without Home Assistant: first start, boot, offline, info, confirmation prompts, update, display off and screensaver. The dashboard, its theme and cards stay in Home Assistant and are not part of this document ([UI in Home Assistant](plan/plan.md#ui-in-home-assistant-decided)).
 
-Status: design reviewed in ten rounds by UX, embedded Linux and security/Home Assistant reviewers until none had findings left (2026-12-01/02); not implemented. Mockups of every screen at the panel's 480×480 px: [`design/panel-ui/mockups.html`](design/panel-ui/mockups.html).
+Status: design reviewed in ten rounds by UX, embedded Linux and security/Home Assistant reviewers until none had findings left (2026-12-01/02); partly implemented: the agent's side (PRs #96, #101, #112) and `wallview-ui` (`ui/`, PRs #132, #160, #214), which draws the boot, offline, info and setup screens and runs as a service in cage when Chromium is the engine; the other screens and WebKit mode are not implemented. Mockups of every screen at the panel's 480×480 px: [`design/panel-ui/mockups.html`](design/panel-ui/mockups.html).
 
 ## Direction and decisions
 
