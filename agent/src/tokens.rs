@@ -247,6 +247,7 @@ pub trait Panel {
     fn pair_in_launcher(&self, secret: &str);
     fn restart_for_sign_in(&self);
     fn api_key(&self) -> bool;
+    fn home_assistant_connected(&self) -> bool;
 }
 
 impl Panel for Device {
@@ -280,6 +281,10 @@ impl Panel for Device {
 
     fn api_key(&self) -> bool {
         Path::new(crate::API_KEY).exists()
+    }
+
+    fn home_assistant_connected(&self) -> bool {
+        crate::esphome::home_assistant_connected()
     }
 }
 
@@ -384,6 +389,12 @@ impl<H: Http, P: Panel> Custody<H, P> {
         }
     }
 
+    pub fn resume(&mut self, page: Option<&Page>, now: Instant) {
+        if page.is_some_and(|page| self.on_dashboard(page)) {
+            self.dashboard_since.get_or_insert(now);
+        }
+    }
+
     fn unmark_signed_in(&self) {
         if let Err(error) = storage::remove_durably(self.marker()) {
             crate::log_warning!("sign-in: cannot remove the signed-in marker: {error}");
@@ -396,6 +407,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
             Request::Pair { secret, local } => self.pair(&secret, local, now),
             Request::SignInAgain(held) => self.sign_in_again(held),
             Request::SignOut(held) => {
+                self.dashboard_since = None;
                 self.unmark_signed_in();
                 self.forget(held);
             }
@@ -406,9 +418,10 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     pub fn tick(&mut self, now: Instant) {
-        if self.dashboard_since.is_some_and(|since| now.duration_since(since) >= SETTLE) {
+        let settled = self.dashboard_since.is_some_and(|since| now.duration_since(since) >= SETTLE);
+        if settled && self.panel.api_key() && self.panel.home_assistant_connected() && self.panel.page_class() == Some(PageClass::Dashboard) {
             self.dashboard_since = None;
-            self.mark_seen_sign_in();
+            self.mark_signed_in();
         }
         if self.calm_since.is_some_and(|since| now.duration_since(since) >= CALM) {
             self.calm_since = None;
@@ -475,13 +488,16 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.panel.pair_in_launcher(secret);
     }
 
+    fn on_dashboard(&self, page: &Page) -> bool {
+        page.class == PageClass::Dashboard && page.origin.is_some() && page.origin == self.dashboard_origin()
+    }
+
     fn settling(&self, event: &Event, now: Instant) -> Option<Instant> {
-        let on_dashboard = |page: &Page| page.class == PageClass::Dashboard && page.origin.is_some() && page.origin == self.dashboard_origin();
         match event {
-            Event::Connected { page, .. } => page.as_ref().filter(|page| on_dashboard(page)).map(|_| now),
-            Event::PageLoaded(page) => on_dashboard(page).then_some(now),
-            Event::NavigationStarted | Event::AuthorizeSeen { .. } | Event::Crashed | Event::BrowserExited | Event::Held | Event::Disconnected => None,
-            Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware | Event::Frozen | Event::StartFailing | Event::StartOk => self.dashboard_since,
+            Event::Connected { page, .. } => page.as_ref().filter(|page| self.on_dashboard(page)).map(|_| now),
+            Event::PageLoaded(page) => (self.on_dashboard(page) && self.panel.home_assistant_connected()).then_some(now),
+            Event::NavigationStarted | Event::AuthorizeSeen { .. } | Event::Crashed | Event::BrowserExited | Event::Held | Event::Frozen | Event::Disconnected => None,
+            Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware | Event::StartFailing | Event::StartOk => self.dashboard_since,
         }
     }
 
@@ -641,6 +657,7 @@ pub fn run(device: Device) {
     };
     storage::wait_until_ready("sign-in");
     let events = device.engine.subscribe();
+    let page = device.engine.page();
     let forward = tokens.sender.clone();
     thread::spawn(move || {
         for event in events {
@@ -650,6 +667,7 @@ pub fn run(device: Device) {
         }
     });
     let mut custody = Custody::new(Curl, device, tokens, PathBuf::from(TOKENS_FILE));
+    custody.resume(page.as_ref(), Instant::now());
     loop {
         match receiver.recv_timeout(TICK) {
             Ok(request) => custody.handle(request, Instant::now()),

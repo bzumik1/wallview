@@ -162,7 +162,7 @@ impl Health {
     fn apply(&mut self, event: &Event, now: Instant) {
         match event {
             Event::Connected { page, .. } => {
-                *self = Self { waiting_since: page.is_none().then_some(now), ..Self::default() };
+                *self = Self { waiting_since: page.is_none().then(|| self.waiting_since.unwrap_or(now)), ..Self::default() };
                 if let Some(page) = page {
                     self.loaded(page, now);
                 }
@@ -193,7 +193,7 @@ impl Health {
             }
             Event::StartFailing => self.failing = true,
             Event::StartOk => self.failing = false,
-            Event::Disconnected => *self = Self::default(),
+            Event::Disconnected => *self = Self { waiting_since: Some(self.waiting_since.unwrap_or(now)), ..Self::default() },
             Event::DashboardReady => self.waiting_since = None,
             Event::AuthorizeSeen { .. } | Event::Pong(_) | Event::GpuSoftware => {}
         }
@@ -596,7 +596,28 @@ mod tests {
         assert!(!health.failing);
         health.apply(&Event::StartFailing, start + STALL * 2);
         health.apply(&Event::Disconnected, start + STALL * 2);
-        assert_eq!(health, Health::default());
+        assert_eq!(health, Health { waiting_since: Some(start + STALL * 2), ..Health::default() });
+    }
+
+    #[test]
+    fn a_lost_engine_keeps_waiting_until_a_page_or_a_hold() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut health = Health::default();
+        health.apply(&Event::PageLoaded(page(PageClass::Dashboard, Some("http://ha.local:8123"))), start);
+        health.apply(&Event::Disconnected, at(10));
+        health.apply(&Event::Connected { engine: "webkit".into(), page: None }, at(60));
+        health.apply(&Event::Disconnected, at(70));
+        health.apply(&Event::Connected { engine: "webkit".into(), page: None }, at(80));
+        assert!(!health.stalled(at(99)));
+        assert!(health.stalled(at(100)));
+        health.apply(&Event::Held, at(100));
+        health.apply(&Event::Connected { engine: "chromium".into(), page: None }, at(110));
+        health.apply(&Event::Held, at(110));
+        assert!(!health.stalled(at(1000)));
+        health.apply(&Event::NavigationStarted, at(1000));
+        assert!(!health.stalled(at(1089)));
+        assert!(health.stalled(at(1090)));
     }
 
     #[test]
