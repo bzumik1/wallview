@@ -84,7 +84,7 @@ fn run(fonts: &str, socket: &str, heartbeat: &str, code: &str) -> Result<(), Str
 #[cfg(target_os = "linux")]
 fn spike_ui(fonts: &Path, uid: &str, cycles: &str, shown: &str, hidden: &str) -> Result<(), String> {
     let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
-    let (name, kind, facts, time) = fixtures().swap_remove(5);
+    let (name, kind, facts, time) = fixtures().swap_remove(7);
     let view = View { kind, facts: &facts, strings: Language::English.strings(), time };
     eprintln!("wallview-ui: spike shows {name}");
     let (pixmap, _) = draw(&fonts, &view);
@@ -145,6 +145,11 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
         .into_iter()
         .map(|(ssid, dbm)| Network { ssid: ssid.into(), signal_dbm: Some(dbm) })
         .collect();
+    let too_long_names =
+        [("Vodafone-Homebox-ABCD1234-Guest", -50), ("Telekom-FRITZ-Box-7590-XY-5GHz", -62), ("Office-Secure-Second-Floor-East", -75)]
+            .into_iter()
+            .map(|(ssid, dbm)| Network { ssid: ssid.into(), signal_dbm: Some(dbm) })
+            .collect();
     let wifi_lost = Facts { wifi_connected: false, signal_dbm: None, address: None, ..facts.clone() };
     vec![
         ("boot-wifi", Kind::Boot, Facts { home_assistant_connected: false, ..wifi_lost.clone() }, None),
@@ -154,12 +159,24 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             Facts { ssid: Some("Office-Secure".into()), home_assistant_connected: false, ..wifi_lost.clone() },
             None,
         ),
+        (
+            "boot-wifi-medium-name",
+            Kind::Boot,
+            Facts { ssid: Some("Novak 2.4G".into()), home_assistant_connected: false, ..wifi_lost.clone() },
+            None,
+        ),
         ("boot-home-assistant", Kind::Boot, Facts { home_assistant_connected: false, ..facts.clone() }, None),
         ("setup-wifi", Kind::Setup, Facts { wifi_configured: false, api_key: false, ..wifi_lost.clone() }, None),
         (
             "setup-wifi-long-name",
             Kind::Setup,
             Facts { wifi_configured: false, api_key: false, in_range: long_names, ..wifi_lost.clone() },
+            None,
+        ),
+        (
+            "setup-wifi-too-long-names",
+            Kind::Setup,
+            Facts { wifi_configured: false, api_key: false, in_range: too_long_names, ..wifi_lost.clone() },
             None,
         ),
         ("setup-home-assistant", Kind::Setup, Facts { api_key: false, ..facts.clone() }, None),

@@ -67,6 +67,9 @@ pub struct Strings {
     pub in_range: &'static str,
     pub in_range_more_few: &'static str,
     pub in_range_more_many: &'static str,
+    pub in_range_count_one: &'static str,
+    pub in_range_count_few: &'static str,
+    pub in_range_count_many: &'static str,
     pub home_assistant_title: &'static str,
     pub home_assistant_body: &'static str,
     pub dashboard_title: &'static str,
@@ -79,6 +82,14 @@ impl Strings {
             self.in_range_more_few
         } else {
             self.in_range_more_many
+        }
+    }
+
+    pub fn in_range_count(&self, count: usize) -> &'static str {
+        match count {
+            1 => self.in_range_count_one,
+            2..=4 => self.in_range_count_few,
+            _ => self.in_range_count_many,
         }
     }
 }
@@ -122,8 +133,11 @@ pub static ENGLISH: Strings = Strings {
     wifi_body: "In *Settings › Devices & services*, under *Discovered*.",
     wifi_note: "2.4\u{a0}GHz Wi-Fi only",
     in_range: "In range:",
-    in_range_more_few: "+{count} more",
-    in_range_more_many: "+{count} more",
+    in_range_more_few: "+{count}\u{a0}more",
+    in_range_more_many: "+{count}\u{a0}more",
+    in_range_count_one: "{count}\u{a0}network",
+    in_range_count_few: "{count}\u{a0}networks",
+    in_range_count_many: "{count}\u{a0}networks",
     home_assistant_title: "Add the panel in Home\u{a0}Assistant",
     home_assistant_body: "A second card appears (*ESPHome*). Choose *Add*.",
     dashboard_title: "Approve the kiosk sign-in",
@@ -169,8 +183,11 @@ pub static CZECH: Strings = Strings {
     wifi_body: "V\u{a0}*Nastavení › Zařízení a\u{a0}služby*, v\u{a0}části *Objeveno*.",
     wifi_note: "Jen Wi-Fi 2,4\u{a0}GHz",
     in_range: "V\u{a0}dosahu:",
-    in_range_more_few: "+{count} další",
-    in_range_more_many: "+{count} dalších",
+    in_range_more_few: "+{count}\u{a0}další",
+    in_range_more_many: "+{count}\u{a0}dalších",
+    in_range_count_one: "{count}\u{a0}síť",
+    in_range_count_few: "{count}\u{a0}sítě",
+    in_range_count_many: "{count}\u{a0}sítí",
     home_assistant_title: "Přidejte panel v\u{a0}Home\u{a0}Assistantu",
     home_assistant_body: "Objeví se druhá karta (*ESPHome*). Zvolte *Přidat*.",
     dashboard_title: "Schvalte přihlášení kiosku",
@@ -227,6 +244,9 @@ mod tests {
             strings.in_range,
             strings.in_range_more_few,
             strings.in_range_more_many,
+            strings.in_range_count_one,
+            strings.in_range_count_few,
+            strings.in_range_count_many,
             strings.home_assistant_title,
             strings.home_assistant_body,
             strings.dashboard_title,
@@ -251,7 +271,12 @@ mod tests {
                     assert!(!(last.ends_with("Home") && right.starts_with("Assistant")), "{text}");
                     assert!(!(last.ends_with("HOME") && right.starts_with("ASSISTANT")), "{text}");
                     let number = last.chars().last().is_some_and(|end| end.is_ascii_digit() || end == '}');
-                    assert!(!(number && ["s", "GHz", "{month}"].contains(&right)), "{text}");
+                    assert!(
+                        !(number
+                            && ["s", "GHz", "{month}", "more", "další", "dalších", "network", "networks", "síť", "sítě", "sítí"]
+                                .contains(&right)),
+                        "{text}"
+                    );
                     if language == Language::Czech {
                         let unit = left
                             .strip_suffix(last)
