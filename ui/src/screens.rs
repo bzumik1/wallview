@@ -208,7 +208,7 @@ fn fitted_width(canvas: &Canvas, text: &[Span], style: &Style, width: f32) -> f3
 #[allow(clippy::too_many_arguments)]
 fn icon_line(canvas: &mut Canvas, icon: &Icon, size: f32, color: Color, text: &[Span], style: Style, centre: f32, y: f32, width: f32) {
     let gap = 8.0;
-    let text_width = canvas.fonts.layout(text, &style, width - size - gap, 1).width().min(width - size - gap);
+    let text_width = fitted_width(canvas, text, &style, width - size - gap);
     let left = centre - (size + gap + text_width) / 2.0;
     canvas.icon(icon, left, y + (style.line_height - size) / 2.0, size, color, 2.0);
     canvas.text(text, style, Frame::new(left + size + gap, y, width - size - gap, 1), colors(TEXT));
@@ -441,8 +441,20 @@ fn whole_if_short(canvas: &Canvas, name: &str, style: &Style, width: f32) -> Str
     if canvas.measure(&plain(name), style) <= width {
         name.replace(' ', "\u{a0}")
     } else {
-        name.to_string()
+        joined_after_one_letter_words(name)
     }
+}
+
+fn joined_after_one_letter_words(name: &str) -> String {
+    let mut result = String::new();
+    for (index, word) in name.split(' ').enumerate() {
+        if index > 0 {
+            let previous_is_one_letter = result.rsplit([' ', '\u{a0}']).next().is_some_and(|last| last.chars().count() == 1);
+            result.push(if previous_is_one_letter { '\u{a0}' } else { ' ' });
+        }
+        result.push_str(word);
+    }
+    result
 }
 
 fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
@@ -500,6 +512,13 @@ fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_breaks_only_after_words_longer_than_one_letter() {
+        assert_eq!(joined_after_one_letter_words("Obývací pokoj v podkroví"), "Obývací pokoj v\u{a0}podkroví");
+        assert_eq!(joined_after_one_letter_words("A v k domu"), "A\u{a0}v\u{a0}k\u{a0}domu");
+        assert_eq!(joined_after_one_letter_words("Kitchen"), "Kitchen");
+    }
 
     #[test]
     fn the_background_is_the_dashboard_picture() {

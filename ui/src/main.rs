@@ -141,17 +141,16 @@ fn sample() -> Facts {
 const LONGEST_SSID: &str = "Vodafone-Homebox-ABCD1234-Guests";
 const LONGEST_SPACED_SSID: &str = "Síť Novákových přízemí 5G";
 const LONG_PANEL_NAME: &str = "WallView Obývací pokoj v podkroví";
-const LONG_VALUE_FIXTURES: [&str; 12] = [
+const LONG_VALUE_FIXTURES: [&str; 11] = [
     "boot-wifi-longest-name",
     "boot-wifi-longest-spaced-name",
-    "offline-wifi-longest-name",
+    "offline-wifi-longest-spaced-name",
     "offline-wifi-clock-longest-name",
     "offline-wifi-clock-longest-spaced-name",
     "setup-home-assistant-longest-name",
     "setup-home-assistant-long-panel-name",
     "setup-dashboard-long-panel-name",
     "info-longest-name",
-    "info-longest-spaced-name",
     "info-long-panel-name",
     "info-long-address-and-version",
 ];
@@ -226,7 +225,7 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             Facts { ssid: Some(LONGEST_SSID.into()), home_assistant_connected: false, ..wifi_lost.clone() },
             None,
         ),
-        ("offline-wifi-longest-name", Kind::Offline, Facts { ssid: Some(LONGEST_SPACED_SSID.into()), ..wifi_lost.clone() }, None),
+        ("offline-wifi-longest-spaced-name", Kind::Offline, Facts { ssid: Some(LONGEST_SPACED_SSID.into()), ..wifi_lost.clone() }, None),
         ("offline-wifi-clock-longest-name", Kind::Offline, Facts { ssid: Some(LONGEST_SSID.into()), ..wifi_lost.clone() }, time),
         (
             "setup-home-assistant-longest-name",
@@ -277,6 +276,7 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
 fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
     let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
     let mut problems = Vec::new();
+    let mut unused: Vec<&str> = LONG_VALUE_FIXTURES.to_vec();
     for language in Language::ALL {
         let directory = output.join(language.code());
         std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -286,11 +286,15 @@ fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
             save(&pixmap, &directory.join(format!("{name}.png")))?;
             let at = |text: String, kind: &str| format!("{}/{name}: {kind}: {text}", language.code());
             problems.extend(clipped.into_iter().map(|text| at(text, "clipped")));
+            if !shortened.is_empty() {
+                unused.retain(|listed| *listed != name);
+            }
             if !LONG_VALUE_FIXTURES.contains(&name) {
                 problems.extend(shortened.into_iter().map(|text| at(text, "shortened")));
             }
         }
     }
+    problems.extend(unused.into_iter().map(|name| format!("{name}: listed as a long-value fixture but shortens nothing")));
     if problems.is_empty() {
         return Ok(());
     }
