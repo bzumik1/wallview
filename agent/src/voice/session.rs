@@ -442,6 +442,7 @@ impl Worker {
             self.device.voice.report_session(&self.control, self.status(mode), self.pipeline.streaming());
             self.hold_speaker();
         }
+        self.inbox.close();
         let unheard = self.device.voice.close_session() != self.listen_requests;
         let cut = self.pipeline.press_answered();
         self.release_devices();
