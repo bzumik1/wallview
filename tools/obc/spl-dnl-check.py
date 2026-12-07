@@ -12,7 +12,8 @@ BRANCHES = {"b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "eret"}
 ENDS = {"b", "br", "ret", "eret"}
 CALLS_LONGJMP = {"back_to_bootrom", "save_boot_params"}
 SPECIAL = {"back_to_bootrom", "save_boot_params", "board_return_to_bootrom", "board_init_f", "board_init_r",
-           "wv_guard_failed", "board_spl_boot_failed", "spl_board_prepare_for_boot", "cleanup_before_linux"}
+           "wv_guard_failed", "board_spl_boot_failed", "spl_board_prepare_for_boot", "cleanup_before_linux",
+           "enable_caches", "icache_disable", "dcache_disable", "longjmp"}
 
 FUNC_RE = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
 INSN_RE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$")
@@ -39,9 +40,6 @@ class Insn:
 
     def refers(self, sym):
         return sym in SYMREF_RE.findall(self.ops)
-
-    def conditional(self):
-        return self.mnem in ("cbz", "cbnz", "tbz", "tbnz") or self.mnem.startswith("b.")
 
 
 def parse(path):
@@ -101,12 +99,12 @@ def track(insns, targets):
             for r in list(regs):
                 if r <= 18 or r == 30:
                     del regs[r]
-        elif insn.mnem.startswith("st") and "xr" in insn.mnem:
+        elif insn.mnem.startswith("st") and ("xr" in insn.mnem or "xp" in insn.mnem):
             regs.pop(dst, None)
         elif insn.mnem in NO_REG_WRITE or insn.mnem.startswith("b.") or insn.mnem.startswith("st"):
             pass
         else:
-            for op in ops[:2] if insn.mnem.startswith("ldp") else ops[:1]:
+            for op in ops[:2] if insn.mnem.startswith("ld") and insn.mnem.endswith("p") else ops[:1]:
                 r = reg_num(op)
                 if r is not None:
                     regs.pop(r, None)
@@ -152,8 +150,8 @@ class Checker:
             return False
         calls = [k for k, i in enumerate(insns) if i.mnem in ("bl", "blr")]
         rets = [k for k, i in enumerate(insns) if i.mnem == "ret"]
-        if len(rets) != 1:
-            self.fail(f"{name}: expected one ret, found {len(rets)}")
+        if len(rets) != 1 or rets[0] != len(insns) - 1:
+            self.fail(f"{name}: expected one ret, as its last instruction")
             return False
         lo, hi = insns[0].addr, insns[-1].addr
         if any(i.is_branch() and i.mnem not in ("bl", "blr", "ret") and (i.target is None or not lo <= i.target <= hi)
@@ -198,24 +196,68 @@ class Checker:
             return
         self.fail(f"{where}: no watchdog restart before spl_board_prepare_for_boot")
 
+    def calls_before_leaving(self, name, required):
+        insns = self.funcs.get(name, [])
+        missing = [sym for sym in required if not any(i.calls(sym) for i in insns)]
+        if missing:
+            self.fail(f"{name} does not call {', '.join(missing)}")
+            return
+        left = list(required)
+        for insn in insns:
+            if not left:
+                return
+            if insn.mnem == "bl" and insn.target_sym in left:
+                left.remove(insn.target_sym)
+            elif insn.mnem == "b" and left == [insn.target_sym]:
+                return
+            elif insn.is_branch() and insn.mnem not in ("bl", "blr"):
+                self.fail(f"{name}: a branch or return before it calls {', '.join(left)}")
+                return
+        if left:
+            self.fail(f"{name} does not call {', '.join(left)}")
+
     def check_prepare(self):
-        prep = self.funcs.get("spl_board_prepare_for_boot", [])
-        if not any(i.calls("cleanup_before_linux") for i in prep):
-            self.fail("spl_board_prepare_for_boot does not call cleanup_before_linux")
-        clean = self.funcs.get("cleanup_before_linux", [])
-        for sym in ("icache_disable", "dcache_disable"):
-            if not any(i.calls(sym) for i in clean):
-                self.fail(f"cleanup_before_linux does not call {sym}")
-        for name, insns in (("spl_board_prepare_for_boot", prep), ("cleanup_before_linux", clean)):
-            if any(i.conditional() for i in insns):
-                self.fail(f"{name} has a conditional branch")
+        self.calls_before_leaving("spl_board_prepare_for_boot", ["cleanup_before_linux"])
+        self.calls_before_leaving("cleanup_before_linux", ["icache_disable", "dcache_disable"])
+
+    def reachable(self, insns, starts):
+        index = {i.addr: k for k, i in enumerate(insns)}
+        seen = set()
+        todo = list(starts)
+        while todo:
+            k = todo.pop()
+            if k in seen or k >= len(insns):
+                continue
+            seen.add(k)
+            insn = insns[k]
+            if insn.mnem in ("br", "ret", "eret"):
+                continue
+            if insn.is_branch() and insn.mnem not in ("bl", "blr") and insn.target in index:
+                todo.append(index[insn.target])
+            if insn.mnem != "b":
+                todo.append(k + 1)
+        return seen
+
+    def check_board_init_f(self):
+        insns = self.funcs.get("board_init_f", [])
+        caches = [k for k, i in enumerate(insns) if i.calls("enable_caches")]
+        if not caches:
+            self.fail("board_init_f does not call enable_caches")
+            return
+        after = self.reachable(insns, caches)
+        for k in after:
+            if insns[k].calls("back_to_bootrom"):
+                self.fail("board_init_f: back_to_bootrom reachable after enable_caches")
+            if insns[k].mnem == "br":
+                self.fail("board_init_f: an indirect branch after enable_caches")
 
     def run(self):
         self.check_prepare()
+        self.check_board_init_f()
         guarded = set()
         for name, insns in self.funcs.items():
             for k, insn in enumerate(insns):
-                if insn.refers("longjmp") and name not in CALLS_LONGJMP:
+                if insn.refers("longjmp") and name not in CALLS_LONGJMP and name != "longjmp":
                     self.fail(f"{name}: refers to longjmp")
                 if not insn.refers("back_to_bootrom"):
                     continue
@@ -227,12 +269,7 @@ class Checker:
                     if self.w0(name, k) != BROM_BOOT_NEXTSTAGE:
                         self.fail(f"{name}: back_to_bootrom without w0 = {BROM_BOOT_NEXTSTAGE}")
                 elif name == "board_init_f":
-                    caches = [i.addr for i in insns if i.calls("enable_caches")]
-                    back = [i for i in insns if caches and i.is_branch() and i.addr > min(caches) and
-                            i.target is not None and insns[0].addr <= i.target <= insn.addr]
-                    if not caches or insn.addr > min(caches) or back:
-                        self.fail("board_init_f: back_to_bootrom after enable_caches")
-                    elif self.w0(name, k) != BROM_BOOT_ENTER_DNL:
+                    if self.w0(name, k) != BROM_BOOT_ENTER_DNL:
                         self.fail(f"board_init_f: back_to_bootrom without w0 = {BROM_BOOT_ENTER_DNL}")
                 else:
                     self.check_guarded(name, k)
