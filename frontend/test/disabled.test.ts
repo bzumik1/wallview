@@ -336,6 +336,7 @@ describe("an inactive control does nothing", () => {
     await settle(45);
     expect(calls).toBe(1);
     expect(climate.shadowRoot!.querySelector(".num.pending")).toBe(null);
+    expect((climate as unknown as { expect: { items: Map<string, unknown> } }).expect.items.has("target")).toBe(false);
   });
 
   it("drops a throttled colour and a released level or volume while inactive and shows Home Assistant's value", async () => {
