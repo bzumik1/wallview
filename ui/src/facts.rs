@@ -7,7 +7,7 @@ use crate::screen::Situation;
 const MAX_SSID: usize = 32;
 const MAX_SHOWN: usize = 64;
 const MAX_KEYWORD: usize = 32;
-const MAX_ZONE: usize = 64;
+const MAX_ZONE: usize = 128;
 const MAX_IN_RANGE: usize = 20;
 const ELLIPSIS: char = '\u{2026}';
 
@@ -71,7 +71,7 @@ fn shown(value: &Value, pointer: &str, max: usize) -> Option<String> {
     let text = raw(value, pointer)?;
     match text.char_indices().nth(max) {
         None => Some(text.to_string()),
-        Some(_) => Some(text.chars().take(max - 1).chain([ELLIPSIS]).collect()),
+        Some(_) => Some(text.chars().take(max - 1).collect::<String>().trim_end().chars().chain([ELLIPSIS]).collect()),
     }
 }
 
@@ -118,7 +118,9 @@ impl Facts {
             api_key: flag(&value, "/home_assistant/api_key"),
             home_assistant_connected: flag(&value, "/home_assistant/connected"),
             time_synchronized: flag(&value, "/time/synchronized"),
-            zone: raw(&value, "/time/zone").filter(|zone| zone.len() <= MAX_ZONE).map(str::to_string),
+            zone: raw(&value, "/time/zone")
+                .filter(|zone| zone.len() <= MAX_ZONE && zone.bytes().all(|byte| byte.is_ascii_graphic()))
+                .map(str::to_string),
             display_on: flag(&value, "/display/on"),
             update_state: keyword(&value, "/update/state").unwrap_or_default(),
             overheating: flag(&value, "/problems/overheating"),
@@ -224,7 +226,7 @@ mod tests {
     #[test]
     fn long_texts_are_capped() {
         let long = |length: usize| "ř".repeat(length);
-        let in_range: Vec<String> = (0..30).map(|index| format!(r#"{{"ssid":"N{index}","signal_dbm":-60}}"#)).collect();
+        let in_range: Vec<String> = (0..30).map(|index| format!(r#"{{"ssid":"N{index}{}","signal_dbm":-60}}"#, "n".repeat(40))).collect();
         let state = STATE
             .replace("WallView A1B2", &long(70))
             .replace("2026.12.1", &"9".repeat(80))
@@ -239,7 +241,7 @@ mod tests {
         assert_eq!(facts.ssid, Some(format!("{}\u{2026}", long(31))));
         assert_eq!(facts.address, Some("f".repeat(64)));
         assert_eq!(facts.in_range.len(), 20);
-        assert_eq!(facts.in_range[19].ssid, "N19");
+        assert_eq!(facts.in_range[19].ssid, format!("N19{}\u{2026}", "n".repeat(28)));
         assert_eq!(facts.update_state, "x".repeat(32));
         assert_eq!(facts.browser_page, Some("p".repeat(32)));
     }
@@ -254,9 +256,30 @@ mod tests {
     }
 
     #[test]
-    fn an_overlong_zone_is_missing() {
-        let zone = format!("CET-1CEST,M3.5.0,M10.5.0/3{}", "0".repeat(40));
-        assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0,M10.5.0/3", &zone)).unwrap().zone, None);
+    fn the_configured_network_is_capped_too() {
+        let lost = STATE
+            .replace(r#""connected":true,"ssid":"HomeNet""#, &format!(r#""connected":false,"network":"{}","ssid":null"#, "a".repeat(40)));
+        assert_eq!(Facts::parse(&lost).unwrap().ssid, Some(format!("{}\u{2026}", "a".repeat(31))));
+    }
+
+    #[test]
+    fn a_cut_drops_the_space_before_its_ellipsis() {
+        let name = format!("{} {}", "a".repeat(62), "b".repeat(10));
+        assert_eq!(Facts::parse(&STATE.replace("WallView A1B2", &name)).unwrap().name, format!("{}\u{2026}", "a".repeat(62)));
+    }
+
+    #[test]
+    fn a_zone_is_kept_up_to_its_limit() {
+        let zone = |length: usize| format!("CET-1CEST,M3.5.0,M10.5.0/3{}", "0".repeat(length - 26));
+        let parsed = |zone: &str| Facts::parse(&STATE.replace("CET-1CEST,M3.5.0,M10.5.0/3", zone)).unwrap().zone;
+        assert_eq!(parsed(&zone(128)), Some(zone(128)));
+        assert_eq!(parsed(&zone(129)), None);
+    }
+
+    #[test]
+    fn a_zone_with_a_control_character_is_missing() {
+        assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST\\u0000,M3.5.0")).unwrap().zone, None);
+        assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST M3.5.0")).unwrap().zone, None);
     }
 
     #[test]
