@@ -9,14 +9,14 @@ The A/B layout of the [OTA design](ota.md#boot-chain). The development panel has
 | Partition | Size | WallView use |
 |---|---|---|
 | `recovery` | 64 MB | loader (boot image: kernel + initramfs + vendor DTB); never written by an update |
-| `cache` | 384 MB | 0–64 MiB boot copy: the active slot's boot image, which the loader starts; 64–320 MiB the legacy root file system, unused; 320–384 MiB data (`/data`, ext4) |
+| `cache` | 384 MB | 0–64 MiB boot copy: the active slot's boot image with `rauc.slot=` prepended to its command line, which the loader starts; 64–320 MiB the legacy root file system, unused; 320–384 MiB data (`/data`, ext4) |
 | `stback` | 1024 MB | slot A: boot image at 0, root file system (EROFS, read-only) at 64 MiB |
 | `system` | 1536 MB | slot B in the first 1024 MB, same layout |
 | `backup` | 112 MB | `golden` slot: boot image only, rescue system and repair of the boot copy |
 | `metadata` | 16 MB | A/B state record, written only by `wallview-state` |
 | `misc` | 4 MB | BCB (`boot-recovery`), boot counter, logs |
 | `userdata` | 3558 MB | browser file system ([below](#browser-file-system-userdata)) |
-| `vendor` | 384 MB | kept, never written: holds the panel's own Bluetooth firmware, which CI images are to read from it (not built yet) |
+| `vendor` | 384 MB | kept, never written: holds the panel's own Bluetooth firmware, which CI images are to read (not built yet) |
 
 The other partitions (Android `boot`, `kernel`, `resource`, `uboot`, `trust`, ITEAD `oem`, …) are untouched; U-Boot uses `boot`, `kernel` and `resource` when the BCB is cleared. Sizes and offsets are in the [partition table](phase0-findings.md#partition-table-gpt).
 
@@ -369,7 +369,7 @@ The kernel keeps its log in a RAM region that survives a panic reboot and a watc
 
 ## Building and installing a full slot
 
-Legacy layout only. On the A/B layout updates are RAUC bundles installed through the update entity ([OTA](ota.md)); `install-panel.sh <ip> primary` and `wallview-boot promote` would bypass the state record.
+The install commands below (`install-panel.sh <ip> primary`, `install-panel.sh <ip> golden`, `wallview-boot promote`) are for the legacy layout only; they would bypass the state record. On the A/B layout updates are RAUC bundles installed through the update entity ([OTA](ota.md)), and `golden` is written only by `wallview-state write-golden`.
 
 ```
 limactl shell wallview -- bash ~/WallView/tools/build-recovery.sh
