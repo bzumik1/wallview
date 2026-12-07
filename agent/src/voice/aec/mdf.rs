@@ -15,8 +15,9 @@ const REFERENCE_ACTIVITY: f64 = 10.0;
 const FLOOR_WINDOW: usize = 64;
 const FLOOR_COUNT: usize = 4;
 const FLOOR_DROP: f64 = 0.5;
+const STEADY_SPREAD: f64 = 4.0;
 const RELEASE_LEVEL: f64 = 100.0;
-const HOLD_LIMIT: usize = 120 * SAMPLE_RATE / BLOCK;
+const HOLD_LIMIT: usize = 600 * SAMPLE_RATE / BLOCK;
 const POWER_SMOOTHING: f64 = 0.35 / PARTITIONS as f64;
 const SPECTRUM_SMOOTHING: f64 = BLOCK as f64 / SAMPLE_RATE as f64;
 const LEAK_BETA: f64 = 2.0 * BLOCK as f64 / SAMPLE_RATE as f64;
@@ -89,22 +90,27 @@ struct Floors {
     microphone: Floor,
     active: bool,
     held: usize,
-    near: usize,
+    recent: [f64; FLOOR_WINDOW],
+    pushed: usize,
+    idle: bool,
 }
 
 impl Floors {
     fn new() -> Self {
-        Floors { reference: Floor::new(), microphone: Floor::new(), active: false, held: 0, near: 0 }
+        Floors { reference: Floor::new(), microphone: Floor::new(), active: false, held: 0, recent: [0.0; FLOOR_WINDOW], pushed: 0, idle: false }
     }
 
     fn push(&mut self, reference: f64, microphone: f64) {
-        let holding = self.active && self.near < FLOOR_WINDOW && self.held < HOLD_LIMIT;
+        let holding = self.active && !self.idle && self.held < HOLD_LIMIT;
         self.reference.push(reference, holding);
         self.microphone.push(microphone, holding);
         let floor = self.reference.level();
         self.active = reference > REFERENCE_ACTIVITY * floor + BLOCK as f64 * EPS;
         self.held = if self.active { self.held + 1 } else { 0 };
-        self.near = if reference < RELEASE_LEVEL * floor { self.near + 1 } else { 0 };
+        self.recent[self.pushed % FLOOR_WINDOW] = reference;
+        self.pushed += 1;
+        let (low, high) = self.recent.iter().fold((f64::INFINITY, 0.0f64), |(low, high), &energy| (low.min(energy), high.max(energy)));
+        self.idle = self.pushed >= FLOOR_WINDOW && high <= STEADY_SPREAD * low && high < RELEASE_LEVEL * floor;
     }
 }
 
@@ -389,12 +395,12 @@ mod tests {
 
     const SECOND: usize = SAMPLE_RATE / BLOCK;
 
-    fn idle(index: usize) -> f64 {
-        1e-6 * (1.0 + 1.5 * ((index * 7919) % 101) as f64 / 100.0)
+    fn spread(index: usize, low: f64, high: f64) -> f64 {
+        low + (high - low) * ((index * 7919) % 101) as f64 / 100.0
     }
 
-    fn music(index: usize) -> f64 {
-        1e-3 * (0.5 + 1.5 * ((index * 104_729) % 97) as f64 / 96.0)
+    fn idle(index: usize) -> f64 {
+        1e-6 * spread(index, 1.0, 2.5)
     }
 
     fn activity(floors: &mut Floors, energies: impl Iterator<Item = f64>) -> Vec<bool> {
@@ -406,16 +412,47 @@ mod tests {
             .collect()
     }
 
+    fn inactive_share(activity: &[bool]) -> f64 {
+        activity.iter().filter(|&&active| !active).count() as f64 / activity.len() as f64
+    }
+
     #[test]
-    fn continuous_playback_stays_active_until_the_hold_limit() {
+    fn loud_playback_holds_until_the_hold_limit() {
         let mut floors = Floors::new();
         activity(&mut floors, (0..2 * SECOND).map(idle));
-        let playing = activity(&mut floors, (0..HOLD_LIMIT - SECOND).map(music));
+        let playing = activity(&mut floors, (0..HOLD_LIMIT + 4 * SECOND).map(|index| 1e-3 * spread(index, 0.1, 2.0)));
+        assert!(playing[..HOLD_LIMIT].iter().all(|&active| active));
+        assert!(inactive_share(&playing[playing.len() - SECOND..]) >= 0.3);
+    }
+
+    #[test]
+    fn quiet_playback_holds_the_gate() {
+        let mut floors = Floors::new();
+        activity(&mut floors, (0..2 * SECOND).map(idle));
+        let playing = activity(&mut floors, (0..10 * SECOND).map(|index| 3e-5 * spread(index, 0.4, 3.0)));
         assert!(playing.iter().all(|&active| active));
     }
 
     #[test]
-    fn a_hold_on_idle_noise_ends_at_the_hold_limit() {
+    fn loud_steady_playback_holds_the_gate() {
+        let mut floors = Floors::new();
+        activity(&mut floors, (0..2 * SECOND).map(idle));
+        let playing = activity(&mut floors, (0..10 * SECOND).map(|index| 1e-3 * spread(index, 1.0, 1.5)));
+        assert!(playing.iter().all(|&active| active));
+    }
+
+    #[test]
+    fn a_hold_on_idle_noise_ends_after_it_is_steady() {
+        let mut floors = Floors::new();
+        activity(&mut floors, (0..2 * SECOND).map(idle));
+        activity(&mut floors, (0..10 * SECOND).map(|index| 0.1 * idle(index)));
+        let after = activity(&mut floors, (0..4 * SECOND).map(idle));
+        assert!(after[..SECOND / 2].iter().any(|&active| active));
+        assert!(after[3 * SECOND..].iter().all(|&active| !active));
+    }
+
+    #[test]
+    fn a_hold_on_idle_noise_far_above_the_floor_ends_at_the_hold_limit() {
         let mut floors = Floors::new();
         activity(&mut floors, (0..2 * SECOND).map(idle));
         activity(&mut floors, (0..5 * SECOND).map(|index| 1e-3 * idle(index)));
