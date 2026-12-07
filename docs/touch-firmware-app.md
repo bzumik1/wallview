@@ -787,18 +787,19 @@ load-then-store pair outside the static list.
 
 Round 1 (2026-12-07): the step-5 palm check failed 30 of 31 after the step-6 timing moved the palm frame by 0.6 ms
 (mean period 14.499 → 14.543 ms; the simulator's time-binned noise changes with it). In that run a large-object
-rejection sets `quiet_frames` to `cfg[0x8c]` - 1 (algorithms 10), so it goes from 0 to 200 without passing 6 and
-5.2 step 3 sends no release; the check's lift heuristic expected a release once `quiet_frames` was >= 6. It now
-expects one only when `quiet_frames` reaches 6 before the next touch, and the end-of-run item likewise. The
-independent review of steps 4 and 5 found blind spots in the checks, fixed here: the acknowledge-wait check starts
-its timeout run at `0xAA` and adds a run with `0xAC` from pass 3 and `0xAB` from pass 7 that must take exactly 7 reads,
-with unit tests that change the compare constant and invert the exit branch; mode 2 counts only the waits after the
-mode change, one per report; mode 7 requires INT high after each report; an unread report INT edge after the driver
-has requested its interrupt fails; the palm empty report must not wait; `accept.py check` refuses an attestation for
-another configuration or a check that passes with a failed item. Its flashing blockers stand: the ROM fingerprint is
-step 7; the alternate tables and `D105` are done in this step. Open nits, not fixed: the fetch-word test changes the
-expected constant rather than building a 5-word loop; no host test for a mode byte other than 0 and 6 in
-`mode_loop`, nor pinning the alternate-table bytes; the stack run measures `rom_mode6_stream` for type `0xAB` only
+rejection sets `quiet_frames` to `cfg[0x8c]` - 1 (algorithms 10), so it goes from 0 to 200 without passing 6 and 5.2
+step 3 sends no release; the check's lift heuristic expected a release once `quiet_frames` was >= 6. It now expects one
+only when `quiet_frames` reaches 6 before the next touch, and the end-of-run item likewise. The independent review of
+steps 4 and 5 found blind spots in the checks, fixed here: the acknowledge-wait check starts its timeout run at `0xAA`
+and adds a run with `0xAC` from pass 3 and `0xAB` from pass 7 that must take exactly 7 reads, with unit tests that
+change the compare constant and invert the exit branch; mode 2 counts only the waits after the mode change, one per
+report; mode 7 requires INT high after each report; an unread report INT edge after the driver has requested its
+interrupt fails, unless the next edge comes from a publish without an acknowledge wait (a release or palm report
+overwrites it by design, as in the 18 ms latency run); the palm empty report must not wait; `accept.py check` refuses
+an attestation for another configuration or a check that passes with a failed item. Its flashing blockers stand: the
+ROM fingerprint is step 7; the alternate tables and `D105` are done in this step. Open nits, not fixed: the fetch-word
+test changes the expected constant rather than building a 5-word loop; no host test for a mode byte other than 0 and 6
+in `mode_loop`, nor pinning the alternate-table bytes; the stack run measures `rom_mode6_stream` for type `0xAB` only
 (types `0xCD`/`0xEF` rest on the static bound 376).
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested

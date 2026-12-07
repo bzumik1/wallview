@@ -1543,7 +1543,9 @@ class Step5Probe(Step4Probe):
             following = falls[k + 1] if k + 1 < len(falls) else None
             read = next((r for r in reads if r[0] > fall and (following is None or r[0] < following)), None)
             if read is None:
-                if listening is not None and listening <= fall <= end:
+                next_window = None if following is None else inside(windows, following)
+                overwritten = next_window is not None and not next_window[2]["waited"]
+                if listening is not None and listening <= fall <= end and not overwritten:
                     problems.append((round(fall / 1e9, 3), "not read", window[2]["report"][:8].hex()))
                 continue
             checked += 1
