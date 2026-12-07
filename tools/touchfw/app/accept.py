@@ -122,6 +122,7 @@ DELAY_ENTRY = 0xD516
 PALM_PULSE_MS = (0.8, 1.2)
 QUIET_FRAMES = 0x20000A1D
 QUIET_RELEASE = 6
+READ_MARGIN_MS = 2
 STEP5_SCENARIOS = STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS + STEP4_MULTI_SCENARIOS
 STEP5_STACK_SCENARIOS = ("standard", "palm")
 STEP5_STACK_ENTRIES = ("detect",) + TRACK_ENTRIES + ("report_build", "delay")
@@ -239,7 +240,10 @@ def check(step, repo=REPO):
     missing = [n for n in expected_names(step) if n not in names]
     if missing:
         problems.append("checks missing from the attestation: " + ", ".join(missing))
-    failed = [c["name"] for c in att.get("checks", []) if not c.get("pass")]
+    if att.get("variant") != "vendor":
+        problems.append(f"the attestation is for the {att.get('variant')!r} configuration, not 'vendor'")
+    failed = [c["name"] for c in att.get("checks", [])
+              if not c.get("pass") or not all(c.get("items", {}).values())]
     if failed:
         problems.append("failed in the attestation: " + ", ".join(failed))
     if not att.get("checks"):
@@ -1517,11 +1521,20 @@ class Step5Probe(Step4Probe):
     def wanted(self, p):
         return p["touches"] != 0 and p["gesture"] == 0
 
+    def driver_listening(self):
+        lines = self.sim.host.lines
+        start = next((k for k, line in enumerate(lines) if line[:2] == ("I", "irq_requested")), None)
+        if start is None:
+            return None
+        return next((line[1] * 1000 for line in lines[start:] if line[0] == "F"), None)
+
     def read_problems(self):
         falls = [t for t, level in self.sim.int_edges if level == 0]
         reads = self.host_reads()
         acks = self.acks()
         windows = [(p["t0"], p["t1"], p) for p in self.publishes]
+        listening = self.driver_listening()
+        end = self.chip.now() - READ_MARGIN_MS * MS_PS
         problems, checked, after_ack = [], 0, []
         for k, fall in enumerate(falls):
             window = inside(windows, fall)
@@ -1530,6 +1543,8 @@ class Step5Probe(Step4Probe):
             following = falls[k + 1] if k + 1 < len(falls) else None
             read = next((r for r in reads if r[0] > fall and (following is None or r[0] < following)), None)
             if read is None:
+                if listening is not None and listening <= fall <= end:
+                    problems.append((round(fall / 1e9, 3), "not read", window[2]["report"][:8].hex()))
                 continue
             checked += 1
             expected = window[2]["report"]
@@ -1596,7 +1611,7 @@ class Step5Probe(Step4Probe):
             edges = [e for e in self.sim.int_edges if p["t0"] <= e[0] <= p["t1"]]
             if p["palm"] in PALM_REPORT_HOLDOFF:
                 ok = (p["report"][:7] == bytes([ACK, 0, 0, 0, 0, 0, ACK]) and len(pulses) == 1 and not p["built"]
-                      and [level for _, level in edges] == [0, 1])
+                      and not p["waited"] and [level for _, level in edges] == [0, 1])
             else:
                 ok = not pulses and not edges and not p["built"] and not p["waited"]
             if not ok:
@@ -1617,8 +1632,9 @@ class Step5Probe(Step4Probe):
             lifts.append(released)
             if released is None and nxt < len(later) and any(p["quiet"] == QUIET_RELEASE for p in later[:nxt]):
                 problems.append(("no release before the next touch", round(pubs[k]["t0"] / 1e9, 3)))
-        last = pubs[-1] if pubs else None
-        stuck = bool(last) and not last["touches"] and last["sent"] == MARKER and last["quiet"] > QUIET_RELEASE
+        touched = [k for k, p in enumerate(pubs) if p["touches"]]
+        tail = pubs[touched[-1] + 1:] if touched else []
+        stuck = bool(tail) and tail[-1]["sent"] == MARKER and any(p["quiet"] == QUIET_RELEASE for p in tail)
         return lifts, rule + problems, stuck
 
     def first_marker_problems(self):
@@ -1910,15 +1926,17 @@ def mode5_run_check(image_path, symbols, run):
     edges_after = [(t, level) for t, level in sim.int_edges if first is not None and t >= first]
     built_after = [p for p in after if p["built"]]
     bounds = {n: static_depth(image_path, "rom_" + n) for n in ("publish_hook", "report_build")}
+    waits_after = [w for w in probe.waits if first is not None and w[0] >= first]
     items = {
         f"D1{run['command']:02X} accepted during the touch, mode byte {mode}": command is not None
         and sim.chip.read_ram(MODE_BYTE, 1)[0] == mode and bool(after),
-        "0x20000064 = 0x55 while touching": all(p["sent"] == MARKER for p in after if p["touches"]
-                                               and not p["released"]) if mode != 3 else True,
         "depth below publish_hook and report_build within their static bounds": all(
             stack.depth[n] is None or stack.depth[n] <= bounds[n] for n in bounds)
         and stack.depth["publish_hook"] is not None,
     }
+    if mode != 3:
+        items["0x20000064 = 0x55 while touching"] = all(p["sent"] == MARKER for p in after if p["touches"]
+                                                         and not p["released"])
     noise = probe.returns["noise_stat_cm"]
     if mode == 2:
         lows = [t for t, level in edges_after if level == 0]
@@ -1930,15 +1948,17 @@ def mode5_run_check(image_path, symbols, run):
         items["mode 2: INT low only at frame step 14 (after noise_stat_cm, outside publish)"] = bool(lows) and all(
             any(r <= t and t - r < 2 * MS_PS for r in noise) and inside([(p["t0"], p["t1"]) for p in after], t)
             is None for t in lows)
-        items["mode 2: acknowledge waits run, and every one ends on 0xAB"] = bool(probe.waits) and all(
-            w[2] == ACK for w in probe.waits)
+        items["mode 2: one acknowledge wait per report built in the mode, and every one ends on 0xAB"] = bool(
+            built_after) and len(waits_after) == len(built_after) and all(p["waited"] for p in built_after) and all(
+            w[2] == ACK for w in waits_after)
     elif mode == 3:
         items["mode 3: publish_hook non-zero, no report built, no INT edge after the change"] = (
             not built_after and not edges_after and not any(p["waited"] for p in after))
     else:
-        items["mode 7: reports built, INT never pulled low after the change"] = bool(built_after) and not any(
+        items["mode 7: reports built, INT high at the end of each, never pulled low after the change"] = bool(
+            built_after) and all(p["int"] == 1 for p in built_after) and not any(
             level == 0 for _, level in edges_after)
-    timeouts = [w for w in probe.waits if first is not None and w[0] >= first and w[2] != ACK]
+    timeouts = [w for w in waits_after if w[2] != ACK]
     info = {"command_ms": None if command is None else round(command / 1e9, 3),
             "first_publish_in_mode_ms": None if first is None else round(first / 1e9, 3),
             "reports_built_in_mode": len(built_after), "int_edges_after": len(edges_after),
@@ -2212,7 +2232,8 @@ def sleep_cycle(probe, sim, d105, d106, reads):
     items = {
         f"deep_sleep entered once, at most {SLEEP_FREEZE_FRAMES} frames after D105":
             len(frames_before) <= SLEEP_FREEZE_FRAMES,
-        "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once, nothing else written":
+        "0x40001038 = 1 (8-bit), then 0x40000000 |= 8, then rom_deep_sleep(0) entered once; no other main-line "
+        "write to 0x40001038, 0x40000000 or the INT port in between":
             r is not None and r["r0"] == 0 and len(pre) == 2
             and [(a, size, v) for a, size, v, old in pre] == [(ANALOG_POWER_DOWN, 1, 1),
                                                               (SYSTEM_CONTROL, 4, pre[1][3] | SYSTEM_CONTROL_SLEEP)],

@@ -103,7 +103,6 @@
 #define MODE_INVERTED_INT 2u
 #define MODE_TRACKER_OFF 5u
 #define MODE_STREAM 6u
-#define WAKE_GPIO_BIT 0u
 #define QUIET_FRAMES_RELEASE 6u
 #define REPORT_ACK 0xabu
 #define KEY_ACTIVE 0x80u

@@ -38,6 +38,7 @@ volatile uint8_t *host_address(uint32_t address);
 
 #define AIRCR_SYSRESETREQ 0x05fa0004u
 #define SYSTEM_CONTROL_SLEEP 0x08u
+#define WAKE_GPIO_BIT 0u
 #define I2C_CONTROL_IRQ_ENABLE 0x80u
 #define AFE_IRQ_ACK 0x80u
 #define AFE_MODE_PLAIN 0x102u

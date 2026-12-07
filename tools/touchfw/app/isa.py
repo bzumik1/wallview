@@ -70,6 +70,13 @@ ACK_VALUE = 0xAB
 ACK_PASSES = 37500
 ACK_PASS_CYCLES = 10
 ACK_FETCH_WORDS = 4
+ACK_OTHER = 0xAA
+ACK_NEAR = 0xAC
+ACK_RUNS = (
+    ("without an acknowledge", ACK_OTHER, {}, ACK_PASSES),
+    ("with the acknowledge at entry", ACK_VALUE, {}, 1),
+    ("with 0xAC from pass 3 and the acknowledge from pass 7", ACK_OTHER, {3: ACK_NEAR, 7: ACK_VALUE}, 7),
+)
 TAKEN_BRANCH_EXTRA = 2
 RAM_BASE = 0x20000000
 RAM_SIZE = 0x1000
@@ -123,7 +130,7 @@ def ack_loop(image, address, size):
     return loop, problems
 
 
-def run_ack_wait(image, entry, head, acknowledged):
+def run_ack_wait(image, entry, head, initial, changes):
     from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS,
                          UC_MODE_THUMB, Uc, UcError)
     from unicorn import arm_const
@@ -131,8 +138,7 @@ def run_ack_wait(image, entry, head, acknowledged):
     mu.mem_map(0, CODE_MAP_SIZE)
     mu.mem_write(0, bytes(image))
     mu.mem_map(RAM_BASE, RAM_SIZE)
-    if acknowledged:
-        mu.mem_write(ACK_ADDRESS, bytes([ACK_VALUE]))
+    mu.mem_write(ACK_ADDRESS, bytes([initial]))
     mu.reg_write(arm_const.UC_ARM_REG_SP, RAM_BASE + RAM_SIZE)
     mu.reg_write(arm_const.UC_ARM_REG_LR, RETURN_SENTINEL | 1)
     state = {"reads": [], "writes": [], "passes": 0, "reads_per_pass": set(), "in_pass": 0}
@@ -142,6 +148,8 @@ def run_ack_wait(image, entry, head, acknowledged):
             state["reads_per_pass"].add(state["in_pass"])
         state["passes"] += 1
         state["in_pass"] = 0
+        if state["passes"] in changes:
+            uc.mem_write(ACK_ADDRESS, bytes([changes[state["passes"]]]))
 
     def on_read(uc, access, address, size, value, data):
         if RAM_BASE <= address < RAM_BASE + RAM_SIZE:
@@ -171,9 +179,8 @@ def ack_wait_check(image, functions):
     loop, problems = ack_loop(image, address, size)
     if loop is None:
         return [], problems
-    for acknowledged, passes in ((False, ACK_PASSES), (True, 1)):
-        state, failure = run_ack_wait(image, address, loop["head"], acknowledged)
-        label = "with the acknowledge at entry" if acknowledged else "without an acknowledge"
+    for label, initial, changes, passes in ACK_RUNS:
+        state, failure = run_ack_wait(image, address, loop["head"], initial, changes)
         if failure:
             problems.append(f"{ACK_WAIT} {label}: {failure}")
             continue
@@ -189,6 +196,6 @@ def ack_wait_check(image, functions):
                             f"expected {passes}")
     lines = [f"{ACK_WAIT} loop {loop['head']:#06x}-{loop['end'] - 1:#06x}: {'; '.join(loop['listing'])}",
              f"  {loop['cycles']} cycles per pass (simulator cycle table, taken branch +{TAKEN_BRANCH_EXTRA}), "
-             f"{loop['words']} fetch words, one ldrb of {ACK_ADDRESS:#x} per pass, {ACK_PASSES} reads without an "
-             f"acknowledge, 1 with it" + ("" if not problems else ": problems")]
+             f"{loop['words']} fetch words, one ldrb of {ACK_ADDRESS:#x} per pass, {ACK_PASSES} reads at {ACK_OTHER:#x}, "
+             f"1 with the acknowledge at entry, 7 with {ACK_NEAR:#x} from pass 3 and the acknowledge from pass 7" + ("" if not problems else ": problems")]
     return lines, problems

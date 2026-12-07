@@ -24,7 +24,8 @@ class Build(unittest.TestCase):
                 self.assertTrue(any(line.strip().startswith("rom_secondary_scan ") for line in report),
                                 "cfg[0x21] must be read at run time, not folded by the compiler")
                 for entry in ("rom_baseline_drift", "rom_key_handler", "rom_detect", "rom_frame_period", "rom_trk_cost",
-                              "rom_trk_assign", "rom_trk_update", "rom_smooth", "rom_gesture"):
+                              "rom_trk_assign", "rom_trk_update", "rom_smooth", "rom_gesture", "rom_report_build",
+                              "rom_publish_hook", "rom_delay", "rom_deep_sleep", "rom_mode6_stream"):
                     self.assertTrue(any(line.strip().startswith(entry + " ") for line in report), entry)
                 self.assertLessEqual(summary["stack_peak"], summary["stack_budget"])
                 with open(summary["image"], "rb") as f:
@@ -89,6 +90,18 @@ class AckWait(unittest.TestCase):
         problems = self.mutated(self.instruction("ldrb r3, [r0]"), 0x7803, 0x8803, "<H")
         self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
         self.assertTrue(any("RAM reads" in p for p in problems), problems)
+
+    def test_other_compare_constant_fails(self):
+        for constant in (isa.ACK_OTHER, isa.ACK_NEAR, 0):
+            problems = self.mutated(self.instruction("cmp r3, #0xab"), 0x2BAB, 0x2B00 | constant, "<H")
+            self.assertTrue(any("reads in" in p for p in problems), (constant, problems))
+
+    def test_inverted_exit_fails(self):
+        branch = next(text for text in self.loop["listing"] if text.startswith("beq "))
+        address = self.instruction(branch)
+        encoded = struct.unpack_from("<H", self.image, address)[0]
+        problems = self.mutated(address, encoded, encoded | 0x0100, "<H")
+        self.assertTrue(any("1 reads in 1 passes, expected 37500" in p for p in problems), problems)
 
     def test_fetch_word_count_fails(self):
         self.assertEqual(self.loop["words"], isa.ACK_FETCH_WORDS)
