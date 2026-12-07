@@ -1,0 +1,80 @@
+# Documentation index
+
+Every document under `docs/`, grouped by topic. Read the [architecture overview](architecture.md) first. A note in brackets gives a document's status where its own status line says it is a design, a study or history.
+
+## Start here
+
+- [Architecture overview](architecture.md): boot chain, A/B updates, processes on the panel, how a change reaches a panel, repository layout.
+- [Project README](../README.md): hardware status, phases, licence.
+- [Project plan](plan/plan.md): goals, phases and decisions of the project, English transcription of the [original Czech PDF](plan/WallView-projektovy-plan.pdf) (original of 2026-11-09).
+- [Development environment](dev-environment.md): macOS test station, Lima build VM, tools.
+
+## Owners: install, recovery and Home Assistant
+
+- [Bring-up guide](bring-up-guide.md): backing up a stock panel, booting mainline Linux on it without a serial console, autoboot and its fallbacks, going back to stock.
+- [Home Assistant integration](home-assistant.md): adding the panel, entities, the kiosk sign-in, diagnostics, Bluetooth proxy, Zigbee and Thread.
+- [Home Assistant dashboard](ha-dashboard.md): the WallView dashboard and cards shown on the panel (design; implementation in progress).
+- [Incident 2026-11-11](incident-2026-11-11-recovery-boot.md): the first development panel stuck booting a test image, and the recovery plan (historical).
+
+## OS and boot
+
+- [WallView OS](wallview-os.md): eMMC layout, boot flow, health supervisor, root file system, logs, `/data` and `userdata`, thermal protection, DRAM rate, crash records, building a slot.
+- [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant.
+- [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis; nothing run on a panel).
+- [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research).
+
+## Updates and migration
+
+- [Over-the-air updates](ota.md): A/B slots, the boot copy, guard, trial, golden, RAUC, signing, channels and the update entity; the [breaker procedure](ota.md#breaker-procedure) is the way into golden without SSH (its status line still says "not implemented"; the A/B path is built, see the [architecture overview](architecture.md)).
+- [Migration runbook](migration/README.md): order, variables and helpers of the steps that move the development panel to the A/B layout.
+- [M0: backup](migration/m0-backup.md): read-only backup of all relevant partitions to the Mac.
+- [M1, part 1: Wi-Fi and SSH from `/data`](migration/m1-persistent-access.md): making Wi-Fi and the SSH key persistent outside the image.
+- [M1, part 2: the breaker session](migration/m1-breaker-session.md): power-cut measurements, including the timing of the breaker procedure.
+- [M2: write the slots](migration/m2-write-slots.md): slot A and slot B written, state record created.
+- [M3: kexec smoke test of slot A](migration/m3-kexec-slot-a.md): first run of the A/B path from a running system.
+- [M4: trial of slot A](migration/m4-trial-slot-a.md): slot A on the real boot path with a manual mark-good.
+- [M5: update into B](migration/m5-update-into-b.md): a real update from Home Assistant, then two deliberate failures.
+- [M6: the new golden](migration/m6-new-golden.md): replacing golden in `backup` with a good slot's boot image.
+
+## Hardware and bring-up
+
+- [Phase 0 findings](phase0-findings.md): the unit, firmware, partitions, vendor device tree and vendor U-Boot behaviour (historical survey of 2026-11-11).
+- [Board notes and test points](board-nspanel-pro-86.md): photos and measured voltages of both board sides.
+- [Test log](test-log.md): chronological record of what was tried on the hardware and what happened.
+- [Display refresh rate](display-refresh.md): limits of the display chain and how 75 or 90 Hz could be tried (study and plan; nothing changed on a panel).
+
+## Touch
+
+- [Touch controller](touch-controller.md): CST226SE wiring, the controller image on the development panel, safe flashing, experiment history; the entry point to the documents below.
+- [Touch firmware](touch-firmware.md): architecture, control flow and the ROM contract of the controller firmware.
+- [Touch firmware algorithms](touch-firmware-algorithms.md): signal path and algorithms.
+- [Touch firmware configuration](touch-firmware-config.md): every byte of the configuration area.
+- [Touch firmware reference](touch-firmware-reference.md): memory map, RAM variables, registers, function catalogue.
+- [Touch firmware gaps](touch-firmware-gaps.md): open questions with stable IDs.
+- [Touch read-only probes](touch-readonly-probes.md): a read-only measurement session and its results (historical: executed 2026-12-01).
+
+## Audio and voice
+
+- [Voice assistant](voice-assistant.md): audio hardware and the Home Assistant Assist satellite in the agent (study of 2026-11-29; the agent part is implemented, not yet tested on the panel).
+- [Media player](media-player.md): the panel as a Home Assistant speaker, and the speaker tuning switch.
+- [Speaker acoustics](speaker-acoustics.md): speaker measurements with the panel's microphones and the evidence behind the tuning chain.
+- [Acoustic echo cancellation](aec.md): removing the panel's own speaker from the microphone signal (design and offline bench; in the agent behind a setting that is off by default).
+- [AEC night test](aec-night-test.md): an unattended recording run for the echo canceller work.
+
+## Radio
+
+- [Radio modes](radio-modes.md): Zigbee coordinator, Zigbee router and Thread images for the EFR32MG21, built from source.
+- [Zigbee radio firmware upgrade](zigbee-radio-firmware.md): the first upgrade of the radio and the procedure every later flash follows.
+- [Radio firmware builds](../radio-firmware/README.md): build manifests and licences of the radio images.
+
+## Browser, UI and performance
+
+- [Kiosk performance](performance.md): how the dashboard's frame rate is measured, what was found and what was tried.
+- [Chromium](chromium.md): Chromium as a kiosk engine next to WPE WebKit (design; its status line says only the tree build is implemented, the code also has the opt-in runtime on development images).
+- [On-panel UI](panel-ui.md): the native screens that work without Home Assistant: first start, boot, offline, update, screensaver (design; its status line says not implemented, `ui/` holds the start of it).
+- [Design](design/README.md): WallView OS design kit, logo, colour tokens, typography.
+
+## Project process and history
+
+- [Agent cost](agent-cost.md): measurements and rules that keep the cost of the coding agents down.
+- [Upstream register](upstream.md): every change carried against an upstream project and every upstream bug found; updated by every pull request that changes such a patch.

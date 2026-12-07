@@ -1,0 +1,131 @@
+# Architecture overview
+
+What runs on a WallView panel and how it gets there, in one page. Each section links to the documents with the details. Where this page and a detailed document disagree, the code is right; the [documentation index](README.md) lists all documents.
+
+## The pieces
+
+- **WallView OS**: mainline Linux 6.18 with our patches (`kernel/`) and a Buildroot root file system (`buildroot/`), on the panel's eMMC next to the untouched Android partitions. The vendor U-Boot stays. See [WallView OS](wallview-os.md).
+- **`wallview-agent`** (Rust, `agent/`): the panel's Home Assistant device over the ESPHome native API: entities, the OS update entity, the voice satellite, the media player, the Bluetooth proxy, Improv Wi-Fi setup and the Zigbee bridge. See [Home Assistant integration](home-assistant.md).
+- **WallView integration** (`custom_components/wallview/`, with its frontend built from `frontend/`): a Home Assistant integration that signs the kiosk in, serves the WallView dashboard, collects incidents and diagnostics. The panel itself is a device of Home Assistant's ESPHome integration.
+- **Kiosk browser**: WPE WebKit shows the Home Assistant dashboard; Chromium is an opt-in engine on development images ([Chromium](chromium.md)).
+
+## Boot chain and A/B updates
+
+The vendor U-Boot cannot boot a mainline device tree, so WallView boots in two stages. With the BCB `boot-recovery` in `misc`, the vendor U-Boot starts the **loader** in `recovery` with the vendor DTB on every power-up; the loader picks a boot image and starts it with `kexec` and the mainline DTB. Two root file system slots, A in `stback` and B in `system`, are updated by RAUC. The loader is never written by an update; the active slot's boot image is copied into `cache` 0–64 MiB, the place the loader reads first. Details: [OTA: boot chain](ota.md#boot-chain), [bring-up guide: two-stage boot](bring-up-guide.md#two-stage-boot) and [autoboot](bring-up-guide.md#autoboot-slots-and-fallbacks).
+
+```mermaid
+flowchart TD
+    uboot["Vendor U-Boot<br/>vendor DTB"]
+    loader["Loader in recovery<br/>kernel + initramfs, vendor DTB<br/>never written by updates"]
+    copy["Boot copy in cache 0–64 MiB<br/>boot image of the active slot<br/>command line starts with rauc.slot=A or B"]
+    golden["Golden in backup<br/>rescue system and boot copy repair"]
+    android["Android<br/>BCB cleared"]
+    initramfs["Slot kernel + initramfs, mainline DTB<br/>wallview-guard feeds the watchdog<br/>reads the state record in metadata"]
+    rootfs["Slot root file system, EROFS at 64 MiB<br/>A = stback, B = system"]
+    health["wallview-health<br/>trial checks"]
+    good["Slot good<br/>tries reset to 0"]
+    agent["wallview-agent<br/>update entity"]
+    rauc["RAUC<br/>pre-install checks, writes the inactive slot"]
+    ab["wallview-ab set-primary<br/>wallview-state writes the record and the boot copy"]
+
+    uboot -->|"BCB boot-recovery in misc"| loader
+    loader -->|"tries 1–2: boot copy first<br/>tries 3 and more: golden first"| copy
+    loader --> golden
+    loader -->|"nothing loadable"| android
+    copy -->|"kexec, DTB from the slot's ramdisk"| initramfs
+    initramfs -->|"switch_root"| rootfs
+    rootfs --> health
+    health -->|"trial passed: mark-good, SIGUSR1 to the guard"| good
+    initramfs -->|"trial not good after 600 s:<br/>guard reboots, counter climbs"| uboot
+    golden -->|"copies a good slot, tries 0, reboot"| copy
+    agent -->|"InstallBundle over D-Bus"| rauc
+    rauc --> ab
+    ab -->|"new slot on trial, reboot"| copy
+```
+
+- **Boot counter.** The loader increments `WALLVIEW-TRIES` in `misc` sector 2046 on every start. With 1–2 it tries the boot copy, then golden; with 3 or more golden first. No slot resets the counter before 60 s of uptime, which is why switching the power off and on twice reaches golden ([breaker procedure](ota.md#breaker-procedure)).
+- **State record.** `metadata` holds the A/B state: per slot `good`, `trial`, `bad` or `installing`, boot image references, the primary slot and repair flags, in two CRC-protected copies. In A/B images every write of the record and of the counter goes through the static C tool `wallview-state` (`initramfs/state/wallview-state.c`); only the frozen loader increments the counter with its own `dd` ([state record](ota.md#state-record-and-wallview-state), [counter writers](ota.md#counter-writers)).
+- **Guard.** `wallview-guard` is `wallview-state` under another name. `init` starts it right after mounting devtmpfs on every A/B boot; it feeds `/dev/watchdog` and keeps running after `switch_root`. On a slot on trial it reboots at 600 s of uptime unless the slot has been marked good ([guard](ota.md#guard)). The kernel starts the `dw_wdt` watchdog at probe (patch `0009`), so a hang after the probe resets by itself.
+- **Trial and mark-good.** After an update the new slot boots on trial. `wallview-health` marks it good once Wi-Fi, the kiosk, the browser heartbeat, the display and the agent have been fine for 60 s, then signals the guard. A good slot resets the counter with `wallview-state userspace-up` ([mark-good](ota.md#mark-good)).
+- **Golden.** `backup` holds a boot image that the loader starts with `wallview.slot=golden`. It brings up Wi-Fi and SSH first, then runs `wallview-state golden-repair`: it marks a failed trial slot bad and copies the previous good slot into the boot copy, or stays in the rescue system with a message on the screen ([golden](ota.md#golden)). In the A/B design golden is written only by `wallview-state write-golden` from a good slot, never by an update.
+- **Legacy path.** An image without `rauc.slot=` on its command line takes the older path of `initramfs/init`: BusyBox `watchdog`, the root file system from `cache` at 64 MiB, and `wallview-boot` for the counter ([WallView OS: boot flow](wallview-os.md#boot-flow)).
+
+## Processes on a running panel
+
+BusyBox `init` runs the scripts in `buildroot/board/wallview/rootfs-overlay/etc/init.d/` and Buildroot's own scripts in order. The guard and the boot splash were started by the initramfs and keep running after `switch_root`.
+
+```mermaid
+flowchart LR
+    subgraph initramfs["Started by the initramfs"]
+        guard["wallview-guard<br/>root"]
+    end
+    subgraph scripts["Init scripts, all root"]
+        log["S00, S07 wallview-log<br/>S01 syslogd, S02 klogd"]
+        health["S02 wallview-health<br/>run + deadman"]
+        data["S05 /data, S06 pstore<br/>S08 userdata"]
+        net["S40 wallview-network<br/>wpa_supplicant, udhcpc"]
+        bt["S40 bluetoothd<br/>D-Bus system bus"]
+        ssh["S50 dropbear<br/>TCP 22"]
+        agent["S60 wallview-agent<br/>TCP 6053, mDNS UDP 5353<br/>TCP 6638 in Zigbee coordinator mode"]
+        misc["S30 ntpd, S35 wallview-touch<br/>S70 seatd"]
+        kiosk["S99 wallview-kiosk"]
+    end
+    subgraph webkit["Default engine"]
+        browser["wallview-browser, WPE WebKit<br/>or cog, root"]
+    end
+    subgraph chromium["Chromium, development images, opt-in"]
+        supervisor["wallview-kiosk supervisor<br/>root"]
+        cage["cage<br/>user compositor"]
+        chrome["chromium in its own namespace<br/>user kiosk, sandbox on"]
+        ui["wallview-ui<br/>user wallview-ui"]
+    end
+    rauc["RAUC service<br/>D-Bus activated, root"]
+    ha(["Home Assistant"])
+
+    kiosk --> browser
+    kiosk --> supervisor
+    supervisor --> cage
+    supervisor --> chrome
+    supervisor --> ui
+    agent <-->|"ESPHome native API, Noise"| ha
+    browser -->|"dashboard over HTTP(S)"| ha
+    chrome -->|"dashboard over HTTP(S)"| ha
+    agent -->|"D-Bus"| rauc
+    agent -->|"D-Bus"| bt
+    browser <-->|"/run/wallview/agent/agent.sock"| agent
+    ui <-->|"/run/wallview/ui.sock"| agent
+    health -.->|"mark-good, SIGUSR1"| guard
+```
+
+- **Who runs as what.** Every process the init scripts start runs as root: the agent, the health supervisor, the WebKit browser or `cog`, `seatd`, the network, SSH, Bluetooth and time daemons. RAUC is activated as root. Only the Chromium path drops privileges: `wallview-kiosk` (root) starts `cage` as `compositor`, Chromium as `kiosk` inside its own namespace, and `wallview-ui` as `wallview-ui` (`buildroot/board/wallview/users.table`, `agent/src/bin/wallview-kiosk/`).
+- **Kiosk.** `S99wallview-kiosk` starts the WPE WebKit browser `wallview-browser` (or `cog`, when `/data/wallview/browser` says `cog`). It starts Chromium only on a development image whose `/data/wallview/browser` says `chromium`; if Chromium is unavailable it falls back to WebKit for that boot. The browser reports a heartbeat that the health supervisor checks ([WallView OS: kiosk](wallview-os.md#kiosk), [Chromium](chromium.md)).
+- **Agent.** One binary with threads for the ESPHome API server, mDNS announcements, the update entity, voice (`arecord` and audio over the API connection), the media player (`aplay`), Bluetooth (BlueZ over D-Bus and the kernel management socket), Improv over Bluetooth LE while Wi-Fi is not configured, and the Zigbee bridge between TCP and the radio on `/dev/ttyS5`. It is restarted by its init script's loop when it exits ([Home Assistant integration](home-assistant.md), [radio modes](radio-modes.md), [voice assistant](voice-assistant.md), [media player](media-player.md)).
+- **Health supervisor.** `wallview-health` watches Wi-Fi, the browser, the display and the agent and kiosk loops, restarts them with backoff and reboots through `wallview-boot reboot`; it starts only on a `primary` boot ([unattended recovery](wallview-os.md#unattended-recovery)).
+- **Network listeners.** TCP 6053 (ESPHome API, the agent; unencrypted connections only while no key is provisioned), UDP 5353 (mDNS, the agent), TCP 22 (SSH, `dropbear`), and TCP 6638 (Zigbee bridge, the agent) only while the Radio mode is Zigbee coordinator. Outgoing: the dashboard, the update channel files and bundles, NTP, and optional MQTT. The rescue system in the initramfs (golden, a boot with `wallview.rescue=1`, or a legacy boot without a root file system) runs `dropbear` on Wi-Fi, and `telnetd` and a serial console on the USB gadget.
+
+## How a change reaches a panel
+
+1. A pull request merges into `main`. `.github/workflows/bundle.yml` builds the root file system (`rootfs.yml`) and boot image (`boot-image.yml`), adds the Chromium tree, assembles a RAUC bundle and signs it with the development key.
+2. The `publish` job uploads the bundle to the rolling `dev` release and the channel file `dev.json` to the rolling `channels` release. Only development images trust the development key.
+3. A release is a tag `vX`: CI builds the release variant; after a test on the development panel the maintainer re-signs it on a local machine with `tools/sign-release.sh`, which publishes it. The release key is never on GitHub ([signing and keys](ota.md#signing-and-keys), [bundles, signing and channels](ota.md#bundles-signing-and-channels-step-6)).
+4. On the panel, the agent's update entity "WallView OS" reads the channel file at start, every 6 h and on request. An install from Home Assistant downloads the bundle into RAM and hands it to RAUC over D-Bus; the new slot then runs its trial ([agent and Home Assistant](ota.md#agent-and-home-assistant)).
+
+During development, images are also tried in RAM with `tools/kexec-panel.sh`, and installed over SSH with `rauc install` or through golden with `tools/install-panel.sh` ([bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks), [building a full slot](wallview-os.md#building-and-installing-a-full-slot)).
+
+## Repository layout
+
+| Path | Content |
+|---|---|
+| `kernel/` | device tree (`dts/`), configuration fragment (`config/`), patches against Linux 6.18 (`patches/`), boot logo |
+| `initramfs/` | `init` (loader, A/B boot, rescue system), `ab.sh`, `wallview-boot`, the state tool and guard (`state/`), the boot splash (`splash/`) |
+| `buildroot/` | `BR2_EXTERNAL` tree: defconfigs, init scripts and overlay, `post-build.sh`, RAUC configuration and keyrings, the WebKit browser and touch helpers |
+| `agent/` | `wallview-agent` and the Chromium supervisor `wallview-kiosk` (Rust) |
+| `ui/` | `wallview-ui`, the native on-panel screens (Rust, [on-panel UI](panel-ui.md)) |
+| `custom_components/wallview/` | the Home Assistant integration |
+| `frontend/` | sources of the integration's dashboard and cards ([dashboard](ha-dashboard.md)) |
+| `blueprints/` | Home Assistant blueprints |
+| `radio-firmware/` | build manifests of the EFR32MG21 radio images |
+| `tools/` | image, bundle and release scripts, panel access scripts, VM and CI tests, touch firmware tools (`touchfw/`), measurement tools |
+| `tests/` | tests of the integration (pytest) and of the shell services |
+| `reference/vendor/` | the decompiled vendor device tree |
+| `.github/workflows/` | CI: builds (boot image, root file system, bundle, Chromium tree, radio firmware) and tests |
