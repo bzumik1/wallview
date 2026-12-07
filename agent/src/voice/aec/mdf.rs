@@ -14,7 +14,7 @@ const INITIAL_RATE: f64 = 0.25;
 const REFERENCE_ACTIVITY: f64 = 10.0;
 const FLOOR_WINDOW: usize = 64;
 const FLOOR_COUNT: usize = 4;
-const FLOOR_DROP: f64 = 0.1;
+const FLOOR_DROP: f64 = 0.5;
 const POWER_SMOOTHING: f64 = 0.35 / PARTITIONS as f64;
 const SPECTRUM_SMOOTHING: f64 = BLOCK as f64 / SAMPLE_RATE as f64;
 const LEAK_BETA: f64 = 2.0 * BLOCK as f64 / SAMPLE_RATE as f64;
@@ -58,7 +58,7 @@ fn empty_filter() -> Filter {
 
 fn push_floor(floor: &mut MinTracker, energy: f64, playing: bool) {
     let current = floor.floor();
-    if !playing || (FLOOR_DROP * current..current).contains(&energy) {
+    if !playing || current == 0.0 || (FLOOR_DROP * current..current).contains(&energy) {
         floor.push(energy);
     }
 }

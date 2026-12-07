@@ -540,13 +540,12 @@ mod tests {
         (0..samples).map(|_| (noise.next() * 3.0).round() / 32768.0).collect()
     }
 
-    fn music_between_idle(dropout: bool) -> (f64, f64, f64) {
+    fn music_between_idle(dropout: f32) -> (f64, f64, f64) {
         let mut noise = Noise(17);
         let mut reference = idle(&mut noise, SAMPLE_RATE / 2);
         let mut music = chords(&mut noise, 12 * SAMPLE_RATE, 0.05);
-        if dropout {
-            music[6 * SAMPLE_RATE..6 * SAMPLE_RATE + 2 * BLOCK].fill(0.0);
-        }
+        let quiet: Vec<f32> = idle(&mut noise, 2 * BLOCK).iter().map(|value| value * dropout).collect();
+        music[6 * SAMPLE_RATE..6 * SAMPLE_RATE + 2 * BLOCK].copy_from_slice(&quiet);
         reference.extend(music);
         reference.extend(idle(&mut noise, 4 * SAMPLE_RATE));
         let microphone = room(&reference, 600, &mut noise);
@@ -569,7 +568,7 @@ mod tests {
 
     #[test]
     fn keeps_adapting_through_continuous_music() {
-        for dropout in [false, true] {
+        for dropout in [0.0, 0.3] {
             let (active, inactive_after, reduction) = music_between_idle(dropout);
             assert!(active >= 0.95, "dropout {dropout}: reference active in {active} of the music");
             assert!(inactive_after >= 0.9, "dropout {dropout}: reference inactive in {inactive_after} of the idle after it");
