@@ -748,6 +748,13 @@ mean is -0.04 cycles, so it does not build up over a run.
 Timer restart: `irq1_tick` pads 4 cycles after the acknowledge and `frame_wait` 11 cycles after its wait loop, so
 on timer-paced frames the acknowledge, the `0x40000204` write, the handler return and the ROM `frame_start` entry
 come 4, 22, 27 and 109 cycles after the handler entry, as on the vendor (before: 4, 18, 23 and 94).
+Whole-run drift after these changes (quiet panel, frame starts 300-1200 ms, ours minus vendor, against the
+reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on both); idle is +123.9 µs throughout,
+all of it from start-up (the first `frame_start` +146.8 µs, of which `app_init` 1063 cycles, then frames 1-4 -22.9
+µs); at 1200 ms one finger +32.4 µs, four +19.1 µs, six +27.0 µs; largest |drift| 124 µs, inside the 0.77 ms bound.
+Per call still differing: `tracker` -38 / -48 / -58 / -64 cycles at 0 / 1 / 3 / 5 touches, `trk_smooth_post` -1 idle
+and +16 per touch, `publish` +18, `main_scan` +260 to +326 when touched, and `noise_listen` -72 when touched (ROM
+code; its length follows the app code around it).
 
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
