@@ -76,6 +76,8 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Update source URL | text, config | `/data/wallview/update`: the base URL of the channel files, http(s) with an IP address or a DNS name; empty restores the default |
 | Check for updates automatically | switch, config | `/data/wallview/update`: on by default |
 | Check for updates | button, config | checks now and releases a hold |
+| Last update, Last update detail | text sensors, diagnostic | the state of the running or last install or Previous version (idle, downloading, installing, verifying, good, rolled back, failed, refused, unknown) and its reason or progress text in one line of under 255 characters, see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant) |
+| Previous version | button, config, disabled by default | restarts into the other slot for a trial (`set-primary`); refused, with the reason in Last update detail, unless the panel is ready for a change as for an install and that slot is good with a WallView version |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state, the restart and incident entities when they change.
 
