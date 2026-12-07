@@ -40,7 +40,7 @@ const NAMED_COLOURS =
 
 const COLOUR_PROPERTY =
   /(?<![\w-])(?:--[\w-]+|color|filter|mask|-webkit-mask|-webkit-text-fill-color|-webkit-text-stroke(?:-color)?|background(?:-color|-image)?|border(?:-[a-z]+)*|outline(?:-color)?|fill|stroke|stop-color|flood-color|lighting-color|box-shadow|text-shadow|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|scrollbar-color|-webkit-tap-highlight-color)\s*[:=]\s*["']?((?:\$\{[^}]*\}|url\((?:"[^"]*"|'[^']*'|[^)"'`])*\)|[^;{}"'`])*)/gi;
-const STYLE_WRITE = /\.style\.[a-z]\w*\s*=\s*([^;\n]*)|\.setProperty\(\s*["'`][\w-]+["'`]\s*,\s*([^)\n]*)/gi;
+const STYLE_WRITE = /\.style\.[a-z]+[A-Z]\w*\s*=\s*([^;\n]*)|\.setProperty\(\s*(?:"[^"]*"|'[^']*'|`[^`]*`|[\w.]+)\s*,\s*([^;\n]*)/g;
 const NAMED_COLOUR = new RegExp(`(?<![\\w$.#-])(?:${NAMED_COLOURS.join("|")})(?![\\w-])`, "gi");
 const HEX_COLOUR = /#[0-9a-f]{3,8}(?![\w-])/gi;
 const COLOUR_FUNCTION = /(?<![\w$.-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\((?!var\(--wv-[a-z0-9-]+-rgb\))/gi;
@@ -79,8 +79,8 @@ const DEFINED = new Set([
 ]);
 
 const undefinedProperties = (text: string): string[] => {
-  const defined = new Set([...DEFINED, ...[...text.matchAll(/--wv-([a-z0-9-]+)\s*:/g)].map((match) => match[1])]);
-  return [...text.matchAll(/var\(\s*--wv-([a-z0-9-]+)/g)].map((match) => match[1]).filter((name) => !defined.has(name));
+  const defined = new Set([...DEFINED, ...[...text.matchAll(/--wv-([\w-]+)\s*:/g)].map((match) => match[1])]);
+  return [...text.matchAll(/var\(\s*--wv-([\w$-]+)/g)].map((match) => match[1]).filter((name) => !defined.has(name));
 };
 
 const ruleAround = (text: string, index: number): string => {
@@ -127,6 +127,7 @@ describe("the dashboard takes its colours and radii from tokens.json", () => {
 
   it("finds the literals a looser check would miss", () => {
     expect(colourLiterals("el.style.backgroundColor = \"red\"; el.style.setProperty(\"--x\", \"navy\")")).toEqual(["navy", "red"]);
+    expect(colourLiterals("el.style.color = \"red\"; el.style.setProperty(name, \"teal\"); el.style.setProperty(`--a`, String(a) + \" tan\")")).toEqual(["red", "tan", "teal"]);
     expect(colourLiterals("a{background:url(\"x.svg\") no-repeat white}")).toEqual(["white"]);
     expect(colourLiterals("a{opacity:1} b{} `color-mix(in srgb, var(--wv-text) 50%, black)` light-dark(var(--wv-text), var(--wv-surface))")).toEqual([
       "color-mix(in srgb, var(--wv-text) 50%, black)",
@@ -135,6 +136,7 @@ describe("the dashboard takes its colours and radii from tokens.json", () => {
     expect(colourLiterals("el.style.display = \"block\"; el.style.zIndex = String(i)")).toEqual([]);
     expect(undefinedProperties("a{color:var(--wv-text);background:rgba(var(--wv-primary-rgb),.2);border:var(--wv-own)} :host{--wv-own:1px}")).toEqual([]);
     expect(undefinedProperties("a{color:var(--wv-txet);background:rgba(var(--wv-card-rgb),.2)}")).toEqual(["txet", "card-rgb"]);
+    expect(undefinedProperties("a{color:var(--wv-Text);fill:var(--wv-text_2);stroke:var(--wv-${n})}")).toEqual(["Text", "text_2", "$"]);
     expect(colourLiterals("a{color:white;background:RGB(1, 2, 3)}")).toEqual(["rgb(1, 2, 3)", "white"]);
     expect(colourLiterals("a{background:oklch(70% .1 200);border-color:hwb(0 0% 0%);fill:color(srgb 1 0 0)}")).toEqual(["color(srgb 1 0 0)", "hwb(0 0% 0%)", "oklch(70% .1 200)"]);
     expect(colourLiterals("<circle fill=\"red\"></circle>")).toEqual(["red"]);
