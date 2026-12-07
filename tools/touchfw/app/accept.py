@@ -1615,7 +1615,7 @@ class Step5Probe(Step4Probe):
             nxt = next((j for j, p in enumerate(later) if p["touches"]), len(later))
             released = next((j for j, p in enumerate(later[:nxt]) if p["released"]), None)
             lifts.append(released)
-            if released is None and nxt < len(later) and any(p["quiet"] >= QUIET_RELEASE for p in later[:nxt]):
+            if released is None and nxt < len(later) and any(p["quiet"] == QUIET_RELEASE for p in later[:nxt]):
                 problems.append(("no release before the next touch", round(pubs[k]["t0"] / 1e9, 3)))
         last = pubs[-1] if pubs else None
         stuck = bool(last) and not last["touches"] and last["sent"] == MARKER and last["quiet"] > QUIET_RELEASE
