@@ -207,7 +207,7 @@ Further fallbacks, in order: on the legacy layout, while `system` still holds An
 
 ## Flashing procedure
 
-CLAUDE.md rules apply in full: explicit approval by Jakub in your own thread for every flash, a review by an independent senior embedded Linux reviewer on Fable 5.2 before any modified image or code patch, a written way back, the panel lock, `Start`/`Done` in issue #7.
+Flashing can leave the controller without a working application, and so the panel without touch. The way back then depends on the controller's boot loader, which is neither documented nor dumped (G-BOOT-1) and has only been shown to work from a running vendor-derived application ("Flashing an application that is not vendor code"). Flash only with all preconditions below met, in particular a passed `boot-check` with the same `cstfw` build and a successful no-op re-flash of the vendor image on that panel, with a written way back, and with a second reader's review of any modified image or code patch (per-flash step 1). After a failed flash only `panel-cstfw.sh ... recover` with the vendor image may touch the chip ("Way back by hand"). Contributors to this repository also follow the approval rules in `CLAUDE.md`.
 
 Preconditions that were established once and must still hold (all met on the development panel since 2026-11-27 [C]; precondition 1 for the current `cstfw` source: see the read-only subcommands under `cstfw`):
 
