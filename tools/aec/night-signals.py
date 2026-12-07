@@ -1020,7 +1020,7 @@ def summary(args):
         "mixer_restored": args.mixer_restored,
         "tmp_removed": args.tmp_removed,
         "lock_released": args.lock_released,
-        "silence_mic_band_dbfs": levels["silence_mic_band_dbfs"] if levels else None,
+        "silence_mic_band_dbfs": levels.get("silence_mic_band_dbfs") if levels else None,
         "run_pass": not failures,
         "failures": failures,
         "aec_pass": aec["aec_pass"] if aec else None,
