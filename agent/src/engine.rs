@@ -156,6 +156,7 @@ struct Health {
     next_reload: Option<Instant>,
     probed: bool,
     certificate: Option<String>,
+    thawed_by: Option<Instant>,
 }
 
 impl Health {
@@ -187,6 +188,7 @@ impl Health {
                 for at in [&mut self.waiting_since, &mut self.next_reload].into_iter().flatten() {
                     *at = (*at).max(now + FROZEN_PAUSE);
                 }
+                self.thawed_by = Some(now + FROZEN_PAUSE);
             }
             Event::Crashed => {
                 self.waiting_since.get_or_insert(now);
@@ -216,6 +218,14 @@ impl Health {
         if let Some(at) = &mut self.next_reload {
             *at = (*at).max(now + ERROR_RELOAD);
         }
+    }
+
+    fn retry_now(&mut self, now: Instant) {
+        if self.waiting_since.is_some() || self.next_reload.is_none() {
+            return;
+        }
+        self.error_pages = 0;
+        self.next_reload = Some(self.thawed_by.map_or(now, |thawed| thawed.max(now)));
     }
 
     fn reload_due(&mut self, now: Instant) -> bool {
@@ -285,6 +295,13 @@ impl Engine {
             Some((PageClass::CertificateError, _)) => true,
             Some((PageClass::Error, Some(origin))) => self.inner.health.lock().unwrap().certificate.as_ref() == Some(origin),
             _ => false,
+        }
+    }
+
+    pub fn home_assistant_connected(&self) {
+        let error_page = self.inner.page.lock().unwrap().as_ref().is_some_and(|page| page.class.is_error());
+        if error_page {
+            self.inner.health.lock().unwrap().retry_now(Instant::now());
         }
     }
 
@@ -646,6 +663,36 @@ mod tests {
         assert!(health.reload_due(at(10_130)));
         health.apply(&Event::Connected { engine: "webkit".into(), page: Some(page(PageClass::Error, Some("https://ha.local:8123"))) }, start);
         assert!(health.reload_due(at(30)));
+    }
+
+    #[test]
+    fn home_assistant_coming_back_reloads_an_error_page_at_once_and_restarts_the_backoff() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let error = || Event::PageLoaded(page(PageClass::Error, Some("https://ha.local:8123")));
+        let mut health = Health::default();
+        health.retry_now(start);
+        assert!(!health.reload_due(at(10_000)));
+        health.apply(&Event::PageLoaded(page(PageClass::Dashboard, Some("https://ha.local:8123"))), start);
+        health.retry_now(start);
+        assert!(!health.reload_due(at(10_000)));
+        for loaded in [0, 30, 90, 210, 450] {
+            health.apply(&error(), at(loaded));
+        }
+        assert!(!health.reload_due(at(500)));
+        health.retry_now(at(500));
+        assert!(health.reload_due(at(500)));
+        health.apply(&error(), at(510));
+        assert!(!health.reload_due(at(539)));
+        assert!(health.reload_due(at(540)));
+        health.apply(&Event::NavigationStarted, at(541));
+        health.retry_now(at(542));
+        assert!(!health.reload_due(at(570)));
+        health.apply(&error(), at(600));
+        health.apply(&Event::Frozen, at(610));
+        health.retry_now(at(620));
+        assert!(!health.reload_due(at(729)));
+        assert!(health.reload_due(at(730)));
     }
 
     #[test]
