@@ -118,7 +118,11 @@ fn queued_size(data: &[u8]) -> usize {
 }
 
 fn reserve(queued: &AtomicUsize, amount: usize, limit: usize) -> bool {
-    queued.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| (count + amount <= limit).then_some(count + amount)).is_ok()
+    if queued.fetch_add(amount, Ordering::SeqCst) + amount <= limit {
+        return true;
+    }
+    queued.fetch_sub(amount, Ordering::SeqCst);
+    false
 }
 
 #[derive(Default)]
