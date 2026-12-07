@@ -38,7 +38,7 @@ static void frame_wait(void)
         for (;;)
             wait_for_interrupt();
     }
-    PAD_CYCLES(11);
+    PAD_NOPS(9);
 }
 
 static int scan_skipped(void)

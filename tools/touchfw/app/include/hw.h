@@ -80,6 +80,11 @@ __asm(".macro pad_cycles reg, cycles\n"
 #define PAD_NOP_LINES_4 PAD_NOP_LINES_3 "nop\n"
 #define PAD_NOP_LINES_5 PAD_NOP_LINES_4 "nop\n"
 #define PAD_NOP_LINES_6 PAD_NOP_LINES_5 "nop\n"
+#define PAD_NOP_LINES_7 PAD_NOP_LINES_6 "nop\n"
+#define PAD_NOP_LINES_8 PAD_NOP_LINES_7 "nop\n"
+#define PAD_NOP_LINES_9 PAD_NOP_LINES_8 "nop\n"
+#define PAD_NOP_LINES_10 PAD_NOP_LINES_9 "nop\n"
+#define PAD_NOP_LINES_11 PAD_NOP_LINES_10 "nop\n"
 #define PAD_NOPS(n) __asm volatile(PAD_NOP_LINES_##n)
 #else
 #define PAD_CYCLES(n) ((void)0)
