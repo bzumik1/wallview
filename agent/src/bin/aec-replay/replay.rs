@@ -22,7 +22,8 @@ const ONSET_SPAN: usize = 12;
 const ONSET_SUSTAIN: usize = 8;
 const ONSET_BELOW_PEAK_DB: f64 = 35.0;
 const ONSET_OVER_NOISE_DB: f64 = 6.0;
-const ONSET_NOISE_QUANTILE: f64 = 0.1;
+const ONSET_NOISE_QUANTILE: f64 = 0.01;
+const ONSET_RUN: usize = 3;
 const FULL_SCALE: f64 = 32768.0;
 
 pub struct Stream {
@@ -272,7 +273,9 @@ pub fn reference_onset(references: &[Conditioned]) -> Option<f64> {
         .zip(&levels)
         .filter_map(|(stream, levels)| {
             let sustained = |index: usize| levels[index] >= threshold && levels[index..(index + ONSET_SPAN).min(levels.len())].iter().filter(|&&level| level >= threshold).count() >= ONSET_SUSTAIN;
-            let frame = (0..levels.len()).find(|&index| sustained(index))?;
+            let window = (0..levels.len()).find(|&index| sustained(index))?;
+            let end = (window + ONSET_SPAN).min(levels.len());
+            let frame = (window..end).find(|&index| index + ONSET_RUN <= end && levels[index..index + ONSET_RUN].iter().all(|&level| level >= threshold)).unwrap_or(window);
             let first = frame * ONSET_FRAME;
             let sample = stream.samples[first..first + ONSET_FRAME].iter().position(|value| value.abs() >= amplitude).unwrap_or(0);
             Some(stream.first_s + (first + sample) as f64 / SAMPLE_RATE as f64)
@@ -440,7 +443,19 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_start_below_a_thousandth_of_full_scale_is_the_onset() {
+    fn a_click_just_before_the_sound_is_not_the_onset() {
+        let onset = onset_of(loopback(4.0, |time| click(time, 1.985) + tone(time, 2.0, 300.0))).unwrap();
+        assert!((onset - 2.012).abs() < 0.0005, "{onset}");
+    }
+
+    #[test]
+    fn sound_through_almost_the_whole_stream_has_an_onset() {
+        let onset = onset_of(loopback(4.0, |time| tone(time, 0.3, 30.0) + tone(time, 0.6, 300.0))).unwrap();
+        assert!((onset - 0.312).abs() < 0.002, "{onset}");
+    }
+
+    #[test]
+    fn a_quiet_start_within_35_db_of_the_loudest_frame_is_the_onset() {
         let onset = onset_of(loopback(4.0, |time| tone(time, 2.0, 24.0) + tone(time, 2.5, 300.0))).unwrap();
         assert!((onset - 2.012).abs() < 0.002, "{onset}");
     }
