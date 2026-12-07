@@ -399,6 +399,27 @@ mod tests {
     }
 
     #[test]
+    fn a_first_sign_in_on_a_dashboard_survives_an_agent_restart_and_ends_after_an_error_page() {
+        let now = Instant::now();
+        let base = Facts::parse(&signed_in(STATE)).unwrap();
+        let page = |page: &str, marker: Option<bool>| Facts { browser_page: Some(page.into()), signed_in: marker, ..base.clone() };
+        let run = |steps: &[(&str, Option<bool>)]| {
+            let mut tracker = Tracker::default();
+            steps.iter().map(|(shown, marker)| crate::screen::service_screen(&tracker.situation(&page(shown, *marker), now))).last()
+        };
+        let restarted = [("dashboard", Some(false)), ("dashboard", Some(true)), ("dashboard", None), ("hand-over", None)];
+        assert_eq!(run(&restarted), Some(Screen::Setup));
+        let errored = [
+            ("dashboard", Some(false)),
+            ("dashboard", Some(true)),
+            ("error", Some(true)),
+            ("dashboard", Some(true)),
+            ("authorize", Some(true)),
+        ];
+        assert_eq!(run(&errored), Some(Screen::SignedOut));
+    }
+
+    #[test]
     fn a_marker_written_on_a_settled_dashboard_ends_the_first_sign_in() {
         let start = Instant::now();
         let base = Facts::parse(&signed_in(STATE)).unwrap();

@@ -190,7 +190,7 @@ def main():
         agent.send("hand-over", signed_in=True)
         check(wait(screen_is(alive, "setup"), 5), "a first sign-in written while a dashboard was still reported keeps setup on the pair page")
         agent.send("error", signed_in=False)
-        check(wait(screen_is(alive, "dashboard-problem"), 5), "a removed marker ends that sign-in")
+        check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page with the marker removed shows the dashboard problem")
         agent.send(None, signed_in=True)
         check(wait(screen_is(alive, "setup"), 5), "the first sign-in after setup keeps setup while no page is loaded")
         agent.send("dashboard", signed_in=True)
