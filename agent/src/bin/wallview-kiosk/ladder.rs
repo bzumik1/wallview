@@ -5,6 +5,7 @@ pub const RESET_AFTER: i64 = 1800;
 pub const FRESH_AFTER_FAILED: u32 = 3;
 pub const FALLBACK_FAILED: usize = 5;
 pub const FALLBACK_CAGE: usize = 3;
+pub const FAILING_STARTS: usize = 3;
 pub const MIN_DELAY: u64 = 2;
 pub const MAX_DELAY: u64 = 60;
 
@@ -23,6 +24,7 @@ pub struct Ladder {
     pub cage: Vec<i64>,
     pub restarts: Vec<i64>,
     pub ready_fresh_done: bool,
+    pub last_loaded: Option<i64>,
 }
 
 fn recent(times: &mut Vec<i64>, now: i64) -> usize {
@@ -48,6 +50,7 @@ impl Ladder {
                 "cage" => ladder.cage = numbers,
                 "restarts" => ladder.restarts = numbers,
                 "ready-fresh" => ladder.ready_fresh_done = numbers.first() == Some(&1),
+                "loaded" => ladder.last_loaded = numbers.first().copied(),
                 _ => {}
             }
         }
@@ -57,13 +60,14 @@ impl Ladder {
     pub fn render(&self) -> String {
         let list = |times: &[i64]| times.iter().map(|at| format!(" {at}")).collect::<String>();
         format!(
-            "failed{}\nconsecutive {}\nfresh-for-failures {}\ncage{}\nrestarts{}\nready-fresh {}\n",
+            "failed{}\nconsecutive {}\nfresh-for-failures {}\ncage{}\nrestarts{}\nready-fresh {}\nloaded{}\n",
             list(&self.failed),
             self.consecutive,
             u8::from(self.fresh_for_failures),
             list(&self.cage),
             list(&self.restarts),
-            u8::from(self.ready_fresh_done)
+            u8::from(self.ready_fresh_done),
+            list(self.last_loaded.as_slice())
         )
     }
 
@@ -94,8 +98,14 @@ impl Ladder {
         recent(&mut self.cage, now) >= FALLBACK_CAGE
     }
 
-    pub fn loaded(&mut self) {
+    pub fn failing(&self, now: i64) -> bool {
+        let since_loaded = |at: &i64| self.last_loaded.is_none_or(|loaded| *at >= loaded);
+        self.failed.iter().filter(|at| now - **at < WINDOW && since_loaded(at)).count() >= FAILING_STARTS
+    }
+
+    pub fn loaded(&mut self, now: i64) {
         self.consecutive = 0;
+        self.last_loaded = Some(now);
     }
 
     pub fn restart_delay(&mut self, now: i64) -> u64 {
@@ -149,7 +159,7 @@ mod tests {
         for at in [0, 200, 400, 600, 800, 1000] {
             assert_ne!(ladder.failed_start(at), Step::Fallback);
         }
-        ladder.loaded();
+        ladder.loaded(1100);
         assert_eq!(ladder.consecutive, 0);
     }
 
@@ -166,6 +176,25 @@ mod tests {
         later.launch_failed(0);
         later.launch_failed(1);
         assert_eq!(later.failed_start(2), Step::Restart);
+    }
+
+    #[test]
+    fn three_failed_starts_or_launches_in_ten_minutes_are_failing() {
+        let mut ladder = Ladder::default();
+        ladder.failed_start(0);
+        ladder.launch_failed(100);
+        assert!(!ladder.failing(200));
+        ladder.failed_start(300);
+        assert!(ladder.failing(300));
+        assert!(ladder.failing(599));
+        assert!(!ladder.failing(600));
+        ladder.loaded(305);
+        assert!(!Ladder::parse(&ladder.render()).failing(305));
+        ladder.launch_failed(310);
+        assert!(!Ladder::parse(&ladder.render()).failing(310));
+        ladder.failed_start(320);
+        ladder.launch_failed(330);
+        assert!(Ladder::parse(&ladder.render()).failing(330));
     }
 
     #[test]
@@ -205,6 +234,7 @@ mod tests {
         ladder.cage_failed(6);
         ladder.restart_delay(7);
         ladder.take_ready_fresh();
+        ladder.loaded(8);
         assert_eq!(Ladder::parse(&ladder.render()), ladder);
         assert_eq!(Ladder::parse("garbage\nfailed x 3\n").failed, vec![3]);
     }

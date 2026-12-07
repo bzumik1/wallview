@@ -1,7 +1,7 @@
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -11,12 +11,17 @@ use serde_json::{json, Value};
 
 use crate::command;
 use crate::device::Device;
-use crate::engine::{Command as EngineCommand, Event, PageClass};
+use crate::engine::{Command as EngineCommand, Event, Page, PageClass};
 use crate::storage;
 
 pub const TOKENS_FILE: &str = "/data/wallview/tokens";
+const SIGNED_IN_MARKER: &str = "signed-in";
+const SIGNED_IN_UNKNOWN: u8 = 0;
+const SIGNED_IN_NO: u8 = 1;
+const SIGNED_IN_YES: u8 = 2;
 const CHECK_CACHE: Duration = Duration::from_secs(30);
 const CALM: Duration = Duration::from_secs(5 * 60);
+const SETTLE: Duration = Duration::from_secs(30);
 const MAX_INSTALLS: u32 = 2;
 const MAX_REQUESTS: u32 = 3;
 const REQUEST_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -56,6 +61,7 @@ pub struct Tokens {
     receiver: Arc<Mutex<Option<Receiver<Request>>>>,
     status: Arc<Mutex<String>>,
     changes: Arc<AtomicU64>,
+    signed_in: Arc<AtomicU8>,
 }
 
 impl Default for Tokens {
@@ -66,6 +72,7 @@ impl Default for Tokens {
             receiver: Arc::new(Mutex::new(Some(receiver))),
             status: Arc::new(Mutex::new(NOT_SIGNED_IN.into())),
             changes: Arc::new(AtomicU64::new(0)),
+            signed_in: Arc::new(AtomicU8::new(SIGNED_IN_UNKNOWN)),
         }
     }
 }
@@ -99,6 +106,17 @@ impl Tokens {
         self.changes.load(Ordering::SeqCst)
     }
 
+    pub fn signed_in(&self) -> Option<bool> {
+        match self.signed_in.load(Ordering::SeqCst) {
+            SIGNED_IN_UNKNOWN => None,
+            state => Some(state == SIGNED_IN_YES),
+        }
+    }
+
+    fn set_signed_in(&self, signed_in: bool) {
+        self.signed_in.store(if signed_in { SIGNED_IN_YES } else { SIGNED_IN_NO }, Ordering::SeqCst);
+    }
+
     fn set_status(&self, status: &str) {
         let mut current = self.status.lock().unwrap();
         if *current != status {
@@ -121,6 +139,12 @@ pub fn held_origin() -> Option<String> {
 
 pub fn held_refresh_token() -> Option<String> {
     Held::load(Path::new(TOKENS_FILE)).map(|held| held.refresh_token)
+}
+
+pub fn certificate_refused(origin: &str) -> bool {
+    let url = format!("{origin}/");
+    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
+    matches!(command::exchange("curl", &arguments, b"", HTTP_LIMIT), Some((Some(code), _)) if CERTIFICATE_FAILURES.contains(&code))
 }
 
 pub fn origin(url: &str) -> Option<String> {
@@ -222,6 +246,8 @@ pub trait Panel {
     fn ask_for_sign_in(&self);
     fn pair_in_launcher(&self, secret: &str);
     fn restart_for_sign_in(&self);
+    fn api_key(&self) -> bool;
+    fn home_assistant_connected(&self) -> bool;
 }
 
 impl Panel for Device {
@@ -251,6 +277,14 @@ impl Panel for Device {
 
     fn restart_for_sign_in(&self) {
         self.request_sign_in();
+    }
+
+    fn api_key(&self) -> bool {
+        Path::new(crate::API_KEY).exists()
+    }
+
+    fn home_assistant_connected(&self) -> bool {
+        crate::esphome::home_assistant_connected()
     }
 }
 
@@ -301,6 +335,8 @@ pub struct Custody<H: Http, P: Panel> {
     retry_at: Option<Instant>,
     pending: bool,
     refused: bool,
+    dashboard_since: Option<Instant>,
+    home_assistant_seen: bool,
 }
 
 impl<H: Http, P: Panel> Custody<H, P> {
@@ -320,16 +356,74 @@ impl<H: Http, P: Panel> Custody<H, P> {
             retry_at: None,
             pending: false,
             refused: false,
+            dashboard_since: None,
+            home_assistant_seen: false,
         };
         custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
+        let marked = custody.marker().exists();
+        let keyed = custody.panel.api_key();
+        if marked && !keyed {
+            custody.unmark_signed_in();
+        } else if custody.held.is_some() && keyed && !marked {
+            custody.mark_signed_in();
+        } else {
+            custody.tokens.set_signed_in(marked);
+        }
         custody
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.path.with_file_name(SIGNED_IN_MARKER)
+    }
+
+    fn mark_signed_in(&self) {
+        if !self.marker().exists() {
+            if let Err(error) = storage::write_private_durably(self.marker(), b"1\n") {
+                crate::log_warning!("sign-in: cannot store the signed-in marker: {error}");
+            }
+        }
+        self.tokens.set_signed_in(true);
+    }
+
+    fn mark_seen_sign_in(&self) {
+        if self.panel.api_key() {
+            self.mark_signed_in();
+        }
+    }
+
+    pub fn resume(&mut self, page: Option<&Page>, now: Instant) {
+        if page.is_some_and(|page| self.on_dashboard(page)) && self.may_settle() {
+            self.dashboard_since.get_or_insert(now);
+        }
+    }
+
+    fn home_assistant_connected(&mut self) -> bool {
+        let connected = self.panel.home_assistant_connected();
+        self.home_assistant_seen |= connected;
+        connected
+    }
+
+    fn may_settle(&mut self) -> bool {
+        let seen = self.home_assistant_seen;
+        self.home_assistant_connected() || !seen
+    }
+
+    fn unmark_signed_in(&self) {
+        if let Err(error) = storage::remove_durably(self.marker()) {
+            crate::log_warning!("sign-in: cannot remove the signed-in marker: {error}");
+        }
+        self.tokens.set_signed_in(false);
     }
 
     pub fn handle(&mut self, request: Request, now: Instant) {
         match request {
             Request::Pair { secret, local } => self.pair(&secret, local, now),
             Request::SignInAgain(held) => self.sign_in_again(held),
-            Request::SignOut(held) => self.forget(held),
+            Request::SignOut(held) => {
+                self.dashboard_since = None;
+                self.unmark_signed_in();
+                self.forget(held);
+            }
             Request::UrlRefused => self.tokens.set_status(OTHER_ORIGIN),
             Request::ConnectionOpened => self.requests = 0,
             Request::Engine(event) => self.engine_event(event, now),
@@ -337,6 +431,12 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        let connected = self.home_assistant_connected();
+        let settled = self.dashboard_since.is_some_and(|since| now.duration_since(since) >= SETTLE);
+        if settled && connected && self.panel.api_key() && self.panel.page_class() == Some(PageClass::Dashboard) {
+            self.dashboard_since = None;
+            self.mark_signed_in();
+        }
         if self.calm_since.is_some_and(|since| now.duration_since(since) >= CALM) {
             self.calm_since = None;
             self.installs = 0;
@@ -383,6 +483,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         };
         let held = Held { origin, refresh_token: refresh_token.into() };
         let stored = held.store(&self.path).is_ok();
+        self.mark_signed_in();
         self.held = Some(held);
         self.access = Some(Access { token: access_token.into(), expires_in, obtained: now });
         self.installs = 0;
@@ -401,7 +502,21 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.panel.pair_in_launcher(secret);
     }
 
+    fn on_dashboard(&self, page: &Page) -> bool {
+        page.class == PageClass::Dashboard && page.origin.is_some() && page.origin == self.dashboard_origin()
+    }
+
+    fn settling(&mut self, event: &Event, now: Instant) -> Option<Instant> {
+        match event {
+            Event::Connected { page: Some(page), .. } | Event::PageLoaded(page) => (self.on_dashboard(page) && self.may_settle()).then_some(now),
+            Event::Connected { page: None, .. } => None,
+            Event::NavigationStarted | Event::AuthorizeSeen { .. } | Event::Crashed | Event::BrowserExited | Event::Held | Event::Frozen | Event::Disconnected => None,
+            Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware | Event::StartFailing | Event::StartOk => self.dashboard_since,
+        }
+    }
+
     fn engine_event(&mut self, event: Event, now: Instant) {
+        self.dashboard_since = self.settling(&event, now);
         match event {
             Event::Connected { page: Some(page), .. } if page.class == PageClass::Authorize => {
                 if page.origin == self.dashboard_origin() {
@@ -422,6 +537,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
                     self.calm_since.get_or_insert(now);
                 }
             }
+            Event::DashboardReady if self.panel.page_class() == Some(PageClass::Dashboard) => self.mark_seen_sign_in(),
             _ => {}
         }
     }
@@ -555,6 +671,7 @@ pub fn run(device: Device) {
     };
     storage::wait_until_ready("sign-in");
     let events = device.engine.subscribe();
+    let page = device.engine.page();
     let forward = tokens.sender.clone();
     thread::spawn(move || {
         for event in events {
@@ -564,6 +681,7 @@ pub fn run(device: Device) {
         }
     });
     let mut custody = Custody::new(Curl, device, tokens, PathBuf::from(TOKENS_FILE));
+    custody.resume(page.as_ref(), Instant::now());
     loop {
         match receiver.recv_timeout(TICK) {
             Ok(request) => custody.handle(request, Instant::now()),

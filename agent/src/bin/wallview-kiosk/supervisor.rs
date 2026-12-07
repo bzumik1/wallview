@@ -187,6 +187,7 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
         next_heartbeat: now,
         fallback: false,
         fallback_refused: false,
+        start_failing: false,
     };
     Ok(supervisor.serve())
 }
@@ -234,6 +235,7 @@ struct Supervisor {
     next_heartbeat: Instant,
     fallback: bool,
     fallback_refused: bool,
+    start_failing: bool,
 }
 
 impl Supervisor {
@@ -262,6 +264,7 @@ impl Supervisor {
             self.check_memory(now);
             self.check_dashboard_time(now);
             self.hold_heartbeat(now);
+            self.report_failing();
             let timeout = if !self.cage_ready || self.frozen.as_ref().is_some_and(|frozen| !frozen.confirmed) { 100 } else { 1000 };
             self.sleep(Duration::from_millis(timeout));
         }
@@ -290,6 +293,9 @@ impl Supervisor {
             }
             self.gate = gate;
             self.write_status();
+            if gate.is_some() {
+                self.agent_send("held".into());
+            }
         }
         if gate.is_some() {
             self.browser_next = Instant::now() + GATE_POLL;
@@ -392,6 +398,7 @@ impl Supervisor {
             Ok(pid) => {
                 log(format!("browser namespace {pid} started"));
                 self.browser = Some(pid);
+                self.agent_send("navigation-started".into());
                 self.write_status();
             }
             Err(error) => {
@@ -534,6 +541,7 @@ impl Supervisor {
                 self.devtools = None;
                 self.restarting = None;
                 self.pipe_closed_at = None;
+                self.agent_send("browser-exited".into());
                 let cage_gone = self.cage.is_none() || !self.cage_ready;
                 if std::mem::take(&mut self.deliberate) || cage_gone {
                     self.browser_next = Instant::now() + RESTART_DELAY;
@@ -635,8 +643,22 @@ impl Supervisor {
         self.agent_send(hello);
         if self.frozen.as_ref().is_some_and(|frozen| frozen.confirmed) {
             self.agent_send("frozen".into());
-        } else if self.held && self.browser.is_none() {
+        } else if (self.held || self.gate.is_some()) && self.browser.is_none() {
             self.agent_send("held".into());
+        }
+        if self.start_failing {
+            self.agent_send("start-failing".into());
+        }
+    }
+
+    fn report_failing(&mut self) {
+        let failing = self.ladder.failing(boot_seconds());
+        if failing != self.start_failing {
+            self.start_failing = failing;
+            if failing {
+                log(format!("{} failed starts in {} minutes", ladder::FAILING_STARTS, ladder::WINDOW / 60));
+            }
+            self.agent_send(if failing { "start-failing" } else { "start-ok" }.into());
         }
     }
 
@@ -852,7 +874,7 @@ impl Supervisor {
                 Effect::Log(message) => log(message),
                 Effect::Agent(line) => self.agent_send(line),
                 Effect::Loaded => {
-                    self.ladder.loaded();
+                    self.ladder.loaded(boot_seconds());
                     self.save_ladder();
                 }
                 Effect::Crashed => {
