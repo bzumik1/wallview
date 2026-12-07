@@ -25,8 +25,20 @@ static _Alignas(8) uint8_t ram[RAM_SIZE];
 static _Alignas(8) uint8_t io[IO_SIZE];
 static _Alignas(8) uint8_t flash[FLASH_SIZE];
 
+#define HOST_BASE_AT_ACK 0x1df0u
+
+static uint32_t report0_accesses;
+static uint32_t ack_at;
+
 volatile uint8_t *host_address(uint32_t address)
 {
+    if (address == REPORT_ADDRESS) {
+        report0_accesses++;
+        if (report0_accesses == ack_at) {
+            ram[REPORT_ADDRESS - RAM_BASE] = REPORT_ACK;
+            memcpy(&ram[0x20000aec - RAM_BASE], &(uint32_t){HOST_BASE_AT_ACK}, 4);
+        }
+    }
     if (address - RAM_BASE < RAM_SIZE)
         return &ram[address - RAM_BASE];
     if (address - IO_BASE < IO_SIZE)
@@ -56,6 +68,21 @@ uint32_t rom_publish_hook(void)
 {
     hook_calls++;
     return hook_result;
+}
+
+static uint32_t build_calls;
+static uint32_t build_base;
+static uint32_t build_int_port;
+static uint32_t build_sent;
+static uint32_t build_passes;
+
+void rom_report_build(void)
+{
+    build_calls++;
+    build_base = I2C_BASE;
+    build_int_port = INT_PORT;
+    build_sent = REPORT_SENT;
+    build_passes = report0_accesses;
 }
 
 #define TRK_SCALARS 9u
@@ -314,12 +341,6 @@ static void set_report_state(void)
     INT_PORT = (uint8_t)next_number();
 }
 
-static void print_report_state(void)
-{
-    printf("%u %u %u %u %u %u %" PRIu32 "\n", INT_PORT, RECAL_MARK, REPORT_SENT, REPORT[0], REPORT[5], REPORT[6],
-           hook_calls);
-}
-
 static void run_publish(void)
 {
     set_report_state();
@@ -332,12 +353,31 @@ static void run_publish(void)
     KEY_COUNT = (uint8_t)next_number();
     KEY_STATE = (uint8_t)next_number();
     GESTURE_STATE = (uint8_t)next_number();
-    REPORT[0] = 0x11;
-    REPORT[5] = 0x55;
-    REPORT[6] = 0x66;
+    PALM_HOLDOFF = (uint8_t)next_number();
+    uint8_t report0 = (uint8_t)next_number();
+    uint32_t ack = (uint32_t)next_number();
+    for (uint32_t i = 0; i < 7; i++)
+        REPORT[i] = (uint8_t)(0x11 * (i + 1));
+    REPORT[0] = report0;
+    I2C_BASE = 0x1234;
     hook_calls = 0;
+    build_calls = 0;
+    build_base = 0;
+    build_int_port = 0;
+    build_sent = 0;
+    build_passes = 0;
+    reset_delay();
+    report0_accesses = 0;
+    ack_at = ack;
     publish();
-    print_report_state();
+    ack_at = 0;
+    uint32_t accesses = report0_accesses;
+    printf("%u %u %u", INT_PORT, RECAL_MARK, REPORT_SENT);
+    print_bytes(REPORT, 7);
+    printf(" %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32
+           " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
+           hook_calls, delay_calls, delay_units, delay_int_port, build_calls, build_base, build_int_port, build_sent,
+           build_passes, I2C_BASE, accesses);
 }
 
 static void run_release(void)

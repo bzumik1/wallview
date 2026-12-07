@@ -1,0 +1,2639 @@
+{
+ "format": 1,
+ "step": "step5",
+ "date": "2026-12-07",
+ "source_sha256": "3ff843b7a9e74670058d1003a1eb16ed0c56e35c605b787c0e93f9ec4c3be0b6",
+ "variant": "vendor",
+ "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "image_sha256": "c59c69099420d763263f7ccbfa15838c1416da0e7113e376a2d0919a818a0036",
+ "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
+ "python": "3.15.2",
+ "platform": "Darwin arm64",
+ "checks": [
+  {
+   "name": "step5 idle ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "no candidate, no tracker ROM call, touch_count 0 throughout": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 278,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 9.936,
+   "reports_built": 0,
+   "int_kinds": {
+    "report": 0,
+    "release": 1,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 1,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 0,
+   "release_after_publishes": [],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 0,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "touch_count_max": 0,
+   "host_content_digest": "8f839ab4942a8bf6"
+  },
+  {
+   "name": "step5 recal ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 499,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 16.939,
+   "reports_built": 312,
+   "int_kinds": {
+    "report": 312,
+    "release": 3,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 315,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    0,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 312,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     730.245,
+     0
+    ],
+    [
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "db61781a6229af34"
+  },
+  {
+   "name": "step5 standard ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 620,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 11.933,
+   "reports_built": 173,
+   "int_kinds": {
+    "report": 173,
+    "release": 7,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.013
+   ],
+   "int_problems": [],
+   "reads_checked": 181,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [
+    3060.141,
+    3849.478
+   ],
+   "lifts": 9,
+   "release_after_publishes": [
+    null,
+    1,
+    null,
+    1,
+    1,
+    null,
+    1,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    50,
+    51,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 173,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     728.613,
+     0
+    ],
+    [
+     743.385,
+     1
+    ],
+    [
+     744.003,
+     0
+    ],
+    [
+     757.937,
+     1
+    ]
+   ],
+   "int_edge_count": 370,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "5f6d6f44098190f0"
+  },
+  {
+   "name": "step5 palm ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 352,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 13.058,
+   "reports_built": 7,
+   "int_kinds": {
+    "report": 7,
+    "release": 3,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.006
+   ],
+   "int_problems": [],
+   "reads_checked": 11,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 3,
+   "release_after_publishes": [
+    1,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    24,
+    25,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 7,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     756.005,
+     0
+    ],
+    [
+     756.406,
+     1
+    ],
+    [
+     1360.665,
+     0
+    ],
+    [
+     1361.066,
+     1
+    ]
+   ],
+   "int_edge_count": 30,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "4a3485a8d36c567c"
+  },
+  {
+   "name": "step5 targeted ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 354,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 13.279,
+   "reports_built": 46,
+   "int_kinds": {
+    "report": 46,
+    "release": 4,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.015
+   ],
+   "int_problems": [],
+   "reads_checked": 51,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [
+    2146.766
+   ],
+   "lifts": 4,
+   "release_after_publishes": [
+    1,
+    15,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    2,
+    3,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 46,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     723.383,
+     0
+    ],
+    [
+     723.784,
+     1
+    ],
+    [
+     752.784,
+     0
+    ],
+    [
+     779.02,
+     1
+    ]
+   ],
+   "int_edge_count": 110,
+   "frame_order_problems": [],
+   "touch_count_max": 3,
+   "host_content_digest": "c419adb66edd9950"
+  },
+  {
+   "name": "step5 idle ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "no candidate, no tracker ROM call, touch_count 0 throughout": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 278,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 9.936,
+   "reports_built": 0,
+   "int_kinds": {
+    "report": 0,
+    "release": 1,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 1,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 0,
+   "release_after_publishes": [],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 0,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "touch_count_max": 0,
+   "host_content_digest": "8f839ab4942a8bf6"
+  },
+  {
+   "name": "step5 recal ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 499,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 16.939,
+   "reports_built": 312,
+   "int_kinds": {
+    "report": 312,
+    "release": 3,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 315,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    0,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 312,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     730.245,
+     0
+    ],
+    [
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "db61781a6229af34"
+  },
+  {
+   "name": "step5 standard ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 620,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 11.933,
+   "reports_built": 173,
+   "int_kinds": {
+    "report": 173,
+    "release": 7,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.013
+   ],
+   "int_problems": [],
+   "reads_checked": 181,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [
+    3060.141,
+    3849.478
+   ],
+   "lifts": 9,
+   "release_after_publishes": [
+    null,
+    1,
+    null,
+    1,
+    1,
+    null,
+    1,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    50,
+    51,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 173,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     728.613,
+     0
+    ],
+    [
+     743.385,
+     1
+    ],
+    [
+     744.003,
+     0
+    ],
+    [
+     757.937,
+     1
+    ]
+   ],
+   "int_edge_count": 370,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "5f6d6f44098190f0"
+  },
+  {
+   "name": "step5 palm ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 352,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 13.058,
+   "reports_built": 7,
+   "int_kinds": {
+    "report": 7,
+    "release": 3,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.006
+   ],
+   "int_problems": [],
+   "reads_checked": 11,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 3,
+   "release_after_publishes": [
+    1,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    24,
+    25,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 7,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     756.005,
+     0
+    ],
+    [
+     756.406,
+     1
+    ],
+    [
+     1360.665,
+     0
+    ],
+    [
+     1361.066,
+     1
+    ]
+   ],
+   "int_edge_count": 30,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "4a3485a8d36c567c"
+  },
+  {
+   "name": "step5 targeted ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 354,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 13.279,
+   "reports_built": 46,
+   "int_kinds": {
+    "report": 46,
+    "release": 4,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.015
+   ],
+   "int_problems": [],
+   "reads_checked": 51,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [
+    2146.766
+   ],
+   "lifts": 4,
+   "release_after_publishes": [
+    1,
+    15,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    2,
+    3,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 46,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     723.383,
+     0
+    ],
+    [
+     723.784,
+     1
+    ],
+    [
+     752.784,
+     0
+    ],
+    [
+     779.02,
+     1
+    ]
+   ],
+   "int_edge_count": 110,
+   "frame_order_problems": [],
+   "touch_count_max": 3,
+   "host_content_digest": "c419adb66edd9950"
+  },
+  {
+   "name": "step5 idle ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "no candidate, no tracker ROM call, touch_count 0 throughout": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 278,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 9.936,
+   "reports_built": 0,
+   "int_kinds": {
+    "report": 0,
+    "release": 1,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 1,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 0,
+   "release_after_publishes": [],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 0,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "frame_order_problems": [],
+   "touch_count_max": 0,
+   "host_content_digest": "8f839ab4942a8bf6"
+  },
+  {
+   "name": "step5 recal ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 499,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 16.939,
+   "reports_built": 312,
+   "int_kinds": {
+    "report": 312,
+    "release": 3,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 315,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    0,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 312,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     730.245,
+     0
+    ],
+    [
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "db61781a6229af34"
+  },
+  {
+   "name": "step5 standard ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 620,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 11.933,
+   "reports_built": 173,
+   "int_kinds": {
+    "report": 173,
+    "release": 7,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.013
+   ],
+   "int_problems": [],
+   "reads_checked": 181,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [
+    3060.141,
+    3849.478
+   ],
+   "lifts": 9,
+   "release_after_publishes": [
+    null,
+    1,
+    null,
+    1,
+    1,
+    null,
+    1,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    50,
+    51,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 173,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     728.613,
+     0
+    ],
+    [
+     743.385,
+     1
+    ],
+    [
+     744.003,
+     0
+    ],
+    [
+     757.937,
+     1
+    ]
+   ],
+   "int_edge_count": 370,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "5f6d6f44098190f0"
+  },
+  {
+   "name": "step5 palm ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 352,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 13.058,
+   "reports_built": 7,
+   "int_kinds": {
+    "report": 7,
+    "release": 3,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.006
+   ],
+   "int_problems": [],
+   "reads_checked": 11,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 3,
+   "release_after_publishes": [
+    1,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    24,
+    25,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 7,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     756.005,
+     0
+    ],
+    [
+     756.406,
+     1
+    ],
+    [
+     1360.665,
+     0
+    ],
+    [
+     1361.066,
+     1
+    ]
+   ],
+   "int_edge_count": 30,
+   "frame_order_problems": [],
+   "touch_count_max": 2,
+   "host_content_digest": "4a3485a8d36c567c"
+  },
+  {
+   "name": "step5 targeted ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 354,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 13.279,
+   "reports_built": 46,
+   "int_kinds": {
+    "report": 46,
+    "release": 4,
+    "palm": 1,
+    "proximity": 4
+   },
+   "palm_pulse_ms": [
+    1.015
+   ],
+   "int_problems": [],
+   "reads_checked": 51,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [
+    2146.766
+   ],
+   "lifts": 4,
+   "release_after_publishes": [
+    1,
+    15,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    2,
+    3,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 46,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "int_edges_ms": [
+    [
+     273.404,
+     0
+    ],
+    [
+     285.445,
+     1
+    ],
+    [
+     723.383,
+     0
+    ],
+    [
+     723.784,
+     1
+    ],
+    [
+     752.784,
+     0
+    ],
+    [
+     779.02,
+     1
+    ]
+   ],
+   "int_edge_count": 110,
+   "frame_order_problems": [],
+   "touch_count_max": 3,
+   "host_content_digest": "c419adb66edd9950"
+  },
+  {
+   "name": "step5 touch corner row 0 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 123,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.249,
+   "reports_built": 32,
+   "int_kinds": {
+    "report": 32,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 34,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 32,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 725.266,
+   "release_int_ms": 1163.28
+  },
+  {
+   "name": "step5 touch corner row 0 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 123,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.251,
+   "reports_built": 32,
+   "int_kinds": {
+    "report": 32,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 34,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 32,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 725.279,
+   "release_int_ms": 1163.545
+  },
+  {
+   "name": "step5 touch corner row 12 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.192,
+   "reports_built": 31,
+   "int_kinds": {
+    "report": 31,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 33,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 31,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 725.212,
+   "release_int_ms": 1148.148
+  },
+  {
+   "name": "step5 touch corner row 12 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.194,
+   "reports_built": 31,
+   "int_kinds": {
+    "report": 31,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 33,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 31,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 725.23,
+   "release_int_ms": 1148.367
+  },
+  {
+   "name": "step5 touch edge row 0 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 123,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.255,
+   "reports_built": 32,
+   "int_kinds": {
+    "report": 32,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 34,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 32,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 725.311,
+   "release_int_ms": 1163.965
+  },
+  {
+   "name": "step5 touch edge row 6 col 0",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.856,
+   "reports_built": 25,
+   "int_kinds": {
+    "report": 25,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 27,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 25,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 730.182,
+   "release_int_ms": 1154.936
+  },
+  {
+   "name": "step5 touch edge row 6 col 7",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.857,
+   "reports_built": 25,
+   "int_kinds": {
+    "report": 25,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 27,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 25,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 730.199,
+   "release_int_ms": 1155.119
+  },
+  {
+   "name": "step5 touch edge row 12 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 124,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.197,
+   "reports_built": 31,
+   "int_kinds": {
+    "report": 31,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 33,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 31,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 536,
+   "depth": {
+    "detect": 528,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 725.251,
+   "release_int_ms": 1148.752
+  },
+  {
+   "name": "step5 touch middle row 6 col 3",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order, every frame": true,
+    "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)": true,
+    "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": true,
+    "cb_edge returns the documented value on every call": true,
+    "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
+    "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
+    "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
+    "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "high-water within the static peak 700": true,
+    "depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds (rom.py bound plus our callbacks); report_build reached": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 117,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 10.863,
+   "reports_built": 25,
+   "int_kinds": {
+    "report": 25,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 27,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 25,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "high_water": 528,
+   "depth": {
+    "detect": 520,
+    "trk_cost": 72,
+    "trk_assign": null,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": null
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "first_report_int_ms": 730.242,
+   "release_int_ms": 1155.661
+  },
+  {
+   "name": "step5 mode 2 (D108 during a touch, palm during mode 2)",
+   "pass": true,
+   "items": {
+    "D108 accepted during the touch, mode byte 2": true,
+    "0x20000064 = 0x55 while touching": true,
+    "depth below publish_hook and report_build within their static bounds": true,
+    "mode 2: reports built, every report publish ends with INT high": true,
+    "mode 2: palm hold-off ignored (reports built while it is non-zero), no delay(100) pulse": true,
+    "mode 2: INT low only at frame step 14 (after noise_stat_cm, outside publish)": true,
+    "mode 2: every acknowledge wait ends on 0xAB": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 148,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 16.542,
+   "command_ms": 900.0,
+   "first_publish_in_mode_ms": 901.054,
+   "reports_built_in_mode": 80,
+   "int_edges_after": 162,
+   "palm_values_in_mode": [
+    0,
+    20,
+    21,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "waits_timed_out_in_mode": 0,
+   "depth": {
+    "publish_hook": 20,
+    "report_build": 60
+   },
+   "static_bounds": {
+    "publish_hook": 96,
+    "report_build": 60
+   },
+   "high_water": 592
+  },
+  {
+   "name": "step5 mode 3 (D10B during a touch)",
+   "pass": true,
+   "items": {
+    "D10B accepted during the touch, mode byte 3": true,
+    "0x20000064 = 0x55 while touching": true,
+    "depth below publish_hook and report_build within their static bounds": true,
+    "mode 3: publish_hook non-zero, no report built, no INT edge after the change": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 160,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 15.19,
+   "command_ms": 900.0,
+   "first_publish_in_mode_ms": 901.054,
+   "reports_built_in_mode": 0,
+   "int_edges_after": 0,
+   "palm_values_in_mode": [],
+   "waits_timed_out_in_mode": 0,
+   "depth": {
+    "publish_hook": 20,
+    "report_build": 60
+   },
+   "static_bounds": {
+    "publish_hook": 96,
+    "report_build": 60
+   },
+   "high_water": 528
+  },
+  {
+   "name": "step5 mode 7 (D101 during a touch)",
+   "pass": true,
+   "items": {
+    "D101 accepted during the touch, mode byte 7": true,
+    "0x20000064 = 0x55 while touching": true,
+    "depth below publish_hook and report_build within their static bounds": true,
+    "mode 7: reports built, INT never pulled low after the change": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 116,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 21.677,
+   "command_ms": 900.0,
+   "first_publish_in_mode_ms": 901.053,
+   "reports_built_in_mode": 50,
+   "int_edges_after": 1,
+   "palm_values_in_mode": [
+    0
+   ],
+   "waits_timed_out_in_mode": 49,
+   "depth": {
+    "publish_hook": 20,
+    "report_build": 60
+   },
+   "static_bounds": {
+    "publish_hook": 96,
+    "report_build": 60
+   },
+   "high_water": 528
+  },
+  {
+   "name": "step5 palm hold-off 59 and 1 (resting finger, palm 1700-2000 ms)",
+   "pass": true,
+   "items": {
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "publish with a report wanted reached at hold-off 59 and 1 (and other non-zero values)": true,
+    "palm pulse width 0.8-1.2 ms (delay(100))": true,
+    "the driver reads the empty report after each palm pulse": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 236,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 14.499,
+   "reports_built": 74,
+   "int_kinds": {
+    "report": 74,
+    "release": 2,
+    "palm": 2,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [
+    1.006,
+    1.009
+   ],
+   "int_problems": [],
+   "reads_checked": 78,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 3,
+   "release_after_publishes": [
+    null,
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59
+   ],
+   "palm_problems": [],
+   "waits": 74,
+   "waits_spun": 0,
+   "wait_max_ms": 0.0006,
+   "marker_problems_ms": [],
+   "empty_reports_read": 2
+  },
+  {
+   "name": "step5 no acknowledge (middle touch, host reads without D0 00 AB): the wait times out",
+   "pass": true,
+   "items": {
+    "ack_wait loop costs 10 cycles per pass under the simulator's time model (static)": true,
+    "every wait without an acknowledge reads report byte 0 exactly 37500 times and ends with byte 0 != 0xAB": true,
+    "measured: consecutive passes 10 cycles apart (passes with an interrupt between excluded)": true,
+    "after the timeout the report is still built and INT goes low": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 104,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 12.541,
+   "reports_built": 14,
+   "int_kinds": {
+    "report": 14,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 16,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 14,
+   "waits_spun": 14,
+   "wait_max_ms": 15.5069,
+   "marker_problems_ms": [],
+   "loop": [
+    "ldrb r3, [r0]",
+    "cmp r3, #0xab",
+    "beq #0x1050",
+    "adds r3, r1, #1",
+    "cmp r1, r2",
+    "mov r1, r3",
+    "blo #0x1042"
+   ],
+   "loop_static_cycles": 10,
+   "pass_cycle_counts": {
+    "10": 524958,
+    "65": 24,
+    "63": 4
+   },
+   "passes": [
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500,
+    37500
+   ],
+   "timed_out_wait_ms": [
+    15.5068,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5068,
+    15.5069,
+    15.5068,
+    15.5069,
+    15.5068
+   ],
+   "nominal_wait_ms": 15.5021,
+   "touched_frame_ms": [
+    15.46,
+    33.294,
+    31.691,
+    33.27,
+    31.658,
+    33.276,
+    31.656,
+    33.267,
+    31.655,
+    33.268,
+    31.656,
+    33.266,
+    31.658
+   ]
+  },
+  {
+   "name": "step5 late acknowledge (driver IRQ latency 18 ms): the wait ends on the acknowledge",
+   "pass": true,
+   "items": {
+    "waits that spin until the acknowledge arrives": true,
+    "each spinning wait ends while the D0 00 AB write is on the bus or right after it (<= 100 us)": true,
+    "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
+    "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010": true,
+    "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish": true,
+    "INT low at the end of every mode-0 publish that built a report": true,
+    "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm pulse delay(100) and proximity pulse delay(40) inside their calls": true,
+    "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero values": true,
+    "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
+    "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
+    "reports built while touched": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 111,
+   "findings": [],
+   "unexpected_resets": [],
+   "mean_period_ms": 11.508,
+   "reports_built": 21,
+   "int_kinds": {
+    "report": 21,
+    "release": 2,
+    "palm": 0,
+    "proximity": 0
+   },
+   "palm_pulse_ms": [],
+   "int_problems": [],
+   "reads_checked": 22,
+   "read_problems": [],
+   "reads_after_an_ack_ms": [],
+   "lifts": 2,
+   "release_after_publishes": [
+    null,
+    1
+   ],
+   "release_problems": [],
+   "palm_values_seen": [],
+   "palm_problems": [],
+   "waits": 21,
+   "waits_spun": 19,
+   "wait_max_ms": 12.9079,
+   "marker_problems_ms": [],
+   "spinning_waits": 19,
+   "spun_ms": [
+    3.328,
+    4.916,
+    3.309,
+    4.919,
+    3.312,
+    4.919,
+    3.307,
+    4.919,
+    3.308,
+    4.919
+   ],
+   "end_after_ack_stop_us": [
+    -84.3,
+    -84.3,
+    -84.3,
+    -84.3,
+    -84.3,
+    -84.3,
+    -84.3,
+    -84.3,
+    -84.3,
+    -84.3
+   ]
+  },
+  {
+   "name": "step5 stack (standard and palm, every instruction): high-water and depth below detect, the tracker ROM entries, report_build and delay",
+   "high_water": {
+    "standard": 592,
+    "palm": 592
+   },
+   "depth": {
+    "detect": 528,
+    "trk_cost": 112,
+    "trk_assign": 84,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "static_bounds": {
+    "detect": 560,
+    "trk_cost": 112,
+    "trk_assign": 124,
+    "trk_update": 112,
+    "smooth": 88,
+    "report_build": 60,
+    "delay": 0
+   },
+   "static_peak": 700,
+   "findings": [],
+   "items": {
+    "high-water 592 bytes in standard within the static peak 700": true,
+    "high-water 592 bytes in palm within the static peak 700": true,
+    "report_build and delay reached": true,
+    "depth below each entry within its static bound (rom.py bound plus our callbacks)": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "pass": true
+  }
+ ]
+}

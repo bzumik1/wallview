@@ -21,7 +21,7 @@ CFG_BASE = 0x1604
 CFG_FRAME_PERIOD = CFG_BASE + 0x6B
 CFG_SECONDARY_SCAN = CFG_BASE + 0x21
 MS_PS = 10 ** 9
-STEPS = ("step0", "step1", "step2", "step3", "step4")
+STEPS = ("step0", "step1", "step2", "step3", "step4", "step5")
 IRQ3_EXCEPTION = 16 + 3
 AFE_IRQ_STATUS = 0x40001084
 STACK_TOP = 0x20000370
@@ -100,6 +100,48 @@ TRACK_SETTLE_FRAMES = 3
 TRACK_POSITION_SPREAD = 40
 RELEASE_FRAMES = 5
 LIFT_SEQUENCE = [(0, []), (0, []), (1, [3]), (1, [0]), (0, [])]
+REPORT_RAM = 0x20000010
+REPORT_READ = 28
+REPORT_SENT = 0x20000064
+I2C_BASE = 0x20000AEC
+KEY_STATE = 0x20000A60
+DIAG_BYTES = (0x20000A2E, 0x20000A2C, 0x20000A5D, 0x20000A1A)
+CFG_SWAP_XY = CFG_BASE + 0x27
+CFG_SLOTS = CFG_BASE + 0x0B
+SLOT_AMP = 0x12
+ACK = 0xAB
+MARKER = 0x55
+ACK_COMMAND = [0xD0, 0x00, ACK]
+ACK_WAIT_PASSES = 37500
+ACK_PASS_CYCLES = 10
+PALM_REPORT_HOLDOFF = (59, 1)
+PALM_PULSE_UNITS = 100
+PROX_PULSE_UNITS = 40
+DELAY_ENTRY = 0xD516
+PALM_PULSE_MS = (0.8, 1.2)
+QUIET_FRAMES = 0x20000A1D
+QUIET_RELEASE = 6
+STEP5_SCENARIOS = STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS + STEP4_MULTI_SCENARIOS
+STEP5_STACK_SCENARIOS = ("standard", "palm")
+STEP5_STACK_ENTRIES = ("detect",) + TRACK_ENTRIES + ("report_build", "delay")
+STEP5_STACK_CHECK = ("step5 stack (standard and palm, every instruction): high-water and depth below detect, the "
+                     "tracker ROM entries, report_build and delay")
+STEP5_NOACK_CHECK = "step5 no acknowledge (middle touch, host reads without D0 00 AB): the wait times out"
+LATE_ACK_LATENCY_MS = 18
+STEP5_LATE_CHECK = (f"step5 late acknowledge (driver IRQ latency {LATE_ACK_LATENCY_MS} ms): the wait ends on the "
+                    "acknowledge")
+STEP5_PALM_CHECK = "step5 palm hold-off 59 and 1 (resting finger, palm 1700-2000 ms)"
+NOACK_READ_DELAY_US = 200
+PALM_RUN_FINGERS = ((1000, 3400, 2.0, 1.5, 150, 1.0), (1700, 2000, 9.0, 5.0, 230, 2.6))
+PALM_RUN_MS = 3600
+STEP5_MODE_COMMAND_MS = 900
+STEP5_MODE_RUN_MS = 2600
+STEP5_MODE_FINGERS = ((700, 2500, 6.0, 3.0, 150, 1.0), (1600, 1900, 10.0, 5.5, 230, 2.6))
+STEP5_MODE_RUNS = (
+    {"name": "2 (D108 during a touch, palm during mode 2)", "command": 0x08, "mode": 2},
+    {"name": "3 (D10B during a touch)", "command": 0x0B, "mode": 3},
+    {"name": "7 (D101 during a touch)", "command": 0x01, "mode": 7},
+)
 
 
 def source_files(repo=REPO):
@@ -168,6 +210,11 @@ def expected_names(step):
         return ([f"step4 {s} ram={p}" for p in RAM_POLICIES
                  for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS + STEP4_MULTI_SCENARIOS]
                 + [f"step4 touch {place[0]}" for place in TOUCH_PLACES] + [STEP4_STACK_CHECK, STEP4_MODE5_CHECK])
+    if step == "step5":
+        return ([f"step5 {s} ram={p}" for p in RAM_POLICIES for s in STEP5_SCENARIOS]
+                + [f"step5 touch {place[0]}" for place in TOUCH_PLACES]
+                + [f"step5 mode {m['name']}" for m in STEP5_MODE_RUNS]
+                + [STEP5_PALM_CHECK, STEP5_NOACK_CHECK, STEP5_LATE_CHECK, STEP5_STACK_CHECK])
     return []
 
 
@@ -734,6 +781,8 @@ def proximity_check(image_path, symbols):
     fingers = [Finger(t0, t1, row, col, amp, sigma=sigma) for t0, t1, row, col, amp, sigma in PROX_FINGERS]
     sim = system.vendor_system(str(image_path), panel=AffinePanel(seed=1, fingers=fingers))
     probe = Step2Probe(sim, symbols, image_path.read_bytes())
+    publish = []
+    sim.chip.add_call_watch(symbols["publish"], Window(lambda c: c.now(), lambda c, t0: publish.append((t0, c.now()))))
     sim.host.start("prox", proximity_host)
     sim.run_ms(PROX_RUN_MS)
     enable_ps = PROX_ENABLE_MS * MS_PS
@@ -741,7 +790,9 @@ def proximity_check(image_path, symbols):
     changes = [after[k][0] for k in range(1, len(after))
                if {after[k - 1][1], after[k][1]} == {0x80, 0x81}]
     edges = [(t, level) for t, level in sim.int_edges if t > enable_ps]
-    pulses = [(lo, hi) for (lo, l0), (hi, l1) in zip(edges[0::2], edges[1::2]) if l0 == 0 and l1 == 1]
+    all_pulses = [(lo, hi) for (lo, l0), (hi, l1) in zip(edges[0::2], edges[1::2]) if l0 == 0 and l1 == 1]
+    reports = [(lo, hi) for lo, hi in all_pulses if inside(publish, lo)]
+    pulses = [pulse for pulse in all_pulses if pulse not in reports]
     widths = [round((hi - lo) / 1e9, 3) for lo, hi in pulses]
     reads = [line[-1] for line in sim.host.lines if line[0] == "X"]
     resets = [c for _, c in sim.chip.resets if c != "reset line"]
@@ -749,7 +800,8 @@ def proximity_check(image_path, symbols):
         "first change from the host value 1 to 0x80 without a pulse": bool(after) and after[0][1] == 0x80,
         "near (0x81) while the finger hovers, far (0x80) after the 20-frame hold": "81" in reads and reads[-1] == "80"
                                                                                    and after[-1][1] == 0x80,
-        "one INT low pulse per 0x80/0x81 change": len(pulses) == len(changes) >= 2 and len(edges) == 2 * len(pulses),
+        "one INT low pulse per 0x80/0x81 change (touch reports of publish, step 5, set apart)":
+            len(pulses) == len(changes) >= 2 and len(edges) == 2 * len(all_pulses),
         f"pulse width {PROX_PULSE_MS[0]}-{PROX_PULSE_MS[1]} ms (delay(40))": bool(widths) and all(
             PROX_PULSE_MS[0] <= w <= PROX_PULSE_MS[1] for w in widths),
         "each pulse inside the proximity call that changed the state": all(
@@ -759,6 +811,7 @@ def proximity_check(image_path, symbols):
     return {"name": STEP2_PROXIMITY_CHECK, "pass": all(items.values()), "items": items,
             "d04b_reads": reads, "state_changes_ms": [round(t / 1e9, 3) for t in changes],
             "pulses_ms": [[round(lo / 1e9, 3), w] for (lo, _), w in zip(pulses, widths)],
+            "report_pulses": len(reports),
             "findings": [f["kind"] for f in sim.chip.findings[:10]]}
 
 
@@ -1072,10 +1125,12 @@ class Step4Probe(Step3Probe):
         return True
 
     def publish_entry(self, chip):
-        return chip.now(), self.ram(TOUCH_COUNT)
+        return chip.now(), self.ram(TOUCH_COUNT), self.ram(REPORT_SENT), self.ram(RECAL_MARK)
 
     def publish_return(self, chip, token):
-        self.publish_windows.append((token[0], chip.now(), token[1]))
+        t0, touches, sent, recal = token
+        released = MARKER in (sent, recal) and self.ram(REPORT_SENT) == 0 and self.ram(RECAL_MARK) == 0
+        self.publish_windows.append((t0, chip.now(), touches, released))
 
     def slot_problems(self):
         problems = []
@@ -1106,9 +1161,7 @@ class Step4Probe(Step3Probe):
         return checked, stuck
 
     def release_while_touched(self):
-        lows = [t for t, level in self.sim.int_edges if level == 0]
-        return [round(t / 1e9, 3) for t in lows
-                if any(a <= t <= b and touches for a, b, touches in self.publish_windows)]
+        return [round(b / 1e9, 3) for a, b, touches, released in self.publish_windows if touches and released]
 
     def step4_items(self, touched, release_required=True):
         items = {
@@ -1116,7 +1169,8 @@ class Step4Probe(Step3Probe):
                 not self.rom_outside,
             "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions "
             "inside 0..cfg16(0xa0/0xa2))": not self.slot_problems(),
-            "publish sends no release report (INT low) while touch_count != 0": not self.release_while_touched(),
+            "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)":
+                not self.release_while_touched(),
         }
         if touched:
             checked, stuck = self.release_checks()
@@ -1298,6 +1352,557 @@ def step4_checks(image_path):
     return checks
 
 
+def expected_report(slots_raw, slot_count, swap, key_state, diag):
+    points = []
+    for s in range(slot_count):
+        rec = slots_raw[s * SLOT_BYTES:(s + 1) * SLOT_BYTES]
+        if rec[2] != 1:
+            continue
+        x, y = struct.unpack_from("<HH", rec, 0x0E)
+        if swap:
+            x, y = y, x
+        points.append([((rec[0] << 4) | (rec[1] << 1)) & 0xFF, (x >> 4) & 0xFF, (y >> 4) & 0xFF,
+                       ((x & 0xF) << 4) | (y & 0xF), rec[SLOT_AMP]])
+    if not points:
+        return None
+    out = points[0] + [len(points) | (key_state & 0x80), ACK]
+    for point in points[1:]:
+        out += point
+    if len(points) > 1:
+        out.append(ACK)
+    return bytes(out + list(diag))
+
+
+def inside(windows, t):
+    return next((w for w in windows if w[0] <= t <= w[1]), None)
+
+
+class Step5Probe(Step4Probe):
+    def __init__(self, sim, symbols, image):
+        super().__init__(sim, symbols, image)
+        self.swap = image[CFG_SWAP_XY] == 1
+        self.slot_count = image[CFG_SLOTS]
+        self.publishes = []
+        self.builds = []
+        self.waits = []
+        self.delays = []
+        self.chip.add_call_watch(symbols["ack_wait"], Window(lambda c: c.now(), self.wait_return))
+        self.chip.add_call_watch(rom_veneers(("report_build",))["report_build"],
+                                 Window(self.build_entry, self.build_return))
+        self.chip.add_call_watch(DELAY_ENTRY, Window(lambda c: self.delays.append((c.now(), c.reg("r0"))) and None,
+                                                     lambda c, tok: None))
+
+    def publish_entry(self, chip):
+        token = super().publish_entry(chip)
+        return token, {"t0": token[0], "touches": token[1], "sent_in": token[2], "recal_in": token[3],
+                       "mode": self.ram(MODE_BYTE), "palm": self.ram(PALM_HOLDOFF),
+                       "quiet": self.ram(QUIET_FRAMES),
+                       "gesture": self.ram(0x20000A71), "builds_before": len(self.builds),
+                       "waits_before": len(self.waits)}
+
+    def publish_return(self, chip, token):
+        base, record = token
+        super().publish_return(chip, base)
+        record.update({"t1": chip.now(), "sent": self.ram(REPORT_SENT), "recal": self.ram(RECAL_MARK),
+                       "report": bytes(chip.read_ram(REPORT_RAM, REPORT_READ)), "int": self.sim.gpio.int_level,
+                       "built": len(self.builds) > record["builds_before"],
+                       "waited": len(self.waits) > record["waits_before"],
+                       "released": self.publish_windows[-1][3]})
+        self.publishes.append(record)
+
+    def wait_return(self, chip, t0):
+        self.waits.append((t0, chip.now(), chip.read_ram(REPORT_RAM, 1)[0]))
+
+    def build_entry(self, chip):
+        diag = [chip.read_ram(a, 1)[0] for a in DIAG_BYTES]
+        return (chip.now(), self.ram(I2C_BASE, 4), bytes(chip.read_ram(SLOT_RECORDS, SLOTS * SLOT_BYTES)),
+                self.ram(KEY_STATE), diag, self.waits[-1][1] if self.waits else None)
+
+    def build_return(self, chip, token):
+        t0, base, slots_raw, key_state, diag, wait_end = token
+        report = bytes(chip.read_ram(REPORT_RAM, REPORT_READ))
+        expected = expected_report(slots_raw, self.slot_count, self.swap, key_state, diag)
+        self.builds.append({"t0": t0, "t1": chip.now(), "base": base, "wait_end": wait_end,
+                            "decoded": expected is not None and report[:len(expected)] == expected,
+                            "points": None if expected is None else (len(expected) - 4 - (len(expected) > 11)) // 5})
+
+    def host_reads(self):
+        return [(line[1] * 1000, bytes.fromhex(line[-1])) for line in self.sim.host.lines if line[0] == "D"]
+
+    def acks(self):
+        return [(tr["t0"], tr["t1"]) for tr in self.sim.host.transactions
+                if tr["ok"] and tr["messages"] and tr["messages"][0] == ("w", ACK_COMMAND)]
+
+    def mode0(self):
+        return [p for p in self.publishes if p["mode"] == 0]
+
+    def wanted(self, p):
+        return p["touches"] != 0 and p["gesture"] == 0
+
+    def read_problems(self):
+        falls = [t for t, level in self.sim.int_edges if level == 0]
+        reads = self.host_reads()
+        acks = self.acks()
+        windows = [(p["t0"], p["t1"], p) for p in self.publishes]
+        problems, checked, after_ack = [], 0, []
+        for k, fall in enumerate(falls):
+            window = inside(windows, fall)
+            if window is None:
+                continue
+            following = falls[k + 1] if k + 1 < len(falls) else None
+            read = next((r for r in reads if r[0] > fall and (following is None or r[0] < following)), None)
+            if read is None:
+                continue
+            checked += 1
+            expected = window[2]["report"]
+            if any(fall < t0 < read[0] for t0, _ in acks):
+                after_ack.append(round(fall / 1e9, 3))
+                expected = bytes([ACK]) + expected[1:]
+            if read[1] != expected:
+                problems.append((round(fall / 1e9, 3), read[1][:8].hex(), expected[:8].hex()))
+        return checked, problems, after_ack
+
+    def int_problems(self):
+        edges = list(self.sim.int_edges)
+        starts = sorted(t for t, n in self.calls if n == "frame_start")
+        noise = self.returns["noise_stat_cm"]
+        prox_entries = [t for t, n in self.calls if n == "proximity"]
+        prox = list(zip(prox_entries, self.returns["proximity"]))
+        publish = [(p["t0"], p["t1"], p) for p in self.publishes]
+        problems, kinds, widths = [], {"report": 0, "release": 0, "palm": 0, "proximity": 0}, []
+        for k, (t, level) in enumerate(edges):
+            if level != (0 if k % 2 == 0 else 1):
+                problems.append(f"edge {k} at {t / 1e9:.3f} ms does not alternate")
+        for k in range(0, len(edges), 2):
+            fall = edges[k][0]
+            rise = edges[k + 1][0] if k + 1 < len(edges) else None
+            pub = inside(publish, fall)
+            if pub and rise is not None and rise <= pub[1]:
+                units = [u for t, u in self.delays if fall < t < rise]
+                widths.append(round((rise - fall) / 1e9, 3))
+                if units != [PALM_PULSE_UNITS] or pub[2]["palm"] not in PALM_REPORT_HOLDOFF:
+                    problems.append(f"pulse at {fall / 1e9:.3f} ms in publish: delay {units}, palm {pub[2]['palm']}")
+                kinds["palm"] += 1
+                continue
+            win = inside(prox, fall)
+            if win and rise is not None and rise <= win[1]:
+                units = [u for t, u in self.delays if fall < t < rise]
+                if units != [PROX_PULSE_UNITS]:
+                    problems.append(f"proximity pulse at {fall / 1e9:.3f} ms: delay {units}")
+                kinds["proximity"] += 1
+                continue
+            if pub is None:
+                problems.append(f"INT low at {fall / 1e9:.3f} ms outside publish and proximity")
+                continue
+            kinds["release" if pub[2]["released"] else "report"] += 1
+            if not pub[2]["released"] and not pub[2]["built"]:
+                problems.append(f"INT low at {fall / 1e9:.3f} ms from a publish that built nothing")
+            if pub[2]["built"] and fall < self.builds[pub[2]["builds_before"]]["t1"]:
+                problems.append(f"INT low at {fall / 1e9:.3f} ms before report_build returned")
+            if rise is None:
+                continue
+            between = [s for s in starts if fall < s < rise]
+            if len(between) != 1:
+                problems.append(f"INT low {fall / 1e9:.3f}-{rise / 1e9:.3f} ms spans {len(between)} frame starts")
+            elif not any(between[0] < r <= rise for r in noise):
+                problems.append(f"INT high at {rise / 1e9:.3f} ms before noise_stat_cm of its frame")
+        return problems, kinds, widths
+
+    def palm_problems(self):
+        problems, seen = [], set()
+        for p in self.mode0():
+            if not self.wanted(p) or p["palm"] == 0:
+                continue
+            seen.add(p["palm"])
+            pulses = [u for t, u in self.delays if p["t0"] < t < p["t1"] and u == PALM_PULSE_UNITS]
+            edges = [e for e in self.sim.int_edges if p["t0"] <= e[0] <= p["t1"]]
+            if p["palm"] in PALM_REPORT_HOLDOFF:
+                ok = (p["report"][:7] == bytes([ACK, 0, 0, 0, 0, 0, ACK]) and len(pulses) == 1 and not p["built"]
+                      and [level for _, level in edges] == [0, 1])
+            else:
+                ok = not pulses and not edges and not p["built"] and not p["waited"]
+            if not ok:
+                problems.append((round(p["t0"] / 1e9, 3), p["palm"]))
+        return problems, sorted(seen)
+
+    def release_problems(self):
+        pubs = self.mode0()
+        rule = [(round(p["t0"] / 1e9, 3), p["quiet"]) for p in pubs if not self.wanted(p) and p["released"] != (
+            p["recal_in"] == MARKER or (p["sent_in"] == MARKER and p["quiet"] == QUIET_RELEASE))]
+        lifts, problems = [], []
+        for k in range(1, len(pubs)):
+            if not (pubs[k - 1]["touches"] and not pubs[k]["touches"]):
+                continue
+            later = pubs[k:]
+            nxt = next((j for j, p in enumerate(later) if p["touches"]), len(later))
+            released = next((j for j, p in enumerate(later[:nxt]) if p["released"]), None)
+            lifts.append(released)
+            if released is None and nxt < len(later) and any(p["quiet"] >= QUIET_RELEASE for p in later[:nxt]):
+                problems.append(("no release before the next touch", round(pubs[k]["t0"] / 1e9, 3)))
+        last = pubs[-1] if pubs else None
+        stuck = bool(last) and not last["touches"] and last["sent"] == MARKER and last["quiet"] > QUIET_RELEASE
+        return lifts, rule + problems, stuck
+
+    def first_marker_problems(self):
+        wanted = [p for p in self.mode0() if self.wanted(p)]
+        return [round(p["t0"] / 1e9, 3) for p in wanted if p["sent"] != MARKER]
+
+    def step5_items(self, touched, driver=True):
+        int_problems, kinds, widths = self.int_problems()
+        checked, read_bad, after_ack = self.read_problems()
+        lifts, release_bad, stuck = self.release_problems()
+        palm_bad, palm_seen = self.palm_problems()
+        built0 = [p for p in self.mode0() if p["built"]]
+        items = {
+            "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on":
+                not self.first_marker_problems(),
+            "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010":
+                all(b["base"] == REPORT_RAM and b["wait_end"] is not None and b["wait_end"] <= b["t0"]
+                    for b in self.builds),
+            "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish":
+                all(b["decoded"] for b in self.builds),
+            "INT low at the end of every mode-0 publish that built a report": all(p["int"] == 0 for p in built0),
+            "INT edges: report or release low from publish until after noise_stat_cm of the next frame; palm "
+            "pulse delay(100) and proximity pulse delay(40) inside their calls": not int_problems,
+            "palm hold-off (mode 0): empty report and one INT pulse at 59 and 1 only, nothing at other non-zero "
+            "values": not palm_bad,
+        }
+        if driver:
+            items["the host reads every report as published (first read after each INT low from publish; byte 0 "
+                  "0xAB when the driver acknowledged an earlier read in between)"] = (
+                not read_bad and checked > 0)
+            items["every acknowledge wait ends on 0xAB at report byte 0, none times out"] = all(
+                w[2] == ACK for w in self.waits)
+        if touched:
+            items["reports built while touched"] = bool(self.builds)
+            items["release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or "
+                  "0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames "
+                  "reaches 6; none stuck at the end"] = not release_bad and not stuck and any(
+                      r is not None for r in lifts)
+        info = {"reports_built": len(self.builds), "int_kinds": kinds, "palm_pulse_ms": widths[:6],
+                "int_problems": int_problems[:5], "reads_checked": checked, "read_problems": read_bad[:5],
+                "reads_after_an_ack_ms": after_ack[:5],
+                "lifts": len(lifts), "release_after_publishes": lifts[:10], "release_problems": release_bad[:5],
+                "palm_values_seen": palm_seen,
+                "palm_problems": palm_bad[:5], "waits": len(self.waits),
+                "waits_spun": sum(1 for w in self.waits if w[1] - w[0] > 50 * self.chip.cycle_ps),
+                "wait_max_ms": round(max((w[1] - w[0] for w in self.waits), default=0) / 1e9, 4),
+                "marker_problems_ms": self.first_marker_problems()[:5]}
+        return items, info
+
+    def first_report_ms(self, after_ms):
+        falls = [t for t, level in self.sim.int_edges if level == 0 and t > after_ms * MS_PS]
+        built = [(p["t0"], p["t1"]) for p in self.publishes if p["built"]]
+        first = next((t for t in falls if inside(built, t)), None)
+        return None if first is None else round(first / 1e9, 3)
+
+    def release_after_ms(self, after_ms):
+        falls = [t for t, level in self.sim.int_edges if level == 0 and t > after_ms * MS_PS]
+        released = [(p["t0"], p["t1"]) for p in self.publishes if p["released"]]
+        first = next((t for t in falls if inside(released, t)), None)
+        return None if first is None else round(first / 1e9, 3)
+
+
+def step5_result(name, sim, probe, items, info, resets):
+    items["no finding, fault or unexpected reset"] = not sim.chip.findings and not resets
+    return {"name": name, "pass": all(items.values()), "items": items, "frames": sim.timer.reload_count,
+            "findings": [f["kind"] for f in sim.chip.findings[:10]], "unexpected_resets": resets[:5],
+            "mean_period_ms": probe.periods()[1], **info}
+
+
+def step5_scenario(image_path, symbols, name, ram_policy):
+    chip, core_scenarios, _, system = sim_imports()
+    factory = lambda panel=None, **options: system.vendor_system(str(image_path), panel=panel, **options)
+    sim, duration = core_scenarios.build(factory, name, 1, ram_policy=ram_policy)
+    probe = Step5Probe(sim, symbols, image_path.read_bytes())
+    sim.run_ms(duration)
+    resets = [(round(t / chip.MS, 2), cause) for t, cause in sim.chip.resets if cause != "reset line"]
+    wrong_order, frame_count = probe.order_problems(STEP4_ORDER)
+    touched = name != "idle"
+    items = {"frame steps in vendor order (frame_start .. tracker, gesture_post, publish), every frame":
+                 not wrong_order and frame_count > 2,
+             **probe.step3_items(), **probe.step4_items(touched, name != "recal")}
+    step5_items, info = probe.step5_items(touched)
+    items.update(step5_items)
+    if name in STEP1_SCENARIOS:
+        step1_items, _ = probe.evaluate()
+        for key in ("frame steps in vendor order (frame_start .. ref_minus_raw), every frame",
+                    "callback slots 0x20000ab4-0x20000ac4",
+                    "INT: low with the release report, high after ref_minus_raw of the next frame"):
+            del step1_items[key]
+        items.update(step1_items)
+    info.update({"int_edges_ms": [[round(t / 1e9, 3), level] for t, level in sim.int_edges[:6]],
+                 "int_edge_count": len(sim.int_edges), "frame_order_problems": wrong_order[:5],
+                 "touch_count_max": probe.step4_info()["touch_count_max"],
+                 "host_content_digest": sim.host_digest(False)})
+    return step5_result(f"step5 {name} ram={ram_policy}", sim, probe, items, info, resets)
+
+
+def touch5_check(image_path, symbols, budget, place):
+    label, row, col, _ = place
+    bounds = {name: static_depth(image_path, "rom_" + name) for name in STEP5_STACK_ENTRIES}
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel, Finger
+    from host import mainline_driver
+    panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
+    sim = system.vendor_system(str(image_path), panel=panel, take_point="instr")
+    probe = Step5Probe(sim, symbols, image_path.read_bytes())
+    stack = StackProbe(sim, STEP5_STACK_ENTRIES)
+    sim.host.start("driver", mainline_driver)
+    sim.run_ms(TOUCH_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    wrong_order, frame_count = probe.order_problems(STEP4_ORDER)
+    track = single_track(probe, (TOUCH_MS[0] * MS_PS, TOUCH_MS[1] * MS_PS))
+    high_water = STACK_TOP - stack.lowest
+    items = {
+        "frame steps in vendor order, every frame": not wrong_order and frame_count > 2,
+        **probe.step3_items(), **probe.step4_items(True),
+        "lift as algorithms 12.5: two silent frames, pressed (flags 3), released (flags 0), then nothing":
+            track["lift_as_documented"] and track["end_free"],
+    }
+    step5_items, info = probe.step5_items(True)
+    items.update(step5_items)
+    items[f"high-water within the static peak {budget}"] = high_water <= budget
+    items["depth below rom_detect, the tracker ROM entries, report_build and delay within their static bounds "
+          "(rom.py bound plus our callbacks); report_build reached"] = (
+        all(stack.depth[n] is None or stack.depth[n] <= bounds[n] for n in bounds)
+        and stack.depth["report_build"] is not None)
+    info.update({"high_water": high_water, "depth": stack.depth, "static_bounds": bounds,
+                 "first_report_int_ms": probe.first_report_ms(TOUCH_MS[0]),
+                 "release_int_ms": probe.release_after_ms(TOUCH_MS[1])})
+    return step5_result(f"step5 touch {label}", sim, probe, items, info, resets)
+
+
+def fingers_panel(spec):
+    from frontend import AffinePanel, Finger
+    return AffinePanel(seed=1, fingers=[Finger(t0, t1, row, col, amp, sigma=sigma)
+                                        for t0, t1, row, col, amp, sigma in spec])
+
+
+def palm5_check(image_path, symbols):
+    chip, _, _, system = sim_imports()
+    from host import mainline_driver
+    sim = system.vendor_system(str(image_path), panel=fingers_panel(PALM_RUN_FINGERS))
+    probe = Step5Probe(sim, symbols, image_path.read_bytes())
+    sim.host.start("driver", mainline_driver)
+    sim.run_ms(PALM_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    items, info = probe.step5_items(True)
+    seen = info["palm_values_seen"]
+    items["publish with a report wanted reached at hold-off 59 and 1 (and other non-zero values)"] = (
+        59 in seen and 1 in seen and len(seen) > 2)
+    items[f"palm pulse width {PALM_PULSE_MS[0]}-{PALM_PULSE_MS[1]} ms (delay(100))"] = bool(
+        info["palm_pulse_ms"]) and all(PALM_PULSE_MS[0] <= w <= PALM_PULSE_MS[1] for w in info["palm_pulse_ms"])
+    empty = [r for t, r in probe.host_reads() if r[:7] == bytes([ACK, 0, 0, 0, 0, 0, ACK])]
+    items["the driver reads the empty report after each palm pulse"] = len(empty) >= info["int_kinds"]["palm"] >= 2
+    info["empty_reports_read"] = len(empty)
+    return step5_result(STEP5_PALM_CHECK, sim, probe, items, info, resets)
+
+
+def noack_host(runner, prog):
+    yield ("reset", 10 * MS_PS)
+    prog.consumed["fall"] = len(prog.edges["fall"])
+    while True:
+        res = yield ("edge", "fall", None, True)
+        if res != "edge":
+            continue
+        yield ("sleep", NOACK_READ_DELAY_US * 10 ** 6)
+        tr = yield ("xfer", [("w", [0xD0, 0x00]), ("r", REPORT_READ)])
+        if tr["ok"]:
+            buf = tr["reads"][0]
+            runner.log("D", tr["t0"] // 1000, tr["t1"] // 1000, buf[5] & 0x7F, (buf[0] & 0x0F) >> 1, 0, 0, buf[6],
+                       bytes(buf).hex())
+
+
+def ack_loop(image, symbols):
+    sys.path.insert(0, str(SIM))
+    import capstone
+    import chip
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
+    start = symbols["ack_wait"]
+    code = list(cs.disasm(image[start:start + 64], start))
+    head = next(ins for ins in code if ins.mnemonic == "ldrb")
+    back = next(ins for ins in code if ins.mnemonic in chip.CONDITIONAL and ins.address > head.address
+                and int(ins.op_str.lstrip("#"), 0) == head.address)
+    body = [ins for ins in code if head.address <= ins.address <= back.address]
+    cycles = sum(chip.insn_cycles(ins) for ins in body) + 2
+    return head.address, [f"{ins.mnemonic} {ins.op_str}".strip() for ins in body], cycles
+
+
+def noack_check(image_path, symbols):
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel, Finger
+    image = image_path.read_bytes()
+    head, listing, static_cycles = ack_loop(image, symbols)
+    label, row, col, _ = TOUCH_PLACES[-1]
+    panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
+    sim = system.vendor_system(str(image_path), panel=panel, take_point="instr")
+    probe = Step5Probe(sim, symbols, image)
+    heads = []
+    sim.chip.insn_listeners.append(lambda a: heads.append(sim.chip.now()) if a == head else None)
+    sim.host.start("noack", noack_host)
+    sim.run_ms(TOUCH_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    cycle = sim.chip.cycle_ps
+    passes, deltas = [], {}
+    for t0, t1, byte0 in probe.waits:
+        inner = [t for t in heads if t0 <= t <= t1]
+        passes.append(len(inner))
+        for a, b in zip(inner, inner[1:]):
+            d = round((b - a) / cycle)
+            deltas[d] = deltas.get(d, 0) + 1
+    timed_out = [w for w, n in zip(probe.waits, passes) if n == ACK_WAIT_PASSES]
+    durations = [round((t1 - t0) / 1e9, 4) for t0, t1, _ in timed_out]
+    nominal = ACK_WAIT_PASSES * ACK_PASS_CYCLES * cycle / 1e9
+    step5_items, info = probe.step5_items(True, driver=False)
+    common = max(deltas, key=deltas.get) if deltas else None
+    starts = sorted(t for t, n in probe.calls if n == "frame_start")
+    touched = [(a, b) for a, b in zip(starts, starts[1:]) if TOUCH_MS[0] * MS_PS <= a <= TOUCH_MS[1] * MS_PS]
+    items = {
+        f"ack_wait loop costs {ACK_PASS_CYCLES} cycles per pass under the simulator's time model (static)":
+            static_cycles == ACK_PASS_CYCLES,
+        f"every wait without an acknowledge reads report byte 0 exactly {ACK_WAIT_PASSES} times and ends with "
+        "byte 0 != 0xAB": bool(probe.waits) and all(n == ACK_WAIT_PASSES and w[2] != ACK
+                                                    for w, n in zip(probe.waits, passes)),
+        f"measured: consecutive passes {ACK_PASS_CYCLES} cycles apart (passes with an interrupt between excluded)":
+            common == ACK_PASS_CYCLES,
+        "after the timeout the report is still built and INT goes low": step5_items[
+            "INT low at the end of every mode-0 publish that built a report"] and len(probe.builds) == len(probe.waits),
+        **{k: v for k, v in step5_items.items() if k.startswith(("every built report", "INT edges", "report_build"))},
+    }
+    info.update({"loop": listing, "loop_static_cycles": static_cycles, "pass_cycle_counts": deltas,
+                 "passes": passes[:20], "timed_out_wait_ms": durations[:20],
+                 "nominal_wait_ms": round(nominal, 4),
+                 "touched_frame_ms": [round((b - a) / 1e9, 3) for a, b in touched][:20]})
+    return step5_result(STEP5_NOACK_CHECK, sim, probe, items, info, resets)
+
+
+def late_ack_check(image_path, symbols):
+    chip, _, _, system = sim_imports()
+    from frontend import AffinePanel, Finger
+    from host import mainline_driver
+    label, row, col, _ = TOUCH_PLACES[-1]
+    panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
+    sim = system.vendor_system(str(image_path), panel=panel)
+    probe = Step5Probe(sim, symbols, image_path.read_bytes())
+    sim.host.start("driver", mainline_driver, irq_latency_ps=LATE_ACK_LATENCY_MS * MS_PS)
+    sim.run_ms(TOUCH_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    acks = probe.acks()
+    spun = [w for w in probe.waits if w[1] - w[0] > 50 * sim.chip.cycle_ps]
+    late = [round((w[1] - max((t1 for t0, t1 in acks if t0 <= w[1]), default=0)) / 1e6, 1) for w in spun]
+    step5_items, info = probe.step5_items(True)
+    items = {
+        "waits that spin until the acknowledge arrives": len(spun) >= 3,
+        "each spinning wait ends while the D0 00 AB write is on the bus or right after it (<= 100 us)": all(
+            any(t0 <= w[1] <= t1 + 100 * 10 ** 6 for t0, t1 in acks) for w in spun),
+        **step5_items,
+    }
+    info.update({"spinning_waits": len(spun), "spun_ms": [round((w[1] - w[0]) / 1e9, 3) for w in spun][:10],
+                 "end_after_ack_stop_us": late[:10]})
+    return step5_result(STEP5_LATE_CHECK, sim, probe, items, info, resets)
+
+
+def mode5_host_program(runner, prog, command):
+    yield ("until", STEP5_MODE_COMMAND_MS * MS_PS)
+    tr = yield ("xfer", [("w", [0xD1, command])])
+    runner.log("K", tr["t0"] // 1000, f"d1{command:02x}", int(tr["ok"]))
+
+
+def mode5_run_check(image_path, symbols, run):
+    chip, _, _, system = sim_imports()
+    from host import mainline_driver
+    sim = system.vendor_system(str(image_path), panel=fingers_panel(STEP5_MODE_FINGERS), take_point="instr")
+    probe = Step5Probe(sim, symbols, image_path.read_bytes())
+    stack = StackProbe(sim, ("publish_hook", "report_build"))
+    sim.host.start("driver", mainline_driver)
+    sim.host.start("mode", mode5_host_program, command=run["command"])
+    sim.run_ms(STEP5_MODE_RUN_MS)
+    resets = [c for _, c in sim.chip.resets if c != "reset line"]
+    mode = run["mode"]
+    command = next((line[1] * 1000 for line in sim.host.lines if line[0] == "K" and line[-1] == 1), None)
+    after = [p for p in probe.publishes if p["mode"] == mode]
+    first = after[0]["t0"] if after else None
+    edges_after = [(t, level) for t, level in sim.int_edges if first is not None and t >= first]
+    built_after = [p for p in after if p["built"]]
+    bounds = {n: static_depth(image_path, "rom_" + n) for n in ("publish_hook", "report_build")}
+    items = {
+        f"D1{run['command']:02X} accepted during the touch, mode byte {mode}": command is not None
+        and sim.chip.read_ram(MODE_BYTE, 1)[0] == mode and bool(after),
+        "0x20000064 = 0x55 while touching": all(p["sent"] == MARKER for p in after if p["touches"]
+                                               and not p["released"]) if mode != 3 else True,
+        "depth below publish_hook and report_build within their static bounds": all(
+            stack.depth[n] is None or stack.depth[n] <= bounds[n] for n in bounds)
+        and stack.depth["publish_hook"] is not None,
+    }
+    noise = probe.returns["noise_stat_cm"]
+    if mode == 2:
+        lows = [t for t, level in edges_after if level == 0]
+        items["mode 2: reports built, every report publish ends with INT high"] = bool(built_after) and all(
+            p["int"] == 1 for p in built_after)
+        items["mode 2: palm hold-off ignored (reports built while it is non-zero), no delay(100) pulse"] = any(
+            p["palm"] for p in built_after) and not any(u == PALM_PULSE_UNITS for t, u in probe.delays
+                                                         if t >= first)
+        items["mode 2: INT low only at frame step 14 (after noise_stat_cm, outside publish)"] = bool(lows) and all(
+            any(r <= t and t - r < 2 * MS_PS for r in noise) and inside([(p["t0"], p["t1"]) for p in after], t)
+            is None for t in lows)
+        items["mode 2: every acknowledge wait ends on 0xAB"] = all(w[2] == ACK for w in probe.waits)
+    elif mode == 3:
+        items["mode 3: publish_hook non-zero, no report built, no INT edge after the change"] = (
+            not built_after and not edges_after and not any(p["waited"] for p in after))
+    else:
+        items["mode 7: reports built, INT never pulled low after the change"] = bool(built_after) and not any(
+            level == 0 for _, level in edges_after)
+    timeouts = [w for w in probe.waits if first is not None and w[0] >= first and w[2] != ACK]
+    info = {"command_ms": None if command is None else round(command / 1e9, 3),
+            "first_publish_in_mode_ms": None if first is None else round(first / 1e9, 3),
+            "reports_built_in_mode": len(built_after), "int_edges_after": len(edges_after),
+            "palm_values_in_mode": sorted({p["palm"] for p in built_after}), "waits_timed_out_in_mode": len(timeouts),
+            "depth": stack.depth, "static_bounds": bounds, "high_water": STACK_TOP - stack.lowest}
+    return step5_result(f"step5 mode {run['name']}", sim, probe, items, info, resets)
+
+
+def step5_stack_check(image_path, budget):
+    bounds = {name: static_depth(image_path, "rom_" + name) for name in STEP5_STACK_ENTRIES}
+    out = {"name": STEP5_STACK_CHECK, "high_water": {}, "depth": {}, "static_bounds": bounds, "static_peak": budget,
+           "findings": []}
+    ok = True
+    for name in STEP5_STACK_SCENARIOS:
+        sim, probe, resets = stack_run(image_path, name, STEP5_STACK_ENTRIES)
+        out["high_water"][name] = STACK_TOP - probe.lowest
+        for entry, depth in probe.depth.items():
+            if depth is not None:
+                out["depth"][entry] = max(depth, out["depth"].get(entry, 0))
+        out["findings"] += [f["kind"] for f in sim.chip.findings[:10]]
+        ok = ok and not sim.chip.findings and not resets
+    items = {f"high-water {v} bytes in {k} within the static peak {budget}": v <= budget
+             for k, v in out["high_water"].items()}
+    items["report_build and delay reached"] = "report_build" in out["depth"] and "delay" in out["depth"]
+    items["depth below each entry within its static bound (rom.py bound plus our callbacks)"] = all(
+        depth <= bounds[entry] for entry, depth in out["depth"].items())
+    items["no finding, fault or unexpected reset"] = ok
+    out["items"] = items
+    out["pass"] = all(items.values())
+    return out
+
+
+def step5_checks(image_path):
+    symbols, budget = step_inputs(image_path)
+    checks = []
+    for policy in RAM_POLICIES:
+        for name in STEP5_SCENARIOS:
+            checks.append(step5_scenario(image_path, symbols, name, policy))
+    for place in TOUCH_PLACES:
+        checks.append(touch5_check(image_path, symbols, budget, place))
+    for run in STEP5_MODE_RUNS:
+        checks.append(mode5_run_check(image_path, symbols, run))
+    checks.append(palm5_check(image_path, symbols))
+    checks.append(noack_check(image_path, symbols))
+    checks.append(late_ack_check(image_path, symbols))
+    checks.append(step5_stack_check(image_path, budget))
+    return checks
+
+
 def step_inputs(image_path):
     map_path = image_path.with_name("app.map")
     if not map_path.is_file():
@@ -1331,12 +1936,20 @@ INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries",
              "entry_depth", "depth", "secondary_scan_calls", "row_spread_before_first_ref_minus_raw_ends_ms",
              "end_state", "palm_holdoff_max", "raised_frames_max", "proximity_states", "frame_order_problems",
              "int_problems", "d04b_reads", "state_changes_ms", "pulses_ms", "detect_calls", "cand_count_max",
-             "edge_calls", "edge_axes", "edge_nodes", "edge_values", "edge_mismatches", "detect_depth",
+             "report_pulses", "edge_calls", "edge_axes", "edge_nodes", "edge_values", "edge_mismatches", "detect_depth",
              "touched_frames_with_candidate", "skipped_frames", "first_skipped_frame", "first_skipped_ms",
              "full_frames", "full_frames_ms",
              "periods_seen", "tracker_calls", "track_rom_calls", "touch_count_max", "touched_frames",
              "no_cand_frames_end", "slot_problems", "rom_outside_tracker", "release_while_touched_ms",
-             "static_bounds", "track", "releases_checked", "releases_stuck_ms", "trk_assign_live_slots", "max_live_slots", "mode5_tracker_calls", "first_mode5_frame_ms", "touch_count_in_mode5")
+             "static_bounds", "track", "releases_checked", "releases_stuck_ms", "trk_assign_live_slots", "max_live_slots", "mode5_tracker_calls", "first_mode5_frame_ms", "touch_count_in_mode5",
+             "reports_built", "int_kinds", "palm_pulse_ms", "reads_checked", "read_problems", "reads_after_an_ack_ms",
+             "lifts", "release_after_publishes",
+             "release_problems", "palm_values_seen", "palm_problems", "waits", "waits_spun", "wait_max_ms",
+             "marker_problems_ms", "first_report_int_ms", "release_int_ms", "empty_reports_read", "loop",
+             "loop_static_cycles", "pass_cycle_counts", "passes", "timed_out_wait_ms", "nominal_wait_ms",
+             "touched_frame_ms", "spinning_waits", "spun_ms", "end_after_ack_stop_us", "command_ms",
+             "first_publish_in_mode_ms", "reports_built_in_mode", "int_edges_after", "palm_values_in_mode",
+             "waits_timed_out_in_mode")
 
 
 def show(checks):
@@ -1356,7 +1969,7 @@ def run(step, image_path, variant, write):
     import build
     image = image_path.read_bytes()
     checks = {"step0": step0_checks, "step1": step1_checks, "step2": step2_checks, "step3": step3_checks,
-              "step4": step4_checks}[step](image_path)
+              "step4": step4_checks, "step5": step5_checks}[step](image_path)
     show(checks)
     att = {"format": 1, "step": step, "date": datetime.date.today().isoformat(),
            "source_sha256": source_hash(), "variant": variant, "compiler": build.compiler_version(),

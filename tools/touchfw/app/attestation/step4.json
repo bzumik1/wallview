@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step4",
  "date": "2026-12-07",
- "source_sha256": "36f3104eabe7eab2f5523ee512488f1b5a964da0a53e51de44adb229a88156f6",
+ "source_sha256": "3ff843b7a9e74670058d1003a1eb16ed0c56e35c605b787c0e93f9ec4c3be0b6",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
+ "image_sha256": "c59c69099420d763263f7ccbfa15838c1416da0e7113e376a2d0919a818a0036",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -20,7 +20,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "no candidate, no tracker ROM call, touch_count 0 throughout": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -87,7 +87,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -96,14 +96,14 @@
     "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
     "INT high only after noise_stat_cm of its frame": true
    },
-   "frames": 498,
+   "frames": 499,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "03a293eed205c161",
+   "host_content_digest": "db61781a6229af34",
    "int_edges_ms": [
     [
      273.404,
@@ -114,18 +114,26 @@
      1
     ],
     [
-     2277.819,
+     730.245,
      0
     ],
     [
-     2289.919,
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
      1
     ]
    ],
-   "int_edge_count": 4,
+   "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.961,
-   "detect_calls": 494,
+   "mean_period_ms": 16.939,
+   "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
    "edge_axes": [],
@@ -133,16 +141,16 @@
    "edge_values": [],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 494,
+   "tracker_calls": 495,
    "track_rom_calls": {
-    "trk_cost": 313,
+    "trk_cost": 312,
     "trk_assign": 52,
-    "trk_update": 357,
+    "trk_update": 356,
     "smooth": 11
    },
    "touch_count_max": 2,
-   "touched_frames": 313,
-   "no_cand_frames_end": 130,
+   "touched_frames": 312,
+   "no_cand_frames_end": 132,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -165,18 +173,18 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 619,
+   "frames": 620,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a194f070de536d30",
+   "host_content_digest": "5f6d6f44098190f0",
    "int_edges_ms": [
     [
      273.404,
@@ -187,28 +195,28 @@
      1
     ],
     [
-     3059.444,
+     728.613,
      0
     ],
     [
-     3059.848,
+     743.385,
      1
     ],
     [
-     3801.234,
+     744.003,
      0
     ],
     [
-     3801.635,
+     757.937,
      1
     ]
    ],
-   "int_edge_count": 12,
+   "int_edge_count": 370,
    "frame_order_problems": [],
-   "mean_period_ms": 11.948,
-   "detect_calls": 615,
+   "mean_period_ms": 11.933,
+   "detect_calls": 616,
    "cand_count_max": 3,
-   "edge_calls": 48,
+   "edge_calls": 50,
    "edge_axes": [
     0,
     1
@@ -226,6 +234,7 @@
     ]
    ],
    "edge_values": [
+    210,
     211,
     212,
     213,
@@ -233,19 +242,20 @@
     215,
     216,
     217,
-    218
+    218,
+    230
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 615,
+   "tracker_calls": 616,
    "track_rom_calls": {
-    "trk_cost": 172,
-    "trk_assign": 23,
-    "trk_update": 194,
-    "smooth": 61
+    "trk_cost": 174,
+    "trk_assign": 24,
+    "trk_update": 193,
+    "smooth": 60
    },
    "touch_count_max": 2,
-   "touched_frames": 179,
+   "touched_frames": 181,
    "no_cand_frames_end": 250,
    "slot_problems": [],
    "rom_outside_tracker": [],
@@ -254,7 +264,7 @@
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
     "1": 1,
-    "2": 21,
+    "2": 22,
     "3": 1
    },
    "max_live_slots": 3
@@ -269,7 +279,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
@@ -280,7 +290,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "60ba8328e4bce25f",
+   "host_content_digest": "4a3485a8d36c567c",
    "int_edges_ms": [
     [
      273.404,
@@ -291,26 +301,26 @@
      1
     ],
     [
-     756.003,
+     756.005,
      0
     ],
     [
-     756.405,
+     756.406,
      1
     ],
     [
-     1358.906,
+     1360.665,
      0
     ],
     [
-     1359.307,
+     1361.066,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 30,
    "frame_order_problems": [],
-   "mean_period_ms": 13.066,
-   "detect_calls": 349,
+   "mean_period_ms": 13.058,
+   "detect_calls": 350,
    "cand_count_max": 3,
    "edge_calls": 0,
    "edge_axes": [],
@@ -318,23 +328,23 @@
    "edge_values": [],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 349,
+   "tracker_calls": 350,
    "track_rom_calls": {
-    "trk_cost": 31,
-    "trk_assign": 10,
-    "trk_update": 46,
+    "trk_cost": 33,
+    "trk_assign": 12,
+    "trk_update": 50,
     "smooth": 9
    },
    "touch_count_max": 2,
-   "touched_frames": 33,
-   "no_cand_frames_end": 212,
+   "touched_frames": 35,
+   "no_cand_frames_end": 214,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 4,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
-    "2": 10
+    "2": 12
    },
    "max_live_slots": 3
   },
@@ -348,19 +358,19 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true,
     "trk_assign called with at least 3 live slots": true
    },
-   "frames": 351,
+   "frames": 354,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "35e6980306ca64a4",
+   "host_content_digest": "c419adb66edd9950",
    "int_edges_ms": [
     [
      273.404,
@@ -371,27 +381,27 @@
      1
     ],
     [
-     723.382,
+     723.383,
      0
     ],
     [
-     723.783,
+     723.784,
      1
     ],
     [
-     2105.381,
+     752.784,
      0
     ],
     [
-     2105.782,
+     779.02,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 110,
    "frame_order_problems": [],
-   "mean_period_ms": 13.398,
-   "detect_calls": 349,
-   "cand_count_max": 4,
+   "mean_period_ms": 13.279,
+   "detect_calls": 351,
+   "cand_count_max": 3,
    "edge_calls": 3,
    "edge_axes": [
     0,
@@ -400,7 +410,7 @@
    "edge_nodes": [
     [
      0,
-     1,
+     2,
      7
     ],
     [
@@ -415,31 +425,32 @@
     ]
    ],
    "edge_values": [
-    169,
-    192,
-    212
+    167,
+    193,
+    206
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 348,
+   "tracker_calls": 351,
    "track_rom_calls": {
-    "trk_cost": 69,
-    "trk_assign": 42,
-    "trk_update": 158,
-    "smooth": 33
+    "trk_cost": 71,
+    "trk_assign": 43,
+    "trk_update": 160,
+    "smooth": 37
    },
    "touch_count_max": 3,
-   "touched_frames": 72,
-   "no_cand_frames_end": 180,
+   "touched_frames": 77,
+   "no_cand_frames_end": 181,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "releases_checked": 3,
+   "releases_checked": 4,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
+    "2": 1,
     "3": 42
    },
-   "max_live_slots": 4
+   "max_live_slots": 3
   },
   {
    "name": "step4 idle ram=kept",
@@ -451,7 +462,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "no candidate, no tracker ROM call, touch_count 0 throughout": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -518,7 +529,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -527,14 +538,14 @@
     "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
     "INT high only after noise_stat_cm of its frame": true
    },
-   "frames": 498,
+   "frames": 499,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "03a293eed205c161",
+   "host_content_digest": "db61781a6229af34",
    "int_edges_ms": [
     [
      273.404,
@@ -545,18 +556,26 @@
      1
     ],
     [
-     2277.819,
+     730.245,
      0
     ],
     [
-     2289.919,
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
      1
     ]
    ],
-   "int_edge_count": 4,
+   "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.961,
-   "detect_calls": 494,
+   "mean_period_ms": 16.939,
+   "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
    "edge_axes": [],
@@ -564,16 +583,16 @@
    "edge_values": [],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 494,
+   "tracker_calls": 495,
    "track_rom_calls": {
-    "trk_cost": 313,
+    "trk_cost": 312,
     "trk_assign": 52,
-    "trk_update": 357,
+    "trk_update": 356,
     "smooth": 11
    },
    "touch_count_max": 2,
-   "touched_frames": 313,
-   "no_cand_frames_end": 130,
+   "touched_frames": 312,
+   "no_cand_frames_end": 132,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -596,18 +615,18 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 619,
+   "frames": 620,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a194f070de536d30",
+   "host_content_digest": "5f6d6f44098190f0",
    "int_edges_ms": [
     [
      273.404,
@@ -618,28 +637,28 @@
      1
     ],
     [
-     3059.444,
+     728.613,
      0
     ],
     [
-     3059.848,
+     743.385,
      1
     ],
     [
-     3801.234,
+     744.003,
      0
     ],
     [
-     3801.635,
+     757.937,
      1
     ]
    ],
-   "int_edge_count": 12,
+   "int_edge_count": 370,
    "frame_order_problems": [],
-   "mean_period_ms": 11.948,
-   "detect_calls": 615,
+   "mean_period_ms": 11.933,
+   "detect_calls": 616,
    "cand_count_max": 3,
-   "edge_calls": 48,
+   "edge_calls": 50,
    "edge_axes": [
     0,
     1
@@ -657,6 +676,7 @@
     ]
    ],
    "edge_values": [
+    210,
     211,
     212,
     213,
@@ -664,19 +684,20 @@
     215,
     216,
     217,
-    218
+    218,
+    230
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 615,
+   "tracker_calls": 616,
    "track_rom_calls": {
-    "trk_cost": 172,
-    "trk_assign": 23,
-    "trk_update": 194,
-    "smooth": 61
+    "trk_cost": 174,
+    "trk_assign": 24,
+    "trk_update": 193,
+    "smooth": 60
    },
    "touch_count_max": 2,
-   "touched_frames": 179,
+   "touched_frames": 181,
    "no_cand_frames_end": 250,
    "slot_problems": [],
    "rom_outside_tracker": [],
@@ -685,7 +706,7 @@
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
     "1": 1,
-    "2": 21,
+    "2": 22,
     "3": 1
    },
    "max_live_slots": 3
@@ -700,7 +721,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
@@ -711,7 +732,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "60ba8328e4bce25f",
+   "host_content_digest": "4a3485a8d36c567c",
    "int_edges_ms": [
     [
      273.404,
@@ -722,26 +743,26 @@
      1
     ],
     [
-     756.003,
+     756.005,
      0
     ],
     [
-     756.405,
+     756.406,
      1
     ],
     [
-     1358.906,
+     1360.665,
      0
     ],
     [
-     1359.307,
+     1361.066,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 30,
    "frame_order_problems": [],
-   "mean_period_ms": 13.066,
-   "detect_calls": 349,
+   "mean_period_ms": 13.058,
+   "detect_calls": 350,
    "cand_count_max": 3,
    "edge_calls": 0,
    "edge_axes": [],
@@ -749,23 +770,23 @@
    "edge_values": [],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 349,
+   "tracker_calls": 350,
    "track_rom_calls": {
-    "trk_cost": 31,
-    "trk_assign": 10,
-    "trk_update": 46,
+    "trk_cost": 33,
+    "trk_assign": 12,
+    "trk_update": 50,
     "smooth": 9
    },
    "touch_count_max": 2,
-   "touched_frames": 33,
-   "no_cand_frames_end": 212,
+   "touched_frames": 35,
+   "no_cand_frames_end": 214,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 4,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
-    "2": 10
+    "2": 12
    },
    "max_live_slots": 3
   },
@@ -779,19 +800,19 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true,
     "trk_assign called with at least 3 live slots": true
    },
-   "frames": 351,
+   "frames": 354,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "35e6980306ca64a4",
+   "host_content_digest": "c419adb66edd9950",
    "int_edges_ms": [
     [
      273.404,
@@ -802,27 +823,27 @@
      1
     ],
     [
-     723.382,
+     723.383,
      0
     ],
     [
-     723.783,
+     723.784,
      1
     ],
     [
-     2105.381,
+     752.784,
      0
     ],
     [
-     2105.782,
+     779.02,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 110,
    "frame_order_problems": [],
-   "mean_period_ms": 13.398,
-   "detect_calls": 349,
-   "cand_count_max": 4,
+   "mean_period_ms": 13.279,
+   "detect_calls": 351,
+   "cand_count_max": 3,
    "edge_calls": 3,
    "edge_axes": [
     0,
@@ -831,7 +852,7 @@
    "edge_nodes": [
     [
      0,
-     1,
+     2,
      7
     ],
     [
@@ -846,31 +867,32 @@
     ]
    ],
    "edge_values": [
-    169,
-    192,
-    212
+    167,
+    193,
+    206
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 348,
+   "tracker_calls": 351,
    "track_rom_calls": {
-    "trk_cost": 69,
-    "trk_assign": 42,
-    "trk_update": 158,
-    "smooth": 33
+    "trk_cost": 71,
+    "trk_assign": 43,
+    "trk_update": 160,
+    "smooth": 37
    },
    "touch_count_max": 3,
-   "touched_frames": 72,
-   "no_cand_frames_end": 180,
+   "touched_frames": 77,
+   "no_cand_frames_end": 181,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "releases_checked": 3,
+   "releases_checked": 4,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
+    "2": 1,
     "3": 42
    },
-   "max_live_slots": 4
+   "max_live_slots": 3
   },
   {
    "name": "step4 idle ram=random",
@@ -882,7 +904,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "no candidate, no tracker ROM call, touch_count 0 throughout": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -949,7 +971,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5)": true,
     "no finding, fault or unexpected reset": true,
     "INT: low with the release report, high after ref_minus_raw of the next frame": true,
@@ -958,14 +980,14 @@
     "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
     "INT high only after noise_stat_cm of its frame": true
    },
-   "frames": 498,
+   "frames": 499,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "03a293eed205c161",
+   "host_content_digest": "db61781a6229af34",
    "int_edges_ms": [
     [
      273.404,
@@ -976,18 +998,26 @@
      1
     ],
     [
-     2277.819,
+     730.245,
      0
     ],
     [
-     2289.919,
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
      1
     ]
    ],
-   "int_edge_count": 4,
+   "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.961,
-   "detect_calls": 494,
+   "mean_period_ms": 16.939,
+   "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
    "edge_axes": [],
@@ -995,16 +1025,16 @@
    "edge_values": [],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 494,
+   "tracker_calls": 495,
    "track_rom_calls": {
-    "trk_cost": 313,
+    "trk_cost": 312,
     "trk_assign": 52,
-    "trk_update": 357,
+    "trk_update": 356,
     "smooth": 11
    },
    "touch_count_max": 2,
-   "touched_frames": 313,
-   "no_cand_frames_end": 130,
+   "touched_frames": 312,
+   "no_cand_frames_end": 132,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -1027,18 +1057,18 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 619,
+   "frames": 620,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a194f070de536d30",
+   "host_content_digest": "5f6d6f44098190f0",
    "int_edges_ms": [
     [
      273.404,
@@ -1049,28 +1079,28 @@
      1
     ],
     [
-     3059.444,
+     728.613,
      0
     ],
     [
-     3059.848,
+     743.385,
      1
     ],
     [
-     3801.234,
+     744.003,
      0
     ],
     [
-     3801.635,
+     757.937,
      1
     ]
    ],
-   "int_edge_count": 12,
+   "int_edge_count": 370,
    "frame_order_problems": [],
-   "mean_period_ms": 11.948,
-   "detect_calls": 615,
+   "mean_period_ms": 11.933,
+   "detect_calls": 616,
    "cand_count_max": 3,
-   "edge_calls": 48,
+   "edge_calls": 50,
    "edge_axes": [
     0,
     1
@@ -1088,6 +1118,7 @@
     ]
    ],
    "edge_values": [
+    210,
     211,
     212,
     213,
@@ -1095,19 +1126,20 @@
     215,
     216,
     217,
-    218
+    218,
+    230
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 615,
+   "tracker_calls": 616,
    "track_rom_calls": {
-    "trk_cost": 172,
-    "trk_assign": 23,
-    "trk_update": 194,
-    "smooth": 61
+    "trk_cost": 174,
+    "trk_assign": 24,
+    "trk_update": 193,
+    "smooth": 60
    },
    "touch_count_max": 2,
-   "touched_frames": 179,
+   "touched_frames": 181,
    "no_cand_frames_end": 250,
    "slot_problems": [],
    "rom_outside_tracker": [],
@@ -1116,7 +1148,7 @@
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
     "1": 1,
-    "2": 21,
+    "2": 22,
     "3": 1
    },
    "max_live_slots": 3
@@ -1131,7 +1163,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
@@ -1142,7 +1174,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "60ba8328e4bce25f",
+   "host_content_digest": "4a3485a8d36c567c",
    "int_edges_ms": [
     [
      273.404,
@@ -1153,26 +1185,26 @@
      1
     ],
     [
-     756.003,
+     756.005,
      0
     ],
     [
-     756.405,
+     756.406,
      1
     ],
     [
-     1358.906,
+     1360.665,
      0
     ],
     [
-     1359.307,
+     1361.066,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 30,
    "frame_order_problems": [],
-   "mean_period_ms": 13.066,
-   "detect_calls": 349,
+   "mean_period_ms": 13.058,
+   "detect_calls": 350,
    "cand_count_max": 3,
    "edge_calls": 0,
    "edge_axes": [],
@@ -1180,23 +1212,23 @@
    "edge_values": [],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 349,
+   "tracker_calls": 350,
    "track_rom_calls": {
-    "trk_cost": 31,
-    "trk_assign": 10,
-    "trk_update": 46,
+    "trk_cost": 33,
+    "trk_assign": 12,
+    "trk_update": 50,
     "smooth": 9
    },
    "touch_count_max": 2,
-   "touched_frames": 33,
-   "no_cand_frames_end": 212,
+   "touched_frames": 35,
+   "no_cand_frames_end": 214,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
    "releases_checked": 4,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
-    "2": 10
+    "2": 12
    },
    "max_live_slots": 3
   },
@@ -1210,19 +1242,19 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true,
     "trk_assign called with at least 3 live slots": true
    },
-   "frames": 351,
+   "frames": 354,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "35e6980306ca64a4",
+   "host_content_digest": "c419adb66edd9950",
    "int_edges_ms": [
     [
      273.404,
@@ -1233,27 +1265,27 @@
      1
     ],
     [
-     723.382,
+     723.383,
      0
     ],
     [
-     723.783,
+     723.784,
      1
     ],
     [
-     2105.381,
+     752.784,
      0
     ],
     [
-     2105.782,
+     779.02,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 110,
    "frame_order_problems": [],
-   "mean_period_ms": 13.398,
-   "detect_calls": 349,
-   "cand_count_max": 4,
+   "mean_period_ms": 13.279,
+   "detect_calls": 351,
+   "cand_count_max": 3,
    "edge_calls": 3,
    "edge_axes": [
     0,
@@ -1262,7 +1294,7 @@
    "edge_nodes": [
     [
      0,
-     1,
+     2,
      7
     ],
     [
@@ -1277,31 +1309,32 @@
     ]
    ],
    "edge_values": [
-    169,
-    192,
-    212
+    167,
+    193,
+    206
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194,
-   "tracker_calls": 348,
+   "tracker_calls": 351,
    "track_rom_calls": {
-    "trk_cost": 69,
-    "trk_assign": 42,
-    "trk_update": 158,
-    "smooth": 33
+    "trk_cost": 71,
+    "trk_assign": 43,
+    "trk_update": 160,
+    "smooth": 37
    },
    "touch_count_max": 3,
-   "touched_frames": 72,
-   "no_cand_frames_end": 180,
+   "touched_frames": 77,
+   "no_cand_frames_end": 181,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "releases_checked": 3,
+   "releases_checked": 4,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
+    "2": 1,
     "3": 42
    },
-   "max_live_slots": 4
+   "max_live_slots": 3
   },
   {
    "name": "step4 touch corner row 0 col 0",
@@ -1313,7 +1346,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -1354,7 +1387,7 @@
      12,
      12
     ],
-    "last_candidate_ms": 1109.292,
+    "last_candidate_ms": 1110.254,
     "lift": [
      [
       0,
@@ -1412,7 +1445,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -1446,14 +1479,14 @@
     ],
     "max_touch_count": 1,
     "x_range": [
-     454,
-     454
+     453,
+     453
     ],
     "y_range": [
      12,
      12
     ],
-    "last_candidate_ms": 1109.488,
+    "last_candidate_ms": 1110.516,
     "lift": [
      [
       0,
@@ -1511,7 +1544,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -1545,14 +1578,14 @@
     ],
     "max_touch_count": 1,
     "x_range": [
-     23,
-     23
+     24,
+     24
     ],
     "y_range": [
-     467,
-     467
+     466,
+     466
     ],
-    "last_candidate_ms": 1095.027,
+    "last_candidate_ms": 1095.959,
     "lift": [
      [
       0,
@@ -1610,7 +1643,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -1651,7 +1684,7 @@
      467,
      467
     ],
-    "last_candidate_ms": 1095.263,
+    "last_candidate_ms": 1096.178,
     "lift": [
      [
       0,
@@ -1709,7 +1742,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -1750,7 +1783,7 @@
      12,
      12
     ],
-    "last_candidate_ms": 1109.945,
+    "last_candidate_ms": 1110.935,
     "lift": [
      [
       0,
@@ -1808,7 +1841,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -1846,10 +1879,10 @@
      25
     ],
     "y_range": [
-     239,
-     239
+     240,
+     240
     ],
-    "last_candidate_ms": 1101.981,
+    "last_candidate_ms": 1102.735,
     "lift": [
      [
       0,
@@ -1879,7 +1912,7 @@
     "lift_as_documented": true,
     "end_free": true
    },
-   "tracker_calls": 115,
+   "tracker_calls": 114,
    "track_rom_calls": {
     "trk_cost": 24,
     "trk_assign": 0,
@@ -1888,7 +1921,7 @@
    },
    "touch_count_max": 1,
    "touched_frames": 25,
-   "no_cand_frames_end": 40,
+   "no_cand_frames_end": 39,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -1907,7 +1940,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -1948,7 +1981,7 @@
      239,
      239
     ],
-    "last_candidate_ms": 1102.152,
+    "last_candidate_ms": 1102.916,
     "lift": [
      [
       0,
@@ -1978,7 +2011,7 @@
     "lift_as_documented": true,
     "end_free": true
    },
-   "tracker_calls": 115,
+   "tracker_calls": 114,
    "track_rom_calls": {
     "trk_cost": 24,
     "trk_assign": 0,
@@ -1987,7 +2020,7 @@
    },
    "touch_count_max": 1,
    "touched_frames": 25,
-   "no_cand_frames_end": 40,
+   "no_cand_frames_end": 39,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -2006,7 +2039,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -2047,7 +2080,7 @@
      467,
      467
     ],
-    "last_candidate_ms": 1095.64,
+    "last_candidate_ms": 1096.564,
     "lift": [
      [
       0,
@@ -2105,7 +2138,7 @@
     "cb_edge returns the documented value on every call": true,
     "tracker ROM entries (trk_cost, trk_assign, trk_update, smooth) called only inside tracker": true,
     "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions inside 0..cfg16(0xa0/0xa2))": true,
-    "publish sends no release report (INT low) while touch_count != 0": true,
+    "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)": true,
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "one track follows the touch (one slot reported, touch_count 1)": true,
     "reported position steady while the finger rests (spread <= 40 per axis after 3 frames)": true,
@@ -2146,7 +2179,7 @@
      240,
      240
     ],
-    "last_candidate_ms": 1102.684,
+    "last_candidate_ms": 1103.458,
     "lift": [
      [
       0,
@@ -2220,11 +2253,11 @@
     "smooth": 88
    },
    "calls": {
-    "detect": 616,
-    "trk_cost": 174,
-    "trk_assign": 24,
-    "trk_update": 197,
-    "smooth": 59
+    "detect": 617,
+    "trk_cost": 172,
+    "trk_assign": 23,
+    "trk_update": 194,
+    "smooth": 60
    },
    "findings": []
   },
@@ -2239,11 +2272,11 @@
     "gesture_post still runs after tracker in mode 5": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 90,
+   "frames": 84,
    "findings": [],
    "unexpected_resets": [],
-   "mode5_tracker_calls": 28,
-   "first_mode5_frame_ms": 902.767,
+   "mode5_tracker_calls": 27,
+   "first_mode5_frame_ms": 928.21,
    "touch_count_in_mode5": [
     1
    ]

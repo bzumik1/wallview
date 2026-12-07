@@ -486,10 +486,10 @@ their position to `0..cfg16(0xa0/0xa2)`. `gesture_post` calls the ROM gesture en
 and the mask `cfg32(0x1f8)` is not 0; `0xff` (wake) sets the period from `cfg[0x6a]`, the period hold to 2, the quiet
 frames to 0 and frees every slot; a code 1-32 whose mask bit is set clears `0x20000a71`.
 
-Publish while `touch_count` != 0 (or a key event of `cfg[0x28]` presses, or a gesture pending): until step 5 it
-returns after the hook check without writing `0x20000064`, without an acknowledge wait, without a report and without
-an INT edge, so a held touch never produces a release report. The release path is unchanged once `touch_count` is 0.
-Step 5 adds the touch report in that branch.
+Publish while `touch_count` != 0 (or a key event of `cfg[0x28]` presses, or a gesture pending): in step 4 it
+returned after the hook check without writing `0x20000064`, without an acknowledge wait, without a report and without
+an INT edge, so a held touch never produced a release report. The release path is unchanged once `touch_count` is 0.
+Step 5 added the touch report in that branch (step 5 status below).
 
 Stack (`rom.py`, every bound with its basis): `trk_cost` 72, `trk_assign` 84, `trk_update` 72 (its worst path is
 the call of `smooth`), `smooth` 48, each plus the `cb_div` slot (12.2 lists slot `+0x04` for the tracking entries;
@@ -503,7 +503,7 @@ bound. `ref_minus_raw` with `cb_div` is 184, equal to the depth measured below i
 requires every measured depth to stay within its static bound. Static peak 700 of 768 bytes, margin 68, unchanged;
 the tightest path is now only `rom_detect` (560 with `cb_edge` and the divide), 568 outside the scan plus IRQ4 96
 and IRQ1 36: detect path margin 68. Below `frame_loop` (8) the next calls outside the scan go 184 deep
-(`ref_minus_raw`), 148 (`tracker`, `gesture_post`) and 112 (`publish`); in the scan phase the main path is 424
+(`ref_minus_raw`), 148 (`tracker`, `gesture_post`) and 112 (`publish`; 128 since step 5); in the scan phase the main path is 424
 through `secondary_scan` (376). Tracker path: `frame_loop` 8 + `tracker` 24 + `trk_assign` 84 +
 `cb_div` 40 = 156, with the interrupts 288, margin 480. Measured, veneer and our callbacks included: below
 `trk_update` 112, `trk_cost` 112 at most, `trk_assign` 84, `smooth` 88, `rom_detect` 520-528; stack high-water 592
@@ -593,6 +593,67 @@ differences over 113 frames in the middle touch and 578 in `standard`; a vendor 
 undocumented slot byte `+0x09` and a stale velocity `+0x14`/`+0x16` for one frame). One host-visible difference: the
 first 28-byte report read at 273.5 ms returns uninitialised RAM on the vendor and zeros on ours except byte 6
 (`0xAB` on both), a consequence of our RAM zeroing; accepted deviation, listed in section 5 under "may differ".
+
+**Step 5 status (2026-12-07).** Built, not yet reviewed. `publish` in `report.c` now runs the report-wanted branch
+of touch-firmware.md 8.3 (steps 4-6) and 8.5, written from the behavioural text: `0x20000064` = `0x55`; in mode 0 a
+non-zero palm hold-off `0x20000002` ends the publish, and only at 59 and 1 it first writes the empty report (`D000`
+= `0xAB`, `D001-D005` = 0, `D006` = `0xAB`) and pulses INT low for `delay(100)`; otherwise it waits for the host's
+acknowledge (`D000` == `0xAB`) for at most 37500 passes, sets `0x20000aec` = `0x20000010`, calls `report_build`
+through its veneer and makes INT active (mode 0 low, every other mode high, as in 8.5). Other modes ignore the hold-off.
+The release path is unchanged. The IRQ2 handler, the alternate channel table `cfg+0x188..0x1f7`, the ISR/main
+read-modify-write races and the `frame_wait` wake stay in step 6; G-I2C-6 stays an accepted risk.
+
+Acknowledge wait. Its time is the one timing the host sees, so the loop is shaped to cost what 8.3 describes:
+10 cycles per pass under the simulator's time model. Inlined into `publish`, clang produced a loop of 13-14
+cycles; as its own `noinline` function `ack_wait` (flash `0x103c`) it compiles to seven instructions, `ldrb`, `cmp
+#0xab`, `beq`, `adds`, `cmp`, `mov`, `blo` (2 + 1 + 1 + 1 + 1 + 1 + 3 = 10 cycles, 14 bytes in 4 fetch words), with
+the volatile read of byte 0 in every pass. The call adds about 7 cycles once per wait. The counter is a `uint16_t` in
+C; clang keeps it in a register and compares it before the increment, so the loop reads byte 0 exactly 37500 times on
+a timeout. Choices the documents leave open **[I]**: the empty palm report writes bytes 0 to 6 in order, then the
+pulse, low then high through `int_level`, starting from the high level that frame step 14 leaves; `0x20000aec` is written after the wait, as 8.3 orders it; the vendor loop sits at an aligned address
+(`0x0650-0x065c`), ours at `0x1042-0x104f`, the same number of fetch words.
+
+Host tests: `publish` against a reference model over every branch (mode 0, modes 2, 7 and `0x0C`, hook non-zero,
+gesture state, key events against `cfg[0x28]`, palm 59, 1 and other values, the wait ending on the acknowledge after
+1, 2 and 37499 passes and timing out at 37500, the markers, `0x20000aec` at the build, INT levels and the pulse order)
+and 3000 random cases; the test driver acknowledges at a chosen read of byte 0 and moves the I²C base at that moment,
+so writing `0x20000aec` before the wait fails the tests. 81 host tests. Images: vendor configuration sha256
+`c59c6909...0036`, S `a5981a9f...8737`; region 1 4204 bytes used, 1348 free.
+
+Results (ours): static stack peak 700 of 768 bytes, margin 68, unchanged; the tightest path is still `rom_detect`
+(568 outside the scan plus IRQ4 96 and IRQ1 36). `publish` is now 120 deep (its frame 24 plus `publish_hook` 96; the
+report branch 24 + `report_build` 60 = 84), 128 below `frame_loop`, 260 with the interrupts. Measured: below
+`report_build` 60 (bound 60), `delay` 0 (bound 0), `publish_hook` 20 (bound 96), `rom_detect` 520-528 (560);
+high-water 592 in `standard`, `palm` and mode 2, 528-536 in the single-touch runs. `idle`, `recal`, `standard`,
+`palm` and `targeted` pass under each RAM policy: every report the driver reads equals the RAM report of its
+publish and decodes (8.4) to the slots reported at the `report_build` entry; every wait ends on the acknowledge;
+every INT edge is a report or release held low until after `noise_stat_cm` of the next frame, a palm pulse or a
+proximity pulse; the release comes exactly when 8.3 step 3 allows it (in `targeted` 15 publishes after one lift,
+while a large object keeps `quiet_frames` below 6). Mean frame period 9.94 ms in `idle`, 16.94 ms in `recal`, 11.93
+ms in `standard`, 13.06 ms in `palm`, 13.28 ms in `targeted`, 10.19-10.86 ms in the touch runs. First report INT
+low at 725.2-725.3 ms (corners, rows 0 and 12) and 730.2 ms (row 6), release INT 1148.1-1164.0 ms after the lift at
+1100 ms. Palm pulses 1.006-1.015 ms, each read by the driver as the empty report. Without an acknowledge (a host that
+reads but never writes `D0 00 AB`) each wait reads byte 0 37500 times, consecutive passes 10 cycles apart (524958
+pass pairs; 28 with an interrupt between them take 63-65), and lasts 15.5068-15.5069 ms against the nominal 15.5021
+ms; the report is still built and INT goes low, and the touched frames last 31.7-33.3 ms. With an 18 ms driver
+latency the waits spin 3.3-4.9 ms and end while the acknowledge write is on the bus. Mode 2 (`D108` during a
+touch): 80 reports built, also while the palm hold-off is non-zero, INT high at each report and low only at frame
+step 14. Mode 3 (`D10B`): `publish_hook` returns non-zero, no report and no INT edge. Mode 7 (`D101`): reports
+built, INT never pulled low, so the driver never acknowledges and 49 of 50 waits time out (frame period 21.7 ms).
+The key-event path needs `cfg[0x07]` and the gesture state needs `0x20000a71`, neither reachable in the vendor
+configuration; both are covered by the host tests only.
+
+Earlier steps on the new image: the step-2 proximity run has no driver, and its hover finger now gives touch
+reports; `accept.py` sets the INT pulses that start inside `publish` apart (30 in the run) and checks the
+proximity pulses as before. The step-4 item "no release report while `touch_count` != 0" now tests the markers
+instead of INT low inside `publish`, which step 5 uses for every report.
+
+- `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step5 --write`: the step-5
+  acceptance (`idle`, `recal`, `standard`, `palm`, `targeted` with each RAM policy, with the mainline driver: the
+  step-3 and step-4 items and the report, acknowledge, INT, palm and release items above; nine single-touch runs
+  with the depths and the first report INT; mode runs 2, 3 and 7; the palm run; the no-acknowledge run at every
+  instruction; the late-acknowledge run; the stack run), written to `attestation/step5.json`, checked in CI like
+  steps 0-4. About 12 minutes.
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with

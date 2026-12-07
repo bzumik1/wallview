@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step3",
  "date": "2026-12-07",
- "source_sha256": "36f3104eabe7eab2f5523ee512488f1b5a964da0a53e51de44adb229a88156f6",
+ "source_sha256": "3ff843b7a9e74670058d1003a1eb16ed0c56e35c605b787c0e93f9ec4c3be0b6",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "db0714441d42679f4afe8871189a33113b78ebb7f7674fd6eadef15f6f1d831a",
+ "image_sha256": "c59c69099420d763263f7ccbfa15838c1416da0e7113e376a2d0919a818a0036",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -71,14 +71,14 @@
     "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
     "INT high only after noise_stat_cm of its frame": true
    },
-   "frames": 498,
+   "frames": 499,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "03a293eed205c161",
+   "host_content_digest": "db61781a6229af34",
    "int_edges_ms": [
     [
      273.404,
@@ -89,18 +89,26 @@
      1
     ],
     [
-     2277.819,
+     730.245,
      0
     ],
     [
-     2289.919,
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
      1
     ]
    ],
-   "int_edge_count": 4,
+   "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.961,
-   "detect_calls": 494,
+   "mean_period_ms": 16.939,
+   "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
    "edge_axes": [],
@@ -120,14 +128,14 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 619,
+   "frames": 620,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a194f070de536d30",
+   "host_content_digest": "5f6d6f44098190f0",
    "int_edges_ms": [
     [
      273.404,
@@ -138,28 +146,28 @@
      1
     ],
     [
-     3059.444,
+     728.613,
      0
     ],
     [
-     3059.848,
+     743.385,
      1
     ],
     [
-     3801.234,
+     744.003,
      0
     ],
     [
-     3801.635,
+     757.937,
      1
     ]
    ],
-   "int_edge_count": 12,
+   "int_edge_count": 370,
    "frame_order_problems": [],
-   "mean_period_ms": 11.948,
-   "detect_calls": 615,
+   "mean_period_ms": 11.933,
+   "detect_calls": 616,
    "cand_count_max": 3,
-   "edge_calls": 48,
+   "edge_calls": 50,
    "edge_axes": [
     0,
     1
@@ -177,6 +185,7 @@
     ]
    ],
    "edge_values": [
+    210,
     211,
     212,
     213,
@@ -184,7 +193,8 @@
     215,
     216,
     217,
-    218
+    218,
+    230
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194
@@ -206,7 +216,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "60ba8328e4bce25f",
+   "host_content_digest": "4a3485a8d36c567c",
    "int_edges_ms": [
     [
      273.404,
@@ -217,26 +227,26 @@
      1
     ],
     [
-     756.003,
+     756.005,
      0
     ],
     [
-     756.405,
+     756.406,
      1
     ],
     [
-     1358.906,
+     1360.665,
      0
     ],
     [
-     1359.307,
+     1361.066,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 30,
    "frame_order_problems": [],
-   "mean_period_ms": 13.066,
-   "detect_calls": 349,
+   "mean_period_ms": 13.058,
+   "detect_calls": 350,
    "cand_count_max": 3,
    "edge_calls": 0,
    "edge_axes": [],
@@ -306,14 +316,14 @@
     "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
     "INT high only after noise_stat_cm of its frame": true
    },
-   "frames": 498,
+   "frames": 499,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "03a293eed205c161",
+   "host_content_digest": "db61781a6229af34",
    "int_edges_ms": [
     [
      273.404,
@@ -324,18 +334,26 @@
      1
     ],
     [
-     2277.819,
+     730.245,
      0
     ],
     [
-     2289.919,
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
      1
     ]
    ],
-   "int_edge_count": 4,
+   "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.961,
-   "detect_calls": 494,
+   "mean_period_ms": 16.939,
+   "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
    "edge_axes": [],
@@ -355,14 +373,14 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 619,
+   "frames": 620,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a194f070de536d30",
+   "host_content_digest": "5f6d6f44098190f0",
    "int_edges_ms": [
     [
      273.404,
@@ -373,28 +391,28 @@
      1
     ],
     [
-     3059.444,
+     728.613,
      0
     ],
     [
-     3059.848,
+     743.385,
      1
     ],
     [
-     3801.234,
+     744.003,
      0
     ],
     [
-     3801.635,
+     757.937,
      1
     ]
    ],
-   "int_edge_count": 12,
+   "int_edge_count": 370,
    "frame_order_problems": [],
-   "mean_period_ms": 11.948,
-   "detect_calls": 615,
+   "mean_period_ms": 11.933,
+   "detect_calls": 616,
    "cand_count_max": 3,
-   "edge_calls": 48,
+   "edge_calls": 50,
    "edge_axes": [
     0,
     1
@@ -412,6 +430,7 @@
     ]
    ],
    "edge_values": [
+    210,
     211,
     212,
     213,
@@ -419,7 +438,8 @@
     215,
     216,
     217,
-    218
+    218,
+    230
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194
@@ -441,7 +461,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "60ba8328e4bce25f",
+   "host_content_digest": "4a3485a8d36c567c",
    "int_edges_ms": [
     [
      273.404,
@@ -452,26 +472,26 @@
      1
     ],
     [
-     756.003,
+     756.005,
      0
     ],
     [
-     756.405,
+     756.406,
      1
     ],
     [
-     1358.906,
+     1360.665,
      0
     ],
     [
-     1359.307,
+     1361.066,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 30,
    "frame_order_problems": [],
-   "mean_period_ms": 13.066,
-   "detect_calls": 349,
+   "mean_period_ms": 13.058,
+   "detect_calls": 350,
    "cand_count_max": 3,
    "edge_calls": 0,
    "edge_axes": [],
@@ -541,14 +561,14 @@
     "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
     "INT high only after noise_stat_cm of its frame": true
    },
-   "frames": 498,
+   "frames": 499,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "03a293eed205c161",
+   "host_content_digest": "db61781a6229af34",
    "int_edges_ms": [
     [
      273.404,
@@ -559,18 +579,26 @@
      1
     ],
     [
-     2277.819,
+     730.245,
      0
     ],
     [
-     2289.919,
+     747.441,
+     1
+    ],
+    [
+     748.039,
+     0
+    ],
+    [
+     763.631,
      1
     ]
    ],
-   "int_edge_count": 4,
+   "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.961,
-   "detect_calls": 494,
+   "mean_period_ms": 16.939,
+   "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
    "edge_axes": [],
@@ -590,14 +618,14 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 619,
+   "frames": 620,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a194f070de536d30",
+   "host_content_digest": "5f6d6f44098190f0",
    "int_edges_ms": [
     [
      273.404,
@@ -608,28 +636,28 @@
      1
     ],
     [
-     3059.444,
+     728.613,
      0
     ],
     [
-     3059.848,
+     743.385,
      1
     ],
     [
-     3801.234,
+     744.003,
      0
     ],
     [
-     3801.635,
+     757.937,
      1
     ]
    ],
-   "int_edge_count": 12,
+   "int_edge_count": 370,
    "frame_order_problems": [],
-   "mean_period_ms": 11.948,
-   "detect_calls": 615,
+   "mean_period_ms": 11.933,
+   "detect_calls": 616,
    "cand_count_max": 3,
-   "edge_calls": 48,
+   "edge_calls": 50,
    "edge_axes": [
     0,
     1
@@ -647,6 +675,7 @@
     ]
    ],
    "edge_values": [
+    210,
     211,
     212,
     213,
@@ -654,7 +683,8 @@
     215,
     216,
     217,
-    218
+    218,
+    230
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194
@@ -676,7 +706,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "60ba8328e4bce25f",
+   "host_content_digest": "4a3485a8d36c567c",
    "int_edges_ms": [
     [
      273.404,
@@ -687,26 +717,26 @@
      1
     ],
     [
-     756.003,
+     756.005,
      0
     ],
     [
-     756.405,
+     756.406,
      1
     ],
     [
-     1358.906,
+     1360.665,
      0
     ],
     [
-     1359.307,
+     1361.066,
      1
     ]
    ],
-   "int_edge_count": 10,
+   "int_edge_count": 30,
    "frame_order_problems": [],
-   "mean_period_ms": 13.066,
-   "detect_calls": 349,
+   "mean_period_ms": 13.058,
+   "detect_calls": 350,
    "cand_count_max": 3,
    "edge_calls": 0,
    "edge_axes": [],
@@ -735,7 +765,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.24,
+   "mean_period_ms": 10.249,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 62,
@@ -760,10 +790,10 @@
     37,
     38,
     39,
-    40,
     43,
     44,
-    45
+    45,
+    46
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194
@@ -788,7 +818,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.242,
+   "mean_period_ms": 10.251,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 62,
@@ -816,8 +846,7 @@
     46,
     215,
     216,
-    217,
-    218
+    217
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194
@@ -842,7 +871,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.183,
+   "mean_period_ms": 10.192,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 60,
@@ -866,10 +895,11 @@
     37,
     38,
     39,
+    40,
     208,
-    209,
     210,
     211,
+    212,
     230
    ],
    "edge_mismatches": [],
@@ -895,7 +925,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.185,
+   "mean_period_ms": 10.194,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 60,
@@ -920,9 +950,10 @@
     210,
     211,
     212,
+    215,
+    216,
     217,
     218,
-    219,
     230
    ],
    "edge_mismatches": [],
@@ -948,7 +979,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.246,
+   "mean_period_ms": 10.255,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 31,
@@ -963,10 +994,10 @@
     ]
    ],
    "edge_values": [
-    26,
+    25,
+    42,
     43,
-    44,
-    45
+    44
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194
@@ -991,8 +1022,8 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 23,
-   "mean_period_ms": 10.848,
-   "detect_calls": 115,
+   "mean_period_ms": 10.856,
+   "detect_calls": 114,
    "cand_count_max": 1,
    "edge_calls": 24,
    "edge_axes": [
@@ -1033,8 +1064,8 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 23,
-   "mean_period_ms": 10.85,
-   "detect_calls": 115,
+   "mean_period_ms": 10.857,
+   "detect_calls": 114,
    "cand_count_max": 1,
    "edge_calls": 24,
    "edge_axes": [
@@ -1075,7 +1106,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.189,
+   "mean_period_ms": 10.197,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 30,
@@ -1093,8 +1124,7 @@
     213,
     214,
     215,
-    216,
-    232
+    231
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.194
@@ -1119,7 +1149,7 @@
    "high_water": 528,
    "detect_depth": 520,
    "touched_frames_with_candidate": 23,
-   "mean_period_ms": 10.855,
+   "mean_period_ms": 10.863,
    "detect_calls": 114,
    "cand_count_max": 1,
    "edge_calls": 0,
@@ -1153,13 +1183,13 @@
     230
    ],
    "full_frames_ms": [
-    1495.459,
-    1932.698,
-    2333.193,
-    2733.651,
-    3134.14,
-    3528.877,
-    3924.446
+    1495.466,
+    1932.705,
+    2333.2,
+    2733.658,
+    3134.148,
+    3528.887,
+    3924.455
    ],
    "periods_seen": [
     12

@@ -190,6 +190,65 @@ def ref_prox(pin, keys, port, state, hold, cands, diff):
 VENDOR_EDGE_OFFSETS = (10, 0xF6, 10, 0xF6)
 
 
+PUBLISH_FIELDS = ("pin", "mode", "port", "hook", "recal", "sent", "quiet", "touches", "key_report", "keys",
+                  "key_state", "gesture", "palm", "report0", "ack")
+ACK_WAIT_PASSES = 37500
+
+
+def publish_case(**kw):
+    c = dict(pin=2, mode=0, port=0x0F, hook=0, recal=0, sent=0, quiet=0, touches=1, key_report=6, keys=0,
+             key_state=0, gesture=0, palm=0, report0=0, ack=0)
+    c.update(kw)
+    return c
+
+
+def publish_wanted(c):
+    key_event = c["keys"] >= c["key_report"] and c["key_state"] & 0x80
+    return bool((c["touches"] or key_event) and c["gesture"] == 0)
+
+
+def publish_waits(c):
+    return (not (c["mode"] and c["hook"]) and publish_wanted(c) and not (c["palm"] and c["mode"] == 0))
+
+
+def ref_publish(c):
+    bit = 1 << c["pin"]
+    port, recal, sent = c["port"], c["recal"], c["sent"]
+    report = [c["report0"], 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]
+    hook_calls = 1 if c["mode"] else 0
+    pulse = [0, 0, 0]
+    build = [0, 0, 0, 0, 0]
+    base, accesses = 0x1234, 0
+    signal = lambda p: p & ~bit & 0xFF if c["mode"] == 0 else p | bit
+    if not (c["mode"] and c["hook"]):
+        if publish_wanted(c):
+            sent = 0x55
+            if c["palm"] and c["mode"] == 0:
+                if c["palm"] in (59, 1):
+                    report = [0xAB, 0, 0, 0, 0, 0, 0xAB]
+                    pulse = [1, 100, port & ~bit & 0xFF]
+                    port |= bit
+                    accesses = 7
+            else:
+                if report[0] == 0xAB:
+                    passes = 1
+                elif 0 < c["ack"] <= ACK_WAIT_PASSES:
+                    passes = c["ack"]
+                    report[0] = 0xAB
+                else:
+                    passes = ACK_WAIT_PASSES
+                accesses = passes
+                base = 0x20000010
+                build = [1, 0x20000010, port, 0x55, passes]
+                port = signal(port)
+        elif recal == 0x55 or (sent == 0x55 and c["quiet"] == 6):
+            recal = sent = 0
+            report[0], report[5], report[6] = 0, 0, 0xAB
+            port = signal(port)
+            accesses = 3
+    return [port, recal, sent, *report, hook_calls, *pulse, *build, base, accesses]
+
+
 def s8(value):
     value &= 0xFF
     return value - 0x100 if value >> 7 else value
@@ -797,7 +856,13 @@ class HostModules(unittest.TestCase):
             expected = port | (1 << pin) if mode == 0 else port & ~(1 << pin) & 0xFF if mode == 2 else port
             self.assertEqual(got, [expected], (pin, mode, port))
 
-    def test_publish(self):
+    def publish_run(self, cases):
+        out = self.run_driver(["publish " + " ".join(str(c[k]) for k in PUBLISH_FIELDS) for c in cases])
+        for c, got in zip(cases, out):
+            self.assertEqual(got, ref_publish(c), c)
+        return out
+
+    def test_publish_gate_and_release(self):
         cases = []
         gates = ((0, 6, 0, 0, 0), (1, 6, 0, 0, 0), (0, 6, 6, 0x80, 0), (0, 6, 5, 0x80, 0), (0, 6, 6, 0x7F, 0),
                  (3, 6, 0, 0, 1), (0, 6, 6, 0x80, 1), (0, 0, 0, 0x80, 0), (0, 0, 0, 0, 0), (2, 0, 0, 0, 0))
@@ -805,21 +870,91 @@ class HostModules(unittest.TestCase):
             for hook in (0, 1):
                 for recal, sent, quiet in ((0x55, 0, 0), (0, 0x55, 6), (0, 0x55, 5), (0, 0, 6), (0x54, 0x55, 7),
                                            (0x55, 0x55, 6)):
-                    for gate in gates:
-                        cases.append((2, mode, 0x0F, hook, recal, sent, quiet, *gate))
-        out = self.run_driver(["publish " + " ".join(map(str, c)) for c in cases])
-        for (pin, mode, port, hook, recal, sent, quiet, touches, key_report, keys, key_state, gesture), got in zip(
-                cases, out):
-            calls = 1 if mode != 0 else 0
-            wanted = (touches != 0 or (keys >= key_report and key_state & 0x80)) and gesture == 0
-            if (mode != 0 and hook) or wanted:
-                expected = [port, recal, sent, 0x11, 0x55, 0x66, calls]
-            elif recal == 0x55 or (sent == 0x55 and quiet == 6):
-                level = port & ~(1 << pin) if mode == 0 else port | (1 << pin)
-                expected = [level & 0xFF, 0, 0, 0, 0, 0xAB, calls]
-            else:
-                expected = [port, recal, sent, 0x11, 0x55, 0x66, calls]
-            self.assertEqual(got, expected, (mode, hook, recal, sent, quiet, touches, keys, key_state, gesture))
+                    for touches, key_report, keys, key_state, gesture in gates:
+                        cases.append(publish_case(mode=mode, hook=hook, recal=recal, sent=sent, quiet=quiet,
+                                                  touches=touches, key_report=key_report, keys=keys,
+                                                  key_state=key_state, gesture=gesture, report0=0xAB))
+        out = self.publish_run(cases)
+        wanted = [k for k, c in enumerate(cases) if publish_wanted(c) and not (c["mode"] and c["hook"])]
+        self.assertTrue(wanted)
+        self.assertTrue(all(out[k][2] == 0x55 and out[k][14] == 1 for k in wanted))
+
+    def test_publish_report(self):
+        case = publish_case
+        out = self.publish_run([
+            case(report0=0xAB),
+            case(report0=0, ack=1),
+            case(report0=0, ack=2),
+            case(report0=0, ack=37499),
+            case(report0=0, ack=37500),
+            case(report0=0, ack=37501),
+            case(report0=0x06, ack=0),
+            case(mode=2, port=0x00, report0=0xAB),
+            case(mode=7, port=0x00, report0=0, ack=3),
+            case(mode=0xC, port=0x00, report0=0xAB),
+            case(mode=1, hook=1, report0=0),
+            case(mode=3, hook=1, report0=0),
+            case(mode=4, hook=0, report0=0xAB),
+            case(touches=0, key_report=6, keys=6, key_state=0x80, report0=0xAB),
+            case(touches=0, key_report=0, keys=0, key_state=0x80, report0=0xAB),
+            case(touches=0, key_report=0, keys=0, key_state=0x7F, recal=0x55, report0=0xAB),
+            case(gesture=1, sent=0x55, quiet=6, report0=0xAB),
+            case(touches=0, sent=0, recal=0x55, report0=0),
+        ])
+        built = lambda row: row[14:19]
+        self.assertEqual(out[0][:10], [0x0F & ~4, 0, 0x55, 0xAB, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77])
+        self.assertEqual(built(out[0]), [1, 0x20000010, 0x0F, 0x55, 1])
+        self.assertEqual(out[0][19], 0x20000010)
+        self.assertEqual([built(row)[4] for row in out[1:7]], [1, 2, 37499, 37500, 37500, 37500])
+        self.assertEqual([row[3] for row in out[1:7]], [0xAB, 0xAB, 0xAB, 0xAB, 0, 0x06])
+        self.assertEqual(out[7][0], 0x04)
+        self.assertEqual(out[8][0], 0x04)
+        self.assertEqual(out[9][0], 0x04)
+        self.assertEqual(built(out[10])[0] + built(out[11])[0], 0)
+        self.assertEqual(out[11][:3], [0x0F, 0, 0])
+        self.assertEqual(built(out[12])[0], 1)
+        self.assertEqual(built(out[13])[0], 1)
+        self.assertEqual(built(out[14])[0], 1)
+        self.assertEqual(out[15][1:3], [0, 0])
+        self.assertEqual(out[16][1:4], [0, 0, 0])
+        self.assertEqual(out[17][1:10], [0, 0, 0, 0x22, 0x33, 0x44, 0x55, 0, 0xAB])
+
+    def test_publish_palm(self):
+        case = publish_case
+        palms = (0, 1, 2, 30, 58, 59, 60, 255)
+        cases = [case(palm=p, report0=0xAB) for p in palms]
+        cases += [case(mode=m, palm=p, report0=0xAB) for m in (2, 7, 0xC) for p in (1, 59, 30)]
+        cases += [case(palm=59, pin=p, port=port) for p in (0, 2, 7) for port in (0x00, 0xFF, 0x5A)]
+        cases += [case(palm=1, touches=0, key_report=0, key_state=0x80), case(palm=59, gesture=1, sent=0x55, quiet=6)]
+        out = self.publish_run(cases)
+        pulse = lambda row: row[11:14]
+        for p, row in zip(palms, out):
+            if p in (1, 59):
+                self.assertEqual(row[:10], [0x0F, 0, 0x55, 0xAB, 0, 0, 0, 0, 0, 0xAB])
+                self.assertEqual(pulse(row), [1, 100, 0x0B])
+            elif p:
+                self.assertEqual(row[:10], [0x0F, 0, 0x55, 0xAB, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77])
+                self.assertEqual(pulse(row), [0, 0, 0])
+            self.assertEqual(row[14], 0 if p else 1)
+        for row in out[len(palms):len(palms) + 9]:
+            self.assertEqual((row[11], row[14]), (0, 1))
+
+    def test_publish_random(self):
+        rng = random.Random(9)
+        cases = []
+        for _ in range(3000):
+            c = publish_case(pin=rng.choice((0, 2, 7)), mode=rng.choice((0, 0, 0, 1, 2, 3, 7, 0xC)),
+                             port=rng.getrandbits(8), hook=rng.choice((0, 0, 1, 2)),
+                             recal=rng.choice((0, 0x55, 0x54)), sent=rng.choice((0, 0x55, 0xFF)),
+                             quiet=rng.choice((0, 5, 6, 7)), touches=rng.choice((0, 0, 1, 3)),
+                             key_report=rng.choice((0, 6, 255)), keys=rng.choice((0, 5, 6, 255)),
+                             key_state=rng.choice((0, 0x80, 0x7F, 0xFF)), gesture=rng.choice((0, 0, 0, 1)),
+                             palm=rng.choice((0, 0, 0, 1, 59, 2, 58, 60)), report0=rng.choice((0, 0xAB, 6)),
+                             ack=0)
+            if publish_waits(c):
+                c["ack"] = rng.choice((0, 1, 2, rng.randrange(1, 37500), 37500, 37501))
+            cases.append(c)
+        self.publish_run(cases)
 
     def test_row_spread(self):
         rng = random.Random(4)
