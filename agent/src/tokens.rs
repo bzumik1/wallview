@@ -336,6 +336,7 @@ pub struct Custody<H: Http, P: Panel> {
     pending: bool,
     refused: bool,
     dashboard_since: Option<Instant>,
+    home_assistant_seen: bool,
 }
 
 impl<H: Http, P: Panel> Custody<H, P> {
@@ -356,6 +357,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
             pending: false,
             refused: false,
             dashboard_since: None,
+            home_assistant_seen: false,
         };
         custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
         let marked = custody.marker().exists();
@@ -390,9 +392,20 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     pub fn resume(&mut self, page: Option<&Page>, now: Instant) {
-        if page.is_some_and(|page| self.on_dashboard(page)) {
+        if page.is_some_and(|page| self.on_dashboard(page)) && self.may_settle() {
             self.dashboard_since.get_or_insert(now);
         }
+    }
+
+    fn home_assistant_connected(&mut self) -> bool {
+        let connected = self.panel.home_assistant_connected();
+        self.home_assistant_seen |= connected;
+        connected
+    }
+
+    fn may_settle(&mut self) -> bool {
+        let seen = self.home_assistant_seen;
+        self.home_assistant_connected() || !seen
     }
 
     fn unmark_signed_in(&self) {
@@ -418,8 +431,9 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        let connected = self.home_assistant_connected();
         let settled = self.dashboard_since.is_some_and(|since| now.duration_since(since) >= SETTLE);
-        if settled && self.panel.api_key() && self.panel.home_assistant_connected() && self.panel.page_class() == Some(PageClass::Dashboard) {
+        if settled && connected && self.panel.api_key() && self.panel.page_class() == Some(PageClass::Dashboard) {
             self.dashboard_since = None;
             self.mark_signed_in();
         }
@@ -492,10 +506,10 @@ impl<H: Http, P: Panel> Custody<H, P> {
         page.class == PageClass::Dashboard && page.origin.is_some() && page.origin == self.dashboard_origin()
     }
 
-    fn settling(&self, event: &Event, now: Instant) -> Option<Instant> {
+    fn settling(&mut self, event: &Event, now: Instant) -> Option<Instant> {
         match event {
-            Event::Connected { page, .. } => page.as_ref().filter(|page| self.on_dashboard(page)).map(|_| now),
-            Event::PageLoaded(page) => (self.on_dashboard(page) && self.panel.home_assistant_connected()).then_some(now),
+            Event::Connected { page: Some(page), .. } | Event::PageLoaded(page) => (self.on_dashboard(page) && self.may_settle()).then_some(now),
+            Event::Connected { page: None, .. } => None,
             Event::NavigationStarted | Event::AuthorizeSeen { .. } | Event::Crashed | Event::BrowserExited | Event::Held | Event::Frozen | Event::Disconnected => None,
             Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware | Event::StartFailing | Event::StartOk => self.dashboard_since,
         }

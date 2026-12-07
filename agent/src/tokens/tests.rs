@@ -444,6 +444,19 @@ fn a_dashboard_that_stays_thirty_seconds_or_a_ready_dashboard_marks_a_sign_in() 
     resumed.tick(at(60));
     assert_eq!(resumed_tokens.signed_in(), Some(true));
 
+    let (seen_panel, seen_path) = (FakePanel::default(), temporary("launcher-seen"));
+    seen_panel.page.set(Some(PageClass::Dashboard));
+    let seen_tokens = Tokens::default();
+    let mut seen = Custody::new(&http, &seen_panel, seen_tokens.clone(), seen_path);
+    seen.tick(at(0));
+    seen_panel.home_assistant.set(false);
+    seen.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: Some(page.clone()) }), at(10));
+    seen.resume(Some(&page), at(10));
+    seen.handle(dashboard(ORIGIN), at(20));
+    seen_panel.home_assistant.set(true);
+    seen.tick(at(60));
+    assert_eq!(seen_tokens.signed_in(), Some(false));
+
     let (ready_panel, ready_path) = (FakePanel::default(), temporary("launcher-ready"));
     let ready_tokens = Tokens::default();
     let mut ready = Custody::new(&http, &ready_panel, ready_tokens.clone(), ready_path.clone());
