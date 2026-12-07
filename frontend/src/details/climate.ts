@@ -94,7 +94,11 @@ export class WallViewClimateDetail extends WallViewDetail {
     const s = this.stateObj;
     const target = this.target;
     this.unsent = false;
-    if (this.inactive) return this.requestUpdate();
+    if (this.inactive) {
+      this.target = undefined;
+      this.expect.drop("target");
+      return this.requestUpdate();
+    }
     if (!s || !this.hass || target === undefined) return;
     const id = s.entity_id;
     const { step } = this.limits(s);

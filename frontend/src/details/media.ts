@@ -182,7 +182,10 @@ export class WallViewMediaDetail extends WallViewDetail {
 
   private sendVolume(): void {
     const s = this.stateObj;
-    if (this.inactive) return this.requestUpdate();
+    if (this.inactive) {
+      this.ignoreUntil = 0;
+      return this.requestUpdate();
+    }
     if (!s || !this.hass || this.volume === undefined) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("media_player", "volume_set", { volume_level: Math.round(this.volume * 100) / 100 }, { entity_id: s.entity_id });

@@ -312,10 +312,78 @@ describe("an inactive control does nothing", () => {
     climate.hass = { ...hass, connected: false };
     await settle(50);
     expect(sent).toEqual([]);
+    climate.hass = hass;
+    await settle(1);
     climate.onPress("plus");
     climate.hass = { ...hass, connected: false };
+    await settle(1);
     climate.remove();
     expect(sent).toEqual([]);
+  });
+
+  it("shows Home Assistant's target again after dropping one", async () => {
+    const hass = gone();
+    let calls = 0;
+    hass.callService = (async () => {
+      calls++;
+    }) as HomeAssistant["callService"];
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass, true);
+    climate.onPress("plus");
+    await settle(45);
+    expect(calls).toBe(1);
+    climate.onPress("plus");
+    climate.hass = { ...hass, connected: false };
+    await settle(45);
+    expect(calls).toBe(1);
+    expect(climate.shadowRoot!.querySelector(".num.pending")).toBe(null);
+  });
+
+  it("drops a throttled colour and a released level or volume while inactive and shows Home Assistant's value", async () => {
+    const hass = fakeHass({
+      areas: [],
+      entities: [
+        { id: "light.colour", state: "on", attributes: { brightness: 128, supported_color_modes: ["hs"], color_mode: "hs", hs_color: [30, 80] } },
+        { id: "media_player.speaker", state: "playing", attributes: { supported_features: 16437, volume_level: 0.2 } },
+      ],
+    });
+    const sent = record(hass);
+    const dimmer = await standalone("wallview-dimmer-impl", { type: "custom:wallview-tile", entity: "light.colour" }, hass, true);
+    dimmer.onPress("colour");
+    await settle(1);
+    dimmer.onPress("field:0");
+    dimmer.onPress("field:1");
+    dimmer.hass = { ...hass, connected: false };
+    await settle(20);
+    expect(sent.length).toBe(1);
+    const level = dimmer as unknown as { level: number; ignoreUntil: number; send(final: boolean): void };
+    level.level = 90;
+    level.ignoreUntil = Date.now() + 1000;
+    level.send(true);
+    await settle(1);
+    expect(sent.length).toBe(1);
+    expect(level.level).toBe(50);
+
+    const media = await standalone("wallview-media-impl", { type: "custom:wallview-tile", entity: "media_player.speaker" }, { ...hass, connected: false }, true);
+    const volume = media as unknown as { volume?: number; ignoreUntil: number; sendVolume(): void };
+    volume.volume = 0.8;
+    volume.ignoreUntil = Date.now() + 1000;
+    volume.sendVolume();
+    await settle(1);
+    expect(sent.length).toBe(1);
+    expect(volume.volume).toBe(undefined);
+  });
+
+  it("does not start a hold fill on an inactive control", async () => {
+    const hass = fakeHass({ areas: [], entities: [{ id: "lock.door", state: "locked" }] });
+    const lock = await standalone("wallview-lock-impl", { type: "custom:wallview-tile", entity: "lock.door" }, hass, true);
+    lock.hass = { ...hass, connected: false };
+    await settle(1);
+    const target = lock.shadowRoot!.querySelector("[data-hold]") as HTMLElement | null;
+    expect(target).not.toBe(null);
+    expect(target!.hasAttribute("disabled")).toBe(false);
+    const hold = (lock as unknown as { hold: { down(event: unknown): void } }).hold;
+    hold.down({ isPrimary: true, clientX: 0, clientY: 0, composedPath: () => [target] });
+    expect(target!.hasAttribute("data-holding")).toBe(false);
   });
 
   it("says it is connecting in a detail used as a plain card", async () => {

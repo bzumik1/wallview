@@ -362,7 +362,10 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private send(final: boolean): void {
     const s = this.stateObj;
-    if (this.inactive) return this.requestUpdate();
+    if (this.inactive) {
+      this.ignoreUntil = 0;
+      return this.requestUpdate();
+    }
     if (!s || !this.hass) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("light", "turn_on", { brightness_pct: Math.round(this.level) }, { entity_id: s.entity_id });

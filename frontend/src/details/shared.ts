@@ -157,7 +157,11 @@ export class HoldController {
   private x = 0;
   private y = 0;
 
-  constructor(private readonly host: HTMLElement, private readonly done: (target: HTMLElement) => void) {}
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly done: (target: HTMLElement) => void,
+    private readonly allowed: (target: HTMLElement) => boolean = () => true,
+  ) {}
 
   attach(): void {
     this.host.addEventListener("pointerdown", this.down);
@@ -179,7 +183,7 @@ export class HoldController {
   private down = (event: PointerEvent): void => {
     if (!event.isPrimary || this.target) return;
     const target = event.composedPath().find((n) => n instanceof HTMLElement && n.dataset.hold) as HTMLElement | undefined;
-    if (!target || target.hasAttribute("disabled")) return;
+    if (!target || target.hasAttribute("disabled") || !this.allowed(target)) return;
     this.target = target;
     this.x = event.clientX;
     this.y = event.clientY;
@@ -258,9 +262,13 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     tap: (target) => this.tap(target),
     pressed: (target, on) => target.toggleAttribute("data-pressed", on && this.answers(target)),
   });
-  private hold = new HoldController(this, (target) => {
-    if (!this.inactive) this.onHold(target.dataset.action ?? "", target);
-  });
+  private hold = new HoldController(
+    this,
+    (target) => {
+      if (!this.inactive) this.onHold(target.dataset.action ?? "", target);
+    },
+    (target) => this.answers(target),
+  );
 
   connectedCallback(): void {
     super.connectedCallback();
