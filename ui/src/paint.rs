@@ -134,15 +134,21 @@ impl<'a> Canvas<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn rounded_rect(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32, fill: Color, border: Option<Color>) {
-        let Some(path) = rounded_rect_path(x, y, width, height, radius) else {
+        let top_left = self.device(x, y);
+        let bottom_right = self.device(x + width, y + height);
+        let (left, top) = (top_left.x.round(), top_left.y.round());
+        let width = bottom_right.x.round() - left;
+        let height = bottom_right.y.round() - top;
+        let radius = radius * self.transform.sx;
+        let Some(path) = rounded_rect_path(left, top, width, height, radius) else {
             return;
         };
-        self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, self.transform, None);
+        self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, Transform::identity(), None);
         if let Some(border) = border {
-            let inset = rounded_rect_path(x + 0.5, y + 0.5, width - 1.0, height - 1.0, (radius - 0.5).max(0.0));
+            let inset = rounded_rect_path(left + 0.5, top + 0.5, width - 1.0, height - 1.0, (radius - 0.5).max(0.0));
             if let Some(inset) = inset {
                 let stroke = Stroke { width: 1.0, ..Stroke::default() };
-                self.pixmap.stroke_path(&inset, &Self::solid(border), &stroke, self.transform, None);
+                self.pixmap.stroke_path(&inset, &Self::solid(border), &stroke, Transform::identity(), None);
             }
         }
     }
@@ -161,13 +167,21 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, color: Color) {
+        let (start, end) = hairline(self.device(x1, y1), self.device(x2, y2));
         let mut builder = PathBuilder::new();
-        builder.move_to(x1, y1);
-        builder.line_to(x2, y2);
+        builder.move_to(start.x, start.y);
+        builder.line_to(end.x, end.y);
         if let Some(path) = builder.finish() {
             let stroke = Stroke { width: 1.0, ..Stroke::default() };
-            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, self.transform, None);
+            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, Transform::identity(), None);
         }
+    }
+
+    fn device(&self, x: f32, y: f32) -> Point {
+        debug_assert!(self.transform.is_scale_translate());
+        let mut point = Point::from_xy(x, y);
+        self.transform.map_point(&mut point);
+        point
     }
 
     pub fn icon(&mut self, icon: &Icon, x: f32, y: f32, size: f32, color: Color, stroke_width: f32) {
@@ -251,7 +265,7 @@ impl<'a> Canvas<'a> {
                 Align::Centre => frame.x + (frame.width - line.width) / 2.0,
                 Align::Right => frame.x + frame.width - line.width,
             };
-            let line_baseline = frame.y + index as f32 * style.line_height + baseline;
+            let line_baseline = whole_pixel(self.transform, frame.y + index as f32 * style.line_height + baseline);
             for run in &line.runs {
                 if let Some(path) = self.fonts.outlines(run, &style, left, line_baseline) {
                     let color = if run.emphasis { colors.1 } else { colors.0 };
@@ -267,6 +281,23 @@ impl<'a> Canvas<'a> {
     pub fn measure(&self, spans: &[Span], style: &Style) -> f32 {
         self.fonts.layout(spans, style, f32::MAX, 1).width()
     }
+}
+
+fn hairline(mut start: Point, mut end: Point) -> (Point, Point) {
+    if start.y == end.y {
+        start.y = start.y.floor() + 0.5;
+        end.y = start.y;
+    }
+    if start.x == end.x {
+        start.x = start.x.floor() + 0.5;
+        end.x = start.x;
+    }
+    (start, end)
+}
+
+fn whole_pixel(transform: Transform, y: f32) -> f32 {
+    debug_assert!(transform.is_scale_translate());
+    ((y * transform.sy + transform.ty).round() - transform.ty) / transform.sy
 }
 
 fn frame_mask(frame: &Frame, line_height: f32, transform: Transform) -> Option<Mask> {
@@ -355,5 +386,49 @@ mod tests {
         assert_eq!(at(111.0, 25.0), 0);
         assert_eq!(at(9.0, 25.0), 0);
         assert_eq!(at(50.0, 55.0), 0);
+    }
+
+    #[test]
+    fn hairlines_sit_on_pixel_centres() {
+        let (start, end) = hairline(Point::from_xy(0.0, 84.75), Point::from_xy(480.0, 84.75));
+        assert_eq!((start.y, end.y, start.x, end.x), (84.5, 84.5, 0.0, 480.0));
+        let (start, end) = hairline(Point::from_xy(27.0, 0.0), Point::from_xy(27.0, 30.0));
+        assert_eq!((start.x, end.x), (27.5, 27.5));
+    }
+
+    #[test]
+    fn baselines_land_on_whole_pixels() {
+        let scaled = Transform::from_scale(SCALE, SCALE);
+        assert!((whole_pixel(scaled, 13.5) * SCALE - 20.0).abs() < 1e-4);
+        let shifted = scaled.post_translate(0.0, 0.3);
+        assert!((whole_pixel(shifted, 13.5) * SCALE + 0.3 - 21.0).abs() < 1e-4);
+    }
+
+    fn alpha_column(canvas: &Canvas, x: u32, rows: std::ops::Range<u32>) -> Vec<u8> {
+        rows.map(|y| canvas.pixmap.pixel(x, y).expect("inside the pixmap").alpha()).collect()
+    }
+
+    fn alpha_row(canvas: &Canvas, y: u32, columns: std::ops::Range<u32>) -> Vec<u8> {
+        columns.map(|x| canvas.pixmap.pixel(x, y).expect("inside the pixmap").alpha()).collect()
+    }
+
+    #[test]
+    fn a_divider_covers_one_pixel_row() {
+        let fonts = Fonts::empty();
+        for (y, row) in [(56.5, 84), (57.5, 86)] {
+            let mut canvas = Canvas::new(&fonts, Color::TRANSPARENT);
+            canvas.line(0.0, y, 320.0, y, Color::WHITE);
+            assert_eq!(alpha_column(&canvas, 200, row - 1..row + 2), [0, 255, 0]);
+        }
+    }
+
+    #[test]
+    fn a_border_covers_one_pixel_row_and_column() {
+        let fonts = Fonts::empty();
+        let mut canvas = Canvas::new(&fonts, Color::TRANSPARENT);
+        canvas.rounded_rect(12.0, 9.5, 100.0, 29.0, 10.0, Color::TRANSPARENT, Some(Color::WHITE));
+        assert_eq!(alpha_column(&canvas, 90, 12..17), [0, 0, 255, 0, 0]);
+        assert_eq!(alpha_column(&canvas, 90, 55..60), [0, 0, 255, 0, 0]);
+        assert_eq!(alpha_row(&canvas, 36, 16..21), [0, 0, 255, 0, 0]);
     }
 }

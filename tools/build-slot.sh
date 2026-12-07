@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-WALLVIEW=/Users/jakub/WallView
+WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 OUT=${OUT:-$WALLVIEW/out}
 ROOTFS=${ROOTFS:-$HOME/build/br/images/rootfs.erofs}
 BOOT_AREA=$((64 * 1048576))
@@ -55,7 +55,7 @@ if [ ${#missing[@]} -gt 0 ]; then
 	if [ "${NO_DEV_FILES:-0}" = 1 ]; then
 		echo "warning: the root file system has no ${missing[*]} (NO_DEV_FILES=1)" >&2
 	else
-		echo "the root file system has no ${missing[*]}, so the panel would have no Wi-Fi or SSH; use DEV_FILES=1 with local/wifi and local/ssh, or NO_DEV_FILES=1 to build it anyway" >&2
+		echo "the root file system has no ${missing[*]}, so the panel would have no Wi-Fi or SSH; use DEV_FILES=1 with wifi and ssh in $LOCAL, or NO_DEV_FILES=1 to build it anyway" >&2
 		exit 1
 	fi
 fi

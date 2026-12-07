@@ -8,6 +8,7 @@ use crate::paint::{rgb, rgba, Background, Canvas, Frame, Glow, Icon};
 use crate::strings::Strings;
 use crate::text::{plain, spans, Align, Span, Style, Weight};
 
+const SEPARATOR: &str = " · ";
 const SURFACE: u32 = 0x0F172A;
 const ELEVATED: u32 = 0x1E293B;
 const BORDER: u32 = 0x2E3A4D;
@@ -235,18 +236,18 @@ fn info(canvas: &mut Canvas, view: &View) {
 
     let version = facts.version.as_str();
     let version_value = match facts.update_state.as_str() {
-        "good" => spans(strings.update_good, &[("version", version)]),
-        "rolled back" => spans(strings.update_rolled_back, &[("version", version)]),
-        "failed" => spans(strings.update_failed, &[("version", version)]),
-        _ => plain(version),
+        "good" => parts(strings.update_good, &[("version", version)]),
+        "rolled back" => parts(strings.update_rolled_back, &[("version", version)]),
+        "failed" => parts(strings.update_failed, &[("version", version)]),
+        _ => vec![plain(version)],
     };
     let ssid = facts.ssid.clone().unwrap_or_default();
     let wifi_value = match facts.signal() {
-        Some(Signal::Strong) => spans(strings.signal_strong, &[("ssid", &ssid)]),
-        Some(Signal::Good) => spans(strings.signal_good, &[("ssid", &ssid)]),
-        Some(Signal::Weak) => spans(strings.signal_weak, &[("ssid", &ssid)]),
-        None if facts.wifi_connected => plain(&ssid),
-        None => plain(strings.not_connected),
+        Some(Signal::Strong) => parts(strings.signal_strong, &[("ssid", &ssid)]),
+        Some(Signal::Good) => parts(strings.signal_good, &[("ssid", &ssid)]),
+        Some(Signal::Weak) => parts(strings.signal_weak, &[("ssid", &ssid)]),
+        None if facts.wifi_connected => vec![plain(&ssid)],
+        None => vec![plain(strings.not_connected)],
     };
     let wifi_color = if facts.wifi_connected || !facts.wifi_configured { TEXT } else { WARNING_TEXT };
     let (home_assistant_value, home_assistant_color) = if !facts.api_key {
@@ -257,31 +258,62 @@ fn info(canvas: &mut Canvas, view: &View) {
         (strings.not_connected, WARNING_TEXT)
     };
     let time_value = if facts.time_synchronized { strings.synchronised } else { strings.not_synchronised };
-    let rows: [(&str, Vec<Span>, u32); 5] = [
+    let rows: [(&str, Vec<Vec<Span>>, u32); 5] = [
         (strings.info_wifi, wifi_value, wifi_color),
-        (strings.info_home_assistant, plain(home_assistant_value), home_assistant_color),
-        (strings.info_time, plain(time_value), TEXT),
+        (strings.info_home_assistant, vec![plain(home_assistant_value)], home_assistant_color),
+        (strings.info_time, vec![plain(time_value)], TEXT),
         (strings.info_version, version_value, TEXT),
-        (strings.info_address, plain(facts.address.as_deref().unwrap_or(strings.no_address)), TEXT),
+        (strings.info_address, vec![plain(facts.address.as_deref().unwrap_or(strings.no_address))], TEXT),
     ];
-    let key_style = Style::new(Weight::Regular, 14.0, 17.0);
-    let value_style = Style::new(Weight::Regular, 14.0, 17.0).align(Align::Right);
-    for (index, (key, value, color)) in rows.iter().enumerate() {
+    let key_style = Style::new(Weight::Regular, 14.0, 19.0);
+    let value_style = Style::new(Weight::Regular, 14.0, 19.0).align(Align::Right);
+    let value_width = 168.0;
+    let values: Vec<Vec<Vec<Span>>> = rows.iter().map(|(_, value, _)| value_lines(canvas, value, &value_style, value_width)).collect();
+    let value_heights: Vec<f32> = values
+        .iter()
+        .map(|lines| lines.iter().map(|line| canvas.fonts.layout(line, &value_style, value_width, 2).height(&value_style)).sum())
+        .collect();
+    let content: f32 = value_heights.iter().sum();
+    let hint_style = Style::new(Weight::Regular, 13.0, 17.6);
+    let hint_gap = 8.0;
+    let padding_above = |bottom: f32| (((bottom - y - content) / rows.len() as f32).floor() / 2.0).min(6.0);
+    let hints = [(strings.restart_hint, 2, 4.0), (strings.restart_hint_compact, 1, 3.0)];
+    let hint = hints.into_iter().find_map(|(text, max_lines, least_padding)| {
+        let top = 310.0 - canvas.fonts.layout(&plain(text), &hint_style, 288.0, max_lines).height(&hint_style);
+        (padding_above(top - hint_gap) >= least_padding).then_some((text, max_lines, top))
+    });
+    let bottom = hint.map_or(310.0, |(_, _, top)| top - hint_gap);
+    let padding = padding_above(bottom).max(0.0);
+    for (index, (((key, _, color), lines), height)) in rows.iter().zip(&values).zip(value_heights).enumerate() {
         if index > 0 {
-            canvas.line(0.0, y + 0.5, WIDTH, y + 0.5, rgba(BORDER, 0.7));
+            canvas.line(0.0, y + 0.5, WIDTH, y + 0.5, rgb(BORDER));
         }
-        canvas.text(&plain(key), key_style, Frame::new(16.0, y + 7.0, 110.0, 1), colors(TEXT_2));
-        let height = canvas.text(value, value_style, Frame::new(136.0, y + 7.0, 168.0, 2), colors(*color));
-        y += 14.0 + height;
+        canvas.text(&plain(key), key_style, Frame::new(16.0, y + padding, 110.0, 1), colors(TEXT_2));
+        let mut line_y = y + padding;
+        for line in lines {
+            line_y += canvas.text(line, value_style, Frame::new(136.0, line_y, value_width, 2), colors(*color));
+        }
+        y += 2.0 * padding + height;
     }
+    if y > bottom {
+        canvas.clipped.push(format!("Info rows end at {y} dp, below {bottom} dp"));
+    }
+    if let Some((text, max_lines, top)) = hint {
+        canvas.text(&plain(text), hint_style, Frame::new(16.0, top, 288.0, max_lines), colors(TEXT_2));
+    }
+}
 
-    let hint = Style::new(Weight::Regular, 13.0, 17.6);
-    let layout = canvas.fonts.layout(&plain(strings.restart_hint), &hint, 288.0, 2);
-    let top = 320.0 - 10.0 - layout.height(&hint);
-    if y > top {
-        canvas.clipped.push(format!("Info rows end at {y} dp, below the hint at {top} dp"));
+fn parts(template: &str, values: &[(&str, &str)]) -> Vec<Vec<Span>> {
+    template.split(SEPARATOR).map(|part| spans(part, values)).collect()
+}
+
+fn value_lines(canvas: &Canvas, parts: &[Vec<Span>], style: &Style, width: f32) -> Vec<Vec<Span>> {
+    let joined = parts.join(&Span { text: SEPARATOR.into(), emphasis: false });
+    if parts.len() > 1 && canvas.measure(&joined, style) > width {
+        parts.to_vec()
+    } else {
+        vec![joined]
     }
-    canvas.text(&plain(strings.restart_hint), hint, Frame::new(16.0, top, 288.0, 2), colors(TEXT_2));
 }
 
 fn setup(canvas: &mut Canvas, view: &View) {

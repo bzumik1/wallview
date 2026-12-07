@@ -1,24 +1,33 @@
 # WallView OS
 
-How the system is put together on the development panel (stock bootloader, Android still present but not booted). This describes phase 2 work in progress.
+How the system is put together on the development panel (stock bootloader, the A/B slots of the [OTA design](ota.md); Android is gone).
 
 ## eMMC layout
 
+The A/B layout of the [OTA design](ota.md#boot-chain). The development panel has used it since its migration ended on 2026-12-04; Android can no longer be started on it.
+
 | Partition | Size | WallView use |
 |---|---|---|
-| `recovery` | 64 MB | loader (boot image: kernel + initramfs + vendor DTB) |
-| `cache` | 384 MB | `primary` slot: 0–64 MiB boot image, 64–320 MiB root file system (EROFS, read-only), 320–384 MiB data (ext4) |
-| `backup` | 112 MB | `golden` slot: boot image only, used as rescue system |
+| `recovery` | 64 MB | loader (boot image: kernel + initramfs + vendor DTB); never written by an update |
+| `cache` | 384 MB | 0–64 MiB boot copy: the active slot's boot image with `rauc.slot=` prepended to its command line, which the loader starts; 64–320 MiB the legacy root file system, unused; 320–384 MiB data (`/data`, ext4) |
+| `stback` | 1024 MB | slot A: boot image at 0, root file system (EROFS, read-only) at 64 MiB |
+| `system` | 1536 MB | slot B in the first 1024 MB, same layout |
+| `backup` | 112 MB | `golden` slot: boot image only, rescue system and repair of the boot copy |
+| `metadata` | 16 MB | A/B state record, written only by `wallview-state` |
 | `misc` | 4 MB | BCB (`boot-recovery`), boot counter, logs |
+| `userdata` | 3558 MB | browser file system ([below](#browser-file-system-userdata)) |
+| `vendor` | 384 MB | kept, never written: holds the panel's own Bluetooth firmware, which CI images are to read (not built yet) |
 
-All other partitions (Android `boot`, `system`, `vendor`, `userdata`, ITEAD `oem`, `stback`, …) are untouched. Once Android is removed for good, the eMMC can be repartitioned properly.
+The other partitions (Android `boot`, `kernel`, `resource`, `uboot`, `trust`, ITEAD `oem`, …) are untouched; U-Boot uses `boot`, `kernel` and `resource` when the BCB is cleared. Sizes and offsets are in the [partition table](phase0-findings.md#partition-table-gpt).
+
+In the legacy layout, before the migration, the `primary` slot was in `cache` (0–64 MiB boot image, 64–320 MiB root file system) and `stback`, `system` and `metadata` were not used by WallView OS. The boot flow below describes that layout; on the A/B layout the loader starts the boot copy in `cache` and the slot's `init` mounts the root file system of its own slot ([`init` on a slot](ota.md#init-on-a-slot-step-4c)).
 
 ## Boot flow
 
 1. The vendor U-Boot reads BCB `boot-recovery` and boots `recovery` with the vendor DTB.
 2. Loader stage (`initramfs/init`, vendor DTB detected): increments the boot counter, picks `primary` or `golden`, extracts kernel, ramdisk and our DTB from the slot and `kexec`s into it with `wallview.slot=<slot>`.
 3. WallView stage of the initramfs (our DTB): starts the watchdog daemon. In the `primary` slot it looks for an EROFS super block at 64 MiB of `cache`; if found it mounts it read-only, starts the boot animation (below), moves `/dev`, `/proc`, `/sys` and `switch_root`s into the Buildroot system. Otherwise (and always in `golden`, or with `wallview.rescue=1`) it stays in the **rescue system**: Wi-Fi, SSH, logs.
-4. Buildroot system (busybox init, eudev): `S00wallview-log` writes the boot identity line to the kernel log and `S01syslogd`/`S02klogd` start the system log (see [Logs](#logs)), `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S07wallview-log` starts the log daemon, `S08wallview-userdata` checks the browser file system on `userdata` in the background (see [Browser file system](#browser-file-system-userdata)), `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out; `-S /usr/sbin/wallview-time-event` writes `/run/wallview/time-synced` on the first synchronisation, a `step` or a `stratum` below 16, so the on-panel UI shows a clock only with a known time), `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S99wallview-kiosk` runs Cog.
+4. Buildroot system (busybox init, eudev): `S00wallview-log` writes the boot identity line to the kernel log and `S01syslogd`/`S02klogd` start the system log (see [Logs](#logs)), `S01wallview-thermal` tunes the thermal governor and limits the CPU to 816 MHz when the temperature cannot be read (see [Thermal protection](#thermal-protection)), `S02wallview-health` starts the health supervisor (see [Unattended recovery](#unattended-recovery)), `S05wallview-data` mounts `/data`, `S06wallview-pstore` saves the crash records (see [Crash records](#crash-records)), `S07wallview-log` starts the log daemon, `S08wallview-userdata` checks the browser file system on `userdata` in the background (see [Browser file system](#browser-file-system-userdata)), `S20wallview-devices` sets audio and the light sensor, `S30wallview-time` starts NTP (BusyBox `ntpd`, enabled with `board/wallview/busybox.fragment` because Buildroot's BusyBox configuration leaves it out; `-S /usr/sbin/wallview-time-event` writes `/run/wallview/time-synced` on the first synchronisation, a `step` or a `stratum` below 16, so the on-panel UI shows a clock only with a known time), `S35wallview-touch` starts the touch daemon, `S40wallview-network` starts Wi-Fi (`/data/wallview/wpa_supplicant.conf`, else a built-in `/etc/wpa_supplicant.conf`, which exists only in local builds with `local/wifi` or with `DEV_FILES=1`; Buildroot's example file that joins any open network is removed; each start is logged to `/data/wallview/network.log`), `S40bluetoothd` BlueZ (`/etc/bluetooth/main.conf`: experimental interfaces for the advertisement monitor, 30 ms scan window every 320 ms), `S50dropbear` SSH, `S60wallview-agent` the Home Assistant agent, `S70seatd` the seat daemon for cage, `S99wallview-kiosk` the kiosk browser (see [Kiosk](#kiosk)). Buildroot's other scripts (for example udev, sysctl and the D-Bus system bus) run between them.
 
 `wpa_supplicant` is built with the Unix socket control interface (`BR2_PACKAGE_WPA_SUPPLICANT_CLI`, which also installs `wpa_cli`). Without it, it rejects every configuration with a `ctrl_interface` line (the files from `local/`, `DEV_FILES=1` and Improv all have one) and Wi-Fi never connects; that stopped the first boot on the panel.
 
@@ -34,7 +43,7 @@ Turning it off: on a running panel `kill $(pidof wallview-splash)` over SSH (the
 
 ## Kiosk
 
-Cog runs on DRM/KMS without a compositor and is restarted if it exits. It first opens `/usr/share/wallview/launcher.html` (start and offline screen in the design kit style: the breathing vector logo described in the [design notes](design/README.md#boot-screen), clock and date once the time is synchronized, connection status). The page tries the dashboard URL every 5 seconds and switches to it as soon as it answers. Font: Inter (OFL, `usr/share/wallview/fonts/`). Time zone Europe/Prague, locales `en_US` and `cs_CZ`. HTTPS needs `BR2_PACKAGE_LIBSOUP3_SSL` (glib-networking with GnuTLS as the GIO TLS backend, CA certificates from `ca-certificates`); without it every HTTPS dashboard stays at "Connecting to Home Assistant…". WebKit takes the type of `file://` pages from the shared MIME database (`shared-mime-info`, only `mime.cache` on the target); without it the launcher is shown as plain text.
+The kiosk browser, `wallview-browser` or Cog (see "Kiosk browser" below; Chromium on development images is in [Chromium](chromium.md)), runs on DRM/KMS without a compositor and is restarted if it exits. It first opens `/usr/share/wallview/launcher.html` (start and offline screen in the design kit style: the breathing vector logo described in the [design notes](design/README.md#boot-screen), clock and date once the time is synchronized, connection status). The page tries the dashboard URL every 5 seconds and switches to it as soon as it answers. Font: Inter (OFL, `usr/share/wallview/fonts/`). Time zone Europe/Prague, locales `en_US` and `cs_CZ`. HTTPS needs `BR2_PACKAGE_LIBSOUP3_SSL` (glib-networking with GnuTLS as the GIO TLS backend, CA certificates from `ca-certificates`); without it every HTTPS dashboard stays at "Connecting to Home Assistant…". WebKit takes the type of `file://` pages from the shared MIME database (`shared-mime-info`, only `mime.cache` on the target); without it the launcher is shown as plain text.
 
 Storage and scale: `/data` has only 64 MiB. WebKit's HTTP cache and Mesa's shader cache filled it within an hour of using a Home Assistant dashboard (51 MB); the WebKit network process then failed at start ("WebKit encountered an internal error", no `WPENetworkProcess`) and the kiosk stayed on the start page. The HTTP cache is therefore in RAM (`XDG_CACHE_HOME=/tmp/wallview-cache`), the shader cache stays on `/data` (`/data/xdg/mesa-shader-cache`, at most 16 MB) so shaders survive reboots, and the old `/data/xdg/cache` is removed at kiosk start. Cookies and local storage (the Home Assistant tokens) stay in `/data/xdg/data`. Cog runs with `--device-scale=1.5`: the 4" panel has about 170 DPI, so the page is laid out for 320×320 CSS pixels and rendered at the full 480×480; `/data/wallview/cog-args` can override it.
 
@@ -71,7 +80,7 @@ Lines from the UI must be JSON objects with a string `type`. They are capped at 
 
 Time and time zone come from Home Assistant as well, as `docs/logging.md` ("Time") decided: the agent never sets the system clock, because after a shared power cut Home Assistant's clock may be unsynced too. On a connection encrypted with the API key that subscribes to states (Home Assistant's own connection, not the short ones of its config flow, which answer with the zone of the Home Assistant process instead of the configured one), the agent asks for the time (ESPHome `GetTimeRequest`) and again every 15 minutes; Home Assistant answers with the epoch in whole seconds and its time zone. Only the answer to the request still open counts; while no time is known, a request whose time was not taken is repeated after 30 s. Until NTP has synchronised in this boot, the agent turns the answer into the Unix time of the boot, the middle of the reported second plus half the round trip minus `CLOCK_BOOTTIME`, rounded to whole seconds, and keeps it in `/run/wallview/time-ha` (mode 0600, written to `.time-ha.new` and renamed), so UTC is that value plus the uptime (`/proc/uptime`); this is the file the log daemon reads for `time=ha`. Once `/run/wallview/time-synced` exists the file is no longer updated and the system clock is to be used instead. The agent ignores the time of an answer that came after more than 2 s, is before 2026 or is from 2100 on, and a change of at most 2 s; the zone of such an answer still counts. The time zone is taken from `parsed_timezone` (Home Assistant 2026.3 and later), else from the older POSIX string, parsed the way aioesphomeapi parses it. Either way the agent writes it as a POSIX TZ string with numeric names, `<+01>-1<+02>-2,M3.5.0/2,M10.5.0/3` for Europe/Prague, so no name, file or path from Home Assistant can reach a `TZ` variable, and stores it in `/data/wallview/timezone` only when it changes (with `/data` not ready it is kept in memory until the next answer). `agent/e2e/time-sync.sh` checks this in the build VM, in its own network namespace: no request on an unencrypted session or on one that does not subscribe to states, a time before 2026 ignored and asked again after 30 s while its zone counts, the boot time within 2 s and `time-ha` readable by root only, the zone stored and not rewritten when unchanged, a changed zone stored, a different time from Home Assistant moving only the boot time and never the system clock, and with NTP synchronised only the zone taken while the recorded time stays.
 
-Compositor stack for the Chromium engine (prepared, not used yet; [Chromium](chromium.md), D3a): the rootfs contains cage v0.2.1 on wlroots 0.19.2, seatd 0.9.1 and libinput 1.31.1, the versions of Buildroot 2026.02.3. Nothing starts cage yet; WebKit stays on direct DRM. `S70seatd` (it replaces the package's script) keeps `seatd -g seat` running in a loop with `SEATD_VTBOUND=0`, so the console stays in graphics mode, and logs it through `log-pipe` with the tag `seatd` ([logging](logging.md)); a leftover `seatd` is stopped before the loop starts; only clients in group `seat` can open the seat, and none uses it until the Chromium runtime lands. Fixed IDs from `board/wallview/users.table`, shared with the Chromium tree: user `kiosk` (1100, the browser; never in `video`), group `wayland` (1101, access to cage's Wayland socket), user `compositor` (1102, cage, in groups `seat` and `video`: the PX30 display controller has no render node, so wlroots opens `card0` itself for EGL and its GBM allocator, which eudev makes `root:video` 0660), group `seat` (1103, pinned so the automatic groups keep their numbers; `wallview-ui`'s user joins it with the direct DRM presenter of the panel UI work), user `wallview-ui` (1104, the on-panel screens, with its own group 1104 and in `wayland` only; cage's `CAGE_UI_UID`). The display controller is `/dev/dri/by-path/platform-display-subsystem-card` (`card0`, `rockchip-drm`), Panfrost `platform-ff400000.gpu-card` and `-render` (`card1`, `renderD128`). Development-only features read `WALLVIEW_VARIANT` from `os-release` (`dev` or `release`, [OTA](ota.md)).
+Compositor stack for the Chromium engine ([Chromium](chromium.md), D3a): the rootfs contains cage v0.2.1 on wlroots 0.19.2, seatd 0.9.1 and libinput 1.31.1, the versions of Buildroot 2026.02.3. `wallview-kiosk` starts cage only when Chromium is the engine; WebKit stays on direct DRM. `S70seatd` (it replaces the package's script) keeps `seatd -g seat` running in a loop with `SEATD_VTBOUND=0`, so the console stays in graphics mode, and logs it through `log-pipe` with the tag `seatd` ([logging](logging.md)); a leftover `seatd` is stopped before the loop starts; only clients in group `seat` can open the seat; cage does, when Chromium is the engine. Fixed IDs from `board/wallview/users.table`, shared with the Chromium tree: user `kiosk` (1100, the browser; never in `video`), group `wayland` (1101, access to cage's Wayland socket), user `compositor` (1102, cage, in groups `seat` and `video`: the PX30 display controller has no render node, so wlroots opens `card0` itself for EGL and its GBM allocator, which eudev makes `root:video` 0660), group `seat` (1103, pinned so the automatic groups keep their numbers; `wallview-ui`'s user joins it with the direct DRM presenter of the panel UI work), user `wallview-ui` (1104, the on-panel screens, with its own group 1104 and in `wayland` only; cage's `CAGE_UI_UID`). The display controller is `/dev/dri/by-path/platform-display-subsystem-card` (`card0`, `rockchip-drm`), Panfrost `platform-ff400000.gpu-card` and `-render` (`card1`, `renderD128`). Development-only features read `WALLVIEW_VARIANT` from `os-release` (`dev` or `release`, [OTA](ota.md)).
 
 ## Unattended recovery
 
@@ -135,10 +144,10 @@ Every orderly `reboot`, `halt` and `poweroff` is armed the same way (issue #86):
 
 ## Root file system
 
-Built with Buildroot 2026.02 (LTS) from the `BR2_EXTERNAL` tree in `buildroot/`:
+Built with Buildroot 2026.02 (LTS) from the `BR2_EXTERNAL` tree in `buildroot/` (`<checkout>` is the absolute path of the checkout on the Mac, which the build VM sees at the same path, see [the development environment](dev-environment.md)):
 
 ```
-make -C ~/src/buildroot O=$HOME/build/br BR2_EXTERNAL=/Users/jakub/WallView/buildroot wallview_defconfig
+make -C ~/src/buildroot O=$HOME/build/br BR2_EXTERNAL=<checkout>/buildroot wallview_defconfig
 make -C ~/src/buildroot O=$HOME/build/br
 ```
 
@@ -360,6 +369,8 @@ The kernel keeps its log in a RAM region that survives a panic reboot and a watc
 
 ## Building and installing a full slot
 
+The install commands below (`install-panel.sh <ip> primary`, `install-panel.sh <ip> golden`, `wallview-boot promote`) are for the legacy layout only; they would bypass the state record. On the A/B layout updates are RAUC bundles installed through the update entity ([OTA](ota.md)), and `golden` is written only by `wallview-state write-golden`.
+
 ```
 limactl shell wallview -- bash ~/WallView/tools/build-recovery.sh
 limactl shell wallview -- bash ~/WallView/tools/build-slot.sh
@@ -372,7 +383,7 @@ With the root file system from CI (GitHub Actions, artifact `wallview-rootfs`; r
 
 ```
 gh run download -R bzumik1/wallview <run-id> -n wallview-rootfs -D ~/WallView/out/ci
-limactl shell wallview -- env ROOTFS=/Users/jakub/WallView/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
+limactl shell wallview -- env ROOTFS=$HOME/WallView/out/ci/rootfs.erofs DEV_FILES=1 bash ~/WallView/tools/build-slot.sh
 ```
 
 Take `<run-id>` from a "WallView OS bundle" run (`gh run list -R bzumik1/wallview -w bundle.yml`); the same run holds `wallview-boot-image` and `wallview-bundle` (`-n wallview-bundle`: the `.raucb`, `SHA256SUMS`, `manifest.raucm` and `rauc-info.json`).
@@ -398,16 +409,16 @@ The boot image is built in CI too (`.github/workflows/boot-image.yml`, called by
 - `tools/check-initramfs.sh` checks the initramfs: the files above, a statically linked BusyBox, every BusyBox applet that `init`, `wallview-boot` and `udhcpc.script` call, `/etc/dropbear` as a directory, no `/etc/wpa_supplicant.conf` other than a WallView one, and no dangling symbolic link. CI also runs the loader test a second time with the BusyBox from the initramfs, which exercises its `od`, `dd`, `head` and `cpio` with the loader's arguments.
 - `tools/test-loader-abi.sh` then runs `load_image` of the loader installed in `recovery` (commit `402160a`) against the image with `kexec` stubbed. It checks that the loader accepts the image, takes the DTB from its ramdisk, passes exactly the built command line plus `wallview.slot=primary`, finds an uncompressed arm64 `Image`, that the command line fits the header and sets `watchdog.open_timeout` and `dw_wdt.start_at_boot=1`, and that the image fits the 64 MiB boot area of a slot. It cannot see differences of the BusyBox binary (it uses the runner's `busybox-static`, not the one frozen in `recovery`) or what the real `kexec -l` would reject.
 
-`build-recovery.sh` finds the repository from its own location. Run from a worktree, it therefore uses that worktree's `local/`, which usually does not exist, and writes to the worktree's `out/`; it prints at the end which `local/` files it included. `tools/build-slot.sh` still reads the main checkout's `out/` and `local/`, so after a worktree build pass the boot image's directory to it with `OUT=`.
+`build-recovery.sh` finds the repository from its own location. Run from a worktree, it therefore uses that worktree's `local/`, which usually does not exist, and writes to the worktree's `out/`; it prints at the end which `local/` files it included. `tools/build-slot.sh` does the same; to use the main checkout's `out/` and `local/` from a worktree, run it with `WALLVIEW=<main checkout>`. Without Wi-Fi and SSH files it refuses to build unless `NO_DEV_FILES=1` is set.
 
 The CI boot image has no `local/` files: no Wi-Fi credentials, no SSH key, and no Bluetooth firmware (`rtl_bt`), which comes from the vendor partition and is not published, so Bluetooth does not work with it yet (OTA design, #54). It is for checking builds, not for installing. Its files are not byte-reproducible yet (file order and times in the initramfs; the splash is compiled with the runner's compiler); the artifact carries `SHA256SUMS` and the commit.
 
 The Buildroot initramfs base can be built in the VM too (inside `limactl shell wallview`), in its own output directory, and passed to the build:
 
 ```
-make -C ~/src/buildroot O=$HOME/build/br-initramfs BR2_EXTERNAL=/Users/jakub/WallView/buildroot wallview_initramfs_defconfig
+make -C ~/src/buildroot O=$HOME/build/br-initramfs BR2_EXTERNAL=<checkout>/buildroot wallview_initramfs_defconfig
 make -C ~/src/buildroot O=$HOME/build/br-initramfs
-INITRAMFS_BASE=$HOME/build/br-initramfs/images/rootfs.tar bash /Users/jakub/WallView/tools/build-recovery.sh
+INITRAMFS_BASE=$HOME/build/br-initramfs/images/rootfs.tar bash <checkout>/tools/build-recovery.sh
 ```
 
 A kernel tree that is reused across builds keeps options from earlier builds in its `.config`, because the build script only merges `kernel/config/*.config` into it. CI starts from `defconfig` every time. The kernel installed on 2026-12-01 was built in the shared tree and differs from a fresh build only by the panic-on-oops, lockup and hung-task options of the first version of PR #26. With PR #26 merged, the lockup and hung-task detectors are in `main`. The panic options come from `/etc/sysctl.d` instead (see [Crash records](#crash-records)), and the fragment explicitly unsets the Kconfig ones, so a reused tree drops them at its next build.

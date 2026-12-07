@@ -10,7 +10,7 @@ change outputs or gamma, or lease the display, whatever a future wlroots
 adds. Without CAGE_UI_UID every client sees every global, as in stock
 cage.
 
-Upstream-Status: Inappropriate [WallView specific]
+Upstream: N/A WallView specific
 ---
  cage.c | 31 +++++++++++++++++++++++++++++++
  1 file changed, 31 insertions(+)
