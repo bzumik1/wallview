@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_with_a_control_character_is_missing() {
+    fn a_zone_with_a_space_or_control_character_is_missing() {
         assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST\\u0000,M3.5.0")).unwrap().zone, None);
         assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST M3.5.0")).unwrap().zone, None);
     }
