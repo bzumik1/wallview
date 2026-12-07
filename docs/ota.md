@@ -9,7 +9,7 @@ The design was reviewed before approval by independent reviewers on Fable 5.2: t
 | Question | Decision |
 |---|---|
 | Boot chain | the installed loader stays unchanged; `cache` holds a copy of the active slot's boot image ([boot chain](#boot-chain)) |
-| Slots | A = `stback`, B = `system` (1 GiB each); the Chromium root of PR #18 moves; Android can no longer be started |
+| Slots | A = `stback`, B = `system` (1 GiB each); the Chromium root of PR #18 moves; `system` has held no Android on the development panel since PR #18 (2026-11-27) |
 | A/B state | `metadata` partition; nothing new is written to `misc` |
 | Update tool | RAUC with a custom bootloader backend |
 | Trial | `dw_wdt` started at driver probe, then a trial on the real boot path; no kexec pre-trial |
@@ -28,7 +28,7 @@ The design was reviewed before approval by independent reviewers on Fable 5.2: t
   - "loadable" means the `ANDROID!` magic and page size 2048 (both in sector 0) and a successful `kexec -c -l`; kernel and ramdisk are not checksummed;
   - the kernel command line is header bytes 64–575 verbatim (command line bytes 0–447 lie in sector 0) plus ` wallview.slot=primary|golden`;
   - the DTB is `boot/wallview.dtb` from the gzip newc ramdisk, else the loader's own;
-  - if nothing is loadable, it clears the BCB and reboots into Android;
+  - if nothing is loadable, it clears the BCB and reboots (a normal power-up, which reaches Android only while `system` holds it; see the [failure table](#power-cut-or-failure-at-each-step));
   - it runs on the vendor DTB without a watchdog. `dw_wdt` adopts a running watchdog but never starts one, so a slot kernel is covered only once its initramfs starts the watchdog daemon.
 - Today `cache` (384 MiB) holds the boot image at 0–64 MiB, the EROFS at 64–320 MiB and `/data` at 320–384 MiB; `backup` (112 MiB) holds golden, a rescue initramfs ([bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks)). `S95wallview-health` and the rescue path of the initramfs reset the counter for `wallview.slot=primary`.
 - Development panel, read only on 2026-12-01: 2 GB RAM, 1.18 GB available while the kiosk runs; `/data` 55 MiB with 8 MiB used; kernel with `SQUASHFS=y`, `BLK_DEV_LOOP=y`, `BLK_DEV_NBD=m`, `BLK_DEV_DM=m` and no modules installed; no `rauc`, `openssl` or `curl` on the rootfs; Wi-Fi and SSH key built into the rootfs (`DEV_FILES=1`), none in `/data/wallview`.
@@ -442,7 +442,7 @@ Peak memory is about twice the image: the file and the current content of `backu
 | Mark-good interrupted | X runs as a trial again on the next boot |
 | Torn state record | the other copy (sequence number, CRC) |
 | Golden unloadable and a trial fails | prevented: golden is verified before every install, and the install is refused if it fails |
-| Golden and boot copy both unloadable | the loader clears the BCB and reboots (from `initramfs/init`); U-Boot then starts the vendor `boot`, but `system` holds no Android (the Chromium root of PR #18 since 2026-11-27, slot B since M2): a boot loop or a stop in Loader mode once Android's init fails to mount `system` (inferred, never tried). BOOT with a charger starts only the same loader again, which again finds nothing loadable (from the code), so only Loader mode on the desk gets it back (the development panel has no USB access, so it would stay lost until it can be taken off the wall) |
+| Golden and boot copy both unloadable | the loader clears the BCB and reboots (from `initramfs/init`); U-Boot then starts the vendor `boot`, as on a normal power-up ([bring-up guide](bring-up-guide.md#how-the-vendor-u-boot-is-used)), but `system` holds no Android (the Chromium root of PR #18 since 2026-11-27, slot B since M2): a boot loop or a stop in Loader mode once Android's init fails to mount `system` (inferred, never tried). BOOT with a charger starts only the same loader again, which again finds nothing loadable (from the code), so only Loader mode on the desk gets it back (the development panel has no USB access, so it would stay lost until it can be taken off the wall) |
 
 ### Alternatives considered
 
