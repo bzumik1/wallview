@@ -525,6 +525,7 @@ static void run_spl(unsigned int reg, unsigned int marker, int emmc, int mread, 
 	expect(got, want, reg, marker, id_want, marker_want, reg_want, ctx);
 	check(glb_rst_con == WV_GLB_RST_CON_WDT_SND, "CRU_GLB_RST_CON", ctx);
 	check(wdt_restarts >= 1, "watchdog restart", ctx);
+	check(got != BOOTS_ON || ops_since_kick == 0, "eMMC access between the last watchdog restart and the FIT load", ctx);
 	check(id_writes <= 1, "sector 64 written more than once", ctx);
 	check(emmc || (id_writes == 0 && marker_writes == 0), "write without eMMC", ctx);
 	check(reason != WV_REASON_NONE || id_writes == 0, "sector 64 written without guard", ctx);
