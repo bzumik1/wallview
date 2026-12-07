@@ -1,5 +1,5 @@
 import { css, unsafeCSS } from "lit";
-import { background, tokens } from "./tokens";
+import { background, disabledOpacity, tokens } from "./tokens";
 
 export const panelStyles = unsafeCSS(
   `${tokens.cssText}
@@ -33,7 +33,7 @@ ${css`
     display: none;
   }
   :host([offline]) .grid {
-    opacity: 0.45;
+    opacity: ${disabledOpacity};
     pointer-events: none;
   }
   :host([offline]) .bar {

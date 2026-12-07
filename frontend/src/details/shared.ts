@@ -1,10 +1,10 @@
-import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult, unsafeCSS } from "lit";
 import type { HassEntity, HomeAssistant } from "../hass";
 import { t } from "../i18n";
 import { icon, type IconName } from "../icons";
 import { entityName } from "../names";
 import { PressController } from "../press";
-import { background, tokens } from "../tokens";
+import { background, disabledOpacity, tokens } from "../tokens";
 
 export const SEND_INTERVAL_MS = 250;
 export const ECHO_IGNORE_MS = 1000;
@@ -204,6 +204,8 @@ export class HoldController {
   }
 }
 
+const OFFLINE_DIMMED = ".btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint";
+
 export const detailStyles = css`
   :host{position:absolute;inset:0;display:block;overflow:hidden;isolation:isolate}
   .bar{position:absolute;left:0;right:0;top:8px;height:44px;display:flex;align-items:center;gap:4px;padding:0 8px 0 2px;z-index:1;pointer-events:none}
@@ -217,7 +219,6 @@ export const detailStyles = css`
   .t2 .st{font-size:13px;color:var(--wv-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .t2 .st.warn{color:var(--wv-warning)}
   .btn{position:relative;overflow:hidden;border-radius:18px;background:rgba(148,163,184,.14);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);padding:0}
-  .btn[disabled]{opacity:.45}
   .btn .fill,.pill .fill{position:absolute;left:0;top:0;bottom:0;width:100%;background:rgba(10,132,255,.45);transform-origin:0 0;transform:scaleX(0)}
   [data-holding] .fill{animation:hold var(--hold,1500ms) linear forwards;will-change:transform}
   .btn.done .fill{transform:none}
@@ -231,7 +232,8 @@ export const detailStyles = css`
   .pending{opacity:.6}
   .warn{color:var(--wv-warning)}
   [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(255,255,255,.08);pointer-events:none}
-  :host([offline]) :is(.btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint){opacity:.45}
+  :host([offline]) :is(${unsafeCSS(OFFLINE_DIMMED)}){opacity:${disabledOpacity}}
+  :host([offline]) :is(${unsafeCSS(OFFLINE_DIMMED)}) [disabled]{opacity:1}
 `;
 
 const sameTarget = (a: DetailConfig, b: DetailConfig): boolean => a.entity === b.entity && (a.entities ?? []).join() === (b.entities ?? []).join();

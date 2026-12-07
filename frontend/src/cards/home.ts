@@ -6,7 +6,7 @@ import { lights, lightsOn, t } from "../i18n";
 import { icon, type IconName } from "../icons";
 import { entityName } from "../names";
 import type { CardConfig } from "../strategy";
-import { tokens } from "../tokens";
+import { disabledOpacity, tokens } from "../tokens";
 import { FormatCache } from "../updates";
 import { WallViewCard } from "./base";
 
@@ -137,7 +137,6 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       .tx div:last-child{font-size:13px;color:var(--wv-text-2)}
       .tx .warn{color:var(--wv-warning)!important}
       .pill{position:relative;overflow:hidden;height:44px;padding:0 14px;border-radius:22px;display:flex;align-items:center;gap:6px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);background:rgba(148,163,184,.16);border:1px solid var(--wv-card-line);flex:none}
-      .pill[disabled]{opacity:.45}
       .scenes{position:absolute;left:12px;right:12px;top:228px;height:56px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
       .scene{position:relative;overflow:hidden;border-radius:16px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:13px;font-weight:500;color:var(--wv-text)}
       .scene span{max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -146,7 +145,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       .scene.done svg{color:var(--wv-success)}
       .scene.failed span,.scene.failed svg{color:var(--wv-warning)}
       .scene.current{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
-      .scene.dim{opacity:.45}
+      .scene.dim{opacity:${disabledOpacity}}
       .scene .bar{position:absolute;left:0;bottom:0;height:4px;width:100%;background:var(--wv-primary);transform-origin:0 0;transform:scaleX(0)}
       .scene[data-holding] .bar{animation:fill ${HOLD_MS}ms linear forwards;will-change:transform}
       @keyframes fill{to{transform:scaleX(1)}}

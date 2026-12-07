@@ -46,7 +46,6 @@ export class WallViewMediaDetail extends WallViewDetail {
       .ctl{position:absolute;left:0;right:0;top:184px;height:72px;display:flex;align-items:center;justify-content:center;gap:24px}
       .ctl .p{width:72px;height:72px;border-radius:36px;display:grid;place-items:center;background:var(--wv-text);color:var(--wv-surface);position:relative;border:0}
       .ctl .s{width:56px;height:56px;border-radius:28px;display:grid;place-items:center;background:rgba(148,163,184,.14);color:var(--wv-text);position:relative;border:0}
-      .ctl [disabled]{opacity:.45}
       .vol{position:absolute;left:6px;right:16px;top:264px;height:48px;display:flex;align-items:center;gap:6px;touch-action:none}
       .vol .tr{flex:1;height:6px;border-radius:3px;background:rgba(148,163,184,.25);position:relative}
       .vol .tr i{position:absolute;left:0;top:0;bottom:0;width:100%;border-radius:3px;background:linear-gradient(90deg,var(--wv-primary),var(--wv-primary-light));transform-origin:0 0;will-change:transform}
