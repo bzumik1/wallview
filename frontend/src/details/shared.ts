@@ -206,7 +206,7 @@ export class HoldController {
 
 export const detailStyles = css`
   :host{position:absolute;inset:0;display:block;overflow:hidden}
-  .bar{position:absolute;left:0;right:0;top:0;height:52px;display:flex;align-items:center;gap:4px;padding:0 8px 0 2px}
+  .bar{position:absolute;left:0;right:0;top:8px;height:44px;display:flex;align-items:center;gap:4px;padding:0 8px 0 2px}
   .bar.solo{padding-left:16px}
   .back,.round,.power{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;color:var(--wv-text);background:none;border:0;padding:0;position:relative;font:inherit}
   .power{background:rgba(148,163,184,.12);border:1px solid var(--wv-card-line)}
