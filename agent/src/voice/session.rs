@@ -416,6 +416,9 @@ impl Worker {
             crate::log_info!("voice: announcement failed, the session ended");
             failed = self.apply(Action::AnnouncementFinished { success: false }).is_err();
         }
+        if !failed {
+            failed = self.refuse_queued_announcements(&messages).is_err();
+        }
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
         if failed {
             crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
@@ -425,6 +428,16 @@ impl Worker {
             crate::log_notice!("voice: Home Assistant left {}, playing the error tone", if cut { "during a Listen run" } else { "before a Listen press was seen" });
             play_error_tone(&self.device);
         }
+    }
+
+    fn refuse_queued_announcements(&mut self, messages: &mpsc::Receiver<Inbound>) -> io::Result<()> {
+        for message in messages.try_iter() {
+            if matches!(message, Inbound::Api(message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST, _)) {
+                crate::log_info!("voice: announcement refused, the session ended");
+                self.apply(Action::AnnouncementFinished { success: false })?;
+            }
+        }
+        Ok(())
     }
 
     fn release_devices(&mut self) {
