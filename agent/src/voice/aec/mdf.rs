@@ -188,7 +188,6 @@ impl Mdf {
             }
         }
         self.difference = [0.0; 4];
-        self.error = [Complex32::default(); BINS];
     }
 
     fn adjust_proportion(&mut self) {

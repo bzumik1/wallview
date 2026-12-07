@@ -131,7 +131,7 @@ impl Canceller {
         let delay = if (KEEP_LOW..=KEEP_HIGH).contains(&relative) { self.delay } else { lag.saturating_sub(TARGET_DELAY).min(MAX_DELAY) };
         if delay != self.delay {
             let delta = match self.lag {
-                None if lag.saturating_sub(self.delay) >= PARTITIONS * BLOCK => {
+                None if lag.saturating_sub(self.delay) > PARTITIONS * BLOCK => {
                     self.mdf.restart();
                     0
                 }
@@ -456,22 +456,23 @@ mod tests {
         let response: Vec<f32> = (0..400).map(|tap| if tap == 0 { 1.0 } else { 0.05 * noise.next() * (-(tap as f32) / 60.0).exp() }).collect();
         (0..reference.len())
             .map(|index| {
-                let echo: f32 = response.iter().enumerate().filter(|(tap, _)| index >= lag + tap).map(|(tap, weight)| weight * reference[index - lag - tap]).sum();
+                let taps = (index + 1).saturating_sub(lag).min(response.len());
+                let echo: f32 = response[..taps].iter().enumerate().map(|(tap, weight)| weight * reference[index - lag - tap]).sum();
                 0.5 * echo + noise.next() * 1e-4
             })
             .collect()
     }
 
     struct Locks {
-        changes: Vec<(u64, bool, bool)>,
+        changes: Vec<(u64, usize, bool, bool)>,
         linear: Vec<f32>,
         microphone: Vec<f32>,
     }
 
-    fn locks(lags: &[(usize, usize)], seed: u64) -> Locks {
+    fn locks(lags: &[(usize, usize)], seconds: usize, seed: u64) -> Locks {
         let mut noise = Noise(seed);
         let mut reference = vec![0.0; SAMPLE_RATE];
-        reference.extend(syllables(&mut noise, 8 * SAMPLE_RATE, 0.1));
+        reference.extend(syllables(&mut noise, seconds * SAMPLE_RATE, 0.1));
         let echoes: Vec<Vec<f32>> = lags.iter().map(|&(_, lag)| room(&reference, lag, &mut noise)).collect();
         let microphone: Vec<f32> = (0..reference.len()).map(|index| echoes[lags.iter().rposition(|&(from, _)| index >= from).unwrap_or(0)][index]).collect();
         let mut canceller = Canceller::new(Preset::Balanced);
@@ -481,7 +482,7 @@ mod tests {
             canceller.process(reference, microphone);
             result.linear.extend(canceller.linear());
             if let Some(change) = canceller.last_change().filter(|change| change.0 == canceller.blocks) {
-                result.changes.push((change.0, adapted, canceller.mdf.adapted()));
+                result.changes.push((change.0, change.1, adapted, canceller.mdf.adapted()));
             }
         }
         result
@@ -489,9 +490,10 @@ mod tests {
 
     #[test]
     fn reconverges_quickly_after_a_first_lock_beyond_the_filter() {
-        for lag in [768, 780, 900, 1300, 2400] {
-            let Locks { changes, linear, microphone } = locks(&[(0, lag)], 17 + lag as u64);
-            let &(block, adapted_before, adapted_after) = changes.first().expect("locks");
+        for lag in [772, 780, 900, 1300, 2400] {
+            let Locks { changes, linear, microphone } = locks(&[(0, lag)], 3, 17 + lag as u64);
+            let &(block, locked, adapted_before, adapted_after) = changes.first().expect("locks");
+            assert_eq!(locked, lag, "lag {lag}");
             assert!(adapted_before && !adapted_after, "lag {lag}: adapted {adapted_before} before and {adapted_after} after the lock");
             let lock = block as usize * BLOCK;
             let window = lock + SAMPLE_RATE / 4..lock + 3 * SAMPLE_RATE / 4;
@@ -503,12 +505,12 @@ mod tests {
 
     #[test]
     fn keeps_the_filter_on_a_first_lock_inside_it_and_on_a_later_lock() {
-        for lag in [400, 764] {
-            let changes = locks(&[(0, lag)], 17 + lag as u64).changes;
-            assert!(matches!(changes.first(), Some((_, true, true))), "lag {lag}: {changes:?}");
+        for lag in [400, 764, 768] {
+            let changes = locks(&[(0, lag)], 3, 17 + lag as u64).changes;
+            assert!(matches!(changes.first(), Some(&(_, locked, true, true)) if locked == lag), "lag {lag}: {changes:?}");
         }
-        let changes = locks(&[(0, 400), (5 * SAMPLE_RATE, 1300)], 23).changes;
-        assert!(changes.len() >= 2 && changes[1..].iter().all(|&(_, before, after)| before && after), "{changes:?}");
+        let changes = locks(&[(0, 400), (5 * SAMPLE_RATE, 1300)], 7, 23).changes;
+        assert!(changes.len() >= 2 && changes[1..].iter().all(|&(_, _, before, after)| before && after), "{changes:?}");
     }
 
     #[test]
