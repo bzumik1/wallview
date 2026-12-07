@@ -214,7 +214,7 @@ __attribute__((naked)) void cb_row(uint16_t *samples, uint32_t row, uint64_t *ma
         "    mov r1, r12\n"
         "    bics r1, r7\n"
         "    mov r12, r1\n"
-        "    subs r3, #3\n"
+        "    subs r3, #4\n"
         "    b .Lrow_last_done\n"
         ".Lrow_hit_high:\n"
         "    nop\n"

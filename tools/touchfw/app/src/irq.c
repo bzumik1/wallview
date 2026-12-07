@@ -40,6 +40,7 @@ void irq2_gpio(void)
 void irq3_afe(void)
 {
     AFE_IRQ_STATUS |= AFE_IRQ_ACK;
+    PAD_NOPS(1);
     rom_irq3_line_done();
 }
 

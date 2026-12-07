@@ -40,14 +40,38 @@ void int_level(int high)
         INT_PORT &= (uint8_t)~mask;
 }
 
-void int_release(void)
+#ifdef HOST_TEST
+void int_release(uint32_t mode)
 {
-    uint32_t mode = MODE;
     if (mode == MODE_NORMAL)
         int_level(1);
     else if (mode == MODE_INVERTED_INT)
         int_level(0);
 }
+#else
+__attribute__((naked)) void int_release(uint32_t mode)
+{
+    __asm volatile(
+        "    ldr r1, =cfg + 0x26\n"
+        "    ldrb r1, [r1]\n"
+        "    movs r2, #1\n"
+        "    lsls r2, r1\n"
+        "    ldr r1, =0x40001000\n"
+        "    cmp r0, #0\n"
+        "    bne 1f\n"
+        "    ldrb r0, [r1]\n"
+        "    orrs r0, r2\n"
+        "    strb r0, [r1]\n"
+        "    bx lr\n"
+        "1:  cmp r0, #2\n"
+        "    bne 2f\n"
+        "    ldrb r0, [r1]\n"
+        "    bics r0, r2\n"
+        "    strb r0, [r1]\n"
+        "2:  bx lr\n"
+        "    .ltorg\n");
+}
+#endif
 
 __attribute__((noinline, used)) static void ack_wait(void)
 {

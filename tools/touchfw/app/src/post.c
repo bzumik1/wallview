@@ -107,8 +107,10 @@ static int gesture_enabled(uint32_t mask, uint32_t code)
 
 void gesture_post(void)
 {
-    if (GESTURE_STATE == 0)
+    if (GESTURE_STATE == 0) {
+        PAD_NOPS(1);
         return;
+    }
     uint32_t mask = cfg_u32(CFG_GESTURE_MASK);
     if (mask == 0)
         return;

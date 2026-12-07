@@ -27,6 +27,7 @@ __attribute__((noinline)) static void deep_sleep(void)
 
 static void frame_wait(void)
 {
+    PAD_CYCLES(19);
     while (TICK == 0)
         wait_for_interrupt();
     if (FLAGS & FLAG_SLEEP)
@@ -48,14 +49,14 @@ static int scan_skipped(void)
 
 static void scan(void)
 {
+    PAD_NOPS(1);
     rom_noise_listen();
     PASS_MARKER = 0;
     rom_main_scan();
     raised_map_counter();
     rom_ref_minus_raw();
     noise_stat_cm();
-    YOUNG_LIMIT = 1;
-    int_release();
+    int_release(MODE);
     proximity();
     rom_baseline_drift();
     rom_key_handler();

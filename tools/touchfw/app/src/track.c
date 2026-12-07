@@ -28,17 +28,18 @@
 #define PAD_TRK_NO_CAND 0
 #define PAD_TRK_NONE 1
 #define PAD_TRK_BIRTH 1
-#define PAD_TRK_SINGLE 0
-#define PAD_TRK_MULTI 6
-#define PAD_TRK_UNASSIGNED 10
-#define PAD_TRK_ASSIGNED 4
+#define PAD_TRK_SINGLE 1
+#define PAD_TRK_MULTI 5
+#define PAD_TRK_UNASSIGNED 8
+#define PAD_TRK_ASSIGNED 5
 #define PAD_TRK_COUNT 0
 #define PAD_TRK_CAPPED 5
 #define PAD_TRK_TOUCHED 2
 #define PAD_TRK_LIVE_SLOT 2
-#define PAD_TRK_RESET 11
+#define PAD_TRK_RESET 9
 #define PAD_TRK_HELD 3
 #define PAD_TRK_LIVE 21
+#define PAD_TRK_NOT_ALIVE 2
 #define PAD_SP_ENTRY 3
 #define PAD_SP_FREE 4
 #define PAD_SP_MATCHED 12
@@ -71,6 +72,12 @@ static uint32_t slot_count(void)
     return cfg_u8(CFG_SLOTS);
 }
 
+static uint8_t *scratch(uint32_t offset)
+{
+    return (uint8_t *)&RAW_DIFF[offset];
+}
+
+#ifdef HOST_TEST
 static int32_t slot_s16(uint32_t s, uint32_t field)
 {
     return (int16_t)SLOT_U16(s, field);
@@ -79,11 +86,6 @@ static int32_t slot_s16(uint32_t s, uint32_t field)
 static int32_t absolute(int32_t value)
 {
     return value < 0 ? -value : value;
-}
-
-static uint8_t *scratch(uint32_t offset)
-{
-    return (uint8_t *)&RAW_DIFF[offset];
 }
 
 uint32_t trk_rule(uint32_t s, uint32_t j)
@@ -113,6 +115,149 @@ uint32_t trk_rule(uint32_t s, uint32_t j)
         return 0;
     return distance < 4 * step;
 }
+#else
+__attribute__((naked)) uint32_t trk_rule(uint32_t s, uint32_t j)
+{
+    __asm volatile(
+        ".set .Ltr_pad_none, 5\n"
+        ".set .Ltr_pad_near, 20\n"
+        ".set .Ltr_pad_moving, 0\n"
+        ".set .Ltr_pad_hold, 2\n"
+        ".set .Ltr_pad_fast, 2\n"
+        ".set .Ltr_pad_slow, 0\n"
+        ".set .Ltr_pad_young, 15\n"
+        ".set .Ltr_pad_close, 8\n"
+        ".set .Ltr_pad_stale, 3\n"
+        ".set .Ltr_pad_fresh, 10\n"
+        ".set .Ltr_pad_moving_zero, 3\n"
+        ".set .Ltr_pad_compare_zero, 3\n"
+        ".set .Ltr_pad_quick, 5\n"
+        ".set .Ltr_pad_minor, 2\n"
+        "    push {r4, r5, r6, r7, lr}\n"
+        "    cmp r0, #0xff\n"
+        "    beq .Ltr_none\n"
+        "    movs r3, #0x24\n"
+        "    muls r3, r0\n"
+        "    ldr r2, =0x2000091a\n"
+        "    adds r6, r3, r2\n"
+        "    movs r3, #0x38\n"
+        "    ldrsh r4, [r6, r3]\n"
+        "    cmp r4, #0\n"
+        "    bge 1f\n"
+        "    negs r4, r4\n"
+        "1:  movs r3, #0x3a\n"
+        "    ldrsh r3, [r6, r3]\n"
+        "    cmp r3, #0\n"
+        "    bge 2f\n"
+        "    negs r3, r3\n"
+        "2:  adds r4, r4, r3\n"
+        "    movs r5, #6\n"
+        "    muls r5, r1\n"
+        "    adds r5, r5, r2\n"
+        "    ldrh r1, [r5]\n"
+        "    movs r7, #0x32\n"
+        "    ldrsh r7, [r6, r7]\n"
+        "    subs r1, r1, r7\n"
+        "    bpl 3f\n"
+        "    negs r1, r1\n"
+        "3:  ldrh r2, [r5, #2]\n"
+        "    movs r7, #0x34\n"
+        "    ldrsh r7, [r6, r7]\n"
+        "    subs r2, r2, r7\n"
+        "    bpl 4f\n"
+        "    negs r2, r2\n"
+        "4:  adds r1, r1, r2\n"
+        "    ldr r7, =cfg\n"
+        "    ldrb r2, [r7, #0x1c]\n"
+        "    cmp r1, r2\n"
+        "    bhs .Ltr_far\n"
+        "    pad_cycles r0, .Ltr_pad_near\n"
+        "    movs r0, #1\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        ".Ltr_far:\n"
+        "    movs r3, #0x2a\n"
+        "    ldrb r3, [r6, r3]\n"
+        "    cmp r3, #1\n"
+        "    beq .Ltr_down\n"
+        "    pad_cycles r0, .Ltr_pad_moving\n"
+        "    lsls r0, r2, #3\n"
+        "    cmp r1, r0\n"
+        "    blo .Ltr_one\n"
+        "    pad_cycles r0, .Ltr_pad_moving_zero\n"
+        "    movs r0, #0\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        ".Ltr_down:\n"
+        "    movs r3, #0x2b\n"
+        "    ldrb r3, [r6, r3]\n"
+        "    movs r5, #0x2d\n"
+        "    ldrb r5, [r7, r5]\n"
+        "    subs r5, #1\n"
+        "    cmp r5, r3\n"
+        "    bgt .Ltr_hold\n"
+        "    ldr r3, =0xfffe\n"
+        "    cmp r4, r3\n"
+        "    bhi .Ltr_fast\n"
+        "    ldrb r3, [r7, #0x1b]\n"
+        "    cmp r4, r3\n"
+        "    bls .Ltr_slow\n"
+        "    pad_cycles r0, .Ltr_pad_quick\n"
+        ".Ltr_distance:\n"
+        "    lsls r3, r2, #1\n"
+        "    cmp r1, r3\n"
+        "    blo .Ltr_close\n"
+        "    ldr r3, =0x20000006\n"
+        "    ldrh r3, [r3]\n"
+        "    movs r5, #0x8d\n"
+        "    ldrb r5, [r7, r5]\n"
+        "    cmp r3, r5\n"
+        "    bls .Ltr_stale\n"
+        "    pad_cycles r0, .Ltr_pad_fresh\n"
+        ".Ltr_four:\n"
+        "    lsls r0, r2, #2\n"
+        "    cmp r1, r0\n"
+        "    blo .Ltr_one\n"
+        "    pad_cycles r0, .Ltr_pad_compare_zero\n"
+        "    movs r0, #0\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        ".Ltr_one:\n"
+        "    movs r0, #1\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        ".Ltr_close:\n"
+        "    pad_cycles r0, .Ltr_pad_close\n"
+        "    b .Ltr_four\n"
+        ".Ltr_stale:\n"
+        "    pad_cycles r0, .Ltr_pad_stale\n"
+        "    b .Ltr_zero\n"
+        ".Ltr_hold:\n"
+        "    pad_cycles r0, .Ltr_pad_hold\n"
+        "    b .Ltr_zero\n"
+        ".Ltr_fast:\n"
+        "    pad_cycles r0, .Ltr_pad_fast\n"
+        ".Ltr_slow:\n"
+        "    movs r5, #0x8d\n"
+        "    ldrb r5, [r7, r5]\n"
+        "    movs r3, #0x27\n"
+        "    ldrb r3, [r6, r3]\n"
+        "    cmp r5, r3\n"
+        "    blo .Ltr_older\n"
+        "    cmp r3, #9\n"
+        "    bls .Ltr_minor\n"
+        "    pad_cycles r0, .Ltr_pad_young\n"
+        ".Ltr_zero:\n"
+        "    movs r0, #0\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        ".Ltr_minor:\n"
+        "    pad_cycles r0, .Ltr_pad_minor\n"
+        ".Ltr_older:\n"
+        "    pad_cycles r0, .Ltr_pad_slow\n"
+        "    b .Ltr_distance\n"
+        ".Ltr_none:\n"
+        "    pad_cycles r0, .Ltr_pad_none\n"
+        "    movs r0, #0\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "    .ltorg\n");
+}
+#endif
 
 #ifdef HOST_TEST
 static void extrapolate(uint8_t *slot)
@@ -448,9 +593,12 @@ static int live_report(void)
 {
     for (uint32_t s = 0; s < slot_count(); s++) {
         PAD_CYCLES(PAD_TRK_LIVE_SLOT);
-        if (SLOT_U8(s, SLOT_STATE) == STATE_REPORTED && SLOT_U8(s, SLOT_FLAGS) == FLAGS_ALIVE) {
-            PAD_CYCLES(PAD_TRK_LIVE);
-            return 1;
+        if (SLOT_U8(s, SLOT_STATE) == STATE_REPORTED) {
+            if (SLOT_U8(s, SLOT_FLAGS) == FLAGS_ALIVE) {
+                PAD_CYCLES(PAD_TRK_LIVE);
+                return 1;
+            }
+            PAD_CYCLES(PAD_TRK_NOT_ALIVE);
         }
     }
     return 0;

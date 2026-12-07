@@ -495,7 +495,7 @@ static void run_release(void)
 {
     set_report_state();
     hook_calls = 0;
-    int_release();
+    int_release(MODE);
     printf("%u\n", INT_PORT);
 }
 

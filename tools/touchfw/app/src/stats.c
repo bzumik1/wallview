@@ -25,7 +25,7 @@
 #define PALM_REARM_BELOW 10u
 #define PALM_FRAMES 60u
 #define STRONG_NODE 60
-#define PAD_NOISE_STAT 1316
+#define PAD_NOISE_STAT 1307
 #define PAD_PEAK_KEPT 2
 #define PAD_UNEVEN_NO_RECAL 9
 #define PAD_EVEN_NEG 3
@@ -69,7 +69,7 @@ void row_spread_stat(void)
     for (uint32_t row = 0; row < MAP_ROWS; row++)
         sum += spread[row] - lowest;
     ROW_SPREAD = (uint8_t)sum;
-    PAD_CYCLES(414);
+    PAD_CYCLES(420);
 }
 
 #ifdef HOST_TEST
@@ -502,8 +502,28 @@ static void store_statistics(uint32_t row_spread)
     STAT_NEG_PEAK = NEG_PEAK;
 }
 
+static inline void young_limit_one(void)
+{
+#ifdef HOST_TEST
+    YOUNG_LIMIT = 1;
+#else
+    __asm volatile("    movs r0, #1\n"
+                   "    lsls r0, r0, #29\n"
+                   "    movs r1, #0xa4\n"
+                   "    lsls r1, r1, #4\n"
+                   "    adds r1, #9\n"
+                   "    adds r0, r0, r1\n"
+                   "    movs r1, #1\n"
+                   "    strb r1, [r0]\n"
+                   :
+                   :
+                   : "r0", "r1", "cc", "memory");
+#endif
+}
+
 void noise_stat_cm(void)
 {
+    young_limit_one();
     PAD_CYCLES(PAD_NOISE_STAT);
     uint32_t row_spread = ROW_SPREAD;
     struct diff_sums s;

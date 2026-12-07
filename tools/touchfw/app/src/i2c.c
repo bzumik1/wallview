@@ -104,7 +104,9 @@ static void byte_received(uint32_t base, uint32_t index)
     if (count >= 2) {
         store_data_byte(base, index);
     } else if (count == 0) {
-        I2C_BASE = REPORT_ADDRESS;
+        uint32_t report = REPORT_ADDRESS;
+        __asm("" : "+r"(report));
+        I2C_BASE = report;
         I2C_INDEX = I2C_DATA;
     } else {
         decode_register((uint16_t)((index << 8) + I2C_DATA));

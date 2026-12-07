@@ -13,7 +13,7 @@ import isa
 import link
 import rom
 from test_host import (INT_MAX, INT_MIN, STATS_START, U32, Track, publish_case, publish_waits, random_track, ref_div,
-                       ref_noise, ref_post, ref_publish, ref_raised, ref_row, s16, s32)
+                       ref_noise, ref_post, ref_publish, ref_raised, ref_row, ref_rule, s16, s32)
 
 needs_unicorn = unittest.skipUnless(importlib.util.find_spec("unicorn"), "unicorn is not installed")
 
@@ -32,11 +32,13 @@ REF_MAP, HIST1, HIST2 = 0x20000398, 0x2000044C, 0x200005B4
 DIFF = 0x20000668
 STATS_BLOCK = 0x20000890
 SLOTS_BASE = 0x2000093E
+CANDIDATES = 0x2000091A
+NO_CAND_FRAMES = 0x20000006
 REPORT = 0x20000010
 I2C_BASE = 0x20000AEC
 ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay")
 TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map_counter", "diff_sums",
-                    "common_mode_rows", "trk_smooth_post", "publish", "zero_ram")
+                    "common_mode_rows", "trk_smooth_post", "publish", "zero_ram", "trk_rule", "int_release")
 ZEROED = ((0x20000000, 0x20000070), (0x20000370, 0x20000AF0))
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))
@@ -51,7 +53,15 @@ ROW_KEEP = 492
 ROW_RESCAN_AVERAGE = 920
 ROW_RESCAN_UNFILTERED = 7
 ROW_HIT = 51
-ROW_HIT_EDGE = 12
+ROW_HIT_FIRST = 12
+ROW_HIT_LAST = 16
+RULE_FIXED = {"none": 25, "near": 86, "moving_one": 78, "moving_zero": 79, "hold": 91, "fast_young": 117,
+              "slow_young": 119}
+RULE_DOWN = 118
+RULE_SPEED = {"quick": 0, "fast_older": 8, "slow_older": 10, "fast_minor": 12, "slow_minor": 14}
+RULE_TAIL = {"close_one": 0, "fresh_one": 6, "fresh_zero": 7, "stale": -1}
+INT_RELEASE = {0: 18, 2: 22}
+INT_RELEASE_OTHER = 19
 
 
 def div_cycles(a, b):
@@ -73,7 +83,7 @@ def row_cycles(mark, neg, filt, rows, fsr, marker, row, samples, ref, h1, h2, ma
     if fsr == 1:
         ref = h1 = h2 = [s & 0xFF for s in samples]
     hits = sum(1 for i in range(8) if s16(ref[i] - samples[i]) >= 2 * mark or s16(ref[i] - samples[i]) <= s16(neg))
-    per_hit = ROW_HIT - ROW_HIT_EDGE * ((row == 0) + (row >= rows - 1))
+    per_hit = ROW_HIT - ROW_HIT_FIRST * (row == 0) - ROW_HIT_LAST * (row >= rows - 1)
     first = ROW_FIRST_COPY if fsr == 1 else 0
     if marker > row:
         if filt == 1:
@@ -83,6 +93,43 @@ def row_cycles(mark, neg, filt, rows, fsr, marker, row, samples, ref, h1, h2, ma
                 div_cycles(s + a + b, 3) for s, a, b in zip(samples, h1, h2))
         return ROW_KEEP + ROW_RESCAN_UNFILTERED + first + per_hit * hits
     return ROW_KEEP + (marker == row) + first + per_hit * hits
+
+
+def rule_path(st, s, j):
+    if s == 0xFF:
+        return "none", 0
+    vx, vy, px, py = st.w(s, 0x14), st.w(s, 0x16), st.w(s, 0x0E), st.w(s, 0x10)
+    ex, ey = st.cx(j) - px, st.cy(j) - py
+    negatives = sum(v < 0 for v in (vx, vy, ex, ey))
+    speed, distance, step = abs(vx) + abs(vy), abs(ex) + abs(ey), st.c8(0x1C)
+    if distance < step:
+        return "near", negatives
+    if st.b(s, 6) != 1:
+        return ("moving_one" if distance < 8 * step else "moving_zero"), negatives
+    if st.b(s, 7) < st.c8(0x2D) - 1:
+        return "hold", negatives
+    if speed > 0xFFFE or speed <= st.c8(0x1B):
+        kind = "fast" if speed > 0xFFFE else "slow"
+        age = st.b(s, 3)
+        if 9 < age <= st.c8(0x8D):
+            return f"{kind}_young", negatives
+        speed_path = f"{kind}_{'minor' if age <= st.c8(0x8D) else 'older'}"
+    else:
+        speed_path = "quick"
+    if distance < 2 * step:
+        tail = "close_one"
+    elif st.c8(0x8D) >= st.v["no_cand"]:
+        tail = "stale"
+    else:
+        tail = "fresh_one" if distance < 4 * step else "fresh_zero"
+    return (speed_path, tail), negatives
+
+
+def rule_cycles(st, s, j):
+    path, negatives = rule_path(st, s, j)
+    if isinstance(path, str):
+        return RULE_FIXED[path] - negatives
+    return RULE_DOWN + RULE_SPEED[path[0]] + RULE_TAIL[path[1]] - negatives
 
 
 def function_instructions(obj, image, names):
@@ -462,6 +509,47 @@ class TargetAsm(unittest.TestCase):
             smooth = [(call[1][0] - SLOTS_BASE) // 36 for call in t.calls if call[0] == "rom_smooth"]
             self.assertEqual(smooth, [call[1] for call in want.calls if call[0] == 4], st.line(0))
             self.assertTrue(all(call[1][1] == 9 for call in t.calls if call[0] == "rom_smooth"))
+
+    def rule_states(self):
+        rng = random.Random(22)
+        base = Track().cand(0, 300, 300).slot(0, id=0, x=300, y=300, at_down=1, hold=4, age=5, vx=100, vy=0)
+        states = [(base.copy().slot(0, x=x, vx=vx, vy=vy, age=age), 0, 0)
+                  for x in (300, 150, 151, -300, 0, 1000) for vx, vy in ((100, 0), (-40, 0), (-32768, -32767))
+                  for age in (5, 9, 10, 21)]
+        states.append((base, 0xFF, 0))
+        for _ in range(4000):
+            st = random_track(rng)
+            st.cfg[0x1C] = rng.choice((150, 0, 1, 255))
+            st.cfg[0x2D] = rng.choice((5, 0, 1, 255))
+            st.cfg[0x8D] = rng.choice((20, 0, 255))
+            st.cfg[0x1B] = rng.choice((40, 0, 1, 39, 41, 255))
+            states.append((st, rng.choice((0, 1, 5, 0xFF)), rng.randrange(6)))
+        return states
+
+    def test_trk_rule_results_and_cycles(self):
+        t = self.target
+        paths = set()
+        for st, s, j in self.rule_states():
+            t.reset(st.cfg)
+            t.put(SLOTS_BASE, st.slots)
+            t.put(CANDIDATES, st.cands)
+            t.put(NO_CAND_FRAMES, struct.pack("<H", st.v["no_cand"]))
+            out = self.run_function("trk_rule", s, j)
+            paths.add(rule_path(st, s, j)[0])
+            self.assertEqual((out["r0"], out["cycles"]), (ref_rule(st, s, j), rule_cycles(st, s, j)), st.line(1, s, j))
+        self.assertEqual(len(paths), len(RULE_FIXED) + len(RULE_SPEED) * len(RULE_TAIL))
+
+    def test_int_release(self):
+        t = self.target
+        for pin in (2, 0, 7):
+            for mode in (0, 1, 2, 3, 6, 7, 0xA, 0xFF):
+                for port in (0x00, 0xFF, 0x5A):
+                    t.reset({0x26: pin})
+                    t.set_io(INT_PORT, port)
+                    out = self.run_function("int_release", mode)
+                    expected = port | (1 << pin) if mode == 0 else port & ~(1 << pin) & 0xFF if mode == 2 else port
+                    self.assertEqual((t.io(INT_PORT), out["cycles"]),
+                                     (expected, INT_RELEASE.get(mode, INT_RELEASE_OTHER)), (pin, mode, port))
 
     def publish_cases(self):
         case = publish_case
