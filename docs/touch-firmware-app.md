@@ -660,7 +660,8 @@ Round 1 (2026-12-07). (A) `build.py` checks the acknowledge-wait loop (`isa.ack_
 `ack_wait`, 10 cycles per pass under the simulator's cycle table (`chip.insn_cycles`, a taken branch +2), 4 fetch
 words, one `ldrb` and no store inside; it then runs `ack_wait` alone in unicorn and requires 37500 reads of the byte
 `0x20000010`, one per pass, without an acknowledge, one read with it, and no write. A compiler that changes the loop
-now fails the build and with it `accept.py check`; unit tests in `test_build.py` mutate the built loop (bound literal
+now fails `build.py`, locally and in the CI build steps (`accept.py check` with another compiler checks the source
+hash only and would still pass); unit tests in `test_build.py` mutate the built loop (bound literal
 37500, address `0x20000014`, an extra `ldrb`, an `ldrh`) and expect each to fail; `accept.py` uses the same analysis.
 (B) `accept.py`: every `report_build` must follow an acknowledge wait of the same publish; the mode-2 wait item fails
 when no wait runs; the no-acknowledge run requires every pass pair to be 10 cycles apart unless an exception entry
@@ -677,7 +678,8 @@ sha256 `8a229a58...d171`, S `630d4857...6430`; static stack and acceptance figur
   instruction; the late-acknowledge run; the stack run), written to `attestation/step5.json`, checked in CI like
   steps 0-4. About 12 minutes.
 
-Reviewer results on the step-5 image (behaviour reviewer, 2026-12-07, image sha256 `c59c6909...0036`):
+Reviewer results on the step-5 image (behaviour reviewer, 2026-12-07, image sha256 `c59c6909...0036`; the re-check
+after round 1 confirmed them on `8a229a58...d171`, below):
 `cstre.py check-docs` rc 0, `check-symbols` 442 rows, 0 problems; stage-1 gate `check_i2c.py` 0/1000 in both modes
 (`--rom-dispatch` `timer_load` 0/2000); `verify-all` quick 12/12, unchanged apart from date and wall times;
 `alignment_check` on both images over 23 scenarios, no finding. Method: keyed noise and aligned input (our image gets
@@ -690,24 +692,35 @@ a counter step. `standard`: the window ends at 4300 ms, where after `D105`/`D106
 ours does not (step 6); before that a `0xD040` read at 1606 ms (`0x70`/`0x71`) and report read 124 at about 3059 ms
 (byte 11 = 49 vendor, 0 ours: the next report is built during that read on both images, byte 11 written 1.23 ms
 vendor and 1.33 ms ours after the read starts; the report-read race class). Mean frame period within -0.07 % to
-+0.42 %. `kept` equals `zero`; `random` differs only in the documented start-up report and random-only bytes. The S
++0.42 %, except `standard`, which reaches -4 % only after the deep-sleep divergence at 4300 ms. `kept` equals `zero`; `random` differs only in the documented start-up report and random-only bytes. The S
 image against the vendor image with the S configuration (image "F"): RAM identical every frame in `palm`,
-`targeted`, `mid63`, `multi6` and `recal`. Answers: the no-acknowledge wait reads 37500 times on both, 15506.42-15506.59
+`targeted`, `mid63`, `multi6` and `recal`; in `standard` a `0xD040` read at 2008 ms differs (timing) and the
+deep-sleep divergence comes at 4300 ms (step 6); F1 below shows on this pair too (`palm` 795.7 µs, `targeted` up to
+4.8 ms, `multi6` up to 12.1 ms). Answers: the no-acknowledge wait reads 37500 times on both, 15506.42-15506.59
 µs vendor and 15506.18-15506.26 µs ours, 14 waits each, publish by publish; the palm report is `AB 00 00 00 00 00 AB`
-written in order 0-6 on both, INT high before and after, pulse 1009.3/1016.4 µs vendor and 1006.3/1008.5 µs ours;
+written in order 0-6 on both, INT high before and after, INT falls 3.555 µs (vendor) and 4.837 µs (ours) after
+the publish entry, pulse 1009.3/1016.4 µs vendor and 1006.3/1008.5 µs ours;
 `D101`: 54 publishes, 50 reports built, 49 waits timed out and no INT edge on both; first report INT 725.42-725.51 /
 730.37-730.43 ms vendor, 725.21-725.31 / 730.18-730.24 ms ours, release 48.9-64.7 ms after the lift vendor, 48.2-64.0
 ms ours, identical release reports; `targeted`: releases at the same publish on both, `quiet_frames` and
-`touch_count` equal at every publish. Open finding F1 (not fixed in step 5, decision pending): the 0.77 ms per-event
+`touch_count` equal at every publish, our releases 2.3-2.9 ms later in absolute time (F1). The reviewer did not
+measure the stack high-water. Open finding F1 (not fixed in step 5, decision pending): the 0.77 ms per-event
 bound is exceeded in `standard` (773.9 µs at 1296 ms), `palm`, `targeted` (up to 3.2 ms), the multi-finger probes (up
-to 8.1 ms), `D108` (2.4 ms), `recal` (1.5 ms), edge 123 and the no-acknowledge run; within it: the corners, edges 03,
+to 8.1 ms), `D108` (2.4 ms), `recal` (1.5 ms), edge 123, the 3.6 s palm run (773 µs at 3393 ms) and the no-acknowledge run;
+within it: the corners, edges 03,
 60 and 67, `mid63`, the latency run, `D10B` and `D101`. The drift accumulates from the per-call compute times of the
 flash functions of steps 1-4, not step 5 (`publish` 13.8 µs vendor against 14.2 µs ours, `report_build` equal): at 4
 fingers ours is longer in `trk_cost` (77.5 → 95.9 µs), `smooth` (19.2 → 32.9), `trk_update` (9.7 → 11.4), `detect`
 (551 → 576), `ref_minus_raw` (395 → 418) and the row callback (43 → 61 µs per row), and shorter in `noise_stat_cm`
 (327 → 272), `raised_map_counter` (115 → 58) and `row_spread_stat` (109 → 92); start-up frames 2-5 are 67-83 µs
 shorter; timer-paced frames 1.1 µs shorter (timer restarted 3.51 µs after the tick acknowledge, vendor 4.59 µs).
-Finding F2 (release byte order, step-1 code): fixed in round 1 above.
+Finding F2 (release byte order, step-1 code): fixed in round 1 above. Re-check on `8a229a58...d171` (behaviour
+reviewer, 2026-12-07): every release writes byte 0, 6, 5 on both images (start-up release, every lift in `standard`
+before 4300 ms, `mid63`, edge 123 and corner 00 to the end, every publish matching); the aligned lockstep of
+`standard`, `targeted`, `mid63`, `multi6` and the no-acknowledge run is identical field by field to the first
+review; `check-docs` rc 0, `check-symbols` 0 problems, `check_i2c.py` 0/1000 in both modes; `verify-all` not re-run,
+because nothing it hashes changed. Open nit for step 6: the 4-fetch-word rule of the loop check has no failing unit
+test.
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
