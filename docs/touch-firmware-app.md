@@ -196,8 +196,10 @@ boot loader returns the computed checksum at `0xA008` **[C]** (touch-controller.
 
 **May differ** (not host-visible in normal use, or deliberately changed and documented when changed): code
 addresses and size, the callback slot values, stack content, and therefore the bytes a host gets from a one-address-byte
-read at `b >= 0x60` (RAM `0x20000010 + b`, inside the stack) and from a read after a bare `0xD1xx` command (one byte
-from `0x200000e1`) (8.2); dead vendor code (Keil start-up, scatter table, the uncalled flash function, the gesture
+read at `b >= 0x60` (RAM `0x20000010 + b`, inside the stack), from a read after a bare `0xD1xx` command (one byte
+from `0x200000e1`) (8.2) and the last 8 bytes of the mode-6 channel buffer of `D119` and `D11A` (types `0xCD`,
+`0xEF`): the ROM builds that buffer on its stack with room for `cfg[3] + cfg[4] + 4` = 25 u16 and the per-channel
+test writes 21, so the 4 left over carry whatever the stack held (9.3; step-6 reviewer results); dead vendor code (Keil start-up, scatter table, the uncalled flash function, the gesture
 recogniser path that cannot run); the bytes `0x1dc0-0x1dd3` behind `0xD220-0xD233` (zero on the vendor image; a build
 id could go there, open decision for Jakub, **[I]** that no host relies on zeros); RAM the vendor leaves
 uninitialised at start, which ours zeroes (section 2, G-BOOT-4), so a report read before the first report is built
@@ -801,6 +803,30 @@ ROM fingerprint is step 7; the alternate tables and `D105` are done in this step
 test changes the expected constant rather than building a 5-word loop; no host test for a mode byte other than 0 and 6
 in `mode_loop`, nor pinning the alternate-table bytes; the stack run measures `rom_mode6_stream` for type `0xAB` only
 (types `0xCD`/`0xEF` rest on the static bound 376).
+
+Reviewer results on the step-6 image (behaviour reviewer, 2026-12-07, images `853afd5b...effed` and S
+`f2218f0e...ecbfcd`, aligned input as in step 5): `standard` now runs to the end, 689 of 695 host events equal in
+content; the other six are five `0xD040` reads one count apart and the report read at about 3059 ms (byte 11), the
+known counter and report-read races; RAM differs only in the `0xD040` block and all 273,428 MMIO writes outside I²C are
+identical, so the deep-sleep divergence of step 5 at 4300 ms is gone (sleep 1.445 ms vendor, 1.136 ms ours after
+`D105`; the wait ends 188.6 and 188.7 µs after the start of `D106`; mean period -0.046 %). `sleepreads` 57 of 57
+events, one `0xD040` read one count apart (F1); IRQ2 at 2090.3007 ms on both. `watchdog`: identical, the reset 2.2037
+ms vendor and 2.2035 ms ours after `D10E`. `i2c`: 283 of 283 events, only the trailer checksum words differ.
+`mode6stay`: `D120` arrives mid-frame and ours is 0.54 ms further into its scan (F1); with our `D120` moved 0.50-0.60
+ms earlier RAM and MMIO are identical; with `d81_us` 0 the watchdog resets 100.93 ms vendor and 100.39 ms ours after
+`D109`. The `D120` stream is identical. `D119` and `D11A`: identical except the last 8 bytes of the channel buffer
+(vendor `00 20 b0 0a 00 20 00 00`, ours `00 00 ff ff ff ff 08 00`), uninitialised stack content of the ROM's buffer,
+now listed in section 5 under "may differ". `D106` sweep: the vendor loses the wake at the same three positions of its
+wait loop and waits for the host's next transaction as ours does; the window from the flag load to the `wfi` is 330.7
+ns vendor and 248.0 ns ours. Palm run: identical (316 of 316 events), including `touch_count`, `quiet_frames` 0 then
+200 from 1802.6 to 2009.3 ms, the palm hold-off and no release, which confirms the round-1 check change; mean period
+14.5472 ms vendor, 14.5429 ms ours (step 5: 14.499). Regression: `idle`, `recal`, `palm`, `targeted`, the nine
+single-touch runs and the 4-6 finger probes identical to the end apart from F1 and the known `recal` `0xD040` read;
+every mean period within 1 % (idle and the single touches moved toward the vendor, `targeted`, `recal` and the
+multi-finger probes by about +0.0003 ms away). The S image against image F: the same results, sleep in `standard` 1.15
+ms later in the same frame (F1). Gates: `check-docs` rc 0, `check-symbols` 0 problems, `check_i2c.py` 0/1000 in both
+modes and `timer_load` 0/2000 on both images, no alignment finding; `verify-all` not needed (nothing it hashes
+changed).
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
