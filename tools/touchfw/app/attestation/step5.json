@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step5",
  "date": "2026-12-07",
- "source_sha256": "890e92b5e06bcafb90b7f0c7aa64fa9287f902bd141c225e63d04de454b3f842",
+ "source_sha256": "adf56791f9a95bdae809040b39877af006c7d1a2e86b2b6ad6e402ae69390146",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "8a229a58a09a499932ad094860bc52ad351317541acf0ab9f3e0cdab0fa4d171",
+ "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -62,11 +62,11 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -105,7 +105,7 @@
    "frames": 499,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "reports_built": 312,
    "int_kinds": {
     "report": 312,
@@ -132,34 +132,34 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "db61781a6229af34"
+   "host_content_digest": "ba9ad7a62ff76e32"
   },
   {
    "name": "step5 standard ram=zero",
@@ -185,26 +185,27 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 11.933,
-   "reports_built": 173,
+   "mean_period_ms": 12.685,
+   "reports_built": 151,
    "int_kinds": {
-    "report": 173,
-    "release": 7,
-    "palm": 1,
+    "report": 151,
+    "release": 8,
+    "palm": 2,
     "proximity": 4
    },
    "palm_pulse_ms": [
-    1.013
+    1.013,
+    1.006
    ],
    "int_problems": [],
-   "reads_checked": 181,
+   "reads_checked": 161,
    "read_problems": [],
    "reads_after_an_ack_ms": [
-    3060.141,
-    3849.478
+    3060.084,
+    3849.316
    ],
    "lifts": 9,
    "release_after_publishes": [
@@ -220,6 +221,27 @@
    ],
    "release_problems": [],
    "palm_values_seen": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
     50,
     51,
     54,
@@ -230,40 +252,40 @@
     59
    ],
    "palm_problems": [],
-   "waits": 173,
+   "waits": 151,
    "waits_spun": 0,
    "wait_max_ms": 0.0006,
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "5f6d6f44098190f0"
+   "host_content_digest": "6830b45f591e29e2"
   },
   {
    "name": "step5 palm ram=zero",
@@ -289,13 +311,13 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 13.058,
-   "reports_built": 7,
+   "mean_period_ms": 12.963,
+   "reports_built": 5,
    "int_kinds": {
-    "report": 7,
+    "report": 5,
     "release": 3,
     "palm": 1,
     "proximity": 4
@@ -304,7 +326,7 @@
     1.006
    ],
    "int_problems": [],
-   "reads_checked": 11,
+   "reads_checked": 9,
    "read_problems": [],
    "reads_after_an_ack_ms": [],
    "lifts": 3,
@@ -315,8 +337,10 @@
    ],
    "release_problems": [],
    "palm_values_seen": [
-    24,
-    25,
+    22,
+    23,
+    26,
+    27,
     28,
     29,
     30,
@@ -332,8 +356,7 @@
     40,
     41,
     42,
-    43,
-    44,
+    50,
     51,
     52,
     53,
@@ -345,40 +368,40 @@
     59
    ],
    "palm_problems": [],
-   "waits": 7,
+   "waits": 5,
    "waits_spun": 0,
    "wait_max_ms": 0.0006,
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "4a3485a8d36c567c"
+   "host_content_digest": "4bece541e8fef940"
   },
   {
    "name": "step5 targeted ram=zero",
@@ -404,10 +427,10 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 354,
+   "frames": 353,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 13.279,
+   "mean_period_ms": 13.321,
    "reports_built": 46,
    "int_kinds": {
     "report": 46,
@@ -422,7 +445,7 @@
    "reads_checked": 51,
    "read_problems": [],
    "reads_after_an_ack_ms": [
-    2146.766
+    2146.926
    ],
    "lifts": 4,
    "release_after_publishes": [
@@ -472,34 +495,34 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     723.383,
+     723.405,
      0
     ],
     [
-     723.784,
+     723.806,
      1
     ],
     [
-     752.784,
+     752.802,
      0
     ],
     [
-     779.02,
+     779.04,
      1
     ]
    ],
    "int_edge_count": 110,
    "frame_order_problems": [],
    "touch_count_max": 3,
-   "host_content_digest": "c419adb66edd9950"
+   "host_content_digest": "09447159aa3aee7b"
   },
   {
    "name": "step5 idle ram=kept",
@@ -553,11 +576,11 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -596,7 +619,7 @@
    "frames": 499,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "reports_built": 312,
    "int_kinds": {
     "report": 312,
@@ -623,34 +646,34 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "db61781a6229af34"
+   "host_content_digest": "ba9ad7a62ff76e32"
   },
   {
    "name": "step5 standard ram=kept",
@@ -676,26 +699,27 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 11.933,
-   "reports_built": 173,
+   "mean_period_ms": 12.685,
+   "reports_built": 151,
    "int_kinds": {
-    "report": 173,
-    "release": 7,
-    "palm": 1,
+    "report": 151,
+    "release": 8,
+    "palm": 2,
     "proximity": 4
    },
    "palm_pulse_ms": [
-    1.013
+    1.013,
+    1.006
    ],
    "int_problems": [],
-   "reads_checked": 181,
+   "reads_checked": 161,
    "read_problems": [],
    "reads_after_an_ack_ms": [
-    3060.141,
-    3849.478
+    3060.084,
+    3849.316
    ],
    "lifts": 9,
    "release_after_publishes": [
@@ -711,6 +735,27 @@
    ],
    "release_problems": [],
    "palm_values_seen": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
     50,
     51,
     54,
@@ -721,40 +766,40 @@
     59
    ],
    "palm_problems": [],
-   "waits": 173,
+   "waits": 151,
    "waits_spun": 0,
    "wait_max_ms": 0.0006,
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "5f6d6f44098190f0"
+   "host_content_digest": "6830b45f591e29e2"
   },
   {
    "name": "step5 palm ram=kept",
@@ -780,13 +825,13 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 13.058,
-   "reports_built": 7,
+   "mean_period_ms": 12.963,
+   "reports_built": 5,
    "int_kinds": {
-    "report": 7,
+    "report": 5,
     "release": 3,
     "palm": 1,
     "proximity": 4
@@ -795,7 +840,7 @@
     1.006
    ],
    "int_problems": [],
-   "reads_checked": 11,
+   "reads_checked": 9,
    "read_problems": [],
    "reads_after_an_ack_ms": [],
    "lifts": 3,
@@ -806,8 +851,10 @@
    ],
    "release_problems": [],
    "palm_values_seen": [
-    24,
-    25,
+    22,
+    23,
+    26,
+    27,
     28,
     29,
     30,
@@ -823,8 +870,7 @@
     40,
     41,
     42,
-    43,
-    44,
+    50,
     51,
     52,
     53,
@@ -836,40 +882,40 @@
     59
    ],
    "palm_problems": [],
-   "waits": 7,
+   "waits": 5,
    "waits_spun": 0,
    "wait_max_ms": 0.0006,
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "4a3485a8d36c567c"
+   "host_content_digest": "4bece541e8fef940"
   },
   {
    "name": "step5 targeted ram=kept",
@@ -895,10 +941,10 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 354,
+   "frames": 353,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 13.279,
+   "mean_period_ms": 13.321,
    "reports_built": 46,
    "int_kinds": {
     "report": 46,
@@ -913,7 +959,7 @@
    "reads_checked": 51,
    "read_problems": [],
    "reads_after_an_ack_ms": [
-    2146.766
+    2146.926
    ],
    "lifts": 4,
    "release_after_publishes": [
@@ -963,34 +1009,34 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     723.383,
+     723.405,
      0
     ],
     [
-     723.784,
+     723.806,
      1
     ],
     [
-     752.784,
+     752.802,
      0
     ],
     [
-     779.02,
+     779.04,
      1
     ]
    ],
    "int_edge_count": 110,
    "frame_order_problems": [],
    "touch_count_max": 3,
-   "host_content_digest": "c419adb66edd9950"
+   "host_content_digest": "09447159aa3aee7b"
   },
   {
    "name": "step5 idle ram=random",
@@ -1044,11 +1090,11 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -1087,7 +1133,7 @@
    "frames": 499,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "reports_built": 312,
    "int_kinds": {
     "report": 312,
@@ -1114,34 +1160,34 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "db61781a6229af34"
+   "host_content_digest": "ba9ad7a62ff76e32"
   },
   {
    "name": "step5 standard ram=random",
@@ -1167,26 +1213,27 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 11.933,
-   "reports_built": 173,
+   "mean_period_ms": 12.685,
+   "reports_built": 151,
    "int_kinds": {
-    "report": 173,
-    "release": 7,
-    "palm": 1,
+    "report": 151,
+    "release": 8,
+    "palm": 2,
     "proximity": 4
    },
    "palm_pulse_ms": [
-    1.013
+    1.013,
+    1.006
    ],
    "int_problems": [],
-   "reads_checked": 181,
+   "reads_checked": 161,
    "read_problems": [],
    "reads_after_an_ack_ms": [
-    3060.141,
-    3849.478
+    3060.084,
+    3849.316
    ],
    "lifts": 9,
    "release_after_publishes": [
@@ -1202,6 +1249,27 @@
    ],
    "release_problems": [],
    "palm_values_seen": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
     50,
     51,
     54,
@@ -1212,40 +1280,40 @@
     59
    ],
    "palm_problems": [],
-   "waits": 173,
+   "waits": 151,
    "waits_spun": 0,
    "wait_max_ms": 0.0006,
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "5f6d6f44098190f0"
+   "host_content_digest": "6830b45f591e29e2"
   },
   {
    "name": "step5 palm ram=random",
@@ -1271,13 +1339,13 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 13.058,
-   "reports_built": 7,
+   "mean_period_ms": 12.963,
+   "reports_built": 5,
    "int_kinds": {
-    "report": 7,
+    "report": 5,
     "release": 3,
     "palm": 1,
     "proximity": 4
@@ -1286,7 +1354,7 @@
     1.006
    ],
    "int_problems": [],
-   "reads_checked": 11,
+   "reads_checked": 9,
    "read_problems": [],
    "reads_after_an_ack_ms": [],
    "lifts": 3,
@@ -1297,8 +1365,10 @@
    ],
    "release_problems": [],
    "palm_values_seen": [
-    24,
-    25,
+    22,
+    23,
+    26,
+    27,
     28,
     29,
     30,
@@ -1314,8 +1384,7 @@
     40,
     41,
     42,
-    43,
-    44,
+    50,
     51,
     52,
     53,
@@ -1327,40 +1396,40 @@
     59
    ],
    "palm_problems": [],
-   "waits": 7,
+   "waits": 5,
    "waits_spun": 0,
    "wait_max_ms": 0.0006,
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
    "touch_count_max": 2,
-   "host_content_digest": "4a3485a8d36c567c"
+   "host_content_digest": "4bece541e8fef940"
   },
   {
    "name": "step5 targeted ram=random",
@@ -1386,10 +1455,10 @@
     "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 354,
+   "frames": 353,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 13.279,
+   "mean_period_ms": 13.321,
    "reports_built": 46,
    "int_kinds": {
     "report": 46,
@@ -1404,7 +1473,7 @@
    "reads_checked": 51,
    "read_problems": [],
    "reads_after_an_ack_ms": [
-    2146.766
+    2146.926
    ],
    "lifts": 4,
    "release_after_publishes": [
@@ -1454,34 +1523,34 @@
    "marker_problems_ms": [],
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     723.383,
+     723.405,
      0
     ],
     [
-     723.784,
+     723.806,
      1
     ],
     [
-     752.784,
+     752.802,
      0
     ],
     [
-     779.02,
+     779.04,
      1
     ]
    ],
    "int_edge_count": 110,
    "frame_order_problems": [],
    "touch_count_max": 3,
-   "host_content_digest": "c419adb66edd9950"
+   "host_content_digest": "09447159aa3aee7b"
   },
   {
    "name": "step5 touch corner row 0 col 0",
@@ -1513,7 +1582,7 @@
    "frames": 123,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 10.249,
+   "mean_period_ms": 10.25,
    "reports_built": 32,
    "int_kinds": {
     "report": 32,
@@ -1557,8 +1626,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 725.266,
-   "release_int_ms": 1163.28
+   "first_report_int_ms": 725.289,
+   "release_int_ms": 1163.342
   },
   {
    "name": "step5 touch corner row 0 col 7",
@@ -1590,7 +1659,7 @@
    "frames": 123,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 10.251,
+   "mean_period_ms": 10.252,
    "reports_built": 32,
    "int_kinds": {
     "report": 32,
@@ -1634,8 +1703,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 725.279,
-   "release_int_ms": 1163.545
+   "first_report_int_ms": 725.303,
+   "release_int_ms": 1163.617
   },
   {
    "name": "step5 touch corner row 12 col 0",
@@ -1711,8 +1780,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 725.212,
-   "release_int_ms": 1148.148
+   "first_report_int_ms": 725.234,
+   "release_int_ms": 1148.183
   },
   {
    "name": "step5 touch corner row 12 col 7",
@@ -1744,7 +1813,7 @@
    "frames": 124,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 10.194,
+   "mean_period_ms": 10.195,
    "reports_built": 31,
    "int_kinds": {
     "report": 31,
@@ -1788,8 +1857,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 725.23,
-   "release_int_ms": 1148.367
+   "first_report_int_ms": 725.252,
+   "release_int_ms": 1148.458
   },
   {
    "name": "step5 touch edge row 0 col 3",
@@ -1821,7 +1890,7 @@
    "frames": 123,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 10.255,
+   "mean_period_ms": 10.256,
    "reports_built": 32,
    "int_kinds": {
     "report": 32,
@@ -1865,8 +1934,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 725.311,
-   "release_int_ms": 1163.965
+   "first_report_int_ms": 725.331,
+   "release_int_ms": 1163.996
   },
   {
    "name": "step5 touch edge row 6 col 0",
@@ -1942,8 +2011,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 730.182,
-   "release_int_ms": 1154.936
+   "first_report_int_ms": 730.202,
+   "release_int_ms": 1154.965
   },
   {
    "name": "step5 touch edge row 6 col 7",
@@ -1975,7 +2044,7 @@
    "frames": 117,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 10.857,
+   "mean_period_ms": 10.858,
    "reports_built": 25,
    "int_kinds": {
     "report": 25,
@@ -2019,8 +2088,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 730.199,
-   "release_int_ms": 1155.119
+   "first_report_int_ms": 730.22,
+   "release_int_ms": 1155.159
   },
   {
    "name": "step5 touch edge row 12 col 3",
@@ -2052,7 +2121,7 @@
    "frames": 124,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 10.197,
+   "mean_period_ms": 10.198,
    "reports_built": 31,
    "int_kinds": {
     "report": 31,
@@ -2096,8 +2165,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 725.251,
-   "release_int_ms": 1148.752
+   "first_report_int_ms": 725.274,
+   "release_int_ms": 1148.785
   },
   {
    "name": "step5 touch middle row 6 col 3",
@@ -2173,8 +2242,8 @@
     "report_build": 60,
     "delay": 0
    },
-   "first_report_int_ms": 730.242,
-   "release_int_ms": 1155.661
+   "first_report_int_ms": 730.265,
+   "release_int_ms": 1155.701
   },
   {
    "name": "step5 mode 2 (D108 during a touch, palm during mode 2)",
@@ -2192,9 +2261,9 @@
    "frames": 148,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 16.542,
+   "mean_period_ms": 16.543,
    "command_ms": 900.0,
-   "first_publish_in_mode_ms": 901.054,
+   "first_publish_in_mode_ms": 901.081,
    "reports_built_in_mode": 80,
    "int_edges_after": 162,
    "palm_values_in_mode": [
@@ -2262,9 +2331,9 @@
    "frames": 160,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 15.19,
+   "mean_period_ms": 15.191,
    "command_ms": 900.0,
-   "first_publish_in_mode_ms": 901.054,
+   "first_publish_in_mode_ms": 901.081,
    "reports_built_in_mode": 0,
    "int_edges_after": 0,
    "palm_values_in_mode": [],
@@ -2294,7 +2363,7 @@
    "unexpected_resets": [],
    "mean_period_ms": 21.677,
    "command_ms": 900.0,
-   "first_publish_in_mode_ms": 901.053,
+   "first_publish_in_mode_ms": 901.08,
    "reports_built_in_mode": 50,
    "int_edges_after": 1,
    "palm_values_in_mode": [
@@ -2313,7 +2382,7 @@
   },
   {
    "name": "step5 palm hold-off 59 and 1 (resting finger, palm 1700-2000 ms)",
-   "pass": true,
+   "pass": false,
    "items": {
     "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on": true,
     "report_build only inside a publish, after an acknowledge wait of that same publish, with 0x20000aec = 0x20000010": true,
@@ -2324,16 +2393,16 @@
     "the host reads every report as published (first read after each INT low from publish; byte 0 0xAB when the driver acknowledged an earlier read in between)": true,
     "every acknowledge wait ends on 0xAB at report byte 0, none times out": true,
     "reports built while touched": true,
-    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": true,
+    "release report exactly at the mode-0 publishes without a report wanted where 0x20000065 = 0x55, or 0x20000064 = 0x55 and quiet_frames = 6; after each lift before the next touch once quiet_frames reaches 6; none stuck at the end": false,
     "publish with a report wanted reached at hold-off 59 and 1 (and other non-zero values)": true,
     "palm pulse width 0.8-1.2 ms (delay(100))": true,
     "the driver reads the empty report after each palm pulse": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 236,
+   "frames": 235,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 14.499,
+   "mean_period_ms": 14.543,
    "reports_built": 74,
    "int_kinds": {
     "report": 74,
@@ -2349,13 +2418,23 @@
    "reads_checked": 78,
    "read_problems": [],
    "reads_after_an_ack_ms": [],
-   "lifts": 3,
+   "lifts": 4,
    "release_after_publishes": [
+    null,
     null,
     null,
     1
    ],
-   "release_problems": [],
+   "release_problems": [
+    [
+     "no release before the next touch",
+     1767.459
+    ],
+    [
+     "no release before the next touch",
+     1906.015
+    ]
+   ],
    "palm_values_seen": [
     1,
     2,
@@ -2406,14 +2485,8 @@
     47,
     48,
     49,
-    50,
-    52,
-    53,
-    54,
     55,
     56,
-    57,
-    58,
     59
    ],
    "palm_problems": [],
@@ -2467,19 +2540,19 @@
    "loop": [
     "ldrb r3, [r0]",
     "cmp r3, #0xab",
-    "beq #0x1050",
+    "beq #0x10f4",
     "adds r3, r1, #1",
     "cmp r1, r2",
     "mov r1, r3",
-    "blo #0x1042"
+    "blo #0x10e6"
    ],
    "loop_static_cycles": 10,
    "pass_cycle_counts": {
     "10": 524958
    },
    "interrupted_pass_cycle_counts": {
-    "65": 24,
-    "63": 4
+    "65": 26,
+    "63": 2
    },
    "odd_passes": [],
    "passes": [
@@ -2499,36 +2572,36 @@
     37500
    ],
    "timed_out_wait_ms": [
-    15.5068,
-    15.5069,
-    15.5069,
-    15.5069,
-    15.5069,
     15.5069,
     15.5069,
     15.5069,
     15.5069,
     15.5068,
     15.5069,
-    15.5068,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
+    15.5069,
     15.5069,
     15.5068
    ],
    "nominal_wait_ms": 15.5021,
    "touched_frame_ms": [
-    15.46,
-    33.294,
-    31.691,
-    33.27,
-    31.658,
-    33.276,
-    31.656,
-    33.267,
-    31.655,
-    33.268,
-    31.656,
+    15.457,
+    33.293,
+    31.689,
+    33.261,
+    31.654,
+    33.277,
+    31.657,
+    33.264,
+    31.651,
     33.266,
-    31.658
+    31.652,
+    33.261,
+    31.655
    ]
   },
   {
@@ -2552,7 +2625,7 @@
    "frames": 111,
    "findings": [],
    "unexpected_resets": [],
-   "mean_period_ms": 11.508,
+   "mean_period_ms": 11.509,
    "reports_built": 21,
    "int_kinds": {
     "report": 21,
@@ -2575,54 +2648,54 @@
    "palm_problems": [],
    "waits": 21,
    "waits_spun": 19,
-   "wait_max_ms": 12.9079,
+   "wait_max_ms": 12.9076,
    "marker_problems_ms": [],
    "spinning_waits": 19,
    "spun_ms": [
-    3.328,
+    3.326,
+    4.917,
+    3.308,
+    4.917,
+    3.305,
+    4.915,
+    3.306,
     4.916,
-    3.309,
-    4.919,
-    3.312,
-    4.919,
+    3.305,
+    4.918,
     3.307,
-    4.919,
+    4.914,
+    3.304,
+    4.913,
+    3.305,
+    4.915,
     3.308,
-    4.919,
-    3.311,
-    4.919,
-    3.308,
-    4.92,
-    3.311,
-    4.919,
-    3.308,
-    4.929,
+    4.928,
     12.908
    ],
    "spun_ms_range": [
-    3.307,
+    3.304,
     12.908
    ],
    "spun_start_ms": [
-    747.99,
-    767.462,
-    790.129,
-    809.579,
-    832.246,
-    851.699,
-    874.371,
-    893.819,
-    916.49,
-    935.939,
-    958.607,
-    978.059,
-    1000.73,
-    1020.178,
-    1042.847,
-    1062.299,
-    1084.97,
-    1104.409,
-    1143.213
+    748.015,
+    767.484,
+    790.153,
+    809.604,
+    832.276,
+    851.726,
+    874.395,
+    893.845,
+    916.516,
+    935.963,
+    958.634,
+    978.087,
+    1000.757,
+    1020.208,
+    1042.876,
+    1062.326,
+    1084.993,
+    1104.432,
+    1143.237
    ],
    "end_after_ack_stop_us": [
     -84.3,

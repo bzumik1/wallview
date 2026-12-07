@@ -657,6 +657,145 @@ def random_i2c(rng):
     return state, events
 
 
+TICK_RAM = 0x20000AA0
+FLAGS_RAM = 0x20000AB0
+ANALOG_POWER_DOWN = 0x40001038
+SYSTEM_CONTROL = 0x40000000
+INT_PORT = 0x40001000
+GPIO_WAKE_ARM = 0x40001006
+GPIO_WAKE_CLEAR = 0x40001009
+COUNTER2_RAM = 0x20000068
+HALT_RAM = 0x2000006C
+ACCESS, DEEP_SLEEP, WFI, FRAME_START, RECAL, STREAM, SCAN_STEP, PRESCAN, SECONDARY = range(1, 10)
+
+
+def ref_irq2(mask, arm, clear, tick):
+    arm &= ~mask & 0xFF
+    trace = [(ACCESS, GPIO_WAKE_ARM, arm), (ACCESS, GPIO_WAKE_CLEAR, mask), (ACCESS, TICK_RAM, 1)]
+    return [arm, mask, 1], trace
+
+
+class Escape(Exception):
+    pass
+
+
+class Loop:
+    def __init__(self, tick_waits=1, flags=0, wake_waits=1, pin=0, port=0, sysctl=0, apd=0, counter2=0, halt=0,
+                 wfi_limit=8, mode=0, mode6_at=0):
+        self.tick_waits, self.flags, self.wake_waits, self.pin, self.port = tick_waits, flags, wake_waits, pin, port
+        self.sysctl, self.apd, self.counter2, self.halt, self.wfi_limit = sysctl, apd, counter2, halt, wfi_limit
+        self.mode, self.mode6_at = mode, mode6_at
+        self.tick = int(tick_waits == 0)
+        self.phase = self.wfi_calls = self.tick_calls = self.wake_calls = self.frames = self.streams = 0
+        self.mark = 0
+        self.report = [0] * 4
+        self.trace = []
+
+    def sleep_line(self):
+        return (f"sleep {self.tick_waits} {self.flags} {self.wake_waits} {self.pin} {self.port} {self.sysctl} "
+                f"{self.apd} {self.counter2} {self.halt} {self.wfi_limit}")
+
+    def access(self, address, value):
+        self.trace.append((ACCESS, address, value))
+        return value
+
+    def snapshot(self):
+        return self.port | self.flags << 8 | self.apd << 16 | (self.sysctl & 0xFF) << 24
+
+    def wfi(self):
+        self.trace.append((WFI, self.phase, self.snapshot()))
+        self.wfi_calls += 1
+        if self.wfi_calls > self.wfi_limit:
+            raise Escape
+        if self.phase == 0:
+            self.tick_calls += 1
+            if self.tick_calls >= self.tick_waits:
+                self.tick = 1
+        else:
+            self.wake_calls += 1
+            if self.wake_calls >= self.wake_waits:
+                self.flags |= 0x10
+
+    def deep_sleep(self):
+        self.apd = self.access(ANALOG_POWER_DOWN, 1)
+        self.sysctl = self.access(SYSTEM_CONTROL, self.sysctl | 8)
+        self.trace.append((DEEP_SLEEP, 0, self.snapshot()))
+        self.phase = 1
+        self.port = self.access(INT_PORT, self.port | 1 << self.pin)
+        self.flags = self.access(FLAGS_RAM, self.flags & ~0x10)
+        while not self.access(FLAGS_RAM, self.flags) & 0x10:
+            self.wfi()
+        self.apd = self.access(ANALOG_POWER_DOWN, 0)
+        self.flags = self.access(FLAGS_RAM, self.flags | 1)
+
+    def frame_wait(self):
+        while self.access(TICK_RAM, self.tick) == 0:
+            self.wfi()
+        if self.access(FLAGS_RAM, self.flags) & 8:
+            self.deep_sleep()
+        count = (self.access(COUNTER2_RAM, self.counter2) + 1) & U32
+        self.counter2 = self.access(COUNTER2_RAM, count)
+        self.report = list(count.to_bytes(4, "little"))
+        if self.access(HALT_RAM, self.halt):
+            while True:
+                self.wfi()
+
+    def run_sleep(self):
+        escaped = 0
+        try:
+            self.frame_wait()
+        except Escape:
+            escaped = 1
+        return [self.tick, self.flags, self.apd, self.sysctl, self.port, self.counter2, escaped, *self.report]
+
+    def frame(self):
+        self.frames += 1
+        self.trace.append((FRAME_START, self.mode, self.flags & 1))
+        self.tick = self.tick_calls = 0
+        if self.frames == self.mode6_at:
+            self.mode = 6
+        self.trace.append((PRESCAN, 0, 0))
+        if self.flags & 1:
+            self.mark = 0x55
+        self.trace.append((RECAL, self.flags & 1, self.mark))
+        self.flags &= ~1
+        self.mark = 0
+        self.trace.append((SECONDARY, 0, 0))
+        while self.tick == 0:
+            self.wfi()
+
+    def run_modes(self):
+        try:
+            while True:
+                if self.mode == 0:
+                    self.flags |= 1
+                    self.frame()
+                    while self.mode != 6:
+                        self.frame()
+                elif self.mode == 6:
+                    self.streams += 1
+                    self.trace.append((STREAM, self.mode, self.streams))
+                    self.mode = 0
+                else:
+                    raise ValueError("mode_loop only leaves modes 0 and 6")
+        except Escape:
+            return [1, self.mode, self.flags]
+
+
+def split_trace(row, fixed):
+    count = row[fixed]
+    body = row[fixed + 1:]
+    assert len(body) == 3 * count
+    return row[:fixed], [tuple(body[k:k + 3]) for k in range(0, len(body), 3)]
+
+
+def random_loop(rng):
+    return Loop(tick_waits=rng.choice((0, 1, 2, 5)), flags=rng.choice((0, 8, 0x18, 0x19, 0x48, rng.randrange(256))),
+                wake_waits=rng.choice((1, 2, 3)), pin=rng.randrange(8), port=rng.randrange(256),
+                sysctl=rng.getrandbits(32), apd=rng.randrange(2), counter2=rng.choice((0, U32, rng.getrandbits(32))),
+                halt=rng.choice((0, 0, 1, 0x80)), wfi_limit=rng.choice((0, 1, 2, 4, 9)))
+
+
 @needs_clang
 class HostModules(unittest.TestCase):
     @classmethod
@@ -1469,6 +1608,64 @@ class HostModules(unittest.TestCase):
             self.assertEqual([got.b(k, 0) for k in range(6)], [0x0F] * 6 if woke else list(range(6)))
         rng = random.Random(24)
         self.track_run([random_track(rng) for _ in range(1000)], 3)
+
+    def test_irq2_gpio(self):
+        rng = random.Random(25)
+        cases = [(0, 0, 0, 0), (1, 0xFF, 0, 0), (0x80, 0x80, 0x12, 1), (0xFF, 0xFF, 0xFF, 7)]
+        cases += [tuple(rng.randrange(256) for _ in range(4)) for _ in range(200)]
+        out = self.run_driver([f"irq2 {m} {a} {c} {t}" for m, a, c, t in cases])
+        for case, row in zip(cases, out):
+            finals, trace = split_trace(row, 3)
+            self.assertEqual((finals, trace), ref_irq2(*case[:3], case[3]), case)
+
+    def sleep_run(self, loops):
+        out = self.run_driver([lp.sleep_line() for lp in loops])
+        results = []
+        for lp, row in zip(loops, out):
+            finals, trace = split_trace(row, 11)
+            want = lp.run_sleep()
+            self.assertEqual(trace, lp.trace, lp.sleep_line())
+            self.assertEqual(finals, want, lp.sleep_line())
+            results.append(trace)
+        return results
+
+    def test_frame_wait_awake(self):
+        trace, = self.sleep_run([Loop(tick_waits=3, flags=0x41, counter2=0x01FFFFFF)])
+        self.assertEqual([e[0] for e in trace].count(WFI), 3)
+        self.assertNotIn(DEEP_SLEEP, [e[0] for e in trace])
+        self.assertEqual(trace[-3:], [(ACCESS, COUNTER2_RAM, 0x01FFFFFF), (ACCESS, COUNTER2_RAM, 0x02000000),
+                                      (ACCESS, HALT_RAM, 0)])
+
+    def test_frame_wait_deep_sleep(self):
+        lp = Loop(tick_waits=1, flags=0x18, wake_waits=3, pin=5, port=0x01, sysctl=0x10000001, counter2=7)
+        trace, = self.sleep_run([lp])
+        sleep = trace.index((DEEP_SLEEP, 0, 0x09011801))
+        self.assertEqual(trace[sleep - 2:sleep], [(ACCESS, ANALOG_POWER_DOWN, 1), (ACCESS, SYSTEM_CONTROL, 0x10000009)])
+        self.assertEqual(trace[sleep + 1:sleep + 3], [(ACCESS, INT_PORT, 0x21), (ACCESS, FLAGS_RAM, 0x08)])
+        waits = [e for e in trace[sleep:] if e[0] == WFI]
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(all(e[1] == 1 and e[2] >> 16 & 0xFF == 1 for e in waits))
+        self.assertEqual((lp.apd, lp.flags, lp.counter2), (0, 0x19, 8))
+
+    def test_frame_wait_halt_and_escape(self):
+        self.sleep_run([Loop(tick_waits=0, halt=1, wfi_limit=3), Loop(tick_waits=5, wfi_limit=2),
+                        Loop(tick_waits=0, flags=8, wake_waits=9, wfi_limit=4),
+                        Loop(tick_waits=2, flags=0x08, wake_waits=1, halt=0x80, wfi_limit=6)])
+
+    def test_frame_wait_random(self):
+        rng = random.Random(26)
+        self.sleep_run([random_loop(rng) for _ in range(400)])
+
+    def test_mode_loop_dispatch(self):
+        cases = [(0, 0, 3), (0, 1, 4), (0, 2, 4), (0, 3, 9), (6, 0, 3), (6, 2, 7), (0, 1, 0)]
+        out = self.run_driver([f"modes {m} {at} {limit}" for m, at, limit in cases])
+        for (mode, at, limit), row in zip(cases, out):
+            lp = Loop(mode=mode, mode6_at=at, wfi_limit=limit)
+            finals, trace = split_trace(row, 3)
+            want = lp.run_modes()
+            self.assertEqual(finals, want, (mode, at, limit))
+            self.assertEqual([e if e[0] != WFI else e[:2] for e in trace],
+                             [e if e[0] != WFI else e[:2] for e in lp.trace], (mode, at, limit))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,10 @@
 #include "../../src/track.c"
 #include "../../src/i2c.c"
 #include "../../src/irq.c"
+
+static void wait_for_interrupt(void);
+
+#include "../../src/loop.c"
 
 #define RAM_BASE 0x20000000u
 #define RAM_SIZE 0xb00u
@@ -50,8 +55,82 @@ static void track_report_writes(void)
     report_order = 0;
 }
 
+#define TRACE_MAX 512u
+#define TRACE_FIELDS 3u
+#define TRACED_MAX 8u
+#define WIDE_SYSTEM_CONTROL 0x40000000u
+#define WIDE_COUNTER2 0x20000068u
+
+static uint32_t trace[TRACE_MAX][TRACE_FIELDS];
+static uint32_t trace_count;
+static uint32_t traced[TRACED_MAX];
+static uint32_t traced_count;
+static int tracing;
+static int settling;
+
+static uint32_t traced_value(uint32_t address);
+
+static void settle_trace(void)
+{
+    if (!settling)
+        return;
+    settling = 0;
+    trace[trace_count - 1][2] = traced_value(trace[trace_count - 1][1]);
+}
+
+static void trace_event(uint32_t kind, uint32_t a, uint32_t b)
+{
+    if (!tracing)
+        return;
+    settle_trace();
+    if (trace_count == TRACE_MAX) {
+        fprintf(stderr, "trace full\n");
+        abort();
+    }
+    uint32_t *event = trace[trace_count++];
+    event[0] = kind;
+    event[1] = a;
+    event[2] = b;
+}
+
+static void trace_access(uint32_t address)
+{
+    for (uint32_t i = 0; i < traced_count; i++)
+        if (traced[i] == address) {
+            trace_event(1, address, 0);
+            settling = 1;
+        }
+}
+
+static void stop_trace(void)
+{
+    settle_trace();
+    tracing = 0;
+}
+
+static void start_trace(const uint32_t *addresses, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i++)
+        traced[i] = addresses[i];
+    traced_count = count;
+    trace_count = 0;
+    settling = 0;
+    tracing = 1;
+}
+
+static void print_trace(void)
+{
+    stop_trace();
+    printf(" %" PRIu32, trace_count);
+    for (uint32_t i = 0; i < trace_count; i++)
+        for (uint32_t f = 0; f < TRACE_FIELDS; f++)
+            printf(" %" PRIu32, trace[i][f]);
+}
+
 volatile uint8_t *host_address(uint32_t address)
 {
+    if (tracing)
+        trace_access(address);
     if (address == REPORT_ADDRESS) {
         note_report_writes();
         report0_accesses++;
@@ -69,6 +148,14 @@ volatile uint8_t *host_address(uint32_t address)
         return &flash[address];
     fprintf(stderr, "address %#" PRIx32 " is not mapped\n", address);
     abort();
+}
+
+static uint32_t traced_value(uint32_t address)
+{
+    volatile uint8_t *at = address - RAM_BASE < RAM_SIZE ? &ram[address - RAM_BASE] : &io[address - IO_BASE];
+    if (address == WIDE_SYSTEM_CONTROL || address == WIDE_COUNTER2)
+        return at[0] | (uint32_t)at[1] << 8 | (uint32_t)at[2] << 16 | (uint32_t)at[3] << 24;
+    return at[0];
 }
 
 static uint32_t hook_result;
@@ -534,6 +621,224 @@ static void run_i2c(void)
     printf("\n");
 }
 
+#define SLEEP_TRACED 7u
+
+static jmp_buf escape;
+static uint32_t wfi_phase;
+static uint32_t wfi_calls;
+static uint32_t wfi_limit;
+static uint32_t tick_calls;
+static uint32_t tick_waits;
+static uint32_t wake_calls;
+static uint32_t wake_waits;
+static uint32_t frame_calls;
+static uint32_t mode6_at;
+static uint32_t stream_calls;
+
+static int pause_trace(void)
+{
+    int was = tracing;
+    stop_trace();
+    return was;
+}
+
+static uint32_t loop_snapshot(void)
+{
+    return INT_PORT | (uint32_t)FLAGS << 8 | (uint32_t)ANALOG_POWER_DOWN << 16 | (SYSTEM_CONTROL & 0xffu) << 24;
+}
+
+static void wait_for_interrupt(void)
+{
+    int was = pause_trace();
+    uint32_t snapshot = loop_snapshot();
+    tracing = was;
+    trace_event(3, wfi_phase, snapshot);
+    if (++wfi_calls > wfi_limit)
+        longjmp(escape, 1);
+    was = pause_trace();
+    if (wfi_phase == 0) {
+        if (++tick_calls >= tick_waits)
+            TICK = 1;
+    } else if (++wake_calls >= wake_waits) {
+        FLAGS |= FLAG_WAKE;
+    }
+    tracing = was;
+}
+
+void rom_deep_sleep(uint32_t gpio_bit)
+{
+    int was = pause_trace();
+    uint32_t snapshot = loop_snapshot();
+    tracing = was;
+    trace_event(2, gpio_bit, snapshot);
+    wfi_phase = 1;
+}
+
+void rom_frame_start(void)
+{
+    int was = pause_trace();
+    uint32_t mode = MODE;
+    uint32_t recal = FLAGS & FLAG_RECAL;
+    TICK = 0;
+    tick_calls = 0;
+    if (++frame_calls == mode6_at)
+        MODE = MODE_STREAM;
+    tracing = was;
+    trace_event(4, mode, recal);
+}
+
+void rom_recal(void)
+{
+    int was = pause_trace();
+    uint32_t recal = FLAGS & FLAG_RECAL;
+    uint32_t mark = RECAL_MARK;
+    FLAGS &= (uint8_t)~FLAG_RECAL;
+    RECAL_MARK = 0;
+    tracing = was;
+    trace_event(5, recal, mark);
+}
+
+void rom_mode6_stream(void)
+{
+    int was = pause_trace();
+    uint32_t mode = MODE;
+    MODE = MODE_NORMAL;
+    tracing = was;
+    trace_event(6, mode, ++stream_calls);
+}
+
+static void scan_step(uint32_t step)
+{
+    trace_event(7, step, 0);
+}
+
+void rom_prescan_setup(void)
+{
+    trace_event(8, 0, 0);
+}
+
+void rom_secondary_scan(void)
+{
+    trace_event(9, 0, 0);
+}
+
+void rom_noise_listen(void)
+{
+    scan_step(1);
+}
+
+void rom_main_scan(void)
+{
+    scan_step(2);
+}
+
+void rom_ref_minus_raw(void)
+{
+    scan_step(3);
+}
+
+void rom_baseline_drift(void)
+{
+    scan_step(4);
+}
+
+void rom_key_handler(void)
+{
+    scan_step(5);
+}
+
+void rom_detect(void (*hook)(void))
+{
+    (void)hook;
+    scan_step(6);
+}
+
+void rom_frame_period(void)
+{
+    scan_step(7);
+}
+
+static void reset_loop_script(void)
+{
+    wfi_phase = 0;
+    wfi_calls = 0;
+    tick_calls = 0;
+    wake_calls = 0;
+    frame_calls = 0;
+    stream_calls = 0;
+}
+
+static void run_irq2(void)
+{
+    static const uint32_t addresses[] = {0x40001006u, 0x40001009u, 0x20000aa0u};
+    cfg[CFG_WAKE_MASK] = (uint8_t)next_number();
+    GPIO_WAKE_ARM = (uint8_t)next_number();
+    GPIO_WAKE_CLEAR = (uint8_t)next_number();
+    TICK = (uint8_t)next_number();
+    start_trace(addresses, 3);
+    irq2_gpio();
+    stop_trace();
+    printf("%u %u %u", GPIO_WAKE_ARM, GPIO_WAKE_CLEAR, TICK);
+    print_trace();
+    printf("\n");
+}
+
+static void run_sleep(void)
+{
+    static const uint32_t addresses[SLEEP_TRACED] = {0x20000aa0u, 0x20000ab0u, 0x40001038u, 0x40000000u,
+                                                     0x40001000u, 0x20000068u, 0x2000006cu};
+    tick_waits = (uint32_t)next_number();
+    TICK = tick_waits == 0;
+    FLAGS = (uint8_t)next_number();
+    wake_waits = (uint32_t)next_number();
+    cfg[CFG_INT_PIN] = (uint8_t)next_number();
+    INT_PORT = (uint8_t)next_number();
+    SYSTEM_CONTROL = (uint32_t)next_number();
+    ANALOG_POWER_DOWN = (uint8_t)next_number();
+    FRAME_COUNTER2 = (uint32_t)next_number();
+    HALT_FLAG = (uint8_t)next_number();
+    wfi_limit = (uint32_t)next_number();
+    memset(&ram[REPORT_ADDRESS - RAM_BASE + REPORT_COUNTER2], 0, 4);
+    reset_loop_script();
+    start_trace(addresses, SLEEP_TRACED);
+    volatile uint32_t escaped = 1;
+    if (setjmp(escape) == 0) {
+        frame_wait();
+        escaped = 0;
+    }
+    stop_trace();
+    printf("%u %u %u %" PRIu32 " %u %" PRIu32 " %" PRIu32, TICK, FLAGS, ANALOG_POWER_DOWN, SYSTEM_CONTROL, INT_PORT,
+           FRAME_COUNTER2, escaped);
+    print_bytes(&REPORT[REPORT_COUNTER2], 4);
+    print_trace();
+    printf("\n");
+}
+
+static void run_modes(void)
+{
+    memset(cfg, 0, sizeof cfg);
+    memset(ram, 0, sizeof ram);
+    memset(io, 0, sizeof io);
+    cfg[CFG_SECONDARY_SCAN] = 0x10;
+    cfg[CFG_TOUCHED_PERIOD] = 9;
+    TICK_PERIOD = 12;
+    MODE = (uint8_t)next_number();
+    mode6_at = (uint32_t)next_number();
+    wfi_limit = (uint32_t)next_number();
+    tick_waits = 1;
+    reset_loop_script();
+    start_trace(NULL, 0);
+    volatile uint32_t escaped = 1;
+    if (setjmp(escape) == 0) {
+        mode_loop();
+        escaped = 0;
+    }
+    stop_trace();
+    printf("%" PRIu32 " %u %u", escaped, MODE, FLAGS);
+    print_trace();
+    printf("\n");
+}
+
 int main(void)
 {
     char command[16];
@@ -564,6 +869,12 @@ int main(void)
             run_trk();
         else if (strcmp(command, "i2c") == 0)
             run_i2c();
+        else if (strcmp(command, "irq2") == 0)
+            run_irq2();
+        else if (strcmp(command, "sleep") == 0)
+            run_sleep();
+        else if (strcmp(command, "modes") == 0)
+            run_modes();
         else
             return 2;
     }

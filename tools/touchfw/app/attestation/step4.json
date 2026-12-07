@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step4",
  "date": "2026-12-07",
- "source_sha256": "890e92b5e06bcafb90b7f0c7aa64fa9287f902bd141c225e63d04de454b3f842",
+ "source_sha256": "adf56791f9a95bdae809040b39877af006c7d1a2e86b2b6ad6e402ae69390146",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "8a229a58a09a499932ad094860bc52ad351317541acf0ab9f3e0cdab0fa4d171",
+ "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -39,11 +39,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -57,7 +57,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "tracker_calls": 275,
    "track_rom_calls": {
     "trk_cost": 0,
@@ -104,36 +104,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "db61781a6229af34",
+   "host_content_digest": "ba9ad7a62ff76e32",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -141,7 +141,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "tracker_calls": 495,
    "track_rom_calls": {
     "trk_cost": 312,
@@ -179,46 +179,46 @@
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "5f6d6f44098190f0",
+   "host_content_digest": "6830b45f591e29e2",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 11.933,
-   "detect_calls": 616,
+   "mean_period_ms": 12.685,
+   "detect_calls": 580,
    "cand_count_max": 3,
-   "edge_calls": 50,
+   "edge_calls": 48,
    "edge_axes": [
     0,
     1
@@ -236,33 +236,31 @@
     ]
    ],
    "edge_values": [
-    210,
     211,
     212,
     213,
     214,
-    215,
-    216,
     217,
     218,
-    230
+    219,
+    221
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 616,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 580,
    "track_rom_calls": {
-    "trk_cost": 174,
+    "trk_cost": 173,
     "trk_assign": 24,
     "trk_update": 193,
-    "smooth": 60
+    "smooth": 61
    },
    "touch_count_max": 2,
-   "touched_frames": 181,
-   "no_cand_frames_end": 250,
+   "touched_frames": 180,
+   "no_cand_frames_end": 249,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "touched_publishes_with_marker": 176,
+   "touched_publishes_with_marker": 175,
    "releases_checked": 5,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
@@ -286,71 +284,71 @@
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4a3485a8d36c567c",
+   "host_content_digest": "4bece541e8fef940",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 13.058,
-   "detect_calls": 350,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.963,
+   "detect_calls": 352,
+   "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 350,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 352,
    "track_rom_calls": {
-    "trk_cost": 33,
-    "trk_assign": 12,
-    "trk_update": 50,
+    "trk_cost": 29,
+    "trk_assign": 7,
+    "trk_update": 42,
     "smooth": 9
    },
    "touch_count_max": 2,
-   "touched_frames": 35,
+   "touched_frames": 34,
    "no_cand_frames_end": 214,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "touched_publishes_with_marker": 33,
-   "releases_checked": 4,
+   "touched_publishes_with_marker": 32,
+   "releases_checked": 5,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
-    "2": 12
+    "2": 7
    },
-   "max_live_slots": 3
+   "max_live_slots": 4
   },
   {
    "name": "step4 targeted ram=zero",
@@ -367,46 +365,46 @@
     "no finding, fault or unexpected reset": true,
     "trk_assign called with at least 3 live slots": true
    },
-   "frames": 354,
+   "frames": 353,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "c419adb66edd9950",
+   "host_content_digest": "09447159aa3aee7b",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     723.383,
+     723.405,
      0
     ],
     [
-     723.784,
+     723.806,
      1
     ],
     [
-     752.784,
+     752.802,
      0
     ],
     [
-     779.02,
+     779.04,
      1
     ]
    ],
    "int_edge_count": 110,
    "frame_order_problems": [],
-   "mean_period_ms": 13.279,
-   "detect_calls": 351,
+   "mean_period_ms": 13.321,
+   "detect_calls": 350,
    "cand_count_max": 3,
-   "edge_calls": 3,
+   "edge_calls": 4,
    "edge_axes": [
     0,
     1
@@ -425,17 +423,23 @@
     [
      1,
      12,
+     1
+    ],
+    [
+     1,
+     12,
      7
     ]
    ],
    "edge_values": [
+    120,
     167,
-    193,
+    194,
     206
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 351,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 350,
    "track_rom_calls": {
     "trk_cost": 71,
     "trk_assign": 43,
@@ -444,7 +448,7 @@
    },
    "touch_count_max": 3,
    "touched_frames": 77,
-   "no_cand_frames_end": 181,
+   "no_cand_frames_end": 180,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -486,11 +490,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -504,7 +508,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "tracker_calls": 275,
    "track_rom_calls": {
     "trk_cost": 0,
@@ -551,36 +555,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "db61781a6229af34",
+   "host_content_digest": "ba9ad7a62ff76e32",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -588,7 +592,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "tracker_calls": 495,
    "track_rom_calls": {
     "trk_cost": 312,
@@ -626,46 +630,46 @@
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "5f6d6f44098190f0",
+   "host_content_digest": "6830b45f591e29e2",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 11.933,
-   "detect_calls": 616,
+   "mean_period_ms": 12.685,
+   "detect_calls": 580,
    "cand_count_max": 3,
-   "edge_calls": 50,
+   "edge_calls": 48,
    "edge_axes": [
     0,
     1
@@ -683,33 +687,31 @@
     ]
    ],
    "edge_values": [
-    210,
     211,
     212,
     213,
     214,
-    215,
-    216,
     217,
     218,
-    230
+    219,
+    221
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 616,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 580,
    "track_rom_calls": {
-    "trk_cost": 174,
+    "trk_cost": 173,
     "trk_assign": 24,
     "trk_update": 193,
-    "smooth": 60
+    "smooth": 61
    },
    "touch_count_max": 2,
-   "touched_frames": 181,
-   "no_cand_frames_end": 250,
+   "touched_frames": 180,
+   "no_cand_frames_end": 249,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "touched_publishes_with_marker": 176,
+   "touched_publishes_with_marker": 175,
    "releases_checked": 5,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
@@ -733,71 +735,71 @@
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4a3485a8d36c567c",
+   "host_content_digest": "4bece541e8fef940",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 13.058,
-   "detect_calls": 350,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.963,
+   "detect_calls": 352,
+   "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 350,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 352,
    "track_rom_calls": {
-    "trk_cost": 33,
-    "trk_assign": 12,
-    "trk_update": 50,
+    "trk_cost": 29,
+    "trk_assign": 7,
+    "trk_update": 42,
     "smooth": 9
    },
    "touch_count_max": 2,
-   "touched_frames": 35,
+   "touched_frames": 34,
    "no_cand_frames_end": 214,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "touched_publishes_with_marker": 33,
-   "releases_checked": 4,
+   "touched_publishes_with_marker": 32,
+   "releases_checked": 5,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
-    "2": 12
+    "2": 7
    },
-   "max_live_slots": 3
+   "max_live_slots": 4
   },
   {
    "name": "step4 targeted ram=kept",
@@ -814,46 +816,46 @@
     "no finding, fault or unexpected reset": true,
     "trk_assign called with at least 3 live slots": true
    },
-   "frames": 354,
+   "frames": 353,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "c419adb66edd9950",
+   "host_content_digest": "09447159aa3aee7b",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     723.383,
+     723.405,
      0
     ],
     [
-     723.784,
+     723.806,
      1
     ],
     [
-     752.784,
+     752.802,
      0
     ],
     [
-     779.02,
+     779.04,
      1
     ]
    ],
    "int_edge_count": 110,
    "frame_order_problems": [],
-   "mean_period_ms": 13.279,
-   "detect_calls": 351,
+   "mean_period_ms": 13.321,
+   "detect_calls": 350,
    "cand_count_max": 3,
-   "edge_calls": 3,
+   "edge_calls": 4,
    "edge_axes": [
     0,
     1
@@ -872,17 +874,23 @@
     [
      1,
      12,
+     1
+    ],
+    [
+     1,
+     12,
      7
     ]
    ],
    "edge_values": [
+    120,
     167,
-    193,
+    194,
     206
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 351,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 350,
    "track_rom_calls": {
     "trk_cost": 71,
     "trk_assign": 43,
@@ -891,7 +899,7 @@
    },
    "touch_count_max": 3,
    "touched_frames": 77,
-   "no_cand_frames_end": 181,
+   "no_cand_frames_end": 180,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -933,11 +941,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -951,7 +959,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "tracker_calls": 275,
    "track_rom_calls": {
     "trk_cost": 0,
@@ -998,36 +1006,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "db61781a6229af34",
+   "host_content_digest": "ba9ad7a62ff76e32",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -1035,7 +1043,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "tracker_calls": 495,
    "track_rom_calls": {
     "trk_cost": 312,
@@ -1073,46 +1081,46 @@
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "5f6d6f44098190f0",
+   "host_content_digest": "6830b45f591e29e2",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 11.933,
-   "detect_calls": 616,
+   "mean_period_ms": 12.685,
+   "detect_calls": 580,
    "cand_count_max": 3,
-   "edge_calls": 50,
+   "edge_calls": 48,
    "edge_axes": [
     0,
     1
@@ -1130,33 +1138,31 @@
     ]
    ],
    "edge_values": [
-    210,
     211,
     212,
     213,
     214,
-    215,
-    216,
     217,
     218,
-    230
+    219,
+    221
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 616,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 580,
    "track_rom_calls": {
-    "trk_cost": 174,
+    "trk_cost": 173,
     "trk_assign": 24,
     "trk_update": 193,
-    "smooth": 60
+    "smooth": 61
    },
    "touch_count_max": 2,
-   "touched_frames": 181,
-   "no_cand_frames_end": 250,
+   "touched_frames": 180,
+   "no_cand_frames_end": 249,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "touched_publishes_with_marker": 176,
+   "touched_publishes_with_marker": 175,
    "releases_checked": 5,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
@@ -1180,71 +1186,71 @@
     "touch_count > 0 while touched; after 5 frames without a candidate touch_count 0 and every slot free (death on missed frame 4, freed on frame 5), reached at least once": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4a3485a8d36c567c",
+   "host_content_digest": "4bece541e8fef940",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 13.058,
-   "detect_calls": 350,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.963,
+   "detect_calls": 352,
+   "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 350,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 352,
    "track_rom_calls": {
-    "trk_cost": 33,
-    "trk_assign": 12,
-    "trk_update": 50,
+    "trk_cost": 29,
+    "trk_assign": 7,
+    "trk_update": 42,
     "smooth": 9
    },
    "touch_count_max": 2,
-   "touched_frames": 35,
+   "touched_frames": 34,
    "no_cand_frames_end": 214,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
-   "touched_publishes_with_marker": 33,
-   "releases_checked": 4,
+   "touched_publishes_with_marker": 32,
+   "releases_checked": 5,
    "releases_stuck_ms": [],
    "trk_assign_live_slots": {
-    "2": 12
+    "2": 7
    },
-   "max_live_slots": 3
+   "max_live_slots": 4
   },
   {
    "name": "step4 targeted ram=random",
@@ -1261,46 +1267,46 @@
     "no finding, fault or unexpected reset": true,
     "trk_assign called with at least 3 live slots": true
    },
-   "frames": 354,
+   "frames": 353,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "c419adb66edd9950",
+   "host_content_digest": "09447159aa3aee7b",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     723.383,
+     723.405,
      0
     ],
     [
-     723.784,
+     723.806,
      1
     ],
     [
-     752.784,
+     752.802,
      0
     ],
     [
-     779.02,
+     779.04,
      1
     ]
    ],
    "int_edge_count": 110,
    "frame_order_problems": [],
-   "mean_period_ms": 13.279,
-   "detect_calls": 351,
+   "mean_period_ms": 13.321,
+   "detect_calls": 350,
    "cand_count_max": 3,
-   "edge_calls": 3,
+   "edge_calls": 4,
    "edge_axes": [
     0,
     1
@@ -1319,17 +1325,23 @@
     [
      1,
      12,
+     1
+    ],
+    [
+     1,
+     12,
      7
     ]
    ],
    "edge_values": [
+    120,
     167,
-    193,
+    194,
     206
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
-   "tracker_calls": 351,
+   "first_frame_ms": 48.195,
+   "tracker_calls": 350,
    "track_rom_calls": {
     "trk_cost": 71,
     "trk_assign": 43,
@@ -1338,7 +1350,7 @@
    },
    "touch_count_max": 3,
    "touched_frames": 77,
-   "no_cand_frames_end": 181,
+   "no_cand_frames_end": 180,
    "slot_problems": [],
    "rom_outside_tracker": [],
    "release_while_touched_ms": [],
@@ -1395,14 +1407,14 @@
     ],
     "max_touch_count": 1,
     "x_range": [
-     25,
-     25
+     24,
+     24
     ],
     "y_range": [
      12,
      12
     ],
-    "last_candidate_ms": 1110.254,
+    "last_candidate_ms": 1110.306,
     "lift": [
      [
       0,
@@ -1502,7 +1514,7 @@
      12,
      12
     ],
-    "last_candidate_ms": 1110.516,
+    "last_candidate_ms": 1110.586,
     "lift": [
      [
       0,
@@ -1599,10 +1611,10 @@
      24
     ],
     "y_range": [
-     466,
-     466
+     467,
+     467
     ],
-    "last_candidate_ms": 1095.959,
+    "last_candidate_ms": 1095.986,
     "lift": [
      [
       0,
@@ -1702,7 +1714,7 @@
      467,
      467
     ],
-    "last_candidate_ms": 1096.178,
+    "last_candidate_ms": 1096.262,
     "lift": [
      [
       0,
@@ -1802,7 +1814,7 @@
      12,
      12
     ],
-    "last_candidate_ms": 1110.935,
+    "last_candidate_ms": 1110.958,
     "lift": [
      [
       0,
@@ -1902,7 +1914,7 @@
      240,
      240
     ],
-    "last_candidate_ms": 1102.735,
+    "last_candidate_ms": 1102.76,
     "lift": [
      [
       0,
@@ -2002,7 +2014,7 @@
      239,
      239
     ],
-    "last_candidate_ms": 1102.916,
+    "last_candidate_ms": 1102.95,
     "lift": [
      [
       0,
@@ -2102,7 +2114,7 @@
      467,
      467
     ],
-    "last_candidate_ms": 1096.564,
+    "last_candidate_ms": 1096.591,
     "lift": [
      [
       0,
@@ -2202,7 +2214,7 @@
      240,
      240
     ],
-    "last_candidate_ms": 1103.458,
+    "last_candidate_ms": 1103.494,
     "lift": [
      [
       0,
@@ -2277,11 +2289,11 @@
     "smooth": 88
    },
    "calls": {
-    "detect": 617,
-    "trk_cost": 172,
-    "trk_assign": 23,
-    "trk_update": 194,
-    "smooth": 60
+    "detect": 579,
+    "trk_cost": 173,
+    "trk_assign": 24,
+    "trk_update": 195,
+    "smooth": 59
    },
    "findings": []
   },
@@ -2300,7 +2312,7 @@
    "findings": [],
    "unexpected_resets": [],
    "mode5_tracker_calls": 27,
-   "first_mode5_frame_ms": 928.21,
+   "first_mode5_frame_ms": 928.223,
    "touch_count_in_mode5": [
     1
    ]

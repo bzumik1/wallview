@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step0",
  "date": "2026-12-07",
- "source_sha256": "890e92b5e06bcafb90b7f0c7aa64fa9287f902bd141c225e63d04de454b3f842",
+ "source_sha256": "adf56791f9a95bdae809040b39877af006c7d1a2e86b2b6ad6e402ae69390146",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "8a229a58a09a499932ad094860bc52ad351317541acf0ab9f3e0cdab0fa4d171",
+ "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -25,7 +25,7 @@
   {
    "name": "i2c ram=zero",
    "pass": true,
-   "frames": 954,
+   "frames": 862,
    "findings": [],
    "reset_causes": [
     "reset line",
@@ -33,7 +33,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a6bbcd161782b9f2"
+   "host_content_digest": "137270ac4d69b85e"
   },
   {
    "name": "idle ram=kept",
@@ -50,7 +50,7 @@
   {
    "name": "i2c ram=kept",
    "pass": true,
-   "frames": 954,
+   "frames": 862,
    "findings": [],
    "reset_causes": [
     "reset line",
@@ -58,7 +58,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a6bbcd161782b9f2"
+   "host_content_digest": "137270ac4d69b85e"
   },
   {
    "name": "idle ram=random",
@@ -75,7 +75,7 @@
   {
    "name": "i2c ram=random",
    "pass": true,
-   "frames": 954,
+   "frames": 862,
    "findings": [],
    "reset_causes": [
     "reset line",
@@ -83,7 +83,7 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "a6bbcd161782b9f2"
+   "host_content_digest": "137270ac4d69b85e"
   },
   {
    "name": "step0 probe",

@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step3",
  "date": "2026-12-07",
- "source_sha256": "890e92b5e06bcafb90b7f0c7aa64fa9287f902bd141c225e63d04de454b3f842",
+ "source_sha256": "adf56791f9a95bdae809040b39877af006c7d1a2e86b2b6ad6e402ae69390146",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "8a229a58a09a499932ad094860bc52ad351317541acf0ab9f3e0cdab0fa4d171",
+ "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -35,11 +35,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -53,7 +53,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "int_problems": []
   },
   {
@@ -78,36 +78,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "db61781a6229af34",
+   "host_content_digest": "ba9ad7a62ff76e32",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -115,7 +115,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "int_problems": []
   },
   {
@@ -128,46 +128,46 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "5f6d6f44098190f0",
+   "host_content_digest": "6830b45f591e29e2",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 11.933,
-   "detect_calls": 616,
+   "mean_period_ms": 12.685,
+   "detect_calls": 580,
    "cand_count_max": 3,
-   "edge_calls": 50,
+   "edge_calls": 48,
    "edge_axes": [
     0,
     1
@@ -185,19 +185,17 @@
     ]
    ],
    "edge_values": [
-    210,
     211,
     212,
     213,
     214,
-    215,
-    216,
     217,
     218,
-    230
+    219,
+    221
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 palm ram=zero",
@@ -209,51 +207,51 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4a3485a8d36c567c",
+   "host_content_digest": "4bece541e8fef940",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 13.058,
-   "detect_calls": 350,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.963,
+   "detect_calls": 352,
+   "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 idle ram=kept",
@@ -280,11 +278,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -298,7 +296,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "int_problems": []
   },
   {
@@ -323,36 +321,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "db61781a6229af34",
+   "host_content_digest": "ba9ad7a62ff76e32",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -360,7 +358,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "int_problems": []
   },
   {
@@ -373,46 +371,46 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "5f6d6f44098190f0",
+   "host_content_digest": "6830b45f591e29e2",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 11.933,
-   "detect_calls": 616,
+   "mean_period_ms": 12.685,
+   "detect_calls": 580,
    "cand_count_max": 3,
-   "edge_calls": 50,
+   "edge_calls": 48,
    "edge_axes": [
     0,
     1
@@ -430,19 +428,17 @@
     ]
    ],
    "edge_values": [
-    210,
     211,
     212,
     213,
     214,
-    215,
-    216,
     217,
     218,
-    230
+    219,
+    221
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 palm ram=kept",
@@ -454,51 +450,51 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4a3485a8d36c567c",
+   "host_content_digest": "4bece541e8fef940",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 13.058,
-   "detect_calls": 350,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.963,
+   "detect_calls": 352,
+   "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 idle ram=random",
@@ -525,11 +521,11 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ]
    ],
@@ -543,7 +539,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "int_problems": []
   },
   {
@@ -568,36 +564,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "db61781a6229af34",
+   "host_content_digest": "ba9ad7a62ff76e32",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     730.245,
+     730.269,
      0
     ],
     [
-     747.441,
+     747.47,
      1
     ],
     [
-     748.039,
+     748.068,
      0
     ],
     [
-     763.631,
+     763.665,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.939,
+   "mean_period_ms": 16.952,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -605,7 +601,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194,
+   "first_frame_ms": 48.195,
    "int_problems": []
   },
   {
@@ -618,46 +614,46 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 620,
+   "frames": 585,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "5f6d6f44098190f0",
+   "host_content_digest": "6830b45f591e29e2",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     728.613,
+     728.638,
      0
     ],
     [
-     743.385,
+     743.411,
      1
     ],
     [
-     744.003,
+     744.031,
      0
     ],
     [
-     757.937,
+     757.967,
      1
     ]
    ],
-   "int_edge_count": 370,
+   "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 11.933,
-   "detect_calls": 616,
+   "mean_period_ms": 12.685,
+   "detect_calls": 580,
    "cand_count_max": 3,
-   "edge_calls": 50,
+   "edge_calls": 48,
    "edge_axes": [
     0,
     1
@@ -675,19 +671,17 @@
     ]
    ],
    "edge_values": [
-    210,
     211,
     212,
     213,
     214,
-    215,
-    216,
     217,
     218,
-    230
+    219,
+    221
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 palm ram=random",
@@ -699,51 +693,51 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 352,
+   "frames": 355,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4a3485a8d36c567c",
+   "host_content_digest": "4bece541e8fef940",
    "int_edges_ms": [
     [
-     273.404,
+     273.405,
      0
     ],
     [
-     285.445,
+     285.446,
      1
     ],
     [
-     756.005,
+     756.027,
      0
     ],
     [
-     756.406,
+     756.428,
      1
     ],
     [
-     1360.665,
+     1371.462,
      0
     ],
     [
-     1361.066,
+     1371.864,
      1
     ]
    ],
-   "int_edge_count": 30,
+   "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 13.058,
-   "detect_calls": 350,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.963,
+   "detect_calls": 352,
+   "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch corner row 0 col 0",
@@ -765,7 +759,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.249,
+   "mean_period_ms": 10.25,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 62,
@@ -790,13 +784,14 @@
     37,
     38,
     39,
+    40,
     43,
     44,
     45,
     46
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch corner row 0 col 7",
@@ -818,7 +813,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.251,
+   "mean_period_ms": 10.252,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 62,
@@ -839,17 +834,18 @@
     ]
    ],
    "edge_values": [
-    25,
+    24,
     43,
     44,
     45,
     46,
+    214,
     215,
     216,
     217
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch corner row 12 col 0",
@@ -892,18 +888,18 @@
     ]
    ],
    "edge_values": [
-    37,
     38,
     39,
     40,
     208,
+    209,
     210,
     211,
     212,
     230
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch corner row 12 col 7",
@@ -925,7 +921,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.194,
+   "mean_period_ms": 10.195,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 60,
@@ -950,14 +946,15 @@
     210,
     211,
     212,
+    213,
+    214,
     215,
     216,
     217,
-    218,
-    230
+    231
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch edge row 0 col 3",
@@ -979,7 +976,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.255,
+   "mean_period_ms": 10.256,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 31,
@@ -994,13 +991,13 @@
     ]
    ],
    "edge_values": [
-    25,
-    42,
+    26,
     43,
-    44
+    44,
+    45
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch edge row 6 col 0",
@@ -1042,7 +1039,7 @@
     40
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch edge row 6 col 7",
@@ -1064,7 +1061,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 23,
-   "mean_period_ms": 10.857,
+   "mean_period_ms": 10.858,
    "detect_calls": 114,
    "cand_count_max": 1,
    "edge_calls": 24,
@@ -1084,7 +1081,7 @@
     218
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch edge row 12 col 3",
@@ -1106,7 +1103,7 @@
    "high_water": 536,
    "detect_depth": 528,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.197,
+   "mean_period_ms": 10.198,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 30,
@@ -1124,10 +1121,10 @@
     213,
     214,
     215,
-    231
+    232
    ],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 touch middle row 6 col 3",
@@ -1157,7 +1154,7 @@
    "edge_nodes": [],
    "edge_values": [],
    "edge_mismatches": [],
-   "first_frame_ms": 48.194
+   "first_frame_ms": 48.195
   },
   {
    "name": "step3 cfg[0x21] = 0x10: scan-skipped frames (section 5 step 8)",
@@ -1172,7 +1169,7 @@
    "frames": 237,
    "skipped_frames": 229,
    "first_skipped_frame": 0,
-   "first_skipped_ms": 48.194,
+   "first_skipped_ms": 48.195,
    "full_frames": [
     32,
     65,
@@ -1183,13 +1180,13 @@
     230
    ],
    "full_frames_ms": [
-    1495.466,
-    1932.705,
-    2333.2,
-    2733.658,
-    3134.148,
-    3528.887,
-    3924.455
+    1495.481,
+    1932.735,
+    2333.245,
+    2733.718,
+    3134.223,
+    3528.976,
+    3924.558
    ],
    "periods_seen": [
     12
@@ -1199,7 +1196,7 @@
     "afe_duration"
    ],
    "unexpected_resets": [],
-   "mean_period_ms": 14.807
+   "mean_period_ms": 14.808
   }
  ]
 }
