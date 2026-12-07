@@ -8,8 +8,8 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 
 [`tokens.json`](tokens.json) is the single source of every colour, size and timing below; one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
-- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities and background (gradient and glows) are copied by hand and not checked.
-- `wallview-ui` keeps its colours, clock geometry and background picture as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI.
+- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities, background (gradient and glows) and the tints of colour tokens (`rgba()` with an alpha) are copied by hand and not checked.
+- `wallview-ui` keeps its colours, clock size, tracking and positions, and background picture as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI.
 - The mockups in [`panel-ui/`](panel-ui/) and [`ha-dashboard/`](ha-dashboard/) (mockups and prototype) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
 Sizes are in dp: 1 dp is one CSS px of the 320×320 dp layout, 1.5 physical px or 0.225 mm. Contrast ratios below are WCAG 2 ratios on `surface` `#0F172A`.
@@ -25,7 +25,7 @@ Dark theme only.
 | `primary-dark` | `#003DFF` | the logo and the background's second glow | – |
 | `primary-fill` | `#0066D6` | every filled control with white text: active segment, Auto on, slider fills, primary buttons (white on it 5.4:1; on `primary` only 3.7:1) | – |
 | `safe-fill`, `safe-text` | `#E2E8F0`, `#0F172A` | the safe choice of a prompt (Deny, Cancel), so blue never means "do it" in one place and "don't" in another (14.5:1) | – |
-| `surface` | `#0F172A` | screen background under the background picture | – |
+| `surface` | `#0F172A` | screen background under the background | – |
 | `elevated` | `#1E293B` | cards and controls on the native screens | – |
 | `border` | `#2E3A4D` | 1 dp card and control borders, list hairlines | 1.6:1 |
 | `text` | `#F8FAFC` | primary text | 17.1:1 |
@@ -43,13 +43,13 @@ Dark theme only.
 | `muted-fill` | `#334155` | the volume fill while the media player is muted | – |
 | `grabber` | `#566680` | the control centre's grabber | – |
 | `warm`, `heat`, `media` | `#FBBF24`, `#F97316`, `#8B5CF6` | dashboard states: a light on, heating, media playing | – |
-| `card`, `card-line` | `rgba(30, 41, 59, 0.66)`, `rgba(148, 163, 184, 0.22)` | dashboard cards over the background picture | – |
+| `card`, `card-line` | `rgba(30, 41, 59, 0.66)`, `rgba(148, 163, 184, 0.22)` | dashboard cards over the background | – |
 
 `text-2` was `#94A3B8` until December 2026; it is lighter now on both surfaces because the panel is read from about 1.2 m on a 72 mm screen, and `#94A3B8` stays as `neutral` for tints. Amber or red follows one rule: amber for what recovers by itself, red only for what the person entered or must act on.
 
 ### Night
 
-In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) native screens without a pending action are to use the `night` palette (specified, not implemented yet; it waits for the dark-room fact): black instead of the background picture, no glow, no motion, text at about 40 %. Prompts stay in the day palette.
+In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) native screens without a pending action are to use the `night` palette (specified, not implemented yet; it waits for the dark-room fact): black instead of the background, no glow, no motion, text at about 40 %. Prompts stay in the day palette.
 
 | Token | Hex | Use |
 |---|---|---|
@@ -121,7 +121,7 @@ Fully round shapes (dots, the (i) container, progress bars, the grabber) use hal
 | `prompt-ms` | 200 | a prompt slides up |
 | `digits-ms` | 250 | changing clock digits cross-fade |
 | `to-dashboard-ms` | 150 | a native screen fades out over a freshly drawn dashboard |
-| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.333, 1, 0.667, 1)`: 1 − (1 − t)³, which is `cubic-bezier(1/3, 1, 2/3, 1)`, to three decimals) | the control centre settles |
+| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.333, 1, 0.667, 1)`, the exact `cubic-bezier(1/3, 1, 2/3, 1)` = 1 − (1 − t)³ rounded to three decimals) | the control centre settles |
 | `loops-for-s` | 120 | loops stop after the first 2 min of a state |
 | `pixel-shift-px` | 4 | long-shown screens shift against image retention |
 
@@ -129,8 +129,8 @@ The rules behind them (one moving element per screen, calm states, degrade to cu
 
 ## Surfaces and effects
 
-- Background: one static picture, `surface` with three soft glows, from `background` in the tokens; `wallview-ui` renders it once, dithered at 480×480 px, and the dashboard draws the same gradient and glows with CSS (a dithered picture there is an [open question](../ha-dashboard.md#open-questions)), so neither change is seen.
-- Glass: translucent cards over that picture, no live `backdrop-filter`.
+- Background: static, `surface` with three soft glows, from `background` in the tokens; `wallview-ui` renders it once as a picture, dithered at 480×480 px, and the dashboard draws the same gradient and glows with CSS (whether it needs a dithered picture too is left to the [prototype](../ha-dashboard.md#prototype-first)), so neither change is seen.
+- Glass: translucent cards over that background, no live `backdrop-filter`.
 - Glow: pre-rendered and used sparingly; nothing glows in motion except the logo's breathing and Identify's border, nothing glows at night.
 
 ## Logo
