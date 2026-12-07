@@ -532,7 +532,7 @@ mod tests {
             ("/color/step-ring", STEP_RING),
         ];
         for (pointer, color) in colors {
-            assert_eq!(token_color(&tokens, pointer), color, "{pointer}");
+            assert_eq!(format!("#{:06X}", token_color(&tokens, pointer)), format!("#{color:06X}"), "{pointer}");
         }
     }
 
@@ -544,6 +544,14 @@ mod tests {
         assert_eq!(token_number(&tokens, "/clock/letter-spacing"), f64::from(CLOCK_TRACKING));
         assert_eq!(token_number(&tokens, "/clock/date-top"), f64::from(DATE_TOP));
         assert_eq!(token_number(&tokens, "/clock/date-size"), f64::from(DATE_SIZE));
+        for (pointer, length) in [
+            ("/background/base", BACKGROUND.base.len()),
+            ("/background/base-stops", BACKGROUND.base.len()),
+            ("/background/glows", BACKGROUND.glows.len()),
+        ] {
+            let entries = tokens.pointer(pointer).and_then(serde_json::Value::as_array).map(Vec::len);
+            assert_eq!(entries, Some(length), "{pointer}");
+        }
         for (index, (stop, color)) in BACKGROUND.base.iter().enumerate() {
             assert_eq!(token_number(&tokens, &format!("/background/base-stops/{index}")), *stop, "base stop {index}");
             assert_eq!(token_color(&tokens, &format!("/background/base/{index}")), *color, "base colour {index}");

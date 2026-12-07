@@ -6,9 +6,9 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 
 ## Design tokens
 
-[`tokens.json`](tokens.json) is the single source of every colour, size and timing below. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
+[`tokens.json`](tokens.json) is the single source of every colour, size and timing below; one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
-- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs.
+- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes and background gradient are copied by hand and not checked.
 - `wallview-ui` keeps its colours, clock geometry and background picture as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI.
 - The mockups in [`panel-ui/`](panel-ui/) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
@@ -20,7 +20,7 @@ Dark theme only.
 
 | Token | Hex | Use | Contrast |
 |---|---|---|---|
-| `primary` | `#0A84FF` | accents: active icons, links, focus rings, selection outlines; never behind text | 4.9:1 |
+| `primary` | `#0A84FF` | accents: active icons, links, focus rings, selection outlines, light tints; never as a solid fill behind text | 4.9:1 |
 | `primary-light` | `#5AC8FF` | text in the accent colour (the active setup step) | 9.5:1 |
 | `primary-dark` | `#003DFF` | the logo and the background's second glow | – |
 | `primary-fill` | `#0066D6` | every filled control with white text: active segment, Auto on, slider fills, primary buttons (white on it 5.4:1; on `primary` only 3.7:1) | – |
@@ -31,11 +31,11 @@ Dark theme only.
 | `text` | `#F8FAFC` | primary text | 17.1:1 |
 | `text-2` | `#A3B1C6` | secondary text: dates, labels, values that are not the point of the screen | 8.2:1 |
 | `text-3` | `#8291A7` | tertiary text: steps still to come, the (i) icon, chevrons (4.6:1 on `elevated`) | 5.6:1 |
-| `neutral` | `#94A3B8` | tints and lines, never text on its own: the dashboard's card line at 22 %, the (i) container and neutral strips at 12 %, hatching at 14 %; the unavailable Wake word segment (5.7:1 on the sheet) | 7.0:1 |
+| `neutral` | `#94A3B8` | tints and lines: the dashboard's card line at 22 %, the (i) container and neutral strips at 12 %, hatching at 14 %; as text only for the unavailable Wake word segment (5.7:1 on the sheet) | 7.0:1 |
 | `accent` | `#22D3EE` | the current-step dot, the background's third glow | 9.9:1 |
 | `success` | `#22C55E` | done steps, success marks | 7.8:1 |
 | `warning` | `#F59E0B` | icons and tinted fills of states that recover by themselves (no Wi-Fi, no Home Assistant) | 8.3:1 |
-| `warning-text` | `#FBBF24` | text of those states | 10.7:1 |
+| `warning-text` | `#FBBF24` | text of those states on the native screens (the dashboard still uses `warning` for its warning values, 8.3:1) | 10.7:1 |
 | `warning-pale` | `#FDE68A` | pale amber text over tinted or filled areas: "Not saved" in the control centre, the dashboard's amber banner | – |
 | `error` | `#EF4444` | borders and tints of failures that need the person, such as something they entered that did not work | 4.7:1 |
 | `error-text` | `#F87171` | text of those failures | 6.5:1 |
@@ -49,7 +49,7 @@ Dark theme only.
 
 ### Night
 
-In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) native screens without a pending action use the `night` palette: black instead of the background picture, no glow, no motion, text at about 40 %. Prompts stay in the day palette.
+In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) native screens without a pending action are to use the `night` palette (specified, not implemented yet; it waits for the dark-room fact): black instead of the background picture, no glow, no motion, text at about 40 %. Prompts stay in the day palette.
 
 | Token | Hex | Use |
 |---|---|---|
@@ -72,8 +72,9 @@ In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui
 
 | State | Look |
 |---|---|
-| Pressed | white overlay at 10 % (night 6 %) over the control's shape, in the first frame after touch-down; fades out in 120 ms after release. The dashboard uses 8 %. |
-| Disabled | 40 % opacity, no pressed state, for a control that does nothing when tapped. A control that is unavailable but explains itself when tapped (the Wake word without a model) stays readable instead and carries an "open elsewhere" arrow. |
+| Pressed | white overlay at 10 % (night 6 %) over the control's shape, from the first frame after touch-down until the gesture is decided ([Control centre](../panel-ui.md#layout)); the dashboard uses 8 % with its own timing ([`ha-dashboard.md`](../ha-dashboard.md)). |
+| Pending | 60 % opacity while a value set on the dashboard waits for Home Assistant. |
+| Disabled | 45 % opacity, no pressed state, for a control that does nothing when tapped. A control that is unavailable but explains itself when tapped (the Wake word without a model) stays readable instead and carries an "open elsewhere" arrow. |
 
 ## Typography
 
@@ -95,7 +96,7 @@ Numbers use tabular figures. No text below 13 dp or under 4.5:1 against what is 
 
 | Token | dp | Use |
 |---|---|---|
-| `radius.native.card` | 14 | cards, banners, prompt buttons, sliders, segment controls |
+| `radius.native.card`, `radius.native.button` | 14 | cards and banners; prompt buttons, sliders, segment controls |
 | `radius.native.control` | 10 | elements 4 dp inside a card or control (active segment, Auto chip, language pill), concentric with 14 |
 | `radius.native.sheet` | 24 | the control centre's bottom corners, concentric with 14 at the 10 dp inset |
 | `radius.dashboard.*` | 20, 16, 14, 22 | dashboard tiles, small elements, buttons, pills |
@@ -120,7 +121,7 @@ Fully round shapes (dots, the (i) container, progress bars, the grabber) use hal
 | `prompt-ms` | 200 | a prompt slides up |
 | `digits-ms` | 250 | changing clock digits cross-fade |
 | `to-dashboard-ms` | 150 | a native screen fades out over a freshly drawn dashboard |
-| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out | the control centre settles |
+| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.33, 1, 0.68, 1)`) | the control centre settles |
 | `loops-for-s` | 120 | loops stop after the first 2 min of a state |
 | `pixel-shift-px` | 4 | long-shown screens shift against image retention |
 
@@ -130,7 +131,7 @@ The rules behind them (one moving element per screen, calm states, degrade to cu
 
 - Background: one static picture, `surface` with three soft glows, rendered and dithered at 480×480 px from `background` in the tokens; the same picture on the dashboard and on the native screens, so neither change is seen.
 - Glass: translucent cards over that picture, no live `backdrop-filter`.
-- Glow: pre-rendered and used sparingly; nothing glows in motion, nothing glows at night.
+- Glow: pre-rendered and used sparingly; nothing glows in motion except the boot logo's breathing and Identify's border, nothing glows at night.
 
 ## Logo
 
