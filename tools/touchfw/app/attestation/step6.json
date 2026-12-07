@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step6",
  "date": "2026-12-07",
- "source_sha256": "b12e7450eb2350229eeb742a4dcabb0c26234a0552347d5f8e5d1106b8229941",
+ "source_sha256": "c921cf49822ccc7b9ba6d8d380ec3c56964d64835855b59df3aa7d1c27565e25",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
+ "image_sha256": "2998f3ab9a838e86227f473f0af8e3ae840b576881a638e81837303e675fcfe1",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -33,7 +33,7 @@
    "unexpected_resets": [],
    "host_errors": 0,
    "d105_ms": 1790.27,
-   "sleep_entry_ms": 1791.427,
+   "sleep_entry_ms": 1791.798,
    "frames_after_d105": 0,
    "frozen_counter": 168,
    "sleep_reads": [
@@ -62,12 +62,12 @@
     2090.301
    ],
    "rom_deep_sleep_ms": [
-    1791.428,
-    2090.306
+    1791.799,
+    2090.307
    ],
    "d106_ms": 4107.1,
    "wake_ms": 4107.289,
-   "d106_start_to_return_us": 189.3,
+   "d106_start_to_return_us": 189.4,
    "first_frame_after_ms": 4107.291,
    "counter2_distance": [
     0
@@ -107,7 +107,7 @@
    "unexpected_resets": [],
    "host_errors": 0,
    "d105_ms": 1790.27,
-   "sleep_entry_ms": 1791.427,
+   "sleep_entry_ms": 1791.798,
    "frames_after_d105": 0,
    "frozen_counter": 168,
    "sleep_reads": [
@@ -136,12 +136,12 @@
     2090.301
    ],
    "rom_deep_sleep_ms": [
-    1791.428,
-    2090.306
+    1791.799,
+    2090.307
    ],
    "d106_ms": 4107.1,
    "wake_ms": 4107.289,
-   "d106_start_to_return_us": 189.3,
+   "d106_start_to_return_us": 189.4,
    "first_frame_after_ms": 4107.291,
    "counter2_distance": [
     0
@@ -181,7 +181,7 @@
    "unexpected_resets": [],
    "host_errors": 0,
    "d105_ms": 1790.27,
-   "sleep_entry_ms": 1791.427,
+   "sleep_entry_ms": 1791.798,
    "frames_after_d105": 0,
    "frozen_counter": 168,
    "sleep_reads": [
@@ -210,12 +210,12 @@
     2090.301
    ],
    "rom_deep_sleep_ms": [
-    1791.428,
-    2090.306
+    1791.799,
+    2090.307
    ],
    "d106_ms": 4107.1,
    "wake_ms": 4107.289,
-   "d106_start_to_return_us": 189.3,
+   "d106_start_to_return_us": 189.4,
    "first_frame_after_ms": 4107.291,
    "counter2_distance": [
     0
@@ -248,7 +248,7 @@
    "host_errors": 0,
    "d10e_ms": 1500.27,
    "watchdog_after_ms": 2.203,
-   "halt_wfi_reached_ms": 1500.665,
+   "halt_wfi_reached_ms": 1501.454,
    "frames_after_reset": 49,
    "counter_after_reset": 0
   },
@@ -289,7 +289,7 @@
    "unexpected_resets": [],
    "host_errors": 0,
    "d105_ms": 1700.27,
-   "sleep_entry_ms": 1701.426,
+   "sleep_entry_ms": 1701.795,
    "frames_after_d105": 0,
    "frozen_counter": 157,
    "sleep_reads": [],
@@ -297,26 +297,26 @@
     1750.001
    ],
    "rom_deep_sleep_ms": [
-    1701.427,
-    1750.006
+    1701.796,
+    1750.007
    ],
    "d106_ms": 1750.0,
    "wake_ms": 1750.189,
-   "d106_start_to_return_us": 189.3,
+   "d106_start_to_return_us": 189.4,
    "first_frame_after_ms": 1750.191,
    "counter2_distance": [
     0
    ],
    "resets_in_cycle": [],
-   "mode6_set_ms": 2100.185,
+   "mode6_set_ms": 2100.186,
    "mode6_stream_ms": [
-    2103.367,
+    2103.889,
     null
    ],
    "d109_ms": 2230.27,
    "first_frame_after_mode6_ms": null,
    "watchdog_after_d109_ms": [
-    100.39
+    100.91
    ],
    "finding_details": [
     "no duration known for 0x40001086 = 0x81"
@@ -347,7 +347,7 @@
    "unexpected_resets": [],
    "host_errors": 0,
    "d105_ms": 1700.27,
-   "sleep_entry_ms": 1701.426,
+   "sleep_entry_ms": 1701.795,
    "frames_after_d105": 0,
    "frozen_counter": 157,
    "sleep_reads": [],
@@ -355,24 +355,24 @@
     1750.001
    ],
    "rom_deep_sleep_ms": [
-    1701.427,
-    1750.006
+    1701.796,
+    1750.007
    ],
    "d106_ms": 1750.0,
    "wake_ms": 1750.189,
-   "d106_start_to_return_us": 189.3,
+   "d106_start_to_return_us": 189.4,
    "first_frame_after_ms": 1750.191,
    "counter2_distance": [
     0
    ],
    "resets_in_cycle": [],
-   "mode6_set_ms": 2100.185,
+   "mode6_set_ms": 2100.186,
    "mode6_stream_ms": [
-    2103.367,
-    2340.901
+    2103.889,
+    2341.443
    ],
    "d109_ms": 2230.27,
-   "first_frame_after_mode6_ms": 2340.902,
+   "first_frame_after_mode6_ms": 2341.444,
    "finding_details": []
   },
   {
@@ -400,8 +400,8 @@
    "findings": [],
    "unexpected_resets": [],
    "host_errors": 0,
-   "d105_ms": 9540.453,
-   "sleep_entry_ms": 9543.238,
+   "d105_ms": 9544.216,
+   "sleep_entry_ms": 9548.139,
    "frames_after_d105": 0,
    "frozen_counter": 47,
    "sleep_reads": [
@@ -410,24 +410,24 @@
     47
    ],
    "irq2_ms": [
-    10140.483
+    10144.247
    ],
    "rom_deep_sleep_ms": [
-    9543.239,
-    10140.489
+    9548.14,
+    10144.252
    ],
-   "d106_ms": 10443.003,
-   "wake_ms": 10443.192,
-   "d106_start_to_return_us": 189.3,
-   "first_frame_after_ms": 10443.193,
+   "d106_ms": 10446.766,
+   "wake_ms": 10446.955,
+   "d106_start_to_return_us": 189.4,
+   "first_frame_after_ms": 10446.957,
    "counter2_distance": [
     0
    ],
    "resets_in_cycle": [],
-   "d10e_ms": 11043.573,
+   "d10e_ms": 11047.336,
    "watchdog_after_ms": 2.203,
    "halt_wfi_reached_ms": null,
-   "frames_after_reset": 188,
+   "frames_after_reset": 187,
    "counter_after_reset": 0,
    "host_content_digest": "137270ac4d69b85e"
   },
@@ -456,8 +456,8 @@
    "findings": [],
    "unexpected_resets": [],
    "host_errors": 0,
-   "d105_ms": 9540.453,
-   "sleep_entry_ms": 9543.238,
+   "d105_ms": 9544.216,
+   "sleep_entry_ms": 9548.139,
    "frames_after_d105": 0,
    "frozen_counter": 47,
    "sleep_reads": [
@@ -466,24 +466,24 @@
     47
    ],
    "irq2_ms": [
-    10140.483
+    10144.247
    ],
    "rom_deep_sleep_ms": [
-    9543.239,
-    10140.489
+    9548.14,
+    10144.252
    ],
-   "d106_ms": 10443.003,
-   "wake_ms": 10443.192,
-   "d106_start_to_return_us": 189.3,
-   "first_frame_after_ms": 10443.193,
+   "d106_ms": 10446.766,
+   "wake_ms": 10446.955,
+   "d106_start_to_return_us": 189.4,
+   "first_frame_after_ms": 10446.957,
    "counter2_distance": [
     0
    ],
    "resets_in_cycle": [],
-   "d10e_ms": 11043.573,
+   "d10e_ms": 11047.336,
    "watchdog_after_ms": 2.203,
    "halt_wfi_reached_ms": null,
-   "frames_after_reset": 188,
+   "frames_after_reset": 187,
    "counter_after_reset": 0,
    "host_content_digest": "137270ac4d69b85e"
   },
@@ -512,8 +512,8 @@
    "findings": [],
    "unexpected_resets": [],
    "host_errors": 0,
-   "d105_ms": 9540.453,
-   "sleep_entry_ms": 9543.238,
+   "d105_ms": 9544.216,
+   "sleep_entry_ms": 9548.139,
    "frames_after_d105": 0,
    "frozen_counter": 47,
    "sleep_reads": [
@@ -522,24 +522,24 @@
     47
    ],
    "irq2_ms": [
-    10140.483
+    10144.247
    ],
    "rom_deep_sleep_ms": [
-    9543.239,
-    10140.489
+    9548.14,
+    10144.252
    ],
-   "d106_ms": 10443.003,
-   "wake_ms": 10443.192,
-   "d106_start_to_return_us": 189.3,
-   "first_frame_after_ms": 10443.193,
+   "d106_ms": 10446.766,
+   "wake_ms": 10446.955,
+   "d106_start_to_return_us": 189.4,
+   "first_frame_after_ms": 10446.957,
    "counter2_distance": [
     0
    ],
    "resets_in_cycle": [],
-   "d10e_ms": 11043.573,
+   "d10e_ms": 11047.336,
    "watchdog_after_ms": 2.203,
    "halt_wfi_reached_ms": null,
-   "frames_after_reset": 188,
+   "frames_after_reset": 187,
    "counter_after_reset": 0,
    "host_content_digest": "137270ac4d69b85e"
   },
@@ -560,20 +560,20 @@
    "findings": [],
    "unexpected_resets": [],
    "host_errors": 0,
-   "mode6_set_ms": 400.185,
+   "mode6_set_ms": 400.186,
    "mode6_stream_ms": [
-    400.213,
-    656.774
+    400.49,
+    657.049
    ],
-   "d109_ms": 538.506,
-   "first_frame_after_mode6_ms": 656.774,
+   "d109_ms": 538.782,
+   "first_frame_after_mode6_ms": 657.05,
    "finding_details": [],
    "stream_length": 208,
    "stream_ms": [
-    486.369,
-    505.089
+    486.644,
+    505.364
    ],
-   "stream_head": "feff000000000000",
+   "stream_head": "feff020000000000",
    "channel_bytes": "",
    "channel_tail": ""
   },
@@ -595,22 +595,22 @@
    "findings": [],
    "unexpected_resets": [],
    "host_errors": 0,
-   "mode6_set_ms": 400.185,
+   "mode6_set_ms": 400.186,
    "mode6_stream_ms": [
-    400.213,
-    870.172
+    400.49,
+    870.45
    ],
-   "d109_ms": 656.815,
-   "first_frame_after_mode6_ms": 870.173,
+   "d109_ms": 657.092,
+   "first_frame_after_mode6_ms": 870.451,
    "finding_details": [],
    "stream_length": 466,
    "stream_ms": [
-    581.458,
-    623.398
+    581.734,
+    623.674
    ],
-   "stream_head": "0221142120210221",
+   "stream_head": "0221142120210421",
    "channel_bytes": "800080008000800080008000800080008000800080008000800080008000800080008000800080008000",
-   "channel_tail": "0000feffffff0800"
+   "channel_tail": "000000000000b00a"
   },
   {
    "name": "step6 mode-6 stream D11A (0xEF) d81_us=60",
@@ -629,22 +629,22 @@
    "findings": [],
    "unexpected_resets": [],
    "host_errors": 0,
-   "mode6_set_ms": 400.185,
+   "mode6_set_ms": 400.186,
    "mode6_stream_ms": [
-    400.213,
-    661.708
+    400.49,
+    661.99
    ],
-   "d109_ms": 533.861,
-   "first_frame_after_mode6_ms": 661.709,
+   "d109_ms": 534.14,
+   "first_frame_after_mode6_ms": 661.991,
    "finding_details": [],
    "stream_length": 50,
    "stream_ms": [
-    495.946,
-    500.446
+    496.225,
+    500.725
    ],
    "stream_head": "8000800080008000",
    "channel_bytes": "800080008000800080008000800080008000800080008000800080008000800080008000800080008000",
-   "channel_tail": "0000feffffff0800"
+   "channel_tail": "000000000000b00a"
   },
   {
    "name": "step6 mode-6 stream D120 (0xAB) d81_us=0",
@@ -675,12 +675,12 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "mode6_set_ms": 400.185,
+   "mode6_set_ms": 400.186,
    "mode6_stream_ms": [
-    400.213,
+    400.49,
     null
    ],
-   "d109_ms": 1313.634,
+   "d109_ms": 1313.884,
    "first_frame_after_mode6_ms": null,
    "watchdog_after_d109_ms": [
     226.76
@@ -690,10 +690,10 @@
    ],
    "stream_length": 208,
    "stream_ms": [
-    1261.497,
-    1280.217
+    1261.746,
+    1280.466
    ],
-   "stream_head": "0200fefffeff0200",
+   "stream_head": "fefffcff00000000",
    "channel_bytes": "",
    "channel_tail": ""
   },
@@ -707,185 +707,257 @@
     "every cycle wakes on D106 and frames resume": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 1326,
+   "frames": 1860,
    "findings": [],
    "unexpected_resets": [],
    "host_errors": 0,
    "path": [
-    "0x0a2c ldrb r0, [r5, #0x10]",
-    "0x0a2e lsls r0, r0, #0x1c",
-    "0x0a30 bpl #0xa36",
-    "0x0a36 ldr r0, [r7]",
-    "0x0a38 adds r0, r0, #1",
-    "0x0a3a str r0, [r7]",
-    "0x0a3c ldr r2, [pc, #0x24]",
-    "0x0a3e strb r0, [r2]",
-    "0x0a40 lsrs r1, r0, #8",
-    "0x0a42 strb r1, [r2, #1]",
-    "0x0a44 lsrs r1, r0, #0x10",
-    "0x0a46 strb r1, [r2, #2]",
-    "0x0a48 lsrs r0, r0, #0x18",
-    "0x0a4a strb r0, [r2, #3]",
-    "0x0a4c ldrb r0, [r7, #4]",
-    "0x0a4e cmp r0, #0",
-    "0x0a50 bne #0xa60",
-    "0x0a52 ldrb r0, [r5, #0x12]",
-    "0x0a54 cmp r0, #6",
-    "0x0a56 beq #0x97c",
-    "0x0a58 b #0x98e",
-    "0x098e bl #0xdfb8"
+    "0x0d2e ldrb r0, [r5, #0x10]",
+    "0x0d30 lsls r0, r0, #0x1c",
+    "0x0d32 bpl #0xd38",
+    "0x0d38 ldr r0, [r7]",
+    "0x0d3a adds r0, r0, #1",
+    "0x0d3c str r0, [r7]",
+    "0x0d3e ldr r2, [pc, #0x3c]",
+    "0x0d40 strb r0, [r2]",
+    "0x0d42 lsrs r1, r0, #8",
+    "0x0d44 strb r1, [r2, #1]",
+    "0x0d46 lsrs r1, r0, #0x10",
+    "0x0d48 strb r1, [r2, #2]",
+    "0x0d4a lsrs r0, r0, #0x18",
+    "0x0d4c strb r0, [r2, #3]",
+    "0x0d4e ldrb r0, [r7, #4]",
+    "0x0d50 cmp r0, #0",
+    "0x0d52 bne #0xd76",
+    "0x0d54 nop",
+    "0x0d56 nop",
+    "0x0d58 nop",
+    "0x0d5a nop",
+    "0x0d5c nop",
+    "0x0d5e nop",
+    "0x0d60 nop",
+    "0x0d62 nop",
+    "0x0d64 nop",
+    "0x0d66 ldrb r0, [r5, #0x12]",
+    "0x0d68 cmp r0, #6",
+    "0x0d6a bne #0xd6e",
+    "0x0d6e b #0xc90",
+    "0x0c90 bl #0xdfb8"
    ],
    "landings": [
     {
-     "y": "0x0a2c ldrb r0, [r5, #0x10]",
-     "landing": "0x0a2c",
+     "y": "0x0d2e ldrb r0, [r5, #0x10]",
+     "landing": "0x0d2e",
      "frames_to_sleep": 0,
      "expected": 0,
      "woke": true
     },
     {
-     "y": "0x0a2e lsls r0, r0, #0x1c",
-     "landing": "0x0a2e",
+     "y": "0x0d30 lsls r0, r0, #0x1c",
+     "landing": "0x0d30",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a30 bpl #0xa36",
-     "landing": "0x0a30",
+     "y": "0x0d32 bpl #0xd38",
+     "landing": "0x0d32",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a36 ldr r0, [r7]",
-     "landing": "0x0a36",
+     "y": "0x0d38 ldr r0, [r7]",
+     "landing": "0x0d38",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a38 adds r0, r0, #1",
-     "landing": "0x0a38",
+     "y": "0x0d3a adds r0, r0, #1",
+     "landing": "0x0d3a",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a3a str r0, [r7]",
-     "landing": "0x0a3a",
+     "y": "0x0d3c str r0, [r7]",
+     "landing": "0x0d3c",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a3c ldr r2, [pc, #0x24]",
-     "landing": "0x0a3c",
+     "y": "0x0d3e ldr r2, [pc, #0x3c]",
+     "landing": "0x0d3e",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a3e strb r0, [r2]",
-     "landing": "0x0a3e",
+     "y": "0x0d40 strb r0, [r2]",
+     "landing": "0x0d40",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a40 lsrs r1, r0, #8",
-     "landing": "0x0a40",
+     "y": "0x0d42 lsrs r1, r0, #8",
+     "landing": "0x0d42",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a42 strb r1, [r2, #1]",
-     "landing": "0x0a42",
+     "y": "0x0d44 strb r1, [r2, #1]",
+     "landing": "0x0d44",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a44 lsrs r1, r0, #0x10",
-     "landing": "0x0a44",
+     "y": "0x0d46 lsrs r1, r0, #0x10",
+     "landing": "0x0d46",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a46 strb r1, [r2, #2]",
-     "landing": "0x0a46",
+     "y": "0x0d48 strb r1, [r2, #2]",
+     "landing": "0x0d48",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a48 lsrs r0, r0, #0x18",
-     "landing": "0x0a48",
+     "y": "0x0d4a lsrs r0, r0, #0x18",
+     "landing": "0x0d4a",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a4a strb r0, [r2, #3]",
-     "landing": "0x0a4a",
+     "y": "0x0d4c strb r0, [r2, #3]",
+     "landing": "0x0d4c",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a4c ldrb r0, [r7, #4]",
-     "landing": "0x0a4c",
+     "y": "0x0d4e ldrb r0, [r7, #4]",
+     "landing": "0x0d4e",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a4e cmp r0, #0",
-     "landing": "0x0a4e",
+     "y": "0x0d50 cmp r0, #0",
+     "landing": "0x0d50",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a50 bne #0xa60",
-     "landing": "0x0a50",
+     "y": "0x0d52 bne #0xd76",
+     "landing": "0x0d52",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a52 ldrb r0, [r5, #0x12]",
-     "landing": "0x0a52",
+     "y": "0x0d54 nop",
+     "landing": "0x0d54",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a54 cmp r0, #6",
-     "landing": "0x0a54",
+     "y": "0x0d56 nop",
+     "landing": "0x0d56",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a56 beq #0x97c",
-     "landing": "0x0a56",
+     "y": "0x0d58 nop",
+     "landing": "0x0d58",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x0a58 b #0x98e",
-     "landing": "0x0a58",
+     "y": "0x0d5a nop",
+     "landing": "0x0d5a",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
     },
     {
-     "y": "0x098e bl #0xdfb8",
-     "landing": "0x098e",
+     "y": "0x0d5c nop",
+     "landing": "0x0d5c",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d5e nop",
+     "landing": "0x0d5e",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d60 nop",
+     "landing": "0x0d60",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d62 nop",
+     "landing": "0x0d62",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d64 nop",
+     "landing": "0x0d64",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d66 ldrb r0, [r5, #0x12]",
+     "landing": "0x0d66",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d68 cmp r0, #6",
+     "landing": "0x0d68",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d6a bne #0xd6e",
+     "landing": "0x0d6a",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0d6e b #0xc90",
+     "landing": "0x0d6e",
+     "frames_to_sleep": 1,
+     "expected": 1,
+     "woke": true
+    },
+    {
+     "y": "0x0c90 bl #0xdfb8",
+     "landing": "0x0c90",
      "frames_to_sleep": 1,
      "expected": 1,
      "woke": true
@@ -907,43 +979,43 @@
    "unexpected_resets": [],
    "host_errors": 0,
    "loop": [
-    "0x0e8e ldrb r1, [r0]",
-    "0x0e90 lsls r1, r1, #0x1b",
-    "0x0e92 bmi #0xe98",
-    "0x0e94 wfi",
-    "0x0e96 b #0xe8e"
+    "0x13c2 ldrb r1, [r0]",
+    "0x13c4 lsls r1, r1, #0x1b",
+    "0x13c6 bmi #0x13cc",
+    "0x13c8 wfi",
+    "0x13ca b #0x13c2"
    ],
    "landings": [
     {
-     "y": "0x0e8e ldrb r1, [r0]",
-     "landing": 3726,
-     "expected": 3726,
-     "landing_pc": "0x0e8e",
+     "y": "0x13c2 ldrb r1, [r0]",
+     "landing": 5058,
+     "expected": 5058,
+     "landing_pc": "0x13c2",
      "latency_us": 3.6,
      "lost": false
     },
     {
-     "y": "0x0e90 lsls r1, r1, #0x1b",
-     "landing": 3728,
-     "expected": 3728,
-     "landing_pc": "0x0e90",
-     "latency_us": 100119.5,
+     "y": "0x13c4 lsls r1, r1, #0x1b",
+     "landing": 5060,
+     "expected": 5060,
+     "landing_pc": "0x13c4",
+     "latency_us": 100119.8,
      "lost": true
     },
     {
-     "y": "0x0e92 bmi #0xe98",
-     "landing": 3730,
-     "expected": 3730,
-     "landing_pc": "0x0e92",
-     "latency_us": 100119.5,
+     "y": "0x13c6 bmi #0x13cc",
+     "landing": 5062,
+     "expected": 5062,
+     "landing_pc": "0x13c6",
+     "latency_us": 100119.8,
      "lost": true
     },
     {
-     "y": "0x0e94 wfi",
-     "landing": 3732,
-     "expected": 3732,
-     "landing_pc": "0x0e94",
-     "latency_us": 100119.5,
+     "y": "0x13c8 wfi",
+     "landing": 5064,
+     "expected": 5064,
+     "landing_pc": "0x13c8",
+     "latency_us": 100119.8,
      "lost": true
     },
     {
@@ -956,12 +1028,12 @@
     }
    ],
    "lost_wakes": [
-    "0x0e90 lsls r1, r1, #0x1b",
-    "0x0e92 bmi #0xe98",
-    "0x0e94 wfi"
+    "0x13c4 lsls r1, r1, #0x1b",
+    "0x13c6 bmi #0x13cc",
+    "0x13c8 wfi"
    ],
    "byte_gap_us": 90.0,
-   "worst_wake_latency_us": 100119.5
+   "worst_wake_latency_us": 100119.8
   },
   {
    "name": "step6 main-line read-modify-writes of FLAGS and REPORT[0x4B] (static, dynamic cross-check)",
@@ -975,8 +1047,8 @@
     {
      "target": "FLAGS",
      "function": "deep_sleep",
-     "load": "0x0e86",
-     "store": "0x0e8c",
+     "load": "0x13ba",
+     "store": "0x13c0",
      "instructions": 4,
      "value_from_load": true,
      "loop_in_window": false,
@@ -986,8 +1058,8 @@
     {
      "target": "FLAGS",
      "function": "deep_sleep",
-     "load": "0x0e9a",
-     "store": "0x0e9e",
+     "load": "0x13ce",
+     "store": "0x13d2",
      "instructions": 3,
      "value_from_load": true,
      "loop_in_window": false,
@@ -997,8 +1069,8 @@
     {
      "target": "FLAGS",
      "function": "mode_loop",
-     "load": "0x0986",
-     "store": "0x098c",
+     "load": "0x0c88",
+     "store": "0x0c8e",
      "instructions": 4,
      "value_from_load": true,
      "loop_in_window": false,
@@ -1008,8 +1080,8 @@
     {
      "target": "FLAGS",
      "function": "noise_stat_cm",
-     "load": "0x00b8",
-     "store": "0x00be",
+     "load": "0x0692",
+     "store": "0x0698",
      "instructions": 4,
      "value_from_load": true,
      "loop_in_window": false,
@@ -1019,9 +1091,9 @@
     {
      "target": "FLAGS",
      "function": "noise_stat_cm",
-     "load": "0x0210",
-     "store": "0x0218",
-     "instructions": 5,
+     "load": "0x0778",
+     "store": "0x077e",
+     "instructions": 4,
      "value_from_load": true,
      "loop_in_window": false,
      "calls_in_window": [],
@@ -1030,9 +1102,9 @@
     {
      "target": "REPORT[0x4B]",
      "function": "proximity",
-     "load": "0x0c4e",
-     "store": "0x0c8c",
-     "instructions": 21,
+     "load": "0x108e",
+     "store": "0x10ea",
+     "instructions": 28,
      "value_from_load": false,
      "loop_in_window": true,
      "calls_in_window": [],
@@ -1041,9 +1113,9 @@
     {
      "target": "REPORT[0x4B]",
      "function": "proximity",
-     "load": "0x0c4e",
-     "store": "0x0ccc",
-     "instructions": 30,
+     "load": "0x108e",
+     "store": "0x1138",
+     "instructions": 36,
      "value_from_load": false,
      "loop_in_window": true,
      "calls_in_window": [],
@@ -1051,121 +1123,133 @@
     }
    ],
    "window_paths": {
-    "0x0e86-0x0e8c": [
-     "0x0e86 ldrb r1, [r0]",
-     "0x0e88 movs r2, #0xef",
-     "0x0e8a ands r2, r1",
-     "0x0e8c strb r2, [r0]"
+    "0x13ba-0x13c0": [
+     "0x13ba ldrb r1, [r0]",
+     "0x13bc movs r2, #0xef",
+     "0x13be ands r2, r1",
+     "0x13c0 strb r2, [r0]"
     ],
-    "0x0e9a-0x0e9e": [
-     "0x0e9a ldrb r1, [r0]",
-     "0x0e9c orrs r1, r5",
-     "0x0e9e strb r1, [r0]"
+    "0x13ce-0x13d2": [
+     "0x13ce ldrb r1, [r0]",
+     "0x13d0 orrs r1, r5",
+     "0x13d2 strb r1, [r0]"
     ],
-    "0x0986-0x098c": [
-     "0x0986 ldrb r0, [r5, #0x10]",
-     "0x0988 ldr r1, [sp, #4]",
-     "0x098a orrs r0, r1",
-     "0x098c strb r0, [r5, #0x10]"
+    "0x0c88-0x0c8e": [
+     "0x0c88 ldrb r0, [r5, #0x10]",
+     "0x0c8a ldr r1, [sp, #4]",
+     "0x0c8c orrs r0, r1",
+     "0x0c8e strb r0, [r5, #0x10]"
     ],
-    "0x00b8-0x00be": [
-     "0x00b8 ldrb r1, [r0]",
-     "0x00ba movs r2, #1",
-     "0x00bc orrs r2, r1",
-     "0x00be strb r2, [r0]"
+    "0x0692-0x0698": [
+     "0x0692 ldrb r1, [r0]",
+     "0x0694 movs r2, #1",
+     "0x0696 orrs r2, r1",
+     "0x0698 strb r2, [r0]"
     ],
-    "0x0210-0x0218": [
-     "0x0210 ldrb r1, [r0]",
-     "0x0212 mov r3, r2",
-     "0x0214 movs r2, #1",
-     "0x0216 orrs r2, r1",
-     "0x0218 strb r2, [r0]"
+    "0x0778-0x077e": [
+     "0x0778 ldrb r1, [r0]",
+     "0x077a movs r2, #1",
+     "0x077c orrs r2, r1",
+     "0x077e strb r2, [r0]"
     ],
-    "0x0c4e-0x0c8c": [
-     "0x0c4e ldrb r1, [r0]",
-     "0x0c50 cmp r1, #0",
-     "0x0c52 beq #0xcb8",
-     "0x0c54 ldr r4, [pc, #0x80]",
-     "0x0c56 ldrb r2, [r4, #7]",
-     "0x0c58 cmp r2, #0",
-     "0x0c5a beq #0xc60",
-     "0x0c60 movs r2, #0x22",
-     "0x0c62 movs r5, #0",
-     "0x0c64 ldr r6, [pc, #0x74]",
-     "0x0c66 mov r3, r5",
-     "0x0c68 ldrsh r7, [r6, r5]",
-     "0x0c6a cmp r7, #9",
-     "0x0c6c ble #0xc70",
-     "0x0c70 adds r6, r6, #2",
-     "0x0c72 subs r2, r2, #1",
-     "0x0c74 bne #0xc68",
-     "0x0c76 cmp r3, #9",
-     "0x0c78 bhi #0xc8a",
-     "0x0c8a movs r2, #0x81",
-     "0x0c8c strb r2, [r0]"
+    "0x108e-0x10ea": [
+     "0x108e ldrb r1, [r0]",
+     "0x1090 cmp r1, #0",
+     "0x1092 beq #0x111e",
+     "0x1094 movs r2, #0x1d",
+     "0x1096 subs r2, #1",
+     "0x1098 bne #0x1096",
+     "0x109a ldr r4, [pc, #0xa8]",
+     "0x109c ldrb r2, [r4, #7]",
+     "0x109e cmp r2, #0",
+     "0x10a0 beq #0x10a6",
+     "0x10a6 movs r2, #0x22",
+     "0x10a8 movs r5, #0",
+     "0x10aa ldr r6, [pc, #0x9c]",
+     "0x10ac mov r3, r5",
+     "0x10ae ldrsh r7, [r6, r5]",
+     "0x10b0 cmp r7, #0xa",
+     "0x10b2 blt #0x10b8",
+     "0x10b8 adds r6, r6, #2",
+     "0x10ba subs r2, r2, #1",
+     "0x10bc bne #0x10ae",
+     "0x10be cmp r3, #0xa",
+     "0x10c0 blo #0x10ca",
+     "0x10c2 movs r2, #2",
+     "0x10c4 subs r2, #1",
+     "0x10c6 bne #0x10c4",
+     "0x10c8 b #0x10e8",
+     "0x10e8 movs r2, #0x81",
+     "0x10ea strb r2, [r0]"
     ],
-    "0x0c4e-0x0ccc": [
-     "0x0c4e ldrb r1, [r0]",
-     "0x0c50 cmp r1, #0",
-     "0x0c52 beq #0xcb8",
-     "0x0c54 ldr r4, [pc, #0x80]",
-     "0x0c56 ldrb r2, [r4, #7]",
-     "0x0c58 cmp r2, #0",
-     "0x0c5a beq #0xc60",
-     "0x0c60 movs r2, #0x22",
-     "0x0c62 movs r5, #0",
-     "0x0c64 ldr r6, [pc, #0x74]",
-     "0x0c66 mov r3, r5",
-     "0x0c68 ldrsh r7, [r6, r5]",
-     "0x0c6a cmp r7, #9",
-     "0x0c6c ble #0xc70",
-     "0x0c70 adds r6, r6, #2",
-     "0x0c72 subs r2, r2, #1",
-     "0x0c74 bne #0xc68",
-     "0x0c76 cmp r3, #9",
-     "0x0c78 bhi #0xc8a",
-     "0x0c7a lsls r2, r1, #0x19",
-     "0x0c7c beq #0xc82",
-     "0x0c82 ldr r2, [pc, #0x5c]",
-     "0x0c84 ldrb r2, [r2]",
-     "0x0c86 cmp r2, #2",
-     "0x0c88 blo #0xcbc",
-     "0x0cbc ldrb r2, [r0, #0xb]",
-     "0x0cbe cmp r2, #0",
-     "0x0cc0 beq #0xcca",
-     "0x0cca movs r2, #0x80",
-     "0x0ccc strb r2, [r0]"
+    "0x108e-0x1138": [
+     "0x108e ldrb r1, [r0]",
+     "0x1090 cmp r1, #0",
+     "0x1092 beq #0x111e",
+     "0x1094 movs r2, #0x1d",
+     "0x1096 subs r2, #1",
+     "0x1098 bne #0x1096",
+     "0x109a ldr r4, [pc, #0xa8]",
+     "0x109c ldrb r2, [r4, #7]",
+     "0x109e cmp r2, #0",
+     "0x10a0 beq #0x10a6",
+     "0x10a6 movs r2, #0x22",
+     "0x10a8 movs r5, #0",
+     "0x10aa ldr r6, [pc, #0x9c]",
+     "0x10ac mov r3, r5",
+     "0x10ae ldrsh r7, [r6, r5]",
+     "0x10b0 cmp r7, #0xa",
+     "0x10b2 blt #0x10b8",
+     "0x10b8 adds r6, r6, #2",
+     "0x10ba subs r2, r2, #1",
+     "0x10bc bne #0x10ae",
+     "0x10be cmp r3, #0xa",
+     "0x10c0 blo #0x10ca",
+     "0x10ca cmp r3, #6",
+     "0x10cc blo #0x10da",
+     "0x10da ldr r2, [pc, #0x70]",
+     "0x10dc ldrb r2, [r2]",
+     "0x10de cmp r2, #2",
+     "0x10e0 blo #0x1122",
+     "0x1122 ldrb r2, [r0, #0xb]",
+     "0x1124 cmp r2, #0",
+     "0x1126 beq #0x1130",
+     "0x1130 nop ",
+     "0x1132 nop ",
+     "0x1134 nop ",
+     "0x1136 movs r2, #0x80",
+     "0x1138 strb r2, [r0]"
     ]
    },
    "static_accesses": [
-    "FLAGS 0x00b8 load",
-    "FLAGS 0x00be store",
-    "FLAGS 0x010c load",
-    "FLAGS 0x0210 load",
-    "FLAGS 0x0218 store",
-    "FLAGS 0x0986 load",
-    "FLAGS 0x098c store",
-    "FLAGS 0x09a6 load",
-    "FLAGS 0x0a2c load",
-    "FLAGS 0x0e86 load",
-    "FLAGS 0x0e8c store",
-    "FLAGS 0x0e8e load",
-    "FLAGS 0x0e9a load",
-    "FLAGS 0x0e9e store",
-    "REPORT[0x4B] 0x08d0 store",
-    "REPORT[0x4B] 0x092c store",
-    "REPORT[0x4B] 0x0c4e load",
-    "REPORT[0x4B] 0x0c8c store",
-    "REPORT[0x4B] 0x0ccc store"
+    "FLAGS 0x0692 load",
+    "FLAGS 0x0698 store",
+    "FLAGS 0x072e load",
+    "FLAGS 0x0778 load",
+    "FLAGS 0x077e store",
+    "FLAGS 0x0c88 load",
+    "FLAGS 0x0c8e store",
+    "FLAGS 0x0ca8 load",
+    "FLAGS 0x0d2e load",
+    "FLAGS 0x13ba load",
+    "FLAGS 0x13c0 store",
+    "FLAGS 0x13c2 load",
+    "FLAGS 0x13ce load",
+    "FLAGS 0x13d2 store",
+    "REPORT[0x4B] 0x0e08 store",
+    "REPORT[0x4B] 0x0e64 store",
+    "REPORT[0x4B] 0x108e load",
+    "REPORT[0x4B] 0x10ea store",
+    "REPORT[0x4B] 0x1138 store"
    ],
    "dynamic_missing": [],
-   "unresolved_main_line_accesses": 90,
+   "unresolved_main_line_accesses": 110,
    "executed_through_pointer": [
-    "FLAGS reset_handler 0x0ff6 str r0, [r1, #4] store",
-    "REPORT[0x4B] reset_handler 0x0fe6 str r0, [r2, #4] store"
+    "FLAGS reset_handler 0x1516 str r0, [r1, #4] store",
+    "REPORT[0x4B] reset_handler 0x1506 str r0, [r2, #4] store"
    ],
    "isr_stores": [
-    "FLAGS irq4_i2c 0x105e"
+    "FLAGS irq4_i2c 0x1550"
    ],
    "rom_main_line_accesses": [
     "FLAGS 0x85e0 load",
@@ -1225,8 +1309,8 @@
   {
    "name": "step6 stack (sleepreads and mode6stay, every instruction): high-water, depth below rom_deep_sleep and rom_mode6_stream, IRQ2 entry depth",
    "high_water": {
-    "sleepreads": 304,
-    "mode6stay": 536
+    "sleepreads": 280,
+    "mode6stay": 524
    },
    "depth": {
     "deep_sleep": 8,
@@ -1236,17 +1320,17 @@
     "deep_sleep": 8,
     "mode6_stream": 376
    },
-   "static_peak": 700,
+   "static_peak": 716,
    "irq2_entry_depth": {
     "sleepreads": 64,
     "mode6stay": 64
    },
    "findings": [],
    "items": {
-    "high-water 304 bytes in sleepreads within the static peak 700": true,
-    "high-water 536 bytes in mode6stay within the static peak 700": true,
+    "high-water 280 bytes in sleepreads within the static peak 716": true,
+    "high-water 524 bytes in mode6stay within the static peak 716": true,
     "rom_deep_sleep and rom_mode6_stream reached, depth below each within its static bound": true,
-    "IRQ2 entered in sleepreads, entry depth within the static peak 700": true,
+    "IRQ2 entered in sleepreads, entry depth within the static peak 716": true,
     "no finding, fault or unexpected reset": true
    },
    "pass": true

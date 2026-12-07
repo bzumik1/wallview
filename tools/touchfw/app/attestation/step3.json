@@ -2,10 +2,10 @@
  "format": 1,
  "step": "step3",
  "date": "2026-12-07",
- "source_sha256": "b12e7450eb2350229eeb742a4dcabb0c26234a0552347d5f8e5d1106b8229941",
+ "source_sha256": "c921cf49822ccc7b9ba6d8d380ec3c56964d64835855b59df3aa7d1c27565e25",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
- "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
+ "image_sha256": "2998f3ab9a838e86227f473f0af8e3ae840b576881a638e81837303e675fcfe1",
  "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
  "python": "3.15.2",
  "platform": "Darwin arm64",
@@ -35,17 +35,17 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ]
    ],
    "int_edge_count": 2,
    "frame_order_problems": [],
-   "mean_period_ms": 9.936,
+   "mean_period_ms": 9.937,
    "detect_calls": 275,
    "cand_count_max": 0,
    "edge_calls": 0,
@@ -78,36 +78,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "ba9ad7a62ff76e32",
+   "host_content_digest": "155e386376d568e2",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     730.269,
+     730.584,
      0
     ],
     [
-     747.47,
+     747.813,
      1
     ],
     [
-     748.068,
+     748.389,
      0
     ],
     [
-     763.665,
+     764.005,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.952,
+   "mean_period_ms": 16.962,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -128,45 +128,45 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 585,
+   "frames": 586,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "6830b45f591e29e2",
+   "host_content_digest": "5f80cfc2122c1177",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     728.638,
+     728.972,
      0
     ],
     [
-     743.411,
+     743.776,
      1
     ],
     [
-     744.031,
+     744.369,
      0
     ],
     [
-     757.967,
+     758.335,
      1
     ]
    ],
    "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 12.685,
-   "detect_calls": 580,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.662,
+   "detect_calls": 581,
+   "cand_count_max": 4,
    "edge_calls": 48,
    "edge_axes": [
     0,
@@ -185,14 +185,15 @@
     ]
    ],
    "edge_values": [
+    208,
+    209,
+    210,
     211,
-    212,
-    213,
     214,
+    216,
     217,
     218,
-    219,
-    221
+    219
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -207,44 +208,44 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 355,
+   "frames": 354,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4bece541e8fef940",
+   "host_content_digest": "53aa4c0a62e0ba23",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     756.027,
+     756.236,
      0
     ],
     [
-     756.428,
+     756.639,
      1
     ],
     [
-     1371.462,
+     1369.208,
      0
     ],
     [
-     1371.864,
+     1369.61,
      1
     ]
    ],
    "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 12.963,
-   "detect_calls": 352,
+   "mean_period_ms": 12.993,
+   "detect_calls": 351,
    "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
@@ -278,17 +279,17 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ]
    ],
    "int_edge_count": 2,
    "frame_order_problems": [],
-   "mean_period_ms": 9.936,
+   "mean_period_ms": 9.937,
    "detect_calls": 275,
    "cand_count_max": 0,
    "edge_calls": 0,
@@ -321,36 +322,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "ba9ad7a62ff76e32",
+   "host_content_digest": "155e386376d568e2",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     730.269,
+     730.584,
      0
     ],
     [
-     747.47,
+     747.813,
      1
     ],
     [
-     748.068,
+     748.389,
      0
     ],
     [
-     763.665,
+     764.005,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.952,
+   "mean_period_ms": 16.962,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -371,45 +372,45 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 585,
+   "frames": 586,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "6830b45f591e29e2",
+   "host_content_digest": "5f80cfc2122c1177",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     728.638,
+     728.972,
      0
     ],
     [
-     743.411,
+     743.776,
      1
     ],
     [
-     744.031,
+     744.369,
      0
     ],
     [
-     757.967,
+     758.335,
      1
     ]
    ],
    "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 12.685,
-   "detect_calls": 580,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.662,
+   "detect_calls": 581,
+   "cand_count_max": 4,
    "edge_calls": 48,
    "edge_axes": [
     0,
@@ -428,14 +429,15 @@
     ]
    ],
    "edge_values": [
+    208,
+    209,
+    210,
     211,
-    212,
-    213,
     214,
+    216,
     217,
     218,
-    219,
-    221
+    219
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -450,44 +452,44 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 355,
+   "frames": 354,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4bece541e8fef940",
+   "host_content_digest": "53aa4c0a62e0ba23",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     756.027,
+     756.236,
      0
     ],
     [
-     756.428,
+     756.639,
      1
     ],
     [
-     1371.462,
+     1369.208,
      0
     ],
     [
-     1371.864,
+     1369.61,
      1
     ]
    ],
    "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 12.963,
-   "detect_calls": 352,
+   "mean_period_ms": 12.993,
+   "detect_calls": 351,
    "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
@@ -521,17 +523,17 @@
    "host_content_digest": "8f839ab4942a8bf6",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ]
    ],
    "int_edge_count": 2,
    "frame_order_problems": [],
-   "mean_period_ms": 9.936,
+   "mean_period_ms": 9.937,
    "detect_calls": 275,
    "cand_count_max": 0,
    "edge_calls": 0,
@@ -564,36 +566,36 @@
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "ba9ad7a62ff76e32",
+   "host_content_digest": "155e386376d568e2",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     730.269,
+     730.584,
      0
     ],
     [
-     747.47,
+     747.813,
      1
     ],
     [
-     748.068,
+     748.389,
      0
     ],
     [
-     763.665,
+     764.005,
      1
     ]
    ],
    "int_edge_count": 629,
    "frame_order_problems": [],
-   "mean_period_ms": 16.952,
+   "mean_period_ms": 16.962,
    "detect_calls": 495,
    "cand_count_max": 2,
    "edge_calls": 0,
@@ -614,45 +616,45 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 585,
+   "frames": 586,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "6830b45f591e29e2",
+   "host_content_digest": "5f80cfc2122c1177",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     728.638,
+     728.972,
      0
     ],
     [
-     743.411,
+     743.776,
      1
     ],
     [
-     744.031,
+     744.369,
      0
     ],
     [
-     757.967,
+     758.335,
      1
     ]
    ],
    "int_edge_count": 330,
    "frame_order_problems": [],
-   "mean_period_ms": 12.685,
-   "detect_calls": 580,
-   "cand_count_max": 3,
+   "mean_period_ms": 12.662,
+   "detect_calls": 581,
+   "cand_count_max": 4,
    "edge_calls": 48,
    "edge_axes": [
     0,
@@ -671,14 +673,15 @@
     ]
    ],
    "edge_values": [
+    208,
+    209,
+    210,
     211,
-    212,
-    213,
     214,
+    216,
     217,
     218,
-    219,
-    221
+    219
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -693,44 +696,44 @@
     "cb_edge returns the documented value on every call": true,
     "no finding, fault or unexpected reset": true
    },
-   "frames": 355,
+   "frames": 354,
    "findings": [],
    "reset_causes": [
     "reset line"
    ],
    "unexpected_resets": [],
    "host_errors": 0,
-   "host_content_digest": "4bece541e8fef940",
+   "host_content_digest": "53aa4c0a62e0ba23",
    "int_edges_ms": [
     [
-     273.405,
+     273.477,
      0
     ],
     [
-     285.446,
+     285.587,
      1
     ],
     [
-     756.027,
+     756.236,
      0
     ],
     [
-     756.428,
+     756.639,
      1
     ],
     [
-     1371.462,
+     1369.208,
      0
     ],
     [
-     1371.864,
+     1369.61,
      1
     ]
    ],
    "int_edge_count": 26,
    "frame_order_problems": [],
-   "mean_period_ms": 12.963,
-   "detect_calls": 352,
+   "mean_period_ms": 12.993,
+   "detect_calls": 351,
    "cand_count_max": 4,
    "edge_calls": 0,
    "edge_axes": [],
@@ -749,17 +752,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 123,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.25,
+   "mean_period_ms": 10.254,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 62,
@@ -780,12 +783,11 @@
     ]
    ],
    "edge_values": [
-    26,
+    25,
+    35,
     37,
     38,
     39,
-    40,
-    43,
     44,
     45,
     46
@@ -803,17 +805,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 123,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.252,
+   "mean_period_ms": 10.255,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 62,
@@ -834,15 +836,16 @@
     ]
    ],
    "edge_values": [
-    24,
-    43,
+    26,
     44,
     45,
     46,
-    214,
-    215,
-    216,
-    217
+    48,
+    217,
+    218,
+    219,
+    220,
+    221
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -857,17 +860,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 124,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.192,
+   "mean_period_ms": 10.197,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 60,
@@ -888,15 +891,16 @@
     ]
    ],
    "edge_values": [
+    37,
     38,
     39,
     40,
-    208,
+    41,
     209,
     210,
     211,
     212,
-    230
+    229
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -911,17 +915,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0, 1] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 124,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.195,
+   "mean_period_ms": 10.198,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 60,
@@ -942,16 +946,14 @@
     ]
    ],
    "edge_values": [
+    208,
     209,
     210,
     211,
-    212,
-    213,
-    214,
-    215,
     216,
     217,
-    231
+    218,
+    230
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -966,17 +968,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [1] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 123,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.256,
+   "mean_period_ms": 10.245,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 31,
@@ -991,10 +993,11 @@
     ]
    ],
    "edge_values": [
+    10,
     26,
+    42,
     43,
-    44,
-    45
+    44
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -1009,17 +1012,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 117,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 23,
-   "mean_period_ms": 10.856,
+   "mean_period_ms": 10.86,
    "detect_calls": 114,
    "cand_count_max": 1,
    "edge_calls": 24,
@@ -1036,7 +1039,8 @@
    "edge_values": [
     38,
     39,
-    40
+    40,
+    41
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -1051,17 +1055,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [0] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 117,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 23,
-   "mean_period_ms": 10.858,
+   "mean_period_ms": 10.861,
    "detect_calls": 114,
    "cand_count_max": 1,
    "edge_calls": 24,
@@ -1076,9 +1080,10 @@
     ]
    ],
    "edge_values": [
-    216,
     217,
-    218
+    218,
+    219,
+    220
    ],
    "edge_mismatches": [],
    "first_frame_ms": 48.195
@@ -1093,17 +1098,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [1] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 124,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 536,
-   "detect_depth": 528,
+   "high_water": 524,
+   "detect_depth": 516,
    "touched_frames_with_candidate": 30,
-   "mean_period_ms": 10.198,
+   "mean_period_ms": 10.205,
    "detect_calls": 121,
    "cand_count_max": 1,
    "edge_calls": 30,
@@ -1136,17 +1141,17 @@
     "cb_edge returns the documented value on every call": true,
     "detect finds a candidate while the finger is down": true,
     "cb_edge called for axes [] only": true,
-    "high-water within the static peak 700": true,
-    "depth below rom_detect within its static bound 560 (rom.py bound plus our callbacks)": true,
+    "high-water within the static peak 716": true,
+    "depth below rom_detect within its static bound 576 (rom.py bound plus our callbacks)": true,
     "no finding, fault or unexpected reset": true
    },
    "frames": 117,
    "findings": [],
    "unexpected_resets": [],
-   "high_water": 528,
-   "detect_depth": 520,
+   "high_water": 492,
+   "detect_depth": 484,
    "touched_frames_with_candidate": 23,
-   "mean_period_ms": 10.863,
+   "mean_period_ms": 10.867,
    "detect_calls": 114,
    "cand_count_max": 1,
    "edge_calls": 0,
@@ -1180,13 +1185,13 @@
     230
    ],
    "full_frames_ms": [
-    1495.481,
-    1932.735,
-    2333.245,
-    2733.718,
-    3134.223,
-    3528.976,
-    3924.558
+    1495.983,
+    1933.387,
+    2334.04,
+    2734.658,
+    3135.307,
+    3530.209,
+    3925.934
    ],
    "periods_seen": [
     12
@@ -1196,7 +1201,7 @@
     "afe_duration"
    ],
    "unexpected_resets": [],
-   "mean_period_ms": 14.808
+   "mean_period_ms": 14.814
   }
  ]
 }
