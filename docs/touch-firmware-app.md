@@ -677,6 +677,10 @@ sha256 `8a229a58...d171`, S `630d4857...6430`; static stack and acceptance figur
   with the depths and the first report INT; mode runs 2, 3 and 7; the palm run; the no-acknowledge run at every
   instruction; the late-acknowledge run; the stack run), written to `attestation/step5.json`, checked in CI like
   steps 0-4. About 12 minutes.
+- `TOUCHFW_LOCAL=<dir with the ROM> python -B tools/touchfw/app/accept.py run --step step6 --write`: the step-6
+  acceptance (`sleepreads` and `i2c` with each RAM policy, `watchdog`, `mode6stay` and the three streams with
+  `d81_us` 60 and 0, the `D105` and `D106` sweeps at every instruction, the read-modify-write list, the stack run),
+  written to `attestation/step6.json`, checked in CI like steps 0-5.
 
 Reviewer results on the step-5 image (behaviour reviewer, 2026-12-07, image sha256 `c59c6909...0036`; the re-check
 after round 1 confirmed them on `8a229a58...d171`, below):
@@ -719,8 +723,83 @@ reviewer, 2026-12-07): every release writes byte 0, 6, 5 on both images (start-u
 before 4300 ms, `mid63`, edge 123 and corner 00 to the end, every publish matching); the aligned lockstep of
 `standard`, `targeted`, `mid63`, `multi6` and the no-acknowledge run is identical field by field to the first
 review; `check-docs` rc 0, `check-symbols` 0 problems, `check_i2c.py` 0/1000 in both modes; `verify-all` not re-run,
-because nothing it hashes changed. Open nit for step 6: the 4-fetch-word rule of the loop check has no failing unit
-test.
+because nothing it hashes changed. The open nit, a failing unit test for the 4-fetch-word rule of the loop check, is
+closed in step 6 (`test_fetch_word_count_fails`).
+
+**Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
+`noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
+cleared, `wfi` until flag bit 4 (`D106`), `0x40001038` = 0, flag bit 0 set. Like the vendor it leaves flag bit 3 set;
+the recalibration that flag bit 0 requests ends in `state_reset`, which clears it, so the next frame end does not
+sleep again (touch-firmware.md 5 step 5 and 5.1). The IRQ2 handler `irq2_gpio` (vector 18) writes wake
+arm `0x40001006 &= ~cfg[9]`, then wake clear `0x40001009` = `cfg[9]`, then tick = 1 ("Deep sleep" paragraph;
+G-PWR-1: `cfg[9]` = 2 is not the documented wake bit, reproduced as it is). The main loop is a noreturn `mode_loop`:
+mode 0 runs the frame loop, which sets flag bit 0 at each entry and returns once a frame ends in mode 6; mode 6 calls
+`rom_mode6_stream` (no arguments, veneer `0xdf28`); any other mode byte is re-read until it changes. A first version
+with a returning frame loop had to save callee-saved registers and gave a stack margin of 52; the noreturn loop keeps
+the static peak at 700 of 768, margin 68. The alternate channel tables `cfg+0x188..0x1f7` are now the 4 + 28 entries of
+touch-firmware-config.md 3.4 (mode-6 types `0xCD`/`0xEF` read channel entries 4-16; a zero entry would make the ROM
+store to flash `0x0000`); the S configuration has the same bytes there. Images: vendor configuration sha256
+`853afd5b...effed`, S `f2218f0e...ecbfcd`. 96 host tests.
+
+Acceptance (`accept.py run --step step6`, our image only, 17 checks):
+- `sleepreads` under each RAM policy: `D105` at 1790.27 ms, sleep entered 1.16 ms later in the same frame end; 20
+  `0xD040` reads in sleep return the frozen counter 168; the first read wakes the core, IRQ2 runs at 2090.30 ms and
+  `rom_deep_sleep` returns 5 µs later; the wait for `D106` sleeps in its `wfi`; `D106` at 4107.1 ms, `deep_sleep`
+  returns 189 µs after the start of its transfer, the next frame calibrates (flag bit 0 and marker `0x55` seen by
+  `rom_recal`) and the counter resumes from 168; the second counter (`D047-D04A`) does not move in sleep and keeps a
+  constant distance to `D040`.
+- `watchdog`: `D10E` at 1500.27 ms, the halt `wfi` at 1500.67 ms, one watchdog reset 2.203 ms after the command, then
+  the image boots and runs.
+- `mode6stay` (`D105`, `D106`, `D120`, a read of the stream, `D109`): with `d81_us` 60 the stream runs from 2103.4 to
+  2340.9 ms and frames resume at once. With `d81_us` 0 the simulator does not know the duration of the mode-6
+  conversion code `0x81` and falls back to 0.771 ms; the watchdog then resets the chip 100.39 ms after `D109`, the
+  behaviour touch-firmware-sim.md S5 describes for that model gap; the only findings are `afe_duration` `0x81`.
+  The accepted reset window after `D109`, 80-130 ms, is S5's "about 100 ms".
+- Streams with `d81_us` 60: `D120` (type `0xAB`) 208 bytes equal to RAM `0x20000668` at the INT rise, `D119`
+  (`0xCD`) 466 bytes, the first 416 equal to `0x20000668` then `0x20000398`, `D11A` (`0xEF`) 50 bytes; no fault, and
+  after `D109` `rom_mode6_stream` returns and frames resume with a calibration. `D120` with `d81_us` 0: the same
+  stream, then the S5 watchdog reset 226.8 ms after `D109`.
+- `i2c` under each RAM policy: the transfers of that scenario, including a sleep cycle (`D105` at 9540.5 ms, `D106`
+  at 10443.0 ms) and `D10E` (reset 2.203 ms after it).
+- Stack: high-water 304 bytes in `sleepreads`, 536 in `mode6stay`; depth below `rom_mode6_stream` 376 and below
+  `rom_deep_sleep` 8, each exactly at its static bound; IRQ2 entry depth 64.
+- Thresholds: the item "sleep within 3 frames after `D105`" is the panel measurement of 5.1 ("about three
+  frames"); the `D105` sweep below checks the exact frame.
+
+Wake windows (review question deferred from step 5). `D105` landing at every instruction from the flag-bit-3 test
+to the next `frame_start`: sleep starts at that frame end when it lands at the flag load, otherwise at the next one;
+every cycle wakes on `D106`. `D106` landing at every instruction of the wait loop: at the flag load or while the core
+sleeps in the `wfi`, the wake is seen within 3.6 µs; on the three instructions between the load and the `wfi`
+(`lsls`, `bmi`, `wfi`) the core goes to sleep with flag bit 4 already set and wakes only at the host's next
+transaction (100.1 ms later in the sweep). A second window is not swept: a `D106` that arrives between the return of
+`rom_deep_sleep` and the store that clears flag bit 4 is erased, and the chip waits for another `D106`. Both windows
+are the vendor's own wait pattern (5.1 step 2), reproduced deliberately, not fixed **[I]**. They need `D106` within a
+few µs of the waking transaction; a host sends it after a separate waking transfer (at least about 90 µs between bus
+events in the simulator), and the vendor driver resets the chip on resume anyway (5.1).
+
+Read-modify-write races (ISR against main line). IRQ4 sets flag bits in `FLAGS` `0x20000ab0` (bit 3 `D105`, bit 4
+`D106`, bit 5 `D104`, bit 7 in polled mode); the main line read-modify-writes `FLAGS` in windows of 3-5 instructions
+(`deep_sleep` twice, the frame-loop entry, `noise_stat_cm` twice) and `REPORT[0x4B]` in `proximity` (21 and 30
+instructions, each with a loop). A flag bit that IRQ4 sets inside such a window is lost, as on the vendor, whose code
+has the same read-modify-writes **[I]**; the ROM's own main-line read-modify-writes of `FLAGS` (4-8 instructions) are
+unchanged. `accept.py` lists every main-line load and store of both bytes our code executes and fails on an executed
+load-then-store pair outside the static list.
+
+Round 1 (2026-12-07): the step-5 palm check failed 30 of 31 after the step-6 timing moved the palm frame by 0.6 ms
+(mean period 14.499 → 14.543 ms; the simulator's time-binned noise changes with it). In that run a large-object
+rejection sets `quiet_frames` to `cfg[0x8c]` - 1 (algorithms 10), so it goes from 0 to 200 without passing 6 and
+5.2 step 3 sends no release; the check's lift heuristic expected a release once `quiet_frames` was >= 6. It now
+expects one only when `quiet_frames` reaches 6 before the next touch, and the end-of-run item likewise. The
+independent review of steps 4 and 5 found blind spots in the checks, fixed here: the acknowledge-wait check starts
+its timeout run at `0xAA` and adds a run with `0xAC` from pass 3 and `0xAB` from pass 7 that must take exactly 7 reads,
+with unit tests that change the compare constant and invert the exit branch; mode 2 counts only the waits after the
+mode change, one per report; mode 7 requires INT high after each report; an unread report INT edge after the driver
+has requested its interrupt fails; the palm empty report must not wait; `accept.py check` refuses an attestation for
+another configuration or a check that passes with a failed item. Its flashing blockers stand: the ROM fingerprint is
+step 7; the alternate tables and `D105` are done in this step. Open nits, not fixed: the fetch-word test changes the
+expected constant rather than building a 5-word loop; no host test for a mode byte other than 0 and 6 in
+`mode_loop`, nor pinning the alternate-table bytes; the stack run measures `rom_mode6_stream` for type `0xAB` only
+(types `0xCD`/`0xEF` rest on the static bound 376).
 
 Only the attested image goes forward: `accept.py check` rebuilds the image when the local compiler is the attested
 one (`compiler` in the attestation) and fails unless the fresh image has the attested `image_sha256`; CI, with
