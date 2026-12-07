@@ -83,8 +83,7 @@ write_sha=$(sha "$tmp/write.img")
 
 echo "plan ($mode): wait for Maskrom, then"
 echo "  $rkdev db $loader"
-echo "  wait for Loader"
-echo "  $rkdev wl $sector <$count sectors, sha256 $write_sha>"
+echo "  $rkdev wl $sector <$count sectors, sha256 $write_sha>, retried for up to 10 s while usbplug starts"
 echo "  $rkdev rl $sector $count readback.img, compare"
 echo "  $rkdev rd"
 
@@ -94,10 +93,10 @@ if [ "$run" = no ]; then
 	exit 0
 fi
 
-wait_for() {
-	limit=$(($(now) + $2))
+wait_for_maskrom() {
+	limit=$(($(now) + wait_max))
 	while [ "$(now)" -le "$limit" ]; do
-		if "$rkdev" ld 2>/dev/null | grep -q "$1"; then
+		if "$rkdev" ld 2>/dev/null | grep -q Maskrom; then
 			return 0
 		fi
 		sleep 0.2
@@ -105,14 +104,25 @@ wait_for() {
 	return 1
 }
 
+after_write() {
+	if [ "$mode" = zero64 ]; then
+		die "$1 after wl succeeded ($(($(now) - t0)) s): sector 64 may be zero, so the next start may boot vendor copy 2; wait 15 minutes for SSH before running again"
+	fi
+	die "$1 after wl succeeded ($(($(now) - t0)) s); run again in the next window, writing the same sectors again is harmless"
+}
+
 echo "$(date '+%H:%M:%S') waiting up to $wait_max s for Maskrom"
-wait_for Maskrom "$wait_max" || die "no Maskrom device within $wait_max s"
+wait_for_maskrom || die "no Maskrom device within $wait_max s"
 t0=$(now)
 echo "$(date '+%H:%M:%S') Maskrom found"
 "$rkdev" db "$loader" || die "db failed after $(($(now) - t0)) s; wait for the next window and run again"
-wait_for Loader 10 || die "no Loader device after db ($(($(now) - t0)) s); wait for the next window and run again"
-"$rkdev" wl "$sector" "$tmp/write.img" || die "wl failed after $(($(now) - t0)) s; run again in the next window"
-"$rkdev" rl "$sector" "$count" "$tmp/readback.img" || die "rl failed after $(($(now) - t0)) s; run again in the next window"
-[ "$(sha "$tmp/readback.img")" = "$write_sha" ] || die "read-back differs from what was written ($(($(now) - t0)) s); run again in the next window"
+wl_limit=$(($(now) + 10))
+until "$rkdev" wl "$sector" "$tmp/write.img"; do
+	[ "$(now)" -lt "$wl_limit" ] || die "wl failed for 10 s after db ($(($(now) - t0)) s); wait for the next window and run again"
+	sleep 0.5
+done
+echo "$(date '+%H:%M:%S') wl done in $(($(now) - t0)) s"
+"$rkdev" rl "$sector" "$count" "$tmp/readback.img" || after_write "rl failed"
+[ "$(sha "$tmp/readback.img")" = "$write_sha" ] || after_write "read-back differs from what was written"
 echo "$(date '+%H:%M:%S') written and read back in $(($(now) - t0)) s: PASS"
 "$rkdev" rd || echo "rd failed; the watchdog or a plug power cycle restarts the panel"

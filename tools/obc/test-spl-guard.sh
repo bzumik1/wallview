@@ -261,6 +261,7 @@ EOF
 cat >"$tmp/include/spl.h" <<'EOF'
 void spl_board_init(void);
 void board_spl_boot_failed(void);
+void spl_board_prepare_for_boot(void);
 EOF
 cat >"$tmp/include/asm/arch-rockchip/bootrom.h" <<'EOF'
 #define BROM_BOOT_NEXTSTAGE 1
@@ -297,7 +298,8 @@ static struct blk_desc emmc_desc = { 512 };
 static int emmc_ok, marker_read_ok, id_write_ok, marker_write_ok;
 static unsigned int os_reg7, id_word, marker_word, glb_rst_con;
 static unsigned int wdt_restarts, stray, id_writes, marker_writes, nonzero_tail;
-static int brom_cmd;
+static unsigned int write_seq, id_seq, marker_seq;
+static int brom_cmd, caches_off;
 static jmp_buf out;
 static int failures;
 static int checks;
@@ -325,9 +327,16 @@ void fake_writel(unsigned int value, unsigned long addr)
 	}
 }
 
+void spl_board_prepare_for_boot(void)
+{
+	caches_off = 1;
+}
+
 void back_to_bootrom(int cmd)
 {
 	brom_cmd = cmd;
+	if (!caches_off)
+		brom_cmd = -1;
 	longjmp(out, 1 + DOWNLOAD);
 }
 
@@ -381,8 +390,10 @@ unsigned long blk_dwrite(struct blk_desc *desc, lbaint_t start, unsigned long co
 	for (i = 4; i < 512; i++)
 		if (b[i])
 			nonzero_tail++;
+	write_seq++;
 	if (start == SECTOR_ID) {
 		id_writes++;
+		id_seq = write_seq;
 		if (!id_write_ok)
 			return 0;
 		id_word = word;
@@ -390,6 +401,7 @@ unsigned long blk_dwrite(struct blk_desc *desc, lbaint_t start, unsigned long co
 	}
 	if (start == SECTOR_MARKER) {
 		marker_writes++;
+		marker_seq = write_seq;
 		if (!marker_write_ok)
 			return 0;
 		marker_word = word;
@@ -423,7 +435,11 @@ static void reset_sim(unsigned int reg, unsigned int marker, int emmc, int mread
 	id_writes = 0;
 	marker_writes = 0;
 	nonzero_tail = 0;
+	write_seq = 0;
+	id_seq = 0;
+	marker_seq = 0;
 	brom_cmd = 0;
+	caches_off = 0;
 }
 
 static void expect(enum outcome got, enum outcome want, unsigned int reg, unsigned int marker,
@@ -434,7 +450,9 @@ static void expect(enum outcome got, enum outcome want, unsigned int reg, unsign
 
 	snprintf(what, sizeof(what), "outcome %s, want %s", outcome_name[got], outcome_name[want]);
 	check(got == want, what, ctx);
-	check(want != DOWNLOAD || brom_cmd == BROM_BOOT_ENTER_DNL, "download mode command", ctx);
+	check(want != DOWNLOAD || brom_cmd == BROM_BOOT_ENTER_DNL, "download mode command with the MMU and caches off", ctx);
+	check(want == DOWNLOAD || caches_off == 0, "caches off without download mode", ctx);
+	check(marker_seq == 0 || id_seq == 0 || id_seq < marker_seq, "marker zeroed before sector 64", ctx);
 	check(id_word == id_want, "sector 64", ctx);
 	check(marker_word == marker_want, "marker", ctx);
 	check(os_reg7 == reg_want, "OS_REG7", ctx);

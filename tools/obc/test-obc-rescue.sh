@@ -31,7 +31,7 @@ ld)
 		echo "not found any devices!"
 		exit 1
 	fi
-	if [ -e "$sim/loader" ]; then
+	if [ -e "$sim/loader" ] && [ ! -e "$sim/label-stays" ]; then
 		echo "DevNo=1	Vid=0x2207,Pid=0x330d,LocationID=101	Loader"
 	else
 		echo "DevNo=1	Vid=0x2207,Pid=0x330d,LocationID=101	Maskrom"
@@ -43,6 +43,13 @@ db)
 	;;
 wl)
 	[ -e "$sim/loader" ] || exit 1
+	if [ -s "$sim/wl-fails" ]; then
+		left=$(cat "$sim/wl-fails")
+		[ "$left" = 0 ] || {
+			echo $((left - 1)) >"$sim/wl-fails"
+			exit 1
+		}
+	fi
 	dd if="$3" of="$sim/disk" bs=512 seek="$2" conv=notrunc 2>/dev/null
 	if [ -e "$sim/wl-corrupts" ]; then
 		printf 'X' | dd of="$sim/disk" bs=1 seek=$(($2 * 512)) conv=notrunc 2>/dev/null
@@ -50,6 +57,7 @@ wl)
 	;;
 rl)
 	[ -e "$sim/loader" ] || exit 1
+	[ -e "$sim/rl-fails" ] && exit 1
 	dd if="$sim/disk" of="$4" bs=512 skip="$2" count="$3" 2>/dev/null
 	;;
 rd)
@@ -172,6 +180,46 @@ if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$bac
 	ok "a bad read-back stops without rd"
 else
 	bad "a bad read-back stops without rd"
+fi
+
+new_sim
+touch "$tmp/sim/label-stays"
+if rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q PASS "$tmp/out" && tail -1 "$tmp/sim/calls" | grep -q '^rd'; then
+	ok "a device still labelled Maskrom after db is written"
+else
+	bad "a device still labelled Maskrom after db is written"
+fi
+
+new_sim
+echo 2 >"$tmp/sim/wl-fails"
+if rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q PASS "$tmp/out" && [ "$(grep -c '^wl ' "$tmp/sim/calls")" = 3 ]; then
+	ok "wl is retried while usbplug starts"
+else
+	bad "wl is retried while usbplug starts"
+fi
+
+new_sim
+echo 1000 >"$tmp/sim/wl-fails"
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'wl failed for 10 s' "$tmp/out" && ! grep -qE '^(rl|rd)' "$tmp/sim/calls"; then
+	ok "wl that never works stops after 10 s without rl or rd"
+else
+	bad "wl that never works stops after 10 s without rl or rd"
+fi
+
+new_sim
+touch "$tmp/sim/rl-fails"
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'wait 15 minutes for SSH' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
+	ok "zero64: a failed rl after wl points to SSH first"
+else
+	bad "zero64: a failed rl after wl points to SSH first"
+fi
+
+new_sim
+touch "$tmp/sim/rl-fails"
+if ! rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'writing the same sectors again is harmless' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
+	ok "copy1: a failed rl after wl says to run again"
+else
+	bad "copy1: a failed rl after wl says to run again"
 fi
 
 new_sim

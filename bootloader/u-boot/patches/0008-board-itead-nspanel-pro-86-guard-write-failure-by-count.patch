@@ -34,14 +34,17 @@ index a108fe17..41a9731c 100644
  #include <asm/byteorder.h>
  #include <asm/io.h>
  #include <linux/errno.h>
-@@ -59,18 +60,28 @@ static int wv_sector_write(struct blk_desc *desc, lbaint_t sector,
+@@ -59,18 +60,31 @@ static int wv_sector_write(struct blk_desc *desc, lbaint_t sector,
  	return blk_dwrite(desc, sector, 1, buf) == 1 ? 0 : -EIO;
  }
  
 +static void wv_guard_failed(enum wv_reason reason)
 +{
-+	if (wv_guard_write_failed_dnl(reason))
-+		back_to_bootrom(BROM_BOOT_ENTER_DNL);
++	if (!wv_guard_write_failed_dnl(reason))
++		return;
++
++	spl_board_prepare_for_boot();
++	back_to_bootrom(BROM_BOOT_ENTER_DNL);
 +}
 +
  static void wv_guard(struct blk_desc *desc, enum wv_reason reason)
