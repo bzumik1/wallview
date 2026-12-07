@@ -153,7 +153,7 @@ Do this while the panel is still open.
 2. On the panel: `wallview-boot linux`.
 3. Unplug and plug the charger **without** BOOT. The panel must come up with display and Wi-Fi on its own.
 4. Hold BOOT and plug into the PC: `rkdeveloptool ld` must show `Loader`. With the vendor DTB in `recovery` U-Boot still sees the button and the USB PHY.
-5. Unplug, assemble, connect mains. From now on everything is done over Wi-Fi; to go back to Android run `wallview-boot android` and reboot. That works only while `system` still holds Android, as on the layout this guide sets up. The A/B migration of the [OTA design](ota.md#migration-of-the-development-panel) overwrites `system`; after that the command leaves a panel that no longer starts WallView by itself, and only the BOOT button with the panel opened gets it back (Loader mode, or BOOT with a charger for one start of `recovery`, then `wallview-boot linux`).
+5. Unplug, assemble, connect mains. From now on everything is done over Wi-Fi; to go back to Android run `wallview-boot android` and reboot. That works only while `system` still holds Android, as on the layout this guide sets up. The A/B migration of the [OTA design](ota.md#migration-of-the-development-panel) overwrites `system`; after that the command leaves a vendor boot that loops instead of WallView ([OTA failure table](ota.md#power-cut-or-failure-at-each-step)), and only the BOOT button with the panel opened gets it back: BOOT with a charger for one start of `recovery`, then `wallview-boot linux`, or Loader mode and writing BCB `boot-recovery` from there.
 
 ## Two-stage boot
 
@@ -195,7 +195,7 @@ Commands on the panel (`wallview-boot`):
 |---|---|
 | `wallview-boot status` | checksums of the three slots, BCB and counter |
 | `wallview-boot linux` | write BCB `boot-recovery` (autoboot WallView) |
-| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode). Use only while `system` still holds Android: after the A/B migration the panel no longer starts WallView by itself and needs the BOOT button |
+| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode). Use only while `system` still holds Android: after the A/B migration the vendor boot loops instead of WallView and needs the BOOT button |
 | `wallview-boot reset` | counter to 0 |
 | `wallview-boot confirm` | counter to 0 unless it is above 2 (a pending `rescue`) |
 | `wallview-boot rescue` | counter to 99: the next boots start `golden` until `reset` |
