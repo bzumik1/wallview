@@ -71,7 +71,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 What each directory holds is in the [architecture overview](docs/architecture.md#repository-layout).
 
-Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with files from `local/` ([bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image)) contains the vendor Bluetooth firmware from your backup and your Wi-Fi credentials (the PSK hash is enough to join your network) and SSH key; never share such an image.
+Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with files from `local/` ([bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image)) contains the vendor Bluetooth firmware from your backup and your Wi-Fi credentials (the PSK hash is enough to join your network) and SSH public key; never share such an image.
 
 ## Licence
 
