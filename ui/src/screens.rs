@@ -54,7 +54,7 @@ const WIFI_OFF: Icon = Icon(&[
 ]);
 const CHECK: Icon = Icon(&["M5 12.5l4.5 4.5L19 7.5"]);
 const NEXT: Icon = Icon(&["M9 18l6-6-6-6"]);
-const BAR_DOT: Icon = Icon(&["dot 12 19 2"]);
+const BAR_DOT: Icon = Icon(&["dot 12 19 1.6"]);
 const BARS: [Icon; 3] =
     [Icon(&["M8.6 15.6a4.8 4.8 0 0 1 6.8 0"]), Icon(&["M5.4 12.4a9.3 9.3 0 0 1 13.2 0"]), Icon(&["M2.2 9.2a13.8 13.8 0 0 1 19.6 0"])];
 
@@ -192,6 +192,8 @@ fn clock(canvas: &mut Canvas, view: &View, time: LocalTime) {
 fn beside_info_button(content_width: f32) -> (f32, f32) {
     if content_width <= 232.0 {
         (160.0, 232.0)
+    } else if content_width <= 264.0 {
+        (276.0 - content_width / 2.0, content_width)
     } else {
         (144.0, 264.0)
     }
@@ -400,18 +402,24 @@ fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
     let item_style = Style::new(Weight::Regular, 14.0, 17.0);
     let mut networks: Vec<&Network> = view.facts.in_range.iter().collect();
     networks.sort_by_key(|network| Reverse(network.signal_dbm.unwrap_or(i64::MIN)));
-    let start = 16.0 + label_width + 4.0;
-    let item_width = |canvas: &Canvas, network: &Network| 8.0 + 16.0 + 6.0 + canvas.measure(&plain(&network.ssid), &item_style) + 8.0;
+    let gap = 12.0;
+    let start = 16.0 + label_width + gap;
+    let limit = end - gap / 2.0;
+    let item_width = |canvas: &Canvas, network: &Network| 16.0 + 6.0 + canvas.measure(&plain(&network.ssid), &item_style);
     let more = |count: usize| spans(view.strings.in_range_more(count), &[("count", &count.to_string())]);
     let row_width = |canvas: &Canvas, chosen: &[&Network]| {
-        let items: f32 = chosen.iter().map(|network| item_width(canvas, network) + 8.0).sum();
+        let items: f32 = chosen.iter().map(|network| item_width(canvas, network) + gap).sum();
         let rest = networks.len() - chosen.len();
-        items + if rest > 0 { canvas.measure(&more(rest), &item_style) + 8.0 } else { 0.0 }
+        if rest > 0 {
+            items + canvas.measure(&more(rest), &item_style)
+        } else {
+            items - gap
+        }
     };
     let mut chosen: Vec<&Network> = Vec::new();
     for network in &networks {
         let candidate: Vec<&Network> = chosen.iter().copied().chain([*network]).collect();
-        if chosen.len() < 2 && start + row_width(canvas, &candidate) <= end {
+        if chosen.len() < 2 && start + row_width(canvas, &candidate) <= limit {
             chosen = candidate;
         }
     }
@@ -420,19 +428,19 @@ fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
         let width = item_width(canvas, network);
         let bars = network.signal_dbm.map_or(0, |dbm| Signal::from_dbm(dbm).bars());
         let icon_y = top + 14.0;
-        canvas.icon(&BAR_DOT, x + 8.0, icon_y, 16.0, rgb(TEXT_2), 2.2);
+        canvas.icon(&BAR_DOT, x, icon_y, 16.0, rgb(TEXT_2), 2.2);
         for (index, bar) in BARS.iter().enumerate() {
             let alpha = if index < bars { 1.0 } else { 0.25 };
-            canvas.icon(bar, x + 8.0, icon_y, 16.0, rgba(TEXT_2, alpha), 2.2);
+            canvas.icon(bar, x, icon_y, 16.0, rgba(TEXT_2, alpha), 2.2);
         }
-        canvas.text(&plain(&network.ssid), item_style, Frame::new(x + 30.0, top + 13.5, width - 38.0, 1), colors(TEXT_2));
-        x += width + 8.0;
+        canvas.text(&plain(&network.ssid), item_style, Frame::new(x + 22.0, top + 13.5, width - 22.0, 1), colors(TEXT_2));
+        x += width + gap;
     }
     let rest = networks.len() - chosen.len();
     if rest > 0 {
-        let label = more(rest);
+        let label = if chosen.is_empty() { spans(view.strings.in_range_count(rest), &[("count", &rest.to_string())]) } else { more(rest) };
         let width = canvas.measure(&label, &item_style);
-        canvas.text(&label, item_style, Frame::new(x + 8.0, top + 13.5, width, 1), colors(TEXT_3));
+        canvas.text(&label, item_style, Frame::new(x, top + 13.5, width, 1), colors(TEXT_3));
     }
     canvas.icon(&NEXT, end, top + 13.5, 17.0, rgb(TEXT_3), 2.0);
 }
