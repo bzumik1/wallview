@@ -333,8 +333,9 @@ fn reports_page_classes_and_events_to_the_agent() {
     let mut peer = Peer::start("http://ha.example:8123/lovelace", true);
     assert_eq!(peer.monitor.hello(), "hello chromium");
     peer.navigated("http://HA.example:8123/auth/authorize?client_id=x#y");
+    assert_eq!(agent_lines(&mut peer), vec!["authorize-seen http://ha.example:8123"]);
     peer.loaded();
-    assert_eq!(agent_lines(&mut peer), vec!["authorize-seen http://ha.example:8123", "page-loaded authorize http://ha.example:8123"]);
+    assert_eq!(agent_lines(&mut peer), vec!["page-loaded authorize http://ha.example:8123"]);
     assert_eq!(peer.monitor.hello(), "hello chromium authorize http://ha.example:8123");
     peer.navigated("http://ha.example:8123/api/wallview/pair#tokens=secret");
     peer.loaded();
