@@ -10,9 +10,10 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 ## Safety
 
-- **The panel runs on mains voltage (230 V AC).** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open. Everything that needs USB or the BOOT button needs the panel opened.
-- **Writing the eMMC can leave a panel that only a serial console or MaskROM can bring back.** Take your own full backup first, follow the [bring-up guide](docs/bring-up-guide.md) step by step, and read [Recovery](docs/recovery.md#safety-first) before any write to `misc`, `recovery` or the bootloader partitions. One development unit is stuck this way.
-- **The Zigbee radio upgrade is one-way**, and the radio images contain code under the Silicon Labs licence, not MIT ([radio firmware](radio-firmware/README.md), [Zigbee radio firmware](docs/zigbee-radio-firmware.md#way-back)).
+- **The panel runs on mains voltage.** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open. Everything that needs USB or the BOOT button needs the panel opened.
+- **Writing the eMMC can leave a panel without a way back.** Then only a serial console could bring it back (not tried yet); MaskROM on the 86 board means going under a shield. One development unit is stuck this way. Take your own full backup first, follow the [bring-up guide](docs/bring-up-guide.md) step by step, and read [Recovery](docs/recovery.md#safety-first) before writing any eMMC partition by hand or running `wallview-boot android`.
+- **Flashing the touch controller can leave it without a way back**; follow the [flashing procedure](docs/touch-controller.md#flashing-procedure).
+- **The Zigbee radio upgrade is one-way**, a generic Silicon Labs image locks the radio out, and the radio images contain code under the Silicon Labs licence, not MIT ([radio firmware](radio-firmware/README.md), [Zigbee radio firmware](docs/zigbee-radio-firmware.md#way-back)).
 - WallView comes without any warranty ([licence](LICENSE)); you use it at your own risk.
 
 | Hardware | Mainline driver | State |
@@ -37,11 +38,11 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | 2 · System and kiosk | in progress: Buildroot root file system with WPE WebKit and Mesa, built in CI and running on the panel; health supervisor; Chromium as an opt-in engine |
 | 3 · Home Assistant integration | in progress: `wallview-agent` speaks the ESPHome native API (mDNS, Noise, key provisioning, entities, media player, Bluetooth proxy, Improv Wi-Fi setup), optional MQTT; the WallView integration for Home Assistant (kiosk sign-in, diagnostics, repairs) |
 | 4 · User experience | in progress: boot logo, start/offline screen, native on-panel screens partly implemented, Home Assistant dashboard |
-| 5 · Camera and door intercom | started: echo cancellation design and test bench ([docs/aec.md](docs/aec.md)) |
+| 5 · Camera and door intercom | started: echo cancellation design, test bench and Rust port in the agent ([docs/aec.md](docs/aec.md)) |
 | 6 · OTA, security and long-term operation | mostly done: A/B updates with RAUC, signing and the update entity, running on the development panel since 2026-12-04; production access partly done, no release published yet |
 | 7 · Zigbee and Thread | in progress: Zigbee coordinator and radio images, see the table above |
+| 8 · Voice assistant | in progress: Assist satellite in `wallview-agent` (wake word in Home Assistant, Listen button, timers), runs on the development panel (test runs; speech from across a room not tested yet); [docs/voice-assistant.md](docs/voice-assistant.md), #28 |
 | 9 · Installer for everyone | not started |
-| 8 · Voice assistant | in progress: Assist satellite in `wallview-agent` (wake word in Home Assistant, Listen button, timers), runs on the development panel with injected test audio; [docs/voice-assistant.md](docs/voice-assistant.md), #28 |
 
 ## Documentation
 
@@ -70,7 +71,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 What each directory holds is in the [architecture overview](docs/architecture.md#repository-layout).
 
-Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit.
+Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with the vendor Bluetooth firmware from your backup in `local/` ([bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image)) contains it; do not share such an image.
 
 ## Licence
 
@@ -83,8 +84,9 @@ MIT (`LICENSE`), with these exceptions:
 | `buildroot/patches/` | the licence of the upstream files they change (cage, WPE WebKit) |
 | `reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts` | GPL-2.0-or-later OR MIT: decompiled from the vendor firmware, matching Rockchip's device tree sources that ITEAD publishes; compiled into the boot images for the vendor U-Boot ([reference/vendor/README.md](reference/vendor/README.md)) |
 | `agent/proto/` | MIT, from aioesphomeapi, unchanged |
-| `InterVariable.woff2` and `inter.woff2` | SIL Open Font License 1.1 (the Inter font), licence text in `Inter-LICENSE.txt` next to each |
+| `buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2`, `custom_components/wallview/frontend/inter.woff2` | SIL Open Font License 1.1 (the Inter font), licence text in `Inter-LICENSE.txt` next to each |
 | `custom_components/wallview/frontend/*.js` | built from `frontend/`; the bundle includes Lit (BSD-3-Clause), whose notices it keeps |
+| `buildroot/board/wallview/chromium/keys/` | Debian's public archive signing keys, as published by Debian |
 | `radio-firmware/` | the manifests are MIT; the images built from them are not ([radio-firmware/README.md](radio-firmware/README.md#licences)) |
 
 Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0) and the Buildroot packages.
