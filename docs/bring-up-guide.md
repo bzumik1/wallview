@@ -245,41 +245,39 @@ dd if=misc.img bs=512 skip=2048 count=2048 | tr -d '\0'
 
 ## Going back to stock
 
-Going back to stock means writing back from your full backup every partition WallView wrote. On the legacy layout these are `misc` (BCB, counters and logs), `recovery` (the loader), `cache` (`primary` and `/data`), `backup` (`golden`) and, with an image that has the [browser file system](wallview-os.md#browser-file-system-userdata), `userdata`; the Chromium root of PR #18 also wrote `system` on the development panel (2026-11-27). On the A/B layout see [Recovery](recovery.md) instead. Not done on a panel yet: that Android starts again afterwards is expected, not tried.
+Going back to stock means writing back from your full backup every partition WallView may have written. On the legacy layout these are `misc` (BCB, counters and logs), `recovery` (the loader), `cache` (`primary` and `/data`), `backup` (`golden`), `userdata` (the [browser file system](wallview-os.md#browser-file-system-userdata) of development images, and the Chromium profile of PR #18) and `system` (the Chromium root of PR #18 on the development panel, 2026-11-27). Writing back a partition that did not change does no harm, so all of them are written. On the A/B layout ([how to tell](recovery.md)), going back to Android is not documented. None of this has been done on a panel yet: that Android starts again afterwards is expected, not tried.
 
-The order matters: clear the BCB first, then write `recovery`, then the rest. With the BCB cleared, U-Boot takes its device tree from `boot`, so an interrupted or wrong write of `recovery` is expected to still leave Loader mode; with the BCB set, the same write can leave U-Boot without the vendor device tree and without Loader mode ([incident lessons](incident-2026-11-11-recovery-boot.md#lessons)). The sector numbers are those of the [partition table](phase0-findings.md#partition-table-gpt); use the ones in your `partitions-gpt.txt` if they differ. In Loader mode:
+The order matters: clear the BCB first, then write `recovery`, then the rest. With the BCB cleared, U-Boot takes its device tree from `boot`, so an interrupted or wrong write of `recovery` is expected to still leave Loader mode; with the BCB set, the same write can leave U-Boot without the vendor device tree and without Loader mode ([incident lessons](incident-2026-11-11-recovery-boot.md#lessons)). The sector numbers are those of the [partition table](phase0-findings.md#partition-table-gpt); use the ones in your `partitions-gpt.txt` if they differ. Each image and its read-back need disk space on the PC (`userdata` about 7.5 GB together), so the loops delete them once compared. In Loader mode:
 
-1. Clear the BCB and read it back; the two hashes must match:
+1. Compare the partitions WallView never writes with the backup. This checks that the backup is from this unit and that nothing else changed, for example by a partly done A/B migration. Every line must end in `same`; if one says `DIFFERS`, stop: this guide does not cover it, and writing `uboot`, `trust`, `resource`, `kernel` or `boot` can take away Loader mode ([Recovery](recovery.md)).
+   ```
+   for p in uboot:16384:8192 trust:24576:8192 resource:40960:32768 kernel:73728:65536 boot:139264:65536 security:565248:8192 metadata:4505600:32768 vendor:4538368:786432 oem:5324800:524288 frp:5849088:1024 smatek:5850112:32768 keypart:5882880:512 STSN:5883392:512 stback:5883904:2097152; do
+     set -- $(echo "$p" | tr : ' ')
+     dd if=nspanel-emmc-full.img of="$1-stock.img" bs=512 skip="$2" count="$3" 2>/dev/null
+     rkdeveloptool rl "$2" "$3" "$1-readback.img"
+     if [ "$(shasum -a 256 < "$1-stock.img")" = "$(shasum -a 256 < "$1-readback.img")" ]; then echo "$1 same"; else echo "$1 DIFFERS"; fi
+     rm -f "$1-stock.img" "$1-readback.img"
+   done
+   ```
+2. Clear the BCB and read it back; the two hashes must match:
    ```
    head -c 32768 /dev/zero > misc-zero-restore.img
    rkdeveloptool wl 32768 misc-zero-restore.img
    rkdeveloptool rl 32768 64 misc-readback.img
    shasum -a 256 misc-zero-restore.img misc-readback.img
    ```
-2. Write `recovery` from the backup and read it back; the two hashes must match:
+3. Write `recovery` and then the other partitions from the backup, each read back. Every line must end in `ok`; the loop stops at the first partition whose read-back differs. The `userdata` write is long:
    ```
-   dd if=nspanel-emmc-full.img of=recovery-stock.img bs=512 skip=204800 count=131072
-   rkdeveloptool wl 204800 recovery-stock.img
-   rkdeveloptool rl 204800 131072 recovery-readback.img
-   shasum -a 256 recovery-stock.img recovery-readback.img
+   for p in recovery:204800:131072 cache:573440:786432 backup:335872:229376 system:1359872:3145728 userdata:7981056:7288799; do
+     set -- $(echo "$p" | tr : ' ')
+     dd if=nspanel-emmc-full.img of="$1-stock.img" bs=512 skip="$2" count="$3" 2>/dev/null
+     rkdeveloptool wl "$2" "$1-stock.img"
+     rkdeveloptool rl "$2" "$3" "$1-readback.img"
+     if [ "$(shasum -a 256 < "$1-stock.img")" = "$(shasum -a 256 < "$1-readback.img")" ]; then echo "$1 ok"; else echo "$1 DIFFERS"; break; fi
+     rm -f "$1-stock.img" "$1-readback.img"
+   done
    ```
-3. Write the other partitions the same way, each with its start and sector count:
-
-   | Partition | Start | Sectors |
-   |---|---|---|
-   | `cache` | 573440 | 786432 |
-   | `backup` | 335872 | 229376 |
-   | `userdata` | 7981056 | 7288799 |
-   | `system` (only if written) | 1359872 | 3145728 |
-
-   ```
-   name=cache start=573440 count=786432
-   dd if=nspanel-emmc-full.img of=$name-stock.img bs=512 skip=$start count=$count
-   rkdeveloptool wl $start $name-stock.img
-   rkdeveloptool rl $start $count $name-readback.img
-   shasum -a 256 $name-stock.img $name-readback.img
-   ```
-4. Optionally write the whole `misc` from the backup, which also removes the counters and logs (read them first if you need them, [logs without a network](#logs-without-a-network)). First check that the first 32 KiB of the backup's `misc` are zeros, so it carries no BCB; the two hashes must match, otherwise skip this step:
+4. Write the whole `misc` from the backup, which also removes WallView's counters and logs in sectors 2044 and up (read the logs first if you need them, [logs without a network](#logs-without-a-network)). First check that the first 32 KiB of the backup's `misc` are zeros, so it carries no BCB; the two hashes must match, otherwise skip this step and leave those sectors as they are:
    ```
    dd if=nspanel-emmc-full.img of=misc-stock.img bs=512 skip=32768 count=8192
    head -c 32768 misc-stock.img | shasum -a 256
