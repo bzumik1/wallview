@@ -240,7 +240,7 @@ Golden starts Wi-Fi and SSH first and runs any repair in parallel, as a child wi
 
 | Situation | Golden |
 |---|---|
-| Rescue hold (`wallview-boot rescue`, tries ≥ 90) | rescue only, no repair (`install-panel.sh` keeps working) |
+| Rescue hold (`wallview-boot rescue`, tries ≥ 90) | rescue only, no repair (`install-panel.sh` keeps working, for the way-back procedures only) |
 | No valid state record, unknown format version, or a boot copy without `rauc.slot=` (legacy) | rescue only, as today |
 | Boot copy without magic, copy pending | mark X bad (copy interrupted), copy the previous good slot (none good: rescue with a message), tries 0, reboot |
 | Boot copy without magic, nothing pending | copy the slot the state calls primary, tries 0, reboot |
@@ -656,7 +656,7 @@ In `dev.json`, `min_version` is `null`. The update source base for GitHub is `ht
 - **Radio MG21:** a separate update entity "Radio firmware", never installed automatically, refused while a host is connected to the radio or while the OS slot is on trial, with refusals and failures reported the same way as for the OS. The OS release notes say when a new radio image is available. An OS rollback does not roll the radio back.
 - Release notes state that the panel's functions (dashboard, Zigbee coordinator, Bluetooth proxy, voice) are down during an update, for up to about 22 min if a trial fails.
 - `/data` rule: a release changes `/data` only in a way the previous release still reads, so a rollback keeps the settings.
-- The agent never writes the eMMC itself. The manual path stays `rauc install` over SSH. `install-panel.sh` through golden is not an install path on the A/B layout: `install-panel.sh <panel> primary` writes the image to `cache` from offset 0, over the boot copy, and does not update the state record. The migration used it only to put a saved boot copy back from today's golden, with the record corrected or cleared by the state tool afterwards (M4, M5 and the way back from any state before M6). Nothing refuses it on an A/B panel yet (#237).
+- The agent never writes the eMMC itself. The manual path stays `rauc install` over SSH. `install-panel.sh` through golden is not an install path on the A/B layout: `install-panel.sh <panel> primary` writes the image (up to 320 MiB) to `cache` from offset 0, over the boot copy, and does not update the state record. The migration procedures use it only from today's golden, to write back a saved boot image (A's or B's boot copy, or the legacy boot image) or the saved legacy `cache` 0–320 MiB image, and then correct or clear the record (M4, M5 and the way back from any state before M6). Nothing refuses it on an A/B panel yet (#237).
 
 ### Implementation: checks (step 7a)
 

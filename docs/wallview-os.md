@@ -369,7 +369,7 @@ The kernel keeps its log in a RAM region that survives a panic reboot and a watc
 
 ## Building and installing a full slot
 
-The install commands below (`install-panel.sh <ip> primary`, `install-panel.sh <ip> golden`, `wallview-boot promote`) are for the legacy layout only; they would bypass the state record, and nothing in the tools refuses them on an A/B panel yet (#237). On the A/B layout updates are RAUC bundles installed through the update entity ([OTA](ota.md)), and `golden` is written only by `wallview-state write-golden`.
+The install commands below (`install-panel.sh <ip> primary`, `install-panel.sh <ip> golden`, `wallview-boot promote`) are for the legacy layout only; they would bypass the state record, and nothing in the tools refuses them on an A/B panel yet (#237 covers `install-panel.sh <ip> primary` and `wallview-boot promote`). On the A/B layout updates are RAUC bundles installed through the update entity ([OTA](ota.md)), and `golden` is written only by `wallview-state write-golden`.
 
 ```
 limactl shell wallview -- bash ~/WallView/tools/build-recovery.sh
