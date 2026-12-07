@@ -1,17 +1,26 @@
 # WallView OS
 
-How the system is put together on the development panel (stock bootloader, Android still present but not booted). This describes phase 2 work in progress.
+How the system is put together on the development panel (stock bootloader, the A/B slots of the [OTA design](ota.md); Android is gone).
 
 ## eMMC layout
 
+The A/B layout of the [OTA design](ota.md#boot-chain). The development panel has used it since its migration ended on 2026-12-04; Android can no longer be started on it.
+
 | Partition | Size | WallView use |
 |---|---|---|
-| `recovery` | 64 MB | loader (boot image: kernel + initramfs + vendor DTB) |
-| `cache` | 384 MB | `primary` slot: 0–64 MiB boot image, 64–320 MiB root file system (EROFS, read-only), 320–384 MiB data (ext4) |
-| `backup` | 112 MB | `golden` slot: boot image only, used as rescue system |
+| `recovery` | 64 MB | loader (boot image: kernel + initramfs + vendor DTB); never written by an update |
+| `cache` | 384 MB | 0–64 MiB boot copy: the active slot's boot image with `rauc.slot=` prepended to its command line, which the loader starts; 64–320 MiB the legacy root file system, unused; 320–384 MiB data (`/data`, ext4) |
+| `stback` | 1024 MB | slot A: boot image at 0, root file system (EROFS, read-only) at 64 MiB |
+| `system` | 1536 MB | slot B in the first 1024 MB, same layout |
+| `backup` | 112 MB | `golden` slot: boot image only, rescue system and repair of the boot copy |
+| `metadata` | 16 MB | A/B state record, written only by `wallview-state` |
 | `misc` | 4 MB | BCB (`boot-recovery`), boot counter, logs |
+| `userdata` | 3558 MB | browser file system ([below](#browser-file-system-userdata)) |
+| `vendor` | 384 MB | kept, never written: holds the panel's own Bluetooth firmware, which CI images are to read (not built yet) |
 
-All other partitions (Android `boot`, `system`, `vendor`, `userdata`, ITEAD `oem`, `stback`, …) are untouched. Once Android is removed for good, the eMMC can be repartitioned properly.
+The other partitions (Android `boot`, `kernel`, `resource`, `uboot`, `trust`, ITEAD `oem`, …) are untouched; U-Boot uses `boot`, `kernel` and `resource` when the BCB is cleared. Sizes and offsets are in the [partition table](phase0-findings.md#partition-table-gpt).
+
+In the legacy layout, before the migration, the `primary` slot was in `cache` (0–64 MiB boot image, 64–320 MiB root file system) and `stback`, `system` and `metadata` were not used by WallView OS. The boot flow below describes that layout; on the A/B layout the loader starts the boot copy in `cache` and the slot's `init` mounts the root file system of its own slot ([`init` on a slot](ota.md#init-on-a-slot-step-4c)).
 
 ## Boot flow
 
@@ -359,6 +368,8 @@ The kernel keeps its log in a RAM region that survives a panic reboot and a watc
 - **Way back:** remove `etc/sysctl.d/wallview-crash.conf`, or run `sysctl -w kernel.panic_on_oops=0 kernel.softlockup_panic=0 kernel.hardlockup_panic=0` at run time. To turn the records off, drop the DT node.
 
 ## Building and installing a full slot
+
+The install commands below (`install-panel.sh <ip> primary`, `install-panel.sh <ip> golden`, `wallview-boot promote`) are for the legacy layout only; they would bypass the state record. On the A/B layout updates are RAUC bundles installed through the update entity ([OTA](ota.md)), and `golden` is written only by `wallview-state write-golden`.
 
 ```
 limactl shell wallview -- bash ~/WallView/tools/build-recovery.sh
