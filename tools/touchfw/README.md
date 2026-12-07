@@ -3,7 +3,7 @@
 Tools for the Hynitron CST226SE touch controller of the NSPanel Pro 86. Everything about them, the controller and its firmware is in [docs/touch-controller.md](../../docs/touch-controller.md); read it before you run anything here.
 
 > **Warning: flashing the touch controller can leave the panel without touch.**
-> The mainline driver never writes the controller; only these tools do. A failed or wrong flash can leave a controller that no longer answers, and its way back depends on the controller's own boot loader, which is neither documented nor dumped. Beyond that there is only SWD with the panel opened or a replacement controller or board.
+> The mainline driver never writes the controller; in WallView only these tools do (the vendor Android kernel re-flashes its own image at probe). A failed or wrong flash can leave a controller that no longer answers, and its way back depends on the controller's own boot loader, which is neither documented nor dumped. Beyond that there is only SWD with the panel opened or a replacement controller or board.
 >
 > The documented order is mandatory; the [flashing procedure](../../docs/touch-controller.md#flashing-procedure) lists all preconditions, among them the vendor image's sha256 checked right before flashing:
 > 1. `boot-check` passes on this panel with the same `cstfw` build, and `info` shows the seven expected rows.
