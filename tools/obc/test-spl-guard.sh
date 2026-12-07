@@ -39,6 +39,7 @@ static int failures;
 static int checks;
 static unsigned int sim_os_reg7, glb_rst_con, wdt_cr, wdt_torr;
 static unsigned int wdt_restarts, writes, stray;
+static unsigned int glb_at, torr_at, cr_at, restart_at;
 
 unsigned int fake_readl(unsigned long addr)
 {
@@ -51,24 +52,30 @@ unsigned int fake_readl(unsigned long addr)
 void fake_writel(unsigned int value, unsigned long addr)
 {
 	writes++;
-	if (addr == WV_OS_REG7)
+	if (addr == WV_OS_REG7) {
 		sim_os_reg7 = value;
-	else if (addr == WV_CRU_GLB_RST_CON)
+	} else if (addr == WV_CRU_GLB_RST_CON) {
 		glb_rst_con = value;
-	else if (addr == WV_WDT_CR)
+		glb_at = writes;
+	} else if (addr == WV_WDT_CR) {
 		wdt_cr = value;
-	else if (addr == WV_WDT_TORR)
+		cr_at = writes;
+	} else if (addr == WV_WDT_TORR) {
 		wdt_torr = value;
-	else if (addr == WV_WDT_CRR && value == WV_WDT_CRR_RESTART)
+		torr_at = writes;
+	} else if (addr == WV_WDT_CRR && value == WV_WDT_CRR_RESTART) {
 		wdt_restarts++;
-	else
+		restart_at = writes;
+	} else {
 		stray++;
+	}
 }
 
 static int wdt_armed(void)
 {
 	return wdt_cr == WV_WDT_CR_RESET_MODE && wdt_torr == WV_WDT_TORR_LONGEST &&
-	       wdt_restarts > 0;
+	       wdt_restarts > 0 && torr_at < cr_at && cr_at < restart_at &&
+	       glb_rst_con == WV_GLB_RST_CON_WDT_SND && glb_at < cr_at;
 }
 
 static void check_decide(unsigned int os_reg7, unsigned int marker, int ok,
@@ -104,6 +111,10 @@ static void tpl_start(unsigned int start)
 	wdt_restarts = 0;
 	writes = 0;
 	stray = 0;
+	glb_at = 0;
+	torr_at = 0;
+	cr_at = 0;
+	restart_at = 0;
 	tpl_board_init();
 }
 
