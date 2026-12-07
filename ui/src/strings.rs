@@ -155,12 +155,12 @@ pub static ENGLISH: Strings = Strings {
     signed_out_waiting: "Signing in to Home\u{a0}Assistant again…",
     signed_out_title: "Signed out of Home\u{a0}Assistant",
     signed_out_body: "Press *Sign\u{a0}in\u{a0}again* on the panel’s page in Home\u{a0}Assistant.",
-    dashboard_problem_title: "The dashboard does not open",
+    dashboard_problem_title: "Dashboard not loading",
     dashboard_problem_page:
-        "Home\u{a0}Assistant answers, but the page fails. Check *Dashboard\u{a0}URL* on the panel’s page in Home\u{a0}Assistant.",
-    dashboard_problem_no_answer: "Home\u{a0}Assistant does not answer yet. The panel keeps trying.",
-    dashboard_problem_browser: "The panel’s browser does not start. The panel keeps trying.",
-    dashboard_problem_certificate: "Home\u{a0}Assistant’s certificate is not trusted. Use its http address or a trusted certificate.",
+        "Home\u{a0}Assistant answers, but the dashboard fails to load. Check *Dashboard\u{a0}URL* on the panel’s page in Home\u{a0}Assistant.",
+    dashboard_problem_no_answer: "Home\u{a0}Assistant isn’t responding yet. Trying to reconnect.",
+    dashboard_problem_browser: "The panel’s browser won’t start. Trying again.",
+    dashboard_problem_certificate: "Home\u{a0}Assistant’s certificate is not trusted. Use an address starting with http:// or a trusted certificate.",
 };
 
 pub static CZECH: Strings = Strings {
@@ -214,12 +214,12 @@ pub static CZECH: Strings = Strings {
     dashboard_body: "V\u{a0}části *Objeveno* zvolte *Přihlášení kiosku {name}* a\u{a0}stiskněte *Odeslat*.",
     signed_out_waiting: "Znovu se přihlašuji k\u{a0}Home\u{a0}Assistantu…",
     signed_out_title: "Odhlášeno z\u{a0}Home\u{a0}Assistantu",
-    signed_out_body: "Na stránce panelu v\u{a0}Home\u{a0}Assistantu stiskněte *Sign\u{a0}in\u{a0}again*.",
-    dashboard_problem_title: "Nástěnka se neotevře",
-    dashboard_problem_page: "Home\u{a0}Assistant odpovídá, ale stránka se nenačte. Zkontrolujte *Dashboard\u{a0}URL* na stránce panelu v\u{a0}Home\u{a0}Assistantu.",
-    dashboard_problem_no_answer: "Home\u{a0}Assistant zatím neodpovídá. Panel to dál zkouší.",
-    dashboard_problem_browser: "Prohlížeč panelu se nespouští. Panel to dál zkouší.",
-    dashboard_problem_certificate: "Certifikát Home\u{a0}Assistantu není důvěryhodný. Použijte jeho adresu http nebo důvěryhodný certifikát.",
+    signed_out_body: "Na stránce panelu v\u{a0}Home\u{a0}Assistantu stiskněte tlačítko *Sign\u{a0}in\u{a0}again*.",
+    dashboard_problem_title: "Nástěnka se nenačítá",
+    dashboard_problem_page: "Home\u{a0}Assistant odpovídá, ale nástěnka se nenačte. Zkontrolujte nastavení *Dashboard\u{a0}URL* na stránce panelu v\u{a0}Home\u{a0}Assistantu.",
+    dashboard_problem_no_answer: "Home\u{a0}Assistant zatím neodpovídá. Zkouším se znovu připojit.",
+    dashboard_problem_browser: "Prohlížeč panelu se nedaří spustit. Zkouším to znovu.",
+    dashboard_problem_certificate: "Certifikát Home\u{a0}Assistantu není důvěryhodný. Použijte adresu začínající http:// nebo důvěryhodný certifikát.",
 };
 
 #[cfg(test)]
