@@ -71,8 +71,7 @@ Local files (never committed, `local/` is in `.gitignore`):
 | `local/wifi/ssid` | Wi-Fi network name |
 | `local/wifi/psk` | Wi-Fi password; the build stores only the derived PSK hash in the image |
 | `local/ssh/authorized_keys` | public SSH key(s) allowed to log in as root |
-
-| `local/firmware/` | extra firmware copied to `/lib/firmware` in the image (Bluetooth, see below) |
+| `local/firmware/` | firmware for the image: everything in it is copied to `/lib/firmware` in the initramfs, subdirectories included; the Bluetooth firmware below goes here |
 
 Bluetooth firmware is not in linux-firmware for the RTL8723DS. Take it from your own backup (vendor partition, LBA 4538368, 786432 sectors):
 
