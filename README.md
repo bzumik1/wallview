@@ -35,6 +35,8 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 ## Documentation
 
+- [Documentation index](docs/README.md): every document under `docs/`, grouped by topic
+- [Architecture overview](docs/architecture.md): boot chain, A/B updates, processes on the panel, how a change reaches a panel
 - [Project plan](docs/plan/plan.md) (English transcription of the [original Czech PDF](docs/plan/WallView-projektovy-plan.pdf))
 - [Bring-up guide](docs/bring-up-guide.md): step-by-step procedure to boot mainline Linux on a stock panel safely
 - [Recovery](docs/recovery.md): from a symptom to the step that fixes it, and what to have before anything goes wrong
