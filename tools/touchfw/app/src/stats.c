@@ -30,15 +30,15 @@
 #define PAD_UNEVEN_NO_RECAL 9
 #define PAD_EVEN_NEG 3
 #define PAD_EVEN 4
-#define PAD_PALM_ON 2
-#define PAD_PALM_OFF 1
+#define PAD_PALM_ON 1
+#define PAD_PALM_OFF 0
 #define PAD_PALM_ARM 4
 #define PAD_PALM_ARMED 6
-#define PAD_PALM_NEAR 1
-#define PAD_PALM_IDLE 1
-#define PAD_PALM_REARM 2
-#define PAD_PALM_HELD 1
-#define PAD_PALM_COUNT 4
+#define PAD_PALM_NEAR 2
+#define PAD_PALM_IDLE 2
+#define PAD_PALM_REARM 1
+#define PAD_PALM_HELD 0
+#define PAD_PALM_COUNT 5
 
 static uint32_t cal_spread(uint32_t row)
 {
@@ -65,14 +65,13 @@ static uint32_t cal_spread(uint32_t row)
                    "    cmp %[v], %[high]\n"
                    "    bls 2f\n"
                    "    mov %[high], %[v]\n"
-                   "    nop\n"
-                   "    nop\n"
                    "2:  nop\n"
                    "    adds %[c], #1\n"
                    "    cmp %[c], #8\n"
                    "    bne 1b\n"
                    "    b 4f\n"
                    "3:  mov %[low], %[v]\n"
+                   "    nop\n"
                    "    adds %[c], #1\n"
                    "    cmp %[c], #8\n"
                    "    bne 1b\n"
@@ -90,15 +89,26 @@ void row_spread_stat(void)
     uint8_t spread[MAP_ROWS];
     uint32_t lowest = 0xff;
     for (uint32_t row = 0; row < MAP_ROWS; row++) {
-        spread[row] = (uint8_t)cal_spread(row);
-        if (spread[row] < lowest)
-            lowest = spread[row];
+        uint32_t value = (uint8_t)cal_spread(row);
+        spread[row] = (uint8_t)value;
+#ifdef HOST_TEST
+        if (value < lowest)
+            lowest = value;
+#else
+        __asm volatile("    cmp %[value], %[lowest]\n"
+                       "    bhs 1f\n"
+                       "    mov %[lowest], %[value]\n"
+                       "1:\n"
+                       : [lowest] "+l"(lowest)
+                       : [value] "l"(value)
+                       : "cc");
+#endif
     }
     uint32_t sum = 0;
     for (uint32_t row = 0; row < MAP_ROWS; row++)
         sum += spread[row] - lowest;
     ROW_SPREAD = (uint8_t)sum;
-    PAD_CYCLES(645);
+    PAD_CYCLES(681);
 }
 
 #ifdef HOST_TEST
@@ -455,9 +465,9 @@ __attribute__((naked)) static void common_mode_rows(void)
         "    cmp r2, #0\n"
         "    ble 30f\n"
         "    mov r6, r9\n"
-        "    cmp r3, r6\n"
+        "    cmp r2, r6\n"
         "    ble 16f\n"
-        "    mov r9, r3\n"
+        "    mov r9, r2\n"
         "    nop\n"
         "    nop\n"
         "16: mov r4, r10\n"
