@@ -150,14 +150,16 @@ impl Facts {
     }
 
     pub fn signed_out(&self) -> bool {
-        self.api_key && self.signed_in == Some(true) && self.browser_page.as_deref() == Some("authorize")
+        self.api_key && self.signed_in == Some(true) && matches!(self.browser_page.as_deref(), Some("authorize" | "hand-over"))
+    }
+
+    pub fn error_page(&self) -> bool {
+        matches!(self.browser_page.as_deref(), Some("error" | "certificate-error"))
     }
 
     pub fn dashboard_problem(&self) -> bool {
-        matches!(self.browser_page.as_deref(), Some("error" | "certificate-error"))
-            || self.browser_failing
-            || self.browser_stalled
-            || self.browser_certificate
+        let no_page = self.browser_page.is_none() || self.error_page();
+        self.error_page() || self.browser_certificate || (no_page && (self.browser_failing || self.browser_stalled))
     }
 }
 
@@ -285,6 +287,8 @@ mod tests {
         assert!(!tracker.situation(&login, start).signed_out_help);
         assert_eq!(tracker.next_change(start + Duration::from_secs(20)), Some(Duration::from_secs(100)));
         assert!(!tracker.situation(&login, start + Duration::from_secs(119)).signed_out_help);
+        let hand_over = Facts { browser_page: Some("hand-over".into()), ..login.clone() };
+        assert!(tracker.situation(&hand_over, start + Duration::from_secs(60)).signed_out);
         assert!(tracker.situation(&login, start + Duration::from_secs(120)).signed_out_help);
         let back = Facts { browser_page: Some("dashboard".into()), ..login.clone() };
         assert!(!tracker.situation(&back, start + Duration::from_secs(121)).signed_out);
@@ -320,6 +324,10 @@ mod tests {
         ];
         for facts in cases {
             assert_eq!(choose(&tracker.situation(&facts, now)), Screen::DashboardProblem, "{facts:?}");
+        }
+        for showing in ["dashboard", "authorize", "local"] {
+            let late = Facts { browser_page: Some(showing.into()), browser_stalled: true, browser_failing: true, ..loaded.clone() };
+            assert!(!late.dashboard_problem(), "{late:?}");
         }
         let waiting = Facts { browser_page: None, browser_stalled: true, signed_in: Some(false), ..loaded };
         assert_eq!(choose(&tracker.situation(&waiting, now)), Screen::Setup);

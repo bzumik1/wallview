@@ -244,7 +244,12 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             Facts { ssid: Some(LONGEST_SPACED_SSID.into()), signal_dbm: Some(-80), ..facts.clone() },
             None,
         ),
-        ("setup-dashboard-long-panel-name", Kind::Setup, Facts { name: LONG_PANEL_NAME.into(), ..facts.clone() }, None),
+        (
+            "setup-dashboard-long-panel-name",
+            Kind::Setup,
+            Facts { name: LONG_PANEL_NAME.into(), signed_in: Some(false), ..facts.clone() },
+            None,
+        ),
         ("info-long-panel-name", Kind::Info, Facts { name: LONG_PANEL_NAME.into(), ..facts.clone() }, None),
         (
             "boot-wifi-longest-spaced-name",

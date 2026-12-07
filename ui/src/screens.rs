@@ -201,7 +201,11 @@ fn signed_out(canvas: &mut Canvas, view: &View, help: bool) {
 fn dashboard_problem(canvas: &mut Canvas, view: &View) {
     let strings = view.strings;
     let facts = view.facts;
-    let reason = if facts.browser_certificate {
+    problem(canvas, &MONITOR_X, strings.dashboard_problem_title, Some(dashboard_problem_reason(facts, strings)), 272.0);
+}
+
+fn dashboard_problem_reason(facts: &Facts, strings: &'static Strings) -> &'static str {
+    if facts.browser_certificate || facts.browser_page.as_deref() == Some("certificate-error") {
         strings.dashboard_problem_certificate
     } else if facts.browser_failing {
         strings.dashboard_problem_browser
@@ -209,8 +213,7 @@ fn dashboard_problem(canvas: &mut Canvas, view: &View) {
         strings.dashboard_problem_page
     } else {
         strings.dashboard_problem_no_answer
-    };
-    problem(canvas, &MONITOR_X, strings.dashboard_problem_title, Some(reason), 272.0);
+    }
 }
 
 fn problem(canvas: &mut Canvas, icon: &Icon, title: &str, body: Option<&str>, width: f32) {
@@ -580,6 +583,25 @@ fn in_range(canvas: &mut Canvas, view: &View, top: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::strings::ENGLISH;
+
+    #[test]
+    fn the_dashboard_problem_names_the_first_reason_that_applies() {
+        let strings = &ENGLISH;
+        let error = Facts { browser_page: Some("error".into()), home_assistant_connected: true, ..Facts::default() };
+        let reason = |facts: &Facts| dashboard_problem_reason(facts, strings);
+        assert_eq!(reason(&error), strings.dashboard_problem_page);
+        assert_eq!(reason(&Facts { home_assistant_connected: false, ..error.clone() }), strings.dashboard_problem_no_answer);
+        assert_eq!(reason(&Facts { browser_failing: true, ..error.clone() }), strings.dashboard_problem_browser);
+        assert_eq!(
+            reason(&Facts { browser_failing: true, browser_certificate: true, ..error.clone() }),
+            strings.dashboard_problem_certificate
+        );
+        assert_eq!(
+            reason(&Facts { browser_failing: true, browser_page: Some("certificate-error".into()), ..error }),
+            strings.dashboard_problem_certificate
+        );
+    }
 
     #[test]
     fn a_long_name_breaks_only_after_words_longer_than_one_letter() {

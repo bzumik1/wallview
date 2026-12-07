@@ -172,7 +172,7 @@ type Shown = (Screen, Kind, Facts, Option<(u32, u32, u32)>);
 
 fn service_screen(situation: &Situation) -> Screen {
     match screen::choose(situation) {
-        Screen::Setup if situation.dashboard_loaded => Screen::Dashboard,
+        Screen::Setup if situation.dashboard_loaded => screen::choose(&Situation { setup: false, ..*situation }),
         other => other,
     }
 }
@@ -322,10 +322,8 @@ mod tests {
         assert_eq!(service_screen(&setup), Screen::Setup);
         assert_eq!(service_screen(&Situation { dashboard_loaded: true, ..setup }), Screen::Dashboard);
         assert_eq!(service_screen(&Situation { dashboard_problem: true, ..setup }), Screen::Setup);
-        assert_eq!(
-            service_screen(&Situation { signed_out: true, dashboard_problem: true, dashboard_loaded: true, ..setup }),
-            Screen::Dashboard
-        );
+        assert_eq!(service_screen(&Situation { dashboard_problem: true, dashboard_loaded: true, ..setup }), Screen::DashboardProblem);
+        assert_eq!(service_screen(&Situation { display_off: true, dashboard_loaded: true, ..setup }), Screen::DisplayOff);
     }
 
     #[test]
