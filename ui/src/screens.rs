@@ -203,7 +203,7 @@ fn beside_info_button(content_width: f32) -> (f32, f32) {
 #[allow(clippy::too_many_arguments)]
 fn icon_line(canvas: &mut Canvas, icon: &Icon, size: f32, color: Color, text: &[Span], style: Style, centre: f32, y: f32, width: f32) {
     let gap = 8.0;
-    let text_width = canvas.fonts.layout(text, &style, width - size - gap, 1).width();
+    let text_width = canvas.fonts.layout(text, &style, width - size - gap, 1).width().min(width - size - gap);
     let left = centre - (size + gap + text_width) / 2.0;
     canvas.icon(icon, left, y + (style.line_height - size) / 2.0, size, color, 2.0);
     canvas.text(text, style, Frame::new(left + size + gap, y, width - size - gap, 1), colors(TEXT));

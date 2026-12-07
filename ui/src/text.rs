@@ -210,9 +210,12 @@ impl Fonts {
         if !layout.clipped {
             return layout;
         }
-        let ends = self.cluster_starts(&spans[index].text, style);
-        let mut cuts =
-            ends.iter().enumerate().rev().map(|(kept, &end)| (kept, self.wrap(&shortened(spans, index, end), style, width, max_lines)));
+        let text = &spans[index].text;
+        let ends = self.cluster_starts(text, style);
+        let mut cuts = (0..ends.len())
+            .rev()
+            .filter(|&kept| readable_cut(text, &ends, kept))
+            .map(|kept| (kept, self.wrap(&shortened(spans, index, ends[kept]), style, width, max_lines)));
         match cuts.find(|(_, layout)| !layout.clipped) {
             Some((kept, layout)) => Layout { clipped: kept < LEAST_KEPT_CLUSTERS, ..layout },
             None => self.wrap(&shortened(spans, index, 0), style, width, max_lines),
@@ -283,6 +286,11 @@ impl Fonts {
         let content = (face.ascender() - face.descender()) as f32 * scale;
         (style.line_height - content) / 2.0 + ascender
     }
+}
+
+fn readable_cut(text: &str, ends: &[usize], kept: usize) -> bool {
+    let ends_in_space = |count: usize| text[..ends[count]].ends_with(char::is_whitespace);
+    !ends_in_space(kept) && !(kept >= 2 && ends_in_space(kept - 1))
 }
 
 fn shortened(spans: &[Span], index: usize, end: usize) -> Vec<Span> {
@@ -392,6 +400,17 @@ mod tests {
         assert_eq!(texts(shortened(&template, 1, 6)), ["Wi-Fi ", "Novak\u{2026}"]);
         let template = runtime_spans("Connecting to {ssid}\u{2026}", &[("ssid", "Vodafone-ABCD")]);
         assert_eq!(texts(shortened(&template, 1, 8)), ["Connecting to ", "Vodafone", "\u{2026}"]);
+    }
+
+    #[test]
+    fn a_cut_never_ends_in_a_space_or_a_lone_letter() {
+        let text = "Abc Defgh";
+        let ends: Vec<usize> = (0..text.len()).collect();
+        let readable: Vec<usize> = (0..ends.len()).filter(|&kept| readable_cut(text, &ends, kept)).collect();
+        assert_eq!(readable, [0, 1, 2, 3, 6, 7, 8]);
+        let text = "A   Bcdef";
+        let ends: Vec<usize> = (0..text.len()).collect();
+        assert!((2..=5).all(|kept| !readable_cut(text, &ends, kept)));
     }
 
     #[test]
