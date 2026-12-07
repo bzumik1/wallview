@@ -509,8 +509,8 @@ mod tests {
 
     fn token_color(tokens: &serde_json::Value, pointer: &str) -> u32 {
         let value = tokens.pointer(pointer).and_then(serde_json::Value::as_str).unwrap_or_else(|| panic!("{pointer} is a string"));
-        let hex = value.strip_prefix('#').filter(|hex| hex.len() == 6).unwrap_or_else(|| panic!("{pointer} is #RRGGBB"));
-        u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("{pointer} is hexadecimal"))
+        let digits = value.strip_prefix('#').filter(|digits| digits.len() == 6).unwrap_or_else(|| panic!("{pointer} is #RRGGBB"));
+        u32::from_str_radix(digits, 16).unwrap_or_else(|_| panic!("{pointer} is hexadecimal"))
     }
 
     fn token_number(tokens: &serde_json::Value, pointer: &str) -> f64 {
@@ -543,11 +543,11 @@ mod tests {
     #[test]
     fn clock_and_background_are_the_design_tokens() {
         let tokens = design_tokens();
-        assert_eq!(token_number(&tokens, "/clock/top"), f64::from(CLOCK_TOP));
-        assert_eq!(token_number(&tokens, "/clock/size"), f64::from(CLOCK_SIZE));
-        assert_eq!(token_number(&tokens, "/clock/letter-spacing"), f64::from(CLOCK_TRACKING));
-        assert_eq!(token_number(&tokens, "/clock/date-top"), f64::from(DATE_TOP));
-        assert_eq!(token_number(&tokens, "/clock/date-size"), f64::from(DATE_SIZE));
+        assert_eq!(token_number(&tokens, "/clock/top"), f64::from(CLOCK_TOP), "clock top");
+        assert_eq!(token_number(&tokens, "/clock/size"), f64::from(CLOCK_SIZE), "clock size");
+        assert_eq!(token_number(&tokens, "/clock/letter-spacing"), f64::from(CLOCK_TRACKING), "clock letter spacing");
+        assert_eq!(token_number(&tokens, "/clock/date-top"), f64::from(DATE_TOP), "date top");
+        assert_eq!(token_number(&tokens, "/clock/date-size"), f64::from(DATE_SIZE), "date size");
         for (pointer, length) in [
             ("/background/base", BACKGROUND.base.len()),
             ("/background/base-stops", BACKGROUND.base.len()),

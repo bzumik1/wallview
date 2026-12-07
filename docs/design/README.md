@@ -8,9 +8,9 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 
 [`tokens.json`](tokens.json) is the single source of every colour, size and timing below; one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
-- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, state opacities and background picture (gradient and glows) are copied by hand and not checked.
+- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities and background (gradient and glows) are copied by hand and not checked.
 - `wallview-ui` keeps its colours, clock geometry and background picture as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI.
-- The mockups in [`panel-ui/`](panel-ui/) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
+- The mockups in [`panel-ui/`](panel-ui/) and [`ha-dashboard/`](ha-dashboard/) (mockups and prototype) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
 Sizes are in dp: 1 dp is one CSS px of the 320×320 dp layout, 1.5 physical px or 0.225 mm. Contrast ratios below are WCAG 2 ratios on `surface` `#0F172A`.
 
@@ -31,7 +31,7 @@ Dark theme only.
 | `text` | `#F8FAFC` | primary text | 17.1:1 |
 | `text-2` | `#A3B1C6` | secondary text: dates, labels, values that are not the point of the screen | 8.2:1 |
 | `text-3` | `#8291A7` | tertiary text: steps still to come, the (i) icon, chevrons (4.6:1 on `elevated`) | 5.6:1 |
-| `neutral` | `#94A3B8` | tints and lines: the dashboard's card line at 22 %, the (i) container and neutral strips at 12 %, hatching at 14 %; as text only for the unavailable Wake word segment (5.7:1 on the sheet) | 7.0:1 |
+| `neutral` | `#94A3B8` | tints and lines: the dashboard's card line at 22 %, the (i) container and neutral strips at 12 %, hatching at 14 %; as text only for the unavailable Wake word segment (5.7:1 on the segment control) | 7.0:1 |
 | `accent` | `#22D3EE` | the current-step dot, the background's third glow | 9.9:1 |
 | `success` | `#22C55E` | done steps, success marks | 7.8:1 |
 | `warning` | `#F59E0B` | icons and tinted fills of states that recover by themselves (no Wi-Fi, no Home Assistant) | 8.3:1 |
@@ -121,7 +121,7 @@ Fully round shapes (dots, the (i) container, progress bars, the grabber) use hal
 | `prompt-ms` | 200 | a prompt slides up |
 | `digits-ms` | 250 | changing clock digits cross-fade |
 | `to-dashboard-ms` | 150 | a native screen fades out over a freshly drawn dashboard |
-| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.333, 1, 0.667, 1)`, exactly 1 − (1 − t)³) | the control centre settles |
+| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.333, 1, 0.667, 1)`: 1 − (1 − t)³, which is `cubic-bezier(1/3, 1, 2/3, 1)`, to three decimals) | the control centre settles |
 | `loops-for-s` | 120 | loops stop after the first 2 min of a state |
 | `pixel-shift-px` | 4 | long-shown screens shift against image retention |
 
@@ -129,7 +129,7 @@ The rules behind them (one moving element per screen, calm states, degrade to cu
 
 ## Surfaces and effects
 
-- Background: one static picture, `surface` with three soft glows, rendered and dithered at 480×480 px from `background` in the tokens; the same picture on the dashboard and on the native screens, so neither change is seen.
+- Background: one static picture, `surface` with three soft glows, from `background` in the tokens; `wallview-ui` renders it once, dithered at 480×480 px, and the dashboard draws the same gradient and glows with CSS (a dithered picture there is an [open question](../ha-dashboard.md#open-questions)), so neither change is seen.
 - Glass: translucent cards over that picture, no live `backdrop-filter`.
 - Glow: pre-rendered and used sparingly; nothing glows in motion except the logo's breathing and Identify's border, nothing glows at night.
 
