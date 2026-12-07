@@ -17,7 +17,12 @@ const REFERENCE_FRAME_BYTES: usize = REFERENCE_CHANNELS * 2;
 const MICROPHONE_FRAME_BYTES: usize = CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES;
 const WELCH_SIZE: usize = 512;
 const WELCH_HOP: usize = 256;
-const ONSET_LEVEL: f64 = FULL_SCALE / 1000.0;
+const ONSET_FRAME: usize = SAMPLE_RATE as usize / 200;
+const ONSET_SPAN: usize = 12;
+const ONSET_SUSTAIN: usize = 8;
+const ONSET_BELOW_PEAK_DB: f64 = 35.0;
+const ONSET_OVER_NOISE_DB: f64 = 6.0;
+const ONSET_NOISE_QUANTILE: f64 = 0.1;
 const FULL_SCALE: f64 = 32768.0;
 
 pub struct Stream {
@@ -245,10 +250,33 @@ pub fn reference_dbfs(references: &[Conditioned], start_s: f64, end_s: f64) -> f
     10.0 * (squares / count as f64 / (FULL_SCALE * FULL_SCALE) + 1e-30).log10()
 }
 
+fn frame_levels(samples: &[f64]) -> Vec<f64> {
+    samples
+        .chunks_exact(ONSET_FRAME)
+        .map(|frame| 10.0 * (frame.iter().map(|value| value * value).sum::<f64>() / ONSET_FRAME as f64 / (FULL_SCALE * FULL_SCALE) + 1e-30).log10())
+        .collect()
+}
+
 pub fn reference_onset(references: &[Conditioned]) -> Option<f64> {
+    let levels: Vec<Vec<f64>> = references.iter().map(|stream| frame_levels(&stream.samples)).collect();
+    let mut sorted: Vec<f64> = levels.iter().flatten().copied().collect();
+    if sorted.is_empty() {
+        return None;
+    }
+    sorted.sort_by(f64::total_cmp);
+    let noise = sorted[((sorted.len() - 1) as f64 * ONSET_NOISE_QUANTILE) as usize];
+    let threshold = (sorted[sorted.len() - 1] - ONSET_BELOW_PEAK_DB).max(noise + ONSET_OVER_NOISE_DB);
+    let amplitude = FULL_SCALE * 10f64.powf(threshold / 20.0);
     references
         .iter()
-        .filter_map(|stream| stream.samples.iter().position(|value| value.abs() > ONSET_LEVEL).map(|index| stream.first_s + index as f64 / SAMPLE_RATE as f64))
+        .zip(&levels)
+        .filter_map(|(stream, levels)| {
+            let sustained = |index: usize| levels[index] >= threshold && levels[index..(index + ONSET_SPAN).min(levels.len())].iter().filter(|&&level| level >= threshold).count() >= ONSET_SUSTAIN;
+            let frame = (0..levels.len()).find(|&index| sustained(index))?;
+            let first = frame * ONSET_FRAME;
+            let sample = stream.samples[first..first + ONSET_FRAME].iter().position(|value| value.abs() >= amplitude).unwrap_or(0);
+            Some(stream.first_s + (first + sample) as f64 / SAMPLE_RATE as f64)
+        })
         .min_by(f64::total_cmp)
 }
 
@@ -359,7 +387,7 @@ mod tests {
         assert!(replay.changes.first().is_some_and(|change| change.time_s < replay.resyncs[0]));
     }
 
-    fn loopback_with_offset(seconds: f64, sound_s: f64) -> Vec<u8> {
+    fn loopback(seconds: f64, sound: impl Fn(f64) -> f64) -> Vec<u8> {
         let frames = (seconds * REFERENCE_RATE as f64) as usize;
         let mut state = 0x2468_ace1u32;
         (0..frames)
@@ -370,22 +398,51 @@ mod tests {
                 let time = frame as f64 / REFERENCE_RATE as f64;
                 let opening = if time < 0.1 { -400.0 * (1.0 - time / 0.1) } else { 0.0 };
                 let noise = 8.0 * (state as f64 / u32::MAX as f64 - 0.5);
-                let tone = if time >= sound_s { 300.0 * (2.0 * std::f64::consts::PI * 1000.0 * time).sin() } else { 0.0 };
-                let value = (-40.0 + opening + noise + tone).round() as i16;
+                let value = (-40.0 + opening + noise + sound(time)).round() as i16;
                 [value.to_le_bytes(), 0i16.to_le_bytes()].concat()
             })
             .collect()
     }
 
+    fn tone(time: f64, from_s: f64, amplitude: f64) -> f64 {
+        if time >= from_s { amplitude * (2.0 * std::f64::consts::PI * 1000.0 * time).sin() } else { 0.0 }
+    }
+
+    fn click(time: f64, at_s: f64) -> f64 {
+        if (at_s..at_s + 0.0015).contains(&time) { 260.0 } else { 0.0 }
+    }
+
+    fn onset_of(data: Vec<u8>) -> Option<f64> {
+        reference_onset(&condition(&[Stream { data, start_s: 0.012 }]))
+    }
+
     #[test]
     fn the_onset_ignores_a_loopback_offset() {
-        let streams = [Stream { data: loopback_with_offset(4.0, 2.0), start_s: 0.012 }];
+        let streams = [Stream { data: loopback(4.0, |time| tone(time, 2.0, 300.0)), start_s: 0.012 }];
         let conditioned = condition(&streams);
         let onset = reference_onset(&conditioned).unwrap();
-        assert!((onset - 2.01204).abs() < 0.00015, "{onset}");
+        assert!((onset - 2.012).abs() < 0.0005, "{onset}");
         assert!(reference_dbfs(&conditioned, 1.0, 1.25) < -70.0, "{}", reference_dbfs(&conditioned, 1.0, 1.25));
         let tone = reference_dbfs(&conditioned, 3.0, 3.25);
         assert!((tone - 20.0 * (300.0 / FULL_SCALE / 2f64.sqrt()).log10()).abs() < 0.3, "{tone}");
+    }
+
+    #[test]
+    fn a_click_in_silence_is_no_onset() {
+        assert_eq!(onset_of(loopback(4.0, |time| click(time, 2.0))), None);
+        assert_eq!(onset_of(loopback(4.0, |_| 0.0)), None);
+    }
+
+    #[test]
+    fn a_click_before_the_sound_is_not_the_onset() {
+        let onset = onset_of(loopback(4.0, |time| click(time, 1.0) + tone(time, 2.0, 300.0))).unwrap();
+        assert!((onset - 2.012).abs() < 0.0005, "{onset}");
+    }
+
+    #[test]
+    fn a_quiet_start_below_a_thousandth_of_full_scale_is_the_onset() {
+        let onset = onset_of(loopback(4.0, |time| tone(time, 2.0, 24.0) + tone(time, 2.5, 300.0))).unwrap();
+        assert!((onset - 2.012).abs() < 0.002, "{onset}");
     }
 
     #[test]
