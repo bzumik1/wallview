@@ -537,6 +537,35 @@ mod tests {
     }
 
     #[test]
+    fn a_wav_whose_connection_drops_before_its_length_fails() {
+        let mut body = wav::header(16_000, 1);
+        body.extend(std::iter::repeat_n(7u8, CHUNK_BYTES + 4));
+        let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len() + CHUNK_BYTES).into_bytes();
+        response.extend(body);
+        let (url, server) = serve_response(response);
+        let (sender, received) = mpsc::sync_channel(BUFFER_CHUNKS);
+        let error = fetch(&url, true, &Mutex::new(None), &sender).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(matches!(received.try_recv(), Ok(Fetched::Format(Format { rate: 16_000, channels: 1 }))));
+        assert!(matches!(received.try_recv(), Ok(Fetched::Data(chunk)) if chunk.len() == CHUNK_BYTES));
+        assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_mp3_whose_connection_drops_before_its_length_fails() {
+        let mp3 = sine_mp3(44_100, 2, 44_100);
+        let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", mp3.len()).into_bytes();
+        response.extend(&mp3[..mp3.len() / 2]);
+        let (url, server) = serve_response(response);
+        let (sender, received) = mpsc::sync_channel(1024);
+        let error = fetch(&url, true, &Mutex::new(None), &sender).unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains("broke off"), "{error}");
+        assert!(matches!(received.try_recv(), Ok(Fetched::Format(_))));
+    }
+
+    #[test]
     fn only_a_download_that_accepts_mp3_decodes_it() {
         let mp3 = sine_mp3(48_000, 1, 4_800);
         let (url, server) = serve_once(mp3.clone());

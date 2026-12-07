@@ -6,6 +6,11 @@ import time
 out = os.environ["SIM_OUT"]
 args = sys.argv[1:]
 open(out + "/aplay.args", "a").write(" ".join(args) + "\n")
+try:
+    os.rename(out + "/aplay.hang", f"{out}/aplay.hang.{os.getpid()}")
+    hang = True
+except OSError:
+    hang = False
 rate = int(args[args.index("-r") + 1]) if "-r" in args else 16000
 channels = int(args[args.index("-c") + 1]) if "-c" in args else 1
 with open(f"{out}/played-{time.time_ns()}.raw", "wb") as played:
@@ -13,3 +18,5 @@ with open(f"{out}/played-{time.time_ns()}.raw", "wb") as played:
         played.write(chunk)
         played.flush()
         time.sleep(len(chunk) / (2 * rate * channels))
+if hang:
+    time.sleep(60)
