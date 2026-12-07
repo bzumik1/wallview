@@ -195,7 +195,7 @@ Commands on the panel (`wallview-boot`):
 |---|---|
 | `wallview-boot status` | checksums of the three slots, BCB and counter |
 | `wallview-boot linux` | write BCB `boot-recovery` (autoboot WallView) |
-| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode). Only while `system` still holds Android: after the A/B migration the panel no longer starts by itself and needs the BOOT button |
+| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode). Use only while `system` still holds Android: after the A/B migration the panel no longer starts WallView by itself and needs the BOOT button |
 | `wallview-boot reset` | counter to 0 |
 | `wallview-boot confirm` | counter to 0 unless it is above 2 (a pending `rescue`) |
 | `wallview-boot rescue` | counter to 99: the next boots start `golden` until `reset` |
