@@ -245,8 +245,12 @@ async def main():
     conv, flags = await next_start(cli)
     before = len(played())
     open(OUT + "/aplay.hang", "w").close()
+    asked = time.monotonic()
     response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.wav", 20, "Test"), 20)
-    check("an announcement whose speaker does not finish is reported failed", not response.success)
+    hung = not os.path.exists(OUT + "/aplay.hang")
+    if not hung:
+        os.remove(OUT + "/aplay.hang")
+    check("an announcement whose speaker does not finish is reported failed after the grace", hung and not response.success and time.monotonic() - asked >= 5)
     check("and plays the error tone", await error_tone_after(before, 2))
     conv, flags = await next_start(cli)
 
