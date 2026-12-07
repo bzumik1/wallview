@@ -764,6 +764,14 @@ address-match read 16/67/77/95, write 16/-/60/78, data byte 95, first byte 91 (o
 `D040` 140, `D1F0` 115 (ours 116), `D1xx` commands 167-172 (ours +2): the first byte, `D1F0` and the commands are
 1-2 cycles slower in our branch layout and stay. `PAD_NOPS` writes the nops as separate lines so that clang's size
 estimate of the asm covers them; the `.rept` of `PAD_CYCLES` made it underestimate and put a branch out of range.
+`proximity`: once the host has written `D04B` (the lockstep scenarios do at 400 ms), the vendor's node loop costs the
+same for every node and the whole call was 119 to 163 cycles longer than ours, the 4.5 µs per frame that the lockstep
+runs lost between `ref_minus_raw` and `baseline_drift` (paired calls in aligned `standard` and `targeted`: every other
+call in that segment within a few cycles). Ours now costs the same for a near node (`PAD_NOPS(1)`), tests the node
+count before the keep bits as the vendor does, and pads each path (`PAD_PROX_*` in `post.c`: entry, near by count,
+keep, six to nine nodes without keep bits, near by candidates, hold count-down, far, and the INT pulse). On 91
+single-call states (proximity byte, near-node count and position, hold, candidate count, random maps) 90 are exact and
+the output RAM is identical; a far transition with an INT pulse is +1, and the first INT write of a near pulse +1.
 Whole-run drift after these changes (quiet panel, frame starts 300-1200 ms, ours minus vendor, against the
 reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on both); idle is +130.5 µs throughout,
 all of it from start-up (the first `frame_start` +146.8 µs, of which `app_init` 1063 cycles, then frames 1-4 -16.3
