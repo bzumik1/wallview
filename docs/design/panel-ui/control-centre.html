@@ -193,8 +193,8 @@ const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICON
 
 const NBSP = ' ';
 const T = {
-	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', micUnavailable: 'Microphone unavailable', setUp: 'Set up in Home Assistant', notSaved: 'Not saved', minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
-	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', micUnavailable: `Mikrofon není k${NBSP}dispozici`, setUp: `Nastavte v${NBSP}Home${NBSP}Assistantu`, notSaved: 'Neuloženo', minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', micUnavailable: 'Microphone unavailable', setUp: 'Set up in Home Assistant', notSaved: 'Not saved', minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: `Sunday, 6${NBSP}December`, slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', micUnavailable: `Mikrofon není k${NBSP}dispozici`, setUp: `Nastavte v${NBSP}Home${NBSP}Assistantu`, notSaved: 'Neuloženo', minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: `neděle 6.${NBSP}prosince`, slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
 };
 
 const SHEET_H = 280;
@@ -293,7 +293,7 @@ const STATES = [
 	{ id: 'status', title: 'Voice problem on opening', text: 'While Voice status reports a problem, opening the sheet shows it in words in place of the segments for 3 s, then the segments with the glyph on the affected one.', s: { mode: 'wake', banner: 'wakeBroken', auto: true } },
 	{ id: 'status-mic', title: 'Microphone unavailable on opening', text: 'Each kind of Voice status problem has its own short, translated line; the raw status text from Home Assistant is never shown here.', s: { mode: 'button', banner: 'micUnavailable', auto: true } },
 	{ id: 'nowake', title: 'No wake word mode available', text: 'No model installed and none set up in Home Assistant: the Wake word segment carries an arrow to Home Assistant, its label still readable, and a tap on it says “Set up in Home Assistant” for 3 s.', s: { mode: 'button', noWake: true, auto: true } },
-	{ id: 'setup', title: 'Wake word tapped without a mode', text: 'A tap on the dimmed Wake word says what to do, in place of the segments for 3 s, in the sheet’s neutral colours: it is advice, not a fault.', s: { mode: 'button', noWake: true, hint: true, auto: true } },
+	{ id: 'setup', title: 'Wake word tapped without a mode', text: 'A tap on Wake word without a mode says what to do, in place of the segments for 3 s, in the sheet’s neutral colours: it is advice, not a fault.', s: { mode: 'button', noWake: true, hint: true, auto: true } },
 	{ id: 'notsaved', title: 'Volume not saved', text: 'The agent did not confirm a value within 3 s: the control returns to the agent’s value and says so at its own place for 4 s, here the volume slider in place of its value. Brightness says it in the line above (“Brightness · Not saved”), Mute in its button, the voice mode in its row. The agent is local, so this is a fault path.', s: { auto: false, bri: 62, vol: 32, notSaved: 'vol' } },
 	{ id: 'low', title: 'Lowest values, Auto off', text: 'Brightness 1 % and volume 1 both fill the same 48 dp under their icons, so the icons never sit on an edge and the two fills line up; volume 0 is empty.', s: { auto: false, bri: 1, vol: 1 } },
 	{ id: 'high', title: 'Highest values, Auto off', text: 'Full fills; the value stays white on the fill, and at night no edge line is drawn within 8 dp of it.', s: { auto: false, bri: 100, vol: 100 } },
@@ -404,7 +404,7 @@ function animateOpen(to, duration) {
 
 function close() {
 	clearTimeout(idleTimer);
-	animateOpen(0, 150);
+	animateOpen(0, settleTime(false));
 }
 
 function armIdle() {
@@ -440,7 +440,7 @@ function rampAuto() {
 function adjustTo(fraction) {
 	P.limit = fraction > sliderFraction(P.max) ? 'maximum' : fraction < sliderFraction(P.min) ? 'minimum' : null;
 	const offset = fraction - sliderFraction(P.autoLevel);
-	P.adj = Math.abs(offset) < SNAP ? 0 : Math.round(offset * 100);
+	P.adj = !P.limit && Math.abs(offset) < SNAP ? 0 : Math.round(offset * 100);
 	P.bri = P.adj ? autoGoal(P) : P.autoLevel;
 	return P.adj ? percentOf(fraction) : P.autoLevel;
 }
@@ -449,6 +449,11 @@ let limitTimer = null;
 function holdLimit() {
 	clearTimeout(limitTimer);
 	limitTimer = setTimeout(() => { P.limit = null; render(); }, 1500);
+}
+
+function clearLimit() {
+	clearTimeout(limitTimer);
+	P.limit = null;
 }
 
 let hintTimer = null;
@@ -460,12 +465,13 @@ function showHint() {
 
 function clearAdjustment() {
 	P.adj = 0;
-	P.limit = null;
+	clearLimit();
 	rampAuto();
 }
 
 function setBrightness(fraction, phase) {
 	clearTimeout(ramp);
+	clearTimeout(limitTimer);
 	const request = P.auto ? adjustTo(fraction) : (P.bri = percentOf(fraction));
 	if (phase === 'end' && P.limit) holdLimit();
 	phase === 'end' ? send('brightness', request, 'end') : sendThrottled('brightness', request);
@@ -478,7 +484,7 @@ function setVolume(volume, phase) {
 
 function displayOff() {
 	P.adj = 0;
-	P.limit = null;
+	clearLimit();
 	if (P.auto) P.bri = autoGoal(P);
 	if (P.open > 0) close();
 	proto.style.filter = 'brightness(0)';
@@ -494,7 +500,7 @@ function tapControl(control, at) {
 	if (control === 'auto') {
 		P.auto = !P.auto || showsAdjustment(P);
 		P.adj = 0;
-		P.limit = null;
+		clearLimit();
 		send('auto_brightness', P.auto);
 		if (P.auto) rampAuto();
 	} else if (control === 'mute') {
@@ -526,7 +532,7 @@ function press(control) {
 
 proto.addEventListener('pointerdown', event => {
 	if (gesture) {
-		if (gesture.kind === 'pull') { gesture = null; animateOpen(0, 150); }
+		if (gesture.kind === 'pull') { gesture = null; animateOpen(0, settleTime(false)); }
 		return;
 	}
 	const at = point(event);
@@ -621,7 +627,7 @@ function endGesture(event) {
 		render();
 	} else if (current.mode === 'close') {
 		if (-dy > 48 || current.velocity <= -0.4) close();
-		else animateOpen(1, 150);
+		else animateOpen(1, settleTime(true));
 	} else if (!current.mode) {
 		if (current.control === 'scrim') close();
 		else { tapControl(current.control, at); render(); }
@@ -630,13 +636,13 @@ function endGesture(event) {
 	}
 }
 proto.addEventListener('pointerup', endGesture);
-proto.addEventListener('pointercancel', () => { gesture = null; P.pressed = null; if (P.open < 1) animateOpen(0, 150); else render(); });
+proto.addEventListener('pointercancel', () => { gesture = null; P.pressed = null; if (P.open < 1) animateOpen(0, settleTime(false)); else render(); });
 
 document.querySelectorAll('[data-ha]').forEach(button => button.addEventListener('click', () => {
 	const action = button.dataset.ha;
-	if (action === 'bri80') { if (P.auto) { adjustTo(sliderFraction(80)); P.limit = null; } else P.bri = 80; }
+	if (action === 'bri80') { if (P.auto) { adjustTo(sliderFraction(80)); clearLimit(); } else P.bri = 80; }
 	if (action === 'auto') { P.auto = true; clearAdjustment(); }
-	if (action === 'autooff') { P.auto = false; P.adj = 0; P.limit = null; }
+	if (action === 'autooff') { P.auto = false; P.adj = 0; clearLimit(); }
 	if (action === 'lightoff') displayOff();
 	if (action === 'mute') P.muted = !P.muted;
 	if (action === 'mode') P.mode = 'wake';
