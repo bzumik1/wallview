@@ -368,7 +368,7 @@ The agent's update state ([`ota.md`](ota.md#agent-and-home-assistant)) drives a 
 
 - Logo, "Updating WallView", "2026.12.1 → 2026.12.2", progress bar with percent and the step ("Downloading", "Installing", "Restarting").
 - Below: "The panel restarts by itself. If the new version does not work, it goes back to 2026.12.1 automatically."
-- If the display was off or in the screensaver, it stays off; a touch shows the update screen. In a dark room it uses the night palette at the lowest brightness.
+- If the display was off or in the screensaver, it stays off; a touch shows the update screen. In a dark room it shows at the lowest brightness, in the day palette until it has night roles in the tokens.
 - Failure before the restart: "Update failed, nothing was changed" with the reason, for 30 s, then the previous screen.
 - After the restart, Boot and then the dashboard; "verifying" is not a separate screen. A rollback is reported in Home Assistant ("Last update", repair issue) and on Info.
 - "Restarting…" and "Resetting to factory settings…" use the same layout without the bar.

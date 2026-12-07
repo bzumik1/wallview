@@ -9,7 +9,7 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 [`tokens.json`](tokens.json) is the single source of every colour, size and timing below (the dashboard still has literal colours to move into it, #249); one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
 - The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities, background (gradient and glows), the tints of colour tokens (`rgba()` with an alpha) are copied by hand and not checked; it also still has literal colours (token hexes written out and off-token shades, listed in #249).
-- `wallview-ui` keeps its colours, clock and date size, weight, tracking and positions, and background (gradient and glows) as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, and another fails on any six-digit colour literal in `ui/src` that is not a token, so changing one without the other fails CI. Its radii, spacing, type sizes and tint alphas are literals in the drawing code and not checked; the logo's gradient stops come from `tools/logo/make-logo.py` and are the only colour literals outside the tokens.
+- `wallview-ui` keeps its colours, clock and date size, weight, tracking and positions, and background (gradient and glows) as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, and another fails on any six-digit colour literal in `ui/src` that is not a token, so changing one without the other fails CI. Its radii, spacing, type sizes and tint alphas are literals in the drawing code and not checked; the logo's gradient stops come from `tools/logo/make-logo.py` and are the only colour literals outside the tokens; they are not compared with that script. Colours in `ui/src` are written as `0xRRGGBB` `u32` constants, which is what the test finds.
 - The mockups in [`panel-ui/`](panel-ui/) and [`ha-dashboard/`](ha-dashboard/) (mockups and prototype) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
 Sizes are in dp: 1 dp is one CSS px of the 320×320 dp layout, 1.5 physical px or 0.225 mm. Contrast ratios below are WCAG 2 ratios on `surface` `#0F172A`.
@@ -47,7 +47,7 @@ Dark theme only.
 | `warm`, `heat`, `media` | `#FBBF24`, `#F97316`, `#8B5CF6` | dashboard states: a light on, heating, media playing | – |
 | `card`, `card-line` | `rgba(30, 41, 59, 0.66)`, `rgba(148, 163, 184, 0.22)` | dashboard cards over the background | – |
 
-`text-2` was `#94A3B8` until December 2026; it is lighter now on both surfaces because the panel is read from about 1.2 m on a 72 mm screen, and `#94A3B8` stays as `neutral` for tints. Amber or red follows one rule: amber for what recovers by itself, red only for what the person entered or must act on.
+`text-2` was `#94A3B8` until December 2026; it is lighter now on both surfaces because its 13–14 dp text is read from arm's length and status lines from about 1–1.2 m on a 72 mm screen ([Typography](#typography)), and `#94A3B8` stays as `neutral` for tints. Amber or red follows one rule: amber for what recovers by itself, red only for what the person entered or must act on.
 
 ### Night
 
@@ -59,7 +59,7 @@ In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui
 | `sheet`, `control`, `line` | `#05080F`, `#0B1220`, `#1A2333` | control centre sheet, its controls and their borders; value chips' border |
 | `text` | `#8A94A6` | control centre text (6.6:1 on the sheet) |
 | `text-strong` | `#C3CDDC` | the active segment, slider icons and values over a fill (7.2:1 on `fill`, 12.5:1 on the sheet) |
-| `text-ambient` | `#69788F` | clock, date and status, only on `background` black (4.7:1; on the sheet it would be 4.5:1 and on a control 4.2:1, so the control centre uses `text`) |
+| `text-ambient` | `#69788F` | clock, date and status, only on `background` black (4.7:1; on the sheet it would be 4.47:1 and on a control 4.18:1, both under 4.5:1, so the control centre uses `text`) |
 | `unavailable` | `#7F8A9C` | the unavailable Wake word segment |
 | `icon`, `icon-quiet` | `#6B7588`, `#4D5B70` | the (i) icon on the sheet; on black (3.1:1) |
 | `fill`, `fill-edge` | `#1E3A5F`, `#3D6A9E` | filled controls and their 2 dp edge |
@@ -75,7 +75,7 @@ In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui
 | State | Look |
 |---|---|
 | Pressed | white overlay at 10 % (night 6 %) over the control's shape until the gesture is decided ([Control centre](../panel-ui.md#layout)); the dashboard uses 8 % with its own timing ([Interaction](../ha-dashboard.md#interaction)). |
-| Pending | 60 % opacity while a value set on the dashboard waits for Home Assistant. The one exception to the 4.5:1 rule: for that moment (until Home Assistant confirms, normally under a second) a `text-2` label on a card drops to about 3.4:1, while the value itself in `text` keeps about 6:1. |
+| Pending | 60 % opacity while a value set on the dashboard waits for Home Assistant. The one exception to the 4.5:1 rule: for that moment (until Home Assistant confirms, normally under a second) `text-2` text on a card (labels and text values) drops to about 3.4:1, while the value itself in `text` keeps about 6:1. |
 | Disabled | 45 % opacity, no pressed state, for a control that does nothing when tapped. A control that is unavailable but explains itself when tapped (the Wake word without a model) stays readable instead and carries an "open elsewhere" arrow. |
 
 ## Typography
