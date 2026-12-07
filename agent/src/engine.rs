@@ -156,7 +156,7 @@ struct Health {
     next_reload: Option<Instant>,
     probed: bool,
     certificate: Option<String>,
-    thawed_by: Option<Instant>,
+    not_before: Option<Instant>,
 }
 
 impl Health {
@@ -188,7 +188,7 @@ impl Health {
                 for at in [&mut self.waiting_since, &mut self.next_reload].into_iter().flatten() {
                     *at = (*at).max(now + FROZEN_PAUSE);
                 }
-                self.thawed_by = Some(now + FROZEN_PAUSE);
+                self.hold_off(now + FROZEN_PAUSE);
             }
             Event::Crashed => {
                 self.waiting_since.get_or_insert(now);
@@ -218,6 +218,11 @@ impl Health {
         if let Some(at) = &mut self.next_reload {
             *at = (*at).max(now + ERROR_RELOAD);
         }
+        self.hold_off(now + ERROR_RELOAD);
+    }
+
+    fn hold_off(&mut self, until: Instant) {
+        self.not_before = Some(self.not_before.map_or(until, |at| at.max(until)));
     }
 
     fn retry_now(&mut self, now: Instant) {
@@ -225,13 +230,14 @@ impl Health {
             return;
         }
         self.error_pages = 0;
-        self.next_reload = Some(self.thawed_by.map_or(now, |thawed| thawed.max(now)));
+        self.next_reload = Some(self.not_before.map_or(now, |at| at.max(now)));
     }
 
     fn reload_due(&mut self, now: Instant) -> bool {
         let due = self.next_reload.is_some_and(|at| now >= at);
         if due {
             self.next_reload = Some(now + RELOAD_GUARD);
+            self.hold_off(now + ERROR_RELOAD);
         }
         due
     }
@@ -298,9 +304,9 @@ impl Engine {
         }
     }
 
-    pub fn home_assistant_connected(&self) {
-        let error_page = self.inner.page.lock().unwrap().as_ref().is_some_and(|page| page.class.is_error());
-        if error_page {
+    pub fn api_connection_opened(&self) {
+        let page = self.inner.page.lock().unwrap();
+        if page.as_ref().is_some_and(|page| page.class.is_error()) {
             self.inner.health.lock().unwrap().retry_now(Instant::now());
         }
     }
@@ -693,6 +699,31 @@ mod tests {
         health.retry_now(at(620));
         assert!(!health.reload_due(at(729)));
         assert!(health.reload_due(at(730)));
+        health.retry_now(at(732));
+        assert!(!health.reload_due(at(759)));
+        assert!(health.reload_due(at(760)));
+        health.apply(&error(), at(800));
+        health.navigating(at(801));
+        health.retry_now(at(802));
+        assert!(!health.reload_due(at(830)));
+        assert!(health.reload_due(at(831)));
+        health.apply(&error(), at(900));
+        health.retry_now(at(900));
+        assert!(health.reload_due(at(900)));
+    }
+
+    #[test]
+    fn an_api_connection_retries_only_an_error_page() {
+        let engine = Engine::default();
+        let now = Instant::now();
+        for (class, due) in [(None, false), (Some(PageClass::Dashboard), false), (Some(PageClass::Error), true), (Some(PageClass::CertificateError), true)] {
+            let mut health = Health::default();
+            health.apply(&Event::PageLoaded(page(PageClass::Error, Some("https://ha.local:8123"))), now);
+            *engine.inner.health.lock().unwrap() = health;
+            *engine.inner.page.lock().unwrap() = class.map(|class| page(class, Some("https://ha.local:8123")));
+            engine.api_connection_opened();
+            assert_eq!(engine.reload_due(Instant::now()), due, "{class:?}");
+        }
     }
 
     #[test]

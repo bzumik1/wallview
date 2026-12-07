@@ -383,7 +383,7 @@ fn serve_client(
 ) -> io::Result<Ending> {
     let incidents = &services.incidents;
     device.tokens.connection_opened();
-    device.engine.home_assistant_connected();
+    device.engine.api_connection_opened();
     let (incoming, messages) = mpsc::channel();
     thread::spawn(move || loop {
         match connection.receive() {
