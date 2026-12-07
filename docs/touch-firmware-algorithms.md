@@ -1581,7 +1581,7 @@ void publish(void)                                     /* flash 0x0568 */
     }
 no_point:
     if (*(u8*)0x20000065 == 0x55 || (*(u8*)0x20000064 == 0x55 && idle_frames == 6)) {
-        0x64 = 0x65 = 0; report[0] = 0; report[5] = 0; report[6] = 0xAB; INT active;   /* release, count 0 */
+        0x64 = 0x65 = 0; report[0] = 0; report[6] = 0xAB; report[5] = 0; INT active;   /* release, count 0; store order 0, 6, 5 [C, step-5 behaviour review 2026-12-07] */
     }
 }
 ```

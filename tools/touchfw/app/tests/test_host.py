@@ -218,14 +218,22 @@ def ref_publish(c):
     hook_calls = 1 if c["mode"] else 0
     pulse = [0, 0, 0]
     build = [0, 0, 0, 0, 0]
-    base, accesses = 0x1234, 0
+    base, accesses, order = 0x1234, 0, 0
     signal = lambda p: p & ~bit & 0xFF if c["mode"] == 0 else p | bit
+
+    def write(index, value):
+        nonlocal order
+        if report[index] != value:
+            report[index] = value
+            order = order * 10 + index + 1
+
     if not (c["mode"] and c["hook"]):
         if publish_wanted(c):
             sent = 0x55
             if c["palm"] and c["mode"] == 0:
                 if c["palm"] in (59, 1):
-                    report = [0xAB, 0, 0, 0, 0, 0, 0xAB]
+                    for index, value in enumerate((0xAB, 0, 0, 0, 0, 0, 0xAB)):
+                        write(index, value)
                     pulse = [1, 100, port & ~bit & 0xFF]
                     port |= bit
                     accesses = 7
@@ -243,10 +251,11 @@ def ref_publish(c):
                 port = signal(port)
         elif recal == 0x55 or (sent == 0x55 and c["quiet"] == 6):
             recal = sent = 0
-            report[0], report[5], report[6] = 0, 0, 0xAB
+            for index, value in ((0, 0), (6, 0xAB), (5, 0)):
+                write(index, value)
             port = signal(port)
             accesses = 3
-    return [port, recal, sent, *report, hook_calls, *pulse, *build, base, accesses]
+    return [port, recal, sent, *report, hook_calls, *pulse, *build, base, accesses, order]
 
 
 def s8(value):
@@ -918,6 +927,8 @@ class HostModules(unittest.TestCase):
         self.assertEqual(out[15][1:3], [0, 0])
         self.assertEqual(out[16][1:4], [0, 0, 0])
         self.assertEqual(out[17][1:10], [0, 0, 0, 0x22, 0x33, 0x44, 0x55, 0, 0xAB])
+        self.assertEqual([out[15][21], out[17][21]], [176, 76])
+        self.assertEqual(out[0][21], 0)
 
     def test_publish_palm(self):
         case = publish_case
@@ -932,6 +943,7 @@ class HostModules(unittest.TestCase):
             if p in (1, 59):
                 self.assertEqual(row[:10], [0x0F, 0, 0x55, 0xAB, 0, 0, 0, 0, 0, 0xAB])
                 self.assertEqual(pulse(row), [1, 100, 0x0B])
+                self.assertEqual(row[21], 234567)
             elif p:
                 self.assertEqual(row[:10], [0x0F, 0, 0x55, 0xAB, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77])
                 self.assertEqual(pulse(row), [0, 0, 0])

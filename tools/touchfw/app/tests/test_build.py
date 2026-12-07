@@ -1,10 +1,14 @@
 import struct
 import tempfile
 import unittest
+from pathlib import Path
 
 from support import needs_clang
 import build
+import isa
+import link
 import pack
+import rom
 
 
 @needs_clang
@@ -29,6 +33,65 @@ class Build(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", data, 0)[0], pack.INITIAL_SP)
         differing = [k for k in range(pack.IMAGE_SIZE) if images["vendor"][k] != images["S"][k]]
         self.assertEqual([k for k in differing if k < pack.CHECKSUM_AT], [0x1604 + 0xAE, 0x1604 + 0xB2])
+
+
+@needs_clang
+class AckWait(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as tmp:
+            build.build("vendor", tmp)
+            data = (Path(tmp) / "app.o").read_bytes()
+        linked = link.link_object(data, rom.symbols())
+        cls.image = bytes(pack.pack(bytes(linked.image)))
+        cls.functions = linked.functions
+        cls.address, cls.size = linked.functions[isa.ACK_WAIT]
+        cls.loop, _ = isa.ack_loop(cls.image, cls.address, cls.size)
+
+    def mutated(self, offset, old, new, fmt):
+        image = bytearray(self.image)
+        self.assertEqual(struct.unpack_from(fmt, image, offset)[0], old)
+        struct.pack_into(fmt, image, offset, new)
+        return isa.ack_wait_check(bytes(image), self.functions)[1]
+
+    def literal(self, value):
+        start = (self.address + 3) & ~3
+        found = [a for a in range(start, self.address + self.size + 8, 4)
+                 if struct.unpack_from("<I", self.image, a)[0] == value]
+        self.assertEqual(len(found), 1, hex(value))
+        return found[0]
+
+    def instruction(self, text):
+        index = self.loop["listing"].index(text)
+        return self.loop["head"] + 2 * index
+
+    def test_built_loop_passes(self):
+        lines, problems = isa.ack_wait_check(self.image, self.functions)
+        self.assertEqual(problems, [])
+        self.assertIn("10 cycles per pass", lines[1])
+        self.assertEqual(len(self.loop["listing"]), 7)
+
+    def test_bound_change_fails(self):
+        problems = self.mutated(self.literal(isa.ACK_PASSES - 1), isa.ACK_PASSES - 1, isa.ACK_PASSES, "<I")
+        self.assertTrue(any("37501 reads" in p for p in problems), problems)
+
+    def test_other_address_fails(self):
+        problems = self.mutated(self.literal(isa.ACK_ADDRESS), isa.ACK_ADDRESS, isa.ACK_ADDRESS + 4, "<I")
+        self.assertTrue(any("RAM reads" in p for p in problems), problems)
+
+    def test_extra_load_fails(self):
+        problems = self.mutated(self.instruction("cmp r3, #0xab"), 0x2BAB, 0x7803, "<H")
+        self.assertTrue(any("11 cycles per pass" in p for p in problems), problems)
+        self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
+
+    def test_halfword_load_fails(self):
+        problems = self.mutated(self.instruction("ldrb r3, [r0]"), 0x7803, 0x8803, "<H")
+        self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
+        self.assertTrue(any("RAM reads" in p for p in problems), problems)
+
+    def test_missing_function_fails(self):
+        functions = {k: v for k, v in self.functions.items() if k != isa.ACK_WAIT}
+        self.assertEqual(isa.ack_wait_check(self.image, functions)[1], ["ack_wait: not a function of the image"])
 
 
 if __name__ == "__main__":

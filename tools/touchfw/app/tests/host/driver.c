@@ -27,15 +27,37 @@ static _Alignas(8) uint8_t flash[FLASH_SIZE];
 
 #define HOST_BASE_AT_ACK 0x1df0u
 
+#define REPORT_TRACKED 7u
+
 static uint32_t report0_accesses;
 static uint32_t ack_at;
+static uint8_t report_seen[REPORT_TRACKED];
+static uint32_t report_order;
+
+static void note_report_writes(void)
+{
+    for (uint32_t i = 0; i < REPORT_TRACKED; i++) {
+        if (ram[REPORT_ADDRESS - RAM_BASE + i] != report_seen[i]) {
+            report_seen[i] = ram[REPORT_ADDRESS - RAM_BASE + i];
+            report_order = report_order * 10u + i + 1u;
+        }
+    }
+}
+
+static void track_report_writes(void)
+{
+    memcpy(report_seen, &ram[REPORT_ADDRESS - RAM_BASE], REPORT_TRACKED);
+    report_order = 0;
+}
 
 volatile uint8_t *host_address(uint32_t address)
 {
     if (address == REPORT_ADDRESS) {
+        note_report_writes();
         report0_accesses++;
         if (report0_accesses == ack_at) {
             ram[REPORT_ADDRESS - RAM_BASE] = REPORT_ACK;
+            report_seen[0] = REPORT_ACK;
             memcpy(&ram[0x20000aec - RAM_BASE], &(uint32_t){HOST_BASE_AT_ACK}, 4);
         }
     }
@@ -369,15 +391,17 @@ static void run_publish(void)
     reset_delay();
     report0_accesses = 0;
     ack_at = ack;
+    track_report_writes();
     publish();
+    note_report_writes();
     ack_at = 0;
     uint32_t accesses = report0_accesses;
     printf("%u %u %u", INT_PORT, RECAL_MARK, REPORT_SENT);
     print_bytes(REPORT, 7);
     printf(" %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32
-           " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
+           " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
            hook_calls, delay_calls, delay_units, delay_int_port, build_calls, build_base, build_int_port, build_sent,
-           build_passes, I2C_BASE, accesses);
+           build_passes, I2C_BASE, accesses, report_order);
 }
 
 static void run_release(void)

@@ -44,8 +44,8 @@ static void send_release(void)
     REPORT_SENT = 0;
     RECAL_MARK = 0;
     REPORT[0] = 0;
-    REPORT[5] = 0;
     REPORT[6] = REPORT_ACK;
+    REPORT[5] = 0;
     int_signal();
 }
 

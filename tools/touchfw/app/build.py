@@ -121,6 +121,10 @@ def build(variant="vendor", out=None):
     report.append(f"instructions checked: {count}, ARMv6-M only, no blx, cpsid, PRIMASK write, svc or bkpt"
                   if not isa_problems else f"instructions checked: {count}, problems")
 
+    loop_lines, loop_problems = isa.ack_wait_check(image, linked.functions)
+    problems += loop_problems
+    report += loop_lines
+
     frames = stack.parse_su((work / "app.su").read_text())
     result = stack.analyse(frames, linked.functions, linked.calls, vector_handlers(image, linked.functions))
     report += ["stack check:"] + [f"  {line}" for line in result.lines]

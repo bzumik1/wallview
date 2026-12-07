@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import bisect
 import datetime
 import hashlib
 import json
@@ -1130,7 +1131,7 @@ class Step4Probe(Step3Probe):
     def publish_return(self, chip, token):
         t0, touches, sent, recal = token
         released = MARKER in (sent, recal) and self.ram(REPORT_SENT) == 0 and self.ram(RECAL_MARK) == 0
-        self.publish_windows.append((t0, chip.now(), touches, released))
+        self.publish_windows.append((t0, chip.now(), touches, released, MARKER in (sent, recal)))
 
     def slot_problems(self):
         problems = []
@@ -1161,7 +1162,10 @@ class Step4Probe(Step3Probe):
         return checked, stuck
 
     def release_while_touched(self):
-        return [round(b / 1e9, 3) for a, b, touches, released in self.publish_windows if touches and released]
+        return [round(w[1] / 1e9, 3) for w in self.publish_windows if w[2] and w[3]]
+
+    def touched_with_marker(self):
+        return sum(1 for w in self.publish_windows if w[2] and w[4])
 
     def step4_items(self, touched, release_required=True):
         items = {
@@ -1169,9 +1173,14 @@ class Step4Probe(Step3Probe):
                 not self.rom_outside,
             "slot records plausible after every tracker (ids, flags, states, touch_count, reported positions "
             "inside 0..cfg16(0xa0/0xa2))": not self.slot_problems(),
-            "publish sends no release report while touch_count != 0 (0x20000064 and 0x20000065 not cleared)":
-                not self.release_while_touched(),
         }
+        name = ("no publish with touch_count != 0 clears a 0x55 marker (0x20000064 or 0x20000065) it found at entry, "
+                "so none sends a release report")
+        if touched:
+            items[name + "; checked on at least one such publish"] = (not self.release_while_touched()
+                                                                     and self.touched_with_marker() > 0)
+        else:
+            items[name] = not self.release_while_touched()
         if touched:
             checked, stuck = self.release_checks()
             items[f"touch_count > 0 while touched; after {RELEASE_FRAMES} frames without a candidate touch_count 0 "
@@ -1191,6 +1200,7 @@ class Step4Probe(Step3Probe):
                 "no_cand_frames_end": self.track_frames[-1]["no_cand"] if self.track_frames else None,
                 "slot_problems": self.slot_problems()[:5], "rom_outside_tracker": self.rom_outside[:5],
                 "release_while_touched_ms": self.release_while_touched()[:5],
+                "touched_publishes_with_marker": self.touched_with_marker(),
                 "releases_checked": self.release_checks()[0], "releases_stuck_ms": self.release_checks()[1][:5],
                 "trk_assign_live_slots": {k: self.assign_live.count(k) for k in sorted(set(self.assign_live))},
                 "max_live_slots": max((sum(rec["id"] != 0x0F for rec in f["slots"]) for f in self.track_frames),
@@ -1386,6 +1396,7 @@ class Step5Probe(Step4Probe):
         self.builds = []
         self.waits = []
         self.delays = []
+        self.open_publish = None
         self.chip.add_call_watch(symbols["ack_wait"], Window(lambda c: c.now(), self.wait_return))
         self.chip.add_call_watch(rom_veneers(("report_build",))["report_build"],
                                  Window(self.build_entry, self.build_return))
@@ -1394,11 +1405,12 @@ class Step5Probe(Step4Probe):
 
     def publish_entry(self, chip):
         token = super().publish_entry(chip)
-        return token, {"t0": token[0], "touches": token[1], "sent_in": token[2], "recal_in": token[3],
-                       "mode": self.ram(MODE_BYTE), "palm": self.ram(PALM_HOLDOFF),
-                       "quiet": self.ram(QUIET_FRAMES),
-                       "gesture": self.ram(0x20000A71), "builds_before": len(self.builds),
-                       "waits_before": len(self.waits)}
+        self.open_publish = {"t0": token[0], "touches": token[1], "sent_in": token[2], "recal_in": token[3],
+                             "mode": self.ram(MODE_BYTE), "palm": self.ram(PALM_HOLDOFF),
+                             "quiet": self.ram(QUIET_FRAMES),
+                             "gesture": self.ram(0x20000A71), "builds_before": len(self.builds),
+                             "waits_before": len(self.waits)}
+        return token, self.open_publish
 
     def publish_return(self, chip, token):
         base, record = token
@@ -1409,14 +1421,18 @@ class Step5Probe(Step4Probe):
                        "waited": len(self.waits) > record["waits_before"],
                        "released": self.publish_windows[-1][3]})
         self.publishes.append(record)
+        self.open_publish = None
 
     def wait_return(self, chip, t0):
         self.waits.append((t0, chip.now(), chip.read_ram(REPORT_RAM, 1)[0]))
 
     def build_entry(self, chip):
         diag = [chip.read_ram(a, 1)[0] for a in DIAG_BYTES]
+        current = self.open_publish
+        own = self.waits[current["waits_before"]:] if current else []
+        wait_end = own[-1][1] if own and own[-1][0] >= current["t0"] else None
         return (chip.now(), self.ram(I2C_BASE, 4), bytes(chip.read_ram(SLOT_RECORDS, SLOTS * SLOT_BYTES)),
-                self.ram(KEY_STATE), diag, self.waits[-1][1] if self.waits else None)
+                self.ram(KEY_STATE), diag, wait_end)
 
     def build_return(self, chip, token):
         t0, base, slots_raw, key_state, diag, wait_end = token
@@ -1556,7 +1572,8 @@ class Step5Probe(Step4Probe):
         items = {
             "0x20000064 = 0x55 after every mode-0 publish with touch_count != 0, from the first one on":
                 not self.first_marker_problems(),
-            "report_build only after the acknowledge wait of its publish, with 0x20000aec = 0x20000010":
+            "report_build only inside a publish, after an acknowledge wait of that same publish, with 0x20000aec = "
+            "0x20000010":
                 all(b["base"] == REPORT_RAM and b["wait_end"] is not None and b["wait_end"] <= b["t0"]
                     for b in self.builds),
             "every built report decodes (touch-firmware.md 8.4) to the slots reported at that publish":
@@ -1715,62 +1732,64 @@ def noack_host(runner, prog):
 
 
 def ack_loop(image, symbols):
-    sys.path.insert(0, str(SIM))
+    sys.path.insert(0, str(HERE))
     import capstone
-    import chip
+    import isa
     cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
     start = symbols["ack_wait"]
-    code = list(cs.disasm(image[start:start + 64], start))
-    head = next(ins for ins in code if ins.mnemonic == "ldrb")
-    back = next(ins for ins in code if ins.mnemonic in chip.CONDITIONAL and ins.address > head.address
-                and int(ins.op_str.lstrip("#"), 0) == head.address)
-    body = [ins for ins in code if head.address <= ins.address <= back.address]
-    cycles = sum(chip.insn_cycles(ins) for ins in body) + 2
-    return head.address, [f"{ins.mnemonic} {ins.op_str}".strip() for ins in body], cycles
+    ret = next(ins for ins in cs.disasm(image[start:start + 64], start) if ins.mnemonic == "bx")
+    loop, problems = isa.ack_loop(image, start, ret.address + ret.size - start)
+    return loop["head"], loop["listing"], loop["cycles"], problems
 
 
 def noack_check(image_path, symbols):
     chip, _, _, system = sim_imports()
     from frontend import AffinePanel, Finger
     image = image_path.read_bytes()
-    head, listing, static_cycles = ack_loop(image, symbols)
+    head, listing, static_cycles, loop_problems = ack_loop(image, symbols)
     label, row, col, _ = TOUCH_PLACES[-1]
     panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
     sim = system.vendor_system(str(image_path), panel=panel, take_point="instr")
     probe = Step5Probe(sim, symbols, image)
-    heads = []
+    heads, exceptions = [], []
     sim.chip.insn_listeners.append(lambda a: heads.append(sim.chip.now()) if a == head else None)
+    sim.chip.listen(lambda event, t, data: exceptions.append(t) if event == "exception" else None)
     sim.host.start("noack", noack_host)
     sim.run_ms(TOUCH_RUN_MS)
     resets = [c for _, c in sim.chip.resets if c != "reset line"]
     cycle = sim.chip.cycle_ps
-    passes, deltas = [], {}
+    passes, deltas, interrupted, odd = [], {}, {}, []
     for t0, t1, byte0 in probe.waits:
         inner = [t for t in heads if t0 <= t <= t1]
         passes.append(len(inner))
         for a, b in zip(inner, inner[1:]):
             d = round((b - a) / cycle)
-            deltas[d] = deltas.get(d, 0) + 1
+            if bisect.bisect_right(exceptions, b) > bisect.bisect_right(exceptions, a):
+                interrupted[d] = interrupted.get(d, 0) + 1
+            else:
+                deltas[d] = deltas.get(d, 0) + 1
+                if d != ACK_PASS_CYCLES:
+                    odd.append((round(a / 1e9, 4), d))
     timed_out = [w for w, n in zip(probe.waits, passes) if n == ACK_WAIT_PASSES]
     durations = [round((t1 - t0) / 1e9, 4) for t0, t1, _ in timed_out]
     nominal = ACK_WAIT_PASSES * ACK_PASS_CYCLES * cycle / 1e9
     step5_items, info = probe.step5_items(True, driver=False)
-    common = max(deltas, key=deltas.get) if deltas else None
     starts = sorted(t for t, n in probe.calls if n == "frame_start")
     touched = [(a, b) for a, b in zip(starts, starts[1:]) if TOUCH_MS[0] * MS_PS <= a <= TOUCH_MS[1] * MS_PS]
     items = {
-        f"ack_wait loop costs {ACK_PASS_CYCLES} cycles per pass under the simulator's time model (static)":
-            static_cycles == ACK_PASS_CYCLES,
+        f"ack_wait loop costs {ACK_PASS_CYCLES} cycles per pass under the simulator's time model (static, "
+        "isa.ack_loop as in build.py)": static_cycles == ACK_PASS_CYCLES and not loop_problems,
         f"every wait without an acknowledge reads report byte 0 exactly {ACK_WAIT_PASSES} times and ends with "
         "byte 0 != 0xAB": bool(probe.waits) and all(n == ACK_WAIT_PASSES and w[2] != ACK
                                                     for w, n in zip(probe.waits, passes)),
-        f"measured: consecutive passes {ACK_PASS_CYCLES} cycles apart (passes with an interrupt between excluded)":
-            common == ACK_PASS_CYCLES,
+        f"measured: every two consecutive passes {ACK_PASS_CYCLES} cycles apart unless an exception entry falls "
+        "between them": bool(deltas) and not odd,
         "after the timeout the report is still built and INT goes low": step5_items[
             "INT low at the end of every mode-0 publish that built a report"] and len(probe.builds) == len(probe.waits),
         **{k: v for k, v in step5_items.items() if k.startswith(("every built report", "INT edges", "report_build"))},
     }
     info.update({"loop": listing, "loop_static_cycles": static_cycles, "pass_cycle_counts": deltas,
+                 "interrupted_pass_cycle_counts": interrupted, "odd_passes": odd[:5],
                  "passes": passes[:20], "timed_out_wait_ms": durations[:20],
                  "nominal_wait_ms": round(nominal, 4),
                  "touched_frame_ms": [round((b - a) / 1e9, 3) for a, b in touched][:20]})
@@ -1798,7 +1817,10 @@ def late_ack_check(image_path, symbols):
             any(t0 <= w[1] <= t1 + 100 * 10 ** 6 for t0, t1 in acks) for w in spun),
         **step5_items,
     }
-    info.update({"spinning_waits": len(spun), "spun_ms": [round((w[1] - w[0]) / 1e9, 3) for w in spun][:10],
+    spun_ms = [round((w[1] - w[0]) / 1e9, 3) for w in spun]
+    info.update({"spinning_waits": len(spun), "spun_ms": spun_ms,
+                 "spun_ms_range": [min(spun_ms), max(spun_ms)] if spun_ms else None,
+                 "spun_start_ms": [round(w[0] / 1e9, 3) for w in spun],
                  "end_after_ack_stop_us": late[:10]})
     return step5_result(STEP5_LATE_CHECK, sim, probe, items, info, resets)
 
@@ -1846,7 +1868,8 @@ def mode5_run_check(image_path, symbols, run):
         items["mode 2: INT low only at frame step 14 (after noise_stat_cm, outside publish)"] = bool(lows) and all(
             any(r <= t and t - r < 2 * MS_PS for r in noise) and inside([(p["t0"], p["t1"]) for p in after], t)
             is None for t in lows)
-        items["mode 2: every acknowledge wait ends on 0xAB"] = all(w[2] == ACK for w in probe.waits)
+        items["mode 2: acknowledge waits run, and every one ends on 0xAB"] = bool(probe.waits) and all(
+            w[2] == ACK for w in probe.waits)
     elif mode == 3:
         items["mode 3: publish_hook non-zero, no report built, no INT edge after the change"] = (
             not built_after and not edges_after and not any(p["waited"] for p in after))
@@ -1940,14 +1963,15 @@ INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries",
              "touched_frames_with_candidate", "skipped_frames", "first_skipped_frame", "first_skipped_ms",
              "full_frames", "full_frames_ms",
              "periods_seen", "tracker_calls", "track_rom_calls", "touch_count_max", "touched_frames",
-             "no_cand_frames_end", "slot_problems", "rom_outside_tracker", "release_while_touched_ms",
+             "no_cand_frames_end", "slot_problems", "rom_outside_tracker", "release_while_touched_ms", "touched_publishes_with_marker",
              "static_bounds", "track", "releases_checked", "releases_stuck_ms", "trk_assign_live_slots", "max_live_slots", "mode5_tracker_calls", "first_mode5_frame_ms", "touch_count_in_mode5",
              "reports_built", "int_kinds", "palm_pulse_ms", "reads_checked", "read_problems", "reads_after_an_ack_ms",
              "lifts", "release_after_publishes",
              "release_problems", "palm_values_seen", "palm_problems", "waits", "waits_spun", "wait_max_ms",
              "marker_problems_ms", "first_report_int_ms", "release_int_ms", "empty_reports_read", "loop",
-             "loop_static_cycles", "pass_cycle_counts", "passes", "timed_out_wait_ms", "nominal_wait_ms",
-             "touched_frame_ms", "spinning_waits", "spun_ms", "end_after_ack_stop_us", "command_ms",
+             "loop_static_cycles", "pass_cycle_counts", "interrupted_pass_cycle_counts",
+             "odd_passes", "passes", "timed_out_wait_ms", "nominal_wait_ms",
+             "touched_frame_ms", "spinning_waits", "spun_ms", "spun_ms_range", "spun_start_ms", "end_after_ack_stop_us", "command_ms",
              "first_publish_in_mode_ms", "reports_built_in_mode", "int_edges_after", "palm_values_in_mode",
              "waits_timed_out_in_mode")
 

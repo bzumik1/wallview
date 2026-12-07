@@ -226,7 +226,8 @@ correction of `0x068a` is applied once, before detection. Detail in [algorithms]
 2. Report wanted if `0x20000a23` (touches) != 0, or `0x20000a66 >= cfg[0x28]` and bit 7 of `0x20000a60` (key
    event), and the gesture state `0x20000a71` == 0.
 3. No report wanted: if `0x20000065 == 0x55`, or `0x20000064 == 0x55` and `0x20000a1d == 6`, write a release
-   report (`D000` = 0, `D005` = 0, `D006` = `0xAB`), clear both markers and pull INT low in mode 0 (high in other
+   report (`D000` = 0, then `D006` = `0xAB`, then `D005` = 0; the store order **[C, step-5 behaviour review
+   2026-12-07]**), clear both markers and pull INT low in mode 0 (high in other
    modes). Otherwise nothing. `0x20000a1d` (`quiet_frames`) counts frames without a detected touch, so with the
    track hold of `cfg[0x2d]` - 1 frames the count-0 release follows two frames after the frame that reports the
    point with event 0 (algorithms 12.5, 16) **[C]** arithmetic.
