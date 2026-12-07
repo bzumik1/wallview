@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_first_sign_in_stays_in_setup() {
+    fn a_first_sign_in_back_on_the_login_page_without_a_dashboard_stays_in_setup() {
         let mut tracker = Tracker::default();
         let now = Instant::now();
         let page = |page: &str, marker: bool| Facts {
