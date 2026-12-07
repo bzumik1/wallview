@@ -7,12 +7,13 @@ cc=${CC:-cc}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for p in "$patches"/0003-*.patch "$patches"/0004-*.patch "$patches"/0007-*.patch; do
+for p in "$patches"/0003-*.patch "$patches"/0004-*.patch "$patches"/0007-*.patch "$patches"/0008-*.patch; do
 	(cd "$tmp" && git apply --include='board/itead/nspanel_pro_86/boot_guard.*' \
 		--include='board/itead/nspanel_pro_86/boot_regs.h' \
+		--include='board/itead/nspanel_pro_86/spl_guard.c' \
 		--include='board/itead/nspanel_pro_86/tpl_watchdog.c' "$p")
 done
-mkdir "$tmp/include" "$tmp/include/asm"
+mkdir -p "$tmp/include/asm/arch-rockchip" "$tmp/include/linux"
 cat >"$tmp/include/asm/io.h" <<'EOF'
 #ifndef FAKE_ASM_IO_H
 #define FAKE_ASM_IO_H
@@ -215,6 +216,10 @@ int main(void)
 	check_value("wv_guard_os_reg7", WV_REASON_MARKER, wv_guard_os_reg7(WV_REASON_MARKER), 0x57564702);
 	check_value("wv_guard_os_reg7", WV_REASON_LOAD, wv_guard_os_reg7(WV_REASON_LOAD), 0x57564703);
 	check_value("wv_tries after guard", 0x57564701, wv_tries(wv_guard_os_reg7(WV_REASON_TRIES)), 0);
+	check_value("wv_guard_write_failed_dnl", WV_REASON_NONE, wv_guard_write_failed_dnl(WV_REASON_NONE), 0);
+	check_value("wv_guard_write_failed_dnl", WV_REASON_TRIES, wv_guard_write_failed_dnl(WV_REASON_TRIES), 1);
+	check_value("wv_guard_write_failed_dnl", WV_REASON_MARKER, wv_guard_write_failed_dnl(WV_REASON_MARKER), 0);
+	check_value("wv_guard_write_failed_dnl", WV_REASON_LOAD, wv_guard_write_failed_dnl(WV_REASON_LOAD), 0);
 
 	printf("%d checks, %d failures\n", checks, failures);
 
@@ -225,3 +230,324 @@ EOF
 "$cc" -std=c99 -Wall -Wextra -Werror -I"$tmp/include" -I"$src" -o "$tmp/test" \
 	"$tmp/test.c" "$src/boot_guard.c" "$src/tpl_watchdog.c"
 "$tmp/test"
+
+cat >"$tmp/include/blk.h" <<'EOF'
+#ifndef FAKE_BLK_H
+#define FAKE_BLK_H
+
+typedef unsigned char u8;
+typedef unsigned long lbaint_t;
+
+struct blk_desc {
+	unsigned long blksz;
+};
+
+unsigned long blk_dread(struct blk_desc *desc, lbaint_t start, unsigned long count, void *buf);
+unsigned long blk_dwrite(struct blk_desc *desc, lbaint_t start, unsigned long count, const void *buf);
+int blk_dselect_hwpart(struct blk_desc *desc, int hwpart);
+
+#endif
+EOF
+cat >"$tmp/include/memalign.h" <<'EOF'
+#define ALLOC_CACHE_ALIGN_BUFFER(type, name, size) type name[size] __attribute__((aligned(64)))
+EOF
+cat >"$tmp/include/mmc.h" <<'EOF'
+struct mmc;
+int mmc_init_device(int num);
+struct mmc *find_mmc_device(int dev_num);
+int mmc_init(struct mmc *mmc);
+struct blk_desc *mmc_get_blk_desc(struct mmc *mmc);
+EOF
+cat >"$tmp/include/spl.h" <<'EOF'
+void spl_board_init(void);
+void board_spl_boot_failed(void);
+EOF
+cat >"$tmp/include/asm/arch-rockchip/bootrom.h" <<'EOF'
+#define BROM_BOOT_NEXTSTAGE 1
+#define BROM_BOOT_ENTER_DNL 2
+void back_to_bootrom(int brom_cmd);
+EOF
+cat >"$tmp/include/asm/byteorder.h" <<'EOF'
+typedef unsigned int __le32;
+#define le32_to_cpup(p) (*(const unsigned int *)(p))
+#define cpu_to_le32(x) ((__le32)(x))
+EOF
+echo '#define EIO 5' >"$tmp/include/linux/errno.h"
+echo '#include <string.h>' >"$tmp/include/linux/string.h"
+
+cat >"$tmp/spl.c" <<'EOF'
+#include <setjmp.h>
+#include <stdio.h>
+#include <string.h>
+#include <blk.h>
+#include <spl.h>
+#include <asm/arch-rockchip/bootrom.h>
+#include "boot_guard.h"
+#include "boot_regs.h"
+
+#define SECTOR_ID 64UL
+#define SECTOR_MARKER 0x59c3ffUL
+#define ID_VALID 0x0ff0aa55u
+
+enum outcome { BOOTS_ON, GUARD_WAIT, DOWNLOAD };
+
+static const char *const outcome_name[] = { "boots on", "guard wait", "download mode" };
+
+static struct blk_desc emmc_desc = { 512 };
+static int emmc_ok, marker_read_ok, id_write_ok, marker_write_ok;
+static unsigned int os_reg7, id_word, marker_word, glb_rst_con;
+static unsigned int wdt_restarts, stray, id_writes, marker_writes, nonzero_tail;
+static int brom_cmd;
+static jmp_buf out;
+static int failures;
+static int checks;
+
+unsigned int fake_readl(unsigned long addr)
+{
+	if (addr == WV_OS_REG7)
+		return os_reg7;
+	stray++;
+	return 0;
+}
+
+void fake_writel(unsigned int value, unsigned long addr)
+{
+	if (addr == WV_OS_REG7) {
+		os_reg7 = value;
+		if ((value & WV_OS_REG7_MAGIC_MASK) == WV_OS_REG7_GUARD)
+			longjmp(out, 1 + GUARD_WAIT);
+	} else if (addr == WV_CRU_GLB_RST_CON) {
+		glb_rst_con = value;
+	} else if (addr == WV_WDT_CRR && value == WV_WDT_CRR_RESTART) {
+		wdt_restarts++;
+	} else {
+		stray++;
+	}
+}
+
+void back_to_bootrom(int cmd)
+{
+	brom_cmd = cmd;
+	longjmp(out, 1 + DOWNLOAD);
+}
+
+int mmc_init_device(int num)
+{
+	return num != 0 || !emmc_ok;
+}
+
+struct mmc *find_mmc_device(int dev_num)
+{
+	return dev_num == 0 ? (struct mmc *)&emmc_desc : NULL;
+}
+
+int mmc_init(struct mmc *mmc)
+{
+	return mmc == NULL;
+}
+
+struct blk_desc *mmc_get_blk_desc(struct mmc *mmc)
+{
+	return (struct blk_desc *)mmc;
+}
+
+int blk_dselect_hwpart(struct blk_desc *desc, int hwpart)
+{
+	return desc != &emmc_desc || hwpart != 0;
+}
+
+unsigned long blk_dread(struct blk_desc *desc, lbaint_t start, unsigned long count, void *buf)
+{
+	if (desc != &emmc_desc || count != 1 || start != SECTOR_MARKER || !marker_read_ok) {
+		if (start != SECTOR_MARKER)
+			stray++;
+		return 0;
+	}
+	memset(buf, 0xa5, 512);
+	memcpy(buf, &marker_word, 4);
+	return 1;
+}
+
+unsigned long blk_dwrite(struct blk_desc *desc, lbaint_t start, unsigned long count, const void *buf)
+{
+	const unsigned char *b = buf;
+	unsigned int word, i;
+
+	if (desc != &emmc_desc || count != 1) {
+		stray++;
+		return 0;
+	}
+	memcpy(&word, buf, 4);
+	for (i = 4; i < 512; i++)
+		if (b[i])
+			nonzero_tail++;
+	if (start == SECTOR_ID) {
+		id_writes++;
+		if (!id_write_ok)
+			return 0;
+		id_word = word;
+		return 1;
+	}
+	if (start == SECTOR_MARKER) {
+		marker_writes++;
+		if (!marker_write_ok)
+			return 0;
+		marker_word = word;
+		return 1;
+	}
+	stray++;
+	return 0;
+}
+
+static void check(int ok, const char *what, const char *ctx)
+{
+	checks++;
+	if (!ok) {
+		failures++;
+		printf("FAIL %s: %s\n", ctx, what);
+	}
+}
+
+static void reset_sim(unsigned int reg, unsigned int marker, int emmc, int mread, int idw, int mw)
+{
+	os_reg7 = reg;
+	marker_word = marker;
+	id_word = ID_VALID;
+	emmc_ok = emmc;
+	marker_read_ok = mread;
+	id_write_ok = idw;
+	marker_write_ok = mw;
+	glb_rst_con = 0;
+	wdt_restarts = 0;
+	stray = 0;
+	id_writes = 0;
+	marker_writes = 0;
+	nonzero_tail = 0;
+	brom_cmd = 0;
+}
+
+static void expect(enum outcome got, enum outcome want, unsigned int reg, unsigned int marker,
+		   unsigned int id_want, unsigned int marker_want, unsigned int reg_want,
+		   const char *ctx)
+{
+	char what[160];
+
+	snprintf(what, sizeof(what), "outcome %s, want %s", outcome_name[got], outcome_name[want]);
+	check(got == want, what, ctx);
+	check(want != DOWNLOAD || brom_cmd == BROM_BOOT_ENTER_DNL, "download mode command", ctx);
+	check(id_word == id_want, "sector 64", ctx);
+	check(marker_word == marker_want, "marker", ctx);
+	check(os_reg7 == reg_want, "OS_REG7", ctx);
+	check(stray == 0, "stray access", ctx);
+	check(nonzero_tail == 0, "sector tail not zero", ctx);
+	(void)reg;
+	(void)marker;
+}
+
+static void run_spl(unsigned int reg, unsigned int marker, int emmc, int mread, int idw, int mw)
+{
+	enum outcome got, want;
+	enum wv_reason reason = WV_REASON_NONE;
+	unsigned int id_want = ID_VALID, marker_want = marker, reg_want = reg;
+	int marker_seen = emmc && mread;
+	int set = marker_seen && (marker == WV_MARKER_TRIAL || marker == WV_MARKER_TRY);
+	unsigned int tries = (reg & WV_OS_REG7_MAGIC_MASK) == WV_OS_REG7_TRIES ? reg & 0xff : 0;
+	char ctx[160];
+	volatile int r;
+
+	snprintf(ctx, sizeof(ctx), "spl_board_init os_reg7=%08x marker=%08x emmc=%d read=%d id_write=%d marker_write=%d",
+		 reg, marker, emmc, mread, idw, mw);
+	reset_sim(reg, marker, emmc, mread, idw, mw);
+	r = setjmp(out);
+	if (r == 0) {
+		spl_board_init();
+		got = BOOTS_ON;
+	} else {
+		got = (enum outcome)(r - 1);
+	}
+
+	want = BOOTS_ON;
+	if (tries > WV_TRIES_MAX)
+		reason = WV_REASON_TRIES;
+	else if (marker_seen && marker == WV_MARKER_TRY)
+		reason = WV_REASON_MARKER;
+
+	if (reason != WV_REASON_NONE) {
+		if (!emmc || !idw) {
+			want = reason == WV_REASON_TRIES ? DOWNLOAD : BOOTS_ON;
+		} else {
+			id_want = 0;
+			if (set && mw)
+				marker_want = 0;
+			reg_want = WV_OS_REG7_GUARD | reason;
+			want = GUARD_WAIT;
+		}
+	} else if (marker_seen && marker == WV_MARKER_TRIAL && mw) {
+		marker_want = WV_MARKER_TRY;
+	}
+
+	expect(got, want, reg, marker, id_want, marker_want, reg_want, ctx);
+	check(glb_rst_con == WV_GLB_RST_CON_WDT_SND, "CRU_GLB_RST_CON", ctx);
+	check(wdt_restarts >= 1, "watchdog restart", ctx);
+	check(id_writes <= 1, "sector 64 written more than once", ctx);
+	check(emmc || (id_writes == 0 && marker_writes == 0), "write without eMMC", ctx);
+	check(reason != WV_REASON_NONE || id_writes == 0, "sector 64 written without guard", ctx);
+}
+
+static void run_failed(unsigned int reg, unsigned int marker, int emmc, int mread, int idw, int mw)
+{
+	enum outcome got, want;
+	unsigned int id_want = ID_VALID, marker_want = marker, reg_want = reg;
+	int set = emmc && mread && (marker == WV_MARKER_TRIAL || marker == WV_MARKER_TRY);
+	char ctx[160];
+	volatile int r;
+
+	snprintf(ctx, sizeof(ctx), "board_spl_boot_failed os_reg7=%08x marker=%08x emmc=%d read=%d id_write=%d marker_write=%d",
+		 reg, marker, emmc, mread, idw, mw);
+	reset_sim(reg, marker, emmc, mread, idw, mw);
+	r = setjmp(out);
+	if (r == 0) {
+		board_spl_boot_failed();
+		got = BOOTS_ON;
+	} else {
+		got = (enum outcome)(r - 1);
+	}
+
+	want = BOOTS_ON;
+	if (emmc && idw) {
+		id_want = 0;
+		if (set && mw)
+			marker_want = 0;
+		reg_want = WV_OS_REG7_GUARD | WV_REASON_LOAD;
+		want = GUARD_WAIT;
+	}
+	expect(got, want, reg, marker, id_want, marker_want, reg_want, ctx);
+}
+
+int main(void)
+{
+	static const unsigned int regs[] = {
+		0x00000000, 0x57565400, 0x57565401, 0x57565402, 0x57565403, 0x57565404,
+		0x57565405, 0x575654ff, 0x57564701, 0x12345604, 0xffffffff,
+	};
+	static const unsigned int markers[] = {
+		0x00000000, WV_MARKER_TRIAL, WV_MARKER_TRY, 0x59525456, 0xffffffff,
+	};
+	unsigned int i, j, k;
+
+	for (i = 0; i < sizeof(regs) / sizeof(regs[0]); i++)
+		for (j = 0; j < sizeof(markers) / sizeof(markers[0]); j++)
+			for (k = 0; k < 16; k++) {
+				run_spl(regs[i], markers[j], k & 1, !!(k & 2), !!(k & 4), !!(k & 8));
+				run_failed(regs[i], markers[j], k & 1, !!(k & 2), !!(k & 4), !!(k & 8));
+			}
+
+	printf("%d spl_guard checks, %d failures\n", checks, failures);
+
+	return failures != 0;
+}
+EOF
+
+"$cc" -std=c99 -Wall -Wextra -Werror -I"$tmp/include" -I"$src" -o "$tmp/spl" \
+	"$tmp/spl.c" "$src/spl_guard.c" "$src/boot_guard.c"
+"$tmp/spl"

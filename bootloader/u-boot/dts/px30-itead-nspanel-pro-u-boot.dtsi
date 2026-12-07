@@ -8,31 +8,3 @@
 		u-boot,spl-boot-order = "same-as-spl", &emmc;
 	};
 };
-
-&emmc_clk {
-	bootph-all;
-};
-
-&emmc_cmd {
-	bootph-all;
-};
-
-&emmc_bus8 {
-	bootph-all;
-};
-
-&gpio0 {
-	bootph-all;
-};
-
-&pinctrl {
-	bootph-all;
-};
-
-&pcfg_pull_none_8ma {
-	bootph-all;
-};
-
-&pcfg_pull_up_8ma {
-	bootph-all;
-};

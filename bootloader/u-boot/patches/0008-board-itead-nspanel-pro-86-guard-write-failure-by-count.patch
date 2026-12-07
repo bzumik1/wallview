@@ -1,0 +1,67 @@
+diff --git a/board/itead/nspanel_pro_86/boot_guard.c b/board/itead/nspanel_pro_86/boot_guard.c
+index 6e588841..dac027b9 100644
+--- a/board/itead/nspanel_pro_86/boot_guard.c
++++ b/board/itead/nspanel_pro_86/boot_guard.c
+@@ -58,3 +58,8 @@ unsigned int wv_guard_os_reg7(enum wv_reason reason)
+ {
+ 	return WV_OS_REG7_GUARD | ((unsigned int)reason & WV_OS_REG7_VALUE_MASK);
+ }
++
++int wv_guard_write_failed_dnl(enum wv_reason reason)
++{
++	return reason == WV_REASON_TRIES;
++}
+diff --git a/board/itead/nspanel_pro_86/boot_guard.h b/board/itead/nspanel_pro_86/boot_guard.h
+index 1f121fea..adf98f09 100644
+--- a/board/itead/nspanel_pro_86/boot_guard.h
++++ b/board/itead/nspanel_pro_86/boot_guard.h
+@@ -32,5 +32,6 @@ enum wv_action wv_guard_decide(unsigned int os_reg7, unsigned int marker,
+ 			       int marker_ok, enum wv_reason *reason);
+ int wv_marker_is_set(unsigned int marker, int marker_ok);
+ unsigned int wv_guard_os_reg7(enum wv_reason reason);
++int wv_guard_write_failed_dnl(enum wv_reason reason);
+ 
+ #endif
+diff --git a/board/itead/nspanel_pro_86/spl_guard.c b/board/itead/nspanel_pro_86/spl_guard.c
+index a108fe17..41a9731c 100644
+--- a/board/itead/nspanel_pro_86/spl_guard.c
++++ b/board/itead/nspanel_pro_86/spl_guard.c
+@@ -4,6 +4,7 @@
+ #include <memalign.h>
+ #include <mmc.h>
+ #include <spl.h>
++#include <asm/arch-rockchip/bootrom.h>
+ #include <asm/byteorder.h>
+ #include <asm/io.h>
+ #include <linux/errno.h>
+@@ -59,18 +60,28 @@ static int wv_sector_write(struct blk_desc *desc, lbaint_t sector,
+ 	return blk_dwrite(desc, sector, 1, buf) == 1 ? 0 : -EIO;
+ }
+ 
++static void wv_guard_failed(enum wv_reason reason)
++{
++	if (wv_guard_write_failed_dnl(reason))
++		back_to_bootrom(BROM_BOOT_ENTER_DNL);
++}
++
+ static void wv_guard(struct blk_desc *desc, enum wv_reason reason)
+ {
+ 	unsigned int marker = 0;
+ 	int marker_ok;
+ 
+-	if (!desc)
++	if (!desc) {
++		wv_guard_failed(reason);
+ 		return;
++	}
+ 
+ 	marker_ok = wv_marker_read(desc, &marker);
+ 
+-	if (wv_sector_write(desc, WV_ID_BLOCK_SECTOR, 0))
++	if (wv_sector_write(desc, WV_ID_BLOCK_SECTOR, 0)) {
++		wv_guard_failed(reason);
+ 		return;
++	}
+ 
+ 	if (wv_marker_is_set(marker, marker_ok))
+ 		wv_sector_write(desc, WV_MARKER_SECTOR, 0);
