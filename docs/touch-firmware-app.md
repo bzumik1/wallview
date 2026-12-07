@@ -120,7 +120,8 @@ Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): zero `0x20000000-0x20
 then the `app_init` sequence in vendor order, then the frame loop. Nothing touches the I²C pins or their pad
 registers before `i2c_init`, and start-up before the first frame stays as short as the vendor's
 ([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code) precondition 2). Open:
-the zeroing alone makes ours 24.6 µs later at the first frame (F1 below, decision for Jakub).
+the zeroing alone makes ours 24.6 µs later at the first frame (F1 below: both options and their costs, decision for
+Jakub).
 
 **ROM fingerprint** (G-BOOT-9 safeguard, step 7). It runs first, before any ROM call and before `nvic_init` enables
 IRQ1, so nothing depends on the ROM it checks and it does not interleave with the watchdog feed (whose state at reset
@@ -808,7 +809,15 @@ word loop. The first `timer_load` now comes 27.2 µs after the vendor's and the 
 and from there to the first `frame_start` ours is 61 cycles faster. The vendor does not zero these regions as a whole
 (about 1040 bytes of them stay as the boot ROM left them); a full unroll would save only about 39 cycles (1.6 µs) for
 128 more bytes of code. Precondition 2 asks for start-up as short as the vendor's, so the +24.6 µs is open as a
-decision for Jakub: keep it for a deterministic RAM, or zero only what the vendor zeroes.
+decision for Jakub; the image keeps full zeroing until he decides:
+
+| | A: zero both regions in full (current) | B: zero only what the vendor zeroes, plus what our code needs |
+|---|---|---|
+| what runs | `zero_ram`, 64 bytes of code, 655 cycles for 2032 bytes | no `zero_ram`: the image has no `.data` or `.bss` (every variable sits at its vendor address) and `app_init` already writes, in vendor order, what the vendor writes |
+| start-up | first `timer_load` +27.2 µs, first `frame_start` +24.6 µs after the vendor's | first `timer_load` within 5 cycles (0.2 µs) of the vendor's, first `frame_start` 61 cycles (2.5 µs) before it; a 61-cycle pad after `timer_load` makes it equal |
+| after the first frame | equal | equal |
+| RAM at the first frame | the same after every reset; the emulator's `zero` policy compares both regions in full | the about 1040 bytes the vendor leaves uninitialised keep what the boot ROM or the previous run left, as on the vendor |
+| what it costs | 24.6 µs more from reset to the first frame than the vendor; nothing of ours can read stale RAM | a read of ours before the first write of one of those bytes is caught only by the lockstep under the `random` and `kept` policies (step 6), and only where the scenarios reach it; the deliberate difference of section 5 (zeros in a report read before the first report is built) becomes the vendor's random content; the G-BOOT-4 row of section 9 and the section 6 RAM rows change; the steps 0-6 attestations are run again |
 Whole-run drift after these changes (quiet panel, frame starts 300-1500 ms, ours minus vendor, against the
 reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on both); idle is +17.7 µs throughout
 (start-up +24.6 µs, then frames 1-4 shorter); at 1500 ms one finger +13.0 µs, four +6.8 µs, six +1.6 µs; largest
@@ -993,7 +1002,7 @@ image when the version is not higher (touch-firmware.md 14.6 item 5) **[C]**.
 
 | Gap | Effect on the application | Plan |
 |---|---|---|
-| G-BOOT-4 | RAM content at entry | zero both RAM regions at start (section 2) |
+| G-BOOT-4 | RAM content at entry | zero both RAM regions at start (section 2); open decision for Jakub against zeroing only what the vendor zeroes (section 7, F1) |
 | G-BOOT-2, G-BOOT-5 | what the boot code checks | keep `0x1dd4-0x1dfb` byte for byte, correct checksum |
 | G-BOOT-9 | ROM of other units | fingerprint check, step 7; only the development panel is targeted |
 | G-MEM-1, G-MEM-2 | RAM size, real stack depth | no RAM above `0x20000aef`; static check and emulator high-water; a measured value needs a flash |
