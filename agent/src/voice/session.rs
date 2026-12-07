@@ -90,7 +90,7 @@ impl Inbox {
     }
 
     fn api(&self, message_type: u16, data: &[u8]) -> bool {
-        if !reserve(&self.queued.api, data.len(), API_QUEUE_BYTES) {
+        if !reserve(&self.queued.api, queued_size(data), API_QUEUE_BYTES) {
             if !self.queued.dropping.swap(true, Ordering::SeqCst) {
                 crate::log_notice!("voice: the session is not keeping up, dropping Home Assistant messages");
             }
@@ -99,18 +99,22 @@ impl Inbox {
         self.queued.dropping.store(false, Ordering::SeqCst);
         let sent = self.messages.send(Inbound::Api(message_type, data.to_vec())).is_ok();
         if !sent {
-            self.queued.api.fetch_sub(data.len(), Ordering::SeqCst);
+            self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst);
         }
         sent
     }
 
     fn taken(&self, message: &Inbound) {
         match message {
-            Inbound::Api(_, data) => self.queued.api.fetch_sub(data.len(), Ordering::SeqCst),
+            Inbound::Api(_, data) => self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst),
             Inbound::Microphone(..) => self.queued.microphone.fetch_sub(1, Ordering::SeqCst),
             Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(_) => return,
         };
     }
+}
+
+fn queued_size(data: &[u8]) -> usize {
+    data.len() + std::mem::size_of::<Inbound>()
 }
 
 fn reserve(queued: &AtomicUsize, amount: usize, limit: usize) -> bool {
@@ -1081,11 +1085,11 @@ mod tests {
     fn the_inbox_never_blocks_and_bounds_microphone_chunks_and_home_assistant_bytes() {
         let (inbox, messages) = Inbox::new();
         let chunk = [0u8; 1024];
-        let fitting = API_QUEUE_BYTES / chunk.len();
+        let fitting = API_QUEUE_BYTES / queued_size(&chunk);
         for index in 0..fitting {
             assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk), "message {index} was refused");
         }
-        assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk));
         for _ in 0..MICROPHONE_QUEUE * 2 {
             assert!(inbox.microphone(1, vec![0; 4]));
         }
