@@ -276,6 +276,7 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             Facts { version: "2026.12.10.dev128+g9faef2e.d20261207.dirty.build.host.local".into(), ..facts.clone() },
             None,
         ),
+        ("info-compressed-address", Kind::Info, Facts { address: Some("2a02:2001:2001:2001:c0::1".into()), ..facts.clone() }, None),
     ]
 }
 

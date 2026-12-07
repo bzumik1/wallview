@@ -252,7 +252,7 @@ impl Fonts {
             for (index, (runs, piece_width)) in pieces.into_iter().enumerate() {
                 let line = lines.last_mut().expect("at least one line");
                 let gap = if line.runs.is_empty() || index > 0 { 0.0 } else { space };
-                if !line.runs.is_empty() && line.width + gap + piece_width > width {
+                if !line.runs.is_empty() && line.width + gap + piece_width > width + 0.01 {
                     lines.push(Line::default());
                 }
                 let line = lines.last_mut().expect("at least one line");
@@ -348,13 +348,18 @@ fn words(spans: &[Span]) -> Vec<Vec<(String, bool)>> {
 }
 
 fn pieces(word: &[(String, bool)], break_after: &[char]) -> Vec<Vec<(String, bool)>> {
+    let characters: Vec<(char, bool)> =
+        word.iter().flat_map(|(text, emphasis)| text.chars().map(|character| (character, *emphasis))).collect();
     let mut pieces: Vec<Vec<(String, bool)>> = vec![Vec::new()];
-    for (text, emphasis) in word {
-        for part in text.split_inclusive(break_after) {
-            pieces.last_mut().expect("at least one piece").push((part.to_string(), *emphasis));
-            if part.ends_with(break_after) {
-                pieces.push(Vec::new());
-            }
+    for (index, &(character, emphasis)) in characters.iter().enumerate() {
+        let piece = pieces.last_mut().expect("at least one piece");
+        match piece.last_mut() {
+            Some((text, last_emphasis)) if *last_emphasis == emphasis => text.push(character),
+            _ => piece.push((character.to_string(), emphasis)),
+        }
+        let next_breaks = characters.get(index + 1).is_some_and(|(next, _)| break_after.contains(next));
+        if break_after.contains(&character) && !next_breaks {
+            pieces.push(Vec::new());
         }
     }
     pieces.retain(|piece| !piece.is_empty());
@@ -499,6 +504,16 @@ mod tests {
         let word = vec![("ab".to_string(), false), ("cd:".to_string(), true), ("ef".to_string(), false)];
         assert_eq!(pieces(&word, &[':']), [vec![("ab".to_string(), false), ("cd:".to_string(), true)], vec![("ef".to_string(), false)]]);
         assert_eq!(pieces(&word, &[]), vec![word]);
+    }
+
+    #[test]
+    fn a_run_of_separators_stays_together() {
+        let texts = |word: Vec<(String, bool)>| -> Vec<String> {
+            pieces(&word, &[':', '.', '+']).into_iter().map(|piece| piece.into_iter().map(|(text, _)| text).collect()).collect()
+        };
+        assert_eq!(texts(vec![("2a02:c0::1".to_string(), false)]), ["2a02:", "c0::", "1"]);
+        assert_eq!(texts(vec![("a:".to_string(), false), (":b".to_string(), true)]), ["a::", "b"]);
+        assert_eq!(texts(vec![("::1".to_string(), false)]), ["::", "1"]);
     }
 
     #[test]
