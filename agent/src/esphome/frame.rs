@@ -309,8 +309,10 @@ mod tests {
         let started = Instant::now();
         connection.sender().close();
         assert!(started.elapsed() < std::time::Duration::from_millis(500));
-        let (_, failed_at) = blocked.join().unwrap();
+        let (error, failed_at) = blocked.join().unwrap();
+        assert!(failed_at >= started);
         assert!(failed_at.duration_since(started) < std::time::Duration::from_secs(1));
+        assert!(!matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
         assert!(connection.sender().send(1, b"after close").is_err());
         drop(client);
     }
