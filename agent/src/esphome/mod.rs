@@ -901,7 +901,9 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
         VOICE_ASSISTANT_CONFIGURATION_REQUEST => send_message(sender, VOICE_ASSISTANT_CONFIGURATION_RESPONSE, voice::wake_word_configuration(&device.voice))?,
         VOICE_ASSISTANT_SET_CONFIGURATION => voice::set_wake_word_configuration(&device.voice, data),
         VOICE_ASSISTANT_ANNOUNCE_REQUEST => {
-            send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?
+            if !subscriptions.voice.as_ref().is_some_and(|session| session.deliver(message_type, data)) {
+                send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?
+            }
         }
         EXECUTE_SERVICE_REQUEST => execute_service(context, data, subscriptions, session)?,
         SUBSCRIBE_LOGS_REQUEST => subscribe_logs(context, data, subscriptions),

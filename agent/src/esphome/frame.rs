@@ -216,6 +216,15 @@ impl Sender {
         let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
     }
 
+    #[cfg(test)]
+    pub fn connected_for_test() -> (Sender, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(&[PLAINTEXT_PREAMBLE]).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (Connection::accept(server, None, "panel", "mac").unwrap().sender(), client)
+    }
+
     pub fn write_timed_out(&self) -> bool {
         self.health.write_timed_out.load(Ordering::SeqCst)
     }

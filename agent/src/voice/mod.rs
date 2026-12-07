@@ -1,4 +1,5 @@
 mod aec;
+mod announce;
 mod audio;
 mod echo;
 mod listener;
@@ -53,7 +54,8 @@ const FEATURE_VOICE_ASSISTANT: u32 = 1;
 const FEATURE_SPEAKER: u32 = 1 << 1;
 const FEATURE_API_AUDIO: u32 = 1 << 2;
 const FEATURE_TIMERS: u32 = 1 << 3;
-pub const FEATURES: u32 = FEATURE_VOICE_ASSISTANT | FEATURE_SPEAKER | FEATURE_API_AUDIO | FEATURE_TIMERS;
+const FEATURE_ANNOUNCE: u32 = 1 << 4;
+pub const FEATURES: u32 = FEATURE_VOICE_ASSISTANT | FEATURE_SPEAKER | FEATURE_API_AUDIO | FEATURE_TIMERS | FEATURE_ANNOUNCE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -571,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn announces_voice_speaker_api_audio_and_timers() {
-        assert_eq!(FEATURES, 0b1111);
+    fn announces_voice_speaker_api_audio_timers_and_announcements() {
+        assert_eq!(FEATURES, 0b1_1111);
     }
 }
