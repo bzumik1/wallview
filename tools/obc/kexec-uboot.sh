@@ -116,7 +116,7 @@ wait_healthy() {
 if [ "$mode" = trial ]; then
 	have_sum=$(shasum -a 256 "$bin" | cut -d' ' -f1)
 	[ "$have_sum" = "$want_sum" ] || fail "$bin has sha256 $have_sum, expected $want_sum"
-	[ "$production" = no ] || [ "$have_sum" = 827a24a29c544b0d23a49a96dabdb18ccef3b578b5a609502efe54f6a4fe5d95 ] || fail "--production runs only the pinned production u-boot.bin 827a24a2...5d95, not $have_sum"
+	[ "$production" = no ] || [ "$have_sum" = 2c0bae47af4f3c861460bfcfc5c82b70af7723f0a8aec6e5783c692641587dc1 ] || fail "--production runs only the pinned production u-boot.bin 2c0bae47...2dc1, not $have_sum"
 	[ "$(dd if="$bin" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "$bin has no arm64 Image header"
 	have_sum=$(shasum -a 256 "$cntvct_bin" | cut -d' ' -f1)
 	[ "$have_sum" = "$cntvct_sum" ] || fail "$cntvct_bin has sha256 $have_sum, expected $cntvct_sum"
