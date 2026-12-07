@@ -2,7 +2,7 @@
  "format": 1,
  "step": "step6",
  "date": "2026-12-07",
- "source_sha256": "1ff97d033d9105829c6f22a61356346068945682ee18f02f03aa99f9ac37f0b5",
+ "source_sha256": "b12e7450eb2350229eeb742a4dcabb0c26234a0552347d5f8e5d1106b8229941",
  "variant": "vendor",
  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
  "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
@@ -20,8 +20,9 @@
     "IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "no reset from D105 to the end of the wait": true,
-    "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "no further deep sleep after D106": true,
+    "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "the frame counter resumes from the frozen value": true,
     "second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D040 reads after D106 rise again from the frozen value": true,
@@ -93,8 +94,9 @@
     "IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "no reset from D105 to the end of the wait": true,
-    "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "no further deep sleep after D106": true,
+    "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "the frame counter resumes from the frozen value": true,
     "second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D040 reads after D106 rise again from the frozen value": true,
@@ -166,8 +168,9 @@
     "IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "no reset from D105 to the end of the wait": true,
-    "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "no further deep sleep after D106": true,
+    "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "the frame counter resumes from the frozen value": true,
     "second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D040 reads after D106 rise again from the frozen value": true,
@@ -259,8 +262,9 @@
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "sleep: no reset from D105 to the end of the wait": true,
-    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "sleep: no further deep sleep after D106": true,
+    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "sleep: the frame counter resumes from the frozen value": true,
     "sleep: second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D120 sets mode 6 in IRQ4; the frame in progress finishes (its publish and frame_wait) and no new frame starts": true,
@@ -282,12 +286,7 @@
     "afe_duration",
     "afe_duration"
    ],
-   "unexpected_resets": [
-    [
-     2330.663,
-     "watchdog"
-    ]
-   ],
+   "unexpected_resets": [],
    "host_errors": 0,
    "d105_ms": 1700.27,
    "sleep_entry_ms": 1701.426,
@@ -333,8 +332,9 @@
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "sleep: no reset from D105 to the end of the wait": true,
-    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "sleep: no further deep sleep after D106": true,
+    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "sleep: the frame counter resumes from the frozen value": true,
     "sleep: second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D120 sets mode 6 in IRQ4; the frame in progress finishes (its publish and frame_wait) and no new frame starts": true,
@@ -386,8 +386,9 @@
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "sleep: no reset from D105 to the end of the wait": true,
-    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "sleep: no further deep sleep after D106": true,
+    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "sleep: the frame counter resumes from the frozen value": true,
     "sleep: second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D10E: D10E accepted": true,
@@ -441,8 +442,9 @@
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "sleep: no reset from D105 to the end of the wait": true,
-    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "sleep: no further deep sleep after D106": true,
+    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "sleep: the frame counter resumes from the frozen value": true,
     "sleep: second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D10E: D10E accepted": true,
@@ -496,8 +498,9 @@
     "sleep: IRQ2 runs once before rom_deep_sleep returns: wake arm &= ~cfg[9], then wake clear = cfg[9], tick = 1": true,
     "sleep: after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi": true,
     "sleep: no reset from D105 to the end of the wait": true,
-    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return": true,
-    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0": true,
+    "sleep: D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the deep_sleep return": true,
+    "sleep: no further deep sleep after D106": true,
+    "sleep: the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it": true,
     "sleep: the frame counter resumes from the frozen value": true,
     "sleep: second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant distance to D040": true,
     "D10E: D10E accepted": true,
@@ -571,7 +574,8 @@
     505.089
    ],
    "stream_head": "feff000000000000",
-   "channel_tail": "feff0000000000000000feff0400feff"
+   "channel_bytes": "",
+   "channel_tail": ""
   },
   {
    "name": "step6 mode-6 stream D119 (0xCD) d81_us=60",
@@ -580,6 +584,7 @@
     "INT rises for the transfer, the request 12 15 is accepted": true,
     "the read delivers 466 bytes, not the 0xA5 filler": true,
     "INT falls after the stream": true,
+    "the 42 channel bytes the test writes are neither the 0xA5 filler nor all zero": true,
     "the first 416 bytes equal RAM 0x20000668 then 0x20000398 at the INT rise": true,
     "D119 sets mode 6 in IRQ4; the frame in progress finishes (its publish and frame_wait) and no new frame starts": true,
     "rom_mode6_stream entered once": true,
@@ -604,7 +609,8 @@
     623.398
    ],
    "stream_head": "0221142120210221",
-   "channel_tail": "8000800080008000800080008000800080008000800080008000800080008000800080008000800080000000feffffff0800"
+   "channel_bytes": "800080008000800080008000800080008000800080008000800080008000800080008000800080008000",
+   "channel_tail": "0000feffffff0800"
   },
   {
    "name": "step6 mode-6 stream D11A (0xEF) d81_us=60",
@@ -613,6 +619,7 @@
     "INT rises for the transfer, the request 12 16 is accepted": true,
     "the read delivers 50 bytes, not the 0xA5 filler": true,
     "INT falls after the stream": true,
+    "the 42 channel bytes the test writes are neither the 0xA5 filler nor all zero": true,
     "D11A sets mode 6 in IRQ4; the frame in progress finishes (its publish and frame_wait) and no new frame starts": true,
     "rom_mode6_stream entered once": true,
     "D109 ends mode 6: rom_mode6_stream returns after it, then at least 3 frames, the first rom_recal with flag bit 0 and marker 0x55": true,
@@ -636,7 +643,8 @@
     500.446
    ],
    "stream_head": "8000800080008000",
-   "channel_tail": "80008000800080008000800080008000"
+   "channel_bytes": "800080008000800080008000800080008000800080008000800080008000800080008000800080008000",
+   "channel_tail": "0000feffffff0800"
   },
   {
    "name": "step6 mode-6 stream D120 (0xAB) d81_us=0",
@@ -665,12 +673,7 @@
     "afe_duration",
     "afe_duration"
    ],
-   "unexpected_resets": [
-    [
-     1540.391,
-     "watchdog"
-    ]
-   ],
+   "unexpected_resets": [],
    "host_errors": 0,
    "mode6_set_ms": 400.185,
    "mode6_stream_ms": [
@@ -691,7 +694,8 @@
     1280.217
    ],
    "stream_head": "0200fefffeff0200",
-   "channel_tail": "0200fefffeff02000200fefffefffeff"
+   "channel_bytes": "",
+   "channel_tail": ""
   },
   {
    "name": "step6 D105 at every instruction from the flag-bit-3 test in frame_wait to the next frame_start (every instruction)",

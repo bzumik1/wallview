@@ -11,6 +11,10 @@ import link
 import pack
 import rom
 
+ALT_TABLES = 0x1604 + 0x178
+ALT_TABLE_WORDS = ([0x40001011] * 4 + [0x40001040] * 4 + [0x40001044 + 4 * k for k in range(8)]
+                   + [0x40001048 + 4 * k for k in range(5)] + [0x40001040] * 11)
+
 
 @needs_clang
 class Build(unittest.TestCase):
@@ -33,6 +37,7 @@ class Build(unittest.TestCase):
         for data in images.values():
             self.assertEqual(len(data), pack.IMAGE_SIZE)
             self.assertEqual(struct.unpack_from("<I", data, 0)[0], pack.INITIAL_SP)
+            self.assertEqual(list(struct.unpack_from("<32I", data, ALT_TABLES)), ALT_TABLE_WORDS)
         differing = [k for k in range(pack.IMAGE_SIZE) if images["vendor"][k] != images["S"][k]]
         self.assertEqual([k for k in differing if k < pack.CHECKSUM_AT], [0x1604 + 0xAE, 0x1604 + 0xB2])
 

@@ -821,6 +821,19 @@ test changes the expected constant rather than building a 5-word loop; no host t
 in `mode_loop`, nor pinning the alternate-table bytes; the stack run measures `rom_mode6_stream` for type `0xAB` only
 (types `0xCD`/`0xEF` rest on the static bound 376).
 
+Independent review of step 6 (Neon, 2026-12-07, `eed33a8..bbe2641`): no P1. Accepted and fixed: the stream checks
+of `D119` and `D11A` test the channel bytes the per-channel test writes (2 × (rows + columns) = 42 bytes) for filler
+and all zero, instead of the whole stream, where the map bytes or the stack tail could hide a wrong channel table;
+`test_variants` pins the 4 + 28 words of the alternate tables `cfg+0x178..0x1f7` in both images to the values of
+touch-firmware-config.md 3.4; the `D106` sweep fails a wake that takes longer than the host's next transaction
+(`SWEEP_READ_MS` + 1 ms); the sleep cycle checks that `0x40001038 = 0` is an 8-bit write, that flag bit 3 is still
+set at the `deep_sleep` return and clear after the calibration, and that no second sleep follows `D106`; the
+mode-6 runs with `d81_us` 0 list their S5 watchdog reset as expected; the disassembly of the checks uses the
+M-profile mode. Deferred to step 7, which measures the stack: the stack run for types `0xCD`/`0xEF` and a test of a
+mode byte other than 0 and 6 in `mode_loop`. Deferred to the step-8 sign-off: the four read-modify-write windows the
+runs do not reach (coverage) and the literal pools in the check listings (the listings end at the next symbol;
+not shown to change a result). The flashing blockers it lists are steps 7 and 8 and F1.
+
 Reviewer results on the step-6 image (behaviour reviewer, 2026-12-07, images `853afd5b...effed` and S
 `f2218f0e...ecbfcd`, aligned input as in step 5): `standard` now runs to the end, 689 of 695 host events equal in
 content; the other six are five `0xD040` reads one count apart and the report read at about 3059 ms (byte 11), the

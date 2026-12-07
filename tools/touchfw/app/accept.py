@@ -1816,7 +1816,7 @@ def ack_loop(image, symbols):
     sys.path.insert(0, str(HERE))
     import capstone
     import isa
-    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
     start = symbols["ack_wait"]
     ret = next(ins for ins in cs.disasm(image[start:start + 64], start) if ins.mnemonic == "bx")
     loop, problems = isa.ack_loop(image, start, ret.address + ret.size - start)
@@ -2021,7 +2021,7 @@ def branch_target(ins):
 
 def step6_code(image, symbols):
     import capstone
-    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
 
     def listing(name):
         start = symbols[name]
@@ -2214,15 +2214,17 @@ def sleep_cycle(probe, sim, d105, d106, reads):
     values = [counter(bytes(tr["reads"][0])) if tr["ok"] and tr["reads"] else (None, False) for tr in reads_in_sleep]
     irq2 = [e for e in probe.irq2 if s["t_in"] <= e["t"] <= s["t_out"]]
     mask = image[CFG_WAKE_MASK]
-    after = [(t, a, v) for t, a, size, v, old in probe.mmio if r and r["t_out"] <= t <= s["t_out"]]
-    int_high = [t for t, a, v in after if a == INT_PORT and v >> image[CFG_INT_PIN] & 1]
+    after = [(t, a, v, size) for t, a, size, v, old in probe.mmio if r and r["t_out"] <= t <= s["t_out"]]
+    int_high = [t for t, a, v, size in after if a == INT_PORT and v >> image[CFG_INT_PIN] & 1]
     lo, hi = code["deep_sleep"]
     clear = [t for t, v, pc, exc in probe.flag_writes if exc == 0 and lo <= pc < hi and not v & FLAG_WAKE
              and int_high and int_high[0] <= t <= s["t_out"]]
     waits = [t for t, deep, pc in probe.sleeps if pc == code["wait_wfi"] and clear and clear[0] <= t <= s["t_out"]]
     woke = [t for t, v, pc, exc in probe.flag_writes if exc == IRQ4_EXCEPTION and v & FLAG_WAKE
             and t106 <= t <= s["t_out"]]
-    power_up = [t for t, a, v in after if a == ANALOG_POWER_DOWN and v == 0 and woke and t >= woke[0]]
+    power_up = [t for t, a, v, size in after if a == ANALOG_POWER_DOWN and size == 1 and v == 0 and woke
+                and t >= woke[0]]
+    slept_again = [e for e in probe.c_sleeps if e["t_in"] > s["t_out"]]
     resets = [(ms(t), c) for t, c in sim.chip.resets if t105 <= t <= s["t_out"]]
     recal = first(e for e in probe.recals if e[0] > s["t_out"])
     frame = first(f for f in probe.frames if f[0] > s["t_out"])
@@ -2248,11 +2250,13 @@ def sleep_cycle(probe, sim, d105, d106, reads):
         "after the wake INT goes high, flag bit 4 is cleared, then the wait loop sleeps in its wfi":
             bool(int_high and clear and waits),
         "no reset from D105 to the end of the wait": not resets,
-        "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0, flag bit 0 set at the deep_sleep return":
-            bool(woke and power_up) and bool(s["flags_out"] & FLAG_RECAL),
-        "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55 and clears bit 0":
+        "D106 sets flag bit 4 in IRQ4, then 0x40001038 = 0 (8-bit), flag bit 0 set and flag bit 3 still set at the "
+        "deep_sleep return": bool(woke and power_up) and bool(s["flags_out"] & FLAG_RECAL)
+                             and bool(s["flags_out"] & FLAG_SLEEP),
+        "no further deep sleep after D106": not slept_again,
+        "the next frame calibrates: rom_recal sees flag bit 0 and marker 0x55, and bits 0 and 3 are clear after it":
             recal is not None and bool(recal[1] & FLAG_RECAL) and recal[2] == MARKER and recal[3] is not None
-            and not recal[3] & FLAG_RECAL,
+            and not recal[3] & (FLAG_RECAL | FLAG_SLEEP),
         "the frame counter resumes from the frozen value": frame is not None and frame[1] == s["counter"],
         "second counter: no update in sleep, the next one before the next frame, D047-D04A mirror it, constant "
         "distance to D040": not counter2_in_sleep and counter2_next is not None and frame is not None
@@ -2396,7 +2400,8 @@ def mode6stay_check(image_path, symbols, d81):
     items.update(mode_items)
     info.update(mode_info)
     items.update(d81_items(sim, d81, d109, info, MODE6_RESET_MS))
-    return step6_result(f"step6 mode6stay d81_us={d81}", sim, items, info, generic=False)
+    return step6_result(f"step6 mode6stay d81_us={d81}", sim, items, info,
+                        allowed=("watchdog",) if d81 == 0 else (), generic=False)
 
 
 def i2c6_check(image_path, symbols, policy):
@@ -2447,12 +2452,18 @@ def stream_check(image_path, symbols, spec, d81):
     stream = out.get("stream")
     data = bytes(stream["reads"][0]) if stream and stream["ok"] and stream["reads"] else b""
     request = out.get("request")
+    written = 2 * (image[CFG_ROWS] + image[CFG_COLUMNS])
+    channel_start = 0 if spec["command"] == 0x1A else 2 * STREAM_MAP
+    channel = data[channel_start:channel_start + written] if spec["command"] != 0x20 else b""
     items = {
         "INT rises for the transfer, the request " + " ".join(f"{b:02x}" for b in spec["request"]) + " is accepted":
             out.get("rise") == "edge" and request is not None and request["ok"],
         f"the read delivers {length} bytes, not the 0xA5 filler": len(data) == length and set(data) != {0xA5},
         "INT falls after the stream": out.get("fall") == "edge",
     }
+    if spec["command"] != 0x20:
+        items[f"the {written} channel bytes the test writes are neither the 0xA5 filler nor all zero"] = (
+            len(channel) == written and set(channel) != {0xA5} and any(channel))
     if spec["command"] != 0x1A:
         span = STREAM_MAP if spec["command"] == 0x20 else 2 * STREAM_MAP
         items[f"the first {span} bytes equal RAM " + ("0x20000668" if span == STREAM_MAP else
@@ -2464,9 +2475,10 @@ def stream_check(image_path, symbols, spec, d81):
     items.update(mode_items)
     items.update(d81_items(sim, d81, out.get("d109"), info, STREAM_RESET_MS))
     info.update({"stream_length": len(data), "stream_ms": [ms(stream["t0"]), ms(stream["t1"])] if stream else None,
-                 "stream_head": data[:8].hex(), "channel_tail": data[-(length - 2 * STREAM_MAP):].hex()
-                 if spec["command"] == 0x19 else data[:16].hex()})
-    return step6_result(f"step6 mode-6 stream {spec['name']} d81_us={d81}", sim, items, info, generic=False)
+                 "stream_head": data[:8].hex(), "channel_bytes": channel.hex(),
+                 "channel_tail": data[channel_start + written:].hex() if spec["command"] != 0x20 else ""})
+    return step6_result(f"step6 mode-6 stream {spec['name']} d81_us={d81}", sim, items, info,
+                        allowed=("watchdog",) if d81 == 0 else (), generic=False)
 
 
 class HeldByte:
@@ -2579,7 +2591,7 @@ def sweep_duration(cycles):
 
 def disassembly(image, addresses):
     import capstone
-    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
     out = {}
     for a in addresses:
         ins = next(cs.disasm(image[a:a + 4], a, 1))
@@ -2655,7 +2667,7 @@ def d106_sweep_check(image_path, symbols):
         "D106 landed at every instruction of the wait loop (stacked return PC of its IRQ4)":
             len(rows) == len(targets) and all(r["landing"] == r["expected"] for r in rows if r["expected"]),
         f"the wait loop ends in every case (with the host's next transaction at most {SWEEP_READ_MS} ms later)":
-            all(r["latency_us"] is not None for r in rows),
+            all(r["latency_us"] is not None and r["latency_us"] <= (SWEEP_READ_MS + 1) * 1000 for r in rows),
         "the wake is seen at once when D106 lands at the flag load or while the core sleeps in the wfi":
             all(not r["lost"] for r, t in zip(rows, targets) if t is None or t[1] == order[0]),
         "frames resume after every cycle": all(probe.resumed(s["t_out"], 1) for s in probe.c_sleeps),
