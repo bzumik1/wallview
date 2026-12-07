@@ -1,5 +1,5 @@
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::time::Duration;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::time::{Duration, Instant};
 
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
@@ -7,6 +7,7 @@ use wayland_client::protocol::{
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 pub const WIDTH: i32 = 480;
@@ -14,12 +15,14 @@ pub const HEIGHT: i32 = 480;
 const STRIDE: i32 = WIDTH * 4;
 const BUFFER_BYTES: usize = (STRIDE * HEIGHT) as usize;
 const BUFFERS: usize = 2;
+const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Frame,
     Presented(u64),
     Discarded,
+    Released,
     TouchDown(f64, f64),
     TouchUp,
     Closed,
@@ -36,10 +39,13 @@ pub struct State {
     events: Vec<Event>,
     busy: [bool; BUFFERS],
     configure: Option<u32>,
+    size: Option<(i32, i32)>,
+    clock: Option<u32>,
     touch: Option<wl_touch::WlTouch>,
 }
 
 struct Window {
+    viewport: Option<wp_viewport::WpViewport>,
     surface: wl_surface::WlSurface,
     xdg_surface: xdg_surface::XdgSurface,
     toplevel: xdg_toplevel::XdgToplevel,
@@ -68,6 +74,7 @@ pub struct Presenter {
     compositor: wl_compositor::WlCompositor,
     wm_base: xdg_wm_base::XdgWmBase,
     presentation: Option<wp_presentation::WpPresentation>,
+    viewporter: Option<wp_viewporter::WpViewporter>,
     buffers: Vec<wl_buffer::WlBuffer>,
     memory: Memory,
     window: Option<Window>,
@@ -102,6 +109,7 @@ impl Presenter {
         let shm: wl_shm::WlShm = globals.bind(&handle, 1..=1, ()).map_err(|error| format!("wl_shm: {error}"))?;
         let wm_base = globals.bind(&handle, 1..=5, ()).map_err(|error| format!("xdg_wm_base: {error}"))?;
         let presentation = globals.bind(&handle, 1..=1, ()).ok();
+        let viewporter = globals.bind(&handle, 1..=1, ()).ok();
         let _seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 1..=7, ()).ok();
         let (fd, memory) = shared_memory()?;
         let pool = shm.create_pool(fd.as_fd(), (BUFFER_BYTES * BUFFERS) as i32, &handle, ());
@@ -119,6 +127,7 @@ impl Presenter {
             compositor,
             wm_base,
             presentation,
+            viewporter,
             buffers,
             memory,
             window: None,
@@ -139,19 +148,96 @@ impl Presenter {
         toplevel.set_app_id("wallview-ui".into());
         surface.commit();
         self.state.configure = None;
+        self.state.size = None;
+        let window = Window { viewport: None, surface, xdg_surface, toplevel };
+        let deadline = Instant::now() + CONFIGURE_TIMEOUT;
+        let mut held = std::mem::take(&mut self.state.events);
         while self.state.configure.is_none() {
-            self.queue.blocking_dispatch(&mut self.state).map_err(|error| format!("wayland: {error}"))?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.state.events = held;
+                destroy(window);
+                return Err(format!("no configure within {} ms", CONFIGURE_TIMEOUT.as_millis()));
+            }
+            held.extend(self.wait(left)?);
         }
-        xdg_surface.ack_configure(self.state.configure.take().unwrap_or_default());
-        self.window = Some(Window { surface, xdg_surface, toplevel });
+        self.state.events = held;
+        let serial = self.state.configure.take().unwrap_or_default();
+        let mut window = window;
+        match self.destination() {
+            Ok(destination) => self.set_destination(&mut window, destination),
+            Err(error) => {
+                destroy(window);
+                return Err(error);
+            }
+        }
+        window.xdg_surface.ack_configure(serial);
+        self.window = Some(window);
         Ok(())
+    }
+
+    fn destination(&self) -> Result<Option<(i32, i32)>, String> {
+        match self.state.size {
+            Some((0, 0)) | None | Some((WIDTH, HEIGHT)) => Ok(None),
+            Some((width, height)) if width > 0 && height > 0 && self.viewporter.is_some() => Ok(Some((width, height))),
+            Some((width, height)) if width > 0 && height > 0 => {
+                Err(format!("configured to {width}x{height} without wp_viewporter, buffers are {WIDTH}x{HEIGHT}"))
+            }
+            Some((width, height)) => Err(format!("configured to {width}x{height}")),
+        }
+    }
+
+    fn set_destination(&self, window: &mut Window, destination: Option<(i32, i32)>) {
+        match (destination, &window.viewport, &self.viewporter) {
+            (Some((width, height)), Some(viewport), _) => viewport.set_destination(width, height),
+            (Some((width, height)), None, Some(viewporter)) => {
+                let viewport = viewporter.get_viewport(&window.surface, &self.handle, ());
+                viewport.set_destination(width, height);
+                window.viewport = Some(viewport);
+            }
+            (None, Some(viewport), _) => viewport.set_destination(-1, -1),
+            _ => {}
+        }
+    }
+
+    fn reconfigure(&mut self) -> Result<(), String> {
+        let Some(mut window) = self.window.take() else {
+            return Ok(());
+        };
+        if let Some(serial) = self.state.configure.take() {
+            match self.destination() {
+                Ok(destination) => self.set_destination(&mut window, destination),
+                Err(error) => {
+                    destroy(window);
+                    return Err(error);
+                }
+            }
+            window.xdg_surface.ack_configure(serial);
+            window.surface.commit();
+        }
+        self.window = Some(window);
+        Ok(())
+    }
+
+    pub fn configured_size(&self) -> Option<(i32, i32)> {
+        self.state.size
+    }
+
+    pub fn mapped(&self) -> bool {
+        self.window.is_some()
+    }
+
+    pub fn has_feedback(&self) -> bool {
+        self.presentation.is_some()
+    }
+
+    pub fn clock_monotonic(&self) -> bool {
+        self.presentation.is_some() && self.state.clock == Some(libc::CLOCK_MONOTONIC as u32)
     }
 
     pub fn unmap(&mut self) -> Result<(), String> {
         if let Some(window) = self.window.take() {
-            window.toplevel.destroy();
-            window.xdg_surface.destroy();
-            window.surface.destroy();
+            destroy(window);
         }
         self.queue.flush().map_err(|error| format!("wayland: {error}"))
     }
@@ -184,17 +270,45 @@ impl Presenter {
     }
 
     pub fn wait(&mut self, timeout: Duration) -> Result<Vec<Event>, String> {
+        self.wait_with(timeout, None).map(|(events, _)| events)
+    }
+
+    pub fn wait_with(&mut self, timeout: Duration, other: Option<RawFd>) -> Result<(Vec<Event>, bool), String> {
         self.queue.flush().map_err(|error| format!("wayland: {error}"))?;
+        let mut other_ready = false;
+        let pending = std::mem::take(&mut self.state.events);
+        let timeout = if pending.is_empty() { timeout } else { Duration::ZERO };
         if let Some(guard) = self.queue.prepare_read() {
-            let mut poll = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            let milliseconds = timeout.as_millis().min(i32::MAX as u128) as i32;
-            if unsafe { libc::poll(&mut poll, 1, milliseconds) } > 0 {
-                guard.read().map_err(|error| format!("wayland: {error}"))?;
+            let mut fds = vec![libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+            if let Some(fd) = other {
+                fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+            }
+            let milliseconds = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, milliseconds) } > 0 {
+                other_ready = fds.get(1).is_some_and(|fd| fd.revents != 0);
+                if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 && fds[0].revents & libc::POLLIN == 0 {
+                    return Err("wayland: the compositor closed the connection".into());
+                }
+                if fds[0].revents != 0 {
+                    guard.read().map_err(|error| format!("wayland: {error}"))?;
+                }
             }
         }
         self.queue.dispatch_pending(&mut self.state).map_err(|error| format!("wayland: {error}"))?;
-        Ok(std::mem::take(&mut self.state.events))
+        self.reconfigure()?;
+        let mut events = pending;
+        events.append(&mut self.state.events);
+        Ok((events, other_ready))
     }
+}
+
+fn destroy(window: Window) {
+    if let Some(viewport) = window.viewport {
+        viewport.destroy();
+    }
+    window.toplevel.destroy();
+    window.xdg_surface.destroy();
+    window.surface.destroy();
 }
 
 pub fn copy_pixmap(pixmap: &tiny_skia::Pixmap, target: &mut [u8]) {
@@ -233,8 +347,10 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
 
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let xdg_toplevel::Event::Close = event {
-            state.events.push(Event::Closed);
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => state.size = Some((width, height)),
+            xdg_toplevel::Event::Close => state.events.push(Event::Closed),
+            _ => {}
         }
     }
 }
@@ -243,6 +359,7 @@ impl Dispatch<wl_buffer::WlBuffer, usize> for State {
     fn event(state: &mut Self, _: &wl_buffer::WlBuffer, event: wl_buffer::Event, index: &usize, _: &Connection, _: &QueueHandle<Self>) {
         if let wl_buffer::Event::Release = event {
             state.busy[*index] = false;
+            state.events.push(Event::Released);
         }
     }
 }
@@ -300,4 +417,19 @@ delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_region::WlRegion);
-delegate_noop!(State: ignore wp_presentation::WpPresentation);
+delegate_noop!(State: ignore wp_viewporter::WpViewporter);
+delegate_noop!(State: ignore wp_viewport::WpViewport);
+impl Dispatch<wp_presentation::WpPresentation, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wp_presentation::WpPresentation,
+        event: wp_presentation::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            state.clock = Some(clk_id);
+        }
+    }
+}

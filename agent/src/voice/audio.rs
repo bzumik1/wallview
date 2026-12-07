@@ -1,113 +1,364 @@
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use std::thread::{self, JoinHandle};
 
-use crate::media::Claim;
+use super::aec::Preset;
+use super::echo::{self, EchoPath, Reference, ReferenceConditioner, SharedLoopback};
+use super::measure::{self, InjectedInput};
+use super::microphone::{high_pass, Conditioner, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
+use crate::media::{Claim, Format, Speaker, Tuning};
 
-pub const SAMPLE_RATE: u32 = 16_000;
-pub const CHUNK_SAMPLES: usize = 512;
-const CAPTURE_CHANNELS: usize = 2;
-const MICROPHONE_CHANNEL: usize = 0;
-const SETTLE_SAMPLES: usize = SAMPLE_RATE as usize / 2;
-const DC_POLE: f32 = 0.995;
-const PCM_DEVICE: &str = "plughw:0,0";
+pub use super::microphone::{CHUNK_SAMPLES, SAMPLE_RATE};
+
+pub const VOICE_FORMAT: Format = Format { rate: SAMPLE_RATE, channels: 1 };
+
+const CAPTURE_DEVICE: &str = "hw:CARD=PDM,DEV=0";
+const PLAYBACK_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const REAP_POLL: Duration = Duration::from_millis(20);
+const FULL_SCALE: f64 = 32_768.0;
+const LEVEL_BINS: usize = 120;
+const LEVEL_BOTTOM_DB: f64 = -(LEVEL_BINS as f64);
+const NOISE_FLOOR_PERCENT: usize = 10;
+const SPEECH_ABOVE_FLOOR_DB: f64 = 8.0;
+const SPEECH_LOWEST_DBFS: f64 = -65.0;
+const SPEECH_RUN_BLOCKS: usize = 3;
 
-pub struct Conditioner {
-    settle: usize,
-    previous_input: f32,
-    previous_output: f32,
-    pending: Vec<u8>,
-    partial: Vec<u8>,
+pub struct Levels {
+    streamed: usize,
+    counted: usize,
+    squares: f64,
+    peak: u32,
+    clipped: usize,
+    blocks: [usize; LEVEL_BINS],
+    gain_db: Option<(i32, i32)>,
 }
 
-impl Conditioner {
+#[derive(Debug)]
+pub struct LevelSummary {
+    pub streamed: Duration,
+    pub counted: Duration,
+    pub rms_dbfs: f64,
+    pub peak_dbfs: f64,
+    pub floor_dbfs: f64,
+    pub clipped: usize,
+    pub gain_db: (i32, i32),
+}
+
+fn dbfs(value: f64) -> f64 {
+    20.0 * (value / FULL_SCALE).log10()
+}
+
+impl Levels {
     pub fn new() -> Self {
-        Conditioner { settle: SETTLE_SAMPLES, previous_input: 0.0, previous_output: 0.0, pending: Vec::new(), partial: Vec::new() }
+        Levels { streamed: 0, counted: 0, squares: 0.0, peak: 0, clipped: 0, blocks: [0; LEVEL_BINS], gain_db: None }
     }
 
-    pub fn push(&mut self, interleaved: &[u8], gain_db: i32) -> Vec<Vec<u8>> {
-        let factor = 10f32.powf(gain_db as f32 / 20.0);
-        let frame_bytes = CAPTURE_CHANNELS * 2;
-        self.partial.extend_from_slice(interleaved);
-        let whole = self.partial.len() / frame_bytes * frame_bytes;
-        let frames: Vec<u8> = self.partial.drain(..whole).collect();
-        for frame in frames.chunks_exact(frame_bytes) {
-            let offset = MICROPHONE_CHANNEL * 2;
-            let input = i16::from_le_bytes([frame[offset], frame[offset + 1]]) as f32;
-            let output = input - self.previous_input + DC_POLE * self.previous_output;
-            self.previous_input = input;
-            self.previous_output = output;
-            if self.settle > 0 {
-                self.settle -= 1;
-                continue;
+    fn stream(&mut self, block: &[u8], gain_db: i32) {
+        self.streamed += block.len() / 2;
+        self.gain_db = Some(self.gain_db.map_or((gain_db, gain_db), |(low, high)| (low.min(gain_db), high.max(gain_db))));
+    }
+
+    pub fn hold(&mut self, block: &[u8], gain_db: i32) {
+        self.stream(block, gain_db);
+    }
+
+    pub fn add(&mut self, block: &[u8], gain_db: i32) {
+        self.stream(block, gain_db);
+        let samples: Vec<i16> = block.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
+        if samples.iter().all(|&sample| sample == 0) {
+            return;
+        }
+        let squares: f64 = samples.iter().map(|&sample| (sample as f64).powi(2)).sum();
+        self.counted += samples.len();
+        self.squares += squares;
+        self.peak = samples.iter().map(|sample| sample.unsigned_abs() as u32).fold(self.peak, u32::max);
+        self.clipped += samples.iter().filter(|&&sample| sample == i16::MAX || sample == i16::MIN).count();
+        let level = dbfs((squares / samples.len() as f64).sqrt());
+        let bin = ((level - LEVEL_BOTTOM_DB).floor().max(0.0) as usize).min(LEVEL_BINS - 1);
+        self.blocks[bin] += 1;
+    }
+
+    pub fn finish(&mut self) -> Option<LevelSummary> {
+        if self.streamed == 0 {
+            return None;
+        }
+        let seconds = |samples: usize| Duration::from_secs_f64(samples as f64 / SAMPLE_RATE as f64);
+        let mut summary = LevelSummary {
+            streamed: seconds(self.streamed),
+            counted: seconds(self.counted),
+            rms_dbfs: f64::NEG_INFINITY,
+            peak_dbfs: f64::NEG_INFINITY,
+            floor_dbfs: f64::NEG_INFINITY,
+            clipped: self.clipped,
+            gain_db: self.gain_db.unwrap_or_default(),
+        };
+        if self.counted > 0 {
+            summary.rms_dbfs = dbfs((self.squares / self.counted as f64).sqrt());
+            summary.peak_dbfs = dbfs(self.peak as f64);
+            let total: usize = self.blocks.iter().sum();
+            let rank = (total * NOISE_FLOOR_PERCENT).div_ceil(100).max(1);
+            let mut seen = 0;
+            let bin = self.blocks.iter().position(|&count| {
+                seen += count;
+                seen >= rank
+            });
+            summary.floor_dbfs = LEVEL_BOTTOM_DB + bin.unwrap_or(0) as f64;
+        }
+        *self = Levels::new();
+        Some(summary)
+    }
+}
+
+impl std::fmt::Display for LevelSummary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(formatter, "{:.1} s, counted {:.1} s", self.streamed.as_secs_f64(), self.counted.as_secs_f64())?;
+        if self.counted > Duration::ZERO {
+            write!(formatter, ", rms {:.1} dBFS, peak {:.1} dBFS, floor {:.0} dBFS, clipped {}", self.rms_dbfs, self.peak_dbfs, self.floor_dbfs, self.clipped)?;
+        }
+        match self.gain_db {
+            (low, high) if low == high => write!(formatter, ", gain {low} dB"),
+            (low, high) => write!(formatter, ", gain {low}–{high} dB"),
+        }
+    }
+}
+
+pub struct SpeechDetector {
+    blocks: Vec<(Instant, Option<f64>)>,
+    quietest: f64,
+    zeros: bool,
+    peak: u32,
+}
+
+#[derive(Debug)]
+pub struct SpeechCheck {
+    pub last_speech: Option<Instant>,
+    pub peak_dbfs: f64,
+    pub loudest_block_dbfs: f64,
+    pub threshold_dbfs: f64,
+}
+
+impl SpeechDetector {
+    pub fn new() -> Self {
+        SpeechDetector { blocks: Vec::new(), quietest: f64::INFINITY, zeros: false, peak: 0 }
+    }
+
+    pub fn clear(&mut self) {
+        *self = SpeechDetector::new();
+    }
+
+    pub fn add(&mut self, now: Instant, block: &[u8]) -> bool {
+        let samples: Vec<i16> = block.as_chunks::<2>().0.iter().map(|&pair| i16::from_le_bytes(pair)).collect();
+        self.peak = samples.iter().map(|sample| sample.unsigned_abs() as u32).fold(self.peak, u32::max);
+        let level = (!samples.is_empty() && samples.iter().any(|&sample| sample != 0))
+            .then(|| dbfs((samples.iter().map(|&sample| (sample as f64).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()));
+        self.blocks.push((now, level));
+        match level {
+            Some(level) => self.quietest = self.quietest.min(level),
+            None => self.zeros = true,
+        }
+        level.is_some_and(|level| level >= self.threshold())
+    }
+
+    fn threshold(&self) -> f64 {
+        if self.zeros {
+            SPEECH_LOWEST_DBFS
+        } else {
+            (self.quietest + SPEECH_ABOVE_FLOOR_DB).max(SPEECH_LOWEST_DBFS)
+        }
+    }
+
+    pub fn check(&self) -> SpeechCheck {
+        let threshold_dbfs = self.threshold();
+        let mut run = 0;
+        let mut heard = false;
+        let mut last_speech = None;
+        for &(at, level) in &self.blocks {
+            if level.is_some_and(|level| level >= threshold_dbfs) {
+                run += 1;
+                heard |= run >= SPEECH_RUN_BLOCKS;
+                last_speech = Some(at);
+            } else {
+                run = 0;
             }
-            let sample = (output * factor).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-            self.pending.extend_from_slice(&sample.to_le_bytes());
         }
-        let mut chunks = Vec::new();
-        while self.pending.len() >= CHUNK_SAMPLES * 2 {
-            chunks.push(self.pending.drain(..CHUNK_SAMPLES * 2).collect());
+        SpeechCheck {
+            last_speech: last_speech.filter(|_| heard),
+            peak_dbfs: if self.peak > 0 { dbfs(self.peak as f64) } else { f64::NEG_INFINITY },
+            loudest_block_dbfs: self.blocks.iter().filter_map(|&(_, level)| level).fold(f64::NEG_INFINITY, f64::max),
+            threshold_dbfs,
         }
-        chunks
+    }
+}
+
+impl std::fmt::Display for SpeechCheck {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(formatter, "peak {:.1} dBFS, loudest block {:.1} dBFS, speech from {:.1} dBFS", self.peak_dbfs, self.loudest_block_dbfs, self.threshold_dbfs)
     }
 }
 
 pub struct Capture {
-    child: Child,
+    child: Option<Child>,
     reader: Option<JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
+    reference: Option<Reference>,
+    watcher: Option<JoinHandle<()>>,
+    test_input: Option<Arc<AtomicBool>>,
 }
 
-impl Capture {
-    pub fn open(
-        gain: impl Fn() -> i32 + Send + 'static,
-        deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
-        ended: impl FnOnce(&AtomicBool) + Send + 'static,
-    ) -> io::Result<Self> {
-        let mut child = Command::new("arecord")
-            .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", &CAPTURE_CHANNELS.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
-        let Some(mut stdout) = child.stdout.take() else {
-            stop(&mut child);
-            return Err(io::Error::other("arecord has no output"));
-        };
-        let stopping = Arc::new(AtomicBool::new(false));
-        let stopped = stopping.clone();
-        let reader = thread::Builder::new().name("voice-capture".into()).spawn(move || {
-            let mut conditioner = Conditioner::new();
-            let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * 2];
-            loop {
-                match stdout.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(length) => {
-                        for chunk in conditioner.push(&buffer[..length], gain()) {
-                            if !deliver(chunk) {
-                                return;
-                            }
+fn spawn_reader(
+    mut source: impl Read + Send + 'static,
+    mut conditioner: Conditioner,
+    gain: impl Fn() -> i32 + Send + 'static,
+    deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
+    ended: impl FnOnce(&AtomicBool) + Send + 'static,
+    stopping: Arc<AtomicBool>,
+) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new().name("voice-capture".into()).spawn(move || {
+        let mut buffer = vec![0u8; CHUNK_SAMPLES * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES];
+        loop {
+            match source.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(length) => {
+                    for chunk in conditioner.push(&buffer[..length], gain()) {
+                        if !deliver(chunk) {
+                            return;
                         }
                     }
                 }
             }
-            if !stopped.load(Ordering::SeqCst) {
-                ended(&stopped);
+        }
+        if !stopping.load(Ordering::SeqCst) {
+            ended(&stopping);
+        }
+    })
+}
+
+impl Capture {
+    pub fn injected(&self) -> bool {
+        self.test_input.is_some()
+    }
+
+    pub fn start_test_input(&self) {
+        if let Some(feeding) = &self.test_input {
+            feeding.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn pause_test_input(&self) {
+        if let Some(feeding) = &self.test_input {
+            feeding.store(false, Ordering::SeqCst);
+        }
+    }
+
+    pub fn open(
+        gain: impl Fn() -> i32 + Send + 'static,
+        echo_cancellation: Option<Preset>,
+        injection: Option<measure::Injection>,
+        deliver: impl Fn(Vec<u8>) -> bool + Send + 'static,
+        ended: impl FnOnce(&AtomicBool) + Send + 'static,
+    ) -> io::Result<Self> {
+        if let Some((injection, file)) = injection.and_then(|injection| Some((injection, measure::take_input(Path::new(measure::TEST_DIRECTORY), injection)?))) {
+            crate::log_info!("voice: capture from the test input");
+            let stopping = Arc::new(AtomicBool::new(false));
+            let feeding = Arc::new(AtomicBool::new(injection == measure::Injection::WakeWord));
+            let input = InjectedInput::new(file, feeding.clone(), stopping.clone());
+            let reader = spawn_reader(input, Conditioner::new(), gain, deliver, ended, stopping.clone())?;
+            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None, test_input: Some(feeding) });
+        }
+        let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
+        let mut arguments = vec!["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &rate, "-c", &channels];
+        if echo_cancellation.is_some() {
+            arguments.extend(["-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS]);
+        }
+        let mut child = Command::new("arecord")
+            .args(&arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(if echo_cancellation.is_some() { Stdio::piped() } else { Stdio::inherit() })
+            .spawn()?;
+        let Some(stdout) = child.stdout.take() else {
+            stop(&mut child);
+            return Err(io::Error::other("arecord has no output"));
+        };
+        let mut conditioner = Conditioner::new();
+        let mut reference = None;
+        let mut watcher = None;
+        if let Some(preset) = echo_cancellation {
+            let microphone_overrun = Arc::new(AtomicBool::new(false));
+            if let Some(stderr) = child.stderr.take() {
+                match echo::watch_overruns(stderr, "voice-capture-log", microphone_overrun.clone()) {
+                    Ok(thread) => watcher = Some(thread),
+                    Err(error) => {
+                        stop(&mut child);
+                        return Err(error);
+                    }
+                }
             }
-        });
-        match reader {
-            Ok(reader) => Ok(Capture { child, reader: Some(reader), stopping }),
+            match open_reference() {
+                Ok((opened, loopback, reference_overrun)) => {
+                    conditioner = Conditioner::with_echo(EchoPath::new(preset, loopback, vec![microphone_overrun, reference_overrun]));
+                    reference = Some(opened);
+                }
+                Err(error) => crate::log_warning!("voice: cannot open the speaker loopback, echo cancellation off: {error}"),
+            }
+        }
+        let stopping = Arc::new(AtomicBool::new(false));
+        match spawn_reader(stdout, conditioner, gain, deliver, ended, stopping.clone()) {
+            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference, watcher, test_input: None }),
             Err(error) => {
                 stop(&mut child);
+                if let Some(watcher) = watcher {
+                    let _ = watcher.join();
+                }
+                if let Some(mut reference) = reference {
+                    stop(&mut reference.child);
+                    for thread in reference.threads {
+                        let _ = thread.join();
+                    }
+                }
                 Err(error)
             }
         }
     }
+}
+
+fn open_reference() -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>)> {
+    let (rate, channels) = (echo::REFERENCE_RATE.to_string(), echo::REFERENCE_CHANNELS.to_string());
+    let mut child = Command::new("arecord")
+        .args(["-q", "-D", echo::REFERENCE_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", &channels, "-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        stop(&mut child);
+        return Err(io::Error::other("arecord has no output"));
+    };
+    let loopback = SharedLoopback::default();
+    let overrun = Arc::new(AtomicBool::new(false));
+    let shared = loopback.clone();
+    let conditioner = ReferenceConditioner::new(high_pass(), SETTLE_SAMPLES);
+    let mut threads = Vec::new();
+    let spawned = thread::Builder::new()
+        .name("voice-reference".into())
+        .spawn(move || echo::read_reference(stdout, conditioner, &shared))
+        .map(|reader| threads.push(reader))
+        .and_then(|()| echo::watch_overruns(stderr, "voice-reference-log", overrun.clone()))
+        .map(|watcher| threads.push(watcher));
+    if let Err(error) = spawned {
+        stop(&mut child);
+        for thread in threads {
+            let _ = thread.join();
+        }
+        return Err(error);
+    }
+    Ok((Reference { child, threads }, loopback, overrun))
 }
 
 fn stop(child: &mut Child) {
@@ -118,9 +369,22 @@ fn stop(child: &mut Child) {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
-        stop(&mut self.child);
+        if let Some(child) = &mut self.child {
+            stop(child);
+        }
+        if let Some(reference) = &mut self.reference {
+            stop(&mut reference.child);
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+        if let Some(reference) = self.reference.take() {
+            for thread in reference.threads {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -130,13 +394,14 @@ pub struct Playback {
     writer: Option<JoinHandle<()>>,
     child: Arc<Mutex<Option<Child>>>,
     stopping: Arc<AtomicBool>,
+    first_written: Arc<OnceLock<Instant>>,
     _speaker: Claim,
 }
 
 impl Playback {
-    pub fn start(speaker: Claim, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+    pub fn start(speaker: Claim, format: Format, tap: Option<File>, finished: impl FnOnce(&AtomicBool, bool) + Send + 'static) -> io::Result<Self> {
         let mut child = Command::new("aplay")
-            .args(["-q", "-D", PCM_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &SAMPLE_RATE.to_string(), "-c", "1"])
+            .args(["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &format.rate.to_string(), "-c", &format.channels.to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -147,18 +412,21 @@ impl Playback {
         };
         let child = Arc::new(Mutex::new(Some(child)));
         let (samples, received) = mpsc::channel();
+        let output = speaker.speaker();
         let waiting = child.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = stopping.clone();
+        let first_written = Arc::new(OnceLock::new());
+        let written = first_written.clone();
         let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
-            write_all(stdin, received);
-            reap(&waiting);
+            let delivered = write_all(stdin, received, &output, format, tap, &written);
+            let exited = reap(&waiting);
             if !stopped.load(Ordering::SeqCst) {
-                finished(&stopped);
+                finished(&stopped, delivered && exited);
             }
         });
         match writer {
-            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping, _speaker: speaker }),
+            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping, first_written, _speaker: speaker }),
             Err(error) => {
                 if let Some(mut child) = child.lock().unwrap().take() {
                     stop(&mut child);
@@ -177,30 +445,63 @@ impl Playback {
     pub fn finish(&mut self) {
         self.samples = None;
     }
+
+    pub fn first_written(&self) -> Arc<OnceLock<Instant>> {
+        self.first_written.clone()
+    }
 }
 
-fn reap(child: &Mutex<Option<Child>>) {
+fn reap(child: &Mutex<Option<Child>>) -> bool {
     loop {
         {
             let mut guard = child.lock().unwrap();
             let Some(running) = guard.as_mut() else {
-                return;
+                return false;
             };
-            if !matches!(running.try_wait(), Ok(None)) {
-                *guard = None;
-                return;
+            match running.try_wait() {
+                Ok(None) => {}
+                Ok(Some(status)) => {
+                    *guard = None;
+                    return status.success();
+                }
+                Err(_) => {
+                    *guard = None;
+                    return false;
+                }
             }
         }
         thread::sleep(REAP_POLL);
     }
 }
 
-fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>) {
-    for data in received {
-        if stdin.write_all(&data).is_err() {
-            return;
+fn record(tap: &mut Option<File>, data: &[u8]) {
+    if let Some(file) = tap {
+        if let Err(error) = file.write_all(data) {
+            crate::log_warning!("voice: cannot write the test answer: {error}");
+            *tap = None;
         }
     }
+}
+
+fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker, format: Format, mut tap: Option<File>, first_written: &OnceLock<Instant>) -> bool {
+    let mut tuning = Tuning::new(format.rate, format.channels, speaker.tuned());
+    for data in received {
+        tuning.set_enabled(speaker.tuned());
+        let tuned = tuning.process(&data);
+        if stdin.write_all(&tuned).is_err() {
+            return false;
+        }
+        if !tuned.is_empty() {
+            let _ = first_written.set(Instant::now());
+        }
+        record(&mut tap, &tuned);
+    }
+    let tail = tuning.tail();
+    if stdin.write_all(&tail).is_err() {
+        return false;
+    }
+    record(&mut tap, &tail);
+    true
 }
 
 impl Drop for Playback {
@@ -244,65 +545,227 @@ pub fn error_tone() -> Vec<u8> {
 }
 
 pub fn duration(sound_bytes: usize) -> Duration {
-    Duration::from_secs_f64(sound_bytes as f64 / 2.0 / SAMPLE_RATE as f64)
+    duration_in(VOICE_FORMAT, sound_bytes)
+}
+
+pub fn duration_in(format: Format, bytes: usize) -> Duration {
+    Duration::from_secs_f64(bytes as f64 / format.frame_bytes() as f64 / format.rate as f64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn stereo(frames: &[(i16, i16)]) -> Vec<u8> {
-        frames.iter().flat_map(|(left, right)| [left.to_le_bytes(), right.to_le_bytes()].concat()).collect()
-    }
-
     fn mono(chunk: &[u8]) -> Vec<i16> {
         chunk.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect()
     }
 
-    #[test]
-    fn drops_the_settling_half_second_and_delivers_512_sample_chunks() {
-        let mut conditioner = Conditioner::new();
-        let second = stereo(&vec![(0, 0); SAMPLE_RATE as usize]);
-        let chunks = conditioner.push(&second, 0);
-        assert_eq!(chunks.len(), (SAMPLE_RATE as usize - SETTLE_SAMPLES) / CHUNK_SAMPLES);
-        assert!(chunks.iter().all(|chunk| chunk.len() == CHUNK_SAMPLES * 2));
+    fn block(samples: impl IntoIterator<Item = i16>) -> Vec<u8> {
+        samples.into_iter().flat_map(i16::to_le_bytes).collect()
+    }
+
+    fn sine(amplitude: f64, samples: usize) -> Vec<u8> {
+        block((0..samples).map(|index| (amplitude * (2.0 * std::f64::consts::PI * 1_000.0 * index as f64 / SAMPLE_RATE as f64).sin()).round() as i16))
     }
 
     #[test]
-    fn keeps_partial_frames_between_reads() {
-        let mut conditioner = Conditioner::new();
-        let data = stereo(&vec![(0, 0); SETTLE_SAMPLES + CHUNK_SAMPLES]);
-        let (first, second) = data.split_at(3);
-        assert!(conditioner.push(first, 0).is_empty());
-        assert_eq!(conditioner.push(second, 0).len(), 1);
+    fn a_sine_at_minus_twenty_dbfs_peak_reads_its_rms_and_peak() {
+        let mut levels = Levels::new();
+        let tone = sine(FULL_SCALE / 10.0, SAMPLE_RATE as usize);
+        for chunk in tone.chunks(CHUNK_SAMPLES * 2) {
+            levels.add(chunk, 18);
+        }
+        let summary = levels.finish().unwrap();
+        assert!((summary.rms_dbfs + 23.01).abs() < 0.05, "{}", summary.rms_dbfs);
+        assert!((summary.peak_dbfs + 20.0).abs() < 0.05, "{}", summary.peak_dbfs);
+        assert_eq!(summary.floor_dbfs, -24.0);
+        assert_eq!(summary.clipped, 0);
+        assert_eq!(summary.gain_db, (18, 18));
+        assert_eq!(summary.streamed, Duration::from_secs(1));
+        assert_eq!(summary.counted, Duration::from_secs(1));
     }
 
     #[test]
-    fn removes_the_microphone_offset_and_ignores_the_other_channel() {
-        let mut conditioner = Conditioner::new();
-        let data = stereo(&vec![(2075, 9000); SAMPLE_RATE as usize * 2]);
-        let chunks = conditioner.push(&data, 0);
-        let last = mono(chunks.last().unwrap());
-        assert!(last.iter().all(|sample| sample.abs() <= 1), "{:?}", &last[..8]);
+    fn counts_samples_at_either_rail_as_clipped() {
+        let mut levels = Levels::new();
+        levels.add(&block([i16::MAX, i16::MIN, 100, i16::MAX, -32_767]), 0);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.clipped, 3);
+        assert_eq!(summary.peak_dbfs, 0.0);
     }
 
     #[test]
-    fn applies_the_gain_and_clips() {
-        let tone: Vec<(i16, i16)> = (0..SAMPLE_RATE as usize * 2)
-            .map(|index| (((index as f32 * 2.0 * std::f32::consts::PI * 1000.0 / SAMPLE_RATE as f32).sin() * 1000.0) as i16, 0))
-            .collect();
-        let peak = |gain| {
-            let mut conditioner = Conditioner::new();
-            let chunks = conditioner.push(&stereo(&tone), gain);
-            mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max().unwrap()
+    fn zero_blocks_count_as_streamed_but_not_in_the_levels() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        let loud = sine(FULL_SCALE / 10.0, CHUNK_SAMPLES);
+        let silence = block(vec![0; CHUNK_SAMPLES]);
+        for chunk in [&quiet, &silence, &loud, &silence, &silence, &loud, &loud, &loud, &loud, &loud, &loud, &loud] {
+            levels.add(chunk, 0);
+        }
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.streamed, Duration::from_secs_f64(12.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert_eq!(summary.counted, Duration::from_secs_f64(9.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert_eq!(summary.floor_dbfs, -60.0);
+        assert!(summary.rms_dbfs > -24.0, "{}", summary.rms_dbfs);
+    }
+
+    #[test]
+    fn the_noise_floor_is_the_tenth_percentile_of_block_levels() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        let loud = sine(FULL_SCALE / 10.0, CHUNK_SAMPLES);
+        for index in 0..20 {
+            levels.add(if index < 2 { &quiet } else { &loud }, 0);
+        }
+        assert_eq!(levels.finish().unwrap().floor_dbfs, -60.0);
+        for index in 0..20 {
+            levels.add(if index < 1 { &quiet } else { &loud }, 0);
+        }
+        assert_eq!(levels.finish().unwrap().floor_dbfs, -24.0);
+    }
+
+    const BLOCK: Duration = Duration::from_millis(32);
+
+    fn at(dbfs: f64) -> Vec<u8> {
+        sine(FULL_SCALE * std::f64::consts::SQRT_2 * 10f64.powf(dbfs / 20.0), CHUNK_SAMPLES)
+    }
+
+    fn detect(start: Instant, blocks: &[&[u8]]) -> SpeechCheck {
+        let mut detector = SpeechDetector::new();
+        for (index, block) in blocks.iter().enumerate() {
+            detector.add(start + BLOCK * index as u32, block);
+        }
+        detector.check()
+    }
+
+    #[test]
+    fn a_word_in_the_first_unmuted_blocks_is_heard_against_the_quiet_after_it() {
+        let start = Instant::now();
+        let (word, room) = (at(-45.0), at(-70.0));
+        let mut blocks: Vec<&[u8]> = vec![&word; 4];
+        blocks.extend(std::iter::repeat_n(room.as_slice(), 100));
+        let check = detect(start, &blocks);
+        assert_eq!(check.last_speech, Some(start + BLOCK * 3));
+        assert!((check.threshold_dbfs + 62.0).abs() < 0.2, "{}", check.threshold_dbfs);
+        assert!((check.loudest_block_dbfs + 45.0).abs() < 0.2, "{}", check.loudest_block_dbfs);
+    }
+
+    #[test]
+    fn speech_counts_from_eight_db_above_the_quietest_block() {
+        let start = Instant::now();
+        let room = at(-62.0);
+        let (above, below) = (at(-52.0), at(-56.0));
+        assert!(detect(start, &[&room, &above, &above, &above, &room]).last_speech.is_some());
+        assert!(detect(start, &[&room, &below, &below, &below, &room]).last_speech.is_none());
+    }
+
+    #[test]
+    fn quiet_speech_counts_from_minus_sixty_five_dbfs_in_a_quiet_room() {
+        let start = Instant::now();
+        let room = at(-76.0);
+        assert!(detect(start, &[&room, &at(-63.0), &at(-63.0), &at(-63.0)]).last_speech.is_some());
+        assert!(detect(start, &[&room, &at(-67.0), &at(-67.0), &at(-67.0)]).last_speech.is_none());
+    }
+
+    #[test]
+    fn knocks_and_clicks_are_not_speech() {
+        let start = Instant::now();
+        let (room, knock) = (at(-70.0), at(-30.0));
+        assert!(detect(start, &[&room, &knock, &room, &knock, &room, &knock, &knock, &room]).last_speech.is_none());
+        assert!(detect(start, &[&room, &knock, &knock, &knock, &room]).last_speech.is_some());
+    }
+
+    #[test]
+    fn an_injected_file_with_zero_padding_uses_the_absolute_threshold() {
+        let start = Instant::now();
+        let zeros = block(vec![0; CHUNK_SAMPLES]);
+        let word = at(-60.0);
+        let check = detect(start, &[&zeros, &word, &word, &word, &zeros]);
+        assert_eq!(check.last_speech, Some(start + BLOCK * 3));
+        assert_eq!(check.threshold_dbfs, -65.0);
+        assert!(detect(start, &[&zeros, &at(-70.0), &at(-70.0), &at(-70.0), &zeros]).last_speech.is_none());
+        let silence = detect(start, &[&zeros, &zeros]);
+        assert!(silence.last_speech.is_none());
+        assert_eq!(silence.peak_dbfs, f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn a_steady_sound_is_not_speech() {
+        let hum = at(-40.0);
+        assert!(detect(Instant::now(), &vec![hum.as_slice(); 100]).last_speech.is_none());
+    }
+
+    #[test]
+    fn each_new_block_is_judged_against_the_floor_so_far() {
+        let start = Instant::now();
+        let mut detector = SpeechDetector::new();
+        assert!(!detector.add(start, &at(-70.0)));
+        assert!(detector.add(start + BLOCK, &at(-50.0)));
+        assert!(!detector.add(start + BLOCK * 2, &at(-66.0)));
+        assert!(!detector.add(start + BLOCK * 3, &block(vec![0; CHUNK_SAMPLES])));
+        detector.clear();
+        assert!(detector.check().last_speech.is_none());
+    }
+
+    #[test]
+    fn nothing_streamed_gives_no_summary_and_finish_starts_a_new_run() {
+        let mut levels = Levels::new();
+        assert!(levels.finish().is_none());
+        levels.add(&sine(FULL_SCALE / 10.0, CHUNK_SAMPLES), 0);
+        assert!(levels.finish().is_some());
+        assert!(levels.finish().is_none());
+    }
+
+    #[test]
+    fn an_all_zero_run_reports_only_its_duration_and_gain() {
+        let mut levels = Levels::new();
+        levels.add(&block(vec![0; SAMPLE_RATE as usize / 2]), 24);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.counted, Duration::ZERO);
+        assert_eq!(summary.clipped, 0);
+        assert_eq!(summary.to_string(), "0.5 s, counted 0.0 s, gain 24 dB");
+    }
+
+    #[test]
+    fn the_summary_is_one_compact_line() {
+        let summary = LevelSummary {
+            streamed: Duration::from_millis(4_200),
+            counted: Duration::from_millis(3_100),
+            rms_dbfs: -32.14,
+            peak_dbfs: -8.36,
+            floor_dbfs: -58.0,
+            clipped: 2,
+            gain_db: (24, 24),
         };
-        let plain = peak(0) as f32;
-        let louder = peak(20) as f32;
-        assert!((louder / plain - 10.0).abs() < 0.2, "{plain} {louder}");
-        let loud: Vec<(i16, i16)> = tone.iter().map(|(sample, other)| (sample.saturating_mul(30), *other)).collect();
-        let mut conditioner = Conditioner::new();
-        let chunks = conditioner.push(&stereo(&loud), 30);
-        assert_eq!(mono(chunks.last().unwrap()).into_iter().map(|sample| sample.unsigned_abs()).max(), Some(32768));
+        assert_eq!(summary.to_string(), "4.2 s, counted 3.1 s, rms -32.1 dBFS, peak -8.4 dBFS, floor -58 dBFS, clipped 2, gain 24 dB");
+    }
+
+    #[test]
+    fn held_blocks_count_only_as_streamed() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        let echo = sine(FULL_SCALE / 2.0, CHUNK_SAMPLES);
+        levels.add(&quiet, 12);
+        levels.hold(&echo, 12);
+        levels.hold(&echo, 12);
+        levels.add(&quiet, 12);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.streamed, Duration::from_secs_f64(4.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert_eq!(summary.counted, Duration::from_secs_f64(2.0 * CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64));
+        assert!(summary.peak_dbfs < -55.0, "{}", summary.peak_dbfs);
+    }
+
+    #[test]
+    fn a_gain_change_during_a_run_logs_its_range() {
+        let mut levels = Levels::new();
+        let quiet = sine(FULL_SCALE / 700.0, CHUNK_SAMPLES);
+        levels.add(&quiet, 24);
+        levels.hold(&quiet, 12);
+        levels.add(&quiet, 18);
+        let summary = levels.finish().unwrap();
+        assert_eq!(summary.gain_db, (12, 24));
+        assert!(summary.to_string().ends_with(", gain 12–24 dB"), "{summary}");
     }
 
     #[test]

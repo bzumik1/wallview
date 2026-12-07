@@ -12,6 +12,8 @@ import urllib.parse
 KIOSK, TREE, POLICIES, WORK = sys.argv[1:5]
 CAGE = os.path.join(WORK, "cage")
 PRELOAD = os.path.join(WORK, "kiosk-preload.so")
+UI = os.path.join(WORK, "wallview-ui")
+UI_UID = 1104
 KIOSK_UID = 1100
 WAYLAND_GID = 1101
 COMPOSITOR_UID = 1102
@@ -196,7 +198,7 @@ class Environment:
     def command(self, tree=TREE):
         command = [KIOSK, "run", "--run", self.run, "--data", self.data, "--userdata", self.userdata, "--os-release", self.os_release,
                    "--resolv", self.resolv, "--policies", POLICIES, "--cage", CAGE, "--cage-runtime", self.cage_runtime, "--event", self.event_stub, "--no-display",
-                   "--agent-socket", self.agent_socket, "--meminfo", self.meminfo, "--builtin-wifi", "/nonexistent", "--preload", PRELOAD]
+                   "--agent-socket", self.agent_socket, "--meminfo", self.meminfo, "--builtin-wifi", "/nonexistent", "--preload", PRELOAD, "--ui", UI]
         if tree:
             command += ["--tree", tree]
         for variable in CAGE_ENVIRONMENT:
@@ -333,6 +335,28 @@ def check_cage(environment, cage):
     check(any(variable == "LIBSEAT_BACKEND=seatd" for variable in environ(cage)), "cage gets LIBSEAT_BACKEND=seatd")
 
 
+def check_ui(environment, supervisor, cage):
+    check(f"CAGE_UI_UID={UI_UID}" in environ(cage), "cage always gets CAGE_UI_UID of wallview-ui")
+    ui = supervisor.latest("wallview-ui")
+    check(ui, "wallview-ui started")
+    check(wait(lambda: status(ui, "Uid") == [str(UI_UID)] * 4, 5), "wallview-ui runs as its own uid")
+    check(status(ui, "Gid") == [str(UI_UID)] * 4, "wallview-ui's primary group is its own")
+    check(status(ui, "Groups") == [str(WAYLAND_GID)], "wallview-ui's only other group is wayland")
+    check(int(status(ui, "CapBnd")[0], 16) == 0, "wallview-ui's bounding set is empty")
+    variables = environ(ui)
+    check(f"WAYLAND_DISPLAY={os.path.join(environment.cage_runtime, 'wayland-0')}" in variables, "wallview-ui gets cage's socket")
+    with open(f"/proc/{ui}/cmdline", "rb") as file:
+        arguments = [argument.decode() for argument in file.read().split(b"\0") if argument]
+    expected = ["run", "/usr/share/wallview/ui/fonts", os.path.join(environment.run, "ui.sock"), os.path.join(environment.run, "ui", "ui.alive"), "cs"]
+    check(arguments[-5:] == expected, f"wallview-ui gets its fonts, socket, heartbeat and language ({arguments[-5:]})")
+    directory = os.stat(os.path.join(environment.run, "ui"))
+    check((directory.st_mode & 0o7777, directory.st_uid, directory.st_gid) == (0o755, UI_UID, UI_UID), "run/ui is 0755 wallview-ui")
+    os.kill(ui, signal.SIGKILL)
+    restarted = supervisor.latest("wallview-ui", after=[ui])
+    check(restarted and alive(cage), "a wallview-ui exit restarts it and leaves cage running")
+    return restarted
+
+
 def chromium_processes(init):
     return [pid for pid in descendants(init) if comm(pid) == "chromium"]
 
@@ -448,6 +472,7 @@ def check_run(server):
         check(cage, "cage started")
         check(wait(lambda: os.path.exists(os.path.join(environment.cage_runtime, "wayland-0")), 20), "cage made its socket")
         check_cage(environment, cage)
+        ui = check_ui(environment, supervisor, cage)
         browser = os.stat(os.path.join(environment.userdata, "browser"))
         check((browser.st_mode & 0o7777, browser.st_uid) == (0o700, 0), "browser/ is reset to 0700 root")
         profile = os.stat(os.path.join(environment.userdata, "browser/chromium"))
@@ -467,6 +492,9 @@ def check_run(server):
         check(wait(lambda: not alive(init), 30), "a cage exit stops the browser")
         new_cage = supervisor.latest("cage", after=[cage])
         check(new_cage, "cage is restarted")
+        check(wait(lambda: not alive(ui), 10), "a cage exit stops wallview-ui")
+        new_ui = supervisor.latest("wallview-ui", after=[ui])
+        check(new_ui, "wallview-ui is restarted with cage")
         new_init = supervisor.latest("browser namespace", after=[init])
         check(new_init, "the browser is restarted")
         check_browser(environment, server, new_init, loads)
@@ -480,7 +508,7 @@ def check_run(server):
 
         newest_init = check_agent(environment, server, supervisor, agent, newest_init)
 
-        leftover = [new_cage, newest_init] + chromium_processes(newest_init)
+        leftover = [new_cage, newest_init, supervisor.pids("wallview-ui")[-1]] + chromium_processes(newest_init)
         started = time.monotonic()
         supervisor.process.send_signal(signal.SIGTERM)
         code = supervisor.process.wait(timeout=40)
@@ -488,7 +516,7 @@ def check_run(server):
         check(code == 0 and elapsed < 30, f"SIGTERM stops the supervisor with 0 in {elapsed:.1f} s (code {code})")
         check(not os.path.exists(pidfile), "kiosk.pid is removed")
         check(not any(os.path.exists(os.path.join(environment.run, name)) for name in ("browser.alive", "kiosk-status")), "the heartbeat and kiosk-status are removed")
-        check(wait(lambda: not any(alive(pid) for pid in leftover), 5), "cage and the browser are gone")
+        check(wait(lambda: not any(alive(pid) for pid in leftover), 5), "cage, wallview-ui and the browser are gone")
         log = supervisor.text()
         if "Fontconfig error" in log:
             print("info " + next(line for line in log.splitlines() if "Fontconfig error" in line))
@@ -509,10 +537,13 @@ def check_gate(environment, supervisor, agent):
     check(not supervisor.pids("browser namespace"), "without browser-allowed the browser does not start")
     check(kiosk_status(environment).get("state") == "held", f"without browser-allowed kiosk-status says held ({kiosk_status(environment)})")
     check("waiting: browser-allowed is missing" in supervisor.text(), "the wait for browser-allowed is logged")
+    check(agent.seen("held"), "without browser-allowed the agent hears held")
     write(os.path.join(environment.data, "browser-allowed"), "wallview-browser-allowed 1\n", 0o600)
     time.sleep(2)
     check(not supervisor.pids("browser namespace") and "waiting: browser-allowed is not valid" in supervisor.text(), "an invalid browser-allowed holds the browser")
+    mark = agent.mark()
     environment.allow()
+    check(wait(lambda: agent.seen("navigation-started", mark), 10), "the browser's start is reported as navigation-started")
     allowed = os.stat(os.path.join(environment.data, "browser-allowed"))
     check((allowed.st_mode & 0o7777, allowed.st_uid) == (0o600, 0), "browser-allowed is 0600 root")
 
@@ -635,6 +666,7 @@ def check_ladder():
 
 
 def main():
+    write(UI, "#!/bin/sh\nwhile :; do sleep 1; done\n", 0o755)
     server = serve()
     check_unavailable()
     check_run(server)

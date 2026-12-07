@@ -55,7 +55,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     css`
       .dial{position:absolute;left:50px;top:48px;width:220px;height:216px;contain:strict;touch-action:none}
       .dial svg{position:absolute;inset:0}
-      .knob{position:absolute;left:94px;top:96px;width:32px;height:32px;border-radius:16px;background:#fff;will-change:transform;box-shadow:0 0 0 4px rgba(10,132,255,.5)}
+      .knob{position:absolute;left:94px;top:96px;width:32px;height:32px;border-radius:16px;background:#fff;will-change:transform;box-shadow:0 0 0 4px rgba(var(--wv-primary-rgb),.5)}
       .value{position:absolute;left:0;right:0;top:86px;height:52px;line-height:52px;text-align:center;font-size:44px;font-weight:600;letter-spacing:-1px;contain:layout paint}
       .value.word{font-size:28px;letter-spacing:0}
       .label{position:absolute;left:0;right:0;top:138px;text-align:center;font-size:13px;color:var(--wv-text-2)}
@@ -65,17 +65,17 @@ export class WallViewDimmerDetail extends WallViewDetail {
       .presets i,.sat i{width:12px;height:12px;border-radius:6px;flex:none}
       .presets.one{grid-template-columns:144px;justify-content:center}
       [hidden]{display:none!important}
-      .cbtn{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;background:rgba(148,163,184,.12);border:1px solid var(--wv-card-line);margin-right:8px;padding:0;position:relative}
-      .cbtn.on{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
+      .cbtn{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;background:rgba(var(--wv-neutral-rgb),.12);border:1px solid var(--wv-card-line);margin-right:8px;padding:0;position:relative}
+      .cbtn.on{border:1.5px solid var(--wv-primary);background:rgba(var(--wv-primary-rgb),.16)}
       .cbtn span{width:28px;height:28px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:conic-gradient(hsl(0 90% 58%),hsl(60 90% 55%),hsl(120 90% 50%),hsl(180 90% 50%),hsl(240 90% 62%),hsl(300 90% 60%),hsl(360 90% 58%))}
       .sw{position:absolute;left:12px;right:12px;top:60px;display:grid;grid-template-columns:repeat(4,1fr);grid-auto-rows:56px;gap:8px}
       .f{position:relative;border-radius:16px;border:1px solid rgba(255,255,255,.1);display:grid;place-items:center;background:hsl(var(--h) 90% var(--l))}
       .sw.pastel .f{background:hsl(var(--h) 70% 80%)}
       .f.on{outline:2px solid var(--wv-text);outline-offset:2px}
-      .f b{width:24px;height:24px;border-radius:12px;background:rgba(15,23,42,.55);color:#fff;display:grid;place-items:center;visibility:hidden}
+      .f b{width:24px;height:24px;border-radius:12px;background:rgba(var(--wv-surface-rgb),.55);color:#fff;display:grid;place-items:center;visibility:hidden}
       .f.on b{visibility:visible}
-      .f.on.wait{outline-color:rgba(248,250,252,.6)}
-      .f.on.wait b{color:rgba(255,255,255,.6);background:rgba(15,23,42,.33)}
+      .f.on.wait{outline-color:rgba(var(--wv-text-rgb),.6)}
+      .f.on.wait b{color:rgba(255,255,255,.6);background:rgba(var(--wv-surface-rgb),.33)}
       .sat{position:absolute;left:12px;right:12px;top:256px;height:44px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
     `,
   ];
@@ -83,7 +83,6 @@ export class WallViewDimmerDetail extends WallViewDetail {
   private level = 0;
   private drag?: { pointer: number; startAngle: number; startLevel: number; x: number; y: number; moved: boolean; rect: DOMRect };
   private frame = 0;
-  private ignoreUntil = 0;
   private throttle = new Throttle();
   private power?: "on" | "off";
   private kelvin?: number;
@@ -200,7 +199,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private sendColour(): void {
     const tap = this.tapped;
-    if (tap) this.turnOn({ hs_color: [HUES[tap.field][0], tap.saturation] }, tap, () => this.tapped === tap && this.expect.fail("colour"));
+    if (tap && !this.dropIfInactive("colour")) this.turnOn({ hs_color: [HUES[tap.field][0], tap.saturation] }, tap, () => this.tapped === tap && this.expect.fail("colour"));
   }
 
   private colourConfirmed(s: HassEntity | undefined, tap: Tap): boolean {
@@ -316,7 +315,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
   }
 
   private down = (event: PointerEvent): void => {
-    if (!event.isPrimary || this.disconnected) return;
+    if (!event.isPrimary || this.inactive) return;
     const dial = event.currentTarget as HTMLElement;
     const rect = dial.getBoundingClientRect();
     const { angle, distance } = this.pointerAngle(event, rect);
@@ -358,6 +357,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private send(final: boolean): void {
     const s = this.stateObj;
+    if (this.dropIfInactive()) return;
     if (!s || !this.hass) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("light", "turn_on", { brightness_pct: Math.round(this.level) }, { entity_id: s.entity_id });
@@ -375,7 +375,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     }
     if (knob) knob.style.transform = `rotate(${levelToAngle(Math.max(1, this.level))}deg) translateX(92px)`;
     const lang = this.hass?.locale?.language;
-    const text = this.level ? `${Math.round(this.level)} %` : t(lang, this.levelUnknown ? "on" : "off");
+    const text = this.level ? `${Math.round(this.level)}\u00a0%` : t(lang, this.levelUnknown ? "on" : "off");
     if (value && value.textContent !== text) value.textContent = text;
     value?.classList.toggle("pending", this.expect.has("power"));
     value?.classList.toggle("word", !this.level);
@@ -413,8 +413,8 @@ export class WallViewDimmerDetail extends WallViewDetail {
     const shown = shownField !== undefined ? fieldColour(shownField, shownPastel) : undefined;
     const [hue, lightness] = HUES[shownField ?? 10];
     const tint = shown ? `${hue}, ${shownPastel ? 70 : 90}%, ${shownPastel ? 80 : lightness}%` : undefined;
-    const halo = tint ? `hsla(${tint}, ${on ? 0.22 : 0})` : `rgba(251,191,36,${on ? 0.2 : 0})`;
-    const haloEnd = tint ? `hsla(${tint}, 0)` : "rgba(251,191,36,0)";
+    const halo = tint ? `hsla(${tint}, ${on ? 0.22 : 0})` : `rgba(var(--wv-warm-rgb),${on ? 0.2 : 0})`;
+    const haloEnd = tint ? `hsla(${tint}, 0)` : "rgba(var(--wv-warm-rgb),0)";
     const whiteOn = this.expect.has("white") || (showsWhite(r) && !this.tapped && !colourPending && !this.expect.has("kelvin"));
     const area = this.config.area ?? "";
     const subtitle = r.effect ? `${t(lang, "effect")}: ${r.effect}` : area;
@@ -425,8 +425,8 @@ export class WallViewDimmerDetail extends WallViewDetail {
       ${this.view === "colour" ? this.bar(t(lang, "colour"), r.effect ? subtitle : [this.headerName(), area].filter(Boolean).join(" · "), power, "back", "colour-back") : this.header(html`${colourButton}${power}`, subtitle)}
       <div ?hidden=${this.view !== "dimmer"}>
         <div class="dial${on ? "" : " off"}" @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.up} @pointercancel=${this.cancel}>
-          <svg viewBox="0 0 220 216"><defs><radialGradient id="halo"><stop offset="0" stop-color=${halo}/><stop offset="1" stop-color=${haloEnd}/></radialGradient></defs><circle cx="110" cy="112" r="70" fill="url(#halo)"/><path d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="20" stroke-linecap="round"/></svg>
-          <svg viewBox="0 0 220 216"><defs><linearGradient id="grad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#003DFF"/><stop offset="0.5" stop-color="#0A84FF"/><stop offset="1" stop-color="#5AC8FF"/></linearGradient></defs><path id="arc" d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="url(#grad)" stroke-width="20" stroke-linecap="round" pathLength="100" stroke-dasharray="100 100" stroke-dashoffset="100"/></svg>
+          <svg viewBox="0 0 220 216"><defs><radialGradient id="halo"><stop offset="0" style=${`stop-color:${halo}`}/><stop offset="1" style=${`stop-color:${haloEnd}`}/></radialGradient></defs><circle cx="110" cy="112" r="70" fill="url(#halo)"/><path d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" style="stroke:rgba(var(--wv-neutral-rgb),0.18)" stroke-width="20" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 220 216"><defs><linearGradient id="grad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" style="stop-color:var(--wv-primary-dark)"/><stop offset="0.5" style="stop-color:var(--wv-primary)"/><stop offset="1" style="stop-color:var(--wv-primary-light)"/></linearGradient></defs><path id="arc" d="M 44.9 177.1 A 92 92 0 1 1 175.1 177.1" fill="none" stroke="url(#grad)" stroke-width="20" stroke-linecap="round" pathLength="100" stroke-dasharray="100 100" stroke-dashoffset="100"/></svg>
           <div class="bulb" style=${shown && on ? `color:${shown}` : ""}>${icon("bulb", 26)}</div>
           <div class="value"></div>
           <div class="label">${t(lang, "brightness")}</div>
@@ -435,7 +435,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
         ${presets.length
           ? html`<div class="presets">${presets.map(([key, k]) => html`<div class="chip${closest?.[0] === key && on ? " on" : ""}${closest?.[0] === key && this.expect.has("kelvin") ? " pending" : ""}" data-press=${`kelvin:${k}`}><i style="background:${colors[key]}"></i><span>${t(lang, key as "warm")}</span></div>`)}</div>`
           : colour
-            ? html`<div class="presets one"><div class="chip${whiteOn && on ? " on" : ""}${this.expect.has("white") ? " pending" : ""}" data-press="white"><i style="background:#F8FAFC"></i><span>${t(lang, "white")}</span></div></div>`
+            ? html`<div class="presets one"><div class="chip${whiteOn && on ? " on" : ""}${this.expect.has("white") ? " pending" : ""}" data-press="white"><i style="background:var(--wv-text)"></i><span>${t(lang, "white")}</span></div></div>`
             : nothing}
       </div>
       ${colour && this.view === "colour"

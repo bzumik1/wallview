@@ -27,8 +27,8 @@ export class WallViewCoverDetail extends WallViewDetail {
     ...WallViewDetail.styles,
     css`
       .win{position:absolute;left:16px;top:60px;width:128px;border-radius:16px;border:1px solid var(--wv-card-line);background:linear-gradient(180deg,#1e3a5f,#2563eb 140%);overflow:hidden;touch-action:none}
-      .slats{position:absolute;left:0;right:0;top:-240px;height:240px;background:repeating-linear-gradient(180deg,#cbd5e1 0 7px,#94a3b8 7px 9px);will-change:transform}
-      .grip{position:absolute;left:44px;width:40px;height:6px;border-radius:3px;background:#f8fafc;top:-3px;box-shadow:0 0 0 4px rgba(15,23,42,.35);will-change:transform}
+      .slats{position:absolute;left:0;right:0;top:-240px;height:240px;background:repeating-linear-gradient(180deg,#cbd5e1 0 7px,var(--wv-neutral) 7px 9px);will-change:transform}
+      .grip{position:absolute;left:44px;width:40px;height:6px;border-radius:3px;background:var(--wv-text);top:-3px;box-shadow:0 0 0 4px rgba(var(--wv-surface-rgb),.35);will-change:transform}
       .door{position:absolute;left:16px;top:60px;width:128px;height:240px;border-radius:16px;border:1px solid var(--wv-card-line);display:grid;place-items:center;color:var(--wv-text-2);background:var(--wv-card)}
       .val{position:absolute;left:160px;top:50px}
       .big{font-size:44px;font-weight:600;letter-spacing:-1px;line-height:48px;white-space:nowrap}
@@ -120,7 +120,7 @@ export class WallViewCoverDetail extends WallViewDetail {
   }
 
   private down = (event: PointerEvent): void => {
-    if (!event.isPrimary || this.disconnected || !(this.features & SET_POSITION)) return;
+    if (!event.isPrimary || this.inactive || !(this.features & SET_POSITION)) return;
     const element = event.currentTarget as HTMLElement;
     element.setPointerCapture(event.pointerId);
     this.drag = { pointer: event.pointerId, y: event.clientY, start: this.shownPosition(), moved: false, height: element.getBoundingClientRect().height || this.windowHeight() };
@@ -217,7 +217,7 @@ export class WallViewCoverDetail extends WallViewDetail {
     const hass = this.hass;
     if (!s || !hass) return nothing;
     const lang = hass.locale?.language;
-    const unavailable = s.state === "unavailable" || this.disconnected;
+    const unavailable = s.state === "unavailable" || this.showsOffline;
     const door = this.isDoor;
     const features = this.features;
     const tilt = !door && features & (OPEN_TILT | CLOSE_TILT);

@@ -19,12 +19,12 @@ export class WallViewView extends LitElement {
     css`
       :host{display:block;padding:16px 0}
       .screen{position:relative;width:320px;min-height:320px;margin:0 auto;border-radius:8px;overflow:hidden;box-sizing:border-box}
-      .bar{height:52px;display:flex;align-items:center;padding:0 14px;font-size:18px;font-weight:600}
+      .bar{height:44px;margin-top:8px;display:flex;align-items:center;padding:0 14px;font-size:18px;font-weight:600}
       .grid{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:112px;gap:8px;padding:0 12px 36px}
       .home{height:320px}
       .grid>[hidden],.grid>.mark:has(>[hidden]),.grid>.mark:has(>*>[hidden]){display:none}
       .mark{position:relative;outline:2px dashed var(--wv-warning);outline-offset:-2px;border-radius:20px}
-      .mark>span{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:8px;background:var(--wv-warning);color:#1f1300;font-size:12px;font-weight:600;pointer-events:none}
+      .mark>span{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:8px;background:var(--wv-warning);color:var(--wv-surface);font-size:12px;font-weight:600;pointer-events:none}
       .add{display:flex;justify-content:center;margin-top:12px}
       .add button{display:flex;align-items:center;gap:6px;padding:8px 16px;border-radius:18px;border:1px solid var(--wv-card-line);background:var(--wv-card);color:var(--wv-text);font:inherit}
     `,

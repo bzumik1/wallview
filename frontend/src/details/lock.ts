@@ -8,8 +8,8 @@ export class WallViewLockDetail extends WallViewDetail {
     ...WallViewDetail.styles,
     css`
       .state{position:absolute;left:0;right:0;top:70px;display:flex;flex-direction:column;align-items:center;gap:8px}
-      .state .ico{width:88px;height:88px;border-radius:44px;display:grid;place-items:center;background:rgba(34,197,94,.18);color:var(--wv-success)}
-      .state .ico.open{background:rgba(245,158,11,.18);color:var(--wv-warning)}
+      .state .ico{width:88px;height:88px;border-radius:44px;display:grid;place-items:center;background:rgba(var(--wv-success-rgb),.18);color:var(--wv-success)}
+      .state .ico.open{background:rgba(var(--wv-warning-rgb),.18);color:var(--wv-warning)}
       .state .word{font-size:22px;font-weight:600}
       .act{position:absolute;left:40px;right:40px;top:236px;height:60px}
       .hint{position:absolute;left:0;right:0;top:300px;text-align:center;font-size:13px;color:var(--wv-text-2)}
@@ -48,7 +48,7 @@ export class WallViewLockDetail extends WallViewDetail {
     const holding = this.expect.has("hold");
     const action = holding && this.action ? this.action : locked ? "unlock" : "lock";
     const word = holding ? t(lang, action === "lock" ? "locking" : "unlocking") : hass.formatEntityState ? hass.formatEntityState(s) : s.state;
-    const unavailable = s.state === "unavailable" || this.disconnected;
+    const unavailable = s.state === "unavailable" || this.showsOffline;
     const failed = this.expect.failed;
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
       ${this.header()}

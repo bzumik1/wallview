@@ -1,3 +1,4 @@
 - - seat 1103 - - - - -
 kiosk 1100 kiosk 1100 * - - wayland Chromium kiosk
 compositor 1102 wayland 1101 * - - seat,video Kiosk compositor
+wallview-ui 1104 wallview-ui 1104 * - - wayland On-panel screens

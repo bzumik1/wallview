@@ -143,6 +143,26 @@ impl<R: BufRead> Read for Chunked<R> {
     }
 }
 
+struct Exact<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> Read for Exact<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 || buffer.is_empty() {
+            return Ok(0);
+        }
+        let wanted = buffer.len().min(self.remaining.min(usize::MAX as u64) as usize);
+        let read = self.inner.read(&mut buffer[..wanted])?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
 fn connect(url: &Url) -> io::Result<TcpStream> {
     let mut last = failure(format!("cannot resolve {}", url.host));
     for address in (url.host.as_str(), url.port).to_socket_addrs()? {
@@ -261,7 +281,7 @@ fn request(url: &str, tls: &dyn Fn() -> io::Result<Arc<ClientConfig>>, connected
                 return Ok(if response.chunked {
                     Box::new(Chunked::new(reader))
                 } else if let Some(length) = response.length {
-                    Box::new(reader.take(length))
+                    Box::new(Exact { inner: reader, remaining: length })
                 } else {
                     Box::new(reader)
                 })
@@ -312,6 +332,20 @@ mod tests {
         let mut body = Vec::new();
         assert!(Chunked::new("4\r\nWa".as_bytes()).read_to_end(&mut body).is_err());
         assert!(Chunked::new("4\r\nWallXX".as_bytes()).read_to_end(&mut body).is_err());
+    }
+
+    #[test]
+    fn reads_exactly_the_content_length() {
+        let mut body = String::new();
+        Exact { inner: "WallView!".as_bytes(), remaining: 8 }.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "WallView");
+        let mut body = String::new();
+        Exact { inner: "".as_bytes(), remaining: 0 }.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "");
+        let mut body = Vec::new();
+        let error = Exact { inner: "Wall".as_bytes(), remaining: 8 }.read_to_end(&mut body).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(body, b"Wall");
     }
 
     #[test]
@@ -405,6 +439,24 @@ mod tests {
         let text = body(request(&format!("https://localhost:{port}/a.wav"), &|| authority.roots(), |_| {})).unwrap();
         server.join().unwrap();
         assert_eq!(text, "WallView");
+    }
+
+    #[test]
+    fn reads_a_tls_body_of_the_announced_length() {
+        let authority = Authority::new();
+        let (port, server) = authority.serve("localhost", b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nWallView");
+        let text = body(request(&format!("https://localhost:{port}/a.wav"), &|| authority.roots(), |_| {})).unwrap();
+        server.join().unwrap();
+        assert_eq!(text, "WallView");
+    }
+
+    #[test]
+    fn a_tls_body_shorter_than_its_length_fails() {
+        let authority = Authority::new();
+        let (port, server) = authority.serve("localhost", b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\nWallView");
+        let error = body(request(&format!("https://localhost:{port}/a.wav"), &|| authority.roots(), |_| {})).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

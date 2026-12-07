@@ -15,6 +15,7 @@ const HOME_ASSISTANT_TIME: &str = "/run/wallview/time-ha";
 const HOME_ASSISTANT_TIME_TEMPORARY: &str = "/run/wallview/.time-ha.new";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const KNOWN_FROM_YEAR: i64 = 2026;
+const CLOCK_TOLERANCE: i64 = 300;
 const EARLIEST: u64 = 1_767_225_600;
 const LATEST: u64 = 4_102_444_800;
 const MAX_TIME_FILE: u64 = 64;
@@ -86,6 +87,14 @@ pub fn known_at(seconds: i64, synced_marker: bool) -> bool {
 
 pub fn system_known() -> bool {
     known_at(now(), Path::new(NTP_SYNCED).exists())
+}
+
+pub fn system_trusted() -> bool {
+    Path::new(NTP_SYNCED).exists() || boot_epoch().is_some_and(|boot_epoch| system_close_to(now(), boot_epoch as i64 + uptime().floor() as i64))
+}
+
+fn system_close_to(system: i64, home_assistant: i64) -> bool {
+    (system - home_assistant).abs() <= CLOCK_TOLERANCE
 }
 
 pub fn current() -> (Source, Option<i64>) {
@@ -513,6 +522,14 @@ mod tests {
 
     fn rule(kind: DstRuleType, month: u32, week: u32, day_of_week: u32, day: u32, time_seconds: i32) -> Option<DstRule> {
         Some(DstRule { time_seconds, day, r#type: kind as i32, month, week, day_of_week })
+    }
+
+    #[test]
+    fn the_system_clock_is_trusted_within_five_minutes_of_home_assistant() {
+        assert!(system_close_to(1_800_000_000, 1_800_000_300));
+        assert!(system_close_to(1_800_000_300, 1_800_000_000));
+        assert!(!system_close_to(1_800_000_000, 1_800_000_301));
+        assert!(!system_close_to(0, 1_800_000_000));
     }
 
     #[test]

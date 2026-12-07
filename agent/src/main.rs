@@ -62,6 +62,7 @@ fn main() {
     }
     let device = Device::detect();
     device.voice.apply_volume();
+    device.media.speaker().set_tuned(device.voice.speaker_tuning());
     device.media.start();
     if storage::ready() {
         storage::remove_leftovers();
@@ -90,6 +91,9 @@ fn main() {
     thread::spawn(move || update::watch(watched_update));
     let engine = device.engine.clone();
     thread::spawn(move || engine::run(engine));
+    let watched_engine = device.engine.clone();
+    let probe_device = device.clone();
+    thread::spawn(move || engine::watch(watched_engine, move |origin| (tokens::origin(&probe_device.url()).as_deref() == Some(origin) && clock::system_trusted()).then(|| tokens::certificate_refused(origin))));
     let tokens_device = device.clone();
     thread::spawn(move || tokens::run(tokens_device));
     let discovery_device = device.clone();

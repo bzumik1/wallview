@@ -13,6 +13,7 @@ mod policies;
 mod profile;
 mod supervisor;
 mod sys;
+mod ui;
 mod url;
 
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -26,7 +27,8 @@ const USAGE: &str = "usage: wallview-kiosk launch --tree DIR --profile DIR --url
 [--render-node PATH] [--resolv FILE] [--policies FILE] [--language LANGUAGE] [--fresh] [--extra ARGUMENT]...
 Chromium reads DevTools commands from file descriptor 3 and writes to file descriptor 4.
        wallview-kiosk run [--run DIR] [--data DIR] [--userdata DIR] [--os-release FILE] [--resolv FILE] [--policies FILE]
-[--tree DIR] [--render-node PATH] [--cage BINARY] [--cage-runtime DIR] [--cage-env NAME=VALUE]... [--event BINARY] [--no-display]
+[--tree DIR] [--render-node PATH] [--cage BINARY] [--cage-runtime DIR] [--cage-env NAME=VALUE]... [--ui BINARY] [--ui-fonts DIR]
+[--event BINARY] [--no-display]
 [--agent-socket PATH] [--meminfo FILE] [--builtin-wifi FILE] [--preload FILE]
 Exits with 3 when Chromium is not available for this boot.
        wallview-kiosk allow-browser [--data DIR] [--os-release FILE] [--builtin-wifi FILE]
@@ -57,6 +59,12 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
         tree: None,
         render_node: None,
         cage: cage::Settings { binary: PathBuf::from("/usr/bin/cage"), runtime_directory: PathBuf::from("/run/compositor"), card: None, environment: Vec::new() },
+        ui: ui::Settings {
+            binary: PathBuf::from("/usr/bin/wallview-ui"),
+            fonts: PathBuf::from("/usr/share/wallview/ui/fonts"),
+            socket: PathBuf::new(),
+            directory: PathBuf::new(),
+        },
         event: PathBuf::from("/usr/sbin/wallview-event"),
         display: true,
         agent_socket: PathBuf::from("/run/wallview/agent/agent.sock"),
@@ -78,6 +86,8 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
             "--cage" => paths.cage.binary = value()?.into(),
             "--cage-runtime" => paths.cage.runtime_directory = value()?.into(),
             "--cage-env" => paths.cage.environment.push(value()?),
+            "--ui" => paths.ui.binary = value()?.into(),
+            "--ui-fonts" => paths.ui.fonts = value()?.into(),
             "--event" => paths.event = value()?.into(),
             "--no-display" => paths.display = false,
             "--agent-socket" => paths.agent_socket = value()?.into(),
@@ -87,6 +97,8 @@ fn parse_run(mut arguments: impl Iterator<Item = String>) -> Result<supervisor::
             _ => return Err(format!("unknown option {option}\n{USAGE}")),
         }
     }
+    paths.ui.socket = paths.run.join("ui.sock");
+    paths.ui.directory = paths.run.join("ui");
     Ok(paths)
 }
 

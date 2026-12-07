@@ -44,6 +44,8 @@ struct FakePanel {
     sign_in_requests: Cell<u32>,
     launcher: RefCell<Vec<String>>,
     restarts: Cell<u32>,
+    keyed: Cell<bool>,
+    home_assistant: Cell<bool>,
 }
 
 impl Default for FakePanel {
@@ -56,6 +58,8 @@ impl Default for FakePanel {
             sign_in_requests: Cell::new(0),
             launcher: RefCell::default(),
             restarts: Cell::new(0),
+            keyed: Cell::new(true),
+            home_assistant: Cell::new(true),
         }
     }
 }
@@ -88,6 +92,14 @@ impl Panel for &FakePanel {
 
     fn restart_for_sign_in(&self) {
         self.restarts.set(self.restarts.get() + 1);
+    }
+
+    fn api_key(&self) -> bool {
+        self.keyed.get()
+    }
+
+    fn home_assistant_connected(&self) -> bool {
+        self.home_assistant.get()
     }
 }
 
@@ -157,7 +169,10 @@ fn pairs_from_the_esphome_address_stores_and_installs() {
     http.answer(200, issued());
     let tokens = Tokens::default();
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    assert_eq!(tokens.signed_in(), Some(false));
     custody.handle(Request::Pair { secret: "s".repeat(20), local: local() }, Instant::now());
+    assert_eq!(tokens.signed_in(), Some(true));
+    assert!(path.with_file_name("signed-in").exists());
 
     let calls = http.calls.borrow();
     assert_eq!(calls[0].0, format!("{ORIGIN}/api/wallview/pair"));
@@ -252,9 +267,11 @@ fn a_revoked_token_is_dropped_and_sign_in_requests_are_capped() {
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
     let start = Instant::now();
     http.answer(400, json!({"error": "invalid_grant"}));
+    assert_eq!(tokens.signed_in(), Some(true));
     custody.handle(authorize(), start);
     assert!(!path.exists());
     assert_eq!(tokens.status(), REVOKED);
+    assert_eq!(tokens.signed_in(), Some(true));
     assert_eq!(panel.sign_in_requests.get(), 1);
     assert!(panel.navigations.borrow().is_empty());
     for minute in 1..=5 {
@@ -324,6 +341,148 @@ fn sign_in_again_revokes_deletes_and_restarts_for_a_new_pairing() {
     assert!(!path.exists());
     assert_eq!(panel.restarts.get(), 1);
     assert_eq!(tokens.status(), NOT_SIGNED_IN);
+    assert_eq!(tokens.signed_in(), Some(true));
+    assert_eq!(Custody::new(&http, &panel, Tokens::default(), path).tokens.signed_in(), Some(true));
+}
+
+#[test]
+fn the_signed_in_marker_survives_a_lost_sign_in_and_goes_with_the_key() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("marker"));
+    let marker = path.with_file_name("signed-in");
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    assert!(marker.exists());
+    assert_eq!(tokens.signed_in(), Some(true));
+    fs::remove_file(&path).unwrap();
+    let restarted = Tokens::default();
+    let mut again = Custody::new(&http, &panel, restarted.clone(), path.clone());
+    assert_eq!(restarted.signed_in(), Some(true));
+    http.answer(200, Value::Null);
+    again.handle(Request::SignOut(None), Instant::now());
+    assert!(!marker.exists());
+    assert_eq!(restarted.signed_in(), Some(false));
+    custody.handle(Request::ConnectionOpened, Instant::now());
+    assert_eq!(Custody::new(&http, &panel, Tokens::default(), path).tokens.signed_in(), Some(false));
+}
+
+#[test]
+fn a_dashboard_that_stays_thirty_seconds_or_a_ready_dashboard_marks_a_sign_in() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("launcher"));
+    panel.page.set(Some(PageClass::Dashboard));
+    let tokens = Tokens::default();
+    assert_eq!(tokens.signed_in(), None);
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    assert_eq!(tokens.signed_in(), Some(false));
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let dashboard = |origin: &str| Request::Engine(Event::PageLoaded(Page { class: PageClass::Dashboard, origin: Some(origin.into()) }));
+    let settled = |custody: &mut Custody<&FakeHttp, &FakePanel>, seconds: u64| {
+        custody.tick(at(seconds));
+        tokens.signed_in() == Some(true)
+    };
+    custody.handle(dashboard(ORIGIN), at(0));
+    custody.handle(Request::Engine(Event::AuthorizeSeen { origin: ORIGIN.into() }), at(10));
+    assert!(!settled(&mut custody, 40));
+    for interruption in [Event::NavigationStarted, Event::Crashed, Event::Frozen, Event::Held, Event::BrowserExited, Event::Disconnected] {
+        custody.handle(dashboard(ORIGIN), at(50));
+        custody.handle(Request::Engine(interruption), at(60));
+        assert!(!settled(&mut custody, 90));
+    }
+    custody.handle(dashboard(ORIGIN), at(100));
+    custody.handle(Request::Engine(Event::PageLoaded(Page { class: PageClass::Error, origin: Some(ORIGIN.into()) })), at(110));
+    assert!(!settled(&mut custody, 140));
+    custody.handle(dashboard("https://other.local:8123"), at(150));
+    assert!(!settled(&mut custody, 190));
+    panel.home_assistant.set(false);
+    custody.handle(dashboard(ORIGIN), at(200));
+    panel.home_assistant.set(true);
+    assert!(!settled(&mut custody, 240));
+    custody.handle(dashboard(ORIGIN), at(300));
+    custody.handle(Request::Engine(Event::Pong(1)), at(310));
+    custody.handle(Request::Engine(Event::StartOk), at(320));
+    panel.keyed.set(false);
+    assert!(!settled(&mut custody, 330));
+    panel.keyed.set(true);
+    panel.home_assistant.set(false);
+    assert!(!settled(&mut custody, 340));
+    panel.home_assistant.set(true);
+    panel.page.set(Some(PageClass::Authorize));
+    assert!(!settled(&mut custody, 350));
+    panel.page.set(Some(PageClass::Dashboard));
+    assert!(settled(&mut custody, 360));
+    assert!(path.with_file_name("signed-in").exists());
+    custody.handle(dashboard(ORIGIN), at(400));
+    custody.handle(Request::SignOut(None), at(410));
+    assert!(!settled(&mut custody, 440));
+    assert!(!path.with_file_name("signed-in").exists());
+
+    let (restarted_panel, restarted_path) = (FakePanel::default(), temporary("launcher-restarted"));
+    restarted_panel.page.set(Some(PageClass::Dashboard));
+    restarted_panel.home_assistant.set(false);
+    let restarted_tokens = Tokens::default();
+    let mut restarted = Custody::new(&http, &restarted_panel, restarted_tokens.clone(), restarted_path.clone());
+    let page = Page { class: PageClass::Dashboard, origin: Some(ORIGIN.into()) };
+    restarted.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: Some(page.clone()) }), at(0));
+    restarted.tick(at(30));
+    assert_eq!(restarted_tokens.signed_in(), Some(false));
+    restarted_panel.home_assistant.set(true);
+    restarted.tick(at(40));
+    assert_eq!(restarted_tokens.signed_in(), Some(true));
+    assert!(restarted_path.with_file_name("signed-in").exists());
+
+    let (resumed_panel, resumed_path) = (FakePanel::default(), temporary("launcher-resumed"));
+    resumed_panel.page.set(Some(PageClass::Dashboard));
+    let resumed_tokens = Tokens::default();
+    let mut resumed = Custody::new(&http, &resumed_panel, resumed_tokens.clone(), resumed_path.clone());
+    resumed.resume(Some(&Page { class: PageClass::Error, origin: Some(ORIGIN.into()) }), at(0));
+    resumed.tick(at(30));
+    assert_eq!(resumed_tokens.signed_in(), Some(false));
+    resumed.resume(Some(&page), at(30));
+    resumed.tick(at(59));
+    assert_eq!(resumed_tokens.signed_in(), Some(false));
+    resumed.tick(at(60));
+    assert_eq!(resumed_tokens.signed_in(), Some(true));
+
+    let (seen_panel, seen_path) = (FakePanel::default(), temporary("launcher-seen"));
+    seen_panel.page.set(Some(PageClass::Dashboard));
+    let seen_tokens = Tokens::default();
+    let mut seen = Custody::new(&http, &seen_panel, seen_tokens.clone(), seen_path);
+    seen.tick(at(0));
+    seen_panel.home_assistant.set(false);
+    seen.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: Some(page.clone()) }), at(10));
+    seen.resume(Some(&page), at(10));
+    seen.handle(dashboard(ORIGIN), at(20));
+    seen_panel.home_assistant.set(true);
+    seen.tick(at(60));
+    assert_eq!(seen_tokens.signed_in(), Some(false));
+
+    let (ready_panel, ready_path) = (FakePanel::default(), temporary("launcher-ready"));
+    let ready_tokens = Tokens::default();
+    let mut ready = Custody::new(&http, &ready_panel, ready_tokens.clone(), ready_path.clone());
+    ready.handle(Request::Engine(Event::DashboardReady), Instant::now());
+    assert_eq!(ready_tokens.signed_in(), Some(false));
+    ready_panel.page.set(Some(PageClass::Dashboard));
+    ready.handle(Request::Engine(Event::DashboardReady), Instant::now());
+    assert_eq!(ready_tokens.signed_in(), Some(true));
+    assert!(ready_path.with_file_name("signed-in").exists());
+}
+
+#[test]
+fn a_marker_without_an_api_key_is_removed_at_start() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("unkeyed"));
+    let marker = path.with_file_name("signed-in");
+    Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();
+    panel.keyed.set(false);
+    let tokens = Tokens::default();
+    Custody::new(&http, &panel, tokens.clone(), path.clone());
+    assert!(!marker.exists());
+    assert_eq!(tokens.signed_in(), Some(false));
+    fs::write(&marker, "1\n").unwrap();
+    let restarted = Tokens::default();
+    Custody::new(&http, &panel, restarted.clone(), path);
+    assert!(!marker.exists());
+    assert_eq!(restarted.signed_in(), Some(false));
 }
 
 #[test]

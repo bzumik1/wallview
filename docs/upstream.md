@@ -9,7 +9,7 @@ Status values:
 - **merged**: with a link or commit.
 - **not for upstream**: with the reason.
 
-Nothing in this register has been sent upstream, as far as the repository records. Whether newer upstream versions already contain an equivalent change has not been checked for any entry (unknown). Sending anything upstream needs Jakub.
+Only the Home Assistant intents bug report has been sent upstream, as far as the repository records. Whether newer upstream versions already contain an equivalent change has not been checked for any entry (unknown). Sending anything upstream needs Jakub.
 
 ## Closest to submittable
 
@@ -23,7 +23,7 @@ Nothing in this register has been sent upstream, as far as the repository record
 ## Common gaps
 
 - Linux patches: plain diffs without a mail header, commit message or `Signed-off-by` inside the file; written against 6.18 stable (6.18.63); no recorded `checkpatch.pl` or `dtbs_check` run; not rebased on the subsystem trees.
-- WebKit patches: written against WPE WebKit 2.50.5; headers say `From: WallView`, `Upstream-Status: Pending`, no `Signed-off-by`; not rebased on WebKit main.
+- WebKit patches: written against WPE WebKit 2.50.5; headers say `From: WallView`, `Upstream: not submitted yet` (Buildroot's trailer), no `Signed-off-by`; not rebased on WebKit main.
 - U-Boot patches: plain diffs without a mail header or `Signed-off-by`.
 
 ## Linux kernel
@@ -41,6 +41,7 @@ All in `kernel/patches/` on `main` unless a PR is named.
 | `0007-thermal-rockchip-detect-and-restart-stuck-adc.patch` | Checks the TSADC every second, restarts a stuck one, limits the CPU and fails temperature reads meanwhile. Tested with injected faults. | not sent | depends on `0006`; split; `safe_khz` module parameter and the CPU limit are our policy; per-SoC `adc_status` support beyond the PX30 unknown; common gaps |
 | `0008-drm-panel-itead-nspanel-pro-add-90-hz-mode.patch` | Second panel mode, 90 Hz, preferred with `refresh_hz=90`. Trial in [display refresh](display-refresh.md). | not sent | depends on `0001`; the module parameter; image retention check not run |
 | `0009-watchdog-dw-wdt-start-at-boot.patch` | `dw_wdt.start_at_boot=1` starts the watchdog at probe. Used on the panel. | not sent | documentation of the parameter; whether a module parameter is the right interface is unknown; common gaps |
+| `0010-asoc-rk817-mic-boost-control.patch` (#164) | Replaces the DAPM supplies that forced the microphone boost (`AMIC_CFG0` bits 3:2 to maximum whenever capture ran; the right-channel supplies wrongly used bit 3, the left field) by a "Mic Boost Capture Volume" control over both boost fields; probe sets the left boost to maximum, so capture runs with the same boost as before (bits 3:2 now set from probe, idle 0xfc instead of 0xf0). On this board the codec ADC carries the speaker loopback, which the forced boost clipped; the boot scripts set the boost to 0. Panel check passed (#168): `AMIC_CFG0` 0x80 during capture, the loopback no longer clips. Mainline has no support for the BSP's `pdmdata-out-enable` and `adc-for-loopback`. | not sent | a TLV: measured steps +12.2, +8.1 and +8.7 dB (0 / 12 / 20 / 29 dB, one level, one panel, #168), to confirm with the RK817 datasheet; move the `RK817_MIC_BOOST_*` defines to `include/linux/mfd/rk808.h`; a `Fixes:` tag, maybe a separate patch, for the R1/R2 switches writing bit 3; a source for "bits 1:0 = right boost"; the boost is now written once at probe instead of on every capture, and the driver has no resume handler, so a board whose codec loses its registers in suspend loses the boost; common gaps |
 | `0006-input-hynitron-cstxxx-keep-contact-across-unpressed-reports.patch` (draft PR #22) | Keeps a contact over up to two unpressed reads (110 ms limit) against the controller's false lifts ([PR #22](https://github.com/bzumik1/wallview/pull/22)). | not sent | not on `main`; number clashes with `0006` on `main`; depends on `0004`; panel trial of this patch unknown; whether other firmware versions need it is unknown; common gaps |
 
 ### Kernel changes without a patch file
@@ -50,6 +51,7 @@ Applied by `tools/build-recovery.sh` to the kernel tree.
 | Source | What it does | Status | Missing |
 |---|---|---|---|
 | `kernel/dts/px30-itead-nspanel-pro.dts` (copied in, with a `Makefile` line) | Board device tree for the NSPanel Pro. | not sent | a patch with the board binding entry; bindings for `0001` and `0002` first; `dtbs_check`; Signed-off-by |
+| `pdm@ff0a0000` node in `kernel/dts/px30-itead-nspanel-pro.dts` (#164) | The PX30 PDM controller, missing from mainline `px30.dtsi` although `rockchip_pdm.c` supports `rockchip,px30-pdm`; clocks, reset and DMA request as in the Rockchip BSP `px30.dtsi`. | not sent | belongs in `px30.dtsi` as a disabled node; the binding requires `interrupts`, and the PDM interrupt number is not in the BSP or vendor DT (from the PX30 TRM); `dtbs_check` |
 | `kernel/logo/logo_wallview_clut224.ppm` (replaces `logo_linux_clut224.ppm`) | WallView boot logo. | not for upstream: our branding | |
 | `kernel/config/*.config` (merged over `defconfig`) | Our kernel configuration. | not for upstream: product configuration | |
 
@@ -100,7 +102,7 @@ PR #9 was closed because WebKit became the conservative fallback engine; its pat
 
 | Patch | What it does | Status |
 |---|---|---|
-| `0001-Stack-the-panel-UI-above-every-other-client` | The client with uid `CAGE_UI_UID` is stacked above all others. | not for upstream: `Upstream-Status: Inappropriate [WallView specific]` in the patch |
+| `0001-Stack-the-panel-UI-above-every-other-client` | The client with uid `CAGE_UI_UID` is stacked above all others. | not for upstream: `Upstream: N/A WallView specific` in the patch |
 | `0002-Offer-other-clients-only-the-globals-the-browser-needs` | Other clients see only an allowlist of Wayland globals. | not for upstream: same header |
 
 [Panel UI](panel-ui.md) plans a further cage change for the display hand-over; it has no patch yet.
@@ -130,6 +132,7 @@ Debian packages in the Chromium tree (`tools/build-chromium-root.sh`) are assemb
 | U-Boot, PX30 SDRAM (source reading, [DRAM at 666 MHz](dram-666-open.md)) | `sdram_px30.c` retries gate training without limit and waits for `dfi_init_done` without limit; `tpl.c` calls `hang()` on an error. | not sent | `0006` of PR #135 caps both (U-Boot table above); the mode register busy waits in `sdram_pctl_px30.c` stay unbounded |
 | Linux `rtw88_8723ds` | Once, a `kexec`ed kernel had no Wi-Fi: `failed to dump efuse logical map`. Worked around in the initramfs with an SDIO power cycle ([test log](test-log.md)). | not sent | root cause unknown; reproducer; check a current kernel |
 | Home Assistant ESPHome integration (2026.11.3) | `media_player.py` maps only the media player states idle, playing and paused; a device that reports `MediaPlayerState.ANNOUNCING` (4, in the ESPHome API) raises `KeyError` in the state update (seen on the panel 2026-12-05, #41). Worked around in our agent since PR #154: announcements are reported as `playing`. | not sent | check current Home Assistant; whether the API state should be mapped or never sent |
+| Home Assistant intents (`cs`, Home Assistant 2026.11.3, unchanged in 2026.12.0) | `HassBroadcast` sentence `<oznam> [<vsude>] [že] {message}` with `oznam: (oznam\|řekni)` matches any sentence that starts with „řekni“: „řekni mi kdy přijde úterní dodávka“ became a broadcast of „mi kdy přijde úterní dodávka“ (checked with the `conversation/agent/homeassistant/debug` WebSocket command). With "Prefer handling commands locally" on, such questions never reach the LLM agent; Home Assistant answers „Hotovo“ and broadcasts the text to the other satellites. | sent: [OHF-Voice/intents#4420](https://github.com/OHF-Voice/intents/issues/4420) | upstream fix |
 | Linux `stk3310` | Chip id `0x5f` is unknown to the driver (register map works); the default gain and integration time read 0 indoors. | not sent | patch for the id; part identification |
 | Cog | The DRM `modeset` renderer crashed (SIGSEGV) loading Home Assistant on 2026-11-26; we use `gles`. | not sent | backtrace, version, check a current release; cause unknown |
 | Home Assistant frontend | The loading spinner animates an SVG stroke dash forever, costing a frame's layout (#10). We fix the engine instead (WebKit `0008`). | not sent | whether the frontend should change is not decided |
@@ -139,4 +142,4 @@ Debian packages in the Chromium tree (`tools/build-chromium-root.sh`) are assemb
 ## Not upstream projects
 
 - Touch controller firmware changes and `tools/touchfw/snapfix/` (draft PR #24): they change the vendor's closed firmware and our own `wallview-touch`.
-- `reference/vendor/`: decompiled vendor device tree, reference only.
+- `reference/vendor/`: decompiled vendor device tree; a hardware reference, and compiled unchanged into the `RSCE` resource of our boot images for the vendor U-Boot (`reference/vendor/README.md`).

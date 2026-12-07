@@ -76,6 +76,8 @@ pub const LAST_UPDATE_DETAIL: u32 = 49;
 pub const PREVIOUS_VERSION: u32 = 50;
 pub const SIGN_IN: u32 = 51;
 pub const SPEAKER: u32 = 52;
+pub const SPEAKER_TUNING: u32 = 53;
+pub const FOLLOW_UP: u32 = 54;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -88,8 +90,7 @@ const MEDIA_BROWSE_MEDIA: u32 = 131_072;
 const MEDIA_ANNOUNCE: u32 = 1_048_576;
 pub const MEDIA_FEATURES: u32 =
     MEDIA_PAUSE | MEDIA_VOLUME_SET | MEDIA_VOLUME_MUTE | MEDIA_PLAY_MEDIA | MEDIA_VOLUME_STEP | MEDIA_STOP | MEDIA_PLAY | MEDIA_BROWSE_MEDIA | MEDIA_ANNOUNCE;
-const MUSIC_RATE: u32 = 48_000;
-const ANNOUNCEMENT_RATE: u32 = 16_000;
+const MEDIA_RATE: u32 = 48_000;
 
 pub type Encoded = (u16, Vec<u8>);
 
@@ -597,6 +598,28 @@ fn voice_entities() -> Vec<Encoded> {
             },
         ),
         encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "follow_up_listening".into(),
+                key: FOLLOW_UP,
+                name: "Follow-up listening".into(),
+                icon: "mdi:message-reply-text".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "speaker_tuning".into(),
+                key: SPEAKER_TUNING,
+                name: "Speaker tuning".into(),
+                icon: "mdi:tune-vertical".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
             message_type::LIST_ENTITIES_NUMBER,
             ListEntitiesNumberResponse {
                 object_id: "speaker_volume".into(),
@@ -642,9 +665,9 @@ fn voice_entities() -> Vec<Encoded> {
 }
 
 fn media_player_entity() -> Encoded {
-    let format = |sample_rate, purpose: MediaPlayerFormatPurpose| MediaPlayerSupportedFormat {
+    let format = |purpose: MediaPlayerFormatPurpose| MediaPlayerSupportedFormat {
         format: "wav".into(),
-        sample_rate,
+        sample_rate: MEDIA_RATE,
         num_channels: 1,
         purpose: purpose as i32,
         sample_bytes: 2,
@@ -657,7 +680,7 @@ fn media_player_entity() -> Encoded {
         name: "Speaker".into(),
         icon: "mdi:speaker".into(),
         supports_pause: true,
-        supported_formats: vec![format(MUSIC_RATE, MediaPlayerFormatPurpose::Default), format(ANNOUNCEMENT_RATE, MediaPlayerFormatPurpose::Announcement)],
+        supported_formats: vec![format(MediaPlayerFormatPurpose::Default), format(MediaPlayerFormatPurpose::Announcement)],
         feature_flags: MEDIA_FEATURES,
         ..Default::default()
     };
@@ -717,6 +740,8 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
             SelectStateResponse { key: VOICE_ASSISTANT, state: device.voice.mode().label().into(), missing_state: false, ..Default::default() },
         ),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_SOUND, state: device.voice.wake_sound(), ..Default::default() }),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: FOLLOW_UP, state: device.voice.follow_up(), ..Default::default() }),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: SPEAKER_TUNING, state: device.voice.speaker_tuning(), ..Default::default() }),
         encode(
             message_type::NUMBER_STATE,
             NumberStateResponse { key: SPEAKER_VOLUME, state: device.voice.volume() as f32, missing_state: false, ..Default::default() },
@@ -928,7 +953,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         RESTART_PANEL => device.reboot(),
         RESTART_KIOSK => device.restart_kiosk(),
         SIGN_IN_AGAIN => device.sign_in_again(),
-        LISTEN => device.voice.request_listen(),
+        LISTEN => voice::listen(device),
         CHECK_FOR_UPDATES => device.update.check_now(true),
         PREVIOUS_VERSION => device.update.previous_version(),
         _ => {}
@@ -961,6 +986,11 @@ pub fn handle_switch(device: &Device, data: &[u8]) {
     match command.key {
         BLUETOOTH_PROXY => device.bluetooth.set_proxy(command.state),
         WAKE_SOUND => device.voice.set_wake_sound(command.state),
+        FOLLOW_UP => device.voice.set_follow_up(command.state),
+        SPEAKER_TUNING => {
+            device.voice.set_speaker_tuning(command.state);
+            device.media.speaker().set_tuned(device.voice.speaker_tuning());
+        }
         AUTO_BRIGHTNESS => device.brightness_control.set_auto(command.state),
         AUTOMATIC_UPDATE_CHECK => device.update.set_automatic(command.state),
         _ => {}

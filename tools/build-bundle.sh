@@ -18,6 +18,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 compatible=wallview-nspanel-pro-86
 boot_area=$((64 * 1024 * 1024))
 slot_limit=$((1024 * 1024 * 1024))
+bundle_limit=$((768 * 1024 * 1024))
 keys=$here/buildroot/board/wallview/keys
 
 fail() {
@@ -79,6 +80,10 @@ MANIFEST
 bundle=$out/wallview-$version.raucb
 rm -f "$bundle"
 "$RAUC" bundle --cert="$SIGNING_CERT" --key="$SIGNING_KEY" --mksquashfs-args="-comp gzip" "$work/content" "$bundle"
+
+bundle_size=$(file_size "$bundle")
+[ "$bundle_size" -le "$bundle_limit" ] || fail "the bundle has $((bundle_size / 1048576)) MiB, more than the agent's download limit of 768 MiB"
+echo "slot image $(($(file_size "$work/content/wallview-slot.img") / 1048576)) MiB of 1024 MiB, bundle $((bundle_size / 1048576)) MiB of 768 MiB"
 
 "$RAUC" info --keyring="$KEYRING" --output-format=json "$bundle" > "$out/rauc-info.json"
 [ "$(jq -r '.version // empty' "$out/rauc-info.json")" = "$version" ] || fail "rauc info reports another version"

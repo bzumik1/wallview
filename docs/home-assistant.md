@@ -14,7 +14,7 @@ Dashboard URL: as long as `/data/wallview/url` does not exist, the agent looks f
 
 To hand the panel to another Home Assistant, delete `/data/wallview/api.key` and restart the agent.
 
-The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSPanel Pro", project "WallView.WallView OS" with the agent version, platform `HOST`. ESPHome firmware updates do not apply to it; WallView OS updates will be offered through an `update` entity of the same API (phase 6).
+The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSPanel Pro", project "WallView.WallView OS" with the agent version, platform `HOST`. ESPHome firmware updates do not apply to it; WallView OS updates are offered and installed through the `update` entity "WallView OS" of the same API ([OTA](ota.md#agent-and-home-assistant)).
 
 ## Dashboard
 
@@ -64,18 +64,20 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Listen | button | starts a voice command without a wake word (ignored while Off, while a command is already running and while an answer plays) |
 | Speaker volume | number (%) | speaker volume of answers, chimes and the Speaker media player, in `/data/wallview/voice` |
 | Speaker | media player | plays a URL through Home Assistant's ffmpeg proxy; pause, stop, volume, mute, announcements, see [Media player](media-player.md) |
-| Wake sound, Microphone gain | switch, number (dB); config | voice settings in `/data/wallview/voice` |
+| Wake sound, Follow-up listening, Microphone gain | switches, number (dB); config | voice settings in `/data/wallview/voice`; Follow-up listening (default off) lets the panel listen again without a press when an answer ends with a question, see [Follow-up listening](voice-assistant.md#follow-up-listening) |
 | Voice status | text sensor, diagnostic | what the voice assistant is doing, for example "Wake word not working in Home Assistant" when the pipeline has no wake word engine |
 | Incident | event, no category | fires with the incident kind as its event type; with it comes the bus event `esphome.wallview_incident`, see [Incidents](logging.md#delivery-to-home-assistant) |
 | Last restart reason, Last restart detail | text sensors, diagnostic | the reason and detail of `/run/wallview/last-boot` (the boot record), redacted; unknown without it |
 | Last restart | text sensor (timestamp), diagnostic | when this boot started; unknown until the time is known |
 | Fault restarts, Power cuts | sensors (total increasing), diagnostic | `/data/wallview/log/fault-restarts` and `power-cuts`; unknown when they cannot be read |
 | Last incident detail, Last incident | text sensor, text sensor (timestamp); diagnostic | the last incident sent to Home Assistant and when it happened (for a restart, the last sign of life of the ended boot) |
-| WallView OS | update (firmware), config | the running and the offered OS version, see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant); installing comes with OTA step 7b |
+| WallView OS | update (firmware), config | the running and the offered OS version; Install downloads the offered bundle, installs it into the other slot and restarts the panel into it for a trial (refused unless the running slot is good and primary, so only on the A/B layout), see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant) |
 | Update channel | select, config | `/data/wallview/update`: Stable, Beta, and Dev on development images (default Dev there, Stable on release images) |
 | Update source URL | text, config | `/data/wallview/update`: the base URL of the channel files, http(s) with an IP address or a DNS name; empty restores the default |
 | Check for updates automatically | switch, config | `/data/wallview/update`: on by default |
 | Check for updates | button, config | checks now and releases a hold |
+| Last update, Last update detail | text sensors, diagnostic | the state of the running or last install or Previous version (idle, downloading, installing, verifying, good, rolled back, failed, refused, unknown) and its reason or progress text in one line of under 255 characters, for example `<version> runs on trial until it is marked good` or `<version> runs and is marked good`; also rolled back, with no install started, when golden switched to the other slot after repeated failed starts (golden switch tested in the VM end-to-end test only, not yet on a panel); see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant) |
+| Previous version | button, config, disabled by default | restarts into the other slot for a trial (`set-primary`); ignored while an update or Previous version runs; otherwise refused, with the reason in Last update detail, unless `/data` is ready, the state record is valid, no update is pending, the running slot is good and primary and the other slot is good with a WallView version (see OTA), and failed when a later step (pending record, reboot hold, `set-primary`) does not work. Tested in the VM end-to-end test only, not yet on a panel ([OTA: end-to-end test](ota.md#end-to-end-test-of-the-ab-path)) |
 
 Presence changes are sent immediately, sensors every 15 s, commands answer with the new state, the restart and incident entities when they change.
 
@@ -132,6 +134,8 @@ While the panel's clock has no NTP sync (no Internet), the agent asks Home Assis
 
 ## Display brightness
 
+This section describes the panel as it is. A planned change makes a brightness set while Auto brightness is on a temporary adjustment instead of a switch to manual: [Planned: brightness while Auto is on](#planned-brightness-while-auto-is-on).
+
 Manual: the Display light's brightness and the Display brightness number are the same value, the backlight's `brightness` of `max_brightness`; the number shows it in percent (1–100). Setting either in Home Assistant (or the light over MQTT) switches Auto brightness off, so the value stays where it was set; setting the number to the percent it already shows changes nothing. Turning the light on or off does not change the mode. Transitions (`transition:`) are not applied yet; the brightness changes at once. The device page shows a light only as an on/off toggle, with the brightness slider in the light's dialog, so the number puts the slider on the device page; on a dashboard, a tile card of the Display light with the brightness feature does the same.
 
 Auto: the Auto brightness switch, or the Display light's effect `Auto` (effect `Manual` switches it off; `None`, its name before, still works). The effect lets a scene keep the mode: a scene saved while auto was on restores auto and ignores its stored brightness, one saved in manual mode restores that brightness. The switch, the number and the minimum and maximum are config entities, so a scene built from the panel's device holds only the Display light, and Home Assistant does not expose them to Assist by default (a switch exposed before the change stays exposed). Home Assistant takes the config category of the existing Auto brightness switch only when it adds the entity again, after a restart or a reload of the panel's ESPHome entry; until then it stays in Controls and device-wide switch commands still reach it. Do not add Display brightness to a scene by hand: restoring a scene saved with auto on would switch auto off whenever the number's command arrives after the light's. Any other command with a brightness (an automation with `brightness_pct`, a light profile, Adaptive Lighting) switches auto off. With auto on, the agent reads the light sensor every 0.5 s and sets the backlight from it:
@@ -147,6 +151,14 @@ The minimum and maximum are percent of `max_brightness`, as the Display light's 
 Over MQTT only the manual brightness is available; the light's state follows the auto ramps.
 
 Tested 2026-12-01 on the development panel (agent from `/tmp`, `max_brightness` 1666) through Home Assistant service calls: Display brightness 50 % with auto on switched auto off and set `brightness` 833 (light effect `Manual`, brightness 128); writing the percent already shown kept auto on; effect `Auto` switched auto on and the number followed the ramp to 100 %; the old effect `None` switched to manual; `number.set_value` on the whole device left Display brightness alone. Not tested: a number write in the middle of an auto ramp.
+
+### Planned: brightness while Auto is on
+
+Planned in slice CC1c of the control centre ([`panel-ui.md`](panel-ui.md#auto-adjustment), Jakub's decision of 2026-12-06), not built yet. It changes today's behaviour. Text for the release notes:
+
+> **Changed: brightness while Auto brightness is on.** Setting the brightness while Auto brightness is on (the Display brightness number, the Display light's brightness, also over MQTT, `brightness_pct` in an automation or script, a light profile) no longer switches Auto brightness off. It adjusts the automatic level for a while: the panel keeps following the room light, brighter or darker by the amount set, within the Auto brightness minimum and maximum; a value outside them comes back as the limit. The adjustment ends when the display turns off, the screensaver starts, the room turns dark, Auto brightness is turned on (also while it is on) or the Display light's effect Auto is selected or the panel or its agent restarts (also after an update). While it lasts, Auto brightness stays on, the Display light and Display brightness show the actual brightness, and the Display light's effect reads "Auto (adjusted)". A fixed brightness needs Auto brightness off: an automation that wants one turns Auto brightness off first, or sends `effect: Manual` together with the brightness in one `light.turn_on` (over MQTT, in one message). For Adaptive Lighting to control the panel, turn Auto brightness off; otherwise it only adjusts Auto, within its minimum and maximum. Turning Auto brightness off during an adjustment keeps the brightness the panel has at that moment. A scene saved while adjusted restores plain Auto, if it holds only the Display light; a scene that also holds Display brightness may restore an adjustment, since the order of the two is not fixed. The MQTT Display light gains the same effects (Auto, Auto (adjusted), Manual) and follows the same rule; before, a brightness over MQTT switched Auto brightness off.
+
+The same rule applies to the brightness slider of the panel's control centre.
 
 ## Presence
 

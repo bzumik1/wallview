@@ -6,6 +6,7 @@ import { icon } from "../icons";
 import { entityName, isStrip } from "../names";
 import { hasDetails } from "../cards/tile";
 import { FormatCache } from "../updates";
+import { disabledOpacity } from "../tokens";
 import { CONFIRM_MS, FAILED_SHOWN_MS, WallViewDetail, type DetailConfig } from "./shared";
 
 export interface ListConfig extends DetailConfig {
@@ -16,21 +17,23 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
   static styles = [
     ...WallViewDetail.styles,
     css`
-      .list{position:absolute;left:0;right:0;top:52px;bottom:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y;will-change:transform}
+      .list{position:absolute;left:0;right:0;top:56px;bottom:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y;will-change:transform}
       .list::-webkit-scrollbar{display:none}
-      .r{position:relative;height:60px;display:flex;align-items:center;gap:12px;padding:0 0 0 14px;border-top:1px solid rgba(46,58,77,.6)}
+      .r{position:relative;height:60px;display:flex;align-items:center;gap:12px;padding:0 0 0 14px;border-top:1px solid rgba(var(--wv-border-rgb),.6)}
+      .r.unavailable{opacity:${disabledOpacity};pointer-events:none}
+      .r.unavailable .pending{opacity:1}
       .r:first-child{border-top:none}
-      .ico{width:36px;height:36px;border-radius:18px;display:grid;place-items:center;background:rgba(148,163,184,.14);color:var(--wv-text-2);flex:none}
-      .r.on .ico{background:rgba(251,191,36,.24);color:var(--wv-warm)}
-      .r.blue .ico{background:rgba(10,132,255,.24);color:var(--wv-primary-light)}
+      .ico{width:36px;height:36px;border-radius:18px;display:grid;place-items:center;background:rgba(var(--wv-neutral-rgb),.14);color:var(--wv-text-2);flex:none}
+      .r.on .ico{background:rgba(var(--wv-warm-rgb),.24);color:var(--wv-warm)}
+      .r.blue .ico{background:rgba(var(--wv-primary-rgb),.24);color:var(--wv-primary-light)}
       .g{flex:1;min-width:0}
       .n{font-size:16px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .s{font-size:13px;color:var(--wv-text-2)}
-      .r.on .s{color:#fde68a}
+      .r.on .s{color:var(--wv-warning-pale)}
       .r .s.warn{color:var(--wv-warning)}
-      .mz{width:48px;height:60px;display:grid;place-items:center;color:var(--wv-text-2);flex:none;border-left:1px solid rgba(46,58,77,.6);position:relative}
+      .mz{width:48px;height:60px;display:grid;place-items:center;color:var(--wv-text-2);flex:none;border-left:1px solid rgba(var(--wv-border-rgb),.6);position:relative}
       .mz.none{border-left-color:transparent}
-      .pill{position:relative;overflow:hidden;height:44px;padding:0 14px;border-radius:22px;display:flex;align-items:center;font:inherit;font-size:14px;font-weight:600;color:var(--wv-text);background:rgba(148,163,184,.16);border:1px solid var(--wv-card-line);flex:none}
+      .pill{position:relative;overflow:hidden;height:44px;padding:0 14px;border-radius:22px;display:flex;align-items:center;font:inherit;font-size:14px;font-weight:600;color:var(--wv-text);background:rgba(var(--wv-neutral-rgb),.16);border:1px solid var(--wv-card-line);flex:none}
     `,
   ];
 
@@ -125,6 +128,10 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
     return this.format.state(hass, id);
   }
 
+  protected get unavailable(): boolean {
+    return false;
+  }
+
   render() {
     const hass = this.hass;
     if (!hass || !this.config) return nothing;
@@ -142,7 +149,7 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
           const lit = state === "on";
           const details = !this.blinds && hasDetails(s);
           const glyph = this.blinds ? "blinds" : isStrip(hass, id) ? "strip" : "bulb";
-          return html`<div class="r${lit ? " on" : ""}${this.blinds && state !== "closed" ? " blue" : ""}" data-press=${`row:${id}`}>
+          return html`<div class="r${lit ? " on" : ""}${this.blinds && state !== "closed" ? " blue" : ""}${s.state === "unavailable" ? " unavailable" : ""}" data-press=${`row:${id}`}>
             <div class="ico">${icon(state === "unavailable" ? "offc" : glyph, 18)}</div>
             <div class="g"><div class="n">${entityName(hass, s, this.config.area)}</div><div class="s${this.pending.has(id) ? " pending" : ""}${this.failed.has(id) ? " warn" : ""}">${this.line(hass, id, state)}</div></div>
             ${details ? html`<div class="mz" data-press=${`more:${id}`}>${icon("more", 18)}</div>` : html`<div class="mz none"></div>`}

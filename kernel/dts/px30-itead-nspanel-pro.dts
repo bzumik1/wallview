@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+// SPDX-License-Identifier: (GPL-2.0-or-later OR MIT)
 
 /dts-v1/;
 #include <dt-bindings/gpio/gpio.h>
@@ -115,6 +115,40 @@
 
 		simple-audio-card,cpu {
 			sound-dai = <&i2s1_2ch>;
+		};
+	};
+
+	pdm: pdm@ff0a0000 {
+		compatible = "rockchip,px30-pdm";
+		reg = <0x0 0xff0a0000 0x0 0x1000>;
+		clocks = <&cru SCLK_PDM>, <&cru HCLK_PDM>;
+		clock-names = "pdm_clk", "pdm_hclk";
+		dmas = <&dmac 24>;
+		dma-names = "rx";
+		resets = <&cru SRST_PDM>;
+		reset-names = "pdm-m";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pdm_clk0m1 &pdm_clk1 &pdm_sdi1 &pdm_sdi2 &pdm_sdi3>;
+		#sound-dai-cells = <0>;
+	};
+
+	pdm_mics: pdm-mics {
+		compatible = "dmic-codec";
+		num-channels = <8>;
+		#sound-dai-cells = <0>;
+	};
+
+	pdm-sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "NSPanel Pro PDM";
+		simple-audio-card,format = "pdm";
+
+		simple-audio-card,codec {
+			sound-dai = <&pdm_mics>;
+		};
+
+		simple-audio-card,cpu {
+			sound-dai = <&pdm>;
 		};
 	};
 

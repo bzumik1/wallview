@@ -40,15 +40,14 @@ export class WallViewMediaDetail extends WallViewDetail {
       .tt{font-size:18px;font-weight:600;line-height:22px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
       .ta{font-size:14px;color:var(--wv-text-2);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .prog{position:absolute;left:146px;right:16px;top:136px}
-      .prog .b{height:4px;border-radius:2px;background:rgba(148,163,184,.25);overflow:hidden}
+      .prog .b{height:4px;border-radius:2px;background:rgba(var(--wv-neutral-rgb),.25);overflow:hidden}
       .prog .b i{display:block;width:100%;height:100%;background:var(--wv-text);transform-origin:0 0}
       .prog .tm{display:flex;justify-content:space-between;font-size:13px;color:var(--wv-text-2);margin-top:6px}
       .ctl{position:absolute;left:0;right:0;top:184px;height:72px;display:flex;align-items:center;justify-content:center;gap:24px}
       .ctl .p{width:72px;height:72px;border-radius:36px;display:grid;place-items:center;background:var(--wv-text);color:var(--wv-surface);position:relative;border:0}
-      .ctl .s{width:56px;height:56px;border-radius:28px;display:grid;place-items:center;background:rgba(148,163,184,.14);color:var(--wv-text);position:relative;border:0}
-      .ctl [disabled]{opacity:.35}
+      .ctl .s{width:56px;height:56px;border-radius:28px;display:grid;place-items:center;background:rgba(var(--wv-neutral-rgb),.14);color:var(--wv-text);position:relative;border:0}
       .vol{position:absolute;left:6px;right:16px;top:264px;height:48px;display:flex;align-items:center;gap:6px;touch-action:none}
-      .vol .tr{flex:1;height:6px;border-radius:3px;background:rgba(148,163,184,.25);position:relative}
+      .vol .tr{flex:1;height:6px;border-radius:3px;background:rgba(var(--wv-neutral-rgb),.25);position:relative}
       .vol .tr i{position:absolute;left:0;top:0;bottom:0;width:100%;border-radius:3px;background:linear-gradient(90deg,var(--wv-primary),var(--wv-primary-light));transform-origin:0 0;will-change:transform}
       .vol .tr b{position:absolute;left:-14px;top:-11px;width:28px;height:28px;border-radius:14px;background:#fff;will-change:transform}
       .vol .n{font-size:16px;font-weight:500;color:var(--wv-text-2);width:32px;text-align:right}
@@ -57,7 +56,6 @@ export class WallViewMediaDetail extends WallViewDetail {
 
   private volume?: number;
   private drag?: { pointer: number; x: number; start: number; moved: boolean; width: number };
-  private ignoreUntil = 0;
   private throttle = new Throttle();
   private ticker = 0;
 
@@ -152,7 +150,7 @@ export class WallViewMediaDetail extends WallViewDetail {
   }
 
   private down = (event: PointerEvent): void => {
-    if (!event.isPrimary || this.disconnected || !(this.features() & VOLUME_SET)) return;
+    if (!event.isPrimary || this.inactive || !(this.features() & VOLUME_SET)) return;
     const track = this.renderRoot.querySelector<HTMLElement>(".tr");
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     this.drag = { pointer: event.pointerId, x: event.clientX, start: this.volume ?? this.currentVolume(), moved: false, width: track?.getBoundingClientRect().width || TRACK_DP };
@@ -183,6 +181,7 @@ export class WallViewMediaDetail extends WallViewDetail {
 
   private sendVolume(): void {
     const s = this.stateObj;
+    if (this.dropIfInactive()) return;
     if (!s || !this.hass || this.volume === undefined) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("media_player", "volume_set", { volume_level: Math.round(this.volume * 100) / 100 }, { entity_id: s.entity_id });

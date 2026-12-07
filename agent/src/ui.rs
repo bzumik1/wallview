@@ -352,6 +352,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
             "origin": device.url_configured().then(|| origin(&device.url())).flatten(),
             "api_key": keys.current().is_some(),
             "connected": esphome::home_assistant_connected(),
+            "signed_in": device.tokens.signed_in(),
         },
         "time": {
             "synchronized": time_source.is_some(),
@@ -361,6 +362,9 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
         },
         "display": {
             "on": device.backlight_on(),
+        },
+        "voice": {
+            "streaming": device.voice.streaming(),
         },
         "update": {
             "state": update.phase.text(),
@@ -373,6 +377,13 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
             "temperature_sensor": device.cpu_temperature().is_none(),
             "overheating": overheating,
             "storage": !storage::ready(),
+        },
+        "browser": {
+            "connected": device.engine.connected(),
+            "page": device.engine.page().map(|page| page.class.name()),
+            "failing": device.engine.failing(),
+            "stalled": device.engine.stalled(),
+            "certificate": device.engine.certificate_error(),
         },
     })
 }

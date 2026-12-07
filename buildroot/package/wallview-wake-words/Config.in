@@ -1,0 +1,7 @@
+config BR2_PACKAGE_WALLVIEW_WAKE_WORDS
+	bool "wallview-wake-words"
+	help
+	  The microWakeWord model "Okay Nabu" for the panel's own wake
+	  word detection in the WallView agent.
+
+	  https://github.com/kahrendt/microWakeWord

@@ -1,6 +1,6 @@
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient, Rect, Shader,
-    SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point, PremultipliedColorU8,
+    RadialGradient, Rect, Shader, SpreadMode, Stroke, Transform,
 };
 
 use crate::svgpath;
@@ -21,16 +21,109 @@ pub struct Canvas<'a> {
     pub pixmap: Pixmap,
     pub fonts: &'a Fonts,
     pub clipped: Vec<String>,
+    pub shortened: Vec<String>,
     transform: Transform,
 }
 
 pub struct Icon(pub &'static [&'static str]);
 
+pub struct Glow {
+    pub centre: (f64, f64),
+    pub radii: (f64, f64),
+    pub color: u32,
+    pub alpha: f64,
+    pub fade_at: f64,
+}
+
+pub struct Background {
+    pub base: [(f64, u32); 3],
+    pub glows: [Glow; 3],
+}
+
+impl Background {
+    pub fn render(&self) -> Pixmap {
+        let mut pixmap = Pixmap::new(SIZE, SIZE).expect("a valid size");
+        let mut dither = Dither(1);
+        let size = SIZE as f64;
+        let glows = self.glows.each_ref().map(Light::new);
+        for (y, row) in pixmap.pixels_mut().chunks_mut(SIZE as usize).enumerate() {
+            let v = y as f64 / size;
+            let base = self.base_at(v);
+            let rows = glows.each_ref().map(|glow| glow.row(v));
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let u = x as f64 / size;
+                let mut color = base;
+                for (glow, dy_squared) in glows.iter().zip(rows) {
+                    let dx = (u - glow.centre.0) * glow.inverse.0;
+                    let squared = dx * dx + dy_squared;
+                    if squared < 1.0 {
+                        let alpha = glow.alpha * (1.0 - squared.sqrt());
+                        for (channel, target) in color.iter_mut().zip(glow.color) {
+                            *channel += (target - *channel) * alpha;
+                        }
+                    }
+                }
+                let [red, green, blue] = color.map(|channel| (channel + dither.next()).floor().clamp(0.0, 255.0) as u8);
+                *pixel = PremultipliedColorU8::from_rgba(red, green, blue, 255).expect("an opaque colour");
+            }
+        }
+        pixmap
+    }
+
+    fn base_at(&self, v: f64) -> [f64; 3] {
+        let segment = self.base.windows(2).find(|pair| v < pair[1].0).unwrap_or(&self.base[1..]);
+        let ((from_at, from), (to_at, to)) = (segment[0], segment[1]);
+        let t = (v - from_at) / (to_at - from_at);
+        let (from, to) = (channels(from), channels(to));
+        [0, 1, 2].map(|index| from[index] + (to[index] - from[index]) * t)
+    }
+}
+
+struct Light {
+    centre: (f64, f64),
+    inverse: (f64, f64),
+    color: [f64; 3],
+    alpha: f64,
+}
+
+impl Light {
+    fn new(glow: &Glow) -> Light {
+        Light {
+            centre: glow.centre,
+            inverse: (1.0 / (glow.radii.0 * glow.fade_at), 1.0 / (glow.radii.1 * glow.fade_at)),
+            color: channels(glow.color),
+            alpha: glow.alpha,
+        }
+    }
+
+    fn row(&self, v: f64) -> f64 {
+        let dy = (v - self.centre.1) * self.inverse.1;
+        dy * dy
+    }
+}
+
+fn channels(hex: u32) -> [f64; 3] {
+    [(hex >> 16) as u8 as f64, (hex >> 8) as u8 as f64, hex as u8 as f64]
+}
+
+struct Dither(u32);
+
+impl Dither {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        self.0 as f64 / (1u32 << 31) as f64
+    }
+}
+
 impl<'a> Canvas<'a> {
     pub fn new(fonts: &'a Fonts, background: Color) -> Canvas<'a> {
         let mut pixmap = Pixmap::new(SIZE, SIZE).expect("a valid size");
         pixmap.fill(background);
-        Canvas { pixmap, fonts, clipped: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
+        Canvas { pixmap, fonts, clipped: Vec::new(), shortened: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
+    }
+
+    pub fn cover(&mut self, picture: &Pixmap) {
+        self.pixmap.data_mut().copy_from_slice(picture.data());
     }
 
     fn solid(color: Color) -> Paint<'static> {
@@ -42,15 +135,21 @@ impl<'a> Canvas<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn rounded_rect(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32, fill: Color, border: Option<Color>) {
-        let Some(path) = rounded_rect_path(x, y, width, height, radius) else {
+        let top_left = self.device(x, y);
+        let bottom_right = self.device(x + width, y + height);
+        let (left, top) = (top_left.x.round(), top_left.y.round());
+        let width = bottom_right.x.round() - left;
+        let height = bottom_right.y.round() - top;
+        let radius = radius * self.transform.sx;
+        let Some(path) = rounded_rect_path(left, top, width, height, radius) else {
             return;
         };
-        self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, self.transform, None);
+        self.pixmap.fill_path(&path, &Self::solid(fill), FillRule::Winding, Transform::identity(), None);
         if let Some(border) = border {
-            let inset = rounded_rect_path(x + 0.5, y + 0.5, width - 1.0, height - 1.0, (radius - 0.5).max(0.0));
+            let inset = rounded_rect_path(left + 0.5, top + 0.5, width - 1.0, height - 1.0, (radius - 0.5).max(0.0));
             if let Some(inset) = inset {
                 let stroke = Stroke { width: 1.0, ..Stroke::default() };
-                self.pixmap.stroke_path(&inset, &Self::solid(border), &stroke, self.transform, None);
+                self.pixmap.stroke_path(&inset, &Self::solid(border), &stroke, Transform::identity(), None);
             }
         }
     }
@@ -69,19 +168,36 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, color: Color) {
+        let (start, end) = hairline(self.device(x1, y1), self.device(x2, y2));
         let mut builder = PathBuilder::new();
-        builder.move_to(x1, y1);
-        builder.line_to(x2, y2);
+        builder.move_to(start.x, start.y);
+        builder.line_to(end.x, end.y);
         if let Some(path) = builder.finish() {
             let stroke = Stroke { width: 1.0, ..Stroke::default() };
-            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, self.transform, None);
+            self.pixmap.stroke_path(&path, &Self::solid(color), &stroke, Transform::identity(), None);
         }
+    }
+
+    fn device(&self, x: f32, y: f32) -> Point {
+        debug_assert!(self.transform.is_scale_translate());
+        let mut point = Point::from_xy(x, y);
+        self.transform.map_point(&mut point);
+        point
     }
 
     pub fn icon(&mut self, icon: &Icon, x: f32, y: f32, size: f32, color: Color, stroke_width: f32) {
         let transform = self.transform.pre_translate(x, y).pre_scale(size / 24.0, size / 24.0);
         let stroke = Stroke { width: stroke_width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
         for data in icon.0 {
+            if let Some(dot) = data.strip_prefix("dot ") {
+                let numbers: Vec<f32> = dot.split(' ').filter_map(|value| value.parse().ok()).collect();
+                if let [cx, cy, radius] = numbers[..] {
+                    if let Some(path) = PathBuilder::from_circle(cx, cy, radius) {
+                        self.pixmap.fill_path(&path, &Self::solid(color), FillRule::Winding, transform, None);
+                    }
+                }
+                continue;
+            }
             if let Some(circle) = data.strip_prefix("circle ") {
                 let numbers: Vec<f32> = circle.split(' ').filter_map(|value| value.parse().ok()).collect();
                 if let [cx, cy, radius] = numbers[..] {
@@ -136,10 +252,16 @@ impl<'a> Canvas<'a> {
 
     pub fn text(&mut self, spans: &[Span], style: Style, frame: Frame, colors: (Color, Color)) -> f32 {
         let layout = self.fonts.layout(spans, &style, frame.width, frame.max_lines);
-        if layout.clipped {
-            let text: String = spans.iter().map(|span| span.text.as_str()).collect();
-            self.clipped.push(text);
+        let text = || spans.iter().map(|span| span.text.as_str()).collect::<String>();
+        if layout.shortened {
+            self.shortened.push(text());
         }
+        let mask = if layout.clipped {
+            self.clipped.push(text());
+            frame_mask(&frame, style.line_height, self.transform)
+        } else {
+            None
+        };
         let baseline = self.fonts.baseline(&style);
         for (index, line) in layout.lines.iter().enumerate() {
             let left = match style.align {
@@ -147,13 +269,13 @@ impl<'a> Canvas<'a> {
                 Align::Centre => frame.x + (frame.width - line.width) / 2.0,
                 Align::Right => frame.x + frame.width - line.width,
             };
-            let line_baseline = frame.y + index as f32 * style.line_height + baseline;
+            let line_baseline = whole_pixel(self.transform, frame.y + index as f32 * style.line_height + baseline);
             for run in &line.runs {
                 if let Some(path) = self.fonts.outlines(run, &style, left, line_baseline) {
                     let color = if run.emphasis { colors.1 } else { colors.0 };
                     let paint = Shader::SolidColor(color);
                     let paint = Paint { shader: paint, anti_alias: true, ..Paint::default() };
-                    self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, None);
+                    self.pixmap.fill_path(&path, &paint, FillRule::Winding, self.transform, mask.as_ref());
                 }
             }
         }
@@ -163,6 +285,31 @@ impl<'a> Canvas<'a> {
     pub fn measure(&self, spans: &[Span], style: &Style) -> f32 {
         self.fonts.layout(spans, style, f32::MAX, 1).width()
     }
+}
+
+fn hairline(mut start: Point, mut end: Point) -> (Point, Point) {
+    if start.y == end.y {
+        start.y = start.y.floor() + 0.5;
+        end.y = start.y;
+    }
+    if start.x == end.x {
+        start.x = start.x.floor() + 0.5;
+        end.x = start.x;
+    }
+    (start, end)
+}
+
+fn whole_pixel(transform: Transform, y: f32) -> f32 {
+    debug_assert!(transform.is_scale_translate());
+    ((y * transform.sy + transform.ty).round() - transform.ty) / transform.sy
+}
+
+fn frame_mask(frame: &Frame, line_height: f32, transform: Transform) -> Option<Mask> {
+    let height = (frame.max_lines + 1) as f32 * line_height;
+    let area = Rect::from_xywh(frame.x, frame.y - line_height / 2.0, frame.width, height)?;
+    let mut mask = Mask::new(SIZE, SIZE)?;
+    mask.fill_path(&PathBuilder::from_rect(area), FillRule::Winding, false, transform);
+    Some(mask)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,3 +376,63 @@ const LOGO: [LogoStroke; 4] = [
         stops: &[(0.0, 0x78F4FC), (0.3, 0x2BB8FD), (0.62, 0x0880FD), (1.0, 0x22C0FD)],
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clipped_frame_masks_everything_beside_it() {
+        let mask = frame_mask(&Frame::new(10.0, 20.0, 100.0, 1), 20.0, Transform::from_scale(SCALE, SCALE)).unwrap();
+        let at = |x: f32, y: f32| mask.data()[(y * SCALE) as usize * SIZE as usize + (x * SCALE) as usize];
+        assert_eq!(at(50.0, 25.0), 255);
+        assert_eq!(at(109.0, 25.0), 255);
+        assert_eq!(at(111.0, 25.0), 0);
+        assert_eq!(at(9.0, 25.0), 0);
+        assert_eq!(at(50.0, 55.0), 0);
+    }
+
+    #[test]
+    fn hairlines_sit_on_pixel_centres() {
+        let (start, end) = hairline(Point::from_xy(0.0, 84.75), Point::from_xy(480.0, 84.75));
+        assert_eq!((start.y, end.y, start.x, end.x), (84.5, 84.5, 0.0, 480.0));
+        let (start, end) = hairline(Point::from_xy(27.0, 0.0), Point::from_xy(27.0, 30.0));
+        assert_eq!((start.x, end.x), (27.5, 27.5));
+    }
+
+    #[test]
+    fn baselines_land_on_whole_pixels() {
+        let scaled = Transform::from_scale(SCALE, SCALE);
+        assert!((whole_pixel(scaled, 13.5) * SCALE - 20.0).abs() < 1e-4);
+        let shifted = scaled.post_translate(0.0, 0.3);
+        assert!((whole_pixel(shifted, 13.5) * SCALE + 0.3 - 21.0).abs() < 1e-4);
+    }
+
+    fn alpha_column(canvas: &Canvas, x: u32, rows: std::ops::Range<u32>) -> Vec<u8> {
+        rows.map(|y| canvas.pixmap.pixel(x, y).expect("inside the pixmap").alpha()).collect()
+    }
+
+    fn alpha_row(canvas: &Canvas, y: u32, columns: std::ops::Range<u32>) -> Vec<u8> {
+        columns.map(|x| canvas.pixmap.pixel(x, y).expect("inside the pixmap").alpha()).collect()
+    }
+
+    #[test]
+    fn a_divider_covers_one_pixel_row() {
+        let fonts = Fonts::empty();
+        for (y, row) in [(56.5, 84), (57.5, 86)] {
+            let mut canvas = Canvas::new(&fonts, Color::TRANSPARENT);
+            canvas.line(0.0, y, 320.0, y, Color::WHITE);
+            assert_eq!(alpha_column(&canvas, 200, row - 1..row + 2), [0, 255, 0]);
+        }
+    }
+
+    #[test]
+    fn a_border_covers_one_pixel_row_and_column() {
+        let fonts = Fonts::empty();
+        let mut canvas = Canvas::new(&fonts, Color::TRANSPARENT);
+        canvas.rounded_rect(12.0, 9.5, 100.0, 29.0, 10.0, Color::TRANSPARENT, Some(Color::WHITE));
+        assert_eq!(alpha_column(&canvas, 90, 12..17), [0, 0, 255, 0, 0]);
+        assert_eq!(alpha_column(&canvas, 90, 55..60), [0, 0, 255, 0, 0]);
+        assert_eq!(alpha_row(&canvas, 36, 16..21), [0, 0, 255, 0, 0]);
+    }
+}

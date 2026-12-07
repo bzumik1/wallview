@@ -1,10 +1,10 @@
-import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult, unsafeCSS } from "lit";
 import type { HassEntity, HomeAssistant } from "../hass";
 import { t } from "../i18n";
 import { icon, type IconName } from "../icons";
 import { entityName } from "../names";
 import { PressController } from "../press";
-import { background, tokens } from "../tokens";
+import { background, disabledOpacity, tokens } from "../tokens";
 
 export const SEND_INTERVAL_MS = 250;
 export const ECHO_IGNORE_MS = 1000;
@@ -157,7 +157,11 @@ export class HoldController {
   private x = 0;
   private y = 0;
 
-  constructor(private readonly host: HTMLElement, private readonly done: (target: HTMLElement) => void) {}
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly done: (target: HTMLElement) => void,
+    private readonly allowed: (target: HTMLElement) => boolean,
+  ) {}
 
   attach(): void {
     this.host.addEventListener("pointerdown", this.down);
@@ -179,7 +183,7 @@ export class HoldController {
   private down = (event: PointerEvent): void => {
     if (!event.isPrimary || this.target) return;
     const target = event.composedPath().find((n) => n instanceof HTMLElement && n.dataset.hold) as HTMLElement | undefined;
-    if (!target || target.hasAttribute("disabled")) return;
+    if (!target || target.hasAttribute("disabled") || !this.allowed(target)) return;
     this.target = target;
     this.x = event.clientX;
     this.y = event.clientY;
@@ -204,33 +208,38 @@ export class HoldController {
   }
 }
 
+const INACTIVE_CONTROLS = ".btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint";
+
+const whenInactive = (selector: string) => unsafeCSS([":host([offline])", ":host([unavailable])"].map((host) => `${host} ${selector}`).join(","));
+
 export const detailStyles = css`
-  :host{position:absolute;inset:0;display:block;overflow:hidden}
-  .bar{position:absolute;left:0;right:0;top:0;height:52px;display:flex;align-items:center;gap:4px;padding:0 8px 0 2px}
+  :host{position:absolute;inset:0;display:block;overflow:hidden;isolation:isolate}
+  .bar{position:absolute;left:0;right:0;top:8px;height:44px;display:flex;align-items:center;gap:4px;padding:0 8px 0 2px;z-index:1;pointer-events:none}
+  .bar button{pointer-events:auto}
   .bar.solo{padding-left:16px}
   .back,.round,.power{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;color:var(--wv-text);background:none;border:0;padding:0;position:relative;font:inherit}
-  .power{background:rgba(148,163,184,.12);border:1px solid var(--wv-card-line)}
-  .power.on{background:rgba(251,191,36,.2);border-color:rgba(251,191,36,.45);color:var(--wv-warm)}
+  .power{background:rgba(var(--wv-neutral-rgb),.12);border:1px solid var(--wv-card-line)}
+  .power.on{background:rgba(var(--wv-warm-rgb),.2);border-color:rgba(var(--wv-warm-rgb),.45);color:var(--wv-warm)}
   .t2{flex:1;min-width:0;line-height:1.2}
   .t2 .title{display:block;font-size:18px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .t2 .st{font-size:13px;color:var(--wv-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .t2 .st.warn{color:var(--wv-warning)}
-  .btn{position:relative;overflow:hidden;border-radius:18px;background:rgba(148,163,184,.14);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);padding:0}
-  .btn[disabled]{opacity:.45}
-  .btn .fill,.pill .fill{position:absolute;left:0;top:0;bottom:0;width:100%;background:rgba(10,132,255,.45);transform-origin:0 0;transform:scaleX(0)}
+  .btn{position:relative;overflow:hidden;border-radius:18px;background:rgba(var(--wv-neutral-rgb),.14);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);padding:0}
+  .btn .fill,.pill .fill{position:absolute;left:0;top:0;bottom:0;width:100%;background:rgba(var(--wv-primary-rgb),.45);transform-origin:0 0;transform:scaleX(0)}
   [data-holding] .fill{animation:hold var(--hold,1500ms) linear forwards;will-change:transform}
   .btn.done .fill{transform:none}
   .btn.done[disabled]{opacity:1}
   @keyframes hold{to{transform:scaleX(1)}}
   .btn>:not(.fill){position:relative}
   .chip{height:44px;border-radius:22px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:6px;font-size:14px;font-weight:500;white-space:nowrap;position:relative;overflow:hidden;color:var(--wv-text)}
-  .chip.on{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
+  .chip.on{border:1.5px solid var(--wv-primary);background:rgba(var(--wv-primary-rgb),.16)}
   .v{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:500;color:var(--wv-primary-light)}
   .v span{color:var(--wv-text)}
-  .pending{opacity:.6}
+  .pending:not([disabled]){opacity:.6}
   .warn{color:var(--wv-warning)}
-  [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(255,255,255,.08);pointer-events:none}
-  :host([offline]) :is(.btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint){opacity:.45}
+  [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--wv-pressed);pointer-events:none}
+  ${whenInactive(`:is(${INACTIVE_CONTROLS})`)}{opacity:${disabledOpacity};pointer-events:none}
+  ${whenInactive(`:is(${INACTIVE_CONTROLS}) :is(${INACTIVE_CONTROLS},[disabled],.pending)`)}{opacity:1}
 `;
 
 const sameTarget = (a: DetailConfig, b: DetailConfig): boolean => a.entity === b.entity && (a.entities ?? []).join() === (b.entities ?? []).join();
@@ -249,11 +258,18 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   protected expect = new Expect(() => this.requestUpdate());
   private isActive = false;
   private isOffline = false;
+  protected ignoreUntil = 0;
   private press = new PressController(this, {
-    tap: (target) => (target.dataset.press === "back" ? this.close() : this.onPress(target.dataset.press ?? "", target)),
-    pressed: (target, on) => target.toggleAttribute("data-pressed", on),
+    tap: (target) => this.tap(target),
+    pressed: (target, on) => target.toggleAttribute("data-pressed", on && this.answers(target)),
   });
-  private hold = new HoldController(this, (target) => this.onHold(target.dataset.action ?? "", target));
+  private hold = new HoldController(
+    this,
+    (target) => {
+      if (!this.inactive) this.onHold(target.dataset.action ?? "", target);
+    },
+    (target) => this.answers(target),
+  );
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -299,6 +315,17 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     if (this.hass !== hass) this.hass = hass;
   }
 
+  private tap(target: HTMLElement): void {
+    const action = target.dataset.press ?? "";
+    if (action === "back") return this.close();
+    if (!this.answers(target)) return;
+    this.onPress(action, target);
+  }
+
+  private answers(target: HTMLElement): boolean {
+    return !this.inactive || target.hasAttribute("data-nav");
+  }
+
   protected onPress(_action: string, _target: HTMLElement): void {}
 
   protected onHold(_action: string, _target: HTMLElement): void {}
@@ -322,6 +349,8 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
     if (this.hass) this.expect.check(this.hass);
+    this.toggleAttribute("unavailable", this.unavailable);
+    if (!this.overlay) this.toggleAttribute("offline", this.disconnected);
   }
 
   getCardSize(): number {
@@ -340,14 +369,34 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     return this.hass?.connected === false;
   }
 
+  protected get unavailable(): boolean {
+    return this.stateObj?.state === "unavailable";
+  }
+
+  protected get showsOffline(): boolean {
+    return this.overlay ? this.offline : this.disconnected;
+  }
+
+  protected get inactive(): boolean {
+    return this.disconnected || this.unavailable;
+  }
+
+  protected dropIfInactive(...keys: string[]): boolean {
+    if (!this.inactive) return false;
+    this.ignoreUntil = 0;
+    this.expect.drop(...keys);
+    this.requestUpdate();
+    return true;
+  }
+
   protected close(): void {
     this.dispatchEvent(new CustomEvent("wallview-close", { bubbles: true, composed: true }));
   }
 
   protected bar(title: unknown, subtitle: unknown, extra: TemplateResult | typeof nothing = nothing, glyph: IconName = "back", action: string | undefined = this.overlay ? "back" : undefined): TemplateResult {
     const lang = this.hass?.locale?.language;
-    const warning = this.offline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
-    const back = action ? html`<button class="back" data-press=${action} aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
+    const warning = this.showsOffline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
+    const back = action ? html`<button class="back" data-press=${action} data-nav aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
     return html`<div class="bar${action ? "" : " solo"}">${back}<div class="t2"><span class="title">${title}</span><div class="st${warning ? " warn" : ""}">${warning ?? subtitle}</div></div>${extra}</div>`;
   }
 
