@@ -217,7 +217,7 @@ impl Fonts {
             .filter(|&kept| readable_cut(text, &ends, kept))
             .map(|kept| (kept, self.wrap(&shortened(spans, index, ends[kept]), style, width, max_lines)));
         match cuts.find(|(_, layout)| !layout.clipped) {
-            Some((kept, layout)) => Layout { clipped: kept < LEAST_KEPT_CLUSTERS, ..layout },
+            Some((kept, layout)) => Layout { clipped: kept < least_kept(text, &ends), ..layout },
             None => self.wrap(&shortened(spans, index, 0), style, width, max_lines),
         }
     }
@@ -290,7 +290,12 @@ impl Fonts {
 
 fn readable_cut(text: &str, ends: &[usize], kept: usize) -> bool {
     let ends_in_space = |count: usize| text[..ends[count]].ends_with(char::is_whitespace);
-    !ends_in_space(kept) && !(kept >= 2 && ends_in_space(kept - 1))
+    !ends_in_space(kept) && !(kept >= 1 && ends_in_space(kept - 1))
+}
+
+fn least_kept(text: &str, ends: &[usize]) -> usize {
+    let first_word = text.find(char::is_whitespace).unwrap_or(text.len());
+    LEAST_KEPT_CLUSTERS.min(ends.iter().filter(|&&end| end < first_word).count())
 }
 
 fn shortened(spans: &[Span], index: usize, end: usize) -> Vec<Span> {
@@ -411,6 +416,19 @@ mod tests {
         let text = "A   Bcdef";
         let ends: Vec<usize> = (0..text.len()).collect();
         assert!((2..=5).all(|kept| !readable_cut(text, &ends, kept)));
+        let text = "Síť\u{a0}Nováků";
+        let ends: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        assert!(readable_cut(text, &ends, 3));
+        assert!(!readable_cut(text, &ends, 4));
+        assert!(!readable_cut(text, &ends, 5));
+        assert!(readable_cut(text, &ends, 6));
+    }
+
+    #[test]
+    fn a_short_first_word_lowers_the_minimum() {
+        let ends = |text: &str| -> Vec<usize> { text.char_indices().map(|(index, _)| index).collect() };
+        assert_eq!(least_kept("Ab Cdefgh", &ends("Ab Cdefgh")), 2);
+        assert_eq!(least_kept("Vodafone-Homebox", &ends("Vodafone-Homebox")), LEAST_KEPT_CLUSTERS);
     }
 
     #[test]
