@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 import rom
@@ -13,6 +14,8 @@ class StackError(Exception):
 
 
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
+NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24}
+NAKED = re.compile(r"__attribute__\(\(naked\)\)\s+[\w ]+?\b(\w+)\s*\(")
 
 
 @dataclass
@@ -48,6 +51,21 @@ def parse_su(text):
             raise StackError(f"{name}: stack usage is {qualifier.strip()}, only static frames are allowed")
         frames[name] = int(size)
     return frames
+
+
+def naked_frames(frames, sources):
+    found = set()
+    for text in sources:
+        found |= set(NAKED.findall(text))
+    unlisted = sorted(found - set(NAKED_FRAMES))
+    if unlisted:
+        raise StackError(f"naked functions without a declared frame: {', '.join(unlisted)}")
+    out = dict(frames)
+    for name in sorted(found):
+        if out.get(name) != 0:
+            raise StackError(f"{name}: naked, but -fstack-usage reports {out.get(name)!r} instead of 0")
+        out[name] = NAKED_FRAMES[name]
+    return out
 
 
 class Graph:

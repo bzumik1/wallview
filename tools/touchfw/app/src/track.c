@@ -55,8 +55,11 @@ uint32_t trk_rule(uint32_t s, uint32_t j)
     int32_t distance = absolute((int32_t)CAND_X(j) - slot_s16(s, SLOT_POS_X))
                        + absolute((int32_t)CAND_Y(j) - slot_s16(s, SLOT_POS_Y));
     int32_t step = (int32_t)cfg_u8(CFG_TRACK_STEP);
-    if (distance < step)
+    PAD_CYCLES(3);
+    if (distance < step) {
+        PAD_CYCLES(19);
         return 1;
+    }
     if (SLOT_U8(s, SLOT_AT_DOWN) != 1)
         return distance < 8 * step;
     int32_t young = (int32_t)cfg_u8(CFG_TRACK_YOUNG);

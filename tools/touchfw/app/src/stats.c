@@ -60,6 +60,7 @@ void row_spread_stat(void)
     for (uint32_t row = 0; row < MAP_ROWS; row++)
         sum += spread[row] - lowest;
     ROW_SPREAD = (uint8_t)sum;
+    PAD_CYCLES(414);
 }
 
 static int raw_image_raised(void)
@@ -84,6 +85,7 @@ void raised_map_counter(void)
 {
     if (FRAME_COUNTER <= RAISED_FIRST_FRAME)
         return;
+    PAD_CYCLES(1494);
     if (!raw_image_raised()) {
         RAISED_FRAMES = 0;
         return;
@@ -220,6 +222,7 @@ static void store_statistics(uint32_t row_spread)
 
 void noise_stat_cm(void)
 {
+    PAD_CYCLES(1477);
     uint32_t row_spread = ROW_SPREAD;
     struct diff_sums s = diff_sums();
     STAT_NEG = (uint16_t)s.neg;

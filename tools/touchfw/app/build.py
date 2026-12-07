@@ -125,7 +125,8 @@ def build(variant="vendor", out=None):
     problems += loop_problems
     report += loop_lines
 
-    frames = stack.parse_su((work / "app.su").read_text())
+    frames = stack.naked_frames(stack.parse_su((work / "app.su").read_text()),
+                                [source.read_text() for source in modules()])
     result = stack.analyse(frames, linked.functions, linked.calls, vector_handlers(image, linked.functions))
     report += ["stack check:"] + [f"  {line}" for line in result.lines]
     if not result.ok:

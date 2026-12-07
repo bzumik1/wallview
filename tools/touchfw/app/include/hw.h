@@ -49,6 +49,32 @@ static inline void wait_for_interrupt(void)
 {
     __asm volatile("wfi" ::: "memory");
 }
+
+__asm(".macro pad_cycles reg, cycles\n"
+      ".if \\cycles > 1019\n"
+      "    pad_cycles \\reg, 1019\n"
+      "    pad_cycles \\reg, (\\cycles - 1019)\n"
+      ".elseif \\cycles >= 7\n"
+      "    movs \\reg, #((\\cycles + 1) / 4)\n"
+      "1001: subs \\reg, #1\n"
+      "    bne 1001b\n"
+      "    .rept \\cycles + 1 - ((\\cycles + 1) / 4) * 4\n"
+      "    nop\n"
+      "    .endr\n"
+      ".else\n"
+      "    .rept \\cycles\n"
+      "    nop\n"
+      "    .endr\n"
+      ".endif\n"
+      ".endm\n");
+
+#define PAD_CYCLES(n)                                                                                                 \
+    do {                                                                                                              \
+        uint32_t pad_count;                                                                                           \
+        __asm volatile("pad_cycles %0, %c1" : "=&l"(pad_count) : "i"(n) : "cc");                                     \
+    } while (0)
+#else
+#define PAD_CYCLES(n) ((void)0)
 #endif
 
 #endif
