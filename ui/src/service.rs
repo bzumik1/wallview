@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::facts::{Facts, Tracker};
-use crate::screen::{self, Screen, Situation};
+use crate::screen::{self, Screen};
 use crate::screens::{Kind, View};
 use crate::strings::Language;
 use crate::text::Fonts;
@@ -170,13 +170,6 @@ pub fn heartbeat_text(pid: u32, screen: Screen, wayland: bool, pending: Option<D
 
 type Shown = (Screen, Kind, Facts, Option<(u32, u32, u32)>);
 
-fn service_screen(situation: &Situation) -> Screen {
-    match screen::choose(situation) {
-        Screen::Setup if situation.dashboard_loaded => screen::choose(&Situation { setup: false, ..*situation }),
-        other => other,
-    }
-}
-
 fn agent_silent(heard: Instant, now: Instant) -> bool {
     now.saturating_duration_since(heard) >= AGENT_SILENCE
 }
@@ -211,7 +204,7 @@ pub fn run(options: Options) -> Result<(), String> {
         let situation = facts.as_ref().map(|current| tracker.situation(current, now)).unwrap_or_default();
         let screen = match &facts {
             _ if silent => Screen::Dashboard,
-            Some(_) => service_screen(&situation),
+            Some(_) => screen::service_screen(&situation),
             None => Screen::Boot,
         };
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
@@ -296,6 +289,7 @@ pub fn run(options: Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::{service_screen, Situation};
 
     #[test]
     fn splits_complete_lines_and_keeps_the_rest() {
@@ -317,13 +311,35 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_dashboard_wins_over_setup() {
-        let setup = Situation { setup: true, ..Situation::default() };
+    fn a_page_that_may_win_over_setup_does() {
+        let setup = Situation { setup: true, dashboard_loaded: true, ..Situation::default() };
         assert_eq!(service_screen(&setup), Screen::Setup);
-        assert_eq!(service_screen(&Situation { dashboard_loaded: true, ..setup }), Screen::Dashboard);
+        assert_eq!(service_screen(&Situation { page_over_setup: true, ..setup }), Screen::Dashboard);
         assert_eq!(service_screen(&Situation { dashboard_problem: true, ..setup }), Screen::Setup);
-        assert_eq!(service_screen(&Situation { dashboard_problem: true, dashboard_loaded: true, ..setup }), Screen::DashboardProblem);
-        assert_eq!(service_screen(&Situation { display_off: true, dashboard_loaded: true, ..setup }), Screen::DisplayOff);
+        assert_eq!(service_screen(&Situation { dashboard_problem: true, page_over_setup: true, ..setup }), Screen::DashboardProblem);
+        assert_eq!(service_screen(&Situation { display_off: true, page_over_setup: true, ..setup }), Screen::DisplayOff);
+    }
+
+    #[test]
+    fn setup_step_three_keeps_the_login_page_covered() {
+        let step_three = Facts {
+            wifi_configured: true,
+            wifi_connected: true,
+            api_key: true,
+            home_assistant_connected: true,
+            signed_in: Some(false),
+            display_on: true,
+            ..Facts::default()
+        };
+        let screen = |facts: &Facts| service_screen(&Tracker::default().situation(facts, Instant::now()));
+        for page in ["authorize", "hand-over", "local"] {
+            assert_eq!(screen(&Facts { browser_page: Some(page.into()), ..step_three.clone() }), Screen::Setup, "{page}");
+        }
+        assert_eq!(screen(&Facts { browser_page: Some("dashboard".into()), ..step_three.clone() }), Screen::Dashboard);
+        assert_eq!(screen(&Facts { browser_page: Some("error".into()), ..step_three.clone() }), Screen::DashboardProblem);
+        let no_key = Facts { api_key: false, browser_page: Some("authorize".into()), ..step_three };
+        assert_eq!(screen(&no_key), Screen::Setup);
+        assert_eq!(screen(&Facts { browser_page: Some("dashboard".into()), ..no_key }), Screen::Dashboard);
     }
 
     #[test]

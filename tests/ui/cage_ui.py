@@ -78,6 +78,15 @@ class Agent:
         os.unlink(self.path)
 
 
+def stays(condition, duration, step=0.1):
+    deadline = time.monotonic() + duration
+    while time.monotonic() < deadline:
+        if not condition():
+            return False
+        time.sleep(step)
+    return bool(condition())
+
+
 def heartbeat(path):
     try:
         with open(path) as file:
@@ -143,20 +152,30 @@ def main():
         check({"wl_compositor", "xdg_wm_base", "wl_shm"} <= browser_globals, "the browser uid still sees what it needs to draw")
         agent.send("authorize")
         check(wait(screen_is(alive, "dashboard"), 5), "the login page stays uncovered while the sign-in marker is unknown")
+        agent.send("authorize", signed_in=False)
+        check(wait(screen_is(alive, "setup"), 5), "setup step 3 covers the login page")
+        agent.send("authorize", signed_in=True)
+        check(stays(screen_is(alive, "setup"), 3), "the first sign-in keeps setup on the login page")
+        agent.send("hand-over", signed_in=True)
+        check(stays(screen_is(alive, "setup"), 3), "the pair page of the first sign-in keeps setup")
+        agent.send("dashboard", signed_in=True)
+        check(wait(screen_is(alive, "dashboard"), 5), "the dashboard after the first sign-in removes setup")
         agent.send("authorize", signed_in=True)
         check(wait(screen_is(alive, "signed-out"), 5), "the login page after a sign-in shows signed out")
         agent.send("hand-over", signed_in=True)
-        check(not wait(screen_is(alive, "dashboard"), 3), "the pair page of a new sign-in keeps signed out")
+        check(stays(screen_is(alive, "signed-out"), 3), "the pair page of a new sign-in keeps signed out")
         agent.send("dashboard", signed_in=True)
         check(wait(screen_is(alive, "dashboard"), 5), "the dashboard after a new sign-in removes signed out")
         agent.send("dashboard", signed_in=True, stalled=True, failing=True)
-        check(not wait(screen_is(alive, "dashboard-problem"), 3), "a stalled or failing browser does not cover a page that shows")
+        check(stays(screen_is(alive, "dashboard"), 3), "a stalled or failing browser does not cover a page that shows")
         agent.send("error", signed_in=True)
         check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page shows the dashboard problem")
         agent.send(None, signed_in=False, stalled=True)
-        check(wait(screen_is(alive, "setup"), 5), "setup ranks above a browser that waits for its sign-in")
+        check(wait(screen_is(alive, "setup"), 5), "setup ranks above a browser without a page, which waits for browser-allowed")
         agent.send("error", signed_in=False)
         check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page during setup shows the dashboard problem, not the raw page")
+        agent.send(None, signed_in=True)
+        check(wait(screen_is(alive, "boot"), 5), "a browser without a page shows boot")
         agent.send(None, signed_in=True, stalled=True)
         check(wait(screen_is(alive, "dashboard-problem"), 5), "a stalled browser shows the dashboard problem")
         agent.send(None)

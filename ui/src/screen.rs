@@ -57,12 +57,20 @@ pub struct Situation {
     pub signed_out_help: bool,
     pub dashboard_problem: bool,
     pub dashboard_loaded: bool,
+    pub page_over_setup: bool,
 }
 
 impl Situation {
     pub fn offline(&self) -> bool {
         self.wifi_down_for.is_some_and(|down| down >= WIFI_GRACE)
             || self.home_assistant_unreachable_for.is_some_and(|down| down >= HOME_ASSISTANT_GRACE)
+    }
+}
+
+pub fn service_screen(situation: &Situation) -> Screen {
+    match choose(situation) {
+        Screen::Setup if situation.page_over_setup => choose(&Situation { setup: false, ..*situation }),
+        other => other,
     }
 }
 
@@ -115,6 +123,7 @@ mod tests {
             signed_out_help: false,
             dashboard_problem: true,
             dashboard_loaded: false,
+            page_over_setup: true,
         };
         let steps: [Step; 12] = [
             (|s| s.prompt_due = false, Screen::Update),

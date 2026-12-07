@@ -402,7 +402,7 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
             continue;
         };
         let situation = tracker.situation(current, Instant::now());
-        let screen = screen::choose(&situation);
+        let screen = screen::service_screen(&situation);
         let kind = kind(screen, &situation);
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(local_time);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));

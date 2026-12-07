@@ -158,8 +158,19 @@ impl Facts {
     }
 
     pub fn dashboard_problem(&self) -> bool {
-        let no_page = self.browser_page.is_none() || self.error_page();
-        self.error_page() || self.browser_certificate || (no_page && (self.browser_failing || self.browser_stalled))
+        self.error_page() || self.browser_certificate || (self.browser_page.is_none() && (self.browser_failing || self.browser_stalled))
+    }
+
+    pub fn page_over_setup(&self) -> bool {
+        match self.browser_page.as_deref() {
+            None => false,
+            Some("dashboard") => true,
+            Some(_) => self.error_page() || self.signed_in != Some(false),
+        }
+    }
+
+    fn on_sign_in_page(&self) -> bool {
+        matches!(self.browser_page.as_deref(), Some("authorize" | "hand-over" | "local"))
     }
 }
 
@@ -167,6 +178,8 @@ impl Facts {
 pub struct Tracker {
     wifi_down_since: Option<Instant>,
     signed_out_since: Option<Instant>,
+    signed_in_before: Option<bool>,
+    first_sign_in: bool,
 }
 
 impl Tracker {
@@ -176,9 +189,11 @@ impl Tracker {
         } else if self.wifi_down_since.is_none() {
             self.wifi_down_since = Some(now);
         }
+        let first_sign_in = self.first_sign_in(facts);
+        let facts = &if first_sign_in { Facts { signed_in: Some(false), ..facts.clone() } } else { facts.clone() };
         if !facts.signed_out() {
             self.signed_out_since = None;
-        } else if self.signed_out_since.is_none() {
+        } else if self.signed_out_since.is_none() && facts.browser_page.as_deref() == Some("authorize") {
             self.signed_out_since = Some(now);
         }
         Situation {
@@ -190,8 +205,22 @@ impl Tracker {
             signed_out_help: self.signed_out_since.is_some_and(|since| now.saturating_duration_since(since) >= SIGNED_OUT_HELP),
             dashboard_problem: facts.dashboard_problem(),
             dashboard_loaded: facts.browser_page.is_some(),
+            page_over_setup: facts.page_over_setup(),
             ..Situation::default()
         }
+    }
+
+    fn first_sign_in(&mut self, facts: &Facts) -> bool {
+        if facts.signed_in == Some(true) && self.signed_in_before == Some(false) && facts.on_sign_in_page() {
+            self.first_sign_in = true;
+        }
+        if facts.signed_in != Some(true) || (facts.browser_page.is_some() && !facts.on_sign_in_page()) {
+            self.first_sign_in = false;
+        }
+        if facts.signed_in.is_some() {
+            self.signed_in_before = facts.signed_in;
+        }
+        self.first_sign_in
     }
 
     pub fn next_change(&self, now: Instant) -> Option<Duration> {
@@ -286,15 +315,59 @@ mod tests {
         let login = Facts { browser_page: Some("authorize".into()), ..Facts::parse(&signed_in(STATE)).unwrap() };
         assert!(!tracker.situation(&login, start).signed_out_help);
         assert_eq!(tracker.next_change(start + Duration::from_secs(20)), Some(Duration::from_secs(100)));
-        assert!(!tracker.situation(&login, start + Duration::from_secs(119)).signed_out_help);
         let hand_over = Facts { browser_page: Some("hand-over".into()), ..login.clone() };
         assert!(tracker.situation(&hand_over, start + Duration::from_secs(60)).signed_out);
+        assert!(!tracker.situation(&login, start + Duration::from_secs(119)).signed_out_help);
         assert!(tracker.situation(&login, start + Duration::from_secs(120)).signed_out_help);
         let back = Facts { browser_page: Some("dashboard".into()), ..login.clone() };
         assert!(!tracker.situation(&back, start + Duration::from_secs(121)).signed_out);
         assert_eq!(tracker.next_change(start + Duration::from_secs(121)), None);
         let again = tracker.situation(&login, start + Duration::from_secs(122));
         assert!(again.signed_out && !again.signed_out_help);
+    }
+
+    #[test]
+    fn the_first_sign_in_stays_in_setup_until_the_dashboard() {
+        let now = Instant::now();
+        let step_three = Facts { signed_in: Some(false), ..Facts::parse(&signed_in(STATE)).unwrap() };
+        for first in ["authorize", "local"] {
+            let mut tracker = Tracker::default();
+            let page = |page: &str, marker: bool| Facts { browser_page: Some(page.into()), signed_in: Some(marker), ..step_three.clone() };
+            let screen = |tracker: &mut Tracker, facts: &Facts| crate::screen::service_screen(&tracker.situation(facts, now));
+            assert_eq!(screen(&mut tracker, &page(first, false)), Screen::Setup);
+            for (shown, expected) in
+                [(first, Screen::Setup), ("hand-over", Screen::Setup), ("dashboard", Screen::Dashboard), ("authorize", Screen::SignedOut)]
+            {
+                let situation = tracker.situation(&page(shown, true), now);
+                assert_eq!(crate::screen::service_screen(&situation), expected, "{first} then {shown}");
+                assert!(!situation.signed_out_help);
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_first_sign_in_stays_in_setup() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let page = |page: &str, marker: bool| Facts {
+            browser_page: Some(page.into()),
+            signed_in: Some(marker),
+            ..Facts::parse(&signed_in(STATE)).unwrap()
+        };
+        tracker.situation(&page("authorize", false), now);
+        for shown in ["hand-over", "authorize"] {
+            assert_eq!(crate::screen::service_screen(&tracker.situation(&page(shown, true), now)), Screen::Setup, "{shown}");
+        }
+        assert_eq!(tracker.next_change(now), None);
+    }
+
+    #[test]
+    fn the_pair_page_alone_does_not_start_signed_out() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let hand_over = Facts { browser_page: Some("hand-over".into()), ..Facts::parse(&signed_in(STATE)).unwrap() };
+        assert!(!tracker.situation(&hand_over, now).signed_out);
+        assert_eq!(choose(&tracker.situation(&hand_over, now)), Screen::Dashboard);
     }
 
     #[test]
@@ -320,7 +393,7 @@ mod tests {
             Facts { browser_page: Some("certificate-error".into()), ..loaded.clone() },
             Facts { browser_page: None, browser_failing: true, ..loaded.clone() },
             Facts { browser_page: None, browser_stalled: true, ..loaded.clone() },
-            Facts { browser_certificate: true, ..loaded.clone() },
+            Facts { browser_page: Some("error".into()), browser_certificate: true, ..loaded.clone() },
         ];
         for facts in cases {
             assert_eq!(choose(&tracker.situation(&facts, now)), Screen::DashboardProblem, "{facts:?}");
