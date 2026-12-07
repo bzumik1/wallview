@@ -2,6 +2,13 @@
 
 Design for issue #76. After any problem on a panel it must be possible to tell what happened: a crash, a power cut, a reset by the watchdog or the health supervisor, overheating, a stuck Wi-Fi or browser, a failed update. Significant events are visible in Home Assistant too.
 
+Status: design merged on 2026-12-02 (PR #77) and implemented. The five implementation steps of [Pull requests](#pull-requests) are PRs #83, #87, #84, #93 and #88 (merged 2026-12-03), with Home Assistant's time (#100), the reboot requester lines (#106) and the restart counters created as 0 (#110). Checked on the development panel after the install of 2026-12-04 (issue #76): the boot records, incident delivery and the agent's entities 33–40 (the incident event and the restart, incident and counter sensors) in Home Assistant; Power cuts read `unknown` until #110 was installed and counted correctly in the power cut session later that day. Live logs and the diagnostics action were tried from the Mac through the ESPHome API (aioesphomeapi), not through Home Assistant's log subscription. Not done:
+- the calibration of `sysrq-b`, `reboot -f`, a kernel panic and the thermal trip and tshut ([Calibration](#calibration); the power cut was measured on 2026-12-04, readings in #76). No PMIC or CRU rule has been switched on yet; the boot record only records those registers;
+- a trial reboot by `wallview-guard` is still recorded as `manual_restart by=-` (#151);
+- an incident of 2026-12-04 reached Home Assistant, but the panel did not mark it delivered and Home Assistant's Last incident read `unknown` (#76); unexplained.
+
+Issue #76 stays open.
+
 Decisions taken (Jakub, 2026-12-02):
 - Persistent logs live on `/data`, with hard caps. A partition of their own can follow once the eMMC is repartitioned (OTA migration).
 - Incidents reach Home Assistant through the ESPHome API (an event entity and diagnostic entities), so they work without the WallView integration. The integration adds a diagnostics download and repair issues.
@@ -20,14 +27,15 @@ Each criterion names the [test matrix](#test-matrix) rows that prove it.
 6. **No secrets, no network data leaving the panel.** No log contains a secret (list in [Privacy and security](#privacy-and-security)). Log lines, incident details, OTA details and diagnostics leave the panel only redacted. Excluded on purpose, because they exist to show these values to the panel's own Home Assistant: the IP address and Dashboard URL entities, the MAC addresses in the ESPHome device info, and the node and friendly names, which Home Assistant also puts in front of every forwarded log line. Rows T31, T32, T35 and the CI scan.
 7. **One command, one download.** `wallview-diag` on the panel and the diagnostics download in Home Assistant contain every section listed under [Diagnostics](#home-assistant) and stay within 60 KiB. Row T28.
 
-## Today
+## Before the implementation
 
-Checked in `main` (`df4d104`) and read-only on the development panel on 2026-12-02:
+The state this design started from, checked in `main` (`df4d104`) and read-only on the development panel on 2026-12-02, before the PRs above were merged. The rest of this document is the design that replaced it; the status line above says what is not done.
+
 - BusyBox `syslogd` and `klogd` run (Buildroot's `S01syslogd`, `S02klogd`) and write `/var/log/messages`, which is `/tmp/messages` in RAM, rotated at 200 KiB with one old file. About 50 KiB after an hour, most of it SSH logins. The kernel log reaches it through `klogd`, the supervisor of PR #51 through `/dev/kmsg`. BusyBox 1.37 here has no `syslog.conf` support, no `logread`, no `fsync` applet, no nanoseconds in `date`, second-resolution time stamps without a year, and a 256-byte receive buffer, so longer lines are cut. `syslogd` creates `/dev/log` with mode 0666 and follows a symbolic link at that path.
 - Our services do not use it: the kiosk, the agent and the touch daemon append to files in `/tmp`, two of them without a cap (#58). `S40wallview-network` appends to `/data/wallview/network.log`.
 - Survives a reboot: `network.log`, the supervisor's `/data/wallview/health.log` (PR #51), the crash records of PR #26 (`/data/wallview/pstore/<n>`, not after a power cut), the loader's log slots in `misc` (slot 1 is rewritten on every boot, slots 2 and 3 by every rescue boot), the counters in `misc` sectors 2044–2046.
 - No RTC: until NTP the clock starts at 1970 (`Jan  1 01:00:03` in the log).
-- A line written to `/dev/kmsg` without a priority prefix gets `user.warn` (the default message log level 4), so today every supervisor announcement reaches `syslogd` as a warning. The kernel runs with `ignore_loglevel`, so every printk level reaches the console record.
+- A line written to `/dev/kmsg` without a priority prefix gets `user.warn` (the default message log level 4), so at that time every supervisor announcement reached `syslogd` as a warning. The kernel runs with `ignore_loglevel`, so every printk level reaches the console record.
 - How a restart happens:
   - Mainline registers the RK809 restart handler at priority 192, above PSCI (129) and `dw_wdt` (128), and the PX30 I²C driver can transfer atomically. So `reboot`, `reboot -f`, `sysrq-b`, a panic reboot and the thermal emergency reboot all reset through the PMIC (`DEV_RST`).
   - A hardware watchdog timeout is a CRU global reset that does not touch the PMIC (unless the board routes the reset output to it, which the vendor BL31 may configure in the secure GRF).
@@ -258,7 +266,7 @@ Measured on the development panel on 2026-12-04 (main `db2a21f`, vendor U-Boot a
 - A watchdog reset sets bit 3 of `CRU_GLB_RST_ST`, and the bit reaches Linux. The next PMIC restart clears it, so a set bit belongs to the reset that just happened. U-Boot's table names bit 3 the second TSADC reset, so until the thermal calibration shows which bit a hardware tshut sets, bit 3 alone does not tell a watchdog reset from a tshut. The upper half keeps changing at run time; only bits 5:0 count.
 - The earlier boot records of 2026-12-03 and 2026-12-04 agree: after `rcK`, `wallview-boot reboot` and the rescue system, bits 5:0 were 0. Their ECC summaries showed 1 or 2 corrected bytes, so corrected bytes after a warm restart are not a sign of a fault.
 - The panel answered SSH 62 s after the feeder was killed; a plain `reboot` takes 31–35 s.
-- Still to measure: `sysrq-b`, `reboot -f`, a kernel panic, the thermal trip and tshut, and the power cut.
+- Still to measure: `sysrq-b`, `reboot -f`, a kernel panic, the thermal trip and tshut. The power cut was measured on 2026-12-04; its readings are in #76.
 
 Without these patterns the classifier relies on the console record, the markers and the requester lines; the PMIC and CRU values only refine it. Patterns hold only for the current vendor firmware and `CRU_GLB_RST_CON`; a mainline U-Boot or TF-A needs a new calibration.
 
