@@ -11,7 +11,7 @@ What runs on a WallView panel and how it gets there, in one page. Each section l
 
 ## Boot chain and A/B updates
 
-The vendor U-Boot cannot boot a mainline device tree, so WallView boots in two stages. With the BCB `boot-recovery` in `misc`, the vendor U-Boot starts the **loader** in `recovery` with the vendor DTB on every power-up; the loader picks a boot image and starts it with `kexec` and the mainline DTB. Two root file system slots, A in `stback` and B in `system`, are updated by RAUC. The loader is never written by an update; the active slot's boot image is copied into `cache` 0–64 MiB, the place the loader reads first. Details: [OTA: boot chain](ota.md#boot-chain), [bring-up guide: two-stage boot](bring-up-guide.md#two-stage-boot) and [autoboot](bring-up-guide.md#autoboot-slots-and-fallbacks).
+The vendor U-Boot cannot boot a mainline device tree, so WallView boots in two stages. With the BCB `boot-recovery` in `misc`, the vendor U-Boot starts the **loader** in `recovery` with the vendor DTB on every power-up; the loader picks a boot image and starts it with `kexec` and the mainline DTB. Two slots, each a boot image and a root file system, A in `stback` and B in `system`, are updated by RAUC. The loader is never written by an update; the active slot's boot image is copied into `cache` 0–64 MiB, which the loader tries first at tries 1–2. Details: [OTA: boot chain](ota.md#boot-chain) and [bring-up guide: two-stage boot](bring-up-guide.md#two-stage-boot); [autoboot](bring-up-guide.md#autoboot-slots-and-fallbacks) describes the legacy layout before the A/B migration.
 
 ```mermaid
 flowchart TD
@@ -78,7 +78,7 @@ flowchart LR
         supervisor["wallview-kiosk supervisor<br/>root"]
         cage["cage<br/>user compositor"]
         chrome["chromium in its own namespace<br/>user kiosk, sandbox on"]
-        ui["wallview-ui<br/>user wallview-ui"]
+        ui["wallview-ui<br/>user wallview-ui, unless /data/wallview/ui is off"]
     end
     rauc["RAUC service<br/>D-Bus activated, root"]
     ha(["Home Assistant"])
@@ -100,16 +100,16 @@ flowchart LR
 ```
 
 - **Who runs as what.** Every WallView process the init scripts start runs as root (Buildroot's `dbus-daemon` drops to its own `dbus` user): the agent, the health supervisor, the WebKit browser or `cog`, `seatd`, the network, SSH, Bluetooth and time daemons. RAUC is activated as root. Only the Chromium path drops privileges: `wallview-kiosk` (root) starts `cage` as `compositor`, Chromium as `kiosk` inside its own namespace, and `wallview-ui` as `wallview-ui` (`buildroot/board/wallview/users.table`, `agent/src/bin/wallview-kiosk/`).
-- **Kiosk.** `S99wallview-kiosk` starts the WPE WebKit browser `wallview-browser` (or `cog`, when `/data/wallview/browser` says `cog`). It starts Chromium only on a development image whose `/data/wallview/browser` says `chromium`; if Chromium is unavailable it falls back to WebKit for that boot. The browser reports a heartbeat that the health supervisor checks ([WallView OS: kiosk](wallview-os.md#kiosk), [Chromium](chromium.md)).
-- **Agent.** One binary with threads for the ESPHome API server, mDNS announcements, the update entity, voice (`arecord` and audio over the API connection), the media player (`aplay`), Bluetooth (BlueZ over D-Bus and the kernel management socket), Improv over Bluetooth LE while Wi-Fi is not configured or has no address after 120 s, and the Zigbee bridge between TCP and the radio on `/dev/ttyS5`. It is restarted by its init script's loop when it exits ([Home Assistant integration](home-assistant.md), [radio modes](radio-modes.md), [voice assistant](voice-assistant.md), [media player](media-player.md)).
+- **Kiosk.** `S99wallview-kiosk` starts the WPE WebKit browser `wallview-browser` (or `cog`, when `/data/wallview/browser` says `cog`). It starts Chromium only on a development image whose `/data/wallview/browser` says `chromium`; if Chromium is unavailable it falls back to WebKit for that boot. `wallview-browser` (with Chromium, the `wallview-kiosk` supervisor) writes a heartbeat that the health supervisor checks; `cog` writes none ([WallView OS: kiosk](wallview-os.md#kiosk), [Chromium](chromium.md)).
+- **Agent.** One binary with threads for the ESPHome API server, mDNS announcements, the update entity, voice (`arecord` and audio over the API connection), the media player (`aplay`), Bluetooth (BlueZ over D-Bus and the kernel management socket), Improv over Bluetooth LE while Wi-Fi is not configured or has no address 120 s after the agent starts (not yet tested on the panel without Wi-Fi), and the Zigbee bridge between TCP and the radio on `/dev/ttyS5`. It is restarted by its init script's loop when it exits ([Home Assistant integration](home-assistant.md), [radio modes](radio-modes.md), [voice assistant](voice-assistant.md), [media player](media-player.md)).
 - **Health supervisor.** `wallview-health` watches Wi-Fi, the browser, the display and the agent and kiosk loops, restarts them with backoff and reboots through `wallview-boot reboot`; it starts only on a `primary` boot ([unattended recovery](wallview-os.md#unattended-recovery)).
 - **Network listeners.** TCP 6053 (ESPHome API, the agent; unencrypted connections only while no key is provisioned), UDP 5353 (mDNS, the agent), TCP 22 (SSH, `dropbear`), and TCP 6638 (Zigbee bridge, the agent) only while the Radio mode is Zigbee coordinator. Outgoing: the dashboard, the agent's sign-in requests to Home Assistant (pairing, token refresh and revoke over HTTP(S)), media the media player is asked to play, the update channel files and bundles, NTP, and optional MQTT. The rescue system in the initramfs (golden, a boot with `wallview.rescue=1`, or a legacy boot without a root file system) runs `dropbear` on Wi-Fi, and `telnetd` and a serial console on the USB gadget.
 
 ## How a change reaches a panel
 
-1. A pull request merges into `main`. `.github/workflows/bundle.yml` builds the root file system (`rootfs.yml`) and boot image (`boot-image.yml`), adds the Chromium tree, assembles a RAUC bundle and signs it with the development key.
+1. A push to `main` that touches the OS (`buildroot/`, `agent/`, `ui/`, `initramfs/`, `kernel/`, `reference/vendor/`, `VERSION`, `MIN_VERSION` or the build scripts) runs `.github/workflows/bundle.yml`, which builds the root file system (`rootfs.yml`) and boot image (`boot-image.yml`), adds the Chromium tree, assembles a RAUC bundle and signs it with the development key.
 2. The `publish` job uploads the bundle to the rolling `dev` release and the channel file `dev.json` to the rolling `channels` release. Only development images trust the development key.
-3. A release is a tag `vX`: CI builds the release variant; after a test on the development panel the maintainer re-signs it on a local machine with `tools/sign-release.sh`, which publishes it. The release key is never on GitHub ([signing and keys](ota.md#signing-and-keys), [bundles, signing and channels](ota.md#bundles-signing-and-channels-step-6)).
+3. A release is a tag `vX`: CI builds the release variant; after a test on the development panel the maintainer re-signs it on a local machine with `tools/sign-release.sh`, which publishes it. The release key is never on GitHub. No release has been published yet: the committed release root is a temporary stand-in that `sign-release.sh` refuses to publish with, so today only the development channel exists ([signing and keys](ota.md#signing-and-keys), [bundles, signing and channels](ota.md#bundles-signing-and-channels-step-6)).
 4. On the panel, the agent's update entity "WallView OS" reads the channel file at start and every 6 h while automatic checks are on (the default), and on request. An install from Home Assistant downloads the bundle into RAM and hands it to RAUC over D-Bus; the new slot then runs its trial ([agent and Home Assistant](ota.md#agent-and-home-assistant)).
 
 During development, images are also tried in RAM with `tools/kexec-panel.sh`, and installed over SSH with `rauc install`; on the legacy layout also through golden with `tools/install-panel.sh` ([bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks), [building a full slot](wallview-os.md#building-and-installing-a-full-slot)).
@@ -120,7 +120,7 @@ During development, images are also tried in RAM with `tools/kexec-panel.sh`, an
 |---|---|
 | `kernel/` | device tree (`dts/`), configuration fragments (`config/`), patches against Linux 6.18 (`patches/`), boot logo |
 | `initramfs/` | `init` (loader, A/B boot, rescue system), `ab.sh`, `wallview-boot`, the state tool and guard (`state/`), the boot splash (`splash/`) |
-| `buildroot/` | `BR2_EXTERNAL` tree: defconfigs, init scripts and overlay, `post-build.sh`, RAUC configuration and keyrings, the WebKit browser and touch helpers |
+| `buildroot/` | `BR2_EXTERNAL` tree: defconfigs, init scripts and overlay, `post-build.sh`, RAUC configuration and keyrings, package patches (`patches/`, cage and WebKit), the WebKit browser and touch helpers |
 | `agent/` | `wallview-agent`, the Chromium supervisor `wallview-kiosk` and the echo canceller test tool `aec-replay` (Rust) |
 | `ui/` | `wallview-ui`, the native on-panel screens (Rust, [on-panel UI](panel-ui.md)) |
 | `custom_components/wallview/` | the Home Assistant integration |

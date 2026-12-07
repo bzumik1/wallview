@@ -19,14 +19,14 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 ## OS and boot
 
 - [WallView OS](wallview-os.md): eMMC layout, boot flow, health supervisor, root file system, logs, `/data` and `userdata`, thermal protection, DRAM rate, crash records, building a slot.
-- [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design for issue #76).
+- [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design of issue #76, implemented: log pipeline, boot record, incidents, diagnostics and repair issues).
 - [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis; nothing run on a panel).
 - [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research).
 
 ## Updates and migration
 
 - [Over-the-air updates](ota.md): A/B slots, the boot copy, guard, trial, golden, RAUC, signing, channels and the update entity; the [breaker procedure](ota.md#breaker-procedure) is the way into golden without SSH.
-- [Migration runbook](migration/README.md): order, variables and helpers of the steps that move the development panel to the A/B layout.
+- [Migration runbook](migration/README.md): order, variables and helpers of the steps that moved the development panel to the A/B layout (historical: completed 2026-12-04).
 - [M0: backup](migration/m0-backup.md): read-only backup of all relevant partitions to the Mac.
 - [M1, part 1: Wi-Fi and SSH from `/data`](migration/m1-persistent-access.md): making Wi-Fi and the SSH key persistent outside the image.
 - [M1, part 2: the breaker session](migration/m1-breaker-session.md): power-cut measurements, including the timing of the breaker procedure.
