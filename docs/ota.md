@@ -240,7 +240,7 @@ Golden starts Wi-Fi and SSH first and runs any repair in parallel, as a child wi
 
 | Situation | Golden |
 |---|---|
-| Rescue hold (`wallview-boot rescue`, tries ≥ 90) | rescue only, no repair (this is how `install-panel.sh <panel> primary` reaches golden from a running slot; the way-back procedures reach golden through failed starts instead) |
+| Rescue hold (`wallview-boot rescue`, tries ≥ 90) | rescue only, no repair (`install-panel.sh` keeps working) |
 | No valid state record, unknown format version, or a boot copy without `rauc.slot=` (legacy) | rescue only, as today |
 | Boot copy without magic, copy pending | mark X bad (copy interrupted), copy the previous good slot (none good: rescue with a message), tries 0, reboot |
 | Boot copy without magic, nothing pending | copy the slot the state calls primary, tries 0, reboot |
@@ -593,7 +593,7 @@ Peak memory is about twice the image: the file and the current content of `backu
 - **Release signing key**: a passphrase-protected key on the Mac, issued by the root CA.
 - **Release builds are a separate, tag-triggered variant** whose rootfs trusts only the release root; CI fails a release build if the development certificate is in the image. Jakub re-signs (`tools/sign-release.sh`) only a bundle built from a tag he reviewed, after it ran on the development panel, and checks its SHA-256 against the CI run. The signature proves who released a bundle, not what CI built.
 - **Development builds** from `main` are signed in CI with the development key (repository secret) and trust both the release and the development root; only development panels accept them. Development versions are `<next release>.devN`, which sort below that release; versions never contain `_` (Home Assistant drops everything after it when comparing).
-- The development panel moves to the production keyring only together with a persistent SSH key in `/data`, or it stays a development panel. A release-variant image on the development panel refuses development bundles, also through `rauc install`. Way back to development builds: over SSH, write a development slot image raw into the inactive slot and run `wallview-ab set-primary`. `install-panel.sh` through golden is not a way back: it writes only `recovery`, `cache` or `backup`, never slot A or B (`stback`, `system`), and bypasses the state record (#237). A development-keyring image is never re-signed with the release key.
+- The development panel moves to the production keyring only together with a persistent SSH key in `/data`, or it stays a development panel. A release-variant image on the development panel refuses development bundles, also through `rauc install`. Way back to development builds: over SSH, write a development slot image raw into the inactive slot and run `wallview-ab set-primary`. `install-panel.sh` through golden is not a way back: its image goes only to `recovery`, `cache` or `backup`, never slot A or B (`stback`, `system`), and bypasses the state record (#237). A development-keyring image is never re-signed with the release key.
 - Keyrings live in the signed rootfs, never on `/data`. A new signing certificate needs no change on the panels; the root is rotated through a release that trusts both roots. Validity is checked against the signing time.
 - Limit: there is no secure boot. Signatures protect the update path, not a panel someone has root access to.
 
