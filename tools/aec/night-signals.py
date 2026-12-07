@@ -899,11 +899,13 @@ def match_play_start(item, base, signals_dir):
     if start is None or reference is None or not os.path.isfile(files["pro"]):
         return None, "no loopback stream or trigger_time for the play start"
     try:
-        channels, _, rate, data = read_wav(os.path.join(signals_dir, item["source"]))
+        channels, width, rate, data = read_wav(os.path.join(signals_dir, item["source"]))
     except (OSError, wave.Error, EOFError, KeyError) as error:
         return None, f"source {item['source']} not readable: {error}"
     if rate != RATE:
         return None, f"{item['source']} is not {RATE} Hz"
+    if width != 2 or channels == 0:
+        return None, f"{item['source']} is not 16-bit PCM with at least one channel"
     source = envelope_db([v / FULL16 for v in data[0::channels]])
     loopback = envelope_db([v / FULL16 for v in read_raw(files["pro"], AGENT_PRO["width"])[0::AGENT_PRO["channels"]]])
     if item["action"] != "-":
@@ -925,14 +927,18 @@ def match_play_start(item, base, signals_dir):
     refined = {lag: pearson(source, loopback[lag:lag + span]) for lag in range(max(best - fine, 0), best + fine + 1)}
     lag = max(refined, key=refined.get)
     away = [value for other, value in coarse.items() if abs(other - lag) * MATCH_HOP_S > MATCH_AWAY_S]
+    correlation = refined[lag]
+    margin = correlation - max(away) if away else None
     match = {
         "play_start_s": round(offset + lag * MATCH_HOP_S, 4),
-        "correlation": round(refined[lag], 3),
-        "margin": round(refined[lag] - max(away, default=-1.0), 3),
+        "correlation": round(correlation, 3),
+        "margin": round(margin, 3) if margin is not None else None,
         "span_s": round(span * MATCH_HOP_S, 3),
     }
-    if match["correlation"] < MATCH_MIN_CORRELATION or match["margin"] < MATCH_MIN_MARGIN:
-        return match, f"play start not found: correlation {match['correlation']}, margin {match['margin']}"
+    if margin is None:
+        return match, f"play start not found: no lag more than {MATCH_AWAY_S} s away to compare with"
+    if correlation < MATCH_MIN_CORRELATION or margin < MATCH_MIN_MARGIN:
+        return match, f"play start not found: correlation {correlation:.4f}, margin {margin:.4f}"
     return match, None
 
 
@@ -951,7 +957,7 @@ def score_capture(name, item, replay, sections, level, floor, gate, match=None):
         silences.append((0.0, math.inf))
     elif match is not None and "play_start_s" in match and not match.get("failed"):
         play = match["play_start_s"]
-        silences.append((0.0, play + level["sound_start_s"]))
+        silences.append((0.0, play + level.get("sound_start_s", 0.0)))
         for previous, following in zip(sections, sections[1:]):
             silences.append((play + previous["end_s"] + 1.0, play + following["start_s"]))
         result["play_start_s"] = round(play, 3)
