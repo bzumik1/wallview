@@ -200,6 +200,10 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private sendColour(): void {
     const tap = this.tapped;
+    if (tap && this.inactive) {
+      this.expect.drop("colour");
+      return this.requestUpdate();
+    }
     if (tap) this.turnOn({ hs_color: [HUES[tap.field][0], tap.saturation] }, tap, () => this.tapped === tap && this.expect.fail("colour"));
   }
 
@@ -358,6 +362,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private send(final: boolean): void {
     const s = this.stateObj;
+    if (this.inactive) return this.requestUpdate();
     if (!s || !this.hass) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("light", "turn_on", { brightness_pct: Math.round(this.level) }, { entity_id: s.entity_id });

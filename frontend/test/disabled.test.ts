@@ -283,6 +283,56 @@ describe("an inactive control does nothing", () => {
     expect(buttons.map((button) => [button.hasAttribute("disabled"), effectiveOpacity(button)])).toEqual(buttons.map(() => [false, 1]));
     for (const button of buttons) window$.onTap(button);
     expect(sent).toEqual([]);
+    window.dispatchEvent(new Event("pointerdown"));
+    await settle();
+    expect(panel.hasAttribute("offline")).toBe(true);
+    const shown = [...window$.shadowRoot!.querySelectorAll(".btns button")] as HTMLElement[];
+    expect(shown.map((button) => button.hasAttribute("disabled"))).toEqual(shown.map(() => true));
+  });
+
+  it("lets the rooms be opened while offline", async () => {
+    const hass = gone();
+    const rooms = await standalone("wallview-rooms-impl", { type: "custom:wallview-rooms", entity: "", rooms: [{ page: 0, name: "Home" }, { page: 1, name: "Study", area: "study" }], current: 0 }, hass, true);
+    rooms.hass = { ...hass, connected: false };
+    rooms.offline = true;
+    await settle(1);
+    const room = rooms.shadowRoot!.querySelector('[data-press="page:1"]')!;
+    expect([effectiveOpacity(room), inert(room)]).toEqual([1, false]);
+    const jumps: number[] = [];
+    rooms.addEventListener("wallview-jump", (event) => jumps.push((event as CustomEvent).detail.page));
+    tap(rooms, room);
+    expect(jumps).toEqual([1]);
+  });
+
+  it("drops a debounced value that comes due after Home Assistant disconnects", async () => {
+    const hass = gone();
+    const sent = record(hass);
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass, true);
+    climate.onPress("plus");
+    climate.hass = { ...hass, connected: false };
+    await settle(50);
+    expect(sent).toEqual([]);
+    climate.onPress("plus");
+    climate.hass = { ...hass, connected: false };
+    climate.remove();
+    expect(sent).toEqual([]);
+  });
+
+  it("says it is connecting in a detail used as a plain card", async () => {
+    const hass = gone();
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass);
+    climate.hass = { ...hass, connected: false };
+    await settle(1);
+    expect(climate.shadowRoot!.querySelector(".bar .st")!.textContent).toBe("Connecting to Home Assistant…");
+  });
+
+  it("does not show a press on an inactive control", async () => {
+    const hass = gone();
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.gone" }, hass);
+    const press = (climate as unknown as { press: { handlers: { pressed(target: Element, on: boolean): void } } }).press;
+    const button = climate.shadowRoot!.querySelector(".round")!;
+    press.handlers.pressed(button, true);
+    expect(button.hasAttribute("data-pressed")).toBe(false);
   });
 
   it("lets the climate modes be left while offline", async () => {
@@ -293,7 +343,9 @@ describe("an inactive control does nothing", () => {
     climate.hass = { ...hass, connected: false };
     climate.offline = true;
     await settle(1);
-    tap(climate, climate.shadowRoot!.querySelector("[data-press=modes-back]")!);
+    const back = climate.shadowRoot!.querySelector("[data-press=modes-back]")!;
+    expect(getComputedStyle(back).pointerEvents).toBe("auto");
+    tap(climate, back);
     await settle(1);
     expect(climate.shadowRoot!.querySelector("[data-press=modes-back]")).toBe(null);
     expect(climate.shadowRoot!.querySelector(".round")).not.toBe(null);
@@ -345,6 +397,19 @@ describe("an inactive control does nothing", () => {
     expect(sent).toEqual([]);
     tap(list, live);
     expect(sent.length).toBe(1);
+  });
+
+  it("keeps a pending line in a row that became unavailable at 45 %", async () => {
+    const hass = gone();
+    hass.callService = (() => new Promise(() => undefined)) as HomeAssistant["callService"];
+    const list = await standalone("wallview-list-impl", { type: "custom:wallview-list", entity: "light.gone", entities: ["light.gone", "light.on"] }, hass);
+    tap(list, list.shadowRoot!.querySelector('[data-press="row:light.on"]')!);
+    await settle(1);
+    list.hass = { ...hass, states: { ...hass.states, "light.on": { ...hass.states["light.on"], state: "unavailable" } } };
+    await settle(1);
+    const pending = list.shadowRoot!.querySelector('[data-press="row:light.on"] .pending');
+    expect(pending).not.toBe(null);
+    expect(effectiveOpacity(pending!)).toBe(0.45);
   });
 
   it("dims a detail used as a plain card when Home Assistant disconnects", async () => {

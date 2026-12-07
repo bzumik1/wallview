@@ -204,7 +204,7 @@ export class HoldController {
   }
 }
 
-const INACTIVE_CONTROLS = ".btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint";
+const INACTIVE_CONTROLS = ".btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint";
 
 const whenInactive = (selector: string) => unsafeCSS([":host([offline])", ":host([unavailable])"].map((host) => `${host} ${selector}`).join(","));
 
@@ -256,7 +256,7 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   private isOffline = false;
   private press = new PressController(this, {
     tap: (target) => this.tap(target),
-    pressed: (target, on) => target.toggleAttribute("data-pressed", on),
+    pressed: (target, on) => target.toggleAttribute("data-pressed", on && this.answers(target)),
   });
   private hold = new HoldController(this, (target) => {
     if (!this.inactive) this.onHold(target.dataset.action ?? "", target);
@@ -309,8 +309,12 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   private tap(target: HTMLElement): void {
     const action = target.dataset.press ?? "";
     if (action === "back") return this.close();
-    if (this.inactive && !target.hasAttribute("data-nav")) return;
+    if (!this.answers(target)) return;
     this.onPress(action, target);
+  }
+
+  private answers(target: HTMLElement): boolean {
+    return !this.inactive || target.hasAttribute("data-nav") || target.dataset.press === "back";
   }
 
   protected onPress(_action: string, _target: HTMLElement): void {}
@@ -374,7 +378,7 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
 
   protected bar(title: unknown, subtitle: unknown, extra: TemplateResult | typeof nothing = nothing, glyph: IconName = "back", action: string | undefined = this.overlay ? "back" : undefined): TemplateResult {
     const lang = this.hass?.locale?.language;
-    const warning = this.offline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
+    const warning = this.showsOffline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
     const back = action ? html`<button class="back" data-press=${action} ?data-nav=${action !== "back"} aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
     return html`<div class="bar${action ? "" : " solo"}">${back}<div class="t2"><span class="title">${title}</span><div class="st${warning ? " warn" : ""}">${warning ?? subtitle}</div></div>${extra}</div>`;
   }
