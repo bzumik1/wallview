@@ -10,6 +10,7 @@ const MAX_KEYWORD: usize = 32;
 const MAX_ZONE: usize = 128;
 const MAX_IN_RANGE: usize = 20;
 const ELLIPSIS: char = '\u{2026}';
+const DASHBOARD_SETTLED: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Network {
@@ -176,6 +177,7 @@ pub struct Tracker {
     signed_out_since: Option<Instant>,
     signed_in_before: Option<bool>,
     first_sign_in: bool,
+    first_sign_in_on_dashboard: Option<Instant>,
 }
 
 impl Tracker {
@@ -185,7 +187,7 @@ impl Tracker {
         } else if self.wifi_down_since.is_none() {
             self.wifi_down_since = Some(now);
         }
-        let first_sign_in = self.latch_first_sign_in(facts);
+        let first_sign_in = self.latch_first_sign_in(facts, now);
         let facts = &if first_sign_in { Facts { signed_in: Some(false), ..facts.clone() } } else { facts.clone() };
         if !facts.signed_out() {
             self.signed_out_since = None;
@@ -206,12 +208,18 @@ impl Tracker {
         }
     }
 
-    fn latch_first_sign_in(&mut self, facts: &Facts) -> bool {
+    fn latch_first_sign_in(&mut self, facts: &Facts, now: Instant) -> bool {
+        let on_dashboard = facts.browser_page.as_deref() == Some("dashboard");
         if facts.signed_in == Some(true) && self.signed_in_before == Some(false) {
             self.first_sign_in = true;
+            self.first_sign_in_on_dashboard = on_dashboard.then_some(now);
         }
-        if facts.signed_in == Some(false) || facts.browser_page.as_deref() == Some("dashboard") {
+        let settled = self.first_sign_in_on_dashboard.is_some_and(|since| now.saturating_duration_since(since) >= DASHBOARD_SETTLED);
+        if facts.signed_in == Some(false) || settled || (on_dashboard && self.first_sign_in_on_dashboard.is_none()) {
             self.first_sign_in = false;
+        }
+        if !self.first_sign_in || !on_dashboard {
+            self.first_sign_in_on_dashboard = None;
         }
         if facts.signed_in.is_some() {
             self.signed_in_before = facts.signed_in;
@@ -376,6 +384,41 @@ mod tests {
     }
 
     #[test]
+    fn a_first_sign_in_on_a_dashboard_about_to_leave_stays_in_setup() {
+        let start = Instant::now();
+        let base = Facts::parse(&signed_in(STATE)).unwrap();
+        let page = |page: &str, marker: bool| Facts { browser_page: Some(page.into()), signed_in: Some(marker), ..base.clone() };
+        let mut tracker = Tracker::default();
+        let mut screen =
+            |facts: Facts, seconds: u64| crate::screen::service_screen(&tracker.situation(&facts, start + Duration::from_secs(seconds)));
+        assert_eq!(screen(page("dashboard", false), 0), Screen::Dashboard);
+        assert_eq!(screen(page("dashboard", true), 1), Screen::Dashboard);
+        assert_eq!(screen(page("hand-over", true), 2), Screen::Setup);
+        assert_eq!(screen(page("dashboard", true), 3), Screen::Dashboard);
+        assert_eq!(screen(page("authorize", true), 4), Screen::SignedOut);
+    }
+
+    #[test]
+    fn a_marker_written_on_a_settled_dashboard_ends_the_first_sign_in() {
+        let start = Instant::now();
+        let base = Facts::parse(&signed_in(STATE)).unwrap();
+        let page = |page: &str, marker: bool| Facts { browser_page: Some(page.into()), signed_in: Some(marker), ..base.clone() };
+        for (left, expected) in [(10, Screen::SignedOut), (9, Screen::Setup)] {
+            let mut tracker = Tracker::default();
+            tracker.situation(&page("dashboard", false), start);
+            tracker.situation(&page("dashboard", true), start);
+            let situation = tracker.situation(&page("authorize", true), start + Duration::from_secs(left));
+            assert_eq!(crate::screen::service_screen(&situation), expected, "{left} s");
+        }
+        let mut tracker = Tracker::default();
+        tracker.situation(&page("dashboard", false), start);
+        tracker.situation(&page("dashboard", true), start);
+        tracker.situation(&page("dashboard", true), start + Duration::from_secs(10));
+        let situation = tracker.situation(&page("authorize", true), start + Duration::from_secs(11));
+        assert_eq!(crate::screen::service_screen(&situation), Screen::SignedOut);
+    }
+
+    #[test]
     fn an_error_page_wins_over_setup_only_with_wifi_and_a_key() {
         let error = Facts { browser_page: Some("error".into()), signed_in: Some(false), ..Facts::parse(&signed_in(STATE)).unwrap() };
         assert!(error.page_over_setup());
@@ -395,6 +438,8 @@ mod tests {
         assert!(!situation.signed_out_help);
         assert_eq!(tracker.next_change(start + Duration::from_secs(1)), Some(SIGNED_OUT_HELP));
         assert_eq!(choose(&tracker.situation(&dashboard, start + Duration::from_secs(2))), Screen::Dashboard);
+        let restarted = Tracker::default().situation(&hand_over, start);
+        assert_eq!(crate::screen::service_screen(&restarted), Screen::SignedOut);
     }
 
     #[test]
