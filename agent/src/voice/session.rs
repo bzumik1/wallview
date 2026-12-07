@@ -166,7 +166,7 @@ impl Drop for Ending {
     }
 }
 
-fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>) + Send + 'static) -> io::Result<(Arc<Control>, JoinHandle<()>)> {
+fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>, bool) + Send + 'static) -> io::Result<(Arc<Control>, JoinHandle<()>)> {
     let control = Arc::new(Control::default());
     let previous = voice.replace_session(control.clone());
     voice.report_session(&control, STATUS_DISCONNECTED, false);
@@ -182,9 +182,7 @@ fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>) + Send + 'static) -> io
                 crate::log_notice!("voice: the previous session did not end in time, starting anyway");
             }
         }
-        if !ending.control.stopping() {
-            body(ending.control.clone());
-        }
+        body(ending.control.clone(), !ending.control.stopping());
     });
     spawned.map(|worker| (control, worker))
 }
@@ -199,7 +197,14 @@ impl Session {
         let (inbox, messages) = Inbox::new();
         let worker_inbox = inbox.clone();
         let voice = device.voice.clone();
-        match launch(&voice, move |control| Worker::new(sender, device, worker_inbox, control).run(messages)) {
+        let body = move |control, run| {
+            if run {
+                Worker::new(sender, device, worker_inbox, control).run(messages);
+            } else {
+                let _ = refuse_queued_announcements(&sender, &messages);
+            }
+        };
+        match launch(&voice, body) {
             Ok((control, _worker)) => Some(Session { inbox, control }),
             Err(error) => {
                 crate::log_notice!("voice: cannot start: {error}");
@@ -217,6 +222,17 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.control.stop();
     }
+}
+
+fn refuse_queued_announcements(sender: &Sender, messages: &mpsc::Receiver<Inbound>) -> io::Result<()> {
+    for message in messages.try_iter() {
+        if matches!(message, Inbound::Api(message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST, _)) {
+            crate::log_info!("voice: announcement refused, the session ended");
+            let finished = VoiceAssistantAnnounceFinished { success: false };
+            sender.send(message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED, &finished.encode_to_vec())?;
+        }
+    }
+    Ok(())
 }
 
 fn event_value(response: &VoiceAssistantEventResponse, name: &str) -> String {
@@ -421,7 +437,7 @@ impl Worker {
             failed = self.apply(Action::AnnouncementFinished { success: false }).is_err();
         }
         if !failed {
-            failed = self.refuse_queued_announcements(&messages).is_err();
+            failed = refuse_queued_announcements(&self.sender, &messages).is_err();
         }
         self.control.finish();
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
@@ -435,16 +451,6 @@ impl Worker {
             crate::log_notice!("voice: Home Assistant left {}, playing the error tone", if cut { "during a Listen run" } else { "before a Listen press was seen" });
             play_error_tone(&self.device);
         }
-    }
-
-    fn refuse_queued_announcements(&mut self, messages: &mpsc::Receiver<Inbound>) -> io::Result<()> {
-        for message in messages.try_iter() {
-            if matches!(message, Inbound::Api(message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST, _)) {
-                crate::log_info!("voice: announcement refused, the session ended");
-                self.apply(Action::AnnouncementFinished { success: false })?;
-            }
-        }
-        Ok(())
     }
 
     fn release_devices(&mut self) {
@@ -1286,10 +1292,13 @@ mod tests {
         status: &'static str,
         exit: impl FnOnce() + Send + 'static,
         report: mpsc::Sender<bool>,
-    ) -> impl FnOnce(Arc<Control>) + Send + 'static {
+    ) -> impl FnOnce(Arc<Control>, bool) + Send + 'static {
         let voice = voice.clone();
         let microphone = microphone.clone();
-        move |control| {
+        move |control, run| {
+            if !run {
+                return;
+            }
             let busy = microphone.swap(true, Ordering::SeqCst);
             voice.report_session(&control, status, true);
             report.send(busy).unwrap();
@@ -1314,7 +1323,7 @@ mod tests {
         let (go, started) = mpsc::channel::<()>();
         let new_voice = voice.clone();
         let new_microphone = microphone.clone();
-        let (new_control, new_worker) = launch(&voice, move |control| {
+        let (new_control, new_worker) = launch(&voice, move |control, _| {
             let busy = new_microphone.swap(true, Ordering::SeqCst);
             new_report.send(busy).unwrap();
             started.recv().unwrap();
@@ -1386,13 +1395,30 @@ mod tests {
     }
 
     #[test]
+    fn a_session_stopped_before_it_ran_is_told_so_to_answer_its_queue() {
+        let voice = Voice::load();
+        let microphone = Arc::new(AtomicBool::new(false));
+        let (first_report, first_reports) = mpsc::channel();
+        let (first_exit, first_exits) = mpsc::channel::<()>();
+        let (_first, first_worker) = launch(&voice, holds_the_microphone(&voice, &microphone, STATUS_WAKE_WORD, move || first_exits.recv().unwrap(), first_report)).unwrap();
+        assert!(!first_reports.recv().unwrap());
+        let (ran, runs) = mpsc::channel();
+        let (second, second_worker) = launch(&voice, move |_, run| ran.send(run).unwrap()).unwrap();
+        second.stop();
+        first_exit.send(()).unwrap();
+        first_worker.join().unwrap();
+        second_worker.join().unwrap();
+        assert_eq!(runs.try_iter().collect::<Vec<_>>(), [false]);
+    }
+
+    #[test]
     fn a_session_that_ended_on_its_own_is_not_stopped_again() {
         let voice = Voice::load();
         let report = voice.clone();
-        let (first, worker) = launch(&voice, move |control| report.report_session(&control, STATUS_BUTTON, false)).unwrap();
+        let (first, worker) = launch(&voice, move |control, _| report.report_session(&control, STATUS_BUTTON, false)).unwrap();
         worker.join().unwrap();
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
-        let (second, worker) = launch(&voice, |control| wait_until_stopped(&control)).unwrap();
+        let (second, worker) = launch(&voice, |control, _| wait_until_stopped(&control)).unwrap();
         assert!(!first.stopping());
         second.stop();
         worker.join().unwrap();
