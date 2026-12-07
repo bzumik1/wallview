@@ -1,6 +1,6 @@
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -27,10 +27,10 @@ use super::{Mode, Voice, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED
 
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
-const INBOX: usize = 64;
+const MICROPHONE_QUEUE: usize = 64;
+const API_QUEUE: usize = 1024;
 const SILENT_ANSWER: Duration = Duration::from_secs(60);
 const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
-const POST_RETRY: Duration = Duration::from_millis(10);
 const LEVEL_HOLD_OFF: Duration = Duration::from_millis(150);
 const TONE_POLL: Duration = Duration::from_millis(20);
 const PREVIOUS_WAIT: Duration = Duration::from_secs(15);
@@ -56,9 +56,70 @@ enum Inbound {
 }
 
 #[derive(Default)]
+struct Queued {
+    microphone: AtomicUsize,
+    api: AtomicUsize,
+    dropping: AtomicBool,
+}
+
+#[derive(Clone)]
+struct Inbox {
+    messages: mpsc::Sender<Inbound>,
+    queued: Arc<Queued>,
+}
+
+impl Inbox {
+    fn new() -> (Self, mpsc::Receiver<Inbound>) {
+        let (messages, received) = mpsc::channel();
+        (Inbox { messages, queued: Arc::default() }, received)
+    }
+
+    fn post(&self, message: Inbound) {
+        let _ = self.messages.send(message);
+    }
+
+    fn microphone(&self, generation: u64, chunk: Vec<u8>) -> bool {
+        if !reserve(&self.queued.microphone, MICROPHONE_QUEUE) {
+            return true;
+        }
+        let sent = self.messages.send(Inbound::Microphone(generation, chunk)).is_ok();
+        if !sent {
+            self.queued.microphone.fetch_sub(1, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    fn api(&self, message_type: u16, data: &[u8]) -> bool {
+        if !reserve(&self.queued.api, API_QUEUE) {
+            if !self.queued.dropping.swap(true, Ordering::SeqCst) {
+                crate::log_notice!("voice: the session is not keeping up, dropping Home Assistant messages");
+            }
+            return false;
+        }
+        self.queued.dropping.store(false, Ordering::SeqCst);
+        let sent = self.messages.send(Inbound::Api(message_type, data.to_vec())).is_ok();
+        if !sent {
+            self.queued.api.fetch_sub(1, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    fn taken(&self, message: &Inbound) {
+        match message {
+            Inbound::Api(..) => self.queued.api.fetch_sub(1, Ordering::SeqCst),
+            Inbound::Microphone(..) => self.queued.microphone.fetch_sub(1, Ordering::SeqCst),
+            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(_) => return,
+        };
+    }
+}
+
+fn reserve(queued: &AtomicUsize, limit: usize) -> bool {
+    queued.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| (count < limit).then_some(count + 1)).is_ok()
+}
+
+#[derive(Default)]
 pub struct Control {
     stopping: AtomicBool,
-    started: AtomicBool,
     finished: Mutex<bool>,
     done: Condvar,
 }
@@ -70,13 +131,6 @@ impl Control {
 
     fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
-    }
-
-    fn release(&self, worker: JoinHandle<()>) {
-        self.stop();
-        if self.started.load(Ordering::SeqCst) {
-            let _ = worker.join();
-        }
     }
 
     fn finish(&self) {
@@ -118,7 +172,6 @@ fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>) + Send + 'static) -> io
                 crate::log_notice!("voice: the previous session did not end in time, starting anyway");
             }
         }
-        ending.control.started.store(true, Ordering::SeqCst);
         if !ending.control.stopping() {
             body(ending.control.clone());
         }
@@ -127,18 +180,17 @@ fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>) + Send + 'static) -> io
 }
 
 pub struct Session {
-    inbox: mpsc::SyncSender<Inbound>,
+    inbox: Inbox,
     control: Arc<Control>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl Session {
     pub fn start(sender: Sender, device: Device) -> Option<Self> {
-        let (inbox, messages) = mpsc::sync_channel(INBOX);
+        let (inbox, messages) = Inbox::new();
         let worker_inbox = inbox.clone();
         let voice = device.voice.clone();
         match launch(&voice, move |control| Worker::new(sender, device, worker_inbox, control).run(messages)) {
-            Ok((control, worker)) => Some(Session { inbox, control, worker: Some(worker) }),
+            Ok((control, _worker)) => Some(Session { inbox, control }),
             Err(error) => {
                 crate::log_notice!("voice: cannot start: {error}");
                 None
@@ -146,31 +198,14 @@ impl Session {
         }
     }
 
-    pub fn deliver(&self, message_type: u16, data: &[u8]) {
-        let _ = self.inbox.send(Inbound::Api(message_type, data.to_vec()));
+    pub fn deliver(&self, message_type: u16, data: &[u8]) -> bool {
+        !self.control.stopping() && self.inbox.api(message_type, data)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            self.control.release(worker);
-        }
-    }
-}
-
-fn post(inbox: &mpsc::SyncSender<Inbound>, mut message: Inbound, stopping: &AtomicBool) {
-    loop {
-        match inbox.try_send(message) {
-            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
-            Err(mpsc::TrySendError::Full(returned)) => {
-                if stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                message = returned;
-                thread::sleep(POST_RETRY);
-            }
-        }
+        self.control.stop();
     }
 }
 
@@ -201,7 +236,7 @@ pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
 struct Worker {
     sender: Sender,
     device: Device,
-    inbox: mpsc::SyncSender<Inbound>,
+    inbox: Inbox,
     control: Arc<Control>,
     pipeline: Pipeline,
     capture: Option<Capture>,
@@ -239,7 +274,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(sender: Sender, device: Device, inbox: mpsc::SyncSender<Inbound>, control: Arc<Control>) -> Self {
+    fn new(sender: Sender, device: Device, inbox: Inbox, control: Arc<Control>) -> Self {
         let now = Instant::now();
         let listen_requests = device.voice.open_session();
         Worker {
@@ -291,7 +326,10 @@ impl Worker {
             }
             let message = match messages.recv_timeout(TICK) {
                 Err(RecvTimeoutError::Disconnected) => break,
-                Ok(message) => Some(message),
+                Ok(message) => {
+                    self.inbox.taken(&message);
+                    Some(message)
+                }
                 Err(RecvTimeoutError::Timeout) => None,
             };
             let now = Instant::now();
@@ -741,7 +779,7 @@ impl Worker {
         self.playing_until = Instant::now();
         self.playback_finishing = false;
         let speaker = self.device.media.speaker().claim();
-        match Playback::start(speaker, tap, move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
+        match Playback::start(speaker, tap, move |_: &AtomicBool| inbox.post(Inbound::PlaybackFinished(generation))) {
             Ok(playback) => Some(playback),
             Err(error) => {
                 crate::log_notice!("voice: cannot start the speaker: {error}");
@@ -900,8 +938,8 @@ impl Worker {
         let voice = self.device.voice.clone();
         let chunks = self.inbox.clone();
         let ends = self.inbox.clone();
-        let deliver = move |chunk: Vec<u8>| !matches!(chunks.try_send(Inbound::Microphone(generation, chunk)), Err(mpsc::TrySendError::Disconnected(_)));
-        let ended = move |stopping: &AtomicBool| post(&ends, Inbound::MicrophoneEnded(generation), stopping);
+        let deliver = move |chunk: Vec<u8>| chunks.microphone(generation, chunk);
+        let ended = move |_: &AtomicBool| ends.post(Inbound::MicrophoneEnded(generation));
         let echo_cancellation = voice.echo_cancellation();
         let injection = match mode {
             Mode::Button => Some(Injection::Command),
@@ -1030,6 +1068,31 @@ mod tests {
         assert_eq!(event_from(&response(3, &[])), Event::Other);
     }
 
+    #[test]
+    fn a_busy_session_never_blocks_the_connection_and_its_queues_stay_bounded() {
+        let (inbox, messages) = Inbox::new();
+        for index in 0..API_QUEUE {
+            assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[index as u8]), "message {index} was refused");
+        }
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
+        for _ in 0..MICROPHONE_QUEUE * 2 {
+            assert!(inbox.microphone(1, vec![0; 4]));
+        }
+        inbox.post(Inbound::PlaybackFinished(1));
+        let received: Vec<Inbound> = messages.try_iter().collect();
+        let microphone = received.iter().filter(|message| matches!(message, Inbound::Microphone(..))).count();
+        assert_eq!(received.len(), API_QUEUE + MICROPHONE_QUEUE + 1);
+        assert_eq!(microphone, MICROPHONE_QUEUE);
+        for message in &received {
+            inbox.taken(message);
+        }
+        assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
+        assert!(inbox.microphone(1, vec![0; 4]));
+        drop(messages);
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
+        assert!(!inbox.microphone(1, vec![0; 4]));
+    }
+
     fn wait_until_stopped(control: &Control) {
         while !control.stopping() {
             thread::sleep(Duration::from_millis(5));
@@ -1093,7 +1156,8 @@ mod tests {
         new_reports.recv().unwrap();
         assert_eq!(voice.status(), STATUS_BUTTON);
 
-        new_control.release(new_worker);
+        new_control.stop();
+        new_worker.join().unwrap();
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
         assert!(!voice.streaming());
     }
@@ -1117,12 +1181,13 @@ mod tests {
         second_worker.join().unwrap();
         assert!(second_reports.try_recv().is_err(), "a replaced session ran after it was stopped");
         assert_eq!(voice.status(), STATUS_OFF);
-        third.release(third_worker);
+        third.stop();
+        third_worker.join().unwrap();
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
     }
 
     #[test]
-    fn releasing_a_session_that_still_waits_for_its_predecessor_does_not_block() {
+    fn a_session_stopped_while_it_waits_for_its_predecessor_never_runs() {
         let voice = Voice::load();
         let microphone = Arc::new(AtomicBool::new(false));
         let (first_report, first_reports) = mpsc::channel();
@@ -1131,12 +1196,10 @@ mod tests {
         assert!(!first_reports.recv().unwrap());
         let (second_report, second_reports) = mpsc::channel();
         let (second, second_worker) = launch(&voice, holds_the_microphone(&voice, &microphone, STATUS_BUTTON, || {}, second_report)).unwrap();
-        let released = Instant::now();
-        second.release(second_worker);
-        assert!(released.elapsed() < Duration::from_secs(1));
+        second.stop();
         first_exit.send(()).unwrap();
         first_worker.join().unwrap();
-        assert!(second.wait(Duration::from_secs(5)));
+        second_worker.join().unwrap();
         assert!(second_reports.recv().is_err(), "a released session ran");
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
     }
