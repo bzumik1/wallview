@@ -201,7 +201,9 @@ impl Session {
             if run {
                 Worker::new(sender, device, worker_inbox, control).run(messages);
             } else {
-                let _ = refuse_queued_announcements(&sender, &messages);
+                if refuse_queued_announcements(&sender, &messages).is_err() {
+                    sender.close();
+                }
             }
         };
         match launch(&voice, body) {
@@ -1395,7 +1397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_stopped_before_it_ran_is_told_so_to_answer_its_queue() {
+    fn launch_tells_a_session_stopped_before_it_ran_that_it_may_not_run() {
         let voice = Voice::load();
         let microphone = Arc::new(AtomicBool::new(false));
         let (first_report, first_reports) = mpsc::channel();
