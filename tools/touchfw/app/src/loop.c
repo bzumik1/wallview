@@ -49,7 +49,7 @@ static int scan_skipped(void)
 
 static void scan(void)
 {
-    PAD_NOPS(2);
+    PAD_NOPS(1);
     rom_noise_listen();
     PASS_MARKER = 0;
     rom_main_scan();

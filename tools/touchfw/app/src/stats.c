@@ -25,7 +25,8 @@
 #define PALM_REARM_BELOW 10u
 #define PALM_FRAMES 60u
 #define STRONG_NODE 60
-#define PAD_NOISE_STAT 1307
+#define PAD_NOISE_STAT 699
+#define PAD_NOISE_TAIL 608
 #define PAD_PEAK_KEPT 2
 #define PAD_UNEVEN_NO_RECAL 9
 #define PAD_EVEN_NEG 3
@@ -573,6 +574,7 @@ void noise_stat_cm(void)
         return;
     if (raised_image_check(&s))
         return;
+    PAD_CYCLES(PAD_NOISE_TAIL);
     palm_holdoff_update(&s);
     common_mode_rows();
     store_statistics(row_spread);
