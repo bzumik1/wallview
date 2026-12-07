@@ -751,7 +751,7 @@ mean is -0.04 cycles, so it does not build up over a run.
 Timer restart: `irq1_tick` pads 4 cycles after the acknowledge and `frame_wait` 11 cycles after its halt check, so
 on timer-paced frames the acknowledge, the `0x40000204` write, the handler return and the ROM `frame_start` entry
 come 4, 22, 27 and 109 cycles after the handler entry, as on the vendor (before: 4, 18, 23 and 94). The pad is a
-straight run of nine nops (`PAD_NOPS(9)`, 11 cycles with the layout around it), not a count-down loop, so that the
+straight run of nine nops (`PAD_NOPS(9)`, 11 cycles with the layout around it in mode 0; the mode 6 path reaches its dispatch one cycle earlier than with the loop), not a count-down loop, so that the
 `D105` sweep finds one instruction per PC. The 11 cycles first sat right after the wait loop, which moved the flag-bit-3 load 11 cycles later and failed the step-6 `D105`
 sweep (the probe takes the first instruction after the wait loop as the flag test). Measured after the handler
 return (reviewer on the vendor image, counts only): the vendor reads the tick at 16, flag byte 23, second counter 31
@@ -764,7 +764,8 @@ write and the return at the vendor's cycle in the `standard` and `targeted` runs
 address-match read 16/67/77/95, write 16/-/60/78, data byte 95, first byte 91 (ours 92), register `D000` 126,
 `D040` 140, `D1F0` 115 (ours 116), `D1xx` commands 167-172 (ours +2): the first byte, `D1F0` and the commands are
 1-2 cycles slower in our branch layout and stay. `PAD_NOPS` writes the nops as separate lines so that clang's size
-estimate of the asm covers them; the `.rept` of `PAD_CYCLES` made it underestimate and put a branch out of range.
+estimate of the asm covers them; the `.rept` of `PAD_CYCLES` made it underestimate and put a branch out of range (a build error, not a wrong image). `PAD_CYCLES(3)` in `irq4_i2c`
+assembles to the same three nops and sits far from a branch limit.
 `proximity`: once the host has written `D04B` (the lockstep scenarios do at 400 ms), the vendor's node loop costs the
 same for every node and the whole call was 119 to 163 cycles longer than ours, the 4.5 µs per frame that the lockstep
 runs lost between `ref_minus_raw` and `baseline_drift` (paired calls in aligned `standard` and `targeted`: every other
@@ -785,7 +786,7 @@ and `PAD_CYCLES(19)` on the near return; +0.8 to +1.9 per call when touched); `p
 `trk_smooth_post` equal; `main_scan` +260 to +326 and `noise_listen` -62 when touched (ROM code, not padded: its
 length follows the app code around it, -72 before the three functions above were padded).
 Lockstep after the IRQ4 and `proximity` pads (behaviour reviewer, aligned input, the 10 scenarios, image of
-79676ad2, whose `frame_wait` pad is still a count-down loop; 9af9a4f1 makes it nops with the same timing): every host event within the
+79676ad2, whose `frame_wait` pad is still a count-down loop; 9af9a4f1 makes it nops with the same timing in mode 0): every host event within the
 0.77 ms bound, largest shift per scenario `standard` 139.3 µs, `multi6` 159.5, `targeted` 139.3, `recal` 148.6,
 `multi4` 166.6, `idle` 139.3, `palm` 139.3, `mid63` 139.3, `noack` 135.7, `palmrun` 148.7 (most of it the start-up
 +150 µs tolerance above); in no scenario is the last tenth of the run above the largest shift before it, so nothing
