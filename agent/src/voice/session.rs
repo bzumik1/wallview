@@ -160,6 +160,7 @@ impl Drop for Ending {
 fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>) + Send + 'static) -> io::Result<(Arc<Control>, JoinHandle<()>)> {
     let control = Arc::new(Control::default());
     let previous = voice.replace_session(control.clone());
+    voice.report_session(&control, STATUS_DISCONNECTED, false);
     if let Some(previous) = &previous {
         crate::log_notice!("voice: a new Home Assistant session replaces the previous one, stopping it");
         previous.stop();
@@ -1158,8 +1159,8 @@ mod tests {
         old_exit.send(()).unwrap();
         assert!(!new_reports.recv().unwrap(), "the new session found the microphone still open");
         old_worker.join().unwrap();
-        assert_eq!(voice.status(), STATUS_WAKE_WORD);
-        assert!(voice.streaming());
+        assert_eq!(voice.status(), STATUS_DISCONNECTED);
+        assert!(!voice.streaming());
 
         go.send(()).unwrap();
         new_reports.recv().unwrap();
