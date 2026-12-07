@@ -21,6 +21,7 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
       .list::-webkit-scrollbar{display:none}
       .r{position:relative;height:60px;display:flex;align-items:center;gap:12px;padding:0 0 0 14px;border-top:1px solid rgba(var(--wv-border-rgb),.6)}
       .r.unavailable{opacity:${disabledOpacity};pointer-events:none}
+      .r.unavailable .pending{opacity:1}
       .r:first-child{border-top:none}
       .ico{width:36px;height:36px;border-radius:18px;display:grid;place-items:center;background:rgba(var(--wv-neutral-rgb),.14);color:var(--wv-text-2);flex:none}
       .r.on .ico{background:rgba(var(--wv-warm-rgb),.24);color:var(--wv-warm)}

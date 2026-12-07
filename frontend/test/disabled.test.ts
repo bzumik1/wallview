@@ -283,6 +283,125 @@ describe("an inactive control does nothing", () => {
     expect(buttons.map((button) => [button.hasAttribute("disabled"), effectiveOpacity(button)])).toEqual(buttons.map(() => [false, 1]));
     for (const button of buttons) window$.onTap(button);
     expect(sent).toEqual([]);
+    window.dispatchEvent(new Event("pointerdown"));
+    await settle();
+    expect(panel.hasAttribute("offline")).toBe(true);
+    const shown = [...window$.shadowRoot!.querySelectorAll(".btns button")] as HTMLElement[];
+    expect(shown.map((button) => button.hasAttribute("disabled"))).toEqual(shown.map(() => true));
+  });
+
+  it("lets the rooms be opened while offline", async () => {
+    const hass = gone();
+    const rooms = await standalone("wallview-rooms-impl", { type: "custom:wallview-rooms", entity: "", rooms: [{ page: 0, name: "Home" }, { page: 1, name: "Study", area: "study" }], current: 0 }, hass, true);
+    rooms.hass = { ...hass, connected: false };
+    rooms.offline = true;
+    await settle(1);
+    const room = rooms.shadowRoot!.querySelector('[data-press="page:1"]')!;
+    expect([effectiveOpacity(room), inert(room)]).toEqual([1, false]);
+    const jumps: number[] = [];
+    rooms.addEventListener("wallview-jump", (event) => jumps.push((event as CustomEvent).detail.page));
+    tap(rooms, room);
+    expect(jumps).toEqual([1]);
+  });
+
+  it("drops a debounced value that comes due after Home Assistant disconnects", async () => {
+    const hass = gone();
+    const sent = record(hass);
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass, true);
+    climate.onPress("plus");
+    climate.hass = { ...hass, connected: false };
+    await settle(50);
+    expect(sent).toEqual([]);
+    climate.hass = hass;
+    await settle(1);
+    climate.onPress("plus");
+    climate.hass = { ...hass, connected: false };
+    await settle(1);
+    climate.remove();
+    expect(sent).toEqual([]);
+  });
+
+  it("shows Home Assistant's target again after dropping one", async () => {
+    const hass = gone();
+    let calls = 0;
+    hass.callService = (async () => {
+      calls++;
+    }) as HomeAssistant["callService"];
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass, true);
+    climate.onPress("plus");
+    await settle(45);
+    expect(calls).toBe(1);
+    climate.onPress("plus");
+    climate.hass = { ...hass, connected: false };
+    await settle(45);
+    expect(calls).toBe(1);
+    expect(climate.shadowRoot!.querySelector(".num.pending")).toBe(null);
+    expect((climate as unknown as { expect: { items: Map<string, unknown> } }).expect.items.has("target")).toBe(false);
+  });
+
+  it("drops a throttled colour and a released level or volume while inactive and shows Home Assistant's value", async () => {
+    const hass = fakeHass({
+      areas: [],
+      entities: [
+        { id: "light.colour", state: "on", attributes: { brightness: 128, supported_color_modes: ["hs"], color_mode: "hs", hs_color: [30, 80] } },
+        { id: "media_player.speaker", state: "playing", attributes: { supported_features: 16437, volume_level: 0.2 } },
+      ],
+    });
+    const sent = record(hass);
+    const dimmer = await standalone("wallview-dimmer-impl", { type: "custom:wallview-tile", entity: "light.colour" }, hass, true);
+    dimmer.onPress("colour");
+    await settle(1);
+    dimmer.onPress("field:0");
+    dimmer.onPress("field:1");
+    dimmer.hass = { ...hass, connected: false };
+    await settle(20);
+    expect(sent.length).toBe(1);
+    const level = dimmer as unknown as { level: number; ignoreUntil: number; send(final: boolean): void };
+    level.level = 90;
+    level.ignoreUntil = Date.now() + 1000;
+    level.send(true);
+    await settle(1);
+    expect(sent.length).toBe(1);
+    expect(level.level).toBe(50);
+
+    const media = await standalone("wallview-media-impl", { type: "custom:wallview-tile", entity: "media_player.speaker" }, { ...hass, connected: false }, true);
+    const volume = media as unknown as { volume?: number; ignoreUntil: number; sendVolume(): void };
+    volume.volume = 0.8;
+    volume.ignoreUntil = Date.now() + 1000;
+    volume.sendVolume();
+    await settle(1);
+    expect(sent.length).toBe(1);
+    expect(volume.volume).toBe(undefined);
+  });
+
+  it("does not start a hold fill on an inactive control", async () => {
+    const hass = fakeHass({ areas: [], entities: [{ id: "lock.door", state: "locked" }] });
+    const lock = await standalone("wallview-lock-impl", { type: "custom:wallview-tile", entity: "lock.door" }, hass, true);
+    lock.hass = { ...hass, connected: false };
+    await settle(1);
+    const target = lock.shadowRoot!.querySelector("[data-hold]") as HTMLElement | null;
+    expect(target).not.toBe(null);
+    expect(target!.hasAttribute("disabled")).toBe(false);
+    const hold = (lock as unknown as { hold: { down(event: unknown): void } }).hold;
+    hold.down({ isPrimary: true, clientX: 0, clientY: 0, composedPath: () => [target] });
+    expect(target!.hasAttribute("data-holding")).toBe(false);
+  });
+
+  it("says it is connecting in a detail used as a plain card", async () => {
+    const hass = gone();
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass);
+    climate.hass = { ...hass, connected: false };
+    await settle(1);
+    expect(climate.shadowRoot!.querySelector(".bar .st")!.textContent).toBe("Connecting to Home Assistant…");
+  });
+
+  it("does not show a press on an inactive control", async () => {
+    const hass = gone();
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.gone" }, hass);
+    const press = (climate as unknown as { press: { handlers: { pressed(target: Element, on: boolean): void } } }).press;
+    const button = climate.shadowRoot!.querySelector(".round")!;
+    press.handlers.pressed(button, true);
+    expect(button.hasAttribute("data-pressed")).toBe(false);
   });
 
   it("lets the climate modes be left while offline", async () => {
@@ -293,7 +412,9 @@ describe("an inactive control does nothing", () => {
     climate.hass = { ...hass, connected: false };
     climate.offline = true;
     await settle(1);
-    tap(climate, climate.shadowRoot!.querySelector("[data-press=modes-back]")!);
+    const back = climate.shadowRoot!.querySelector("[data-press=modes-back]")!;
+    expect(getComputedStyle(back).pointerEvents).toBe("auto");
+    tap(climate, back);
     await settle(1);
     expect(climate.shadowRoot!.querySelector("[data-press=modes-back]")).toBe(null);
     expect(climate.shadowRoot!.querySelector(".round")).not.toBe(null);
@@ -345,6 +466,19 @@ describe("an inactive control does nothing", () => {
     expect(sent).toEqual([]);
     tap(list, live);
     expect(sent.length).toBe(1);
+  });
+
+  it("keeps a pending line in a row that became unavailable at 45 %", async () => {
+    const hass = gone();
+    hass.callService = (() => new Promise(() => undefined)) as HomeAssistant["callService"];
+    const list = await standalone("wallview-list-impl", { type: "custom:wallview-list", entity: "light.gone", entities: ["light.gone", "light.on"] }, hass);
+    tap(list, list.shadowRoot!.querySelector('[data-press="row:light.on"]')!);
+    await settle(1);
+    list.hass = { ...hass, states: { ...hass.states, "light.on": { ...hass.states["light.on"], state: "unavailable" } } };
+    await settle(1);
+    const pending = list.shadowRoot!.querySelector('[data-press="row:light.on"] .pending');
+    expect(pending).not.toBe(null);
+    expect(effectiveOpacity(pending!)).toBe(0.45);
   });
 
   it("dims a detail used as a plain card when Home Assistant disconnects", async () => {

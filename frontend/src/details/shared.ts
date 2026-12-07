@@ -157,7 +157,11 @@ export class HoldController {
   private x = 0;
   private y = 0;
 
-  constructor(private readonly host: HTMLElement, private readonly done: (target: HTMLElement) => void) {}
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly done: (target: HTMLElement) => void,
+    private readonly allowed: (target: HTMLElement) => boolean,
+  ) {}
 
   attach(): void {
     this.host.addEventListener("pointerdown", this.down);
@@ -179,7 +183,7 @@ export class HoldController {
   private down = (event: PointerEvent): void => {
     if (!event.isPrimary || this.target) return;
     const target = event.composedPath().find((n) => n instanceof HTMLElement && n.dataset.hold) as HTMLElement | undefined;
-    if (!target || target.hasAttribute("disabled")) return;
+    if (!target || target.hasAttribute("disabled") || !this.allowed(target)) return;
     this.target = target;
     this.x = event.clientX;
     this.y = event.clientY;
@@ -204,7 +208,7 @@ export class HoldController {
   }
 }
 
-const INACTIVE_CONTROLS = ".btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint";
+const INACTIVE_CONTROLS = ".btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint";
 
 const whenInactive = (selector: string) => unsafeCSS([":host([offline])", ":host([unavailable])"].map((host) => `${host} ${selector}`).join(","));
 
@@ -254,13 +258,18 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   protected expect = new Expect(() => this.requestUpdate());
   private isActive = false;
   private isOffline = false;
+  protected ignoreUntil = 0;
   private press = new PressController(this, {
     tap: (target) => this.tap(target),
-    pressed: (target, on) => target.toggleAttribute("data-pressed", on),
+    pressed: (target, on) => target.toggleAttribute("data-pressed", on && this.answers(target)),
   });
-  private hold = new HoldController(this, (target) => {
-    if (!this.inactive) this.onHold(target.dataset.action ?? "", target);
-  });
+  private hold = new HoldController(
+    this,
+    (target) => {
+      if (!this.inactive) this.onHold(target.dataset.action ?? "", target);
+    },
+    (target) => this.answers(target),
+  );
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -309,8 +318,12 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   private tap(target: HTMLElement): void {
     const action = target.dataset.press ?? "";
     if (action === "back") return this.close();
-    if (this.inactive && !target.hasAttribute("data-nav")) return;
+    if (!this.answers(target)) return;
     this.onPress(action, target);
+  }
+
+  private answers(target: HTMLElement): boolean {
+    return !this.inactive || target.hasAttribute("data-nav");
   }
 
   protected onPress(_action: string, _target: HTMLElement): void {}
@@ -368,14 +381,22 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     return this.disconnected || this.unavailable;
   }
 
+  protected dropIfInactive(...keys: string[]): boolean {
+    if (!this.inactive) return false;
+    this.ignoreUntil = 0;
+    this.expect.drop(...keys);
+    this.requestUpdate();
+    return true;
+  }
+
   protected close(): void {
     this.dispatchEvent(new CustomEvent("wallview-close", { bubbles: true, composed: true }));
   }
 
   protected bar(title: unknown, subtitle: unknown, extra: TemplateResult | typeof nothing = nothing, glyph: IconName = "back", action: string | undefined = this.overlay ? "back" : undefined): TemplateResult {
     const lang = this.hass?.locale?.language;
-    const warning = this.offline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
-    const back = action ? html`<button class="back" data-press=${action} ?data-nav=${action !== "back"} aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
+    const warning = this.showsOffline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
+    const back = action ? html`<button class="back" data-press=${action} data-nav aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
     return html`<div class="bar${action ? "" : " solo"}">${back}<div class="t2"><span class="title">${title}</span><div class="st${warning ? " warn" : ""}">${warning ?? subtitle}</div></div>${extra}</div>`;
   }
 

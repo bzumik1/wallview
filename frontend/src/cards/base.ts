@@ -42,8 +42,10 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   }
 
   set offline(offline: boolean) {
+    if (offline === this.isOffline) return;
     this.isOffline = offline;
     this.toggleAttribute("offline", offline);
+    this.requestUpdate();
   }
 
   get hass(): HomeAssistant | undefined {
