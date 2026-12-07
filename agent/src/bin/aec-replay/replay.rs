@@ -272,10 +272,9 @@ pub fn reference_onset(references: &[Conditioned]) -> Option<f64> {
         .iter()
         .zip(&levels)
         .filter_map(|(stream, levels)| {
-            let sustained = |index: usize| levels[index] >= threshold && levels[index..(index + ONSET_SPAN).min(levels.len())].iter().filter(|&&level| level >= threshold).count() >= ONSET_SUSTAIN;
-            let window = (0..levels.len()).find(|&index| sustained(index))?;
-            let end = (window + ONSET_SPAN).min(levels.len());
-            let frame = (window..end).find(|&index| index + ONSET_RUN <= end && levels[index..index + ONSET_RUN].iter().all(|&level| level >= threshold)).unwrap_or(window);
+            let run = |index: usize| index + ONSET_RUN <= levels.len() && levels[index..index + ONSET_RUN].iter().all(|&level| level >= threshold);
+            let sustained = |index: usize| levels[index..(index + ONSET_SPAN).min(levels.len())].iter().filter(|&&level| level >= threshold).count() >= ONSET_SUSTAIN;
+            let frame = (0..levels.len()).find(|&index| run(index) && sustained(index))?;
             let first = frame * ONSET_FRAME;
             let sample = stream.samples[first..first + ONSET_FRAME].iter().position(|value| value.abs() >= amplitude).unwrap_or(0);
             Some(stream.first_s + (first + sample) as f64 / SAMPLE_RATE as f64)

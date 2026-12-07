@@ -898,7 +898,10 @@ def match_play_start(item, base, signals_dir):
     start, reference = stream_start(status.get("pdm")), stream_start(status.get("pro"))
     if start is None or reference is None or not os.path.isfile(files["pro"]):
         return None, "no loopback stream or trigger_time for the play start"
-    channels, _, rate, data = read_wav(os.path.join(signals_dir, item["source"]))
+    try:
+        channels, _, rate, data = read_wav(os.path.join(signals_dir, item["source"]))
+    except (OSError, wave.Error, EOFError) as error:
+        return None, f"source {item['source']} not readable: {error}"
     if rate != RATE:
         return None, f"{item['source']} is not {RATE} Hz"
     source = envelope_db([v / FULL16 for v in data[0::channels]])
@@ -906,9 +909,9 @@ def match_play_start(item, base, signals_dir):
     if item["action"] != "-":
         source = source[:max(int((item["at"] - MATCH_BEFORE_ACTION_S) / MATCH_HOP_S), 0)]
     offset = reference - start
-    lags = range(round((MATCH_SEARCH_S[0] - offset) / MATCH_HOP_S), round((MATCH_SEARCH_S[1] - offset) / MATCH_HOP_S) + 1)
+    lags = range(max(round((MATCH_SEARCH_S[0] - offset) / MATCH_HOP_S), 0), round((MATCH_SEARCH_S[1] - offset) / MATCH_HOP_S) + 1)
     span = min(len(source), len(loopback) - lags[-1] - round(MATCH_FINE_S / MATCH_HOP_S))
-    if lags[0] < 0 or span <= 0:
+    if span <= 0:
         return None, "the loopback is too short to match the source"
     floor = sorted(loopback)[int(MATCH_NOISE_QUANTILE * (len(loopback) - 1))] + MATCH_NOISE_MARGIN_DB
     gain = master_db(item["master"]) + MATCH_LOOPBACK_DB
@@ -939,12 +942,13 @@ def score_capture(name, item, replay, sections, level, floor, gate, match=None):
     failures = result["failures"]
     silences = []
     result["reference_onset_s"] = replay.get("reference_onset_s")
-    if item["source"] == "-" or match is None:
-        silences.append((0.0, math.inf))
-        play = None
-    else:
-        play = match["play_start_s"]
+    play = None
+    if match is not None:
         result["play_match"] = match
+    if item["source"] == "-":
+        silences.append((0.0, math.inf))
+    elif match is not None and "play_start_s" in match and not match.get("failed"):
+        play = match["play_start_s"]
         silences.append((0.0, play + level["sound_start_s"]))
         for previous, following in zip(sections, sections[1:]):
             silences.append((play + previous["end_s"] + 1.0, play + following["start_s"]))
@@ -1041,8 +1045,8 @@ def agent_score(args):
         match, error = match_play_start(item, base, signals_dir)
         if error:
             failures.append(f"{item['name']}: {error}")
-        else:
-            matches[item["name"]] = match
+            match = dict(match or {}, failed=error)
+        matches[item["name"]] = match
     quiet = replays.get("agent_silence_a")
     floor = None
     if quiet and quiet["segments"]:
