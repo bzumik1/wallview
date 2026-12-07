@@ -21,6 +21,24 @@
 #define DEAD_BAND_SHIFT 2
 #define PAD_STRING(x) #x
 #define PAD_STR(x) PAD_STRING(x)
+#define PAD_TRK_OFF 12
+#define PAD_TRK_ENTRY 0
+#define PAD_TRK_SLOT 3
+#define PAD_TRK_FREE 0
+#define PAD_TRK_NO_CAND 0
+#define PAD_TRK_NONE 1
+#define PAD_TRK_BIRTH 1
+#define PAD_TRK_SINGLE 0
+#define PAD_TRK_MULTI 6
+#define PAD_TRK_UNASSIGNED 10
+#define PAD_TRK_ASSIGNED 4
+#define PAD_TRK_COUNT 0
+#define PAD_TRK_CAPPED 5
+#define PAD_TRK_TOUCHED 2
+#define PAD_TRK_LIVE_SLOT 2
+#define PAD_TRK_RESET 11
+#define PAD_TRK_HELD 3
+#define PAD_TRK_LIVE 21
 #define PAD_SP_ENTRY 3
 #define PAD_SP_FREE 4
 #define PAD_SP_MATCHED 12
@@ -401,14 +419,27 @@ static uint32_t match_candidates(void)
     uint8_t live = 0;
     uint32_t matched = (uint8_t)rom_trk_cost(cost, &live, s2c);
     if (matched == MATCH_NONE) {
-        for (uint32_t j = 0; j < CAND_COUNT; j++)
+        PAD_CYCLES(PAD_TRK_NONE);
+        for (uint32_t j = 0; j < CAND_COUNT; j++) {
+            PAD_CYCLES(PAD_TRK_BIRTH);
             rom_trk_update(1, NO_SLOT, j);
+        }
     } else if (matched == MATCH_SINGLE) {
+        PAD_CYCLES(PAD_TRK_SINGLE);
         continue_or_birth(s2c[0], 0);
     } else {
+        PAD_CYCLES(PAD_TRK_MULTI);
         rom_trk_assign(cost, c2s, live, CAND_COUNT);
-        for (uint32_t j = 0; j < CAND_COUNT; j++)
-            continue_or_birth(c2s[j] == NO_SLOT ? NO_SLOT : s2c[c2s[j]], j);
+        for (uint32_t j = 0; j < CAND_COUNT; j++) {
+            uint32_t s = NO_SLOT;
+            if (c2s[j] == NO_SLOT)
+                PAD_CYCLES(PAD_TRK_UNASSIGNED);
+            else {
+                PAD_CYCLES(PAD_TRK_ASSIGNED);
+                s = s2c[c2s[j]];
+            }
+            continue_or_birth(s, j);
+        }
     }
     return matched;
 }
@@ -416,28 +447,50 @@ static uint32_t match_candidates(void)
 static int live_report(void)
 {
     for (uint32_t s = 0; s < slot_count(); s++) {
-        if (SLOT_U8(s, SLOT_STATE) == STATE_REPORTED && SLOT_U8(s, SLOT_FLAGS) == FLAGS_ALIVE)
+        PAD_CYCLES(PAD_TRK_LIVE_SLOT);
+        if (SLOT_U8(s, SLOT_STATE) == STATE_REPORTED && SLOT_U8(s, SLOT_FLAGS) == FLAGS_ALIVE) {
+            PAD_CYCLES(PAD_TRK_LIVE);
             return 1;
+        }
     }
     return 0;
 }
 
 void tracker(void)
 {
-    if (MODE == MODE_TRACKER_OFF)
+    if (MODE == MODE_TRACKER_OFF) {
+        PAD_CYCLES(PAD_TRK_OFF);
         return;
+    }
+    PAD_CYCLES(PAD_TRK_ENTRY);
     uint8_t *s2c = scratch(TRK_S2C_OFFSET);
     for (uint32_t s = 0; s < slot_count(); s++) {
+        PAD_CYCLES(PAD_TRK_SLOT);
         s2c[s] = NO_SLOT;
-        if (SLOT_U8(s, SLOT_HOLD) == 0)
+        if (SLOT_U8(s, SLOT_HOLD) == 0) {
+            PAD_CYCLES(PAD_TRK_FREE);
             SLOT_U8(s, SLOT_ID) = SLOT_FREE;
+        } else
+            PAD_CYCLES(PAD_TRK_HELD);
     }
     uint32_t matched = MATCH_NONE;
     if (CAND_COUNT != 0)
         matched = match_candidates();
+    else
+        PAD_CYCLES(PAD_TRK_NO_CAND);
     trk_smooth_post(matched);
-    if (CAND_COUNT == 0 && NO_CAND_FRAMES < NO_CAND_CAP)
-        NO_CAND_FRAMES = (uint16_t)(NO_CAND_FRAMES + 1);
-    if (TOUCH_COUNT != 0 && !live_report())
-        NO_CAND_FRAMES = 0;
+    if (CAND_COUNT == 0) {
+        if (NO_CAND_FRAMES < NO_CAND_CAP) {
+            PAD_CYCLES(PAD_TRK_COUNT);
+            NO_CAND_FRAMES = (uint16_t)(NO_CAND_FRAMES + 1);
+        } else
+            PAD_CYCLES(PAD_TRK_CAPPED);
+    }
+    if (TOUCH_COUNT != 0) {
+        PAD_CYCLES(PAD_TRK_TOUCHED);
+        if (!live_report()) {
+            PAD_CYCLES(PAD_TRK_RESET);
+            NO_CAND_FRAMES = 0;
+        }
+    }
 }
