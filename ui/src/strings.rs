@@ -75,6 +75,14 @@ pub struct Strings {
     pub home_assistant_body: &'static str,
     pub dashboard_title: &'static str,
     pub dashboard_body: &'static str,
+    pub signed_out_waiting: &'static str,
+    pub signed_out_title: &'static str,
+    pub signed_out_body: &'static str,
+    pub dashboard_problem_title: &'static str,
+    pub dashboard_problem_page: &'static str,
+    pub dashboard_problem_no_answer: &'static str,
+    pub dashboard_problem_browser: &'static str,
+    pub dashboard_problem_certificate: &'static str,
 }
 
 impl Strings {
@@ -144,6 +152,15 @@ pub static ENGLISH: Strings = Strings {
     home_assistant_body: "A second card appears (*ESPHome*). Choose *Add*.",
     dashboard_title: "Approve the kiosk sign-in",
     dashboard_body: "Under *Discovered*, choose *Kiosk sign-in for {name}* and press *Submit*.",
+    signed_out_waiting: "Signing in to Home\u{a0}Assistant again…",
+    signed_out_title: "Signed out of Home\u{a0}Assistant",
+    signed_out_body: "Press *Sign\u{a0}in\u{a0}again* on the panel’s page in Home\u{a0}Assistant.",
+    dashboard_problem_title: "Dashboard not loading",
+    dashboard_problem_page:
+        "Home\u{a0}Assistant answers, but the dashboard fails to load. Check *Dashboard\u{a0}URL* on the panel’s page in Home\u{a0}Assistant.",
+    dashboard_problem_no_answer: "Home\u{a0}Assistant isn’t responding yet. Trying to reconnect.",
+    dashboard_problem_browser: "The panel’s browser won’t start. Trying again.",
+    dashboard_problem_certificate: "Home\u{a0}Assistant’s certificate is not trusted. Use an address starting with http:// or a trusted certificate.",
 };
 
 pub static CZECH: Strings = Strings {
@@ -195,6 +212,14 @@ pub static CZECH: Strings = Strings {
     home_assistant_body: "Objeví se druhá karta (*ESPHome*). Zvolte *Přidat*.",
     dashboard_title: "Schvalte přihlášení kiosku",
     dashboard_body: "V\u{a0}části *Objeveno* zvolte *Přihlášení kiosku {name}* a\u{a0}stiskněte *Odeslat*.",
+    signed_out_waiting: "Znovu se přihlašuji k\u{a0}Home\u{a0}Assistantu…",
+    signed_out_title: "Odhlášeno z\u{a0}Home\u{a0}Assistantu",
+    signed_out_body: "Na stránce panelu v\u{a0}Home\u{a0}Assistantu stiskněte tlačítko *Sign\u{a0}in\u{a0}again*.",
+    dashboard_problem_title: "Nástěnka se nenačítá",
+    dashboard_problem_page: "Home\u{a0}Assistant odpovídá, ale nástěnka se nenačte. Zkontrolujte nastavení *Dashboard\u{a0}URL* na stránce panelu v\u{a0}Home\u{a0}Assistantu.",
+    dashboard_problem_no_answer: "Home\u{a0}Assistant zatím neodpovídá. Zkouším se znovu připojit.",
+    dashboard_problem_browser: "Prohlížeč panelu se nedaří spustit. Zkouším to znovu.",
+    dashboard_problem_certificate: "Certifikát Home\u{a0}Assistantu není důvěryhodný. Použijte adresu začínající http:// nebo důvěryhodný certifikát.",
 };
 
 #[cfg(test)]
@@ -255,6 +280,14 @@ mod tests {
             strings.home_assistant_body,
             strings.dashboard_title,
             strings.dashboard_body,
+            strings.signed_out_waiting,
+            strings.signed_out_title,
+            strings.signed_out_body,
+            strings.dashboard_problem_title,
+            strings.dashboard_problem_page,
+            strings.dashboard_problem_no_answer,
+            strings.dashboard_problem_browser,
+            strings.dashboard_problem_certificate,
         ];
         texts.extend(strings.weekdays);
         texts.extend(strings.months);

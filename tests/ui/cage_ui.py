@@ -62,8 +62,9 @@ class Agent:
         except socket.timeout:
             return False
 
-    def send(self, browser_page):
-        state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page})
+    def send(self, browser_page, signed_in=None, api_key=True, **browser):
+        state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page, **browser})
+        state["home_assistant"] = dict(STATE["home_assistant"], signed_in=signed_in, api_key=api_key)
         self.client.sendall((json.dumps(state) + "\n").encode())
 
     def drop(self):
@@ -75,6 +76,15 @@ class Agent:
             self.client.close()
         self.listener.close()
         os.unlink(self.path)
+
+
+def stays(condition, duration, step=0.1):
+    deadline = time.monotonic() + duration
+    while time.monotonic() < deadline:
+        if not condition():
+            return False
+        time.sleep(step)
+    return bool(condition())
 
 
 def heartbeat(path):
@@ -129,8 +139,7 @@ def main():
         fields = wait(screen_is(alive, "boot"), 10)
         check(bool(fields) and fields[3:5] == ["software", "1"], f"the heartbeat shows boot, software presenter, Wayland connected ({fields})")
         agent.send(None)
-        time.sleep(0.5)
-        check(wait(screen_is(alive, "boot"), 5), "no page loaded keeps boot")
+        check(stays(screen_is(alive, "boot"), 3), "no page loaded keeps boot")
         agent.send("dashboard")
         check(wait(screen_is(alive, "dashboard"), 5), "a loaded dashboard removes the surface")
         browser = subprocess.run(["/usr/sbin/chroot", f"--userspec={KIOSK_UID}:{KIOSK_UID}", f"--groups={WAYLAND_GID}", target, f"{inside}/wallview-ui", "spike-browser", "-", "1"],
@@ -141,7 +150,55 @@ def main():
         check(bool(browser_globals) and browser_globals <= ALLOWLIST, f"the browser uid sees only the allowlist ({sorted(browser_globals)})")
         check({"wl_compositor", "xdg_wm_base", "wl_shm"} <= browser_globals, "the browser uid still sees what it needs to draw")
         agent.send("authorize")
-        check(wait(screen_is(alive, "dashboard"), 5), "the login page stays uncovered")
+        check(stays(screen_is(alive, "dashboard"), 3), "the login page stays uncovered while the sign-in marker is unknown")
+        agent.send("local", signed_in=False)
+        check(wait(screen_is(alive, "setup"), 5), "setup step 3 covers the launcher")
+        agent.send("authorize", signed_in=False)
+        check(stays(screen_is(alive, "setup"), 3), "setup step 3 covers the login page")
+        agent.send("authorize", signed_in=True)
+        check(stays(screen_is(alive, "setup"), 3), "the first sign-in keeps setup on the login page")
+        agent.send("hand-over", signed_in=True)
+        check(stays(screen_is(alive, "setup"), 3), "the pair page of the first sign-in keeps setup")
+        agent.send("dashboard", signed_in=True)
+        check(wait(screen_is(alive, "dashboard"), 5), "the dashboard after the first sign-in removes setup")
+        agent.send("authorize", signed_in=True)
+        check(wait(screen_is(alive, "signed-out"), 5), "the login page after a sign-in shows signed out")
+        agent.send("hand-over", signed_in=True)
+        check(stays(screen_is(alive, "signed-out"), 3), "the pair page of a new sign-in keeps signed out")
+        agent.send("dashboard", signed_in=True)
+        check(wait(screen_is(alive, "dashboard"), 5), "the dashboard after a new sign-in removes signed out")
+        agent.send("hand-over", signed_in=True)
+        check(wait(screen_is(alive, "signed-out"), 5), "the pair page of a sign-in whose login page did not load shows signed out")
+        agent.send("dashboard", signed_in=True)
+        check(wait(screen_is(alive, "dashboard"), 5), "the dashboard after that sign-in removes signed out")
+        agent.send("dashboard", signed_in=True, stalled=True, failing=True)
+        check(stays(screen_is(alive, "dashboard"), 3), "a stalled or failing browser does not cover a page that shows")
+        agent.send("error", signed_in=True)
+        check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page shows the dashboard problem")
+        agent.send("authorize", api_key=False)
+        check(wait(screen_is(alive, "setup"), 5), "setup step 2 covers the login page while the sign-in marker is unknown")
+        agent.send("local", signed_in=True, api_key=False)
+        check(stays(screen_is(alive, "setup"), 3), "setup step 2 covers the launcher while the marker is still set")
+        agent.send(None, signed_in=False, stalled=True)
+        check(stays(screen_is(alive, "setup"), 3), "setup ranks above a browser without a page, which waits for browser-allowed")
+        agent.send("error", signed_in=False)
+        check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page during setup shows the dashboard problem, not the raw page")
+        agent.send("dashboard", signed_in=False)
+        check(wait(screen_is(alive, "dashboard"), 5), "a dashboard during setup removes the surface")
+        agent.send("dashboard", signed_in=True)
+        time.sleep(1.5)
+        agent.send("hand-over", signed_in=True)
+        check(wait(screen_is(alive, "setup"), 5), "a first sign-in written while a dashboard was still reported keeps setup on the pair page")
+        agent.send("error", signed_in=False)
+        check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page with the marker removed shows the dashboard problem")
+        agent.send(None, signed_in=True)
+        check(wait(screen_is(alive, "setup"), 5), "the first sign-in after setup keeps setup while no page is loaded")
+        agent.send("dashboard", signed_in=True)
+        check(wait(screen_is(alive, "dashboard"), 5), "the dashboard ends the first sign-in")
+        agent.send(None, signed_in=True)
+        check(wait(screen_is(alive, "boot"), 5), "a browser without a page shows boot")
+        agent.send(None, signed_in=True, stalled=True)
+        check(wait(screen_is(alive, "dashboard-problem"), 5), "a stalled browser shows the dashboard problem")
         agent.send(None)
         check(wait(screen_is(alive, "boot"), 5), "a browser restart shows boot again")
         agent.drop()
