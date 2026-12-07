@@ -53,12 +53,12 @@ Other crates looked at: `aec3` (MIT or BSD-3, a second AEC3 port), `fdaf-aec` (M
 | stage | latency |
 |---|---|
 | capture period (both streams, `-F 32000`) | 32 ms, as without the canceller |
-| MDF block | 0 ms: a 512-sample chunk is exactly four blocks, processed when it arrives |
+| MDF block | no wait of its own: a 512-sample chunk is four 128-sample blocks; when they run is the reference wait below |
 | RES overlap-add | 8 ms (before the lock the microphone is delayed by the same block) |
-| waiting for the reference | 32 or 64 ms: the alignment skips 256 reference samples (16 ms) so that the reference leads the echo, and a microphone block is processed only once the reference samples of the same time are in the FIFO; they arrive in 32 ms loopback periods, so the microphone waits for one or two of them |
-| total added by the canceller | 40–72 ms, also before the delay lock |
+| waiting for the reference | 32 or 64 ms: the alignment skips 256 reference samples (16 ms) so that the reference leads the echo, and at each microphone read only the blocks whose reference samples of the same time are already in the FIFO are processed. The canceller runs only at microphone reads and its output leaves in 512-sample (32 ms) chunks, so a reference shortfall at a read costs whole 32 ms steps: 16 ms when both streams start together costs one step (32 ms); when the loopback starts after the microphone, its period of the same time arrives after that microphone read, the shortfall is 48 ms and costs two steps (64 ms) |
+| total added by the canceller | 72 ms live, because the agent opens the loopback after the microphone; 40 ms only when both streams start together, as in a replay tie; also before the delay lock |
 
-Measured with `aec-replay`'s delivery schedule (each stream's period k delivered at its trigger time + (k + 1) periods) on a synthetic capture, counting the samples the canceller has released against the plain microphone path: with the two streams triggered together the canceller holds back 32 ms (mean 31.8 ms); with the loopback triggered 5, 10, 20 or 31 ms after the microphone, as the agent starts them, 32–64 ms (mean 63.8 ms). The 8 ms block comes on top. The live agent's threads add their own scheduling jitter, which is not measured. For the voice assistant the delay only shifts the end of speech; for two-way talk (#165) it adds to the call's delay.
+Measured with `aec-replay`'s delivery schedule (each stream's period k delivered at its trigger time + (k + 1) periods) on a synthetic capture, counting the samples the canceller has released against the plain microphone path: with the two streams triggered together the canceller holds back 32 ms (mean 31.8 ms); with the loopback triggered 5, 10, 20 or 31 ms after the microphone, as the agent starts them, 32–64 ms (mean 63.8 ms). The 8 ms block comes on top: 72 ms live, 40 ms on a tie. The live agent's threads add their own scheduling jitter, which is not measured. For the voice assistant the delay only shifts the end of speech; for two-way talk (#165) it adds to the call's delay.
 
 ## CPU
 
