@@ -19,6 +19,34 @@
 #define SPEED_INVALID 0xffff
 #define SLOW_MIN_AGE 10u
 #define DEAD_BAND_SHIFT 2
+#define PAD_STRING(x) #x
+#define PAD_STR(x) PAD_STRING(x)
+#define PAD_SP_ENTRY 3
+#define PAD_SP_FREE 4
+#define PAD_SP_MATCHED 12
+#define PAD_SP_EXTRAP 0
+#define PAD_SP_RESTORE 2
+#define PAD_SP_KEEP 0
+#define PAD_SP_SINGLE 0
+#define PAD_SP_MULTI 3
+#define PAD_SP_YOUNG 2
+#define PAD_SP_OLD 0
+#define PAD_SP_LIVE 10
+#define PAD_SP_ZERO 1
+#define PAD_SP_DEAD 3
+#define PAD_SP_DUE_ITER 3
+#define PAD_SP_DUE_ID 2
+#define PAD_SP_DUE_AGE 1
+#define PAD_SP_DUE 0
+#define PAD_SP_MARK_SLOT 3
+#define PAD_SP_MARK_ID 2
+#define PAD_SP_MARK_REP 0
+#define PAD_SP_X_IN 11
+#define PAD_SP_X_BIG 6
+#define PAD_SP_X_NEG 0
+#define PAD_SP_Y_IN 11
+#define PAD_SP_Y_BIG 6
+#define PAD_SP_Y_NEG 0
 
 static uint32_t slot_count(void)
 {
@@ -33,11 +61,6 @@ static int32_t slot_s16(uint32_t s, uint32_t field)
 static int32_t absolute(int32_t value)
 {
     return value < 0 ? -value : value;
-}
-
-static uint8_t *slot_record(uint32_t s)
-{
-    return (uint8_t *)RAM_BYTES(SLOT_ADDRESS(s), SLOT_SIZE);
 }
 
 static uint8_t *scratch(uint32_t offset)
@@ -73,22 +96,30 @@ uint32_t trk_rule(uint32_t s, uint32_t j)
     return distance < 4 * step;
 }
 
-static void extrapolate(uint32_t s)
+#ifdef HOST_TEST
+static void extrapolate(uint8_t *slot)
 {
-    int32_t x = slot_s16(s, SLOT_POS_X);
-    int32_t y = slot_s16(s, SLOT_POS_Y);
-    rom_smooth(slot_record(s), SMOOTH_EXTRAPOLATE);
-    int32_t moved = (int16_t)((int16_t)absolute(slot_s16(s, SLOT_POS_X) - x) + absolute(slot_s16(s, SLOT_POS_Y) - y));
+    volatile uint16_t *x_field = (volatile uint16_t *)(void *)&slot[SLOT_POS_X];
+    volatile uint16_t *y_field = (volatile uint16_t *)(void *)&slot[SLOT_POS_Y];
+    int32_t x = (int16_t)*x_field;
+    int32_t y = (int16_t)*y_field;
+    rom_smooth(slot, SMOOTH_EXTRAPOLATE);
+    int32_t moved = (int16_t)((int16_t)absolute((int16_t)*x_field - x) + absolute((int16_t)*y_field - y));
     if ((int32_t)(cfg_u16(CFG_DEAD_BAND) >> DEAD_BAND_SHIFT) > moved) {
-        SLOT_U16(s, SLOT_POS_X) = (uint16_t)x;
-        SLOT_U16(s, SLOT_POS_Y) = (uint16_t)y;
+        *x_field = (uint16_t)x;
+        *y_field = (uint16_t)y;
     }
+}
+
+static uint8_t *slot_record(uint32_t s)
+{
+    return (uint8_t *)RAM_BYTES(SLOT_ADDRESS(s), SLOT_SIZE);
 }
 
 static void miss(uint32_t s)
 {
     if (SLOT_U8(s, SLOT_HOLD) == HOLD_EXTRAPOLATE)
-        extrapolate(s);
+        extrapolate(slot_record(s));
     else if (TOUCH_COUNT < 2)
         SLOT_U8(s, SLOT_STATE) = STATE_SINGLE_MISS;
     SLOT_U8(s, SLOT_PEAK_COL) = PEAK_NONE;
@@ -160,6 +191,202 @@ void trk_smooth_post(uint32_t matched)
     if (report_due())
         mark_reported();
 }
+#else
+__attribute__((naked)) void trk_smooth_post(uint32_t matched)
+{
+    __asm volatile(
+        "    push {r4, r5, r6, r7, lr}\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_ENTRY) "\n"
+        "    ldr r4, =0x2000093e\n"
+        "    ldr r6, =cfg\n"
+        "    ldrb r5, [r6, #11]\n"
+        "    movs r0, #36\n"
+        "    muls r5, r0\n"
+        "    adds r5, r5, r4\n"
+        "    ldr r7, =0x20000a23\n"
+        "    cmp r4, r5\n"
+        "    beq 9f\n"
+        "    b 1f\n"
+        "20: \n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_FREE) "\n"
+        "    b 8f\n"
+        "21: cmp r1, #2\n"
+        "    bne 22f\n"
+        "    movs r0, #14\n"
+        "    ldrsh r2, [r4, r0]\n"
+        "    movs r0, #16\n"
+        "    ldrsh r3, [r4, r0]\n"
+        "    push {r2, r3}\n"
+        "    mov r0, r4\n"
+        "    movs r1, #9\n"
+        "    bl rom_smooth\n"
+        "    movs r0, #14\n"
+        "    ldrsh r0, [r4, r0]\n"
+        "    ldr r2, [sp]\n"
+        "    subs r0, r0, r2\n"
+        "    asrs r1, r0, #31\n"
+        "    eors r0, r1\n"
+        "    subs r0, r0, r1\n"
+        "    movs r2, #16\n"
+        "    ldrsh r2, [r4, r2]\n"
+        "    ldr r3, [sp, #4]\n"
+        "    subs r2, r2, r3\n"
+        "    asrs r1, r2, #31\n"
+        "    eors r2, r1\n"
+        "    subs r2, r2, r1\n"
+        "    adds r0, r0, r2\n"
+        "    sxth r0, r0\n"
+        "    ldr r1, =cfg + 0xae\n"
+        "    ldrh r1, [r1]\n"
+        "    lsrs r1, r1, #2\n"
+        "    cmp r1, r0\n"
+        "    ble 29f\n"
+        "    pop {r2, r3}\n"
+        "    strh r2, [r4, #14]\n"
+        "    strh r3, [r4, #16]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_RESTORE) "\n"
+        "    b 30f\n"
+        "29: add sp, #8\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_KEEP) "\n"
+        "30: ldrb r1, [r4, #7]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_EXTRAP) "\n"
+        "    b 3f\n"
+        "22: ldrb r2, [r7]\n"
+        "    cmp r2, #2\n"
+        "    bhs 23f\n"
+        "    movs r2, #0x20\n"
+        "    strb r2, [r4, #2]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_SINGLE) "\n"
+        "    b 3f\n"
+        "23: \n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_MULTI) "\n"
+        "3:  movs r2, #0xff\n"
+        "    strb r2, [r4, #4]\n"
+        "    strb r2, [r4, #5]\n"
+        "    ldrb r2, [r4, #3]\n"
+        "    ldr r3, =0x20000a49\n"
+        "    ldrb r3, [r3]\n"
+        "    cmp r2, r3\n"
+        "    bhi 24f\n"
+        "    movs r1, #0\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_YOUNG) "\n"
+        "    b 5f\n"
+        "24: \n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_OLD) "\n"
+        "    b 5f\n"
+        "6:  strb r1, [r4, #7]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_ZERO) "\n"
+        "7:  ldrb r2, [r4, #1]\n"
+        "    movs r3, #3\n"
+        "    bics r2, r3\n"
+        "    strb r2, [r4, #1]\n"
+        "    movs r2, #0\n"
+        "    strb r2, [r4, #2]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_DEAD) "\n"
+        "    b 8f\n"
+        "1:  ldrb r0, [r4]\n"
+        "    cmp r0, #15\n"
+        "    beq 20b\n"
+        "    ldrb r1, [r4, #7]\n"
+        "    lsls r2, r1, #24\n"
+        "    bpl 21b\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_MATCHED) "\n"
+        "5:  movs r2, #127\n"
+        "    ands r1, r2\n"
+        "    beq 6b\n"
+        "    subs r1, #1\n"
+        "    strb r1, [r4, #7]\n"
+        "    beq 7b\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_LIVE) "\n"
+        "8:  adds r4, #36\n"
+        "    cmp r4, r5\n"
+        "    bne 1b\n"
+        "9:  movs r0, #0\n"
+        "    strb r0, [r7]\n"
+        "    ldrb r6, [r6, #11]\n"
+        "    ldr r3, =0x20000a49\n"
+        "    ldrb r3, [r3]\n"
+        "    ldr r4, =0x2000093e\n"
+        "    movs r1, #0\n"
+        "10: cmp r4, r5\n"
+        "    beq 19f\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_DUE_ITER) "\n"
+        "    ldrb r0, [r4]\n"
+        "    cmp r0, r6\n"
+        "    bhs 11f\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_DUE_ID) "\n"
+        "    ldrb r0, [r4, #3]\n"
+        "    lsls r0, r0, #25\n"
+        "    lsrs r0, r0, #25\n"
+        "    cmp r0, r3\n"
+        "    bls 11f\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_DUE_AGE) "\n"
+        "    ldrb r0, [r4, #2]\n"
+        "    cmp r0, #0x20\n"
+        "    bne 12f\n"
+        "11: strb r1, [r4, #2]\n"
+        "    adds r4, #36\n"
+        "    b 10b\n"
+        "12: \n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_DUE) "\n"
+        "    ldr r4, =0x2000093e\n"
+        "    ldr r0, =cfg + 0xa0\n"
+        "    ldrh r1, [r0]\n"
+        "    ldrh r7, [r0, #2]\n"
+        "    movs r2, #0\n"
+        "13: movs r0, #0\n"
+        "    strb r0, [r4, #2]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_MARK_SLOT) "\n"
+        "    ldrb r0, [r4]\n"
+        "    cmp r0, r6\n"
+        "    bhs 18f\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_MARK_ID) "\n"
+        "    ldrb r0, [r4, #3]\n"
+        "    lsls r0, r0, #25\n"
+        "    lsrs r0, r0, #25\n"
+        "    cmp r0, r3\n"
+        "    bls 18f\n"
+        "    movs r0, #1\n"
+        "    strb r0, [r4, #2]\n"
+        "    adds r2, #1\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_MARK_REP) "\n"
+        "    movs r0, #14\n"
+        "    ldrsh r0, [r4, r0]\n"
+        "    cmp r0, #0\n"
+        "    blt 25f\n"
+        "    cmp r0, r1\n"
+        "    bgt 26f\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_X_IN) "\n"
+        "15: movs r0, #16\n"
+        "    ldrsh r0, [r4, r0]\n"
+        "    cmp r0, #0\n"
+        "    blt 27f\n"
+        "    cmp r0, r7\n"
+        "    bgt 28f\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_Y_IN) "\n"
+        "18: adds r4, #36\n"
+        "    cmp r4, r5\n"
+        "    bne 13b\n"
+        "    ldr r0, =0x20000a23\n"
+        "    strb r2, [r0]\n"
+        "19: pop {r4, r5, r6, r7, pc}\n"
+        "25: movs r0, #0\n"
+        "    strh r0, [r4, #14]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_X_NEG) "\n"
+        "    b 15b\n"
+        "26: strh r1, [r4, #14]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_X_BIG) "\n"
+        "    b 15b\n"
+        "27: movs r0, #0\n"
+        "    strh r0, [r4, #16]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_Y_NEG) "\n"
+        "    b 18b\n"
+        "28: strh r7, [r4, #16]\n"
+        "    pad_cycles r0, " PAD_STR(PAD_SP_Y_BIG) "\n"
+        "    b 18b\n"
+        "    .ltorg\n");
+}
+#endif
 
 static void continue_or_birth(uint32_t s, uint32_t j)
 {
