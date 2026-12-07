@@ -265,6 +265,8 @@ mod tests {
 
     #[test]
     fn names_units_and_czech_one_letter_words_never_end_a_line() {
+        const UNITS: [&str; 13] =
+            ["s", "GHz", "%", "°C", "{month}", "more", "další", "dalších", "network", "networks", "síť", "sítě", "sítí"];
         for language in Language::ALL {
             for text in texts(language.strings()) {
                 let words: Vec<&str> = text.split(' ').collect();
@@ -275,12 +277,7 @@ mod tests {
                     assert!(!(last.ends_with("Home") && right.starts_with("Assistant")), "{text}");
                     assert!(!(last.ends_with("HOME") && right.starts_with("ASSISTANT")), "{text}");
                     let number = last.chars().last().is_some_and(|end| end.is_ascii_digit() || end == '}');
-                    assert!(
-                        !(number
-                            && ["s", "GHz", "{month}", "more", "další", "dalších", "network", "networks", "síť", "sítě", "sítí"]
-                                .contains(&right)),
-                        "{text}"
-                    );
+                    assert!(!(number && UNITS.contains(&right)), "{text}");
                     if language == Language::Czech {
                         let unit = left
                             .strip_suffix(last)
@@ -289,6 +286,7 @@ mod tests {
                     }
                 }
                 assert!(!text.contains('\''), "{text}");
+                assert!(!text.contains("..."), "{text}");
             }
         }
     }

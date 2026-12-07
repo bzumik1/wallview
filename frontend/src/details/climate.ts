@@ -154,7 +154,7 @@ export class WallViewClimateDetail extends WallViewDetail {
         : html`<div class="target"><div class="label">${t(lang, "now")}</div><div class="num">${degrees(hass, Number(s.attributes.current_temperature), 1)}</div></div>`}
       <div class="vals">
         ${typeof s.attributes.current_temperature === "number" && hasTarget ? html`<div class="v">${icon("thermo", 18)}<span>${t(lang, "now")} ${degrees(hass, s.attributes.current_temperature, 1)}</span></div>` : nothing}
-        ${typeof s.attributes.current_humidity === "number" ? html`<div class="v">${icon("drop", 18)}<span>${numberFormat(lang, { maximumFractionDigits: 0 }).format(s.attributes.current_humidity)} %</span></div>` : nothing}
+        ${typeof s.attributes.current_humidity === "number" ? html`<div class="v">${icon("drop", 18)}<span>${numberFormat(lang, { maximumFractionDigits: 0 }).format(s.attributes.current_humidity)}\u00a0%</span></div>` : nothing}
       </div>
       ${modes.length
         ? html`<div class="modes">${visible.map((m) => html`<div class="mode${m === current ? " on" : ""}${m === this.pendingMode ? " pending" : ""}" data-press=${`mode:${m}`}>${icon(MODE_ICONS[m] ?? "auto", 18)}<span>${this.modeLabel(hass, s, m, true)}</span></div>`)}${modes.length > 4 ? html`<div class="mode" data-press="more">${icon("more", 18)}<span>${t(lang, "more")}</span></div>` : nothing}</div>`

@@ -33,7 +33,7 @@ ${css`
     display: none;
   }
   :host([offline]) .grid {
-    opacity: 0.42;
+    opacity: 0.45;
     pointer-events: none;
   }
   :host([offline]) .bar {
