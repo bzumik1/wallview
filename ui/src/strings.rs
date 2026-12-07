@@ -65,26 +65,49 @@ pub struct Strings {
     pub wifi_body: &'static str,
     pub wifi_note: &'static str,
     pub in_range: &'static str,
+    pub in_range_more_few: &'static str,
+    pub in_range_more_many: &'static str,
+    pub in_range_count_one: &'static str,
+    pub in_range_count_few: &'static str,
+    pub in_range_count_many: &'static str,
     pub home_assistant_title: &'static str,
     pub home_assistant_body: &'static str,
     pub dashboard_title: &'static str,
     pub dashboard_body: &'static str,
 }
 
+impl Strings {
+    pub fn in_range_more(&self, count: usize) -> &'static str {
+        if count < 5 {
+            self.in_range_more_few
+        } else {
+            self.in_range_more_many
+        }
+    }
+
+    pub fn in_range_count(&self, count: usize) -> &'static str {
+        match count {
+            1 => self.in_range_count_one,
+            2..=4 => self.in_range_count_few,
+            _ => self.in_range_count_many,
+        }
+    }
+}
+
 pub static ENGLISH: Strings = Strings {
     boot_wifi: "Connecting to Wi-Fi {ssid}…",
     boot_wifi_unknown: "Connecting to Wi-Fi…",
-    boot_home_assistant: "Connecting to Home Assistant…",
+    boot_home_assistant: "Connecting to Home\u{a0}Assistant…",
     boot_dashboard: "Opening the dashboard…",
-    offline_home_assistant: "Can't reach Home Assistant",
+    offline_home_assistant: "Can’t reach Home\u{a0}Assistant",
     offline_wifi: "No Wi-Fi · {ssid}",
     offline_wifi_unknown: "No Wi-Fi",
     offline_retrying: "Trying to reconnect",
     weekdays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
     months: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
-    date: "{weekday}, {day} {month}",
+    date: "{weekday}, {day}\u{a0}{month}",
     info_wifi: "Wi-Fi",
-    info_home_assistant: "Home Assistant",
+    info_home_assistant: "Home\u{a0}Assistant",
     info_time: "Time",
     info_version: "Version",
     info_address: "Address",
@@ -102,34 +125,39 @@ pub static ENGLISH: Strings = Strings {
     no_address: "none",
     diagnosis_overheating: "The panel is too hot and runs slower.",
     diagnosis_storage: "Settings cannot be saved (storage problem).",
-    restart_hint: "To restart the panel, switch its power off for 10 s, once.",
+    restart_hint: "To restart the panel, switch its power off for 10\u{a0}s, once.",
     other_language: "Česky",
-    step_labels: ["1 · WI-FI", "2 · HOME ASSISTANT", "3 · DASHBOARD"],
-    step_names: ["Wi-Fi", "Home Assistant", "Dashboard"],
-    wifi_title: "Send Wi-Fi from Home Assistant",
+    step_labels: ["1 · WI-FI", "2 · HOME\u{a0}ASSISTANT", "3 · DASHBOARD"],
+    step_names: ["Wi-Fi", "Home\u{a0}Assistant", "Dashboard"],
+    wifi_title: "Send Wi-Fi from Home\u{a0}Assistant",
     wifi_body: "In *Settings › Devices & services*, under *Discovered*.",
-    wifi_note: "2.4 GHz Wi-Fi only",
+    wifi_note: "2.4\u{a0}GHz Wi-Fi only",
     in_range: "In range:",
-    home_assistant_title: "Add the panel in Home Assistant",
+    in_range_more_few: "+{count}\u{a0}more",
+    in_range_more_many: "+{count}\u{a0}more",
+    in_range_count_one: "{count}\u{a0}network",
+    in_range_count_few: "{count}\u{a0}networks",
+    in_range_count_many: "{count}\u{a0}networks",
+    home_assistant_title: "Add the panel in Home\u{a0}Assistant",
     home_assistant_body: "A second card appears (*ESPHome*). Choose *Add*.",
     dashboard_title: "Approve the kiosk sign-in",
     dashboard_body: "Under *Discovered*, choose *Kiosk sign-in for {name}* and press *Submit*.",
 };
 
 pub static CZECH: Strings = Strings {
-    boot_wifi: "Připojuji se k Wi-Fi {ssid}…",
-    boot_wifi_unknown: "Připojuji se k Wi-Fi…",
-    boot_home_assistant: "Připojuji se k Home Assistantu…",
+    boot_wifi: "Připojuji se k\u{a0}Wi-Fi {ssid}…",
+    boot_wifi_unknown: "Připojuji se k\u{a0}Wi-Fi…",
+    boot_home_assistant: "Připojuji se k\u{a0}Home\u{a0}Assistantu…",
     boot_dashboard: "Otevírám nástěnku…",
-    offline_home_assistant: "Home Assistant neodpovídá",
+    offline_home_assistant: "Home\u{a0}Assistant neodpovídá",
     offline_wifi: "Bez Wi-Fi · {ssid}",
     offline_wifi_unknown: "Bez Wi-Fi",
     offline_retrying: "Zkouším se znovu připojit",
     weekdays: ["pondělí", "úterý", "středa", "čtvrtek", "pátek", "sobota", "neděle"],
     months: ["ledna", "února", "března", "dubna", "května", "června", "července", "srpna", "září", "října", "listopadu", "prosince"],
-    date: "{weekday} {day}. {month}",
+    date: "{weekday} {day}.\u{a0}{month}",
     info_wifi: "Wi-Fi",
-    info_home_assistant: "Home Assistant",
+    info_home_assistant: "Home\u{a0}Assistant",
     info_time: "Čas",
     info_version: "Verze",
     info_address: "Adresa",
@@ -141,24 +169,29 @@ pub static CZECH: Strings = Strings {
     not_added: "zatím nepřidán",
     synchronised: "synchronizován",
     not_synchronised: "nesynchronizován",
-    update_good: "{version} · aktualizace v pořádku",
+    update_good: "{version} · aktualizováno",
     update_rolled_back: "{version} · vráceno zpět",
     update_failed: "{version} · aktualizace selhala",
     no_address: "žádná",
-    diagnosis_overheating: "Panel je příliš horký a zpomaluje.",
-    diagnosis_storage: "Nastavení nelze uložit (problém s úložištěm).",
-    restart_hint: "Panel restartujete tak, že mu jednou na 10 s vypnete napájení.",
+    diagnosis_overheating: "Panel je příliš horký a\u{a0}zpomaluje.",
+    diagnosis_storage: "Nastavení nelze uložit (problém s\u{a0}úložištěm).",
+    restart_hint: "Panel restartujete tak, že mu jednou na 10\u{a0}s vypnete napájení.",
     other_language: "English",
-    step_labels: ["1 · WI-FI", "2 · HOME ASSISTANT", "3 · NÁSTĚNKA"],
-    step_names: ["Wi-Fi", "Home Assistant", "Nástěnka"],
-    wifi_title: "Pošlete Wi-Fi z Home Assistantu",
-    wifi_body: "V *Nastavení › Zařízení a služby*, v části *Objeveno*.",
-    wifi_note: "Jen Wi-Fi 2,4 GHz",
-    in_range: "V dosahu:",
-    home_assistant_title: "Přidejte panel v Home Assistantu",
+    step_labels: ["1 · WI-FI", "2 · HOME\u{a0}ASSISTANT", "3 · NÁSTĚNKA"],
+    step_names: ["Wi-Fi", "Home\u{a0}Assistant", "Nástěnka"],
+    wifi_title: "Pošlete Wi-Fi z\u{a0}Home\u{a0}Assistantu",
+    wifi_body: "V\u{a0}*Nastavení › Zařízení a\u{a0}služby*, v\u{a0}části *Objeveno*.",
+    wifi_note: "Jen Wi-Fi 2,4\u{a0}GHz",
+    in_range: "V\u{a0}dosahu:",
+    in_range_more_few: "+{count}\u{a0}další",
+    in_range_more_many: "+{count}\u{a0}dalších",
+    in_range_count_one: "{count}\u{a0}síť",
+    in_range_count_few: "{count}\u{a0}sítě",
+    in_range_count_many: "{count}\u{a0}sítí",
+    home_assistant_title: "Přidejte panel v\u{a0}Home\u{a0}Assistantu",
     home_assistant_body: "Objeví se druhá karta (*ESPHome*). Zvolte *Přidat*.",
     dashboard_title: "Schvalte přihlášení kiosku",
-    dashboard_body: "V části *Objeveno* zvolte *Kiosk sign-in for {name}* a stiskněte *Odeslat*.",
+    dashboard_body: "V\u{a0}části *Objeveno* zvolte *Přihlášení kiosku {name}* a\u{a0}stiskněte *Odeslat*.",
 };
 
 #[cfg(test)]
@@ -171,5 +204,88 @@ mod tests {
             assert_eq!(Language::from_code(language.code()), Some(language));
         }
         assert_eq!(Language::from_code("de"), None);
+    }
+
+    fn texts(strings: &Strings) -> Vec<&'static str> {
+        let mut texts = vec![
+            strings.boot_wifi,
+            strings.boot_wifi_unknown,
+            strings.boot_home_assistant,
+            strings.boot_dashboard,
+            strings.offline_home_assistant,
+            strings.offline_wifi,
+            strings.offline_wifi_unknown,
+            strings.offline_retrying,
+            strings.date,
+            strings.info_wifi,
+            strings.info_home_assistant,
+            strings.info_time,
+            strings.info_version,
+            strings.info_address,
+            strings.signal_strong,
+            strings.signal_good,
+            strings.signal_weak,
+            strings.not_connected,
+            strings.connected,
+            strings.not_added,
+            strings.synchronised,
+            strings.not_synchronised,
+            strings.update_good,
+            strings.update_rolled_back,
+            strings.update_failed,
+            strings.no_address,
+            strings.diagnosis_overheating,
+            strings.diagnosis_storage,
+            strings.restart_hint,
+            strings.other_language,
+            strings.wifi_title,
+            strings.wifi_body,
+            strings.wifi_note,
+            strings.in_range,
+            strings.in_range_more_few,
+            strings.in_range_more_many,
+            strings.in_range_count_one,
+            strings.in_range_count_few,
+            strings.in_range_count_many,
+            strings.home_assistant_title,
+            strings.home_assistant_body,
+            strings.dashboard_title,
+            strings.dashboard_body,
+        ];
+        texts.extend(strings.weekdays);
+        texts.extend(strings.months);
+        texts.extend(strings.step_labels);
+        texts.extend(strings.step_names);
+        texts
+    }
+
+    #[test]
+    fn names_units_and_czech_one_letter_words_never_end_a_line() {
+        for language in Language::ALL {
+            for text in texts(language.strings()) {
+                let words: Vec<&str> = text.split(' ').collect();
+                for pair in words.windows(2) {
+                    let left = pair[0].trim_matches(['*', '(', '„', '“']).trim_end_matches(['.', ',']);
+                    let right = pair[1].trim_matches(['*', '(', '„', '“']).trim_end_matches(['.', ',', '…']);
+                    let last = left.rsplit('\u{a0}').next().unwrap_or(left);
+                    assert!(!(last.ends_with("Home") && right.starts_with("Assistant")), "{text}");
+                    assert!(!(last.ends_with("HOME") && right.starts_with("ASSISTANT")), "{text}");
+                    let number = last.chars().last().is_some_and(|end| end.is_ascii_digit() || end == '}');
+                    assert!(
+                        !(number
+                            && ["s", "GHz", "{month}", "more", "další", "dalších", "network", "networks", "síť", "sítě", "sítí"]
+                                .contains(&right)),
+                        "{text}"
+                    );
+                    if language == Language::Czech {
+                        let unit = left
+                            .strip_suffix(last)
+                            .is_some_and(|before| before.trim_end_matches('\u{a0}').ends_with(|end: char| end.is_ascii_digit()));
+                        assert!(unit || !(last.chars().count() == 1 && last.chars().all(char::is_alphabetic)), "{text}");
+                    }
+                }
+                assert!(!text.contains('\''), "{text}");
+            }
+        }
     }
 }

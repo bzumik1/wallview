@@ -82,6 +82,15 @@ impl<'a> Canvas<'a> {
         let transform = self.transform.pre_translate(x, y).pre_scale(size / 24.0, size / 24.0);
         let stroke = Stroke { width: stroke_width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
         for data in icon.0 {
+            if let Some(dot) = data.strip_prefix("dot ") {
+                let numbers: Vec<f32> = dot.split(' ').filter_map(|value| value.parse().ok()).collect();
+                if let [cx, cy, radius] = numbers[..] {
+                    if let Some(path) = PathBuilder::from_circle(cx, cy, radius) {
+                        self.pixmap.fill_path(&path, &Self::solid(color), FillRule::Winding, transform, None);
+                    }
+                }
+                continue;
+            }
             if let Some(circle) = data.strip_prefix("circle ") {
                 let numbers: Vec<f32> = circle.split(' ').filter_map(|value| value.parse().ok()).collect();
                 if let [cx, cy, radius] = numbers[..] {

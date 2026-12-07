@@ -1,6 +1,8 @@
+use std::cmp::Reverse;
+
 use tiny_skia::Color;
 
-use crate::facts::{Facts, Signal};
+use crate::facts::{Facts, Network, Signal};
 use crate::paint::{rgb, rgba, Canvas, Frame, Icon};
 use crate::strings::Strings;
 use crate::text::{plain, spans, Align, Span, Style, Weight};
@@ -17,7 +19,6 @@ const ACCENT: u32 = 0x22D3EE;
 const SUCCESS: u32 = 0x22C55E;
 const WARNING: u32 = 0xF59E0B;
 const WARNING_TEXT: u32 = 0xFBBF24;
-const ERROR_TEXT: u32 = 0xF87171;
 const TODO_RING: u32 = 0x3A475B;
 const WIDTH: f32 = 320.0;
 
@@ -36,7 +37,7 @@ const WIFI_OFF: Icon = Icon(&[
 ]);
 const CHECK: Icon = Icon(&["M5 12.5l4.5 4.5L19 7.5"]);
 const NEXT: Icon = Icon(&["M9 18l6-6-6-6"]);
-const BAR_DOT: Icon = Icon(&["circle 12 19 1.6"]);
+const BAR_DOT: Icon = Icon(&["dot 12 19 1.6"]);
 const BARS: [Icon; 3] =
     [Icon(&["M8.6 15.6a4.8 4.8 0 0 1 6.8 0"]), Icon(&["M5.4 12.4a9.3 9.3 0 0 1 13.2 0"]), Icon(&["M2.2 9.2a13.8 13.8 0 0 1 19.6 0"])];
 
@@ -78,7 +79,7 @@ pub fn draw(canvas: &mut Canvas, view: &View) {
 }
 
 fn info_button(canvas: &mut Canvas) {
-    canvas.icon(&INFO, 287.0, 287.0, 22.0, rgb(TEXT_3), 2.0);
+    canvas.icon(&INFO, 288.0, 288.0, 20.0, rgb(TEXT_3), 2.0);
 }
 
 fn colors(base: u32) -> (Color, Color) {
@@ -106,7 +107,8 @@ fn boot(canvas: &mut Canvas, view: &View) {
         plain(strings.boot_dashboard)
     };
     let style = Style::new(Weight::Medium, 14.0, 17.0).align(Align::Centre);
-    canvas.text(&status, style, Frame::new(12.0, 292.0, 264.0, 1), colors(TEXT_2));
+    let (centre, width) = beside_info_button(canvas.measure(&status, &style));
+    canvas.text(&status, style, Frame::new(centre - width / 2.0, 292.0, width, 1), colors(TEXT_2));
     info_button(canvas);
 }
 
@@ -142,9 +144,21 @@ fn offline(canvas: &mut Canvas, view: &View) {
             None => canvas.logo(105.0, 100.0, 110.0, 0.9),
         }
         let style = Style::new(Weight::Medium, 16.0, 20.0);
-        icon_line(canvas, &HOME_OFF, 20.0, rgb(ERROR_TEXT), &plain(strings.offline_home_assistant), style, 144.0, 289.0, 248.0);
+        let text = plain(strings.offline_home_assistant);
+        let (centre, width) = beside_info_button(20.0 + 8.0 + canvas.measure(&text, &style));
+        icon_line(canvas, &HOME_OFF, 20.0, rgb(WARNING), &text, style, centre, 289.0, width);
     }
     info_button(canvas);
+}
+
+fn beside_info_button(content_width: f32) -> (f32, f32) {
+    if content_width <= 232.0 {
+        (160.0, 232.0)
+    } else if content_width <= 264.0 {
+        (276.0 - content_width / 2.0, content_width)
+    } else {
+        (144.0, 264.0)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -196,16 +210,17 @@ fn info(canvas: &mut Canvas, view: &View) {
         None if facts.wifi_connected => plain(&ssid),
         None => plain(strings.not_connected),
     };
+    let wifi_color = if facts.wifi_connected || !facts.wifi_configured { TEXT } else { WARNING_TEXT };
     let (home_assistant_value, home_assistant_color) = if !facts.api_key {
         (strings.not_added, TEXT)
     } else if facts.home_assistant_connected {
         (strings.connected, TEXT)
     } else {
-        (strings.not_connected, ERROR_TEXT)
+        (strings.not_connected, WARNING_TEXT)
     };
     let time_value = if facts.time_synchronized { strings.synchronised } else { strings.not_synchronised };
     let rows: [(&str, Vec<Span>, u32); 5] = [
-        (strings.info_wifi, wifi_value, TEXT),
+        (strings.info_wifi, wifi_value, wifi_color),
         (strings.info_home_assistant, plain(home_assistant_value), home_assistant_color),
         (strings.info_time, plain(time_value), TEXT),
         (strings.info_version, version_value, TEXT),
@@ -248,7 +263,7 @@ fn setup(canvas: &mut Canvas, view: &View) {
         let style = Style::new(Weight::SemiBold, 14.0, 17.0);
         let label = plain(strings.other_language);
         let width = canvas.measure(&label, &style) + 20.0;
-        let left = 296.0 - width;
+        let left = 308.0 - width;
         canvas.rounded_rect(left, 9.5, width, 29.0, 10.0, rgb(SURFACE), Some(rgb(BORDER)));
         canvas.text(&label, style, Frame::new(left + 10.0, 15.5, width - 20.0, 1), colors(TEXT_2));
         name_right = left - 8.0;
@@ -309,7 +324,7 @@ fn active_card(canvas: &mut Canvas, view: &View, active: usize, top: f32) -> f32
     let (title, body) = match active {
         0 => (strings.wifi_title, spans(strings.wifi_body, &[])),
         1 => (strings.home_assistant_title, spans(strings.home_assistant_body, &[])),
-        _ => (strings.dashboard_title, spans(strings.dashboard_body, &[("name", &view.facts.name)])),
+        _ => (strings.dashboard_title, spans(strings.dashboard_body, &[("name", &view.facts.name.replace(' ', "\u{a0}"))])),
     };
     let left = 25.0;
     let width = 270.0;
@@ -347,22 +362,47 @@ fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
     canvas.text(&label, label_style, Frame::new(16.0, top + 13.5, label_width, 1), colors(TEXT));
     let end = 259.0;
     let item_style = Style::new(Weight::Regular, 14.0, 17.0);
-    let mut x = 16.0 + label_width + 4.0;
-    for network in &view.facts.in_range {
-        let name = plain(&network.ssid);
-        let width = 8.0 + 16.0 + 6.0 + canvas.measure(&name, &item_style) + 8.0;
-        if x + width > end {
-            break;
+    let mut networks: Vec<&Network> = view.facts.in_range.iter().collect();
+    networks.sort_by_key(|network| Reverse(network.signal_dbm.unwrap_or(i64::MIN)));
+    let gap = 12.0;
+    let start = 16.0 + label_width + gap;
+    let limit = end - gap / 2.0;
+    let item_width = |canvas: &Canvas, network: &Network| 16.0 + 6.0 + canvas.measure(&plain(&network.ssid), &item_style);
+    let more = |count: usize| spans(view.strings.in_range_more(count), &[("count", &count.to_string())]);
+    let row_width = |canvas: &Canvas, chosen: &[&Network]| {
+        let items: f32 = chosen.iter().map(|network| item_width(canvas, network) + gap).sum();
+        let rest = networks.len() - chosen.len();
+        if rest > 0 {
+            items + canvas.measure(&more(rest), &item_style)
+        } else {
+            items - gap
         }
+    };
+    let mut chosen: Vec<&Network> = Vec::new();
+    for network in &networks {
+        let candidate: Vec<&Network> = chosen.iter().copied().chain([*network]).collect();
+        if chosen.len() < 2 && start + row_width(canvas, &candidate) <= limit {
+            chosen = candidate;
+        }
+    }
+    let mut x = start;
+    for network in &chosen {
+        let width = item_width(canvas, network);
         let bars = network.signal_dbm.map_or(0, |dbm| Signal::from_dbm(dbm).bars());
         let icon_y = top + 14.0;
-        canvas.icon(&BAR_DOT, x + 8.0, icon_y, 16.0, rgb(TEXT_2), 2.2);
+        canvas.icon(&BAR_DOT, x, icon_y, 16.0, rgb(TEXT_2), 2.2);
         for (index, bar) in BARS.iter().enumerate() {
             let alpha = if index < bars { 1.0 } else { 0.25 };
-            canvas.icon(bar, x + 8.0, icon_y, 16.0, rgba(TEXT_2, alpha), 2.2);
+            canvas.icon(bar, x, icon_y, 16.0, rgba(TEXT_2, alpha), 2.2);
         }
-        canvas.text(&name, item_style, Frame::new(x + 30.0, top + 13.5, width - 38.0, 1), colors(TEXT_2));
-        x += width + 8.0;
+        canvas.text(&plain(&network.ssid), item_style, Frame::new(x + 22.0, top + 13.5, width - 22.0, 1), colors(TEXT_2));
+        x += width + gap;
+    }
+    let rest = networks.len() - chosen.len();
+    if rest > 0 {
+        let label = if chosen.is_empty() { spans(view.strings.in_range_count(rest), &[("count", &rest.to_string())]) } else { more(rest) };
+        let width = canvas.measure(&label, &item_style);
+        canvas.text(&label, item_style, Frame::new(x, top + 13.5, width, 1), colors(TEXT_3));
     }
     canvas.icon(&NEXT, end, top + 13.5, 17.0, rgb(TEXT_3), 2.0);
 }
