@@ -6,11 +6,11 @@ on:
     tags: ["v*"]
     paths:
       - "buildroot/**"
-      - "!buildroot/configs/wallview_initramfs_defconfig"
-      - "!buildroot/board/wallview/initramfs/**"
       - "!buildroot/board/wallview/chromium/**"
       - "buildroot/board/wallview/chromium/pin"
       - "agent/**"
+      - "ui/**"
+      - "tools/fonts/inter-static.py"
       - "initramfs/**"
       - "kernel/**"
       - "reference/vendor/**"
@@ -18,8 +18,6 @@ on:
       - "tools/mkbootimg.py"
       - "tools/test-loader-abi.sh"
       - "tools/check-initramfs.sh"
-      - "buildroot/configs/wallview_initramfs_defconfig"
-      - "buildroot/board/wallview/initramfs/**"
       - "VERSION"
       - "MIN_VERSION"
       - ".github/workflows/rootfs.yml"

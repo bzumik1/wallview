@@ -97,7 +97,6 @@ impl Inbox {
             }
             return false;
         }
-        self.queued.dropping.store(false, Ordering::SeqCst);
         let sent = self.messages.send(Inbound::Api(message_type, data.to_vec())).is_ok();
         if !sent {
             self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst);
@@ -107,10 +106,17 @@ impl Inbox {
 
     fn taken(&self, message: &Inbound) {
         match message {
-            Inbound::Api(_, data) => self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst),
-            Inbound::Microphone(..) => self.queued.microphone.fetch_sub(1, Ordering::SeqCst),
-            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) => return,
-        };
+            Inbound::Api(_, data) => {
+                let size = queued_size(data);
+                if self.queued.api.fetch_sub(size, Ordering::SeqCst) - size <= API_QUEUE_BYTES / 2 {
+                    self.queued.dropping.store(false, Ordering::SeqCst);
+                }
+            }
+            Inbound::Microphone(..) => {
+                self.queued.microphone.fetch_sub(1, Ordering::SeqCst);
+            }
+            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) => {}
+        }
     }
 }
 
@@ -1280,6 +1286,31 @@ mod tests {
         drop(messages);
         assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
         assert!(!inbox.microphone(1, vec![0; 4]));
+    }
+
+    #[test]
+    fn empty_home_assistant_messages_count_against_the_budget() {
+        let (inbox, messages) = Inbox::new();
+        let fitting = API_QUEUE_BYTES / queued_size(&[]);
+        assert!((0..fitting).all(|_| inbox.api(message_type::VOICE_ASSISTANT_RESPONSE, &[])));
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_RESPONSE, &[]));
+        assert_eq!(messages.try_iter().count(), fitting);
+    }
+
+    #[test]
+    fn the_dropping_notice_is_rearmed_only_once_the_queue_is_half_empty() {
+        let (inbox, messages) = Inbox::new();
+        let chunk = [0u8; 1024];
+        while inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk) {}
+        assert!(inbox.queued.dropping.load(Ordering::SeqCst));
+        let mut received = messages.try_iter();
+        inbox.taken(&received.next().unwrap());
+        assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk));
+        assert!(inbox.queued.dropping.load(Ordering::SeqCst));
+        for message in received {
+            inbox.taken(&message);
+        }
+        assert!(!inbox.queued.dropping.load(Ordering::SeqCst));
     }
 
     fn wait_until_stopped(control: &Control) {
