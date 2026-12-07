@@ -70,8 +70,8 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 ## Browser, UI and performance
 
 - [Kiosk performance](performance.md): how the dashboard's frame rate is measured, what was found and what was tried.
-- [Chromium](chromium.md): Chromium as a kiosk engine next to WPE WebKit (design; its status line says only the tree build is implemented, the code also has the opt-in runtime on development images).
-- [On-panel UI](panel-ui.md): the native screens that work without Home Assistant: first start, boot, offline, update, screensaver (design; its status line says not implemented, `ui/` holds the start of it).
+- [Chromium](chromium.md): the plan to make Chromium the default kiosk engine with WebKit as fallback (design; partly implemented: development images run Chromium when chosen, WebKit stays the default).
+- [On-panel UI](panel-ui.md): the native screens that work without Home Assistant: first start, boot, offline, update, screensaver (design; partly implemented: `wallview-ui` draws boot, offline, info and setup in Chromium mode).
 - [Design](design/README.md): WallView OS design kit, logo, colour tokens, typography.
 
 ## Project process and history
