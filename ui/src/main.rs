@@ -184,6 +184,7 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
         ("offline-home-assistant", Kind::Offline, Facts { home_assistant_connected: false, ..facts.clone() }, time),
         ("offline-no-time", Kind::Offline, Facts { home_assistant_connected: false, ..facts.clone() }, None),
         ("offline-wifi", Kind::Offline, wifi_lost.clone(), None),
+        ("offline-wifi-clock", Kind::Offline, Facts { ssid: Some("Office-Secure".into()), ..wifi_lost.clone() }, time),
         ("info", Kind::Info, facts.clone(), None),
         ("info-overheating", Kind::Info, Facts { overheating: true, update_state: "rolled back".into(), ..facts.clone() }, None),
         ("info-wifi-lost", Kind::Info, Facts { home_assistant_connected: false, ..wifi_lost }, None),

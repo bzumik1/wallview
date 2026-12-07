@@ -1,6 +1,6 @@
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point, RadialGradient, Rect,
-    Shader, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point, PremultipliedColorU8,
+    RadialGradient, Rect, Shader, SpreadMode, Stroke, Transform,
 };
 
 use crate::svgpath;
@@ -26,11 +26,103 @@ pub struct Canvas<'a> {
 
 pub struct Icon(pub &'static [&'static str]);
 
+pub struct Glow {
+    pub centre: (f64, f64),
+    pub radii: (f64, f64),
+    pub color: u32,
+    pub alpha: f64,
+    pub fade_at: f64,
+}
+
+pub struct Background {
+    pub base: [(f64, u32); 3],
+    pub glows: [Glow; 3],
+}
+
+impl Background {
+    pub fn render(&self) -> Pixmap {
+        let mut pixmap = Pixmap::new(SIZE, SIZE).expect("a valid size");
+        let mut dither = Dither(1);
+        let size = SIZE as f64;
+        let glows = self.glows.each_ref().map(Light::new);
+        for (y, row) in pixmap.pixels_mut().chunks_mut(SIZE as usize).enumerate() {
+            let v = y as f64 / size;
+            let base = self.base_at(v);
+            let rows = glows.each_ref().map(|glow| glow.row(v));
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let u = x as f64 / size;
+                let mut color = base;
+                for (glow, dy_squared) in glows.iter().zip(rows) {
+                    let dx = (u - glow.centre.0) * glow.inverse.0;
+                    let squared = dx * dx + dy_squared;
+                    if squared < 1.0 {
+                        let alpha = glow.alpha * (1.0 - squared.sqrt());
+                        for (channel, target) in color.iter_mut().zip(glow.color) {
+                            *channel += (target - *channel) * alpha;
+                        }
+                    }
+                }
+                let [red, green, blue] = color.map(|channel| (channel + dither.next()).floor().clamp(0.0, 255.0) as u8);
+                *pixel = PremultipliedColorU8::from_rgba(red, green, blue, 255).expect("an opaque colour");
+            }
+        }
+        pixmap
+    }
+
+    fn base_at(&self, v: f64) -> [f64; 3] {
+        let segment = self.base.windows(2).find(|pair| v < pair[1].0).unwrap_or(&self.base[1..]);
+        let ((from_at, from), (to_at, to)) = (segment[0], segment[1]);
+        let t = (v - from_at) / (to_at - from_at);
+        let (from, to) = (channels(from), channels(to));
+        [0, 1, 2].map(|index| from[index] + (to[index] - from[index]) * t)
+    }
+}
+
+struct Light {
+    centre: (f64, f64),
+    inverse: (f64, f64),
+    color: [f64; 3],
+    alpha: f64,
+}
+
+impl Light {
+    fn new(glow: &Glow) -> Light {
+        Light {
+            centre: glow.centre,
+            inverse: (1.0 / (glow.radii.0 * glow.fade_at), 1.0 / (glow.radii.1 * glow.fade_at)),
+            color: channels(glow.color),
+            alpha: glow.alpha,
+        }
+    }
+
+    fn row(&self, v: f64) -> f64 {
+        let dy = (v - self.centre.1) * self.inverse.1;
+        dy * dy
+    }
+}
+
+fn channels(hex: u32) -> [f64; 3] {
+    [(hex >> 16) as u8 as f64, (hex >> 8) as u8 as f64, hex as u8 as f64]
+}
+
+struct Dither(u32);
+
+impl Dither {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        self.0 as f64 / (1u32 << 31) as f64
+    }
+}
+
 impl<'a> Canvas<'a> {
     pub fn new(fonts: &'a Fonts, background: Color) -> Canvas<'a> {
         let mut pixmap = Pixmap::new(SIZE, SIZE).expect("a valid size");
         pixmap.fill(background);
         Canvas { pixmap, fonts, clipped: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
+    }
+
+    pub fn cover(&mut self, picture: &Pixmap) {
+        self.pixmap.data_mut().copy_from_slice(picture.data());
     }
 
     fn solid(color: Color) -> Paint<'static> {

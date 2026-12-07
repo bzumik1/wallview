@@ -1,9 +1,10 @@
 use std::cmp::Reverse;
+use std::sync::OnceLock;
 
-use tiny_skia::Color;
+use tiny_skia::{Color, Pixmap};
 
 use crate::facts::{Facts, Network, Signal};
-use crate::paint::{rgb, rgba, Canvas, Frame, Icon};
+use crate::paint::{rgb, rgba, Background, Canvas, Frame, Glow, Icon};
 use crate::strings::Strings;
 use crate::text::{plain, spans, Align, Span, Style, Weight};
 
@@ -21,7 +22,23 @@ const SUCCESS: u32 = 0x22C55E;
 const WARNING: u32 = 0xF59E0B;
 const WARNING_TEXT: u32 = 0xFBBF24;
 const TODO_RING: u32 = 0x3A475B;
+const DASHBOARD_TEXT_2: u32 = 0x94A3B8;
 const WIDTH: f32 = 320.0;
+
+const BACKGROUND: Background = Background {
+    base: [(0.0, 0x0D1526), (0.6, 0x0F172A), (1.0, 0x0E1830)],
+    glows: [
+        Glow { centre: (0.08, 1.08), radii: (0.8125, 0.625), color: 0x0A84FF, alpha: 0.3, fade_at: 0.7 },
+        Glow { centre: (1.0, 0.96), radii: (0.75, 0.53125), color: 0x003DFF, alpha: 0.22, fade_at: 0.7 },
+        Glow { centre: (0.96, -0.08), radii: (0.6875, 0.5), color: 0x22D3EE, alpha: 0.1, fade_at: 0.7 },
+    ],
+};
+
+const CLOCK_TOP: f32 = 4.0;
+const CLOCK_SIZE: f32 = 88.0;
+const CLOCK_TRACKING: f32 = -3.0;
+const DATE_TOP: f32 = 94.0;
+const DATE_SIZE: f32 = 16.0;
 
 const INFO: Icon = Icon(&["circle 12 12 9.5", "M12 11v5.5", "M12 7.5h.01"]);
 const CLOSE: Icon = Icon(&["M18 6L6 18M6 6l12 12"]);
@@ -79,6 +96,16 @@ pub fn draw(canvas: &mut Canvas, view: &View) {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn prepare() {
+    dashboard_background();
+}
+
+fn dashboard_background() -> &'static Pixmap {
+    static PICTURE: OnceLock<Pixmap> = OnceLock::new();
+    PICTURE.get_or_init(|| BACKGROUND.render())
+}
+
 fn info_button(canvas: &mut Canvas) {
     canvas.icon(&INFO, 288.0, 288.0, 20.0, rgb(TEXT_3), 2.0);
 }
@@ -116,40 +143,51 @@ fn boot(canvas: &mut Canvas, view: &View) {
 fn offline(canvas: &mut Canvas, view: &View) {
     let strings = view.strings;
     let facts = view.facts;
-    canvas.glow((160.0, 340.0), (200.0, 130.0), &[(0.0, rgba(PRIMARY, 0.26)), (0.55, rgba(PRIMARY, 0.07)), (1.0, rgba(PRIMARY, 0.0))]);
-    if !facts.wifi_connected {
-        canvas.logo(105.0, 63.0, 110.0, 0.9);
-        let title = match &facts.ssid {
-            Some(ssid) => spans(strings.offline_wifi, &[("ssid", ssid)]),
-            None => plain(strings.offline_wifi_unknown),
-        };
-        let style = Style::new(Weight::SemiBold, 18.0, 22.0);
-        icon_line(canvas, &WIFI_OFF, 22.0, rgb(WARNING), &title, style, 160.0, 150.0, 296.0);
-        let style = Style::new(Weight::Regular, 14.0, 18.0).align(Align::Centre);
-        canvas.text(&plain(strings.offline_retrying), style, Frame::new(12.0, 180.0, 296.0, 1), colors(TEXT_2));
-    } else {
-        match view.time {
-            Some(time) => {
-                canvas.logo(16.0, 16.0, 30.0, 0.85);
-                let clock = format!("{}:{:02}", time.hour, time.minute);
-                let style = Style::new(Weight::Light, 88.0, 88.0).tabular(-3.0).align(Align::Centre);
-                canvas.text(&plain(&clock), style, Frame::new(0.0, 82.0, WIDTH, 1), colors(TEXT));
-                let day = time.day.to_string();
-                let date = spans(
-                    strings.date,
-                    &[("weekday", strings.weekdays[time.weekday]), ("day", &day), ("month", strings.months[time.month])],
-                );
-                let style = Style::new(Weight::Medium, 18.0, 22.0).align(Align::Centre);
-                canvas.text(&date, style, Frame::new(12.0, 176.0, 296.0, 1), colors(TEXT_2));
+    canvas.cover(dashboard_background());
+    let wifi_title = || match &facts.ssid {
+        Some(ssid) => spans(strings.offline_wifi, &[("ssid", ssid)]),
+        None => plain(strings.offline_wifi_unknown),
+    };
+    match view.time {
+        Some(time) => {
+            clock(canvas, view, time);
+            if facts.wifi_connected {
+                status_line(canvas, &HOME_OFF, &plain(strings.offline_home_assistant));
+            } else {
+                status_line(canvas, &WIFI_OFF, &wifi_title());
             }
-            None => canvas.logo(105.0, 100.0, 110.0, 0.9),
         }
-        let style = Style::new(Weight::Medium, 16.0, 20.0);
-        let text = plain(strings.offline_home_assistant);
-        let (centre, width) = beside_info_button(20.0 + 8.0 + canvas.measure(&text, &style));
-        icon_line(canvas, &HOME_OFF, 20.0, rgb(WARNING), &text, style, centre, 289.0, width);
+        None if !facts.wifi_connected => {
+            let top = 82.0;
+            canvas.logo(105.0, top, 110.0, 0.9);
+            let style = Style::new(Weight::SemiBold, 18.0, 22.0);
+            icon_line(canvas, &WIFI_OFF, 22.0, rgb(WARNING), &wifi_title(), style, 160.0, top + 88.0, 296.0);
+            let style = Style::new(Weight::Regular, 14.0, 18.0).align(Align::Centre);
+            canvas.text(&plain(strings.offline_retrying), style, Frame::new(12.0, top + 118.0, 296.0, 1), colors(TEXT_2));
+        }
+        None => {
+            canvas.logo(105.0, 108.0, 110.0, 0.9);
+            status_line(canvas, &HOME_OFF, &plain(strings.offline_home_assistant));
+        }
     }
     info_button(canvas);
+}
+
+fn status_line(canvas: &mut Canvas, icon: &Icon, text: &[Span]) {
+    let style = Style::new(Weight::Medium, 16.0, 20.0);
+    let (centre, width) = beside_info_button(20.0 + 8.0 + canvas.measure(text, &style));
+    icon_line(canvas, icon, 20.0, rgb(WARNING), text, style, centre, 289.0, width);
+}
+
+fn clock(canvas: &mut Canvas, view: &View, time: LocalTime) {
+    let strings = view.strings;
+    let clock = format!("{}:{:02}", time.hour, time.minute);
+    let style = Style::new(Weight::Light, CLOCK_SIZE, CLOCK_SIZE).tabular(CLOCK_TRACKING).align(Align::Centre);
+    canvas.text(&plain(&clock), style, Frame::new(-CLOCK_TRACKING / 2.0, CLOCK_TOP, WIDTH, 1), colors(TEXT));
+    let day = time.day.to_string();
+    let date = spans(strings.date, &[("weekday", strings.weekdays[time.weekday]), ("day", &day), ("month", strings.months[time.month])]);
+    let style = Style::new(Weight::Regular, DATE_SIZE, 19.0).tabular(0.0).align(Align::Centre);
+    canvas.text(&date, style, Frame::new(12.0, DATE_TOP, 296.0, 1), colors(DASHBOARD_TEXT_2));
 }
 
 fn beside_info_button(content_width: f32) -> (f32, f32) {
@@ -437,4 +475,28 @@ fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
         canvas.text(&label, item_style, Frame::new(x, top + 13.5, width, 1), colors(TEXT_3));
     }
     canvas.icon(&NEXT, end, top + 13.5, 17.0, rgb(TEXT_3), 2.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_background_is_the_dashboard_picture() {
+        let picture = dashboard_background();
+        let expected = [
+            ((0, 0), [13, 21, 38]),
+            ((40, 470), [13, 49, 96]),
+            ((479, 460), [11, 32, 93]),
+            ((460, 10), [14, 34, 52]),
+            ((240, 240), [15, 23, 41]),
+        ];
+        for ((x, y), [red, green, blue]) in expected {
+            let pixel = picture.pixel(x, y).expect("inside the picture");
+            assert_eq!(pixel.alpha(), 255);
+            for (actual, wanted) in [(pixel.red(), red), (pixel.green(), green), (pixel.blue(), blue)] {
+                assert!(actual.abs_diff(wanted) <= 1, "pixel {x},{y}: {actual} for {wanted}");
+            }
+        }
+    }
 }
