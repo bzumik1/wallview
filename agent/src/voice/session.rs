@@ -398,13 +398,12 @@ impl Worker {
             run.fail("disconnected");
         }
         self.finish_run();
-        if !failed && !self.control.stopping() && self.pipeline.wants_microphone() {
-            failed = self.request(false, 0, String::new(), String::new()).is_err();
-        }
         self.control.finish();
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
         if failed {
-            crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
+            if !self.control.stopping() {
+                crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
+            }
             self.sender.close();
         }
         if cut || unheard {
