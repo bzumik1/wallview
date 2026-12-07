@@ -207,7 +207,7 @@ Further fallbacks, in order: on the legacy layout, while `system` still holds An
 
 ## Flashing procedure
 
-CLAUDE.md rules apply in full: explicit approval by Jakub in your own thread for every flash, a review by an independent senior embedded Linux reviewer on Fable 5.2 before any modified image or code patch, a written way back, the panel lock, `Start`/`Done` in issue #7.
+Flashing can leave the controller without a working application, and so the panel without touch. The way back then depends on the controller's boot loader, which is neither documented nor dumped (G-BOOT-1) and has only been shown to work from a running vendor-derived application ([Flashing an application that is not vendor code](#flashing-an-application-that-is-not-vendor-code)). Flash only with all preconditions below met, in particular a passed `boot-check` with the same `cstfw` build and a successful no-op re-flash of the vendor image on that panel, with a written way back, and with a second reader's review of any modified image or code patch. After a failed flash only `panel-cstfw.sh ... recover` with the vendor image may touch the chip ([Way back by hand](#way-back-by-hand); the further fallbacks there come only after `recover` has failed). Contributors to this repository also follow the approval rules in [CLAUDE.md](../CLAUDE.md).
 
 Preconditions that were established once and must still hold (all met on the development panel since 2026-11-27 [C]; precondition 1 for the current `cstfw` source: see the read-only subcommands under `cstfw`):
 
@@ -226,7 +226,7 @@ Per flash:
 4. `tools/touchfw/panel-cstfw.sh root@PANEL boot-check` before the first flash of a session and before any code patch.
 5. `tools/touchfw/panel-cstfw.sh root@PANEL flash <image> <current checksum> --erase-and-program`; on a lost connection `follow`.
 6. Gate: no interrupts without a finger for 60 s (`grep "Hynitron Touch Int" /proc/interrupts` 60 s apart; `sweep.sh` does the same after its own flash, for 60 s only with `IDLE_SECONDS=60` set; its default is 10 s; the series P and S scripts set 60 for the patched images and 10 for the others). Any report without a finger: flash back at once.
-7. Append the write to `local/touchfw-flash-count.txt` (time, image, checksum, rc). Post `Done` with the image now on the chip and the way back.
+7. Append the write to `local/touchfw-flash-count.txt` (time, image, checksum, rc). Record the image now on the chip and the way back.
 
 Typical commands:
 
