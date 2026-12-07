@@ -51,7 +51,7 @@ Dark theme only.
 
 ### Night
 
-In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) the night clock, the Offline screen and the control centre are to use the `night` palette (specified, not implemented yet; it waits for the dark-room fact): black instead of the background, no glow, no motion, text at about 40 %. Prompts stay in the day palette. Setup and Info have no night roles yet (their step, success and accent colours); they stay in the day palette until those roles are designed and added here.
+In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) the night clock, the Offline screen and the control centre are to use the `night` palette (specified, not implemented yet; it waits for the dark-room fact): black instead of the background, no glow, no motion, text at about 40 %. Prompts stay in the day palette. Setup, Info and Update have no night roles yet (their step, progress, success and accent colours); they stay in the day palette until those roles are designed and added here.
 
 | Token | Hex | Use |
 |---|---|---|
