@@ -2,7 +2,12 @@
 
 Design for issue #76. After any problem on a panel it must be possible to tell what happened: a crash, a power cut, a reset by the watchdog or the health supervisor, overheating, a stuck Wi-Fi or browser, a failed update. Significant events are visible in Home Assistant too.
 
-Status: design merged on 2026-12-02 (PR #77) and implemented: the five implementation steps of [Pull requests](#pull-requests) are PRs #83, #87, #84, #93 and #88 (merged 2026-12-03), with Home Assistant's time (#100), the reboot requester lines (#106) and the restart counters created as 0 (#110). On the development panel after the install of 2026-12-04, the boot records, incident delivery, the agent's entities 33–40 (incident, restart and counter sensors), live logs and the diagnostics action were checked (issue #76). Not done: the calibration of `sysrq-b`, `reboot -f`, a kernel panic and the thermal trip and tshut ([Calibration](#calibration); the power cut was measured on 2026-12-04, readings in #76), so no PMIC or CRU rule has been switched on yet; the boot record only records those registers; a trial reboot by `wallview-guard` is still recorded as `manual_restart by=-` (#151). Issue #76 stays open.
+Status: design merged on 2026-12-02 (PR #77) and implemented. The five implementation steps of [Pull requests](#pull-requests) are PRs #83, #87, #84, #93 and #88 (merged 2026-12-03), with Home Assistant's time (#100), the reboot requester lines (#106) and the restart counters created as 0 (#110). Checked on the development panel after the install of 2026-12-04 (issue #76): the boot records, incident delivery and the agent's entities 33–40 (the incident event and the restart, incident and counter sensors) in Home Assistant; Power cuts read `unknown` until #110 was installed and counted correctly in the power cut session later that day. Live logs and the diagnostics action were tried from the Mac through the ESPHome API (aioesphomeapi), not through Home Assistant's log subscription. Not done:
+- the calibration of `sysrq-b`, `reboot -f`, a kernel panic and the thermal trip and tshut ([Calibration](#calibration); the power cut was measured on 2026-12-04, readings in #76). No PMIC or CRU rule has been switched on yet; the boot record only records those registers;
+- a trial reboot by `wallview-guard` is still recorded as `manual_restart by=-` (#151);
+- an incident of 2026-12-04 reached Home Assistant, but the panel did not mark it delivered and Home Assistant's Last incident read `unknown` (#76); unexplained.
+
+Issue #76 stays open.
 
 Decisions taken (Jakub, 2026-12-02):
 - Persistent logs live on `/data`, with hard caps. A partition of their own can follow once the eMMC is repartitioned (OTA migration).
@@ -24,7 +29,7 @@ Each criterion names the [test matrix](#test-matrix) rows that prove it.
 
 ## Before the implementation
 
-The state this design started from, checked in `main` (`df4d104`) and read-only on the development panel on 2026-12-02, before the PRs above were merged. The rest of this document describes what replaced it.
+The state this design started from, checked in `main` (`df4d104`) and read-only on the development panel on 2026-12-02, before the PRs above were merged. The rest of this document is the design that replaced it; the status line above says what is not done.
 
 - BusyBox `syslogd` and `klogd` run (Buildroot's `S01syslogd`, `S02klogd`) and write `/var/log/messages`, which is `/tmp/messages` in RAM, rotated at 200 KiB with one old file. About 50 KiB after an hour, most of it SSH logins. The kernel log reaches it through `klogd`, the supervisor of PR #51 through `/dev/kmsg`. BusyBox 1.37 here has no `syslog.conf` support, no `logread`, no `fsync` applet, no nanoseconds in `date`, second-resolution time stamps without a year, and a 256-byte receive buffer, so longer lines are cut. `syslogd` creates `/dev/log` with mode 0666 and follows a symbolic link at that path.
 - Our services do not use it: the kiosk, the agent and the touch daemon append to files in `/tmp`, two of them without a cap (#58). `S40wallview-network` appends to `/data/wallview/network.log`.
