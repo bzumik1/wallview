@@ -65,7 +65,7 @@ svg.i.s { width: 18px; height: 18px; }
 .sheet { position: absolute; left: 0; right: 0; top: 0; height: 280px; background: var(--surface); border-radius: 0 0 24px 24px; box-shadow: 0 6px 24px rgba(0,0,0,0.5); border-bottom: 1px solid var(--border); }
 .hrow { position: absolute; left: 10px; right: 10px; top: 6px; height: 44px; display: flex; align-items: center; gap: 8px; }
 .hrow .lbl { font-size: 16px; font-weight: 500; white-space: nowrap; }
-.hrow .val { font-size: 16px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hrow .val { margin-left: -4px; font-size: 16px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hrow .val.warn { color: var(--warning); }
 .chipbtn { margin-left: auto; padding-left: 8px; height: 44px; display: grid; place-items: center; flex: none; }
 .chipbtn span { position: relative; height: 32px; min-width: 76px; padding: 0 12px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 600; background: var(--elevated); border: 1px solid var(--border); color: var(--text-2); transition: background 150ms, color 150ms, border-color 150ms; }
@@ -73,8 +73,8 @@ svg.i.s { width: 18px; height: 18px; }
 .slider { position: absolute; left: 10px; right: 10px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); overflow: hidden; }
 .slider .fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--primary-fill); }
 .slider .ico { position: absolute; left: 14px; top: 0; bottom: 0; display: flex; align-items: center; color: #fff; }
-.slider .tick, .slider .mark { --notch: rgba(255,255,255,0.9); position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: linear-gradient(var(--notch) 0 8px, transparent 8px calc(100% - 8px), var(--notch) calc(100% - 8px)); }
-.slider .mark { --notch: #FFFFFF; width: calc(2px / 1.5); margin-left: 0; background: linear-gradient(var(--notch) 0 6px, transparent 6px calc(100% - 6px), var(--notch) calc(100% - 6px)); }
+.slider .tick { --notch: rgba(255,255,255,0.9); position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: linear-gradient(var(--notch) 0 8px, transparent 8px calc(100% - 8px), var(--notch) calc(100% - 8px)); }
+.slider .beyond { position: absolute; top: 0; bottom: 0; right: 0; background: repeating-linear-gradient(135deg, rgba(148,163,184,0.14) 0 2px, transparent 2px 6px); }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: #fff; }
 .slider .num .ns { color: #FDE68A; margin-right: 4px; }
 .micbtn .ns { color: #FDE68A; }
@@ -86,18 +86,20 @@ svg.i.s { width: 18px; height: 18px; }
 .seg { flex: 1; display: flex; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); padding: 4px; gap: 4px; }
 .seg div { position: relative; flex: 1 1 auto; padding: 0 8px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 3px; font-size: 14px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
 .seg div.on { background: var(--primary-fill); color: #fff; font-weight: 600; }
-.seg div.dis { opacity: 0.4; }
+.seg div.dis { color: #64748B; }
 .seg div svg { width: 13px; height: 13px; color: var(--warning); }
 .seg div.on svg { color: #FDE68A; }
 .status { flex: 1; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 500; white-space: nowrap; }
 .status.mic { background: rgba(239,68,68,0.10); color: #FCA5A5; }
 .status.warn { background: rgba(245,158,11,0.10); color: #FCD34D; }
+.status.info { background: rgba(148,163,184,0.12); color: var(--text-2); }
 .brow { position: absolute; left: 10px; right: 10px; top: 218px; height: 44px; display: flex; gap: 6px; }
 .micbtn { position: relative; width: 106px; padding: 0 8px; height: 44px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 500; color: var(--text); flex: none; white-space: nowrap; }
 .micbtn.muted { background: rgba(239,68,68,0.24); border: 2px solid var(--error); color: #FCA5A5; font-weight: 600; }
 .offbtn { position: relative; flex: 1; padding: 0 8px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 500; white-space: nowrap; }
+.ibtn svg.i { width: 20px; height: 20px; }
 .ibtn { position: relative; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--text-3); background: rgba(148,163,184,0.12); flex: none; }
-.grab { position: absolute; left: 50%; bottom: 6px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: #52617A; }
+.grab { position: absolute; left: 50%; bottom: 6px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: #566680; }
 .pressed:not(.chipbtn)::after, .chipbtn.pressed span::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: rgba(255,255,255,0.10); pointer-events: none; }
 
 .night .sheet { background: #05080F; border-bottom-color: #1A2333; box-shadow: none; }
@@ -110,7 +112,7 @@ svg.i.s { width: 18px; height: 18px; }
 .night .slider.noedge .fill { box-shadow: none; }
 .night .slider .ico, .night .slider.over .num { color: #C3CDDC; }
 .night .slider .tick { --notch: #8A94A6; }
-.night .slider .mark { --notch: #8A94A6; }
+.night .slider .beyond { background: repeating-linear-gradient(135deg, rgba(148,163,184,0.10) 0 2px, transparent 2px 6px); }
 .night .slider.vol.mm .fill { background: #182233; box-shadow: none; }
 .night .slider.vol.mm .ico, .night .slider.vol.mm .num { color: #8A94A6; }
 .night .seg div.on, .night .chipbtn.on span { background: #1E3A5F; border-color: #3D6A9E; box-shadow: inset 0 0 0 2px #3D6A9E; color: #C3CDDC; font-weight: 600; }
@@ -118,7 +120,11 @@ svg.i.s { width: 18px; height: 18px; }
 .night .status.mic { background: #2A1012; color: #E5A3A3; }
 .night .status.warn { background: #241A08; color: #C9A35A; }
 .night .ibtn { color: #6B7588; background: rgba(148,163,184,0.08); }
-.night .grab { background: #475569; }
+.night .grab { background: #4E5E74; }
+.night .slider .num .ns, .night .micbtn .ns, .night .seg div svg, .night .seg div.on svg { color: #C9A35A; }
+.night .seg div.dis { color: #5A6579; }
+.night .slider.empty .ico { color: #8A94A6; }
+.night .status.info { background: rgba(148,163,184,0.08); color: #8A94A6; }
 .night .pressed:not(.chipbtn)::after, .night .chipbtn.pressed span::after { background: rgba(255,255,255,0.06); }
 .night .dash .clock, .night .dash .chip { color: #8A94A6; }
 
@@ -178,7 +184,6 @@ const ICON = {
 	volx: '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M22 9l-6 6M16 9l6 6"/>',
 	mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
 	micoff: '<path d="M2 2l20 20M18.89 13.23A7.12 7.12 0 0 0 19 12v-2M5 10v2a7 7 0 0 0 12 5M15 9.34V5a3 3 0 0 0-5.68-1.33M9 9v3a3 3 0 0 0 5.12 2.12M12 19v3"/>',
-	moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
 	info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
 	warn: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/>',
 };
@@ -186,8 +191,8 @@ const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICON
 
 const NBSP = ' ';
 const T = {
-	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', notSaved: 'Not saved', minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
-	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', notSaved: 'Neuloženo', minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', micUnavailable: 'Microphone unavailable', setUp: 'Set up in Home Assistant', notSaved: 'Not saved', minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', micUnavailable: `Mikrofon není k${NBSP}dispozici`, setUp: `Nastavte v${NBSP}Home${NBSP}Assistantu`, notSaved: 'Neuloženo', minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
 };
 
 const SHEET_H = 280;
@@ -230,8 +235,8 @@ function brightnessValue(s) {
 }
 
 function brightnessMarks(s) {
-	const mark = s.auto && s.max < 100 ? `<div class="mark" style="left:${onPanelPixel(trackPx(sliderFraction(s.max)))}px"></div>` : '';
-	const tick = showsAdjustment(s) ? `<div class="tick" style="left:${trackPx(sliderFraction(s.autoLevel))}px"></div>` : '';
+	const mark = s.auto && s.max < 100 ? `<div class="beyond" style="left:${onPanelPixel(trackPx(sliderFraction(s.max)))}px"></div>` : '';
+	const tick = showsAdjustment(s) ? `<div class="tick" style="left:${onPanelPixel(trackPx(sliderFraction(s.autoLevel)))}px"></div>` : '';
 	return mark + tick;
 }
 
@@ -239,7 +244,8 @@ function voiceRow(s, pressed) {
 	const t = T[s.lang];
 	if (s.notSaved === 'mode') return `<div class="status warn">${ic('warn', 's')}${t.notSaved}</div>`;
 	if (s.muted) return `<div class="status mic">${ic('micoff', 's')}${t.micOff}</div>`;
-	if (s.banner) return `<div class="status warn">${ic('warn', 's')}${t.wakeBroken}</div>`;
+	if (s.banner) return `<div class="status warn">${ic('warn', 's')}${t[s.banner]}</div>`;
+	if (s.hint) return `<div class="status info">${t.setUp}</div>`;
 	return `<div class="seg">${[['off', t.off], ['button', t.button], ['wake', t.wake]].map(([key, label]) => {
 		const classes = [s.mode === key ? 'on' : '', key === 'wake' && s.noWake ? 'dis' : '', pressed(`mode:${key}`)].join(' ').trim();
 		return `<div data-ctl="mode:${key}" class="${classes}">${label}${key === 'wake' && s.wakeWarn ? ic('warn') : ''}</div>`;
@@ -271,18 +277,21 @@ function fitSliders(root) {
 		const text = slider.querySelector('.num').offsetLeft;
 		slider.classList.toggle('over', end > text);
 		slider.classList.toggle('noedge', end >= text - 8);
+		slider.classList.toggle('empty', end < 1);
 	});
 }
 
-const BASE = { lang: 'en', open: 1, bri: 62, auto: false, autoLevel: 34, adj: 0, min: 5, max: 100, limit: null, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, noWake: false, banner: false, notSaved: null, night: false, pressed: null };
+const BASE = { lang: 'en', open: 1, bri: 62, auto: false, autoLevel: 34, adj: 0, min: 5, max: 100, limit: null, vol: 32, mode: 'button', muted: false, mediaMuted: false, wakeWarn: false, noWake: false, banner: null, hint: false, notSaved: null, night: false, pressed: null };
 const STATES = [
 	{ id: 'auto', title: 'Open, Auto brightness on', text: 'The slider and its value follow the backlight as Auto ramps it; the filled chip says Auto, so the line above is only “Brightness”. The default state a person finds.', s: { auto: true, bri: 34 } },
 	{ id: 'adjusted', title: 'Auto, adjusted brighter', text: 'Dragged while Auto was on: Auto stays on and the panel follows the room light, brighter by the drag, until the display turns off, the screensaver starts or the room turns dark. The value inside the track is the brightness Home Assistant shows, with the direction of the adjustment; the notches at the track’s edges mark plain Auto. A tap on Auto, or a drag back to the notches, ends the adjustment. Home Assistant shows Auto brightness on, effect “Auto (adjusted)”, Display brightness 43 %.', s: { auto: true, autoLevel: 34, adj: 8 }, finger: [213, 78] },
-	{ id: 'limit', title: 'Auto, pushed past its maximum', text: 'With Auto on, the slider stops at the Auto minimum and maximum; a maximum below 100 % (here 70 %) has short 2 px white notches at the track’s edges, visible on the fill and on the track, and the line above says so while the finger pushes on. A brightness beyond needs Auto off.', s: { auto: true, autoLevel: 34, max: 70, adj: 28, limit: 'maximum' }, finger: [302, 98] },
+	{ id: 'limit', title: 'Auto, pushed past its maximum', text: 'With Auto on, the slider stops at the Auto minimum and maximum; a maximum below 100 % (here 70 %) shows the unreachable rest of the track hatched, unlike the notches that mark plain Auto, and the line above says so while the finger pushes on and for 1.5 s after, so a tap at the limit shows it too. A brightness beyond needs Auto off.', s: { auto: true, autoLevel: 34, max: 70, adj: 28, limit: 'maximum' }, finger: [302, 98] },
 	{ id: 'muted', title: 'Microphone muted', text: 'The labelled Mute toggle turns red with a crossed microphone and “Muted”; a flat “Microphone off” status strip, not a button, replaces the voice modes, so it cannot be mistaken for the mode Off. Only the toggle unmutes; the mode stays stored and returns. Home Assistant: Microphone mute on, Voice status “Microphone off”.', s: { muted: true, mode: 'wake' } },
 	{ id: 'wake', title: 'Wake word mode, not working', text: 'Wake word selects the wake word mode last chosen in Home Assistant; the glyph shows while Voice status says the wake word is not working. While the media player is muted, the speaker icon is crossed and the volume fill turns grey.', s: { mode: 'wake', wakeWarn: true, mediaMuted: true, auto: true, autoLevel: 48, bri: 48 } },
-	{ id: 'status', title: 'Voice problem on opening', text: 'While Voice status reports a problem, opening the sheet shows it in words in place of the segments for 3 s, then the segments with the glyph on the affected one.', s: { mode: 'wake', banner: true, auto: true } },
+	{ id: 'status', title: 'Voice problem on opening', text: 'While Voice status reports a problem, opening the sheet shows it in words in place of the segments for 3 s, then the segments with the glyph on the affected one.', s: { mode: 'wake', banner: 'wakeBroken', auto: true } },
+	{ id: 'status-mic', title: 'Microphone unavailable on opening', text: 'Each kind of Voice status problem has its own short, translated line; the raw status text from Home Assistant is never shown here.', s: { mode: 'button', banner: 'micUnavailable', auto: true } },
 	{ id: 'nowake', title: 'No wake word mode available', text: 'No model installed and none set up in Home Assistant: the Wake word segment is dimmed, and a tap on it says “Set up in Home Assistant” for 3 s.', s: { mode: 'button', noWake: true, auto: true } },
+	{ id: 'setup', title: 'Wake word tapped without a mode', text: 'A tap on the dimmed Wake word says what to do, in place of the segments for 3 s, in the sheet’s neutral colours: it is advice, not a fault.', s: { mode: 'button', noWake: true, hint: true, auto: true } },
 	{ id: 'notsaved', title: 'Volume not saved', text: 'The agent did not confirm a value within 3 s: the control returns to the agent’s value and says so at its own place for 4 s, here the volume slider in place of its value. Brightness says it in the line above (“Brightness · Not saved”), Mute in its button, the voice mode in its row. The agent is local, so this is a fault path.', s: { auto: false, bri: 62, vol: 32, notSaved: 'vol' } },
 	{ id: 'low', title: 'Lowest values, Auto off', text: 'Brightness 1 % and volume 1 both fill the same 48 dp under their icons, so the icons never sit on an edge and the two fills line up; volume 0 is empty.', s: { auto: false, bri: 1, vol: 1 } },
 	{ id: 'high', title: 'Highest values, Auto off', text: 'Full fills; the value stays white on the fill, and at night no edge line is drawn within 8 dp of it.', s: { auto: false, bri: 100, vol: 100 } },
@@ -290,6 +299,7 @@ const STATES = [
 	{ id: 'night-adjusted', title: 'Night palette, adjusted', text: 'An adjustment made in a room that is already dark lasts until the display turns off. The notches stay grey, apart from the fill’s blue edge.', s: { night: true, auto: true, autoLevel: 5, adj: 12 } },
 	{ id: 'night-off', title: 'Night palette, Auto off', text: 'Auto off at night: the chip has no fill, a 1 dp border and regular grey text, against the filled chip with a 2 dp edge and light semibold text while Auto is on. Values change without easing; at night only what the finger moves moves.', s: { night: true, auto: false, bri: 8, vol: 20 } },
 	{ id: 'night-muted', title: 'Night palette, microphone muted', text: 'The mute stays unmistakable at night: crossed microphone, red border, words.', s: { night: true, auto: true, autoLevel: 5, bri: 5, muted: true } },
+	{ id: 'night-edge', title: 'Night: volume 0, a press, not saved', text: 'At night the empty volume track keeps its icon grey, a pressed segment gets the 6 % overlay, and Not saved uses the night warning colour.', s: { night: true, auto: true, autoLevel: 5, bri: 5, vol: 0, pressed: 'mode:off', notSaved: 'mute' } },
 ];
 
 const withAuto = s => s.auto ? { ...s, bri: autoGoal(s) } : s;
@@ -365,6 +375,8 @@ function sendThrottled(control, value) {
 	}
 }
 
+const settleTime = opens => opens ? clamp(220 * (1 - P.open), 90, 220) : clamp(150 * P.open, 80, 150);
+
 function animateOpen(to, duration) {
 	cancelAnimationFrame(animation);
 	const from = P.open;
@@ -424,10 +436,25 @@ function rampAuto() {
 }
 
 function adjustTo(fraction) {
-	const offset = clampTrack(fraction, P) - sliderFraction(P.autoLevel);
 	P.limit = fraction > sliderFraction(P.max) ? 'maximum' : fraction < sliderFraction(P.min) ? 'minimum' : null;
+	let offset = clampTrack(fraction, P) - sliderFraction(P.autoLevel);
+	if (P.limit === 'maximum') offset = Math.max(offset, P.adj / 100);
+	if (P.limit === 'minimum') offset = Math.min(offset, P.adj / 100);
 	P.adj = Math.abs(offset) < SNAP ? 0 : Math.round(offset * 100);
 	P.bri = P.adj ? autoGoal(P) : P.autoLevel;
+}
+
+let limitTimer = null;
+function holdLimit() {
+	clearTimeout(limitTimer);
+	limitTimer = setTimeout(() => { P.limit = null; render(); }, 1500);
+}
+
+let hintTimer = null;
+function showHint() {
+	clearTimeout(hintTimer);
+	P.hint = true;
+	hintTimer = setTimeout(() => { P.hint = false; render(); }, 3000);
 }
 
 function clearAdjustment() {
@@ -440,7 +467,7 @@ function setBrightness(fraction, phase) {
 	clearTimeout(ramp);
 	if (P.auto) adjustTo(fraction);
 	else P.bri = percentOf(fraction);
-	if (phase === 'end') P.limit = null;
+	if (phase === 'end' && P.limit) holdLimit();
 	phase === 'end' ? send('brightness', P.bri, 'end') : sendThrottled('brightness', P.bri);
 }
 
@@ -465,7 +492,7 @@ function trackX(at) {
 function tapControl(control, at) {
 	if (!control) return;
 	if (control === 'auto') {
-		P.auto = !P.auto || P.adj !== 0;
+		P.auto = !P.auto || showsAdjustment(P);
 		P.adj = 0;
 		P.limit = null;
 		send('auto_brightness', P.auto);
@@ -474,7 +501,7 @@ function tapControl(control, at) {
 		P.muted = !P.muted;
 		send('microphone_mute', P.muted);
 	} else if (control.startsWith('mode:')) {
-		if (control === 'mode:wake' && P.noWake) return;
+		if (control === 'mode:wake' && P.noWake) { showHint(); return; }
 		P.mode = control.slice(5);
 		send('voice_mode', { off: 'off', button: 'button', wake: 'wake-word' }[P.mode]);
 	} else if (control === 'displayoff') {
@@ -504,7 +531,7 @@ proto.addEventListener('pointerdown', event => {
 	}
 	const at = point(event);
 	proto.setPointerCapture(event.pointerId);
-	if (animating && P.open > 0) {
+	if (animating && P.open > 0 && at.y <= P.open * SHEET_H) {
 		cancelAnimationFrame(animation);
 		animating = false;
 		gesture = { kind: 'catch', start: at, last: at, velocity: 0, from: P.open };
@@ -579,13 +606,13 @@ function endGesture(event) {
 	P.pressed = null;
 	if (current.kind === 'catch') {
 		const opens = current.velocity >= 0.4 || (current.velocity > -0.4 && P.open >= 0.5);
-		animateOpen(opens ? 1 : 0, opens ? 220 : 150);
+		animateOpen(opens ? 1 : 0, settleTime(opens));
 		return;
 	}
 	if (current.kind === 'pull') {
 		if (!current.pulling) return;
 		const opens = dy >= 96 || (current.velocity >= 0.4 && dy >= 24);
-		animateOpen(opens ? 1 : 0, opens ? 220 : 150);
+		animateOpen(opens ? 1 : 0, settleTime(opens));
 		return;
 	}
 	armIdle();
