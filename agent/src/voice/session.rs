@@ -431,6 +431,7 @@ impl Worker {
         self.capture = None;
         self.playback = None;
         self.conversation = None;
+        self.announcement_source = None;
     }
 
     fn report_levels(&mut self) {
