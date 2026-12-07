@@ -786,11 +786,12 @@ and `PAD_CYCLES(19)` on the near return; +0.8 to +1.9 per call when touched); `p
 `trk_smooth_post` equal; `main_scan` +260 to +326 and `noise_listen` -62 when touched (ROM code, not padded: its
 length follows the app code around it, -72 before the three functions above were padded).
 Lockstep after the IRQ4 and `proximity` pads (behaviour reviewer, aligned input, the 10 scenarios, image of
-79676ad2, whose `frame_wait` pad is still a count-down loop; 9af9a4f1 makes it nops with the same timing in mode 0): every host event within the
-0.77 ms bound, largest shift per scenario `standard` 139.3 µs, `multi6` 159.5, `targeted` 139.3, `recal` 148.6,
-`multi4` 166.6, `idle` 139.3, `palm` 139.3, `mid63` 139.3, `noack` 135.7, `palmrun` 148.7 (most of it the start-up
-+150 µs tolerance above); in no scenario is the last tenth of the run above the largest shift before it, so nothing
-grows. Content identical in all except `standard`, one `0xD040` read one count apart (the known F1 timing read, at
+9af9a4f1 with the `frame_wait` nops): every host event within the 0.77 ms bound, largest shift per scenario
+`standard` 139.2 µs, `multi6` 159.4, `targeted` 139.2, `recal` 148.5, `multi4` 166.5, `idle` 139.2, `palm` 139.2,
+`mid63` 139.2, `noack` 135.8, `palmrun` 148.6 (most of it the start-up +150 µs tolerance above; the image of
+79676ad2, with the count-down loop, gave the same within 0.1 µs); in no scenario except `idle` is the last tenth of
+the run above the largest shift before it, so nothing grows. `idle` has 8 host events and its last is the start-up
+event at 285.5 ms, 0.6 µs above the ones before it. Content identical in all except `standard`, one `0xD040` read one count apart (the known F1 timing read, at
 601.2 ms). Before these pads `standard` reached 931.8 µs (101 events over the bound) and `targeted` 598 µs, still
 growing; after the IRQ4 pads alone 687.5 and 405.3 µs, the rest from `proximity`.
 
