@@ -41,7 +41,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 - [Phase 0 findings](phase0-findings.md): the unit, firmware, partitions, vendor device tree and vendor U-Boot behaviour (historical survey of 2026-11-11).
 - [Board notes and test points](board-nspanel-pro-86.md): photos and measured voltages of both board sides.
 - [Test log](test-log.md): chronological record of what was tried on the hardware and what happened.
-- [Display refresh rate](display-refresh.md): limits of the display chain and how 75 or 90 Hz could be tried (study and plan; nothing changed on a panel; kernel patch `0008` adds an opt-in 90 Hz mode).
+- [Display refresh rate](display-refresh.md): limits of the display chain and how 75 or 90 Hz could be tried (study and plan; its status line says nothing changed on a panel, but the document records a 90 Hz trial on the development panel, and kernel patch `0008` adds the mode as an opt-in).
 
 ## Touch
 
@@ -55,7 +55,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 
 ## Audio and voice
 
-- [Voice assistant](voice-assistant.md): audio hardware and the Home Assistant Assist satellite in the agent (study of 2026-11-29; the agent part is implemented, not yet tested on the panel).
+- [Voice assistant](voice-assistant.md): audio hardware and the Home Assistant Assist satellite in the agent (study of 2026-11-29; the agent part is implemented; its status line says not yet tested on the panel, but the document records a run on the development panel with injected audio).
 - [Media player](media-player.md): the panel as a Home Assistant speaker, and the speaker tuning switch.
 - [Speaker acoustics](speaker-acoustics.md): speaker measurements with the panel's microphones and the evidence behind the tuning chain.
 - [Acoustic echo cancellation](aec.md): removing the panel's own speaker from the microphone signal (design and offline bench; in the agent behind a setting that is off by default).
