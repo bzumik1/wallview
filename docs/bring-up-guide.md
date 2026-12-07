@@ -245,9 +245,27 @@ dd if=misc.img bs=512 skip=2048 count=2048 | tr -d '\0'
 
 ## Going back to stock
 
-In Loader mode, write the original `recovery` (and if needed `misc`) back from the backup:
+This works only on the legacy layout, where `system` still holds Android. On the A/B layout Android no longer exists; see [Recovery](recovery.md).
 
-```
-dd if=nspanel-emmc-full.img of=recovery-stock.img bs=512 skip=204800 count=131072
-rkdeveloptool wl 204800 recovery-stock.img
-```
+In Loader mode, first clear the BCB by writing the original `misc` back, and only then write the original `recovery`. With the BCB cleared, U-Boot takes its device tree from `boot`, so an interrupted or wrong write of `recovery` still leaves Loader mode; with the BCB set, the same write can leave U-Boot without the vendor device tree and without Loader mode ([incident lessons](incident-2026-11-11-recovery-boot.md#lessons)). Writing `misc` also erases the logs, the boot counter and the markers in it; read them first if you need them ([logs without a network](#logs-without-a-network)). The sector numbers are those of the [partition table](phase0-findings.md#partition-table-gpt); use the ones in your `partitions-gpt.txt` if they differ.
+
+1. Take `misc` from the backup and check that it holds no BCB command (the first 32 KiB must be zeros, so both hashes must match):
+   ```
+   dd if=nspanel-emmc-full.img of=misc-stock.img bs=512 skip=32768 count=8192
+   head -c 32768 misc-stock.img | shasum -a 256
+   head -c 32768 /dev/zero | shasum -a 256
+   ```
+2. Write it and read it back; the two hashes must match:
+   ```
+   rkdeveloptool wl 32768 misc-stock.img
+   rkdeveloptool rl 32768 8192 misc-readback.img
+   shasum -a 256 misc-stock.img misc-readback.img
+   ```
+3. Only then write `recovery` and read it back; the two hashes must match:
+   ```
+   dd if=nspanel-emmc-full.img of=recovery-stock.img bs=512 skip=204800 count=131072
+   rkdeveloptool wl 204800 recovery-stock.img
+   rkdeveloptool rl 204800 131072 recovery-readback.img
+   shasum -a 256 recovery-stock.img recovery-readback.img
+   ```
+4. `rkdeveloptool rd`: the panel boots Android.
