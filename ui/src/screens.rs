@@ -447,9 +447,12 @@ fn whole_if_short(canvas: &Canvas, name: &str, style: &Style, width: f32) -> Str
 
 fn joined_after_one_letter_words(name: &str) -> String {
     let mut result = String::new();
-    for (index, word) in name.split(' ').enumerate() {
+    for (index, word) in name.split(' ').filter(|word| !word.is_empty()).enumerate() {
         if index > 0 {
-            let previous_is_one_letter = result.rsplit([' ', '\u{a0}']).next().is_some_and(|last| last.chars().count() == 1);
+            let previous_is_one_letter = result
+                .rsplit([' ', '\u{a0}'])
+                .next()
+                .is_some_and(|last| last.chars().count() == 1 && last.chars().all(char::is_alphabetic));
             result.push(if previous_is_one_letter { '\u{a0}' } else { ' ' });
         }
         result.push_str(word);
@@ -518,6 +521,8 @@ mod tests {
         assert_eq!(joined_after_one_letter_words("Obývací pokoj v podkroví"), "Obývací pokoj v\u{a0}podkroví");
         assert_eq!(joined_after_one_letter_words("A v k domu"), "A\u{a0}v\u{a0}k\u{a0}domu");
         assert_eq!(joined_after_one_letter_words("Kitchen"), "Kitchen");
+        assert_eq!(joined_after_one_letter_words("Pokoj v  podkroví"), "Pokoj v\u{a0}podkroví");
+        assert_eq!(joined_after_one_letter_words("Kuchyň - linka"), "Kuchyň - linka");
     }
 
     #[test]
