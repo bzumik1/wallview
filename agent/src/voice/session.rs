@@ -29,7 +29,7 @@ use super::{Mode, Voice, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
 const MICROPHONE_QUEUE: usize = 64;
-const API_QUEUE: usize = 1024;
+const API_QUEUE_BYTES: usize = 1 << 20;
 const SILENT_ANSWER: Duration = Duration::from_secs(60);
 const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
 const LEVEL_HOLD_OFF: Duration = Duration::from_millis(150);
@@ -80,7 +80,7 @@ impl Inbox {
     }
 
     fn microphone(&self, generation: u64, chunk: Vec<u8>) -> bool {
-        if !reserve(&self.queued.microphone, MICROPHONE_QUEUE) {
+        if !reserve(&self.queued.microphone, 1, MICROPHONE_QUEUE) {
             return true;
         }
         let sent = self.messages.send(Inbound::Microphone(generation, chunk)).is_ok();
@@ -91,7 +91,7 @@ impl Inbox {
     }
 
     fn api(&self, message_type: u16, data: &[u8]) -> bool {
-        if !reserve(&self.queued.api, API_QUEUE) {
+        if !reserve(&self.queued.api, data.len(), API_QUEUE_BYTES) {
             if !self.queued.dropping.swap(true, Ordering::SeqCst) {
                 crate::log_notice!("voice: the session is not keeping up, dropping Home Assistant messages");
             }
@@ -100,22 +100,22 @@ impl Inbox {
         self.queued.dropping.store(false, Ordering::SeqCst);
         let sent = self.messages.send(Inbound::Api(message_type, data.to_vec())).is_ok();
         if !sent {
-            self.queued.api.fetch_sub(1, Ordering::SeqCst);
+            self.queued.api.fetch_sub(data.len(), Ordering::SeqCst);
         }
         sent
     }
 
     fn taken(&self, message: &Inbound) {
         match message {
-            Inbound::Api(..) => self.queued.api.fetch_sub(1, Ordering::SeqCst),
+            Inbound::Api(_, data) => self.queued.api.fetch_sub(data.len(), Ordering::SeqCst),
             Inbound::Microphone(..) => self.queued.microphone.fetch_sub(1, Ordering::SeqCst),
             Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) => return,
         };
     }
 }
 
-fn reserve(queued: &AtomicUsize, limit: usize) -> bool {
-    queued.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| (count < limit).then_some(count + 1)).is_ok()
+fn reserve(queued: &AtomicUsize, amount: usize, limit: usize) -> bool {
+    queued.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| (count + amount <= limit).then_some(count + amount)).is_ok()
 }
 
 #[derive(Default)]
@@ -400,16 +400,15 @@ impl Worker {
             self.device.voice.report_session(&self.control, self.status(mode), self.pipeline.streaming());
             self.hold_speaker();
         }
-        self.release_devices();
-        self.control.finish();
         let unheard = self.device.voice.close_session() != self.listen_requests;
         let cut = self.pipeline.press_answered();
+        self.release_devices();
         self.report_levels();
         if let Some(run) = &mut self.run {
             run.fail("disconnected");
         }
         self.finish_run();
-        if !failed && self.pipeline.wants_microphone() {
+        if !failed && !self.control.stopping() && self.pipeline.wants_microphone() {
             failed = self.request(false, 0, String::new(), String::new()).is_err();
         }
         if !failed && self.announcement.take().is_some() {
@@ -419,6 +418,7 @@ impl Worker {
         if !failed {
             failed = self.refuse_queued_announcements(&messages).is_err();
         }
+        self.control.finish();
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
         if failed {
             crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
@@ -1241,10 +1241,12 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_session_never_blocks_the_connection_and_its_queues_stay_bounded() {
+    fn the_inbox_never_blocks_and_bounds_microphone_chunks_and_home_assistant_bytes() {
         let (inbox, messages) = Inbox::new();
-        for index in 0..API_QUEUE {
-            assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[index as u8]), "message {index} was refused");
+        let chunk = [0u8; 1024];
+        let fitting = API_QUEUE_BYTES / chunk.len();
+        for index in 0..fitting {
+            assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk), "message {index} was refused");
         }
         assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
         for _ in 0..MICROPHONE_QUEUE * 2 {
@@ -1253,7 +1255,7 @@ mod tests {
         inbox.post(Inbound::PlaybackFinished(1, true));
         let received: Vec<Inbound> = messages.try_iter().collect();
         let microphone = received.iter().filter(|message| matches!(message, Inbound::Microphone(..))).count();
-        assert_eq!(received.len(), API_QUEUE + MICROPHONE_QUEUE + 1);
+        assert_eq!(received.len(), fitting + MICROPHONE_QUEUE + 1);
         assert_eq!(microphone, MICROPHONE_QUEUE);
         for message in &received {
             inbox.taken(message);
