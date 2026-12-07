@@ -174,8 +174,8 @@ impl Health {
             }
             Event::PageLoaded(page) => {
                 let certificate = self.certificate.take().filter(|origin| page.class == PageClass::Error && page.origin.as_ref() == Some(origin));
-                let error_pages = self.error_pages;
-                *self = Self { failing: self.failing, error_pages, certificate, ..Self::default() };
+                let (error_pages, not_before) = (self.error_pages, self.not_before);
+                *self = Self { failing: self.failing, error_pages, certificate, not_before, ..Self::default() };
                 self.loaded(page, now);
             }
             Event::BrowserExited => {
@@ -710,6 +710,10 @@ mod tests {
         health.apply(&error(), at(900));
         health.retry_now(at(900));
         assert!(health.reload_due(at(900)));
+        health.apply(&error(), at(901));
+        health.retry_now(at(902));
+        assert!(!health.reload_due(at(929)));
+        assert!(health.reload_due(at(930)));
     }
 
     #[test]
