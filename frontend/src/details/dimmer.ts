@@ -375,7 +375,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
     }
     if (knob) knob.style.transform = `rotate(${levelToAngle(Math.max(1, this.level))}deg) translateX(92px)`;
     const lang = this.hass?.locale?.language;
-    const text = this.level ? `${Math.round(this.level)} %` : t(lang, this.levelUnknown ? "on" : "off");
+    const text = this.level ? `${Math.round(this.level)}\u00a0%` : t(lang, this.levelUnknown ? "on" : "off");
     if (value && value.textContent !== text) value.textContent = text;
     value?.classList.toggle("pending", this.expect.has("power"));
     value?.classList.toggle("word", !this.level);

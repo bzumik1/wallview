@@ -61,6 +61,7 @@ struct Queued {
     microphone: AtomicUsize,
     api: AtomicUsize,
     dropping: AtomicBool,
+    closed: Mutex<bool>,
 }
 
 #[derive(Clone)]
@@ -91,13 +92,16 @@ impl Inbox {
     }
 
     fn api(&self, message_type: u16, data: &[u8]) -> bool {
+        let closed = self.queued.closed.lock().unwrap();
+        if *closed {
+            return false;
+        }
         if !reserve(&self.queued.api, queued_size(data), API_QUEUE_BYTES) {
             if !self.queued.dropping.swap(true, Ordering::SeqCst) {
                 crate::log_notice!("voice: the session is not keeping up, dropping Home Assistant messages");
             }
             return false;
         }
-        self.queued.dropping.store(false, Ordering::SeqCst);
         let sent = self.messages.send(Inbound::Api(message_type, data.to_vec())).is_ok();
         if !sent {
             self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst);
@@ -105,12 +109,23 @@ impl Inbox {
         sent
     }
 
+    fn close(&self) {
+        *self.queued.closed.lock().unwrap() = true;
+    }
+
     fn taken(&self, message: &Inbound) {
         match message {
-            Inbound::Api(_, data) => self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst),
-            Inbound::Microphone(..) => self.queued.microphone.fetch_sub(1, Ordering::SeqCst),
-            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) => return,
-        };
+            Inbound::Api(_, data) => {
+                let size = queued_size(data);
+                if self.queued.api.fetch_sub(size, Ordering::SeqCst) - size <= API_QUEUE_BYTES / 2 {
+                    self.queued.dropping.store(false, Ordering::SeqCst);
+                }
+            }
+            Inbound::Microphone(..) => {
+                self.queued.microphone.fetch_sub(1, Ordering::SeqCst);
+            }
+            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) => {}
+        }
     }
 }
 
@@ -201,7 +216,7 @@ impl Session {
             if run {
                 Worker::new(sender, device, worker_inbox, control).run(messages);
             } else {
-                if refuse_queued_announcements(&sender, &messages).is_err() {
+                if refuse_queued_announcements(&sender, &worker_inbox, &messages).is_err() {
                     sender.close();
                 }
             }
@@ -226,7 +241,8 @@ impl Drop for Session {
     }
 }
 
-fn refuse_queued_announcements(sender: &Sender, messages: &mpsc::Receiver<Inbound>) -> io::Result<()> {
+fn refuse_queued_announcements(sender: &Sender, inbox: &Inbox, messages: &mpsc::Receiver<Inbound>) -> io::Result<()> {
+    inbox.close();
     for message in messages.try_iter() {
         if matches!(message, Inbound::Api(message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST, _)) {
             crate::log_info!("voice: announcement refused, the session ended");
@@ -426,6 +442,7 @@ impl Worker {
             self.device.voice.report_session(&self.control, self.status(mode), self.pipeline.streaming());
             self.hold_speaker();
         }
+        self.inbox.close();
         let unheard = self.device.voice.close_session() != self.listen_requests;
         let cut = self.pipeline.press_answered();
         self.release_devices();
@@ -439,7 +456,7 @@ impl Worker {
             failed = self.apply(Action::AnnouncementFinished { success: false }).is_err();
         }
         if !failed {
-            failed = refuse_queued_announcements(&self.sender, &messages).is_err();
+            failed = refuse_queued_announcements(&self.sender, &self.inbox, &messages).is_err();
         }
         self.control.finish();
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
@@ -653,6 +670,9 @@ impl Worker {
             Inbound::PlaybackFinished(generation, played) => {
                 if generation != self.generation || self.playback.is_none() {
                     return Ok(Vec::new());
+                }
+                if !played && !self.playback_announcement {
+                    crate::log_notice!("voice: the speaker failed during {}", if self.playback_answer { "an answer" } else { "a sound" });
                 }
                 Ok(self.playback_ended(now, (!played).then_some("the speaker failed")))
             }
@@ -1256,6 +1276,24 @@ mod tests {
     }
 
     #[test]
+    fn queued_announcements_are_refused_and_later_ones_turned_away() {
+        let (sender, mut client) = Sender::connected_for_test();
+        let (inbox, messages) = Inbox::new();
+        assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[1, 2]));
+        assert!(inbox.api(message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST, &[]));
+        refuse_queued_announcements(&sender, &inbox, &messages).unwrap();
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST, &[]));
+        assert_eq!(messages.try_iter().count(), 0);
+        sender.close();
+        let mut written = Vec::new();
+        std::io::Read::read_to_end(&mut client, &mut written).unwrap();
+        let refusal = VoiceAssistantAnnounceFinished { success: false }.encode_to_vec();
+        let mut expected = vec![0x00, refusal.len() as u8, message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED as u8];
+        expected.extend_from_slice(&refusal);
+        assert_eq!(written, expected);
+    }
+
+    #[test]
     fn the_inbox_never_blocks_and_bounds_microphone_chunks_and_home_assistant_bytes() {
         let (inbox, messages) = Inbox::new();
         let chunk = [0u8; 1024];
@@ -1280,6 +1318,31 @@ mod tests {
         drop(messages);
         assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
         assert!(!inbox.microphone(1, vec![0; 4]));
+    }
+
+    #[test]
+    fn empty_home_assistant_messages_count_against_the_budget() {
+        let (inbox, messages) = Inbox::new();
+        let fitting = API_QUEUE_BYTES / queued_size(&[]);
+        assert!((0..fitting).all(|_| inbox.api(message_type::VOICE_ASSISTANT_RESPONSE, &[])));
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_RESPONSE, &[]));
+        assert_eq!(messages.try_iter().count(), fitting);
+    }
+
+    #[test]
+    fn the_dropping_notice_is_rearmed_only_once_the_queue_is_half_empty() {
+        let (inbox, messages) = Inbox::new();
+        let chunk = [0u8; 1024];
+        while inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk) {}
+        assert!(inbox.queued.dropping.load(Ordering::SeqCst));
+        let mut received = messages.try_iter();
+        inbox.taken(&received.next().unwrap());
+        assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk));
+        assert!(inbox.queued.dropping.load(Ordering::SeqCst));
+        for message in received {
+            inbox.taken(&message);
+        }
+        assert!(!inbox.queued.dropping.load(Ordering::SeqCst));
     }
 
     fn wait_until_stopped(control: &Control) {

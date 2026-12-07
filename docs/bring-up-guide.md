@@ -1,6 +1,6 @@
 # Bring-up guide: mainline Linux on an NSPanel Pro 86 without a serial console
 
-This is the procedure that works on an unmodified NSPanel Pro 86 (Gen1) with the original ITEAD firmware. It never changes the bootloader, `boot`, `system` or `misc`, and it only ever writes the `recovery` partition. Every step can be undone from the backup.
+This is the procedure that works on an unmodified NSPanel Pro 86 (Gen1) with the original ITEAD firmware. It never changes the bootloader, `boot`, `kernel` or `resource`. What it writes, and how to undo every step from the backup, is in [going back to stock](#going-back-to-stock).
 
 Read the [vendor U-Boot notes](phase0-findings.md#vendor-u-boot-behaviour) and the [incident report](incident-2026-11-11-recovery-boot.md) first. They explain why the obvious approach (BCB `boot-recovery` in `misc`) is dangerous on this panel.
 
@@ -71,8 +71,7 @@ Local files (never committed, `local/` is in `.gitignore`):
 | `local/wifi/ssid` | Wi-Fi network name |
 | `local/wifi/psk` | Wi-Fi password; the build stores only the derived PSK hash in the image |
 | `local/ssh/authorized_keys` | public SSH key(s) allowed to log in as root |
-
-| `local/firmware/` | extra firmware copied to `/lib/firmware` in the image (Bluetooth, see below) |
+| `local/firmware/` | firmware for the image: everything in it is copied to `/lib/firmware` in the initramfs, subdirectories included; the Bluetooth firmware below goes here |
 
 Bluetooth firmware is not in linux-firmware for the RTL8723DS. Take it from your own backup (vendor partition, LBA 4538368, 786432 sectors):
 
@@ -153,7 +152,7 @@ Do this while the panel is still open.
 2. On the panel: `wallview-boot linux`.
 3. Unplug and plug the charger **without** BOOT. The panel must come up with display and Wi-Fi on its own.
 4. Hold BOOT and plug into the PC: `rkdeveloptool ld` must show `Loader`. With the vendor DTB in `recovery` U-Boot still sees the button and the USB PHY.
-5. Unplug, assemble, connect mains. From now on everything is done over Wi-Fi; to go back to Android run `wallview-boot android` and reboot.
+5. Unplug, assemble, connect mains. From now on everything is done over Wi-Fi; to go back to Android run `wallview-boot android` and reboot. That works only while `system` still holds Android, as on the layout this guide sets up. The A/B migration of the [OTA design](ota.md#migration-of-the-development-panel) overwrites `system`; after that the command leaves a vendor boot that does not come back by itself (a boot loop per the [OTA failure table](ota.md#power-cut-or-failure-at-each-step), or a stop in Loader mode once Android's init fails to mount `system`; inferred, never tried) instead of WallView, and only the BOOT button or USB, with the panel opened, gets it back: BOOT with a charger for one start of `recovery`, then `wallview-boot linux`, or Loader mode and writing BCB `boot-recovery` from there.
 
 ## Two-stage boot
 
@@ -162,6 +161,8 @@ The `recovery` partition holds the **loader**. U-Boot boots it with the vendor D
 The loader and the slots currently contain the same image; the loader is a separate copy so that a broken or interrupted slot update can never take the loader with it.
 
 ## Autoboot, slots and fallbacks
+
+This section describes the legacy layout, which a panel set up with this guide has. On the A/B layout, after the [migration](ota.md#migration-of-the-development-panel), `cache` 0–64 MiB holds the boot copy of the active slot, golden is a rescue system that repairs the boot copy and retries or switches slots, golden resets the counter itself, as do the good slot's mark-good and `wallview-state userspace-up` ([counter writers](ota.md#counter-writers)), and updates are RAUC bundles; `wallview-boot install`, `promote` and `install-panel.sh` are not used in normal operation there, since they bypass the state record ([WallView OS: eMMC layout](wallview-os.md#emmc-layout), [OTA: golden](ota.md#golden)).
 
 For an assembled panel (no BOOT button, no USB, mains power) the BCB `boot-recovery` is written to `misc`; U-Boot then selects `recovery` on every power-up, still running on the vendor DTB. BOOT + PC still gives Loader mode with the BCB set (tested).
 
@@ -177,16 +178,16 @@ The loader keeps a boot counter in `misc` sector 2046 (`WALLVIEW-TRIES=<n>`; any
 |---|---|
 | 1–2 | `primary`, then `golden` if `primary` cannot be loaded |
 | 3 and more | `golden`, then `primary` |
-| no slot loadable | clears the BCB and reboots into Android |
+| no slot loadable | clears the BCB and reboots: a normal power-up, which starts Android only while `system` still holds it, as on a fresh unit (where the first boot of step 4 already ends here, [#251](https://github.com/bzumik1/wallview/issues/251)). On the A/B layout `system` is slot B: a boot loop or a stop in Loader mode instead ([OTA failure table](ota.md#power-cut-or-failure-at-each-step)). From the code, not tried on a panel |
 
-`golden` is sticky: only a healthy `primary` boot resets the counter (the health supervisor, see [Unattended recovery](wallview-os.md#unattended-recovery)), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
+On the legacy layout `golden` is sticky: only a healthy `primary` boot resets the counter (the health supervisor, see [Unattended recovery](wallview-os.md#unattended-recovery)), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
 
 Health and recovery in the WallView stage:
 
 - The hardware watchdog (`dw_wdt`, about 21 s, cannot be stopped once running) is started by the slot kernel itself when its driver probes, about a second into the boot (`dw_wdt.start_at_boot=1` on the command line, patch `0009`). It logs `dw_wdt ff1e0000.watchdog: started at boot`, and `/sys/module/dw_wdt/parameters/start_at_boot` shows the setting. Until the busybox `watchdog` daemon opens the device, which `init` starts right after mounting devtmpfs, the kernel feeds it until `watchdog.open_timeout=60` s after the probe. A hang of the kernel after the probe, of the initramfs before the daemon starts, or of `init` later ends in a reset: a dead kernel within about 21 s, an initramfs that never starts the daemon about 60 s after the probe (tested before the patch: 67 s from stopping the daemon to WallView again). If the driver started the watchdog and then fails to register it, nothing feeds it and the board resets within about 21 s; on a slot that repeats, the loader reaches golden. The loader itself runs with the vendor DTB, which has no watchdog node, so the loader phase and the slot kernel's first second before the probe are not covered. Slot images built before the patch (today's golden) only start the watchdog with the daemon.
 - `panic=5` restarts after a kernel panic (tested: 61 s).
 - If `wlan0` does not appear, the SDIO controller is unbound and bound again, which power-cycles the RTL8723DS through `mmc-pwrseq` (up to three times). After `kexec` the chip sometimes fails with `failed to dump efuse logical map`.
-- Without an address for 10 minutes the panel reboots, but only when autoboot is enabled (otherwise a reboot would start Android).
+- Without an address for 10 minutes the panel reboots, but only when autoboot is enabled (otherwise a reboot would be a normal power-up as in the `no slot loadable` row above: Android while `system` still holds it, on the A/B layout no system that starts).
 - In the root file system of `primary`, the health supervisor watches Wi-Fi, the browser, the display and the boot itself, and restarts, resets or reboots with backoff ([Unattended recovery](wallview-os.md#unattended-recovery)).
 
 Commands on the panel (`wallview-boot`):
@@ -195,7 +196,7 @@ Commands on the panel (`wallview-boot`):
 |---|---|
 | `wallview-boot status` | checksums of the three slots, BCB and counter |
 | `wallview-boot linux` | write BCB `boot-recovery` (autoboot WallView) |
-| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode) |
+| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode). Use only while `system` still holds Android: after the A/B migration the panel does not come back by itself and needs the BOOT button |
 | `wallview-boot reset` | counter to 0 |
 | `wallview-boot confirm` | counter to 0 unless it is above 2 (a pending `rescue`) |
 | `wallview-boot rescue` | counter to 99: the next boots start `golden` until `reset` |
@@ -243,9 +244,53 @@ dd if=misc.img bs=512 skip=2048 count=2048 | tr -d '\0'
 
 ## Going back to stock
 
-In Loader mode, write the original `recovery` (and if needed `misc`) back from the backup:
+Going back to stock means writing back from your full backup every partition that no longer matches it (the BCB area is cleared, not restored). On the legacy layout WallView writes `misc` (BCB, counters and logs), `recovery` (the loader), `cache` (`primary` and `/data`), `backup` (`golden`), `userdata` (the [browser file system](wallview-os.md#browser-file-system-userdata) of development images, and the Chromium profile of PR #18) and `system` (the Chromium root of PR #18 on the development panel, 2026-11-27); Android itself may have changed others if it ran after the backup. This section is for the legacy layout only; on the A/B layout ([how to tell](recovery.md)) going back to Android is not documented. It restores the eMMC only: a [Zigbee radio upgrade](zigbee-radio-firmware.md#way-back) cannot be undone, and the touch controller firmware is not covered. None of it has been done on a panel yet: that Android starts again afterwards is expected, not tried.
 
-```
-dd if=nspanel-emmc-full.img of=recovery-stock.img bs=512 skip=204800 count=131072
-rkdeveloptool wl 204800 recovery-stock.img
-```
+The order matters: clear the BCB first, then write `recovery`, then the rest. With the BCB cleared, U-Boot takes its device tree from `boot`, so an interrupted or wrong write of `recovery` is expected to still leave Loader mode; with the BCB set, the same write can leave U-Boot without the vendor device tree and without Loader mode ([incident lessons](incident-2026-11-11-recovery-boot.md#lessons)). The sector numbers are those of the [partition table](phase0-findings.md#partition-table-gpt); use the ones in your `partitions-gpt.txt` if they differ. The loops keep at most one partition's image and read-back on the PC (`userdata` about 7.5 GB together). In Loader mode:
+
+1. Check the backup against the hash saved in [step 1](#step-1-full-backup), in the directory where it was saved (`sha256sum -c` on Linux without `shasum`); it must print `OK`:
+   ```
+   shasum -a 256 -c nspanel-emmc-full.img.sha256
+   ```
+2. Compare the boot chain and the unit's own partitions with the backup; WallView writes none of them. Every line that starts with a partition name must end in `same`; `short` means the PC's disk is full or the backup is cut off. A failed read also shows as `DIFFERS`, so check `rkdeveloptool ld` first. If one says `DIFFERS`, stop and write nothing: writing `uboot`, `trust`, `resource`, `kernel` or `boot` is not covered here and can take away Loader mode ([safety first](recovery.md#safety-first)), and a difference in `security`, `frp`, `smatek`, `keypart` or `STSN` may mean that the backup is from another unit or that Android changed it, and this unit's copy may be the only one; [open an issue](https://github.com/bzumik1/wallview/issues) with the output. A match shows that the firmware matches the backup; it cannot prove the unit, since another unit with the same release would likely pass the boot chain, and `smatek` and `STSN` were all zeros on the unit in the phase 0 notes. The first 16384 sectors (partition table, loader, vendor storage) and the backup partition table in the last 33 sectors are not compared; WallView never writes them.
+   ```
+   for p in uboot:16384:8192 trust:24576:8192 resource:40960:32768 kernel:73728:65536 boot:139264:65536 security:565248:8192 frp:5849088:1024 smatek:5850112:32768 keypart:5882880:512 STSN:5883392:512; do
+     set -- $(echo "$p" | tr : ' ')
+     dd if=nspanel-emmc-full.img of="$1-stock.img" bs=512 skip="$2" count="$3"
+     [ $(wc -c < "$1-stock.img") -eq $(( $3 * 512 )) ] || { echo "$1 short"; break; }
+     rm -f "$1-readback.img"
+     rkdeveloptool rl "$2" "$3" "$1-readback.img"
+     if cmp -s "$1-stock.img" "$1-readback.img"; then echo "$1 same"; else echo "$1 DIFFERS"; fi
+     rm -f "$1-stock.img" "$1-readback.img"
+   done
+   ```
+3. Clear the BCB and read it back; it must print `BCB cleared`, otherwise stop and do not go on to step 4:
+   ```
+   head -c 32768 /dev/zero > misc-zero-restore.img
+   rkdeveloptool wl 32768 misc-zero-restore.img
+   rm -f misc-readback.img
+   rkdeveloptool rl 32768 64 misc-readback.img
+   cmp misc-zero-restore.img misc-readback.img && echo "BCB cleared"
+   ```
+4. Write back, `recovery` first, every partition WallView or Android may have written that differs from the backup, each read back. `misc-rest` is `misc` after the BCB area, so its write also removes WallView's counters and logs (read the logs first if you need them, [logs without a network](#logs-without-a-network)). Every line that starts with a partition name must end in `same` or `written`; the loop stops at the first image that is short or the first read-back that differs. Reading and writing `userdata` and `stback` is long.
+   ```
+   for p in recovery:204800:131072 cache:573440:786432 backup:335872:229376 system:1359872:3145728 userdata:7981056:7288799 vendor:4538368:786432 oem:5324800:524288 metadata:4505600:32768 stback:5883904:2097152 misc-rest:32832:8128; do
+     set -- $(echo "$p" | tr : ' ')
+     dd if=nspanel-emmc-full.img of="$1-stock.img" bs=512 skip="$2" count="$3"
+     [ $(wc -c < "$1-stock.img") -eq $(( $3 * 512 )) ] || { echo "$1 short"; break; }
+     rm -f "$1-readback.img"
+     rkdeveloptool rl "$2" "$3" "$1-readback.img"
+     if cmp -s "$1-stock.img" "$1-readback.img"; then
+       echo "$1 same"
+     else
+       rkdeveloptool wl "$2" "$1-stock.img"
+       rm -f "$1-readback.img"
+       rkdeveloptool rl "$2" "$3" "$1-readback.img"
+       cmp -s "$1-stock.img" "$1-readback.img" || { echo "$1 DIFFERS"; break; }
+       echo "$1 written"
+     fi
+     rm -f "$1-stock.img" "$1-readback.img"
+   done
+   ```
+   If the loop stops, do not reboot: the BCB stays cleared, so Loader mode is expected to keep working. The image and read-back of the partition it stopped at stay on the PC. Find the cause (disk space on the PC, the USB connection) and run the loop again; if the panel had to be unplugged, hold BOOT while plugging it into the PC (with the BCB cleared, Loader mode is expected); partitions already written print `same`.
+5. `rkdeveloptool rd`: the panel is expected to boot Android.

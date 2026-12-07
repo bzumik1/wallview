@@ -81,20 +81,44 @@ fn protocol_error(error: impl std::fmt::Display) -> io::Error {
 
 type Transport = Option<Arc<Mutex<TransportState>>>;
 
+#[derive(Default)]
+struct Health {
+    closed: AtomicBool,
+    write_timed_out: AtomicBool,
+}
+
+impl Health {
+    fn fail(&self, error: &io::Error) {
+        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+            self.write_timed_out.store(true, Ordering::SeqCst);
+        }
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    fn usable(&self) -> io::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the connection is closed"));
+        }
+        Ok(())
+    }
+}
+
 pub struct Connection {
     reader: TcpStream,
     writer: Arc<Mutex<TcpStream>>,
+    shutdown: Arc<TcpStream>,
     transport: Transport,
     keyed: bool,
-    write_timed_out: Arc<AtomicBool>,
+    health: Arc<Health>,
 }
 
 #[derive(Clone)]
 pub struct Sender {
     writer: Arc<Mutex<TcpStream>>,
+    shutdown: Arc<TcpStream>,
     transport: Transport,
     keyed: bool,
-    write_timed_out: Arc<AtomicBool>,
+    health: Arc<Health>,
 }
 
 impl Connection {
@@ -102,13 +126,7 @@ impl Connection {
         let mut preamble = [0u8; 1];
         stream.peek(&mut preamble)?;
         if preamble[0] == PLAINTEXT_PREAMBLE && key.is_none() {
-            return Ok(Connection {
-                writer: Arc::new(Mutex::new(stream.try_clone()?)),
-                reader: stream,
-                transport: None,
-                keyed: false,
-                write_timed_out: Arc::default(),
-            });
+            return Connection::new(stream, None, false);
         }
         let psk = key.unwrap_or([0u8; 32]);
         if let Err(error) = read_frame(&mut stream) {
@@ -144,21 +162,27 @@ impl Connection {
         write_frame(&mut stream, &reply)?;
 
         let transport = noise.into_transport_mode().map_err(protocol_error)?;
+        Connection::new(stream, Some(Arc::new(Mutex::new(transport))), key.is_some())
+    }
+
+    fn new(stream: TcpStream, transport: Transport, keyed: bool) -> io::Result<Self> {
         Ok(Connection {
             writer: Arc::new(Mutex::new(stream.try_clone()?)),
+            shutdown: Arc::new(stream.try_clone()?),
             reader: stream,
-            transport: Some(Arc::new(Mutex::new(transport))),
-            keyed: key.is_some(),
-            write_timed_out: Arc::default(),
+            transport,
+            keyed,
+            health: Arc::default(),
         })
     }
 
     pub fn sender(&self) -> Sender {
         Sender {
             writer: self.writer.clone(),
+            shutdown: self.shutdown.clone(),
             transport: self.transport.clone(),
             keyed: self.keyed,
-            write_timed_out: self.write_timed_out.clone(),
+            health: self.health.clone(),
         }
     }
 
@@ -188,49 +212,60 @@ impl Sender {
     }
 
     pub fn close(&self) {
-        if let Ok(writer) = self.writer.lock() {
-            let _ = writer.shutdown(std::net::Shutdown::Both);
-        }
+        self.health.closed.store(true, Ordering::SeqCst);
+        let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
+    }
+
+    #[cfg(test)]
+    pub fn connected_for_test() -> (Sender, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(&[PLAINTEXT_PREAMBLE]).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (Connection::accept(server, None, "panel", "mac").unwrap().sender(), client)
     }
 
     pub fn write_timed_out(&self) -> bool {
-        self.write_timed_out.load(Ordering::SeqCst)
+        self.health.write_timed_out.load(Ordering::SeqCst)
     }
 
     pub fn send(&self, message_type: u16, data: &[u8]) -> io::Result<()> {
-        let result = self.write(message_type, data);
-        if result.as_ref().is_err_and(|error| matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)) {
-            self.write_timed_out.store(true, Ordering::SeqCst);
+        self.health.usable()?;
+        let mut writer = self.writer.lock().map_err(protocol_error)?;
+        self.health.usable()?;
+        let result = self.write(&mut writer, message_type, data);
+        if let Err(error) = &result {
+            self.health.fail(error);
         }
         result
     }
 
-    fn write(&self, message_type: u16, data: &[u8]) -> io::Result<()> {
+    fn write(&self, writer: &mut TcpStream, message_type: u16, data: &[u8]) -> io::Result<()> {
         let Some(transport) = &self.transport else {
             let mut frame = vec![PLAINTEXT_PREAMBLE];
             write_varint(&mut frame, data.len());
             write_varint(&mut frame, message_type as usize);
             frame.extend_from_slice(data);
-            return self.writer.lock().map_err(protocol_error)?.write_all(&frame);
+            return writer.write_all(&frame);
         };
         let mut plain = Vec::with_capacity(data.len() + 4);
         plain.extend_from_slice(&message_type.to_be_bytes());
         plain.extend_from_slice(&(data.len() as u16).to_be_bytes());
         plain.extend_from_slice(data);
         let mut encrypted = vec![0u8; plain.len() + 16];
-        let mut writer = self.writer.lock().map_err(protocol_error)?;
         let length = transport
             .lock()
             .map_err(protocol_error)?
             .write_message(&plain, &mut encrypted)
             .map_err(protocol_error)?;
-        write_frame(&mut writer, &encrypted[..length])
+        write_frame(writer, &encrypted[..length])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn a_write_that_times_out_is_remembered_for_every_sender() {
@@ -246,6 +281,51 @@ mod tests {
         let error = (0..2_000).find_map(|_| sender.send(1, &frame).err()).unwrap();
         assert!(matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
         assert!(other.write_timed_out());
+        drop(client);
+    }
+
+    fn plaintext_connection(write_timeout: std::time::Duration) -> (Connection, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(&[PLAINTEXT_PREAMBLE]).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_write_timeout(Some(write_timeout)).unwrap();
+        (Connection::accept(server, None, "panel", "mac").unwrap(), client)
+    }
+
+    #[test]
+    fn close_returns_at_once_and_ends_a_blocked_send() {
+        let (connection, client) = plaintext_connection(std::time::Duration::from_secs(5));
+        let sender = connection.sender();
+        let blocked = std::thread::spawn(move || {
+            let frame = vec![0u8; 60_000];
+            loop {
+                if let Err(error) = sender.send(1, &frame) {
+                    return (error, Instant::now());
+                }
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let started = Instant::now();
+        connection.sender().close();
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        let (error, failed_at) = blocked.join().unwrap();
+        assert!(failed_at >= started);
+        assert!(failed_at.duration_since(started) < std::time::Duration::from_secs(1));
+        assert!(!matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+        assert!(connection.sender().send(1, b"after close").is_err());
+        drop(client);
+    }
+
+    #[test]
+    fn a_send_after_a_timed_out_write_fails_at_once() {
+        let (connection, client) = plaintext_connection(std::time::Duration::from_millis(500));
+        let sender = connection.sender();
+        let frame = vec![0u8; 60_000];
+        (0..2_000).find_map(|_| sender.send(1, &frame).err()).unwrap();
+        let started = Instant::now();
+        assert!(connection.sender().send(1, b"x").is_err());
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
         drop(client);
     }
 

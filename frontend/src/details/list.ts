@@ -16,7 +16,7 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
   static styles = [
     ...WallViewDetail.styles,
     css`
-      .list{position:absolute;left:0;right:0;top:52px;bottom:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y;will-change:transform}
+      .list{position:absolute;left:0;right:0;top:56px;bottom:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y;will-change:transform}
       .list::-webkit-scrollbar{display:none}
       .r{position:relative;height:60px;display:flex;align-items:center;gap:12px;padding:0 0 0 14px;border-top:1px solid rgba(46,58,77,.6)}
       .r:first-child{border-top:none}

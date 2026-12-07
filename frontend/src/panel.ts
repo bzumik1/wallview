@@ -859,7 +859,7 @@ export class WallViewPanel extends HTMLElement {
       temp && Number.isFinite(Number(temp.state))
         ? html`<span class="temp">${numberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Number(temp.state))}°</span>`
         : humidity && Number.isFinite(Number(humidity.state))
-          ? html`<span class="temp">${icon("drop", 16)}${numberFormat(lang, { maximumFractionDigits: 0 }).format(Number(humidity.state))} %</span>`
+          ? html`<span class="temp">${icon("drop", 16)}${numberFormat(lang, { maximumFractionDigits: 0 }).format(Number(humidity.state))}\u00a0%</span>`
           : "";
     return html`<button class="title" data-index-open>${view.title}${icon("chevdown", 16)}</button>${value}<span class="time">${formatTime(hass)}</span>`;
   }

@@ -23,7 +23,7 @@ Only the Home Assistant intents bug report has been sent upstream, as far as the
 ## Common gaps
 
 - Linux patches: plain diffs without a mail header, commit message or `Signed-off-by` inside the file; written against 6.18 stable (6.18.63); no recorded `checkpatch.pl` or `dtbs_check` run; not rebased on the subsystem trees.
-- WebKit patches: written against WPE WebKit 2.50.5; headers say `From: WallView`, `Upstream-Status: Pending`, no `Signed-off-by`; not rebased on WebKit main.
+- WebKit patches: written against WPE WebKit 2.50.5; headers say `From: WallView`, `Upstream: not submitted yet` (Buildroot's trailer), no `Signed-off-by`; not rebased on WebKit main.
 - U-Boot patches: plain diffs without a mail header or `Signed-off-by`.
 
 ## Linux kernel
@@ -94,7 +94,7 @@ PR #9 was closed because WebKit became the conservative fallback engine; its pat
 
 | Patch | What it does | Status |
 |---|---|---|
-| `0001-Stack-the-panel-UI-above-every-other-client` | The client with uid `CAGE_UI_UID` is stacked above all others. | not for upstream: `Upstream-Status: Inappropriate [WallView specific]` in the patch |
+| `0001-Stack-the-panel-UI-above-every-other-client` | The client with uid `CAGE_UI_UID` is stacked above all others. | not for upstream: `Upstream: N/A WallView specific` in the patch |
 | `0002-Offer-other-clients-only-the-globals-the-browser-needs` | Other clients see only an allowlist of Wayland globals. | not for upstream: same header |
 
 [Panel UI](panel-ui.md) plans a further cage change for the display hand-over; it has no patch yet.
@@ -186,4 +186,4 @@ Checked against core 2026.12.0, `homeassistant/components/esphome/assist_satelli
 ## Not upstream projects
 
 - Touch controller firmware changes and `tools/touchfw/snapfix/` (draft PR #24): they change the vendor's closed firmware and our own `wallview-touch`.
-- `reference/vendor/`: decompiled vendor device tree, reference only.
+- `reference/vendor/`: decompiled vendor device tree; a hardware reference, and compiled unchanged into the `RSCE` resource of our boot images for the vendor U-Boot (`reference/vendor/README.md`).

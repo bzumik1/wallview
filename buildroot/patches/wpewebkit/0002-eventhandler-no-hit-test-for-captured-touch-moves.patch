@@ -9,7 +9,7 @@ main thread during a drag on a Home Assistant dashboard. Use the
 capturing element when there is one and hit-test only after the capture
 was released.
 
-Upstream-Status: Pending
+Upstream: not submitted yet
 ---
 --- a/Source/WebCore/page/EventHandler.cpp	2026-11-27 02:14:03.454943321 +0100
 +++ b/Source/WebCore/page/EventHandler.cpp	2026-11-27 02:14:58.208193843 +0100
