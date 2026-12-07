@@ -6,10 +6,10 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 
 ## Design tokens
 
-[`tokens.json`](tokens.json) is the single source of every colour, size and timing below; one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
+[`tokens.json`](tokens.json) is the single source of every colour, size and timing below (the dashboard still has literal colours to move into it, #249); one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
-- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities, background (gradient and glows) and the tints of colour tokens (`rgba()` with an alpha) are copied by hand and not checked.
-- `wallview-ui` keeps its colours, clock size, tracking and positions, and background picture as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI.
+- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities, background (gradient and glows), the tints of colour tokens (`rgba()` with an alpha) and literal colours (token hexes written out, a few off-token shades for icons, art and slats; #249) are copied by hand and not checked.
+- `wallview-ui` keeps its colours, clock and date size, tracking and positions, and background (gradient and glows) as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI. Its radii, spacing and type sizes are literals in the drawing code and not checked.
 - The mockups in [`panel-ui/`](panel-ui/) and [`ha-dashboard/`](ha-dashboard/) (mockups and prototype) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
 Sizes are in dp: 1 dp is one CSS px of the 320×320 dp layout, 1.5 physical px or 0.225 mm. Contrast ratios below are WCAG 2 ratios on `surface` `#0F172A`.
@@ -25,7 +25,7 @@ Dark theme only.
 | `primary-dark` | `#003DFF` | the logo and the background's second glow | – |
 | `primary-fill` | `#0066D6` | every filled control with white text: active segment, Auto on, slider fills, primary buttons (white on it 5.4:1; on `primary` only 3.7:1) | – |
 | `safe-fill`, `safe-text` | `#E2E8F0`, `#0F172A` | the safe choice of a prompt (Deny, Cancel), so blue never means "do it" in one place and "don't" in another (14.5:1) | – |
-| `surface` | `#0F172A` | screen background under the background | – |
+| `surface` | `#0F172A` | the screen's base colour, under the background gradient and glows | – |
 | `elevated` | `#1E293B` | cards and controls on the native screens | – |
 | `border` | `#2E3A4D` | 1 dp card and control borders, list hairlines | 1.6:1 |
 | `text` | `#F8FAFC` | primary text | 17.1:1 |
@@ -121,7 +121,7 @@ Fully round shapes (dots, the (i) container, progress bars, the grabber) use hal
 | `prompt-ms` | 200 | a prompt slides up |
 | `digits-ms` | 250 | changing clock digits cross-fade |
 | `to-dashboard-ms` | 150 | a native screen fades out over a freshly drawn dashboard |
-| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.333, 1, 0.667, 1)`, the exact `cubic-bezier(1/3, 1, 2/3, 1)` = 1 − (1 − t)³ rounded to three decimals) | the control centre settles |
+| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.333, 1, 0.667, 1)`: the exact curve `cubic-bezier(1/3, 1, 2/3, 1)`, which is 1 − (1 − t)³, rounded to three decimals) | the control centre settles |
 | `loops-for-s` | 120 | loops stop after the first 2 min of a state |
 | `pixel-shift-px` | 4 | long-shown screens shift against image retention |
 
@@ -129,7 +129,7 @@ The rules behind them (one moving element per screen, calm states, degrade to cu
 
 ## Surfaces and effects
 
-- Background: static, `surface` with three soft glows, from `background` in the tokens; `wallview-ui` renders it once as a picture, dithered at 480×480 px, and the dashboard draws the same gradient and glows with CSS (whether it needs a dithered picture too is left to the [prototype](../ha-dashboard.md#prototype-first)), so neither change is seen.
+- Background: static, a vertical gradient around `surface` with three soft glows, from `background` in the tokens; `wallview-ui` renders it once as a picture, dithered at 480×480 px, and the dashboard draws the same gradient and glows with CSS (whether it needs a dithered picture too is left to the [prototype](../ha-dashboard.md#prototype-first)), so neither change is seen.
 - Glass: translucent cards over that background, no live `backdrop-filter`.
 - Glow: pre-rendered and used sparingly; nothing glows in motion except the logo's breathing and Identify's border, nothing glows at night.
 
