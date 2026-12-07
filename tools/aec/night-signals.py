@@ -79,6 +79,8 @@ def read_wav(path):
     with wave.open(path, "rb") as src:
         channels, width, rate, frames = src.getnchannels(), src.getsampwidth(), src.getframerate(), src.getnframes()
         raw = src.readframes(frames)
+    if width not in (2, 4):
+        raise wave.Error(f"{8 * width}-bit samples are not supported")
     data = array.array({2: "h", 4: "i"}[width])
     data.frombytes(raw)
     if sys.byteorder != "little":
@@ -900,12 +902,12 @@ def match_play_start(item, base, signals_dir):
         return None, "no loopback stream or trigger_time for the play start"
     try:
         channels, width, rate, data = read_wav(os.path.join(signals_dir, item["source"]))
-    except (OSError, wave.Error, EOFError, KeyError) as error:
+    except (OSError, wave.Error, EOFError) as error:
         return None, f"source {item['source']} not readable: {error}"
     if rate != RATE:
         return None, f"{item['source']} is not {RATE} Hz"
-    if width != 2 or channels == 0:
-        return None, f"{item['source']} is not 16-bit PCM with at least one channel"
+    if width != 2:
+        return None, f"{item['source']} is not 16-bit PCM"
     source = envelope_db([v / FULL16 for v in data[0::channels]])
     loopback = envelope_db([v / FULL16 for v in read_raw(files["pro"], AGENT_PRO["width"])[0::AGENT_PRO["channels"]]])
     if item["action"] != "-":
