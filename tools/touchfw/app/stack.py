@@ -5,7 +5,10 @@ from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 
 import rom
 
-STACK_BYTES = 0x20000370 - 0x20000070
+STACK_TOP = 0x20000370
+RAM_TOP = 0x20000af0
+STACK_BYTES = STACK_TOP - 0x20000070
+RELOCATING = "reset_handler"
 EXCEPTION_FRAME = 32
 REALIGN = 4
 PRIORITY = {"IRQ0": 0x00, "IRQ1": 0x00, "IRQ2": 0x00, "IRQ3": 0x80, "IRQ4": 0x40}
@@ -16,7 +19,7 @@ class StackError(Exception):
 
 
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
-NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "zero_ram": 16, "int_release": 0, "trk_rule": 20, "irq4_i2c": 8, "cb_edge": 32}
+NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "ram_image_app": 0, "int_release": 0, "trk_rule": 20, "irq4_i2c": 8, "cb_edge": 32}
 NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
 CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
 SP_IMMEDIATE = re.compile(r"sp,\s*(?:sp,\s*)?#(0x[0-9a-f]+|\d+)$")
@@ -80,11 +83,47 @@ def target(op_str):
     return int(op_str.strip().lstrip("#"), 0)
 
 
+def literal(image, ins):
+    match = re.fullmatch(r"(r[0-7]), \[pc, #(0x[0-9a-f]+|\d+)\]", ins.op_str)
+    if ins.mnemonic != "ldr" or not match:
+        return None, None
+    where = ((ins.address + 4) & ~3) + int(match.group(2), 0)
+    return match.group(1), int.from_bytes(image[where:where + 4], "little")
+
+
+def branches(mnemonic):
+    return mnemonic in ("b", "bx", "blx") or (mnemonic[:1] == "b" and mnemonic[1:] in CONDITIONS)
+
+
+def relocated_start(image, name, address, end, cs):
+    found = list(cs.disasm(bytes(image[address:address + 4]), address, count=2))
+    register, value = literal(image, found[0]) if found else (None, None)
+    if len(found) < 2 or value != RAM_TOP or (found[1].mnemonic, found[1].op_str) != ("mov", f"sp, {register}"):
+        raise StackError(f"{name}: does not start with sp = {RAM_TOP:#x}")
+    pc = found[1].address + found[1].size
+    pushed = 0
+    while pc < end:
+        ins = next(cs.disasm(bytes(image[pc:pc + 4]), pc, count=1), None)
+        if ins is None:
+            raise StackError(f"{name}: {pc:#06x} does not decode")
+        if ins.mnemonic == "bl":
+            break
+        if ins.mnemonic == "push":
+            pushed += 4 * len(registers(ins.op_str))
+        elif branches(ins.mnemonic) or "sp" in ins.op_str or ("pc" in ins.op_str and not literal(image, ins)[0]):
+            raise StackError(f"{name}: {ins.mnemonic} {ins.op_str} at {pc:#06x} before the stack image is complete")
+        pc += ins.size
+    if pushed != RAM_TOP - STACK_TOP:
+        raise StackError(f"{name}: pushes {pushed} bytes before the first call, {RAM_TOP - STACK_TOP} expected")
+    return pc
+
+
 def decode_frame(image, name, address, size, code):
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     end = address + size
     seen = {}
-    work = [(address, 0, False)]
+    start = relocated_start(image, name, address, end, cs) if name == RELOCATING else address
+    work = [(start, 0, False)]
     deepest = 0
     while work:
         pc, depth, after_call = work.pop()
