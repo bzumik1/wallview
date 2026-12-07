@@ -62,11 +62,12 @@ pub struct Style {
     pub tracking: f32,
     pub tabular: bool,
     pub align: Align,
+    pub break_after: &'static [char],
 }
 
 impl Style {
     pub fn new(weight: Weight, size: f32, line_height: f32) -> Style {
-        Style { weight, size, line_height, tracking: 0.0, tabular: false, align: Align::Left }
+        Style { weight, size, line_height, tracking: 0.0, tabular: false, align: Align::Left, break_after: &[] }
     }
 
     pub fn align(self, align: Align) -> Style {
@@ -75,6 +76,10 @@ impl Style {
 
     pub fn tabular(self, tracking: f32) -> Style {
         Style { tabular: true, tracking, ..self }
+    }
+
+    pub fn break_after(self, break_after: &'static [char]) -> Style {
+        Style { break_after, ..self }
     }
 }
 
@@ -238,27 +243,28 @@ impl Fonts {
         let mut lines = vec![Line::default()];
         let mut clipped = false;
         for word in words(spans) {
-            let mut runs = Vec::new();
-            let mut word_width = 0.0;
-            for (text, emphasis) in word {
-                let (glyphs, run_width) = self.shape(&text, style);
-                runs.push(Run { glyphs, x: word_width, emphasis });
-                word_width += run_width;
-            }
-            let line = lines.last_mut().expect("at least one line");
-            let gap = if line.runs.is_empty() { 0.0 } else { space };
-            if !line.runs.is_empty() && line.width + gap + word_width > width {
-                lines.push(Line::default());
-            }
-            let line = lines.last_mut().expect("at least one line");
-            let offset = if line.runs.is_empty() { 0.0 } else { line.width + space };
-            for mut run in runs {
-                run.x += offset;
-                line.runs.push(run);
-            }
-            line.width = offset + word_width;
-            if line.width > width + 0.01 {
-                clipped = true;
+            let whole = self.shape_word(&word, style);
+            let pieces = if whole.1 > width && !style.break_after.is_empty() {
+                pieces(&word, style.break_after).iter().map(|piece| self.shape_word(piece, style)).collect()
+            } else {
+                vec![whole]
+            };
+            for (index, (runs, piece_width)) in pieces.into_iter().enumerate() {
+                let line = lines.last_mut().expect("at least one line");
+                let gap = if line.runs.is_empty() || index > 0 { 0.0 } else { space };
+                if !line.runs.is_empty() && line.width + gap + piece_width > width + 0.01 {
+                    lines.push(Line::default());
+                }
+                let line = lines.last_mut().expect("at least one line");
+                let offset = if line.runs.is_empty() { 0.0 } else { line.width + gap };
+                for mut run in runs {
+                    run.x += offset;
+                    line.runs.push(run);
+                }
+                line.width = offset + piece_width;
+                if line.width > width + 0.01 {
+                    clipped = true;
+                }
             }
         }
         if lines.len() > max_lines {
@@ -266,6 +272,17 @@ impl Fonts {
             lines.truncate(max_lines);
         }
         Layout { lines, clipped, shortened: false }
+    }
+
+    fn shape_word(&self, word: &[(String, bool)], style: &Style) -> (Vec<Run>, f32) {
+        let mut runs = Vec::new();
+        let mut word_width = 0.0;
+        for (text, emphasis) in word {
+            let (glyphs, run_width) = self.shape(text, style);
+            runs.push(Run { glyphs, x: word_width, emphasis: *emphasis });
+            word_width += run_width;
+        }
+        (runs, word_width)
     }
 
     pub fn outlines(&self, run: &Run, style: &Style, x: f32, baseline: f32) -> Option<tiny_skia::Path> {
@@ -328,6 +345,25 @@ fn words(spans: &[Span]) -> Vec<Vec<(String, bool)>> {
     }
     words.retain(|word| !word.is_empty());
     words
+}
+
+fn pieces(word: &[(String, bool)], break_after: &[char]) -> Vec<Vec<(String, bool)>> {
+    let characters: Vec<(char, bool)> =
+        word.iter().flat_map(|(text, emphasis)| text.chars().map(|character| (character, *emphasis))).collect();
+    let mut pieces: Vec<Vec<(String, bool)>> = vec![Vec::new()];
+    for (index, &(character, emphasis)) in characters.iter().enumerate() {
+        let piece = pieces.last_mut().expect("at least one piece");
+        match piece.last_mut() {
+            Some((text, last_emphasis)) if *last_emphasis == emphasis => text.push(character),
+            _ => piece.push((character.to_string(), emphasis)),
+        }
+        let next_breaks = characters.get(index + 1).is_some_and(|(next, _)| break_after.contains(next));
+        if break_after.contains(&character) && !next_breaks {
+            pieces.push(Vec::new());
+        }
+    }
+    pieces.retain(|piece| !piece.is_empty());
+    pieces
 }
 
 struct Outline {
@@ -456,6 +492,28 @@ mod tests {
     #[test]
     fn unknown_placeholders_stay_visible() {
         assert_eq!(spans("{missing}", &[]), plain("{missing}"));
+    }
+
+    #[test]
+    fn a_word_breaks_after_each_separator() {
+        let word = vec![("2001:db8:".to_string(), false), ("1.2+g9".to_string(), true)];
+        let texts: Vec<Vec<String>> =
+            pieces(&word, &[':', '.', '+']).into_iter().map(|piece| piece.into_iter().map(|(text, _)| text).collect()).collect();
+        assert_eq!(texts, [vec!["2001:"], vec!["db8:"], vec!["1."], vec!["2+"], vec!["g9"]]);
+        assert_eq!(pieces(&word, &[':', '.', '+'])[4], vec![("g9".to_string(), true)]);
+        let word = vec![("ab".to_string(), false), ("cd:".to_string(), true), ("ef".to_string(), false)];
+        assert_eq!(pieces(&word, &[':']), [vec![("ab".to_string(), false), ("cd:".to_string(), true)], vec![("ef".to_string(), false)]]);
+        assert_eq!(pieces(&word, &[]), vec![word]);
+    }
+
+    #[test]
+    fn a_run_of_separators_stays_together() {
+        let texts = |word: Vec<(String, bool)>| -> Vec<String> {
+            pieces(&word, &[':', '.', '+']).into_iter().map(|piece| piece.into_iter().map(|(text, _)| text).collect()).collect()
+        };
+        assert_eq!(texts(vec![("2a02:c0::1".to_string(), false)]), ["2a02:", "c0::", "1"]);
+        assert_eq!(texts(vec![("a:".to_string(), false), (":b".to_string(), true)]), ["a::", "b"]);
+        assert_eq!(texts(vec![("::1".to_string(), false)]), ["::", "1"]);
     }
 
     #[test]

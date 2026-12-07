@@ -24,6 +24,8 @@ const WARNING_TEXT: u32 = 0xFBBF24;
 const STEP_RING: u32 = 0x3A475B;
 const WIDTH: f32 = 320.0;
 const BESIDE_INFO_WIDTH: f32 = 264.0;
+const INFO_ZONE: f32 = 276.0;
+const VALUE_BREAKS: &[char] = &[':', '.', '+'];
 
 const BACKGROUND: Background = Background {
     base: [(0.0, 0x0D1526), (0.6, 0x0F172A), (1.0, 0x0E1830)],
@@ -105,6 +107,12 @@ pub fn prepare() {
 fn dashboard_background() -> &'static Pixmap {
     static PICTURE: OnceLock<Pixmap> = OnceLock::new();
     PICTURE.get_or_init(|| BACKGROUND.render())
+}
+
+fn keep_info_zone_free(canvas: &mut Canvas, what: &str, right: f32, bottom: f32) {
+    if right > INFO_ZONE && bottom > INFO_ZONE {
+        canvas.clipped.push(format!("{what} reaches into the (i) button's zone, to {right} dp × {bottom} dp"));
+    }
 }
 
 fn info_button(canvas: &mut Canvas) {
@@ -275,7 +283,7 @@ fn info(canvas: &mut Canvas, view: &View) {
         (strings.info_address, vec![address], TEXT),
     ];
     let key_style = Style::new(Weight::Regular, 14.0, 19.0);
-    let value_style = Style::new(Weight::Regular, 14.0, 19.0).align(Align::Right);
+    let value_style = Style::new(Weight::Regular, 14.0, 19.0).align(Align::Right).break_after(VALUE_BREAKS);
     let value_width = 168.0;
     let values: Vec<Vec<Vec<Span>>> = rows.iter().map(|(_, value, _)| value_lines(canvas, value, &value_style, value_width)).collect();
     let value_heights: Vec<f32> = values
@@ -362,10 +370,13 @@ fn setup(canvas: &mut Canvas, view: &View) {
         canvas.text(&plain(strings.step_names[step]), name_style, Frame::new(50.0, y + 6.5, 130.0, 1), colors(TEXT));
         let value_style = Style::new(Weight::Regular, 14.0, 17.0).align(Align::Right);
         canvas.text(&value, value_style, Frame::new(184.0, y + 8.0, 120.0, 1), colors(TEXT_2));
+        keep_info_zone_free(canvas, "Setup step done", 304.0, y + 33.0);
         y += 36.0;
     }
 
-    y = active_card(canvas, view, active, y) + 3.0;
+    y = active_card(canvas, view, active, y);
+    keep_info_zone_free(canvas, "Setup card", 308.0, y);
+    y += 3.0;
 
     if active < 2 {
         let number_style = Style::new(Weight::SemiBold, 13.0, 16.0).align(Align::Centre);
@@ -383,14 +394,16 @@ fn setup(canvas: &mut Canvas, view: &View) {
             let number = (step + 1).to_string();
             canvas.text(&plain(&number), number_style, Frame::new(x, y + 8.5, 24.0, 1), colors(TEXT_3));
             canvas.text(&name, name_style, Frame::new(x + 34.0, y + 6.5, width, 1), colors(TEXT_3));
+            keep_info_zone_free(canvas, "Setup step to come", x + 34.0 + width, y + 33.0);
             x += 34.0 + width + 14.0;
         }
         y += 33.0;
     }
 
     if active == 0 {
-        in_range(canvas, view, y + 6.0);
+        let right = in_range(canvas, view, y + 6.0);
         y += 6.0 + 44.0;
+        keep_info_zone_free(canvas, "Networks in range", right, y);
     }
     if y > 320.0 {
         canvas.clipped.push(format!("Setup ends at {y} dp, below the screen"));
@@ -460,7 +473,7 @@ fn joined_after_one_letter_words(name: &str) -> String {
     result
 }
 
-fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
+fn in_range(canvas: &mut Canvas, view: &View, top: f32) -> f32 {
     let label_style = Style::new(Weight::SemiBold, 14.0, 17.0);
     let label = plain(view.strings.in_range);
     let label_width = canvas.measure(&label, &label_style);
@@ -506,10 +519,10 @@ fn in_range(canvas: &mut Canvas, view: &View, top: f32) {
     let rest = networks.len() - chosen.len();
     if rest > 0 {
         let label = if chosen.is_empty() { spans(view.strings.in_range_count(rest), &[("count", &rest.to_string())]) } else { more(rest) };
-        let width = canvas.measure(&label, &item_style);
-        canvas.text(&label, item_style, Frame::new(x, top + 13.5, width, 1), colors(TEXT_3));
+        canvas.text(&label, item_style, Frame::new(x, top + 13.5, limit - x, 1), colors(TEXT_3));
     }
     canvas.icon(&NEXT, end, top + 13.5, 17.0, rgb(TEXT_3), 2.0);
+    end + 17.0
 }
 
 #[cfg(test)]
