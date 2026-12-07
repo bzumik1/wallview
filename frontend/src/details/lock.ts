@@ -48,7 +48,7 @@ export class WallViewLockDetail extends WallViewDetail {
     const holding = this.expect.has("hold");
     const action = holding && this.action ? this.action : locked ? "unlock" : "lock";
     const word = holding ? t(lang, action === "lock" ? "locking" : "unlocking") : hass.formatEntityState ? hass.formatEntityState(s) : s.state;
-    const unavailable = s.state === "unavailable" || this.disconnected;
+    const unavailable = s.state === "unavailable" || this.showsOffline;
     const failed = this.expect.failed;
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
       ${this.header()}

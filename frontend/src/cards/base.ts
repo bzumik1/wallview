@@ -24,18 +24,27 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   managed = false;
   compact = false;
   paused = false;
-  offline = false;
   latest?: HomeAssistant;
   protected pending?: Pending<S>;
   protected failedUntil = 0;
   private failedExpected?: (hass: HomeAssistant) => boolean;
   private failTimer = 0;
   private _hass?: HomeAssistant;
+  private isOffline = false;
   private press = new PressController(this, {
     tap: (target) => this.onTap(target),
     longPress: (target) => this.onLongPress(target),
     pressed: (target, on) => target.toggleAttribute("data-pressed", on),
   });
+
+  get offline(): boolean {
+    return this.isOffline;
+  }
+
+  set offline(offline: boolean) {
+    this.isOffline = offline;
+    this.toggleAttribute("offline", offline);
+  }
 
   get hass(): HomeAssistant | undefined {
     return this._hass;
@@ -117,6 +126,10 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
 
   protected get disconnected(): boolean {
     return this._hass?.connected === false;
+  }
+
+  protected get showsOffline(): boolean {
+    return this.managed ? this.offline : this.disconnected;
   }
 
   protected command(expected: (hass: HomeAssistant) => boolean, call: () => Promise<unknown>, shown?: S): boolean {

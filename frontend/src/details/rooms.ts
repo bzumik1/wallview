@@ -87,7 +87,7 @@ export class WallViewRoomsDetail extends WallViewDetail<RoomsConfig> {
       <div class="grid">
         ${this.config.rooms.map((room) => {
           const count = this.lightsOn(room.area);
-          return html`<div class="room${room.page === this.config.current ? " cur" : ""}" data-press=${`page:${room.page}`}><div class="n">${room.name}</div>${count ? html`<div class="c">${count}</div>` : nothing}</div>`;
+          return html`<div class="room${room.page === this.config.current ? " cur" : ""}" data-press=${`page:${room.page}`} data-nav><div class="n">${room.name}</div>${count ? html`<div class="c">${count}</div>` : nothing}</div>`;
         })}
       </div>`;
   }

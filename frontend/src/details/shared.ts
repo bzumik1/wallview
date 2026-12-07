@@ -1,10 +1,10 @@
-import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult, unsafeCSS } from "lit";
 import type { HassEntity, HomeAssistant } from "../hass";
 import { t } from "../i18n";
 import { icon, type IconName } from "../icons";
 import { entityName } from "../names";
 import { PressController } from "../press";
-import { background, tokens } from "../tokens";
+import { background, disabledOpacity, tokens } from "../tokens";
 
 export const SEND_INTERVAL_MS = 250;
 export const ECHO_IGNORE_MS = 1000;
@@ -204,6 +204,10 @@ export class HoldController {
   }
 }
 
+const INACTIVE_CONTROLS = ".btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint";
+
+const whenInactive = (selector: string) => unsafeCSS([":host([offline])", ":host([unavailable])"].map((host) => `${host} ${selector}`).join(","));
+
 export const detailStyles = css`
   :host{position:absolute;inset:0;display:block;overflow:hidden;isolation:isolate}
   .bar{position:absolute;left:0;right:0;top:8px;height:44px;display:flex;align-items:center;gap:4px;padding:0 8px 0 2px;z-index:1;pointer-events:none}
@@ -217,7 +221,6 @@ export const detailStyles = css`
   .t2 .st{font-size:13px;color:var(--wv-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .t2 .st.warn{color:var(--wv-warning)}
   .btn{position:relative;overflow:hidden;border-radius:18px;background:rgba(148,163,184,.14);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);padding:0}
-  .btn[disabled]{opacity:.45}
   .btn .fill,.pill .fill{position:absolute;left:0;top:0;bottom:0;width:100%;background:rgba(10,132,255,.45);transform-origin:0 0;transform:scaleX(0)}
   [data-holding] .fill{animation:hold var(--hold,1500ms) linear forwards;will-change:transform}
   .btn.done .fill{transform:none}
@@ -228,10 +231,11 @@ export const detailStyles = css`
   .chip.on{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
   .v{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:500;color:var(--wv-primary-light)}
   .v span{color:var(--wv-text)}
-  .pending{opacity:.6}
+  .pending:not([disabled]){opacity:.6}
   .warn{color:var(--wv-warning)}
   [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(255,255,255,.08);pointer-events:none}
-  :host([offline]) :is(.btn,.chip,.round,.power,.cbtn,.sw,.mode,.row,.r,.room,.pill,.dial,.win,.door,.ctl,.vol,.art,.trk,.prog,.val,.state,.target,.vals,.tcap,.hint){opacity:.45}
+  ${whenInactive(`:is(${INACTIVE_CONTROLS})`)}{opacity:${disabledOpacity};pointer-events:none}
+  ${whenInactive(`:is(${INACTIVE_CONTROLS}) :is(${INACTIVE_CONTROLS},[disabled],.pending)`)}{opacity:1}
 `;
 
 const sameTarget = (a: DetailConfig, b: DetailConfig): boolean => a.entity === b.entity && (a.entities ?? []).join() === (b.entities ?? []).join();
@@ -251,10 +255,12 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   private isActive = false;
   private isOffline = false;
   private press = new PressController(this, {
-    tap: (target) => (target.dataset.press === "back" ? this.close() : this.onPress(target.dataset.press ?? "", target)),
+    tap: (target) => this.tap(target),
     pressed: (target, on) => target.toggleAttribute("data-pressed", on),
   });
-  private hold = new HoldController(this, (target) => this.onHold(target.dataset.action ?? "", target));
+  private hold = new HoldController(this, (target) => {
+    if (!this.inactive) this.onHold(target.dataset.action ?? "", target);
+  });
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -300,6 +306,13 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     if (this.hass !== hass) this.hass = hass;
   }
 
+  private tap(target: HTMLElement): void {
+    const action = target.dataset.press ?? "";
+    if (action === "back") return this.close();
+    if (this.inactive && !target.hasAttribute("data-nav")) return;
+    this.onPress(action, target);
+  }
+
   protected onPress(_action: string, _target: HTMLElement): void {}
 
   protected onHold(_action: string, _target: HTMLElement): void {}
@@ -323,6 +336,8 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
     if (this.hass) this.expect.check(this.hass);
+    this.toggleAttribute("unavailable", this.unavailable);
+    if (!this.overlay) this.toggleAttribute("offline", this.disconnected);
   }
 
   getCardSize(): number {
@@ -341,6 +356,18 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     return this.hass?.connected === false;
   }
 
+  protected get unavailable(): boolean {
+    return this.stateObj?.state === "unavailable";
+  }
+
+  protected get showsOffline(): boolean {
+    return this.overlay ? this.offline : this.disconnected;
+  }
+
+  protected get inactive(): boolean {
+    return this.disconnected || this.unavailable;
+  }
+
   protected close(): void {
     this.dispatchEvent(new CustomEvent("wallview-close", { bubbles: true, composed: true }));
   }
@@ -348,7 +375,7 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   protected bar(title: unknown, subtitle: unknown, extra: TemplateResult | typeof nothing = nothing, glyph: IconName = "back", action: string | undefined = this.overlay ? "back" : undefined): TemplateResult {
     const lang = this.hass?.locale?.language;
     const warning = this.offline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
-    const back = action ? html`<button class="back" data-press=${action} aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
+    const back = action ? html`<button class="back" data-press=${action} ?data-nav=${action !== "back"} aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
     return html`<div class="bar${action ? "" : " solo"}">${back}<div class="t2"><span class="title">${title}</span><div class="st${warning ? " warn" : ""}">${warning ?? subtitle}</div></div>${extra}</div>`;
   }
 

@@ -1,5 +1,7 @@
 import { css, unsafeCSS } from "lit";
-import { color, font } from "../../docs/design/tokens.json";
+import { color, font, state } from "../../docs/design/tokens.json";
+
+export const disabledOpacity = state.disabled.opacity;
 
 const vars = Object.entries(color)
   .map(([name, value]) => `--wv-${name}:${value};`)
@@ -17,6 +19,9 @@ export const tokens = css`
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
+  }
+  [disabled] {
+    opacity: ${disabledOpacity};
   }
 `;
 
@@ -239,9 +244,6 @@ export const tileStyles = css`
     font: inherit;
     padding: 0;
   }
-  .btns button.stop[disabled] {
-    opacity: 0.45;
-  }
   .btns button.stop {
     background: var(--wv-text);
     color: var(--wv-surface);
@@ -287,5 +289,8 @@ export const tileStyles = css`
   }
   .unavailable .name {
     color: var(--wv-text-2);
+  }
+  :host([offline]) :is([disabled], .pending) {
+    opacity: 1;
   }
 `;

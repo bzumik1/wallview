@@ -399,6 +399,7 @@ export class WallViewPanel extends HTMLElement {
         this.offline = false;
         this.removeAttribute("offline");
         for (const entry of this.overlayCache.values()) entry.element.offline = false;
+        for (const page of this.pages) for (const card of page.cards) card.offline = false;
         for (const card of this.latestCards) {
           card.offline = false;
           card.refresh();
@@ -415,6 +416,7 @@ export class WallViewPanel extends HTMLElement {
     this.offline = true;
     this.setAttribute("offline", "");
     for (const entry of this.overlayCache.values()) entry.element.offline = true;
+    for (const page of this.pages) for (const card of page.cards) card.offline = true;
     for (const card of this.latestCards) {
       card.offline = true;
       card.refresh();
@@ -835,6 +837,7 @@ export class WallViewPanel extends HTMLElement {
       const card = this.createCard(config, view);
       card.managed = true;
       card.compact = six;
+      card.offline = this.offline;
       if (config.type === HOME) this.latestCards.add(card);
       cards.push(card);
       const visibility = (config as CardConfig & { visibility?: unknown }).visibility;

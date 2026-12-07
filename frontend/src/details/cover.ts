@@ -120,7 +120,7 @@ export class WallViewCoverDetail extends WallViewDetail {
   }
 
   private down = (event: PointerEvent): void => {
-    if (!event.isPrimary || this.disconnected || !(this.features & SET_POSITION)) return;
+    if (!event.isPrimary || this.inactive || !(this.features & SET_POSITION)) return;
     const element = event.currentTarget as HTMLElement;
     element.setPointerCapture(event.pointerId);
     this.drag = { pointer: event.pointerId, y: event.clientY, start: this.shownPosition(), moved: false, height: element.getBoundingClientRect().height || this.windowHeight() };
@@ -217,7 +217,7 @@ export class WallViewCoverDetail extends WallViewDetail {
     const hass = this.hass;
     if (!s || !hass) return nothing;
     const lang = hass.locale?.language;
-    const unavailable = s.state === "unavailable" || this.disconnected;
+    const unavailable = s.state === "unavailable" || this.showsOffline;
     const door = this.isDoor;
     const features = this.features;
     const tilt = !door && features & (OPEN_TILT | CLOSE_TILT);
