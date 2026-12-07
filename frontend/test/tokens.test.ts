@@ -9,6 +9,7 @@ const ONE_OFF_COLOURS: Record<string, string[]> = {
     "#fdba74",
     "#fef3c7",
     "#fff",
+    "#fff",
     "hsl(0 90% 58%)",
     "hsl(120 90% 50%)",
     "hsl(180 90% 50%)",
@@ -38,12 +39,12 @@ const NAMED_COLOURS =
   "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen".split(" ");
 
 const COLOUR_PROPERTY =
-  /(?<![\w-])(?:--[\w-]+|color|background(?:-color|-image)?|border(?:-[a-z]+)*|outline(?:-color)?|fill|stroke|stop-color|flood-color|lighting-color|box-shadow|text-shadow|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|scrollbar-color|-webkit-tap-highlight-color)\s*[:=]\s*["']?((?:\$\{[^}]*\}|[^;{}"'`])*)/gi;
+  /(?<![\w-])(?:--[\w-]+|color|filter|mask|-webkit-mask|-webkit-text-fill-color|-webkit-text-stroke(?:-color)?|background(?:-color|-image)?|border(?:-[a-z]+)*|outline(?:-color)?|fill|stroke|stop-color|flood-color|lighting-color|box-shadow|text-shadow|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|scrollbar-color|-webkit-tap-highlight-color)\s*[:=]\s*["']?((?:\$\{[^}]*\}|[^;{}"'`])*)/gi;
 const NAMED_COLOUR = new RegExp(`(?<![\\w$.#-])(?:${NAMED_COLOURS.join("|")})(?![\\w-])`, "gi");
 const HEX_COLOUR = /#[0-9a-f]{3,8}(?![\w-])/gi;
-const COLOUR_FUNCTION = /(?<![\w$.-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((?!var\(--wv-[a-z-]+-rgb\))/gi;
+const COLOUR_FUNCTION = /(?<![\w$.-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((?!var\(--wv-[a-z0-9-]+-rgb\))/gi;
 
-const RADIUS = /(?<![\w-])border-(?:(?:top|bottom|start|end)-(?:left|right|start|end)-)?radius\s*:\s*((?:\$\{[^}]*\}|[^;{}"'`])*)/gi;
+const RADIUS = /(?<![\w-])(?:-webkit-)?border-(?:(?:top|bottom|start|end)-(?:left|right|start|end)-)?radius\s*:\s*((?:\$\{[^}]*\}|[^;{}"'`])*)/gi;
 const LENGTH = /(-?\d*\.?\d+)([a-z%]*)/gi;
 const SIZE = /(?<![\w-])(width|height)\s*:\s*([0-9.]+)px/g;
 
@@ -67,7 +68,7 @@ const colourLiterals = (text: string): string[] => {
     return balanced(call, call.indexOf("("));
   });
   const named = [...text.matchAll(COLOUR_PROPERTY)].flatMap((match) => [...match[1].matchAll(NAMED_COLOUR)].map((word) => word[0]));
-  return [...new Set([...hexes, ...functions, ...named].map((literal) => literal.toLowerCase().replace(/\s+/g, " ")))].sort();
+  return [...hexes, ...functions, ...named].map((literal) => literal.toLowerCase().replace(/\s+/g, " ")).sort();
 };
 
 const ruleAround = (text: string, index: number): string => {
@@ -112,11 +113,13 @@ describe("the dashboard takes its colours and radii from tokens.json", () => {
     expect(colourLiterals("a{background:oklch(70% .1 200);border-color:hwb(0 0% 0%);fill:color(srgb 1 0 0)}")).toEqual(["color(srgb 1 0 0)", "hwb(0 0% 0%)", "oklch(70% .1 200)"]);
     expect(colourLiterals("<circle fill=\"red\"></circle>")).toEqual(["red"]);
     expect(colourLiterals("`rgb(${r},${g},${b})`")).toEqual(["rgb(${r},${g},${b})"]);
-    expect(colourLiterals("a{background:rgba(var(--wv-primary-rgb),.28);color:var(--wv-text)} .blue{white-space:nowrap}")).toEqual([]);
+    expect(colourLiterals("a{background:rgba(var(--wv-primary-rgb),.28);color:rgba(var(--wv-text-2-rgb),.5)} .blue{white-space:nowrap}")).toEqual([]);
+    expect(colourLiterals("a{filter:drop-shadow(0 0 2px black);-webkit-text-fill-color:white}")).toEqual(["black", "white"]);
     expect(offTokenRadii("a{width:36px;height:36px;border-radius:18px 7px}")).toEqual(["7px"]);
+    expect(offTokenRadii("a{-webkit-border-radius:7px}")).toEqual(["7px"]);
     expect(offTokenRadii("a{border-top-left-radius:7px;border-bottom-right-radius:var(--r,9px)}")).toEqual(["7px", "9px"]);
     expect(offTokenRadii("a{border-radius:1em}b{border-radius:${r}px}")).toEqual(["1em", "${r}px"]);
-    expect(offTokenRadii("a{width:200px;height:10px;border-radius:100px}c{height:44px;border-radius:22px}")).toEqual(["100px"]);
+    expect(offTokenRadii("a{width:200px;height:10px;border-radius:100px}c{height:30px;border-radius:15px}")).toEqual(["100px"]);
     expect(offTokenRadii("a{width:10px} <i style=\"height:24px;border-radius:12px\"></i>")).toEqual([]);
     expect(offTokenRadii("a{width:10px} <i style=\"width:6px;border-radius:12px\"></i>")).toEqual(["12px"]);
   });
