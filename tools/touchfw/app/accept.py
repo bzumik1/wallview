@@ -168,6 +168,7 @@ D040_READ = [("w", [0xD0, 0x40]), ("r", 6)]
 SLEEP_FREEZE_FRAMES = 3
 WATCHDOG_RESET_MS = (1.3, 2.5)
 MODE6_RESET_MS = (80, 130)
+STREAM_RESET_MS = (218, 240)
 RESUMED_FRAMES = 3
 STREAM_COMMAND_MS = 400
 STREAM_RISE_MS = 1400
@@ -2319,6 +2320,7 @@ def watchdog6_check(image_path, symbols):
     probe = Step6Probe(sim, symbols, image_path.read_bytes())
     sim.run_ms(duration)
     items, info = halt_items(probe, sim, first(host_writes(sim, 0xD1, 0x0E)))
+    items["the main line reaches the halt wfi after D10E, before the reset"] = info["halt_wfi_reached_ms"] is not None
     return step6_result(STEP6_WATCHDOG_CHECK, sim, items, info, allowed=("watchdog",))
 
 
@@ -2460,7 +2462,7 @@ def stream_check(image_path, symbols, spec, d81):
                                                                      "messages": [("w", [0xD1, spec["command"]])]},
                                    out.get("d109"), d81)
     items.update(mode_items)
-    items.update(d81_items(sim, d81, out.get("d109"), info))
+    items.update(d81_items(sim, d81, out.get("d109"), info, STREAM_RESET_MS))
     info.update({"stream_length": len(data), "stream_ms": [ms(stream["t0"]), ms(stream["t1"])] if stream else None,
                  "stream_head": data[:8].hex(), "channel_tail": data[-(length - 2 * STREAM_MAP):].hex()
                  if spec["command"] == 0x19 else data[:16].hex()})

@@ -456,7 +456,9 @@ not show (G-I2C-9), and that part is **[I]**:
 - `D10E` contains no reset write (the only `SYSRESETREQ` writers are HardFault `0x042c` and `D102` `0x8a74`): the
   1-unit timer period with the tick count at 24 stops the watchdog feed, and the chip resets 1.3-2.5 ms after the
   command, before the frame loop reaches its halt on `halt_flag` (section 7; `touch-readonly-probes.md` 6.8-6.9)
-  **[C]** code, **[C]** measured 2026-12-01. The handler calls `timer_load(1)`, which writes the watchdog counter
+  **[C]** code, **[C]** measured 2026-12-01. When `D10E` lands near the end of a frame, the frame loop reaches the
+  halt first and the reset comes at the same time after the command **[C, sim 2026-12-07]** (route A step-6
+  `watchdog` scenario, touch-firmware-app.md). The handler calls `timer_load(1)`, which writes the watchdog counter
   `0x40000204` = 0, before it sets the tick count to 24 (`0x0dea` before `0x0df2`); IRQ1 (priority 0) can preempt
   IRQ4 between the two.
 - The `0xD1xx` dispatcher, and for `D10E` the timer reload, run inside the interrupt before the low address byte

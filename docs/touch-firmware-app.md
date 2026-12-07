@@ -194,19 +194,20 @@ boot loader returns the computed checksum at `0xA008` **[C]** (touch-controller.
 | frame pacing and modes: tick period from `0x20000a1e`, deep sleep `D105`/`D106`, mode 6 | 5, 5.1, 7, 9.2 |
 | time from reset release to the first I²C answer: the application answers from about 28 ms (end of the boot window, G-BOOT-3) **[C]**; ours must not answer later than the vendor image, because the driver probes after reset and `cstfw` checks the new image with three `info` reads within about 1 s after flashing (rc 4 otherwise, touch-firmware.md 14.6) | G-BOOT-3; 14.6 item 4 |
 
-**May differ** (not host-visible in normal use, or deliberately changed and documented when changed): code
-addresses and size, the callback slot values, stack content, and therefore the bytes a host gets from a one-address-byte
-read at `b >= 0x60` (RAM `0x20000010 + b`, inside the stack), from a read after a bare `0xD1xx` command (one byte
-from `0x200000e1`) (8.2) and the last 8 bytes of the mode-6 channel buffer of `D119` and `D11A` (types `0xCD`,
-`0xEF`): the ROM builds that buffer on its stack with room for `cfg[3] + cfg[4] + 4` = 25 u16 and the per-channel
-test writes 21, so the 4 left over carry whatever the stack held (9.3; step-6 reviewer results); dead vendor code (Keil start-up, scatter table, the uncalled flash function, the gesture
-recogniser path that cannot run); the bytes `0x1dc0-0x1dd3` behind `0xD220-0xD233` (zero on the vendor image; a build
-id could go there, open decision for Jakub, **[I]** that no host relies on zeros); RAM the vendor leaves
-uninitialised at start, which ours zeroes (section 2, G-BOOT-4), so a report read before the first report is built
-returns zeros on ours (with `0xAB` at `D006` on both) and power-on content on the vendor (step-4 reviewer results,
-round 2). Any change of behaviour beyond these
-(other frame period, scan order, thresholds) is a separate, later PR with its own measurement plan; route A first
-reproduces the vendor.
+**May differ** (not host-visible in normal use, or deliberately changed and documented when changed): code addresses
+and size, the callback slot values, stack content, and therefore the bytes a host gets from a one-address-byte read at
+`b >= 0x60` (RAM `0x20000010 + b`, inside the stack), from a read after a bare `0xD1xx` command (one byte from
+`0x200000e1`) (8.2) and the last 8 bytes of the mode-6 channel buffer of `D119` and `D11A` (types `0xCD`, `0xEF`): the
+ROM builds that buffer on its stack with room for `cfg[3] + cfg[4] + 4` = 25 u16 entries (50 bytes) (9.3) and the
+per-channel test writes one u16 for each of the 21 channel pointers it walks (RX entries 0-7 and alternate ch 4-16,
+touch-firmware-config.md 3.4) **[C, sim]**, so the last 4 entries (8 bytes) carry whatever the stack held (step-6
+reviewer results); dead vendor code (Keil start-up, scatter table, the uncalled flash function, the gesture recogniser
+path that cannot run); the bytes `0x1dc0-0x1dd3` behind `0xD220-0xD233` (zero on the vendor image; a build id could go
+there, open decision for Jakub, **[I]** that no host relies on zeros); RAM the vendor leaves uninitialised at start,
+which ours zeroes (section 2, G-BOOT-4), so a report read before the first report is built returns zeros on ours (with
+`0xAB` at `D006` on both) and power-on content on the vendor (step-4 reviewer results, round 2). Any change of
+behaviour beyond these (other frame period, scan order, thresholds) is a separate, later PR with its own measurement
+plan; route A first reproduces the vendor.
 
 ## 6. Test strategy
 
@@ -751,7 +752,11 @@ Acceptance (`accept.py run --step step6`, our image only, 17 checks):
   `rom_recal`) and the counter resumes from 168; the second counter (`D047-D04A`) does not move in sleep and keeps a
   constant distance to `D040`.
 - `watchdog`: `D10E` at 1500.27 ms, the halt `wfi` at 1500.67 ms, one watchdog reset 2.203 ms after the command, then
-  the image boots and runs.
+  the image boots and runs; the item "halt `wfi` reached before the reset" keeps the halt tested, because without it
+  the watchdog would still reset at the same time. In this scenario `D10E` lands near a frame end, so the main line
+  reaches the halt first; in `i2c` it lands early in a frame and the reset comes before the halt, as
+  touch-firmware.md 8.2 describes. The reset time does not depend on it (2.2037 ms vendor and 2.2035 ms ours in
+  `watchdog`, below).
 - `mode6stay` (`D105`, `D106`, `D120`, a read of the stream, `D109`): with `d81_us` 60 the stream runs from 2103.4 to
   2340.9 ms and frames resume at once. With `d81_us` 0 the simulator does not know the duration of the mode-6
   conversion code `0x81` and falls back to 0.771 ms; the watchdog then resets the chip 100.39 ms after `D109`, the
@@ -760,7 +765,16 @@ Acceptance (`accept.py run --step step6`, our image only, 17 checks):
 - Streams with `d81_us` 60: `D120` (type `0xAB`) 208 bytes equal to RAM `0x20000668` at the INT rise, `D119`
   (`0xCD`) 466 bytes, the first 416 equal to `0x20000668` then `0x20000398`, `D11A` (`0xEF`) 50 bytes; no fault, and
   after `D109` `rom_mode6_stream` returns and frames resume with a calibration. `D120` with `d81_us` 0: the same
-  stream, then the S5 watchdog reset 226.8 ms after `D109`.
+  stream, then the S5 watchdog reset 226.8 ms after `D109`, later than in `mode6stay` because the stream transfer
+  clears the tick counter just before `D109` (S5, `m6_transmit`), so the counter needs a full 24 ticks of the
+  mode-6 period (218 ms) before the feeds stop; the accepted window is 218-240 ms. The stream checks compare the
+  `D120` and `D119` map bytes with RAM, and for the channel buffer only its length and that it is not filler:
+  its content parity rests on the reviewer's lockstep (below).
+- Mode-6 claims and `d81_us`: touch-firmware-sim.md S5 keeps mode 6 out of claims until the duration of the
+  conversion code `0x81` is measured. The step-6 items and the claims of touch-firmware-config.md 3.4 are about
+  which pointers the mode-6 functions read, the stream layout and content, and the control flow into and out of
+  mode 6; with `d81_us` 60 and 0 they come out the same, and only the time of a pass and the reset after `D109`
+  depend on the duration. No timing claim about mode 6 is made.
 - `i2c` under each RAM policy: the transfers of that scenario, including a sleep cycle (`D105` at 9540.5 ms, `D106`
   at 10443.0 ms) and `D10E` (reset 2.203 ms after it).
 - Stack: high-water 304 bytes in `sleepreads`, 536 in `mode6stay`; depth below `rom_mode6_stream` 376 and below
@@ -775,9 +789,12 @@ sleeps in the `wfi`, the wake is seen within 3.6 µs; on the three instructions 
 (`lsls`, `bmi`, `wfi`) the core goes to sleep with flag bit 4 already set and wakes only at the host's next
 transaction (100.1 ms later in the sweep). A second window is not swept: a `D106` that arrives between the return of
 `rom_deep_sleep` and the store that clears flag bit 4 is erased, and the chip waits for another `D106`. Both windows
-are the vendor's own wait pattern (5.1 step 2), reproduced deliberately, not fixed **[I]**. They need `D106` within a
-few µs of the waking transaction; a host sends it after a separate waking transfer (at least about 90 µs between bus
-events in the simulator), and the vendor driver resets the chip on resume anyway (5.1).
+are the vendor's own wait pattern, reproduced deliberately, not fixed: the first is **[C, sim]** on both images
+(step-6 reviewer results), the second follows from the order of 5.1 step 2 **[C, code]**. The first window, about
+250 ns ours and 330 ns vendor, recurs after every interrupt return during the wait, not only after the waking
+transfer, so any `D106` whose IRQ4 lands in it is delayed until the next transaction; the second needs `D106`
+within a few µs of the waking transaction. A host sends `D106` after a separate waking transfer (at least about
+90 µs between bus events in the simulator), and the vendor driver resets the chip on resume anyway (5.1).
 
 Read-modify-write races (ISR against main line). IRQ4 sets flag bits in `FLAGS` `0x20000ab0` (bit 3 `D105`, bit 4
 `D106`, bit 5 `D104`, bit 7 in polled mode); the main line read-modify-writes `FLAGS` in windows of 3-5 instructions
