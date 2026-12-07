@@ -6,6 +6,7 @@ LOCK_DIR=${OBC_LOCK_DIR:-/tmp/wallview-panel.lock}
 REGS=${OBC_REGS:-yes}
 DEVMEM=${OBC_DEVMEM:-devmem}
 BOOT_TOOL=${OBC_BOOT_TOOL:-wallview-boot}
+NO_REBOOT=${OBC_NO_REBOOT:-/run/wallview/no-reboot}
 HOLD_SECONDS=900
 IDB_PIN=${OBC_IDB_PIN:-a8116e299e6c2219d065e1018e963d383a326e4ac5ab3ba5e28689dcc61a19da}
 ITB_PIN=${OBC_ITB_PIN:-cce7ba52d1f9cd6a1e18c84af759001133833e21823dfecb4fcd8394cdc2eccb}
@@ -25,6 +26,8 @@ RK809_REGISTERS=/sys/kernel/debug/regmap/0-0020/registers
 
 WRITE=no
 OWNER=
+HELD=no
+PRIOR_HOLD=no
 COPY2_ADVICE="Do not reboot. If the marker is not zero, run disarm; if sector $HEADER holds a valid header, run copy2 BACKUP SHA256, otherwise tell Jakub"
 
 usage() {
@@ -46,7 +49,8 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
 IDBLOADER and ITB must be the pinned production images (idbloader.img $IDB_PIN, u-boot.itb $ITB_PIN).
 s1, s2, arm, rearm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
-With --write, reboots by $BOOT_TOOL and the health supervisor are held for up to $HOLD_SECONDS s and released when the command succeeds.
+With --write, reboots by $BOOT_TOOL and the health supervisor are held for at least $HOLD_SECONDS s. The hold is released when the command succeeds,
+unless a hold was already pending before it or the command is disarm. state and verify are read-only and refuse --write.
 EOF
 	exit 2
 }
@@ -240,14 +244,43 @@ check_lock() {
 	[ "$(cat "$LOCK_DIR/owner" 2>/dev/null)" = "$OWNER" ] || die "the panel lock is not held by \"$OWNER\""
 }
 
+uptime_seconds() {
+	local up rest
+	read -r up rest < /proc/uptime
+	echo "${up%%.*}"
+}
+
+pending_hold() {
+	local until
+	[ -f "$NO_REBOOT" ] || return 1
+	until=
+	read -r until < "$NO_REBOOT" || true
+	case $until in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	[ "$(uptime_seconds)" -lt "$until" ] || return 1
+	echo "$until"
+}
+
 hold_reboots() {
+	local until
 	command -v "$BOOT_TOOL" >/dev/null 2>&1 || die "no $BOOT_TOOL to hold reboots; nothing written"
 	[ "$WRITE" = yes ] || { say "dry run: would hold reboots for $HOLD_SECONDS s ($BOOT_TOOL hold)"; return; }
+	if until=$(pending_hold); then
+		PRIOR_HOLD=yes
+		say "reboots are already held until uptime $until s; this command does not release them"
+		[ "$until" -lt $(($(uptime_seconds) + HOLD_SECONDS)) ] || return 0
+	fi
 	"$BOOT_TOOL" hold "$HOLD_SECONDS" || die "$BOOT_TOOL hold $HOLD_SECONDS failed; nothing written"
+	HELD=yes
 }
 
 release_reboots() {
-	[ "$WRITE" = yes ] || return 0
+	[ "$HELD" = yes ] && [ "$PRIOR_HOLD" = no ] || return 0
+	if [ "$cmd" = disarm ]; then
+		say "disarm keeps the reboot hold; it ends by itself within $HOLD_SECONDS s"
+		return 0
+	fi
 	"$BOOT_TOOL" release || say "WARNING: $BOOT_TOOL release failed; the hold ends by itself within $HOLD_SECONDS s"
 }
 
@@ -399,6 +432,7 @@ cmd_tries4() {
 	"$DEVMEM" "$OS_REG7" 32 "$OS_REG7_TRIES4"
 	value=$(reg $OS_REG7)
 	case $value in
+	0x | 0x*[!0-9a-fA-F]*) die "OS_REG7 reads $value" ;;
 	0x*) ;;
 	*) die "OS_REG7 reads $value" ;;
 	esac
@@ -449,8 +483,8 @@ is_emmc() {
 }
 
 check_hooks() {
-	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}${OBC_BOOT_TOOL+x}" ] || return 0
-	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN or OBC_BOOT_TOOL set with $DISK, the eMMC; they are for tests only"
+	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}${OBC_BOOT_TOOL+x}${OBC_NO_REBOOT+x}" ] || return 0
+	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $DISK, the eMMC; they are for tests only"
 }
 
 while [ $# -gt 0 ]; do
@@ -469,6 +503,9 @@ verify | s2 | arm) [ $# -eq 6 ] || usage ;;
 s1 | rearm | tries4 | way-back | copy2) [ $# -eq 2 ] || usage ;;
 disarm) [ $# -eq 0 ] || usage ;;
 *) usage ;;
+esac
+case $cmd in
+state | verify) [ "$WRITE" = no ] || die "$cmd is read-only; run it without --write" ;;
 esac
 check_hooks
 check_disk

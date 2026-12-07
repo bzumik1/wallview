@@ -42,9 +42,14 @@ chmod +x "$work/devmem"
 cat > "$work/boot-tool" <<END
 #!$work/bin/sh
 echo "\$*" >> "$work/holds"
+case \$1 in
+hold) read -r up rest < /proc/uptime; echo \$((\${up%%.*} + \$2)) > "$work/no-reboot" ;;
+release) rm -f "$work/no-reboot" ;;
+esac
 END
 cat > "$work/boot-tool-fails" <<END
 #!$work/bin/sh
+echo "\$*" >> "$work/holds"
 exit 1
 END
 chmod +x "$work/boot-tool" "$work/boot-tool-fails"
@@ -67,7 +72,7 @@ run() {
 }
 run_on_disk() {
 	udevadm settle 2>/dev/null || true
-	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" OBC_BOOT_TOOL="$boot_tool" "$work/bin/sh" "$stage" "$@"
+	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" OBC_BOOT_TOOL="$boot_tool" OBC_NO_REBOOT="$work/no-reboot" "$work/bin/sh" "$stage" "$@"
 }
 run_ok() {
 	run "$@" > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "$* exited non-zero"; }
@@ -162,18 +167,70 @@ done
 [ ! -e "$work/holds" ] || fail "a dry run held reboots"
 ok "dry runs write nothing"
 
-wr disarm
-[ "$(cat "$work/holds")" = "$(printf 'hold 900\nrelease')" ] || fail "disarm did not hold and release reboots: $(cat "$work/holds")"
+wr copy2 $B
+[ "$(cat "$work/holds")" = "$(printf 'hold 900\nrelease')" ] || fail "copy2 did not hold and release reboots: $(cat "$work/holds")"
+[ ! -e "$work/no-reboot" ] || fail "copy2 left the hold"
 rm "$work/holds"
+wr disarm
+expect_out "disarm keeps the reboot hold; it ends by itself within 900 s"
+[ "$(cat "$work/holds")" = "hold 900" ] || fail "disarm released its hold: $(cat "$work/holds")"
+[ -e "$work/no-reboot" ] || fail "disarm removed its hold"
+rm "$work/holds" "$work/no-reboot"
 boot_tool=$work/boot-tool-fails
 wr_stop disarm
 expect_stop "$work/boot-tool-fails hold 900 failed; nothing written"
+[ "$(cat "$work/holds")" = "hold 900" ] || fail "a failed hold was released: $(cat "$work/holds")"
+rm "$work/holds"
 boot_tool=$work/missing
 run_stop disarm
 expect_stop "no $work/missing to hold reboots; nothing written"
 boot_tool=$work/boot-tool
 unchanged "a write without a hold"
-ok "writes hold reboots and release them; no hold, no write"
+ok "writes hold reboots and release them, disarm keeps its hold; no hold, no write"
+
+uptime_now() {
+	read -r up rest < /proc/uptime
+	echo "${up%%.*}"
+}
+for c in "state" "verify $B $I $T"; do
+	echo $(($(uptime_now) + 5000)) > "$work/no-reboot"
+	wr_stop $c
+	expect_stop "${c%% *} is read-only; run it without --write"
+	[ ! -e "$work/holds" ] || fail "--write $c touched the hold: $(cat "$work/holds")"
+	[ -e "$work/no-reboot" ] || fail "--write $c removed a hold it did not take"
+done
+rm "$work/no-reboot"
+ok "state and verify refuse --write and leave a pending hold alone"
+
+prior=$(($(uptime_now) + 5000))
+echo "$prior" > "$work/no-reboot"
+wr copy2 $B
+expect_out "reboots are already held until uptime $prior s; this command does not release them"
+[ ! -e "$work/holds" ] || fail "a longer pending hold was replaced: $(cat "$work/holds")"
+[ "$(cat "$work/no-reboot")" = "$prior" ] || fail "a longer pending hold changed"
+echo $(($(uptime_now) + 300)) > "$work/no-reboot"
+wr copy2 $B
+[ "$(cat "$work/holds")" = "hold 900" ] || fail "a shorter pending hold was not extended or was released: $(cat "$work/holds")"
+[ -e "$work/no-reboot" ] || fail "a pending hold was released"
+rm "$work/holds"
+echo 1 > "$work/no-reboot"
+wr copy2 $B
+[ "$(cat "$work/holds")" = "$(printf 'hold 900\nrelease')" ] || fail "an expired hold kept the new one: $(cat "$work/holds")"
+rm "$work/holds"
+ok "a pending hold is never shortened or released; an expired one does not count"
+
+zero 1088 1
+wr disarm
+[ "$(cat "$work/holds")" = "hold 900" ] || fail "disarm released reboots with a bad copy 2: $(cat "$work/holds")"
+[ -e "$work/no-reboot" ] || fail "disarm removed the hold with a bad copy 2"
+rm "$work/holds"
+wr_stop rearm $B
+! grep -q release "$work/holds" 2>/dev/null || fail "rearm released a kept hold: $(cat "$work/holds")"
+[ -e "$work/no-reboot" ] || fail "a stopped command removed the hold"
+put "$work/c2h" 0 1088 1
+rm -f "$work/holds" "$work/no-reboot"
+unchanged "disarm with a bad copy 2 wrote more than the marker"
+ok "disarm keeps the hold while copy 2 has no valid header; a stop keeps it too"
 
 for c in "disarm x" "s1" "rearm $work/backup" "s2 $B" "arm $B $I" "way-back $B x" "nosuch"; do
 	if run --write --lock "test owner" $c > "$work/out" 2>&1; then
@@ -492,7 +549,7 @@ for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
 	disk_dev=$d
 	for c in "--write --lock test-owner disarm" "state" "verify $B $I $T"; do
 		run_on_disk $c > "$work/out" 2>&1 && fail "$c on $d with test hooks"
-		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN or OBC_BOOT_TOOL set with $d, the eMMC; they are for tests only"
+		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $d, the eMMC; they are for tests only"
 	done
 done
 rm "$work/emmc" "$work/link-name" "$work/link-node"

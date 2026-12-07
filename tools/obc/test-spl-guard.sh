@@ -126,6 +126,11 @@ static void check_tpl(unsigned int start, unsigned int counted, int armed_before
 	check_value("tpl OS_REG7", start, sim_os_reg7, counted);
 	check_value("tpl CRU_GLB_RST_CON", start, glb_rst_con, WV_GLB_RST_CON_WDT_SND);
 	check_value("tpl watchdog before DRAM", start, wdt_armed(), armed_before);
+	if (!armed_before) {
+		check_value("tpl WDT_CR writes before DRAM", start, cr_at, 0);
+		check_value("tpl WDT_TORR writes before DRAM", start, torr_at, 0);
+		check_value("tpl watchdog restarts before DRAM", start, restart_at, 0);
+	}
 	after_init = writes;
 	tpl_board_dram_done(-1);
 	check_value("tpl writes after a failed DRAM init", start, writes - after_init, 0);
