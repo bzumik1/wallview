@@ -8,6 +8,28 @@
 #define PALM_REPORT_LAST 1u
 #define PALM_PULSE_DELAY 100u
 #define REPORT_POINT_BYTES 5u
+#define PAD_STRING(x) #x
+#define PAD_STR(x) PAD_STRING(x)
+#define PAD_PUB_ENTRY 0
+#define PAD_PUB_HOOK_RET 1
+#define PAD_PUB_HOOK_GO 0
+#define PAD_PUB_TC 1
+#define PAD_PUB_KEY 0
+#define PAD_PUB_NO_KEY 0
+#define PAD_PUB_KEY_LOW 1
+#define PAD_PUB_GESTURE 1
+#define PAD_PUB_WANT 0
+#define PAD_PUB_PALM_MODE 0
+#define PAD_PUB_PALM_HOLD 17
+#define PAD_PUB_REPORT 0
+#define PAD_PUB_PALM 13
+#define PAD_PUB_RECAL 1
+#define PAD_PUB_QUIET 0
+#define PAD_PUB_NOT_SENT 8
+#define PAD_PUB_NOT_QUIET 6
+#define PAD_PUB_RELEASE 0
+#define PAD_PUB_HIGH 0
+#define PAD_PUB_LOW 0
 
 void int_level(int high)
 {
@@ -27,6 +49,17 @@ void int_release(void)
         int_level(0);
 }
 
+__attribute__((noinline, used)) static void ack_wait(void)
+{
+    uint16_t pass = 0;
+    while (REPORT[0] != REPORT_ACK) {
+        pass++;
+        if (pass >= ACK_WAIT_PASSES)
+            break;
+    }
+}
+
+#ifdef HOST_TEST
 static void int_signal(void)
 {
     int_level(MODE != MODE_NORMAL);
@@ -66,16 +99,6 @@ static void send_palm_report(void)
     int_level(1);
 }
 
-__attribute__((noinline)) static void ack_wait(void)
-{
-    uint16_t pass = 0;
-    while (REPORT[0] != REPORT_ACK) {
-        pass++;
-        if (pass >= ACK_WAIT_PASSES)
-            break;
-    }
-}
-
 static void send_report(void)
 {
     uint32_t palm = PALM_HOLDOFF;
@@ -102,3 +125,161 @@ void publish(void)
     if (release_due())
         send_release();
 }
+#else
+__attribute__((naked)) void publish(void)
+{
+    __asm volatile(
+        "    push {r4, r5, r6, r7, lr}\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_ENTRY) "\n"
+        "    ldr r4, =0x20000ab2\n"
+        "    ldrb r0, [r4]\n"
+        "    cmp r0, #0\n"
+        "    bne 50f\n"
+        "1:  ldr r5, =cfg + 0x20\n"
+        "    ldr r6, =0x20000064\n"
+        "    ldr r0, =0x20000a23\n"
+        "    ldrb r0, [r0]\n"
+        "    cmp r0, #0\n"
+        "    beq 3f\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_TC) "\n"
+        "2:  ldr r0, =0x20000a71\n"
+        "    ldrb r0, [r0]\n"
+        "    cmp r0, #0\n"
+        "    bne 60f\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_WANT) "\n"
+        "    movs r0, #0x55\n"
+        "    strb r0, [r6]\n"
+        "    ldr r1, =0x20000002\n"
+        "    ldrb r1, [r1]\n"
+        "    cmp r1, #0\n"
+        "    beq 10f\n"
+        "    ldrb r0, [r4]\n"
+        "    cmp r0, #0\n"
+        "    bne 61f\n"
+        "    cmp r1, #59\n"
+        "    beq 30f\n"
+        "    cmp r1, #1\n"
+        "    beq 30f\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_PALM_HOLD) "\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "61: \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_PALM_MODE) "\n"
+        "10: \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_REPORT) "\n"
+        "    bl ack_wait\n"
+        "    ldr r0, =0x20000aec\n"
+        "    ldr r1, =0x20000010\n"
+        "    str r1, [r0]\n"
+        "    bl rom_report_build\n"
+        "40: ldrb r0, [r4]\n"
+        "    ldrb r1, [r5, #6]\n"
+        "    movs r2, #1\n"
+        "    lsls r2, r2, r1\n"
+        "    ldr r3, =0x40001000\n"
+        "    ldrb r1, [r3]\n"
+        "    cmp r0, #0\n"
+        "    beq 41f\n"
+        "    orrs r1, r2\n"
+        "    strb r1, [r3]\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_HIGH) "\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "41: bics r1, r2\n"
+        "    strb r1, [r3]\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_LOW) "\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "3:  ldr r0, =0x20000a66\n"
+        "    ldrb r0, [r0]\n"
+        "    ldrb r1, [r5, #8]\n"
+        "    cmp r0, r1\n"
+        "    blo 5f\n"
+        "    ldr r0, =0x20000a60\n"
+        "    ldrb r0, [r0]\n"
+        "    lsls r0, r0, #24\n"
+        "    bpl 4f\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_KEY) "\n"
+        "    b 2b\n"
+        "4:  \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_NO_KEY) "\n"
+        "    b 20f\n"
+        "5:  \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_KEY_LOW) "\n"
+        "    b 20f\n"
+        "60: \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_GESTURE) "\n"
+        "20: ldrb r0, [r6, #1]\n"
+        "    cmp r0, #0x55\n"
+        "    beq 21f\n"
+        "    ldrb r0, [r6]\n"
+        "    cmp r0, #0x55\n"
+        "    bne 23f\n"
+        "    ldr r0, =0x20000a1d\n"
+        "    ldrb r0, [r0]\n"
+        "    cmp r0, #6\n"
+        "    bne 24f\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_QUIET) "\n"
+        "    movs r0, #0\n"
+        "    strb r0, [r6]\n"
+        "    strb r0, [r6, #1]\n"
+        "    ldr r1, =0x20000010\n"
+        "    strb r0, [r1]\n"
+        "    movs r2, #0xab\n"
+        "    strb r2, [r1, #6]\n"
+        "    strb r0, [r1, #5]\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_RELEASE) "\n"
+        "    b 40b\n"
+        "21: \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_RECAL) "\n"
+        "    movs r0, #0\n"
+        "    strb r0, [r6]\n"
+        "    strb r0, [r6, #1]\n"
+        "    ldr r1, =0x20000010\n"
+        "    strb r0, [r1]\n"
+        "    movs r2, #0xab\n"
+        "    strb r2, [r1, #6]\n"
+        "    strb r0, [r1, #5]\n"
+        "    b 40b\n"
+        "23: \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_NOT_SENT) "\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "24: \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_NOT_QUIET) "\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "50: bl rom_publish_hook\n"
+        "    cmp r0, #0\n"
+        "    bne 51f\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_HOOK_GO) "\n"
+        "    b 1b\n"
+        "51: \n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_HOOK_RET) "\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "30: ldr r1, =0x20000010\n"
+        "    movs r0, #0xab\n"
+        "    strb r0, [r1]\n"
+        "    movs r2, #0\n"
+        "    strb r2, [r1, #1]\n"
+        "    strb r2, [r1, #2]\n"
+        "    strb r2, [r1, #3]\n"
+        "    strb r2, [r1, #4]\n"
+        "    strb r2, [r1, #5]\n"
+        "    strb r0, [r1, #6]\n"
+        "    ldrb r1, [r5, #6]\n"
+        "    movs r2, #1\n"
+        "    lsls r2, r2, r1\n"
+        "    ldr r3, =0x40001000\n"
+        "    ldrb r1, [r3]\n"
+        "    bics r1, r2\n"
+        "    strb r1, [r3]\n"
+        "    pad_cycles r7, " PAD_STR(PAD_PUB_PALM) "\n"
+        "    movs r0, #100\n"
+        "    bl rom_delay\n"
+        "    ldrb r1, [r5, #6]\n"
+        "    movs r2, #1\n"
+        "    lsls r2, r2, r1\n"
+        "    ldr r3, =0x40001000\n"
+        "    ldrb r1, [r3]\n"
+        "    orrs r1, r2\n"
+        "    strb r1, [r3]\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "    .ltorg\n");
+}
+#endif
