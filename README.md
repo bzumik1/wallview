@@ -6,7 +6,7 @@ WallView is not affiliated with ITEAD/Sonoff or the Open Home Foundation. "for N
 
 ## Status
 
-Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloader and without a serial console. The panel boots into WallView on its own (a loader in `recovery` that starts the system, a golden rescue slot and a hardware watchdog); everything after that is done over Wi-Fi. A panel set up with the [bring-up guide](docs/bring-up-guide.md) keeps Android on the eMMC. The development panel runs the A/B layout of the [OTA design](docs/ota.md), which replaced Android, and updates through Home Assistant's update entity. The first development unit is still stuck from an earlier experiment ([incident report](docs/incident-2026-11-11-recovery-boot.md)).
+Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloader and without a serial console. The panel boots into WallView on its own (a loader in `recovery` that starts the system, a golden rescue slot and a hardware watchdog); everything after that is done over Wi-Fi. A panel set up with the [bring-up guide](docs/bring-up-guide.md) has the legacy layout and keeps Android on the eMMC. The development panel runs the A/B layout of the [OTA design](docs/ota.md), which replaced Android, and updates through Home Assistant's update entity; the A/B layout has no setup guide for other panels yet. The first development unit is still stuck from an earlier experiment ([incident report](docs/incident-2026-11-11-recovery-boot.md)).
 
 | Hardware | Mainline driver | State |
 |---|---|---|
@@ -39,7 +39,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 ## Safety
 
 - **The panel runs on mains voltage.** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open. Everything that needs USB or the BOOT button needs the panel opened.
-- **Writing the eMMC can leave a panel without a way back.** The normal way back is Loader mode (BOOT + PC, panel opened); a wrong write to `recovery` or `misc`, or any write to `uboot`, `trust`, `boot`, `kernel`, `resource` or the partition table, can make U-Boot hang or fail and take Loader mode away too. Then a serial console may help if U-Boot still reaches its prompt (not tried yet, needs a USB-UART adapter); otherwise only MaskROM, which on the 86 board means going under a shield. One development unit is stuck this way. Take your own full backup first, follow the [bring-up guide](docs/bring-up-guide.md) step by step, and read [Recovery](docs/recovery.md#safety-first) before any `wallview-boot` or `install-panel.sh` command that writes `recovery`, `backup`, the BCB or a boot partition, and before writing any partition by hand.
+- **Writing the eMMC can leave a panel without a way back.** The normal way back is Loader mode (BOOT + PC, panel opened); a wrong write to `recovery` or `misc`, or any write to `uboot`, `trust`, `boot`, `kernel`, `resource` or the partition table, can make U-Boot hang or fail and take Loader mode away too. Then a serial console may help if U-Boot still reaches its prompt (not tried yet; candidate pads inside the panel and a USB-UART adapter); otherwise only MaskROM, which on the 86 board means going under a shield. One development unit is stuck this way. Take your own full backup first, follow the [bring-up guide](docs/bring-up-guide.md) step by step, and read [Recovery](docs/recovery.md#safety-first) before any `wallview-boot` or `install-panel.sh` command that writes `recovery`, `backup`, the BCB or a slot (`cache`, `stback`, `system`), and before writing any partition by hand.
 - **Flashing the touch controller can leave it without a way back**; follow the [flashing procedure](docs/touch-controller.md#flashing-procedure).
 - **The Zigbee radio upgrade is one-way**: back up the Zigbee network, the manufacturing tokens and the `probe` output first, never reset or power-cycle the panel during a partial upload, and flash only the coordinator (NCP) or Thread RCP images proven on the panel: a generic Silicon Labs image locks the radio out, and the router image is not yet safe to flash ([Zigbee radio firmware](docs/zigbee-radio-firmware.md#way-back)). The radio images contain code under the Silicon Labs licence, not MIT ([radio firmware](radio-firmware/README.md)).
 - WallView comes without any warranty ([licence](LICENSE)); you use it at your own risk.
@@ -71,7 +71,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 What each directory holds is in the [architecture overview](docs/architecture.md#repository-layout).
 
-Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with files from `local/` (the test image of the [bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image) or a local Buildroot build) contains your Wi-Fi network name and PSK hash (enough to join your network) and your SSH public key, and its boot image everything in `local/firmware/` (the vendor Bluetooth firmware from your backup, and any touch controller images kept there); never share such an image.
+Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with files from `local/` (the test image of the [bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image), a local Buildroot build, or `tools/build-slot.sh` with `DEV_FILES=1`) contains your Wi-Fi network name and PSK hash (enough to join your network) and your SSH public key, and its boot image everything in `local/firmware/` (the vendor Bluetooth firmware from your backup, and any touch controller images kept there); never share such an image.
 
 ## Licence
 
@@ -79,14 +79,14 @@ MIT (`LICENSE`), with these exceptions:
 
 | Path | Licence |
 |---|---|
-| `kernel/patches/` | the licence of the kernel files they change (GPL-2.0 for the drivers) |
+| `kernel/patches/` | the licence of the kernel files they change or add (GPL-2.0 for the drivers) |
 | `kernel/dts/` | GPL-2.0-or-later OR MIT, as stated in the file header (the usual licence of Linux device trees) |
 | `buildroot/patches/` | the licence of the upstream files they change (cage, WPE WebKit) |
 | `reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts` | GPL-2.0-or-later OR MIT: decompiled from the vendor firmware, matching Rockchip's device tree sources that ITEAD publishes; compiled into the boot images for the vendor U-Boot ([reference/vendor/README.md](reference/vendor/README.md)) |
 | `agent/proto/` | MIT, from aioesphomeapi, unchanged |
 | `buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2`, `custom_components/wallview/frontend/inter.woff2` | SIL Open Font License 1.1 (the Inter font), licence text in `Inter-LICENSE.txt` next to each |
 | `custom_components/wallview/frontend/*.js` | built from `frontend/`; the bundle includes Lit (BSD-3-Clause), whose notices it keeps |
-| `buildroot/board/wallview/chromium/keys/` | Debian's public archive signing keys, as published by Debian |
+| `buildroot/board/wallview/chromium/keys/` | Debian's public archive signing keys, third-party files as published by Debian, not MIT |
 | `radio-firmware/` | the manifests are MIT; the images built from them are not ([radio-firmware/README.md](radio-firmware/README.md#licences)) |
 
-Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0), the Buildroot packages and, in the A/B slot images, a Debian root with Chromium.
+Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0), the Buildroot packages, the Rust crates built into `wallview-agent` and `wallview-ui` and, in the A/B slot images, a Debian root with Chromium.
