@@ -22,23 +22,23 @@ export class WallViewClimateDetail extends WallViewDetail {
   static styles = [
     ...WallViewDetail.styles,
     css`
-      .round{position:absolute;top:96px;width:64px;height:64px;border-radius:32px;background:rgba(148,163,184,.16);border:1px solid var(--wv-card-line)}
+      .round{position:absolute;top:96px;width:64px;height:64px;border-radius:32px;background:rgba(var(--wv-neutral-rgb),.16);border:1px solid var(--wv-card-line)}
       .minus{left:16px}
       .plus{right:16px}
       .target{position:absolute;left:80px;right:80px;top:60px;text-align:center}
       .target .label{font-size:14px;color:var(--wv-text-2)}
       .target .num{font-size:60px;font-weight:300;letter-spacing:-2px;line-height:72px}
-      .target .action{display:flex;align-items:center;justify-content:center;gap:4px;font-size:14px;color:#fdba74}
+      .target .action{display:flex;align-items:center;justify-content:center;gap:4px;font-size:14px;color:var(--wv-heat-pale)}
       .vals{position:absolute;left:16px;right:16px;top:190px;height:36px;display:flex;justify-content:center;align-items:center;gap:20px}
       .modes{position:absolute;left:12px;right:12px;top:244px;height:56px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
       .mode{position:relative;overflow:hidden;border-radius:16px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:13px;font-weight:500;color:var(--wv-text)}
       .mode span{max-width:62px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .mode svg{color:var(--wv-text-2)}
-      .mode.on{border:1.5px solid var(--wv-heat);background:rgba(249,115,22,.16)}
-      .mode.on svg{color:#fdba74}
+      .mode.on{border:1.5px solid var(--wv-heat);background:rgba(var(--wv-heat-rgb),.16)}
+      .mode.on svg{color:var(--wv-heat-pale)}
       .list{position:absolute;left:0;right:0;top:56px;bottom:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y;will-change:transform;background:var(--wv-surface)}
-      .row{position:relative;height:60px;display:flex;align-items:center;gap:12px;padding:0 16px;border-top:1px solid rgba(46,58,77,.6);font-size:16px;font-weight:500}
-      .row.on{color:#fdba74}
+      .row{position:relative;height:60px;display:flex;align-items:center;gap:12px;padding:0 16px;border-top:1px solid rgba(var(--wv-border-rgb),.6);font-size:16px;font-weight:500}
+      .row.on{color:var(--wv-heat-pale)}
     `,
   ];
 

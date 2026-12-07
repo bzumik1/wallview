@@ -1,11 +1,33 @@
 import { css, unsafeCSS } from "lit";
-import { color, font, state } from "../../docs/design/tokens.json";
+import { background as backdrop, color, font, screen, state } from "../../docs/design/tokens.json";
 
 export const disabledOpacity = state.disabled.opacity;
 
-const vars = Object.entries(color)
-  .map(([name, value]) => `--wv-${name}:${value};`)
-  .join("");
+const channels = (hex: string): string | undefined => {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  return match ? match.slice(1).map((pair) => parseInt(pair, 16)).join(",") : undefined;
+};
+
+const withAlpha = (hex: string, alpha: number): string => {
+  const rgb = channels(hex);
+  if (!rgb) throw new Error(`tokens.json: ${hex} is not a six-digit hex colour`);
+  return `rgba(${rgb},${alpha})`;
+};
+
+const vars = [
+  ...Object.entries(color).map(([name, value]) => `--wv-${name}:${value};`),
+  ...Object.entries(color).flatMap(([name, value]) => {
+    const rgb = channels(value);
+    return rgb ? [`--wv-${name}-rgb:${rgb};`] : [];
+  }),
+  `--wv-pressed:${withAlpha(state.pressed.overlay, state.pressed["dashboard-alpha"])};`,
+].join("");
+
+const glows = backdrop.glows.map(
+  (glow) =>
+    `radial-gradient(${glow.rx * screen.width}px ${glow.ry * screen.height}px at ${glow.x * 100}% ${glow.y * 100}%, ${withAlpha(glow.color, glow.alpha)}, ${withAlpha(glow.color, 0)} ${glow["fade-at"] * 100}%)`,
+);
+const base = `linear-gradient(180deg, ${backdrop.base.map((stop, index) => `${stop} ${backdrop["base-stops"][index] * 100}%`).join(", ")})`;
 
 export const tokens = css`
   :host {
@@ -27,11 +49,7 @@ export const tokens = css`
 
 export const background = css`
   .wv-bg {
-    background:
-      radial-gradient(260px 200px at 8% 108%, rgba(10, 132, 255, 0.3), rgba(10, 132, 255, 0) 70%),
-      radial-gradient(240px 170px at 100% 96%, rgba(0, 61, 255, 0.22), rgba(0, 61, 255, 0) 70%),
-      radial-gradient(220px 160px at 96% -8%, rgba(34, 211, 238, 0.1), rgba(34, 211, 238, 0) 70%),
-      linear-gradient(180deg, #0d1526, #0f172a 60%, #0e1830);
+    background: ${unsafeCSS([...glows, base].join(", "))};
   }
 `;
 
@@ -68,14 +86,14 @@ export const tileStyles = css`
     position: absolute;
     inset: 0;
     border-radius: inherit;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--wv-pressed);
     pointer-events: none;
   }
   .more[data-pressed]::after {
     display: none;
   }
   .more[data-pressed] span {
-    background: rgba(148, 163, 184, 0.3);
+    background: rgba(var(--wv-neutral-rgb),0.3);
   }
   .tile.compact {
     flex-direction: row;
@@ -114,7 +132,7 @@ export const tileStyles = css`
     border-radius: 18px;
     display: grid;
     place-items: center;
-    background: rgba(148, 163, 184, 0.14);
+    background: rgba(var(--wv-neutral-rgb),0.14);
     color: var(--wv-text-2);
     flex: none;
   }
@@ -138,7 +156,7 @@ export const tileStyles = css`
     border-radius: 18px;
     display: grid;
     place-items: center;
-    background: rgba(148, 163, 184, 0.14);
+    background: rgba(var(--wv-neutral-rgb),0.14);
   }
   .name {
     margin-top: auto;
@@ -238,7 +256,7 @@ export const tileStyles = css`
     border-radius: 14px;
     display: grid;
     place-items: center;
-    background: rgba(148, 163, 184, 0.14);
+    background: rgba(var(--wv-neutral-rgb),0.14);
     border: 1px solid var(--wv-card-line);
     color: var(--wv-text);
     font: inherit;
@@ -249,43 +267,43 @@ export const tileStyles = css`
     color: var(--wv-surface);
   }
   .warm {
-    background: linear-gradient(150deg, rgba(251, 191, 36, 0.3), rgba(251, 191, 36, 0.07) 62%), var(--wv-card);
-    border-color: rgba(251, 191, 36, 0.38);
+    background: linear-gradient(150deg, rgba(var(--wv-warm-rgb),0.3), rgba(var(--wv-warm-rgb),0.07) 62%), var(--wv-card);
+    border-color: rgba(var(--wv-warm-rgb),0.38);
   }
   .warm .ico {
-    background: rgba(251, 191, 36, 0.24);
+    background: rgba(var(--wv-warm-rgb),0.24);
     color: var(--wv-warm);
   }
   .blue {
-    background: linear-gradient(150deg, rgba(10, 132, 255, 0.28), rgba(10, 132, 255, 0.06) 62%), var(--wv-card);
-    border-color: rgba(10, 132, 255, 0.38);
+    background: linear-gradient(150deg, rgba(var(--wv-primary-rgb),0.28), rgba(var(--wv-primary-rgb),0.06) 62%), var(--wv-card);
+    border-color: rgba(var(--wv-primary-rgb),0.38);
   }
   .blue .ico {
-    background: rgba(10, 132, 255, 0.24);
+    background: rgba(var(--wv-primary-rgb),0.24);
     color: var(--wv-primary-light);
   }
   .heat {
-    background: linear-gradient(150deg, rgba(249, 115, 22, 0.26), rgba(249, 115, 22, 0.05) 62%), var(--wv-card);
-    border-color: rgba(249, 115, 22, 0.36);
+    background: linear-gradient(150deg, rgba(var(--wv-heat-rgb),0.26), rgba(var(--wv-heat-rgb),0.05) 62%), var(--wv-card);
+    border-color: rgba(var(--wv-heat-rgb),0.36);
   }
   .heat .ico {
-    background: rgba(249, 115, 22, 0.22);
-    color: #fdba74;
+    background: rgba(var(--wv-heat-rgb),0.22);
+    color: var(--wv-heat-pale);
   }
   .media {
-    background: linear-gradient(150deg, rgba(139, 92, 246, 0.32), rgba(139, 92, 246, 0.06) 62%), var(--wv-card);
-    border-color: rgba(139, 92, 246, 0.4);
+    background: linear-gradient(150deg, rgba(var(--wv-media-rgb),0.32), rgba(var(--wv-media-rgb),0.06) 62%), var(--wv-card);
+    border-color: rgba(var(--wv-media-rgb),0.4);
   }
   .media .ico {
-    background: rgba(139, 92, 246, 0.3);
-    color: #ddd6fe;
+    background: rgba(var(--wv-media-rgb),0.3);
+    color: var(--wv-media-pale);
   }
   .ok .ico {
-    background: rgba(34, 197, 94, 0.2);
+    background: rgba(var(--wv-success-rgb),0.2);
     color: var(--wv-success);
   }
   .unavailable .ico {
-    color: #64748b;
+    color: var(--wv-text-3);
   }
   .unavailable .name {
     color: var(--wv-text-2);

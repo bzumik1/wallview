@@ -125,32 +125,32 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       .date{position:absolute;left:0;right:0;top:94px;text-align:center;font-size:16px;color:var(--wv-text-2)}
       .vals{position:absolute;left:12px;right:12px;top:122px;height:36px;display:flex;justify-content:center;gap:18px}
       .v{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:500;color:var(--wv-primary-light)}
-      .v.sun{color:#fcd34d}
+      .v.sun{color:var(--wv-warning-pale)}
       .v span{color:var(--wv-text)}
       .slot{position:absolute;left:12px;right:12px;top:164px;height:56px;box-sizing:border-box;border-radius:18px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;align-items:center;gap:10px;padding:0 6px 0 10px}
       .num{width:36px;flex:none;text-align:center;font-size:26px;font-weight:600;color:var(--wv-warm)}
-      .badge{width:36px;height:36px;border-radius:18px;flex:none;display:grid;place-items:center;background:rgba(34,197,94,.18);color:var(--wv-success)}
-      .badge.warn{background:rgba(245,158,11,.18);color:var(--wv-warning)}
+      .badge{width:36px;height:36px;border-radius:18px;flex:none;display:grid;place-items:center;background:rgba(var(--wv-success-rgb),.18);color:var(--wv-success)}
+      .badge.warn{background:rgba(var(--wv-warning-rgb),.18);color:var(--wv-warning)}
       .tx{flex:1;min-width:0}
       .tx div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .tx div:first-child{font-size:16px;font-weight:600}
       .tx div:last-child{font-size:13px;color:var(--wv-text-2)}
       .tx .warn{color:var(--wv-warning)!important}
-      .pill{position:relative;overflow:hidden;height:44px;padding:0 14px;border-radius:22px;display:flex;align-items:center;gap:6px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);background:rgba(148,163,184,.16);border:1px solid var(--wv-card-line);flex:none}
+      .pill{position:relative;overflow:hidden;height:44px;padding:0 14px;border-radius:22px;display:flex;align-items:center;gap:6px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);background:rgba(var(--wv-neutral-rgb),.16);border:1px solid var(--wv-card-line);flex:none}
       .scenes{position:absolute;left:12px;right:12px;top:228px;height:56px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
       .scene{position:relative;overflow:hidden;border-radius:16px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:13px;font-weight:500;color:var(--wv-text)}
       .scene span{max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .scene svg,.scene ha-icon{color:var(--wv-text-2)}
-      .scene.done{border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.14)}
+      .scene.done{border-color:rgba(var(--wv-success-rgb),.55);background:rgba(var(--wv-success-rgb),.14)}
       .scene.done svg{color:var(--wv-success)}
       .scene.failed span,.scene.failed svg{color:var(--wv-warning)}
-      .scene.current{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
+      .scene.current{border:1.5px solid var(--wv-primary);background:rgba(var(--wv-primary-rgb),.16)}
       .scene.pending:not(.dim){opacity:.6}
       .scene.dim{opacity:${disabledOpacity};pointer-events:none}
       .scene .bar{position:absolute;left:0;bottom:0;height:4px;width:100%;background:var(--wv-primary);transform-origin:0 0;transform:scaleX(0)}
       .scene[data-holding] .bar{animation:fill ${HOLD_MS}ms linear forwards;will-change:transform}
       @keyframes fill{to{transform:scaleX(1)}}
-      [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(255,255,255,.08);pointer-events:none}
+      [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--wv-pressed);pointer-events:none}
     `,
   ];
 
