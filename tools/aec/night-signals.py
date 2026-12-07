@@ -900,7 +900,7 @@ def match_play_start(item, base, signals_dir):
         return None, "no loopback stream or trigger_time for the play start"
     try:
         channels, _, rate, data = read_wav(os.path.join(signals_dir, item["source"]))
-    except (OSError, wave.Error, EOFError) as error:
+    except (OSError, wave.Error, EOFError, KeyError) as error:
         return None, f"source {item['source']} not readable: {error}"
     if rate != RATE:
         return None, f"{item['source']} is not {RATE} Hz"
@@ -910,6 +910,8 @@ def match_play_start(item, base, signals_dir):
         source = source[:max(int((item["at"] - MATCH_BEFORE_ACTION_S) / MATCH_HOP_S), 0)]
     offset = reference - start
     lags = range(max(round((MATCH_SEARCH_S[0] - offset) / MATCH_HOP_S), 0), round((MATCH_SEARCH_S[1] - offset) / MATCH_HOP_S) + 1)
+    if not lags:
+        return None, "the loopback starts too late to match the source"
     span = min(len(source), len(loopback) - lags[-1] - round(MATCH_FINE_S / MATCH_HOP_S))
     if span <= 0:
         return None, "the loopback is too short to match the source"
@@ -960,7 +962,8 @@ def score_capture(name, item, replay, sections, level, floor, gate, match=None):
     if item["source"] == "-":
         return result
     if play is None:
-        failures.append(f"{name}: no play start, sections not scored")
+        if not (match or {}).get("failed"):
+            failures.append(f"{name}: no play start, sections not scored")
         return result
     if lock is None:
         failures.append(f"{name}: the delay estimator never locked")

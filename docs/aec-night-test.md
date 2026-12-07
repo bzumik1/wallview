@@ -170,7 +170,7 @@ Agent pass, scored by `night-signals.py agent-score` through `aec-replay` with `
   - Search: the highest Pearson correlation for play starts of 0.5–2.5 s in microphone-stream time, at 5 ms steps and then ±5 ms at 1 ms.
   - Gate: a played capture whose peak correlation is below 0.6, or whose best correlation more than 100 ms away is less than 0.1 lower, has no play start; it fails and its pieces are not scored.
 
-  `aec.json` holds the match (`play_match`, with `failed` and the reason when the gate or a missing file stopped it) and the replay's onset (`reference_onset_s`) for every capture. A played capture without a play start is not checked for false locks, because its silences are unknown.
+  `aec.json` holds the match (`play_match`, with `failed` and the reason when no play start was found: the gate, a missing or unreadable source, or a missing or too short loopback) and the replay's onset (`reference_onset_s`) for every capture. A played capture without a play start is not checked for false locks, because its silences are unknown.
 - Every played capture locks; no 250 ms segment after the lock has output more than 1 dB above the microphone, in 300–7000 Hz or in any of the five bands.
 - Tonal material (`chime`, `dtmf_ring` at 168 and at 200, absent with `--no-tonal`): linear ERLE p10 ≥ 0 dB, with at least 4 scored segments each.
 - Speech at `Master` 168 (`agent_168`): output ERLE mean ≥ 20 dB and p10 ≥ 12 dB, with at least 4 scored segments.
