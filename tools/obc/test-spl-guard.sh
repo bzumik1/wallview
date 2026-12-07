@@ -7,7 +7,7 @@ cc=${CC:-cc}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for p in "$patches"/0003-*.patch "$patches"/0004-*.patch "$patches"/0007-*.patch "$patches"/0008-*.patch; do
+for p in "$patches"/0003-*.patch "$patches"/0004-*.patch "$patches"/0007-*.patch "$patches"/0008-*.patch "$patches"/0010-*.patch; do
 	(cd "$tmp" && git apply --include='board/itead/nspanel_pro_86/boot_guard.*' \
 		--include='board/itead/nspanel_pro_86/boot_regs.h' \
 		--include='board/itead/nspanel_pro_86/spl_guard.c' \
@@ -299,7 +299,8 @@ static int emmc_ok, marker_read_ok, id_write_ok, marker_write_ok;
 static unsigned int os_reg7, id_word, marker_word, glb_rst_con;
 static unsigned int wdt_restarts, stray, id_writes, marker_writes, nonzero_tail;
 static unsigned int write_seq, id_seq, marker_seq;
-static int brom_cmd, caches_off;
+static unsigned int ops_since_kick, unkicked_ops;
+static int brom_cmd, caches_off, dnl_kicked;
 static jmp_buf out;
 static int failures;
 static int checks;
@@ -322,9 +323,17 @@ void fake_writel(unsigned int value, unsigned long addr)
 		glb_rst_con = value;
 	} else if (addr == WV_WDT_CRR && value == WV_WDT_CRR_RESTART) {
 		wdt_restarts++;
+		ops_since_kick = 0;
 	} else {
 		stray++;
 	}
+}
+
+static void emmc_op(void)
+{
+	ops_since_kick++;
+	if (!wdt_restarts)
+		unkicked_ops++;
 }
 
 void spl_board_prepare_for_boot(void)
@@ -337,11 +346,13 @@ void back_to_bootrom(int cmd)
 	brom_cmd = cmd;
 	if (!caches_off)
 		brom_cmd = -1;
+	dnl_kicked = ops_since_kick == 0;
 	longjmp(out, 1 + DOWNLOAD);
 }
 
 int mmc_init_device(int num)
 {
+	emmc_op();
 	return num != 0 || !emmc_ok;
 }
 
@@ -367,6 +378,7 @@ int blk_dselect_hwpart(struct blk_desc *desc, int hwpart)
 
 unsigned long blk_dread(struct blk_desc *desc, lbaint_t start, unsigned long count, void *buf)
 {
+	emmc_op();
 	if (desc != &emmc_desc || count != 1 || start != SECTOR_MARKER || !marker_read_ok) {
 		if (start != SECTOR_MARKER)
 			stray++;
@@ -382,6 +394,7 @@ unsigned long blk_dwrite(struct blk_desc *desc, lbaint_t start, unsigned long co
 	const unsigned char *b = buf;
 	unsigned int word, i;
 
+	emmc_op();
 	if (desc != &emmc_desc || count != 1) {
 		stray++;
 		return 0;
@@ -438,8 +451,11 @@ static void reset_sim(unsigned int reg, unsigned int marker, int emmc, int mread
 	write_seq = 0;
 	id_seq = 0;
 	marker_seq = 0;
+	ops_since_kick = 0;
+	unkicked_ops = 0;
 	brom_cmd = 0;
 	caches_off = 0;
+	dnl_kicked = 0;
 }
 
 static void expect(enum outcome got, enum outcome want, unsigned int reg, unsigned int marker,
@@ -452,6 +468,8 @@ static void expect(enum outcome got, enum outcome want, unsigned int reg, unsign
 	check(got == want, what, ctx);
 	check(want != DOWNLOAD || brom_cmd == BROM_BOOT_ENTER_DNL, "download mode command with the MMU and caches off", ctx);
 	check(want == DOWNLOAD || caches_off == 0, "caches off without download mode", ctx);
+	check(want != DOWNLOAD || dnl_kicked, "eMMC access between the last watchdog restart and download mode", ctx);
+	check(unkicked_ops == 0, "eMMC access before the first watchdog restart", ctx);
 	check(marker_seq == 0 || id_seq == 0 || id_seq < marker_seq, "marker zeroed before sector 64", ctx);
 	check(id_word == id_want, "sector 64", ctx);
 	check(marker_word == marker_want, "marker", ctx);
@@ -540,6 +558,7 @@ static void run_failed(unsigned int reg, unsigned int marker, int emmc, int mrea
 		want = GUARD_WAIT;
 	}
 	expect(got, want, reg, marker, id_want, marker_want, reg_want, ctx);
+	check(got != BOOTS_ON || ops_since_kick == 0, "eMMC access between the last watchdog restart and the return to download mode", ctx);
 }
 
 int main(void)

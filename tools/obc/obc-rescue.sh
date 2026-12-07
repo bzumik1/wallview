@@ -33,6 +33,12 @@ head) sector=0 count=16384 ;;
 *) usage ;;
 esac
 
+if [ "$mode" = zero64 ]; then
+	again="wait for the next window and run again; if no Maskrom device comes back within a minute, unplug and replug micro-USB before running again"
+else
+	again="no watchdog restarts the board after db, so unplug and replug micro-USB, then run again"
+fi
+
 rkdev=${OBC_RKDEV:-rkdeveloptool}
 wait_max=${OBC_WAIT:-900}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -108,17 +114,17 @@ after_write() {
 	if [ "$mode" = zero64 ]; then
 		die "$1 after wl succeeded ($(($(now) - t0)) s): sector 64 may be zero, so the next start may boot vendor copy 2; wait 15 minutes for SSH before running again"
 	fi
-	die "$1 after wl succeeded ($(($(now) - t0)) s); run again in the next window, writing the same sectors again is harmless"
+	die "$1 after wl succeeded ($(($(now) - t0)) s); $again, writing the same sectors again is harmless"
 }
 
 echo "$(date '+%H:%M:%S') waiting up to $wait_max s for Maskrom"
 wait_for_maskrom || die "no Maskrom device within $wait_max s"
 t0=$(now)
 echo "$(date '+%H:%M:%S') Maskrom found"
-"$rkdev" db "$loader" || die "db failed after $(($(now) - t0)) s; wait for the next window and run again"
+"$rkdev" db "$loader" || die "db failed after $(($(now) - t0)) s; $again"
 wl_limit=$(($(now) + 10))
 until "$rkdev" wl "$sector" "$tmp/write.img"; do
-	[ "$(now)" -lt "$wl_limit" ] || die "wl failed for 10 s after db ($(($(now) - t0)) s); wait for the next window and run again"
+	[ "$(now)" -lt "$wl_limit" ] || die "wl failed for 10 s after db ($(($(now) - t0)) s); $again"
 	sleep 0.5
 done
 echo "$(date '+%H:%M:%S') wl done in $(($(now) - t0)) s"

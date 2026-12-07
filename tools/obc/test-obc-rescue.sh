@@ -200,7 +200,7 @@ fi
 
 new_sim
 echo 1000 >"$tmp/sim/wl-fails"
-if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'wl failed for 10 s' "$tmp/out" && ! grep -qE '^(rl|rd)' "$tmp/sim/calls"; then
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'wl failed for 10 s.*wait for the next window' "$tmp/out" && ! grep -qE '^(rl|rd)' "$tmp/sim/calls"; then
 	ok "wl that never works stops after 10 s without rl or rd"
 else
 	bad "wl that never works stops after 10 s without rl or rd"
@@ -216,10 +216,26 @@ fi
 
 new_sim
 touch "$tmp/sim/rl-fails"
-if ! rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'writing the same sectors again is harmless' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
-	ok "copy1: a failed rl after wl says to run again"
+if ! rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'unplug and replug micro-USB, then run again, writing the same sectors again is harmless' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
+	ok "copy1: a failed rl after wl says to replug and run again"
 else
-	bad "copy1: a failed rl after wl says to run again"
+	bad "copy1: a failed rl after wl says to replug and run again"
+fi
+
+new_sim
+touch "$tmp/sim/db-fails"
+if ! rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'db failed.*unplug and replug micro-USB, then run again' "$tmp/out" && ! grep -q 'next window' "$tmp/out"; then
+	ok "copy1: a failed db says to replug, not to wait for a window"
+else
+	bad "copy1: a failed db says to replug, not to wait for a window"
+fi
+
+new_sim
+echo 1000 >"$tmp/sim/wl-fails"
+if ! rescue --run head "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'wl failed for 10 s.*unplug and replug micro-USB, then run again' "$tmp/out" && ! grep -q 'next window' "$tmp/out"; then
+	ok "head: wl that never works says to replug, not to wait for a window"
+else
+	bad "head: wl that never works says to replug, not to wait for a window"
 fi
 
 new_sim
