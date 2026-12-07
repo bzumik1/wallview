@@ -52,23 +52,30 @@ void int_release(uint32_t mode)
 __attribute__((naked)) void int_release(uint32_t mode)
 {
     __asm volatile(
+        "    cmp r0, #0\n"
+        "    bne 1f\n"
         "    ldr r1, =cfg + 0x26\n"
         "    ldrb r1, [r1]\n"
         "    movs r2, #1\n"
         "    lsls r2, r1\n"
         "    ldr r1, =0x40001000\n"
-        "    cmp r0, #0\n"
-        "    bne 1f\n"
         "    ldrb r0, [r1]\n"
         "    orrs r0, r2\n"
         "    strb r0, [r1]\n"
         "    bx lr\n"
         "1:  cmp r0, #2\n"
         "    bne 2f\n"
+        "    ldr r1, =cfg + 0x26\n"
+        "    ldrb r1, [r1]\n"
+        "    movs r2, #1\n"
+        "    lsls r2, r1\n"
+        "    ldr r1, =0x40001000\n"
         "    ldrb r0, [r1]\n"
         "    bics r0, r2\n"
         "    strb r0, [r1]\n"
-        "2:  bx lr\n"
+        "    bx lr\n"
+        "2:  nop\n"
+        "    bx lr\n"
         "    .ltorg\n");
 }
 #endif
