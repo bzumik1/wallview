@@ -50,8 +50,8 @@ still exist [I].
 | `0x16cc-0x172b` | 24 × u32 | TX pin register pointers (§3.1) | `pin_mode b75a` (`sel` = 1) |
 | `0x172c-0x1753` | 10 × u32 | RX pin register pointers (§3.2) | `rx_pins_mode b524`, `pin_mode b75a` |
 | `0x1754-0x177b` | 10 × u32 | RX channel register pointers (§3.3) | `rx_comp_load b660`, `rx_read b81a`, (stream) `0x811a` |
-| `0x177c-0x178b` | 4 × u32 | alternate pin pointers (§3.4) | `b524`, `b75a` with `0x20000a21` = 1 (off) |
-| `0x178c-0x17fb` | 28 × u32 | alternate channel pointers (§3.4) | `b660`, `b81a` with `0x20000a21` = 1 (off); `ca68` (off); (stream) |
+| `0x177c-0x178b` | 4 × u32 | alternate (key) pin pointers `cfg_key_pin_ptrs` (§3.4) | `b524`, `b75a` with `0x20000a21` = 1 (off); not read in mode 6 |
+| `0x178c-0x17fb` | 28 × u32 | alternate (key) channel pointers `cfg_key_result_ptrs` (§3.4) | `b660`, `b81a` with `0x20000a21` = 1 (off); `ca68` (off); (stream) entries 4-16 only, frame types `0xCD`, `0xEF` |
 | `0x17fc-0x17ff` | u32 | gesture enable mask `0x8000ffff` (§3.5) | `gesture_post 0x0980`, `0x09d8` |
 | `0x1800-0x1803` | 4 | zero (`cfg + 0x1fc..0x1ff`) [C, byte read] | no reader found (`cstre.py xref 0x1800`), G-CFG-1 |
 | `0x1804-0x1823` | 32 | Y linearity table, s8 × 13 used (§3.6) | `centroid` via `0x20000a98` |
@@ -255,8 +255,53 @@ Column 0 → `0x40001064`, columns 1-7 → `0x40001040`, `44`, `48`, `4c`, `50`,
 
 ### 3.4 Alternate tables `0x177c` (4 × u32) and `0x178c` (28 × u32)
 
-Pins `0x40001011` mask 1 (four entries) and channel registers `0x40001040`, … `0x40001060` in various orders;
-used only with `0x20000a21` = 1, i.e. with `cfg[0x07]` ≠ 0, and by `ca68` and the streaming mode [C]. Off.
+Values [C, image bytes]; S has the same 128 bytes (S changes the configuration only at `cfg[0xae]` and `cfg[0xb2]`,
+§2 and §4) [C, byte diff §4]. Readers: "key" = `b524`, `b75a` (pin pointers) and `b660`, `b81a` (channel pointers)
+with `0x20000a21` = 1, i.e. with `cfg[0x07]` ≠ 0 (off) [C]; `ca68` (`sec_helper_f` `c698`, indexed from ch 4; how many entries
+is not resolved) (off) [C]; "m6" = `m6_channel_test` `0x80c6` and `m6_channel_sweep` `0x8000` in mode-6 frame types `0xCD` (`D119`) and
+`0xEF` (`D11A`) [C, sim 2026-12-07].
+
+| Entry | Flash | `cfg+` | Value | Readers with the vendor configuration |
+|---|---|---|---|---|
+| pin 0 | `0x177c` | `0x178` | `0x40001011` | key (off) |
+| pin 1 | `0x1780` | `0x17c` | `0x40001011` | key (off) |
+| pin 2 | `0x1784` | `0x180` | `0x40001011` | key (off) |
+| pin 3 | `0x1788` | `0x184` | `0x40001011` | key (off) |
+| ch 0 | `0x178c` | `0x188` | `0x40001040` | key (off) |
+| ch 1 | `0x1790` | `0x18c` | `0x40001040` | key (off) |
+| ch 2 | `0x1794` | `0x190` | `0x40001040` | key (off) |
+| ch 3 | `0x1798` | `0x194` | `0x40001040` | key (off) |
+| ch 4 | `0x179c` | `0x198` | `0x40001044` | m6 (TX row 0 [I]); `ca68` (off) |
+| ch 5 | `0x17a0` | `0x19c` | `0x40001048` | m6 (TX row 1 [I]); `ca68` (off) |
+| ch 6 | `0x17a4` | `0x1a0` | `0x4000104c` | m6 (TX row 2 [I]); `ca68` (off) |
+| ch 7 | `0x17a8` | `0x1a4` | `0x40001050` | m6 (TX row 3 [I]); `ca68` (off) |
+| ch 8 | `0x17ac` | `0x1a8` | `0x40001054` | m6 (TX row 4 [I]); `ca68` (off) |
+| ch 9 | `0x17b0` | `0x1ac` | `0x40001058` | m6 (TX row 5 [I]); `ca68` (off) |
+| ch 10 | `0x17b4` | `0x1b0` | `0x4000105c` | m6 (TX row 6 [I]); `ca68` (off) |
+| ch 11 | `0x17b8` | `0x1b4` | `0x40001060` | m6 (TX row 7 [I]); `ca68` (off) |
+| ch 12 | `0x17bc` | `0x1b8` | `0x40001048` | m6 (TX row 8 [I]); `ca68` (off) |
+| ch 13 | `0x17c0` | `0x1bc` | `0x4000104c` | m6 (TX row 9 [I]); `ca68` (off) |
+| ch 14 | `0x17c4` | `0x1c0` | `0x40001050` | m6 (TX row 10 [I]); `ca68` (off) |
+| ch 15 | `0x17c8` | `0x1c4` | `0x40001054` | m6 (TX row 11 [I]); `ca68` (off) |
+| ch 16 | `0x17cc` | `0x1c8` | `0x40001058` | m6 (TX row 12 [I]); `ca68` (off) |
+| ch 17-27 | `0x17d0-0x17f8` | `0x1cc-0x1f4` | `0x40001040` each | no reader with the vendor configuration [C, sim]; `ca68` (off) [U] |
+
+Mode 6 with the vendor configuration (`cfg[0x07]` = 0) [C, sim 2026-12-07, vendor image, frames of all three types
+transmitted to the host]: frame type `0xAB` (`D120`) reads none of the 32 entries; types `0xCD` and `0xEF` read
+exactly ch 4-16 (13 entries, as many as `cfg[0x03]` = 13 TX rows [I]) and nothing else of `0x177c-0x17fb`. Per frame
+`m6_channel_test` first walks the RX channel pointers `0x1754` entries 0-7 (`cfg[0x04]` = 8 columns) and then ch 4-16
+in index order, then `m6_channel_sweep` walks the same 21 pointers in the same order. Through each pointer `p` both
+functions access only the u16 at `p + 0` (not `p + 2` as `rx_read` does): `m6_channel_test` stores one u16 per
+pointer per frame, `m6_channel_sweep` loads the u16 repeatedly while it steps `0x4000106e` [C, sim, pointers ch 4 and
+ch 16 relocated to unused RAM]. The normal frame loop reads none of the 32 entries [C, sim, 400 ms of frames before
+the mode change].
+
+A zero in ch 4-16 makes the ROM use address `0x0000` (flash, the vector table): the store of `m6_channel_test` goes
+to flash `0x0000` and the loads of `m6_channel_sweep` read the vector table. In the simulator the store is a
+`code_write` finding and a HardFault (the vendor handler then resets the chip with `SYSRESETREQ`, touch-firmware.md
+§6); that is the simulator's model choice, and what the chip does with a store to a flash address is [U] (G-I2C-6),
+so the entries must hold the values above. A zero in the pin entries, ch 0-3 or ch 17-27 is not dereferenced by
+mode 6 or the frame loop with `cfg[0x07]` = 0 [C, sim].
 
 ### 3.5 Gesture mask `0x17fc` = `0x8000ffff`
 

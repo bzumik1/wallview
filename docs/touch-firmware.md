@@ -187,7 +187,7 @@ Entry sets flag bit 0 of `0x20000ab0` (recalibration request) **[C]**. One itera
 | 5 | `0x0314` | `recal` `0xb3d0` (`0xdfa8`): calibration, only when flag bit 0; ends in `state_reset` `0x8e92`, which clears **all** flag bits |
 | 6 | `0x0318` | flash `row_spread_stat` `0x025c` → `0x20000001` |
 | 7 | `0x0326` | `secondary_scan` `0xca68` (`0xdfa0`), only if `cfg[0x21]` != 0 (vendor 0) |
-| 8 | `0x032a` | if `cfg[0x21] >> 4` != 0 and `0x20000a1e` != `cfg[0x6b]`: skip to step 18 (no scan) |
+| 8 | `0x032a` | if `cfg[0x21] >> 4` != 0 and `0x20000a1e` != `cfg[0x6b]`: skip to step 18 (no scan); with `cfg[0x21]` bit 4 set this skips every frame but one in 33 while idle (5.3) |
 | 9 | `0x0342` | `noise_listen` `0xcb88` (`0xdf98`): `cfg[0x10]` (8) conversions with the TX drive bits cleared, per-column min/max for `noise_classify` `0xb9d0` (algorithms 3) |
 | 10 | `0x0346` | `0x20000000` = 0, `main_scan` `0xc2c8` (`0xdf90`): pass 0 runs `noise_classify` `0xb9d0`, the row callback `cb_row` `0x0e94` runs per converted row |
 | 11 | `0x034e` | flash `raised_map_counter` `0x04f2` |
@@ -200,8 +200,8 @@ Entry sets flag bit 0 of `0x20000ab0` (recalibration request) **[C]**. One itera
 | 18 | `0x03aa` | flash `publish` `0x0568` |
 | 19 | `0x03ae` | flash `frame_wait` `0x0470`: wait for the tick, sleep handling, second counter |
 
-`0xb022` passes `0x068b` on to `0xae7c` as a hook, but `0xae7c` calls it (`blx` at `0xaf1a`) only in its second
-mode: with its first argument 0 it branches past the map rebuild and the hook (`0xaec8: ldr r0,[sp,#0x4c]; cmp r0,#0;
+`0xb022` passes `0x068b` on to `0xae7c` as a hook, but `0xae7c` calls it (`blx` at `0xaf1a`, skipped when the hook
+is 0: `0xae80: mov lr, r1` and `0xaf14-0xaf18: mov r0, lr; cmp r0, #0; beq 0xaf1c`) only in its second mode: with its first argument 0 it branches past the map rebuild and the hook (`0xaec8: ldr r0,[sp,#0x4c]; cmp r0,#0;
 beq 0xaf44`). `0xb022` calls `0xae7c(0, hook)` every frame (`0xb05c`) and `0xae7c(1, hook)` only when `0x20000a5d >=
 10` (`0xb062-0xb06e`); `0x20000a5d` is written only by `0x8e92` (0) and `0xa23e`, which `0xb022` calls only when
 `cfg[0x22]` != 0 (`0xb072-0xb07c`, vendor 0). So in the vendor configuration `0x068a` runs once per frame, from
@@ -226,7 +226,8 @@ correction of `0x068a` is applied once, before detection. Detail in [algorithms]
 2. Report wanted if `0x20000a23` (touches) != 0, or `0x20000a66 >= cfg[0x28]` and bit 7 of `0x20000a60` (key
    event), and the gesture state `0x20000a71` == 0.
 3. No report wanted: if `0x20000065 == 0x55`, or `0x20000064 == 0x55` and `0x20000a1d == 6`, write a release
-   report (`D000` = 0, `D005` = 0, `D006` = `0xAB`), clear both markers and pull INT low in mode 0 (high in other
+   report (`D000` = 0, then `D006` = `0xAB`, then `D005` = 0; the store order **[C, step-5 behaviour review
+   2026-12-07]**), clear both markers and pull INT low in mode 0 (high in other
    modes). Otherwise nothing. `0x20000a1d` (`quiet_frames`) counts frames without a detected touch, so with the
    track hold of `cfg[0x2d]` - 1 frames the count-0 release follows two frames after the frame that reports the
    point with event 0 (algorithms 12.5, 16) **[C]** arithmetic.
@@ -237,6 +238,41 @@ correction of `0x068a` is applied once, before detection. Detail in [algorithms]
    in mode 0 (high in other modes).
 
 The report format is in section 8.4.
+
+### 5.3 Idle scan skipping with `cfg[0x21]` bit 4 (vendor off)
+
+With `cfg[0x21]` = 0 (vendor) none of this runs. With bit 4 set (for example `0x10`) the frame loop scans only one
+frame in 33 while nothing wakes it **[C]** read, matching behaviour runs on both images, which show a full frame
+(scan, `detect`, `frame_period`) at frames 32, 65, 98, ... counted from the first `frame_start` as 0:
+
+1. Frame 0: `recal` ends in `state_reset` `0x8e92`, which sets the period `0x20000a1e` = `cfg[0x6b]` (`0x8f18`),
+   `quiet_frames` `0x20000a1d` = 0, `period_hold` `0x20000a31` = 0 and `frames_since_reset` `0x20000a1b` = 1
+   (`0x8f20`).
+2. `secondary_scan` `0xca68` (step 7), while `0x20000a1b` = 1, sets `0x20000a1e` = `cfg[0x6a]` (idle period, 12;
+   `0xcb12-0xcb42`). `0x20000a1b` is incremented only by `main_scan` (`0xc30c-0xc314`), so it stays 1 through every
+   skipped frame.
+3. `secondary_scan` ends with `sec_helper_a` `0xc318` (`0xcb7a`). Only with `cfg[0x21]` bit 4 (`lsls r0, r0, #0x1b;
+   bpl` at `0xc322`) and `0x20000a1e` = `cfg[0x6a]` (`0xc32c-0xc332`) it counts: with `0x20000a31` != 2, if
+   `0x20000a50` and `0x20000a4c` (wake masks of `sec_helper_b` `0xc38c`) are 0 and the old `0x20000a1d` != 32, it
+   stores `0x20000a1d` + 1 (`0xc354-0xc362`, `0xc374`); otherwise it sets `0x20000a1e` = `cfg[0x6b]`, the tick
+   `0x20000aa0` = 1 (the frame does not wait at its end) and `0x20000a31` = 1, leaving `0x20000a1d` as it is
+   (`0xc364-0xc370`). With `0x20000a31` = 2 (set by `gesture_post` `0x096c`) it counts to 10 and then clears
+   `0x20000a31` instead (`0xc342-0xc352`). While the period is still `cfg[0x6a]` it then idles the AFE
+   (`rx_comp_load(0, 0)`, `afe_idle`, `0xc376-0xc386`).
+4. Step 8 then skips to `publish` whenever `0x20000a1e` != `cfg[0x6b]`, so frames 0-31 are skipped (they raise
+   `0x20000a1d` from 0 to 32), and frame 32, which sees 32, sets the period to `cfg[0x6b]` and runs in full.
+5. In that full frame `frame_period` `0xd49e`, with no touch, increments `0x20000a1d` and, because `0x20000a31` = 1,
+   sets `0x20000a1e` = `cfg[0x6a]`, `0x20000a1d` = 0 and `0x20000a31` = 0 (`0xd4e6-0xd508`). Frame 33 starts the
+   count again from 0 (step 2 no longer writes the period, `0x20000a1b` is now 2, but `frame_period` already did),
+   so the next full frame is 65, then 98: one full frame in 33.
+6. A touch seen in a full frame (flag bit 2 of `0x20000ab0`, or bit 7 of `0x20000a60`) makes `frame_period` set
+   `0x20000a1e` = `cfg[0x6b]` (`0xd4ce-0xd4e2`), and the scan runs every frame until it goes idle again; a wake
+   mask from `sec_helper_b` ends the count early.
+
+`0x20000a1e` = `cfg[0x6a]` is what gates the count, so with `cfg[0x6a]` = `cfg[0x6b]` step 8 never skips. With
+`cfg[0x21]` bits 5-7 set but bit 4 clear, step 8 skips while nothing restores `cfg[0x6b]` (`sec_helper_a` does
+nothing and `frame_period` is not reached in a skipped frame), so the scan would stop after frame 0 **[C]** read,
+not run.
 
 ## 6. Interrupts
 
@@ -419,8 +455,11 @@ not show (G-I2C-9), and that part is **[I]**:
 - All of `0xD000-0xD050` is writable, including the status bytes `0xD040-0xD04C` **[C]**.
 - `D10E` contains no reset write (the only `SYSRESETREQ` writers are HardFault `0x042c` and `D102` `0x8a74`): the
   1-unit timer period with the tick count at 24 stops the watchdog feed, and the chip resets 1.3-2.5 ms after the
-  command, before the frame loop reaches its halt on `halt_flag` (section 7; `touch-readonly-probes.md` 6.8-6.9)
-  **[C]** code, **[C]** measured 2026-12-01. The handler calls `timer_load(1)`, which writes the watchdog counter
+  command (section 7; `touch-readonly-probes.md` 6.8-6.9) **[C]** code, **[C]** measured 2026-12-01. Whether the
+  frame loop reaches its halt on `halt_flag` first depends on where in the frame `D10E` lands, not on the code: early
+  in a frame the reset comes first, near the end of a frame the loop reaches the halt first, and the reset comes at
+  the same time after the command either way **[C, sim 2026-12-07]** (route A step-6 `i2c` and `watchdog` scenarios,
+  touch-firmware-app.md). The handler calls `timer_load(1)`, which writes the watchdog counter
   `0x40000204` = 0, before it sets the tick count to 24 (`0x0dea` before `0x0df2`); IRQ1 (priority 0) can preempt
   IRQ4 between the two.
 - The `0xD1xx` dispatcher, and for `D10E` the timer reload, run inside the interrupt before the low address byte
@@ -749,7 +788,9 @@ Initial SP `0x2000036c`, nothing references `0x20000070-0x2000036b` **[C]**. Sta
 vendor edge callback: 552 bytes = `main` `0x03ba` 8 + `frame_loop` `0x02d8` 24 + veneer `0xdf60` 8 + `detect`
 `0xb022` 16 + `detect_core` `0xae7c` 104 + `centroid` `0xa344` 352 + `cb_edge` `0x0aa8` 24 + `cb_div` `0x045c` 8
 + `aeabi_idivmod` `0x1454` 8 (only on its divide-by-zero exit, `push {r0, lr}` at `0x1590`) **[C]** frame sizes from
-`push`/`sub sp`, **[I]** that this is the deepest path (the ROM default `rom_edge_default` `0xa2f6`, which the
+`push`/`sub sp`; the vendor `cb_edge` reaches `cb_div` through the slot `0x20000ab4` (`blx r2` at `0x0aee`), as
+`rom_edge_default` does (`0xa314`), so on this path the divide's depth is that of whatever function the slot holds
+**[C]**; **[I]** that this is the deepest path (the ROM default `rom_edge_default` `0xa2f6`, which the
 vendor never calls, has the same 24-byte frame). Interrupts on top, each with a 32-byte exception frame: IRQ4
 (priority `0x40`) can preempt detection: `irq4_i2c` `0x014a` 8 + `i2c_slave` `0x0d58` 24 + `d1xx_dispatch`
 `0x8a28` 20 + `switch8` `0xd53c` 8 (it pops before it branches) = 60, so 92; IRQ1 (priority 0, highest) can preempt
@@ -907,10 +948,10 @@ void detect_hook(void);
 |---|---|---|---|
 | `0x20000ab4` `cb_div` | signed quotient, truncating toward zero; for `b == 0` the vendor returns 0 (`0x1454` → `0x1588-0x1598`: `movs r0, #0`) and the ROM depends on it (for example a zero-sum centroid); test `b == 0` yourself (14.1) | none, the ROM calls the slot blindly | `0x045c` **[C]** |
 | `0x20000ab8` `cb_mod` | signed remainder with the sign of `a`; for `b == 0` the vendor returns `a` (`0x0464` returns r1, and the zero-divisor exit `pop {r1, pc}` at `0x1598` puts the pushed dividend in r1) | none | `0x0464`, `0x1590-0x1598` **[C]** |
-| `0x20000abc` `cb_edge` | Called by `centroid` `0xa344` for a candidate whose peak lies on the first or last column (axis 0) or row (axis 1), once per axis (`0xaaac-0xab48`, axis in `[sp,#0xb4]`). r0 = the edge-offset byte loaded **unsigned** (`ldrb` at `0xab24`/`0xab38`) from `cfg[0x5b]` (X, first column), `cfg[0x5c]` (X, last), `cfg[0x5d]` (Y, first row), `cfg[0x5e]` (Y, last); r1 = axis, 0 = X, 1 = Y; r2 = pointer to the peak's s16 value, r3 = pointer to its inner neighbour along that axis (`0xab06-0xab14`); `[sp]` = the peak row, `[sp+4]` = the peak column (`0xab30-0xab36`). Vendor `0x0aa8`: ignores r0 and reads the same offset itself, signed (`ldrsb` `0x0ac2-0x0ad8`), `x = min(\|*inner\| << 7 / *peak, 127)` through `cb_div`, mirrored `x = 256 - x` when (axis 1 and row != 0) or (axis 0 and col != 0), i.e. at the last row or column, then `x + offset` clamped to 0..256 (`0x0ada-0x0b1c`). The ROM adds `ldrsb` of the X or Y linearity table (`0x20000a9c` / `0x20000a98`) to the result (`0xab40`); off the edges it uses `table + 0x80` without calling the slot (`0xab44`) | ROM `rom_edge_default` `0xa2f6`: the same arithmetic, but it adds r0 as passed, unsigned (`adds r0, r0, r5` at `0xa332`). With the vendor offsets `cfg[0x5b..0x5e]` = `0a f6 0a f6` the far-edge offset -10 becomes +246 and every far-edge sub-position clamps to 256 (the vendor gives `246 - x`, x = 0..127), i.e. 10-137 Q8 units further out: 2.3-32 X units on column 7 and 1.4-19.8 Y units on row 12 (algorithms 11), and the inner/peak ratio no longer matters there, so leaving the slot at 0 is **not** equivalent to the vendor callback; supply a callback, or use only non-negative offsets | `0xaaac-0xab48`, `0x0aa8-0x0b1c`, `0xa2f6-0xa342`, configuration bytes **[C]** |
+| `0x20000abc` `cb_edge` | Called by `centroid` `0xa344` for a candidate whose peak lies on the first or last column (axis 0) or row (axis 1), once per axis (`0xaaac-0xab48`, axis in `[sp,#0xb4]`). r0 = the edge-offset byte loaded **unsigned** (`ldrb` at `0xab24`/`0xab38`) from `cfg[0x5b]` (X, first column), `cfg[0x5c]` (X, last), `cfg[0x5d]` (Y, first row), `cfg[0x5e]` (Y, last); r1 = axis, 0 = X, 1 = Y; r2 = pointer to the peak's s16 value, r3 = pointer to its inner neighbour along that axis (`0xab06-0xab14`); `[sp]` = the peak row, `[sp+4]` = the peak column (`0xab30-0xab36`). Vendor `0x0aa8`: ignores r0 and reads the offset itself, signed (`ldrsb` `0x0ac2-0x0ad8`), choosing it by the index alone: the far byte (`cfg[0x5c]`/`0x5e`) when the column (axis 0) or row (axis 1) is != 0, else the near byte; `x = min(\|*inner\| << 7 / *peak, 127)` through `cb_div`, mirrored `x = 256 - x` when (axis 1 and row != 0) or (axis 0 and col != 0), i.e. at the last row or column, then `x + offset` clamped to 0..256 (`0x0ada-0x0b1c`). Exact widths: `*inner` and `*peak` are loaded with `ldrsh` (sign-extended to 32 bits), `\|*inner\|` is the 32-bit `rsbs` (so -32768 gives 32768, shifted to `0x400000`), and the divide is `cb_div(\|inner\| << 7, *peak)` called through the slot `0x20000ab4` (`ldr r2, [r2, #4]; blx r2` at `0x0aea-0x0aee`), not directly; the cap is a signed compare (`cmp r0, #0x7f; ble` at `0x0af0`), so a negative quotient (negative peak) is kept, and the mirror and the clamp then act on it (far edge: 256 - x > 256, so 256 unless the offset brings it back; near edge: x + offset, clamped at 0); a zero peak gives x = `cb_div`'s zero-divisor result, 0 with the vendor `cb_div` (far edge 256 + offset, near edge 0 + offset, both clamped). On an axis of length 1 (index 0 is also the last) the ROM passes the far byte in r0 and the inner pointer one step back (`0xaaf6-0xab0e`, `idx == len - 1` is tested first), but the vendor callback sees index 0 and uses the near byte without the mirror; `rom_edge_default` adds the far byte r0, also without the mirror; the vendor configuration (8 columns, 13 rows) never has such an axis. The ROM adds `ldrsb` of the X or Y linearity table (`0x20000a9c` / `0x20000a98`) to the result (`0xab40`); off the edges it uses `table + 0x80` without calling the slot (`0xab44`) | ROM `rom_edge_default` `0xa2f6`: the same arithmetic, but it adds r0 as passed, unsigned (`adds r0, r0, r5` at `0xa332`). With the vendor offsets `cfg[0x5b..0x5e]` = `0a f6 0a f6` the far-edge offset -10 becomes +246 and every far-edge sub-position clamps to 256 (the vendor gives `246 - x`, x = 0..127), i.e. 10-137 Q8 units further out: 2.3-32 X units on column 7 and 1.4-19.8 Y units on row 12 (algorithms 11), and the inner/peak ratio no longer matters there, so leaving the slot at 0 is **not** equivalent to the vendor callback; supply a callback, or use only non-negative offsets | `0xaaac-0xab48`, `0x0aa8-0x0b1c`, `0xa2f6-0xa342`, configuration bytes **[C]** |
 | `0x20000ac0` `cb_row` | called once per converted row and pass from `scan_passes` `0xc0fc` with r0 = that row's 8 samples at `0x20000668 + 16 * row` (raw u16 values <= 255, filter them in place), r1 = row, r2 = the u64 mask of rows to convert again (OR bits into it; only pass 0's marks are used, `0xc2a0`); no fourth argument (r3 holds the callback's own address) | ROM `0xbd70` | `0xc206-0xc27c` **[C]**; vendor behaviour in algorithms 4 |
 | `0x20000ac4` `cb_afe` | loads the AFE set-up registers; the vendor `0x0180`, in this order: `0x4000108a` = `cfg[0x9c] << 8 \| cfg[0x65]`; `0x40001082` = `0x122` if `cfg[0x9c]` != 0, else `0x102`; `0x40001086` = `cfg16(0xb4)`; `0x40001088` = `cfg[0x66] << 8 \| cfg[0x64]`; `0x4000106e` = `cfg[0x68] << 8 \| cfg[0x67]` (`0x0180-0x01cc`); the skeleton's `cb_afe` (14.5) is this function | ROM `0xb4d8` (different `0x40001082` values) | `0x0180`, `0xb3e4`, `0x8490` **[C]** |
-| `0xb022` r0 | hook, called by `detect_core` `0xae7c` only in the second detection pass (`0x20000a5d >= 10`, never with `cfg[0x22]` = 0); the vendor passes `noise_stat_cm` `0x068b`, which runs once per frame from the frame loop anyway | 0 allowed | section 5 **[C]** |
+| `0xb022` r0 | hook, called by `detect_core` `0xae7c` only in the second detection pass (`0x20000a5d >= 10`, never with `cfg[0x22]` = 0); the vendor passes `noise_stat_cm` `0x068b`, which runs once per frame from the frame loop anyway | 0 allowed with any `cfg[0x22]`: `detect_core` keeps the hook in lr (`0xae80`) and skips the `blx` when it is 0 (`0xaf14-0xaf18`: `mov r0, lr; cmp r0, #0; beq 0xaf1c`), so 0 never branches to address 0. With `cfg[0x22]` = 0 a hook of 0 behaves exactly like the vendor's; with `cfg[0x22]` != 0 and `0x20000a5d >= 10` it differs in that `noise_stat_cm` does not run a second time inside detection | section 5, `0xae7c-0xaf1c` **[C]** |
 
 ### 14.5 Initialisation and the frame loop in C
 
@@ -1380,7 +1421,7 @@ by flashing one, which is the risk itself; it is not proposed (G-BOOT-3; the sam
 | Stage | Image | Pass criterion (read-only measurements already in use) | Risk |
 |---|---|---|---|
 | 0 | none | offline: image size 7680, `cstimg.py show` passes, `0x1dd4-0x1dfb` identical to the vendor image, map file shows `.bss` and stack below `0x20000370`, review of the start-up against precondition (b) above; G-BOOT-3 measured (a): done 2026-12-01 | none |
-| 1 | minimal: init, the vendor-identical I²C handler `irq4_i2c`/`i2c_slave` of 14.5 with the vendor RAM layout of 14.2, trailer windows, `D040` counter in a timer-paced loop, no scanning. Gate before the review: the built 7680-byte image itself, `check_i2c.py --flash <stage-1 image> --entry vector` and the same with `--rom-dispatch` (the image's own IRQ4 vector, handler and RAM layout run against the model), 0 mismatches | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` (PR #24) shows about 83 frames/s; no INT | low for the AFE (none active); the real risk is a first image that does not run: `recover` was shown once, against a running vendor-derived application (2026-11-27), never against one that faults or holds the bus, hence the G-BOOT-3 precondition |
+| 1 | minimal: init, the vendor-identical I²C handler `irq4_i2c`/`i2c_slave` of 14.5 with the vendor RAM layout of 14.2, trailer windows, `D040` counter in a timer-paced loop, no scanning. Gate before the review: the built 7680-byte image itself, `check_i2c.py --flash <stage-1 image> --entry vector` and the same with `--rom-dispatch` (the image's own IRQ4 vector, handler and RAM layout run against the model), 0 mismatches | `cstfw` rc 0 with `done and verified`; `info` rows; `touchprobe counter` (PR #24) shows about 83 frames/s (our route A step-0 image: about 110 frames/s, see [touch-firmware-app.md](touch-firmware-app.md) 7); no INT | low for the AFE (none active); the real risk is a first image that does not run: `recover` was shown once, against a running vendor-derived application (2026-11-27), never against one that faults or holds the bus, hence the G-BOOT-3 precondition |
 | 2 | full vendor-order frame loop (14.5) with the vendor configuration | same as 1 plus idle 12.07 ms frames, post-lift 9.09 ms, the 60 s gate, `touchprobe` capture compared with the vendor image's captures | medium: ghost touches; kiosk paused per the procedure |
 | 3 | stage 2 with the S configuration | compare with S captures (series method in `touch-controller.md`) | medium |
 

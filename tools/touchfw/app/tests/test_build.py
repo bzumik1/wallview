@@ -1,0 +1,124 @@
+import struct
+import tempfile
+import unittest
+from unittest import mock
+from pathlib import Path
+
+from support import needs_clang
+import build
+import isa
+import link
+import pack
+import rom
+
+ALT_TABLES = 0x1604 + 0x178
+ALT_TABLE_WORDS = ([0x40001011] * 4 + [0x40001040] * 4 + [0x40001044 + 4 * k for k in range(8)]
+                   + [0x40001048 + 4 * k for k in range(5)] + [0x40001040] * 11)
+
+
+@needs_clang
+class Build(unittest.TestCase):
+    def test_variants(self):
+        images = {}
+        for variant in build.VARIANTS:
+            with tempfile.TemporaryDirectory() as tmp:
+                summary, report = build.build(variant, tmp)
+                self.assertTrue(summary["pass"], "\n".join(report))
+                self.assertIn("runtime helpers needed: none", report)
+                self.assertTrue(any(line.strip().startswith("rom_secondary_scan ") for line in report),
+                                "cfg[0x21] must be read at run time, not folded by the compiler")
+                for entry in ("rom_baseline_drift", "rom_key_handler", "rom_detect", "rom_frame_period", "rom_trk_cost",
+                              "rom_trk_assign", "rom_trk_update", "rom_smooth", "rom_gesture", "rom_report_build",
+                              "rom_publish_hook", "rom_delay", "rom_deep_sleep", "rom_mode6_stream"):
+                    self.assertTrue(any(line.strip().startswith(entry + " ") for line in report), entry)
+                self.assertLessEqual(summary["stack_peak"], summary["stack_budget"])
+                with open(summary["image"], "rb") as f:
+                    images[variant] = f.read()
+        for data in images.values():
+            self.assertEqual(len(data), pack.IMAGE_SIZE)
+            self.assertEqual(struct.unpack_from("<I", data, 0)[0], pack.INITIAL_SP)
+            self.assertEqual(list(struct.unpack_from("<32I", data, ALT_TABLES)), ALT_TABLE_WORDS)
+        differing = [k for k in range(pack.IMAGE_SIZE) if images["vendor"][k] != images["S"][k]]
+        self.assertEqual([k for k in differing if k < pack.CHECKSUM_AT], [0x1604 + 0xAE, 0x1604 + 0xB2])
+
+
+@needs_clang
+class AckWait(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as tmp:
+            build.build("vendor", tmp)
+            data = (Path(tmp) / "app.o").read_bytes()
+        linked = link.link_object(data, rom.symbols())
+        cls.image = bytes(pack.pack(bytes(linked.image)))
+        cls.functions = linked.functions
+        cls.address, cls.size = linked.functions[isa.ACK_WAIT]
+        cls.loop, _ = isa.ack_loop(cls.image, cls.address, cls.size)
+
+    def mutated(self, offset, old, new, fmt):
+        image = bytearray(self.image)
+        self.assertEqual(struct.unpack_from(fmt, image, offset)[0], old)
+        struct.pack_into(fmt, image, offset, new)
+        return isa.ack_wait_check(bytes(image), self.functions)[1]
+
+    def literal(self, value):
+        start = (self.address + 3) & ~3
+        found = [a for a in range(start, self.address + self.size + 8, 4)
+                 if struct.unpack_from("<I", self.image, a)[0] == value]
+        self.assertEqual(len(found), 1, hex(value))
+        return found[0]
+
+    def instruction(self, text):
+        index = self.loop["listing"].index(text)
+        return self.loop["head"] + 2 * index
+
+    def test_built_loop_passes(self):
+        lines, problems = isa.ack_wait_check(self.image, self.functions)
+        self.assertEqual(problems, [])
+        self.assertIn("10 cycles per pass", lines[1])
+        self.assertEqual(len(self.loop["listing"]), 7)
+
+    def test_bound_change_fails(self):
+        problems = self.mutated(self.literal(isa.ACK_PASSES - 1), isa.ACK_PASSES - 1, isa.ACK_PASSES, "<I")
+        self.assertTrue(any("37501 reads" in p for p in problems), problems)
+
+    def test_other_address_fails(self):
+        problems = self.mutated(self.literal(isa.ACK_ADDRESS), isa.ACK_ADDRESS, isa.ACK_ADDRESS + 4, "<I")
+        self.assertTrue(any("RAM reads" in p for p in problems), problems)
+
+    def test_extra_load_fails(self):
+        problems = self.mutated(self.instruction("cmp r3, #0xab"), 0x2BAB, 0x7803, "<H")
+        self.assertTrue(any("11 cycles per pass" in p for p in problems), problems)
+        self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
+
+    def test_halfword_load_fails(self):
+        problems = self.mutated(self.instruction("ldrb r3, [r0]"), 0x7803, 0x8803, "<H")
+        self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
+        self.assertTrue(any("RAM reads" in p for p in problems), problems)
+
+    def test_other_compare_constant_fails(self):
+        for constant in (isa.ACK_OTHER, isa.ACK_NEAR, 0):
+            problems = self.mutated(self.instruction("cmp r3, #0xab"), 0x2BAB, 0x2B00 | constant, "<H")
+            self.assertTrue(any("reads in" in p for p in problems), (constant, problems))
+
+    def test_inverted_exit_fails(self):
+        branch = next(text for text in self.loop["listing"] if text.startswith("beq "))
+        address = self.instruction(branch)
+        encoded = struct.unpack_from("<H", self.image, address)[0]
+        problems = self.mutated(address, encoded, encoded | 0x0100, "<H")
+        self.assertTrue(any("1 reads in 1 passes, expected 37500" in p for p in problems), problems)
+
+    def test_fetch_word_count_fails(self):
+        self.assertEqual(self.loop["words"], isa.ACK_FETCH_WORDS)
+        for words in (isa.ACK_FETCH_WORDS - 1, isa.ACK_FETCH_WORDS + 1):
+            with mock.patch.object(isa, "ACK_FETCH_WORDS", words):
+                problems = isa.ack_wait_check(self.image, self.functions)[1]
+            self.assertEqual(problems, [f"ack_wait: the loop spans {isa.ACK_FETCH_WORDS} fetch words, expected {words}"])
+
+    def test_missing_function_fails(self):
+        functions = {k: v for k, v in self.functions.items() if k != isa.ACK_WAIT}
+        self.assertEqual(isa.ack_wait_check(self.image, functions)[1], ["ack_wait: not a function of the image"])
+
+
+if __name__ == "__main__":
+    unittest.main()

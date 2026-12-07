@@ -1,0 +1,120 @@
+{
+ "format": 1,
+ "step": "step0",
+ "date": "2026-12-07",
+ "source_sha256": "b12e7450eb2350229eeb742a4dcabb0c26234a0552347d5f8e5d1106b8229941",
+ "variant": "vendor",
+ "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
+ "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
+ "python": "3.15.2",
+ "platform": "Darwin arm64",
+ "checks": [
+  {
+   "name": "idle ram=zero",
+   "pass": true,
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6"
+  },
+  {
+   "name": "i2c ram=zero",
+   "pass": true,
+   "frames": 862,
+   "findings": [],
+   "reset_causes": [
+    "reset line",
+    "watchdog"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "137270ac4d69b85e"
+  },
+  {
+   "name": "idle ram=kept",
+   "pass": true,
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6"
+  },
+  {
+   "name": "i2c ram=kept",
+   "pass": true,
+   "frames": 862,
+   "findings": [],
+   "reset_causes": [
+    "reset line",
+    "watchdog"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "137270ac4d69b85e"
+  },
+  {
+   "name": "idle ram=random",
+   "pass": true,
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6"
+  },
+  {
+   "name": "i2c ram=random",
+   "pass": true,
+   "frames": 862,
+   "findings": [],
+   "reset_causes": [
+    "reset line",
+    "watchdog"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "137270ac4d69b85e"
+  },
+  {
+   "name": "step0 probe",
+   "pass": true,
+   "items": {
+    "D101 accepted": true,
+    "D1F0-D20F equal image 0x1de0-0x1dff": true,
+    "D220-D240 equal image 0x1dc0-0x1de0": true,
+    "D040 check bytes valid": true,
+    "D040 counter rate": true,
+    "D046 = 2, D04B = 0, D04C = 0xa8": true,
+    "D047-D04A second counter next to D040": true,
+    "A5 filler outside the windows": true,
+    "D04B writable": true,
+    "D109 accepted": true,
+    "D10E resets through the watchdog within 3 ms": true,
+    "counter restarts after the D10E reset": true,
+    "no findings": true
+   },
+   "d040_per_100ms": 11,
+   "expected_per_100ms": 11.0,
+   "d10e_reset_after_ms": 2.203,
+   "findings": []
+  },
+  {
+   "name": "record twin reset (info rows)",
+   "pass": true,
+   "rc": [
+    0
+   ],
+   "findings": []
+  }
+ ]
+}

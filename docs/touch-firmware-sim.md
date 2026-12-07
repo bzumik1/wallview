@@ -32,7 +32,7 @@ The ROM dump has no public source. It was read from the chip with the project's 
 | `tools/touchfw/sim/lockstep.py` | host-visible event streams, comparison, lockstep of two systems, complete state transfer (re-synchronisation), deep recorder | our own |
 | `tools/touchfw/sim/mutate.py` | Thumb-1 and data mutation operators, stratified sampling, single-arm runs against a cached reference, verdict classes, the V4 gate | our own |
 | `tools/touchfw/sim/sweep.py` | an interrupt forced at every instruction boundary of an address range (`instr` mode) | our own |
-| `tools/touchfw/sim/attest.py`, `tools/touchfw/sim/attestation/` | source hash of `tools/touchfw/sim/` and `tools/touchfw/re/`, the attestation files written by `verify-all` and the CI check | our own |
+| `tools/touchfw/sim/attest.py`, `tools/touchfw/sim/attestation/` | source hash of `tools/touchfw/sim/`, `tools/touchfw/re/` and `tools/touchfw/app/link.py` (the linker `tests/fwbuild.py` uses), the attestation files written by `verify-all` and the CI check | our own |
 | `tools/touchfw/sim/frontend.py` | `PanelModel` interface, a constant model and an affine fallback with test fingers | our own |
 | `tools/touchfw/sim/system.py`, `core_scenarios.py`, `matrix.py`, `cstsim.py` | system assembly, the engine's scenarios, the fault-injection matrix, the command line | our own |
 | `tools/touchfw/sim/tests/` | self-tests (`test_core.py`, `test_lockstep.py`), the engine mutant list (`engine_mutants.py`), the QEMU cross-check (`qemu_cross.py`), the open test firmware `fw/testfw.c` and its builder `fwbuild.py` (clang, output in `out/touchfw-sim/tests/`) | our own; the test program was written by a session listed in the exposure register and is not a starting point for the firmware |
@@ -615,8 +615,8 @@ about 30 min on eight.
 
 **CI and attestation.** The workflow runs the self-tests, the engine mutants and `attest.py check quick`, which
 requires `tools/touchfw/sim/attestation/quick.json` written by `cstsim.py verify-all --tier quick` with the vendor
-files, and fails when its source hash (all files under `tools/touchfw/sim/` and `tools/touchfw/re/` except the
-attestation directory, caches and dot-files) differs from the tree or a step failed. Quick tier: V1 with the frame
+files, and fails when its source hash (all files under `tools/touchfw/sim/` and `tools/touchfw/re/` and
+`tools/touchfw/app/link.py`, except the attestation directory, caches and dot-files) differs from the tree or a step failed. Quick tier: V1 with the frame
 source tests, the engine mutants, the vendor parameter check, V2 with and without faults, the null test and vendor
 against S, the matrix rows for the trigger, K, the reload restart, mode 6, probe 72 and the timer after a wake, and the calibration
 mutants. Full tier: also the whole matrix, the flash mutant sample (gate), the recording twin and the QEMU
@@ -629,6 +629,10 @@ hand-edited file passes the check; CI recomputes what it can without vendor file
 mutants), and the vendor-run digests it records must be reproduced by anyone who reruns the tier, so a hand edit
 shows at the next run. `verify-all` runs on the uncommitted tree by design (the attestation is committed with the
 change it attests) and does not record a commit.
+
+The route A application workflow (`touchfw-app.yml`) also hashes `tools/touchfw/sim/`: any change to the
+simulator turns it red until `tools/touchfw/app/accept.py run --write` is rerun locally with the ROM, on our own
+image only, and its attestation committed ([touch-firmware-app.md](touch-firmware-app.md) 7).
 
 ## Open questions (provisional IDs)
 

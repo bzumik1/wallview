@@ -5,14 +5,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-SOURCES = ("tools/touchfw/sim", "tools/touchfw/re")
+SOURCES = ("tools/touchfw/sim", "tools/touchfw/re", "tools/touchfw/app/link.py")
 ATTESTATIONS = "tools/touchfw/sim/attestation"
 
 
 def source_files(repo=REPO):
     out = []
     for top in SOURCES:
-        for path in sorted((repo / top).rglob("*")):
+        root = repo / top
+        for path in [root] if root.is_file() else sorted(root.rglob("*")):
             rel = path.relative_to(repo).as_posix()
             if (not path.is_file() or rel.startswith(ATTESTATIONS + "/") or "__pycache__" in path.parts
                     or path.name.startswith(".") or path.suffix == ".pyc"):

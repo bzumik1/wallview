@@ -1,0 +1,820 @@
+{
+ "format": 1,
+ "step": "step2",
+ "date": "2026-12-07",
+ "source_sha256": "b12e7450eb2350229eeb742a4dcabb0c26234a0552347d5f8e5d1106b8229941",
+ "variant": "vendor",
+ "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
+ "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
+ "python": "3.15.2",
+ "platform": "Darwin arm64",
+ "checks": [
+  {
+   "name": "step2 idle ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "INT high only after noise_stat_cm of its frame": true,
+    "proximity off without a D04B write": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 9.936,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 0,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 64,
+    "neg_peak": 1000
+   },
+   "palm_holdoff_max": 0,
+   "raised_frames_max": 0,
+   "proximity_states": [
+    0
+   ],
+   "int_problems": []
+  },
+  {
+   "name": "step2 recal ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "INT high only after noise_stat_cm of its frame": true,
+    "proximity off without a D04B write": true
+   },
+   "frames": 499,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "ba9ad7a62ff76e32",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     730.269,
+     0
+    ],
+    [
+     747.47,
+     1
+    ],
+    [
+     748.068,
+     0
+    ],
+    [
+     763.665,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 16.952,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 0,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 32,
+    "neg_peak": 6000
+   },
+   "palm_holdoff_max": 0,
+   "raised_frames_max": 20,
+   "proximity_states": [
+    0
+   ],
+   "int_problems": []
+  },
+  {
+   "name": "step2 standard ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
+   },
+   "frames": 585,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "6830b45f591e29e2",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     728.638,
+     0
+    ],
+    [
+     743.411,
+     1
+    ],
+    [
+     744.031,
+     0
+    ],
+    [
+     757.967,
+     1
+    ]
+   ],
+   "int_edge_count": 330,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 12.685,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 128,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 48,
+    "neg_peak": 6000
+   },
+   "palm_holdoff_max": 59,
+   "raised_frames_max": 20,
+   "proximity_states": [
+    0,
+    128,
+    129
+   ]
+  },
+  {
+   "name": "step2 palm ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
+   },
+   "frames": 355,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "4bece541e8fef940",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     756.027,
+     0
+    ],
+    [
+     756.428,
+     1
+    ],
+    [
+     1371.462,
+     0
+    ],
+    [
+     1371.864,
+     1
+    ]
+   ],
+   "int_edge_count": 26,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 12.963,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 128,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 64,
+    "neg_peak": 1000
+   },
+   "palm_holdoff_max": 59,
+   "raised_frames_max": 0,
+   "proximity_states": [
+    0,
+    128,
+    129
+   ]
+  },
+  {
+   "name": "step2 idle ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "INT high only after noise_stat_cm of its frame": true,
+    "proximity off without a D04B write": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 9.936,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 0,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 64,
+    "neg_peak": 1000
+   },
+   "palm_holdoff_max": 0,
+   "raised_frames_max": 0,
+   "proximity_states": [
+    0
+   ],
+   "int_problems": []
+  },
+  {
+   "name": "step2 recal ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "INT high only after noise_stat_cm of its frame": true,
+    "proximity off without a D04B write": true
+   },
+   "frames": 499,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "ba9ad7a62ff76e32",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     730.269,
+     0
+    ],
+    [
+     747.47,
+     1
+    ],
+    [
+     748.068,
+     0
+    ],
+    [
+     763.665,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 16.952,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 0,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 32,
+    "neg_peak": 6000
+   },
+   "palm_holdoff_max": 0,
+   "raised_frames_max": 20,
+   "proximity_states": [
+    0
+   ],
+   "int_problems": []
+  },
+  {
+   "name": "step2 standard ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
+   },
+   "frames": 585,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "6830b45f591e29e2",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     728.638,
+     0
+    ],
+    [
+     743.411,
+     1
+    ],
+    [
+     744.031,
+     0
+    ],
+    [
+     757.967,
+     1
+    ]
+   ],
+   "int_edge_count": 330,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 12.685,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 128,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 48,
+    "neg_peak": 6000
+   },
+   "palm_holdoff_max": 59,
+   "raised_frames_max": 20,
+   "proximity_states": [
+    0,
+    128,
+    129
+   ]
+  },
+  {
+   "name": "step2 palm ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
+   },
+   "frames": 355,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "4bece541e8fef940",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     756.027,
+     0
+    ],
+    [
+     756.428,
+     1
+    ],
+    [
+     1371.462,
+     0
+    ],
+    [
+     1371.864,
+     1
+    ]
+   ],
+   "int_edge_count": 26,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 12.963,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 128,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 64,
+    "neg_peak": 1000
+   },
+   "palm_holdoff_max": 59,
+   "raised_frames_max": 0,
+   "proximity_states": [
+    0,
+    128,
+    129
+   ]
+  },
+  {
+   "name": "step2 idle ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "INT high only after noise_stat_cm of its frame": true,
+    "proximity off without a D04B write": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 9.936,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 0,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 64,
+    "neg_peak": 1000
+   },
+   "palm_holdoff_max": 0,
+   "raised_frames_max": 0,
+   "proximity_states": [
+    0
+   ],
+   "int_problems": []
+  },
+  {
+   "name": "step2 recal ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "INT high only after noise_stat_cm of its frame": true,
+    "proximity off without a D04B write": true
+   },
+   "frames": 499,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "ba9ad7a62ff76e32",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     730.269,
+     0
+    ],
+    [
+     747.47,
+     1
+    ],
+    [
+     748.068,
+     0
+    ],
+    [
+     763.665,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 16.952,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 0,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 32,
+    "neg_peak": 6000
+   },
+   "palm_holdoff_max": 0,
+   "raised_frames_max": 20,
+   "proximity_states": [
+    0
+   ],
+   "int_problems": []
+  },
+  {
+   "name": "step2 standard ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
+   },
+   "frames": 585,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "6830b45f591e29e2",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     728.638,
+     0
+    ],
+    [
+     743.411,
+     1
+    ],
+    [
+     744.031,
+     0
+    ],
+    [
+     757.967,
+     1
+    ]
+   ],
+   "int_edge_count": 330,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 12.685,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 128,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 48,
+    "neg_peak": 6000
+   },
+   "palm_holdoff_max": 59,
+   "raised_frames_max": 20,
+   "proximity_states": [
+    0,
+    128,
+    129
+   ]
+  },
+  {
+   "name": "step2 palm ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. noise_stat_cm, INT release, proximity), every frame": true,
+    "no finding, fault or unexpected reset": true,
+    "proximity enabled by the D04B write: only 0x80 and 0x81 after it": true
+   },
+   "frames": 355,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "4bece541e8fef940",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     756.027,
+     0
+    ],
+    [
+     756.428,
+     1
+    ],
+    [
+     1371.462,
+     0
+    ],
+    [
+     1371.864,
+     1
+    ]
+   ],
+   "int_edge_count": 26,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 12.963,
+   "frame_order_problems": [],
+   "row_spread_before_first_ref_minus_raw_ends_ms": 11.692,
+   "end_state": {
+    "d04b": 128,
+    "palm_holdoff": 0,
+    "raised_frames": 0,
+    "row_spread": 64,
+    "neg_peak": 1000
+   },
+   "palm_holdoff_max": 59,
+   "raised_frames_max": 0,
+   "proximity_states": [
+    0,
+    128,
+    129
+   ]
+  },
+  {
+   "name": "step2 proximity (D04B written, hover near rows 0-3)",
+   "pass": true,
+   "items": {
+    "first change from the host value 1 to 0x80 without a pulse": true,
+    "near (0x81) while the finger hovers, far (0x80) after the 20-frame hold": true,
+    "one INT low pulse per 0x80/0x81 change (touch reports of publish, step 5, set apart)": true,
+    "pulse width 0.2-0.8 ms (delay(40))": true,
+    "each pulse inside the proximity call that changed the state": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "d04b_reads": [
+    "80",
+    "80",
+    "80",
+    "80",
+    "80",
+    "80",
+    "81",
+    "81",
+    "81",
+    "81",
+    "81",
+    "81",
+    "81",
+    "81",
+    "80",
+    "80",
+    "80",
+    "80",
+    "81",
+    "81",
+    "81",
+    "81",
+    "81",
+    "80",
+    "80"
+   ],
+   "state_changes_ms": [
+    1018.04,
+    1830.994,
+    2223.018,
+    2721.019
+   ],
+   "pulses_ms": [
+    [
+     1017.653,
+     0.386
+    ],
+    [
+     1830.607,
+     0.386
+    ],
+    [
+     2222.631,
+     0.386
+    ],
+    [
+     2720.632,
+     0.386
+    ]
+   ],
+   "report_pulses": 30,
+   "findings": []
+  },
+  {
+   "name": "step2 stack high-water (idle, recal, palm, every instruction)",
+   "high_water": {
+    "idle": 280,
+    "recal": 528,
+    "palm": 592
+   },
+   "static_peak": 700,
+   "pass": true,
+   "items": {
+    "high-water 280 bytes in idle within the static peak 700": true,
+    "high-water 528 bytes in recal within the static peak 700": true,
+    "high-water 592 bytes in palm within the static peak 700": true
+   }
+  }
+ ]
+}

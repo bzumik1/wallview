@@ -1,18 +1,19 @@
 import shutil
-import struct
 import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
+sys.path.insert(0, str(REPO / "tools" / "touchfw" / "app"))
+
+from link import LinkError, parse_elf, relocate, relocations
+
 BUILD = REPO / "out" / "touchfw-sim" / "tests"
 FLASH_SIZE = 0x1E00
 ROM_SIZE = 0x6000
 CFLAGS = ["--target=armv6m-none-eabi", "-mcpu=cortex-m0", "-mthumb", "-Os", "-ffreestanding", "-fno-builtin",
           "-nostdlib", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic", "-c"]
-R_ARM_ABS32 = 2
-R_ARM_THM_CALL = 10
-R_ARM_THM_JUMP24 = 30
 ORDER = (".vectors", ".text", ".rodata")
 
 
@@ -34,32 +35,12 @@ def compile_source(source, name, defines=()):
     return obj
 
 
-def parse_elf(data):
-    if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
-        raise BuildError("expected a 32-bit little-endian ELF object")
-    shoff, = struct.unpack_from("<I", data, 0x20)
-    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x2E)
-    secs = [struct.unpack_from("<IIIIIIIIII", data, shoff + i * shentsize) for i in range(shnum)]
-    names_at = secs[shstrndx][4]
-
-    def name(off, table):
-        return data[table + off:data.index(b"\0", table + off)].decode()
-
-    sections = [{"name": name(s[0], names_at), "type": s[1], "offset": s[4], "size": s[5], "link": s[6],
-                 "info": s[7], "align": s[8]} for s in secs]
-    symtab = next(s for s in sections if s["type"] == 2)
-    strings = sections[symtab["link"]]["offset"]
-    symbols = []
-    for k in range(symtab["size"] // 16):
-        st_name, value, size, info, other, shndx = struct.unpack_from("<IIIBBH", data, symtab["offset"] + 16 * k)
-        symbols.append({"name": name(st_name, strings) if st_name else "", "value": value, "type": info & 0xF,
-                        "shndx": shndx})
-    return sections, symbols
-
-
 def link(obj_path, symbol_map=None):
     data = obj_path.read_bytes()
-    sections, symbols = parse_elf(data)
+    try:
+        sections, symbols = parse_elf(data)
+    except LinkError as e:
+        raise BuildError(str(e)) from e
     placed = {}
     image = bytearray(FLASH_SIZE)
     cursor = 0
@@ -84,24 +65,14 @@ def link(obj_path, symbol_map=None):
         if s["type"] != 9 or s["info"] not in placed:
             continue
         base = placed[s["info"]]
-        for k in range(s["size"] // 8):
-            off, info = struct.unpack_from("<II", data, s["offset"] + 8 * k)
-            sym = symbols[info >> 8]
-            kind = info & 0xFF
+        for off, sym_index, kind in relocations(data, s):
+            sym = symbols[sym_index]
             if sym["shndx"] not in placed:
                 raise BuildError(f"relocation against undefined or unplaced symbol {sym['name']!r}")
-            target = placed[sym["shndx"]] + sym["value"]
-            where = base + off
-            if kind == R_ARM_ABS32:
-                addend, = struct.unpack_from("<I", image, where)
-                struct.pack_into("<I", image, where, (target + addend) & 0xFFFFFFFF)
-            elif kind in (R_ARM_THM_CALL, R_ARM_THM_JUMP24):
-                delta = ((target & ~1) - (where + 4)) >> 1
-                hi = 0xF000 | ((delta >> 11) & 0x7FF)
-                lo = (0xF800 if kind == R_ARM_THM_CALL else 0xB800) | (delta & 0x7FF)
-                struct.pack_into("<HH", image, where, hi, lo)
-            else:
-                raise BuildError(f"unsupported relocation type {kind} against {sym['name']!r}")
+            try:
+                relocate(image, base + off, kind, placed[sym["shndx"]] + sym["value"], sym["name"])
+            except LinkError as e:
+                raise BuildError(str(e)) from e
     if symbol_map is not None:
         for sym in symbols:
             if sym["type"] == 2 and sym["shndx"] in placed and sym["name"]:

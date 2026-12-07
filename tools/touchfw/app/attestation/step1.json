@@ -1,0 +1,398 @@
+{
+ "format": 1,
+ "step": "step1",
+ "date": "2026-12-07",
+ "source_sha256": "b12e7450eb2350229eeb742a4dcabb0c26234a0552347d5f8e5d1106b8229941",
+ "variant": "vendor",
+ "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+ "image_sha256": "853afd5bf4d8e3d5ff8da983e98289fe3aa4dcf86792e3c619c88016f27effed",
+ "rom_sha256": "d677c79c8aa0ce3113d5f4ff7a9e3a92afc4ff5a5f84ac9276a7e8e7488deb25",
+ "python": "3.15.2",
+ "platform": "Darwin arm64",
+ "checks": [
+  {
+   "name": "step1 idle ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. ref_minus_raw), every frame": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 9.936,
+   "irq3_entries": 4283,
+   "afe_loader_calls": 1,
+   "frame_order_problems": [],
+   "int_problems": [],
+   "irq3_problems": []
+  },
+  {
+   "name": "step1 recal ram=zero",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. ref_minus_raw), every frame": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 499,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "ba9ad7a62ff76e32",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     730.269,
+     0
+    ],
+    [
+     747.47,
+     1
+    ],
+    [
+     748.068,
+     0
+    ],
+    [
+     763.665,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 16.952,
+   "irq3_entries": 12685,
+   "afe_loader_calls": 2,
+   "frame_order_problems": [],
+   "int_problems": [],
+   "irq3_problems": []
+  },
+  {
+   "name": "step1 idle ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. ref_minus_raw), every frame": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 9.936,
+   "irq3_entries": 4283,
+   "afe_loader_calls": 1,
+   "frame_order_problems": [],
+   "int_problems": [],
+   "irq3_problems": []
+  },
+  {
+   "name": "step1 recal ram=kept",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. ref_minus_raw), every frame": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 499,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "ba9ad7a62ff76e32",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     730.269,
+     0
+    ],
+    [
+     747.47,
+     1
+    ],
+    [
+     748.068,
+     0
+    ],
+    [
+     763.665,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 16.952,
+   "irq3_entries": 12685,
+   "afe_loader_calls": 2,
+   "frame_order_problems": [],
+   "int_problems": [],
+   "irq3_problems": []
+  },
+  {
+   "name": "step1 idle ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. ref_minus_raw), every frame": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 278,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "8f839ab4942a8bf6",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ]
+   ],
+   "int_edge_count": 2,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 9.936,
+   "irq3_entries": 4283,
+   "afe_loader_calls": 1,
+   "frame_order_problems": [],
+   "int_problems": [],
+   "irq3_problems": []
+  },
+  {
+   "name": "step1 recal ram=random",
+   "pass": true,
+   "items": {
+    "frame steps in vendor order (frame_start .. ref_minus_raw), every frame": true,
+    "INT: low with the release report, high after ref_minus_raw of the next frame": true,
+    "host read the start-up release report": true,
+    "IRQ3: acknowledge 0x40001084 |= 0x80 first, then rom_irq3_line_done, every entry": true,
+    "cb_afe_loader writes 108a, 1082, 1086, 1088, 106e in that order": true,
+    "callback slots 0x20000ab4-0x20000ac4": true,
+    "no finding, fault or unexpected reset": true
+   },
+   "frames": 499,
+   "findings": [],
+   "reset_causes": [
+    "reset line"
+   ],
+   "unexpected_resets": [],
+   "host_errors": 0,
+   "host_content_digest": "ba9ad7a62ff76e32",
+   "int_edges_ms": [
+    [
+     273.405,
+     0
+    ],
+    [
+     285.446,
+     1
+    ],
+    [
+     730.269,
+     0
+    ],
+    [
+     747.47,
+     1
+    ],
+    [
+     748.068,
+     0
+    ],
+    [
+     763.665,
+     1
+    ]
+   ],
+   "int_edge_count": 629,
+   "first_frame_ms": 48.195,
+   "mean_period_ms": 16.952,
+   "irq3_entries": 12685,
+   "afe_loader_calls": 2,
+   "frame_order_problems": [],
+   "int_problems": [],
+   "irq3_problems": []
+  },
+  {
+   "name": "step1 mode 2 (D108 during the calibration frame)",
+   "pass": true,
+   "items": {
+    "D108 accepted, mode byte 2": true,
+    "publish_hook called once per frame": true,
+    "no finding, fault or unexpected reset": true,
+    "mode 2: release report in frame 1 drives INT high (int_signal in a non-zero mode)": true,
+    "mode 2: frame step 14 drives INT low after ref_minus_raw, frames 1 and 2 only": true
+   },
+   "int_edges_ms": [
+    [
+     263.15,
+     0
+    ],
+    [
+     263.401,
+     1
+    ],
+    [
+     275.427,
+     0
+    ]
+   ],
+   "findings": []
+  },
+  {
+   "name": "step1 mode 3 (D10B during the calibration frame)",
+   "pass": true,
+   "items": {
+    "D10B accepted, mode byte 3": true,
+    "publish_hook called once per frame": true,
+    "no finding, fault or unexpected reset": true,
+    "publish_hook non-zero: no release report, recal mark 0x55 kept, INT never moves": true
+   },
+   "int_edges_ms": [],
+   "findings": []
+  },
+  {
+   "name": "step1 stack high-water (idle and recal, every instruction)",
+   "high_water": {
+    "idle": 280,
+    "recal": 528
+   },
+   "entry_depth": {
+    "prescan_setup": 32,
+    "recal": 152,
+    "noise_listen": 88,
+    "main_scan": 232,
+    "ref_minus_raw": 184
+   },
+   "static_peak": 700,
+   "static_bounds": {
+    "prescan_setup": 32,
+    "recal": 152,
+    "noise_listen": 88,
+    "main_scan": 304,
+    "ref_minus_raw": 184
+   },
+   "items": {
+    "high-water 280 bytes in idle within the static peak 700": true,
+    "high-water 528 bytes in recal within the static peak 700": true,
+    "depth below each measured ROM entry within its static bound (rom.py bound plus our callbacks)": true
+   },
+   "pass": true
+  },
+  {
+   "name": "step1 cfg[0x21] = 1: depth below rom_secondary_scan",
+   "pass": true,
+   "items": {
+    "no reset other than the reset line": true,
+    "no finding other than the simulator model gap ['afe_duration']": true,
+    "secondary_scan called with cfg[0x21] = 1": true,
+    "depth below rom_secondary_scan within the stated bound 376": true
+   },
+   "secondary_scan_calls": 99,
+   "depth": 184,
+   "high_water": 244,
+   "entry_depth": {
+    "prescan_setup": 32,
+    "recal": 152,
+    "secondary_scan": 184,
+    "noise_listen": 88,
+    "main_scan": 232,
+    "ref_minus_raw": 184
+   },
+   "findings": [
+    "afe_duration",
+    "afe_duration",
+    "afe_duration",
+    "afe_duration",
+    "afe_duration",
+    "afe_duration",
+    "afe_duration",
+    "afe_duration",
+    "afe_duration",
+    "afe_duration"
+   ],
+   "unexpected_resets": [],
+   "frames": 101,
+   "ms": 1500
+  }
+ ]
+}
