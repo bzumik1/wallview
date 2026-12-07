@@ -23,6 +23,7 @@ const WARNING: u32 = 0xF59E0B;
 const WARNING_TEXT: u32 = 0xFBBF24;
 const STEP_RING: u32 = 0x3A475B;
 const WIDTH: f32 = 320.0;
+const BESIDE_INFO_WIDTH: f32 = 264.0;
 
 const BACKGROUND: Background = Background {
     base: [(0.0, 0x0D1526), (0.6, 0x0F172A), (1.0, 0x0E1830)],
@@ -135,7 +136,7 @@ fn boot(canvas: &mut Canvas, view: &View) {
         plain(strings.boot_dashboard)
     };
     let style = Style::new(Weight::Medium, 14.0, 17.0).align(Align::Centre);
-    let (centre, width) = beside_info_button(canvas.measure(&status, &style));
+    let (centre, width) = beside_info_button(fitted_width(canvas, &status, &style, BESIDE_INFO_WIDTH));
     canvas.text(&status, style, Frame::new(centre - width / 2.0, 292.0, width, 1), colors(TEXT_2));
     info_button(canvas);
 }
@@ -175,7 +176,7 @@ fn offline(canvas: &mut Canvas, view: &View) {
 
 fn status_line(canvas: &mut Canvas, icon: &Icon, text: &[Span]) {
     let style = Style::new(Weight::Medium, 16.0, 20.0);
-    let (centre, width) = beside_info_button(20.0 + 8.0 + canvas.measure(text, &style));
+    let (centre, width) = beside_info_button(20.0 + 8.0 + fitted_width(canvas, text, &style, BESIDE_INFO_WIDTH - 20.0 - 8.0));
     icon_line(canvas, icon, 20.0, rgb(WARNING), text, style, centre, 289.0, width);
 }
 
@@ -193,11 +194,15 @@ fn clock(canvas: &mut Canvas, view: &View, time: LocalTime) {
 fn beside_info_button(content_width: f32) -> (f32, f32) {
     if content_width <= 232.0 {
         (160.0, 232.0)
-    } else if content_width <= 264.0 {
+    } else if content_width <= BESIDE_INFO_WIDTH {
         (276.0 - content_width / 2.0, content_width)
     } else {
-        (144.0, 264.0)
+        (144.0, BESIDE_INFO_WIDTH)
     }
+}
+
+fn fitted_width(canvas: &Canvas, text: &[Span], style: &Style, width: f32) -> f32 {
+    canvas.fonts.layout(text, style, width, 1).width().min(width)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -395,16 +400,19 @@ fn setup(canvas: &mut Canvas, view: &View) {
 
 fn active_card(canvas: &mut Canvas, view: &View, active: usize, top: f32) -> f32 {
     let strings = view.strings;
-    let (title, body) = match active {
-        0 => (strings.wifi_title, spans(strings.wifi_body, &[])),
-        1 => (strings.home_assistant_title, spans(strings.home_assistant_body, &[])),
-        _ => (strings.dashboard_title, runtime_spans(strings.dashboard_body, &[("name", &view.facts.name.replace(' ', "\u{a0}"))])),
-    };
     let left = 25.0;
     let width = 270.0;
     let label_style = Style { tracking: 0.3, ..Style::new(Weight::SemiBold, 13.0, 16.0) };
     let title_style = Style::new(Weight::SemiBold, 18.0, 22.5);
     let body_style = Style::new(Weight::Regular, 14.0, 19.3);
+    let (title, body) = match active {
+        0 => (strings.wifi_title, spans(strings.wifi_body, &[])),
+        1 => (strings.home_assistant_title, spans(strings.home_assistant_body, &[])),
+        _ => {
+            let name = whole_if_short(canvas, &view.facts.name, &body_style, width / 2.0);
+            (strings.dashboard_title, runtime_spans(strings.dashboard_body, &[("name", &name)]))
+        }
+    };
     let note_style = Style::new(Weight::Medium, 13.0, 17.0);
 
     let title_height = canvas.fonts.layout(&plain(title), &title_style, width, 2).height(&title_style);
@@ -427,6 +435,14 @@ fn active_card(canvas: &mut Canvas, view: &View, active: usize, top: f32) -> f32
         canvas.text(&plain(strings.wifi_note), note_style, Frame::new(left + 23.0, y, width - 23.0, 1), colors(WARNING_TEXT));
     }
     top + height
+}
+
+fn whole_if_short(canvas: &Canvas, name: &str, style: &Style, width: f32) -> String {
+    if canvas.measure(&plain(name), style) <= width {
+        name.replace(' ', "\u{a0}")
+    } else {
+        name.to_string()
+    }
 }
 
 fn in_range(canvas: &mut Canvas, view: &View, top: f32) {

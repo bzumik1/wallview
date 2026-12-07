@@ -21,6 +21,7 @@ pub struct Canvas<'a> {
     pub pixmap: Pixmap,
     pub fonts: &'a Fonts,
     pub clipped: Vec<String>,
+    pub shortened: Vec<String>,
     transform: Transform,
 }
 
@@ -118,7 +119,7 @@ impl<'a> Canvas<'a> {
     pub fn new(fonts: &'a Fonts, background: Color) -> Canvas<'a> {
         let mut pixmap = Pixmap::new(SIZE, SIZE).expect("a valid size");
         pixmap.fill(background);
-        Canvas { pixmap, fonts, clipped: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
+        Canvas { pixmap, fonts, clipped: Vec::new(), shortened: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
     }
 
     pub fn cover(&mut self, picture: &Pixmap) {
@@ -251,9 +252,12 @@ impl<'a> Canvas<'a> {
 
     pub fn text(&mut self, spans: &[Span], style: Style, frame: Frame, colors: (Color, Color)) -> f32 {
         let layout = self.fonts.layout(spans, &style, frame.width, frame.max_lines);
+        let text = || spans.iter().map(|span| span.text.as_str()).collect::<String>();
+        if layout.shortened {
+            self.shortened.push(text());
+        }
         let mask = if layout.clipped {
-            let text: String = spans.iter().map(|span| span.text.as_str()).collect();
-            self.clipped.push(text);
+            self.clipped.push(text());
             frame_mask(&frame, style.line_height, self.transform)
         } else {
             None

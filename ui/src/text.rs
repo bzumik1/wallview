@@ -168,6 +168,7 @@ pub struct Line {
 pub struct Layout {
     pub lines: Vec<Line>,
     pub clipped: bool,
+    pub shortened: bool,
 }
 
 impl Layout {
@@ -217,8 +218,8 @@ impl Fonts {
             .filter(|&kept| readable_cut(text, &ends, kept))
             .map(|kept| (kept, self.wrap(&shortened(spans, index, ends[kept]), style, width, max_lines)));
         match cuts.find(|(_, layout)| !layout.clipped) {
-            Some((kept, layout)) => Layout { clipped: kept < least_kept(text, &ends), ..layout },
-            None => self.wrap(&shortened(spans, index, 0), style, width, max_lines),
+            Some((kept, layout)) => Layout { clipped: kept < least_kept(text, &ends), shortened: true, ..layout },
+            None => Layout { shortened: true, ..self.wrap(&shortened(spans, index, 0), style, width, max_lines) },
         }
     }
 
@@ -264,7 +265,7 @@ impl Fonts {
             clipped = true;
             lines.truncate(max_lines);
         }
-        Layout { lines, clipped }
+        Layout { lines, clipped, shortened: false }
     }
 
     pub fn outlines(&self, run: &Run, style: &Style, x: f32, baseline: f32) -> Option<tiny_skia::Path> {
@@ -290,12 +291,15 @@ impl Fonts {
 
 fn readable_cut(text: &str, ends: &[usize], kept: usize) -> bool {
     let ends_in_space = |count: usize| text[..ends[count]].ends_with(char::is_whitespace);
-    !ends_in_space(kept) && !(kept >= 1 && ends_in_space(kept - 1))
+    !ends_in_space(kept) && !(kept >= 1 && ends_in_space(kept - 1)) && !text[..ends[kept]].ends_with(ELLIPSIS)
 }
 
 fn least_kept(text: &str, ends: &[usize]) -> usize {
-    let first_word = text.find(char::is_whitespace).unwrap_or(text.len());
-    LEAST_KEPT_CLUSTERS.min(ends.iter().filter(|&&end| end < first_word).count())
+    let start = text.len() - text.trim_start().len();
+    let first_word = text[start..].find(char::is_whitespace).map_or(text.len(), |index| start + index);
+    let leading = ends.iter().filter(|&&end| end < start).count();
+    let word = ends.iter().filter(|&&end| (start..first_word).contains(&end)).count();
+    leading + LEAST_KEPT_CLUSTERS.min(word).max(1)
 }
 
 fn shortened(spans: &[Span], index: usize, end: usize) -> Vec<Span> {
@@ -429,6 +433,24 @@ mod tests {
         let ends = |text: &str| -> Vec<usize> { text.char_indices().map(|(index, _)| index).collect() };
         assert_eq!(least_kept("Ab Cdefgh", &ends("Ab Cdefgh")), 2);
         assert_eq!(least_kept("Vodafone-Homebox", &ends("Vodafone-Homebox")), LEAST_KEPT_CLUSTERS);
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_count_as_kept() {
+        let ends = |text: &str| -> Vec<usize> { text.char_indices().map(|(index, _)| index).collect() };
+        assert_eq!(least_kept("  Vodafone", &ends("  Vodafone")), 2 + LEAST_KEPT_CLUSTERS);
+        assert_eq!(least_kept("\u{a0}Ab Cdefgh", &ends("\u{a0}Ab Cdefgh")), 1 + 2);
+        assert_eq!(least_kept(" ", &ends(" ")), 2);
+        assert_eq!(least_kept("", &ends("")), 1);
+    }
+
+    #[test]
+    fn a_cut_never_ends_in_an_ellipsis() {
+        let text = "Ab\u{2026}cdef";
+        let ends: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        assert!(readable_cut(text, &ends, 2));
+        assert!(!readable_cut(text, &ends, 3));
+        assert!(readable_cut(text, &ends, 4));
     }
 
     #[test]

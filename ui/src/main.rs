@@ -87,7 +87,7 @@ fn spike_ui(fonts: &Path, uid: &str, cycles: &str, shown: &str, hidden: &str) ->
     let (name, kind, facts, time) = fixtures().swap_remove(7);
     let view = View { kind, facts: &facts, strings: Language::English.strings(), time };
     eprintln!("wallview-ui: spike shows {name}");
-    let (pixmap, _) = draw(&fonts, &view);
+    let (pixmap, ..) = draw(&fonts, &view);
     spike::ui(&pixmap, optional_uid(uid)?, number(cycles)?, Duration::from_millis(number(shown)?), Duration::from_millis(number(hidden)?))
 }
 
@@ -101,10 +101,10 @@ fn spike_taps(x: &str, y: &str, count: &str, interval: &str) -> Result<(), Strin
     spike::taps(number(x)?, number(y)?, number(count)?, Duration::from_millis(number(interval)?))
 }
 
-fn draw(fonts: &Fonts, view: &View) -> (tiny_skia::Pixmap, Vec<String>) {
+fn draw(fonts: &Fonts, view: &View) -> (tiny_skia::Pixmap, Vec<String>, Vec<String>) {
     let mut canvas = Canvas::new(fonts, screens::background());
     screens::draw(&mut canvas, view);
-    (canvas.pixmap, canvas.clipped)
+    (canvas.pixmap, canvas.clipped, canvas.shortened)
 }
 
 fn save(pixmap: &tiny_skia::Pixmap, path: &Path) -> Result<(), String> {
@@ -141,6 +141,20 @@ fn sample() -> Facts {
 const LONGEST_SSID: &str = "Vodafone-Homebox-ABCD1234-Guests";
 const LONGEST_SPACED_SSID: &str = "Síť Novákových přízemí 5G";
 const LONG_PANEL_NAME: &str = "WallView Obývací pokoj v podkroví";
+const LONG_VALUE_FIXTURES: [&str; 12] = [
+    "boot-wifi-longest-name",
+    "boot-wifi-longest-spaced-name",
+    "offline-wifi-longest-name",
+    "offline-wifi-clock-longest-name",
+    "offline-wifi-clock-longest-spaced-name",
+    "setup-home-assistant-longest-name",
+    "setup-home-assistant-long-panel-name",
+    "setup-dashboard-long-panel-name",
+    "info-longest-name",
+    "info-longest-spaced-name",
+    "info-long-panel-name",
+    "info-long-address-and-version",
+];
 
 fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
     let facts = sample();
@@ -229,26 +243,58 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
         ),
         ("setup-dashboard-long-panel-name", Kind::Setup, Facts { name: LONG_PANEL_NAME.into(), ..facts.clone() }, None),
         ("info-long-panel-name", Kind::Info, Facts { name: LONG_PANEL_NAME.into(), ..facts.clone() }, None),
+        (
+            "boot-wifi-longest-spaced-name",
+            Kind::Boot,
+            Facts { ssid: Some(LONGEST_SPACED_SSID.into()), home_assistant_connected: false, ..wifi_lost.clone() },
+            None,
+        ),
+        (
+            "offline-wifi-clock-longest-spaced-name",
+            Kind::Offline,
+            Facts { ssid: Some(LONGEST_SPACED_SSID.into()), ..wifi_lost.clone() },
+            time,
+        ),
+        (
+            "setup-home-assistant-long-panel-name",
+            Kind::Setup,
+            Facts { api_key: false, name: LONG_PANEL_NAME.into(), ..facts.clone() },
+            None,
+        ),
+        (
+            "info-long-address-and-version",
+            Kind::Info,
+            Facts {
+                address: Some("2001:db8:85a3:1234:5678:8a2e:370:7334".into()),
+                version: "2026.12.10.dev128+g9faef2e".into(),
+                ..facts.clone()
+            },
+            None,
+        ),
     ]
 }
 
 fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
     let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
-    let mut clipped = Vec::new();
+    let mut problems = Vec::new();
     for language in Language::ALL {
         let directory = output.join(language.code());
         std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
         for (name, kind, facts, time) in fixtures() {
             let view = View { kind, facts: &facts, strings: language.strings(), time };
-            let (pixmap, problems) = draw(&fonts, &view);
+            let (pixmap, clipped, shortened) = draw(&fonts, &view);
             save(&pixmap, &directory.join(format!("{name}.png")))?;
-            clipped.extend(problems.into_iter().map(|text| format!("{}/{name}: {text}", language.code())));
+            let at = |text: String, kind: &str| format!("{}/{name}: {kind}: {text}", language.code());
+            problems.extend(clipped.into_iter().map(|text| at(text, "clipped")));
+            if !LONG_VALUE_FIXTURES.contains(&name) {
+                problems.extend(shortened.into_iter().map(|text| at(text, "shortened")));
+            }
         }
     }
-    if clipped.is_empty() {
+    if problems.is_empty() {
         return Ok(());
     }
-    Err(format!("clipped text:\n{}", clipped.join("\n")))
+    Err(format!("text that does not fit:\n{}", problems.join("\n")))
 }
 
 fn kind(screen: Screen) -> Option<Kind> {
@@ -333,5 +379,17 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
             save(&draw(&fonts, &view).0, png)?;
         }
         shown = Some((screen, current.clone(), minute));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_long_value_fixture_exists() {
+        let names: Vec<&str> = fixtures().into_iter().map(|(name, ..)| name).collect();
+        let missing: Vec<&&str> = LONG_VALUE_FIXTURES.iter().filter(|name| !names.contains(name)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }
