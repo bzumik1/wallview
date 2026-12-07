@@ -45,13 +45,14 @@ A3's files, played in this order at each `Master`: the check first, then quietes
 | sweep, untuned | −12 dBFS | 3 | −25.1 / −17.6 / −15.0 dB | 220, 240, 247 |
 | two-tone 300 + 2000 Hz at 4:1, untuned | −12 dBFS | 3 | −25.1 / −17.6 / −15.0 dB | 220, 240, 247 |
 | level series −6, untuned | −6 dBFS | 4 | −19.1 dB | 220 |
+| two-tone, rendered through the chain on `main` | −7 dBFS | 3 | −20.1 / −12.6 / −10.0 dB | 220, 240, 247 |
 | two-tone, rendered through the chain on `main` | −1 dBFS | 3 | −14.1 / −6.6 / −4.0 dB | 220, 240, 247 |
 | TTS: makeup on `main` (+4 dB), #172 R2m (+6.3 dB), R2m with its makeup lowered to +2.5 dB | −1 dBFS | 3 × 8 | −14.1 / −6.6 dB | 220, 240 |
 | check again | −12 dBFS | 2 | as the first check | 220, 240, 247 |
 
-That is 60 s of sound at 220, 56 s at 240 and 32 s at 247. With A4's 38 s at 240, the loud levels 240 and 247 get 126 s of sound in all, within a budget of 140 s.
+That is 63 s of sound at 220, 59 s at 240 and 35 s at 247. With A4's 38 s at 240, the loud levels 240 and 247 get 132 s of sound in all, within a budget of 140 s.
 
-- **Step-up.** A file plays only if its DAC peak is at most 6 dB above the loudest file already played without a stop. The table's order keeps that at every `Master`. The first file at 220 (−25.1 dB) is below the −19.6 dB already measured.
+- **Step-up.** Within one `Master`, a file plays only if its DAC peak is at most 6 dB above the loudest file already played at that `Master` without a stop. The first file at each `Master` is the check, which lies below the loudest file of the previous `Master` (−17.6 dB at 240 against −14.1 dB, −15.0 dB at 247 against −6.6 dB); the first file at 220 (−25.1 dB) is below the −19.6 dB already measured. The table's order keeps the rule at every `Master`: the largest steps are +6 dB, to the −1 dBFS two-tone at 240 and 247.
 - **Duration.** One file at most 10 s, except A4's 30 s music excerpt. At `Master` 240 and 247, at least 30 s of silence between files.
 - **Live checks.** The Mac runner plays one file at a time. A3's captures use the speaker runs' format, so a 10 s file gives about 15 MB of PDM capture (8 channels S32 at 48 kHz) and 2 MB of loopback. After each file the runner fetches both with their SHA-256, deletes them on the panel and reads `dmesg`. It checks the rules below before the next file is copied; the 30 s gaps cover the transfer.
 - **Stop rules.** Any of these ends the block at once: the runner sets `Master` back to its value before, the way back runs, and the `Done` names the rule.
@@ -93,7 +94,7 @@ Driving the speech from a speaker that Home Assistant controls, so that nobody n
 | 145–235 s | part 2, the same material while the panel plays |
 | 235–240 s | silence |
 
-**Captures.** At each position the runner tells the person to start the track within 10 s and to be out of the room 15 s after starting it. The runner starts a 225 s capture 25 s after that call, so nobody is in the room during a capture. The capture uses the night test's pass 3 format: the agent's `arecord` arguments, about 0.45 MB/s, so about 100 MB per position, fetched and deleted on the panel before the next position. With a start d s after the call (0 ≤ d ≤ 10), the sweep lies 5 + d s into the capture, part 1 within 10–110 s and part 2 within 120–220 s. The runner plays the panel's TTS and music at `Master` 220 from 112 s to 222 s of the capture, which covers part 2 for any start within the 10 s and never overlaps part 1. Alignment is offline, on the sweep. A start outside the 10 s shows up in the sweep's position. All presets (`off`, `balanced`, `near`), the wake word rate (B2's engines) and the word error rate (B1's `input.raw` path through the safe pipeline) are scored afterwards from these captures, without a person.
+**Captures.** At each position the runner tells the person to start the track within 10 s and to be out of the room 15 s after starting it. The runner starts a 225 s capture 25 s after that call, so nobody is in the room during a capture. The capture uses the night test's pass 3 format: the agent's `arecord` arguments, about 0.45 MB/s, so about 100 MB per position, fetched and deleted on the panel before the next position. With a start d s after the call (0 ≤ d ≤ 10), the sweep lies 5 + d s into the capture, part 1 within 10–110 s and part 2 within 120–220 s. The runner plays the panel's TTS and music at `Master` 220 from 112 s to 222 s of the capture, which covers part 2 for any start within the 10 s and never overlaps part 1. Alignment is offline, on the sweep. If the track started later than 10 s after the call, the person says so and the runner deletes that capture on the panel without fetching it; as a second check, a capture whose sweep lies more than 15 s in is deleted on the Mac before any analysis. Either way the position counts as failed and follows the reserve rule. All presets (`off`, `balanced`, `near`), the wake word rate (B2's engines) and the word error rate (B1's `input.raw` path through the safe pipeline) are scored afterwards from these captures, without a person.
 
 **Schedule.**
 
