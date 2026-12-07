@@ -203,9 +203,9 @@ ${css`
     display: none;
     align-items: center;
     gap: 10px;
-    padding: 9px 16px 0;
+    padding: 8px 16px 0;
     background: linear-gradient(rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.14)), var(--wv-surface);
-    border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+    box-shadow: inset 0 -1px 0 rgba(245, 158, 11, 0.35);
     font-size: 14px;
     font-weight: 500;
     color: #fde68a;

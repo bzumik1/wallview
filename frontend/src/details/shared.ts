@@ -205,7 +205,7 @@ export class HoldController {
 }
 
 export const detailStyles = css`
-  :host{position:absolute;inset:0;display:block;overflow:hidden}
+  :host{position:absolute;inset:0;display:block;overflow:hidden;isolation:isolate}
   .bar{position:absolute;left:0;right:0;top:8px;height:44px;display:flex;align-items:center;gap:4px;padding:0 8px 0 2px;z-index:1}
   .bar.solo{padding-left:16px}
   .back,.round,.power{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;color:var(--wv-text);background:none;border:0;padding:0;position:relative;font:inherit}
