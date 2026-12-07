@@ -26,6 +26,7 @@ static void advance_index(uint32_t next)
 
 static void send_next_byte(uint32_t base, uint32_t index)
 {
+    PAD_NOPS(3);
     if (index == INDEX_SENTINEL) {
         I2C_DATA = FILLER;
     } else {
@@ -39,12 +40,14 @@ static void store_data_byte(uint32_t base, uint32_t index)
 {
     if (index == INDEX_SENTINEL)
         return;
+    PAD_NOPS(1);
     MEM8(base + index) = (uint8_t)I2C_DATA;
     advance_index(I2C_INDEX + 1);
 }
 
 static void snapshot_frame_counter(void)
 {
+    PAD_NOPS(3);
     I2C_INDEX = REPORT_COUNTER;
     uint32_t count = FRAME_COUNTER;
     volatile uint8_t *block = &REPORT[REPORT_COUNTER];
@@ -87,8 +90,10 @@ static void decode_register(uint32_t reg)
         select_window(reg - 0xd1f0u, WINDOW_D1F0_BASE);
     else if (reg - 0xd220u <= 0x20u)
         select_window(reg - 0xd220u, WINDOW_D220_BASE);
-    else if (reg - 0xd000u <= 0x50u)
+    else if (reg - 0xd000u <= 0x50u) {
+        PAD_NOPS(1);
         I2C_INDEX = reg - 0xd000u;
+    }
     else
         I2C_INDEX = INDEX_SENTINEL;
 }
@@ -111,10 +116,13 @@ static void byte_received(uint32_t base, uint32_t index)
 static void address_matched(uint32_t base, uint32_t index)
 {
     I2C_BYTE_COUNT = 0;
-    if (I2C_DATA & 1u)
+    if (I2C_DATA & 1u) {
+        PAD_NOPS(3);
         send_next_byte(base, index);
-    else
+    } else {
+        PAD_NOPS(5);
         I2C_EVENT = ANSWER_CONTINUE;
+    }
 }
 
 void i2c_slave(void)

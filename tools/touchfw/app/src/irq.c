@@ -50,5 +50,6 @@ void irq4_i2c(void)
         I2C_CONTROL &= (uint16_t)~I2C_CONTROL_IRQ_ENABLE;
         return;
     }
+    PAD_CYCLES(3);
     i2c_slave();
 }

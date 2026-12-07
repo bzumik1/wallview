@@ -73,8 +73,17 @@ __asm(".macro pad_cycles reg, cycles\n"
         uint32_t pad_count;                                                                                           \
         __asm volatile("pad_cycles %0, %c1" : "=&l"(pad_count) : "i"(n) : "cc");                                     \
     } while (0)
+
+#define PAD_NOP_LINES_1 "nop\n"
+#define PAD_NOP_LINES_2 PAD_NOP_LINES_1 "nop\n"
+#define PAD_NOP_LINES_3 PAD_NOP_LINES_2 "nop\n"
+#define PAD_NOP_LINES_4 PAD_NOP_LINES_3 "nop\n"
+#define PAD_NOP_LINES_5 PAD_NOP_LINES_4 "nop\n"
+#define PAD_NOP_LINES_6 PAD_NOP_LINES_5 "nop\n"
+#define PAD_NOPS(n) __asm volatile(PAD_NOP_LINES_##n)
 #else
 #define PAD_CYCLES(n) ((void)0)
+#define PAD_NOPS(n) ((void)0)
 #endif
 
 #endif
