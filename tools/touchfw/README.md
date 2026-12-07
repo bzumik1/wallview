@@ -8,7 +8,7 @@ Tools for the Hynitron CST226SE touch controller of the NSPanel Pro 86. Everythi
 > The documented order is mandatory; the [flashing procedure](../../docs/touch-controller.md#flashing-procedure) lists all preconditions, among them the vendor image's sha256 checked right before flashing:
 > 1. `boot-check` passes on this panel with the same `cstfw` build, and `info` shows the seven expected rows.
 > 2. No-op re-flashes of the vendor image succeed before any modified image is flashed.
-> 3. After a failed flash (the marker `/data/wallview/cstfw-failed` exists), only `recover` with the vendor image touches the chip: do not power off, do not bind the driver, do not run `flash`, `boot-check` or `boot-checksum` ([way back by hand](../../docs/touch-controller.md#way-back-by-hand)).
+> 3. After a failed flash (the marker `/data/wallview/cstfw-failed` exists), only `recover` with the vendor image touches the chip: do not power off or reboot, do not bind the driver, do not run `flash`, `boot-check` or `boot-checksum` ([way back by hand](../../docs/touch-controller.md#way-back-by-hand)).
 >
 > In this project every flash also needs the owner's explicit approval, an independent review of any modified image, the panel lock and a written way back.
 
