@@ -42,8 +42,8 @@ pub struct Mdf {
     adapted: bool,
     microphone_last: f32,
     count: u64,
-    reference_floor: MinTracker,
-    microphone_floor: MinTracker,
+    reference_floor: Floor,
+    microphone_floor: Floor,
     reference_active: bool,
     fade_in: [f32; BLOCK],
     fade_out: [f32; BLOCK],
@@ -56,10 +56,31 @@ fn empty_filter() -> Filter {
     vec![[Complex32::default(); BINS]; PARTITIONS]
 }
 
-fn push_floor(floor: &mut MinTracker, energy: f64, playing: bool) {
-    let current = floor.floor();
-    if !playing || current == 0.0 || (FLOOR_DROP * current..current).contains(&energy) {
-        floor.push(energy);
+struct Floor {
+    tracker: MinTracker,
+    pushed: usize,
+    bound: f64,
+}
+
+impl Floor {
+    fn new() -> Self {
+        Floor { tracker: MinTracker::new(FLOOR_WINDOW, FLOOR_COUNT), pushed: 0, bound: 0.0 }
+    }
+
+    fn level(&self) -> f64 {
+        self.tracker.floor()
+    }
+
+    fn push(&mut self, energy: f64, playing: bool) {
+        let current = self.tracker.floor();
+        if self.pushed % FLOOR_WINDOW == 0 || self.bound == 0.0 {
+            self.bound = FLOOR_DROP * current;
+        }
+        if playing && current > 0.0 && !(self.bound..current).contains(&energy) {
+            return;
+        }
+        self.tracker.push(energy.max(self.bound));
+        self.pushed += 1;
     }
 }
 
@@ -94,8 +115,8 @@ impl Mdf {
             adapted: false,
             microphone_last: 0.0,
             count: 0,
-            reference_floor: MinTracker::new(FLOOR_WINDOW, FLOOR_COUNT),
-            microphone_floor: MinTracker::new(FLOOR_WINDOW, FLOOR_COUNT),
+            reference_floor: Floor::new(),
+            microphone_floor: Floor::new(),
             reference_active: false,
             fade_in,
             fade_out,
@@ -224,10 +245,10 @@ impl Mdf {
         self.spectra[0] = self.transform(previous, reference);
         let sxx = dot(reference, reference);
         let input_energy = dot(&input, &input);
-        push_floor(&mut self.reference_floor, sxx, self.reference_active);
-        push_floor(&mut self.microphone_floor, input_energy, self.reference_active);
-        let see_floor = self.microphone_floor.floor() + BLOCK as f64 * EPS;
-        self.reference_active = sxx > REFERENCE_ACTIVITY * self.reference_floor.floor() + BLOCK as f64 * EPS;
+        self.reference_floor.push(sxx, self.reference_active);
+        self.microphone_floor.push(input_energy, self.reference_active);
+        let see_floor = self.microphone_floor.level() + BLOCK as f64 * EPS;
+        self.reference_active = sxx > REFERENCE_ACTIVITY * self.reference_floor.level() + BLOCK as f64 * EPS;
         let reference_power: [f32; BINS] = self.spectra[0].map(norm);
         let foreground_output = self.filter_output(false);
         let mut foreground_error = [0.0f32; BLOCK];

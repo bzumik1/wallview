@@ -540,14 +540,22 @@ mod tests {
         (0..samples).map(|_| (noise.next() * 3.0).round() / 32768.0).collect()
     }
 
-    fn music_between_idle(dropout: f32) -> (f64, f64, f64) {
+    struct Quiet {
+        lead_s: f64,
+        at_s: f64,
+        blocks: usize,
+        scale: f32,
+    }
+
+    fn music_between_idle(quiet: &Quiet) -> (f64, f64, f64) {
         let mut noise = Noise(17);
-        let mut reference = idle(&mut noise, SAMPLE_RATE / 2);
-        let mut music = chords(&mut noise, 12 * SAMPLE_RATE, 0.05);
-        let quiet: Vec<f32> = idle(&mut noise, 2 * BLOCK).iter().map(|value| value * dropout).collect();
-        music[6 * SAMPLE_RATE..6 * SAMPLE_RATE + 2 * BLOCK].copy_from_slice(&quiet);
-        reference.extend(music);
+        let lead = (quiet.lead_s * SAMPLE_RATE as f64) as usize;
+        let mut reference = idle(&mut noise, lead);
+        reference.extend(chords(&mut noise, 12 * SAMPLE_RATE, 0.05));
         reference.extend(idle(&mut noise, 4 * SAMPLE_RATE));
+        let at = (quiet.at_s * SAMPLE_RATE as f64) as usize;
+        let quiet_samples: Vec<f32> = idle(&mut noise, quiet.blocks * BLOCK).iter().map(|value| value * quiet.scale).collect();
+        reference[at..at + quiet.blocks * BLOCK].copy_from_slice(&quiet_samples);
         let microphone = room(&reference, 600, &mut noise);
         let mut canceller = Canceller::new(Preset::Balanced);
         let mut linear = Vec::new();
@@ -555,24 +563,34 @@ mod tests {
         for (index, (reference, microphone)) in blocks(&reference, &microphone).enumerate() {
             canceller.process(reference, microphone);
             linear.extend(canceller.linear());
-            let seconds = (index * BLOCK) as f64 / SAMPLE_RATE as f64;
-            if (4.0..12.5).contains(&seconds) {
+            let seconds = (index * BLOCK) as f64 / SAMPLE_RATE as f64 - quiet.lead_s;
+            if (3.5..12.0).contains(&seconds) {
                 playing.push(canceller.mdf.reference_active());
-            } else if seconds >= 13.5 {
+            } else if seconds >= 13.0 {
                 after.push(canceller.mdf.reference_active());
             }
         }
         let share = |values: &[bool], active: bool| values.iter().filter(|&&value| value == active).count() as f64 / values.len() as f64;
-        (share(&playing, true), share(&after, false), erle(&microphone[..linear.len()], &linear, 0, (8.0, 12.0)))
+        (share(&playing, true), share(&after, false), erle(&microphone[..linear.len()], &linear, 0, (quiet.lead_s + 7.5, quiet.lead_s + 11.5)))
     }
 
     #[test]
     fn keeps_adapting_through_continuous_music() {
-        for dropout in [0.0, 0.3] {
-            let (active, inactive_after, reduction) = music_between_idle(dropout);
-            assert!(active >= 0.95, "dropout {dropout}: reference active in {active} of the music");
-            assert!(inactive_after >= 0.9, "dropout {dropout}: reference inactive in {inactive_after} of the idle after it");
-            assert!(reduction >= 24.0, "dropout {dropout}: {reduction}");
+        let cases = [
+            Quiet { lead_s: 0.5, at_s: 6.5, blocks: 2, scale: 0.0 },
+            Quiet { lead_s: 0.5, at_s: 6.5, blocks: 2, scale: 0.3 },
+            Quiet { lead_s: 0.5, at_s: 6.5, blocks: 3, scale: 0.0 },
+            Quiet { lead_s: 0.5, at_s: 6.5, blocks: 8, scale: 0.0 },
+            Quiet { lead_s: 0.5, at_s: 6.5, blocks: 8, scale: 0.3 },
+            Quiet { lead_s: 0.3, at_s: 6.3, blocks: 8, scale: 0.3 },
+            Quiet { lead_s: 2.0, at_s: 1.0, blocks: 2, scale: 0.1 },
+        ];
+        for quiet in &cases {
+            let (active, inactive_after, reduction) = music_between_idle(quiet);
+            let case = format!("{} blocks at {} s scaled {} after {} s of idle", quiet.blocks, quiet.at_s, quiet.scale, quiet.lead_s);
+            assert!(active >= 0.95, "{case}: reference active in {active} of the music");
+            assert!(inactive_after >= 0.9, "{case}: reference inactive in {inactive_after} of the idle after it");
+            assert!(reduction >= 24.0, "{case}: {reduction}");
         }
     }
 
