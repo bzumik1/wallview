@@ -151,6 +151,7 @@ fn valid_engine(name: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Health {
     waiting_since: Option<Instant>,
+    frozen_until: Option<Instant>,
     failing: bool,
     error_pages: u32,
     next_reload: Option<Instant>,
@@ -169,6 +170,9 @@ impl Health {
             }
             Event::NavigationStarted => {
                 self.waiting_since.get_or_insert(now);
+                if let Some(at) = &mut self.next_reload {
+                    *at = (*at).max(now + ERROR_RELOAD);
+                }
             }
             Event::PageLoaded(page) => {
                 let certificate = self.certificate.take().filter(|origin| page.class == PageClass::Error && page.origin.as_ref() == Some(origin));
@@ -183,6 +187,7 @@ impl Health {
                 *self = Self { failing: self.failing, ..Self::default() };
             }
             Event::Frozen => {
+                self.frozen_until = Some(now + FROZEN_PAUSE);
                 if let Some(at) = &mut self.next_reload {
                     *at = (*at).max(now + FROZEN_PAUSE);
                 }
@@ -190,7 +195,8 @@ impl Health {
             Event::StartFailing => self.failing = true,
             Event::StartOk => self.failing = false,
             Event::Disconnected => *self = Self::default(),
-            Event::AuthorizeSeen { .. } | Event::Crashed | Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware => {}
+            Event::DashboardReady => self.waiting_since = None,
+            Event::AuthorizeSeen { .. } | Event::Crashed | Event::Pong(_) | Event::GpuSoftware => {}
         }
     }
 
@@ -204,7 +210,8 @@ impl Health {
     }
 
     fn stalled(&self, now: Instant) -> bool {
-        self.waiting_since.is_some_and(|since| now.saturating_duration_since(since) >= STALL)
+        let frozen = self.frozen_until.is_some_and(|until| now < until);
+        !frozen && self.waiting_since.is_some_and(|since| now.saturating_duration_since(since) >= STALL)
     }
 
     fn reload_due(&mut self, now: Instant) -> bool {
@@ -368,15 +375,14 @@ pub fn run(engine: Engine) {
     serve(&listener, &engine, 0);
 }
 
-pub fn watch(engine: Engine, probe: impl Fn(&str) -> bool) {
+pub fn watch(engine: Engine, probe: impl Fn(&str) -> Option<bool>) {
     loop {
         thread::sleep(WATCH_TICK);
         if engine.reload_due(Instant::now()) {
             crate::log_info!("engine: still on an error page, reloading");
             engine.send(&Command::Reload);
         }
-        if let Some(origin) = engine.probe_due() {
-            let refused = probe(&origin);
+        if let Some((origin, refused)) = engine.probe_due().and_then(|origin| probe(&origin).map(|refused| (origin, refused))) {
             if refused {
                 crate::log_notice!("engine: the error page comes from a certificate that is not trusted");
             }
@@ -610,6 +616,25 @@ mod tests {
         assert!(health.reload_due(at(10_130)));
         health.apply(&Event::Connected { engine: "webkit".into(), page: Some(page(PageClass::Error, Some("https://ha.local:8123"))) }, start);
         assert!(health.reload_due(at(30)));
+    }
+
+    #[test]
+    fn a_ready_dashboard_or_a_freeze_holds_back_the_stall_and_a_navigation_the_reload() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut health = Health::default();
+        health.apply(&Event::PageLoaded(page(PageClass::Dashboard, Some("http://ha.local:8123"))), start);
+        health.apply(&Event::NavigationStarted, at(10));
+        health.apply(&Event::DashboardReady, at(20));
+        assert!(!health.stalled(at(200)));
+        health.apply(&Event::NavigationStarted, at(200));
+        health.apply(&Event::Frozen, at(250));
+        assert!(!health.stalled(at(369)));
+        assert!(health.stalled(at(370)));
+        health.apply(&Event::PageLoaded(page(PageClass::Error, Some("http://ha.local:8123"))), at(400));
+        health.apply(&Event::NavigationStarted, at(429));
+        assert!(!health.reload_due(at(458)));
+        assert!(health.reload_due(at(459)));
     }
 
     #[test]

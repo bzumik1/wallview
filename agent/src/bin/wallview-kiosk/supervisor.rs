@@ -870,7 +870,7 @@ impl Supervisor {
                 Effect::Log(message) => log(message),
                 Effect::Agent(line) => self.agent_send(line),
                 Effect::Loaded => {
-                    self.ladder.loaded();
+                    self.ladder.loaded(boot_seconds());
                     self.save_ladder();
                 }
                 Effect::Crashed => {

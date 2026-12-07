@@ -245,6 +245,7 @@ pub trait Panel {
     fn ask_for_sign_in(&self);
     fn pair_in_launcher(&self, secret: &str);
     fn restart_for_sign_in(&self);
+    fn api_key(&self) -> bool;
 }
 
 impl Panel for Device {
@@ -274,6 +275,10 @@ impl Panel for Device {
 
     fn restart_for_sign_in(&self) {
         self.request_sign_in();
+    }
+
+    fn api_key(&self) -> bool {
+        Path::new(crate::API_KEY).exists()
     }
 }
 
@@ -324,6 +329,7 @@ pub struct Custody<H: Http, P: Panel> {
     retry_at: Option<Instant>,
     pending: bool,
     refused: bool,
+    after_sign_in_page: bool,
 }
 
 impl<H: Http, P: Panel> Custody<H, P> {
@@ -343,10 +349,14 @@ impl<H: Http, P: Panel> Custody<H, P> {
             retry_at: None,
             pending: false,
             refused: false,
+            after_sign_in_page: false,
         };
         custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
         let marked = custody.marker().exists();
-        if custody.held.is_some() && !marked {
+        let keyed = custody.panel.api_key();
+        if marked && !keyed {
+            custody.unmark_signed_in();
+        } else if custody.held.is_some() && keyed && !marked {
             custody.mark_signed_in();
         } else {
             custody.tokens.set_signed_in(marked);
@@ -365,16 +375,26 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.tokens.set_signed_in(true);
     }
 
+    fn mark_seen_sign_in(&self) {
+        if self.panel.api_key() && !self.marker().exists() {
+            self.mark_signed_in();
+        }
+    }
+
+    fn unmark_signed_in(&self) {
+        if let Err(error) = storage::remove_durably(self.marker()) {
+            crate::log_warning!("sign-in: cannot remove the signed-in marker: {error}");
+        }
+        self.tokens.set_signed_in(false);
+    }
+
     pub fn handle(&mut self, request: Request, now: Instant) {
         match request {
             Request::Pair { secret, local } => self.pair(&secret, local, now),
             Request::SignInAgain(held) => self.sign_in_again(held),
             Request::SignOut(held) => {
                 self.forget(held);
-                if let Err(error) = storage::remove_durably(self.marker()) {
-                    crate::log_warning!("sign-in: cannot remove the signed-in marker: {error}");
-                }
-                self.tokens.set_signed_in(false);
+                self.unmark_signed_in();
             }
             Request::UrlRefused => self.tokens.set_status(OTHER_ORIGIN),
             Request::ConnectionOpened => self.requests = 0,
@@ -448,7 +468,20 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.panel.pair_in_launcher(secret);
     }
 
+    fn sign_in_page(&self, event: &Event) -> bool {
+        let configured = |origin: Option<&str>| origin.is_some() && origin == self.dashboard_origin().as_deref();
+        match event {
+            Event::AuthorizeSeen { origin } => configured(Some(origin)),
+            Event::Connected { page, .. } => page.as_ref().is_some_and(|page| page.class == PageClass::Authorize && configured(page.origin.as_deref())),
+            Event::PageLoaded(page) => matches!(page.class, PageClass::Authorize | PageClass::HandOver) && configured(page.origin.as_deref()),
+            Event::Crashed | Event::BrowserExited | Event::Held | Event::Disconnected => false,
+            _ => self.after_sign_in_page,
+        }
+    }
+
     fn engine_event(&mut self, event: Event, now: Instant) {
+        let sign_in_page = self.sign_in_page(&event);
+        let after_sign_in_page = std::mem::replace(&mut self.after_sign_in_page, sign_in_page);
         match event {
             Event::Connected { page: Some(page), .. } if page.class == PageClass::Authorize => {
                 if page.origin == self.dashboard_origin() {
@@ -467,11 +500,12 @@ impl<H: Http, P: Panel> Custody<H, P> {
                 }
                 if page.class == PageClass::Dashboard {
                     self.calm_since.get_or_insert(now);
-                    if page.origin == self.dashboard_origin() && self.tokens.signed_in() != Some(true) {
-                        self.mark_signed_in();
+                    if after_sign_in_page && page.origin == self.dashboard_origin() {
+                        self.mark_seen_sign_in();
                     }
                 }
             }
+            Event::DashboardReady if self.panel.page_class() == Some(PageClass::Dashboard) => self.mark_seen_sign_in(),
             _ => {}
         }
     }
