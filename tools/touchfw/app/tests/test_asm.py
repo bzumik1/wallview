@@ -38,9 +38,18 @@ REPORT = 0x20000010
 I2C_BASE = 0x20000AEC
 ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay")
 TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map_counter", "diff_sums",
-                    "common_mode_rows", "trk_smooth_post", "publish", "zero_ram", "trk_rule", "int_release", "cb_edge",
-                    "irq4_i2c")
-ZEROED = ((0x20000000, 0x20000070), (0x20000370, 0x20000AF0))
+                    "common_mode_rows", "trk_smooth_post", "publish", "reset_handler", "ram_image_app", "trk_rule",
+                    "int_release", "cb_edge", "irq4_i2c")
+APP_REGION = (0x20000000, 0x20000070)
+ROM_REGION = (0x20000370, 0x20000AF0)
+FILL = 0xA5
+AFE_REG_1036 = 0x40001036
+STARTUP_TABLES = ((0x20000A8C, 0x232), (0x20000A90, 0x244), (0x20000A94, 0x320), (0x20000A98, 0x200),
+                  (0x20000A9C, 0x220))
+STARTUP_CALLBACKS = ((0x20000AB4, "cb_div"), (0x20000AB8, "cb_mod"), (0x20000ABC, "cb_edge"), (0x20000AC0, "cb_row"),
+                     (0x20000AC4, "cb_afe_loader"))
+RESET_HANDLER_CYCLES = 609
+RAM_IMAGE_APP_CYCLES = 53
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))
 DIV_WRAPPER = {"cb_div": 13, "cb_mod": 14}
@@ -182,6 +191,35 @@ def function_instructions(obj, image, names):
     return out
 
 
+def startup_image(cfg, symbols):
+    image = bytearray(ROM_REGION[1] - APP_REGION[0])
+
+    def put(address, data):
+        image[address - APP_REGION[0]:address - APP_REGION[0] + len(data)] = data
+
+    put(0x20000008, struct.pack("<H", 1000))
+    put(REPORT + 0x45, [3, 2])
+    put(REPORT + 0x4C, [0xA8])
+    for s in range(cfg[0x0B]):
+        put(SLOTS_BASE + 36 * s, [0x0F])
+        put(0x2000090E + 2 * s, [0xFF, 0xFF])
+    put(0x20000A1A, [cfg[0x00], 1])
+    put(0x20000A1E, [cfg[0x6B]])
+    put(0x20000AA0, [1])
+    put(0x20000AC8, [1])
+    for address, offset in STARTUP_TABLES:
+        put(address, struct.pack("<I", symbols["cfg"] + offset))
+    for address, name in STARTUP_CALLBACKS:
+        put(address, struct.pack("<I", symbols[name] | 1))
+    put(0x20000AE8, struct.pack("<I", symbols["cfg"]))
+    put(I2C_BASE, struct.pack("<I", REPORT))
+    return image
+
+
+def region(image, bounds):
+    return bytes(image[bounds[0] - APP_REGION[0]:bounds[1] - APP_REGION[0]])
+
+
 def symbols_of(map_path):
     symbols = {}
     for line in map_path.read_text().splitlines():
@@ -250,6 +288,45 @@ class Target:
             for field, delta in zip((0x0E, 0x10), self.smooth):
                 value = struct.unpack("<H", bytes(self.chip.read_ram(r[0] + field, 2)))[0]
                 uc.mem_write(r[0] + field, struct.pack("<H", (value + delta) & 0xFFFF))
+
+    def run_to(self, pc, stop):
+        ch, mu, arm = self.chip, self.chip.mu, self.arm
+        ch.stopped = False
+        ch.watch_entry.clear()
+        ch.watch_return.clear()
+        ch.prev_cond = None
+        ch.findings = []
+        mu.reg_write(arm.UC_ARM_REG_PC, pc)
+        out = {}
+
+        class Watch:
+            def on_entry(self, c):
+                out["t"] = c.now()
+                out["sp"] = c.mu.reg_read(arm.UC_ARM_REG_SP)
+                out["lr"] = c.mu.reg_read(arm.UC_ARM_REG_LR)
+                c.stopped = True
+                c.mu.emu_stop()
+
+        start = ch.now()
+        ch.add_call_watch(self.symbols[stop], Watch())
+        ch.run(ch.t + CALL_LIMIT_PS)
+        if "t" not in out:
+            raise AssertionError(f"{stop} not reached, findings {ch.findings}")
+        if ch.findings:
+            raise AssertionError(f"simulator findings {ch.findings}")
+        out["cycles"] = round((out["t"] - start) / ch.cycle_ps)
+        return out
+
+    def reset_entry(self):
+        mu, arm = self.chip.mu, self.arm
+        mu.reg_write(arm.UC_ARM_REG_MSP, STACK_TOP)
+        mu.reg_write(arm.UC_ARM_REG_SP, STACK_TOP)
+        for k in range(8):
+            mu.reg_write(getattr(arm, f"UC_ARM_REG_R{k}"), 0x5A5A5A5A)
+        mu.reg_write(arm.UC_ARM_REG_LR, 0xFFFFFFFF)
+        entry = self.run_to(self.symbols["reset_handler"], "app_init")
+        after = self.run_to(entry["lr"] & ~1, "mode_loop")
+        return entry, after
 
     def call(self, name, *args):
         ch, mu, arm = self.chip, self.chip.mu, self.arm
@@ -323,17 +400,51 @@ class TargetAsm(unittest.TestCase):
         missed = {n: sorted(f"{a:#06x}" for a in self.instructions[n] - executed) for n in TARGET_FUNCTIONS}
         self.assertEqual({n: m for n, m in missed.items() if m}, {})
 
-    def test_zero_ram_clears_both_regions_and_nothing_else(self):
+    def filled(self):
         t = self.target
         t.reset()
-        t.put(RAM_BASE, b"\xa5" * (STACK_TOP - 0x40 - RAM_BASE))
-        t.put(0x20000370, b"\xa5" * (RAM_BASE + RAM_SIZE - 0x20000370))
-        self.run_function("zero_ram")
-        ram = bytes(t.chip.read_ram(RAM_BASE, RAM_SIZE))
-        zeroed = {a for lo, hi in ZEROED for a in range(lo - RAM_BASE, hi - RAM_BASE)}
-        self.assertEqual({a for a in zeroed if ram[a]}, set())
-        kept = set(range(0, STACK_TOP - 0x40 - RAM_BASE)) | set(range(0x370, RAM_SIZE))
-        self.assertEqual({a for a in kept - zeroed if ram[a] != 0xA5}, set())
+        t.put(RAM_BASE, bytes([FILL]) * RAM_SIZE)
+        return t
+
+    def ram_outside(self, *regions):
+        ram = bytes(self.target.chip.read_ram(RAM_BASE, RAM_SIZE))
+        inside = {a for lo, hi in regions for a in range(lo - RAM_BASE, hi - RAM_BASE)}
+        return {f"{RAM_BASE + a:#010x}" for a in range(RAM_SIZE) if a not in inside and ram[a] != FILL}
+
+    def test_reset_handler_writes_the_start_up_image_of_the_rom_region(self):
+        t = self.filled()
+        entry, after = t.reset_entry()
+        model = startup_image(t.pristine_cfg, self.symbols)
+        ram = bytes(t.chip.read_ram(*ROM_REGION[:1], ROM_REGION[1] - ROM_REGION[0]))
+        self.assertEqual(ram, region(model, ROM_REGION))
+        self.assertEqual(self.ram_outside(ROM_REGION), set())
+        self.assertEqual((entry["sp"], entry["lr"] & ~1 in self.instructions["reset_handler"]), (STACK_TOP, True))
+        self.assertEqual(t.chip.io_store, {AFE_REG_1036: 0xF0})
+        self.assertEqual(entry["cycles"], RESET_HANDLER_CYCLES)
+        self.assertEqual(after["sp"], STACK_TOP)
+
+    def test_ram_image_app_writes_the_app_region_and_keeps_r4_to_r7(self):
+        t = self.filled()
+        mu, arm = t.chip.mu, t.arm
+        for k in range(4, 8):
+            mu.reg_write(getattr(arm, f"UC_ARM_REG_R{k}"), 0x1000 + k)
+        got = self.run_function("ram_image_app")
+        model = startup_image(t.pristine_cfg, self.symbols)
+        self.assertEqual(bytes(t.chip.read_ram(APP_REGION[0], APP_REGION[1] - APP_REGION[0])), region(model, APP_REGION))
+        self.assertEqual(self.ram_outside(APP_REGION), set())
+        self.assertEqual([mu.reg_read(getattr(arm, f"UC_ARM_REG_R{k}")) for k in range(4, 8)],
+                         [0x1000 + k for k in range(4, 8)])
+        self.assertEqual((got["cycles"], t.chip.io_store), (RAM_IMAGE_APP_CYCLES, {}))
+
+    def test_start_up_image_follows_the_configuration(self):
+        model = startup_image(self.target.pristine_cfg, self.symbols)
+        nonzero = sum(1 for b in model if b)
+        cfg = bytearray(self.target.pristine_cfg)
+        cfg[0x0B] -= 1
+        self.assertLess(sum(1 for b in startup_image(cfg, self.symbols) if b), nonzero)
+        consts = build.startup_constants()
+        self.assertEqual((consts["STARTUP_DETECT_THR"], consts["STARTUP_SLOTS"], consts["STARTUP_TICK_PERIOD"]),
+                         (cfg[0x00], cfg[0x0B] + 1, cfg[0x6B]))
 
     def div_cases(self):
         rng = random.Random(11)

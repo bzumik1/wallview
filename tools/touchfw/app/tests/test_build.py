@@ -17,11 +17,25 @@ ALT_TABLE_WORDS = ([0x40001011] * 4 + [0x40001040] * 4 + [0x40001044 + 4 * k for
 
 
 class Configuration(unittest.TestCase):
+    def startup_cfg(self):
+        image = bytearray(0x100)
+        constants = build.startup_constants()
+        for name, offset in build.STARTUP_CFG.items():
+            image[0x10 + offset] = constants[name]
+        return image
+
     def test_row_count_fits_the_map(self):
-        image = bytearray(0x20)
+        image = self.startup_cfg()
         for rows, problems in ((13, 0), (1, 0), (14, 1), (255, 1)):
             image[0x10 + build.CFG_ROWS] = rows
             self.assertEqual(len(build.cfg_problems(image, 0x10)), problems, rows)
+
+    def test_start_up_constants_follow_the_cfg(self):
+        for offset in build.STARTUP_CFG.values():
+            image = self.startup_cfg()
+            image[0x10 + build.CFG_ROWS] = 13
+            image[0x10 + offset] += 1
+            self.assertEqual(len(build.cfg_problems(image, 0x10)), 1, offset)
 
 
 @needs_clang

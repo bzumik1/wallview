@@ -1,0 +1,11 @@
+#ifndef STARTUP_H
+#define STARTUP_H
+
+#define STARTUP_DETECT_THR 37
+#define STARTUP_SLOTS 6
+#define STARTUP_TICK_PERIOD 9
+
+#define STARTUP_STRING(x) #x
+#define STARTUP_STR(x) STARTUP_STRING(x)
+
+#endif

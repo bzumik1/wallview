@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -28,6 +29,7 @@ VARIANTS = {"vendor": (), "S": ("CFG_S",)}
 VECTOR_NAMES = {1: "reset", 3: "HardFault", 16: "IRQ0", 17: "IRQ1", 18: "IRQ2", 19: "IRQ3", 20: "IRQ4"}
 CFG_ROWS = 0x06
 MAP_ROWS = 13
+STARTUP_CFG = {"STARTUP_DETECT_THR": 0x00, "STARTUP_SLOTS": 0x0b, "STARTUP_TICK_PERIOD": 0x6b}
 
 
 class BuildFailed(Exception):
@@ -83,11 +85,22 @@ def vector_handlers(image, functions):
     return handlers
 
 
+def startup_constants():
+    text = (HERE / "include" / "startup.h").read_text()
+    return {name: int(value, 0) for name, value in re.findall(r"#define (STARTUP_\w+) (\d+)\n", text)}
+
+
 def cfg_problems(image, cfg_address):
+    problems = []
     rows = image[cfg_address + CFG_ROWS]
     if rows > MAP_ROWS:
-        return [f"cfg[{CFG_ROWS:#04x}] = {rows} rows, but the map buffers and the cb_row row marks hold {MAP_ROWS}"]
-    return []
+        problems.append(f"cfg[{CFG_ROWS:#04x}] = {rows} rows, but the map buffers and the cb_row row marks hold {MAP_ROWS}")
+    constants = startup_constants()
+    for name, offset in STARTUP_CFG.items():
+        if constants.get(name) != image[cfg_address + offset]:
+            problems.append(f"startup.h: {name} = {constants.get(name)}, but cfg[{offset:#04x}] = "
+                            f"{image[cfg_address + offset]} (the start-up RAM image is built from it)")
+    return problems
 
 
 def show_image(path):

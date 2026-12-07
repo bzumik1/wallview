@@ -47,6 +47,31 @@ MODE_RUNS = (
     {"name": "3 (D10B during the calibration frame)", "command": 0x0B, "mode": 3, "hook_nonzero": True},
 )
 STEP0_COUNTER_START_MS = 410
+STEP0_STARTUP_CHECK = ("step0 start-up against the vendor image (RAM zero, kept, random 1 and 2; power-on, reset line, "
+                       "watchdog, SYSRESETREQ)")
+STEP0_FRAMES_CHECK = "step0 first frames against the vendor image (idle, touch, driver): nothing later"
+STEP0_INJECT_CHECK = "step0 watchdog reset and HardFault at every reset_handler instruction (take_point instr)"
+STARTUP_POINTS = ("timer_load", "i2c_init", "clock_afe_init", "nvic_init", "frame_start")
+STARTUP_POLICIES = (("zero", 1), ("kept", 1), ("random", 1), ("random", 2))
+STARTUP_RESETS = ("reset line", "watchdog", "SYSRESETREQ")
+STARTUP_SEGMENT_MS = 120.37
+STARTUP_RESET_HOLD_MS = 5
+STARTUP_FLASH_WS = (0.25, 0.5, 1.0)
+STARTUP_RAM = (0x20000000, 0x20001000)
+STARTUP_APP_RAM = (0x20000000, 0x20000070)
+STARTUP_ROM_RAM = (0x20000370, 0x20000AF0)
+STARTUP_MMIO = ((0x40000000, 0x40003000), (0xE000E000, 0xE000F000))
+I2C_PIN_REGISTERS = {0x40000028} | set(range(0x40001001, 0x40001006))
+VENDOR_PUBLISH = 0x0568
+FIRST_FRAMES_FINGER = ((300, 900, 6.0, 3.0, 150, 1.0),)
+FIRST_FRAMES = (("idle", (), 700, False), ("touch", FIRST_FRAMES_FINGER, 1000, False),
+                ("driver", FIRST_FRAMES_FINGER, 1200, True))
+FIRST_FRAMES_MIN = 20
+INJECT_POLICIES = (("kept", 1), ("random", 1))
+INJECT_KINDS = ("watchdog", "HardFault")
+INJECT_RESET = {"watchdog": "watchdog", "HardFault": "SYSRESETREQ"}
+INJECTED_FAULT = "injected HardFault"
+INJECT_RUN_MS = 70
 STEP2_FUNCTIONS = ("row_spread_stat", "raised_map_counter", "noise_stat_cm", "int_release", "proximity")
 STEP2_ORDER = ["frame_start", "prescan_setup", "recal", "row_spread_stat", "noise_listen", "main_scan",
                "raised_map_counter", "ref_minus_raw", "noise_stat_cm", "int_release", "proximity"]
@@ -259,7 +284,8 @@ def check(step, repo=REPO):
 def expected_names(step):
     if step == "step0":
         return ([f"{s} ram={p}" for p in RAM_POLICIES for s in ("idle", "i2c")]
-                + ["step0 probe", "record twin reset (info rows)"])
+                + ["step0 probe", "record twin reset (info rows)", STEP0_STARTUP_CHECK, STEP0_FRAMES_CHECK,
+                   STEP0_INJECT_CHECK])
     if step == "step1":
         return ([f"step1 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS]
                 + [f"step1 mode {m['name']}" for m in MODE_RUNS] + [STACK_CHECK, SECONDARY_CHECK])
@@ -437,6 +463,324 @@ def record_check(image_path):
             "findings": [f["kind"] for f in sim.chip.findings[:10]]}
 
 
+class StartupTrace:
+    def __init__(self, sim):
+        from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
+        sys.path.insert(0, str(HERE))
+        import rom
+        self.chip = chip = sim.chip
+        self.write = UC_MEM_WRITE
+        self.segments = []
+        for name in STARTUP_POINTS:
+            chip.add_call_watch(rom.BY_SYMBOL["rom_" + name].address, self.point(name))
+        chip.listen(self.on_event)
+        chip.mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self.on_ram, begin=STARTUP_RAM[0], end=STARTUP_RAM[1] - 1)
+        for lo, hi in STARTUP_MMIO:
+            chip.mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self.on_io, begin=lo, end=hi - 1)
+
+    def open(self):
+        return self.segments[-1] if self.segments and not self.segments[-1]["done"] else None
+
+    def cycles(self, seg):
+        return round((self.chip.now() - seg["app"]) / self.chip.cycle_ps)
+
+    def point(self, name):
+        trace = self
+
+        class Watch:
+            def on_entry(self, chip):
+                seg = trace.open()
+                if seg is None or name in seg["points"]:
+                    return None
+                seg["points"][name] = trace.cycles(seg)
+                if name == "nvic_init":
+                    seg["image"] = bytes(chip.read_ram(STARTUP_RAM[0], STARTUP_ROM_RAM[1] - STARTUP_RAM[0]))
+                if name == "frame_start":
+                    seg["done"] = True
+                return None
+        return Watch()
+
+    def on_event(self, event, t, data):
+        if event == "app_start":
+            self.segments.append({"app": self.chip.now(), "io": [], "points": {}, "written": set(),
+                                  "read_before_write": [], "image": None, "exceptions": 0, "i2c_pins_early": [],
+                                  "done": False})
+        elif event == "exception" and self.open() is not None:
+            self.open()["exceptions"] += 1
+
+    def on_ram(self, uc, access, address, size, value, user):
+        seg = self.open()
+        if seg is None:
+            return
+        span = range(address, address + size)
+        if access == self.write:
+            seg["written"].update(span)
+        elif any(a not in seg["written"] for a in span):
+            seg["read_before_write"].append((hex(address), self.cycles(seg)))
+
+    def on_io(self, uc, access, address, size, value, user):
+        seg = self.open()
+        if seg is None:
+            return
+        write = access == self.write
+        seg["io"].append((self.cycles(seg), "W" if write else "R", address, size, value if write else None))
+        if write and "i2c_init" not in seg["points"] and I2C_PIN_REGISTERS & set(range(address, address + size)):
+            seg["i2c_pins_early"].append(hex(address))
+
+
+def startup_run(image, policy, seed, flash_fetch_ws=0.0, resets=STARTUP_RESETS):
+    _, _, _, system = sim_imports()
+    sim = system.vendor_system(str(image), ram_policy=policy, ram_seed=seed, flash_fetch_ws=flash_fetch_ws)
+    trace = StartupTrace(sim)
+    t = STARTUP_SEGMENT_MS
+    sim.run_ms(t)
+    for cause in resets:
+        if cause == "reset line":
+            sim.chip.set_reset_line(True)
+            t += STARTUP_RESET_HOLD_MS
+            sim.run_ms(t)
+            sim.chip.set_reset_line(False)
+        else:
+            sim.chip.request_reset(cause)
+        t += STARTUP_SEGMENT_MS
+        sim.run_ms(t)
+    return trace.segments, sim.chip.findings
+
+
+def startup_reference(vendor_image, symbols):
+    image = bytearray(vendor_image)
+    for address, name in zip(range(CALLBACK_SLOTS, CALLBACK_SLOTS + 4 * len(CALLBACK_NAMES), 4), CALLBACK_NAMES):
+        image[address - STARTUP_RAM[0]:address - STARTUP_RAM[0] + 4] = struct.pack("<I", symbols[name] | 1)
+    return image
+
+
+def startup_regions(image):
+    return [image[lo - STARTUP_RAM[0]:hi - STARTUP_RAM[0]] for lo, hi in (STARTUP_APP_RAM, STARTUP_ROM_RAM)]
+
+
+def startup_leads(ours, vendor):
+    return {name: ours["points"].get(name, U32) - vendor["points"].get(name, 0) for name in STARTUP_POINTS}
+
+
+def startup_check(image_path, symbols):
+    kinds = ("power-on",) + STARTUP_RESETS
+    reference = None
+    leads, lags, bad = {}, {}, {}
+    findings, short = [], []
+    for policy, seed in STARTUP_POLICIES:
+        vendor, vendor_findings = startup_run("vendor", policy, seed)
+        ours, ours_findings = startup_run(image_path, policy, seed)
+        findings += [f["kind"] for f in ours_findings]
+        if reference is None:
+            reference = startup_reference(vendor[0]["image"], symbols)
+        for kind, o, v in zip(kinds, ours, vendor):
+            label = f"{policy} {seed} {kind}"
+            leads[label] = startup_leads(o, v)
+            same = [(d, a, s, x) for _, d, a, s, x in o["io"]] == [(d, a, s, x) for _, d, a, s, x in v["io"]]
+            lags[label] = [max((oa[0] - va[0] for oa, va in zip(o["io"], v["io"])), default=0), len(o["io"])]
+            problems = {"mmio order": not same, "mmio later": lags[label][0] > 0,
+                        "point later": any(d > 0 for d in leads[label].values()),
+                        "read before write": bool(o["read_before_write"]),
+                        "image": startup_regions(o["image"] or b"") != startup_regions(reference),
+                        "exception": o["exceptions"] > 0, "i2c pins": bool(o["i2c_pins_early"])}
+            bad[label] = sorted(k for k, flag in problems.items() if flag)
+        if len(ours) != len(kinds) or len(vendor) != len(kinds):
+            short.append([policy, seed, len(ours), len(vendor)])
+    sensitivity = {}
+
+    def none(key):
+        return not any(key in problems for problems in bad.values())
+
+    for ws in STARTUP_FLASH_WS:
+        vendor, _ = startup_run("vendor", "zero", 1, ws, ())
+        ours, _ = startup_run(image_path, "zero", 1, ws, ())
+        sensitivity[str(ws)] = startup_leads(ours[0], vendor[0])
+    items = {
+        f"{len(leads)} start-ups traced (4 RAM policies x power-on and 3 reset kinds)": not short and len(leads) == len(
+            STARTUP_POLICIES) * len(kinds),
+        "MMIO accesses before the first frame_start equal the vendor's, in the vendor's order": none("mmio order"),
+        "no MMIO access later than the vendor's": none("mmio later"),
+        "first timer_load, i2c_init, clock_afe_init, nvic_init and frame_start no later than the vendor's": none(
+            "point later"),
+        "no RAM read before a write before the first frame_start": none("read before write"),
+        "RAM at the first nvic_init equals the vendor's power-on image on zeroed RAM (callback words: ours)": none(
+            "image"),
+        "no exception before the first frame_start": none("exception"),
+        "no write to the I2C pins or pads before rom_i2c_init": none("i2c pins"),
+        "no findings": not findings,
+    }
+    return {"name": STEP0_STARTUP_CHECK, "pass": all(items.values()), "items": items, "flash_fetch_ws": 0.0,
+            "startup_leads": leads, "mmio_lag_and_count": lags, "startup_problems": {k: v for k, v in bad.items() if v},
+            "flash_fetch_ws_sensitivity": sensitivity, "findings": findings[:10]}
+
+
+class FrameEvents:
+    def __init__(self, sim, publish):
+        sys.path.insert(0, str(HERE))
+        import rom
+        self.chip = chip = sim.chip
+        self.events = {}
+        chip.add_call_watch(rom.BY_SYMBOL["rom_frame_start"].address, self.watch("frame_start"))
+        chip.add_call_watch(publish, self.watch("publish"))
+        chip.listen(self.on_event)
+
+    def add(self, kind):
+        self.events.setdefault(kind, []).append(self.chip.now())
+
+    def watch(self, kind):
+        events = self
+
+        class Watch:
+            def on_entry(self, chip):
+                events.add(kind)
+                return None
+        return Watch()
+
+    def on_event(self, event, t, data):
+        if event == "exception":
+            self.add(f"exception {data['exc']}")
+        elif event == "sleep":
+            self.add("wfi")
+        elif event == "int":
+            self.add(f"int {data['level']}")
+
+
+def replay_panel(fingers, table):
+    from frontend import COLS, GAIN_REG, LINE_REG, AffinePanel, Finger, gauss
+
+    class ReplayPanel(AffinePanel):
+        def __init__(self):
+            super().__init__(seed=1, fingers=[Finger(t0, t1, row, col, amp, sigma=sigma)
+                                              for t0, t1, row, col, amp, sigma in fingers])
+            self.table, self.record = table, not table
+            self.frame, self.index, self.misses = None, 0, 0
+
+        def convert(self, t0_ns, t1_ns, kind, tx_rows, afe, frame_seq):
+            if frame_seq != self.frame:
+                self.frame, self.index = frame_seq, 0
+            key = (frame_seq, self.index)
+            self.index += 1
+            if self.record:
+                self.table[key] = (t0_ns, t1_ns, kind, tuple(tx_rows))
+            elif self.table.get(key, (None, None, None, None))[2:] == (kind, tuple(tx_rows)):
+                t0_ns, t1_ns = self.table[key][:2]
+            else:
+                self.misses += 1
+            t_mid = (t0_ns + t1_ns) // 2
+            if kind == "row":
+                r = tx_rows[0]
+                line = afe.get(LINE_REG, 0)
+                return [max(0, min(0xFFFF, 2 * round(
+                    self.k0[r][c] - self.line_weight * line
+                    + self.comp_weight * ((afe.get(afe["channels"][c], 0) >> 2) & 0x3F)
+                    - self.signal(t_mid, r, c) + self.noise * gauss(self.seed, 1, frame_seq, r, c))))
+                    for c in range(COLS)]
+            gain = (afe.get(GAIN_REG, 0) >> 8) & 0xFF
+            return [max(0, min(0xFFFF, 2 * round(self.listen_per_gain * gain
+                                                 + self.listen_noise * gauss(self.seed, 2, frame_seq, c))))
+                    for c in range(COLS)]
+
+    return ReplayPanel()
+
+
+def first_frames_run(image, publish, fingers, duration_ms, driver, table):
+    _, _, _, system = sim_imports()
+    from host import mainline_driver
+    panel = replay_panel(fingers, table)
+    sim = system.vendor_system(str(image), panel=panel)
+    events = FrameEvents(sim, publish)
+    if driver:
+        sim.host.start("driver", mainline_driver)
+    sim.run_ms(duration_ms)
+    return events.events, sim.chip.cycle_ps, sim.chip.findings, panel.misses
+
+
+def first_frames_check(image_path, symbols):
+    items, info, findings = {}, {}, []
+    for name, fingers, duration_ms, driver in FIRST_FRAMES:
+        table = {}
+        vendor, cycle_ps, _, _ = first_frames_run("vendor", VENDOR_PUBLISH, fingers, duration_ms, driver, table)
+        ours, _, ours_findings, misses = first_frames_run(image_path, symbols["publish"], fingers, duration_ms, driver,
+                                                          table)
+        findings += [f["kind"] for f in ours_findings]
+        items[f"{name}: every conversion replays the vendor's conversion times and noise"] = misses == 0
+        rows = {}
+        for kind in sorted(set(vendor) | set(ours)):
+            deltas = [round((o - v) / cycle_ps) for o, v in zip(ours.get(kind, []), vendor.get(kind, []))]
+            late = [k for k, d in enumerate(deltas) if d > 0]
+            rows[kind] = {"count": [len(ours.get(kind, [])), len(vendor.get(kind, []))],
+                          "lead_range": [min(deltas, default=0), max(deltas, default=0)],
+                          "late": len(late), "first_late": late[0] if late else None}
+        info[name] = rows
+        items[f"{name}: at least {FIRST_FRAMES_MIN} frames"] = len(ours.get("frame_start", [])) >= FIRST_FRAMES_MIN
+        items[f"{name}: frame_start, publish, every IRQ entry, WFI and INT edge as often as the vendor's"] = all(
+            r["count"][0] == r["count"][1] for r in rows.values())
+        items[f"{name}: none of them later than the vendor's"] = all(r["late"] == 0 for r in rows.values())
+    items["no findings"] = not findings
+    return {"name": STEP0_FRAMES_CHECK, "pass": all(items.values()), "items": items, "first_frames": info,
+            "findings": findings[:10]}
+
+
+def reset_handler_instructions(image_path, symbols):
+    import capstone
+    image = image_path.read_bytes()
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
+    out = []
+    for ins in cs.disasm(image[symbols["reset_handler"]:], symbols["reset_handler"]):
+        out.append(ins.address)
+        if ins.mnemonic == "bl":
+            return out
+    return out
+
+
+def inject_run(image_path, policy, seed, target, kind):
+    _, _, _, system = sim_imports()
+    sim = system.vendor_system(str(image_path), ram_policy=policy, ram_seed=seed, take_point="instr")
+    trace = StartupTrace(sim)
+    chip = sim.chip
+    state = {"injected": False}
+
+    def inject(address):
+        if state["injected"] or address != target or len(trace.segments) != 1:
+            return
+        state["injected"] = True
+        if kind == "HardFault":
+            chip.stop_req = ("fault", address, INJECTED_FAULT)
+            chip.mu.emu_stop()
+        else:
+            chip.request_reset(kind)
+
+    chip.insn_listeners.append(inject)
+    sim.run_ms(INJECT_RUN_MS)
+    return state["injected"], trace.segments, [c for _, c in chip.resets], chip.findings
+
+
+def inject_check(image_path, symbols):
+    clean, _ = startup_run(image_path, "zero", 1, resets=())
+    expected_points, expected_image = clean[0]["points"], startup_regions(clean[0]["image"])
+    targets = reset_handler_instructions(image_path, symbols)
+    failed = []
+    runs = 0
+    for policy, seed in INJECT_POLICIES:
+        for kind in INJECT_KINDS:
+            for target in targets:
+                runs += 1
+                injected, segments, resets, findings = inject_run(image_path, policy, seed, target, kind)
+                allowed = [f for f in findings if not (kind == "HardFault" and INJECTED_FAULT in f.get("detail", ""))]
+                after = segments[1] if len(segments) == 2 else None
+                ok = (injected and resets == [INJECT_RESET[kind]] and after is not None and not allowed
+                      and len(findings) - len(allowed) == (kind == "HardFault")
+                      and after["points"] == expected_points and startup_regions(after["image"] or b"") == expected_image
+                      and not after["read_before_write"] and after["exceptions"] == 0)
+                if not ok:
+                    failed.append([policy, seed, kind, hex(target), resets, [f["kind"] for f in findings][:4]])
+    items = {f"reset_handler instructions before the first call: {len(targets)}": len(targets) > 0,
+             f"{runs} injections: the next start-up reaches frame_start at the same cycles with the same RAM image":
+                 not failed}
+    return {"name": STEP0_INJECT_CHECK, "pass": all(items.values()), "items": items,
+            "injected_instructions": len(targets), "injection_failures": failed[:20]}
+
+
 def step0_checks(image_path):
     checks = []
     for policy in RAM_POLICIES:
@@ -444,6 +788,10 @@ def step0_checks(image_path):
         checks.append(scenario_check(image_path, "i2c", policy, {"reset line", "watchdog"}))
     checks.append(probe_check(image_path))
     checks.append(record_check(image_path))
+    symbols, _ = step_inputs(image_path)
+    checks.append(startup_check(image_path, symbols))
+    checks.append(first_frames_check(image_path, symbols))
+    checks.append(inject_check(image_path, symbols))
     return checks
 
 
@@ -3028,7 +3376,9 @@ INFO_KEYS = ("int_edges_ms", "first_frame_ms", "mean_period_ms", "irq3_entries",
              "stream_length", "stream_ms", "stream_head", "channel_tail", "path", "landings", "lost_wakes",
              "worst_wake_latency_us", "byte_gap_us", "windows", "static_accesses", "dynamic_missing",
              "unresolved_main_line_accesses", "executed_through_pointer", "isr_stores", "rom_main_line_accesses",
-             "measured_pairs_outside_the_list", "irq2_entry_depth")
+             "measured_pairs_outside_the_list", "irq2_entry_depth", "flash_fetch_ws", "startup_leads",
+             "mmio_lag_and_count", "startup_problems", "flash_fetch_ws_sensitivity", "first_frames",
+             "injected_instructions", "injection_failures")
 
 
 def show(checks):
@@ -3063,7 +3413,7 @@ def run(step, image_path, variant, write):
 
 
 def main():
-    p = argparse.ArgumentParser(description="emulator acceptance of the route A application (our image only)")
+    p = argparse.ArgumentParser(description="emulator acceptance of the route A application (start-up also against the vendor image)")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--step", default="step0", choices=STEPS)
