@@ -152,7 +152,7 @@ const LONG_VALUE_FIXTURES: [&str; 11] = [
     "setup-dashboard-long-panel-name",
     "info-longest-name",
     "info-long-panel-name",
-    "info-long-address-and-version",
+    "info-longest-version",
 ];
 
 fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
@@ -264,12 +264,19 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             "info-long-address-and-version",
             Kind::Info,
             Facts {
-                address: Some("2001:db8:85a3:1234:5678:8a2e:370:7334".into()),
+                address: Some("2001:0db8:85a3:1234:5678:8a2e:0370:7334".into()),
                 version: "2026.12.10.dev128+g9faef2e".into(),
                 ..facts.clone()
             },
             None,
         ),
+        (
+            "info-longest-version",
+            Kind::Info,
+            Facts { version: "2026.12.10.dev128+g9faef2e.d20261207.dirty.build.host.local".into(), ..facts.clone() },
+            None,
+        ),
+        ("info-compressed-address", Kind::Info, Facts { address: Some("2a02:2001:2001:2001:c0::1".into()), ..facts.clone() }, None),
     ]
 }
 
