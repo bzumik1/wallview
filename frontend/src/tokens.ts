@@ -8,7 +8,11 @@ const channels = (hex: string): string | undefined => {
   return match ? match.slice(1).map((pair) => parseInt(pair, 16)).join(",") : undefined;
 };
 
-const withAlpha = (hex: string, alpha: number): string => `rgba(${channels(hex)},${alpha})`;
+const withAlpha = (hex: string, alpha: number): string => {
+  const rgb = channels(hex);
+  if (!rgb) throw new Error(`tokens.json: ${hex} is not a six-digit hex colour`);
+  return `rgba(${rgb},${alpha})`;
+};
 
 const vars = [
   ...Object.entries(color).map(([name, value]) => `--wv-${name}:${value};`),
