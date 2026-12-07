@@ -53,7 +53,7 @@ enum Inbound {
     Api(u16, Vec<u8>),
     Microphone(u64, Vec<u8>),
     MicrophoneEnded(u64),
-    PlaybackFinished(u64),
+    PlaybackFinished(u64, bool),
 }
 
 #[derive(Default)]
@@ -109,7 +109,7 @@ impl Inbox {
         match message {
             Inbound::Api(..) => self.queued.api.fetch_sub(1, Ordering::SeqCst),
             Inbound::Microphone(..) => self.queued.microphone.fetch_sub(1, Ordering::SeqCst),
-            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(_) => return,
+            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) => return,
         };
     }
 }
@@ -554,18 +554,18 @@ impl Worker {
             return Vec::new();
         }
         crate::log_notice!("voice: the speaker does not finish, stopping it");
-        self.playback_ended(now, true)
+        self.playback_ended(now, Some("the speaker did not finish"))
     }
 
-    fn playback_ended(&mut self, now: Instant, timed_out: bool) -> Vec<Action> {
+    fn playback_ended(&mut self, now: Instant, failure: Option<&str>) -> Vec<Action> {
         self.playback = None;
         self.playback_chime = false;
         self.chime_held = false;
         if std::mem::take(&mut self.playback_announcement) {
             let source = self.announcement_source.take();
             if let (Some(announcement), Some(source)) = (&mut self.announcement, source) {
-                if timed_out {
-                    announcement.failed(source.part, "the speaker did not finish");
+                if let Some(failure) = failure {
+                    announcement.failed(source.part, failure);
                 } else if !self.playback_finishing {
                     announcement.failed(source.part, "the speaker stopped");
                 }
@@ -635,11 +635,11 @@ impl Worker {
                 }
                 Ok(actions)
             }
-            Inbound::PlaybackFinished(generation) => {
+            Inbound::PlaybackFinished(generation, played) => {
                 if generation != self.generation || self.playback.is_none() {
                     return Ok(Vec::new());
                 }
-                Ok(self.playback_ended(now, false))
+                Ok(self.playback_ended(now, (!played).then_some("the speaker failed")))
             }
         }
     }
@@ -947,7 +947,7 @@ impl Worker {
         self.playing_until = Instant::now();
         self.playback_finishing = false;
         let speaker = self.device.media.speaker().claim();
-        match Playback::start(speaker, format, tap, move |_: &AtomicBool| inbox.post(Inbound::PlaybackFinished(generation))) {
+        match Playback::start(speaker, format, tap, move |_: &AtomicBool, played: bool| inbox.post(Inbound::PlaybackFinished(generation, played))) {
             Ok(playback) => Some(playback),
             Err(error) => {
                 crate::log_notice!("voice: cannot start the speaker: {error}");
@@ -1151,7 +1151,7 @@ pub fn play_error_tone(device: &Device) {
         let sound = audio::error_tone();
         let deadline = Instant::now() + audio::duration(sound.len()) + PLAYBACK_GRACE;
         let (done, finished) = mpsc::channel();
-        match Playback::start(claim, audio::VOICE_FORMAT, None, move |_: &AtomicBool| {
+        match Playback::start(claim, audio::VOICE_FORMAT, None, move |_: &AtomicBool, _: bool| {
             let _ = done.send(());
         }) {
             Ok(mut playback) => {
@@ -1250,7 +1250,7 @@ mod tests {
         for _ in 0..MICROPHONE_QUEUE * 2 {
             assert!(inbox.microphone(1, vec![0; 4]));
         }
-        inbox.post(Inbound::PlaybackFinished(1));
+        inbox.post(Inbound::PlaybackFinished(1, true));
         let received: Vec<Inbound> = messages.try_iter().collect();
         let microphone = received.iter().filter(|message| matches!(message, Inbound::Microphone(..))).count();
         assert_eq!(received.len(), API_QUEUE + MICROPHONE_QUEUE + 1);

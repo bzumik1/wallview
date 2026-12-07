@@ -260,6 +260,12 @@ async def main():
     check("an announcement whose speaker does not finish is reported failed after the grace", hung and not response.success and time.monotonic() - asked >= 5)
     check("and plays the error tone", await error_tone_after(before, 2))
     conv, flags = await next_start(cli)
+    before = len(played())
+    open(OUT + "/aplay.fail", "w").close()
+    response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.wav", 10, "Test"), 10)
+    check("a short announcement whose speaker fails to start is reported failed", not os.path.exists(OUT + "/aplay.fail") and not response.success)
+    check("and plays the error tone", await error_tone_after(before, 2))
+    conv, flags = await next_start(cli)
 
     cli.number_command(names["microphone_gain"].key, 6)
     cli.number_command(names["speaker_volume"].key, 40)

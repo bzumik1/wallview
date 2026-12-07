@@ -7,6 +7,11 @@ out = os.environ["SIM_OUT"]
 args = sys.argv[1:]
 open(out + "/aplay.args", "a").write(" ".join(args) + "\n")
 try:
+    os.rename(out + "/aplay.fail", f"{out}/aplay.fail.{os.getpid()}")
+    sys.exit(1)
+except OSError:
+    pass
+try:
     os.rename(out + "/aplay.hang", f"{out}/aplay.hang.{os.getpid()}")
     hang = True
 except OSError:
