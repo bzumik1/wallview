@@ -1,7 +1,7 @@
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,6 +15,7 @@ use crate::engine::{Command as EngineCommand, Event, PageClass};
 use crate::storage;
 
 pub const TOKENS_FILE: &str = "/data/wallview/tokens";
+const SIGNED_IN_MARKER: &str = "signed-in";
 const CHECK_CACHE: Duration = Duration::from_secs(30);
 const CALM: Duration = Duration::from_secs(5 * 60);
 const MAX_INSTALLS: u32 = 2;
@@ -56,6 +57,7 @@ pub struct Tokens {
     receiver: Arc<Mutex<Option<Receiver<Request>>>>,
     status: Arc<Mutex<String>>,
     changes: Arc<AtomicU64>,
+    signed_in: Arc<AtomicBool>,
 }
 
 impl Default for Tokens {
@@ -66,6 +68,7 @@ impl Default for Tokens {
             receiver: Arc::new(Mutex::new(Some(receiver))),
             status: Arc::new(Mutex::new(NOT_SIGNED_IN.into())),
             changes: Arc::new(AtomicU64::new(0)),
+            signed_in: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -99,6 +102,10 @@ impl Tokens {
         self.changes.load(Ordering::SeqCst)
     }
 
+    pub fn signed_in(&self) -> bool {
+        self.signed_in.load(Ordering::SeqCst)
+    }
+
     fn set_status(&self, status: &str) {
         let mut current = self.status.lock().unwrap();
         if *current != status {
@@ -121,6 +128,12 @@ pub fn held_origin() -> Option<String> {
 
 pub fn held_refresh_token() -> Option<String> {
     Held::load(Path::new(TOKENS_FILE)).map(|held| held.refresh_token)
+}
+
+pub fn certificate_refused(origin: &str) -> bool {
+    let url = format!("{origin}/");
+    let arguments = ["--disable", "--silent", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
+    matches!(command::exchange("curl", &arguments, b"", HTTP_LIMIT), Some((Some(code), _)) if CERTIFICATE_FAILURES.contains(&code))
 }
 
 pub fn origin(url: &str) -> Option<String> {
@@ -322,14 +335,35 @@ impl<H: Http, P: Panel> Custody<H, P> {
             refused: false,
         };
         custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
+        let marked = custody.marker().exists();
+        if custody.held.is_some() && !marked {
+            custody.mark_signed_in();
+        } else {
+            custody.tokens.signed_in.store(marked, Ordering::SeqCst);
+        }
         custody
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.path.with_file_name(SIGNED_IN_MARKER)
+    }
+
+    fn mark_signed_in(&self) {
+        if let Err(error) = storage::write_private_durably(self.marker(), b"1\n") {
+            crate::log_warning!("sign-in: cannot store the signed-in marker: {error}");
+        }
+        self.tokens.signed_in.store(true, Ordering::SeqCst);
     }
 
     pub fn handle(&mut self, request: Request, now: Instant) {
         match request {
             Request::Pair { secret, local } => self.pair(&secret, local, now),
             Request::SignInAgain(held) => self.sign_in_again(held),
-            Request::SignOut(held) => self.forget(held),
+            Request::SignOut(held) => {
+                self.forget(held);
+                let _ = fs::remove_file(self.marker());
+                self.tokens.signed_in.store(false, Ordering::SeqCst);
+            }
             Request::UrlRefused => self.tokens.set_status(OTHER_ORIGIN),
             Request::ConnectionOpened => self.requests = 0,
             Request::Engine(event) => self.engine_event(event, now),
@@ -383,6 +417,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         };
         let held = Held { origin, refresh_token: refresh_token.into() };
         let stored = held.store(&self.path).is_ok();
+        self.mark_signed_in();
         self.held = Some(held);
         self.access = Some(Access { token: access_token.into(), expires_in, obtained: now });
         self.installs = 0;

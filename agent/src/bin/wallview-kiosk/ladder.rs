@@ -5,6 +5,7 @@ pub const RESET_AFTER: i64 = 1800;
 pub const FRESH_AFTER_FAILED: u32 = 3;
 pub const FALLBACK_FAILED: usize = 5;
 pub const FALLBACK_CAGE: usize = 3;
+pub const FAILING_STARTS: usize = 3;
 pub const MIN_DELAY: u64 = 2;
 pub const MAX_DELAY: u64 = 60;
 
@@ -94,6 +95,10 @@ impl Ladder {
         recent(&mut self.cage, now) >= FALLBACK_CAGE
     }
 
+    pub fn failing(&self, now: i64) -> bool {
+        self.failed.iter().filter(|at| now - **at < WINDOW).count() >= FAILING_STARTS
+    }
+
     pub fn loaded(&mut self) {
         self.consecutive = 0;
     }
@@ -166,6 +171,18 @@ mod tests {
         later.launch_failed(0);
         later.launch_failed(1);
         assert_eq!(later.failed_start(2), Step::Restart);
+    }
+
+    #[test]
+    fn three_failed_starts_or_launches_in_ten_minutes_are_failing() {
+        let mut ladder = Ladder::default();
+        ladder.failed_start(0);
+        ladder.launch_failed(100);
+        assert!(!ladder.failing(200));
+        ladder.failed_start(300);
+        assert!(ladder.failing(300));
+        assert!(ladder.failing(599));
+        assert!(!ladder.failing(600));
     }
 
     #[test]
