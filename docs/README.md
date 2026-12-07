@@ -1,6 +1,6 @@
 # Documentation index
 
-Every document under `docs/`, grouped by topic. Read the [architecture overview](architecture.md) first. A note in brackets gives a document's status where its own status line says it is a design, a study or history.
+Every document under `docs/`, grouped by topic; HTML mockups and prototypes under `design/` are linked from the documents they belong to. Read the [architecture overview](architecture.md) first. A note in brackets gives a document's status where its own status line says it is a design, a study or history.
 
 ## Start here
 
@@ -13,7 +13,7 @@ Every document under `docs/`, grouped by topic. Read the [architecture overview]
 
 - [Bring-up guide](bring-up-guide.md): backing up a stock panel, booting mainline Linux on it without a serial console, autoboot and its fallbacks, going back to stock.
 - [Home Assistant integration](home-assistant.md): adding the panel, entities, the kiosk sign-in, diagnostics, Bluetooth proxy, Zigbee and Thread.
-- [Home Assistant dashboard](ha-dashboard.md): the WallView dashboard and cards shown on the panel (design; implementation in progress).
+- [Home Assistant dashboard](ha-dashboard.md): the WallView dashboard and cards shown on the panel (design; its status line says implementation in progress, PR #75 with the integration's dashboard is merged).
 - [Incident 2026-11-11](incident-2026-11-11-recovery-boot.md): the first development panel stuck booting a test image, and the recovery plan (historical).
 
 ## OS and boot
@@ -25,7 +25,7 @@ Every document under `docs/`, grouped by topic. Read the [architecture overview]
 
 ## Updates and migration
 
-- [Over-the-air updates](ota.md): A/B slots, the boot copy, guard, trial, golden, RAUC, signing, channels and the update entity; the [breaker procedure](ota.md#breaker-procedure) is the way into golden without SSH (its status line still says "not implemented"; the A/B path is built, see the [architecture overview](architecture.md)).
+- [Over-the-air updates](ota.md): A/B slots, the boot copy, guard, trial, golden, RAUC, signing, channels and the update entity; the [breaker procedure](ota.md#breaker-procedure) is the way into golden without SSH.
 - [Migration runbook](migration/README.md): order, variables and helpers of the steps that move the development panel to the A/B layout.
 - [M0: backup](migration/m0-backup.md): read-only backup of all relevant partitions to the Mac.
 - [M1, part 1: Wi-Fi and SSH from `/data`](migration/m1-persistent-access.md): making Wi-Fi and the SSH key persistent outside the image.
@@ -41,7 +41,7 @@ Every document under `docs/`, grouped by topic. Read the [architecture overview]
 - [Phase 0 findings](phase0-findings.md): the unit, firmware, partitions, vendor device tree and vendor U-Boot behaviour (historical survey of 2026-11-11).
 - [Board notes and test points](board-nspanel-pro-86.md): photos and measured voltages of both board sides.
 - [Test log](test-log.md): chronological record of what was tried on the hardware and what happened.
-- [Display refresh rate](display-refresh.md): limits of the display chain and how 75 or 90 Hz could be tried (study and plan; nothing changed on a panel).
+- [Display refresh rate](display-refresh.md): limits of the display chain and how 75 or 90 Hz could be tried (study and plan; nothing changed on a panel; kernel patch `0008` adds an opt-in 90 Hz mode).
 
 ## Touch
 

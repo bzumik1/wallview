@@ -4,9 +4,9 @@ What runs on a WallView panel and how it gets there, in one page. Each section l
 
 ## The pieces
 
-- **WallView OS**: mainline Linux 6.18 with our patches (`kernel/`) and a Buildroot root file system (`buildroot/`), on the panel's eMMC next to the untouched Android partitions. The vendor U-Boot stays. See [WallView OS](wallview-os.md).
+- **WallView OS**: mainline Linux 6.18 with our patches (`kernel/`) and a Buildroot root file system (`buildroot/`), on the panel's eMMC: it uses Android's `recovery`, `cache`, `backup`, `misc`, `metadata` and `userdata`, and on the A/B layout `stback` and `system` for the two slots. The vendor U-Boot and Android's `boot`, `kernel` and `resource` stay. See [WallView OS](wallview-os.md).
 - **`wallview-agent`** (Rust, `agent/`): the panel's Home Assistant device over the ESPHome native API: entities, the OS update entity, the voice satellite, the media player, the Bluetooth proxy, Improv Wi-Fi setup and the Zigbee bridge. See [Home Assistant integration](home-assistant.md).
-- **WallView integration** (`custom_components/wallview/`, with its frontend built from `frontend/`): a Home Assistant integration that signs the kiosk in, serves the WallView dashboard, collects incidents and diagnostics. The panel itself is a device of Home Assistant's ESPHome integration.
+- **WallView integration** (`custom_components/wallview/`, with its frontend built from `frontend/`): a Home Assistant integration that signs the kiosk in, serves the WallView dashboard, collects incidents and diagnostics, and turns update results into repair issues. The panel itself is a device of Home Assistant's ESPHome integration.
 - **Kiosk browser**: WPE WebKit shows the Home Assistant dashboard; Chromium is an opt-in engine on development images ([Chromium](chromium.md)).
 
 ## Boot chain and A/B updates
@@ -19,7 +19,7 @@ flowchart TD
     loader["Loader in recovery<br/>kernel + initramfs, vendor DTB<br/>never written by updates"]
     copy["Boot copy in cache 0–64 MiB<br/>boot image of the active slot<br/>command line starts with rauc.slot=A or B"]
     golden["Golden in backup<br/>rescue system and boot copy repair"]
-    android["Android<br/>BCB cleared"]
+    android["Android fallback, BCB cleared<br/>no working Android once system holds slot B"]
     initramfs["Slot kernel + initramfs, mainline DTB<br/>wallview-guard feeds the watchdog<br/>reads the state record in metadata"]
     rootfs["Slot root file system, EROFS at 64 MiB<br/>A = stback, B = system"]
     health["wallview-health<br/>trial checks"]
@@ -40,15 +40,15 @@ flowchart TD
     golden -->|"copies a good slot, tries 0, reboot"| copy
     agent -->|"InstallBundle over D-Bus"| rauc
     rauc --> ab
-    ab -->|"new slot on trial, reboot"| copy
+    ab -->|"new slot on trial; the agent reboots"| copy
 ```
 
 - **Boot counter.** The loader increments `WALLVIEW-TRIES` in `misc` sector 2046 on every start. With 1–2 it tries the boot copy, then golden; with 3 or more golden first. No slot resets the counter before 60 s of uptime, which is why switching the power off and on twice reaches golden ([breaker procedure](ota.md#breaker-procedure)).
-- **State record.** `metadata` holds the A/B state: per slot `good`, `trial`, `bad` or `installing`, boot image references, the primary slot and repair flags, in two CRC-protected copies. In A/B images every write of the record and of the counter goes through the static C tool `wallview-state` (`initramfs/state/wallview-state.c`); only the frozen loader increments the counter with its own `dd` ([state record](ota.md#state-record-and-wallview-state), [counter writers](ota.md#counter-writers)).
+- **State record.** `metadata` holds the A/B state: per slot `empty`, `installing`, `trial`, `good` or `bad`, boot image references, the primary slot and repair flags, in two CRC-protected copies. In A/B images every write of the record and of the counter goes through the static C tool `wallview-state` (`initramfs/state/wallview-state.c`); only the frozen loader increments the counter with its own `dd` ([state record](ota.md#state-record-and-wallview-state), [counter writers](ota.md#counter-writers)).
 - **Guard.** `wallview-guard` is `wallview-state` under another name. `init` starts it right after mounting devtmpfs on every A/B boot; it feeds `/dev/watchdog` and keeps running after `switch_root`. On a slot on trial it reboots at 600 s of uptime unless the slot has been marked good ([guard](ota.md#guard)). The kernel starts the `dw_wdt` watchdog at probe (patch `0009`), so a hang after the probe resets by itself.
 - **Trial and mark-good.** After an update the new slot boots on trial. `wallview-health` marks it good once Wi-Fi, the kiosk, the browser heartbeat, the display and the agent have been fine for 60 s, then signals the guard. A good slot resets the counter with `wallview-state userspace-up` ([mark-good](ota.md#mark-good)).
 - **Golden.** `backup` holds a boot image that the loader starts with `wallview.slot=golden`. It brings up Wi-Fi and SSH first, then runs `wallview-state golden-repair`: it marks a failed trial slot bad and copies the previous good slot into the boot copy, or stays in the rescue system with a message on the screen ([golden](ota.md#golden)). In the A/B design golden is written only by `wallview-state write-golden` from a good slot, never by an update.
-- **Legacy path.** An image without `rauc.slot=` on its command line takes the older path of `initramfs/init`: BusyBox `watchdog`, the root file system from `cache` at 64 MiB, and `wallview-boot` for the counter ([WallView OS: boot flow](wallview-os.md#boot-flow)).
+- **Legacy path.** An image without `rauc.slot=` on its command line takes the older path of `initramfs/init`: BusyBox `watchdog`, the root file system from `cache` at 64 MiB, and the counter reset by `init` after 60 s and by `wallview-boot confirm` ([WallView OS: boot flow](wallview-os.md#boot-flow)).
 
 ## Processes on a running panel
 
@@ -61,13 +61,14 @@ flowchart LR
     end
     subgraph scripts["Init scripts, all root"]
         log["S00, S07 wallview-log<br/>S01 syslogd, S02 klogd"]
+        base["Buildroot's own scripts<br/>udev, sysctl, D-Bus system bus"]
         health["S02 wallview-health<br/>run + deadman"]
         data["S05 /data, S06 pstore<br/>S08 userdata"]
         net["S40 wallview-network<br/>wpa_supplicant, udhcpc"]
-        bt["S40 bluetoothd<br/>D-Bus system bus"]
+        bt["S40 bluetoothd"]
         ssh["S50 dropbear<br/>TCP 22"]
         agent["S60 wallview-agent<br/>TCP 6053, mDNS UDP 5353<br/>TCP 6638 in Zigbee coordinator mode"]
-        misc["S30 ntpd, S35 wallview-touch<br/>S70 seatd"]
+        misc["S01 wallview-thermal, S20 wallview-devices<br/>S30 wallview-time, ntpd<br/>S35 wallview-touch, S70 seatd"]
         kiosk["S99 wallview-kiosk"]
     end
     subgraph webkit["Default engine"]
@@ -92,7 +93,8 @@ flowchart LR
     chrome -->|"dashboard over HTTP(S)"| ha
     agent -->|"D-Bus"| rauc
     agent -->|"D-Bus"| bt
-    browser <-->|"/run/wallview/agent/agent.sock"| agent
+    browser <-->|"/run/wallview/agent/agent.sock<br/>wallview-browser only"| agent
+    supervisor <-->|"/run/wallview/agent/agent.sock"| agent
     ui <-->|"/run/wallview/ui.sock"| agent
     health -.->|"mark-good, SIGUSR1"| guard
 ```
@@ -108,15 +110,15 @@ flowchart LR
 1. A pull request merges into `main`. `.github/workflows/bundle.yml` builds the root file system (`rootfs.yml`) and boot image (`boot-image.yml`), adds the Chromium tree, assembles a RAUC bundle and signs it with the development key.
 2. The `publish` job uploads the bundle to the rolling `dev` release and the channel file `dev.json` to the rolling `channels` release. Only development images trust the development key.
 3. A release is a tag `vX`: CI builds the release variant; after a test on the development panel the maintainer re-signs it on a local machine with `tools/sign-release.sh`, which publishes it. The release key is never on GitHub ([signing and keys](ota.md#signing-and-keys), [bundles, signing and channels](ota.md#bundles-signing-and-channels-step-6)).
-4. On the panel, the agent's update entity "WallView OS" reads the channel file at start, every 6 h and on request. An install from Home Assistant downloads the bundle into RAM and hands it to RAUC over D-Bus; the new slot then runs its trial ([agent and Home Assistant](ota.md#agent-and-home-assistant)).
+4. On the panel, the agent's update entity "WallView OS" reads the channel file at start and every 6 h while automatic checks are on (the default), and on request. An install from Home Assistant downloads the bundle into RAM and hands it to RAUC over D-Bus; the new slot then runs its trial ([agent and Home Assistant](ota.md#agent-and-home-assistant)).
 
-During development, images are also tried in RAM with `tools/kexec-panel.sh`, and installed over SSH with `rauc install` or through golden with `tools/install-panel.sh` ([bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks), [building a full slot](wallview-os.md#building-and-installing-a-full-slot)).
+During development, images are also tried in RAM with `tools/kexec-panel.sh`, and installed over SSH with `rauc install`; on the legacy layout also through golden with `tools/install-panel.sh` ([bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks), [building a full slot](wallview-os.md#building-and-installing-a-full-slot)).
 
 ## Repository layout
 
 | Path | Content |
 |---|---|
-| `kernel/` | device tree (`dts/`), configuration fragment (`config/`), patches against Linux 6.18 (`patches/`), boot logo |
+| `kernel/` | device tree (`dts/`), configuration fragments (`config/`), patches against Linux 6.18 (`patches/`), boot logo |
 | `initramfs/` | `init` (loader, A/B boot, rescue system), `ab.sh`, `wallview-boot`, the state tool and guard (`state/`), the boot splash (`splash/`) |
 | `buildroot/` | `BR2_EXTERNAL` tree: defconfigs, init scripts and overlay, `post-build.sh`, RAUC configuration and keyrings, the WebKit browser and touch helpers |
 | `agent/` | `wallview-agent` and the Chromium supervisor `wallview-kiosk` (Rust) |
