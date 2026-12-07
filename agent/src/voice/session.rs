@@ -420,7 +420,7 @@ impl Worker {
         }
         self.control.finish();
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
-        if failed {
+        if failed && !self.control.stopping() {
             crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
             self.sender.close();
         }
