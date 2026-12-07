@@ -40,7 +40,7 @@ const NAMED_COLOURS =
 
 const COLOUR_PROPERTY =
   /(?<![\w-])(?:--[\w-]+|color|filter|mask|-webkit-mask|-webkit-text-fill-color|-webkit-text-stroke(?:-color)?|background(?:-color|-image)?|border(?:-[a-z]+)*|outline(?:-color)?|fill|stroke|stop-color|flood-color|lighting-color|box-shadow|text-shadow|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|scrollbar-color|-webkit-tap-highlight-color)\s*[:=]\s*["']?((?:\$\{[^}]*\}|url\((?:"[^"]*"|'[^']*'|[^)"'`])*\)|[^;{}"'`])*)/gi;
-const STYLE_WRITE = /\.style\.[a-z]\w*\s*=\s*((?:(?!\/\/)[^;\n])*)|\.setProperty\(\s*(?:"[^"]*"|'[^']*'|`[^`]*`|[^,;\n]+?)\s*,\s*((?:(?!\/\/)[^;\n])*)/gi;
+const STYLE_WRITE = /\.style\.[a-z]\w*\s*=(?!=)\s*((?:(?!\s\/\/)[^;\n])*)|\.setProperty\(\s*(?:"[^"]*"|'[^']*'|`[^`]*`|[^,;\n]+?)\s*,\s*((?:(?!\s\/\/)[^;\n])*)/gi;
 const NAMED_COLOUR = new RegExp(`(?<![\\w$.#-])(?:${NAMED_COLOURS.join("|")})(?![\\w-])`, "gi");
 const HEX_COLOUR = /#[0-9a-f]{3,8}(?![\w-])/gi;
 const COLOUR_FUNCTION = /(?<![\w$.-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\((?!var\(--wv-[a-z0-9-]+-rgb\))/gi;
@@ -135,6 +135,8 @@ describe("the dashboard takes its colours and radii from tokens.json", () => {
     expect(colourLiterals("el.style.color = \"red\"; el.style.setProperty(name.trim(), \"teal\"); el.style.setProperty(`--a`, String(a) + \" tan\")")).toEqual(["red", "tan", "teal"]);
     expect(colourLiterals("el.style.fill = on ? \"red\" : \"\"\nel.style.WebkitTextFillColor = \"navy\"\nthis.style.cssText = \"color:white;display:block\"")).toEqual(["navy", "red", "white"]);
     expect(colourLiterals("el.style.setProperty(\"--x\", v) // red light")).toEqual([]);
+    expect(colourLiterals("el.style.background = \"url(//cdn.example/x.svg) red\"\nel.style.backgroundImage = \"url(https://x/a.svg), linear-gradient(tan, navy)\"")).toEqual(["navy", "red", "tan"]);
+    expect(colourLiterals("if (el.style.display === \"red\") x()")).toEqual([]);
     expect(colourLiterals("a{background:url(\"x.svg\") no-repeat white}")).toEqual(["white"]);
     expect(colourLiterals("a{opacity:1} b{} `color-mix(in srgb, var(--wv-text) 50%, black)` light-dark(var(--wv-text), var(--wv-surface))")).toEqual([
       "color-mix(in srgb, var(--wv-text) 50%, black)",
