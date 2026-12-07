@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { radius } from "../../docs/design/tokens.json";
 
 const ONE_OFF_COLOURS: Record<string, string[]> = {
+  "details/colour.ts": ["hsl(${h} 70% 80%)", "hsl(${h} 90% ${l}%)"],
   "details/cover.ts": ["#1e3a5f", "#2563eb", "#cbd5e1"],
   "details/dimmer.ts": [
     "#dbeafe",
@@ -15,34 +16,83 @@ const ONE_OFF_COLOURS: Record<string, string[]> = {
     "hsl(300 90% 60%)",
     "hsl(360 90% 58%)",
     "hsl(60 90% 55%)",
+    "hsl(var(--h) 70% 80%)",
+    "hsl(var(--h) 90% var(--l))",
+    "hsla(${tint}, ${on ? 0.22 : 0})",
+    "hsla(${tint}, 0)",
     "rgba(255,255,255,.1)",
     "rgba(255,255,255,.25)",
     "rgba(255,255,255,.6)",
   ],
   "details/media.ts": ["#312e81", "#7c3aed", "#fff"],
+  "tokens.ts": ["rgba(${channels(hex)},${alpha})"],
 };
 
-const ONE_OFF_RADII: Record<string, number[]> = {
-  "details/media.ts": [3],
-  "lazy.ts": [12],
-  "view.ts": [8, 8],
+const ONE_OFF_RADII: Record<string, string[]> = {
+  "details/media.ts": ["3px"],
+  "lazy.ts": ["12px"],
+  "view.ts": ["8px", "8px"],
 };
+
+const NAMED_COLOURS =
+  "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen".split(" ");
+
+const COLOUR_PROPERTY =
+  /(?<![\w-])(?:--[\w-]+|color|background(?:-color|-image)?|border(?:-[a-z]+)*|outline(?:-color)?|fill|stroke|stop-color|flood-color|lighting-color|box-shadow|text-shadow|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|scrollbar-color|-webkit-tap-highlight-color)\s*[:=]\s*["']?((?:\$\{[^}]*\}|[^;{}"'`])*)/gi;
+const NAMED_COLOUR = new RegExp(`(?<![\\w$.#-])(?:${NAMED_COLOURS.join("|")})(?![\\w-])`, "gi");
+const HEX_COLOUR = /#[0-9a-f]{3,8}(?![\w-])/gi;
+const COLOUR_FUNCTION = /(?<![\w$.-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((?!var\(--wv-[a-z-]+-rgb\))/gi;
+
+const RADIUS = /(?<![\w-])border-(?:(?:top|bottom|start|end)-(?:left|right|start|end)-)?radius\s*:\s*((?:\$\{[^}]*\}|[^;{}"'`])*)/gi;
+const LENGTH = /(-?\d*\.?\d+)([a-z%]*)/gi;
+const SIZE = /(?<![\w-])(width|height)\s*:\s*([0-9.]+)px/g;
 
 const files = Object.entries(import.meta.glob("../src/**/*.ts", { query: "?raw", import: "default", eager: true })).map(
   ([path, text]): [string, string] => [path.replace("../src/", ""), text],
 );
 
-const colourLiterals = (text: string): string[] =>
-  [...new Set([...text.matchAll(/#[0-9a-fA-F]{3,8}(?![0-9a-zA-Z_-])|(?:rgb|hsl)a?\(\s*\d[^)]*\)/g)].map((match) => match[0].toLowerCase().replace(/\s+/g, " ")))].sort();
+const balanced = (text: string, open: number): string => {
+  let depth = 0;
+  for (let index = open; index < text.length; index++) {
+    if (text[index] === "(") depth++;
+    if (text[index] === ")" && --depth === 0) return text.slice(0, index + 1);
+  }
+  return text;
+};
 
-const ruleAround = (text: string, index: number): string => text.slice(text.lastIndexOf("{", index), text.indexOf("}", index));
+const colourLiterals = (text: string): string[] => {
+  const hexes = [...text.matchAll(HEX_COLOUR)].map((match) => match[0]);
+  const functions = [...text.matchAll(COLOUR_FUNCTION)].map((match) => {
+    const call = text.slice(match.index);
+    return balanced(call, call.indexOf("("));
+  });
+  const named = [...text.matchAll(COLOUR_PROPERTY)].flatMap((match) => [...match[1].matchAll(NAMED_COLOUR)].map((word) => word[0]));
+  return [...new Set([...hexes, ...functions, ...named].map((literal) => literal.toLowerCase().replace(/\s+/g, " ")))].sort();
+};
 
-const offTokenRadii = (text: string): number[] => {
+const ruleAround = (text: string, index: number): string => {
+  const start = Math.max(...["{", "}", '"', "'", "`"].map((mark) => text.lastIndexOf(mark, index)));
+  const ends = ["{", "}", '"', "'", "`"].map((mark) => text.indexOf(mark, index)).filter((end) => end >= 0);
+  return text.slice(start + 1, ends.length ? Math.min(...ends) : text.length);
+};
+
+const halfTheShorterSide = (rule: string, value: number): boolean => {
+  const sizes = [...rule.matchAll(SIZE)].map((size) => Number(size[2]));
+  return sizes.length > 0 && 2 * value === Math.min(...sizes);
+};
+
+const offTokenRadii = (text: string): string[] => {
   const tokens = new Set(Object.values(radius.dashboard));
-  return [...text.matchAll(/border-radius:\s*([0-9.]+)px/g)].flatMap((match) => {
-    const value = Number(match[1]);
-    const sizes = [...ruleAround(text, match.index).matchAll(/(?<![\w-])(?:height|width):\s*([0-9.]+)px/g)].map((size) => Number(size[1]));
-    return tokens.has(value) || sizes.includes(2 * value) ? [] : [value];
+  return [...text.matchAll(RADIUS)].flatMap((match) => {
+    const value = match[1].trim();
+    if (value.includes("${")) return [value];
+    const rule = ruleAround(text, match.index);
+    return [...value.replace(/--[\w-]+/g, "").matchAll(LENGTH)].flatMap(([length, number, unit]) => {
+      const size = Number(number);
+      if (size === 0 || length === "50%") return [];
+      if (unit === "px" && (tokens.has(size) || halfTheShorterSide(rule, size))) return [];
+      return [length];
+    });
   });
 };
 
@@ -52,8 +102,22 @@ describe("the dashboard takes its colours and radii from tokens.json", () => {
     expect(found).toEqual(ONE_OFF_COLOURS);
   });
 
-  it("uses a dashboard radius, half the element's size, or a listed one-off", () => {
+  it("uses a dashboard radius, half the element's shorter side, or a listed one-off", () => {
     const found = Object.fromEntries(files.map(([path, text]) => [path, offTokenRadii(text)]).filter(([, radii]) => radii.length));
     expect(found).toEqual(ONE_OFF_RADII);
+  });
+
+  it("finds the literals a looser check would miss", () => {
+    expect(colourLiterals("a{color:white;background:RGB(1, 2, 3)}")).toEqual(["rgb(1, 2, 3)", "white"]);
+    expect(colourLiterals("a{background:oklch(70% .1 200);border-color:hwb(0 0% 0%);fill:color(srgb 1 0 0)}")).toEqual(["color(srgb 1 0 0)", "hwb(0 0% 0%)", "oklch(70% .1 200)"]);
+    expect(colourLiterals("<circle fill=\"red\"></circle>")).toEqual(["red"]);
+    expect(colourLiterals("`rgb(${r},${g},${b})`")).toEqual(["rgb(${r},${g},${b})"]);
+    expect(colourLiterals("a{background:rgba(var(--wv-primary-rgb),.28);color:var(--wv-text)} .blue{white-space:nowrap}")).toEqual([]);
+    expect(offTokenRadii("a{width:36px;height:36px;border-radius:18px 7px}")).toEqual(["7px"]);
+    expect(offTokenRadii("a{border-top-left-radius:7px;border-bottom-right-radius:var(--r,9px)}")).toEqual(["7px", "9px"]);
+    expect(offTokenRadii("a{border-radius:1em}b{border-radius:${r}px}")).toEqual(["1em", "${r}px"]);
+    expect(offTokenRadii("a{width:200px;height:10px;border-radius:100px}c{height:44px;border-radius:22px}")).toEqual(["100px"]);
+    expect(offTokenRadii("a{width:10px} <i style=\"height:24px;border-radius:12px\"></i>")).toEqual([]);
+    expect(offTokenRadii("a{width:10px} <i style=\"width:6px;border-radius:12px\"></i>")).toEqual(["12px"]);
   });
 });

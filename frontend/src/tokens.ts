@@ -8,7 +8,7 @@ const channels = (hex: string): string | undefined => {
   return match ? match.slice(1).map((pair) => parseInt(pair, 16)).join(",") : undefined;
 };
 
-const rgba = (hex: string, alpha: number): string => `rgba(${channels(hex)},${alpha})`;
+const withAlpha = (hex: string, alpha: number): string => `rgba(${channels(hex)},${alpha})`;
 
 const vars = [
   ...Object.entries(color).map(([name, value]) => `--wv-${name}:${value};`),
@@ -16,12 +16,12 @@ const vars = [
     const rgb = channels(value);
     return rgb ? [`--wv-${name}-rgb:${rgb};`] : [];
   }),
-  `--wv-pressed:${rgba(state.pressed.overlay, state.pressed["dashboard-alpha"])};`,
+  `--wv-pressed:${withAlpha(state.pressed.overlay, state.pressed["dashboard-alpha"])};`,
 ].join("");
 
 const glows = backdrop.glows.map(
   (glow) =>
-    `radial-gradient(${glow.rx * screen.width}px ${glow.ry * screen.height}px at ${glow.x * 100}% ${glow.y * 100}%, ${rgba(glow.color, glow.alpha)}, ${rgba(glow.color, 0)} ${glow["fade-at"] * 100}%)`,
+    `radial-gradient(${glow.rx * screen.width}px ${glow.ry * screen.height}px at ${glow.x * 100}% ${glow.y * 100}%, ${withAlpha(glow.color, glow.alpha)}, ${withAlpha(glow.color, 0)} ${glow["fade-at"] * 100}%)`,
 );
 const base = `linear-gradient(180deg, ${backdrop.base.map((stop, index) => `${stop} ${backdrop["base-stops"][index] * 100}%`).join(", ")})`;
 
