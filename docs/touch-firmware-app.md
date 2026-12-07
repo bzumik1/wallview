@@ -94,6 +94,10 @@ table of names and addresses (`R_ARM_THM_CALL` relocations, range-checked), neve
 the 14.5 `ROMFN` kind, which are indirect calls. For the same reason `build.py` compiles with `-fno-jump-tables`:
 at `-Os` clang may turn a `switch` into a Thumb-1 jump table that branches with `mov pc, rN`, an indirect jump that
 the graph cannot follow and that `isa.py` rejects (the flag did not change the current images).
+`-fstack-usage` reports 0 for naked functions, so `stack.py` takes their frames from a table (`NAKED_FRAMES`), and the
+build decodes every function's frame from the linked code (`decode_frame`: push, pop, `sub`/`add sp`, both edges of
+every conditional branch, a `bl` to a noreturn function ends the path) and fails when one differs from the table or
+from `-fstack-usage`, when two paths meet at different depths, or when a return leaves the stack unbalanced.
 The worst path that must fit is the vendor's shape: `main` → frame loop → `detect` → `centroid` `0xa344` → `cb_edge` →
 `cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `i2c_slave` → `d1xx_dispatch`) and IRQ1
 nested on top, each with its 32-byte exception frame (vendor total 676 bytes **[I]**, G-MEM-2). Any other indirect call
@@ -115,7 +119,8 @@ mark (fill pattern) is a second, measured check.
 Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): zero `0x20000000-0x2000006f` and `0x20000370-0x20000aef`,
 then the `app_init` sequence in vendor order, then the frame loop. Nothing touches the I²C pins or their pad
 registers before `i2c_init`, and start-up before the first frame stays as short as the vendor's
-([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code) precondition 2).
+([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code) precondition 2). Open:
+the zeroing alone makes ours 24.6 µs later at the first frame (F1 below, decision for Jakub).
 
 **ROM fingerprint** (G-BOOT-9 safeguard, step 7). It runs first, before any ROM call and before `nvic_init` enables
 IRQ1, so nothing depends on the ROM it checks and it does not interleave with the watchdog feed (whose state at reset
@@ -747,7 +752,7 @@ ways the model does not capture (a few row-maximum and single-large-node cases);
 mean is -0.04 cycles, so it does not build up over a run.
 `trk_smooth_post` is naked asm (the C version stays for the host tests) with its own pad on each leaf path: free slot, matched, the three miss kinds (extrapolated, single, multi) with the dead-band restore or keep, young or old, count-down live, zero or dead, and in the report pass each slot, valid id, valid age, and each axis in range, above the maximum or negative (`PAD_SP_*` in `track.c`). The extrapolation is inlined; as a C call it alone was 15 cycles slower than the vendor. The pads were fitted on single-call timings of 438 RAM states (151 snapshots from simulator runs with one to six fingers, taps and lifts, quiet and noisy, plus synthetic slot states), with the image's own pointer words (cfg, tables, callbacks) written into each state for each image. Output RAM is identical to the C reference on all 438. Residual against the vendor: snapshots 145 of 151 exact, the rest ±1; realistic synthetic states 242 of 265 exact, the rest within ±3 (mean -0.004); states with an id at or above the slot count or an age with bit 7 set, which the tracker does not produce, within ±4. Bound: ±1 cycle per call on states seen in runs, ±4 on any state.
 `tracker` stays C with pads (`PAD_TRK_*` in `track.c`) on the mode-off return, each slot of the head loop and its freed or held branch, the no-candidate, unmatched-birth, single and multi-match paths, each assigned or unassigned candidate, the no-candidate counter (counted or capped), and the live-report search (per slot, found, or reset). Before, it was 12 cycles fast on the mode-off return, 33 when idle and about 60 to 120 with one to six candidates. Fitted the same way on 249 RAM states (209 snapshots, 40 variants of mode, counter and holds); output RAM identical to the C reference on all. Residual, inclusive of `trk_smooth_post` and `trk_rule` called inside: 149 of 249 exact, all within ±3; snapshots mean -0.23 cycles (116 of 209 exact, 50 at -1). Where the ±1 at one finger comes from is not isolated; `trk_rule` and `trk_smooth_post` run inside and have residuals of ±1 to 2 cycles of their own. Bound: ±3 cycles per call on these states; in the whole runs below the mean is -1 at one touch and +3.9 at three, almost all of it from the three `trk_rule` calls inside (+1.9 each).
-`publish` is naked asm (the C version and its helpers stay for the host tests; `ack_wait` stays C) with a pad on each leaf path: mode hook return or continue, touch count, key event (pressed, released, count below `cfg[0x28]`), gesture, report wanted, palm hold or palm in a hook mode, report, palm report, recalibration, release quiet or not, not sent, and INT high or low (`PAD_PUB_*` in `report.c`). The release stores sit twice, once after the quiet check and once after the recalibration check, so neither path takes an extra branch. Fitted on 228 RAM states (68 snapshots, 160 synthetic states over mode, key, gesture, palm, recalibration and release bytes); output RAM identical to the C reference on all. Residual against the vendor: snapshots 64 of 68 exact, the rest +1 (release after a key count below the threshold); synthetic states 152 of 228 exact overall, 9 at -2, 10 at -1, 26 at +1 or +2 (a palm report differs by -2 to +1 depending on the palm byte), and 31 at +3 to +8, the paths of a mode other than 0 whose hook continues, or a pressed key event: our branch layout makes them slower than the vendor and pads cannot take cycles off. None of the snapshots has a mode other than 0 or a pressed key event. Bound: +1 cycle per call on states seen in runs; -2 to +8 on any state.
+`publish` is naked asm (the C version and its helpers stay for the host tests; `ack_wait` stays C) with a pad on each leaf path: mode hook return or continue, touch count, key event (pressed, released, count below `cfg[0x28]`), gesture, report wanted, palm hold or palm in a hook mode, report, palm report, recalibration, release quiet or not, not sent, and INT high or low (`PAD_PUB_*` in `report.c`). The release stores sit twice, once after the quiet check and once after the recalibration check, so neither path takes an extra branch. Fitted on 228 RAM states (68 snapshots, 160 synthetic states over mode, key, gesture, palm, recalibration and release bytes); output RAM identical to the C reference on all. Residual against the vendor: snapshots 64 of 68 exact, the rest +1 (release after a key count below the threshold); synthetic states 152 of 228 exact overall, 9 at -2, 10 at -1, 26 at +1 or +2 (a palm report differs by -2 to +1 depending on the palm byte), and 31 at +3 to +8, the paths of a mode other than 0 whose hook continues, or a pressed key event: our branch layout makes them slower than the vendor and pads cannot take cycles off. None of the snapshots has a mode other than 0 or a pressed key event, but the `D108` (mode 2) and `D101` (mode 7) runs do reach the mode paths, once per frame. Bound: +1 cycle per call in mode 0 without key events; -2 to +8 on any state, so at most 8 cycles (0.33 µs) per frame in the mode runs.
 Timer restart: `irq1_tick` pads 4 cycles after the acknowledge and `frame_wait` 11 cycles after its halt check, so
 on timer-paced frames the acknowledge, the `0x40000204` write, the handler return and the ROM `frame_start` entry
 come 4, 22, 27 and 109 cycles after the handler entry, as on the vendor (before: 4, 18, 23 and 94). The pad is a
@@ -774,17 +779,49 @@ count before the keep bits as the vendor does, and pads each path (`PAD_PROX_*` 
 keep, six to nine nodes without keep bits, near by candidates, hold count-down, far, and the INT pulse). On 91
 single-call states (proximity byte, near-node count and position, hold, candidate count, random maps) 90 are exact and
 the output RAM is identical; a far transition with an INT pulse is +1, and the first INT write of a near pulse +1.
-Whole-run drift after these changes (quiet panel, frame starts 300-1200 ms, ours minus vendor, against the
-reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on both); idle is +130.5 µs throughout,
-all of it from start-up (the first `frame_start` +146.8 µs, of which `app_init` 1063 cycles, then frames 1-4 -16.3
-µs); at 1200 ms one finger +85.3 µs, four +62.0 µs, six +64.0 µs; largest |drift| 130.6 µs, inside the 0.77 ms bound.
-The start-up offset is kept as a signed tolerance of +150 µs rather than padded: it arises once before the first
-frame, the timer-paced period after it is equal, so it does not grow, and it uses a fifth of the 0.77 ms bound.
-Per call still differing (mean over the run, ours minus vendor): `tracker` -1.0 at one touch and +3.9 at three, which
-includes three `trk_rule` calls at +1.9 each (`trk_rule` is C with two pads, `PAD_CYCLES(3)` before the near test
-and `PAD_CYCLES(19)` on the near return; +0.8 to +1.9 per call when touched); `publish` and
-`trk_smooth_post` equal; `main_scan` +260 to +326 and `noise_listen` -62 when touched (ROM code, not padded: its
-length follows the app code around it, -72 before the three functions above were padded).
+Divide and row callback. `__aeabi_idivmod`, `cb_div` and `cb_mod` (`div.c`) and `cb_row` (`row.c`) are naked
+Thumb-1 asm timed to the vendor's cycle model, measured by the reviewer on single calls. Divide: by the bit length of
+the quotient, (≤ 1, 17), (≤ 4, 38), (≤ 8, 65), (≤ 14, 124), (≤ 20, 168), (≤ 26, 212), (≤ 32, 256) cycles for two
+non-negative operands and (≤ 4, 54), (≤ 8, 81), (≤ 14, 127), (≤ 20, 171), (≤ 26, 215), (≤ 32, 259) when a sign is
+negative; +1 for a ≥ 0 > b, -1 for both negative, +1 for an odd quotient; `cb_div` and `cb_mod` cost the divide plus
+13 and 14. A quotient of 0 or 1 with a ≥ 0 takes its own short path, 10 and 11 cycles. Division by 0 and `INT_MIN`
+operands are not modelled (the results are tested, not the cycles). In this round the reviewer's per-call timing found
+the a ≥ 0 > b path 2 cycles slower than the model; it is fixed. `cb_row`: the keep path 492 cycles + 1 when the pass
+marker equals the row; the first frame after a reset (copy) +243; each hit 51, 12 less in the first and in the last
+row; a rescan 920 + the divide of each three-sample sum by 3; a rescan with a filter other than 1 or 2 costs 499. The
+median filter (`cfg[0x98]` = 2) is not modelled; the vendor configurations do not select it. On recorded vendor calls
+on the keep path the vendor itself takes 491 to 493 cycles where the model gives 492 or 493. `row_spread_stat` and
+`cb_edge` are C with one constant pad each (`PAD_CYCLES` in `stats.c` and `edge.c`): over the whole runs below
+`row_spread_stat` is within 0.5 cycles per call of the vendor and `cb_edge` equal (it was +3 per call; its pad is now
+10, was 13). `cb_row` writes only the low 32 bits of the 64-bit row marks, which is enough for up to 32 rows; the
+build fails when the configured row count (`cfg[0x06]`) exceeds the 13 rows of the map (`cfg_problems` in
+`build.py`).
+`tests/test_asm.py` runs the nine asm functions above (`__aeabi_idivmod`, `cb_div`, `cb_mod`, `cb_row`,
+`raised_map_counter`, `noise_stat_cm` with both asm loops, `trk_smooth_post`, `publish`) and `zero_ram` in Unicorn
+without the ROM (the ROM calls they make return at once and are recorded): edge vectors, random vectors against the
+C references of the host tests, every instruction of the ten functions executed, and the divide and `cb_row` cycle
+models above. It runs in CI with the other app tests. The naked functions store registers below SP across a `bl` in
+a few places without keeping SP 8-byte aligned; ARMv6-M does not need that alignment and no callee depends on it.
+Start-up: `zero_ram` (naked asm, `stmia` of six zero registers, 655 cycles for the 2032 bytes of G-BOOT-4) replaced a
+word loop. The first `timer_load` now comes 27.2 µs after the vendor's and the first `frame_start` 24.6 µs after it
+(was 146.8). All of the remainder is the zeroing: without it ours reaches `timer_load` within 5 cycles of the vendor,
+and from there to the first `frame_start` ours is 61 cycles faster. The vendor does not zero these regions as a whole
+(about 1040 bytes of them stay as the boot ROM left them); a full unroll would save only about 39 cycles (1.6 µs) for
+128 more bytes of code. Precondition 2 asks for start-up as short as the vendor's, so the +24.6 µs is open as a
+decision for Jakub: keep it for a deterministic RAM, or zero only what the vendor zeroes.
+Whole-run drift after these changes (quiet panel, frame starts 300-1500 ms, ours minus vendor, against the
+reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on both); idle is +17.7 µs throughout
+(start-up +24.6 µs, then frames 1-4 shorter); at 1500 ms one finger +13.0 µs, four +6.8 µs, six +1.6 µs; largest
+|drift| 17.8 µs. Per call still differing (mean over the run, ours minus vendor): `tracker` -1.0 at one touch and +3.9
+at three, which includes three `trk_rule` calls at +1.9 each (`trk_rule` is C with two pads, `PAD_CYCLES(3)` before
+the near test and `PAD_CYCLES(19)` on the near return; +0.8 to +1.9 per call when touched); `irq3_afe` and
+`gesture_post` -1; `publish`, `trk_smooth_post`, `cb_edge`, `detect`, `cb_row` and the divide equal; `noise_listen`
++8 (ROM code, not padded: its length follows the app code around it). `main_scan` takes 21 more cycles of main-line
+time per touched scan. `cb_row` runs inside IRQ3 (from `rom_irq3_line_done`), and the exceptions inside one scan take
+16 fewer cycles on ours (`irq3_afe` -1 per call), so the scan's wall time differs by -8 to +5 cycles: the AFE-paced
+waits absorb the difference. With one more cycle in `irq3_afe` it is equal, `main_scan` stays +21 and the drift at
+1500 ms grows to +51 µs, so `irq3_afe` stays as it is. The +260 to +326 cycles per touched scan before this round
+were the divide: on the image before the fix the same run gives +269.7, after it +21.
 Lockstep after the IRQ4 and `proximity` pads (behaviour reviewer, aligned input, the 10 scenarios, image of
 9af9a4f1 with the `frame_wait` nops): every host event within the 0.77 ms bound, largest shift per scenario
 `standard` 139.2 µs, `multi6` 159.4, `targeted` 139.2, `recal` 148.5, `multi4` 166.5, `idle` 139.2, `palm` 139.2,
@@ -805,7 +842,8 @@ G-PWR-1: `cfg[9]` = 2 is not the documented wake bit, reproduced as it is). The 
 mode 0 runs the frame loop, which sets flag bit 0 at each entry and returns once a frame ends in mode 6; mode 6 calls
 `rom_mode6_stream` (no arguments, veneer `0xdf28`); any other mode byte is re-read until it changes. A first version
 with a returning frame loop had to save callee-saved registers and gave a stack margin of 52; the noreturn loop keeps
-the static peak at 700 of 768, margin 68. The alternate channel tables `cfg+0x188..0x1f7` are now the 4 + 28 entries of
+the static peak at 700 of 768, margin 68 (716, margin 52, after F1: outside the scan `rom_detect` 512 →
+`noise_stat_cm` → `common_mode_rows` 584 + IRQ4 96 + IRQ0 36; every frame decoded from the code). The alternate channel tables `cfg+0x188..0x1f7` are now the 4 + 28 entries of
 touch-firmware-config.md 3.4 (mode-6 types `0xCD`/`0xEF` read channel entries 4-16; a zero entry would make the ROM
 store to flash `0x0000`); the S configuration has the same bytes there. Images: vendor configuration sha256
 `853afd5b...effed`, S `f2218f0e...ecbfcd`. 96 host tests.
