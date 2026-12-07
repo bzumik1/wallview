@@ -62,9 +62,9 @@ class Agent:
         except socket.timeout:
             return False
 
-    def send(self, browser_page, signed_in=None, **browser):
+    def send(self, browser_page, signed_in=None, api_key=True, **browser):
         state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page, **browser})
-        state["home_assistant"] = dict(STATE["home_assistant"], signed_in=signed_in)
+        state["home_assistant"] = dict(STATE["home_assistant"], signed_in=signed_in, api_key=api_key)
         self.client.sendall((json.dumps(state) + "\n").encode())
 
     def drop(self):
@@ -151,7 +151,7 @@ def main():
         check(bool(browser_globals) and browser_globals <= ALLOWLIST, f"the browser uid sees only the allowlist ({sorted(browser_globals)})")
         check({"wl_compositor", "xdg_wm_base", "wl_shm"} <= browser_globals, "the browser uid still sees what it needs to draw")
         agent.send("authorize")
-        check(wait(screen_is(alive, "dashboard"), 5), "the login page stays uncovered while the sign-in marker is unknown")
+        check(stays(screen_is(alive, "dashboard"), 3), "the login page stays uncovered while the sign-in marker is unknown")
         agent.send("local", signed_in=False)
         check(wait(screen_is(alive, "setup"), 5), "setup step 3 covers the launcher")
         agent.send("authorize", signed_in=False)
@@ -168,12 +168,20 @@ def main():
         check(stays(screen_is(alive, "signed-out"), 3), "the pair page of a new sign-in keeps signed out")
         agent.send("dashboard", signed_in=True)
         check(wait(screen_is(alive, "dashboard"), 5), "the dashboard after a new sign-in removes signed out")
+        agent.send("hand-over", signed_in=True)
+        check(wait(screen_is(alive, "signed-out"), 5), "the pair page of a sign-in whose login page did not load shows signed out")
+        agent.send("dashboard", signed_in=True)
+        check(wait(screen_is(alive, "dashboard"), 5), "the dashboard after that sign-in removes signed out")
         agent.send("dashboard", signed_in=True, stalled=True, failing=True)
         check(stays(screen_is(alive, "dashboard"), 3), "a stalled or failing browser does not cover a page that shows")
         agent.send("error", signed_in=True)
         check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page shows the dashboard problem")
+        agent.send("authorize", api_key=False)
+        check(wait(screen_is(alive, "setup"), 5), "setup step 2 covers the login page while the sign-in marker is unknown")
+        agent.send("local", signed_in=True, api_key=False)
+        check(stays(screen_is(alive, "setup"), 3), "setup step 2 covers the launcher while the marker is still set")
         agent.send(None, signed_in=False, stalled=True)
-        check(wait(screen_is(alive, "setup"), 5), "setup ranks above a browser without a page, which waits for browser-allowed")
+        check(stays(screen_is(alive, "setup"), 3), "setup ranks above a browser without a page, which waits for browser-allowed")
         agent.send("error", signed_in=False)
         check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page during setup shows the dashboard problem, not the raw page")
         agent.send(None, signed_in=True)

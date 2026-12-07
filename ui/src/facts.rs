@@ -163,10 +163,9 @@ impl Facts {
 
     pub fn page_over_setup(&self) -> bool {
         match self.browser_page.as_deref() {
-            None => false,
             Some("dashboard") => true,
             Some(_) if self.error_page() => self.api_key && self.wifi_configured,
-            Some(_) => self.signed_in != Some(false),
+            _ => false,
         }
     }
 }
@@ -190,7 +189,7 @@ impl Tracker {
         let facts = &if first_sign_in { Facts { signed_in: Some(false), ..facts.clone() } } else { facts.clone() };
         if !facts.signed_out() {
             self.signed_out_since = None;
-        } else if self.signed_out_since.is_none() && facts.browser_page.as_deref() == Some("authorize") {
+        } else if self.signed_out_since.is_none() {
             self.signed_out_since = Some(now);
         }
         Situation {
@@ -385,12 +384,37 @@ mod tests {
     }
 
     #[test]
-    fn the_pair_page_alone_does_not_start_signed_out() {
+    fn the_pair_page_after_a_sign_in_starts_signed_out() {
         let mut tracker = Tracker::default();
-        let now = Instant::now();
-        let hand_over = Facts { browser_page: Some("hand-over".into()), ..Facts::parse(&signed_in(STATE)).unwrap() };
-        assert!(!tracker.situation(&hand_over, now).signed_out);
-        assert_eq!(choose(&tracker.situation(&hand_over, now)), Screen::Dashboard);
+        let start = Instant::now();
+        let dashboard = Facts::parse(&signed_in(STATE)).unwrap();
+        tracker.situation(&dashboard, start);
+        let hand_over = Facts { browser_page: Some("hand-over".into()), ..dashboard.clone() };
+        let situation = tracker.situation(&hand_over, start + Duration::from_secs(1));
+        assert_eq!(choose(&situation), Screen::SignedOut);
+        assert!(!situation.signed_out_help);
+        assert_eq!(tracker.next_change(start + Duration::from_secs(1)), Some(SIGNED_OUT_HELP));
+        assert_eq!(choose(&tracker.situation(&dashboard, start + Duration::from_secs(2))), Screen::Dashboard);
+    }
+
+    #[test]
+    fn only_a_dashboard_or_an_error_page_wins_over_setup() {
+        let loaded = Facts::parse(&signed_in(STATE)).unwrap();
+        for signed_in in [None, Some(true), Some(false)] {
+            for (api_key, wifi_configured) in [(false, true), (true, false), (false, false), (true, true)] {
+                let facts = Facts { api_key, wifi_configured, signed_in, ..loaded.clone() };
+                for page in ["authorize", "hand-over", "local"] {
+                    assert!(!Facts { browser_page: Some(page.into()), ..facts.clone() }.page_over_setup(), "{page} {facts:?}");
+                }
+                assert!(!Facts { browser_page: None, ..facts.clone() }.page_over_setup());
+                assert!(Facts { browser_page: Some("dashboard".into()), ..facts.clone() }.page_over_setup());
+            }
+        }
+        let key_cleared = Facts { api_key: false, browser_page: Some("authorize".into()), ..loaded };
+        for signed_in in [None, Some(true)] {
+            let situation = Tracker::default().situation(&Facts { signed_in, ..key_cleared.clone() }, Instant::now());
+            assert_eq!(crate::screen::service_screen(&situation), Screen::Setup, "{signed_in:?}");
+        }
     }
 
     #[test]
