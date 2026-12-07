@@ -163,6 +163,8 @@ The loader and the slots currently contain the same image; the loader is a separ
 
 ## Autoboot, slots and fallbacks
 
+This section describes the legacy layout, which a panel set up with this guide has. On the A/B layout, after the [migration](ota.md#migration-of-the-development-panel), `cache` 0–64 MiB holds the boot copy of the active slot, golden is a rescue system that repairs the boot copy and retries or switches slots, the counter is reset by the good slot's `wallview-state userspace-up`, and updates are RAUC bundles; `wallview-boot install`, `promote` and `install-panel.sh … primary` are not used there ([WallView OS: eMMC layout](wallview-os.md#emmc-layout), [OTA: golden](ota.md#golden)).
+
 For an assembled panel (no BOOT button, no USB, mains power) the BCB `boot-recovery` is written to `misc`; U-Boot then selects `recovery` on every power-up, still running on the vendor DTB. BOOT + PC still gives Loader mode with the BCB set (tested).
 
 | Slot | Partition | Purpose |
@@ -179,7 +181,7 @@ The loader keeps a boot counter in `misc` sector 2046 (`WALLVIEW-TRIES=<n>`; any
 | 3 and more | `golden`, then `primary` |
 | no slot loadable | clears the BCB and reboots into Android |
 
-`golden` is sticky: only a healthy `primary` boot resets the counter (the health supervisor, see [Unattended recovery](wallview-os.md#unattended-recovery)), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
+On the legacy layout `golden` is sticky: only a healthy `primary` boot resets the counter (the health supervisor, see [Unattended recovery](wallview-os.md#unattended-recovery)), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
 
 Health and recovery in the WallView stage:
 
