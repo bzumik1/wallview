@@ -103,6 +103,7 @@ jobs:
           grep -q ' T spl_board_init$' "$syms/spl"
           grep -q ' T wv_guard_write_failed_dnl$' "$syms/spl"
           grep -q ' T back_to_bootrom$' "$syms/spl"
+          grep -qx '+		spl_board_prepare_for_boot();' bootloader/u-boot/patches/0002-rockchip-failures-enter-download-mode.patch
           for s in tpl spl; do
             if awk '{ print $NF }' "$syms/$s" | grep -i -E 'board_brom_dnl_key_pressed|adc'; then exit 1; fi
           done
