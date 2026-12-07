@@ -5,10 +5,11 @@
 
 void reset_handler(void);
 void app_init(void);
-void frame_loop(void);
+void mode_loop(void);
 void hardfault_handler(void);
 void irq_spin(void);
 void irq1_tick(void);
+void irq2_gpio(void);
 void irq3_afe(void);
 void irq4_i2c(void);
 void i2c_slave(void);

@@ -1,6 +1,7 @@
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from support import needs_clang
@@ -88,6 +89,13 @@ class AckWait(unittest.TestCase):
         problems = self.mutated(self.instruction("ldrb r3, [r0]"), 0x7803, 0x8803, "<H")
         self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
         self.assertTrue(any("RAM reads" in p for p in problems), problems)
+
+    def test_fetch_word_count_fails(self):
+        self.assertEqual(self.loop["words"], isa.ACK_FETCH_WORDS)
+        for words in (isa.ACK_FETCH_WORDS - 1, isa.ACK_FETCH_WORDS + 1):
+            with mock.patch.object(isa, "ACK_FETCH_WORDS", words):
+                problems = isa.ack_wait_check(self.image, self.functions)[1]
+            self.assertEqual(problems, [f"ack_wait: the loop spans {isa.ACK_FETCH_WORDS} fetch words, expected {words}"])
 
     def test_missing_function_fails(self):
         functions = {k: v for k, v in self.functions.items() if k != isa.ACK_WAIT}

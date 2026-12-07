@@ -16,11 +16,15 @@ volatile uint8_t *host_address(uint32_t address);
 #define MEMBYTES(a) ((volatile uint8_t *)(uintptr_t)(a))
 #endif
 
+#define SYSTEM_CONTROL MEM32(0x40000000)
 #define TIMER_STATUS MEM16(0x40000202)
 #define WATCHDOG_FEED MEM16(0x40000204)
 #define GPIO_PORT(n) MEM8(0x40001000 + (n))
 #define INT_PORT GPIO_PORT(0)
+#define GPIO_WAKE_ARM GPIO_PORT(6)
+#define GPIO_WAKE_CLEAR GPIO_PORT(9)
 #define AFE_REG_1036 MEM8(0x40001036)
+#define ANALOG_POWER_DOWN MEM8(0x40001038)
 #define AFE_GAIN MEM16(0x4000106e)
 #define AFE_MODE MEM16(0x40001082)
 #define AFE_IRQ_STATUS MEM16(0x40001084)
@@ -33,6 +37,7 @@ volatile uint8_t *host_address(uint32_t address);
 #define SCB_AIRCR MEM32(0xE000ED0C)
 
 #define AIRCR_SYSRESETREQ 0x05fa0004u
+#define SYSTEM_CONTROL_SLEEP 0x08u
 #define I2C_CONTROL_IRQ_ENABLE 0x80u
 #define AFE_IRQ_ACK 0x80u
 #define AFE_MODE_PLAIN 0x102u

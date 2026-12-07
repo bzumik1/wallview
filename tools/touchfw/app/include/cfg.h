@@ -7,6 +7,7 @@
 #define CFG_MARK_THRESHOLD 0x01u
 #define CFG_ROWS 0x06u
 #define CFG_ALT_CHANNELS 0x07u
+#define CFG_WAKE_MASK 0x09u
 #define CFG_SLOTS 0x0bu
 #define CFG_TRACK_SLOW 0x1bu
 #define CFG_TRACK_STEP 0x1cu

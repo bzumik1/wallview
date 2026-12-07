@@ -12,10 +12,25 @@ static void publish_counter2(uint32_t count)
     bytes[3] = (uint8_t)(count >> 24);
 }
 
+__attribute__((noinline)) static void deep_sleep(void)
+{
+    ANALOG_POWER_DOWN = 1;
+    SYSTEM_CONTROL |= SYSTEM_CONTROL_SLEEP;
+    rom_deep_sleep(WAKE_GPIO_BIT);
+    int_level(1);
+    FLAGS &= (uint8_t)~FLAG_WAKE;
+    while (!(FLAGS & FLAG_WAKE))
+        wait_for_interrupt();
+    ANALOG_POWER_DOWN = 0;
+    FLAGS |= FLAG_RECAL;
+}
+
 static void frame_wait(void)
 {
     while (TICK == 0)
         wait_for_interrupt();
+    if (FLAGS & FLAG_SLEEP)
+        deep_sleep();
     uint32_t count = FRAME_COUNTER2 + 1;
     FRAME_COUNTER2 = count;
     publish_counter2(count);
@@ -68,9 +83,21 @@ static void frame(void)
     frame_wait();
 }
 
-void frame_loop(void)
+static void frame_loop(void)
 {
     FLAGS |= FLAG_RECAL;
-    for (;;)
+    do
         frame();
+    while (MODE != MODE_STREAM);
+}
+
+void mode_loop(void)
+{
+    for (;;) {
+        uint32_t mode = MODE;
+        if (mode == MODE_NORMAL)
+            frame_loop();
+        else if (mode == MODE_STREAM)
+            rom_mode6_stream();
+    }
 }

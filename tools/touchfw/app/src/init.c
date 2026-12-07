@@ -11,7 +11,7 @@ __attribute__((section(".vectors"), used)) const handler_t vectors[21] = {
     [3] = hardfault_handler,
     [16] = irq_spin,
     [17] = irq1_tick,
-    [18] = irq_spin,
+    [18] = irq2_gpio,
     [19] = irq3_afe,
     [20] = irq4_i2c,
 };
@@ -106,5 +106,5 @@ void reset_handler(void)
     zero_words(APP_RAM_START, APP_RAM_END);
     zero_words(ROM_RAM_START, ROM_RAM_END);
     app_init();
-    frame_loop();
+    mode_loop();
 }

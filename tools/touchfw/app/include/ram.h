@@ -88,6 +88,7 @@
 
 #define FLAG_RECAL 0x01u
 #define FLAG_SLEEP 0x08u
+#define FLAG_WAKE 0x10u
 #define FLAG_I2C_POLLED 0x40u
 #define FLAG_I2C_EVENT 0x80u
 
@@ -101,6 +102,8 @@
 #define MODE_NORMAL 0u
 #define MODE_INVERTED_INT 2u
 #define MODE_TRACKER_OFF 5u
+#define MODE_STREAM 6u
+#define WAKE_GPIO_BIT 0u
 #define QUIET_FRAMES_RELEASE 6u
 #define REPORT_ACK 0xabu
 #define KEY_ACTIVE 0x80u

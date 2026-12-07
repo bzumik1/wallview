@@ -1,4 +1,5 @@
 #include "app.h"
+#include "cfg.h"
 #include "ram.h"
 #include "rom.h"
 
@@ -25,6 +26,14 @@ void irq1_tick(void)
     }
     if (tick < TICK_WATCHDOG_STOP)
         WATCHDOG_FEED = 0;
+}
+
+void irq2_gpio(void)
+{
+    uint8_t mask = cfg_u8(CFG_WAKE_MASK);
+    GPIO_WAKE_ARM &= (uint8_t)~mask;
+    GPIO_WAKE_CLEAR = mask;
+    TICK = 1;
 }
 
 void irq3_afe(void)
