@@ -117,7 +117,7 @@ wait_for_maskrom() {
 
 after_write() {
 	if [ "$mode" = zero64 ]; then
-		die "$1 after wl succeeded ($(($(now) - t0)) s): sector 64 may be zero, so the next start may boot vendor copy 2; if $rkdev ld still lists a device a minute later, no watchdog restarts the board, so unplug and replug micro-USB; then wait 15 minutes for SSH before running again"
+		die "$1 after wl succeeded ($(($(now) - t0)) s): sector 64 may be zero, so the next start may boot vendor copy 2; if the device stays listed by $rkdev ld for a minute without dropping off USB, no watchdog restarts the board, so unplug and replug micro-USB; then wait 15 minutes for SSH before running again"
 	fi
 	die "$1 after wl succeeded ($(($(now) - t0)) s); $again, writing the same sectors again is harmless"
 }

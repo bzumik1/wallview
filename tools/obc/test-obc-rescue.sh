@@ -209,7 +209,7 @@ fi
 
 new_sim
 touch "$tmp/sim/rl-fails"
-if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'ld still lists a device a minute later.*unplug and replug micro-USB; then wait 15 minutes for SSH' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'stays listed by .* ld for a minute without dropping off USB.*unplug and replug micro-USB; then wait 15 minutes for SSH' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
 	ok "zero64: a failed rl after wl says to replug if no watchdog restarts the board, then SSH"
 else
 	bad "zero64: a failed rl after wl says to replug if no watchdog restarts the board, then SSH"

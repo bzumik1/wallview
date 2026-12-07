@@ -9,10 +9,14 @@ BROM_BOOT_ENTER_DNL = 2
 NO_REG_WRITE = {"cmp", "cmn", "tst", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz",
                 "dmb", "dsb", "isb", "nop", "msr", "hint", "eret"}
 BRANCHES = {"b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "eret"}
+ENDS = {"b", "br", "ret", "eret"}
+CALLS_LONGJMP = {"back_to_bootrom", "save_boot_params"}
 
 FUNC_RE = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
 INSN_RE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$")
 TARGET_RE = re.compile(r"(?:0x)?([0-9a-f]+) <([^>]+)>")
+SYMREF_RE = re.compile(r"<([^>+]+)(?:\+0x[0-9a-f]+)?>")
+WRITEBACK_RE = re.compile(r"\[x(\d+)(?:, #-?(?:0x[0-9a-f]+|\d+))?\](?:!|, )")
 IMM_RE = re.compile(r"#(-?(?:0x[0-9a-f]+|\d+))")
 
 
@@ -30,6 +34,12 @@ class Insn:
 
     def calls(self, sym):
         return self.mnem in ("b", "bl") and self.target_sym == sym
+
+    def refers(self, sym):
+        return sym in SYMREF_RE.findall(self.ops)
+
+    def conditional(self):
+        return self.mnem in ("cbz", "cbnz", "tbz", "tbnz") or self.mnem.startswith("b.")
 
 
 def parse(path):
@@ -64,12 +74,17 @@ def operands(ops):
 def track(insns, targets):
     regs = {}
     states = []
+    prev = None
     for insn in insns:
-        if insn.addr in targets:
+        if insn.addr in targets or (prev is not None and prev.mnem in ENDS):
             regs = {}
+        prev = insn
         states.append(dict(regs))
         ops = operands(insn.ops)
         dst = reg_num(ops[0]) if ops else None
+        wb = WRITEBACK_RE.search(insn.ops)
+        if wb:
+            regs.pop(int(wb.group(1)), None)
         if insn.mnem == "mov" and dst is not None and len(ops) == 2 and ops[1].startswith("#"):
             regs[dst] = int(IMM_RE.match(ops[1]).group(1), 0) & 0xFFFFFFFFFFFFFFFF
         elif insn.mnem == "movk" and dst is not None and len(ops) == 3 and ops[2] == "lsl #16":
@@ -78,10 +93,12 @@ def track(insns, targets):
                 regs[dst] = (regs[dst] & ~0xFFFF0000) | (imm << 16)
             else:
                 regs.pop(dst, None)
-        elif insn.mnem in ("bl", "blr"):
+        elif insn.mnem in ("bl", "blr", "smc", "hvc", "svc"):
             for r in list(regs):
                 if r <= 18 or r == 30:
                     del regs[r]
+        elif insn.mnem.startswith("st") and "xr" in insn.mnem:
+            regs.pop(dst, None)
         elif insn.mnem in NO_REG_WRITE or insn.mnem.startswith("b.") or insn.mnem.startswith("st"):
             pass
         else:
@@ -184,20 +201,31 @@ class Checker:
         for sym in ("icache_disable", "dcache_disable"):
             if not any(i.calls(sym) for i in clean):
                 self.fail(f"cleanup_before_linux does not call {sym}")
+        for name, insns in (("spl_board_prepare_for_boot", prep), ("cleanup_before_linux", clean)):
+            if any(i.conditional() for i in insns):
+                self.fail(f"{name} has a conditional branch")
 
     def run(self):
         self.check_prepare()
         guarded = set()
         for name, insns in self.funcs.items():
             for k, insn in enumerate(insns):
+                if insn.refers("longjmp") and name not in CALLS_LONGJMP:
+                    self.fail(f"{name}: refers to longjmp")
+                if not insn.refers("back_to_bootrom"):
+                    continue
                 if not insn.calls("back_to_bootrom"):
+                    if name != "back_to_bootrom":
+                        self.fail(f"{name}+0x{insn.addr - insns[0].addr:x}: refers to back_to_bootrom other than by b or bl")
                     continue
                 if name == "board_return_to_bootrom":
                     if self.w0(name, k) != BROM_BOOT_NEXTSTAGE:
                         self.fail(f"{name}: back_to_bootrom without w0 = {BROM_BOOT_NEXTSTAGE}")
                 elif name == "board_init_f":
                     caches = [i.addr for i in insns if i.calls("enable_caches")]
-                    if not caches or insn.addr > min(caches):
+                    back = [i for i in insns if caches and i.is_branch() and i.addr > min(caches) and
+                            i.target is not None and insns[0].addr <= i.target <= insn.addr]
+                    if not caches or insn.addr > min(caches) or back:
                         self.fail("board_init_f: back_to_bootrom after enable_caches")
                     elif self.w0(name, k) != BROM_BOOT_ENTER_DNL:
                         self.fail(f"board_init_f: back_to_bootrom without w0 = {BROM_BOOT_ENTER_DNL}")
@@ -220,7 +248,8 @@ def main():
         print("FAIL " + e)
     if errors:
         return 1
-    print("every SPL download mode call restarts the watchdog, turns the MMU and caches off and passes 2")
+    print("SPL download mode: board_init_r and wv_guard_failed restart the watchdog, turn the MMU and caches off "
+          "and pass 2; board_init_f passes 2 before enable_caches; board_return_to_bootrom passes 1; no other caller")
     return 0
 
 

@@ -68,6 +68,16 @@ mutate "0002 download mode dropped" board_init_r '<back_to_bootrom>' first delet
 mutate "0010 restarts another register" wv_guard_failed '#0xff1e' first 'sub:#0xff1e|#0xff1f'
 mutate "spl_board_prepare_for_boot without cleanup_before_linux" spl_board_prepare_for_boot '<cleanup_before_linux>' first delete
 mutate "board_init_f download mode after enable_caches" board_init_f '<timer_init>' first 'insn:bl	1528 <enable_caches>'
+mutate "a conditional branch to back_to_bootrom" board_init_r '<printf>' last 'insn:b.eq	4ac <back_to_bootrom>'
+mutate "back_to_bootrom by address" board_init_r '<printf>' last 'insn:adr	x1, 4ac <back_to_bootrom>'
+mutate "longjmp from another function" board_init_r '<printf>' last 'insn:bl	1c40 <longjmp>'
+mutate "0010 writes 0x77" wv_guard_failed 'mov[ \t]+w1, #0x76' first 'sub:#0x76|#0x77'
+mutate "cleanup_before_linux without dcache_disable" cleanup_before_linux '<dcache_disable>' first delete
+mutate "a conditional branch in cleanup_before_linux" cleanup_before_linux '<invalidate_icache_all>' first 'insn:cbz	w0, c64 <cleanup_before_linux+0x20>'
+mutate "board_init_f back into download mode after enable_caches" board_init_f '<enable_caches>' first 'insn:b	738 <board_init_f+0x48>'
+call=$(line_of board_init_r '<back_to_bootrom>' last)
+call_addr=$(sed -n "${call}p" "$dis" | awk -F: '{ gsub(/ /, "", $1); print $1 }')
+mutate "a branch into the gap before download mode" board_init_r '<printf>' first "insn:b.ne	$call_addr <board_init_r>"
 sed 's/^\([0-9a-f]*\) <board_init_f>:$/\1 <board_init_g>:/' "$dis" >"$tmp/mutant"
 if ! grep -q '<board_init_g>:$' "$tmp/mutant"; then
 	fail=$((fail + 1))
