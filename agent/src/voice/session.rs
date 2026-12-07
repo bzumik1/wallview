@@ -390,18 +390,18 @@ impl Worker {
             self.device.voice.report_session(&self.control, self.status(mode), self.pipeline.streaming());
             self.hold_speaker();
         }
-        self.release_devices();
-        self.control.finish();
         let unheard = self.device.voice.close_session() != self.listen_requests;
         let cut = self.pipeline.press_answered();
+        self.release_devices();
         self.report_levels();
         if let Some(run) = &mut self.run {
             run.fail("disconnected");
         }
         self.finish_run();
-        if !failed && self.pipeline.wants_microphone() {
+        if !failed && !self.control.stopping() && self.pipeline.wants_microphone() {
             failed = self.request(false, 0, String::new(), String::new()).is_err();
         }
+        self.control.finish();
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
         if failed {
             crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
