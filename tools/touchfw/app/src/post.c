@@ -13,6 +13,14 @@
 #define PROX_KEEP_NODES 6u
 #define PROX_HOLD_FRAMES 20u
 #define PROX_PULSE_DELAY 40u
+#define PAD_PROX_ENTRY 115
+#define PAD_PROX_NEAR 7
+#define PAD_PROX_KEEP 7
+#define PAD_PROX_SIX 0
+#define PAD_PROX_CAND 7
+#define PAD_PROX_HOLD 0
+#define PAD_PROX_FAR 3
+#define PAD_PROX_PULSE 4
 #define GESTURE_NONE 0u
 #define GESTURE_UNKNOWN 0xfeu
 #define GESTURE_WAKE 0xffu
@@ -24,8 +32,10 @@ static uint32_t near_nodes(void)
     uint32_t limit = cfg_u8(CFG_ALT_CHANNELS) != 0 ? PROX_NODES_WITH_KEYS : PROX_NODES;
     uint32_t count = 0;
     for (uint32_t i = 0; i < limit; i++) {
-        if ((int16_t)DIFF_AT(i) >= PROX_NODE_LEVEL)
+        if ((int16_t)DIFF_AT(i) >= PROX_NODE_LEVEL) {
+            PAD_NOPS(1);
             count++;
+        }
     }
     return count;
 }
@@ -33,24 +43,47 @@ static uint32_t near_nodes(void)
 static void int_pulse(void)
 {
     int_level(0);
+    PAD_CYCLES(PAD_PROX_PULSE);
     rom_delay(PROX_PULSE_DELAY);
     int_level(1);
 }
 
 void proximity(void)
 {
+    PAD_NOPS(2);
     uint32_t state = REPORT[REPORT_PROXIMITY];
     if (state == 0)
         return;
+    PAD_CYCLES(PAD_PROX_ENTRY);
     uint32_t count = near_nodes();
     int pulse = 0;
-    if (count >= PROX_NEAR_NODES || (count >= PROX_KEEP_NODES && (state & PROX_KEEP_MASK) != 0) || CAND_COUNT > 1) {
+    int near = 0;
+    if (count >= PROX_NEAR_NODES) {
+        PAD_CYCLES(PAD_PROX_NEAR);
+        near = 1;
+    } else if (count >= PROX_KEEP_NODES) {
+        __asm volatile("" ::: "memory");
+        if ((state & PROX_KEEP_MASK) != 0) {
+            PAD_CYCLES(PAD_PROX_KEEP);
+            near = 1;
+        } else {
+            PAD_CYCLES(PAD_PROX_SIX);
+        }
+    }
+    if (near) {
+        pulse = state == PROX_FAR;
+        REPORT[REPORT_PROXIMITY] = PROX_NEAR;
+        PROX_HOLD = PROX_HOLD_FRAMES;
+    } else if (CAND_COUNT > 1) {
+        PAD_CYCLES(PAD_PROX_CAND);
         pulse = state == PROX_FAR;
         REPORT[REPORT_PROXIMITY] = PROX_NEAR;
         PROX_HOLD = PROX_HOLD_FRAMES;
     } else if (PROX_HOLD != 0) {
+        PAD_CYCLES(PAD_PROX_HOLD);
         PROX_HOLD = (uint8_t)(PROX_HOLD - 1);
     } else {
+        PAD_CYCLES(PAD_PROX_FAR);
         pulse = state == PROX_NEAR;
         REPORT[REPORT_PROXIMITY] = PROX_FAR;
     }
