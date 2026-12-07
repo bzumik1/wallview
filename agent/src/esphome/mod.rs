@@ -19,7 +19,7 @@ use crate::api::{
     BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse, DeviceInfoResponse, DisconnectResponse, ExecuteServiceRequest, ExecuteServiceResponse,
     GetTimeRequest, GetTimeResponse, HelloResponse, HomeassistantActionRequest, HomeassistantServiceMap, ListEntitiesDoneResponse, NoiseEncryptionSetKeyRequest,
     NoiseEncryptionSetKeyResponse, PingRequest, PingResponse, SubscribeLogsRequest, SubscribeLogsResponse, SubscribeVoiceAssistantRequest,
-    VoiceAssistantAnnounceFinished, VoiceAssistantConfigurationResponse,
+    VoiceAssistantAnnounceFinished,
 };
 use crate::bluetooth::Subscription;
 use crate::clock;
@@ -113,6 +113,7 @@ pub mod message_type {
     pub const VOICE_ASSISTANT_ANNOUNCE_FINISHED: u16 = 120;
     pub const VOICE_ASSISTANT_CONFIGURATION_REQUEST: u16 = 121;
     pub const VOICE_ASSISTANT_CONFIGURATION_RESPONSE: u16 = 122;
+    pub const VOICE_ASSISTANT_SET_CONFIGURATION: u16 = 123;
     pub const NOISE_ENCRYPTION_SET_KEY_REQUEST: u16 = 124;
     pub const NOISE_ENCRYPTION_SET_KEY_RESPONSE: u16 = 125;
     pub const LIST_ENTITIES_UPDATE: u16 = 116;
@@ -897,11 +898,8 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 session.deliver(message_type, data);
             }
         }
-        VOICE_ASSISTANT_CONFIGURATION_REQUEST => send_message(
-            sender,
-            VOICE_ASSISTANT_CONFIGURATION_RESPONSE,
-            VoiceAssistantConfigurationResponse { max_active_wake_words: 0, ..Default::default() },
-        )?,
+        VOICE_ASSISTANT_CONFIGURATION_REQUEST => send_message(sender, VOICE_ASSISTANT_CONFIGURATION_RESPONSE, voice::wake_word_configuration(&device.voice))?,
+        VOICE_ASSISTANT_SET_CONFIGURATION => voice::set_wake_word_configuration(&device.voice, data),
         VOICE_ASSISTANT_ANNOUNCE_REQUEST => {
             send_message(sender, VOICE_ASSISTANT_ANNOUNCE_FINISHED, VoiceAssistantAnnounceFinished { success: false })?
         }
