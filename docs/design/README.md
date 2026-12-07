@@ -8,7 +8,7 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 
 [`tokens.json`](tokens.json) is the single source of every colour, size and timing below; one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
-- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes and background gradient are copied by hand and not checked.
+- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, state opacities and background picture (gradient and glows) are copied by hand and not checked.
 - `wallview-ui` keeps its colours, clock geometry and background picture as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI.
 - The mockups in [`panel-ui/`](panel-ui/) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
@@ -72,7 +72,7 @@ In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui
 
 | State | Look |
 |---|---|
-| Pressed | white overlay at 10 % (night 6 %) over the control's shape, from the first frame after touch-down until the gesture is decided ([Control centre](../panel-ui.md#layout)); the dashboard uses 8 % with its own timing ([`ha-dashboard.md`](../ha-dashboard.md)). |
+| Pressed | white overlay at 10 % (night 6 %) over the control's shape until the gesture is decided ([Control centre](../panel-ui.md#layout)); the dashboard uses 8 % with its own timing ([Interaction](../ha-dashboard.md#interaction)). |
 | Pending | 60 % opacity while a value set on the dashboard waits for Home Assistant. |
 | Disabled | 45 % opacity, no pressed state, for a control that does nothing when tapped. A control that is unavailable but explains itself when tapped (the Wake word without a model) stays readable instead and carries an "open elsewhere" arrow. |
 
@@ -121,7 +121,7 @@ Fully round shapes (dots, the (i) container, progress bars, the grabber) use hal
 | `prompt-ms` | 200 | a prompt slides up |
 | `digits-ms` | 250 | changing clock digits cross-fade |
 | `to-dashboard-ms` | 150 | a native screen fades out over a freshly drawn dashboard |
-| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.33, 1, 0.68, 1)`) | the control centre settles |
+| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out (`cubic-bezier(0.333, 1, 0.667, 1)`, exactly 1 − (1 − t)³) | the control centre settles |
 | `loops-for-s` | 120 | loops stop after the first 2 min of a state |
 | `pixel-shift-px` | 4 | long-shown screens shift against image retention |
 
@@ -131,7 +131,7 @@ The rules behind them (one moving element per screen, calm states, degrade to cu
 
 - Background: one static picture, `surface` with three soft glows, rendered and dithered at 480×480 px from `background` in the tokens; the same picture on the dashboard and on the native screens, so neither change is seen.
 - Glass: translucent cards over that picture, no live `backdrop-filter`.
-- Glow: pre-rendered and used sparingly; nothing glows in motion except the boot logo's breathing and Identify's border, nothing glows at night.
+- Glow: pre-rendered and used sparingly; nothing glows in motion except the logo's breathing and Identify's border, nothing glows at night.
 
 ## Logo
 

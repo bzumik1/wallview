@@ -503,6 +503,10 @@ mod tests {
         serde_json::from_str(include_str!("../../docs/design/tokens.json")).expect("tokens.json is valid JSON")
     }
 
+    fn hex(color: u32) -> String {
+        format!("#{color:06X}")
+    }
+
     fn token_color(tokens: &serde_json::Value, pointer: &str) -> u32 {
         let value = tokens.pointer(pointer).and_then(serde_json::Value::as_str).unwrap_or_else(|| panic!("{pointer} is a string"));
         let hex = value.strip_prefix('#').filter(|hex| hex.len() == 6).unwrap_or_else(|| panic!("{pointer} is #RRGGBB"));
@@ -532,7 +536,7 @@ mod tests {
             ("/color/step-ring", STEP_RING),
         ];
         for (pointer, color) in colors {
-            assert_eq!(format!("#{:06X}", token_color(&tokens, pointer)), format!("#{color:06X}"), "{pointer}");
+            assert_eq!(hex(token_color(&tokens, pointer)), hex(color), "{pointer}");
         }
     }
 
@@ -554,7 +558,7 @@ mod tests {
         }
         for (index, (stop, color)) in BACKGROUND.base.iter().enumerate() {
             assert_eq!(token_number(&tokens, &format!("/background/base-stops/{index}")), *stop, "base stop {index}");
-            assert_eq!(token_color(&tokens, &format!("/background/base/{index}")), *color, "base colour {index}");
+            assert_eq!(hex(token_color(&tokens, &format!("/background/base/{index}"))), hex(*color), "base colour {index}");
         }
         for (index, glow) in BACKGROUND.glows.iter().enumerate() {
             let field = |name: &str| token_number(&tokens, &format!("/background/glows/{index}/{name}"));
@@ -562,7 +566,7 @@ mod tests {
             assert_eq!((field("rx"), field("ry")), glow.radii, "glow {index} radii");
             assert_eq!(field("alpha"), glow.alpha, "glow {index} alpha");
             assert_eq!(field("fade-at"), glow.fade_at, "glow {index} fade");
-            assert_eq!(token_color(&tokens, &format!("/background/glows/{index}/color")), glow.color, "glow {index} colour");
+            assert_eq!(hex(token_color(&tokens, &format!("/background/glows/{index}/color"))), hex(glow.color), "glow {index} colour");
         }
     }
 }
