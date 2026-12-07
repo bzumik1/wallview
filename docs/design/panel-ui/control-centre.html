@@ -76,6 +76,8 @@ svg.i.s { width: 18px; height: 18px; }
 .slider .tick, .slider .mark { --notch: rgba(255,255,255,0.9); position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: linear-gradient(var(--notch) 0 8px, transparent 8px calc(100% - 8px), var(--notch) calc(100% - 8px)); }
 .slider .mark { --notch: #FFFFFF; width: calc(2px / 1.5); margin-left: 0; background: linear-gradient(var(--notch) 0 6px, transparent 6px calc(100% - 6px), var(--notch) calc(100% - 6px)); }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: #fff; }
+.slider .num .ns { color: #FDE68A; margin-right: 4px; }
+.micbtn .ns { color: #FDE68A; }
 .slider.bri { top: 50px; height: 56px; }
 .slider.vol { top: 114px; height: 44px; }
 .slider.vol.mm .fill { background: #334155; }
@@ -147,7 +149,7 @@ svg.i.s { width: 18px; height: 18px; }
 <div class="grid" id="cs"></div>
 
 <h2>Prototype</h2>
-<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step; with Auto on, brightness is an adjustment, which Auto brightness on, Display light off and Room dark on the right clear, while Display brightness 80 % sets one), tap Auto (while adjusted it clears the adjustment), the segments, the microphone, Display off; swipe up or tap the dimmed strip to close (on a slider only a swipe at least 1.5 times as much up as sideways closes); it closes by itself 10 s after the last touch. Opening and closing ease out and can be caught: a touch on the moving sheet holds it under the finger. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (at most 8 a second per slider, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
+<p>Drag down from the top 8 dp of the screen with the mouse or a finger. On the open sheet: drag the sliders (relative, a tap moves one step; with Auto on, brightness is an adjustment, which Auto brightness on, Display light off and Room dark on the right clear, while Display brightness 80 % sets one), tap Auto (while adjusted it clears the adjustment), the segments, the microphone, Display off; swipe up or tap the dimmed strip to close (on a slider only a swipe at least 1.5 times as much up as sideways closes); it closes by itself 10 s after the last touch. Opening and closing ease out and can be caught: a touch on the moving sheet holds it under the finger. The right side shows what Home Assistant's entities show and the <code>ui.sock</code> commands the UI sends (brightness at most 30 a second, volume at most 8, the last one with <code>end</code>); the buttons there play Home Assistant changing an entity.</p>
 <div class="proto">
 	<div><div class="screen" id="proto"></div></div>
 	<div class="panelside">
@@ -184,8 +186,8 @@ const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICON
 
 const NBSP = ' ';
 const T = {
-	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', notSaved: 'Not saved', controls: { bri: 'Brightness', vol: 'Volume', mute: 'Microphone', mode: 'Assistant' }, minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
-	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', notSaved: 'Neuloženo', controls: { bri: 'Jas', vol: 'Hlasitost', mute: 'Mikrofon', mode: 'Asistent' }, minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	en: { bri: 'Brightness', auto: 'Auto', mute: 'Mute', muted: 'Muted', off: 'Off', button: 'Button', wake: 'Wake word', micOff: 'Microphone off', wakeBroken: 'Wake word not working', notSaved: 'Not saved', minimum: 'minimum', maximum: 'maximum', displayOff: 'Display off', date: 'Sunday, 6 December', slot: 'All lights off', chips: [`21.5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
+	cs: { bri: 'Jas', auto: 'Auto', mute: 'Ztlumit', muted: 'Ztlumeno', off: 'Vypnuto', button: 'Tlačítko', wake: 'Oslovení', micOff: 'Mikrofon vypnut', wakeBroken: 'Oslovení nefunguje', notSaved: 'Neuloženo', minimum: 'minimum', maximum: 'maximum', displayOff: 'Zhasnout displej', date: 'neděle 6. prosince', slot: 'Všechna světla zhasnutá', chips: [`21,5${NBSP}°C`, `48${NBSP}%`, `4${NBSP}°C`] },
 };
 
 const SHEET_H = 280;
@@ -215,7 +217,7 @@ function dashboard(lang) {
 
 function header(s) {
 	const t = T[s.lang];
-	if (s.notSaved) return `<span class="lbl">${t.controls[s.notSaved]}</span><span class="val warn">· ${t.notSaved}</span>`;
+	if (s.notSaved === 'bri') return `<span class="lbl">${t.bri}</span><span class="val warn">· ${t.notSaved}</span>`;
 	if (s.auto && s.limit) return `<span class="lbl">${t.bri}</span><span class="val">· ${t[s.limit]}</span>`;
 	return `<span class="lbl">${t.bri}</span>`;
 }
@@ -235,6 +237,7 @@ function brightnessMarks(s) {
 
 function voiceRow(s, pressed) {
 	const t = T[s.lang];
+	if (s.notSaved === 'mode') return `<div class="status warn">${ic('warn', 's')}${t.notSaved}</div>`;
 	if (s.muted) return `<div class="status mic">${ic('micoff', 's')}${t.micOff}</div>`;
 	if (s.banner) return `<div class="status warn">${ic('warn', 's')}${t.wakeBroken}</div>`;
 	return `<div class="seg">${[['off', t.off], ['button', t.button], ['wake', t.wake]].map(([key, label]) => {
@@ -250,9 +253,9 @@ function sheet(s) {
 		<div class="hrow">${header(s)}
 			<div class="chipbtn ${s.auto ? 'on' : ''} ${pressed('auto')}" data-ctl="auto"><span>${ic('auto', 's')}${t.auto}</span></div></div>
 		<div class="slider bri ${pressed('bri')}" data-ctl="bri"><div class="fill" style="width:${briFill(s.bri)}px"></div>${brightnessMarks(s)}<div class="ico">${ic('sun')}</div><div class="num">${brightnessValue(s)}</div></div>
-		<div class="slider vol ${s.mediaMuted ? 'mm' : ''} ${pressed('vol')}" data-ctl="vol"><div class="fill" style="width:${volFill(s.vol)}px"></div><div class="ico">${ic(s.mediaMuted ? 'volx' : 'vol', 's')}</div><div class="num">${pct(s.vol)}</div></div>
+		<div class="slider vol ${s.mediaMuted ? 'mm' : ''} ${pressed('vol')}" data-ctl="vol"><div class="fill" style="width:${volFill(s.vol)}px"></div><div class="ico">${ic(s.mediaMuted ? 'volx' : 'vol', 's')}</div><div class="num">${s.notSaved === 'vol' ? `${ic('warn', 's ns')}${t.notSaved}` : pct(s.vol)}</div></div>
 		<div class="vrow">${voiceRow(s, pressed)}</div>
-		<div class="brow"><div class="micbtn ${s.muted ? 'muted' : ''} ${pressed('mute')}" data-ctl="mute">${ic(s.muted ? 'micoff' : 'mic', 's')}${s.muted ? t.muted : t.mute}</div><div class="offbtn ${pressed('displayoff')}" data-ctl="displayoff">${t.displayOff}</div><div class="ibtn ${pressed('info')}" data-ctl="info">${ic('info')}</div></div>
+		<div class="brow"><div class="micbtn ${s.muted ? 'muted' : ''} ${pressed('mute')}" data-ctl="mute">${s.notSaved === 'mute' ? `<span class="ns">${t.notSaved}</span>` : `${ic(s.muted ? 'micoff' : 'mic', 's')}${s.muted ? t.muted : t.mute}`}</div><div class="offbtn ${pressed('displayoff')}" data-ctl="displayoff">${t.displayOff}</div><div class="ibtn ${pressed('info')}" data-ctl="info">${ic('info')}</div></div>
 		<div class="grab"></div></div>`;
 }
 
@@ -280,7 +283,7 @@ const STATES = [
 	{ id: 'wake', title: 'Wake word mode, not working', text: 'Wake word selects the wake word mode last chosen in Home Assistant; the glyph shows while Voice status says the wake word is not working. While the media player is muted, the speaker icon is crossed and the volume fill turns grey.', s: { mode: 'wake', wakeWarn: true, mediaMuted: true, auto: true, autoLevel: 48, bri: 48 } },
 	{ id: 'status', title: 'Voice problem on opening', text: 'While Voice status reports a problem, opening the sheet shows it in words in place of the segments for 3 s, then the segments with the glyph on the affected one.', s: { mode: 'wake', banner: true, auto: true } },
 	{ id: 'nowake', title: 'No wake word mode available', text: 'No model installed and none set up in Home Assistant: the Wake word segment is dimmed, and a tap on it says “Set up in Home Assistant” for 3 s.', s: { mode: 'button', noWake: true, auto: true } },
-	{ id: 'notsaved', title: 'Volume not saved', text: 'The agent did not confirm a value within 3 s: the control returns to the agent’s value and the line above names it for 4 s, here “Volume · Not saved” in place of “Brightness”. The agent is local, so this is a fault path.', s: { auto: false, bri: 62, vol: 32, notSaved: 'vol' } },
+	{ id: 'notsaved', title: 'Volume not saved', text: 'The agent did not confirm a value within 3 s: the control returns to the agent’s value and says so at its own place for 4 s, here the volume slider in place of its value. Brightness says it in the line above (“Brightness · Not saved”), Mute in its button, the voice mode in its row. The agent is local, so this is a fault path.', s: { auto: false, bri: 62, vol: 32, notSaved: 'vol' } },
 	{ id: 'low', title: 'Lowest values, Auto off', text: 'Brightness 1 % and volume 1 both fill the same 48 dp under their icons, so the icons never sit on an edge and the two fills line up; volume 0 is empty.', s: { auto: false, bri: 1, vol: 1 } },
 	{ id: 'high', title: 'Highest values, Auto off', text: 'Full fills; the value stays white on the fill, and at night no edge line is drawn within 8 dp of it.', s: { auto: false, bri: 100, vol: 100 } },
 	{ id: 'night', title: 'Night palette', text: 'Dark room (the light sensor at or below 1 lx for 1 min, which also ends an adjustment): near-black sheet, no white area, text at 5.6:1, the dashboard dimmed to 25 %; filled controls get a 2 dp edge so the level and the active mode read at 3:1, and the icon and value over a fill are #C3CDDC. Opening never changes the backlight.', s: { night: true, auto: true, autoLevel: 5, bri: 5, vol: 20 } },
@@ -356,7 +359,7 @@ function send(control, value, phase) {
 
 function sendThrottled(control, value) {
 	const now = performance.now();
-	if (!lastSent[control] || now - lastSent[control] >= 125) {
+	if (!lastSent[control] || now - lastSent[control] >= (control === 'brightness' ? 1000 / 30 : 125)) {
 		lastSent[control] = now;
 		send(control, value, 'drag');
 	}
@@ -576,13 +579,13 @@ function endGesture(event) {
 	P.pressed = null;
 	if (current.kind === 'catch') {
 		const opens = current.velocity >= 0.4 || (current.velocity > -0.4 && P.open >= 0.5);
-		animateOpen(opens ? 1 : 0, opens ? 180 : 150);
+		animateOpen(opens ? 1 : 0, opens ? 220 : 150);
 		return;
 	}
 	if (current.kind === 'pull') {
 		if (!current.pulling) return;
 		const opens = dy >= 96 || (current.velocity >= 0.4 && dy >= 24);
-		animateOpen(opens ? 1 : 0, opens ? 180 : 150);
+		animateOpen(opens ? 1 : 0, opens ? 220 : 150);
 		return;
 	}
 	armIdle();
