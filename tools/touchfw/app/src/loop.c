@@ -29,6 +29,7 @@ static void frame_wait(void)
 {
     while (TICK == 0)
         wait_for_interrupt();
+    PAD_CYCLES(11);
     if (FLAGS & FLAG_SLEEP)
         deep_sleep();
     uint32_t count = FRAME_COUNTER2 + 1;

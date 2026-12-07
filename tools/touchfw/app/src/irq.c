@@ -19,6 +19,7 @@ void irq_spin(void)
 void irq1_tick(void)
 {
     TIMER_STATUS = TIMER_STATUS;
+    PAD_CYCLES(4);
     uint8_t tick = TICK;
     if (tick != 0xff) {
         tick++;

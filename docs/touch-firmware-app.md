@@ -745,6 +745,9 @@ random maps 268 exact, the rest within ±3 cycles (86 at +1, 86 at -1, 20 at -2,
 -0.04, rms 0.75); on the 195 targeted probes 174 exact, the rest +1 or -2. The residual depends on the map content in
 ways the model does not capture (a few row-maximum and single-large-node cases); the bound is ±3 cycles per call, and the
 mean is -0.04 cycles, so it does not build up over a run.
+Timer restart: `irq1_tick` pads 4 cycles after the acknowledge and `frame_wait` 11 cycles after its wait loop, so
+on timer-paced frames the acknowledge, the `0x40000204` write, the handler return and the ROM `frame_start` entry
+come 4, 22, 27 and 109 cycles after the handler entry, as on the vendor (before: 4, 18, 23 and 94).
 
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
