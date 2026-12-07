@@ -1,12 +1,136 @@
 # WallView OS – design
 
-Design system for smart home wall panels: minimal, modern, touch-first.
+Design system for smart home wall panels: minimal, modern, touch-first. It serves two surfaces on the same 480×480 px, 72 mm screen: the dashboard in Home Assistant (`frontend/`, [`ha-dashboard.md`](../ha-dashboard.md)) and the native screens of `wallview-ui` ([`panel-ui.md`](../panel-ui.md)).
 
 ![WallView OS banner](logo-banner-dark.jpg)
 
-## Design kit
+## Design tokens
 
-![WallView OS UX design kit](design-kit.png)
+[`tokens.json`](tokens.json) is the single source of every colour, size and timing below. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
+
+- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs.
+- `wallview-ui` keeps its colours, clock geometry and background picture as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI.
+- The mockups in [`panel-ui/`](panel-ui/) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
+
+Sizes are in dp: 1 dp is one CSS px of the 320×320 dp layout, 1.5 physical px or 0.225 mm. Contrast ratios below are WCAG 2 ratios on `surface` `#0F172A`.
+
+## Colour tokens
+
+Dark theme only.
+
+| Token | Hex | Use | Contrast |
+|---|---|---|---|
+| `primary` | `#0A84FF` | accents: active icons, links, focus rings, selection outlines; never behind text | 4.9:1 |
+| `primary-light` | `#5AC8FF` | text in the accent colour (the active setup step) | 9.5:1 |
+| `primary-dark` | `#003DFF` | the logo and the background's second glow | – |
+| `primary-fill` | `#0066D6` | every filled control with white text: active segment, Auto on, slider fills, primary buttons (white on it 5.4:1; on `primary` only 3.7:1) | – |
+| `safe-fill`, `safe-text` | `#E2E8F0`, `#0F172A` | the safe choice of a prompt (Deny, Cancel), so blue never means "do it" in one place and "don't" in another (14.5:1) | – |
+| `surface` | `#0F172A` | screen background under the background picture | – |
+| `elevated` | `#1E293B` | cards and controls on the native screens | – |
+| `border` | `#2E3A4D` | 1 dp card and control borders, list hairlines | 1.6:1 |
+| `text` | `#F8FAFC` | primary text | 17.1:1 |
+| `text-2` | `#A3B1C6` | secondary text: dates, labels, values that are not the point of the screen | 8.2:1 |
+| `text-3` | `#8291A7` | tertiary text: steps still to come, the (i) icon, chevrons (4.6:1 on `elevated`) | 5.6:1 |
+| `neutral` | `#94A3B8` | tints and lines, never text on its own: the dashboard's card line at 22 %, the (i) container and neutral strips at 12 %, hatching at 14 %; the unavailable Wake word segment (5.7:1 on the sheet) | 7.0:1 |
+| `accent` | `#22D3EE` | the current-step dot, the background's third glow | 9.9:1 |
+| `success` | `#22C55E` | done steps, success marks | 7.8:1 |
+| `warning` | `#F59E0B` | icons and tinted fills of states that recover by themselves (no Wi-Fi, no Home Assistant) | 8.3:1 |
+| `warning-text` | `#FBBF24` | text of those states | 10.7:1 |
+| `warning-pale` | `#FDE68A` | pale amber text over tinted or filled areas: "Not saved" in the control centre, the dashboard's amber banner | – |
+| `error` | `#EF4444` | borders and tints of failures that need the person, such as something they entered that did not work | 4.7:1 |
+| `error-text` | `#F87171` | text of those failures | 6.5:1 |
+| `step-ring` | `#3A475B` | the ring of a setup step still to come | – |
+| `muted-fill` | `#334155` | the volume fill while the media player is muted | – |
+| `grabber` | `#566680` | the control centre's grabber | – |
+| `warm`, `heat`, `media` | `#FBBF24`, `#F97316`, `#8B5CF6` | dashboard states: a light on, heating, media playing | – |
+| `card`, `card-line` | `rgba(30, 41, 59, 0.66)`, `rgba(148, 163, 184, 0.22)` | dashboard cards over the background picture | – |
+
+`text-2` was `#94A3B8` until December 2026; it is lighter now on both surfaces because the panel is read from about 1.2 m on a 72 mm screen, and `#94A3B8` stays as `neutral` for tints. Amber or red follows one rule: amber for what recovers by itself, red only for what the person entered or must act on.
+
+### Night
+
+In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) native screens without a pending action use the `night` palette: black instead of the background picture, no glow, no motion, text at about 40 %. Prompts stay in the day palette.
+
+| Token | Hex | Use |
+|---|---|---|
+| `background` | `#000000` | night clock, night Offline |
+| `sheet`, `control`, `line` | `#05080F`, `#0B1220`, `#1A2333` | control centre sheet, its controls and their borders; value chips' border |
+| `text` | `#8A94A6` | control centre text (6.6:1 on the sheet) |
+| `text-strong` | `#C3CDDC` | the active segment, slider icons and values over a fill (12.5:1) |
+| `text-ambient` | `#69788F` | clock, date and status on black (4.7:1) |
+| `unavailable` | `#7F8A9C` | the unavailable Wake word segment |
+| `icon`, `icon-quiet` | `#6B7588`, `#4D5B70` | the (i) icon on the sheet; on black (3.1:1) |
+| `fill`, `fill-edge` | `#1E3A5F`, `#3D6A9E` | filled controls and their 2 dp edge |
+| `muted-fill` | `#182233` | the volume fill while muted |
+| `grabber` | `#4E5E74` | the grabber (3.0:1) |
+| `warning`, `warning-icon`, `warning-strip` | `#C9A35A`, `#9A6A16`, `#241A08` | warning text, warning icons on black, the voice status strip |
+| `error-fill`, `error-edge`, `error-strip`, `error-text` | `#4A1A1E`, `#7F1D1D`, `#2A1012`, `#E5A3A3` | the muted microphone and its border, the "Microphone off" strip, their text |
+| `logo-opacity` | 0.4 | the logo on night screens |
+| `dashboard-dim` | 0.25 | the dashboard under an open control centre |
+
+### States
+
+| State | Look |
+|---|---|
+| Pressed | white overlay at 10 % (night 6 %) over the control's shape, in the first frame after touch-down; fades out in 120 ms after release. The dashboard uses 8 %. |
+| Disabled | 40 % opacity, no pressed state, for a control that does nothing when tapped. A control that is unavailable but explains itself when tapped (the Wake word without a model) stays readable instead and carries an "open elsewhere" arrow. |
+
+## Typography
+
+Inter (OFL), bundled locally: subset for the dashboard (`tools/fonts/subset-inter.sh`), static instances for `wallview-ui` (`tools/fonts/inter-static.py`). One scale for both surfaces, compact for 320 dp:
+
+| Role | Size dp / weight |
+|---|---|
+| Clock | 88 / Light, tracking −3, top edge at 4 dp |
+| Display values | 60, 44, 26; tile values 26 / Semibold |
+| Title | 22 / Semibold |
+| Heading | 18 / Semibold |
+| Body | 16 / Regular; status lines 16 / Medium |
+| Secondary | 14 / Regular or Medium |
+| Minimum | 13 |
+
+Numbers use tabular figures. No text below 13 dp or under 4.5:1 against what is behind it.
+
+## Shape and space
+
+| Token | dp | Use |
+|---|---|---|
+| `radius.native.card` | 14 | cards, banners, prompt buttons, sliders, segment controls |
+| `radius.native.control` | 10 | elements 4 dp inside a card or control (active segment, Auto chip, language pill), concentric with 14 |
+| `radius.native.sheet` | 24 | the control centre's bottom corners, concentric with 14 at the 10 dp inset |
+| `radius.dashboard.*` | 20, 16, 14, 22 | dashboard tiles, small elements, buttons, pills |
+| `space.margin` | 12 | screen edge to cards |
+| `space.text-margin` | 16 | screen edge to free text |
+| `space.card-padding` | 12 | inside cards |
+| `space.gap` | 8 | between cards and between controls |
+| `space.touch` | 44 | smallest touch target |
+| `space.opposite-actions` | 12 | between two buttons with opposite effects |
+| `space.edge-gesture` | 8 | top strip that belongs to the control centre's pull |
+
+Fully round shapes (dots, the (i) container, progress bars, the grabber) use half their height and are not on the scale.
+
+## Motion
+
+| Token | Value | Use |
+|---|---|---|
+| `frame-ms` | 16.7 | every animation is time-based and locked to the 60 Hz vblank |
+| `enter-ms`, `enter-easing` | 200–400, ease-out | entrances |
+| `move-easing` | ease-in-out | movement |
+| `step-ms`, `check-ms`, `error-ms` | 250, 300, 200 | a setup step collapses, its check mark draws, an error border fades in |
+| `prompt-ms` | 200 | a prompt slides up |
+| `digits-ms` | 250 | changing clock digits cross-fade |
+| `to-dashboard-ms` | 150 | a native screen fades out over a freshly drawn dashboard |
+| `sheet-open-ms`, `sheet-close-ms`, `sheet-easing` | 220, 150, cubic ease-out | the control centre settles |
+| `loops-for-s` | 120 | loops stop after the first 2 min of a state |
+| `pixel-shift-px` | 4 | long-shown screens shift against image retention |
+
+The rules behind them (one moving element per screen, calm states, degrade to cuts) are in [Motion](../panel-ui.md#motion).
+
+## Surfaces and effects
+
+- Background: one static picture, `surface` with three soft glows, rendered and dithered at 480×480 px from `background` in the tokens; the same picture on the dashboard and on the native screens, so neither change is seen.
+- Glass: translucent cards over that picture, no live `backdrop-filter`.
+- Glow: pre-rendered and used sparingly; nothing glows in motion, nothing glows at night.
 
 ## Logo
 
@@ -30,48 +154,11 @@ Animation (chosen 2026-11-27, "breathing"): the logo stands still while a blurre
 
 ![Boot screen](boot-screen.png)
 
-## Colour tokens
+## Design kit
 
-| Token | Hex |
-|---|---|
-| Primary | `#0A84FF` |
-| Primary Light | `#5AC8FF` |
-| Primary Dark | `#003DFF` |
-| Surface | `#0F172A` |
-| Elevated | `#1E293B` |
-| Border | `#2E3A4D` |
-| Text | `#F8FAFC` |
-| Text Secondary | `#94A3B8` |
-| Accent | `#22D3EE` |
-| Success | `#22C55E` |
-| Warning | `#F59E0B` |
-| Error | `#EF4444` |
+The first visual direction (2026-11), kept for its mood: components, cards and example screens. Its type scale and some colours are for a larger dashboard and are superseded by the tokens above.
 
-## Typography
-
-Font: Inter (OFL), bundled locally.
-
-| Style | Size / weight |
-|---|---|
-| H1 | 32 / Semibold |
-| H2 | 24 / Semibold |
-| H3 | 18 / Medium |
-| Body | 16 / Regular |
-| Label | 14 / Medium |
-
-## Surfaces and effects
-
-- Glass (frosted): static pre-blurred background with translucent cards, no live `backdrop-filter`
-- Elevated (depth)
-- Glow (accent), used sparingly
-
-## Components
-
-Primary and secondary buttons, icon button, brightness slider, toggle, checkbox, radio, bottom navigation bar, status chips (Home, Evening, Sleep, Eco), sensor chips (temperature, humidity, CO₂).
-
-## Cards and tiles
-
-Lights, blinds, door intercom, media. Example screens for the square 480×480 NSPanel display: clock, tile grid, lights with circular dimmer, blinds with large up/down buttons, door intercom with microphone, speaker and unlock, media player.
+![WallView OS UX design kit](design-kit.png)
 
 ## Principles
 

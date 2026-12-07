@@ -38,14 +38,18 @@ Jakub's decision (2026-12-06, later the same day): while Auto brightness is on, 
 - The panel's name ("WallView A1B2") is shown wherever the person has to find the panel in Home Assistant. It is the same in all three places Home Assistant shows it: the Improv card, the ESPHome card (`friendly_name` in the mDNS record) and the WallView integration's "Kiosk sign-in for WallView A1B2" card.
 - Errors name the cause in plain words and the next step. Text that came from outside (an SSID someone typed, a key comment, a Home Assistant name found over mDNS) is quoted and never presented as the panel's own words.
 - Progress is visible: setup shows its three steps, long operations show a bar.
+- Typography: a no-break space after the Czech one-letter words (a, i, k, o, s, u, v, z), between a number and its unit ("10 s", "21,5 °C", "62 %"), and inside "Home Assistant", so none of them ends a line; the typographic apostrophe (’) and ellipsis (…); a unit test in `ui/src/strings.rs` checks the code table.
 - Strings live in one table per language; the mockups and the CI renders use the same table. A CI render fails on any clipped or ellipsised string, so Czech (about 30 % longer) is checked on every change.
 
 ## Physical frame
 
 - Display 480×480 px, 72 mm wide: 6.67 px/mm. The kiosk lays the dashboard out at device scale 1.5 (320×320 CSS px), so the native UI uses the same unit: **1 dp = 1.5 px = 0.225 mm**. Type sizes and colours then match the Home Assistant theme. Mockups and renders are always at the full 480×480 px.
 - Touch targets at least 44 dp (66 px, 9.9 mm), as the plan asks (60–65 px). The (i) button is a 20 dp icon inside a 44 dp target; the bottom-right 44 dp are kept free on every layout for it.
-- Native type scale, compact for 320 dp (the design kit's scale is for dashboards): Display 88 dp Light (clock, about 20 mm), Title 22 dp Semibold, Heading 18 dp Semibold, Body 16 dp, Secondary 14 dp, smallest 13 dp. Every text at least 13 dp and at least 4.5:1 contrast on its background; status that has to be read from 2 m is 16 dp Medium with a shaped icon, never a colour dot alone (colour-blind safe).
-- Colour tokens from [`design/README.md`](design/README.md); dark theme only. Glass and glow only as pre-rendered layers, no live blur.
+- Native type scale, compact for 320 dp (the design kit's scale is for dashboards): Display 88 dp Light (clock, about 20 mm), Title 22 dp Semibold, Heading 18 dp Semibold, Body 16 dp, Secondary 14 dp, smallest 13 dp. Every text at least 13 dp and at least 4.5:1 contrast on its background.
+- Viewing distance: text is sized to be read from about 1.2 m, where 16 dp is about 3.6 mm; status lines are 16 dp Medium. From 2–3 m only the clock and a status's shaped icon are meant to be recognised, so a state is never told by a colour dot alone (colour-blind safe).
+- Colours, sizes and timings come from [`design/tokens.json`](design/tokens.json), described in [`design/README.md`](design/README.md); dark theme only. Glass and glow only as pre-rendered layers, no live blur.
+- Colour rule: a filled control with text is `primary-fill` `#0066D6` (white on it 5.4:1); `primary` `#0A84FF` is for accents only, never behind text. The safe choice of a prompt is the light `safe-fill`, so blue always means the action. Amber (`warning`, `warning-text`) for states that recover by themselves, red (`error`, `error-text`) only for what the person entered or has to act on.
+- Grid: cards 12 dp from the screen edge, free text 16 dp, 12 dp inside cards, 8 dp between cards and controls; radius 14 for cards and controls, 10 for elements 4 dp inside them. Hairlines and text baselines are snapped to physical pixels. The half-dp offsets still in Setup and Info move onto this grid with the layout pass of the GPU presenter.
 - Screens shown for hours (setup waiting, offline clock, night clock) shift by up to 4 px every few minutes against image retention.
 
 ## Motion
@@ -279,7 +283,7 @@ Improv needs a Bluetooth sender within range of the panel: Home Assistant's own 
 - **Time:** the clock and the date appear only when the time is synchronised in this boot **and** the time zone is known.
   - Sync: `ntpd -S` runs a script that writes `/run/wallview/time-synced` on `stratum` below 16 or on `step`. While NTP has not synced, the agent takes the time from Home Assistant (ESPHome `GetTimeRequest`), only over an encrypted session.
   - Time zone: from Home Assistant (`parsed_timezone`, or the older `timezone` string), stored in `/data/wallview/timezone` only when it changes, and applied inside the agent and the UI (the rootfs has a fixed `localtime`).
-  - 24- or 12-hour clock from the language.
+  - 12- or 24-hour clock as on the Home view, which follows Home Assistant's time format setting of the kiosk user (`hass.locale.time_format`, the language's default when that is "language" or "system"); the agent needs that setting as a fact first. Until then 24 hours in both languages.
 - **Wi-Fi lost:** the panel keeps retrying its network. After 10 min it also starts Bluetooth setup and the status gains a line: "Send new Wi-Fi from Home Assistant." The networks the panel sees drift by under it. A connecting client wakes the display to the prompt brightness and pauses the idle timer; the request and the new-network confirmation show inline, and while they show, tapping the screen does not open Info. Bluetooth setup stops once Wi-Fi is back.
 - **Last known values:** up to four entities chosen in the config text entity "Offline screen entities" (entity IDs, comma separated). The agent subscribes to their state, unit and name over the ESPHome API (`SubscribeHomeAssistantStates`, which Home Assistant allows without extra permission) and keeps them in RAM with the time of the last change; they disappear after 12 h offline.
 - **Return:** the first successful probe starts the hide sequence. If the outage was longer than the frontend's own reconnect (measured in the spike), the supervisor reloads the page first.
@@ -376,7 +380,7 @@ The agent's update state ([`ota.md`](ota.md#agent-and-home-assistant)) drives a 
 - **Black:** backlight off and a black UI surface on top, so the browser draws nothing (less heat and CPU) while its Home Assistant connection stays up and the dashboard is current at wake-up. Turning the Display light off in Home Assistant does the same.
 - **Clock:** the native clock at the lowest auto brightness, night palette in a dark room, shifting against image retention; only with synchronised time and a known time zone, otherwise Black.
 - **Wake:** a touch (only wakes, never reaches the dashboard) or Presence; the backlight comes on at once with a native frame, which fades out once the dashboard has drawn (target: at most 150 ms from touch to a fresh dashboard frame).
-- **Night:** brightness follows the light sensor through Auto brightness (exists). In a dark room (illuminance at or below 1 lx for 1 min, whatever Auto's state, see [Night](#night)) the clock uses the night palette (text at about 40 %, no glow, no motion).
+- **Night:** brightness follows the light sensor through Auto brightness (exists). In a dark room (illuminance at or below 1 lx for 1 min, whatever Auto's state, see [Night](#night)) the clock uses the night palette (`night` in the tokens: black, text at about 40 %, no glow, no motion). The same holds for every native screen without a pending action (Offline, Setup while it waits, Info); prompts stay in the day palette, since they ask for a decision. Only the clock follows this today; the other screens wait for the dark-room fact.
 - WebKit mode differs ([WebKit mode](#webkit-mode)).
 
 ### Control centre

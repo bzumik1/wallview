@@ -21,8 +21,7 @@ const ACCENT: u32 = 0x22D3EE;
 const SUCCESS: u32 = 0x22C55E;
 const WARNING: u32 = 0xF59E0B;
 const WARNING_TEXT: u32 = 0xFBBF24;
-const TODO_RING: u32 = 0x3A475B;
-const DASHBOARD_TEXT_2: u32 = 0x94A3B8;
+const STEP_RING: u32 = 0x3A475B;
 const WIDTH: f32 = 320.0;
 
 const BACKGROUND: Background = Background {
@@ -187,7 +186,7 @@ fn clock(canvas: &mut Canvas, view: &View, time: LocalTime) {
     let day = time.day.to_string();
     let date = spans(strings.date, &[("weekday", strings.weekdays[time.weekday]), ("day", &day), ("month", strings.months[time.month])]);
     let style = Style::new(Weight::Regular, DATE_SIZE, 19.0).tabular(0.0).align(Align::Centre);
-    canvas.text(&date, style, Frame::new(12.0, DATE_TOP, 296.0, 1), colors(DASHBOARD_TEXT_2));
+    canvas.text(&date, style, Frame::new(12.0, DATE_TOP, 296.0, 1), colors(TEXT_2));
 }
 
 fn beside_info_button(content_width: f32) -> (f32, f32) {
@@ -370,7 +369,7 @@ fn setup(canvas: &mut Canvas, view: &View) {
                 y += 36.0;
             }
             let width = measured.min(304.0 - x - 34.0);
-            canvas.circle(x + 12.0, y + 16.5, 12.0, None, Some((rgb(TODO_RING), 2.0)));
+            canvas.circle(x + 12.0, y + 16.5, 12.0, None, Some((rgb(STEP_RING), 2.0)));
             let number = (step + 1).to_string();
             canvas.text(&plain(&number), number_style, Frame::new(x, y + 8.5, 24.0, 1), colors(TEXT_3));
             canvas.text(&name, name_style, Frame::new(x + 34.0, y + 6.5, width, 1), colors(TEXT_3));
@@ -497,6 +496,65 @@ mod tests {
             for (actual, wanted) in [(pixel.red(), red), (pixel.green(), green), (pixel.blue(), blue)] {
                 assert!(actual.abs_diff(wanted) <= 1, "pixel {x},{y}: {actual} for {wanted}");
             }
+        }
+    }
+
+    fn design_tokens() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../docs/design/tokens.json")).expect("tokens.json is valid JSON")
+    }
+
+    fn token_color(tokens: &serde_json::Value, pointer: &str) -> u32 {
+        let value = tokens.pointer(pointer).and_then(serde_json::Value::as_str).unwrap_or_else(|| panic!("{pointer} is a string"));
+        let hex = value.strip_prefix('#').filter(|hex| hex.len() == 6).unwrap_or_else(|| panic!("{pointer} is #RRGGBB"));
+        u32::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("{pointer} is hexadecimal"))
+    }
+
+    fn token_number(tokens: &serde_json::Value, pointer: &str) -> f64 {
+        tokens.pointer(pointer).and_then(serde_json::Value::as_f64).unwrap_or_else(|| panic!("{pointer} is a number"))
+    }
+
+    #[test]
+    fn colors_are_the_design_tokens() {
+        let tokens = design_tokens();
+        let colors = [
+            ("/color/surface", SURFACE),
+            ("/color/elevated", ELEVATED),
+            ("/color/border", BORDER),
+            ("/color/text", TEXT),
+            ("/color/text-2", TEXT_2),
+            ("/color/text-3", TEXT_3),
+            ("/color/primary", PRIMARY),
+            ("/color/primary-light", PRIMARY_LIGHT),
+            ("/color/accent", ACCENT),
+            ("/color/success", SUCCESS),
+            ("/color/warning", WARNING),
+            ("/color/warning-text", WARNING_TEXT),
+            ("/color/step-ring", STEP_RING),
+        ];
+        for (pointer, color) in colors {
+            assert_eq!(token_color(&tokens, pointer), color, "{pointer}");
+        }
+    }
+
+    #[test]
+    fn clock_and_background_are_the_design_tokens() {
+        let tokens = design_tokens();
+        assert_eq!(token_number(&tokens, "/clock/top"), f64::from(CLOCK_TOP));
+        assert_eq!(token_number(&tokens, "/clock/size"), f64::from(CLOCK_SIZE));
+        assert_eq!(token_number(&tokens, "/clock/letter-spacing"), f64::from(CLOCK_TRACKING));
+        assert_eq!(token_number(&tokens, "/clock/date-top"), f64::from(DATE_TOP));
+        assert_eq!(token_number(&tokens, "/clock/date-size"), f64::from(DATE_SIZE));
+        for (index, (stop, color)) in BACKGROUND.base.iter().enumerate() {
+            assert_eq!(token_number(&tokens, &format!("/background/base-stops/{index}")), *stop, "base stop {index}");
+            assert_eq!(token_color(&tokens, &format!("/background/base/{index}")), *color, "base colour {index}");
+        }
+        for (index, glow) in BACKGROUND.glows.iter().enumerate() {
+            let field = |name: &str| token_number(&tokens, &format!("/background/glows/{index}/{name}"));
+            assert_eq!((field("x"), field("y")), glow.centre, "glow {index} centre");
+            assert_eq!((field("rx"), field("ry")), glow.radii, "glow {index} radii");
+            assert_eq!(field("alpha"), glow.alpha, "glow {index} alpha");
+            assert_eq!(field("fade-at"), glow.fade_at, "glow {index} fade");
+            assert_eq!(token_color(&tokens, &format!("/background/glows/{index}/color")), glow.color, "glow {index} colour");
         }
     }
 }
