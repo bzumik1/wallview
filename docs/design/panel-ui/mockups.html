@@ -414,12 +414,23 @@ svg.i.l { width: 30px; height: 30px; }
 <div class="screen">
 	<div class="fill col center" style="padding:0 26px">
 		<div class="badge warn"><svg class="i l"><use href="#i-user-off"/></svg></div>
+		<div class="title" style="margin-top:16px" data-cs="Znovu se přihlašuji k Home Assistantu…">Signing in to Home Assistant again…</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>11 · Signed out.</b> The login page shows after the panel had signed in. The integration sends a new pairing on the panel’s request; a silent token re-install also passes through this briefly.</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col center" style="padding:0 26px">
+		<div class="badge warn"><svg class="i l"><use href="#i-user-off"/></svg></div>
 		<div class="title" style="margin-top:16px" data-cs="Odhlášeno z Home Assistantu">Signed out of Home Assistant</div>
 		<div class="body" style="margin-top:8px" data-cs="Na stránce panelu v Home Assistantu stiskněte <span class='hl nw'>Sign in again</span>.">Press <span class="hl nw">Sign in again</span> on the panel’s page in Home Assistant.</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>11 · Signed out.</b> First “Signing in to Home Assistant again…” while the integration sends a new pairing; this after 2 min without one. “Sign in again” is the ESPHome button’s own name, so it stays English in Czech.</figcaption>
+<figcaption><b>11 · Signed out, after 2 min</b> without a new pairing. “Sign in again” is the ESPHome button’s own name, so it stays English in Czech.</figcaption>
 </figure>
 
 <figure>
@@ -427,11 +438,23 @@ svg.i.l { width: 30px; height: 30px; }
 	<div class="fill col center" style="padding:0 24px">
 		<div class="badge warn"><svg class="i l"><use href="#i-monitor-x"/></svg></div>
 		<div class="title" style="margin-top:16px" data-cs="Nástěnka se neotevře">The dashboard does not open</div>
-		<div class="body" style="margin-top:8px" data-cs="Home Assistant odpovídá, ale stránka se nenačte. Zkontrolujte <span class='hl nw'>Dashboard path</span> na stránce panelu v Home Assistantu.">Home Assistant answers, but the page fails. Check <span class="hl nw">Dashboard path</span> on the panel’s page in Home Assistant.</div>
+		<div class="body" style="margin-top:8px" data-cs="Home Assistant odpovídá, ale stránka se nenačte. Zkontrolujte <span class='hl nw'>Dashboard URL</span> na stránce panelu v Home Assistantu.">Home Assistant answers, but the page fails. Check <span class="hl nw">Dashboard URL</span> on the panel’s page in Home Assistant.</div>
 	</div>
 	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
 </div>
-<figcaption><b>12 · Dashboard problem.</b> When the supervisor reports an error page, or the browser fails to start three times. The kiosk keeps trying behind it. Amber even when a path typed in Home Assistant is the likely cause: it is not a setup step that just failed.</figcaption>
+<figcaption><b>12 · Dashboard problem.</b> An error page, the browser failing to start three times in 10 min, or no page within 90 s. The kiosk keeps trying behind it. Amber even when a URL typed in Home Assistant is the likely cause: it is not a setup step that just failed. The reason line changes: “The panel’s browser does not start. The panel keeps trying.”, or without an ESPHome connection “Home Assistant does not answer yet. The panel keeps trying.”</figcaption>
+</figure>
+
+<figure>
+<div class="screen">
+	<div class="fill col center" style="padding:0 24px">
+		<div class="badge warn"><svg class="i l"><use href="#i-monitor-x"/></svg></div>
+		<div class="title" style="margin-top:16px" data-cs="Nástěnka se neotevře">The dashboard does not open</div>
+		<div class="body" style="margin-top:8px" data-cs="Certifikát Home Assistantu není důvěryhodný. Použijte jeho adresu http nebo důvěryhodný certifikát.">Home Assistant’s certificate is not trusted. Use its http address or a trusted certificate.</div>
+	</div>
+	<div class="infobtn"><svg class="i"><use href="#i-info"/></svg></div>
+</div>
+<figcaption><b>12 · Dashboard problem, certificate.</b> Chosen by the agent’s own probe of the https origin under Chromium.</figcaption>
 </figure>
 
 </div>

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::facts::{Facts, Tracker};
 use crate::screen::{self, Screen, Situation};
-use crate::screens::View;
+use crate::screens::{Kind, View};
 use crate::strings::Language;
 use crate::text::Fonts;
 use crate::wayland::{copy_pixmap, Event, Presenter};
@@ -168,7 +168,7 @@ pub fn heartbeat_text(pid: u32, screen: Screen, wayland: bool, pending: Option<D
     format!("{pid} {} software {} {pending}", screen.name(), u8::from(wayland))
 }
 
-type Shown = (Screen, Facts, Option<(u32, u32, u32)>);
+type Shown = (Screen, Kind, Facts, Option<(u32, u32, u32)>);
 
 fn service_screen(situation: &Situation) -> Screen {
     match screen::choose(situation) {
@@ -208,14 +208,15 @@ pub fn run(options: Options) -> Result<(), String> {
             log(if silent { "no state from the agent for 60 s, the surface gives way to the browser" } else { "agent state is back" });
         }
         let current = facts.clone().unwrap_or_default();
+        let situation = facts.as_ref().map(|current| tracker.situation(current, now)).unwrap_or_default();
         let screen = match &facts {
             _ if silent => Screen::Dashboard,
-            Some(current) => service_screen(&tracker.situation(current, now)),
+            Some(_) => service_screen(&situation),
             None => Screen::Boot,
         };
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
-        match crate::kind(screen) {
+        match crate::kind(screen, &situation) {
             Some(kind) => {
                 if !presenter.mapped() {
                     presenter.map()?;
@@ -229,16 +230,16 @@ pub fn run(options: Options) -> Result<(), String> {
                         _ => log(format!("screen {} shown", screen.name())),
                     }
                 }
-                let same = shown.as_ref().is_some_and(|(screen_shown, facts_shown, minute_shown)| {
-                    *screen_shown == screen && *facts_shown == current && *minute_shown == minute
+                let same = shown.as_ref().is_some_and(|(_, kind_shown, facts_shown, minute_shown)| {
+                    *kind_shown == kind && *facts_shown == current && *minute_shown == minute
                 });
                 if !same {
-                    if shown.as_ref().is_some_and(|(screen_shown, _, _)| *screen_shown != screen) {
+                    if shown.as_ref().is_some_and(|(screen_shown, ..)| *screen_shown != screen) {
                         log(format!("screen {}", screen.name()));
                     }
                     let view = View { kind, facts: &current, strings: options.language.strings(), time };
                     frame = Some(crate::draw(&fonts, &view).0);
-                    shown = Some((screen, current.clone(), minute));
+                    shown = Some((screen, kind, current.clone(), minute));
                 }
             }
             None => {
@@ -320,6 +321,11 @@ mod tests {
         let setup = Situation { setup: true, ..Situation::default() };
         assert_eq!(service_screen(&setup), Screen::Setup);
         assert_eq!(service_screen(&Situation { dashboard_loaded: true, ..setup }), Screen::Dashboard);
+        assert_eq!(service_screen(&Situation { dashboard_problem: true, ..setup }), Screen::Setup);
+        assert_eq!(
+            service_screen(&Situation { signed_out: true, dashboard_problem: true, dashboard_loaded: true, ..setup }),
+            Screen::Dashboard
+        );
     }
 
     #[test]

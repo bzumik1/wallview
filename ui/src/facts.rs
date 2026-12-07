@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::screen::Situation;
+use crate::screen::{Situation, SIGNED_OUT_HELP};
 
 const MAX_SSID: usize = 32;
 const MAX_SHOWN: usize = 64;
@@ -29,6 +29,7 @@ pub struct Facts {
     pub in_range: Vec<Network>,
     pub api_key: bool,
     pub home_assistant_connected: bool,
+    pub signed_in: Option<bool>,
     pub time_synchronized: bool,
     pub zone: Option<String>,
     pub display_on: bool,
@@ -36,6 +37,9 @@ pub struct Facts {
     pub overheating: bool,
     pub storage_problem: bool,
     pub browser_page: Option<String>,
+    pub browser_failing: bool,
+    pub browser_stalled: bool,
+    pub browser_certificate: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +121,7 @@ impl Facts {
             in_range,
             api_key: flag(&value, "/home_assistant/api_key"),
             home_assistant_connected: flag(&value, "/home_assistant/connected"),
+            signed_in: value.pointer("/home_assistant/signed_in").and_then(Value::as_bool),
             time_synchronized: flag(&value, "/time/synchronized"),
             zone: raw(&value, "/time/zone")
                 .filter(|zone| zone.len() <= MAX_ZONE && zone.bytes().all(|byte| byte.is_ascii_graphic()))
@@ -126,6 +131,9 @@ impl Facts {
             overheating: flag(&value, "/problems/overheating"),
             storage_problem: flag(&value, "/problems/storage"),
             browser_page: keyword(&value, "/browser/page"),
+            browser_failing: flag(&value, "/browser/failing"),
+            browser_stalled: flag(&value, "/browser/stalled"),
+            browser_certificate: flag(&value, "/browser/certificate"),
         })
     }
 
@@ -138,13 +146,25 @@ impl Facts {
     }
 
     pub fn setup(&self) -> bool {
-        !self.wifi_configured || !self.api_key
+        !self.wifi_configured || !self.api_key || self.signed_in == Some(false)
+    }
+
+    pub fn signed_out(&self) -> bool {
+        self.api_key && self.signed_in == Some(true) && self.browser_page.as_deref() == Some("authorize")
+    }
+
+    pub fn dashboard_problem(&self) -> bool {
+        matches!(self.browser_page.as_deref(), Some("error" | "certificate-error"))
+            || self.browser_failing
+            || self.browser_stalled
+            || self.browser_certificate
     }
 }
 
 #[derive(Default)]
 pub struct Tracker {
     wifi_down_since: Option<Instant>,
+    signed_out_since: Option<Instant>,
 }
 
 impl Tracker {
@@ -154,19 +174,27 @@ impl Tracker {
         } else if self.wifi_down_since.is_none() {
             self.wifi_down_since = Some(now);
         }
+        if !facts.signed_out() {
+            self.signed_out_since = None;
+        } else if self.signed_out_since.is_none() {
+            self.signed_out_since = Some(now);
+        }
         Situation {
             updating: facts.updating(),
             setup: facts.setup(),
             display_off: !facts.display_on,
             wifi_down_for: self.wifi_down_since.map(|since| now.saturating_duration_since(since)),
+            signed_out: self.signed_out_since.is_some(),
+            signed_out_help: self.signed_out_since.is_some_and(|since| now.saturating_duration_since(since) >= SIGNED_OUT_HELP),
+            dashboard_problem: facts.dashboard_problem(),
             dashboard_loaded: facts.browser_page.is_some(),
             ..Situation::default()
         }
     }
 
     pub fn next_change(&self, now: Instant) -> Option<Duration> {
-        let since = self.wifi_down_since?;
-        crate::screen::WIFI_GRACE.checked_sub(now.saturating_duration_since(since))
+        let left = |since: Option<Instant>, limit: Duration| limit.checked_sub(now.saturating_duration_since(since?));
+        [left(self.wifi_down_since, crate::screen::WIFI_GRACE), left(self.signed_out_since, SIGNED_OUT_HELP)].into_iter().flatten().min()
     }
 }
 
@@ -207,6 +235,94 @@ mod tests {
         assert_eq!(choose(&tracker.situation(&authorize, now)), Screen::Dashboard);
         let gone = Facts::parse(&STATE.replace(r#""page":"dashboard""#, r#""page":null"#)).unwrap();
         assert_eq!(choose(&tracker.situation(&gone, now)), Screen::Boot);
+    }
+
+    fn signed_in(state: &str) -> String {
+        state.replace(r#""connected":true},"#, r#""connected":true,"signed_in":true},"#)
+    }
+
+    #[test]
+    fn reads_the_sign_in_and_browser_problems() {
+        let facts = Facts::parse(STATE).unwrap();
+        assert_eq!(facts.signed_in, None);
+        assert!(!facts.browser_failing && !facts.browser_stalled && !facts.browser_certificate);
+        let problems =
+            signed_in(STATE).replace(r#""page":"dashboard"}"#, r#""page":"error","failing":true,"stalled":true,"certificate":true}"#);
+        let facts = Facts::parse(&problems).unwrap();
+        assert_eq!(facts.signed_in, Some(true));
+        assert!(facts.browser_failing && facts.browser_stalled && facts.browser_certificate);
+        let never = STATE.replace(r#""connected":true},"#, r#""connected":true,"signed_in":false},"#);
+        assert_eq!(Facts::parse(&never).unwrap().signed_in, Some(false));
+    }
+
+    #[test]
+    fn a_panel_never_signed_in_is_in_setup() {
+        let facts = Facts::parse(STATE).unwrap();
+        assert!(!facts.setup());
+        assert!(Facts { signed_in: Some(false), ..facts.clone() }.setup());
+        assert!(!Facts { signed_in: Some(true), ..facts }.setup());
+    }
+
+    #[test]
+    fn the_login_page_after_a_sign_in_is_signed_out() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let login = Facts { browser_page: Some("authorize".into()), ..Facts::parse(&signed_in(STATE)).unwrap() };
+        assert_eq!(choose(&tracker.situation(&login, now)), Screen::SignedOut);
+        let unknown = Facts { signed_in: None, ..login.clone() };
+        assert_eq!(choose(&Tracker::default().situation(&unknown, now)), Screen::Dashboard);
+        let never = Facts { signed_in: Some(false), ..login.clone() };
+        assert_eq!(choose(&Tracker::default().situation(&never, now)), Screen::Setup);
+        let no_key = Facts { api_key: false, ..login };
+        assert_eq!(choose(&Tracker::default().situation(&no_key, now)), Screen::Setup);
+    }
+
+    #[test]
+    fn signed_out_offers_help_after_two_minutes() {
+        let mut tracker = Tracker::default();
+        let start = Instant::now();
+        let login = Facts { browser_page: Some("authorize".into()), ..Facts::parse(&signed_in(STATE)).unwrap() };
+        assert!(!tracker.situation(&login, start).signed_out_help);
+        assert_eq!(tracker.next_change(start + Duration::from_secs(20)), Some(Duration::from_secs(100)));
+        assert!(!tracker.situation(&login, start + Duration::from_secs(119)).signed_out_help);
+        assert!(tracker.situation(&login, start + Duration::from_secs(120)).signed_out_help);
+        let back = Facts { browser_page: Some("dashboard".into()), ..login.clone() };
+        assert!(!tracker.situation(&back, start + Duration::from_secs(121)).signed_out);
+        assert_eq!(tracker.next_change(start + Duration::from_secs(121)), None);
+        let again = tracker.situation(&login, start + Duration::from_secs(122));
+        assert!(again.signed_out && !again.signed_out_help);
+    }
+
+    #[test]
+    fn the_earlier_deadline_comes_first() {
+        let mut tracker = Tracker::default();
+        let start = Instant::now();
+        let login = Facts { browser_page: Some("authorize".into()), ..Facts::parse(&signed_in(STATE)).unwrap() };
+        tracker.situation(&login, start);
+        let lost = Facts { wifi_connected: false, ..login };
+        tracker.situation(&lost, start + Duration::from_secs(110));
+        assert_eq!(tracker.next_change(start + Duration::from_secs(110)), Some(Duration::from_secs(10)));
+        assert_eq!(tracker.next_change(start + Duration::from_secs(121)), Some(Duration::from_secs(9)));
+    }
+
+    #[test]
+    fn error_pages_and_browser_problems_are_a_dashboard_problem() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let loaded = Facts::parse(&signed_in(STATE)).unwrap();
+        assert_eq!(choose(&tracker.situation(&loaded, now)), Screen::Dashboard);
+        let cases = [
+            Facts { browser_page: Some("error".into()), ..loaded.clone() },
+            Facts { browser_page: Some("certificate-error".into()), ..loaded.clone() },
+            Facts { browser_page: None, browser_failing: true, ..loaded.clone() },
+            Facts { browser_page: None, browser_stalled: true, ..loaded.clone() },
+            Facts { browser_certificate: true, ..loaded.clone() },
+        ];
+        for facts in cases {
+            assert_eq!(choose(&tracker.situation(&facts, now)), Screen::DashboardProblem, "{facts:?}");
+        }
+        let waiting = Facts { browser_page: None, browser_stalled: true, signed_in: Some(false), ..loaded };
+        assert_eq!(choose(&tracker.situation(&waiting, now)), Screen::Setup);
     }
 
     #[test]

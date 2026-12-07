@@ -56,6 +56,9 @@ const WIFI_OFF: Icon = Icon(&[
     "M22 8.82a15 15 0 0 0-11.29-3.76",
     "M2 2l20 20",
 ]);
+const USER_OFF: Icon = Icon(&["circle 12 8 4", "M4 21a8 8 0 0 1 13-6.2", "M16 17l5 5M21 17l-5 5"]);
+const MONITOR_X: Icon =
+    Icon(&["M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M8 21h8M12 17v4", "M9.5 7.5l5 5M14.5 7.5l-5 5"]);
 const CHECK: Icon = Icon(&["M5 12.5l4.5 4.5L19 7.5"]);
 const NEXT: Icon = Icon(&["M9 18l6-6-6-6"]);
 const BAR_DOT: Icon = Icon(&["dot 12 19 1.6"]);
@@ -77,6 +80,8 @@ pub enum Kind {
     Setup,
     Offline,
     Info,
+    SignedOut { help: bool },
+    DashboardProblem,
 }
 
 pub struct View<'a> {
@@ -96,6 +101,8 @@ pub fn draw(canvas: &mut Canvas, view: &View) {
         Kind::Setup => setup(canvas, view),
         Kind::Offline => offline(canvas, view),
         Kind::Info => info(canvas, view),
+        Kind::SignedOut { help } => signed_out(canvas, view, help),
+        Kind::DashboardProblem => dashboard_problem(canvas, view),
     }
 }
 
@@ -179,6 +186,51 @@ fn offline(canvas: &mut Canvas, view: &View) {
             status_line(canvas, &HOME_OFF, &plain(strings.offline_home_assistant));
         }
     }
+    info_button(canvas);
+}
+
+fn signed_out(canvas: &mut Canvas, view: &View, help: bool) {
+    let strings = view.strings;
+    if help {
+        problem(canvas, &USER_OFF, strings.signed_out_title, Some(strings.signed_out_body), 268.0);
+    } else {
+        problem(canvas, &USER_OFF, strings.signed_out_waiting, None, 268.0);
+    }
+}
+
+fn dashboard_problem(canvas: &mut Canvas, view: &View) {
+    let strings = view.strings;
+    let facts = view.facts;
+    let reason = if facts.browser_certificate {
+        strings.dashboard_problem_certificate
+    } else if facts.browser_failing {
+        strings.dashboard_problem_browser
+    } else if facts.home_assistant_connected {
+        strings.dashboard_problem_page
+    } else {
+        strings.dashboard_problem_no_answer
+    };
+    problem(canvas, &MONITOR_X, strings.dashboard_problem_title, Some(reason), 272.0);
+}
+
+fn problem(canvas: &mut Canvas, icon: &Icon, title: &str, body: Option<&str>, width: f32) {
+    let left = (WIDTH - width) / 2.0;
+    let badge = 56.0;
+    let title_style = Style { tracking: -0.2, ..Style::new(Weight::SemiBold, 22.0, 26.4).align(Align::Centre) };
+    let body_style = Style::new(Weight::Regular, 16.0, 22.0).align(Align::Centre);
+    let title = plain(title);
+    let body = body.map(|body| spans(body, &[]));
+    let title_height = canvas.fonts.layout(&title, &title_style, width, 2).height(&title_style);
+    let body_height = body.as_ref().map_or(0.0, |body| 8.0 + canvas.fonts.layout(body, &body_style, width, 4).height(&body_style));
+    let top = ((WIDTH - badge - 16.0 - title_height - body_height) / 2.0).round();
+    canvas.circle(WIDTH / 2.0, top + badge / 2.0, badge / 2.0, Some(rgba(WARNING, 0.15)), None);
+    canvas.icon(icon, WIDTH / 2.0 - 15.0, top + badge / 2.0 - 15.0, 30.0, rgb(WARNING), 2.0);
+    let mut y = top + badge + 16.0;
+    y += canvas.text(&title, title_style, Frame::new(left, y, width, 2), colors(TEXT));
+    if let Some(body) = body {
+        y += 8.0 + canvas.text(&body, body_style, Frame::new(left, y + 8.0, width, 4), (rgb(TEXT_2), rgb(TEXT)));
+    }
+    keep_info_zone_free(canvas, "Problem text", left + width, y);
     info_button(canvas);
 }
 

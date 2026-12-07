@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use facts::{Facts, Network, Tracker};
 use paint::Canvas;
-use screen::Screen;
+use screen::{Screen, Situation};
 use screens::{Kind, LocalTime, View};
 use strings::Language;
 use text::Fonts;
@@ -134,7 +134,11 @@ fn sample() -> Facts {
         update_state: "good".into(),
         overheating: false,
         storage_problem: false,
+        signed_in: Some(true),
         browser_page: None,
+        browser_failing: false,
+        browser_stalled: false,
+        browser_certificate: false,
     }
 }
 
@@ -197,7 +201,7 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             None,
         ),
         ("setup-home-assistant", Kind::Setup, Facts { api_key: false, ..facts.clone() }, None),
-        ("setup-dashboard", Kind::Setup, facts.clone(), None),
+        ("setup-dashboard", Kind::Setup, Facts { signed_in: Some(false), ..facts.clone() }, None),
         ("offline-home-assistant", Kind::Offline, Facts { home_assistant_connected: false, ..facts.clone() }, time),
         ("offline-no-time", Kind::Offline, Facts { home_assistant_connected: false, ..facts.clone() }, None),
         ("offline-wifi", Kind::Offline, wifi_lost.clone(), None),
@@ -277,6 +281,22 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             None,
         ),
         ("info-compressed-address", Kind::Info, Facts { address: Some("2a02:2001:2001:2001:c0::1".into()), ..facts.clone() }, None),
+        ("signed-out", Kind::SignedOut { help: false }, Facts { browser_page: Some("authorize".into()), ..facts.clone() }, None),
+        ("signed-out-help", Kind::SignedOut { help: true }, Facts { browser_page: Some("authorize".into()), ..facts.clone() }, None),
+        ("dashboard-problem", Kind::DashboardProblem, Facts { browser_page: Some("error".into()), ..facts.clone() }, None),
+        (
+            "dashboard-problem-certificate",
+            Kind::DashboardProblem,
+            Facts { browser_page: Some("error".into()), browser_certificate: true, ..facts.clone() },
+            None,
+        ),
+        ("dashboard-problem-browser", Kind::DashboardProblem, Facts { browser_failing: true, ..facts.clone() }, None),
+        (
+            "dashboard-problem-no-answer",
+            Kind::DashboardProblem,
+            Facts { browser_page: Some("error".into()), home_assistant_connected: false, ..facts.clone() },
+            None,
+        ),
     ]
 }
 
@@ -308,12 +328,14 @@ fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
     Err(format!("text that does not fit:\n{}", problems.join("\n")))
 }
 
-fn kind(screen: Screen) -> Option<Kind> {
+fn kind(screen: Screen, situation: &Situation) -> Option<Kind> {
     match screen {
         Screen::Boot => Some(Kind::Boot),
         Screen::Setup => Some(Kind::Setup),
         Screen::Offline => Some(Kind::Offline),
         Screen::Info => Some(Kind::Info),
+        Screen::SignedOut => Some(Kind::SignedOut { help: situation.signed_out_help }),
+        Screen::DashboardProblem => Some(Kind::DashboardProblem),
         _ => None,
     }
 }
@@ -341,7 +363,7 @@ fn local_time(zone: &str) -> Option<LocalTime> {
     })
 }
 
-type Shown = (Screen, Facts, Option<(u32, u32, u32)>);
+type Shown = (Screen, Option<Kind>, Facts, Option<(u32, u32, u32)>);
 
 fn until_next_minute() -> Duration {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -374,28 +396,40 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
         let Some(current) = &facts else {
             continue;
         };
-        let screen = screen::choose(&tracker.situation(current, Instant::now()));
+        let situation = tracker.situation(current, Instant::now());
+        let screen = screen::choose(&situation);
+        let kind = kind(screen, &situation);
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(local_time);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
-        if shown.as_ref().is_some_and(|(screen_shown, facts_shown, minute_shown)| {
-            *screen_shown == screen && facts_shown == current && *minute_shown == minute
+        if shown.as_ref().is_some_and(|(screen_shown, kind_shown, facts_shown, minute_shown)| {
+            *screen_shown == screen && *kind_shown == kind && facts_shown == current && *minute_shown == minute
         }) {
             continue;
         }
-        if shown.as_ref().is_none_or(|(screen_shown, _, _)| *screen_shown != screen) {
+        if shown.as_ref().is_none_or(|(screen_shown, ..)| *screen_shown != screen) {
             eprintln!("wallview-ui: screen {}", screen.name());
         }
-        if let Some(kind) = kind(screen) {
+        if let Some(kind) = kind {
             let view = View { kind, facts: current, strings: language.strings(), time };
             save(&draw(&fonts, &view).0, png)?;
         }
-        shown = Some((screen, current.clone(), minute));
+        shown = Some((screen, kind, current.clone(), minute));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_out_turns_to_its_help_with_the_situation() {
+        let waiting = Situation { signed_out: true, ..Situation::default() };
+        assert_eq!(kind(Screen::SignedOut, &waiting), Some(Kind::SignedOut { help: false }));
+        let help = Situation { signed_out_help: true, ..waiting };
+        assert_eq!(kind(Screen::SignedOut, &help), Some(Kind::SignedOut { help: true }));
+        assert_eq!(kind(Screen::DashboardProblem, &waiting), Some(Kind::DashboardProblem));
+        assert_eq!(kind(Screen::Dashboard, &waiting), None);
+    }
 
     #[test]
     fn every_long_value_fixture_exists() {

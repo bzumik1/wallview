@@ -62,8 +62,9 @@ class Agent:
         except socket.timeout:
             return False
 
-    def send(self, browser_page):
-        state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page})
+    def send(self, browser_page, signed_in=None, **browser):
+        state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page, **browser})
+        state["home_assistant"] = dict(STATE["home_assistant"], signed_in=signed_in)
         self.client.sendall((json.dumps(state) + "\n").encode())
 
     def drop(self):
@@ -141,7 +142,15 @@ def main():
         check(bool(browser_globals) and browser_globals <= ALLOWLIST, f"the browser uid sees only the allowlist ({sorted(browser_globals)})")
         check({"wl_compositor", "xdg_wm_base", "wl_shm"} <= browser_globals, "the browser uid still sees what it needs to draw")
         agent.send("authorize")
-        check(wait(screen_is(alive, "dashboard"), 5), "the login page stays uncovered")
+        check(wait(screen_is(alive, "dashboard"), 5), "the login page stays uncovered while the sign-in marker is unknown")
+        agent.send("authorize", signed_in=True)
+        check(wait(screen_is(alive, "signed-out"), 5), "the login page after a sign-in shows signed out")
+        agent.send("error", signed_in=True)
+        check(wait(screen_is(alive, "dashboard-problem"), 5), "an error page shows the dashboard problem")
+        agent.send(None, signed_in=False, stalled=True)
+        check(wait(screen_is(alive, "setup"), 5), "setup ranks above a browser that waits for its sign-in")
+        agent.send(None, signed_in=True, stalled=True)
+        check(wait(screen_is(alive, "dashboard-problem"), 5), "a stalled browser shows the dashboard problem")
         agent.send(None)
         check(wait(screen_is(alive, "boot"), 5), "a browser restart shows boot again")
         agent.drop()

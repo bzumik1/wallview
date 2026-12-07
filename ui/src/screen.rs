@@ -2,6 +2,7 @@ use std::time::Duration;
 
 pub const WIFI_GRACE: Duration = Duration::from_secs(20);
 pub const HOME_ASSISTANT_GRACE: Duration = Duration::from_secs(45);
+pub const SIGNED_OUT_HELP: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
@@ -53,6 +54,7 @@ pub struct Situation {
     pub wifi_down_for: Option<Duration>,
     pub home_assistant_unreachable_for: Option<Duration>,
     pub signed_out: bool,
+    pub signed_out_help: bool,
     pub dashboard_problem: bool,
     pub dashboard_loaded: bool,
 }
@@ -110,6 +112,7 @@ mod tests {
             wifi_down_for: seconds(60),
             home_assistant_unreachable_for: seconds(60),
             signed_out: true,
+            signed_out_help: false,
             dashboard_problem: true,
             dashboard_loaded: false,
         };
@@ -161,6 +164,7 @@ mod tests {
             ),
             ("signed out", Situation { signed_out: true, ..loaded() }, Screen::SignedOut),
             ("dashboard problem", Situation { dashboard_problem: true, ..Situation::default() }, Screen::DashboardProblem),
+            ("setup over dashboard problem", Situation { setup: true, dashboard_problem: true, ..Situation::default() }, Screen::Setup),
             ("browser restarting", Situation::default(), Screen::Boot),
         ];
         for (name, situation, expected) in rows {
