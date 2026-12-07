@@ -1,6 +1,6 @@
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -28,10 +28,10 @@ use super::{Mode, Voice, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED
 
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
-const INBOX: usize = 64;
+const MICROPHONE_QUEUE: usize = 64;
+const API_QUEUE_BYTES: usize = 1 << 20;
 const SILENT_ANSWER: Duration = Duration::from_secs(60);
 const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
-const POST_RETRY: Duration = Duration::from_millis(10);
 const LEVEL_HOLD_OFF: Duration = Duration::from_millis(150);
 const TONE_POLL: Duration = Duration::from_millis(20);
 const PREVIOUS_WAIT: Duration = Duration::from_secs(15);
@@ -53,13 +53,82 @@ enum Inbound {
     Api(u16, Vec<u8>),
     Microphone(u64, Vec<u8>),
     MicrophoneEnded(u64),
-    PlaybackFinished(u64),
+    PlaybackFinished(u64, bool),
+}
+
+#[derive(Default)]
+struct Queued {
+    microphone: AtomicUsize,
+    api: AtomicUsize,
+    dropping: AtomicBool,
+}
+
+#[derive(Clone)]
+struct Inbox {
+    messages: mpsc::Sender<Inbound>,
+    queued: Arc<Queued>,
+}
+
+impl Inbox {
+    fn new() -> (Self, mpsc::Receiver<Inbound>) {
+        let (messages, received) = mpsc::channel();
+        (Inbox { messages, queued: Arc::default() }, received)
+    }
+
+    fn post(&self, message: Inbound) {
+        let _ = self.messages.send(message);
+    }
+
+    fn microphone(&self, generation: u64, chunk: Vec<u8>) -> bool {
+        if !reserve(&self.queued.microphone, 1, MICROPHONE_QUEUE) {
+            return true;
+        }
+        let sent = self.messages.send(Inbound::Microphone(generation, chunk)).is_ok();
+        if !sent {
+            self.queued.microphone.fetch_sub(1, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    fn api(&self, message_type: u16, data: &[u8]) -> bool {
+        if !reserve(&self.queued.api, queued_size(data), API_QUEUE_BYTES) {
+            if !self.queued.dropping.swap(true, Ordering::SeqCst) {
+                crate::log_notice!("voice: the session is not keeping up, dropping Home Assistant messages");
+            }
+            return false;
+        }
+        self.queued.dropping.store(false, Ordering::SeqCst);
+        let sent = self.messages.send(Inbound::Api(message_type, data.to_vec())).is_ok();
+        if !sent {
+            self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst);
+        }
+        sent
+    }
+
+    fn taken(&self, message: &Inbound) {
+        match message {
+            Inbound::Api(_, data) => self.queued.api.fetch_sub(queued_size(data), Ordering::SeqCst),
+            Inbound::Microphone(..) => self.queued.microphone.fetch_sub(1, Ordering::SeqCst),
+            Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) => return,
+        };
+    }
+}
+
+fn queued_size(data: &[u8]) -> usize {
+    data.len() + std::mem::size_of::<Inbound>()
+}
+
+fn reserve(queued: &AtomicUsize, amount: usize, limit: usize) -> bool {
+    if queued.fetch_add(amount, Ordering::SeqCst) + amount <= limit {
+        return true;
+    }
+    queued.fetch_sub(amount, Ordering::SeqCst);
+    false
 }
 
 #[derive(Default)]
 pub struct Control {
     stopping: AtomicBool,
-    started: AtomicBool,
     finished: Mutex<bool>,
     done: Condvar,
 }
@@ -71,13 +140,6 @@ impl Control {
 
     fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
-    }
-
-    fn release(&self, worker: JoinHandle<()>) {
-        self.stop();
-        if self.started.load(Ordering::SeqCst) {
-            let _ = worker.join();
-        }
     }
 
     fn finish(&self) {
@@ -104,9 +166,10 @@ impl Drop for Ending {
     }
 }
 
-fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>) + Send + 'static) -> io::Result<(Arc<Control>, JoinHandle<()>)> {
+fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>, bool) + Send + 'static) -> io::Result<(Arc<Control>, JoinHandle<()>)> {
     let control = Arc::new(Control::default());
     let previous = voice.replace_session(control.clone());
+    voice.report_session(&control, STATUS_DISCONNECTED, false);
     if let Some(previous) = &previous {
         crate::log_notice!("voice: a new Home Assistant session replaces the previous one, stopping it");
         previous.stop();
@@ -119,27 +182,30 @@ fn launch(voice: &Voice, body: impl FnOnce(Arc<Control>) + Send + 'static) -> io
                 crate::log_notice!("voice: the previous session did not end in time, starting anyway");
             }
         }
-        ending.control.started.store(true, Ordering::SeqCst);
-        if !ending.control.stopping() {
-            body(ending.control.clone());
-        }
+        body(ending.control.clone(), !ending.control.stopping());
     });
     spawned.map(|worker| (control, worker))
 }
 
 pub struct Session {
-    inbox: mpsc::SyncSender<Inbound>,
+    inbox: Inbox,
     control: Arc<Control>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl Session {
     pub fn start(sender: Sender, device: Device) -> Option<Self> {
-        let (inbox, messages) = mpsc::sync_channel(INBOX);
+        let (inbox, messages) = Inbox::new();
         let worker_inbox = inbox.clone();
         let voice = device.voice.clone();
-        match launch(&voice, move |control| Worker::new(sender, device, worker_inbox, control).run(messages)) {
-            Ok((control, worker)) => Some(Session { inbox, control, worker: Some(worker) }),
+        let body = move |control, run| {
+            if run {
+                Worker::new(sender, device, worker_inbox, control).run(messages);
+            } else {
+                let _ = refuse_queued_announcements(&sender, &messages);
+            }
+        };
+        match launch(&voice, body) {
+            Ok((control, _worker)) => Some(Session { inbox, control }),
             Err(error) => {
                 crate::log_notice!("voice: cannot start: {error}");
                 None
@@ -147,32 +213,26 @@ impl Session {
         }
     }
 
-    pub fn deliver(&self, message_type: u16, data: &[u8]) {
-        let _ = self.inbox.send(Inbound::Api(message_type, data.to_vec()));
+    pub fn deliver(&self, message_type: u16, data: &[u8]) -> bool {
+        !self.control.stopping() && self.inbox.api(message_type, data)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            self.control.release(worker);
-        }
+        self.control.stop();
     }
 }
 
-fn post(inbox: &mpsc::SyncSender<Inbound>, mut message: Inbound, stopping: &AtomicBool) {
-    loop {
-        match inbox.try_send(message) {
-            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
-            Err(mpsc::TrySendError::Full(returned)) => {
-                if stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                message = returned;
-                thread::sleep(POST_RETRY);
-            }
+fn refuse_queued_announcements(sender: &Sender, messages: &mpsc::Receiver<Inbound>) -> io::Result<()> {
+    for message in messages.try_iter() {
+        if matches!(message, Inbound::Api(message_type::VOICE_ASSISTANT_ANNOUNCE_REQUEST, _)) {
+            crate::log_info!("voice: announcement refused, the session ended");
+            let finished = VoiceAssistantAnnounceFinished { success: false };
+            sender.send(message_type::VOICE_ASSISTANT_ANNOUNCE_FINISHED, &finished.encode_to_vec())?;
         }
     }
+    Ok(())
 }
 
 fn event_value(response: &VoiceAssistantEventResponse, name: &str) -> String {
@@ -202,7 +262,7 @@ pub fn event_from(response: &VoiceAssistantEventResponse) -> Event {
 struct Worker {
     sender: Sender,
     device: Device,
-    inbox: mpsc::SyncSender<Inbound>,
+    inbox: Inbox,
     control: Arc<Control>,
     pipeline: Pipeline,
     capture: Option<Capture>,
@@ -243,7 +303,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(sender: Sender, device: Device, inbox: mpsc::SyncSender<Inbound>, control: Arc<Control>) -> Self {
+    fn new(sender: Sender, device: Device, inbox: Inbox, control: Arc<Control>) -> Self {
         let now = Instant::now();
         let listen_requests = device.voice.open_session();
         Worker {
@@ -298,15 +358,22 @@ impl Worker {
             }
             let message = match messages.recv_timeout(TICK) {
                 Err(RecvTimeoutError::Disconnected) => break,
-                Ok(message) => Some(message),
+                Ok(message) => {
+                    self.inbox.taken(&message);
+                    Some(message)
+                }
                 Err(RecvTimeoutError::Timeout) => None,
             };
             let now = Instant::now();
             if self.playback.is_some() {
                 self.levels_held_until = now + LEVEL_HOLD_OFF;
             }
-            let mut actions = match message {
-                Some(message) => self.receive(now, message),
+            let mut actions = match message.map(|message| self.receive(now, message)) {
+                Some(Ok(actions)) => actions,
+                Some(Err(_)) => {
+                    failed = true;
+                    break;
+                }
                 None => Vec::new(),
             };
             let mode = self.device.voice.mode();
@@ -359,28 +426,38 @@ impl Worker {
         }
         let unheard = self.device.voice.close_session() != self.listen_requests;
         let cut = self.pipeline.press_answered();
+        self.release_devices();
         self.report_levels();
         if let Some(run) = &mut self.run {
             run.fail("disconnected");
         }
         self.finish_run();
-        if !failed && self.pipeline.wants_microphone() {
-            failed = self.request(false, 0, String::new(), String::new()).is_err();
-        }
         if !failed && self.announcement.take().is_some() {
             crate::log_info!("voice: announcement failed, the session ended");
             failed = self.apply(Action::AnnouncementFinished { success: false }).is_err();
         }
+        if !failed {
+            failed = refuse_queued_announcements(&self.sender, &messages).is_err();
+        }
+        self.control.finish();
         self.device.voice.report_session(&self.control, STATUS_DISCONNECTED, false);
         if failed {
-            crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
+            if !self.control.stopping() {
+                crate::log_notice!("voice: cannot reach Home Assistant, closing the connection");
+            }
             self.sender.close();
         }
         if cut || unheard {
             crate::log_notice!("voice: Home Assistant left {}, playing the error tone", if cut { "during a Listen run" } else { "before a Listen press was seen" });
-            self.playback = None;
             play_error_tone(&self.device);
         }
+    }
+
+    fn release_devices(&mut self) {
+        self.capture = None;
+        self.playback = None;
+        self.conversation = None;
+        self.announcement_source = None;
     }
 
     fn report_levels(&mut self) {
@@ -490,18 +567,18 @@ impl Worker {
             return Vec::new();
         }
         crate::log_notice!("voice: the speaker does not finish, stopping it");
-        self.playback_ended(now, true)
+        self.playback_ended(now, Some("the speaker did not finish"))
     }
 
-    fn playback_ended(&mut self, now: Instant, timed_out: bool) -> Vec<Action> {
+    fn playback_ended(&mut self, now: Instant, failure: Option<&str>) -> Vec<Action> {
         self.playback = None;
         self.playback_chime = false;
         self.chime_held = false;
         if std::mem::take(&mut self.playback_announcement) {
             let source = self.announcement_source.take();
             if let (Some(announcement), Some(source)) = (&mut self.announcement, source) {
-                if timed_out {
-                    announcement.failed(source.part, "the speaker did not finish");
+                if let Some(failure) = failure {
+                    announcement.failed(source.part, failure);
                 } else if !self.playback_finishing {
                     announcement.failed(source.part, "the speaker stopped");
                 }
@@ -525,9 +602,9 @@ impl Worker {
         actions
     }
 
-    fn receive(&mut self, now: Instant, message: Inbound) -> Vec<Action> {
+    fn receive(&mut self, now: Instant, message: Inbound) -> io::Result<Vec<Action>> {
         match message {
-            Inbound::Api(message_type, data) => self.receive_api(now, message_type, &data),
+            Inbound::Api(message_type, data) => Ok(self.receive_api(now, message_type, &data)),
             Inbound::MicrophoneEnded(generation) => {
                 if generation == self.capture_generation && self.capture.is_some() {
                     self.capture = None;
@@ -535,13 +612,13 @@ impl Worker {
                     self.capture_retry = now + MICROPHONE_RETRY;
                     self.fail_run("microphone");
                     crate::log_notice!("voice: the microphone stopped");
-                    return self.pipeline.microphone_failed(now);
+                    return Ok(self.pipeline.microphone_failed(now));
                 }
-                Vec::new()
+                Ok(Vec::new())
             }
             Inbound::Microphone(generation, mut chunk) => {
                 if generation != self.capture_generation || self.capture.is_none() {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 }
                 self.capture_ready = true;
                 self.microphone_failed = false;
@@ -567,17 +644,15 @@ impl Worker {
                         }
                     }
                     let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
-                    if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
-                        return vec![Action::Stop];
-                    }
+                    self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec())?;
                 }
-                actions
+                Ok(actions)
             }
-            Inbound::PlaybackFinished(generation) => {
+            Inbound::PlaybackFinished(generation, played) => {
                 if generation != self.generation || self.playback.is_none() {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 }
-                self.playback_ended(now, false)
+                Ok(self.playback_ended(now, (!played).then_some("the speaker failed")))
             }
         }
     }
@@ -885,7 +960,7 @@ impl Worker {
         self.playing_until = Instant::now();
         self.playback_finishing = false;
         let speaker = self.device.media.speaker().claim();
-        match Playback::start(speaker, format, tap, move |stopping| post(&inbox, Inbound::PlaybackFinished(generation), stopping)) {
+        match Playback::start(speaker, format, tap, move |_: &AtomicBool, played: bool| inbox.post(Inbound::PlaybackFinished(generation, played))) {
             Ok(playback) => Some(playback),
             Err(error) => {
                 crate::log_notice!("voice: cannot start the speaker: {error}");
@@ -1048,8 +1123,8 @@ impl Worker {
         let voice = self.device.voice.clone();
         let chunks = self.inbox.clone();
         let ends = self.inbox.clone();
-        let deliver = move |chunk: Vec<u8>| !matches!(chunks.try_send(Inbound::Microphone(generation, chunk)), Err(mpsc::TrySendError::Disconnected(_)));
-        let ended = move |stopping: &AtomicBool| post(&ends, Inbound::MicrophoneEnded(generation), stopping);
+        let deliver = move |chunk: Vec<u8>| chunks.microphone(generation, chunk);
+        let ended = move |_: &AtomicBool| ends.post(Inbound::MicrophoneEnded(generation));
         let echo_cancellation = voice.echo_cancellation();
         let injection = match mode {
             Mode::Button => Some(Injection::Command),
@@ -1089,7 +1164,7 @@ pub fn play_error_tone(device: &Device) {
         let sound = audio::error_tone();
         let deadline = Instant::now() + audio::duration(sound.len()) + PLAYBACK_GRACE;
         let (done, finished) = mpsc::channel();
-        match Playback::start(claim, audio::VOICE_FORMAT, None, move |_: &AtomicBool| {
+        match Playback::start(claim, audio::VOICE_FORMAT, None, move |_: &AtomicBool, _: bool| {
             let _ = done.send(());
         }) {
             Ok(mut playback) => {
@@ -1178,6 +1253,33 @@ mod tests {
         assert_eq!(event_from(&response(3, &[])), Event::Other);
     }
 
+    #[test]
+    fn the_inbox_never_blocks_and_bounds_microphone_chunks_and_home_assistant_bytes() {
+        let (inbox, messages) = Inbox::new();
+        let chunk = [0u8; 1024];
+        let fitting = API_QUEUE_BYTES / queued_size(&chunk);
+        for index in 0..fitting {
+            assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk), "message {index} was refused");
+        }
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk));
+        for _ in 0..MICROPHONE_QUEUE * 2 {
+            assert!(inbox.microphone(1, vec![0; 4]));
+        }
+        inbox.post(Inbound::PlaybackFinished(1, true));
+        let received: Vec<Inbound> = messages.try_iter().collect();
+        let microphone = received.iter().filter(|message| matches!(message, Inbound::Microphone(..))).count();
+        assert_eq!(received.len(), fitting + MICROPHONE_QUEUE + 1);
+        assert_eq!(microphone, MICROPHONE_QUEUE);
+        for message in &received {
+            inbox.taken(message);
+        }
+        assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
+        assert!(inbox.microphone(1, vec![0; 4]));
+        drop(messages);
+        assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
+        assert!(!inbox.microphone(1, vec![0; 4]));
+    }
+
     fn wait_until_stopped(control: &Control) {
         while !control.stopping() {
             thread::sleep(Duration::from_millis(5));
@@ -1190,10 +1292,13 @@ mod tests {
         status: &'static str,
         exit: impl FnOnce() + Send + 'static,
         report: mpsc::Sender<bool>,
-    ) -> impl FnOnce(Arc<Control>) + Send + 'static {
+    ) -> impl FnOnce(Arc<Control>, bool) + Send + 'static {
         let voice = voice.clone();
         let microphone = microphone.clone();
-        move |control| {
+        move |control, run| {
+            if !run {
+                return;
+            }
             let busy = microphone.swap(true, Ordering::SeqCst);
             voice.report_session(&control, status, true);
             report.send(busy).unwrap();
@@ -1218,7 +1323,7 @@ mod tests {
         let (go, started) = mpsc::channel::<()>();
         let new_voice = voice.clone();
         let new_microphone = microphone.clone();
-        let (new_control, new_worker) = launch(&voice, move |control| {
+        let (new_control, new_worker) = launch(&voice, move |control, _| {
             let busy = new_microphone.swap(true, Ordering::SeqCst);
             new_report.send(busy).unwrap();
             started.recv().unwrap();
@@ -1234,14 +1339,15 @@ mod tests {
         old_exit.send(()).unwrap();
         assert!(!new_reports.recv().unwrap(), "the new session found the microphone still open");
         old_worker.join().unwrap();
-        assert_eq!(voice.status(), STATUS_WAKE_WORD);
-        assert!(voice.streaming());
+        assert_eq!(voice.status(), STATUS_DISCONNECTED);
+        assert!(!voice.streaming());
 
         go.send(()).unwrap();
         new_reports.recv().unwrap();
         assert_eq!(voice.status(), STATUS_BUTTON);
 
-        new_control.release(new_worker);
+        new_control.stop();
+        new_worker.join().unwrap();
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
         assert!(!voice.streaming());
     }
@@ -1265,12 +1371,13 @@ mod tests {
         second_worker.join().unwrap();
         assert!(second_reports.try_recv().is_err(), "a replaced session ran after it was stopped");
         assert_eq!(voice.status(), STATUS_OFF);
-        third.release(third_worker);
+        third.stop();
+        third_worker.join().unwrap();
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
     }
 
     #[test]
-    fn releasing_a_session_that_still_waits_for_its_predecessor_does_not_block() {
+    fn a_session_stopped_while_it_waits_for_its_predecessor_never_runs() {
         let voice = Voice::load();
         let microphone = Arc::new(AtomicBool::new(false));
         let (first_report, first_reports) = mpsc::channel();
@@ -1279,24 +1386,39 @@ mod tests {
         assert!(!first_reports.recv().unwrap());
         let (second_report, second_reports) = mpsc::channel();
         let (second, second_worker) = launch(&voice, holds_the_microphone(&voice, &microphone, STATUS_BUTTON, || {}, second_report)).unwrap();
-        let released = Instant::now();
-        second.release(second_worker);
-        assert!(released.elapsed() < Duration::from_secs(1));
+        second.stop();
         first_exit.send(()).unwrap();
         first_worker.join().unwrap();
-        assert!(second.wait(Duration::from_secs(5)));
+        second_worker.join().unwrap();
         assert!(second_reports.recv().is_err(), "a released session ran");
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
+    }
+
+    #[test]
+    fn a_session_stopped_before_it_ran_is_told_so_to_answer_its_queue() {
+        let voice = Voice::load();
+        let microphone = Arc::new(AtomicBool::new(false));
+        let (first_report, first_reports) = mpsc::channel();
+        let (first_exit, first_exits) = mpsc::channel::<()>();
+        let (_first, first_worker) = launch(&voice, holds_the_microphone(&voice, &microphone, STATUS_WAKE_WORD, move || first_exits.recv().unwrap(), first_report)).unwrap();
+        assert!(!first_reports.recv().unwrap());
+        let (ran, runs) = mpsc::channel();
+        let (second, second_worker) = launch(&voice, move |_, run| ran.send(run).unwrap()).unwrap();
+        second.stop();
+        first_exit.send(()).unwrap();
+        first_worker.join().unwrap();
+        second_worker.join().unwrap();
+        assert_eq!(runs.try_iter().collect::<Vec<_>>(), [false]);
     }
 
     #[test]
     fn a_session_that_ended_on_its_own_is_not_stopped_again() {
         let voice = Voice::load();
         let report = voice.clone();
-        let (first, worker) = launch(&voice, move |control| report.report_session(&control, STATUS_BUTTON, false)).unwrap();
+        let (first, worker) = launch(&voice, move |control, _| report.report_session(&control, STATUS_BUTTON, false)).unwrap();
         worker.join().unwrap();
         assert_eq!(voice.status(), STATUS_DISCONNECTED);
-        let (second, worker) = launch(&voice, |control| wait_until_stopped(&control)).unwrap();
+        let (second, worker) = launch(&voice, |control, _| wait_until_stopped(&control)).unwrap();
         assert!(!first.stopping());
         second.stop();
         worker.join().unwrap();

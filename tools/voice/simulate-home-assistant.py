@@ -123,6 +123,13 @@ def mixer_calls():
         return []
 
 
+async def announce(client, media_id, timeout):
+    try:
+        return await asyncio.wait_for(client.send_voice_assistant_announcement_await_response(media_id, timeout, "Test"), timeout)
+    except asyncio.TimeoutError:
+        return None
+
+
 async def next_start(cli, timeout=5):
     start = await asyncio.wait_for(starts.get(), timeout)
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_RUN_START, {})
@@ -251,6 +258,12 @@ async def main():
     if not hung:
         os.remove(OUT + "/aplay.hang")
     check("an announcement whose speaker does not finish is reported failed after the grace", hung and not response.success and time.monotonic() - asked >= 5)
+    check("and plays the error tone", await error_tone_after(before, 2))
+    conv, flags = await next_start(cli)
+    before = len(played())
+    open(OUT + "/aplay.fail", "w").close()
+    response = await asyncio.wait_for(cli.send_voice_assistant_announcement_await_response(media + "/message.wav", 10, "Test"), 10)
+    check("a short announcement whose player exits with an error is reported failed", not os.path.exists(OUT + "/aplay.fail") and not response.success)
     check("and plays the error tone", await error_tone_after(before, 2))
     conv, flags = await next_start(cli)
 
@@ -383,6 +396,17 @@ async def main():
     before = len(played())
     cli.button_command(names["listen"].key)
     check("a press without a voice session plays the error tone", await error_tone_after(before))
+    cli.subscribe_voice_assistant(handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio, handle_announcement_finished=handle_announcement_finished)
+    await asyncio.sleep(0.5)
+    other = APIClient("127.0.0.1", 6053, None)
+    await other.connect(login=True)
+    other.subscribe_voice_assistant(handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio, handle_announcement_finished=handle_announcement_finished)
+    await asyncio.sleep(0.5)
+    response = await announce(cli, media + "/message.wav", 3)
+    check("a replaced session refuses an announcement at once", response is not None and not response.success)
+    response = await announce(other, media + "/message.wav", 10)
+    check("the session that replaced it plays one", response is not None and response.success)
+    await other.disconnect()
     await cli.disconnect()
     check("disconnect closes the microphone", await wait_for(lambda: not recorders()))
     print("failed:", ", ".join(failed) if failed else "none")

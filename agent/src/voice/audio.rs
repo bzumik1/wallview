@@ -399,7 +399,7 @@ pub struct Playback {
 }
 
 impl Playback {
-    pub fn start(speaker: Claim, format: Format, tap: Option<File>, finished: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+    pub fn start(speaker: Claim, format: Format, tap: Option<File>, finished: impl FnOnce(&AtomicBool, bool) + Send + 'static) -> io::Result<Self> {
         let mut child = Command::new("aplay")
             .args(["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &format.rate.to_string(), "-c", &format.channels.to_string()])
             .stdin(Stdio::piped())
@@ -419,10 +419,10 @@ impl Playback {
         let first_written = Arc::new(OnceLock::new());
         let written = first_written.clone();
         let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
-            write_all(stdin, received, &output, format, tap, &written);
-            reap(&waiting);
+            let delivered = write_all(stdin, received, &output, format, tap, &written);
+            let exited = reap(&waiting);
             if !stopped.load(Ordering::SeqCst) {
-                finished(&stopped);
+                finished(&stopped, delivered && exited);
             }
         });
         match writer {
@@ -451,16 +451,23 @@ impl Playback {
     }
 }
 
-fn reap(child: &Mutex<Option<Child>>) {
+fn reap(child: &Mutex<Option<Child>>) -> bool {
     loop {
         {
             let mut guard = child.lock().unwrap();
             let Some(running) = guard.as_mut() else {
-                return;
+                return false;
             };
-            if !matches!(running.try_wait(), Ok(None)) {
-                *guard = None;
-                return;
+            match running.try_wait() {
+                Ok(None) => {}
+                Ok(Some(status)) => {
+                    *guard = None;
+                    return status.success();
+                }
+                Err(_) => {
+                    *guard = None;
+                    return false;
+                }
             }
         }
         thread::sleep(REAP_POLL);
@@ -476,13 +483,13 @@ fn record(tap: &mut Option<File>, data: &[u8]) {
     }
 }
 
-fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker, format: Format, mut tap: Option<File>, first_written: &OnceLock<Instant>) {
+fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker, format: Format, mut tap: Option<File>, first_written: &OnceLock<Instant>) -> bool {
     let mut tuning = Tuning::new(format.rate, format.channels, speaker.tuned());
     for data in received {
         tuning.set_enabled(speaker.tuned());
         let tuned = tuning.process(&data);
         if stdin.write_all(&tuned).is_err() {
-            return;
+            return false;
         }
         if !tuned.is_empty() {
             let _ = first_written.set(Instant::now());
@@ -490,9 +497,11 @@ fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speak
         record(&mut tap, &tuned);
     }
     let tail = tuning.tail();
-    if stdin.write_all(&tail).is_ok() {
-        record(&mut tap, &tail);
+    if stdin.write_all(&tail).is_err() {
+        return false;
     }
+    record(&mut tap, &tail);
+    true
 }
 
 impl Drop for Playback {
