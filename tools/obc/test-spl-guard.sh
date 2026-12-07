@@ -8,16 +8,68 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 for p in "$patches"/0003-*.patch "$patches"/0004-*.patch "$patches"/0007-*.patch; do
-	(cd "$tmp" && git apply --include='board/itead/nspanel_pro_86/boot_guard.*' "$p")
+	(cd "$tmp" && git apply --include='board/itead/nspanel_pro_86/boot_guard.*' \
+		--include='board/itead/nspanel_pro_86/boot_regs.h' \
+		--include='board/itead/nspanel_pro_86/tpl_watchdog.c' "$p")
 done
+mkdir "$tmp/include" "$tmp/include/asm"
+cat >"$tmp/include/asm/io.h" <<'EOF'
+#ifndef FAKE_ASM_IO_H
+#define FAKE_ASM_IO_H
+
+unsigned int fake_readl(unsigned long addr);
+void fake_writel(unsigned int value, unsigned long addr);
+
+#define readl(addr) fake_readl((unsigned long)(addr))
+#define writel(value, addr) fake_writel((value), (unsigned long)(addr))
+
+#endif
+EOF
 
 src=$tmp/board/itead/nspanel_pro_86
 cat >"$tmp/test.c" <<'EOF'
 #include <stdio.h>
 #include "boot_guard.h"
+#include "boot_regs.h"
+
+void tpl_board_init(void);
+void tpl_board_dram_done(int ret);
 
 static int failures;
 static int checks;
+static unsigned int sim_os_reg7, glb_rst_con, wdt_cr, wdt_torr;
+static unsigned int wdt_restarts, writes, stray;
+
+unsigned int fake_readl(unsigned long addr)
+{
+	if (addr == WV_OS_REG7)
+		return sim_os_reg7;
+	stray++;
+	return 0;
+}
+
+void fake_writel(unsigned int value, unsigned long addr)
+{
+	writes++;
+	if (addr == WV_OS_REG7)
+		sim_os_reg7 = value;
+	else if (addr == WV_CRU_GLB_RST_CON)
+		glb_rst_con = value;
+	else if (addr == WV_WDT_CR)
+		wdt_cr = value;
+	else if (addr == WV_WDT_TORR)
+		wdt_torr = value;
+	else if (addr == WV_WDT_CRR && value == WV_WDT_CRR_RESTART)
+		wdt_restarts++;
+	else
+		stray++;
+}
+
+static int wdt_armed(void)
+{
+	return wdt_cr == WV_WDT_CR_RESET_MODE && wdt_torr == WV_WDT_TORR_LONGEST &&
+	       wdt_restarts > 0;
+}
 
 static void check_decide(unsigned int os_reg7, unsigned int marker, int ok,
 			 enum wv_action action, enum wv_reason reason)
@@ -41,6 +93,39 @@ static void check_value(const char *what, unsigned int in, unsigned int got,
 		failures++;
 		printf("FAIL %s(%08x) = %08x, want %08x\n", what, in, got, want);
 	}
+}
+
+static void tpl_start(unsigned int start)
+{
+	sim_os_reg7 = start;
+	glb_rst_con = 0;
+	wdt_cr = 0;
+	wdt_torr = 0;
+	wdt_restarts = 0;
+	writes = 0;
+	stray = 0;
+	tpl_board_init();
+}
+
+static void check_tpl(unsigned int start, unsigned int counted, int armed_before)
+{
+	unsigned int after_init;
+
+	tpl_start(start);
+	check_value("tpl OS_REG7", start, sim_os_reg7, counted);
+	check_value("tpl CRU_GLB_RST_CON", start, glb_rst_con, WV_GLB_RST_CON_WDT_SND);
+	check_value("tpl watchdog before DRAM", start, wdt_armed(), armed_before);
+	after_init = writes;
+	tpl_board_dram_done(-1);
+	check_value("tpl writes after a failed DRAM init", start, writes - after_init, 0);
+	check_value("tpl watchdog after a failed DRAM init", start, wdt_armed(), armed_before);
+	check_value("tpl stray accesses", start, stray, 0);
+
+	tpl_start(start);
+	tpl_board_dram_done(0);
+	check_value("tpl watchdog after DRAM init", start, wdt_armed(), 1);
+	check_value("tpl OS_REG7 after DRAM init", start, sim_os_reg7, counted);
+	check_value("tpl stray accesses", start, stray, 0);
 }
 
 int main(void)
@@ -67,6 +152,7 @@ int main(void)
 
 		check_value("wv_tries", reg, wv_tries(reg), n);
 		check_value("wv_tpl_wdt_before_dram", reg, wv_tpl_wdt_before_dram(reg), !guard);
+		check_tpl(reg, WV_OS_REG7_TRIES | (n < 0xff ? n + 1 : 0xff), n < 3);
 		check_value("wv_tries_next", reg, wv_tries_next(reg),
 			    WV_OS_REG7_TRIES | (n < 0xff ? n + 1 : 0xff));
 		check_decide(reg, 0, 1, guard ? WV_GUARD : WV_CONTINUE,
@@ -89,6 +175,7 @@ int main(void)
 	for (i = 0; i < sizeof(noise) / sizeof(noise[0]); i++) {
 		check_value("wv_tries", noise[i], wv_tries(noise[i]), 0);
 		check_value("wv_tpl_wdt_before_dram", noise[i], wv_tpl_wdt_before_dram(noise[i]), 1);
+		check_tpl(noise[i], WV_OS_REG7_TRIES | 1, 1);
 		check_value("wv_tries_next", noise[i], wv_tries_next(noise[i]),
 			    WV_OS_REG7_TRIES | 1);
 		check_decide(noise[i], 0, 1, WV_CONTINUE, WV_REASON_NONE);
@@ -119,5 +206,6 @@ int main(void)
 }
 EOF
 
-"$cc" -std=c99 -Wall -Wextra -Werror -I"$src" -o "$tmp/test" "$tmp/test.c" "$src/boot_guard.c"
+"$cc" -std=c99 -Wall -Wextra -Werror -I"$tmp/include" -I"$src" -o "$tmp/test" \
+	"$tmp/test.c" "$src/boot_guard.c" "$src/tpl_watchdog.c"
 "$tmp/test"

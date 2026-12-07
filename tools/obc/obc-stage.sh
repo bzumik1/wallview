@@ -463,6 +463,13 @@ done
 [ $# -ge 1 ] || usage
 cmd=$1
 shift
+case $cmd in
+state) [ $# -eq 0 ] || [ $# -eq 2 ] || usage ;;
+verify | s2 | arm) [ $# -eq 6 ] || usage ;;
+s1 | rearm | tries4 | way-back | copy2) [ $# -eq 2 ] || usage ;;
+disarm) [ $# -eq 0 ] || usage ;;
+*) usage ;;
+esac
 check_hooks
 check_disk
 check_lock
@@ -472,16 +479,15 @@ state | verify) ;;
 esac
 
 case $cmd in
-state) [ $# -eq 0 ] || [ $# -eq 2 ] || usage; cmd_state "$@" ;;
-verify) [ $# -eq 6 ] || usage; cmd_verify "$@" ;;
-s1) [ $# -eq 2 ] || usage; cmd_s1 "$@" ;;
-s2) [ $# -eq 6 ] || usage; cmd_s2 "$@" ;;
-arm) [ $# -eq 6 ] || usage; cmd_arm "$@" ;;
-rearm) [ $# -eq 2 ] || usage; cmd_rearm "$@" ;;
-disarm) [ $# -eq 0 ] || usage; write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
-tries4) [ $# -eq 2 ] || usage; cmd_tries4 "$@" ;;
-way-back) [ $# -eq 2 ] || usage; cmd_way_back "$@" ;;
-copy2) [ $# -eq 2 ] || usage; cmd_copy2 "$@" ;;
-*) usage ;;
+state) cmd_state "$@" ;;
+verify) cmd_verify "$@" ;;
+s1) cmd_s1 "$@" ;;
+s2) cmd_s2 "$@" ;;
+arm) cmd_arm "$@" ;;
+rearm) cmd_rearm "$@" ;;
+disarm) write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
+tries4) cmd_tries4 "$@" ;;
+way-back) cmd_way_back "$@" ;;
+copy2) cmd_copy2 "$@" ;;
 esac
 release_reboots

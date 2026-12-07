@@ -175,6 +175,17 @@ boot_tool=$work/boot-tool
 unchanged "a write without a hold"
 ok "writes hold reboots and release them; no hold, no write"
 
+for c in "disarm x" "s1" "rearm $work/backup" "s2 $B" "arm $B $I" "way-back $B x" "nosuch"; do
+	if run --write --lock "test owner" $c > "$work/out" 2>&1; then
+		cat "$work/out" >&2
+		fail "--write $c ran"
+	fi
+	grep -q '^usage: ' "$work/out" || { cat "$work/out" >&2; fail "--write $c did not print the usage"; }
+done
+[ ! -e "$work/holds" ] || fail "a --write with bad arguments held reboots: $(cat "$work/holds")"
+unchanged "a --write with bad arguments wrote"
+ok "a --write with bad arguments holds nothing and writes nothing"
+
 run_ok way-back $B
 [ "$(order)" = "" ] || fail "way-back dry run wrote"
 expect_out "dry run: would write zero to sector 64: 1 sectors to 64-64"
