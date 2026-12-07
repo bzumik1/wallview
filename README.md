@@ -65,9 +65,9 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | `buildroot/` | Buildroot `BR2_EXTERNAL` tree for the WallView OS root file system |
 | `agent/` | `wallview-agent`: Home Assistant integration over the ESPHome native API, optional MQTT (Rust) |
 | `tools/` | Android boot image builder, test image build script, kexec deploy scripts |
-| `reference/vendor/` | decompiled vendor device tree used as hardware reference |
+| `reference/vendor/` | decompiled vendor device tree: hardware reference, and the DTB our images carry for the vendor U-Boot |
 
-Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed; everyone backs up their own unit.
+Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit.
 
 ## Licence
 
@@ -76,4 +76,4 @@ MIT (`LICENSE`), with these exceptions:
 - `kernel/patches/`: GPL-2.0, like the Linux kernel they apply to.
 - `kernel/dts/`: GPL-2.0-or-later OR MIT, as stated in the file header (the usual licence of Linux device trees).
 - `agent/proto/`: from aioesphomeapi, MIT, unchanged.
-- `reference/vendor/`: decompiled from the vendor firmware, kept only as a hardware reference.
+- `reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts`: decompiled from the vendor firmware, matching Rockchip's device tree sources that ITEAD publishes, GPL-2.0-or-later OR MIT; compiled into the boot images for the vendor U-Boot (`reference/vendor/README.md`).

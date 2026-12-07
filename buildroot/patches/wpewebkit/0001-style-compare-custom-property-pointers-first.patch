@@ -8,7 +8,7 @@ equality). Home Assistant defines several hundred custom properties on
 comparison walked their parsed tokens. Check pointer equality before the
 deep comparison.
 
-Upstream-Status: Pending
+Upstream: not submitted yet
 ---
 --- a/Source/WebCore/rendering/style/StyleCustomPropertyData.cpp	2026-11-27 00:53:00.649079933 +0100
 +++ b/Source/WebCore/rendering/style/StyleCustomPropertyData.cpp	2026-11-27 00:53:06.748098388 +0100

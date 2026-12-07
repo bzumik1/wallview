@@ -153,7 +153,7 @@ Do this while the panel is still open.
 2. On the panel: `wallview-boot linux`.
 3. Unplug and plug the charger **without** BOOT. The panel must come up with display and Wi-Fi on its own.
 4. Hold BOOT and plug into the PC: `rkdeveloptool ld` must show `Loader`. With the vendor DTB in `recovery` U-Boot still sees the button and the USB PHY.
-5. Unplug, assemble, connect mains. From now on everything is done over Wi-Fi; to go back to Android run `wallview-boot android` and reboot.
+5. Unplug, assemble, connect mains. From now on everything is done over Wi-Fi; to go back to Android run `wallview-boot android` and reboot. That works only while `system` still holds Android, as on the layout this guide sets up. The A/B migration of the [OTA design](ota.md#migration-of-the-development-panel) overwrites `system`; after that the command leaves a vendor boot that does not come back by itself (a boot loop per the [OTA failure table](ota.md#power-cut-or-failure-at-each-step), or a stop in Loader mode once Android's init fails to mount `system`; inferred, never tried) instead of WallView, and only the BOOT button or USB, with the panel opened, gets it back: BOOT with a charger for one start of `recovery`, then `wallview-boot linux`, or Loader mode and writing BCB `boot-recovery` from there.
 
 ## Two-stage boot
 
@@ -162,6 +162,8 @@ The `recovery` partition holds the **loader**. U-Boot boots it with the vendor D
 The loader and the slots currently contain the same image; the loader is a separate copy so that a broken or interrupted slot update can never take the loader with it.
 
 ## Autoboot, slots and fallbacks
+
+This section describes the legacy layout, which a panel set up with this guide has. On the A/B layout, after the [migration](ota.md#migration-of-the-development-panel), `cache` 0–64 MiB holds the boot copy of the active slot, golden is a rescue system that repairs the boot copy and retries or switches slots, golden resets the counter itself, as do the good slot's mark-good and `wallview-state userspace-up` ([counter writers](ota.md#counter-writers)), and updates are RAUC bundles; `wallview-boot install`, `promote` and `install-panel.sh` are not used in normal operation there, since they bypass the state record ([WallView OS: eMMC layout](wallview-os.md#emmc-layout), [OTA: golden](ota.md#golden)).
 
 For an assembled panel (no BOOT button, no USB, mains power) the BCB `boot-recovery` is written to `misc`; U-Boot then selects `recovery` on every power-up, still running on the vendor DTB. BOOT + PC still gives Loader mode with the BCB set (tested).
 
@@ -179,7 +181,7 @@ The loader keeps a boot counter in `misc` sector 2046 (`WALLVIEW-TRIES=<n>`; any
 | 3 and more | `golden`, then `primary` |
 | no slot loadable | clears the BCB and reboots into Android |
 
-`golden` is sticky: only a healthy `primary` boot resets the counter (the health supervisor, see [Unattended recovery](wallview-os.md#unattended-recovery)), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
+On the legacy layout `golden` is sticky: only a healthy `primary` boot resets the counter (the health supervisor, see [Unattended recovery](wallview-os.md#unattended-recovery)), so after two failed `primary` boots the panel stays on `golden` until `wallview-boot reset`. Repeated failures never lead to Android.
 
 Health and recovery in the WallView stage:
 
@@ -195,7 +197,7 @@ Commands on the panel (`wallview-boot`):
 |---|---|
 | `wallview-boot status` | checksums of the three slots, BCB and counter |
 | `wallview-boot linux` | write BCB `boot-recovery` (autoboot WallView) |
-| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode) |
+| `wallview-boot android` | clear BCB (next boot is Android, which restores the stock `recovery`; coming back needs Loader mode). Use only while `system` still holds Android: after the A/B migration the panel does not come back by itself and needs the BOOT button |
 | `wallview-boot reset` | counter to 0 |
 | `wallview-boot confirm` | counter to 0 unless it is above 2 (a pending `rescue`) |
 | `wallview-boot rescue` | counter to 99: the next boots start `golden` until `reset` |

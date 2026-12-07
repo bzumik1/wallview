@@ -14,7 +14,7 @@ Dashboard URL: as long as `/data/wallview/url` does not exist, the agent looks f
 
 To hand the panel to another Home Assistant, delete `/data/wallview/api.key` and restart the agent.
 
-The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSPanel Pro", project "WallView.WallView OS" with the agent version, platform `HOST`. ESPHome firmware updates do not apply to it; WallView OS updates will be offered through an `update` entity of the same API (phase 6).
+The panel identifies itself honestly: manufacturer "WallView", model "Sonoff NSPanel Pro", project "WallView.WallView OS" with the agent version, platform `HOST`. ESPHome firmware updates do not apply to it; WallView OS updates are offered and installed through the `update` entity "WallView OS" of the same API ([OTA](ota.md#agent-and-home-assistant)).
 
 ## Dashboard
 
@@ -71,7 +71,7 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Last restart | text sensor (timestamp), diagnostic | when this boot started; unknown until the time is known |
 | Fault restarts, Power cuts | sensors (total increasing), diagnostic | `/data/wallview/log/fault-restarts` and `power-cuts`; unknown when they cannot be read |
 | Last incident detail, Last incident | text sensor, text sensor (timestamp); diagnostic | the last incident sent to Home Assistant and when it happened (for a restart, the last sign of life of the ended boot) |
-| WallView OS | update (firmware), config | the running and the offered OS version, see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant); installing comes with OTA step 7b |
+| WallView OS | update (firmware), config | the running and the offered OS version; Install downloads the offered bundle, installs it into the other slot and restarts the panel into it for a trial (refused unless the running slot is good and primary, so only on the A/B layout), see [OTA: Agent and Home Assistant](ota.md#agent-and-home-assistant) |
 | Update channel | select, config | `/data/wallview/update`: Stable, Beta, and Dev on development images (default Dev there, Stable on release images) |
 | Update source URL | text, config | `/data/wallview/update`: the base URL of the channel files, http(s) with an IP address or a DNS name; empty restores the default |
 | Check for updates automatically | switch, config | `/data/wallview/update`: on by default |

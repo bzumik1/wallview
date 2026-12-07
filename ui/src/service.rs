@@ -183,6 +183,7 @@ fn agent_silent(heard: Instant, now: Instant) -> bool {
 
 pub fn run(options: Options) -> Result<(), String> {
     let fonts = Fonts::load(&options.fonts).map_err(|error| format!("fonts: {error}"))?;
+    std::thread::spawn(crate::screens::prepare);
     let mut presenter = Presenter::connect()?;
     log(format!("connected to the compositor, {} globals", presenter.globals.len()));
     let mut clock_checked = false;
