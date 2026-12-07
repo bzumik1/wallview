@@ -1,0 +1,201 @@
+#!/bin/sh
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/obc-rescue-test.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+pass=0
+fail=0
+
+ok() {
+	pass=$((pass + 1))
+	echo "ok   $1"
+}
+
+bad() {
+	fail=$((fail + 1))
+	echo "FAIL $1"
+}
+
+sha() {
+	shasum -a 256 "$1" | awk '{ print $1 }'
+}
+
+cat >"$tmp/rkdev" <<'EOF'
+#!/bin/sh
+sim=$OBC_SIM
+echo "$*" >>"$sim/calls"
+case $1 in
+ld)
+	if [ -e "$sim/absent" ]; then
+		echo "not found any devices!"
+		exit 1
+	fi
+	if [ -e "$sim/loader" ]; then
+		echo "DevNo=1	Vid=0x2207,Pid=0x330d,LocationID=101	Loader"
+	else
+		echo "DevNo=1	Vid=0x2207,Pid=0x330d,LocationID=101	Maskrom"
+	fi
+	;;
+db)
+	[ -e "$sim/db-fails" ] && exit 1
+	touch "$sim/loader"
+	;;
+wl)
+	[ -e "$sim/loader" ] || exit 1
+	dd if="$3" of="$sim/disk" bs=512 seek="$2" conv=notrunc 2>/dev/null
+	if [ -e "$sim/wl-corrupts" ]; then
+		printf 'X' | dd of="$sim/disk" bs=1 seek=$(($2 * 512)) conv=notrunc 2>/dev/null
+	fi
+	;;
+rl)
+	[ -e "$sim/loader" ] || exit 1
+	dd if="$sim/disk" of="$4" bs=512 skip="$2" count="$3" 2>/dev/null
+	;;
+rd)
+	rm -f "$sim/loader"
+	;;
+*)
+	exit 1
+	;;
+esac
+EOF
+chmod +x "$tmp/rkdev"
+
+python3 -I - "$tmp/backup.img" <<'EOF'
+import os, sys
+data = bytearray(os.urandom(16384 * 512))
+for n in (64, 1088, 2112, 3136, 4160):
+    data[n * 512:n * 512 + 4] = b"RKNS"
+data[1088 * 512:2112 * 512] = data[64 * 512:1088 * 512]
+open(sys.argv[1], "wb").write(data)
+EOF
+printf 'RKBOOT' >"$tmp/loader.bin"
+backup_sha=$(sha "$tmp/backup.img")
+
+new_sim() {
+	rm -rf "$tmp/sim"
+	mkdir "$tmp/sim"
+	dd if=/dev/urandom of="$tmp/sim/disk" bs=512 count=20000 2>/dev/null
+	cp "$tmp/sim/disk" "$tmp/sim/disk.before"
+	: >"$tmp/sim/calls"
+}
+
+rescue() {
+	OBC_SIM=$tmp/sim OBC_RKDEV=$tmp/rkdev OBC_WAIT=${WAIT:-5} sh "$here/obc-rescue.sh" "$@" >"$tmp/out" 2>&1
+}
+
+idb_check_loader_stub() {
+	mkdir -p "$tmp/tools"
+	cp "$here/obc-rescue.sh" "$tmp/tools/"
+	cat >"$tmp/tools/idb-check.py" <<'EOF'
+import subprocess, sys
+if sys.argv[1] == "loader":
+    sys.exit(0 if open(sys.argv[2], "rb").read(6) == b"RKBOOT" else 1)
+sys.exit(subprocess.call([sys.executable, "-I", sys.argv[0].replace("tools/idb-check.py", "real-idb-check.py")] + sys.argv[1:]))
+EOF
+	cp "$here/idb-check.py" "$tmp/real-idb-check.py"
+	here=$tmp/tools
+}
+
+idb_check_loader_stub
+loader_sha=$(sha "$tmp/loader.bin")
+
+new_sim
+if rescue zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'dry run' "$tmp/out" &&
+	cmp -s "$tmp/sim/disk" "$tmp/sim/disk.before" && ! grep -qE '^(db|wl|rl|rd)' "$tmp/sim/calls"; then
+	ok "dry run touches no device"
+else
+	bad "dry run touches no device"
+fi
+
+for mode in zero64 copy1 head; do
+	new_sim
+	case $mode in
+	zero64) dd if=/dev/zero of="$tmp/want" bs=512 count=1 2>/dev/null; start=64 count=1 ;;
+	copy1) dd if="$tmp/backup.img" of="$tmp/want" bs=512 skip=64 count=1024 2>/dev/null; start=64 count=1024 ;;
+	head) cp "$tmp/backup.img" "$tmp/want"; start=0 count=16384 ;;
+	esac
+	if rescue --run "$mode" "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q PASS "$tmp/out"; then
+		dd if="$tmp/sim/disk" of="$tmp/got" bs=512 skip="$start" count="$count" 2>/dev/null
+		dd if="$tmp/sim/disk" of="$tmp/rest-after" bs=512 skip=$((start + count)) 2>/dev/null
+		dd if="$tmp/sim/disk.before" of="$tmp/rest-before" bs=512 skip=$((start + count)) 2>/dev/null
+		dd if="$tmp/sim/disk" of="$tmp/low-after" bs=512 count="$start" 2>/dev/null
+		dd if="$tmp/sim/disk.before" of="$tmp/low-before" bs=512 count="$start" 2>/dev/null
+		if cmp -s "$tmp/got" "$tmp/want" && cmp -s "$tmp/rest-after" "$tmp/rest-before" && cmp -s "$tmp/low-after" "$tmp/low-before" &&
+			[ "$(grep -c '^db ' "$tmp/sim/calls")" = 1 ] && [ "$(grep -c '^wl ' "$tmp/sim/calls")" = 1 ] && tail -1 "$tmp/sim/calls" | grep -q '^rd'; then
+			ok "$mode writes exactly sectors $start-$((start + count - 1)) and reads them back"
+		else
+			bad "$mode writes exactly sectors $start-$((start + count - 1)) and reads them back"
+		fi
+	else
+		cat "$tmp/out"
+		bad "$mode run"
+	fi
+done
+
+new_sim
+if ! rescue --run copy1 "$tmp/loader.bin" 0000 "$tmp/backup.img" "$backup_sha" && grep -q 'STOP: sha256 of' "$tmp/out" && [ ! -s "$tmp/sim/calls" ]; then
+	ok "wrong loader hash stops before any device command"
+else
+	bad "wrong loader hash stops before any device command"
+fi
+
+new_sim
+if ! rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" 0000 && grep -q 'STOP: sha256 of' "$tmp/out" && [ ! -s "$tmp/sim/calls" ]; then
+	ok "wrong backup hash stops before any device command"
+else
+	bad "wrong backup hash stops before any device command"
+fi
+
+cp "$tmp/backup.img" "$tmp/backup-bad.img"
+printf 'XXXX' | dd of="$tmp/backup-bad.img" bs=1 seek=$((2112 * 512)) conv=notrunc 2>/dev/null
+new_sim
+if ! rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup-bad.img" "$(sha "$tmp/backup-bad.img")" && grep -q 'five ID block copies' "$tmp/out" && [ ! -s "$tmp/sim/calls" ]; then
+	ok "a backup without five ID block copies stops"
+else
+	bad "a backup without five ID block copies stops"
+fi
+
+cp "$tmp/backup.img" "$tmp/backup-diff.img"
+printf 'Y' | dd of="$tmp/backup-diff.img" bs=1 seek=$((1500 * 512)) conv=notrunc 2>/dev/null
+new_sim
+if ! rescue --run copy1 "$tmp/loader.bin" "$loader_sha" "$tmp/backup-diff.img" "$(sha "$tmp/backup-diff.img")" && grep -q 'copies 1 and 2 of the backup differ' "$tmp/out" && [ ! -s "$tmp/sim/calls" ]; then
+	ok "a backup whose copies 1 and 2 differ stops"
+else
+	bad "a backup whose copies 1 and 2 differ stops"
+fi
+
+new_sim
+touch "$tmp/sim/wl-corrupts"
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'read-back differs' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
+	ok "a bad read-back stops without rd"
+else
+	bad "a bad read-back stops without rd"
+fi
+
+new_sim
+touch "$tmp/sim/db-fails"
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'db failed' "$tmp/out" && ! grep -q '^wl' "$tmp/sim/calls"; then
+	ok "a failed db stops before any write"
+else
+	bad "a failed db stops before any write"
+fi
+
+new_sim
+touch "$tmp/sim/absent"
+if ! WAIT=1 rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'no Maskrom device' "$tmp/out" && ! grep -qE '^(db|wl)' "$tmp/sim/calls"; then
+	ok "no device: stops after the wait"
+else
+	bad "no device: stops after the wait"
+fi
+
+new_sim
+if ! rescue --run other "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && [ ! -s "$tmp/sim/calls" ]; then
+	ok "unknown mode refused"
+else
+	bad "unknown mode refused"
+fi
+
+echo "$pass passed, $fail failed"
+[ "$fail" = 0 ]

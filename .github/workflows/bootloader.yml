@@ -48,6 +48,9 @@ jobs:
       - name: Test the boot guard decisions
         run: sh tools/obc/test-spl-guard.sh
 
+      - name: Test the rescue script
+        run: sh tools/obc/test-obc-rescue.sh
+
       - name: Fetch rkbin
         run: |
           git init -q "$HOME/rkbin"
