@@ -784,6 +784,14 @@ includes three `trk_rule` calls at +1.9 each (`trk_rule` is C with two pads, `PA
 and `PAD_CYCLES(19)` on the near return; +0.8 to +1.9 per call when touched); `publish` and
 `trk_smooth_post` equal; `main_scan` +260 to +326 and `noise_listen` -62 when touched (ROM code, not padded: its
 length follows the app code around it, -72 before the three functions above were padded).
+Lockstep after the IRQ4 and `proximity` pads (behaviour reviewer, aligned input, the 10 scenarios, image of
+79676ad2, whose `frame_wait` pad is still a count-down loop; 9af9a4f1 makes it nops with the same timing): every host event within the
+0.77 ms bound, largest shift per scenario `standard` 139.3 µs, `multi6` 159.5, `targeted` 139.3, `recal` 148.6,
+`multi4` 166.6, `idle` 139.3, `palm` 139.3, `mid63` 139.3, `noack` 135.7, `palmrun` 148.7 (most of it the start-up
++150 µs tolerance above); in no scenario is the last tenth of the run above the largest shift before it, so nothing
+grows. Content identical in all except `standard`, one `0xD040` read one count apart (the known F1 timing read, at
+601.2 ms). Before these pads `standard` reached 931.8 µs (101 events over the bound) and `targeted` 598 µs, still
+growing; after the IRQ4 pads alone 687.5 and 405.3 µs, the rest from `proximity`.
 
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
