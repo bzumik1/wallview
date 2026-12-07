@@ -229,11 +229,11 @@ export const detailStyles = css`
   .chip.on{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
   .v{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:500;color:var(--wv-primary-light)}
   .v span{color:var(--wv-text)}
-  .pending{opacity:.6}
+  .pending:not([disabled]){opacity:.6}
   .warn{color:var(--wv-warning)}
   [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(255,255,255,.08);pointer-events:none}
   :host([offline]) :is(${unsafeCSS(OFFLINE_DIMMED)}){opacity:${disabledOpacity}}
-  :host([offline]) :is(${unsafeCSS(OFFLINE_DIMMED)}) [disabled]{opacity:1}
+  :host([offline]) :is(${unsafeCSS(OFFLINE_DIMMED)}) :is(${unsafeCSS(OFFLINE_DIMMED)},[disabled]){opacity:1}
 `;
 
 const sameTarget = (a: DetailConfig, b: DetailConfig): boolean => a.entity === b.entity && (a.entities ?? []).join() === (b.entities ?? []).join();
