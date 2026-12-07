@@ -197,9 +197,13 @@ ACK_WAIT_PASSES = 37500
 
 def publish_case(**kw):
     c = dict(pin=2, mode=0, port=0x0F, hook=0, recal=0, sent=0, quiet=0, touches=1, key_report=6, keys=0,
-             key_state=0, gesture=0, palm=0, report0=0, ack=0)
+             key_state=0, gesture=0, palm=0, report0=0, ack=0, mode_after=None)
     c.update(kw)
     return c
+
+
+def publish_mode_after(c):
+    return c["mode"] if c["mode_after"] is None else c["mode_after"]
 
 
 def publish_wanted(c):
@@ -208,7 +212,8 @@ def publish_wanted(c):
 
 
 def publish_waits(c):
-    return (not (c["mode"] and c["hook"]) and publish_wanted(c) and not (c["palm"] and c["mode"] == 0))
+    return (not (c["mode"] and c["hook"]) and publish_wanted(c)
+            and not (c["palm"] and publish_mode_after(c) == 0))
 
 
 def ref_publish(c):
@@ -219,7 +224,8 @@ def ref_publish(c):
     pulse = [0, 0, 0]
     build = [0, 0, 0, 0, 0]
     base, accesses, order = 0x1234, 0, 0
-    signal = lambda p: p & ~bit & 0xFF if c["mode"] == 0 else p | bit
+    after = publish_mode_after(c)
+    signal = lambda p: p & ~bit & 0xFF if after == 0 else p | bit
 
     def write(index, value):
         nonlocal order
@@ -230,7 +236,7 @@ def ref_publish(c):
     if not (c["mode"] and c["hook"]):
         if publish_wanted(c):
             sent = 0x55
-            if c["palm"] and c["mode"] == 0:
+            if c["palm"] and after == 0:
                 if c["palm"] in (59, 1):
                     for index, value in enumerate((0xAB, 0, 0, 0, 0, 0, 0xAB)):
                         write(index, value)

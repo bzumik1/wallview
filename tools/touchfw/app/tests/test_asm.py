@@ -250,6 +250,7 @@ class Target:
         for target in self.stubs:
             self.chip.mu.hook_add(UC_HOOK_CODE, self.on_stub, begin=target, end=target)
         self.hook_result = 0
+        self.hook_mode = None
         self.smooth = (0, 0)
 
     def reset(self, cfg=None):
@@ -284,6 +285,8 @@ class Target:
         self.calls.append((name, r, state))
         if name == "rom_publish_hook":
             uc.reg_write(self.arm.UC_ARM_REG_R0, self.hook_result)
+            if self.hook_mode is not None:
+                uc.mem_write(0x20000AB2, bytes([self.hook_mode]))
         elif name == "rom_smooth":
             for field, delta in zip((0x0E, 0x10), self.smooth):
                 value = struct.unpack("<H", bytes(self.chip.read_ram(r[0] + field, 2)))[0]
@@ -743,6 +746,10 @@ class TargetAsm(unittest.TestCase):
         cases += [case(mode=m, palm=p, report0=0xAB) for m in (2, 7, 0xC) for p in (1, 59, 30)]
         cases += [case(palm=59, pin=p, port=port) for p in (0, 2, 7) for port in (0x00, 0xFF, 0x5A)]
         cases += [case(mode=2, touches=0, keys=6, key_state=0x80, report0=0xAB)]
+        cases += [case(mode=m, mode_after=0, palm=p, report0=0xAB, **kw) for m in (2, 7) for p in (0, 1, 30, 59)
+                  for kw in ({}, dict(touches=0, keys=6, key_state=0x80))]
+        cases += [case(mode=m, mode_after=0, touches=0, sent=s, recal=r, quiet=6) for m in (2, 7)
+                  for s, r in ((0, 0x55), (0x55, 0))]
         rng = random.Random(16)
         for _ in range(2000):
             c = publish_case(pin=rng.choice((0, 2, 7)), mode=rng.choice((0, 0, 0, 1, 2, 3, 7, 0xC)),
@@ -765,6 +772,7 @@ class TargetAsm(unittest.TestCase):
             t.put(0x20000AB2, [c["mode"]])
             t.set_io(INT_PORT, c["port"])
             t.hook_result = c["hook"]
+            t.hook_mode = c["mode_after"]
             t.put(0x20000064, [c["sent"], c["recal"]])
             t.put(0x20000A1D, [c["quiet"]])
             t.put(0x20000A23, [c["touches"]])
