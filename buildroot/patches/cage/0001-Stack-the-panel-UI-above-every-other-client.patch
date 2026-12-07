@@ -9,7 +9,7 @@ uid is CAGE_UI_UID go into a tree above every other view; touch follows
 the scene, so the UI also receives every touch on it. Drag icons stay in
 the lower tree.
 
-Upstream-Status: Inappropriate [WallView specific]
+Upstream: N/A WallView specific
 ---
  cage.c   | 42 ++++++++++++++++++++++++++++++++++++++++++
  seat.c   |  2 +-
