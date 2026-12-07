@@ -15,6 +15,8 @@ const REFERENCE_ACTIVITY: f64 = 10.0;
 const FLOOR_WINDOW: usize = 64;
 const FLOOR_COUNT: usize = 4;
 const FLOOR_DROP: f64 = 0.5;
+const RELEASE_LEVEL: f64 = 100.0;
+const HOLD_LIMIT: usize = 120 * SAMPLE_RATE / BLOCK;
 const POWER_SMOOTHING: f64 = 0.35 / PARTITIONS as f64;
 const SPECTRUM_SMOOTHING: f64 = BLOCK as f64 / SAMPLE_RATE as f64;
 const LEAK_BETA: f64 = 2.0 * BLOCK as f64 / SAMPLE_RATE as f64;
@@ -42,9 +44,7 @@ pub struct Mdf {
     adapted: bool,
     microphone_last: f32,
     count: u64,
-    reference_floor: Floor,
-    microphone_floor: Floor,
-    reference_active: bool,
+    floors: Floors,
     fade_in: [f32; BLOCK],
     fade_out: [f32; BLOCK],
     fft: Fft<f32>,
@@ -71,16 +71,40 @@ impl Floor {
         self.tracker.floor()
     }
 
-    fn push(&mut self, energy: f64, playing: bool) {
+    fn push(&mut self, energy: f64, holding: bool) {
         let current = self.tracker.floor();
-        if self.pushed % FLOOR_WINDOW == 0 || self.bound == 0.0 {
+        if self.pushed.is_multiple_of(FLOOR_WINDOW) || self.bound == 0.0 {
             self.bound = FLOOR_DROP * current;
         }
-        if playing && current > 0.0 && !(self.bound..current).contains(&energy) {
+        if holding && current > 0.0 && !(self.bound..current).contains(&energy) {
             return;
         }
         self.tracker.push(energy.max(self.bound));
         self.pushed += 1;
+    }
+}
+
+struct Floors {
+    reference: Floor,
+    microphone: Floor,
+    active: bool,
+    held: usize,
+    near: usize,
+}
+
+impl Floors {
+    fn new() -> Self {
+        Floors { reference: Floor::new(), microphone: Floor::new(), active: false, held: 0, near: 0 }
+    }
+
+    fn push(&mut self, reference: f64, microphone: f64) {
+        let holding = self.active && self.near < FLOOR_WINDOW && self.held < HOLD_LIMIT;
+        self.reference.push(reference, holding);
+        self.microphone.push(microphone, holding);
+        let floor = self.reference.level();
+        self.active = reference > REFERENCE_ACTIVITY * floor + BLOCK as f64 * EPS;
+        self.held = if self.active { self.held + 1 } else { 0 };
+        self.near = if reference < RELEASE_LEVEL * floor { self.near + 1 } else { 0 };
     }
 }
 
@@ -115,9 +139,7 @@ impl Mdf {
             adapted: false,
             microphone_last: 0.0,
             count: 0,
-            reference_floor: Floor::new(),
-            microphone_floor: Floor::new(),
-            reference_active: false,
+            floors: Floors::new(),
             fade_in,
             fade_out,
             fft: Fft::new(2 * BLOCK),
@@ -127,7 +149,7 @@ impl Mdf {
     }
 
     pub fn reference_active(&self) -> bool {
-        self.reference_active
+        self.floors.active
     }
 
     pub fn foreground(&self) -> &Filter {
@@ -245,10 +267,8 @@ impl Mdf {
         self.spectra[0] = self.transform(previous, reference);
         let sxx = dot(reference, reference);
         let input_energy = dot(&input, &input);
-        self.reference_floor.push(sxx, self.reference_active);
-        self.microphone_floor.push(input_energy, self.reference_active);
-        let see_floor = self.microphone_floor.level() + BLOCK as f64 * EPS;
-        self.reference_active = sxx > REFERENCE_ACTIVITY * self.reference_floor.level() + BLOCK as f64 * EPS;
+        self.floors.push(sxx, input_energy);
+        let see_floor = self.floors.microphone.level() + BLOCK as f64 * EPS;
         let reference_power: [f32; BINS] = self.spectra[0].map(norm);
         let foreground_output = self.filter_output(false);
         let mut foreground_error = [0.0f32; BLOCK];
@@ -353,12 +373,54 @@ impl Mdf {
                 self.step[bin] = (STEP_SCALE * residual / (energy * (self.power[bin] + regularisation) as f64)) as f32;
             }
         } else {
-            let rate = if self.reference_active { INITIAL_RATE } else { 0.0 };
+            let rate = if self.floors.active { INITIAL_RATE } else { 0.0 };
             for bin in 0..BINS {
                 self.step[bin] = rate as f32 / (self.power[bin] + regularisation);
             }
             self.adapted_sum += rate;
         }
         (error_out, echo_out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: usize = SAMPLE_RATE / BLOCK;
+
+    fn idle(index: usize) -> f64 {
+        1e-6 * (1.0 + 1.5 * ((index * 7919) % 101) as f64 / 100.0)
+    }
+
+    fn music(index: usize) -> f64 {
+        1e-3 * (0.5 + 1.5 * ((index * 104_729) % 97) as f64 / 96.0)
+    }
+
+    fn activity(floors: &mut Floors, energies: impl Iterator<Item = f64>) -> Vec<bool> {
+        energies
+            .map(|energy| {
+                floors.push(energy, 1e-6);
+                floors.active
+            })
+            .collect()
+    }
+
+    #[test]
+    fn continuous_playback_stays_active_until_the_hold_limit() {
+        let mut floors = Floors::new();
+        activity(&mut floors, (0..2 * SECOND).map(idle));
+        let playing = activity(&mut floors, (0..HOLD_LIMIT - SECOND).map(music));
+        assert!(playing.iter().all(|&active| active));
+    }
+
+    #[test]
+    fn a_hold_on_idle_noise_ends_at_the_hold_limit() {
+        let mut floors = Floors::new();
+        activity(&mut floors, (0..2 * SECOND).map(idle));
+        activity(&mut floors, (0..5 * SECOND).map(|index| 1e-3 * idle(index)));
+        let after = activity(&mut floors, (0..HOLD_LIMIT + 4 * SECOND).map(idle));
+        assert!(after[SECOND..HOLD_LIMIT - SECOND].iter().all(|&active| active));
+        assert!(after[after.len() - SECOND..].iter().all(|&active| !active));
     }
 }

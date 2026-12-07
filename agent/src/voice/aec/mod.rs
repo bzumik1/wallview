@@ -587,11 +587,67 @@ mod tests {
         ];
         for quiet in &cases {
             let (active, inactive_after, reduction) = music_between_idle(quiet);
-            let case = format!("{} blocks at {} s scaled {} after {} s of idle", quiet.blocks, quiet.at_s, quiet.scale, quiet.lead_s);
+            let case = format!("{} reference blocks at {} s scaled {} after {} s of idle", quiet.blocks, quiet.at_s, quiet.scale, quiet.lead_s);
             assert!(active >= 0.95, "{case}: reference active in {active} of the music");
             assert!(inactive_after >= 0.9, "{case}: reference inactive in {inactive_after} of the idle after it");
             assert!(reduction >= 24.0, "{case}: {reduction}");
         }
+    }
+
+    fn activity(reference: &[f32]) -> Vec<bool> {
+        let mut noise = Noise(23);
+        let microphone = room(reference, 600, &mut noise);
+        let mut canceller = Canceller::new(Preset::Balanced);
+        blocks(reference, &microphone)
+            .map(|(reference, microphone)| {
+                canceller.process(reference, microphone);
+                canceller.mdf.reference_active()
+            })
+            .collect()
+    }
+
+    fn music_with_dropout(noise: &mut Noise, at_s: f64, quiet: Vec<f32>, idle_s: usize) -> Vec<f32> {
+        let mut reference = idle(noise, SAMPLE_RATE / 2);
+        let mut music = chords(noise, 12 * SAMPLE_RATE, 0.05);
+        let at = (at_s * SAMPLE_RATE as f64) as usize;
+        music[at..at + quiet.len()].copy_from_slice(&quiet);
+        reference.extend(music);
+        reference.extend(idle(noise, idle_s * SAMPLE_RATE));
+        reference
+    }
+
+    #[test]
+    fn the_floor_gate_lets_go_of_idle_noise() {
+        let mut noise = Noise(19);
+        let second = SAMPLE_RATE;
+        let quiet_idle = |noise: &mut Noise, samples: usize, scale: f32| idle(noise, samples).iter().map(|value| value * scale).collect::<Vec<f32>>();
+        let zero_short = music_with_dropout(&mut noise, 6.0, vec![0.0; 3 * second / 2], 6);
+        let quiet = quiet_idle(&mut noise, 3 * second, 0.316);
+        let quiet_dropout = music_with_dropout(&mut noise, 4.0, quiet, 6);
+        let mut idle_dip = idle(&mut noise, 2 * second);
+        idle_dip.extend(quiet_idle(&mut noise, 2 * second, 0.316));
+        idle_dip.extend(idle(&mut noise, 6 * second));
+        let mut partial = vec![0.0; 2 * 64 * BLOCK];
+        let first = idle(&mut noise, BLOCK);
+        partial.extend((0..BLOCK).map(|index| if index % 16 == 0 { first[index].max(1.0 / 32768.0) } else { 0.0 }));
+        partial.extend(idle(&mut noise, 6 * second));
+        let cases = [
+            ("music with 1.5 s of digital zero", zero_short),
+            ("music with 3 s of idle 10 dB lower", quiet_dropout),
+            ("idle 10 dB lower for 2 s", idle_dip),
+            ("a first block with 8 non-zero samples", partial),
+        ];
+        let tail = 2 * second / BLOCK;
+        let latched: Vec<String> = cases
+            .iter()
+            .filter_map(|(case, reference)| {
+                let active = activity(reference);
+                let last = &active[active.len() - tail..];
+                let inactive = last.iter().filter(|&&value| !value).count() as f64 / last.len() as f64;
+                (inactive < 0.95).then(|| format!("{case}: reference inactive in {inactive} of the last 2 s"))
+            })
+            .collect();
+        assert!(latched.is_empty(), "{latched:#?}");
     }
 
     #[test]
