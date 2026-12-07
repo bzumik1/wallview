@@ -370,6 +370,7 @@ impl Engine {
             match &event {
                 Event::Connected { page: current, .. } => *page = current.clone(),
                 Event::PageLoaded(current) => *page = Some(current.clone()),
+                Event::AuthorizeSeen { origin } => *page = Some(Page { class: PageClass::Authorize, origin: Some(origin.clone()) }),
                 Event::Disconnected | Event::BrowserExited | Event::Crashed => *page = None,
                 _ => {}
             }
@@ -764,6 +765,42 @@ mod tests {
         engine.publish(Event::PageLoaded(page(PageClass::Dashboard, Some("http://ha.local:8123"))));
         engine.publish(Event::Crashed);
         assert_eq!(engine.page(), None);
+    }
+
+    #[test]
+    fn the_login_page_shows_from_its_commit() {
+        let origin = "http://ha.local:8123";
+        let engine = Engine::default();
+        engine.publish(Event::NavigationStarted);
+        engine.publish(Event::PageLoaded(page(PageClass::Dashboard, Some(origin))));
+        let waiting = engine.inner.health.lock().unwrap().clone();
+        engine.publish(Event::AuthorizeSeen { origin: origin.into() });
+        assert_eq!(engine.page(), Some(page(PageClass::Authorize, Some(origin))));
+        assert_eq!(*engine.inner.health.lock().unwrap(), waiting);
+        engine.publish(Event::NavigationStarted);
+        assert_eq!(engine.page(), Some(page(PageClass::Authorize, Some(origin))));
+        assert!(!engine.certificate_error());
+        engine.publish(Event::PageLoaded(page(PageClass::HandOver, Some(origin))));
+        assert_eq!(engine.page(), Some(page(PageClass::HandOver, Some(origin))));
+        engine.publish(Event::PageLoaded(page(PageClass::Authorize, Some(origin))));
+        engine.publish(Event::AuthorizeSeen { origin: origin.into() });
+        assert_eq!(engine.page(), Some(page(PageClass::Authorize, Some(origin))));
+        engine.publish(Event::Crashed);
+        assert_eq!(engine.page(), None);
+    }
+
+    #[test]
+    fn a_login_page_after_an_error_page_is_not_reloaded_when_home_assistant_connects() {
+        let origin = "https://ha.local:8123";
+        let engine = Engine::default();
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        engine.publish(Event::AuthorizeSeen { origin: origin.into() });
+        let before = engine.inner.health.lock().unwrap().next_reload;
+        engine.api_connection_opened();
+        assert_eq!(engine.inner.health.lock().unwrap().next_reload, before);
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        engine.api_connection_opened();
+        assert!(engine.reload_due(Instant::now()));
     }
 
     #[test]
