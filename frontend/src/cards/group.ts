@@ -67,7 +67,7 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
     const action = target.dataset.press;
     const ids = this.config.entities.filter((id) => hass.states[id] && hass.states[id].state !== "unavailable");
     if (this.blinds) {
-      if (action === "open" || action === "close" || action === "stop") {
+      if ((action === "open" || action === "close" || action === "stop") && ids.length) {
         const service = action === "stop" ? "stop_cover" : `${action}_cover`;
         const shown = action === "stop" ? "idle" : action === "open" ? "opening" : "closing";
         this.command((h) => coversDone(action, ids.map((id) => h.states[id]?.state)), () => hass.callService("cover", service, {}, { entity_id: ids }), shown);
@@ -86,6 +86,7 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
   private blindsTile(hass: HomeAssistant, name: string) {
     const lang = hass.locale?.language;
     const states = this.config.entities.map((id) => hass.states[id]?.state).filter((s): s is string => !!s);
+    const inactive = this.showsOffline || !states.some((s) => s !== "unavailable");
     const open = states.filter(OPEN).length;
     const shown = typeof this.pending?.shown === "string" ? this.pending.shown : undefined;
     const opening = shown ? shown === "opening" : states.includes("opening");
@@ -98,8 +99,8 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
       <div class="hd">${icon("blinds", 18)}<div class="name">${name}</div></div>
       ${line}
       <div class="btns">
-        <button data-press=${opening ? "stop" : "open"} class=${opening ? "stop" : ""} ?disabled=${this.disconnected || !this.stopArmed("open", opening)} aria-label="open">${icon(opening ? "stopf" : "up", opening ? 18 : 22)}</button>
-        <button data-press=${closing ? "stop" : "close"} class=${closing ? "stop" : ""} ?disabled=${this.disconnected || !this.stopArmed("close", closing)} aria-label="close">${icon(closing ? "stopf" : "down", closing ? 18 : 22)}</button>
+        <button data-press=${opening ? "stop" : "open"} class=${opening ? "stop" : ""} ?disabled=${inactive || !this.stopArmed("open", opening)} aria-label="open">${icon(opening ? "stopf" : "up", opening ? 18 : 22)}</button>
+        <button data-press=${closing ? "stop" : "close"} class=${closing ? "stop" : ""} ?disabled=${inactive || !this.stopArmed("close", closing)} aria-label="close">${icon(closing ? "stopf" : "down", closing ? 18 : 22)}</button>
       </div>
     </div>`;
   }

@@ -151,7 +151,7 @@ export class WallViewMediaDetail extends WallViewDetail {
   }
 
   private down = (event: PointerEvent): void => {
-    if (!event.isPrimary || this.disconnected || !(this.features() & VOLUME_SET)) return;
+    if (!event.isPrimary || this.inactive || !(this.features() & VOLUME_SET)) return;
     const track = this.renderRoot.querySelector<HTMLElement>(".tr");
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     this.drag = { pointer: event.pointerId, x: event.clientX, start: this.volume ?? this.currentVolume(), moved: false, width: track?.getBoundingClientRect().width || TRACK_DP };

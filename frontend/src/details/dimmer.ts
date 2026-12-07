@@ -316,7 +316,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
   }
 
   private down = (event: PointerEvent): void => {
-    if (!event.isPrimary || this.disconnected) return;
+    if (!event.isPrimary || this.inactive) return;
     const dial = event.currentTarget as HTMLElement;
     const rect = dial.getBoundingClientRect();
     const { angle, distance } = this.pointerAngle(event, rect);

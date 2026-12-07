@@ -45,9 +45,6 @@ export const tileStyles = css`
   :host([compact]) {
     min-height: 0;
   }
-  :host([offline]) [disabled] {
-    opacity: 1;
-  }
   .tile {
     position: relative;
     box-sizing: border-box;
@@ -292,5 +289,8 @@ export const tileStyles = css`
   }
   .unavailable .name {
     color: var(--wv-text-2);
+  }
+  :host([offline]) :is([disabled], .pending) {
+    opacity: 1;
   }
 `;

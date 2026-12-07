@@ -128,6 +128,10 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
     return this._hass?.connected === false;
   }
 
+  protected get showsOffline(): boolean {
+    return this.managed ? this.offline : this.disconnected;
+  }
+
   protected command(expected: (hass: HomeAssistant) => boolean, call: () => Promise<unknown>, shown?: S): boolean {
     if (!this._hass || this.disconnected) return false;
     window.clearTimeout(this.pending?.timer);

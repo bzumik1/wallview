@@ -258,7 +258,7 @@ export class WallViewTile extends WallViewCard<TileConfig> {
     if (!stateObj) return html`<div class="tile flat unavailable"><div class="ico">${icon("offc")}</div><div class="name">${this.config.entity}</div></div>`;
     const state = this.pending?.shown ?? stateObj.state;
     const kind = tileKind(stateObj);
-    const unavailable = stateObj.state === "unavailable" || this.disconnected;
+    const unavailable = stateObj.state === "unavailable" || this.showsOffline;
     const name = this.config.name ?? entityName(hass, stateObj, this.areaName);
     if (kind === "blinds" && !this.compact) return this.blinds(hass, stateObj, name, state, unavailable);
     const userIcon = stateObj.state !== "unavailable" ? hass.entities[stateObj.entity_id]?.icon : undefined;

@@ -57,6 +57,11 @@ export class WallViewClimateDetail extends WallViewDetail {
   protected onPress(action: string): void {
     const s = this.stateObj;
     const hass = this.hass;
+    if (action === "modes-back") {
+      this.showModes = false;
+      this.requestUpdate();
+      return;
+    }
     if (!s || !hass || this.disconnected) return;
     if (action === "minus" || action === "plus") {
       const current = this.target ?? Number(s.attributes.temperature);
@@ -71,11 +76,6 @@ export class WallViewClimateDetail extends WallViewDetail {
     }
     if (action === "more") {
       this.showModes = true;
-      this.requestUpdate();
-      return;
-    }
-    if (action === "modes-back") {
-      this.showModes = false;
       this.requestUpdate();
       return;
     }
@@ -134,7 +134,7 @@ export class WallViewClimateDetail extends WallViewDetail {
     const current = this.pendingMode ?? s.state;
     if (this.showModes) {
       return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
-        <div class="bar"><button class="back" data-press="modes-back" aria-label="back">${icon("back")}</button><div class="t2"><span class="title">${t(lang, "modes")}</span></div></div>
+        <div class="bar"><button class="back" data-press="modes-back" data-nav aria-label="back">${icon("back")}</button><div class="t2"><span class="title">${t(lang, "modes")}</span></div></div>
         <div class="list">${modes.map((m) => html`<div class="row${m === current ? " on" : ""}" data-press=${`mode:${m}`}>${icon(MODE_ICONS[m] ?? "auto", 20)}<span>${this.modeLabel(hass, s, m)}</span></div>`)}</div>`;
     }
     const temp = Number(s.attributes.temperature);
@@ -144,7 +144,7 @@ export class WallViewClimateDetail extends WallViewDetail {
     const actionText = action !== undefined && hass.formatEntityAttributeValue ? hass.formatEntityAttributeValue(s, "hvac_action") : "";
     const visible = modes.length > 4 ? [...modes.slice(0, 3)] : modes;
     if (modes.length > 4 && !visible.includes(current) && modes.includes(current)) visible[2] = current;
-    const unavailable = s.state === "unavailable" || this.disconnected;
+    const unavailable = s.state === "unavailable" || this.offline;
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
       ${this.header()}
       ${hasTarget
