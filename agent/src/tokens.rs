@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::command;
 use crate::device::Device;
-use crate::engine::{Command as EngineCommand, Event, PageClass};
+use crate::engine::{Command as EngineCommand, Event, Page, PageClass};
 use crate::storage;
 
 pub const TOKENS_FILE: &str = "/data/wallview/tokens";
@@ -21,6 +21,7 @@ const SIGNED_IN_NO: u8 = 1;
 const SIGNED_IN_YES: u8 = 2;
 const CHECK_CACHE: Duration = Duration::from_secs(30);
 const CALM: Duration = Duration::from_secs(5 * 60);
+const SETTLE: Duration = Duration::from_secs(30);
 const MAX_INSTALLS: u32 = 2;
 const MAX_REQUESTS: u32 = 3;
 const REQUEST_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -329,7 +330,7 @@ pub struct Custody<H: Http, P: Panel> {
     retry_at: Option<Instant>,
     pending: bool,
     refused: bool,
-    after_sign_in_page: bool,
+    dashboard_since: Option<Instant>,
 }
 
 impl<H: Http, P: Panel> Custody<H, P> {
@@ -349,7 +350,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
             retry_at: None,
             pending: false,
             refused: false,
-            after_sign_in_page: false,
+            dashboard_since: None,
         };
         custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
         let marked = custody.marker().exists();
@@ -369,14 +370,16 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     fn mark_signed_in(&self) {
-        if let Err(error) = storage::write_private_durably(self.marker(), b"1\n") {
-            crate::log_warning!("sign-in: cannot store the signed-in marker: {error}");
+        if !self.marker().exists() {
+            if let Err(error) = storage::write_private_durably(self.marker(), b"1\n") {
+                crate::log_warning!("sign-in: cannot store the signed-in marker: {error}");
+            }
         }
         self.tokens.set_signed_in(true);
     }
 
     fn mark_seen_sign_in(&self) {
-        if self.panel.api_key() && !self.marker().exists() {
+        if self.panel.api_key() {
             self.mark_signed_in();
         }
     }
@@ -393,8 +396,8 @@ impl<H: Http, P: Panel> Custody<H, P> {
             Request::Pair { secret, local } => self.pair(&secret, local, now),
             Request::SignInAgain(held) => self.sign_in_again(held),
             Request::SignOut(held) => {
-                self.forget(held);
                 self.unmark_signed_in();
+                self.forget(held);
             }
             Request::UrlRefused => self.tokens.set_status(OTHER_ORIGIN),
             Request::ConnectionOpened => self.requests = 0,
@@ -403,6 +406,10 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        if self.dashboard_since.is_some_and(|since| now.duration_since(since) >= SETTLE) {
+            self.dashboard_since = None;
+            self.mark_seen_sign_in();
+        }
         if self.calm_since.is_some_and(|since| now.duration_since(since) >= CALM) {
             self.calm_since = None;
             self.installs = 0;
@@ -468,20 +475,18 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.panel.pair_in_launcher(secret);
     }
 
-    fn sign_in_page(&self, event: &Event) -> bool {
-        let configured = |origin: Option<&str>| origin.is_some() && origin == self.dashboard_origin().as_deref();
+    fn settling(&self, event: &Event, now: Instant) -> Option<Instant> {
+        let on_dashboard = |page: &Page| page.class == PageClass::Dashboard && page.origin.is_some() && page.origin == self.dashboard_origin();
         match event {
-            Event::AuthorizeSeen { origin } => configured(Some(origin)),
-            Event::Connected { page, .. } => page.as_ref().is_some_and(|page| page.class == PageClass::Authorize && configured(page.origin.as_deref())),
-            Event::PageLoaded(page) => matches!(page.class, PageClass::Authorize | PageClass::HandOver) && configured(page.origin.as_deref()),
-            Event::Crashed | Event::BrowserExited | Event::Held | Event::Disconnected => false,
-            _ => self.after_sign_in_page,
+            Event::Connected { page, .. } => page.as_ref().filter(|page| on_dashboard(page)).map(|_| now),
+            Event::PageLoaded(page) => on_dashboard(page).then_some(now),
+            Event::NavigationStarted | Event::AuthorizeSeen { .. } | Event::Crashed | Event::BrowserExited | Event::Held | Event::Disconnected => None,
+            Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware | Event::Frozen | Event::StartFailing | Event::StartOk => self.dashboard_since,
         }
     }
 
     fn engine_event(&mut self, event: Event, now: Instant) {
-        let sign_in_page = self.sign_in_page(&event);
-        let after_sign_in_page = std::mem::replace(&mut self.after_sign_in_page, sign_in_page);
+        self.dashboard_since = self.settling(&event, now);
         match event {
             Event::Connected { page: Some(page), .. } if page.class == PageClass::Authorize => {
                 if page.origin == self.dashboard_origin() {
@@ -500,9 +505,6 @@ impl<H: Http, P: Panel> Custody<H, P> {
                 }
                 if page.class == PageClass::Dashboard {
                     self.calm_since.get_or_insert(now);
-                    if after_sign_in_page && page.origin == self.dashboard_origin() {
-                        self.mark_seen_sign_in();
-                    }
                 }
             }
             Event::DashboardReady if self.panel.page_class() == Some(PageClass::Dashboard) => self.mark_seen_sign_in(),

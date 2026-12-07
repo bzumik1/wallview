@@ -537,10 +537,13 @@ def check_gate(environment, supervisor, agent):
     check(not supervisor.pids("browser namespace"), "without browser-allowed the browser does not start")
     check(kiosk_status(environment).get("state") == "held", f"without browser-allowed kiosk-status says held ({kiosk_status(environment)})")
     check("waiting: browser-allowed is missing" in supervisor.text(), "the wait for browser-allowed is logged")
+    check(agent.seen("held"), "without browser-allowed the agent hears held")
     write(os.path.join(environment.data, "browser-allowed"), "wallview-browser-allowed 1\n", 0o600)
     time.sleep(2)
     check(not supervisor.pids("browser namespace") and "waiting: browser-allowed is not valid" in supervisor.text(), "an invalid browser-allowed holds the browser")
+    mark = agent.mark()
     environment.allow()
+    check(wait(lambda: agent.seen("navigation-started", mark), 10), "the browser's start is reported as navigation-started")
     allowed = os.stat(os.path.join(environment.data, "browser-allowed"))
     check((allowed.st_mode & 0o7777, allowed.st_uid) == (0o600, 0), "browser-allowed is 0600 root")
 

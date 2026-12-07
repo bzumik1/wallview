@@ -293,6 +293,9 @@ impl Supervisor {
             }
             self.gate = gate;
             self.write_status();
+            if gate.is_some() {
+                self.agent_send("held".into());
+            }
         }
         if gate.is_some() {
             self.browser_next = Instant::now() + GATE_POLL;
@@ -395,6 +398,7 @@ impl Supervisor {
             Ok(pid) => {
                 log(format!("browser namespace {pid} started"));
                 self.browser = Some(pid);
+                self.agent_send("navigation-started".into());
                 self.write_status();
             }
             Err(error) => {
@@ -639,7 +643,7 @@ impl Supervisor {
         self.agent_send(hello);
         if self.frozen.as_ref().is_some_and(|frozen| frozen.confirmed) {
             self.agent_send("frozen".into());
-        } else if self.held && self.browser.is_none() {
+        } else if (self.held || self.gate.is_some()) && self.browser.is_none() {
             self.agent_send("held".into());
         }
         if self.start_failing {

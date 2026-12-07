@@ -361,36 +361,55 @@ fn the_signed_in_marker_survives_a_lost_sign_in_and_goes_with_the_key() {
 }
 
 #[test]
-fn a_dashboard_after_a_sign_in_page_or_a_ready_dashboard_marks_a_launcher_sign_in() {
+fn a_dashboard_that_stays_thirty_seconds_or_a_ready_dashboard_marks_a_sign_in() {
     let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("launcher"));
     let tokens = Tokens::default();
     assert_eq!(tokens.signed_in(), None);
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
     assert_eq!(tokens.signed_in(), Some(false));
-    let page = |class: PageClass, origin: &str| Request::Engine(Event::PageLoaded(Page { class, origin: Some(origin.into()) }));
-    let seen = |origin: &str| Request::Engine(Event::AuthorizeSeen { origin: origin.into() });
-    custody.handle(page(PageClass::Dashboard, ORIGIN), Instant::now());
-    assert_eq!(tokens.signed_in(), Some(false));
-    custody.handle(seen(ORIGIN), Instant::now());
-    custody.handle(page(PageClass::Error, ORIGIN), Instant::now());
-    custody.handle(page(PageClass::Dashboard, ORIGIN), Instant::now());
-    assert_eq!(tokens.signed_in(), Some(false));
-    custody.handle(seen(ORIGIN), Instant::now());
-    custody.handle(Request::Engine(Event::Crashed), Instant::now());
-    custody.handle(page(PageClass::Dashboard, ORIGIN), Instant::now());
-    assert_eq!(tokens.signed_in(), Some(false));
-    custody.handle(seen("https://other.local:8123"), Instant::now());
-    custody.handle(page(PageClass::Dashboard, ORIGIN), Instant::now());
-    assert_eq!(tokens.signed_in(), Some(false));
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let dashboard = |origin: &str| Request::Engine(Event::PageLoaded(Page { class: PageClass::Dashboard, origin: Some(origin.into()) }));
+    let settled = |custody: &mut Custody<&FakeHttp, &FakePanel>, seconds: u64| {
+        custody.tick(at(seconds));
+        tokens.signed_in() == Some(true)
+    };
+    custody.handle(dashboard(ORIGIN), at(0));
+    custody.handle(Request::Engine(Event::AuthorizeSeen { origin: ORIGIN.into() }), at(10));
+    assert!(!settled(&mut custody, 40));
+    custody.handle(dashboard(ORIGIN), at(50));
+    custody.handle(Request::Engine(Event::NavigationStarted), at(60));
+    assert!(!settled(&mut custody, 90));
+    custody.handle(dashboard(ORIGIN), at(100));
+    custody.handle(Request::Engine(Event::PageLoaded(Page { class: PageClass::Error, origin: Some(ORIGIN.into()) })), at(110));
+    assert!(!settled(&mut custody, 140));
+    custody.handle(dashboard(ORIGIN), at(150));
+    custody.handle(Request::Engine(Event::Crashed), at(160));
+    assert!(!settled(&mut custody, 190));
+    custody.handle(dashboard("https://other.local:8123"), at(200));
+    assert!(!settled(&mut custody, 240));
     panel.keyed.set(false);
-    custody.handle(seen(ORIGIN), Instant::now());
-    custody.handle(page(PageClass::Dashboard, ORIGIN), Instant::now());
-    assert_eq!(tokens.signed_in(), Some(false));
+    custody.handle(dashboard(ORIGIN), at(250));
+    assert!(!settled(&mut custody, 280));
+    assert!(!settled(&mut custody, 400));
     panel.keyed.set(true);
-    custody.handle(page(PageClass::HandOver, ORIGIN), Instant::now());
-    custody.handle(page(PageClass::Dashboard, ORIGIN), Instant::now());
-    assert_eq!(tokens.signed_in(), Some(true));
+    custody.handle(dashboard(ORIGIN), at(500));
+    custody.handle(Request::Engine(Event::Pong(1)), at(510));
+    custody.handle(Request::Engine(Event::StartOk), at(520));
+    assert!(!settled(&mut custody, 529));
+    assert!(settled(&mut custody, 530));
     assert!(path.with_file_name("signed-in").exists());
+
+    let (restarted_panel, restarted_path) = (FakePanel::default(), temporary("launcher-restarted"));
+    let restarted_tokens = Tokens::default();
+    let mut restarted = Custody::new(&http, &restarted_panel, restarted_tokens.clone(), restarted_path.clone());
+    let page = Page { class: PageClass::Dashboard, origin: Some(ORIGIN.into()) };
+    restarted.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: Some(page) }), at(0));
+    restarted.tick(at(29));
+    assert_eq!(restarted_tokens.signed_in(), Some(false));
+    restarted.tick(at(30));
+    assert_eq!(restarted_tokens.signed_in(), Some(true));
+    assert!(restarted_path.with_file_name("signed-in").exists());
 
     let (ready_panel, ready_path) = (FakePanel::default(), temporary("launcher-ready"));
     let ready_tokens = Tokens::default();
