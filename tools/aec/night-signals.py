@@ -35,6 +35,7 @@ GATE_BAND_HZ = (300.0, 7000.0)
 GATE_WINDOW_S = 1.0
 GATE_HOP_S = 0.1
 GATE_LEAD_S = 0.5
+GATE_FRAME_S = 0.25
 GATE_FILTERS = (("high", GATE_BAND_HZ[0], 8), ("low", GATE_BAND_HZ[1], 4))
 BANDS = ["300-7000", "300-500", "500-1000", "1000-2000", "2000-4000", "4000-7000"]
 
@@ -616,13 +617,22 @@ def loudest_rms_dbfs(values, rate):
     return round(db(math.sqrt(max(loudest, 0.0) / window)), 2)
 
 
+def median_frame_dbfs(values, rate):
+    frame = int(GATE_FRAME_S * rate)
+    levels = sorted(db(rms(values[i:i + frame])) for i in range(0, len(values) - frame + 1, frame))
+    if not levels:
+        return -200.0
+    middle = len(levels) // 2
+    return round(levels[middle] if len(levels) % 2 else (levels[middle - 1] + levels[middle]) / 2, 2)
+
+
 def band_levels(data, channels, channel, full, start_s, end_s, rate=RATE):
-    lead = int(max(start_s - GATE_LEAD_S, 0.0) * rate)
+    lead = int(max(start_s - GATE_LEAD_S, min(start_s, PDM_SKIP_S)) * rate)
     first = int(start_s * rate)
     last = int(end_s * rate)
     values = [v / full for v in data[lead * channels + channel:last * channels:channels]]
     filtered = band_limited(values, rate)[first - lead:]
-    return {"band_loudest_dbfs": loudest_rms_dbfs(filtered, rate), "band_mean_dbfs": round(db(rms(filtered)), 2)}
+    return {"band_loudest_dbfs": loudest_rms_dbfs(filtered, rate), "band_median_dbfs": median_frame_dbfs(filtered, rate)}
 
 
 def read_raw(path, width):
@@ -653,7 +663,7 @@ def capture_stats(path, expected_channels, expected_width, seconds, window=None,
     }
     for channel in picks or ((0,) if expected_channels == 2 else (2, 3)):
         result[f"ch{channel}"] = channel_stats(data, channels, channel, full, skip)
-        start, end = window or (PDM_SKIP_S, frames / rate)
+        start, end = window or (PDM_SKIP_S + GATE_LEAD_S, frames / rate)
         result[f"ch{channel}"].update(band_levels(data, channels, channel, full, start, end, rate))
     return result
 
@@ -752,7 +762,7 @@ def analyse(args):
             elif not stats["format_ok"] or not stats["complete"]:
                 failures.append(f"{name}: {label} capture wrong format or short")
         if source == "-" and pdm.get("present") and pdm.get("format_ok"):
-            noise[name] = max(pdm["ch2"]["band_mean_dbfs"], pdm["ch3"]["band_mean_dbfs"])
+            noise[name] = {channel: pdm[channel]["band_median_dbfs"] for channel in ("ch2", "ch3")}
     if any(item["action"] != "-" for _, item in entries):
         try:
             with open(os.path.join(args.captures, "pass3.log")) as src:
@@ -763,10 +773,8 @@ def analyse(args):
             if item["action"] != "-" and f"{item['action']} {item['name']}" not in log:
                 failures.append(f"{item['name']}: the {item['action']} is not in pass3.log")
     report["silence_mic_band_dbfs"] = noise
-    floors = {
-        "bench": noise.get("silence_a", max(noise.values()) if noise else -200.0),
-        "agent": noise.get("agent_silence_a", max(noise.values()) if noise else -200.0),
-    }
+    loudest = {channel: max((levels[channel] for levels in noise.values()), default=-200.0) for channel in ("ch2", "ch3")}
+    floors = {"bench": noise.get("silence_a", loudest), "agent": noise.get("agent_silence_a", loudest)}
     for name, capture in report["captures"].items():
         pro, pdm = capture["pro"], capture["pdm"]
         if not (pro.get("present") and pro.get("format_ok") and pdm.get("present") and pdm.get("format_ok")):
@@ -785,13 +793,16 @@ def analyse(args):
         loop_peak = max(loop["peak_dbfs"] for loop in loops)
         if not args.loop_min <= loop_peak <= args.loop_max:
             failures.append(f"{name}: loopback peak {loop_peak} dBFS outside {args.loop_min}..{args.loop_max}")
+        loop_band = max(loop["band_loudest_dbfs"] for loop in loops)
+        if loop_band <= args.silence_loop_max:
+            failures.append(f"{name}: loopback {loop_band} dBFS in the sound window not above {args.silence_loop_max}")
         floor = floors[capture["kind"]]
         for channel in ("ch2", "ch3"):
             if pdm[channel]["peak_dbfs"] > args.mic_max:
                 failures.append(f"{name}: mic {channel} peak {pdm[channel]['peak_dbfs']} dBFS > {args.mic_max}")
             heard = pdm[channel]["band_loudest_dbfs"]
-            if heard < floor + args.mic_over_noise:
-                failures.append(f"{name}: mic {channel} {heard} dBFS in the sound window not {args.mic_over_noise} dB over silence {floor}")
+            if heard < floor[channel] + args.mic_over_noise:
+                failures.append(f"{name}: mic {channel} {heard} dBFS in the sound window not {args.mic_over_noise} dB over silence {floor[channel]}")
     with open(args.out, "w") as out:
         json.dump(report, out, indent=2)
     for failure in failures:
