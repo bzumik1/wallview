@@ -32,7 +32,7 @@ Technical (settled by the review rounds):
 - Display 480×480 px, 72 mm wide (6.67 px/mm). Both engines lay the page out at **320×320 CSS px with `devicePixelRatio` 1.5** (Chromium through its default zoom of 150 %, WebKit through its device scale). This is a contract with the Chromium thread (#60, agreed in #7) and the on-panel UI (#63): **1 dp = 1 CSS px = 1.5 px = 0.225 mm**.
 - Geometry uses even dp values only (12, 8, 44, 112, 144…), so every edge lands on a whole device pixel.
 - Touch targets at least 44 dp (66 px, 9.9 mm) in both directions, at least 12 dp between targets with opposite actions; main buttons 56–72 dp.
-- The top 8 dp stay free of touch targets for the pull from the edge (#232): the room and detail bars sit at 8–52 dp, a detail bar is drawn above the detail's content, lists under a detail bar start at 56 dp, the room grid at 52 dp.
+- The top 8 dp stay free of touch targets for the pull from the edge (#232): the room and detail bars sit at 8–52 dp, a detail bar is drawn above the detail's content and takes touches only on its buttons (so the dimmer's band under its lower edge stays 44 dp), lists under a detail bar start at 56 dp, the room grid at 52 dp.
 - Home Assistant sees a narrow screen (under 870 CSS px): its sidebar is a closed drawer, its dialogs open full screen.
 - The kiosk disables pinch zoom, overscroll navigation, pull-to-refresh and touch drag-and-drop (Chromium thread); its overlay scrollbars are hidden by the page (`scrollbar-width: none`).
 
