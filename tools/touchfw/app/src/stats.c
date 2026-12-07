@@ -95,7 +95,6 @@ void raised_map_counter(void)
 {
     if (FRAME_COUNTER <= RAISED_FIRST_FRAME)
         return;
-    PAD_CYCLES(1494);
     if (!raw_image_raised()) {
         RAISED_FRAMES = 0;
         return;
@@ -161,7 +160,8 @@ __attribute__((naked)) void raised_map_counter(void)
         "    adds r1, #1\n"
         "    strb r1, [r0, #5]\n"
         "5:  pop {r4, r5, r6, pc}\n"
-        "    .ltorg\n");
+        "    .ltorg\n"
+        ".purgem raised_max\n");
 }
 #endif
 

@@ -1,6 +1,8 @@
 import re
 from dataclasses import dataclass
 
+from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
+
 import rom
 
 STACK_BYTES = 0x20000370 - 0x20000070
@@ -14,8 +16,10 @@ class StackError(Exception):
 
 
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
-NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20}
-NAKED = re.compile(r"__attribute__\(\(naked\)\)\s+[\w ]+?\b(\w+)\s*\(")
+NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "zero_ram": 16}
+NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
+CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
+SP_IMMEDIATE = re.compile(r"sp,\s*(?:sp,\s*)?#(0x[0-9a-f]+|\d+)$")
 
 
 @dataclass
@@ -66,6 +70,89 @@ def naked_frames(frames, sources):
             raise StackError(f"{name}: naked, but -fstack-usage reports {out.get(name)!r} instead of 0")
         out[name] = NAKED_FRAMES[name]
     return out
+
+
+def registers(op_str):
+    return [r.strip() for r in op_str.strip("{} ").split(",") if r.strip()]
+
+
+def target(op_str):
+    return int(op_str.strip().lstrip("#"), 0)
+
+
+def decode_frame(image, name, address, size, code):
+    cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    end = address + size
+    seen = {}
+    work = [(address, 0, False)]
+    deepest = 0
+    while work:
+        pc, depth, after_call = work.pop()
+        if after_call and (pc == end or not any(a <= pc < b for a, b in code)):
+            continue
+        if pc in seen:
+            if seen[pc] != depth:
+                raise StackError(f"{name}: {pc:#06x} reached with {seen[pc]} and {depth} bytes on the stack")
+            continue
+        if not address <= pc < end:
+            raise StackError(f"{name}: branch to {pc:#06x} outside the function")
+        seen[pc] = depth
+        ins = next(cs.disasm(bytes(image[pc:pc + 4]), pc, count=1), None)
+        if ins is None:
+            raise StackError(f"{name}: {pc:#06x} does not decode")
+        mnemonic, op_str, after = ins.mnemonic, ins.op_str, pc + ins.size
+        if mnemonic == "push":
+            depth += 4 * len(registers(op_str))
+        elif mnemonic == "pop":
+            depth -= 4 * len(registers(op_str))
+            if "pc" in registers(op_str):
+                if depth != 0:
+                    raise StackError(f"{name}: returns at {pc:#06x} with {depth} bytes left on the stack")
+                continue
+        elif mnemonic in ("sub", "add") and op_str.startswith("sp,"):
+            amount = SP_IMMEDIATE.fullmatch(op_str)
+            if not amount:
+                raise StackError(f"{name}: {mnemonic} {op_str} at {pc:#06x} moves sp by an unknown amount")
+            depth += int(amount.group(1), 0) * (1 if mnemonic == "sub" else -1)
+        elif re.match(r"(mov|ldr|ldm|adds|subs|movs)\b", mnemonic) and op_str.startswith("sp"):
+            raise StackError(f"{name}: {mnemonic} {op_str} at {pc:#06x} writes sp")
+        deepest = max(deepest, depth)
+        if depth < 0:
+            raise StackError(f"{name}: pops more than it pushed at {pc:#06x}")
+        if mnemonic == "bx":
+            if depth != 0:
+                raise StackError(f"{name}: returns at {pc:#06x} with {depth} bytes left on the stack")
+            continue
+        if mnemonic == "b":
+            work.append((target(op_str), depth, False))
+            continue
+        if mnemonic == "bl":
+            callee = target(op_str)
+            if address <= callee < end:
+                work.append((callee, depth, False))
+            work.append((after, depth, True))
+            continue
+        if mnemonic[:1] == "b" and mnemonic[1:] in CONDITIONS:
+            work.append((target(op_str), depth, False))
+            after_call = False
+        work.append((after, depth, after_call))
+    return deepest
+
+
+def frame_problems(image, functions, frames, code):
+    problems = []
+    for name in sorted(frames):
+        if name not in functions:
+            continue
+        address, size = functions[name]
+        try:
+            decoded = decode_frame(image, name, address, size, code)
+        except StackError as e:
+            problems.append(str(e))
+            continue
+        if decoded != frames[name]:
+            problems.append(f"{name}: frame {frames[name]} bytes in the stack table, {decoded} decoded from the code")
+    return problems
 
 
 class Graph:

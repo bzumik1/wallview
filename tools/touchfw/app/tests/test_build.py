@@ -16,6 +16,14 @@ ALT_TABLE_WORDS = ([0x40001011] * 4 + [0x40001040] * 4 + [0x40001044 + 4 * k for
                    + [0x40001048 + 4 * k for k in range(5)] + [0x40001040] * 11)
 
 
+class Configuration(unittest.TestCase):
+    def test_row_count_fits_the_map(self):
+        image = bytearray(0x20)
+        for rows, problems in ((13, 0), (1, 0), (14, 1), (255, 1)):
+            image[0x10 + build.CFG_ROWS] = rows
+            self.assertEqual(len(build.cfg_problems(image, 0x10)), problems, rows)
+
+
 @needs_clang
 class Build(unittest.TestCase):
     def test_variants(self):

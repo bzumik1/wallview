@@ -16,10 +16,32 @@ __attribute__((section(".vectors"), used)) const handler_t vectors[21] = {
     [20] = irq4_i2c,
 };
 
-static void zero_words(uint32_t start, uint32_t end)
+__attribute__((naked, noinline)) static void zero_ram(void)
 {
-    for (uint32_t address = start; address < end; address += 4)
-        MEM32(address) = 0;
+    __asm volatile(
+        "    push {r4, r5, r6, r7}\n"
+        "    movs r1, #0\n"
+        "    movs r2, #0\n"
+        "    movs r3, #0\n"
+        "    movs r4, #0\n"
+        "    movs r5, #0\n"
+        "    movs r6, #0\n"
+        "    ldr r0, =0x20000000\n"
+        "    .rept 4\n"
+        "    stmia r0!, {r1, r2, r3, r4, r5, r6}\n"
+        "    .endr\n"
+        "    stmia r0!, {r1, r2, r3, r4}\n"
+        "    ldr r0, =0x20000370\n"
+        "    movs r7, #10\n"
+        "1:\n"
+        "    .rept 8\n"
+        "    stmia r0!, {r1, r2, r3, r4, r5, r6}\n"
+        "    .endr\n"
+        "    subs r7, #1\n"
+        "    bne 1b\n"
+        "    pop {r4, r5, r6, r7}\n"
+        "    bx lr\n"
+        "    .ltorg\n");
 }
 
 static void set_table_pointers(void)
@@ -103,8 +125,7 @@ void app_init(void)
 
 void reset_handler(void)
 {
-    zero_words(APP_RAM_START, APP_RAM_END);
-    zero_words(ROM_RAM_START, ROM_RAM_END);
+    zero_ram();
     app_init();
     mode_loop();
 }

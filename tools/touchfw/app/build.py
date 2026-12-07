@@ -26,6 +26,8 @@ CFLAGS = ["--target=armv6m-none-eabi", "-mcpu=cortex-m0", "-mthumb", "-mfloat-ab
           "-Wall", "-Wextra", "-Werror", "-I", str(HERE / "include"), "-c"]
 VARIANTS = {"vendor": (), "S": ("CFG_S",)}
 VECTOR_NAMES = {1: "reset", 3: "HardFault", 16: "IRQ0", 17: "IRQ1", 18: "IRQ2", 19: "IRQ3", 20: "IRQ4"}
+CFG_ROWS = 0x06
+MAP_ROWS = 13
 
 
 class BuildFailed(Exception):
@@ -81,6 +83,13 @@ def vector_handlers(image, functions):
     return handlers
 
 
+def cfg_problems(image, cfg_address):
+    rows = image[cfg_address + CFG_ROWS]
+    if rows > MAP_ROWS:
+        return [f"cfg[{CFG_ROWS:#04x}] = {rows} rows, but the map buffers and the cb_row row marks hold {MAP_ROWS}"]
+    return []
+
+
 def show_image(path):
     r = subprocess.run([sys.executable, "-B", str(CSTIMG), "show", str(path)], capture_output=True, text=True)
     if r.returncode:
@@ -116,6 +125,7 @@ def build(variant="vendor", out=None):
     image = pack.pack(bytes(linked.image))
     problems += pack.check_image(image, code_ranges)
 
+    problems += cfg_problems(image, linked.symbols["cfg"])
     count, isa_problems = isa.scan(image, sections, symbols, linked.placements)
     problems += isa_problems
     report.append(f"instructions checked: {count}, ARMv6-M only, no blx, cpsid, PRIMASK write, svc or bkpt"
@@ -127,6 +137,12 @@ def build(variant="vendor", out=None):
 
     frames = stack.naked_frames(stack.parse_su((work / "app.su").read_text()),
                                 [source.read_text() for source in modules()])
+    code = [(p.address + start, p.address + end) for p in linked.placements if p.name.startswith(".text")
+            for start, end in isa.mapping_ranges(symbols, p.index, p.size)]
+    frame_problems = stack.frame_problems(image, linked.functions, frames, code)
+    problems += frame_problems
+    report.append(f"stack frames decoded from the code: {len(frames)} functions, all equal to the table"
+                  if not frame_problems else "stack frames decoded from the code: problems")
     result = stack.analyse(frames, linked.functions, linked.calls, vector_handlers(image, linked.functions))
     report += ["stack check:"] + [f"  {line}" for line in result.lines]
     if not result.ok:

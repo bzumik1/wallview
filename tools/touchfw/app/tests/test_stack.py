@@ -1,3 +1,4 @@
+import struct
 import unittest
 
 import support
@@ -6,6 +7,10 @@ import rom
 import stack
 
 CALLBACKS = (rom.SLOT_DIV, rom.SLOT_MOD, rom.SLOT_EDGE, rom.SLOT_ROW, rom.SLOT_AFE, rom.DETECT_HOOK)
+PUSH_R4_LR, POP_R4_PC, BX_LR, SUB_SP_8, ADD_SP_8, BEQ_NEXT_BUT_ONE, MOV_SP_R0, NOP = (
+    0xB510, 0xBD10, 0x4770, 0xB082, 0xB002, 0xD000, 0x4685, 0xBF00)
+BL_FORWARD_0X100 = (0xF000, 0xF880)
+B_BACK_ONE = 0xE7FD
 FUNCS = {name: (0x100 + 4 * k, 4) for k, name in enumerate(
     ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div") + CALLBACKS)}
 
@@ -87,6 +92,59 @@ class Stack(unittest.TestCase):
 
     def test_parse_su(self):
         self.assertEqual(stack.parse_su("src/app.c:12:6:frame_loop\t24\tstatic\n\n"), {"frame_loop": 24})
+
+
+def thumb(*halfwords):
+    return struct.pack(f"<{len(halfwords)}H", *halfwords)
+
+
+def decode(*halfwords, code_end=None):
+    image = thumb(*halfwords) + bytes(8)
+    size = 2 * len(halfwords)
+    return stack.decode_frame(image, "f", 0, size, [(0, size if code_end is None else code_end)])
+
+
+class Frames(unittest.TestCase):
+    def test_balanced_paths(self):
+        self.assertEqual(decode(BX_LR), 0)
+        self.assertEqual(decode(PUSH_R4_LR, SUB_SP_8, ADD_SP_8, POP_R4_PC), 16)
+        self.assertEqual(decode(PUSH_R4_LR, BEQ_NEXT_BUT_ONE, NOP, POP_R4_PC), 8)
+
+    def test_unbalanced_return(self):
+        with self.assertRaisesRegex(stack.StackError, "8 bytes left"):
+            decode(PUSH_R4_LR, SUB_SP_8, POP_R4_PC)
+        with self.assertRaisesRegex(stack.StackError, "bytes left"):
+            decode(PUSH_R4_LR, BX_LR)
+
+    def test_paths_that_meet_with_different_depths(self):
+        with self.assertRaisesRegex(stack.StackError, "reached with"):
+            decode(PUSH_R4_LR, BEQ_NEXT_BUT_ONE, SUB_SP_8, NOP, B_BACK_ONE)
+
+    def test_unknown_sp_write(self):
+        with self.assertRaisesRegex(stack.StackError, "writes sp"):
+            decode(MOV_SP_R0, BX_LR)
+
+    def test_call_that_does_not_return(self):
+        self.assertEqual(decode(PUSH_R4_LR, *BL_FORWARD_0X100), 8)
+        self.assertEqual(decode(PUSH_R4_LR, *BL_FORWARD_0X100, NOP, 0xFFFF, 0xFFFF, code_end=8), 8)
+        with self.assertRaisesRegex(stack.StackError, "outside the function"):
+            decode(PUSH_R4_LR, BEQ_NEXT_BUT_ONE)
+
+    def test_table_against_the_code(self):
+        image = thumb(PUSH_R4_LR, POP_R4_PC)
+        functions = {"f": (0, 4), "g": (8, 2)}
+        self.assertEqual(stack.frame_problems(image, functions, {"f": 8}, [(0, 4)]), [])
+        self.assertEqual(stack.frame_problems(image, functions, {"f": 4}, [(0, 4)]),
+                         ["f: frame 4 bytes in the stack table, 8 decoded from the code"])
+
+    def test_naked_declarations_found(self):
+        sources = ["__attribute__((naked)) void a(void)",
+                   "__attribute__((naked, noinline)) static uint8_t *b(int x)",
+                   "__attribute__ ((noinline, naked))\nstatic\nuint64_t\nc (void)",
+                   "__attribute__((noinline)) void d(void)"]
+        self.assertEqual([stack.NAKED.findall(s) for s in sources], [["a"], ["b"], ["c"], []])
+        with self.assertRaisesRegex(stack.StackError, "without a declared frame: b"):
+            stack.naked_frames({"b": 0}, sources[1:2])
 
 
 class Isa(unittest.TestCase):
