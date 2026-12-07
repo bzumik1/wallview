@@ -35,7 +35,7 @@
 #define PAD_PALM_ARM 4
 #define PAD_PALM_ARMED 6
 #define PAD_PALM_NEAR 1
-#define PAD_PALM_IDLE 2
+#define PAD_PALM_IDLE 1
 #define PAD_PALM_REARM 2
 #define PAD_PALM_HELD 1
 #define PAD_PALM_COUNT 4
@@ -46,6 +46,7 @@ static uint32_t cal_spread(uint32_t row)
     volatile const uint8_t *comp = &COMP_MAP[row * MAP_COLUMNS];
     uint32_t high = (uint16_t)(base - comp[0]);
     uint32_t low = high;
+#ifdef HOST_TEST
     for (uint32_t c = 1; c < MAP_COLUMNS; c++) {
         uint32_t v = (uint16_t)(base - comp[c]);
         if (v > high)
@@ -53,6 +54,34 @@ static uint32_t cal_spread(uint32_t row)
         if (v < low)
             low = v;
     }
+#else
+    uint32_t c = 1;
+    uint32_t v;
+    __asm volatile("1:  ldrb %[v], [%[comp], %[c]]\n"
+                   "    subs %[v], %[base], %[v]\n"
+                   "    uxth %[v], %[v]\n"
+                   "    cmp %[v], %[low]\n"
+                   "    blo 3f\n"
+                   "    cmp %[v], %[high]\n"
+                   "    bls 2f\n"
+                   "    mov %[high], %[v]\n"
+                   "    nop\n"
+                   "    nop\n"
+                   "2:  nop\n"
+                   "    adds %[c], #1\n"
+                   "    cmp %[c], #8\n"
+                   "    bne 1b\n"
+                   "    b 4f\n"
+                   "3:  mov %[low], %[v]\n"
+                   "    adds %[c], #1\n"
+                   "    cmp %[c], #8\n"
+                   "    bne 1b\n"
+                   "    b 4f\n"
+                   "4:\n"
+                   : [v] "=&l"(v), [high] "+l"(high), [low] "+l"(low), [c] "+l"(c)
+                   : [comp] "l"(comp), [base] "l"(base)
+                   : "cc", "memory");
+#endif
     return (uint8_t)(high - low);
 }
 
@@ -69,7 +98,7 @@ void row_spread_stat(void)
     for (uint32_t row = 0; row < MAP_ROWS; row++)
         sum += spread[row] - lowest;
     ROW_SPREAD = (uint8_t)sum;
-    PAD_CYCLES(420);
+    PAD_CYCLES(645);
 }
 
 #ifdef HOST_TEST

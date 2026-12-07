@@ -38,7 +38,8 @@ REPORT = 0x20000010
 I2C_BASE = 0x20000AEC
 ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay")
 TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map_counter", "diff_sums",
-                    "common_mode_rows", "trk_smooth_post", "publish", "zero_ram", "trk_rule", "int_release")
+                    "common_mode_rows", "trk_smooth_post", "publish", "zero_ram", "trk_rule", "int_release", "cb_edge",
+                    "irq4_i2c")
 ZEROED = ((0x20000000, 0x20000070), (0x20000370, 0x20000AF0))
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))
@@ -55,6 +56,7 @@ ROW_RESCAN_UNFILTERED = 7
 ROW_HIT = 51
 ROW_HIT_FIRST = 12
 ROW_HIT_LAST = 16
+ROW_HIT_LOW = 2
 RULE_FIXED = {"none": 25, "near": 86, "moving_one": 78, "moving_zero": 79, "hold": 91, "fast_young": 117,
               "slow_young": 119}
 RULE_DOWN = 118
@@ -62,6 +64,17 @@ RULE_SPEED = {"quick": 0, "fast_older": 8, "slow_older": 10, "fast_minor": 12, "
 RULE_TAIL = {"close_one": 0, "fresh_one": 6, "fresh_zero": 7, "stale": -1}
 INT_RELEASE = {0: 18, 2: 22}
 INT_RELEASE_OTHER = 19
+EDGE_BASE = 75
+EDGE_AXIS0 = 4
+EDGE_FAR = 2
+EDGE_RATIO_CLAMPED = -1
+IRQ4_POLLED = 29
+IRQ4_SLAVE_CALL = 22
+EDGE_ARGS = 0x20000370
+EDGE_PEAK = 0x20000600
+EDGE_INNER = 0x20000604
+I2C_CONTROL = 0x40002002
+FLAGS = 0x20000AB0
 
 
 def div_cycles(a, b):
@@ -79,20 +92,37 @@ def div_modelled(a, b):
     return b != 0 and INT_MIN not in (a, b)
 
 
+def edge_reference(cfg, axis, peak, inner, row, col):
+    ratio = min(ref_div(abs(inner) << 7, peak)[0], 127)
+    far = (row if axis else col) != 0
+    offset = cfg[(0x5D if axis else 0x5B) + far]
+    position = (256 - ratio if far else ratio) + (offset - 256 if offset & 0x80 else offset)
+    return max(0, min(256, position))
+
+
+def edge_cycles(axis, peak, inner, row, col):
+    a = abs(inner) << 7
+    far = (row if axis else col) != 0
+    return (EDGE_BASE + DIV_WRAPPER["cb_div"] + div_cycles(a, peak) + EDGE_AXIS0 * (axis == 0) + EDGE_FAR * far
+            + EDGE_RATIO_CLAMPED * (ref_div(a, peak)[0] >= 127))
+
+
 def row_cycles(mark, neg, filt, rows, fsr, marker, row, samples, ref, h1, h2, marks):
     if fsr == 1:
         ref = h1 = h2 = [s & 0xFF for s in samples]
-    hits = sum(1 for i in range(8) if s16(ref[i] - samples[i]) >= 2 * mark or s16(ref[i] - samples[i]) <= s16(neg))
+    diffs = [s16(ref[i] - samples[i]) for i in range(8)]
+    hits = sum(1 for d in diffs if d >= 2 * mark or d <= s16(neg))
+    low_hits = sum(1 for d in diffs if d < 2 * mark and d <= s16(neg))
     per_hit = ROW_HIT - ROW_HIT_FIRST * (row == 0) - ROW_HIT_LAST * (row >= rows - 1)
     first = ROW_FIRST_COPY if fsr == 1 else 0
     if marker > row:
         if filt == 1:
             return None
         if filt == 2:
-            return ROW_RESCAN_AVERAGE + first + per_hit * hits + sum(
+            return ROW_RESCAN_AVERAGE + first + per_hit * hits + ROW_HIT_LOW * low_hits + sum(
                 div_cycles(s + a + b, 3) for s, a, b in zip(samples, h1, h2))
-        return ROW_KEEP + ROW_RESCAN_UNFILTERED + first + per_hit * hits
-    return ROW_KEEP + (marker == row) + first + per_hit * hits
+        return ROW_KEEP + ROW_RESCAN_UNFILTERED + first + per_hit * hits + ROW_HIT_LOW * low_hits
+    return ROW_KEEP + (marker == row) + first + per_hit * hits + ROW_HIT_LOW * low_hits
 
 
 def rule_path(st, s, j):
@@ -550,6 +580,44 @@ class TargetAsm(unittest.TestCase):
                     expected = port | (1 << pin) if mode == 0 else port & ~(1 << pin) & 0xFF if mode == 2 else port
                     self.assertEqual((t.io(INT_PORT), out["cycles"]),
                                      (expected, INT_RELEASE.get(mode, INT_RELEASE_OTHER)), (pin, mode, port))
+
+    def test_cb_edge_results_and_cycles(self):
+        t = self.target
+        cfg = t.pristine_cfg
+        rng = random.Random(23)
+        cases = [(axis, peak, inner, row, col) for axis in (0, 1) for row in (0, 12) for col in (0, 7)
+                 for peak, inner in ((1000, 200), (1000, -200), (-1000, 200), (300, 1000), (50, -3000), (1, 0))]
+        cases += [(rng.choice((0, 1)), rng.choice((rng.randrange(1, 3000), rng.randrange(-3000, 0))),
+                   rng.randrange(-4000, 4000), rng.choice((0, 12)), rng.choice((0, 7))) for _ in range(400)]
+        for axis, peak, inner, row, col in cases:
+            t.reset()
+            t.put(EDGE_PEAK, struct.pack("<h", peak))
+            t.put(EDGE_INNER, struct.pack("<h", inner))
+            t.put(EDGE_ARGS, struct.pack("<II", row, col))
+            got = self.run_function("cb_edge", 0, axis, EDGE_PEAK, EDGE_INNER)
+            case = (axis, peak, inner, row, col)
+            self.assertEqual((got["r0"], got["cycles"]),
+                             (edge_reference(cfg, *case), edge_cycles(*case)), case)
+
+    def test_irq4_i2c_paths(self):
+        t = self.target
+        for flags in (0x00, 0x40, 0x41, 0xC0, 0x3F):
+            for control in (0x0000, 0x0080, 0xFFFF):
+                t.reset()
+                t.put(FLAGS, [flags])
+                t.set_io(I2C_CONTROL, control, 2)
+                got = self.run_function("irq4_i2c")
+                state = (t.u8(FLAGS), t.io(I2C_CONTROL, 2))
+                if flags & 0x40:
+                    self.assertEqual(state + (got["cycles"],), (flags | 0x80, control & ~0x80, IRQ4_POLLED),
+                                     (flags, control))
+                    continue
+                t.reset()
+                t.put(FLAGS, [flags])
+                t.set_io(I2C_CONTROL, control, 2)
+                direct = self.run_function("i2c_slave")
+                self.assertEqual(state + (got["cycles"] - direct["cycles"],),
+                                 (t.u8(FLAGS), t.io(I2C_CONTROL, 2), IRQ4_SLAVE_CALL), (flags, control))
 
     def publish_cases(self):
         case = publish_case
