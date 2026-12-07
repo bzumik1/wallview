@@ -271,7 +271,7 @@ S3 keeps what [ota.md](ota.md) freezes: the loader in `recovery` and its interfa
 6. **Who arms:**
    - whether `set-primary` arms is open;
    - golden (M6) and slots from before S3 never arm, which is safe;
-   - with the BCB cleared, `wallview-boot android` and the loader's Android fallback no longer lead to Android, which after M2 they would not anyway;
+   - with the BCB cleared, `wallview-boot android` and the loader's Android fallback no longer lead to Android, which on the development panel they have not since PR #18 (2026-11-27);
    - the M0 backup should include `boot`.
 7. **Sequencing:** S3 comes after M6, and after at least one real update and one real rollback.
 
