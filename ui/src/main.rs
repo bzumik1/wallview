@@ -140,6 +140,7 @@ fn sample() -> Facts {
 
 const LONGEST_SSID: &str = "Vodafone-Homebox-ABCD1234-Guests";
 const LONGEST_SPACED_SSID: &str = "Síť Novákových přízemí 5G";
+const LONG_PANEL_NAME: &str = "WallView Obývací pokoj v podkroví";
 
 fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
     let facts = sample();
@@ -219,7 +220,15 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             Facts { api_key: false, ssid: Some(LONGEST_SSID.into()), ..facts.clone() },
             None,
         ),
-        ("info-longest-name", Kind::Info, Facts { ssid: Some(LONGEST_SPACED_SSID.into()), signal_dbm: Some(-80), ..facts.clone() }, None),
+        ("info-longest-name", Kind::Info, Facts { ssid: Some(LONGEST_SSID.into()), signal_dbm: Some(-80), ..facts.clone() }, None),
+        (
+            "info-longest-spaced-name",
+            Kind::Info,
+            Facts { ssid: Some(LONGEST_SPACED_SSID.into()), signal_dbm: Some(-80), ..facts.clone() },
+            None,
+        ),
+        ("setup-dashboard-long-panel-name", Kind::Setup, Facts { name: LONG_PANEL_NAME.into(), ..facts.clone() }, None),
+        ("info-long-panel-name", Kind::Info, Facts { name: LONG_PANEL_NAME.into(), ..facts.clone() }, None),
     ]
 }
 

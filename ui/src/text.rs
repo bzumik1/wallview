@@ -86,6 +86,7 @@ pub struct Span {
 }
 
 const ELLIPSIS: char = '\u{2026}';
+const LEAST_KEPT_CLUSTERS: usize = 4;
 
 pub fn plain(text: &str) -> Vec<Span> {
     vec![Span { text: text.to_string(), emphasis: false, runtime: false }]
@@ -210,8 +211,12 @@ impl Fonts {
             return layout;
         }
         let ends = self.cluster_starts(&spans[index].text, style);
-        let fitting = ends.partition_point(|&end| !self.wrap(&shortened(spans, index, end), style, width, max_lines).clipped);
-        self.wrap(&shortened(spans, index, ends[fitting.saturating_sub(1)]), style, width, max_lines)
+        let mut cuts =
+            ends.iter().enumerate().rev().map(|(kept, &end)| (kept, self.wrap(&shortened(spans, index, end), style, width, max_lines)));
+        match cuts.find(|(_, layout)| !layout.clipped) {
+            Some((kept, layout)) => Layout { clipped: kept < LEAST_KEPT_CLUSTERS, ..layout },
+            None => self.wrap(&shortened(spans, index, 0), style, width, max_lines),
+        }
     }
 
     fn cluster_starts(&self, text: &str, style: &Style) -> Vec<usize> {
