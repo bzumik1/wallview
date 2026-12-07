@@ -138,6 +138,9 @@ fn sample() -> Facts {
     }
 }
 
+const LONGEST_SSID: &str = "Vodafone-Homebox-ABCD1234-Guests";
+const LONGEST_SPACED_SSID: &str = "Síť Novákových přízemí 5G";
+
 fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
     let facts = sample();
     let time = Some(LocalTime { hour: 14, minute: 27, weekday: 0, day: 1, month: 11 });
@@ -187,7 +190,7 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
         ("offline-wifi-clock", Kind::Offline, Facts { ssid: Some("Office-Secure".into()), ..wifi_lost.clone() }, time),
         ("info", Kind::Info, facts.clone(), None),
         ("info-overheating", Kind::Info, Facts { overheating: true, update_state: "rolled back".into(), ..facts.clone() }, None),
-        ("info-wifi-lost", Kind::Info, Facts { home_assistant_connected: false, ..wifi_lost }, None),
+        ("info-wifi-lost", Kind::Info, Facts { home_assistant_connected: false, ..wifi_lost.clone() }, None),
         ("info-overheating-wrapped", Kind::Info, Facts { overheating: true, ..facts.clone() }, None),
         (
             "info-long-values",
@@ -202,6 +205,21 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             },
             None,
         ),
+        (
+            "boot-wifi-longest-name",
+            Kind::Boot,
+            Facts { ssid: Some(LONGEST_SSID.into()), home_assistant_connected: false, ..wifi_lost.clone() },
+            None,
+        ),
+        ("offline-wifi-longest-name", Kind::Offline, Facts { ssid: Some(LONGEST_SPACED_SSID.into()), ..wifi_lost.clone() }, None),
+        ("offline-wifi-clock-longest-name", Kind::Offline, Facts { ssid: Some(LONGEST_SSID.into()), ..wifi_lost.clone() }, time),
+        (
+            "setup-home-assistant-longest-name",
+            Kind::Setup,
+            Facts { api_key: false, ssid: Some(LONGEST_SSID.into()), ..facts.clone() },
+            None,
+        ),
+        ("info-longest-name", Kind::Info, Facts { ssid: Some(LONGEST_SPACED_SSID.into()), signal_dbm: Some(-80), ..facts.clone() }, None),
     ]
 }
 
