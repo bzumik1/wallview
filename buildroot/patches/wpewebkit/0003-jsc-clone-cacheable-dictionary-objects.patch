@@ -15,7 +15,7 @@ and read-only properties, other prototypes, non-extensible objects) gave
 identical results with JIT, without JIT, with continuous GC and with
 early optimisation.
 
-Upstream-Status: Pending
+Upstream: not submitted yet
 ---
 --- a/Source/JavaScriptCore/runtime/ObjectConstructorInlines.h
 +++ b/Source/JavaScriptCore/runtime/ObjectConstructorInlines.h

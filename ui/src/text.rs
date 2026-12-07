@@ -37,6 +37,11 @@ impl Fonts {
         Ok(Fonts { faces })
     }
 
+    #[cfg(test)]
+    pub fn empty() -> Fonts {
+        Fonts { faces: Vec::new() }
+    }
+
     fn face(&self, weight: Weight) -> &Face<'static> {
         &self.faces.iter().find(|(candidate, _)| *candidate == weight).expect("every weight is loaded").1
     }
@@ -77,13 +82,29 @@ impl Style {
 pub struct Span {
     pub text: String,
     pub emphasis: bool,
+    pub runtime: bool,
 }
 
+const ELLIPSIS: char = '\u{2026}';
+const LEAST_KEPT_CLUSTERS: usize = 4;
+
 pub fn plain(text: &str) -> Vec<Span> {
-    vec![Span { text: text.to_string(), emphasis: false }]
+    vec![Span { text: text.to_string(), emphasis: false, runtime: false }]
+}
+
+pub fn runtime(text: &str) -> Vec<Span> {
+    vec![Span { text: text.to_string(), emphasis: false, runtime: true }]
 }
 
 pub fn spans(template: &str, values: &[(&str, &str)]) -> Vec<Span> {
+    fill(template, values, false)
+}
+
+pub fn runtime_spans(template: &str, values: &[(&str, &str)]) -> Vec<Span> {
+    fill(template, values, true)
+}
+
+fn fill(template: &str, values: &[(&str, &str)], runtime: bool) -> Vec<Span> {
     let mut result: Vec<Span> = Vec::new();
     let mut emphasis = false;
     let mut current = String::new();
@@ -103,6 +124,10 @@ pub fn spans(template: &str, values: &[(&str, &str)]) -> Vec<Span> {
         };
         let key = &rest[index + 1..index + close];
         match values.iter().find(|(name, _)| *name == key) {
+            Some((_, value)) if runtime => {
+                push_span(&mut result, &mut current, emphasis);
+                result.push(Span { text: value.to_string(), emphasis, runtime: true });
+            }
             Some((_, value)) => current.push_str(value),
             None => current.push_str(&rest[index..=index + close]),
         }
@@ -115,7 +140,7 @@ pub fn spans(template: &str, values: &[(&str, &str)]) -> Vec<Span> {
 
 fn push_span(result: &mut Vec<Span>, current: &mut String, emphasis: bool) {
     if !current.is_empty() {
-        result.push(Span { text: std::mem::take(current), emphasis });
+        result.push(Span { text: std::mem::take(current), emphasis, runtime: false });
     }
 }
 
@@ -143,6 +168,7 @@ pub struct Line {
 pub struct Layout {
     pub lines: Vec<Line>,
     pub clipped: bool,
+    pub shortened: bool,
 }
 
 impl Layout {
@@ -178,6 +204,36 @@ impl Fonts {
     }
 
     pub fn layout(&self, spans: &[Span], style: &Style, width: f32, max_lines: usize) -> Layout {
+        let layout = self.wrap(spans, style, width, max_lines);
+        let Some(index) = spans.iter().rposition(|span| span.runtime) else {
+            return layout;
+        };
+        if !layout.clipped {
+            return layout;
+        }
+        let text = &spans[index].text;
+        let ends = self.cluster_starts(text, style);
+        let mut cuts = (0..ends.len())
+            .rev()
+            .filter(|&kept| readable_cut(text, &ends, kept))
+            .map(|kept| (kept, self.wrap(&shortened(spans, index, ends[kept]), style, width, max_lines)));
+        match cuts.find(|(_, layout)| !layout.clipped) {
+            Some((kept, layout)) => Layout { clipped: kept < least_kept(text, &ends), shortened: true, ..layout },
+            None => Layout { shortened: true, ..self.wrap(&shortened(spans, index, 0), style, width, max_lines) },
+        }
+    }
+
+    fn cluster_starts(&self, text: &str, style: &Style) -> Vec<usize> {
+        let mut buffer = UnicodeBuffer::new();
+        buffer.push_str(text);
+        let shaped = rustybuzz::shape(self.face(style.weight), &[], buffer);
+        let mut starts: Vec<usize> = shaped.glyph_infos().iter().map(|info| info.cluster as usize).chain([0]).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
+    }
+
+    fn wrap(&self, spans: &[Span], style: &Style, width: f32, max_lines: usize) -> Layout {
         let space = self.shape(" ", style).1;
         let mut lines = vec![Line::default()];
         let mut clipped = false;
@@ -209,7 +265,7 @@ impl Fonts {
             clipped = true;
             lines.truncate(max_lines);
         }
-        Layout { lines, clipped }
+        Layout { lines, clipped, shortened: false }
     }
 
     pub fn outlines(&self, run: &Run, style: &Style, x: f32, baseline: f32) -> Option<tiny_skia::Path> {
@@ -231,6 +287,31 @@ impl Fonts {
         let content = (face.ascender() - face.descender()) as f32 * scale;
         (style.line_height - content) / 2.0 + ascender
     }
+}
+
+fn readable_cut(text: &str, ends: &[usize], kept: usize) -> bool {
+    let ends_in_space = |count: usize| text[..ends[count]].ends_with(char::is_whitespace);
+    !ends_in_space(kept) && !(kept >= 1 && ends_in_space(kept - 1)) && !text[..ends[kept]].ends_with(ELLIPSIS)
+}
+
+fn least_kept(text: &str, ends: &[usize]) -> usize {
+    let start = text.len() - text.trim_start().len();
+    let first_word = text[start..].find(char::is_whitespace).map_or(text.len(), |index| start + index);
+    let leading = ends.iter().filter(|&&end| end < start).count();
+    let word = ends.iter().filter(|&&end| (start..first_word).contains(&end)).count();
+    leading + LEAST_KEPT_CLUSTERS.min(word).max(1)
+}
+
+fn shortened(spans: &[Span], index: usize, end: usize) -> Vec<Span> {
+    let ellipsis_follows = spans.get(index + 1).is_some_and(|next| next.text.starts_with(ELLIPSIS));
+    let mut result = spans.to_vec();
+    let text = &mut result[index].text;
+    text.truncate(end);
+    text.truncate(text.trim_end().len());
+    if !ellipsis_follows {
+        text.push(ELLIPSIS);
+    }
+    result
 }
 
 fn words(spans: &[Span]) -> Vec<Vec<(String, bool)>> {
@@ -301,11 +382,75 @@ mod tests {
         assert_eq!(
             result,
             vec![
-                Span { text: "Choose ".into(), emphasis: false },
-                Span { text: "a *star* {x}".into(), emphasis: true },
-                Span { text: " now".into(), emphasis: false },
+                Span { text: "Choose ".into(), emphasis: false, runtime: false },
+                Span { text: "a *star* {x}".into(), emphasis: true, runtime: false },
+                Span { text: " now".into(), emphasis: false, runtime: false },
             ]
         );
+    }
+
+    #[test]
+    fn runtime_values_are_spans_of_their_own() {
+        let result = runtime_spans("No Wi-Fi · *{ssid}*!", &[("ssid", "Home")]);
+        assert_eq!(
+            result,
+            vec![
+                Span { text: "No Wi-Fi · ".into(), emphasis: false, runtime: false },
+                Span { text: "Home".into(), emphasis: true, runtime: true },
+                Span { text: "!".into(), emphasis: false, runtime: false },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shortened_value_ends_in_one_ellipsis() {
+        let texts = |spans: Vec<Span>| spans.into_iter().map(|span| span.text).collect::<Vec<_>>();
+        let template = runtime_spans("Wi-Fi {ssid}", &[("ssid", "Novak 2.4G")]);
+        assert_eq!(texts(shortened(&template, 1, 6)), ["Wi-Fi ", "Novak\u{2026}"]);
+        let template = runtime_spans("Connecting to {ssid}\u{2026}", &[("ssid", "Vodafone-ABCD")]);
+        assert_eq!(texts(shortened(&template, 1, 8)), ["Connecting to ", "Vodafone", "\u{2026}"]);
+    }
+
+    #[test]
+    fn a_cut_never_ends_in_a_space_or_a_lone_letter() {
+        let text = "Abc Defgh";
+        let ends: Vec<usize> = (0..text.len()).collect();
+        let readable: Vec<usize> = (0..ends.len()).filter(|&kept| readable_cut(text, &ends, kept)).collect();
+        assert_eq!(readable, [0, 1, 2, 3, 6, 7, 8]);
+        let text = "A   Bcdef";
+        let ends: Vec<usize> = (0..text.len()).collect();
+        assert!((2..=5).all(|kept| !readable_cut(text, &ends, kept)));
+        let text = "Síť\u{a0}Nováků";
+        let ends: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        assert!(readable_cut(text, &ends, 3));
+        assert!(!readable_cut(text, &ends, 4));
+        assert!(!readable_cut(text, &ends, 5));
+        assert!(readable_cut(text, &ends, 6));
+    }
+
+    #[test]
+    fn a_short_first_word_lowers_the_minimum() {
+        let ends = |text: &str| -> Vec<usize> { text.char_indices().map(|(index, _)| index).collect() };
+        assert_eq!(least_kept("Ab Cdefgh", &ends("Ab Cdefgh")), 2);
+        assert_eq!(least_kept("Vodafone-Homebox", &ends("Vodafone-Homebox")), LEAST_KEPT_CLUSTERS);
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_count_as_kept() {
+        let ends = |text: &str| -> Vec<usize> { text.char_indices().map(|(index, _)| index).collect() };
+        assert_eq!(least_kept("  Vodafone", &ends("  Vodafone")), 2 + LEAST_KEPT_CLUSTERS);
+        assert_eq!(least_kept("\u{a0}Ab Cdefgh", &ends("\u{a0}Ab Cdefgh")), 1 + 2);
+        assert_eq!(least_kept(" ", &ends(" ")), 2);
+        assert_eq!(least_kept("", &ends("")), 1);
+    }
+
+    #[test]
+    fn a_cut_never_ends_in_an_ellipsis() {
+        let text = "Ab\u{2026}cdef";
+        let ends: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        assert!(readable_cut(text, &ends, 2));
+        assert!(!readable_cut(text, &ends, 3));
+        assert!(readable_cut(text, &ends, 4));
     }
 
     #[test]

@@ -33,7 +33,7 @@ ${css`
     display: none;
   }
   :host([offline]) .grid {
-    opacity: 0.42;
+    opacity: 0.45;
     pointer-events: none;
   }
   :host([offline]) .bar {
@@ -59,8 +59,8 @@ ${css`
     position: absolute;
     left: 0;
     right: 0;
-    top: 0;
-    height: 52px;
+    top: 8px;
+    height: 44px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -69,7 +69,7 @@ ${css`
     overflow: hidden;
   }
   .bar .title {
-    height: 48px;
+    height: 44px;
     padding: 0 8px 0 12px;
     display: flex;
     align-items: center;
@@ -98,7 +98,7 @@ ${css`
     gap: 4px;
     font-size: 18px;
     font-weight: 600;
-    line-height: 52px;
+    line-height: 44px;
   }
   .bar .temp svg {
     color: var(--wv-primary-light);
@@ -107,7 +107,7 @@ ${css`
     font-size: 16px;
     font-weight: 500;
     color: var(--wv-text-2);
-    line-height: 52px;
+    line-height: 44px;
   }
   .grid {
     position: absolute;
@@ -199,12 +199,13 @@ ${css`
     right: 0;
     top: 0;
     height: 52px;
+    box-sizing: border-box;
     display: none;
     align-items: center;
     gap: 10px;
-    padding: 0 16px;
+    padding: 8px 16px 0;
     background: linear-gradient(rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.14)), var(--wv-surface);
-    border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+    box-shadow: inset 0 -1px 0 rgba(245, 158, 11, 0.35);
     font-size: 14px;
     font-weight: 500;
     color: #fde68a;

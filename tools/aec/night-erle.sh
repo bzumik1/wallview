@@ -275,7 +275,7 @@ for s in Pro/pcm0p Pro/pcm0c PDM/pcm0c; do
 	st=$(head -1 "/proc/asound/$s/sub0/status" 2>/dev/null)
 	[ "$st" = closed ] || fail "/proc/asound/$s/sub0/status is '${st}', not closed (voice mode must be Off or Button)"
 done
-boost=$(amixer -c Pro cget name='Mic Boost' 2>/dev/null | sed -n 's/.*: values=\([0-9,]*\).*/\1/p')
+boost=$(amixer -c Pro cget name='Mic Boost Capture Volume' 2>/dev/null | sed -n 's/.*: values=\([0-9,]*\).*/\1/p')
 case "$boost" in ''|*[!0,]*) fail "Mic Boost is '${boost}', expected 0" ;; esac
 master=$(amixer -c Pro sget Master 2>&1)
 l=$(printf '%s\n' "$master" | sed -n 's/.*Front Left: Playback \([0-9]*\).*/\1/p' | head -1)

@@ -6,11 +6,13 @@ on:
     branches: [main]
     paths:
       - "ui/**"
+      - "docs/design/tokens.json"
       - "tools/fonts/**"
       - ".github/workflows/panel-ui.yml"
   pull_request:
     paths:
       - "ui/**"
+      - "docs/design/tokens.json"
       - "tools/fonts/**"
       - ".github/workflows/panel-ui.yml"
 

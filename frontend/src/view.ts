@@ -19,7 +19,7 @@ export class WallViewView extends LitElement {
     css`
       :host{display:block;padding:16px 0}
       .screen{position:relative;width:320px;min-height:320px;margin:0 auto;border-radius:8px;overflow:hidden;box-sizing:border-box}
-      .bar{height:52px;display:flex;align-items:center;padding:0 14px;font-size:18px;font-weight:600}
+      .bar{height:44px;margin-top:8px;display:flex;align-items:center;padding:0 14px;font-size:18px;font-weight:600}
       .grid{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:112px;gap:8px;padding:0 12px 36px}
       .home{height:320px}
       .grid>[hidden],.grid>.mark:has(>[hidden]),.grid>.mark:has(>*>[hidden]){display:none}
