@@ -753,7 +753,7 @@ reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on
 all of it from start-up (the first `frame_start` +146.8 µs, of which `app_init` 1063 cycles, then frames 1-4 -22.9
 µs); at 1200 ms one finger +32.4 µs, four +19.1 µs, six +27.0 µs; largest |drift| 124 µs, inside the 0.77 ms bound.
 Per call still differing: `tracker` -38 / -48 / -58 / -64 cycles at 0 / 1 / 3 / 5 touches, `trk_smooth_post` -1 idle
-and +16 per touch, `publish` +18, `main_scan` +260 to +326 when touched, and `noise_listen` -72 when touched (ROM
+and +8 plus 8 per touch, `publish` +18, `main_scan` +260 to +326 when touched, and `noise_listen` -72 when touched (ROM
 code; its length follows the app code around it).
 
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
