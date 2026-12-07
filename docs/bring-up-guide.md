@@ -245,27 +245,50 @@ dd if=misc.img bs=512 skip=2048 count=2048 | tr -d '\0'
 
 ## Going back to stock
 
-This works only on the legacy layout, where `system` still holds Android. On the A/B layout Android no longer exists; see [Recovery](recovery.md).
+Going back to stock means writing back from your full backup every partition WallView wrote. On the legacy layout these are `misc` (BCB, counters and logs), `recovery` (the loader), `cache` (`primary` and `/data`), `backup` (`golden`) and, with an image that has the [browser file system](wallview-os.md#browser-file-system-userdata), `userdata`; the Chromium root of PR #18 also wrote `system` on the development panel (2026-11-27). On the A/B layout see [Recovery](recovery.md) instead. Not done on a panel yet: that Android starts again afterwards is expected, not tried.
 
-In Loader mode, first clear the BCB by writing the original `misc` back, and only then write the original `recovery`. With the BCB cleared, U-Boot takes its device tree from `boot`, so an interrupted or wrong write of `recovery` still leaves Loader mode; with the BCB set, the same write can leave U-Boot without the vendor device tree and without Loader mode ([incident lessons](incident-2026-11-11-recovery-boot.md#lessons)). Writing `misc` also erases the logs, the boot counter and the markers in it; read them first if you need them ([logs without a network](#logs-without-a-network)). The sector numbers are those of the [partition table](phase0-findings.md#partition-table-gpt); use the ones in your `partitions-gpt.txt` if they differ.
+The order matters: clear the BCB first, then write `recovery`, then the rest. With the BCB cleared, U-Boot takes its device tree from `boot`, so an interrupted or wrong write of `recovery` is expected to still leave Loader mode; with the BCB set, the same write can leave U-Boot without the vendor device tree and without Loader mode ([incident lessons](incident-2026-11-11-recovery-boot.md#lessons)). The sector numbers are those of the [partition table](phase0-findings.md#partition-table-gpt); use the ones in your `partitions-gpt.txt` if they differ. In Loader mode:
 
-1. Take `misc` from the backup and check that it holds no BCB command (the first 32 KiB must be zeros, so both hashes must match):
+1. Clear the BCB and read it back; the two hashes must match:
    ```
-   dd if=nspanel-emmc-full.img of=misc-stock.img bs=512 skip=32768 count=8192
-   head -c 32768 misc-stock.img | shasum -a 256
-   head -c 32768 /dev/zero | shasum -a 256
+   head -c 32768 /dev/zero > misc-zero-restore.img
+   rkdeveloptool wl 32768 misc-zero-restore.img
+   rkdeveloptool rl 32768 64 misc-readback.img
+   shasum -a 256 misc-zero-restore.img misc-readback.img
    ```
-2. Write it and read it back; the two hashes must match:
-   ```
-   rkdeveloptool wl 32768 misc-stock.img
-   rkdeveloptool rl 32768 8192 misc-readback.img
-   shasum -a 256 misc-stock.img misc-readback.img
-   ```
-3. Only then write `recovery` and read it back; the two hashes must match:
+2. Write `recovery` from the backup and read it back; the two hashes must match:
    ```
    dd if=nspanel-emmc-full.img of=recovery-stock.img bs=512 skip=204800 count=131072
    rkdeveloptool wl 204800 recovery-stock.img
    rkdeveloptool rl 204800 131072 recovery-readback.img
    shasum -a 256 recovery-stock.img recovery-readback.img
    ```
-4. `rkdeveloptool rd`: the panel boots Android.
+3. Write the other partitions the same way, each with its start and sector count:
+
+   | Partition | Start | Sectors |
+   |---|---|---|
+   | `cache` | 573440 | 786432 |
+   | `backup` | 335872 | 229376 |
+   | `userdata` | 7981056 | 7288799 |
+   | `system` (only if written) | 1359872 | 3145728 |
+
+   ```
+   name=cache start=573440 count=786432
+   dd if=nspanel-emmc-full.img of=$name-stock.img bs=512 skip=$start count=$count
+   rkdeveloptool wl $start $name-stock.img
+   rkdeveloptool rl $start $count $name-readback.img
+   shasum -a 256 $name-stock.img $name-readback.img
+   ```
+4. Optionally write the whole `misc` from the backup, which also removes the counters and logs (read them first if you need them, [logs without a network](#logs-without-a-network)). First check that the first 32 KiB of the backup's `misc` are zeros, so it carries no BCB; the two hashes must match, otherwise skip this step:
+   ```
+   dd if=nspanel-emmc-full.img of=misc-stock.img bs=512 skip=32768 count=8192
+   head -c 32768 misc-stock.img | shasum -a 256
+   shasum -a 256 misc-zero-restore.img
+   ```
+   Then write it and read it back; the two hashes must match:
+   ```
+   rkdeveloptool wl 32768 misc-stock.img
+   rkdeveloptool rl 32768 8192 misc-readback.img
+   shasum -a 256 misc-stock.img misc-readback.img
+   ```
+5. `rkdeveloptool rd`: the panel is expected to boot Android.
