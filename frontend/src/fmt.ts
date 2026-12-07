@@ -68,7 +68,7 @@ export const localNow = (hass: HomeAssistant, date = new Date()): { minutes: num
   return { minutes: Number(get("hour")) * 60 + Number(get("minute")), weekday: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday")) };
 };
 
-export const percent = (hass: HomeAssistant, value: number): string => `${numberFormat(hass.locale?.language, { maximumFractionDigits: 0 }).format(value)} %`;
+export const percent = (hass: HomeAssistant, value: number): string => `${numberFormat(hass.locale?.language, { maximumFractionDigits: 0 }).format(value)}\u00a0%`;
 
 export const degrees = (hass: HomeAssistant, value: number, minimumFractionDigits: number): string =>
   `${numberFormat(hass.locale?.language, { minimumFractionDigits, maximumFractionDigits: 1 }).format(value)}°`;

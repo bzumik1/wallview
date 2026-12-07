@@ -24,7 +24,9 @@
 	--text-3: #8291A7;
 	--accent: #22D3EE;
 	--warning: #F59E0B;
+	--warning-pale: #FDE68A;
 	--error: #EF4444;
+	--error-pale: #FCA5A5;
 	--page-text: var(--foreground, #0F172A);
 	--page-muted: var(--muted-foreground, #475569);
 }
@@ -45,7 +47,7 @@ body.shot .screen { margin: 0; box-shadow: none; border-radius: 0; }
 svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 svg.i.s { width: 18px; height: 18px; }
 
-.dash { position: absolute; inset: 0; background: radial-gradient(65% 50% at 8% 108%, rgba(10,132,255,0.3), transparent 70%), radial-gradient(60% 42% at 100% 96%, rgba(0,61,255,0.22), transparent 70%), radial-gradient(55% 40% at 96% -8%, rgba(34,211,238,0.1), transparent 70%), linear-gradient(180deg, #0D1526, #0F172A 60%, #0E1830); }
+.dash { position: absolute; inset: 0; background: radial-gradient(260px 200px at 8% 108%, rgba(10,132,255,0.3), rgba(10,132,255,0) 70%), radial-gradient(240px 170px at 100% 96%, rgba(0,61,255,0.22), rgba(0,61,255,0) 70%), radial-gradient(220px 160px at 96% -8%, rgba(34,211,238,0.1), rgba(34,211,238,0) 70%), linear-gradient(180deg, #0D1526, #0F172A 60%, #0E1830); }
 .dash .clock { position: absolute; top: 4px; left: 0; right: 0; text-align: center; font-size: 88px; font-weight: 300; letter-spacing: -3px; line-height: 1; font-variant-numeric: tabular-nums; }
 .dash .date { position: absolute; top: 94px; left: 0; right: 0; text-align: center; font-size: 16px; font-weight: 500; color: var(--text-2); }
 .dash .chips { position: absolute; top: 122px; left: 0; right: 0; display: flex; gap: 8px; justify-content: center; }
@@ -76,8 +78,8 @@ svg.i.s { width: 18px; height: 18px; }
 .slider .tick { --notch: rgba(255,255,255,0.9); position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: linear-gradient(var(--notch) 0 8px, transparent 8px calc(100% - 8px), var(--notch) calc(100% - 8px)); }
 .slider .beyond { position: absolute; top: 0; bottom: 0; right: 0; background: repeating-linear-gradient(135deg, rgba(148,163,184,0.14) 0 2px, transparent 2px 6px); }
 .slider .num { position: absolute; right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: #fff; }
-.slider .num .ns { color: #FDE68A; margin-right: 4px; }
-.micbtn .ns { color: #FDE68A; }
+.slider .num .ns { color: var(--warning-pale); margin-right: 4px; }
+.micbtn .ns { color: var(--warning-pale); }
 .slider.bri { top: 50px; height: 56px; }
 .slider.vol { top: 114px; height: 44px; }
 .slider.vol.mm .fill { background: #334155; }
@@ -89,14 +91,14 @@ svg.i.s { width: 18px; height: 18px; }
 .seg div.dis { color: #94A3B8; }
 .seg div svg.ext, .night .seg div svg.ext { color: currentColor; }
 .seg div svg { width: 13px; height: 13px; color: var(--warning); }
-.seg div.on svg { color: #FDE68A; }
+.seg div.on svg { color: var(--warning-pale); }
 .status { flex: 1; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 500; white-space: nowrap; }
-.status.mic { background: rgba(239,68,68,0.10); color: #FCA5A5; }
-.status.warn { background: rgba(245,158,11,0.10); color: #FCD34D; }
+.status.mic { background: rgba(239,68,68,0.10); color: var(--error-pale); }
+.status.warn { background: rgba(245,158,11,0.10); color: var(--warning-pale); }
 .status.info { background: rgba(148,163,184,0.12); color: var(--text-2); }
 .brow { position: absolute; left: 10px; right: 10px; top: 218px; height: 44px; display: flex; gap: 6px; }
 .micbtn { position: relative; width: 106px; padding: 0 8px; height: 44px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; font-weight: 500; color: var(--text); flex: none; white-space: nowrap; }
-.micbtn.muted { background: rgba(239,68,68,0.24); border: 2px solid var(--error); color: #FCA5A5; font-weight: 600; }
+.micbtn.muted { background: rgba(239,68,68,0.24); border: 2px solid var(--error); color: var(--error-pale); font-weight: 600; }
 .offbtn { position: relative; flex: 1; padding: 0 8px; border-radius: 14px; background: var(--elevated); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 500; white-space: nowrap; }
 .ibtn svg.i { width: 20px; height: 20px; }
 .ibtn { position: relative; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--text-3); background: rgba(148,163,184,0.12); flex: none; }

@@ -9,7 +9,7 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 [`tokens.json`](tokens.json) is the single source of every colour, size and timing below (the dashboard still has literal colours to move into it, #249); one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
 - The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities, background (gradient and glows), the tints of colour tokens (`rgba()` with an alpha) are copied by hand and not checked; it also still has literal colours (token hexes written out and off-token shades, listed in #249).
-- `wallview-ui` keeps its colours, clock and date size, tracking and positions, and background (gradient and glows) as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, so changing one without the other fails CI. Its radii, spacing, type sizes and tint alphas are literals in the drawing code and not checked; the logo's colours come from `tools/logo/make-logo.py`.
+- `wallview-ui` keeps its colours, clock and date size, weight, tracking and positions, and background (gradient and glows) as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, and another fails on any six-digit colour literal in `ui/src` that is not a token, so changing one without the other fails CI. Its radii, spacing, type sizes and tint alphas are literals in the drawing code and not checked; the logo's gradient stops come from `tools/logo/make-logo.py` and are the only colour literals outside the tokens.
 - The mockups in [`panel-ui/`](panel-ui/) and [`ha-dashboard/`](ha-dashboard/) (mockups and prototype) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
 Sizes are in dp: 1 dp is one CSS px of the 320×320 dp layout, 1.5 physical px or 0.225 mm. Contrast ratios below are WCAG 2 ratios on `surface` `#0F172A`.
@@ -36,9 +36,11 @@ Dark theme only.
 | `success` | `#22C55E` | done steps, success marks | 7.8:1 |
 | `warning` | `#F59E0B` | icons and tinted fills of states that recover by themselves (no Wi-Fi, no Home Assistant) | 8.3:1 |
 | `warning-text` | `#FBBF24` | text of those states on the native screens (the dashboard still uses `warning` for its warning values, 8.3:1) | 10.7:1 |
-| `warning-pale` | `#FDE68A` | pale amber text over tinted or filled areas: "Not saved" in the control centre, the dashboard's amber banner | – |
+| `warning-pale` | `#FDE68A` | pale amber text over amber or neutral tints and controls: "Not saved" in the control centre, the voice status strip, the dashboard's amber banner; over a `primary-fill` control only as a glyph (4.4:1, enough for a graphic, not for text) | 11.8:1 on `elevated` |
 | `error` | `#EF4444` | borders and tints of failures that need the person, such as something they entered that did not work | 4.7:1 |
 | `error-text` | `#F87171` | text of those failures | 6.5:1 |
+| `error-pale` | `#FCA5A5` | text over red tints and fills: the muted microphone, the "Microphone off" strip, a prompt's destructive button | 7.3:1 on `error` at 24 % |
+| `error-fill`, `error-edge` | `#3A1518`, `#7F1D1D` | a prompt's destructive button and its border | `error-pale` on it 8.5:1 |
 | `step-ring` | `#3A475B` | the ring of a setup step still to come | – |
 | `muted-fill` | `#334155` | the volume fill while the media player is muted | – |
 | `grabber` | `#566680` | the control centre's grabber | – |
@@ -49,15 +51,15 @@ Dark theme only.
 
 ### Night
 
-In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) native screens without a pending action are to use the `night` palette (specified, not implemented yet; it waits for the dark-room fact): black instead of the background, no glow, no motion, text at about 40 %. Prompts stay in the day palette.
+In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui.md#night)) the night clock, the Offline screen and the control centre are to use the `night` palette (specified, not implemented yet; it waits for the dark-room fact): black instead of the background, no glow, no motion, text at about 40 %. Prompts stay in the day palette. Setup and Info have no night roles yet (their step, success and accent colours); they stay in the day palette until those roles are designed and added here.
 
 | Token | Hex | Use |
 |---|---|---|
 | `background` | `#000000` | night clock, night Offline |
 | `sheet`, `control`, `line` | `#05080F`, `#0B1220`, `#1A2333` | control centre sheet, its controls and their borders; value chips' border |
 | `text` | `#8A94A6` | control centre text (6.6:1 on the sheet) |
-| `text-strong` | `#C3CDDC` | the active segment, slider icons and values over a fill (12.5:1) |
-| `text-ambient` | `#69788F` | clock, date and status on black (4.7:1) |
+| `text-strong` | `#C3CDDC` | the active segment, slider icons and values over a fill (7.2:1 on `fill`, 12.5:1 on the sheet) |
+| `text-ambient` | `#69788F` | clock, date and status, only on `background` black (4.7:1; on the sheet it would be 4.5:1 and on a control 4.2:1, so the control centre uses `text`) |
 | `unavailable` | `#7F8A9C` | the unavailable Wake word segment |
 | `icon`, `icon-quiet` | `#6B7588`, `#4D5B70` | the (i) icon on the sheet; on black (3.1:1) |
 | `fill`, `fill-edge` | `#1E3A5F`, `#3D6A9E` | filled controls and their 2 dp edge |
@@ -73,7 +75,7 @@ In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui
 | State | Look |
 |---|---|
 | Pressed | white overlay at 10 % (night 6 %) over the control's shape until the gesture is decided ([Control centre](../panel-ui.md#layout)); the dashboard uses 8 % with its own timing ([Interaction](../ha-dashboard.md#interaction)). |
-| Pending | 60 % opacity while a value set on the dashboard waits for Home Assistant. |
+| Pending | 60 % opacity while a value set on the dashboard waits for Home Assistant. The one exception to the 4.5:1 rule: for that moment (until Home Assistant confirms, normally under a second) a `text-2` label on a card drops to about 3.4:1, while the value itself in `text` keeps about 6:1. |
 | Disabled | 45 % opacity, no pressed state, for a control that does nothing when tapped. A control that is unavailable but explains itself when tapped (the Wake word without a model) stays readable instead and carries an "open elsewhere" arrow. |
 
 ## Typography
@@ -92,6 +94,16 @@ Inter (OFL), bundled locally: subset for the dashboard (`tools/fonts/subset-inte
 
 Numbers use tabular figures. No text below 13 dp or under 4.5:1 against what is behind it.
 
+Viewing distance sets the sizes in three tiers (cap height of Inter about 0.73 of the size, 1 dp 0.225 mm):
+
+| Read from | What | Cap height |
+|---|---|---|
+| arm's length, 0.5–0.7 m | 13–14 dp secondary text: labels, hints, values beside a control | 2.1–2.3 mm |
+| about 1–1.2 m | 16–26 dp body, status lines and tile values, 20 dp icons | 2.6–4.3 mm |
+| 2–3 m | 44–88 dp numerals (the clock, display values), 48–56 dp status badges and shaped icons | 7–14 mm |
+
+So a state seen from across the room is never told by small text or a colour dot alone (colour-blind safe).
+
 ## Shape and space
 
 | Token | dp | Use |
@@ -104,6 +116,8 @@ Numbers use tabular figures. No text below 13 dp or under 4.5:1 against what is 
 | `space.text-margin` | 16 | screen edge to free text |
 | `space.card-padding` | 12 | inside cards |
 | `space.gap` | 8 | between cards and between controls |
+| `space.bar` | 52 | the dashboard's top bars (pages and overlays) |
+| `space.dots` | 32 | the touch strip of the dashboard's page dots at the bottom |
 | `space.touch` | 44 | smallest touch target |
 | `space.opposite-actions` | 12 | between two buttons with opposite effects |
 | `space.edge-gesture` | 8 | top strip that belongs to the control centre's pull |
