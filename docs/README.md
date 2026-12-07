@@ -19,7 +19,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 ## OS and boot
 
 - [WallView OS](wallview-os.md): eMMC layout, boot flow, health supervisor, root file system, logs, `/data` and `userdata`, thermal protection, DRAM rate, crash records, building a slot.
-- [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design of issue #76, implemented: log pipeline, boot record, incidents, diagnostics and repair issues).
+- [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design of issue #76; the document has no status line and its "Today" section predates the implementation, which the code has: log pipeline, boot record, incidents, diagnostics and repair issues).
 - [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis; nothing run on a panel).
 - [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research).
 
@@ -59,7 +59,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 - [Media player](media-player.md): the panel as a Home Assistant speaker, and the speaker tuning switch.
 - [Speaker acoustics](speaker-acoustics.md): speaker measurements with the panel's microphones and the evidence behind the tuning chain.
 - [Acoustic echo cancellation](aec.md): removing the panel's own speaker from the microphone signal (design and offline bench; in the agent behind a setting that is off by default).
-- [AEC night test](aec-night-test.md): an unattended recording run for the echo canceller work.
+- [AEC night test](aec-night-test.md): an unattended recording run for the echo canceller work (procedure).
 
 ## Radio
 
@@ -70,8 +70,8 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 ## Browser, UI and performance
 
 - [Kiosk performance](performance.md): how the dashboard's frame rate is measured, what was found and what was tried.
-- [Chromium](chromium.md): the plan to make Chromium the default kiosk engine with WebKit as fallback (design; partly implemented: development images run Chromium when chosen, WebKit stays the default).
-- [On-panel UI](panel-ui.md): the native screens that work without Home Assistant: first start, boot, offline, update, screensaver (design; partly implemented: `wallview-ui` draws boot, offline, info and setup in Chromium mode).
+- [Chromium](chromium.md): the plan to make Chromium the default kiosk engine with WebKit as fallback (design; partly implemented: development images take the Chromium path when chosen and start the browser once `browser-allowed` is written; WebKit stays the default).
+- [On-panel UI](panel-ui.md): the native screens that work without Home Assistant: first start, boot, offline, update, screensaver (design; partly implemented: `wallview-ui` draws boot, setup and offline in Chromium mode, info only in renders).
 - [Design](design/README.md): WallView OS design kit, logo, colour tokens, typography.
 
 ## Project process and history
