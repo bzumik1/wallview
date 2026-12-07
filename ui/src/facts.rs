@@ -4,6 +4,13 @@ use serde_json::Value;
 
 use crate::screen::Situation;
 
+const MAX_SSID: usize = 32;
+const MAX_SHOWN: usize = 64;
+const MAX_KEYWORD: usize = 32;
+const MAX_ZONE: usize = 64;
+const MAX_IN_RANGE: usize = 20;
+const ELLIPSIS: char = '\u{2026}';
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Network {
     pub ssid: String,
@@ -56,8 +63,20 @@ impl Signal {
     }
 }
 
-fn text(value: &Value, pointer: &str) -> Option<String> {
-    value.pointer(pointer).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
+fn raw<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+    value.pointer(pointer).and_then(Value::as_str).filter(|text| !text.is_empty())
+}
+
+fn shown(value: &Value, pointer: &str, max: usize) -> Option<String> {
+    let text = raw(value, pointer)?;
+    match text.char_indices().nth(max) {
+        None => Some(text.to_string()),
+        Some(_) => Some(text.chars().take(max - 1).chain([ELLIPSIS]).collect()),
+    }
+}
+
+fn keyword(value: &Value, pointer: &str) -> Option<String> {
+    raw(value, pointer).map(|text| text.chars().take(MAX_KEYWORD).collect())
 }
 
 fn dbm(value: Option<&Value>) -> Option<i64> {
@@ -80,28 +99,31 @@ impl Facts {
             .map(|networks| {
                 networks
                     .iter()
-                    .filter_map(|network| Some(Network { ssid: text(network, "/ssid")?, signal_dbm: dbm(network.get("signal_dbm")) }))
+                    .filter_map(|network| {
+                        Some(Network { ssid: shown(network, "/ssid", MAX_SSID)?, signal_dbm: dbm(network.get("signal_dbm")) })
+                    })
+                    .take(MAX_IN_RANGE)
                     .collect()
             })
             .unwrap_or_default();
         Some(Facts {
-            name: text(&value, "/panel/name").unwrap_or_default(),
-            version: text(&value, "/panel/version").unwrap_or_default(),
+            name: shown(&value, "/panel/name", MAX_SHOWN).unwrap_or_default(),
+            version: shown(&value, "/panel/version", MAX_SHOWN).unwrap_or_default(),
             wifi_configured: flag(&value, "/wifi/configured"),
             wifi_connected: flag(&value, "/wifi/connected"),
-            ssid: text(&value, "/wifi/ssid").or_else(|| text(&value, "/wifi/network")),
+            ssid: shown(&value, "/wifi/ssid", MAX_SSID).or_else(|| shown(&value, "/wifi/network", MAX_SSID)),
             signal_dbm: dbm(value.pointer("/wifi/signal_dbm")),
-            address: text(&value, "/wifi/address"),
+            address: shown(&value, "/wifi/address", MAX_SHOWN),
             in_range,
             api_key: flag(&value, "/home_assistant/api_key"),
             home_assistant_connected: flag(&value, "/home_assistant/connected"),
             time_synchronized: flag(&value, "/time/synchronized"),
-            zone: text(&value, "/time/zone"),
+            zone: raw(&value, "/time/zone").filter(|zone| zone.len() <= MAX_ZONE).map(str::to_string),
             display_on: flag(&value, "/display/on"),
-            update_state: text(&value, "/update/state").unwrap_or_default(),
+            update_state: keyword(&value, "/update/state").unwrap_or_default(),
             overheating: flag(&value, "/problems/overheating"),
             storage_problem: flag(&value, "/problems/storage"),
-            browser_page: text(&value, "/browser/page"),
+            browser_page: keyword(&value, "/browser/page"),
         })
     }
 
@@ -197,6 +219,44 @@ mod tests {
     fn empty_texts_are_missing() {
         let facts = Facts::parse(&STATE.replace(r#""address":"192.0.2.41""#, r#""address":"""#)).unwrap();
         assert_eq!(facts.address, None);
+    }
+
+    #[test]
+    fn long_texts_are_capped() {
+        let long = |length: usize| "ř".repeat(length);
+        let in_range: Vec<String> = (0..30).map(|index| format!(r#"{{"ssid":"N{index}","signal_dbm":-60}}"#)).collect();
+        let state = STATE
+            .replace("WallView A1B2", &long(70))
+            .replace("2026.12.1", &"9".repeat(80))
+            .replace(r#""ssid":"HomeNet","signal_dbm":-58.0"#, &format!(r#""ssid":"{}","signal_dbm":-58.0"#, long(33)))
+            .replace("192.0.2.41", &"f".repeat(64))
+            .replace(r#"[{"ssid":"HomeNet","signal_dbm":-58},{"ssid":"Office","signal_dbm":null}]"#, &format!("[{}]", in_range.join(",")))
+            .replace(r#""state":"idle""#, &format!(r#""state":"{}""#, "x".repeat(40)))
+            .replace(r#""page":"dashboard""#, &format!(r#""page":"{}""#, "p".repeat(40)));
+        let facts = Facts::parse(&state).unwrap();
+        assert_eq!(facts.name, format!("{}\u{2026}", long(63)));
+        assert_eq!(facts.version, format!("{}\u{2026}", "9".repeat(63)));
+        assert_eq!(facts.ssid, Some(format!("{}\u{2026}", long(31))));
+        assert_eq!(facts.address, Some("f".repeat(64)));
+        assert_eq!(facts.in_range.len(), 20);
+        assert_eq!(facts.in_range[19].ssid, "N19");
+        assert_eq!(facts.update_state, "x".repeat(32));
+        assert_eq!(facts.browser_page, Some("p".repeat(32)));
+    }
+
+    #[test]
+    fn a_full_length_ssid_is_kept_whole() {
+        let ssid = "\u{fffd}".repeat(32);
+        let facts =
+            Facts::parse(&STATE.replace(r#""ssid":"HomeNet","signal_dbm":-58.0"#, &format!(r#""ssid":"{ssid}","signal_dbm":-58.0"#)))
+                .unwrap();
+        assert_eq!(facts.ssid, Some(ssid));
+    }
+
+    #[test]
+    fn an_overlong_zone_is_missing() {
+        let zone = format!("CET-1CEST,M3.5.0,M10.5.0/3{}", "0".repeat(40));
+        assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0,M10.5.0/3", &zone)).unwrap().zone, None);
     }
 
     #[test]
