@@ -43,7 +43,7 @@ jobs:
           sh -n tools/build-bootloader.sh
           for f in tools/obc/*.sh; do sh -n "$f"; done
           shellcheck -S warning -e SC3043 tools/build-bootloader.sh tools/obc/*.sh
-          python3 -I -m py_compile tools/obc/idb-check.py
+          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py
 
       - name: Test the boot guard decisions
         run: sh tools/obc/test-spl-guard.sh
@@ -106,6 +106,8 @@ jobs:
           grep -q ' T spl_board_prepare_for_boot$' "$syms/spl"
           grep -q ' T cleanup_before_linux$' "$syms/spl"
           grep -qx '+		spl_board_prepare_for_boot();' bootloader/u-boot/patches/0002-rockchip-failures-enter-download-mode.patch
+          aarch64-linux-gnu-objdump -d --no-show-raw-insn "$ub/spl/u-boot-spl" > "$syms/spl.dis"
+          sh tools/obc/test-spl-dnl-check.sh "$syms/spl.dis"
           for s in tpl spl; do
             if awk '{ print $NF }' "$syms/$s" | grep -i -E 'board_brom_dnl_key_pressed|adc'; then exit 1; fi
           done

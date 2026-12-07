@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+import re
+import sys
+
+WDT_CRR = 0xFF1E000C
+WDT_RESTART = 0x76
+BROM_BOOT_NEXTSTAGE = 1
+BROM_BOOT_ENTER_DNL = 2
+NO_REG_WRITE = {"cmp", "cmn", "tst", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz",
+                "dmb", "dsb", "isb", "nop", "msr", "hint", "eret"}
+BRANCHES = {"b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "eret"}
+
+FUNC_RE = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
+INSN_RE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$")
+TARGET_RE = re.compile(r"(?:0x)?([0-9a-f]+) <([^>]+)>")
+IMM_RE = re.compile(r"#(-?(?:0x[0-9a-f]+|\d+))")
+
+
+class Insn:
+    def __init__(self, addr, mnem, ops):
+        self.addr = addr
+        self.mnem = mnem
+        self.ops = ops
+        m = TARGET_RE.search(ops) if self.is_branch() else None
+        self.target = int(m.group(1), 16) if m else None
+        self.target_sym = m.group(2).split("+")[0] if m else None
+
+    def is_branch(self):
+        return self.mnem in BRANCHES or self.mnem.startswith("b.")
+
+    def calls(self, sym):
+        return self.mnem in ("b", "bl") and self.target_sym == sym
+
+
+def parse(path):
+    funcs = {}
+    order = []
+    current = None
+    with open(path) as f:
+        for line in f:
+            line = line.rstrip("\n")
+            m = FUNC_RE.match(line)
+            if m:
+                current = m.group(2)
+                funcs[current] = []
+                order.append(current)
+                continue
+            m = INSN_RE.match(line)
+            if m and current is not None:
+                ops = m.group(3).split("//")[0].strip()
+                funcs[current].append(Insn(int(m.group(1), 16), m.group(2), ops))
+    return funcs
+
+
+def reg_num(op):
+    m = re.fullmatch(r"[wx](\d+)", op.strip())
+    return int(m.group(1)) if m else None
+
+
+def operands(ops):
+    return [o.strip() for o in re.split(r",(?![^\[]*\])", ops)]
+
+
+def track(insns, targets):
+    regs = {}
+    states = []
+    for insn in insns:
+        if insn.addr in targets:
+            regs = {}
+        states.append(dict(regs))
+        ops = operands(insn.ops)
+        dst = reg_num(ops[0]) if ops else None
+        if insn.mnem == "mov" and dst is not None and len(ops) == 2 and ops[1].startswith("#"):
+            regs[dst] = int(IMM_RE.match(ops[1]).group(1), 0) & 0xFFFFFFFFFFFFFFFF
+        elif insn.mnem == "movk" and dst is not None and len(ops) == 3 and ops[2] == "lsl #16":
+            if dst in regs:
+                imm = int(IMM_RE.match(ops[1]).group(1), 0)
+                regs[dst] = (regs[dst] & ~0xFFFF0000) | (imm << 16)
+            else:
+                regs.pop(dst, None)
+        elif insn.mnem in ("bl", "blr"):
+            for r in list(regs):
+                if r <= 18 or r == 30:
+                    del regs[r]
+        elif insn.mnem in NO_REG_WRITE or insn.mnem.startswith("b.") or insn.mnem.startswith("st"):
+            pass
+        else:
+            for op in ops[:2] if insn.mnem.startswith("ldp") else ops[:1]:
+                r = reg_num(op)
+                if r is not None:
+                    regs.pop(r, None)
+    return states
+
+
+def is_wdt_restart(insn, state):
+    if insn.mnem != "str":
+        return False
+    ops = operands(insn.ops)
+    if len(ops) != 2 or not ops[0].startswith("w"):
+        return False
+    m = re.fullmatch(r"\[x(\d+)(?:,\s*#(0x[0-9a-f]+|\d+))?\]", ops[1])
+    if not m:
+        return False
+    base = state.get(int(m.group(1)))
+    off = int(m.group(2), 0) if m.group(2) else 0
+    return base is not None and base + off == WDT_CRR and state.get(reg_num(ops[0])) == WDT_RESTART
+
+
+class Checker:
+    def __init__(self, funcs):
+        self.funcs = funcs
+        self.errors = []
+        self.targets = {i.target for insns in funcs.values() for i in insns if i.target is not None}
+        self.states = {name: track(insns, self.targets) for name, insns in funcs.items()}
+
+    def fail(self, msg):
+        self.errors.append(msg)
+
+    def straight(self, insns, lo, hi):
+        return (all(not insns[k].is_branch() for k in range(lo + 1, hi)) and
+                all(insns[k].addr not in self.targets for k in range(lo + 1, hi + 1)))
+
+    def w0(self, name, k):
+        return self.states[name][k].get(0)
+
+    def boot_failed_ends_with_restart(self):
+        name = "board_spl_boot_failed"
+        insns = self.funcs.get(name)
+        if not insns:
+            self.fail(f"{name} not found")
+            return False
+        calls = [k for k, i in enumerate(insns) if i.mnem in ("bl", "blr")]
+        rets = [k for k, i in enumerate(insns) if i.mnem == "ret"]
+        if len(rets) != 1:
+            self.fail(f"{name}: expected one ret, found {len(rets)}")
+            return False
+        lo, hi = insns[0].addr, insns[-1].addr
+        if any(i.mnem in ("b", "br") and (i.target is None or not lo <= i.target <= hi) for i in insns):
+            self.fail(f"{name}: leaves by a branch, not only by its ret")
+            return False
+        start = calls[-1] if calls else 0
+        for k in range(start + 1, rets[0]):
+            if is_wdt_restart(insns[k], self.states[name][k]) and self.straight(insns, k, rets[0]):
+                return True
+        self.fail(f"{name}: no watchdog restart after its last call")
+        return False
+
+    def check_guarded(self, name, k):
+        insns = self.funcs[name]
+        states = self.states[name]
+        where = f"{name}+0x{insns[k].addr - insns[0].addr:x}"
+        if self.w0(name, k) != BROM_BOOT_ENTER_DNL:
+            self.fail(f"{where}: back_to_bootrom without w0 = {BROM_BOOT_ENTER_DNL}")
+            return
+        p = k - 1
+        while p >= 0 and not insns[p].is_branch():
+            p -= 1
+        if p < 0 or not insns[p].calls("spl_board_prepare_for_boot") or insns[p].mnem != "bl":
+            self.fail(f"{where}: back_to_bootrom not directly after spl_board_prepare_for_boot")
+            return
+        if not self.straight(insns, p, k):
+            self.fail(f"{where}: a branch target between spl_board_prepare_for_boot and back_to_bootrom")
+            return
+        q = p - 1
+        while q >= 0 and not insns[q].is_branch() and not is_wdt_restart(insns[q], states[q]):
+            q -= 1
+        if q < 0:
+            self.fail(f"{where}: no watchdog restart before spl_board_prepare_for_boot")
+            return
+        if not self.straight(insns, q, p):
+            self.fail(f"{where}: a branch target between the watchdog restart and spl_board_prepare_for_boot")
+            return
+        if is_wdt_restart(insns[q], states[q]):
+            return
+        if insns[q].mnem == "bl" and insns[q].calls("board_spl_boot_failed") and self.boot_failed_ends_with_restart():
+            return
+        self.fail(f"{where}: no watchdog restart before spl_board_prepare_for_boot")
+
+    def check_prepare(self):
+        prep = self.funcs.get("spl_board_prepare_for_boot", [])
+        if not any(i.calls("cleanup_before_linux") for i in prep):
+            self.fail("spl_board_prepare_for_boot does not call cleanup_before_linux")
+        clean = self.funcs.get("cleanup_before_linux", [])
+        for sym in ("icache_disable", "dcache_disable"):
+            if not any(i.calls(sym) for i in clean):
+                self.fail(f"cleanup_before_linux does not call {sym}")
+
+    def run(self):
+        self.check_prepare()
+        guarded = set()
+        for name, insns in self.funcs.items():
+            for k, insn in enumerate(insns):
+                if not insn.calls("back_to_bootrom"):
+                    continue
+                if name == "board_return_to_bootrom":
+                    if self.w0(name, k) != BROM_BOOT_NEXTSTAGE:
+                        self.fail(f"{name}: back_to_bootrom without w0 = {BROM_BOOT_NEXTSTAGE}")
+                elif name == "board_init_f":
+                    caches = [i.addr for i in insns if i.calls("enable_caches")]
+                    if not caches or insn.addr > min(caches):
+                        self.fail("board_init_f: back_to_bootrom after enable_caches")
+                    elif self.w0(name, k) != BROM_BOOT_ENTER_DNL:
+                        self.fail(f"board_init_f: back_to_bootrom without w0 = {BROM_BOOT_ENTER_DNL}")
+                else:
+                    self.check_guarded(name, k)
+                    guarded.add(name)
+        for name in ("board_init_r", "wv_guard_failed"):
+            if name not in guarded:
+                self.fail(f"{name}: no download mode call")
+        return self.errors
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: spl-dnl-check.py DISASSEMBLY (objdump -d --no-show-raw-insn of u-boot-spl)", file=sys.stderr)
+        return 2
+    funcs = parse(sys.argv[1])
+    errors = Checker(funcs).run()
+    for e in errors:
+        print("FAIL " + e)
+    if errors:
+        return 1
+    print("every SPL download mode call restarts the watchdog, turns the MMU and caches off and passes 2")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

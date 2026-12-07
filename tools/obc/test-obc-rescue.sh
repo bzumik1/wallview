@@ -61,6 +61,7 @@ rl)
 	dd if="$sim/disk" of="$4" bs=512 skip="$2" count="$3" 2>/dev/null
 	;;
 rd)
+	[ -e "$sim/rd-fails" ] && exit 1
 	rm -f "$sim/loader"
 	;;
 *)
@@ -208,10 +209,10 @@ fi
 
 new_sim
 touch "$tmp/sim/rl-fails"
-if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'wait 15 minutes for SSH' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
-	ok "zero64: a failed rl after wl points to SSH first"
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q 'ld still lists a device a minute later.*unplug and replug micro-USB; then wait 15 minutes for SSH' "$tmp/out" && ! grep -q '^rd' "$tmp/sim/calls"; then
+	ok "zero64: a failed rl after wl says to replug if no watchdog restarts the board, then SSH"
 else
-	bad "zero64: a failed rl after wl points to SSH first"
+	bad "zero64: a failed rl after wl says to replug if no watchdog restarts the board, then SSH"
 fi
 
 new_sim
@@ -252,6 +253,35 @@ if ! WAIT=1 rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img
 	ok "no device: stops after the wait"
 else
 	bad "no device: stops after the wait"
+fi
+
+new_sim
+touch "$tmp/sim/rd-fails"
+if rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup.img" "$backup_sha" && grep -q PASS "$tmp/out" &&
+	grep -q 'rd failed.*unplug and replug micro-USB' "$tmp/out" && ! grep -q 'plug power cycle' "$tmp/out"; then
+	ok "a failed rd after PASS says to replug micro-USB"
+else
+	bad "a failed rd after PASS says to replug micro-USB"
+fi
+
+cp "$tmp/backup.img" "$tmp/backup-full.img"
+dd if=/dev/urandom bs=512 count=64 2>/dev/null >>"$tmp/backup-full.img"
+full_sha=$(sha "$tmp/backup-full.img")
+new_sim
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup-full.img" "$full_sha" &&
+	grep -q 'STOP: --run takes the first 16384 sectors of the backup (8388608 bytes), not 8421376 bytes' "$tmp/out" &&
+	! grep -q 'hashing the backup' "$tmp/out" && [ ! -s "$tmp/sim/calls" ]; then
+	ok "--run with more than the first 16384 sectors stops before hashing and before any device command"
+else
+	bad "--run with more than the first 16384 sectors stops before hashing and before any device command"
+fi
+
+new_sim
+if rescue zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup-full.img" "$full_sha" && grep -q 'dry run' "$tmp/out" &&
+	! grep -qE '^(db|wl|rl|rd)' "$tmp/sim/calls"; then
+	ok "the dry run takes the full image"
+else
+	bad "the dry run takes the full image"
 fi
 
 new_sim

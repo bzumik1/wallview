@@ -8,7 +8,8 @@ usage: obc-rescue.sh [--run] zero64|copy1|head LOADER LOADER_SHA BACKUP BACKUP_S
   copy1   write ID block copy 1 (sectors 64-1087) from the backup
   head    write sectors 0-16383 from the backup (GPT, ID block copies 1-5, vendor storage)
 LOADER is the RKBOOT MaskROM loader for rkdeveloptool db.
-BACKUP is the full eMMC image or its first 16384 sectors.
+BACKUP is the full eMMC image or its first 16384 sectors; --run takes only the
+first 16384 sectors (8388608 bytes), cut into a file of their own.
 Without --run it checks the files and prints the device commands; it never touches a device.
 EOF
 	exit 2
@@ -59,6 +60,10 @@ now() {
 command -v "$rkdev" >/dev/null 2>&1 || die "$rkdev not found"
 [ -f "$loader" ] || die "no loader $loader"
 [ -f "$backup" ] || die "no backup $backup"
+backup_size=$(wc -c <"$backup" | tr -d ' ')
+if [ "$run" = yes ] && [ "$backup_size" != 8388608 ]; then
+	die "--run takes the first 16384 sectors of the backup (8388608 bytes), not $backup_size bytes: cut them with dd if=BACKUP of=HEAD bs=512 count=16384, hash HEAD and run again"
+fi
 [ "$(sha "$loader")" = "$loader_sha" ] || die "sha256 of $loader is not $loader_sha"
 echo "loader sha256 ok"
 python3 -I "$here/idb-check.py" loader "$loader" >/dev/null || die "$loader is not a valid RKBOOT loader"
@@ -112,7 +117,7 @@ wait_for_maskrom() {
 
 after_write() {
 	if [ "$mode" = zero64 ]; then
-		die "$1 after wl succeeded ($(($(now) - t0)) s): sector 64 may be zero, so the next start may boot vendor copy 2; wait 15 minutes for SSH before running again"
+		die "$1 after wl succeeded ($(($(now) - t0)) s): sector 64 may be zero, so the next start may boot vendor copy 2; if $rkdev ld still lists a device a minute later, no watchdog restarts the board, so unplug and replug micro-USB; then wait 15 minutes for SSH before running again"
 	fi
 	die "$1 after wl succeeded ($(($(now) - t0)) s); $again, writing the same sectors again is harmless"
 }
@@ -131,4 +136,4 @@ echo "$(date '+%H:%M:%S') wl done in $(($(now) - t0)) s"
 "$rkdev" rl "$sector" "$count" "$tmp/readback.img" || after_write "rl failed"
 [ "$(sha "$tmp/readback.img")" = "$write_sha" ] || after_write "read-back differs from what was written"
 echo "$(date '+%H:%M:%S') written and read back in $(($(now) - t0)) s: PASS"
-"$rkdev" rd || echo "rd failed; the watchdog or a plug power cycle restarts the panel"
+"$rkdev" rd || echo "rd failed; the write is read back and good; if the board does not restart within a minute, unplug and replug micro-USB"
