@@ -91,13 +91,13 @@ struct Floors {
     active: bool,
     held: usize,
     recent: [f64; FLOOR_WINDOW],
-    pushed: usize,
+    blocks: usize,
     idle: bool,
 }
 
 impl Floors {
     fn new() -> Self {
-        Floors { reference: Floor::new(), microphone: Floor::new(), active: false, held: 0, recent: [0.0; FLOOR_WINDOW], pushed: 0, idle: false }
+        Floors { reference: Floor::new(), microphone: Floor::new(), active: false, held: 0, recent: [0.0; FLOOR_WINDOW], blocks: 0, idle: false }
     }
 
     fn push(&mut self, reference: f64, microphone: f64) {
@@ -107,10 +107,10 @@ impl Floors {
         let floor = self.reference.level();
         self.active = reference > REFERENCE_ACTIVITY * floor + BLOCK as f64 * EPS;
         self.held = if self.active { self.held + 1 } else { 0 };
-        self.recent[self.pushed % FLOOR_WINDOW] = reference;
-        self.pushed += 1;
+        self.recent[self.blocks % FLOOR_WINDOW] = reference;
+        self.blocks += 1;
         let (low, high) = self.recent.iter().fold((f64::INFINITY, 0.0f64), |(low, high), &energy| (low.min(energy), high.max(energy)));
-        self.idle = self.pushed >= FLOOR_WINDOW && high <= STEADY_SPREAD * low && high < RELEASE_LEVEL * floor;
+        self.idle = self.blocks >= FLOOR_WINDOW && high <= STEADY_SPREAD * low && high < RELEASE_LEVEL * floor;
     }
 }
 
