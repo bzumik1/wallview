@@ -15,7 +15,7 @@ static int32_t edge_offset(uint32_t axis, uint32_t far)
 uint32_t cb_edge(uint32_t off_u8, uint32_t axis, const int16_t *peak, const int16_t *inner, uint32_t row, uint32_t col)
 {
     (void)off_u8;
-    PAD_CYCLES(13);
+    PAD_CYCLES(10);
     int32_t magnitude = *inner < 0 ? -(int32_t)*inner : *inner;
     int32_t ratio = cb_div(magnitude << EDGE_RATIO_SHIFT, *peak);
     if (ratio > EDGE_RATIO_MAX)
