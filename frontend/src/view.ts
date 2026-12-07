@@ -24,7 +24,7 @@ export class WallViewView extends LitElement {
       .home{height:320px}
       .grid>[hidden],.grid>.mark:has(>[hidden]),.grid>.mark:has(>*>[hidden]){display:none}
       .mark{position:relative;outline:2px dashed var(--wv-warning);outline-offset:-2px;border-radius:20px}
-      .mark>span{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:8px;background:var(--wv-warning);color:#1f1300;font-size:12px;font-weight:600;pointer-events:none}
+      .mark>span{position:absolute;left:8px;bottom:8px;padding:2px 8px;border-radius:8px;background:var(--wv-warning);color:var(--wv-surface);font-size:12px;font-weight:600;pointer-events:none}
       .add{display:flex;justify-content:center;margin-top:12px}
       .add button{display:flex;align-items:center;gap:6px;padding:8px 16px;border-radius:18px;border:1px solid var(--wv-card-line);background:var(--wv-card);color:var(--wv-text);font:inherit}
     `,

@@ -214,26 +214,26 @@ export const detailStyles = css`
   .bar button{pointer-events:auto}
   .bar.solo{padding-left:16px}
   .back,.round,.power{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none;color:var(--wv-text);background:none;border:0;padding:0;position:relative;font:inherit}
-  .power{background:rgba(148,163,184,.12);border:1px solid var(--wv-card-line)}
-  .power.on{background:rgba(251,191,36,.2);border-color:rgba(251,191,36,.45);color:var(--wv-warm)}
+  .power{background:rgba(var(--wv-neutral-rgb),.12);border:1px solid var(--wv-card-line)}
+  .power.on{background:rgba(var(--wv-warm-rgb),.2);border-color:rgba(var(--wv-warm-rgb),.45);color:var(--wv-warm)}
   .t2{flex:1;min-width:0;line-height:1.2}
   .t2 .title{display:block;font-size:18px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .t2 .st{font-size:13px;color:var(--wv-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .t2 .st.warn{color:var(--wv-warning)}
-  .btn{position:relative;overflow:hidden;border-radius:18px;background:rgba(148,163,184,.14);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);padding:0}
-  .btn .fill,.pill .fill{position:absolute;left:0;top:0;bottom:0;width:100%;background:rgba(10,132,255,.45);transform-origin:0 0;transform:scaleX(0)}
+  .btn{position:relative;overflow:hidden;border-radius:18px;background:rgba(var(--wv-neutral-rgb),.14);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-size:16px;font-weight:600;color:var(--wv-text);padding:0}
+  .btn .fill,.pill .fill{position:absolute;left:0;top:0;bottom:0;width:100%;background:rgba(var(--wv-primary-rgb),.45);transform-origin:0 0;transform:scaleX(0)}
   [data-holding] .fill{animation:hold var(--hold,1500ms) linear forwards;will-change:transform}
   .btn.done .fill{transform:none}
   .btn.done[disabled]{opacity:1}
   @keyframes hold{to{transform:scaleX(1)}}
   .btn>:not(.fill){position:relative}
   .chip{height:44px;border-radius:22px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;align-items:center;justify-content:center;gap:6px;font-size:14px;font-weight:500;white-space:nowrap;position:relative;overflow:hidden;color:var(--wv-text)}
-  .chip.on{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
+  .chip.on{border:1.5px solid var(--wv-primary);background:rgba(var(--wv-primary-rgb),.16)}
   .v{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:500;color:var(--wv-primary-light)}
   .v span{color:var(--wv-text)}
   .pending:not([disabled]){opacity:.6}
   .warn{color:var(--wv-warning)}
-  [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:rgba(255,255,255,.08);pointer-events:none}
+  [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--wv-pressed);pointer-events:none}
   ${whenInactive(`:is(${INACTIVE_CONTROLS})`)}{opacity:${disabledOpacity};pointer-events:none}
   ${whenInactive(`:is(${INACTIVE_CONTROLS}) :is(${INACTIVE_CONTROLS},[disabled],.pending)`)}{opacity:1}
 `;

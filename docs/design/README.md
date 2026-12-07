@@ -6,9 +6,9 @@ Design system for smart home wall panels: minimal, modern, touch-first. It serve
 
 ## Design tokens
 
-[`tokens.json`](tokens.json) is the single source of every colour, size and timing below (the dashboard still has literal colours to move into it, #249); one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
+[`tokens.json`](tokens.json) is the single source of every colour, size and timing below; one-off timings of single animations stay in their spec. Where this page, a mockup or the code differ from it, the file wins and the other is fixed.
 
-- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Its radii, type sizes, spacing, clock block, state opacities other than Disabled (one rule from `state.disabled.opacity`, which also dims the offline page), background (gradient and glows), the tints of colour tokens (`rgba()` with an alpha) are copied by hand and not checked; it also still has literal colours (token hexes written out and off-token shades, listed in #249).
+- The dashboard turns every `color` entry into a CSS custom property (`--wv-<name>`) at build time (`frontend/src/tokens.ts`); CI rebuilds the bundle and fails when the committed one differs. Each hex colour also gets `--wv-<name>-rgb` (its channels), so a tint is written `rgba(var(--wv-<name>-rgb),alpha)`; the background (gradient and glows), the pressed overlay (`--wv-pressed`) and the Disabled opacity (one rule from `state.disabled.opacity`, which also dims the offline page) are generated from the file too. A test (`frontend/test/tokens.test.ts`) fails on any colour literal in `frontend/src` and on any `border-radius` that is not a `radius.dashboard` value or half the element's width or height, except the one-offs it lists: the blinds illustration in the cover details, the colour wheel, swatches and white knob of the light details, and the album-art placeholder of the media details. Type sizes, spacing, the clock block, the tint alphas and the other state opacities are copied by hand and not checked.
 - `wallview-ui` keeps its colours, clock and date size, weight, tracking and positions, and background (gradient and glows) as constants in `ui/src/screens.rs`; a unit test compares each with `tokens.json`, and another fails on any six-digit colour literal in `ui/src` that is not a token, so changing one without the other fails CI. Its radii, spacing, type sizes and tint alphas are literals in the drawing code and not checked; the logo's gradient stops come from `tools/logo/make-logo.py` and are the only colour literals outside the tokens; they are not compared with that script. Colours in `ui/src` are written as `0xRRGGBB` `u32` constants, which is what the test finds.
 - The mockups in [`panel-ui/`](panel-ui/) and [`ha-dashboard/`](ha-dashboard/) (mockups and prototype) copy the colours into CSS variables by hand; use the token's hex, never a near neighbour.
 
@@ -45,6 +45,7 @@ Dark theme only.
 | `muted-fill` | `#334155` | the volume fill while the media player is muted | – |
 | `grabber` | `#566680` | the control centre's grabber | – |
 | `warm`, `heat`, `media` | `#FBBF24`, `#F97316`, `#8B5CF6` | dashboard states: a light on, heating, media playing | – |
+| `heat-pale`, `media-pale` | `#FDBA74`, `#DDD6FE` | icons and text over a heating or playing tint: a tile's icon, the climate details' heating action, mode and row | – |
 | `card`, `card-line` | `rgba(30, 41, 59, 0.66)`, `rgba(148, 163, 184, 0.22)` | dashboard cards over the background | – |
 
 `text-2` was `#94A3B8` until December 2026; it is lighter now on both surfaces because its 13–14 dp text is read from arm's length and status lines from about 1–1.2 m on a 72 mm screen ([Typography](#typography)), and `#94A3B8` stays as `neutral` for tints. Amber or red follows one rule: amber for what recovers by itself, red only for what the person entered or must act on.
@@ -111,7 +112,7 @@ So a state seen from across the room is never told by small text or a colour dot
 | `radius.native.card`, `radius.native.button` | 14 | cards and banners; prompt buttons, sliders, segment controls |
 | `radius.native.control` | 10 | elements 4 dp inside a card or control (active segment, Auto chip, language pill), concentric with 14 |
 | `radius.native.sheet` | 24 | the control centre's bottom corners, concentric with 14 at the 10 dp inset |
-| `radius.dashboard.*` | 20, 16, 14, 22 | dashboard tiles, small elements, buttons, pills |
+| `radius.dashboard.*` | 20, 18, 16, 14, 22 | dashboard tiles, detail buttons, the Home card's scene slot, the album art, the editor's add button, small elements, buttons, pills |
 | `space.margin` | 12 | screen edge to cards |
 | `space.text-margin` | 16 | screen edge to free text |
 | `space.card-padding` | 12 | inside cards |

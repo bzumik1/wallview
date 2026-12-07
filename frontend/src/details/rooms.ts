@@ -21,9 +21,9 @@ export class WallViewRoomsDetail extends WallViewDetail<RoomsConfig> {
       .grid{position:absolute;left:12px;right:12px;top:56px;bottom:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y;will-change:transform;display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:52px;gap:8px;align-content:start;padding-bottom:12px}
       .grid::-webkit-scrollbar{display:none}
       .room{position:relative;overflow:hidden;border-radius:16px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;min-width:0}
-      .room.cur{border:1.5px solid var(--wv-primary);background:rgba(10,132,255,.16)}
+      .room.cur{border:1.5px solid var(--wv-primary);background:rgba(var(--wv-primary-rgb),.16)}
       .n{flex:1;min-width:0;font-size:16px;font-weight:500;line-height:19px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-      .c{flex:none;min-width:26px;height:26px;padding:0 7px;box-sizing:border-box;border-radius:13px;display:grid;place-items:center;font-size:14px;font-weight:700;background:rgba(251,191,36,.22);color:var(--wv-warm)}
+      .c{flex:none;min-width:26px;height:26px;padding:0 7px;box-sizing:border-box;border-radius:13px;display:grid;place-items:center;font-size:14px;font-weight:700;background:rgba(var(--wv-warm-rgb),.22);color:var(--wv-warm)}
     `,
   ];
 
