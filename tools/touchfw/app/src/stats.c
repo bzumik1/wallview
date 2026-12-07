@@ -63,6 +63,7 @@ void row_spread_stat(void)
     PAD_CYCLES(414);
 }
 
+#ifdef HOST_TEST
 static int raw_image_raised(void)
 {
     for (uint32_t row = 0; row < MAP_ROWS; row++) {
@@ -94,6 +95,66 @@ void raised_map_counter(void)
     if (PALM_HOLDOFF == 0 && raised < RAISED_CAP)
         RAISED_FRAMES = (uint8_t)(raised + 1);
 }
+#else
+__attribute__((naked)) void raised_map_counter(void)
+{
+    __asm volatile(
+        ".macro raised_max k\n"
+        "    ldrb r4, [r0, #\\k]\n"
+        "    cmp r4, r3\n"
+        "    bls 1f\n"
+        "    movs r3, r4\n"
+        "1:\n"
+        ".endm\n"
+        "    ldr r0, =0x2000000c\n"
+        "    ldr r0, [r0]\n"
+        "    cmp r0, #10\n"
+        "    bhi 2f\n"
+        "    pad_cycles r0, 10\n"
+        "    bx lr\n"
+        "2:  push {r4, r5, r6, lr}\n"
+        "    pad_cycles r0, 2114\n"
+        "    ldr r0, =0x2000044c\n"
+        "    movs r1, #104\n"
+        "    adds r1, r1, r0\n"
+        "    movs r2, #0\n"
+        "    movs r6, #0\n"
+        "3:  movs r3, #0\n"
+        "    raised_max 0\n"
+        "    raised_max 1\n"
+        "    raised_max 2\n"
+        "    raised_max 3\n"
+        "    raised_max 4\n"
+        "    raised_max 5\n"
+        "    raised_max 6\n"
+        "    raised_max 7\n"
+        "    movs r5, r3\n"
+        "    subs r5, #11\n"
+        "    cmp r5, #49\n"
+        "    adcs r6, r2\n"
+        "    adds r5, r3, #1\n"
+        "    lsrs r5, r5, #8\n"
+        "    subs r6, r6, r5\n"
+        "    adds r0, #8\n"
+        "    cmp r0, r1\n"
+        "    bne 3b\n"
+        "    ldr r0, =0x20000000\n"
+        "    cmp r6, #13\n"
+        "    bne 4f\n"
+        "    strb r2, [r0, #5]\n"
+        "    pop {r4, r5, r6, pc}\n"
+        "4:  ldrb r1, [r0, #2]\n"
+        "    cmp r1, #0\n"
+        "    bne 5f\n"
+        "    ldrb r1, [r0, #5]\n"
+        "    cmp r1, #100\n"
+        "    bhs 5f\n"
+        "    adds r1, #1\n"
+        "    strb r1, [r0, #5]\n"
+        "5:  pop {r4, r5, r6, pc}\n"
+        "    .ltorg\n");
+}
+#endif
 
 struct diff_sums {
     int32_t neg;

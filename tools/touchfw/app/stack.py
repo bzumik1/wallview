@@ -14,7 +14,7 @@ class StackError(Exception):
 
 
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
-NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24}
+NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16}
 NAKED = re.compile(r"__attribute__\(\(naked\)\)\s+[\w ]+?\b(\w+)\s*\(")
 
 
