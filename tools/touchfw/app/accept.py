@@ -1034,12 +1034,15 @@ def step3_scenario(image_path, symbols, name, ram_policy):
 
 def static_depth(image_path, name):
     sys.path.insert(0, str(HERE))
+    import build
     import link
     import rom
     import stack
     work = image_path.parent
     linked = link.link_object((work / "app.o").read_bytes(), rom.symbols())
-    graph = stack.Graph(stack.parse_su((work / "app.su").read_text()), linked.functions, linked.calls)
+    frames = stack.naked_frames(stack.parse_su((work / "app.su").read_text()),
+                                [source.read_text() for source in build.modules()])
+    graph = stack.Graph(frames, linked.functions, linked.calls)
     return graph.depth(name)[0]
 
 
