@@ -38,7 +38,6 @@ const CLOCK_SIZE: f32 = 88.0;
 const CLOCK_TRACKING: f32 = -3.0;
 const DATE_TOP: f32 = 94.0;
 const DATE_SIZE: f32 = 16.0;
-const LOGO_TOP: f32 = 36.0;
 
 const INFO: Icon = Icon(&["circle 12 12 9.5", "M12 11v5.5", "M12 7.5h.01"]);
 const CLOSE: Icon = Icon(&["M18 6L6 18M6 6l12 12"]);
@@ -158,14 +157,15 @@ fn offline(canvas: &mut Canvas, view: &View) {
             }
         }
         None if !facts.wifi_connected => {
-            canvas.logo(105.0, LOGO_TOP, 110.0, 0.9);
+            let top = 82.0;
+            canvas.logo(105.0, top, 110.0, 0.9);
             let style = Style::new(Weight::SemiBold, 18.0, 22.0);
-            icon_line(canvas, &WIFI_OFF, 22.0, rgb(WARNING), &wifi_title(), style, 160.0, 124.0, 296.0);
+            icon_line(canvas, &WIFI_OFF, 22.0, rgb(WARNING), &wifi_title(), style, 160.0, top + 88.0, 296.0);
             let style = Style::new(Weight::Regular, 14.0, 18.0).align(Align::Centre);
-            canvas.text(&plain(strings.offline_retrying), style, Frame::new(12.0, 154.0, 296.0, 1), colors(TEXT_2));
+            canvas.text(&plain(strings.offline_retrying), style, Frame::new(12.0, top + 118.0, 296.0, 1), colors(TEXT_2));
         }
         None => {
-            canvas.logo(105.0, LOGO_TOP, 110.0, 0.9);
+            canvas.logo(105.0, 108.0, 110.0, 0.9);
             status_line(canvas, &HOME_OFF, &plain(strings.offline_home_assistant));
         }
     }

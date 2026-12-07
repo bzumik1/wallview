@@ -42,23 +42,29 @@ pub struct Background {
 impl Background {
     pub fn render(&self) -> Pixmap {
         let mut pixmap = Pixmap::new(SIZE, SIZE).expect("a valid size");
-        let mut noise = Dither(1);
+        let mut dither = Dither(1);
         let size = SIZE as f64;
-        for (index, pixel) in pixmap.pixels_mut().iter_mut().enumerate() {
-            let u = (index as u32 % SIZE) as f64 / size;
-            let v = (index as u32 / SIZE) as f64 / size;
-            let mut color = self.base_at(v);
-            for glow in &self.glows {
-                let distance =
-                    ((u - glow.centre.0) / (glow.radii.0 * glow.fade_at)).hypot((v - glow.centre.1) / (glow.radii.1 * glow.fade_at));
-                let alpha = glow.alpha * (1.0 - distance).max(0.0);
-                let target = channels(glow.color);
-                for (channel, target) in color.iter_mut().zip(target) {
-                    *channel += (target - *channel) * alpha;
+        let glows = self.glows.each_ref().map(Light::new);
+        for (y, row) in pixmap.pixels_mut().chunks_mut(SIZE as usize).enumerate() {
+            let v = y as f64 / size;
+            let base = self.base_at(v);
+            let rows = glows.each_ref().map(|glow| glow.row(v));
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let u = x as f64 / size;
+                let mut color = base;
+                for (glow, dy_squared) in glows.iter().zip(rows) {
+                    let dx = (u - glow.centre.0) * glow.inverse.0;
+                    let squared = dx * dx + dy_squared;
+                    if squared < 1.0 {
+                        let alpha = glow.alpha * (1.0 - squared.sqrt());
+                        for (channel, target) in color.iter_mut().zip(glow.color) {
+                            *channel += (target - *channel) * alpha;
+                        }
+                    }
                 }
+                let [red, green, blue] = color.map(|channel| (channel + dither.next()).floor().clamp(0.0, 255.0) as u8);
+                *pixel = PremultipliedColorU8::from_rgba(red, green, blue, 255).expect("an opaque colour");
             }
-            let [red, green, blue] = color.map(|channel| (channel + noise.next() + 0.5).floor().clamp(0.0, 255.0) as u8);
-            *pixel = PremultipliedColorU8::from_rgba(red, green, blue, 255).expect("an opaque colour");
         }
         pixmap
     }
@@ -72,16 +78,39 @@ impl Background {
     }
 }
 
+struct Light {
+    centre: (f64, f64),
+    inverse: (f64, f64),
+    color: [f64; 3],
+    alpha: f64,
+}
+
+impl Light {
+    fn new(glow: &Glow) -> Light {
+        Light {
+            centre: glow.centre,
+            inverse: (1.0 / (glow.radii.0 * glow.fade_at), 1.0 / (glow.radii.1 * glow.fade_at)),
+            color: channels(glow.color),
+            alpha: glow.alpha,
+        }
+    }
+
+    fn row(&self, v: f64) -> f64 {
+        let dy = (v - self.centre.1) * self.inverse.1;
+        dy * dy
+    }
+}
+
 fn channels(hex: u32) -> [f64; 3] {
     [(hex >> 16) as u8 as f64, (hex >> 8) as u8 as f64, hex as u8 as f64]
 }
 
-struct Dither(u64);
+struct Dither(u32);
 
 impl Dither {
     fn next(&mut self) -> f64 {
-        self.0 = (self.0 as f64 * 1_103_515_245.0 + 12_345.0) as u64 & 0x7fff_ffff;
-        self.0 as f64 / 0x7fff_ffff as f64 - 0.5
+        self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        self.0 as f64 / (1u32 << 31) as f64
     }
 }
 
