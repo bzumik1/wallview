@@ -729,6 +729,23 @@ review; `check-docs` rc 0, `check-symbols` 0 problems, `check_i2c.py` 0/1000 in 
 because nothing it hashes changed. The open nit, a failing unit test for the 4-fetch-word rule of the loop check, is
 closed in step 6 (`test_fetch_word_count_fails`).
 
+**F1 timing parity (#67, PR #275).** Per-function single-call timing on synthetic RAM states, ours against the
+vendor. Only a separate reviewer subagent runs the vendor image, and it reports cycle counts only; the thread that
+writes the code never runs or reads it. `raised_map_counter`: exact on all 385 inputs. `noise_stat_cm`: both node
+loops are naked asm (`diff_sums`, `common_mode_rows`) whose per-node and per-row costs follow the vendor model by
+construction, relative to a node with average <= 0 at or below the average: a node < -40 in the sum pass -1; a strict
+running-maximum update from 0 and a strict running-minimum update from the row's first node -1 each; average > 0 rows
+cost +8 for a node at or above the average and < 60, +1 for one >= 60, +2 for a positive node below the average, -2
+for a node <= 0 below it; average <= 0 rows cost +2 for a negative node above the average; a row whose maximum is
+> 60 costs +3; a strict update of the running minimum of the row minima -1; an average > 0 row whose maximum
+exceeds that of the earlier average > 0 rows +1. The branches of the negative-image, peak and palm checks carry
+their own pads (`PAD_*` in `stats.c`), fitted so that each path constant is within 0.5 cycles of the vendor. Output
+RAM is identical to the C reference (kept for the host tests) on all 675 inputs. Residual against the vendor: on 480
+random maps 268 exact, the rest within ±3 cycles (86 at +1, 86 at -1, 20 at -2, 14 at +2, 4 at -3, 2 at +3; mean
+-0.04, rms 0.75); on the 195 targeted probes 174 exact, the rest +1 or -2. The residual depends on the map content in
+ways the model does not capture (a few row-maximum and single-large-node cases); the bound is ±3 cycles per call, and the
+mean is -0.04 cycles, so it does not build up over a run.
+
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
 cleared, `wfi` until flag bit 4 (`D106`), `0x40001038` = 0, flag bit 0 set. Like the vendor it leaves flag bit 3 set;
