@@ -1,6 +1,6 @@
 # Bring-up guide: mainline Linux on an NSPanel Pro 86 without a serial console
 
-This is the procedure that works on an unmodified NSPanel Pro 86 (Gen1) with the original ITEAD firmware. It never changes the bootloader, `boot`, `system` or `misc`, and it only ever writes the `recovery` partition. Every step can be undone from the backup.
+This is the procedure that works on an unmodified NSPanel Pro 86 (Gen1) with the original ITEAD firmware. Steps 1–6 never change the bootloader, `boot`, `system` or `misc`; they only ever write the `recovery` partition. Step 7 also writes `misc`, `cache` and `backup`. Every step can be undone from the backup ([going back to stock](#going-back-to-stock)).
 
 Read the [vendor U-Boot notes](phase0-findings.md#vendor-u-boot-behaviour) and the [incident report](incident-2026-11-11-recovery-boot.md) first. They explain why the obvious approach (BCB `boot-recovery` in `misc`) is dangerous on this panel.
 
@@ -245,19 +245,20 @@ dd if=misc.img bs=512 skip=2048 count=2048 | tr -d '\0'
 
 ## Going back to stock
 
-Going back to stock means writing back from your full backup every partition that no longer matches it. On the legacy layout WallView writes `misc` (BCB, counters and logs), `recovery` (the loader), `cache` (`primary` and `/data`), `backup` (`golden`), `userdata` (the [browser file system](wallview-os.md#browser-file-system-userdata) of development images, and the Chromium profile of PR #18) and `system` (the Chromium root of PR #18 on the development panel, 2026-11-27); Android itself may have changed others if it ran after the backup. This section is for the legacy layout only; on the A/B layout ([how to tell](recovery.md)) going back to Android is not documented. None of it has been done on a panel yet: that Android starts again afterwards is expected, not tried.
+Going back to stock means writing back from your full backup every partition that no longer matches it. On the legacy layout WallView writes `misc` (BCB, counters and logs), `recovery` (the loader), `cache` (`primary` and `/data`), `backup` (`golden`), `userdata` (the [browser file system](wallview-os.md#browser-file-system-userdata) of development images, and the Chromium profile of PR #18) and `system` (the Chromium root of PR #18 on the development panel, 2026-11-27); Android itself may have changed others if it ran after the backup. This section is for the legacy layout only; on the A/B layout ([how to tell](recovery.md)) going back to Android is not documented. It restores the eMMC only: a [Zigbee radio upgrade](zigbee-radio-firmware.md#way-back) cannot be undone, and the touch controller firmware is not covered. None of it has been done on a panel yet: that Android starts again afterwards is expected, not tried.
 
 The order matters: clear the BCB first, then write `recovery`, then the rest. With the BCB cleared, U-Boot takes its device tree from `boot`, so an interrupted or wrong write of `recovery` is expected to still leave Loader mode; with the BCB set, the same write can leave U-Boot without the vendor device tree and without Loader mode ([incident lessons](incident-2026-11-11-recovery-boot.md#lessons)). The sector numbers are those of the [partition table](phase0-findings.md#partition-table-gpt); use the ones in your `partitions-gpt.txt` if they differ. The loops keep at most one partition's image and read-back on the PC (`userdata` about 7.5 GB together). In Loader mode:
 
-1. Check the backup against the hash saved in [step 1](#step-1-full-backup); it must print `OK`:
+1. Check the backup against the hash saved in [step 1](#step-1-full-backup), in the directory where it was saved (`sha256sum -c` on Linux without `shasum`); it must print `OK`:
    ```
    shasum -a 256 -c nspanel-emmc-full.img.sha256
    ```
-2. Compare the boot chain with the backup. Every line must end in `same`. If one says `DIFFERS`, stop: writing `uboot`, `trust`, `resource`, `kernel` or `boot` is not covered here and can take away Loader mode ([safety first](recovery.md#safety-first)). This shows that the firmware matches the backup; it cannot prove that the backup is from this unit, since another unit with the same release passes too.
+2. Compare the boot chain and the unit's own partitions with the backup; WallView writes none of them. Every line must end in `same`. If one says `DIFFERS`, stop and write nothing: writing `uboot`, `trust`, `resource`, `kernel` or `boot` is not covered here and can take away Loader mode ([safety first](recovery.md#safety-first)), and a difference in `security`, `frp`, `smatek`, `keypart` or `STSN` means the backup is from another unit or Android changed it, and this unit's copy may be the only one. A match shows that the firmware matches the backup; for the boot chain alone it cannot prove the unit, since another unit with the same release passes too. The first 16384 sectors (partition table, loader, vendor storage) are not compared; WallView never writes them.
    ```
-   for p in uboot:16384:8192 trust:24576:8192 resource:40960:32768 kernel:73728:65536 boot:139264:65536; do
+   for p in uboot:16384:8192 trust:24576:8192 resource:40960:32768 kernel:73728:65536 boot:139264:65536 security:565248:8192 frp:5849088:1024 smatek:5850112:32768 keypart:5882880:512 STSN:5883392:512; do
      set -- $(echo "$p" | tr : ' ')
      dd if=nspanel-emmc-full.img of="$1-stock.img" bs=512 skip="$2" count="$3"
+     rm -f "$1-readback.img"
      rkdeveloptool rl "$2" "$3" "$1-readback.img"
      if cmp -s "$1-stock.img" "$1-readback.img"; then echo "$1 same"; else echo "$1 DIFFERS"; fi
      rm -f "$1-stock.img" "$1-readback.img"
@@ -270,17 +271,19 @@ The order matters: clear the BCB first, then write `recovery`, then the rest. Wi
    rkdeveloptool rl 32768 64 misc-readback.img
    cmp misc-zero-restore.img misc-readback.img && echo "BCB cleared"
    ```
-4. Write back, `recovery` first, every other partition that differs from the backup, each read back. `misc-rest` is `misc` after the BCB area, so its write also removes WallView's counters and logs (read the logs first if you need them, [logs without a network](#logs-without-a-network)). Every line must end in `same` or `written`; the loop stops at the first image that is short or the first read-back that differs. Reading and writing `userdata` and `stback` is long.
+4. Write back, `recovery` first, every partition WallView or Android may have written that differs from the backup, each read back. `misc-rest` is `misc` after the BCB area, so its write also removes WallView's counters and logs (read the logs first if you need them, [logs without a network](#logs-without-a-network)). Every line must end in `same` or `written`; the loop stops at the first image that is short or the first read-back that differs. Reading and writing `userdata` and `stback` is long.
    ```
-   for p in recovery:204800:131072 cache:573440:786432 backup:335872:229376 system:1359872:3145728 userdata:7981056:7288799 vendor:4538368:786432 oem:5324800:524288 metadata:4505600:32768 security:565248:8192 frp:5849088:1024 smatek:5850112:32768 keypart:5882880:512 STSN:5883392:512 stback:5883904:2097152 misc-rest:32832:8128; do
+   for p in recovery:204800:131072 cache:573440:786432 backup:335872:229376 system:1359872:3145728 userdata:7981056:7288799 vendor:4538368:786432 oem:5324800:524288 metadata:4505600:32768 stback:5883904:2097152 misc-rest:32832:8128; do
      set -- $(echo "$p" | tr : ' ')
      dd if=nspanel-emmc-full.img of="$1-stock.img" bs=512 skip="$2" count="$3"
      [ $(wc -c < "$1-stock.img") -eq $(( $3 * 512 )) ] || { echo "$1 short"; break; }
+     rm -f "$1-readback.img"
      rkdeveloptool rl "$2" "$3" "$1-readback.img"
      if cmp -s "$1-stock.img" "$1-readback.img"; then
        echo "$1 same"
      else
        rkdeveloptool wl "$2" "$1-stock.img"
+       rm -f "$1-readback.img"
        rkdeveloptool rl "$2" "$3" "$1-readback.img"
        cmp -s "$1-stock.img" "$1-readback.img" || { echo "$1 DIFFERS"; break; }
        echo "$1 written"
@@ -288,5 +291,5 @@ The order matters: clear the BCB first, then write `recovery`, then the rest. Wi
      rm -f "$1-stock.img" "$1-readback.img"
    done
    ```
-   If the loop stops, do not reboot: the BCB stays cleared, so Loader mode is expected to keep working. Find the cause (disk space on the PC, the USB connection) and run the loop again; partitions already written print `same`.
+   If the loop stops, do not reboot: the BCB stays cleared, so Loader mode is expected to keep working. The image and read-back of the partition it stopped at stay on the PC. Find the cause (disk space on the PC, the USB connection) and run the loop again; partitions already written print `same`.
 5. `rkdeveloptool rd`: the panel is expected to boot Android.
