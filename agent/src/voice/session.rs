@@ -861,7 +861,7 @@ impl Worker {
                 }
             }
             if self.announcement_source.is_none() {
-                self.announcement_source = announcement.next(now, Download::start);
+                self.announcement_source = announcement.next(now, Download::start_wav_or_mp3);
                 if self.announcement_source.is_none() {
                     return self.finish_announcement(now, announcement);
                 }
