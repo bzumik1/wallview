@@ -127,6 +127,10 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
     return this.format.state(hass, id);
   }
 
+  protected get unavailable(): boolean {
+    return false;
+  }
+
   render() {
     const hass = this.hass;
     if (!hass || !this.config) return nothing;

@@ -217,7 +217,7 @@ export class WallViewCoverDetail extends WallViewDetail {
     const hass = this.hass;
     if (!s || !hass) return nothing;
     const lang = hass.locale?.language;
-    const unavailable = s.state === "unavailable" || this.offline;
+    const unavailable = s.state === "unavailable" || this.showsOffline;
     const door = this.isDoor;
     const features = this.features;
     const tilt = !door && features & (OPEN_TILT | CLOSE_TILT);

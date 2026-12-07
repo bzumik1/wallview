@@ -337,6 +337,7 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     super.willUpdate(changed);
     if (this.hass) this.expect.check(this.hass);
     this.toggleAttribute("unavailable", this.unavailable);
+    if (!this.overlay) this.toggleAttribute("offline", this.disconnected);
   }
 
   getCardSize(): number {
@@ -357,6 +358,10 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
 
   protected get unavailable(): boolean {
     return this.stateObj?.state === "unavailable";
+  }
+
+  protected get showsOffline(): boolean {
+    return this.overlay ? this.offline : this.disconnected;
   }
 
   protected get inactive(): boolean {

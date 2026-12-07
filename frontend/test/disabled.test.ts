@@ -8,7 +8,7 @@ import { fakeHass } from "./fake-hass";
 type Panel = HTMLElement & { hass: HomeAssistant; panel: unknown; jump(i: number): void };
 type Detail = HTMLElement & { onPress(action: string): void };
 type Group = HTMLElement & { hass: HomeAssistant; setConfig(config: unknown): void };
-type Element$ = HTMLElement & { hass: HomeAssistant; offline: boolean; setConfig(config: unknown): void; onPress(action: string): void };
+type Element$ = HTMLElement & { hass: HomeAssistant; offline: boolean; overlay: boolean; setConfig(config: unknown): void; onPress(action: string): void };
 type Card = HTMLElement & { config: { entity?: string }; onTap(target: HTMLElement): void };
 
 const settle = async (rounds = 5) => {
@@ -147,8 +147,9 @@ const inert = (node: Element): boolean => {
   return false;
 };
 
-const standalone = async (tag: string, config: Record<string, unknown>, hass: HomeAssistant): Promise<Element$> => {
+const standalone = async (tag: string, config: Record<string, unknown>, hass: HomeAssistant, overlay = false): Promise<Element$> => {
   const element = document.createElement(tag) as Element$;
+  if (overlay) element.overlay = true;
   element.setConfig(config);
   element.hass = hass;
   document.body.append(element);
@@ -191,6 +192,7 @@ const gone = () =>
       { id: "light.on", state: "on", attributes: { brightness: 128 } },
       { id: "scene.evening", state: "2026-12-02T00:00:00Z" },
       { id: "scene.gone", state: "unavailable" },
+      { id: "lock.gone", state: "unavailable" },
     ],
   });
 
@@ -201,6 +203,7 @@ describe("an inactive control does nothing", () => {
       ["wallview-media-impl", "media_player.gone"],
       ["wallview-climate-impl", "climate.gone"],
       ["wallview-cover-impl", "cover.gone"],
+      ["wallview-lock-impl", "lock.gone"],
     ]) {
       const hass = gone();
       const sent = record(hass);
@@ -219,7 +222,7 @@ describe("an inactive control does nothing", () => {
   it("keeps a pending value at 45 % while offline, in a detail and on a tile", async () => {
     const hass = gone();
     record(hass);
-    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass);
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass, true);
     climate.onPress("plus");
     await settle(1);
     climate.offline = true;
@@ -284,7 +287,7 @@ describe("an inactive control does nothing", () => {
 
   it("lets the climate modes be left while offline", async () => {
     const hass = gone();
-    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass);
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass, true);
     climate.onPress("more");
     await settle(1);
     climate.hass = { ...hass, connected: false };
@@ -322,18 +325,38 @@ describe("an inactive control does nothing", () => {
       [true, 0.45],
       [true, 0.45],
     ]);
+    let opened = 0;
+    group.addEventListener("wallview-details", () => opened++);
     for (const button of buttons) (group as unknown as Card).onTap(button);
     expect(sent).toEqual([]);
+    expect(opened).toBe(0);
   });
 
-  it("dims an unavailable row of a list once and makes it inert", async () => {
+  it("dims an unavailable row of a list once and leaves the others live", async () => {
     const hass = gone();
     const sent = record(hass);
-    const list = await standalone("wallview-list-impl", { type: "custom:wallview-list", entities: ["light.on", "light.gone"] }, hass);
+    const list = await standalone("wallview-list-impl", { type: "custom:wallview-list", entity: "light.gone", entities: ["light.gone", "light.on"] }, hass);
+    expect(list.hasAttribute("unavailable")).toBe(false);
     const row = list.shadowRoot!.querySelector('[data-press="row:light.gone"]')!;
+    const live = list.shadowRoot!.querySelector('[data-press="row:light.on"]')!;
     expect([effectiveOpacity(row), inert(row)]).toEqual([0.45, true]);
-    expect(effectiveOpacity(list.shadowRoot!.querySelector('[data-press="row:light.on"]')!)).toBe(1);
+    expect([effectiveOpacity(live), inert(live)]).toEqual([1, false]);
     tap(list, row);
+    expect(sent).toEqual([]);
+    tap(list, live);
+    expect(sent.length).toBe(1);
+  });
+
+  it("dims a detail used as a plain card when Home Assistant disconnects", async () => {
+    const hass = gone();
+    const sent = record(hass);
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass);
+    climate.hass = { ...hass, connected: false };
+    await settle(1);
+    const buttons = [...climate.shadowRoot!.querySelectorAll(".round")];
+    expect(buttons.map((button) => [button.hasAttribute("disabled"), effectiveOpacity(button), inert(button)])).toEqual(buttons.map(() => [true, 0.45, true]));
+    for (const button of buttons) tap(climate, button);
+    await settle(2);
     expect(sent).toEqual([]);
   });
 });

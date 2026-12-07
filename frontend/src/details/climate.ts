@@ -144,7 +144,7 @@ export class WallViewClimateDetail extends WallViewDetail {
     const actionText = action !== undefined && hass.formatEntityAttributeValue ? hass.formatEntityAttributeValue(s, "hvac_action") : "";
     const visible = modes.length > 4 ? [...modes.slice(0, 3)] : modes;
     if (modes.length > 4 && !visible.includes(current) && modes.includes(current)) visible[2] = current;
-    const unavailable = s.state === "unavailable" || this.offline;
+    const unavailable = s.state === "unavailable" || this.showsOffline;
     return html`<div class="wv-bg" style="position:absolute;inset:0"></div>
       ${this.header()}
       ${hasTarget

@@ -67,7 +67,8 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
     const action = target.dataset.press;
     const ids = this.config.entities.filter((id) => hass.states[id] && hass.states[id].state !== "unavailable");
     if (this.blinds) {
-      if ((action === "open" || action === "close" || action === "stop") && ids.length) {
+      if (action === "open" || action === "close" || action === "stop") {
+        if (!ids.length) return;
         const service = action === "stop" ? "stop_cover" : `${action}_cover`;
         const shown = action === "stop" ? "idle" : action === "open" ? "opening" : "closing";
         this.command((h) => coversDone(action, ids.map((id) => h.states[id]?.state)), () => hass.callService("cover", service, {}, { entity_id: ids }), shown);
