@@ -61,6 +61,7 @@ command -v "$rkdev" >/dev/null 2>&1 || die "$rkdev not found"
 [ -f "$loader" ] || die "no loader $loader"
 [ -f "$backup" ] || die "no backup $backup"
 backup_size=$(wc -c <"$backup" | tr -d ' ')
+[ "$backup_size" -ge 8388608 ] || die "backup shorter than 16384 sectors ($backup_size bytes)"
 if [ "$run" = yes ] && [ "$backup_size" != 8388608 ]; then
 	die "--run takes the first 16384 sectors of the backup (8388608 bytes), not $backup_size bytes: cut them with dd if=BACKUP of=HEAD bs=512 count=16384, hash HEAD and run again"
 fi

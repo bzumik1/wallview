@@ -276,6 +276,15 @@ else
 	bad "--run with more than the first 16384 sectors stops before hashing and before any device command"
 fi
 
+head -c 4194304 "$tmp/backup.img" >"$tmp/backup-short.img"
+new_sim
+if ! rescue --run zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup-short.img" "$(sha "$tmp/backup-short.img")" &&
+	grep -q 'STOP: backup shorter than 16384 sectors (4194304 bytes)' "$tmp/out" && ! grep -q 'cut them' "$tmp/out" && [ ! -s "$tmp/sim/calls" ]; then
+	ok "a backup shorter than 16384 sectors stops with its own message"
+else
+	bad "a backup shorter than 16384 sectors stops with its own message"
+fi
+
 new_sim
 if rescue zero64 "$tmp/loader.bin" "$loader_sha" "$tmp/backup-full.img" "$full_sha" && grep -q 'dry run' "$tmp/out" &&
 	! grep -qE '^(db|wl|rl|rd)' "$tmp/sim/calls"; then

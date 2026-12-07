@@ -11,6 +11,8 @@ NO_REG_WRITE = {"cmp", "cmn", "tst", "b", "bl", "br", "blr", "ret", "cbz", "cbnz
 BRANCHES = {"b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "eret"}
 ENDS = {"b", "br", "ret", "eret"}
 CALLS_LONGJMP = {"back_to_bootrom", "save_boot_params"}
+SPECIAL = {"back_to_bootrom", "save_boot_params", "board_return_to_bootrom", "board_init_f", "board_init_r",
+           "wv_guard_failed", "board_spl_boot_failed", "spl_board_prepare_for_boot", "cleanup_before_linux"}
 
 FUNC_RE = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
 INSN_RE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$")
@@ -44,7 +46,7 @@ class Insn:
 
 def parse(path):
     funcs = {}
-    order = []
+    dupes = set()
     current = None
     with open(path) as f:
         for line in f:
@@ -52,14 +54,16 @@ def parse(path):
             m = FUNC_RE.match(line)
             if m:
                 current = m.group(2)
+                if current in funcs:
+                    dupes.add(current)
+                    current = f"{current}@{m.group(1)}"
                 funcs[current] = []
-                order.append(current)
                 continue
             m = INSN_RE.match(line)
             if m and current is not None:
                 ops = m.group(3).split("//")[0].strip()
                 funcs[current].append(Insn(int(m.group(1), 16), m.group(2), ops))
-    return funcs
+    return funcs, dupes
 
 
 def reg_num(op):
@@ -124,9 +128,9 @@ def is_wdt_restart(insn, state):
 
 
 class Checker:
-    def __init__(self, funcs):
+    def __init__(self, funcs, dupes):
         self.funcs = funcs
-        self.errors = []
+        self.errors = [f"{name} is defined more than once" for name in sorted(dupes) if name in SPECIAL]
         self.targets = {i.target for insns in funcs.values() for i in insns if i.target is not None}
         self.states = {name: track(insns, self.targets) for name, insns in funcs.items()}
 
@@ -152,7 +156,8 @@ class Checker:
             self.fail(f"{name}: expected one ret, found {len(rets)}")
             return False
         lo, hi = insns[0].addr, insns[-1].addr
-        if any(i.mnem in ("b", "br") and (i.target is None or not lo <= i.target <= hi) for i in insns):
+        if any(i.is_branch() and i.mnem not in ("bl", "blr", "ret") and (i.target is None or not lo <= i.target <= hi)
+               for i in insns):
             self.fail(f"{name}: leaves by a branch, not only by its ret")
             return False
         start = calls[-1] if calls else 0
@@ -242,14 +247,15 @@ def main():
     if len(sys.argv) != 2:
         print("usage: spl-dnl-check.py DISASSEMBLY (objdump -d --no-show-raw-insn of u-boot-spl)", file=sys.stderr)
         return 2
-    funcs = parse(sys.argv[1])
-    errors = Checker(funcs).run()
+    funcs, dupes = parse(sys.argv[1])
+    errors = Checker(funcs, dupes).run()
     for e in errors:
         print("FAIL " + e)
     if errors:
         return 1
     print("SPL download mode: board_init_r and wv_guard_failed restart the watchdog, turn the MMU and caches off "
-          "and pass 2; board_init_f passes 2 before enable_caches; board_return_to_bootrom passes 1; no other caller")
+          "and pass 2; board_init_f passes 2 before enable_caches; board_return_to_bootrom passes 1; "
+          "no other caller without the same restart and cache sequence")
     return 0
 
 
