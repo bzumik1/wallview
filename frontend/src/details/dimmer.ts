@@ -83,7 +83,6 @@ export class WallViewDimmerDetail extends WallViewDetail {
   private level = 0;
   private drag?: { pointer: number; startAngle: number; startLevel: number; x: number; y: number; moved: boolean; rect: DOMRect };
   private frame = 0;
-  private ignoreUntil = 0;
   private throttle = new Throttle();
   private power?: "on" | "off";
   private kelvin?: number;
@@ -200,11 +199,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private sendColour(): void {
     const tap = this.tapped;
-    if (tap && this.inactive) {
-      this.expect.drop("colour");
-      return this.requestUpdate();
-    }
-    if (tap) this.turnOn({ hs_color: [HUES[tap.field][0], tap.saturation] }, tap, () => this.tapped === tap && this.expect.fail("colour"));
+    if (tap && !this.dropIfInactive("colour")) this.turnOn({ hs_color: [HUES[tap.field][0], tap.saturation] }, tap, () => this.tapped === tap && this.expect.fail("colour"));
   }
 
   private colourConfirmed(s: HassEntity | undefined, tap: Tap): boolean {
@@ -362,10 +357,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
 
   private send(final: boolean): void {
     const s = this.stateObj;
-    if (this.inactive) {
-      this.ignoreUntil = 0;
-      return this.requestUpdate();
-    }
+    if (this.dropIfInactive()) return;
     if (!s || !this.hass) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("light", "turn_on", { brightness_pct: Math.round(this.level) }, { entity_id: s.entity_id });

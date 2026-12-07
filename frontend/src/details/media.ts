@@ -56,7 +56,6 @@ export class WallViewMediaDetail extends WallViewDetail {
 
   private volume?: number;
   private drag?: { pointer: number; x: number; start: number; moved: boolean; width: number };
-  private ignoreUntil = 0;
   private throttle = new Throttle();
   private ticker = 0;
 
@@ -182,10 +181,7 @@ export class WallViewMediaDetail extends WallViewDetail {
 
   private sendVolume(): void {
     const s = this.stateObj;
-    if (this.inactive) {
-      this.ignoreUntil = 0;
-      return this.requestUpdate();
-    }
+    if (this.dropIfInactive()) return;
     if (!s || !this.hass || this.volume === undefined) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("media_player", "volume_set", { volume_level: Math.round(this.volume * 100) / 100 }, { entity_id: s.entity_id });

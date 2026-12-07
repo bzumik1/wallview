@@ -160,7 +160,7 @@ export class HoldController {
   constructor(
     private readonly host: HTMLElement,
     private readonly done: (target: HTMLElement) => void,
-    private readonly allowed: (target: HTMLElement) => boolean = () => true,
+    private readonly allowed: (target: HTMLElement) => boolean,
   ) {}
 
   attach(): void {
@@ -258,6 +258,7 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   protected expect = new Expect(() => this.requestUpdate());
   private isActive = false;
   private isOffline = false;
+  protected ignoreUntil = 0;
   private press = new PressController(this, {
     tap: (target) => this.tap(target),
     pressed: (target, on) => target.toggleAttribute("data-pressed", on && this.answers(target)),
@@ -322,7 +323,7 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   }
 
   private answers(target: HTMLElement): boolean {
-    return !this.inactive || target.hasAttribute("data-nav") || target.dataset.press === "back";
+    return !this.inactive || target.hasAttribute("data-nav");
   }
 
   protected onPress(_action: string, _target: HTMLElement): void {}
@@ -380,6 +381,14 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
     return this.disconnected || this.unavailable;
   }
 
+  protected dropIfInactive(...keys: string[]): boolean {
+    if (!this.inactive) return false;
+    this.ignoreUntil = 0;
+    this.expect.drop(...keys);
+    this.requestUpdate();
+    return true;
+  }
+
   protected close(): void {
     this.dispatchEvent(new CustomEvent("wallview-close", { bubbles: true, composed: true }));
   }
@@ -387,7 +396,7 @@ export abstract class WallViewDetail<C extends DetailConfig = DetailConfig> exte
   protected bar(title: unknown, subtitle: unknown, extra: TemplateResult | typeof nothing = nothing, glyph: IconName = "back", action: string | undefined = this.overlay ? "back" : undefined): TemplateResult {
     const lang = this.hass?.locale?.language;
     const warning = this.showsOffline ? t(lang, "connecting") : this.failureInHeader && this.expect.failed ? t(lang, "not_responding") : undefined;
-    const back = action ? html`<button class="back" data-press=${action} ?data-nav=${action !== "back"} aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
+    const back = action ? html`<button class="back" data-press=${action} data-nav aria-label=${glyph === "close" ? "close" : "back"}>${icon(glyph)}</button>` : nothing;
     return html`<div class="bar${action ? "" : " solo"}">${back}<div class="t2"><span class="title">${title}</span><div class="st${warning ? " warn" : ""}">${warning ?? subtitle}</div></div>${extra}</div>`;
   }
 
