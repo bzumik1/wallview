@@ -2751,6 +2751,10 @@ def transfer(ins, state, image):
         result = struct.unpack_from("<I", image, ((ins.address + 4) & ~3) + ops[1].mem.disp)[0]
     elif m in ("movs", "mov") and len(ops) == 2:
         result = value(ops[1])
+    elif m == "stm" and ins.writeback:
+        base = value(ops[0])
+        if base is not None:
+            result = (base + 4 * (len(ops) - 1)) & U32
     elif m in ("lsls", "lsrs", "adds", "subs"):
         a, b = (value(ops[1]), value(ops[2])) if len(ops) == 3 else (st.get(dst), value(ops[1]))
         if a is not None and b is not None:
@@ -2768,6 +2772,11 @@ def transfer(ins, state, image):
 def memory_access(ins, state):
     from capstone import arm as A
     m = ins.mnemonic
+    if m == "stm":
+        address = state.get(ins.reg_name(ins.operands[0].reg))
+        if address is None:
+            return ("store", None, 0)
+        return ("store", address, 4 * (len(ins.operands) - 1))
     if not m.startswith(("ldr", "str")):
         return None
     mem = first(op.mem for op in ins.operands if op.type == A.ARM_OP_MEM)
