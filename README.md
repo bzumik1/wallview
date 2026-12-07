@@ -11,9 +11,9 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 ## Safety
 
 - **The panel runs on mains voltage.** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open. Everything that needs USB or the BOOT button needs the panel opened.
-- **Writing the eMMC can leave a panel without a way back.** Then only a serial console could bring it back (not tried yet); MaskROM on the 86 board means going under a shield. One development unit is stuck this way. Take your own full backup first, follow the [bring-up guide](docs/bring-up-guide.md) step by step, and read [Recovery](docs/recovery.md#safety-first) before writing any eMMC partition by hand or running `wallview-boot android`.
+- **Writing the eMMC can leave a panel without a way back.** A serial console may bring it back if U-Boot still reaches its prompt (not tried yet, needs the panel opened and a USB-UART adapter); otherwise only MaskROM, which on the 86 board means going under a shield. One development unit is stuck this way. Take your own full backup first, follow the [bring-up guide](docs/bring-up-guide.md) step by step, and read [Recovery](docs/recovery.md#safety-first) before any `wallview-boot` or `install-panel.sh` command that writes `recovery`, `backup`, the BCB or a boot partition, and before writing any partition by hand.
 - **Flashing the touch controller can leave it without a way back**; follow the [flashing procedure](docs/touch-controller.md#flashing-procedure).
-- **The Zigbee radio upgrade is one-way**, a generic Silicon Labs image locks the radio out, and the radio images contain code under the Silicon Labs licence, not MIT ([radio firmware](radio-firmware/README.md), [Zigbee radio firmware](docs/zigbee-radio-firmware.md#way-back)).
+- **The Zigbee radio upgrade is one-way**: back up the Zigbee network first, never reset or power-cycle the panel during a partial upload, and use only images built for this board, since a generic Silicon Labs image locks the radio out ([Zigbee radio firmware](docs/zigbee-radio-firmware.md#way-back)). The radio images contain code under the Silicon Labs licence, not MIT ([radio firmware](radio-firmware/README.md)).
 - WallView comes without any warranty ([licence](LICENSE)); you use it at your own risk.
 
 | Hardware | Mainline driver | State |
@@ -27,21 +27,21 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | Wi-Fi RTL8723DS | `rtw88_8723ds` | works |
 | Bluetooth RTL8723DS | `hci_uart` H5 + `btrtl` | works (vendor firmware) |
 | Light/proximity sensor | `stk3310` | works |
-| Speaker (RK809 codec), microphones (PX30 PDM) | `rk817` codec, `rockchip_pdm` | works (playback; both PDM microphones measured, speech from across a room not tested yet) |
-| Zigbee/Thread module EFR32MG21 | UART5 | Zigbee coordinator over the network (EZSP bridge in the agent, EmberZNet 9.1.1.2; tested against a simulated radio, not yet with ZHA on the panel); Thread RCP image tested, border router planned |
+| Speaker (RK809 codec), microphones (PX30 PDM) | `rk817` codec, `rockchip_pdm` | works (playback; both PDM microphones measured with test signals, no real speech recorded yet) |
+| Zigbee/Thread module EFR32MG21 | UART5 | Zigbee coordinator over the network (EZSP bridge in the agent, EmberZNet 9.1.1.2; used with the panel's radio for probing and flashing, no Zigbee network run through it yet); Thread RCP image tested, border router planned |
 | Hardware watchdog | `dw_wdt` | works |
 
 | Phase | State |
 |---|---|
 | 0 · Preparation | done |
 | 1 · Bootloader and kernel | nearly done; vendor U-Boot kept, own bootloader under analysis |
-| 2 · System and kiosk | in progress: Buildroot root file system with WPE WebKit and Mesa, built in CI and running on the panel; health supervisor; Chromium as an opt-in engine |
-| 3 · Home Assistant integration | in progress: `wallview-agent` speaks the ESPHome native API (mDNS, Noise, key provisioning, entities, media player, Bluetooth proxy, Improv Wi-Fi setup), optional MQTT; the WallView integration for Home Assistant (kiosk sign-in, diagnostics, repairs) |
+| 2 · System and kiosk | in progress: Buildroot root file system with WPE WebKit and Mesa, built in CI and running on the panel; health supervisor; Chromium as an opt-in engine in development images |
+| 3 · Home Assistant integration | in progress: `wallview-agent` speaks the ESPHome native API (mDNS, Noise, key provisioning, entities, media player, Bluetooth proxy, Improv Wi-Fi setup, not yet tested without Wi-Fi), optional MQTT; the WallView integration for Home Assistant (kiosk sign-in, diagnostics, repairs) |
 | 4 · User experience | in progress: boot logo, start/offline screen, native on-panel screens partly implemented, Home Assistant dashboard |
-| 5 · Camera and door intercom | started: echo cancellation design, test bench and Rust port in the agent ([docs/aec.md](docs/aec.md)) |
+| 5 · Camera and door intercom | started: echo cancellation design, offline results and a Rust port in the agent (off by default) ([docs/aec.md](docs/aec.md)) |
 | 6 · OTA, security and long-term operation | mostly done: A/B updates with RAUC, signing and the update entity, running on the development panel since 2026-12-04; production access partly done, no release published yet |
 | 7 · Zigbee and Thread | in progress: Zigbee coordinator and radio images, see the table above |
-| 8 · Voice assistant | in progress: Assist satellite in `wallview-agent` (wake word in Home Assistant, Listen button, timers), runs on the development panel (test runs; speech from across a room not tested yet); [docs/voice-assistant.md](docs/voice-assistant.md), #28 |
+| 8 · Voice assistant | in progress: Assist satellite in `wallview-agent` (wake word in Home Assistant, Listen button, timers), runs on the development panel with injected audio, no real speech tested yet; [docs/voice-assistant.md](docs/voice-assistant.md), #28 |
 | 9 · Installer for everyone | not started |
 
 ## Documentation
@@ -71,7 +71,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 What each directory holds is in the [architecture overview](docs/architecture.md#repository-layout).
 
-Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with the vendor Bluetooth firmware from your backup in `local/` ([bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image)) contains it; do not share such an image.
+Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with files from `local/` ([bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image)) contains the vendor Bluetooth firmware from your backup and your Wi-Fi credentials (the PSK hash is enough to join your network) and SSH key; never share such an image.
 
 ## Licence
 
@@ -89,4 +89,4 @@ MIT (`LICENSE`), with these exceptions:
 | `buildroot/board/wallview/chromium/keys/` | Debian's public archive signing keys, as published by Debian |
 | `radio-firmware/` | the manifests are MIT; the images built from them are not ([radio-firmware/README.md](radio-firmware/README.md#licences)) |
 
-Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0) and the Buildroot packages.
+Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0), the Buildroot packages and, in development images, Debian's Chromium.
