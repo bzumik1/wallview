@@ -336,8 +336,12 @@ impl Worker {
             if self.playback.is_some() {
                 self.levels_held_until = now + LEVEL_HOLD_OFF;
             }
-            let mut actions = match message {
-                Some(message) => self.receive(now, message),
+            let mut actions = match message.map(|message| self.receive(now, message)) {
+                Some(Ok(actions)) => actions,
+                Some(Err(_)) => {
+                    failed = true;
+                    break;
+                }
                 None => Vec::new(),
             };
             let mode = self.device.voice.mode();
@@ -385,6 +389,8 @@ impl Worker {
             self.device.voice.report_session(&self.control, self.status(mode), self.pipeline.streaming());
             self.hold_speaker();
         }
+        self.release_devices();
+        self.control.finish();
         let unheard = self.device.voice.close_session() != self.listen_requests;
         let cut = self.pipeline.press_answered();
         self.report_levels();
@@ -402,9 +408,14 @@ impl Worker {
         }
         if cut || unheard {
             crate::log_notice!("voice: Home Assistant left {}, playing the error tone", if cut { "during a Listen run" } else { "before a Listen press was seen" });
-            self.playback = None;
             play_error_tone(&self.device);
         }
+    }
+
+    fn release_devices(&mut self) {
+        self.capture = None;
+        self.playback = None;
+        self.conversation = None;
     }
 
     fn report_levels(&mut self) {
@@ -535,9 +546,9 @@ impl Worker {
         actions
     }
 
-    fn receive(&mut self, now: Instant, message: Inbound) -> Vec<Action> {
+    fn receive(&mut self, now: Instant, message: Inbound) -> io::Result<Vec<Action>> {
         match message {
-            Inbound::Api(message_type, data) => self.receive_api(now, message_type, &data),
+            Inbound::Api(message_type, data) => Ok(self.receive_api(now, message_type, &data)),
             Inbound::MicrophoneEnded(generation) => {
                 if generation == self.capture_generation && self.capture.is_some() {
                     self.capture = None;
@@ -545,13 +556,13 @@ impl Worker {
                     self.capture_retry = now + MICROPHONE_RETRY;
                     self.fail_run("microphone");
                     crate::log_notice!("voice: the microphone stopped");
-                    return self.pipeline.microphone_failed(now);
+                    return Ok(self.pipeline.microphone_failed(now));
                 }
-                Vec::new()
+                Ok(Vec::new())
             }
             Inbound::Microphone(generation, mut chunk) => {
                 if generation != self.capture_generation || self.capture.is_none() {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 }
                 self.capture_ready = true;
                 self.microphone_failed = false;
@@ -577,17 +588,15 @@ impl Worker {
                         }
                     }
                     let audio = VoiceAssistantAudio { data: chunk, end: false, ..Default::default() };
-                    if self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec()).is_err() {
-                        return vec![Action::Stop];
-                    }
+                    self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec())?;
                 }
-                actions
+                Ok(actions)
             }
             Inbound::PlaybackFinished(generation) => {
                 if generation != self.generation || self.playback.is_none() {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 }
-                self.playback_ended(now)
+                Ok(self.playback_ended(now))
             }
         }
     }
