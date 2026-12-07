@@ -242,8 +242,14 @@ Development panel on 2026.12.1.dev23, cage 0.2.1 with wlroots 0.19.2 from the im
 
 The splash's animation continues: the logo, centred, breathing. After 3 s a status line appears with the panel's current step ("Connecting to Wi-Fi HomeNet…", "Connecting to Home Assistant…"). Boot leads to the dashboard, to setup, to the offline screen after its delay, or to one of the problem screens:
 
-- **Signed out:** "Signing in to Home Assistant again…"; after 2 min without a new pairing: "Signed out of Home Assistant. Press 'Sign in again' on the panel's page in Home Assistant."
-- **Dashboard problem:** "Home Assistant answers, but the dashboard does not open. Check 'Dashboard path' on the panel's page in Home Assistant." For a certificate error: "Home Assistant's certificate is not trusted. Use its http address or a trusted certificate." The kiosk keeps trying behind it and the dashboard appears as soon as it loads.
+- **Signed out:** while the panel has an API key, the agent's `home_assistant.signed_in` is true (a sign-in since the key was provisioned) and the browser shows Home Assistant's login page. "Signing in to Home Assistant again…"; after 2 min on this screen without a new pairing: "Signed out of Home Assistant" and "Press 'Sign in again' on the panel's page in Home Assistant." "Sign in again" is the ESPHome button's own name, which the panel gives in English, so it stays English in Czech. Without the marker (`signed_in` false) the panel is in Setup step 3 instead; while the agent has not read it yet (`null`), the login page shows as before.
+- **Dashboard problem:** "The dashboard does not open", with one reason below it, the first that applies:
+  - a certificate error (the agent's `browser.certificate`): "Home Assistant's certificate is not trusted. Use its http address or a trusted certificate.";
+  - the browser failed to start 3 times in 10 min (`browser.failing`): "The panel's browser does not start. The panel keeps trying.";
+  - Home Assistant connected over ESPHome, which stands in for "Home Assistant answers" until a reachability probe exists (decision on #273): "Home Assistant answers, but the page fails. Check 'Dashboard URL' on the panel's page in Home Assistant." ("Dashboard URL" is the entity's name today);
+  - otherwise: "Home Assistant does not answer yet. The panel keeps trying."
+
+  It shows for an error page (`browser.page` `error` or `certificate-error`), `browser.certificate`, `browser.failing` or `browser.stalled`. The kiosk keeps trying behind it (the agent reloads an error page, `docs/wallview-os.md`) and the dashboard appears as soon as it loads. Setup ranks above it: a panel without a sign-in since its key waits for `browser-allowed`, so `stalled` is set there too.
 
 ### Setup
 
