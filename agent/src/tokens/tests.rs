@@ -157,9 +157,9 @@ fn pairs_from_the_esphome_address_stores_and_installs() {
     http.answer(200, issued());
     let tokens = Tokens::default();
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
-    assert!(!tokens.signed_in());
+    assert_eq!(tokens.signed_in(), Some(false));
     custody.handle(Request::Pair { secret: "s".repeat(20), local: local() }, Instant::now());
-    assert!(tokens.signed_in());
+    assert_eq!(tokens.signed_in(), Some(true));
     assert!(path.with_file_name("signed-in").exists());
 
     let calls = http.calls.borrow();
@@ -255,11 +255,11 @@ fn a_revoked_token_is_dropped_and_sign_in_requests_are_capped() {
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
     let start = Instant::now();
     http.answer(400, json!({"error": "invalid_grant"}));
-    assert!(tokens.signed_in());
+    assert_eq!(tokens.signed_in(), Some(true));
     custody.handle(authorize(), start);
     assert!(!path.exists());
     assert_eq!(tokens.status(), REVOKED);
-    assert!(tokens.signed_in());
+    assert_eq!(tokens.signed_in(), Some(true));
     assert_eq!(panel.sign_in_requests.get(), 1);
     assert!(panel.navigations.borrow().is_empty());
     for minute in 1..=5 {
@@ -329,8 +329,8 @@ fn sign_in_again_revokes_deletes_and_restarts_for_a_new_pairing() {
     assert!(!path.exists());
     assert_eq!(panel.restarts.get(), 1);
     assert_eq!(tokens.status(), NOT_SIGNED_IN);
-    assert!(tokens.signed_in());
-    assert!(Custody::new(&http, &panel, Tokens::default(), path).tokens.signed_in());
+    assert_eq!(tokens.signed_in(), Some(true));
+    assert_eq!(Custody::new(&http, &panel, Tokens::default(), path).tokens.signed_in(), Some(true));
 }
 
 #[test]
@@ -341,17 +341,32 @@ fn the_signed_in_marker_survives_a_lost_sign_in_and_goes_with_the_key() {
     let tokens = Tokens::default();
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
     assert!(marker.exists());
-    assert!(tokens.signed_in());
+    assert_eq!(tokens.signed_in(), Some(true));
     fs::remove_file(&path).unwrap();
     let restarted = Tokens::default();
     let mut again = Custody::new(&http, &panel, restarted.clone(), path.clone());
-    assert!(restarted.signed_in());
+    assert_eq!(restarted.signed_in(), Some(true));
     http.answer(200, Value::Null);
     again.handle(Request::SignOut(None), Instant::now());
     assert!(!marker.exists());
-    assert!(!restarted.signed_in());
+    assert_eq!(restarted.signed_in(), Some(false));
     custody.handle(Request::ConnectionOpened, Instant::now());
-    assert!(!Custody::new(&http, &panel, Tokens::default(), path).tokens.signed_in());
+    assert_eq!(Custody::new(&http, &panel, Tokens::default(), path).tokens.signed_in(), Some(false));
+}
+
+#[test]
+fn a_dashboard_of_the_configured_origin_marks_a_launcher_sign_in() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("launcher"));
+    let tokens = Tokens::default();
+    assert_eq!(tokens.signed_in(), None);
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    assert_eq!(tokens.signed_in(), Some(false));
+    let loaded = |origin: &str| Request::Engine(Event::PageLoaded(Page { class: PageClass::Dashboard, origin: Some(origin.into()) }));
+    custody.handle(loaded("https://other.local:8123"), Instant::now());
+    assert_eq!(tokens.signed_in(), Some(false));
+    custody.handle(loaded(ORIGIN), Instant::now());
+    assert_eq!(tokens.signed_in(), Some(true));
+    assert!(path.with_file_name("signed-in").exists());
 }
 
 #[test]

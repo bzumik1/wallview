@@ -1,7 +1,7 @@
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -16,6 +16,9 @@ use crate::storage;
 
 pub const TOKENS_FILE: &str = "/data/wallview/tokens";
 const SIGNED_IN_MARKER: &str = "signed-in";
+const SIGNED_IN_UNKNOWN: u8 = 0;
+const SIGNED_IN_NO: u8 = 1;
+const SIGNED_IN_YES: u8 = 2;
 const CHECK_CACHE: Duration = Duration::from_secs(30);
 const CALM: Duration = Duration::from_secs(5 * 60);
 const MAX_INSTALLS: u32 = 2;
@@ -57,7 +60,7 @@ pub struct Tokens {
     receiver: Arc<Mutex<Option<Receiver<Request>>>>,
     status: Arc<Mutex<String>>,
     changes: Arc<AtomicU64>,
-    signed_in: Arc<AtomicBool>,
+    signed_in: Arc<AtomicU8>,
 }
 
 impl Default for Tokens {
@@ -68,7 +71,7 @@ impl Default for Tokens {
             receiver: Arc::new(Mutex::new(Some(receiver))),
             status: Arc::new(Mutex::new(NOT_SIGNED_IN.into())),
             changes: Arc::new(AtomicU64::new(0)),
-            signed_in: Arc::new(AtomicBool::new(false)),
+            signed_in: Arc::new(AtomicU8::new(SIGNED_IN_UNKNOWN)),
         }
     }
 }
@@ -102,8 +105,15 @@ impl Tokens {
         self.changes.load(Ordering::SeqCst)
     }
 
-    pub fn signed_in(&self) -> bool {
-        self.signed_in.load(Ordering::SeqCst)
+    pub fn signed_in(&self) -> Option<bool> {
+        match self.signed_in.load(Ordering::SeqCst) {
+            SIGNED_IN_UNKNOWN => None,
+            state => Some(state == SIGNED_IN_YES),
+        }
+    }
+
+    fn set_signed_in(&self, signed_in: bool) {
+        self.signed_in.store(if signed_in { SIGNED_IN_YES } else { SIGNED_IN_NO }, Ordering::SeqCst);
     }
 
     fn set_status(&self, status: &str) {
@@ -132,7 +142,7 @@ pub fn held_refresh_token() -> Option<String> {
 
 pub fn certificate_refused(origin: &str) -> bool {
     let url = format!("{origin}/");
-    let arguments = ["--disable", "--silent", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
+    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
     matches!(command::exchange("curl", &arguments, b"", HTTP_LIMIT), Some((Some(code), _)) if CERTIFICATE_FAILURES.contains(&code))
 }
 
@@ -339,7 +349,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         if custody.held.is_some() && !marked {
             custody.mark_signed_in();
         } else {
-            custody.tokens.signed_in.store(marked, Ordering::SeqCst);
+            custody.tokens.set_signed_in(marked);
         }
         custody
     }
@@ -352,7 +362,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         if let Err(error) = storage::write_private_durably(self.marker(), b"1\n") {
             crate::log_warning!("sign-in: cannot store the signed-in marker: {error}");
         }
-        self.tokens.signed_in.store(true, Ordering::SeqCst);
+        self.tokens.set_signed_in(true);
     }
 
     pub fn handle(&mut self, request: Request, now: Instant) {
@@ -361,8 +371,10 @@ impl<H: Http, P: Panel> Custody<H, P> {
             Request::SignInAgain(held) => self.sign_in_again(held),
             Request::SignOut(held) => {
                 self.forget(held);
-                let _ = fs::remove_file(self.marker());
-                self.tokens.signed_in.store(false, Ordering::SeqCst);
+                if let Err(error) = storage::remove_durably(self.marker()) {
+                    crate::log_warning!("sign-in: cannot remove the signed-in marker: {error}");
+                }
+                self.tokens.set_signed_in(false);
             }
             Request::UrlRefused => self.tokens.set_status(OTHER_ORIGIN),
             Request::ConnectionOpened => self.requests = 0,
@@ -455,6 +467,9 @@ impl<H: Http, P: Panel> Custody<H, P> {
                 }
                 if page.class == PageClass::Dashboard {
                     self.calm_since.get_or_insert(now);
+                    if page.origin == self.dashboard_origin() && self.tokens.signed_in() != Some(true) {
+                        self.mark_signed_in();
+                    }
                 }
             }
             _ => {}

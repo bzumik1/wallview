@@ -188,7 +188,6 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
         fallback: false,
         fallback_refused: false,
         start_failing: false,
-        loaded_since_failure: false,
     };
     Ok(supervisor.serve())
 }
@@ -237,7 +236,6 @@ struct Supervisor {
     fallback: bool,
     fallback_refused: bool,
     start_failing: bool,
-    loaded_since_failure: bool,
 }
 
 impl Supervisor {
@@ -402,7 +400,6 @@ impl Supervisor {
             Err(error) => {
                 log(format!("browser: {error}"));
                 let now = boot_seconds();
-                self.loaded_since_failure = false;
                 if self.ladder.launch_failed(now) {
                     self.fall_back();
                 }
@@ -469,7 +466,6 @@ impl Supervisor {
     fn browser_failed(&mut self, loaded: bool) {
         let now = boot_seconds();
         if !loaded {
-            self.loaded_since_failure = false;
             match self.ladder.failed_start(now) {
                 Step::Restart => {}
                 Step::FreshProfile => {
@@ -652,7 +648,7 @@ impl Supervisor {
     }
 
     fn report_failing(&mut self) {
-        let failing = !self.loaded_since_failure && self.ladder.failing(boot_seconds());
+        let failing = self.ladder.failing(boot_seconds());
         if failing != self.start_failing {
             self.start_failing = failing;
             if failing {
@@ -874,7 +870,6 @@ impl Supervisor {
                 Effect::Log(message) => log(message),
                 Effect::Agent(line) => self.agent_send(line),
                 Effect::Loaded => {
-                    self.loaded_since_failure = true;
                     self.ladder.loaded();
                     self.save_ladder();
                 }

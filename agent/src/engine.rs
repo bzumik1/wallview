@@ -19,6 +19,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 const STALL: Duration = Duration::from_secs(90);
 const ERROR_RELOAD: Duration = Duration::from_secs(30);
+const MAX_ERROR_RELOAD: Duration = Duration::from_secs(300);
+const RELOAD_GUARD: Duration = Duration::from_secs(300);
+const FROZEN_PAUSE: Duration = Duration::from_secs(120);
 const WATCH_TICK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +152,8 @@ fn valid_engine(name: &str) -> bool {
 struct Health {
     waiting_since: Option<Instant>,
     failing: bool,
-    error_since: Option<Instant>,
+    error_pages: u32,
+    next_reload: Option<Instant>,
     probed: bool,
     certificate: Option<String>,
 }
@@ -158,18 +162,19 @@ impl Health {
     fn apply(&mut self, event: &Event, now: Instant) {
         match event {
             Event::Connected { page, .. } => {
-                *self = Self {
-                    waiting_since: page.is_none().then_some(now),
-                    error_since: page.as_ref().filter(|page| page.class.is_error()).map(|_| now),
-                    ..Self::default()
-                };
+                *self = Self { waiting_since: page.is_none().then_some(now), ..Self::default() };
+                if let Some(page) = page {
+                    self.loaded(page, now);
+                }
             }
             Event::NavigationStarted => {
                 self.waiting_since.get_or_insert(now);
             }
             Event::PageLoaded(page) => {
                 let certificate = self.certificate.take().filter(|origin| page.class == PageClass::Error && page.origin.as_ref() == Some(origin));
-                *self = Self { error_since: page.class.is_error().then_some(now), certificate, ..Self::default() };
+                let error_pages = self.error_pages;
+                *self = Self { failing: self.failing, error_pages, certificate, ..Self::default() };
+                self.loaded(page, now);
             }
             Event::BrowserExited => {
                 *self = Self { waiting_since: Some(self.waiting_since.unwrap_or(now)), failing: self.failing, ..Self::default() };
@@ -177,11 +182,25 @@ impl Health {
             Event::Held => {
                 *self = Self { failing: self.failing, ..Self::default() };
             }
+            Event::Frozen => {
+                if let Some(at) = &mut self.next_reload {
+                    *at = (*at).max(now + FROZEN_PAUSE);
+                }
+            }
             Event::StartFailing => self.failing = true,
             Event::StartOk => self.failing = false,
             Event::Disconnected => *self = Self::default(),
-            Event::AuthorizeSeen { .. } | Event::Crashed | Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware | Event::Frozen => {}
+            Event::AuthorizeSeen { .. } | Event::Crashed | Event::Pong(_) | Event::DashboardReady | Event::GpuSoftware => {}
         }
+    }
+
+    fn loaded(&mut self, page: &Page, now: Instant) {
+        if !page.class.is_error() {
+            self.error_pages = 0;
+            return;
+        }
+        self.error_pages += 1;
+        self.next_reload = Some(now + reload_delay(self.error_pages));
     }
 
     fn stalled(&self, now: Instant) -> bool {
@@ -189,12 +208,16 @@ impl Health {
     }
 
     fn reload_due(&mut self, now: Instant) -> bool {
-        let due = self.error_since.is_some_and(|since| now.saturating_duration_since(since) >= ERROR_RELOAD);
+        let due = self.next_reload.is_some_and(|at| now >= at);
         if due {
-            self.error_since = Some(now);
+            self.next_reload = Some(now + RELOAD_GUARD);
         }
         due
     }
+}
+
+fn reload_delay(error_pages: u32) -> Duration {
+    ERROR_RELOAD.saturating_mul(1 << error_pages.saturating_sub(1).min(5)).min(MAX_ERROR_RELOAD)
 }
 
 #[derive(Default)]
@@ -243,10 +266,10 @@ impl Engine {
     }
 
     pub fn certificate_error(&self) -> bool {
-        let Some(page) = self.page() else { return false };
-        match page.class {
-            PageClass::CertificateError => true,
-            PageClass::Error => page.origin.is_some() && self.inner.health.lock().unwrap().certificate == page.origin,
+        let page = self.inner.page.lock().unwrap();
+        match page.as_ref().map(|page| (page.class, &page.origin)) {
+            Some((PageClass::CertificateError, _)) => true,
+            Some((PageClass::Error, Some(origin))) => self.inner.health.lock().unwrap().certificate.as_ref() == Some(origin),
             _ => false,
         }
     }
@@ -256,10 +279,10 @@ impl Engine {
     }
 
     fn probe_due(&self) -> Option<String> {
-        let page = self.page()?;
-        let origin = page.origin.filter(|origin| page.class == PageClass::Error && origin.starts_with("https://"))?;
+        let page = self.inner.page.lock().unwrap();
+        let origin = page.as_ref().filter(|page| page.class == PageClass::Error)?.origin.as_ref().filter(|origin| origin.starts_with("https://"))?;
         let mut health = self.inner.health.lock().unwrap();
-        (!std::mem::replace(&mut health.probed, true)).then_some(origin)
+        (!std::mem::replace(&mut health.probed, true)).then(|| origin.clone())
     }
 
     fn probed(&self, origin: &str, refused: bool) {
@@ -301,31 +324,30 @@ impl Engine {
     }
 
     fn publish(&self, event: Event) {
-        self.inner.health.lock().unwrap().apply(&event, Instant::now());
+        {
+            let mut page = self.inner.page.lock().unwrap();
+            self.inner.health.lock().unwrap().apply(&event, Instant::now());
+            match &event {
+                Event::Connected { page: current, .. } => *page = current.clone(),
+                Event::PageLoaded(current) => *page = Some(current.clone()),
+                Event::Disconnected | Event::BrowserExited => *page = None,
+                _ => {}
+            }
+        }
         match &event {
             Event::Connected { engine, page } => {
                 crate::log_notice!("engine: {engine} connected, page {}", page.as_ref().map_or("unknown", |page| page.class.name()));
-                *self.inner.page.lock().unwrap() = page.clone();
             }
-            Event::PageLoaded(page) => {
-                crate::log_info!("engine: page loaded, {}", page.class.name());
-                *self.inner.page.lock().unwrap() = Some(page.clone());
-            }
+            Event::PageLoaded(page) => crate::log_info!("engine: page loaded, {}", page.class.name()),
             Event::AuthorizeSeen { .. } => crate::log_notice!("engine: Home Assistant login page"),
             Event::Crashed => crate::log_notice!("engine: web process crashed"),
-            Event::Disconnected => {
-                crate::log_notice!("engine: disconnected");
-                *self.inner.page.lock().unwrap() = None;
-            }
+            Event::Disconnected => crate::log_notice!("engine: disconnected"),
             Event::GpuSoftware => crate::log_notice!("engine: software compositing"),
             Event::Held => crate::log_info!("engine: browser held"),
             Event::Frozen => crate::log_info!("engine: browser frozen"),
             Event::StartFailing => crate::log_notice!("engine: the browser failed to start 3 times in 10 minutes"),
             Event::StartOk => crate::log_info!("engine: the browser starts again"),
-            Event::BrowserExited => {
-                crate::log_info!("engine: browser exited");
-                *self.inner.page.lock().unwrap() = None;
-            }
+            Event::BrowserExited => crate::log_info!("engine: browser exited"),
             Event::NavigationStarted | Event::Pong(_) | Event::DashboardReady => {}
         }
         let mut subscriber = self.inner.subscriber.lock().unwrap();
@@ -548,7 +570,7 @@ mod tests {
         health.apply(&Event::StartFailing, start);
         health.apply(&Event::BrowserExited, start);
         assert!(health.failing);
-        assert_eq!(health.error_since, None);
+        assert_eq!(health.next_reload, None);
         assert!(health.stalled(start + STALL));
         health.apply(&Event::NavigationStarted, start + Duration::from_secs(60));
         assert!(health.stalled(start + STALL));
@@ -563,22 +585,31 @@ mod tests {
     }
 
     #[test]
-    fn an_error_page_reloads_every_thirty_seconds_until_another_page_loads() {
+    fn an_error_page_reloads_after_thirty_seconds_and_backs_off_to_five_minutes() {
+        assert_eq!((1..=7).map(reload_delay).map(|delay| delay.as_secs()).collect::<Vec<_>>(), vec![30, 60, 120, 240, 300, 300, 300]);
         let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let error = |class| Event::PageLoaded(page(class, Some("https://ha.local:8123")));
         let mut health = Health::default();
-        health.apply(&Event::PageLoaded(page(PageClass::CertificateError, Some("https://ha.local:8123"))), start);
-        assert!(!health.reload_due(start + Duration::from_secs(29)));
-        assert!(health.reload_due(start + ERROR_RELOAD));
-        assert!(!health.reload_due(start + ERROR_RELOAD + Duration::from_secs(29)));
-        assert!(health.reload_due(start + ERROR_RELOAD * 2));
-        health.apply(&Event::NavigationStarted, start + ERROR_RELOAD * 2);
-        health.apply(&Event::PageLoaded(page(PageClass::Error, Some("https://ha.local:8123"))), start + ERROR_RELOAD * 2);
-        assert!(!health.reload_due(start + ERROR_RELOAD * 3 - Duration::from_secs(1)));
-        assert!(health.reload_due(start + ERROR_RELOAD * 3));
-        health.apply(&Event::PageLoaded(page(PageClass::Dashboard, Some("https://ha.local:8123"))), start + ERROR_RELOAD * 3);
-        assert!(!health.reload_due(start + ERROR_RELOAD * 10));
+        health.apply(&error(PageClass::CertificateError), start);
+        assert!(!health.reload_due(at(29)));
+        assert!(health.reload_due(at(30)));
+        assert!(!health.reload_due(at(329)));
+        health.apply(&Event::NavigationStarted, at(40));
+        health.apply(&error(PageClass::Error), at(167));
+        assert!(!health.reload_due(at(226)));
+        assert!(health.reload_due(at(227)));
+        health.apply(&error(PageClass::Error), at(240));
+        assert!(!health.reload_due(at(359)));
+        assert!(health.reload_due(at(360)));
+        health.apply(&Event::PageLoaded(page(PageClass::Dashboard, Some("https://ha.local:8123"))), at(400));
+        assert!(!health.reload_due(at(10_000)));
+        health.apply(&error(PageClass::Error), at(10_000));
+        health.apply(&Event::Frozen, at(10_010));
+        assert!(!health.reload_due(at(10_129)));
+        assert!(health.reload_due(at(10_130)));
         health.apply(&Event::Connected { engine: "webkit".into(), page: Some(page(PageClass::Error, Some("https://ha.local:8123"))) }, start);
-        assert!(health.reload_due(start + ERROR_RELOAD));
+        assert!(health.reload_due(at(30)));
     }
 
     #[test]

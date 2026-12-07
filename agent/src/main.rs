@@ -92,7 +92,8 @@ fn main() {
     let engine = device.engine.clone();
     thread::spawn(move || engine::run(engine));
     let watched_engine = device.engine.clone();
-    thread::spawn(move || engine::watch(watched_engine, tokens::certificate_refused));
+    let probe_device = device.clone();
+    thread::spawn(move || engine::watch(watched_engine, move |origin| tokens::origin(&probe_device.url()).as_deref() == Some(origin) && clock::system_trusted() && tokens::certificate_refused(origin)));
     let tokens_device = device.clone();
     thread::spawn(move || tokens::run(tokens_device));
     let discovery_device = device.clone();
