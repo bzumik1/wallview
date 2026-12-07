@@ -6,7 +6,14 @@ WallView is not affiliated with ITEAD/Sonoff or the Open Home Foundation. "for N
 
 ## Status
 
-Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloader and without a serial console. The panel boots into WallView on its own (two-stage boot with a rescue slot and a hardware watchdog); everything after that is done over Wi-Fi. Android is still on the eMMC, untouched. The first development unit is still stuck from an earlier experiment (see the incident report).
+Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloader and without a serial console. The panel boots into WallView on its own (a loader in `recovery` that starts the system, a golden rescue slot and a hardware watchdog); everything after that is done over Wi-Fi. A panel set up with the [bring-up guide](docs/bring-up-guide.md) keeps Android on the eMMC. The development panel runs the A/B layout of the [OTA design](docs/ota.md), which replaced Android, and updates through Home Assistant's update entity. The first development unit is still stuck from an earlier experiment ([incident report](docs/incident-2026-11-11-recovery-boot.md)).
+
+## Safety
+
+- **The panel runs on mains voltage (230 V AC).** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open. Everything that needs USB or the BOOT button needs the panel opened.
+- **Writing the eMMC can leave a panel that only a serial console or MaskROM can bring back.** Take your own full backup first, follow the [bring-up guide](docs/bring-up-guide.md) step by step, and read [Recovery](docs/recovery.md#safety-first) before any write to `misc`, `recovery` or the bootloader partitions. One development unit is stuck this way.
+- **The Zigbee radio upgrade is one-way**, and the radio images contain code under the Silicon Labs licence, not MIT ([radio firmware](radio-firmware/README.md), [Zigbee radio firmware](docs/zigbee-radio-firmware.md#way-back)).
+- WallView comes without any warranty ([licence](LICENSE)); you use it at your own risk.
 
 | Hardware | Mainline driver | State |
 |---|---|---|
@@ -14,24 +21,27 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | eMMC, RK809 PMIC | `dw_mmc`, `rk808` | works |
 | Display 480×480 (ST7701S, MIPI DSI) | own `panel-itead-nspanel-pro` | works |
 | Backlight | `pwm-backlight` | works |
-| GPU Mali-G31 | Panfrost | driver loads; Mesa in progress |
+| GPU Mali-G31 | Panfrost | works (Mesa, renders the kiosk) |
 | Touch CST226SE | `hynitron_cstxxx` + patch | works (multi-touch, correct orientation); controller firmware and experiments: [docs/touch-controller.md](docs/touch-controller.md) |
 | Wi-Fi RTL8723DS | `rtw88_8723ds` | works |
 | Bluetooth RTL8723DS | `hci_uart` H5 + `btrtl` | works (vendor firmware) |
 | Light/proximity sensor | `stk3310` | works |
-| Speaker (RK809 codec), microphones (PX30 PDM) | `rk817` codec, `rockchip_pdm` | works (playback; two PDM microphones captured, not yet tested with speech) |
-| Zigbee/Thread module EFR32MG21 | UART5 | Zigbee coordinator over the network (EZSP bridge in the agent, EmberZNet 9.1.1.2); Thread RCP image tested, border router planned |
+| Speaker (RK809 codec), microphones (PX30 PDM) | `rk817` codec, `rockchip_pdm` | works (playback; both PDM microphones measured, speech from across a room not tested yet) |
+| Zigbee/Thread module EFR32MG21 | UART5 | Zigbee coordinator over the network (EZSP bridge in the agent, EmberZNet 9.1.1.2; tested against a simulated radio, not yet with ZHA on the panel); Thread RCP image tested, border router planned |
 | Hardware watchdog | `dw_wdt` | works |
 
 | Phase | State |
 |---|---|
 | 0 · Preparation | done |
-| 1 · Bootloader and kernel | nearly done; vendor U-Boot kept, own bootloader later |
-| 2 · System and kiosk | in progress: Buildroot root file system with WPE WebKit/Cog building, boot flow, start screen |
-| 3 · Home Assistant integration | in progress: `wallview-agent` speaks the ESPHome native API (mDNS, Noise, key provisioning, 24 entities), tested with aioesphomeapi |
-| 4 · User experience | started: boot logo, start/offline screen |
-| 5–7, 9 | not started (7: Zigbee coordinator already works, see the table above) |
-| 8 · Voice assistant | in progress: Assist satellite in `wallview-agent` (wake word in Home Assistant, Listen button, timers), not yet tested on the panel; [docs/voice-assistant.md](docs/voice-assistant.md), #28 |
+| 1 · Bootloader and kernel | nearly done; vendor U-Boot kept, own bootloader under analysis |
+| 2 · System and kiosk | in progress: Buildroot root file system with WPE WebKit and Mesa, built in CI and running on the panel; health supervisor; Chromium as an opt-in engine |
+| 3 · Home Assistant integration | in progress: `wallview-agent` speaks the ESPHome native API (mDNS, Noise, key provisioning, entities, media player, Bluetooth proxy, Improv Wi-Fi setup), optional MQTT; the WallView integration for Home Assistant (kiosk sign-in, diagnostics, repairs) |
+| 4 · User experience | in progress: boot logo, start/offline screen, native on-panel screens partly implemented, Home Assistant dashboard |
+| 5 · Camera and door intercom | started: echo cancellation design and test bench ([docs/aec.md](docs/aec.md)) |
+| 6 · OTA, security and long-term operation | mostly done: A/B updates with RAUC, signing and the update entity, running on the development panel since 2026-12-04; production access partly done, no release published yet |
+| 7 · Zigbee and Thread | in progress: Zigbee coordinator and radio images, see the table above |
+| 9 · Installer for everyone | not started |
+| 8 · Voice assistant | in progress: Assist satellite in `wallview-agent` (wake word in Home Assistant, Listen button, timers), runs on the development panel with injected test audio; [docs/voice-assistant.md](docs/voice-assistant.md), #28 |
 
 ## Documentation
 
@@ -45,8 +55,8 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 - [Board notes and test points](docs/board-nspanel-pro-86.md): photos and measured voltages of both board sides
 - [Incident 2026-11-11](docs/incident-2026-11-11-recovery-boot.md): panel stuck booting the first test image, recovery plan
 - [WallView OS](docs/wallview-os.md): eMMC layout, boot flow, root file system, data partition, kiosk
-- [Over-the-air updates](docs/ota.md): A/B slots without touching the loader, RAUC, signing, Home Assistant update entity (design)
-- [Home Assistant integration](docs/home-assistant.md): MQTT agent, entities, configuration
+- [Over-the-air updates](docs/ota.md): A/B slots without touching the loader, RAUC, signing, Home Assistant update entity (design and implementation)
+- [Home Assistant integration](docs/home-assistant.md): the agent's ESPHome native API, entities, configuration, optional MQTT
 - [Touch controller](docs/touch-controller.md): CST226SE wiring, the controller image on the development panel, safe flashing, experiment history; entry to the touch firmware documents
 - [Display refresh rate](docs/display-refresh.md): limits of the display chain, whether 75 or 90 Hz is possible and how to try it
 - [Voice assistant](docs/voice-assistant.md): audio hardware, Home Assistant Assist satellite design and plan
@@ -58,17 +68,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 ## Repository layout
 
-| Path | Content |
-|---|---|
-| `docs/` | plan, findings, board notes, photos |
-| `kernel/dts/` | mainline board device tree (work in progress) |
-| `kernel/config/` | kernel configuration fragment merged on top of `defconfig` |
-| `kernel/patches/` | kernel patches (display panel driver, touch, Bluetooth quirk) |
-| `initramfs/` | initramfs `init` (loader, rescue system, switch to the root file system), `wallview-boot`, DHCP script |
-| `buildroot/` | Buildroot `BR2_EXTERNAL` tree for the WallView OS root file system |
-| `agent/` | `wallview-agent`: Home Assistant integration over the ESPHome native API, optional MQTT (Rust) |
-| `tools/` | Android boot image builder, test image build script, kexec deploy scripts |
-| `reference/vendor/` | decompiled vendor device tree: hardware reference, and the DTB our images carry for the vendor U-Boot |
+What each directory holds is in the [architecture overview](docs/architecture.md#repository-layout).
 
 Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit.
 
@@ -76,7 +76,15 @@ Backups, firmware dumps and build outputs are intentionally excluded (`.gitignor
 
 MIT (`LICENSE`), with these exceptions:
 
-- `kernel/patches/`: GPL-2.0, like the Linux kernel they apply to.
-- `kernel/dts/`: GPL-2.0-or-later OR MIT, as stated in the file header (the usual licence of Linux device trees).
-- `agent/proto/`: from aioesphomeapi, MIT, unchanged.
-- `reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts`: decompiled from the vendor firmware, matching Rockchip's device tree sources that ITEAD publishes, GPL-2.0-or-later OR MIT; compiled into the boot images for the vendor U-Boot (`reference/vendor/README.md`).
+| Path | Licence |
+|---|---|
+| `kernel/patches/` | GPL-2.0, like the Linux kernel they apply to |
+| `kernel/dts/` | GPL-2.0-or-later OR MIT, as stated in the file header (the usual licence of Linux device trees) |
+| `buildroot/patches/` | the licence of the upstream files they change (cage, WPE WebKit) |
+| `reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts` | GPL-2.0-or-later OR MIT: decompiled from the vendor firmware, matching Rockchip's device tree sources that ITEAD publishes; compiled into the boot images for the vendor U-Boot ([reference/vendor/README.md](reference/vendor/README.md)) |
+| `agent/proto/` | MIT, from aioesphomeapi, unchanged |
+| `InterVariable.woff2` and `inter.woff2` | SIL Open Font License 1.1 (the Inter font), licence text in `Inter-LICENSE.txt` next to each |
+| `custom_components/wallview/frontend/*.js` | built from `frontend/`; the bundle includes Lit (BSD-3-Clause), whose notices it keeps |
+| `radio-firmware/` | the manifests are MIT; the images built from them are not ([radio-firmware/README.md](radio-firmware/README.md#licences)) |
+
+Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0) and the Buildroot packages.
