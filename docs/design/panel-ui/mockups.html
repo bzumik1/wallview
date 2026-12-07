@@ -162,7 +162,7 @@ svg.i.l { width: 30px; height: 30px; }
 .kv { display: flex; align-items: flex-start; gap: 10px; padding: 6px 16px; line-height: 19px; box-shadow: inset 0 1px var(--border); font-size: 14px; }
 .kv:first-child { box-shadow: none; }
 .kv .k { width: 110px; color: var(--text-2); flex: none; }
-.kv .v { flex: 1; text-align: right; white-space: nowrap; }
+.kv .v { flex: none; width: 168px; min-width: 0; text-align: right; white-space: nowrap; }
 .hint { position: absolute; left: 16px; width: 288px; bottom: 10px; font-size: 13px; line-height: 17.6px; color: var(--text-2); }
 .diag { margin: 0 12px 8px; padding: 9px 12px; border-radius: 14px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); display: flex; gap: 10px; align-items: flex-start; font-size: 16px; font-weight: 500; line-height: 21px; }
 .diag > div { min-height: 22px; }
@@ -178,6 +178,7 @@ svg.i.l { width: 30px; height: 30px; }
 .fpw { display: flex; gap: 10px; align-items: flex-start; }
 .fpw .lab { font-size: 13px; line-height: 19.6px; color: var(--text-3); }
 .fp { font-size: 14px; font-weight: 500; line-height: 1.4; font-feature-settings: "zero", "cv05", "cv08", "tnum"; white-space: nowrap; }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .check { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #64748B; flex: none; }
 .bar { height: 8px; border-radius: 4px; background: #1E293B; overflow: hidden; position: relative; }
 .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 42%; border-radius: 4px; background: linear-gradient(90deg, var(--primary), var(--accent)); overflow: hidden; }
@@ -526,10 +527,10 @@ svg.i.l { width: 30px; height: 30px; }
 			<div class="kv"><span class="k" data-cs="Adresa">Address</span><span class="v">192.0.2.41</span></div>
 		</div>
 		<div class="hint" data-least="4" data-cs="Panel restartujete tak, že mu jednou na 10 s vypnete napájení.">To restart the panel, switch its power off for 10 s, once.</div>
-		<div class="hint" data-least="3" data-cs="Restart: vypněte napájení na 10 s.">Restart: switch the power off for 10 s.</div>
+		<div class="hint" data-least="3" data-cs="Restart: jednou vypněte napájení na 10 s.">Restart: power off for 10 s, once.</div>
 	</div>
 </div>
-<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words at 14/19 dp; no actions. The rows share the room between the diagnosis and the restart note, which ends 10 dp above the bottom edge with 8 dp kept above it, at up to 6 dp padding per row. When the full note leaves less than 4 dp, the one-line “Restart: switch the power off for 10 s.” takes its place with rows down to 3 dp; only below that is the note dropped. A value such as “HomeNet · good signal” that is too wide for its 168 dp breaks at the “·” onto two lines, without the dot. “No answer since 14:05” is amber like the offline status. Other diagnoses: “Home Assistant no longer has this panel’s key” (15a, with the key-reset prompt, 21a), overheating, storage, “Back on HomeNet: the new network did not work”, what the health supervisor is about to do. Closes after 60 s.</figcaption>
+<figcaption><b>15 · Info.</b> Diagnosis first at 16 dp, then the facts in plain words at 14/19 dp; no actions. The rows share the room between the diagnosis and the restart note, which ends 10 dp above the bottom edge with 8 dp kept above it, at up to 6 dp padding per row. When the full note leaves less than 4 dp, the one-line “Restart: power off for 10 s, once.” takes its place with rows down to 3 dp; only below that is the note dropped. A value such as “HomeNet · good signal” that is too wide for its 168 dp breaks at the “·” onto two lines, without the dot. “No answer since 14:05” is amber like the offline status. Other diagnoses: “Home Assistant no longer has this panel’s key” (15a, with the key-reset prompt, 21a), overheating, storage, “Back on HomeNet: the new network did not work”, what the health supervisor is about to do. Closes after 60 s.</figcaption>
 </figure>
 
 <figure>
@@ -627,13 +628,13 @@ svg.i.l { width: 30px; height: 30px; }
 		<div class="sec" data-cs="Vlastník tohoto klíče získá plnou kontrolu nad panelem (root).">Gives full control of this panel (root) to the owner of this key.</div>
 		<div class="card key">
 			<div class="fpw"><span class="lab">SHA256</span><div class="fp">Xk3n9lQdP2L r7vWm1TfIb0<br>zH5sJ8uKOAe N4gR6pD1oQ</div></div>
-			<div class="min" data-cs="ed25519 · „laptop“ · jméno zadal žadatel, neověřeno">ed25519 · “laptop” · name given by the requester, not verified</div>
+			<div class="min clamp" data-cs="ed25519 · „laptop“ · jméno zadal žadatel, neověřeno">ed25519 · “laptop” · name given by the requester, not verified</div>
 		</div>
 		<div class="keep"><span class="check"></span><span data-cs="Ponechat i po restartu">Keep after restart</span></div>
 	</div>
 	<div class="btns p-btns pair"><div class="btn safe"><span data-cs="Zamítnout">Deny</span></div><div class="btn secondary"><div class="fillbar"></div><span data-cs="Podržením povolit">Hold to allow</span></div></div>
 </div>
-<figcaption><b>20 · SSH access.</b> The fingerprint first, in groups of 11, the same as Home Assistant shows, in Inter with a slashed zero, a tailed l and a serifed I so look-alike characters differ (the sample has l, I, 1, O, 0 and o); “SHA256” is a label beside it, so each line holds 22 characters with room to spare. The key’s comment is smaller and marked unverified. The one exception to the prompt template: a compact header (32 dp icon, 18 dp title beside the ring) and the two answers side by side (Deny 2 : 3 Hold to allow) make room for the key. The browser is paused while this shows.</figcaption>
+<figcaption><b>20 · SSH access.</b> The fingerprint first, in groups of 11, the same as Home Assistant shows, in Inter with a slashed zero, a tailed l and a serifed I so look-alike characters differ (the sample has l, I, 1, O, 0 and o); “SHA256” is a label beside it, so each line holds 22 characters with room to spare. The key’s comment is smaller, marked unverified and cut to two lines with an ellipsis, so a long one never reaches the buttons. The one exception to the prompt template: a compact header (32 dp icon, 18 dp title beside the ring) and the two answers side by side (Deny 2 : 3 Hold to allow) make room for the key. The browser is paused while this shows.</figcaption>
 </figure>
 
 <figure>
@@ -779,7 +780,9 @@ function fitInfo(screen) {
 	if (!facts) return;
 	const rows = [...facts.children];
 	for (const value of facts.querySelectorAll(".v")) {
-		if (value.scrollWidth > value.clientWidth) splitAtSeparator(value);
+		if (value.scrollWidth <= value.clientWidth) continue;
+		splitAtSeparator(value);
+		value.style.whiteSpace = "normal";
 	}
 	const frame = screen.getBoundingClientRect();
 	const scale = frame.height / 320;
