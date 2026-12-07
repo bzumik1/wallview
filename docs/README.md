@@ -12,6 +12,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 ## Owners: install, recovery and Home Assistant
 
 - [Bring-up guide](bring-up-guide.md): backing up a stock panel, booting mainline Linux on it without a serial console, autoboot and its fallbacks, going back to stock.
+- [Recovery](recovery.md): from a symptom to the step that fixes it, and what to have before anything goes wrong.
 - [Home Assistant integration](home-assistant.md): adding the panel, entities, the kiosk sign-in, diagnostics, Bluetooth proxy, Zigbee and Thread.
 - [Home Assistant dashboard](ha-dashboard.md): the WallView dashboard and cards shown on the panel (design; its status line says implementation in progress, PR #75 with the integration's dashboard is merged).
 - [Incident 2026-11-11](incident-2026-11-11-recovery-boot.md): the first development panel stuck booting a test image, and the recovery plan (historical).
