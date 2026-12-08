@@ -56,7 +56,7 @@ Calling the same entries (veneer where the vendor uses a veneer) keeps the ROM's
 | `post` | `proximity` `0x09fc`, `gesture_post` `0x096c` (its gated path never runs in this configuration) | algorithms 15 |
 | `report` | `publish` `0x0568` with the acknowledge wait, release and palm empty reports, INT levels | algorithms 16; touch-firmware.md 5.2, 8.5 |
 | `loop` | frame loop in vendor order, `frame_wait` `0x0470` (sleep, `D10E` halt), mode dispatch of `main` | touch-firmware.md 4, 5, 5.1 |
-| `i2c` | `irq4_i2c` wrapper (polled-mode branch) and `i2c_slave` per event | touch-firmware.md 8.2 table |
+| `i2c` | `irq4_i2c`, one naked asm handler for the polled-mode branch and each event (the C model stays for the host tests) | touch-firmware.md 8.2 table |
 | `irq` | IRQ1 tick and watchdog feed, IRQ2 wake, IRQ3 wrapper, HardFault (`SYSRESETREQ`), IRQ0 spin | touch-firmware.md 6 |
 
 Interrupt rules **[C]** (touch-firmware.md 8.2, G-I2C-9 conditions for route A): IRQ4 keeps the vendor priority
@@ -99,7 +99,7 @@ build decodes every function's frame from the linked code (`decode_frame`: push,
 every conditional branch, a `bl` to a noreturn function ends the path) and fails when one differs from the table or
 from `-fstack-usage`, when two paths meet at different depths, or when a return leaves the stack unbalanced.
 The worst path that must fit is the vendor's shape: `main` → frame loop → `detect` → `centroid` `0xa344` → `cb_edge` →
-`cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `i2c_slave` → `d1xx_dispatch`) and IRQ1
+`cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `d1xx_dispatch`) and IRQ1
 nested on top, each with its 32-byte exception frame (vendor total 676 bytes **[I]**, G-MEM-2). Any other indirect call
 fails the check. The check has the two phases of 12.5: IRQ3 occurs only while conversions run, so it is counted on top
 of a main path that enters only the ROM entries marked `scan` in `rom.py` (`prescan_setup`, `recal`,
@@ -529,7 +529,7 @@ tests in `test_pack.py`, `test_link.py` and `test_stack.py`. The images did not 
 also runs the simulator's `targeted` scenario (several fingers) with each RAM policy: `touch_count` up to 3, up to
 4 live slots, `trk_assign` 42 calls, every one with 3 live slots (the scenario has at most three fingers down at
 once; 4-6 live slots are covered by the reviewer's probes, reviewer results round 2), 3 releases checked and none stuck. The `i2c` event
-function now has the host tests that section 6 lists: `i2c_slave` and the IRQ4 wrapper `irq4_i2c` against a model
+function now has the host tests that section 6 lists: the C model of `irq4_i2c` against a model
 of touch-firmware.md 8.2 (each event, the masked status, the `0xD1xx` commands with `D10E`, `0xD040`, the
 trailer windows, `0xD000-0xD050`, the sentinel and the cap, the 8-bit count wrap, the polled-mode branch) and
 2000 random transaction sequences.
@@ -762,16 +762,7 @@ straight run of nine nops (`PAD_NOPS(9)`, 11 cycles with the layout around it in
 sweep (the probe takes the first instruction after the wait loop as the flag test). Measured after the handler
 return (reviewer on the vendor image, counts only): the vendor reads the tick at 16, flag byte 23, second counter 31
 (store 34), halt flag 49, `frame_start` 82; ours with the pad after the halt check 19, 25, 31 (34), 49, 82.
-IRQ4: per I²C event the vendor handler was 7 to 11 cycles longer than ours on the frequent paths (byte read 86
-against 77, about 18 per touched frame), which made touched frames 6 to 10 µs shorter in the lockstep runs. Pads
-(`PAD_CYCLES(3)` in `irq4_i2c` before `i2c_slave`, `PAD_NOPS` in `i2c.c` on the send, address-match read and write,
-data store, `D000` and `D040` paths) put the `i2c_slave` entry, the `0x40002006` data write, the `0x40002004` answer
-write and the return at the vendor's cycle in the `standard` and `targeted` runs: byte read 16/58/68/86,
-address-match read 16/67/77/95, write 16/-/60/78, data byte 95, first byte 91 (ours 92), register `D000` 126,
-`D040` 140, `D1F0` 115 (ours 116), `D1xx` commands 167-172 (ours +2): the first byte, `D1F0` and the commands are
-1-2 cycles slower in our branch layout and stay. `PAD_NOPS` writes the nops as separate lines so that clang's size
-estimate of the asm covers them; the `.rept` of `PAD_CYCLES` made it underestimate and put a branch out of range (a build error, not a wrong image). `PAD_CYCLES(3)` in `irq4_i2c`
-assembles to the same three nops and sits far from a branch limit.
+IRQ4: `irq4_i2c` is one naked asm handler (the C model in `i2c.c` stays for the host tests) laid out on the vendor's cycles: on every path the RAM and I/O reads and writes, the `rom_d1xx_dispatch` and `rom_timer_load` calls with their argument, and the return come at the vendor's cycle. Cycles from entry to return with the ROM calls stubbed, equal on both: polled 29, other event 76, write 78, send byte 86 (filler 79), address-match read 95 (filler 88), first byte 91, data byte 95 (filler 84), command 106, `D10E` 125, `D040` 140, `D1F0` 115, `D220` 123, `D000` 126, unknown register 128. `accept.py` checks this (`STEP1_I2C_PATHS_CHECK`, 4264 runs over each event, status bit, index, count, window and register, every access compared against the vendor image) and `tests/test_asm.py` (`test_irq4_i2c`) checks the result against the host model and the cycle table. Before, the C handler with pads was 1-2 cycles slower on the first byte, `D1F0` and the commands.
 `proximity`: once the host has written `D04B` (the lockstep scenarios do at 400 ms), the vendor's node loop costs the
 same for every node and the whole call was 119 to 163 cycles longer than ours, the 4.5 µs per frame that the lockstep
 runs lost between `ref_minus_raw` and `baseline_drift` (paired calls in aligned `standard` and `targeted`: every other
