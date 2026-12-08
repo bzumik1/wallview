@@ -414,6 +414,7 @@ fn serve_client(
     let mut media_changes = device.media.changes();
     let mut update_changes = device.update.changes();
     let mut sign_in_changes = device.tokens.changes();
+    let mut kiosk_changes = device.kiosk_browser.changes();
     let result_at_connect = device.update.result().map(|result| result.id);
     let mut result_sent: Option<String> = None;
     let mut result_checked: Option<u64> = None;
@@ -532,6 +533,14 @@ fn serve_client(
                 }
             }
         }
+        if device.kiosk_browser.changes() != kiosk_changes {
+            kiosk_changes = device.kiosk_browser.changes();
+            if subscriptions.states {
+                for (message_type, data) in entities::kiosk_states(device) {
+                    sender.send(message_type, &data)?;
+                }
+            }
+        }
         if subscriptions.states && device.tokens.changes() != sign_in_changes {
             sign_in_changes = device.tokens.changes();
             let (message_type, data) = entities::sign_in_state(device);
@@ -561,6 +570,9 @@ fn serve_client(
         if last_sensors.elapsed() >= SENSOR_INTERVAL {
             last_sensors = Instant::now();
             for (message_type, data) in entities::sensor_states(device) {
+                sender.send(message_type, &data)?;
+            }
+            for (message_type, data) in entities::kiosk_states(device) {
                 sender.send(message_type, &data)?;
             }
         }
@@ -871,7 +883,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 sender.send(state_type, &state)?;
             }
         }
-        SELECT_COMMAND_REQUEST => entities::handle_select(device, data),
+        SELECT_COMMAND_REQUEST => entities::handle_select(device, data, sender.keyed()),
         NUMBER_COMMAND_REQUEST => {
             if let Some((state_type, state)) = entities::handle_number(device, data) {
                 sender.send(state_type, &state)?;

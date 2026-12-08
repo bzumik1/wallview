@@ -418,6 +418,7 @@ new_layout
 start || fail "start failed"
 sed 's|^\. /usr/lib/wallview/log-pipe$|:|' "$S99" > "$WORK/S99wallview-kiosk"
 export WALLVIEW_KIOSK_PIDFILE=$WORK/run/kiosk.pid
+export WALLVIEW_KIOSK_RUN=$WORK/run/wallview
 fake cog
 fake WPEWebProcess
 sh -c 'while :; do cog 60 3>> "$2" & echo $! > "$3"; wait $!; sleep 0.2; done' S99wallview-kiosk start "$WORK/mnt/cookies" "$WORK/run/cog.pid" &
@@ -444,13 +445,14 @@ mountpoint -q "$WORK/mnt" && fail "still mounted"
 clean || fail "file system not clean"
 grep -q "stopped\|killed\|busy" "$WORK/kmsg" && fail "data stop had to signal: $(cat "$WORK/kmsg")"
 reap "$other"
-unset WALLVIEW_KIOSK_PIDFILE
+unset WALLVIEW_KIOSK_PIDFILE WALLVIEW_KIOSK_RUN
 teardown
 
 setup "kiosk stop leaves a process whose pidfile names something else"
 new_layout
 sed 's|^\. /usr/lib/wallview/log-pipe$|:|' "$S99" > "$WORK/S99wallview-kiosk"
 export WALLVIEW_KIOSK_PIDFILE=$WORK/run/kiosk.pid
+export WALLVIEW_KIOSK_RUN=$WORK/run/wallview
 sleep 60 &
 other=$!
 echo "$other" > "$WALLVIEW_KIOSK_PIDFILE"
@@ -458,7 +460,7 @@ sh "$WORK/S99wallview-kiosk" stop
 alive "$other" || fail "a process that is not the loop was stopped"
 [ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "pidfile left"
 reap "$other"
-unset WALLVIEW_KIOSK_PIDFILE
+unset WALLVIEW_KIOSK_PIDFILE WALLVIEW_KIOSK_RUN
 teardown
 
 if [ "$FAILED" -eq 0 ]; then

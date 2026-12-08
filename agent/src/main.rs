@@ -14,6 +14,7 @@ mod esphome;
 mod improv;
 mod incidents;
 mod kiosk;
+mod kiosk_browser;
 mod log;
 mod mdns;
 mod media;

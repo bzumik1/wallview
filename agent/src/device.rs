@@ -9,6 +9,7 @@ use crate::bluetooth::Bluetooth;
 use crate::command;
 use crate::engine::Engine;
 use crate::kiosk::{self, Restart, Running};
+use crate::kiosk_browser::KioskBrowser;
 use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
@@ -83,6 +84,7 @@ pub struct Device {
     pub update: Update,
     pub engine: Engine,
     pub tokens: Tokens,
+    pub kiosk_browser: KioskBrowser,
 }
 
 fn valid_pairing_secret(secret: &str) -> bool {
@@ -145,6 +147,7 @@ impl Device {
             update: Update::load(),
             engine: Engine::default(),
             tokens: Tokens::default(),
+            kiosk_browser: KioskBrowser::default(),
         }
     }
 

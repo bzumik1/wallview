@@ -12,6 +12,7 @@ use crate::api::{
 use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
 use crate::incidents::{self, Reading, Sensor as IncidentSensor};
+use crate::kiosk_browser::Browser;
 use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
@@ -79,6 +80,8 @@ pub const SIGN_IN: u32 = 51;
 pub const SPEAKER: u32 = 52;
 pub const SPEAKER_TUNING: u32 = 53;
 pub const FOLLOW_UP: u32 = 54;
+pub const KIOSK_BROWSER: u32 = 55;
+pub const KIOSK_ENGINE: u32 = 56;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -316,6 +319,7 @@ pub fn list(device: &Device) -> Vec<Encoded> {
     }
     messages.extend(incident_entities());
     messages.extend(update_entities(device));
+    messages.extend(kiosk_entities());
     messages.push(encode(
         message_type::LIST_ENTITIES_SERVICES,
         ListEntitiesServicesResponse {
@@ -514,6 +518,43 @@ fn update_entities(device: &Device) -> Vec<Encoded> {
                 ..Default::default()
             },
         ),
+    ]
+}
+
+fn kiosk_entities() -> Vec<Encoded> {
+    vec![
+        encode(
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
+                object_id: "kiosk_browser".into(),
+                key: KIOSK_BROWSER,
+                name: "Kiosk browser".into(),
+                icon: "mdi:web".into(),
+                options: Browser::ALL.iter().map(|browser| browser.label().to_string()).collect(),
+                entity_category: EntityCategory::Config as i32,
+                disabled_by_default: true,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: "kiosk_engine".into(),
+                key: KIOSK_ENGINE,
+                name: "Kiosk engine".into(),
+                icon: "mdi:application-cog-outline".into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ),
+    ]
+}
+
+pub fn kiosk_states(device: &Device) -> Vec<Encoded> {
+    let (shown, engine) = device.kiosk_browser.view();
+    vec![
+        encode(message_type::SELECT_STATE, SelectStateResponse { key: KIOSK_BROWSER, state: shown.map(Browser::label).unwrap_or_default().into(), missing_state: shown.is_none(), ..Default::default() }),
+        encode(message_type::TEXT_SENSOR_STATE, TextSensorStateResponse { key: KIOSK_ENGINE, state: engine, missing_state: false, ..Default::default() }),
     ]
 }
 
@@ -922,6 +963,7 @@ pub fn all_states(device: &Device) -> Vec<Encoded> {
     states.extend(sensor_states(device));
     states.extend(text_sensor_states(device));
     states.extend(update_states(device));
+    states.extend(kiosk_states(device));
     states
 }
 
@@ -961,7 +1003,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
     }
 }
 
-pub fn handle_select(device: &Device, data: &[u8]) {
+pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
     let Ok(command) = SelectCommandRequest::decode(data) else {
         return;
     };
@@ -977,6 +1019,9 @@ pub fn handle_select(device: &Device, data: &[u8]) {
     }
     if command.key == UPDATE_CHANNEL {
         device.update.set_channel(&command.state);
+    }
+    if command.key == KIOSK_BROWSER {
+        device.kiosk_browser.select(&command.state, keyed);
     }
 }
 

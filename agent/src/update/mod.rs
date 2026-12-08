@@ -155,7 +155,7 @@ fn read_hold() -> Option<Hold> {
     fs::read_to_string(HOLD_FILE).ok().and_then(|text| channel::parse_hold(&text))
 }
 
-fn read_status() -> Option<Status> {
+pub fn read_status() -> Option<Status> {
     command::output(STATE_TOOL, &["status"], TOOL_LIMIT).map(|text| Status::parse(&text))
 }
 
