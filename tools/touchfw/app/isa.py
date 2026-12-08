@@ -80,7 +80,6 @@ ACK_RUNS = (
 TAKEN_BRANCH_EXTRA = 2
 RAM_BASE = 0x20000000
 RAM_SIZE = 0x1000
-RETURN_SENTINEL = 0x8000
 CODE_MAP_SIZE = 0x10000
 
 
@@ -125,12 +124,15 @@ def ack_loop(image, address, size):
                         f"expected {ACK_PASS_CYCLES}")
     if words != ACK_FETCH_WORDS:
         problems.append(f"{ACK_WAIT}: the loop spans {words} fetch words, expected {ACK_FETCH_WORDS}")
+    exits = [ins for ins in body if ins.mnemonic in chip.CONDITIONAL and branch_target(ins) > back[0].address]
+    if end != address + size or any(branch_target(ins) != end for ins in exits):
+        problems.append(f"{ACK_WAIT}: the loop must end the symbol and every exit must go to its end {address + size:#06x}")
     loop = {"head": head, "end": end, "cycles": cycles, "words": words,
             "listing": [f"{ins.mnemonic} {ins.op_str}".strip() for ins in body]}
     return loop, problems
 
 
-def run_ack_wait(image, entry, head, initial, changes):
+def run_ack_wait(image, entry, head, end, initial, changes):
     from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS,
                          UC_MODE_THUMB, Uc, UcError)
     from unicorn import arm_const
@@ -140,7 +142,7 @@ def run_ack_wait(image, entry, head, initial, changes):
     mu.mem_map(RAM_BASE, RAM_SIZE)
     mu.mem_write(ACK_ADDRESS, bytes([initial]))
     mu.reg_write(arm_const.UC_ARM_REG_SP, RAM_BASE + RAM_SIZE)
-    mu.reg_write(arm_const.UC_ARM_REG_LR, RETURN_SENTINEL | 1)
+    mu.reg_write(arm_const.UC_ARM_REG_R7, ACK_ADDRESS)
     state = {"reads": [], "writes": [], "passes": 0, "reads_per_pass": set(), "in_pass": 0}
 
     def on_code(uc, address, size, data):
@@ -163,12 +165,12 @@ def run_ack_wait(image, entry, head, initial, changes):
     mu.hook_add(UC_HOOK_MEM_READ, on_read)
     mu.hook_add(UC_HOOK_MEM_WRITE, on_write)
     try:
-        mu.emu_start(entry | 1, RETURN_SENTINEL, count=(ACK_PASSES + 10) * ACK_PASS_CYCLES)
+        mu.emu_start(entry | 1, end, count=(ACK_PASSES + 10) * ACK_PASS_CYCLES)
     except UcError as e:
         return state, f"stopped with {e}"
     state["reads_per_pass"].add(state["in_pass"])
-    if mu.reg_read(arm_const.UC_ARM_REG_PC) != RETURN_SENTINEL:
-        return state, "did not return within the instruction limit"
+    if mu.reg_read(arm_const.UC_ARM_REG_PC) != end:
+        return state, "did not leave the loop within the instruction limit"
     return state, None
 
 
@@ -180,7 +182,7 @@ def ack_wait_check(image, functions):
     if loop is None:
         return [], problems
     for label, initial, changes, passes in ACK_RUNS:
-        state, failure = run_ack_wait(image, address, loop["head"], initial, changes)
+        state, failure = run_ack_wait(image, address, loop["head"], loop["end"], initial, changes)
         if failure:
             problems.append(f"{ACK_WAIT} {label}: {failure}")
             continue

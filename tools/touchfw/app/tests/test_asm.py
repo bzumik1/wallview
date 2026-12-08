@@ -13,7 +13,7 @@ import isa
 import link
 import rom
 from test_host import (INT_MAX, INT_MIN, STATS_START, U32, Track, publish_case, publish_waits, random_track, ref_div,
-                       ref_noise, ref_post, ref_publish, ref_raised, ref_row, ref_rule, s16, s32)
+                       ref_noise, ref_post, ref_prox, ref_publish, ref_raised, ref_row, ref_rule, s16, s32)
 
 needs_unicorn = unittest.skipUnless(importlib.util.find_spec("unicorn"), "unicorn is not installed")
 
@@ -39,7 +39,7 @@ I2C_BASE = 0x20000AEC
 ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay")
 TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map_counter", "diff_sums",
                     "common_mode_rows", "trk_smooth_post", "publish", "reset_handler", "ram_image_app", "trk_rule",
-                    "int_release", "cb_edge", "irq4_i2c")
+                    "int_release", "cb_edge", "irq4_i2c", "proximity")
 APP_REGION = (0x20000000, 0x20000070)
 ROM_REGION = (0x20000370, 0x20000AF0)
 FILL = 0xA5
@@ -78,6 +78,19 @@ EDGE_AXIS0 = 4
 EDGE_FAR = 2
 EDGE_RATIO_CLAMPED = -1
 IRQ4_POLLED = 29
+PUBLISH_ACKS = (1, 2, 7, 300, 37500, 37501)
+PROX_IDLE = 27
+PROX_LOOP = {0: 30, 1: 29}
+PROX_NODE = 14
+PROX_SCAN_END = 6
+PROX_NEAR_AT, PROX_FEW_AT, PROX_KEEP_AT, PROX_SIX_AT = 6, 8, 12, 10
+PROX_CAND_NEAR, PROX_CAND_HOLD = 7, 9
+PROX_RISE, PROX_STAY = 5, 6
+PROX_WRITE_END = 9
+PROX_HOLD_END, PROX_HOLD_FAR = 10, 6
+PROX_FAR_END = {True: 8, False: 9}
+PROX_QUIET_RETURN = 14
+PROX_PULSE = (13, 20, 34, 46)
 IRQ4_SLAVE_CALL = 22
 EDGE_ARGS = 0x20000370
 EDGE_PEAK = 0x20000600
@@ -281,7 +294,7 @@ class Target:
         name = self.stubs[address]
         r = [uc.reg_read(getattr(self.arm, f"UC_ARM_REG_R{k}")) for k in range(4)]
         state = {"int_port": self.io(INT_PORT), "feed": self.io(WATCHDOG_FEED, 2), "i2c_base": struct.unpack(
-            "<I", bytes(self.chip.read_ram(I2C_BASE, 4)))[0], "sent": self.u8(0x20000064), "report0": self.u8(REPORT)}
+            "<I", bytes(self.chip.read_ram(I2C_BASE, 4)))[0], "sent": self.u8(0x20000064), "report0": self.u8(REPORT), "t": self.chip.now()}
         self.calls.append((name, r, state))
         if name == "rom_publish_hook":
             uc.reg_write(self.arm.UC_ARM_REG_R0, self.hook_result)
@@ -367,6 +380,87 @@ class Target:
         if out["sp"] != STACK_TOP:
             raise AssertionError(f"{name}{args}: sp {out['sp']:#x} after the return, expected {STACK_TOP:#x}")
         return out
+
+
+def publish_cases():
+    case = publish_case
+    cases = [case(report0=0xAB), case(mode=2, port=0x00, report0=0xAB), case(mode=7, port=0x00, report0=0xAB),
+             case(mode=1, hook=1), case(mode=3, hook=1), case(mode=4, report0=0xAB),
+             case(touches=0, key_report=6, keys=6, key_state=0x80, report0=0xAB),
+             case(touches=0, key_report=6, keys=5, key_state=0x80, report0=0xAB),
+             case(touches=0, key_report=0, keys=0, key_state=0x7F, recal=0x55, report0=0xAB),
+             case(gesture=1, sent=0x55, quiet=6, report0=0xAB), case(touches=0, sent=0, recal=0x55),
+             case(touches=0, sent=0x55, quiet=5), case(touches=0, sent=0, quiet=6)]
+    cases += [case(palm=p, report0=0xAB) for p in (0, 1, 2, 30, 58, 59, 60, 255)]
+    cases += [case(mode=m, palm=p, report0=0xAB) for m in (2, 7, 0xC) for p in (1, 59, 30)]
+    cases += [case(palm=59, pin=p, port=port) for p in (0, 2, 7) for port in (0x00, 0xFF, 0x5A)]
+    cases += [case(mode=2, touches=0, keys=6, key_state=0x80, report0=0xAB)]
+    cases += [case(mode=m, mode_after=0, palm=p, report0=0xAB, **kw) for m in (2, 7) for p in (0, 1, 30, 59)
+              for kw in ({}, dict(touches=0, keys=6, key_state=0x80))]
+    cases += [case(mode=m, mode_after=0, touches=0, sent=s, recal=r, quiet=6) for m in (2, 7)
+              for s, r in ((0, 0x55), (0x55, 0))]
+    rng = random.Random(16)
+    for _ in range(2000):
+        c = publish_case(pin=rng.choice((0, 2, 7)), mode=rng.choice((0, 0, 0, 1, 2, 3, 7, 0xC)),
+                         port=rng.getrandbits(8), hook=rng.choice((0, 0, 1, 2)),
+                         recal=rng.choice((0, 0x55, 0x54)), sent=rng.choice((0, 0x55, 0xFF)),
+                         quiet=rng.choice((0, 5, 6, 7)), touches=rng.choice((0, 0, 1, 3)),
+                         key_report=rng.choice((0, 6, 255)), keys=rng.choice((0, 5, 6, 255)),
+                         key_state=rng.choice((0, 0x80, 0x7F, 0xFF)), gesture=rng.choice((0, 0, 0, 1)),
+                         palm=rng.choice((0, 0, 0, 1, 59, 2, 58, 60)), report0=rng.choice((0, 0xAB, 6)))
+        cases.append(c)
+    for c in cases:
+        if publish_waits(c):
+            c["report0"], c["ack"] = 0xAB, 0
+    waiting = [c for c in cases if publish_waits(c)]
+    cases += [dict(waiting[k], report0=0x22, ack=ack) for k, ack in enumerate(PUBLISH_ACKS)]
+    return cases
+
+
+def publish_setup(t, c):
+    t.reset({0x26: c["pin"], 0x28: c["key_report"]})
+    t.put(0x20000AB2, [c["mode"]])
+    t.set_io(INT_PORT, c["port"])
+    t.hook_result = c["hook"]
+    t.hook_mode = c["mode_after"]
+    t.put(0x20000064, [c["sent"], c["recal"]])
+    t.put(0x20000A1D, [c["quiet"]])
+    t.put(0x20000A23, [c["touches"]])
+    t.put(0x20000A66, [c["keys"]])
+    t.put(0x20000A60, [c["key_state"]])
+    t.put(0x20000A71, [c["gesture"]])
+    t.put(0x20000002, [c["palm"]])
+    t.put(REPORT, [c["report0"], 0x22, 0x33, 0x44, 0x55, 0x66, 0x77])
+    t.put(I2C_BASE, struct.pack("<I", 0x1234))
+
+
+def proximity_cases():
+    rng = random.Random(7)
+    near = [10] * 10 + [0] * 94
+    keep = [10] * 6 + [0] * 98
+    cases = [(2, 0, 0x0F, 0, 5, 3, near), (2, 0, 0x0F, 1, 0, 0, near), (2, 0, 0x0B, 0x80, 0, 0, near),
+             (2, 0, 0x0F, 0x81, 3, 0, near), (2, 0, 0x0F, 0x80, 0, 0, keep), (2, 0, 0x0F, 0x81, 0, 0, keep),
+             (2, 0, 0x0F, 0x01, 0, 0, keep), (2, 0, 0x0F, 0x81, 5, 0, keep[:5] + [0] * 99),
+             (2, 0, 0x0F, 0x81, 0, 0, [0] * 104), (2, 0, 0x0F, 0x80, 0, 0, [0] * 104),
+             (2, 0, 0x0F, 0x80, 0, 2, [0] * 104), (2, 1, 0x0F, 0x80, 0, 0, [0] * 24 + [10] * 10 + [0] * 70),
+             (2, 0, 0x0F, 0x80, 0, 0, [-32768] * 104), (2, 0, 0x0F, 0x80, 0, 0, [32767] * 104),
+             (7, 0, 0xFF, 0x80, 0, 0, near), (0, 3, 0x00, 0x81, 0, 0, [0] * 104)]
+    for _ in range(400):
+        diff = [rng.choice((0, 0, rng.randrange(5, 15), s16(rng.getrandbits(16)))) for _ in range(104)]
+        cases.append((rng.choice((2, 0, 7)), rng.choice((0, 0, 3)), rng.getrandbits(8),
+                      rng.choice((0, 1, 0x80, 0x81, 0x7F, 0xFF, 0x40)), rng.choice((0, 1, 20, 255)),
+                      rng.choice((0, 1, 2, 6)), diff))
+    return cases
+
+
+def proximity_setup(t, c):
+    pin, keys, port, state, hold, cands, diff = c
+    t.reset({0x26: pin, 0x07: keys})
+    t.set_io(INT_PORT, port)
+    t.put(0x2000005B, [state])
+    t.put(0x20000066, [hold])
+    t.put(0x20000A1F, [cands])
+    t.put(DIFF, struct.pack("<104h", *diff))
 
 
 @needs_clang
@@ -683,6 +777,63 @@ class TargetAsm(unittest.TestCase):
             self.assertEqual((out["r0"], out["cycles"]), (ref_rule(st, s, j), rule_cycles(st, s, j)), st.line(1, s, j))
         self.assertEqual(len(paths), len(RULE_FIXED) + len(RULE_SPEED) * len(RULE_TAIL))
 
+    def prox_events(self, keys, state, hold, cands, diff):
+        if state == 0:
+            return (), PROX_IDLE
+        nodes = 26 if keys else 34
+        count = sum(1 for d in diff[:nodes] if d >= 10)
+        at = PROX_LOOP[keys != 0] + PROX_NODE * nodes + PROX_SCAN_END
+        candidates = None
+        if count >= 10:
+            near = at + PROX_NEAR_AT
+        elif count < 6:
+            candidates = at + PROX_FEW_AT
+        elif state & 0x7F:
+            near = at + PROX_KEEP_AT
+        else:
+            candidates = at + PROX_SIX_AT
+        pulse = False
+        if candidates is not None and cands <= 1:
+            hold_at = candidates + PROX_CAND_HOLD
+            if hold:
+                end = hold_at + PROX_HOLD_END
+            else:
+                pulse = state == 0x81
+                end = hold_at + PROX_HOLD_FAR + PROX_FAR_END[pulse]
+        else:
+            if candidates is not None:
+                near = candidates + PROX_CAND_NEAR
+            pulse = state == 0x80
+            end = near + (PROX_RISE if pulse else PROX_STAY) + PROX_WRITE_END
+        if not pulse:
+            return (), end + PROX_QUIET_RETURN
+        return tuple(end + k for k in PROX_PULSE[:3]), end + PROX_PULSE[3]
+
+    def test_proximity(self):
+        from unicorn import UC_HOOK_MEM_WRITE
+        t = self.target
+        edges = []
+        handle = t.chip.mu.hook_add(UC_HOOK_MEM_WRITE, lambda uc, a, address, size, value, u: edges.append(
+            t.chip.now()), begin=INT_PORT, end=INT_PORT)
+        try:
+            for c in proximity_cases():
+                proximity_setup(t, c)
+                pin, keys, port, state, hold, cands, diff = c
+                edges.clear()
+                start = t.chip.now()
+                out = self.run_function("proximity")
+                delays = [k for k in t.calls if k[0] == "rom_delay"]
+                got = [t.u8(0x2000005B), t.u8(0x20000066), t.io(INT_PORT), len(delays)]
+                got += [delays[0][1][0], delays[0][2]["int_port"]] if delays else [0, 0]
+                self.assertEqual(got, ref_prox(pin, keys, port, state, hold, cands, diff), (pin, keys, state, hold, cands))
+                times = tuple(round((e - start) / t.chip.cycle_ps) for e in edges)
+                calls = tuple(round((k[2]["t"] - start) / t.chip.cycle_ps) for k in delays)
+                events = times[:1] + calls + times[1:]
+                self.assertEqual((events, out["cycles"]), self.prox_events(keys, state, hold, cands, diff),
+                                 (pin, keys, state, hold, cands))
+        finally:
+            t.chip.mu.hook_del(handle)
+
     def test_int_release(self):
         t = self.target
         for pin in (2, 0, 7):
@@ -733,55 +884,28 @@ class TargetAsm(unittest.TestCase):
                 self.assertEqual(state + (got["cycles"] - direct["cycles"],),
                                  (t.u8(FLAGS), t.io(I2C_CONTROL, 2), IRQ4_SLAVE_CALL), (flags, control))
 
-    def publish_cases(self):
-        case = publish_case
-        cases = [case(report0=0xAB), case(mode=2, port=0x00, report0=0xAB), case(mode=7, port=0x00, report0=0xAB),
-                 case(mode=1, hook=1), case(mode=3, hook=1), case(mode=4, report0=0xAB),
-                 case(touches=0, key_report=6, keys=6, key_state=0x80, report0=0xAB),
-                 case(touches=0, key_report=6, keys=5, key_state=0x80, report0=0xAB),
-                 case(touches=0, key_report=0, keys=0, key_state=0x7F, recal=0x55, report0=0xAB),
-                 case(gesture=1, sent=0x55, quiet=6, report0=0xAB), case(touches=0, sent=0, recal=0x55),
-                 case(touches=0, sent=0x55, quiet=5), case(touches=0, sent=0, quiet=6)]
-        cases += [case(palm=p, report0=0xAB) for p in (0, 1, 2, 30, 58, 59, 60, 255)]
-        cases += [case(mode=m, palm=p, report0=0xAB) for m in (2, 7, 0xC) for p in (1, 59, 30)]
-        cases += [case(palm=59, pin=p, port=port) for p in (0, 2, 7) for port in (0x00, 0xFF, 0x5A)]
-        cases += [case(mode=2, touches=0, keys=6, key_state=0x80, report0=0xAB)]
-        cases += [case(mode=m, mode_after=0, palm=p, report0=0xAB, **kw) for m in (2, 7) for p in (0, 1, 30, 59)
-                  for kw in ({}, dict(touches=0, keys=6, key_state=0x80))]
-        cases += [case(mode=m, mode_after=0, touches=0, sent=s, recal=r, quiet=6) for m in (2, 7)
-                  for s, r in ((0, 0x55), (0x55, 0))]
-        rng = random.Random(16)
-        for _ in range(2000):
-            c = publish_case(pin=rng.choice((0, 2, 7)), mode=rng.choice((0, 0, 0, 1, 2, 3, 7, 0xC)),
-                             port=rng.getrandbits(8), hook=rng.choice((0, 0, 1, 2)),
-                             recal=rng.choice((0, 0x55, 0x54)), sent=rng.choice((0, 0x55, 0xFF)),
-                             quiet=rng.choice((0, 5, 6, 7)), touches=rng.choice((0, 0, 1, 3)),
-                             key_report=rng.choice((0, 6, 255)), keys=rng.choice((0, 5, 6, 255)),
-                             key_state=rng.choice((0, 0x80, 0x7F, 0xFF)), gesture=rng.choice((0, 0, 0, 1)),
-                             palm=rng.choice((0, 0, 0, 1, 59, 2, 58, 60)), report0=rng.choice((0, 0xAB, 6)))
-            cases.append(c)
-        for c in cases:
-            if publish_waits(c):
-                c["report0"], c["ack"] = 0xAB, 0
-        return cases
-
     def test_publish(self):
         t = self.target
-        for c in self.publish_cases():
-            t.reset({0x26: c["pin"], 0x28: c["key_report"]})
-            t.put(0x20000AB2, [c["mode"]])
-            t.set_io(INT_PORT, c["port"])
-            t.hook_result = c["hook"]
-            t.hook_mode = c["mode_after"]
-            t.put(0x20000064, [c["sent"], c["recal"]])
-            t.put(0x20000A1D, [c["quiet"]])
-            t.put(0x20000A23, [c["touches"]])
-            t.put(0x20000A66, [c["keys"]])
-            t.put(0x20000A60, [c["key_state"]])
-            t.put(0x20000A71, [c["gesture"]])
-            t.put(0x20000002, [c["palm"]])
-            t.put(REPORT, [c["report0"], 0x22, 0x33, 0x44, 0x55, 0x66, 0x77])
-            t.put(I2C_BASE, struct.pack("<I", 0x1234))
+        from unicorn import UC_HOOK_MEM_READ
+        reads = []
+
+        def on_read(uc, access, address, size, value, user):
+            reads.append(address)
+            if len(reads) == reads_ack[0]:
+                uc.mem_write(REPORT, bytes([0xAB]))
+
+        reads_ack = [0]
+        handle = t.chip.mu.hook_add(UC_HOOK_MEM_READ, on_read, begin=REPORT, end=REPORT)
+        try:
+            self.check_publish(t, reads, reads_ack)
+        finally:
+            t.chip.mu.hook_del(handle)
+
+    def check_publish(self, t, reads, reads_ack):
+        for c in publish_cases():
+            publish_setup(t, c)
+            reads.clear()
+            reads_ack[0] = c["ack"]
             self.run_function("publish")
             want = ref_publish(c)
             hooks = [k for k in t.calls if k[0] == "rom_publish_hook"]
@@ -792,7 +916,8 @@ class TargetAsm(unittest.TestCase):
             got += [len(builds), builds[0][2]["i2c_base"], builds[0][2]["int_port"], builds[0][2]["sent"]] \
                 if builds else [0, 0, 0, 0]
             got.append(struct.unpack("<I", bytes(t.chip.read_ram(I2C_BASE, 4)))[0])
-            self.assertEqual(got, want[:18] + [want[19]], c)
+            got.append(len(reads) if builds else 0)
+            self.assertEqual(got, want[:18] + [want[19], want[18]], c)
 
 
 if __name__ == "__main__":

@@ -63,6 +63,13 @@ STARTUP_ROM_RAM = (0x20000370, 0x20000AF0)
 STARTUP_MMIO = ((0x40000000, 0x40003000), (0xE000E000, 0xE000F000))
 I2C_PIN_REGISTERS = {0x40000028} | set(range(0x40001001, 0x40001006))
 VENDOR_PUBLISH = 0x0568
+VENDOR_PROXIMITY = 0x09FC
+VENDOR_CFG_POINTER = 0x20000AE8
+PATH_RAM = (0x20000000, 0x20001000)
+PATH_IO = (0x40000000, 0x40010000)
+PATH_ACKS = (1, 2, 7)
+PATH_LONG_ACKS = (37499, 37500, 40000)
+PATH_NOT_ACK = 0x22
 FIRST_FRAMES_FINGER = ((300, 900, 6.0, 3.0, 150, 1.0),)
 FIRST_FRAMES = (("idle", (), 700, False), ("touch", FIRST_FRAMES_FINGER, 1000, False),
                 ("driver", FIRST_FRAMES_FINGER, 1200, True))
@@ -81,6 +88,8 @@ MULTI_LIVE_MIN = 3
 STEP2_STACK_SCENARIOS = ("idle", "recal", "palm")
 STEP2_STACK_CHECK = "step2 stack high-water (idle, recal, palm, every instruction)"
 STEP2_PROXIMITY_CHECK = "step2 proximity (D04B written, hover near rows 0-3)"
+STEP2_PROXIMITY_PATHS_CHECK = ("step2 proximity against the vendor image: every RAM and IO read and write, ROM call "
+                               "and return at the vendor's cycle, on every path")
 ROW_SPREAD = 0x20000001
 PALM_HOLDOFF = 0x20000002
 RAISED_FRAMES = 0x20000005
@@ -158,6 +167,8 @@ LATE_ACK_LATENCY_MS = 18
 STEP5_LATE_CHECK = (f"step5 late acknowledge (driver IRQ latency {LATE_ACK_LATENCY_MS} ms): the wait ends on the "
                     "acknowledge")
 STEP5_PALM_CHECK = "step5 palm hold-off 59 and 1 (resting finger, palm 1700-2000 ms)"
+STEP5_PUBLISH_PATHS_CHECK = ("step5 publish against the vendor image: every RAM and IO read and write, ROM call, "
+                             "acknowledge read and return at the vendor's cycle, on every path")
 NOACK_READ_DELAY_US = 200
 PALM_RUN_FINGERS = ((1000, 3400, 2.0, 1.5, 150, 1.0), (1700, 2000, 9.0, 5.0, 230, 2.6))
 PALM_RUN_MS = 3600
@@ -291,7 +302,7 @@ def expected_names(step):
                 + [f"step1 mode {m['name']}" for m in MODE_RUNS] + [STACK_CHECK, SECONDARY_CHECK])
     if step == "step2":
         return ([f"step2 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
-                + [STEP2_PROXIMITY_CHECK, STEP2_STACK_CHECK])
+                + [STEP2_PROXIMITY_CHECK, STEP2_PROXIMITY_PATHS_CHECK, STEP2_STACK_CHECK])
     if step == "step3":
         return ([f"step3 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
                 + [f"step3 touch {place[0]}" for place in TOUCH_PLACES] + [STEP3_SKIP_CHECK])
@@ -303,7 +314,8 @@ def expected_names(step):
         return ([f"step5 {s} ram={p}" for p in RAM_POLICIES for s in STEP5_SCENARIOS]
                 + [f"step5 touch {place[0]}" for place in TOUCH_PLACES]
                 + [f"step5 mode {m['name']}" for m in STEP5_MODE_RUNS]
-                + [STEP5_PALM_CHECK, STEP5_NOACK_CHECK, STEP5_LATE_CHECK, STEP5_STACK_CHECK])
+                + [STEP5_PALM_CHECK, STEP5_PUBLISH_PATHS_CHECK, STEP5_NOACK_CHECK, STEP5_LATE_CHECK,
+                   STEP5_STACK_CHECK])
     if step == "step6":
         return ([f"step6 sleepreads ram={p}" for p in RAM_POLICIES] + [STEP6_WATCHDOG_CHECK]
                 + [f"step6 mode6stay d81_us={d81}" for d81 in (0, 60)] + [f"step6 i2c ram={p}" for p in RAM_POLICIES]
@@ -1231,6 +1243,102 @@ def proximity_check(image_path, symbols):
             "findings": [f["kind"] for f in sim.chip.findings[:10]]}
 
 
+def asm_harness():
+    for path in (HERE / "tests", SIM):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    import system
+    import test_asm
+    return test_asm, system.IMAGES["vendor"]
+
+
+class PathTrace:
+    def __init__(self, image, symbols, entries):
+        from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+        harness, _ = asm_harness()
+        self.target = harness.Target(image, dict(symbols, **entries))
+        self.events = []
+        self.ack = None
+        self.reads0 = 0
+        mu = self.target.chip.mu
+        mu.hook_add(UC_HOOK_MEM_READ, lambda uc, a, address, size, value, u: self.access(uc, "r", address, size, None))
+        mu.hook_add(UC_HOOK_MEM_WRITE, lambda uc, a, address, size, value, u: self.access(uc, "w", address, size, value))
+        for stub, name in self.target.stubs.items():
+            mu.hook_add(UC_HOOK_CODE, lambda uc, address, size, u, name=name: self.events.append(
+                (self.target.chip.now(), "call", name, 0, None)), begin=stub, end=stub)
+
+    def access(self, uc, kind, address, size, value):
+        if STACK_BOTTOM <= address < STACK_TOP or VENDOR_CFG_POINTER <= address < VENDOR_CFG_POINTER + 4:
+            return
+        if not (PATH_RAM[0] <= address < PATH_RAM[1] or PATH_IO[0] <= address < PATH_IO[1]):
+            return
+        if kind == "r" and address == REPORT_RAM and self.ack is not None:
+            self.reads0 += 1
+            if self.reads0 == self.ack:
+                uc.mem_write(REPORT_RAM, bytes([ACK]))
+        self.events.append((self.target.chip.now(), kind, address, size, value))
+
+    def run(self, name, setup, ack=None):
+        t = self.target
+        setup(t)
+        t.put(VENDOR_CFG_POINTER, struct.pack("<I", t.cfg))
+        self.events, self.reads0, self.ack = [], 0, ack
+        start = t.chip.now()
+        out = t.call(name)
+        cps = t.chip.cycle_ps
+        return tuple((round((w - start) / cps), k, a, n, v) for w, k, a, n, v in self.events), out["cycles"]
+
+
+def paths_compare(image, symbols, name, vendor_entry, runs):
+    harness, vendor_path = asm_harness()
+    ours = PathTrace(image, symbols, {})
+    vendor = PathTrace(vendor_path.read_bytes(), symbols, {name: vendor_entry})
+    differing, shapes, first = 0, set(), None
+    for setup, ack in runs:
+        o = ours.run(name, setup, ack)
+        v = vendor.run(name, setup, ack)
+        shapes.add(tuple(e[1:3] for e in v[0] if e[1] != "r" or e[2] != REPORT_RAM))
+        if o != v:
+            differing += 1
+            if first is None:
+                first = {"ours": [o[1], [list(e[:3]) for e in o[0]][:40]],
+                         "vendor": [v[1], [list(e[:3]) for e in v[0]][:40]]}
+    return differing, len(shapes), first
+
+
+def proximity_paths_check(image_path, symbols):
+    harness, _ = asm_harness()
+    image = Path(image_path).read_bytes()
+    cases = harness.proximity_cases()
+    runs = [(lambda t, c=c: harness.proximity_setup(t, c), None) for c in cases]
+    differing, shapes, first = paths_compare(image, symbols, "proximity", VENDOR_PROXIMITY, runs)
+    items = {f"{len(runs)} proximity runs (host-test cases and random node maps)": len(runs) > 400,
+             f"every run equal to the vendor's ({shapes} distinct vendor access sequences)": differing == 0}
+    return {"name": STEP2_PROXIMITY_PATHS_CHECK, "pass": all(items.values()), "items": items,
+            "differing_runs": differing, "first_difference": first}
+
+
+def publish_paths_check(image_path, symbols):
+    harness, _ = asm_harness()
+    image = Path(image_path).read_bytes()
+    runs, long_done = [], set()
+    for c in harness.publish_cases():
+        setup = (lambda t, c=c: harness.publish_setup(t, c))
+        runs.append((setup, None))
+        if harness.publish_waits(c) and c["report0"] == ACK:
+            waiting = (lambda t, c=c: harness.publish_setup(t, dict(c, report0=PATH_NOT_ACK)))
+            path = (c["mode"] != 0, c["touches"] != 0, c["palm"] != 0)
+            acks = PATH_ACKS + (PATH_LONG_ACKS if path not in long_done else ())
+            long_done.add(path)
+            runs += [(waiting, ack) for ack in acks]
+    differing, shapes, first = paths_compare(image, symbols, "publish", VENDOR_PUBLISH, runs)
+    items = {f"{len(runs)} publish runs (host-test cases, acknowledge after 1, 2, 7 reads, after 37499 and 37500 "
+             f"reads and never)": len(runs) > 2060,
+             f"every run equal to the vendor's ({shapes} distinct vendor access sequences)": differing == 0}
+    return {"name": STEP5_PUBLISH_PATHS_CHECK, "pass": all(items.values()), "items": items,
+            "differing_runs": differing, "first_difference": first}
+
+
 def step2_stack_check(image_path, budget):
     out = {"name": STEP2_STACK_CHECK, "high_water": {}}
     ok = True
@@ -1253,6 +1361,7 @@ def step2_checks(image_path):
         for name in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS:
             checks.append(step2_scenario(image_path, symbols, name, policy))
     checks.append(proximity_check(image_path, symbols))
+    checks.append(proximity_paths_check(image_path, symbols))
     checks.append(step2_stack_check(image_path, budget))
     return checks
 
@@ -2356,6 +2465,7 @@ def step5_checks(image_path):
     for run in STEP5_MODE_RUNS:
         checks.append(mode5_run_check(image_path, symbols, run))
     checks.append(palm5_check(image_path, symbols))
+    checks.append(publish_paths_check(image_path, symbols))
     checks.append(noack_check(image_path, symbols))
     checks.append(late_ack_check(image_path, symbols))
     checks.append(step5_stack_check(image_path, budget))

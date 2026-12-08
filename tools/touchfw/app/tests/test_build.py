@@ -84,8 +84,9 @@ class AckWait(unittest.TestCase):
         return isa.ack_wait_check(bytes(image), self.functions)[1]
 
     def literal(self, value):
-        start = (self.address + 3) & ~3
-        found = [a for a in range(start, self.address + self.size + 8, 4)
+        address, size = self.functions["publish"]
+        start = (address + 3) & ~3
+        found = [a for a in range(start, address + size, 4)
                  if struct.unpack_from("<I", self.image, a)[0] == value]
         self.assertEqual(len(found), 1, hex(value))
         return found[0]
@@ -101,26 +102,26 @@ class AckWait(unittest.TestCase):
         self.assertEqual(len(self.loop["listing"]), 7)
 
     def test_bound_change_fails(self):
-        problems = self.mutated(self.literal(isa.ACK_PASSES - 1), isa.ACK_PASSES - 1, isa.ACK_PASSES, "<I")
+        problems = self.mutated(self.literal(isa.ACK_PASSES), isa.ACK_PASSES, isa.ACK_PASSES + 1, "<I")
         self.assertTrue(any("37501 reads" in p for p in problems), problems)
 
     def test_other_address_fails(self):
-        problems = self.mutated(self.literal(isa.ACK_ADDRESS), isa.ACK_ADDRESS, isa.ACK_ADDRESS + 4, "<I")
+        problems = self.mutated(self.instruction("ldrb r1, [r7]"), 0x7839, 0x7879, "<H")
         self.assertTrue(any("RAM reads" in p for p in problems), problems)
 
     def test_extra_load_fails(self):
-        problems = self.mutated(self.instruction("cmp r3, #0xab"), 0x2BAB, 0x7803, "<H")
+        problems = self.mutated(self.instruction("cmp r1, #0xab"), 0x29AB, 0x7839, "<H")
         self.assertTrue(any("11 cycles per pass" in p for p in problems), problems)
         self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
 
     def test_halfword_load_fails(self):
-        problems = self.mutated(self.instruction("ldrb r3, [r0]"), 0x7803, 0x8803, "<H")
+        problems = self.mutated(self.instruction("ldrb r1, [r7]"), 0x7839, 0x8839, "<H")
         self.assertTrue(any("exactly one ldrb" in p for p in problems), problems)
         self.assertTrue(any("RAM reads" in p for p in problems), problems)
 
     def test_other_compare_constant_fails(self):
         for constant in (isa.ACK_OTHER, isa.ACK_NEAR, 0):
-            problems = self.mutated(self.instruction("cmp r3, #0xab"), 0x2BAB, 0x2B00 | constant, "<H")
+            problems = self.mutated(self.instruction("cmp r1, #0xab"), 0x29AB, 0x2900 | constant, "<H")
             self.assertTrue(any("reads in" in p for p in problems), (constant, problems))
 
     def test_inverted_exit_fails(self):
