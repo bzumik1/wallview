@@ -181,16 +181,21 @@ impl Device {
     }
 
     pub fn restart_kiosk(&self) {
-        match kiosk::running() {
-            Running::WebKit => webkit::restart(),
-            running => self.restart_browser(running, false),
-        }
+        self.restart(kiosk::running(), false);
     }
 
-    fn restart_browser(&self, running: Running, fresh: bool) {
+    pub fn restart_kiosk_signed_out(&self) {
+        self.restart(kiosk::running(), true);
+    }
+
+    fn restart(&self, running: Running, fresh: bool) {
         let supervisor = match running {
+            Running::WebKit => {
+                self.engine.forget_restart();
+                return webkit::restart();
+            }
             Running::Chromium(pid) => Some(pid),
-            Running::WebKit | Running::Neither => None,
+            Running::Neither => None,
         };
         self.engine.restart_browser(Restart { fresh, supervisor });
     }
@@ -212,10 +217,9 @@ impl Device {
 
     pub fn request_sign_in(&self) {
         let invalidated = self.invalidate_sign_in().is_ok();
-        match kiosk::running() {
-            Running::WebKit if invalidated => webkit::restart(),
-            Running::WebKit => {}
-            running => self.restart_browser(running, true),
+        let running = kiosk::running();
+        if invalidated || running != Running::WebKit {
+            self.restart(running, true);
         }
         self.count_sign_in_request();
     }

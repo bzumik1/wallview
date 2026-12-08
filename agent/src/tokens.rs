@@ -13,6 +13,7 @@ use crate::command;
 use crate::device::Device;
 use crate::engine::{Command as EngineCommand, Event, Page, PageClass};
 use crate::storage;
+use crate::webkit;
 
 pub const TOKENS_FILE: &str = "/data/wallview/tokens";
 const SIGNED_IN_MARKER: &str = "signed-in";
@@ -35,8 +36,6 @@ const NOT_SENT_FAILURES: [i32; 4] = [5, 6, 7, 45];
 
 pub const NOT_SIGNED_IN: &str = "Not signed in";
 pub const SIGNED_IN: &str = "Signed in";
-const HANDED_TO_LAUNCHER: &str = "Pairing handed to the launcher";
-const PAIRING_REFUSED_LAUNCHER: &str = "Pairing refused by Home Assistant, handed to the launcher";
 const PAIRING_REFUSED: &str = "Pairing refused by Home Assistant";
 const PAIRING_WAITS: &str = "Pairing waits for the browser";
 const PAIRING_EXPIRED: &str = "Pairing dropped: the browser did not connect within 10 minutes";
@@ -447,7 +446,9 @@ impl<H: Http, P: Panel> Custody<H, P> {
 
     pub fn handle(&mut self, request: Request, now: Instant) {
         match request {
-            Request::Pair { secret, link } => self.pair(Waiting { secret, link, since: now }, now),
+            Request::Pair { secret, link } => {
+                self.pair(Waiting { secret, link, since: now }, now);
+            }
             Request::ApiClosed(id) => {
                 if self.waiting.as_ref().is_some_and(|waiting| waiting.link.id == id) {
                     self.waiting = None;
@@ -500,30 +501,38 @@ impl<H: Http, P: Panel> Custody<H, P> {
         }
     }
 
-    fn pair(&mut self, waiting: Waiting, now: Instant) {
+    fn pair(&mut self, waiting: Waiting, now: Instant) -> bool {
         self.waiting = None;
         if !self.panel.engine_connected() {
             if self.panel.kiosk_runs_webkit() {
-                return self.hand_to_launcher(&waiting.secret, HANDED_TO_LAUNCHER);
+                self.hand_to_launcher(&waiting.secret, webkit::HANDED_TO_LAUNCHER);
+                return false;
             }
             self.tokens.set_status(PAIRING_WAITS);
             self.waiting = Some(waiting);
-            return;
+            return false;
         }
         let Waiting { secret, link, .. } = waiting;
         let Some(origin) = self.dashboard_origin() else {
-            return self.not_redeemed(&secret, HANDED_TO_LAUNCHER, NO_ORIGIN);
+            self.not_redeemed(&secret, webkit::HANDED_TO_LAUNCHER, NO_ORIGIN);
+            return false;
         };
         let body = json!({"secret": secret, "client_id": format!("{origin}/")}).to_string();
         let tokens = match self.http.post(&format!("{origin}/api/wallview/pair"), "application/json", &body, link.local) {
             Ok(response) if response.status == 200 => response.body,
-            Ok(_) => return self.not_redeemed(&secret, PAIRING_REFUSED_LAUNCHER, PAIRING_REFUSED),
-            Err(Failure::Certificate) => return self.not_redeemed(&secret, CERTIFICATE, CERTIFICATE),
-            Err(Failure::Unreachable) => return self.not_redeemed(&secret, UNREACHABLE, UNREACHABLE),
+            Ok(_) => {
+                self.not_redeemed(&secret, webkit::PAIRING_REFUSED, PAIRING_REFUSED);
+                return false;
+            }
+            Err(failure @ (Failure::Certificate | Failure::Unreachable)) => {
+                let status = if failure == Failure::Certificate { CERTIFICATE } else { UNREACHABLE };
+                self.not_redeemed(&secret, status, status);
+                return false;
+            }
             Err(Failure::Lost) => {
                 self.tokens.set_status(ANSWER_LOST);
                 self.request_sign_in(now);
-                return;
+                return false;
             }
         };
         let (Some(access_token), Some(refresh_token), Some(expires_in)) =
@@ -531,7 +540,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         else {
             self.tokens.set_status(MISSING);
             self.request_sign_in(now);
-            return;
+            return false;
         };
         let held = Held { origin, refresh_token: refresh_token.into() };
         let stored = held.store(&self.path).is_ok();
@@ -547,6 +556,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
             self.tokens.set_status(NOT_STORED);
         }
         self.install(now);
+        true
     }
 
     fn not_redeemed(&mut self, secret: &str, webkit_status: &str, status: &str) {
@@ -579,11 +589,8 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.dashboard_since = self.settling(&event, now);
         if matches!(event, Event::Connected { .. }) {
             self.expire_waiting(now);
-            if let Some(waiting) = self.waiting.take() {
-                self.pair(waiting, now);
-                if self.pending {
-                    return;
-                }
+            if self.waiting.take().is_some_and(|waiting| self.pair(waiting, now)) {
+                return;
             }
         }
         match event {

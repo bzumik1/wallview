@@ -6,6 +6,8 @@ use std::process::Command;
 use crate::storage::write_durably;
 
 pub const PAIRING_FILE: &str = "/data/wallview/pairing";
+pub const HANDED_TO_LAUNCHER: &str = "Pairing handed to the launcher";
+pub const PAIRING_REFUSED: &str = "Pairing refused by Home Assistant, handed to the launcher";
 const SIGN_IN_FILE: &str = "/data/wallview/sign-in";
 const PROCESS_NAMES: [&str; 2] = ["wallview-browse", "cog"];
 

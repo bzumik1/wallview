@@ -322,6 +322,37 @@ fn a_waiting_pairing_goes_with_its_connection_or_after_ten_minutes() {
 }
 
 #[test]
+fn a_waiting_pairing_that_fails_at_hello_follows_the_engine_that_said_hello() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("hello-webkit"));
+    panel.webkit.set(false);
+    panel.connected.set(false);
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    let start = Instant::now();
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start);
+    panel.connected.set(true);
+    panel.webkit.set(true);
+    http.fail(Failure::Unreachable);
+    custody.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: None }), start + Duration::from_secs(3));
+    assert_eq!(*panel.launcher.borrow(), vec!["secret-code-0123456789".to_string()]);
+    assert_eq!(tokens.status(), UNREACHABLE);
+
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("hello-authorize"));
+    panel.webkit.set(false);
+    panel.connected.set(false);
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start);
+    panel.connected.set(true);
+    http.fail(Failure::Unreachable);
+    let hello = Event::Connected { engine: "chromium".into(), page: Some(Page { class: PageClass::Authorize, origin: Some(ORIGIN.into()) }) };
+    custody.handle(Request::Engine(hello), start + Duration::from_secs(3));
+    assert!(panel.launcher.borrow().is_empty());
+    assert_eq!(panel.sign_in_requests.get(), 1, "the login page in the hello is still handled");
+    assert_eq!(tokens.status(), MISSING);
+}
+
+#[test]
 fn installs_on_the_login_page_with_a_refreshed_token_and_caps_installs() {
     let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("install"));
     Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();

@@ -322,6 +322,12 @@ impl Engine {
         crate::log_info!("engine: browser restart{} pending until the kiosk connects", if restart.fresh { " with a fresh profile" } else { "" });
     }
 
+    pub fn forget_restart(&self) {
+        if self.inner.connection.lock().unwrap().restart.take().is_some() {
+            crate::log_info!("engine: a pending browser restart is dropped, WebKit runs");
+        }
+    }
+
     pub fn connected(&self) -> bool {
         self.inner.connection.lock().unwrap().client.is_some()
     }
@@ -420,6 +426,9 @@ impl Engine {
         client.engine = Some(engine.clone());
         let pending = restart.take();
         let Some(command) = restart_on_hello(pending, &engine, kiosk::supervisor()) else {
+            if pending.is_some() {
+                crate::log_info!("engine: a pending browser restart is dropped, the {engine} kiosk started after it was asked for");
+            }
             return;
         };
         if client.write(&command) {

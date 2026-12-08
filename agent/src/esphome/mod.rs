@@ -940,7 +940,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 *advertisement = mdns::Advertisement::start(device, keyed);
                 drop(advertisement);
                 if change == KeyChange::Clear {
-                    device.restart_kiosk();
+                    device.restart_kiosk_signed_out();
                 }
             }
         }
