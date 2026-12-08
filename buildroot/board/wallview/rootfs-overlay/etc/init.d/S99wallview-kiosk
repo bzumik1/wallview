@@ -187,7 +187,10 @@ start_kiosk() {
 		killall -9 wallview-browser cog 2>/dev/null
 	fi
 	stop_supervisor
-	kiosk_loop </dev/null >/dev/null 2>&1 9>&- &
+	(
+		exec 9>&-
+		kiosk_loop
+	) </dev/null >/dev/null 2>&1 &
 	echo $! > "$PIDFILE"
 }
 

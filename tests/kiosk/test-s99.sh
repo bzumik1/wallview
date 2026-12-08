@@ -1,0 +1,179 @@
+#!/bin/sh
+
+if [ -z "$WALLVIEW_KIOSK_TEST_NAMESPACE" ]; then
+	exec unshare -p -f --mount-proc env WALLVIEW_KIOSK_TEST_NAMESPACE=1 sh "$0" "$@"
+fi
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+S99=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S99wallview-kiosk
+SHELL_UNDER_TEST=${TEST_SHELL:-sh}
+FAILED=0
+CURRENT=
+
+fail() {
+	echo "FAIL [$CURRENT] $1"
+	FAILED=$((FAILED + 1))
+}
+
+setup() {
+	CURRENT=$1
+	WORK=$(mktemp -d)
+	export WALLVIEW_KIOSK_PIDFILE=$WORK/loop.pid
+	export WALLVIEW_KIOSK_RUN=$WORK/run
+	export WALLVIEW_KIOSK_RESTART_TRIES=2
+	sed -e 's|^\. /usr/lib/wallview/log-pipe$|:|' -e '/^case "\$1" in$/i kiosk_loop() { sleep 60; }' "$S99" > "$WORK/S99wallview-kiosk"
+}
+
+teardown() {
+	pid=$(cat "$WALLVIEW_KIOSK_PIDFILE" 2>/dev/null)
+	[ -z "$pid" ] || kill "$pid" 2>/dev/null
+	rm -rf "$WORK"
+}
+
+kiosk() {
+	"$SHELL_UNDER_TEST" "$WORK/S99wallview-kiosk" "$@"
+}
+
+loop() {
+	cat "$WALLVIEW_KIOSK_PIDFILE" 2>/dev/null
+}
+
+alive() {
+	[ -n "$1" ] && [ -d "/proc/$1" ] && [ "$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null)" != Z ]
+}
+
+gone() {
+	polls=0
+	while alive "$1"; do
+		[ "$polls" -lt 20 ] || return 1
+		sleep 0.1
+		polls=$((polls + 1))
+	done
+}
+
+hold_lock() {
+	mkdir -p "$WALLVIEW_KIOSK_RUN"
+	(
+		exec 9> "$WALLVIEW_KIOSK_RUN/kiosk.lock"
+		flock -n 9 || exit 1
+		: > "$WORK/held"
+		sleep "$1"
+	) &
+	HOLDER=$!
+	polls=0
+	while [ ! -e "$WORK/held" ] && [ "$polls" -lt 50 ]; do
+		sleep 0.1
+		polls=$((polls + 1))
+	done
+	[ -e "$WORK/held" ] || fail "the test could not take the lock"
+}
+
+holds_lock() {
+	for fd in /proc/"$1"/fd/*; do
+		[ "$(readlink "$fd")" = "$WALLVIEW_KIOSK_RUN/kiosk.lock" ] && return 0
+	done
+	return 1
+}
+
+lock_free() {
+	flock -n "$WALLVIEW_KIOSK_RUN/kiosk.lock" true
+}
+
+seconds() {
+	cut -d. -f1 /proc/uptime
+}
+
+setup "start runs the loop without the lock descriptor"
+kiosk start || fail "start failed"
+first=$(loop)
+alive "$first" || fail "no loop after start"
+holds_lock "$first" && fail "the loop holds the lock file open"
+lock_free || fail "the lock is still taken after start"
+[ -e "$WALLVIEW_KIOSK_RUN/boot-complete" ] || fail "boot-complete not written"
+kiosk start || fail "a second start failed"
+[ "$(loop)" = "$first" ] || fail "a second start replaced the loop"
+teardown
+
+setup "restart replaces the loop, and stop ends a loop that restart started"
+kiosk start
+first=$(loop)
+kiosk restart || fail "restart failed"
+second=$(loop)
+gone "$first" || fail "the old loop still runs"
+alive "$second" || fail "no loop after restart"
+[ "$second" != "$first" ] || fail "restart kept the loop"
+holds_lock "$second" && fail "the restarted loop holds the lock file open"
+lock_free || fail "the lock is still taken after restart"
+kiosk restart || fail "a restart of a restarted loop failed"
+third=$(loop)
+gone "$second" || fail "restart did not end a loop that restart started"
+kiosk stop
+gone "$third" || fail "stop did not end a loop that restart started"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "pidfile left after stop"
+[ -e "$WALLVIEW_KIOSK_RUN/kiosk-stopped" ] || fail "stop left no flag"
+teardown
+
+setup "restart after stop starts nothing until start"
+kiosk start
+kiosk stop
+kiosk restart 2> "$WORK/err" && fail "restart after stop succeeded"
+grep -q "was stopped" "$WORK/err" || fail "restart did not say why: $(cat "$WORK/err")"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "restart after stop started a loop"
+kiosk start || fail "start failed"
+[ -e "$WALLVIEW_KIOSK_RUN/kiosk-stopped" ] && fail "start left the stop flag"
+alive "$(loop)" || fail "start after stop started no loop"
+kiosk restart || fail "restart after start failed"
+teardown
+
+setup "start exits 0 at once while the lock is busy"
+hold_lock 10
+began=$(seconds)
+kiosk start || fail "start failed while the lock was busy"
+[ $(($(seconds) - began)) -le 2 ] || fail "start waited for the lock"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "start ran while the lock was busy"
+[ -e "$WALLVIEW_KIOSK_RUN/boot-complete" ] || fail "boot-complete not written while the lock was busy"
+kill "$HOLDER"
+teardown
+
+setup "restart fails when the lock stays busy"
+kiosk start
+first=$(loop)
+hold_lock 10
+kiosk restart 2> "$WORK/err" && fail "restart succeeded with the lock busy"
+grep -q "still running" "$WORK/err" || fail "restart did not say why: $(cat "$WORK/err")"
+[ "$(loop)" = "$first" ] && alive "$first" || fail "restart touched the loop without the lock"
+kill "$HOLDER"
+teardown
+
+setup "stop waits at most 3 s for the lock, then stops"
+kiosk start
+first=$(loop)
+hold_lock 30
+began=$(seconds)
+kiosk stop
+took=$(($(seconds) - began))
+gone "$first" || fail "stop without the lock left the loop"
+[ "$took" -le 5 ] || fail "stop took $took s"
+kill "$HOLDER"
+teardown
+
+setup "a stop during a waiting restart wins"
+kiosk start
+first=$(loop)
+hold_lock 2
+export WALLVIEW_KIOSK_RESTART_TRIES=10
+kiosk restart 2> "$WORK/err" &
+restart=$!
+sleep 0.5
+kiosk stop
+wait "$restart" && fail "the restart started the kiosk after stop"
+gone "$first" || fail "the loop still runs"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && alive "$(loop)" && fail "a loop runs after stop"
+teardown
+
+if [ "$FAILED" -eq 0 ]; then
+	echo "all kiosk service tests passed"
+else
+	echo "$FAILED kiosk service test checks failed"
+	exit 1
+fi
