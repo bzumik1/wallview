@@ -32,7 +32,7 @@ The ROM dump has no public source. It was read from the chip with the project's 
 | `tools/touchfw/sim/lockstep.py` | host-visible event streams, comparison, lockstep of two systems, complete state transfer (re-synchronisation), deep recorder | our own |
 | `tools/touchfw/sim/mutate.py` | Thumb-1 and data mutation operators, stratified sampling, single-arm runs against a cached reference, verdict classes, the V4 gate | our own |
 | `tools/touchfw/sim/sweep.py` | an interrupt forced at every instruction boundary of an address range (`instr` mode) | our own |
-| `tools/touchfw/sim/attest.py`, `tools/touchfw/sim/attestation/` | source hash of `tools/touchfw/sim/`, `tools/touchfw/re/` and `tools/touchfw/app/link.py` (the linker `tests/fwbuild.py` uses), the attestation files written by `verify-all` and the CI check | our own |
+| `tools/touchfw/sim/attest.py`, `tools/touchfw/sim/attestation/` | source hash of `tools/touchfw/sim/` and `tools/touchfw/re/`, the attestation files written by `verify-all` and the CI check | our own |
 | `tools/touchfw/sim/frontend.py` | `PanelModel` interface, a constant model and an affine fallback with test fingers | our own |
 | `tools/touchfw/sim/system.py`, `core_scenarios.py`, `matrix.py`, `cstsim.py` | system assembly, the engine's scenarios, the fault-injection matrix, the command line | our own |
 | `tools/touchfw/sim/tests/` | self-tests (`test_core.py`, `test_lockstep.py`), the engine mutant list (`engine_mutants.py`), the QEMU cross-check (`qemu_cross.py`), the open test firmware `fw/testfw.c` and its builder `fwbuild.py` (clang, output in `out/touchfw-sim/tests/`) | our own; the test program was written by a session listed in the exposure register and is not a starting point for the firmware |
@@ -65,12 +65,12 @@ named by `TOUCHFW_LOCAL`. All outputs go to `out/touchfw-sim/` (git-ignored).
 | `tools/touchfw/sim/cstsim.py verify-all --tier quick\|full` | runs the tier and writes `tools/touchfw/sim/attestation/<tier>.json` |
 | `python -B -m unittest discover -s tools/touchfw/re/sim` | local check of `vendor_params.json` against the vendor and S images |
 
-Model options (`--opt`): `trigger` (`H-a`, `H-b`, `H-c`, `H-d`), `busy` (`restart`, `ignore`, `queue`),
-`watchdog_k`, `reload_restarts`, `stop_event`, `i2c_timing` (`stretch`, `deadline`), `ram_policy` (`zero`, `kept`,
-`random`), `ram_seed`, `take_point` (`block`, `instr`), `alignment_check`, `f_cpu_hz`, `flash_fetch_ws`,
-`q_listen_us`, `timer_unit_us`, `timer_fixed_us`, `host_latency_us`, `bus_timeout_ms` (1000), `irq_lines` (`level`,
-`pulse`), `wake_nack`, `d81_us` (duration of the `0x40001086` = `0x81` conversion; 0 = unknown, 0.771 ms with a
-finding), `timer_after_wake` (`reload`, `resume`).
+Model options (`--opt`): `trigger` (`H-a`, `H-b`, `H-c`, `H-d`), `busy` (`restart`, `ignore`, `queue`), `watchdog_k`,
+`reload_restarts`, `stop_event`, `i2c_timing` (`stretch`, `deadline`), `ram_policy` (`zero`, `kept`, `random`),
+`ram_seed`, `boot_residue` (`none`, `checksum`), `take_point` (`block`, `instr`), `alignment_check`, `f_cpu_hz`,
+`flash_fetch_ws`, `q_listen_us`, `timer_unit_us`, `timer_fixed_us`, `host_latency_us`, `bus_timeout_ms` (1000),
+`irq_lines` (`level`, `pulse`), `wake_nack`, `d81_us` (duration of the `0x40001086` = `0x81` conversion; 0 = unknown,
+0.771 ms with a finding), `timer_after_wake` (`reload`, `resume`).
 
 Engine scenarios (`--scenario`): `idle`; `standard` (fingers, palm blob, corner, negative image, `D1 05`/`D1 06`,
 proximity, counter reads); `watchdog` (`D1 0E`); `targeted` (strong and weak fingers, clamped palm node, fast
@@ -115,9 +115,9 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   before it. A conditional branch costs 1 cycle and its 2 refill cycles are added when its target is the next
   instruction; they are added before the take-point check, so a branch completes before an exception is taken at
   its target and a horizon inside the refill stops there instead of running the target (in both take points; before
-  2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host programs work on the scheduled time of their event (`chip.event_now()`), not
-  on the CPU time of the block in which it fired, so the timer re-arms without drift and conversion end times are
-  exact.
+  2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host
+  programs work on the scheduled time of their event (`chip.event_now()`), not on the CPU time of the block in which
+  it fired, so the timer re-arms without drift and conversion end times are exact.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
@@ -128,7 +128,13 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   host holds the line, the peripherals are held in reset and INT is released to its pull-up level at once. RAM
   follows `ram_policy`; the application starts 28 ms after reset release. The boot loader is not modelled: every
   host transaction before the application starts is refused and reported as `boot_window_traffic`, and the host
-  models refuse any `0xA0xx` transaction.
+  models refuse any `0xA0xx` transaction. `boot_residue=checksum` writes what the boot loader is inferred to leave
+  behind [I], after the RAM policy at power-on and at every reset: the trailer checksum word (flash `0x1dfc`, 4 bytes)
+  at `report_buf` (`0x20000010`), from `vendor_params.json`. Evidence, batch F (fitted on F, in sample, image S
+  only): after a reset with RAM kept, bytes 1-3 of the first `0xD000` read are always `8f 09 42` (S checksum bytes
+  1-3, LE) and byte 4 is byte 4 of the last report before the reset (8 of 8). Untested: the power-on case (F saw
+  only resets with RAM kept) and whether the word is the running image's checksum or a constant (needs a second
+  image). The application's unused scatter table would put the word at `0x20000000` (G-BOOT-4). Default `none`.
 - **Not modelled.** The I²C pin and pad set-up (`0x40001001-0x40001005`, `0x40002048`): the slave answers once its
   address register is written and INT follows bit 2 of `0x40001000` from the first write of that register, so a
   wrong pad configuration in own firmware (for example in an `int_pin_init` like `0x0918`) is not detected; the
@@ -341,6 +347,14 @@ the filtered noise of three, and a replay reproduces dump-level pictures, not re
   the frozen predictions (v4): the counter difference, corrected by ±1 only when the time between the INT falls lies
   outside (s − 1) · 9.08 ms − 8 ms to + 30 ms. `frame_steps` and `hold_events` classify the reads of a contact:
   steps above 3 (5 on S7), hidden-type events (a step of exactly 5 followed by a pressed read) and visible dropouts.
+  `step_rule_v7` (draft signal v7, `frame_steps(..., rule=step_rule_v7)`) takes the counter difference s whenever
+  (s − 1) · 9.08 ms − 8 ms ≤ dt ≤ s · 50 ms and no step otherwise. Batch F showed that a touched frame is not
+  9.08 ms: pressed-to-pressed steps of one counted frame take 14.1 ms (light) and 19.1 ms (firm) at the median, up
+  to 47.6 ms per frame, so the v4 rule moved correct counter steps; the 50 ms bound is fitted on F, in sample.
+  On F it rejects 0 of 10,241 contact steps (the v6 rule: 524 unresolved, 433 moved), so in practice it takes the
+  counter difference: the bound has no discriminating power there (largest two-frame step 95.16 ms in F06 against
+  100 ms) and cannot catch a counter read that lands one frame late. Steps of 4 (60.73-94.65 ms) rest on the
+  counter alone.
 
 ### Hold study (`tools/touchfw/re/sim/study_hold.py`, `simdeep.py`)
 
@@ -433,7 +447,7 @@ simulator gives the panel's spacing (30.95 against 30.87 ms).
 Every number below was measured on the worktree of this milestone (macOS arm64, Python 3.15.2); "calls" are
 function entries seen by the call watches.
 
-**V1, core self-tests** (`test_core.py`, 47 tests, and `test_lockstep.py`, 9 tests, both in CI without vendor files):
+**V1, core self-tests** (`test_core.py`, 50 tests, and `test_lockstep.py`, 9 tests, both in CI without vendor files):
 priorities, nesting (IRQ1 inside IRQ4 inside IRQ3) and tail-chaining in both take-point modes; the stacked frame
 inside a handler (SP realigned from an odd-word thread stack, stacked xPSR with N, Z, C, V and bit 9, stacked LR,
 EXC_RETURN), and LR, flags and SP after the return; equal-priority order (lowest number first, no preemption),
@@ -449,21 +463,23 @@ ninth of a byte time after the last byte; SYSRESETREQ; watchdog reset at the sec
 memory ending in HardFault; AFE conversions identical under H-a, H-b, H-c; I²C with an interrupt-driven and a polled
 slave (no IRQ4 from a control write without bit 7; `deadline` reports exactly the one answer later than a byte time);
 the probe passing with the check code, failing on a wrong one, and failing by bus timeout on an unanswered transfer;
-the reset line releasing INT at assertion; boot-window traffic refused and reported; `0xA0xx` refused; deep sleep
-stops the watchdog and bus activity wakes the chip; the same output hash in two processes with different
-`PYTHONHASHSEED`; a golden digest of 11 test modes in both take points over observables that do not depend on the
-code layout (the result words except absolute stack addresses, the handler log, the reset causes, the finding
-kinds, the number of INT edges, the cycle counts of the two assembler modes and the bytes the host read;
-`53db801be9643179`, the same with the test firmware built at `-Os` and `-O2`); a change of the constant needs a
+the reset line releasing INT at assertion; the boot residue written after the RAM policy at power-on and at every
+reset, under `kept` and `zero`, and absent by default; unknown residue names refused; boot-window traffic refused and
+reported; `0xA0xx` refused; deep sleep stops the watchdog and bus activity wakes the chip; the same output hash in two
+processes with different `PYTHONHASHSEED`; a golden digest of 11 test modes in both take points over observables that
+do not depend on the code layout (the result words except absolute stack addresses, the handler log, the reset
+causes, the finding kinds, the number of INT edges, the cycle counts of the two assembler modes and the bytes the host
+read; `53db801be9643179`, the same with the test firmware built at `-Os` and `-O2`); a change of the constant needs a
 reviewer's sign-off, since updating it is the easy way out of a failing test; source rules (no
 vendor-derived imports in the engine and in the signal expert's files, no wall clock or unseeded randomness, no
 comments). **Engine mutants** (`engine_mutants.py`): the unmutated copy must pass and a no-op control must survive,
 otherwise there is no verdict (the first version could not report a survivor: its copy lacked a file two source-rule
 tests read). Sets: the listed 34 (the milestone-1 review's 25 and 9 written with the fixes), a fresh set of 14
 written before any new test (7 killed by the tests as they were; one is equivalent and is listed with its argument),
-the milestone-2 review's 9 (1 killed before the new tests) and 9 re-sync omissions; after the tests above, 65 of 65
-are killed, each by a named test. The fresh-set figure (7 of 13 non-equivalent, 54 %) is the measure of the test
-suite against errors it was not written for; the 65 of 65 is a regression list. **Lockstep tests** (open
+the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
+with that option; after the tests above, 69 of 69 are killed, each by a named test. The fresh-set figure (7 of 13
+non-equivalent, 54 %) is the measure of the test
+suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host
 program and I²C traffic; an extra INT pulse in frame 5 is located at its first event; a RAM difference without host
 effect is reported only by `deep`, at frame 1 and its address; a two-cycle code shift is "timing"; the early stop and
@@ -618,8 +634,8 @@ about 30 min on eight.
 
 **CI and attestation.** The workflow runs the self-tests, the engine mutants and `attest.py check quick`, which
 requires `tools/touchfw/sim/attestation/quick.json` written by `cstsim.py verify-all --tier quick` with the vendor
-files, and fails when its source hash (all files under `tools/touchfw/sim/` and `tools/touchfw/re/` and
-`tools/touchfw/app/link.py`, except the attestation directory, caches and dot-files) differs from the tree or a step failed. Quick tier: V1 with the frame
+files, and fails when its source hash (all files under `tools/touchfw/sim/` and `tools/touchfw/re/` except the
+attestation directory, caches and dot-files) differs from the tree or a step failed. Quick tier: V1 with the frame
 source tests, the engine mutants, the vendor parameter check, V2 with and without faults, the null test and vendor
 against S, the matrix rows for the trigger, K, the reload restart, mode 6, probe 72 and the timer after a wake, and the calibration
 mutants. Full tier: also the whole matrix, the flash mutant sample (gate), the recording twin and the QEMU
@@ -632,10 +648,6 @@ hand-edited file passes the check; CI recomputes what it can without vendor file
 mutants), and the vendor-run digests it records must be reproduced by anyone who reruns the tier, so a hand edit
 shows at the next run. `verify-all` runs on the uncommitted tree by design (the attestation is committed with the
 change it attests) and does not record a commit.
-
-The route A application workflow (`touchfw-app.yml`) also hashes `tools/touchfw/sim/`: any change to the
-simulator turns it red until `tools/touchfw/app/accept.py run --write` is rerun locally with the ROM, on our own
-image only, and its attestation committed ([touch-firmware-app.md](touch-firmware-app.md) 7).
 
 ## Open questions (provisional IDs)
 

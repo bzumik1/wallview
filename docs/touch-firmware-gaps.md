@@ -2,7 +2,9 @@
 
 Every open question about the Hynitron CST226SE touch controller firmware, with a stable ID, why it matters for
 our own firmware, the evidence so far and how to settle it. The other touch documents cite these IDs instead of
-repeating the question. Revision of 2026-12-01, round 7; static work plus the results of one read-only panel session (2026-12-01, PR #45).
+repeating the question. Revision of 2026-12-06, round 7 with the batch F update; static work plus the results of two
+read-only panel sessions: 2026-12-01 (PR #45) and batch F, `F-view-20261206-1359` (2026-12-06, one run per item, one
+person, image S, PR #73; [touch-raw-recording.md](touch-raw-recording.md), section 11, "Batch F").
 
 Related documents: [touch-controller.md](touch-controller.md) (entry point, flashing procedure, experiment
 history), [touch-firmware.md](touch-firmware.md) (architecture and control flow),
@@ -52,10 +54,11 @@ the ROM is readable from code), and anything not mirrored from the vendor (anoth
 whose noise behaviour is unmeasured.
 
 **Route B (no ROM): specified as a register-for-register reimplementation of the ROM, with 37 functions checked
-against the binary by emulation; the rest transcribed and read, not run (G-ROMAPI-8). Not ready as an independent
-design, which is blocked by hardware unknowns.** `touch-firmware-algorithms.md` specifies the signal path with its
-constants (G-SIG-1 to -5, G-TRK-1, G-TRK-3, G-TRK-4, G-TRK-7, G-AFE-6 resolved); the reference lists every MMIO
-access (G-AFE-2) and, with `touch-firmware.md` §12.2, the helpers (G-ROMAPI-7).
+against the binary by emulation; the rest transcribed and read, not run (G-ROMAPI-8). Not ready to run: the
+reimplementation is blocked by G-ROMAPI-8 and by hardware unknowns, an independent design by more (table below).**
+`touch-firmware-algorithms.md` specifies the signal path with its constants (G-SIG-1 to -5, G-TRK-1, G-TRK-3, G-TRK-4,
+G-TRK-7, G-AFE-6 resolved); the reference lists every MMIO access (G-AFE-2) and, with `touch-firmware.md` §12.2, the
+helpers (G-ROMAPI-7).
 
 - **Checked by emulation** (Python transcription of the documented pseudocode against the ROM or flash code on random
   inputs, 0 mismatches; [tools/touchfw/re/emu/](../tools/touchfw/re/README.md#emulation-checks-emu)): `noise_listen`
@@ -76,16 +79,45 @@ access (G-AFE-2) and, with `touch-firmware.md` §12.2, the helpers (G-ROMAPI-7).
 
 Round 6 found three errors in pseudocode tagged [C] from reading alone (the drift gate, `drop_weak_cands`,
 `trk_smooth_post`; G-DOC-12 to G-DOC-14), all fixed and now emulation-checked; that is why the unchecked list above
-is a gap and not a formality. What blocks an independent design is the physical meaning of the
-analog front end and of the conversion time (G-AFE-1, G-TIME-5), the clock (G-TIME-3, G-BOOT-10), the watchdog
-(G-TIME-4) and the block at `0x40000000` (G-AFE-3); no public datasheet covers them (G-HW-1).
+is a gap and not a formality. A register-for-register reimplementation is blocked by the unchecked pseudocode
+(G-ROMAPI-8, static) and by what the hardware does where the code only writes registers: the clock (G-TIME-3,
+G-BOOT-10), the watchdog (G-TIME-4), the block at `0x40000000` (G-AFE-3) and the RAM size (G-MEM-1). An independent
+design is in addition blocked by the physical meaning of the analog front end and of the conversion time (G-AFE-1,
+G-TIME-5) and of the I²C peripheral beyond the registers the vendor code uses (G-I2C-5). No public datasheet covers
+any of them (G-HW-1).
 
-Blocking items in one place:
+Batch F (2026-12-06) measured touch behaviour: dropouts, two fingers, palm, a reset with a finger down, stylus and
+finger drags, the touched frame period and report rate, and a common-mode level. Every gap it informs (G-TRK-2,
+G-TRK-5, G-TRK-8, G-TIME-1, G-TIME-3, G-TIME-7, G-SIG-1, G-SIG-7, G-AFE-1) and the two it opened (G-TIME-8,
+G-SIG-10) is non-blocking for both routes; it moved no blocking item. Its one attempt at a blocking item, the palm
+INT pulse of G-TIME-3 item 1, gave only an upper bound.
 
-| Route | Blocking, can be settled statically | Blocking, needs panel, flash or datasheet |
-|---|---|---|
-| A | none | G-BOOT-9 (other ROM versions; needs a second unit) |
-| B | G-ROMAPI-8 (scan sequencing, calibration and `publish` read but not emulated) | G-AFE-1, G-AFE-3, G-TIME-3 (mode-0 clock, wait states), G-TIME-4 (mechanism), G-TIME-5, G-BOOT-10, G-MEM-1 |
+Blocking items in one place (the register's own "Route / blocks" lines; "Moved by F" refers to batch F):
+
+| ID | What is unknown | Why it blocks | Settled by | Moved by F |
+|---|---|---|---|---|
+| G-BOOT-9 | Whether other CST226SE chips carry the same ROM as the one dumped | A: shipping a route-A image to any panel but the development panel; not the writing of it, and a ROM checksum at start guards it | second unit | no |
+| G-ROMAPI-8 | Whether the pseudocode of the scan sequencing, the calibration, `publish` and the frame loop, read but not run, is bit-exact | B (reimplementation): it is the text a reimplementation copies; three read-only errors were found in round 6 | static (emulation with an AFE stub) | no |
+| G-TIME-3 | The CPU clock in mode 0 and the flash and ROM wait states (24.19 MHz is measured in mode 1 only) | B: every busy-wait and the I²C timing depend on it | panel read-only (finger, INT edges time-stamped) | no: the palm pulse gave an upper bound only |
+| G-BOOT-10 | Which register sets the CPU clock and the pin functions, and whether the boot code sets them first | B: a route-B application must configure or at least know the clock | datasheet | no |
+| G-TIME-4 | Which block resets the chip when IRQ1 stops feeding, its enable bit and exact timeout | B: the mechanism (route A inherits it from the ROM) | datasheet | no |
+| G-AFE-3 | What the block at `0x40000000` controls | B: it may hold clock or power control | datasheet | no |
+| G-MEM-1 | The physical RAM size and what lies above `0x20000aef` | B (and free RAM for new route-A code) | flash (read window) or datasheet | no |
+| G-AFE-1 | The physical meaning of the AFE registers | B (independent design only, not a reimplementation) | datasheet; flash series without one | no |
+| G-TIME-5 | Which register or setting fixes the conversion quantum q | B (independent scan design only) | flash or datasheet | no |
+| G-I2C-5 | The I²C slave peripheral beyond the registers the vendor code uses: clock stretching, error handling, the answer deadline (G-I2C-9) | B (a handler of another design only; not one that repeats the vendor's register sequence) | datasheet, bus capture | no |
+| G-HW-1 | The CST226SE datasheet and AFE description | B: the source of G-BOOT-10, G-TIME-4, G-AFE-1, G-AFE-3, G-TIME-5 | Hynitron or a distributor | no |
+
+Not blocking, kept here because the route-A text above names it: G-BOOT-4 (the boot ROM's RAM state at entry; the
+application zeroes `0x20000370-0x20000aef` **[I]**; batch F showed that `report_buf` `0x20000010` is not cleared by a
+reset, G-BOOT-4).
+
+**Can it start today?** Route A: yes; nothing in the register blocks writing a route-A application, and the first safe
+step is to write it and check it offline against the vendor code (emulation, as `check_i2c.py` does for the I²C
+handler); putting it on the chip is a flash, which needs Jakub's approval and follows "Flashing procedure" in
+`touch-controller.md` (`boot-check`, review, the way back written down). Route B: not as a firmware that could run on
+the chip, because the clock, the watchdog, the block at `0x40000000` and the RAM size are unknown without a datasheet
+or a flash; the first safe step is static, the AFE stub of G-ROMAPI-8, which needs neither the panel nor a flash.
 
 ## Summary
 
@@ -114,11 +146,12 @@ Blocking items in one place:
 | G-ROMAPI-8 | Pseudocode transcribed and read but not checked by emulation | A, B | B | static (emulation with an AFE stub) | open: static |
 | G-TIME-1 | Frame pacing; how 6.8-7.7 ms touched intervals fit a 9-tick period | A, B | — | static | resolved (static); timer restart [I] |
 | G-TIME-2 | Timer clock and tick unit | B | no | panel / flash | open: needs flash (confirmation) |
-| G-TIME-3 | CPU clock; unit of the delay `0xd516` | B | yes | panel read-only | partly resolved (measured): 24.19 MHz in mode 1; mode 0 and wait states open |
+| G-TIME-3 | CPU clock; unit of the delay `0xd516` | B | yes | panel read-only | partly resolved (measured): 24.19 MHz in mode 1; mode 0 and wait states open (batch F: palm INT pulse upper bound only) |
 | G-TIME-4 | What resets the chip when IRQ1 stops feeding, after how long, also in deep sleep? | B | yes | panel read-only, datasheet | partly resolved (measured); exact count and mechanism: open: needs datasheet |
 | G-TIME-5 | What sets the conversion quantum q | B | yes | flash / datasheet | open: needs flash |
 | G-TIME-6 | q at `cfg[0xb4]` = 320: 3.53 or 1.76 ms? | A, B | no | captures | resolved (static, captures) |
-| G-TIME-7 | The 450-1325 ms gap in every capture | A, B | no | panel read-only (finger) | open: panel read-only; not a stall [C] |
+| G-TIME-7 | The 450-1325 ms gap in every capture | A, B | no | panel read-only (finger) | partly resolved (measured): not a stall [C]; a finger kept on the glass not lost in F14 [C, one run]; the gaps are lifts [I] |
+| G-TIME-8 | Touched report rate in mode 0: about 52/s in batch F against about 80/s on series S | A, B | no | panel read-only | open: panel read-only |
 | G-AFE-1 | Physical meaning of the AFE registers | B | yes | datasheet / flash series | open: needs datasheet |
 | G-AFE-2 | Complete MMIO map | B | — | static | resolved (static) |
 | G-AFE-3 | The block at `0x40000000` | B | yes | datasheet | open: needs datasheet |
@@ -126,7 +159,7 @@ Blocking items in one place:
 | G-AFE-5 | Role of the single conversion in `0xb6e6` | B | no | flash / datasheet | open: needs flash |
 | G-AFE-6 | Per-line values `0x20000884` → `0x4000108c` | B | — | static | resolved (static) |
 | G-AFE-7 | Why `cfg[0x9c]` = 1 produced ghost reports | A, B | no | datasheet / flash | open: needs datasheet |
-| G-SIG-1 | Baseline, reference and drift handling in `0xd0ba`, `0xcee8`, `0xb3d0` | A, B | — | static | resolved (static) |
+| G-SIG-1 | Baseline, reference and drift handling in `0xd0ba`, `0xcee8`, `0xb3d0` | A, B | — | static | resolved (static); recalibration after a negative image seen on the panel (batch F), trigger [I] |
 | G-SIG-2 | Touch and release thresholds | A, B | — | static | resolved (static) |
 | G-SIG-3 | What triggers the mains-locked extra pass | A, B | — | static; panel read-only to confirm | resolved (static); confirmation open: panel read-only |
 | G-SIG-4 | Contents of `0x200007d0`, `0x2000044c` | A, B | — | static | resolved (static) |
@@ -135,14 +168,15 @@ Blocking items in one place:
 | G-SIG-7 | Run-to-run "short-frame class" and the evening dropout shift | A, B | no | panel read-only | open: panel read-only |
 | G-SIG-8 | Rate lever `cfg[0x99]` (passes in noisy frames) | A | no | flash | open: needs flash |
 | G-SIG-9 | How often `0x068a` runs per frame | A, B | — | static | resolved (static) |
+| G-SIG-10 | Origin of the per-session common-mode level c | A, B | no | panel read-only | open: panel read-only |
 | G-TRK-1 | Origin of the (0,0) candidates; why column 7 still snaps | A, B | — | static; captures or flash to confirm | resolved (static); link to the snaps [I] |
-| G-TRK-2 | Mechanism of the false lift-offs at node corners | A, B | no | panel read-only, then flash | open: panel read-only |
+| G-TRK-2 | Mechanism of the false lift-offs at node corners | A, B | no | panel read-only, then flash | open: panel read-only (cause); no threshold rise before a dropout [C, batch F] |
 | G-TRK-3 | Slot record layout, birth and release rules; matching of `trk_cost` / `trk_assign` | A, B | — | static, emulation | resolved (static, emulation) |
 | G-TRK-4 | Event codes, pressure byte, gesture codes of the report | A, B | — | static | resolved (static) |
-| G-TRK-5 | Behaviour not yet measured: two fingers, palm, water, soak, slow corner/edge crossings | A, B | no | panel read-only | open: panel read-only |
+| G-TRK-5 | Behaviour not yet measured: two fingers, palm, water, soak, slow corner/edge crossings | A, B | no | panel read-only | partly resolved (measured): two fingers, palm, reset with a finger down (batch F, one run); rest open: panel read-only |
 | G-TRK-6 | Decoupling the marking threshold from the centroid threshold (both `cfg[0x01]`) | A | no | flash (code) | open: needs flash |
 | G-TRK-7 | Exact region walk and accumulation of the centroid `0xa344` | B | — | static, emulation | resolved (static, emulation) |
-| G-TRK-8 | Cause of the X ripple inside a column: centroid inclusion threshold or the hand | A, B | no | panel read-only, then flash | open: panel read-only |
+| G-TRK-8 | Cause of the X ripple inside a column: centroid inclusion threshold or the hand | A, B | no | panel read-only, then flash | partly resolved (measured, stylus): reported staircase [C], made in the firmware's position step [I], threshold [I]; finger reports open: panel read-only |
 | G-I2C-1 | What the `0xD1xx` modes 1-5, A, B, C do | A, B | — | static | resolved (static) |
 | G-I2C-2 | Mode-6 raw/diff/baseline stream protocol | A, B | — | static | resolved (static) |
 | G-I2C-3 | Which RAM counter `0xD040` serves | A, B | — | static | resolved (static) |
@@ -230,6 +264,15 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   therefore relies on the explicit stores in `init 0x01ce` (noise variables `0x20000001-0x2000000c`, `0x20000008 =
   1000`, `0x2000005b`, `0x2000005c`, `0x20000055/56`) and on the ROM init veneers `0xdfe8, 0xdfe0, 0xdfd8(60),
   0xdfd0, 0xdfc8, 0xdfc0` **[C]**. Whether the boot ROM clears RAM before the jump **[U]**.
+- **Partial evidence (batch F, 2026-12-06, image S, resets with RAM kept only):** after every reset the first
+  `0xD000` read has bytes 1-3 `8f 09 42`, bytes 1-3 of the S trailer checksum word (flash `0x1dfc`, LE
+  `28 8f 09 42`), and byte 4 equal to byte 4 of the last report before the reset (8 of 8) **[C measurement]**. So
+  `0x20000014` survives a reset, and something before the application writes the checksum word at `0x20000010`
+  (`report_buf`; byte 0 is rewritten by the application). The scatter table above targets `0x20000000`, not
+  `0x20000010`, and is never run, so it does not explain the bytes. Neither the application nor the ROM reads the
+  trailer rows for its own use (touch-firmware.md, lines 101-102) **[C]**, so the writer must be boot code outside the
+  dumped ROM, taken to be the boot loader **[I]**. Not seen: a power cycle (RAM after power-on) and an image with
+  another checksum. The simulator models this as `boot_residue=checksum` (touch-firmware-sim.md).
 - **Resolve by:** static for the ROM side (which RAM the six init functions write, G-ROMAPI-2; the ROM init
   functions `0x8e2c` and `0x8e92` initialise only part of the ROM's RAM); needs flash for the boot ROM: a
   trampoline image with a RAM read window over `0x20000000-0x20000aef`, read right after a reset pulse before the
@@ -498,6 +541,14 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Consequence:** touched report rate ≤ 1 / (cfg[0x6b] ticks) ≈ 110 Hz; 120 Hz needs `cfg[0x6b]` ≤ 8, which also
   shortens the 24-tick watchdog window (G-TIME-4). The config review's per-row scan model (10 q + 2 q per marked
   row) stays valid as a model of the scan length S.
+- **Touched frames in batch F (2026-12-06, `F-view-20261206-1359`, image S, mode 0, one run per item, one person):** a
+  touched frame took a median of 14.68 ms per `0xD040` counter step in F03; in the one-frame steps of the F05 and F06
+  holds it took 14.1 ms with a light and 19.1 ms with a firm finger, up to 47.6 ms per counted frame; the counter ran
+  at 60.7 and 60.2 frames/s while moving in F03 and F11 **[C]** measured. All are above the 9-tick floor of 9.08 ms,
+  as the pacing above allows (a frame lasts until its scan ends when the scan is longer than the period); that the
+  firm finger's longer frames come from more marked rows (more passes) is **[I]**, not measured per frame. The
+  simulator's replay of F04 and F07 gives 11.3 and 13.8 ms against the panel's 14.05 (F05) and 19.12 ms (F06), cause
+  not identified (`touch-raw-recording.md`, section 11). The report rate that follows is G-TIME-8.
 - **Confirmation (optional, panel read-only):** `touchprobe counter` (PR #24) with every INT edge time-stamped: if every
   INT interval shorter than 9 ms is followed by a longer one so that each `0xD040` step still takes at least
   9 ticks, the restart reading holds; counter steps closer than 9 ticks would refute it.
@@ -545,9 +596,15 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
      `panel-touchprobe.sh` always acknowledges (PR #24 builds `level|poll ack counter`), so this run needs
      `touchprobe` started directly on the panel with the same lock, unbind and rebind steps, or a wrapper option.
   Both together give f and the delay unit; flash wait states show as a ratio different from 233 : 10.
+- **Batch F, item 1 (2026-12-06, F13, one run, one person):** three empty palm reports (bytes 0-6 `ab 00 00 00 00 00
+  ab`) had INT low (fall to rise) for 5.56, 6.49 and 5.42 ms, against a median of 27.28 ms (p10 15.27, p90 36.51,
+  n 271) for pressed reports in the same run **[C]** measured. The tool polls INT and reads the report, the counter
+  and the acknowledge inside that time, so 5.4-6.5 ms is an upper bound on the pulse, not the pulse: it cannot
+  resolve the expected 0.96 ms and says nothing about the mode-0 clock. Item 1 needs time-stamped INT edges (GPIO
+  events) or the no-ack variant; item 2 was not run.
 - **Risk:** none beyond the usual unbind (panel lock).
 - **Status:** partly resolved (measured): 24.19 MHz in mode 1; mode-0 clock and flash wait states open: panel
-  read-only (with a finger).
+  read-only (with a finger, INT edges time-stamped); batch F gave an upper bound only.
 
 ### G-TIME-4 What resets the chip when IRQ1 stops feeding?
 - **Route / blocks:** B; blocking for the mechanism (route A inherits it).
@@ -599,7 +656,46 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   That the finger really left the glass (rather than the signal dropping below the detection threshold) is **[I]**
   (`touch-controller.md`, "Review 2"). Without a finger, 3 min of idle reads on 2026-12-01 showed no stall of
   400 ms or more **[C, measured 2026-12-01, PR #45]**.
-- **Status:** partly resolved: the frame loop runs through the gap (not a stall, no recalibration, not the `0xd516(5000)` delay) **[C, review 3 data; idle part 2026-12-01]**; whether the finger lifted or a finger on the glass went undetected: open: panel read-only, with a finger (a guided rest-to-circles change with the finger kept on the glass, read through the mode-5 difference dump `D1 0D` or the mode-6 stream, G-I2C-2; a finger signal under the detection threshold during the gap = lost detection, no signal = a real lift).
+- **Batch F (2026-12-06, `F-view-20261206-1359`, image S, one run per item, one person):**
+  - F14, the experiment proposed here: finger at rest for 15 s, then slow circles for 20 s without lifting, mode-5
+    dumps every 0.143 s (median; max 0.196 s, so a 0.45 s gap would span about 3 dumps). The largest difference
+    stayed at a median of 102 (minimum 42) at rest and 87 (minimum 36) in the circles; 2 single dumps lay at 36, just
+    below the 37 floor of the detection threshold, none below 12 **[C]** measured. With the finger kept on the glass
+    no gap of 0.45 s or more occurred.
+  - F03 and F11 (mode 0, the extended guide): four silent gaps of 1157, 830, 622 and 809 ms. Each holds one event-0
+    read and one count-0 read, the counter runs at the idle 109.0-110.6 frames/s inside them, and the point returns
+    44-189 units away; two of the four lie 2.5-2.7 s after the guide changes from the ring to the circles **[C]**
+    measured.
+  - So in F the firmware detected no touch during these gaps. In the one run that kept the finger on the glass
+    through the same kind of change the signal did come close to the threshold: the minimum was 36, and about 6 % of
+    the circle dumps (1 % of the rest dumps) lay below 47, while the detection threshold (the report's last byte) is
+    46 or 47 in nearly all pressed reads; no gap followed. That the F03 and F11 gaps are real lifts is therefore
+    **[I]**: mode 0 does not show the signal during them, and one run of one person does not exclude a lost
+    detection for another finger or day.
+- **Status:** partly resolved (measured): the frame loop runs through the gap (not a stall, no recalibration, not
+  the `0xd516(5000)` delay) **[C, review 3 data; idle part 2026-12-01]**; a finger kept on the glass was not lost
+  in F14 **[C, one run, one person]**; that the gaps of F03 and F11 and of the older captures are lifts **[I]**. The
+  "partly resolved" rests on one mode-15 run in which no gap occurred, while the gaps are a mode-0 tracker question.
+  What would settle it: a gap seen in a mode-5 record of a moving finger (signal present = lost detection, no signal
+  = lift): open: panel read-only.
+
+### G-TIME-8 Touched report rate in mode 0: about 52 reports/s in batch F against about 80 on series S
+- **Route / blocks:** A, B (frame time and the simulator's time model); not blocking.
+- **Evidence (batch F, 2026-12-06, `F-view-20261206-1359`, image S, one person):** the extended guide delivered
+  51.6 (F03, counter read after every report) and 52.5 reports/s (F11, counter every 200 ms) over the contact
+  time, 52.1 and 53.0 while moving; the `0xD040` counter ran at 60.7 and 60.2 frames/s while moving and 54.6 and
+  53.5 at rest, so 0.86 and 0.88 of the frames reached the host while moving **[C]** measured. In the holds the
+  pressed reads per second of covered time were 52.2-58.1 with a light finger (F05) and 35.4-46.0 with a firm one
+  (F06) **[C]** measured. The batch F gap analysis puts series S at 78.7-82 delivered reports/s (local analysis of
+  the series S captures, not re-derived here). The touched frame itself takes 14-19 ms per counter step in F
+  (G-TIME-1).
+- **Open [U]:** why the rate is about 52 now against about 80 then: the host tool's read cadence, a longer touched
+  frame in this session (finger pressure, marked rows, G-TIME-1), the SoC load of the guide page on the panel's
+  display (used in F, not in S), or the session. The two counter modes of F03 and F11 differ by 0.9 reports/s, so
+  reading the counter after every report is not the whole difference **[I]**.
+- **Resolve by:** panel read-only: a mode-0 run with and without the counter read in the same slot, and the series
+  S guide repeated with the batch F tool.
+- **Status:** open: panel read-only.
 
 ## Scan engine and peripherals (G-AFE)
 
@@ -611,7 +707,9 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   the pin-mode groups `0x40001010-0x4000102b` (TX select from table `0x16cc`), the result registers
   `0x40001040-0x40001067` (RX channels) **[C]** (catalogue in `touch-firmware-reference.md`); their physical
   meaning **[U]**. Measured effects per field
-  are in `touch-firmware-config.md`.
+  are in `touch-firmware-config.md`. Batch F (F15, 2026-12-06) measured the effect of one step of the per-node
+  compensation code (G-SIG-4) on the raw value: 29-40 counts, median about 35, on 12 and 17 unsaturated nodes in
+  two runs **[C]** measured; the AFE bytes were the same in every snapshot, so F gives no second AFE setting.
 - **Resolve by:** datasheet (G-HW-1). Without one, only one-field flash series with finger captures (q, signal
   amplitude in mode 6, G-I2C-2).
 - **Status:** open: needs datasheet.
@@ -675,7 +773,18 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   difference node exceeded 60 (`noise_stat_cm` zeroes `quiet_frames` earlier in the frame) **[C]** (code;
   emulation: the earlier gate gives 1,470 mismatches in 4,000 cases, the corrected one 0). A reimplementation of the
   earlier text would let the baseline drift under a resting finger (G-DOC-12).
-- **Status:** resolved (static).
+- **Measured (batch F, F15, 2026-12-06, finger on T1 through a reset, then lifted; two runs, one person):** the
+  calibration at the reset takes the finger into the baseline: the T1 node's compensation code was 11 and 10
+  (neighbours 5-8) in the snapshot after the reset, against 7 in the run's end snapshot and in the end snapshots of
+  the 9 other record-15 runs **[C]** measured. After the lift the difference image went negative (minimum -54 and
+  -57); the mode-5 dumps paused for 0.32 s and were quiet again (every node within 12) 0.64-0.66 s after the lift
+  seen in mode 1, with the codes back to 7 **[C]** measured. That the pause is the recalibration of §9 triggered by
+  the negative image is **[I]**: it fits the code, but the trigger was not observed inside the chip. One code step
+  moved the raw value by 29-40 counts (median about 35) on the nodes whose code changed (G-AFE-1). In the first run
+  the T1 node read about 182 raw during the hold, with no finger signal at code 11 **[C]**: a light finger present at
+  the reset was not seen at all until it lifted.
+- **Status:** resolved (static); the recalibration after a strongly negative image observed on the panel (trigger
+  **[I]**).
 
 ### G-SIG-2 Touch and release thresholds
 - **Evidence:** there is one adaptive detection threshold `0x20000a1a` = min(37/49/61 by noise level, 46) plus half
@@ -745,6 +854,12 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   (baseline at reset, finger contact, mains coupling). The reference does not drift while a touch is reported or
   within five frames after it (G-SIG-1), so a baseline that moves under a resting finger is not a candidate; one
   taken at reset with the finger on the glass is.
+- **Batch F (2026-12-06, image S, one person):** the two runs of the same extended guide, 16 min apart in one
+  session (F03 at 14:04, F11 at 14:20 UTC), lost 7 and 2 touches (7.38 and 1.87 per minute of contact, 0.127 and
+  0.041 per corner crossing) **[C]** measured; the short-frame class was not computed for them. F03 read the counter
+  after every report and F11 only every 200 ms, a difference in the tool's read cadence that G-TIME-8 lists among the
+  possible causes of the report-rate difference, so 7 against 2 is not a drift between the runs of one guide. The
+  cause of the spread is not examined (G-TRK-2).
 - **Resolve by:** panel read-only: repeated runs of one image across a reset and across the day, with
   `mainslock.py` (PR #24).
 - **Status:** open: panel read-only.
@@ -765,6 +880,39 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   call happens only when `0x20000a5d` ≥ 10 (`0xb062-0xb06e`); `0x20000a5d` is written only by `0x8e92` (0) and the
   off path `0xa23e` (`cfg[0x22]` = 0) **[C]** (checked independently with `cstre.py`; `touch-firmware.md` §5 and
   `touch-firmware-algorithms.md` §7.4 now agree). In the vendor configuration it runs once per frame.
+
+### G-SIG-10 Origin of the per-session common-mode level c
+- **Route / blocks:** A, B; not blocking. The vendor signal path works with whatever c is (the reference follows
+  slow changes while no touch is detected, G-SIG-1) **[I]**; c matters for the simulator's signal model, for any
+  prediction that takes its idle reference from another record, and for an independent front-end design (G-AFE-1).
+- **Question:** c is the median residual of an item's mode-1 dumps against the frozen per-node model (offset plus
+  about 35.9 counts per compensation code; signal v6 definition, `touch-raw-recording.md`). What sets it per session?
+- **Evidence:**
+  - Sessions without a person on the glass (P-1241, P-1604, U, I2-I5, batch C, the F rehearsal of 2026-12-06
+    00:29-00:46 UTC): c between -2.30 and +4.88, the top in the batch C heat segment; outside that segment at most
+    +2.87 **[C]** measured. In their 39 items c does not follow the hour (Pearson +0.04) or the uptime (-0.11)
+    **[C]**.
+  - Batch F with a person (2026-12-06 14:06-14:33 UTC, uptime 35,013-36,635 s): c rose from +7.61 in the first item
+    to +16.37 in the last, +4.78 per 1000 s (se 0.68) **[C]** measured. The residual map after the common level has
+    a spatial standard deviation of 1.77-4.17 counts against at most 1.25 in every earlier item, and correlates
+    0.59-0.85 with the batch C load fingerprint **[C]**. F differs from the earlier sessions in several ways at once
+    (a person, the guide pages on the panel's own display, an uptime more than twice any earlier one, the
+    afternoon); the data do not separate them.
+  - Batch C, by its frozen rules: temperature as a prompt, returning step (D-T) not supported (drift-corrected step
+    +4.53 under the load, back by only 1.34 at the probe the rule reads); backlight (D-D) not supported (0.26 and 0.16
+    against the 0.5 needed); boot or power history (D-B) not measured; a warm reboot and a 15 s power cut did not set
+    c to a fixed value **[C]** measured.
+  - A delayed-temperature fit on the 24 batch C items, made after the data: delay about 420 s, +0.567 counts per °C,
+    rms 0.40, from one heat test **[I]**. F has no temperature record; at that slope F's rise of 8.8 counts would need
+    a delayed rise of about 15 °C (arithmetic on the fit, not a measurement).
+- **Open [U]:** whether c follows the delayed temperature in ordinary operation, the person or the panel's display
+  load, or something in the boot history.
+- **Resolve by:** panel read-only, no flash: the unattended no-person afternoon control at the F time of day and
+  uptime (U-A), and U-A2, the same items with the guide pages on the display and no finger, as the control for the
+  display content; a several-hour common-mode logger with temperature, load, backlight and supply samples, and the
+  heat test with a long tail (the next-slot plan in `touch-raw-recording.md`); then, only if c stays low without a
+  person, a short session with one.
+- **Status:** open: panel read-only.
 
 ## Detection and tracking (G-TRK)
 
@@ -802,7 +950,31 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   threshold `0x20000a1a`; see whether it rises before dropouts (`touch-firmware-algorithms.md` §20 item 3). Then
   needs flash: `cfg[0x2d]` 5 → 7 on S (expected fewer host-visible lifts, real lifts two frames later), six
   interleaved runs per arm (§20 item 4).
-- **Status:** open: panel read-only (first step); open: needs flash (lever).
+- **Batch F (2026-12-06, `F-view-20261206-1359`, image S, mode 0, one person; F03 and F11, the same extended guide):**
+  - Rate and place: 7 and 2 dropouts (7.38 and 1.87 per minute of contact, 0.127 and 0.041 per corner crossing),
+    all while moving, none at rest; 8 of 9 at a four-node corner (midpoint within 15 units of a column and 9 of a
+    row boundary, a box chosen on F), 9 of 9 within 15 units of a column boundary; 35-130 ms long **[C]** measured.
+    F03 read the counter after every report and F11 only every 200 ms (G-TIME-8 names this difference as a possible
+    cause of the rate difference), so the 7 against 2 is not a drift between the two runs.
+  - The first step above, done: the detection threshold (the report's last byte) in the 3 reports before every
+    dropout was 46 or 47, its bulk value (46 or 47 in 2796 of 2945 pressed reads of F03) **[C]** measured. It does
+    not rise before a dropout as far as the reports show; the frames of the dropout itself send no report, so their
+    threshold is not seen.
+  - The reported amplitude of the last 3 reports before a corner dropout did not fall by 25 % or more (against the
+    frozen rule's 300 ms reference) in any of the 5 dropouts it could score (changes -0.24 to +0.01; P-F3-7, a frozen
+    prediction of the signal-loss reading: a miss) **[C]** measured. This is a miss of that hypothesis in its proxy
+    form only: it rules out a falling reported amplitude in the frames before, not a loss of signal in the missed
+    frames.
+  - The lift path of the code holds (event-0 read 1 frame after a pressed read 3 frames after the one before, 11 of
+    11; count-0 read 2 frames after the event-0 read, 4 of 4), and the touch came back 3 to 12 frames after the
+    event-0 read (3, 4, 5, 6, 6, 12 over the 6 resolved F03 dropouts), not mostly within 3 **[C]** measured.
+  - The holds aimed at corners landed on node centres by their measured centroids, so the corner test of the
+    difference image (P-F1-3) was not measured.
+  - Not separated: whether the dropout frames have no candidate or a rejected match **[U]**; the draft signal model
+    v7 reads them as a rejected candidate whose amplitude holds, a reading fitted on F, in sample **[I]**.
+- **Status:** open: panel read-only (the cause: a mode-5 record of corner crossings, or the P-F1-3 holds with the
+  aim compensated); the first step done (no threshold rise in the reports before a dropout) **[C, one session]**;
+  open: needs flash (lever).
 
 ### G-TRK-3 Slot record layout, birth and release rules; matching of `trk_cost` / `trk_assign`
 - **Route / blocks:** B (route A calls the ROM functions).
@@ -843,9 +1015,26 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   second unit (none works today, G-BOOT-9). Also never measured: the physical scale (about 0.16 mm per unit from
   the panel geometry **[I]**; a ruler or caliper on the glass with a logged point settles it). The X ripple inside a
   column is G-TRK-8.
+- **Measured in batch F (2026-12-06, `F-view-20261206-1359`, image S, one run each, one person):**
+  - Two fingers on T1 and T6 (F12, F13): in mode 5, exactly two peaks in 34 of 40 dumps (three in 2, one in 4), 12-14
+    units from the targets, 179 units apart (197 planned); in mode 0, two points in 219 of 223 reads with stable ids
+    (the other 4 had one), median 192 units apart **[C]** measured.
+  - Flat palm (F12, F13): in mode 5 a median of 31 nodes at 12 or more and 21 at 30 or more, with 2 of 13 rows
+    unconverted in every dump, so the dumps do not show the firmware's "more than 30 nodes above 30" palm rule. In
+    mode 0 the report went from 1 to 2 to 4 points, then three empty palm reports 2.04 and 1.96 s apart (51 counter
+    steps each), and the count-0 release 52 counter steps after the last one; the counter ran at 25.9 frames/s
+    during the palm **[C]** measured. That the 51-step spacing is the palm hold-off of the code is **[I]**.
+  - Reset with a finger down (F15): the calibration takes the finger into the baseline, and a recalibration follows
+    the lift (G-SIG-1) **[C]** measured, trigger **[I]**; in one of two runs a light finger was not seen at all until
+    it lifted.
+  - Edge rows were crossed in the F03 and F11 guides (reported x 5-470, y 12-469), not as a slow-crossing series.
+  - Stylus (S1-S4, rubber and disc, exploratory): see G-TRK-8 and `touch-raw-recording.md`, section 11.
+- **Still open:** wet finger, the 10 min idle and rest soak, slow corner and edge-row crossings, the sticky-hold case,
+  the physical scale (0.16 mm per unit still assumed), other persons, and any second unit.
 - **Resolve by:** panel read-only with `rawtee` (all points, PR #24), protocol in `touch-controller.md` "Measurement
   method".
-- **Status:** open: panel read-only.
+- **Status:** partly resolved (measured): two fingers, palm and reset with a finger down, one run each, one person;
+  the rest open: panel read-only (second unit: open: needs a second unit).
 
 ### G-TRK-6 Decoupling the marking threshold from the centroid threshold
 - **Route / blocks:** A; not blocking.
@@ -883,7 +1072,23 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Resolve by:** first panel read-only: a straightedge drag on S at several speeds, X residual folded on 60 units,
   compared with the per-column signal of the mode-6 stream (G-I2C-2); then, if the threshold is the cause, a flash
   with another `cfg[0x01]` (G-TRK-6 for the coupling with row marking).
-- **Status:** open: panel read-only.
+- **Batch F (2026-12-06, `F-view-20261206-1359`, image S, one run per tool and mode, one person):** drags along a
+  row (path A, x 150-330) behind a dot moving at 125 units/s.
+  - Stylus, reported position (S2 rubber, S4 disc, mode 0): a staircase on the column centres 150, 210, 270 and 330
+    (S2: dot at 220 → 212, dot at 230 → 268) **[C]** measured. The profile centroid of the raw mode-1 values moves
+    almost linearly (S3, disc, mode 15: 222, 236, 252, 269 for dot 220-250) **[C]** measured, but that is another
+    run, tip and mode than S2 (rubber, mode 0), not the same stylus in one run. The host-side mode-5 centroids of S1
+    and S3 and of the finger drag F09 are already stepped, so the step exists in the firmware's difference image
+    before its position step. That the reported ripple is made in the position step and not by the hand is
+    therefore **[I]**, not **[C]**.
+  - That the step comes from the inclusion threshold `cfg[0x01]` of the centroid is **[I]**: it fits the reading
+    above, but the side column's value was not compared with `cfg[0x01]` frame by frame.
+  - Finger (F09, mode 5 only; the mode-0 finger drag F10 was dropped from the session): the host-side mode-5
+    centroid is also stepped, the raw mode-1 profile less so; the reported position of a finger drag was not
+    recorded.
+- **Status:** partly resolved (measured, stylus): the reported stylus position is a staircase **[C]**; that the
+  ripple is made in the firmware's position step **[I]** (the mode-5 centroids are already stepped), its cause the
+  inclusion threshold **[I]**; finger reports: open: panel read-only.
 
 ## I²C interface (G-I2C)
 
@@ -922,7 +1127,7 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
 - **Status:** open: needs flash.
 
 ### G-I2C-5 I²C slave peripheral register map
-- **Route / blocks:** B.
+- **Route / blocks:** B (a handler of another design only; not one that repeats the vendor's register sequence).
 - **Evidence:** `touch-firmware.md` §8.1 and the reference: `0x40002000` (address and enable, from `cfg[0x96] | 0x80`),
   `+2` control (IRQ4 handshake bit 7), `+4` status (masked `0xcf`), `+6` data, `+0x0c`, `+0x48` written by `0x8d80`
   **[C]** use; clock stretching and error handling **[U]** (G-I2C-9).
@@ -1096,14 +1301,16 @@ FW-12 G-MEM-3, FW-13 G-I2C-7, FW-14 G-I2C-7, FW-15 G-I2C-1, FW-16 G-MEM-2, FW-17
   G-TIME-1, G-TIME-6 (captures), G-AFE-2, G-AFE-4, G-AFE-6, G-SIG-1, G-SIG-2, G-SIG-3, G-SIG-4, G-SIG-9, G-TRK-1
   (link to the snaps [I]), G-TRK-4, G-I2C-1, G-I2C-2, G-I2C-3, G-I2C-5 (used registers), G-I2C-6 (RAM), G-I2C-7,
   G-CFG-1 (live readers), G-CFG-2, G-DOC-1 to G-DOC-16. **Resolved (measured):** G-BOOT-3, G-SIG-6, G-TIME-4 (timing), G-PWR-1 (sleep and resume), G-MEM-3 (`0x1E00-0x1E30`), G-TIME-3 (mode-1 clock).
+  **Partly resolved (measured) by batch F:** G-TIME-7 (finger on the glass not lost, one run), G-TRK-5 (two fingers,
+  palm, reset with a finger down), G-TRK-8 (stylus reports; where the step arises is [I]).
 - **Open, can still be settled statically:** G-ROMAPI-8 (emulation of the AFE sequencing, calibration and `publish`),
   G-I2C-8.
-- **Open, panel read-only:** G-TIME-7 (cause, with a finger), G-TIME-3 (mode-0 clock, wait states; with a finger), G-SIG-3 (confirmation), G-SIG-7,
-  G-TRK-2 (first step), G-TRK-5, G-TRK-8.
+- **Open, panel read-only:** G-TIME-7 (a gap seen in mode 5), G-TIME-3 (mode-0 clock, wait states; with a finger),
+  G-TIME-8, G-SIG-3 (confirmation), G-SIG-7, G-SIG-10, G-TRK-2 (cause), G-TRK-5 (rest), G-TRK-8 (finger reports).
 - **Open, needs a flash:** G-BOOT-1, G-BOOT-2, G-BOOT-4 (boot ROM part), G-BOOT-5, G-MEM-1, G-MEM-2, G-MEM-3 (rest),
   G-TIME-2, G-TIME-5, G-AFE-5, G-SIG-8, G-TRK-2 (lever `cfg[0x2d]`), G-TRK-6, G-CFG-3, G-I2C-4.
 - **Open, needs a datasheet or hardware:** G-BOOT-6, G-BOOT-7, G-BOOT-8, G-BOOT-10, G-TIME-4 (mechanism), G-PWR-1
   (IRQ2 mask, current), G-AFE-1,
   G-AFE-3, G-AFE-7, G-I2C-5 (rest), G-I2C-6 (flash store), G-I2C-9, G-HW-1, G-HW-2.
-- **Open, needs a second working unit:** G-BOOT-9.
+- **Open, needs a second working unit:** G-BOOT-9, G-TRK-5 (second unit).
 - **Decision:** G-OPS-2. **Bookkeeping:** G-OPS-1.

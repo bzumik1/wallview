@@ -57,6 +57,7 @@ class Config:
     isa_guard: bool = True
     ram_policy: str = "zero"
     ram_seed: int = 1
+    boot_residue: tuple = ()
     boot_delay_ps: int = 28 * MS
     exc_entry_cycles: int = 16
     exc_return_cycles: int = 16
@@ -327,6 +328,8 @@ class Chip:
             self.mu.mem_write(RAM_BASE, bytes(RAM_SIZE))
         elif policy == "random":
             self.mu.mem_write(RAM_BASE, bytes(self.ram_rng.getrandbits(8) for _ in range(RAM_SIZE)))
+        for ram_address, flash_address, length in self.config.boot_residue:
+            self.mu.mem_write(ram_address, bytes(self.flash[flash_address:flash_address + length]))
 
     def _reset_state(self):
         self._clear_core()

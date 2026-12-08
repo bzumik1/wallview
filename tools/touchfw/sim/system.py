@@ -26,6 +26,7 @@ DEFAULTS = {
     "i2c_timing": "stretch",
     "ram_policy": "zero",
     "ram_seed": 1,
+    "boot_residue": "none",
     "take_point": "block",
     "alignment_check": False,
     "f_cpu_hz": 24_190_000,
@@ -61,6 +62,17 @@ def parse_hex(value):
     return value
 
 
+def boot_residue_spec(name):
+    if isinstance(name, (tuple, list)):
+        return tuple((int(ram), int(flash), int(length)) for ram, flash, length in name)
+    if name == "none":
+        return ()
+    if name != "checksum":
+        raise ValueError("boot_residue is none or checksum")
+    spec = parse_hex(load_vendor_params()["boot_residue"])
+    return ((spec["ram"], spec["flash"], spec["length"]),)
+
+
 def load_image(name):
     path = Path(IMAGES.get(name, name))
     if not path.is_file():
@@ -90,7 +102,8 @@ class System:
         self.wiring = wiring
         cfg = Config(f_cpu_hz=opts["f_cpu_hz"], take_point=opts["take_point"],
                      alignment_check=opts["alignment_check"], ram_policy=opts["ram_policy"],
-                     ram_seed=opts["ram_seed"], flash_fetch_ws=opts["flash_fetch_ws"])
+                     ram_seed=opts["ram_seed"], flash_fetch_ws=opts["flash_fetch_ws"],
+                     boot_residue=boot_residue_spec(opts["boot_residue"]))
         self.chip = chip = Chip(flash, rom, cfg)
         self.panel = panel or AffinePanel()
         self.sysblock = chip.attach(SystemBlock())

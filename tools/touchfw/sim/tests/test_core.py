@@ -15,7 +15,7 @@ import fwbuild
 from chip import FLASH_SIZE, MS, ROM_SIZE, US, Chip, Config
 from frontend import PanelModel
 from host import mainline_driver, write_bytes
-from system import System
+from system import System, boot_residue_spec
 
 DONE = 0xD0E
 RES = 0x20000300
@@ -24,6 +24,7 @@ BOOTS = 0x20000404
 PROBE = 0x20000408
 RESF = 0x20000340
 DELAYS = 0x20000700
+RESIDUE = 0x20000680
 LOG = 0x20000380
 LOGN = 0x2000037C
 TEST_WIRING = {
@@ -135,6 +136,31 @@ class Resets(unittest.TestCase):
         self.assertEqual(words(s, BOOTS, 1)[0], 2)
         period = 993 * US + 150 * US
         return s.chip.resets[0][0] - 28 * MS, period
+
+    def test_boot_residue_written_at_power_on_and_at_every_reset(self):
+        flash, _ = image()
+        for policy in ("kept", "zero"):
+            with self.subTest(ram_policy=policy):
+                s = system(3, ram_policy=policy, boot_residue=((RESIDUE, 4, 6),))
+                self.assertEqual(s.chip.read_ram(RESIDUE, 6), flash[4:10])
+                s.chip.write_ram(RESIDUE, b"\xa5" * 10)
+                s.run_ms(80)
+                self.assertEqual([c for _, c in s.chip.resets], ["SYSRESETREQ"])
+                tail = b"\xa5" * 4 if policy == "kept" else bytes(4)
+                self.assertEqual(s.chip.read_ram(RESIDUE, 10), flash[4:10] + tail)
+
+    def test_no_boot_residue_by_default(self):
+        s = system(3)
+        s.chip.write_ram(RESIDUE, b"\xa5" * 6)
+        s.run_ms(80)
+        self.assertEqual(s.chip.read_ram(RESIDUE, 6), b"\xa5" * 6)
+
+    def test_boot_residue_spec_names(self):
+        self.assertEqual(boot_residue_spec("none"), ())
+        self.assertEqual(boot_residue_spec([[0x20000680, 4, 6]]), ((0x20000680, 4, 6),))
+        for name in ("Checksum", "", "zero"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                boot_residue_spec(name)
 
     def test_watchdog_k1_resets_at_second_expiry(self):
         t, period = self.watchdog_reset_time(1)
@@ -440,17 +466,18 @@ BRANCH_TARGET = 0xC8
 STACK_TOP = 0x20000800
 
 
-def branch_image():
+def branch_image(taken):
     flash = bytearray(FLASH_SIZE)
     struct.pack_into("<II", flash, 0, STACK_TOP, 0xC0 | 1)
     struct.pack_into("<I", flash, 0x40, 0x100 | 1)
-    struct.pack_into("<6H", flash, 0xC0, 0x2001, 0x2801, 0xD000, 0x2100, 0x2100, 0xE7FE)
+    compare = 0x2801 if taken else 0x2802
+    struct.pack_into("<6H", flash, 0xC0, 0x2001, compare, 0xD000, 0x2100, 0x2100, 0xE7FE)
     struct.pack_into("<H", flash, 0x100, 0xE7FE)
     return bytes(flash), bytes(ROM_SIZE)
 
 
-def entry_at_branch(take_point, pend_cycle):
-    flash, rom = branch_image()
+def entry_at_branch(take_point, pend_cycle, taken=True):
+    flash, rom = branch_image(taken)
     chip = Chip(flash, rom, Config(take_point=take_point))
     chip.enabled = 1
     entries = []
@@ -464,16 +491,19 @@ def entry_at_branch(take_point, pend_cycle):
 
 class TakenBranch(unittest.TestCase):
     def test_exception_at_the_target_follows_the_refill(self):
-        for take_point, pend in (("instr", 3), ("block", 1), ("block", 3)):
+        for take_point, pend in (("instr", 3), ("instr", 5), ("block", 1), ("block", 3)):
             self.assertEqual(entry_at_branch(take_point, pend), (5 + 16, BRANCH_TARGET), (take_point, pend))
 
     def test_horizon_in_the_refill_does_not_run_the_target(self):
         for take_point in ("instr", "block"):
             self.assertEqual(entry_at_branch(take_point, 4), (5 + 16, BRANCH_TARGET), take_point)
 
-    def test_exception_after_the_branch_is_unchanged(self):
-        self.assertEqual(entry_at_branch("instr", 5), (5 + 16, BRANCH_TARGET))
+    def test_exception_after_the_target_is_unchanged(self):
         self.assertEqual(entry_at_branch("instr", 6), (6 + 16, BRANCH_TARGET + 2))
+
+    def test_branch_not_taken_has_no_refill(self):
+        for take_point, pend in (("instr", 3), ("block", 3)):
+            self.assertEqual(entry_at_branch(take_point, pend, taken=False), (3 + 16, BRANCH_AT + 2), (take_point, pend))
 
 
 DIGEST_CODE = """

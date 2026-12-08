@@ -395,6 +395,7 @@ def analyse_file(path, mm_per_unit=0.16):
 
 QUIET_FRAME_NS = 9_080_000
 STEP_LO_NS, STEP_HI_NS = -8_000_000, 30_000_000
+TOUCHED_FRAME_MAX_NS = 50_000_000
 NEAR_UNITS = 80.0
 SPEED_BINS = (0.0, 50.0, 150.0, 300.0)
 FLING_NS = 80_000_000
@@ -409,6 +410,12 @@ def step_rule(dc, dt_ns, tq_ns=QUIET_FRAME_NS):
     return hits[0] if len(hits) == 1 else None
 
 
+def step_rule_v7(dc, dt_ns, tq_ns=QUIET_FRAME_NS, frame_max_ns=TOUCHED_FRAME_MAX_NS):
+    if dc < 1:
+        return None
+    return dc if (dc - 1) * tq_ns + STEP_LO_NS <= dt_ns <= dc * frame_max_ns else None
+
+
 def counter_after_reads(reads, counts, window_ns=10_000_000):
     times = [c[0] for c in counts]
     out = []
@@ -421,7 +428,7 @@ def counter_after_reads(reads, counts, window_ns=10_000_000):
     return out
 
 
-def frame_steps(reads, counts, falls):
+def frame_steps(reads, counts, falls, rule=step_rule):
     ctr = counter_after_reads(reads, counts)
     pub = []
     for r in reads:
@@ -433,7 +440,7 @@ def frame_steps(reads, counts, falls):
         if a is None or b is None or pub[i - 1] is None or pub[i] is None:
             steps.append(None)
             continue
-        steps.append(step_rule((b - a) % WRAP, pub[i] - pub[i - 1]))
+        steps.append(rule((b - a) % WRAP, pub[i] - pub[i - 1]))
     return steps, sum(1 for c in ctr if c is not None) / len(reads) if reads else 0.0
 
 

@@ -375,6 +375,31 @@ class Definitions(unittest.TestCase):
         self.assertEqual(sm.step_rule(6, 30 * MS), 5)
         self.assertIsNone(sm.step_rule(9, int(3 * tq)))
 
+    def test_step_rule_v7_takes_the_counter_for_long_touched_frames(self):
+        tq = sm.QUIET_FRAME_NS
+        self.assertEqual(sm.step_rule(1, 35 * MS), 2)
+        self.assertEqual(sm.step_rule_v7(1, 35 * MS), 1)
+        self.assertEqual(sm.step_rule_v7(3, 55 * MS), 3)
+        self.assertEqual(sm.step_rule_v7(1, 50 * MS), 1)
+        self.assertIsNone(sm.step_rule_v7(1, 50 * MS + 1))
+        self.assertEqual(sm.step_rule_v7(4, int(3 * tq - 8 * MS)), 4)
+        self.assertIsNone(sm.step_rule_v7(4, int(3 * tq - 8 * MS) - 1))
+        self.assertIsNone(sm.step_rule_v7(0, 5 * MS))
+
+    def test_frame_steps_takes_the_rule(self):
+        tq = sm.QUIET_FRAME_NS
+        lines = []
+        for k, f in enumerate((10, 11, 12)):
+            t = int(10 * tq) + k * 35 * MS
+            lines += [f"F {t}", f"D {t + 200_000} {t + 3_800_000} 1 3 200 200 171", f"C {t + 4_200_000} {f + 1} 1"]
+        p = write(lines)
+        try:
+            reads, falls, counts = sm.load_host(p)
+        finally:
+            os.unlink(p)
+        self.assertEqual(sm.frame_steps(reads, counts, falls)[0], [None, 2, 2])
+        self.assertEqual(sm.frame_steps(reads, counts, falls, rule=sm.step_rule_v7)[0], [None, 1, 1])
+
 
 def f3_capture(frames):
     tq = sm.QUIET_FRAME_NS
