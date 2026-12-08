@@ -30,7 +30,7 @@ class Insn:
         self.ops = ops
         m = TARGET_RE.search(ops) if self.is_branch() else None
         self.target = int(m.group(1), 16) if m else None
-        self.target_sym = m.group(2).split("+")[0] if m else None
+        self.target_sym = m.group(2) if m else None
 
     def is_branch(self):
         return self.mnem in BRANCHES or self.mnem.startswith("b.")
@@ -104,7 +104,7 @@ def track(insns, targets):
         elif insn.mnem in NO_REG_WRITE or insn.mnem.startswith("b.") or insn.mnem.startswith("st"):
             pass
         else:
-            for op in ops[:2] if insn.mnem.startswith("ld") and insn.mnem.endswith("p") else ops[:1]:
+            for op in ops:
                 r = reg_num(op)
                 if r is not None:
                     regs.pop(r, None)
@@ -240,13 +240,13 @@ class Checker:
 
     def check_board_init_f(self):
         insns = self.funcs.get("board_init_f", [])
-        caches = [k for k, i in enumerate(insns) if i.calls("enable_caches")]
-        if not caches:
+        if not any(i.calls("enable_caches") for i in insns):
             self.fail("board_init_f does not call enable_caches")
             return
+        caches = [k for k, i in enumerate(insns) if i.is_branch() and i.refers("enable_caches")]
         after = self.reachable(insns, caches)
         for k in after:
-            if insns[k].calls("back_to_bootrom"):
+            if insns[k].refers("back_to_bootrom"):
                 self.fail("board_init_f: back_to_bootrom reachable after enable_caches")
             if insns[k].mnem == "br":
                 self.fail("board_init_f: an indirect branch after enable_caches")
@@ -263,7 +263,7 @@ class Checker:
                     continue
                 if not insn.calls("back_to_bootrom"):
                     if name != "back_to_bootrom":
-                        self.fail(f"{name}+0x{insn.addr - insns[0].addr:x}: refers to back_to_bootrom other than by b or bl")
+                        self.fail(f"{name}+0x{insn.addr - insns[0].addr:x}: refers to back_to_bootrom other than by b or bl to its entry")
                     continue
                 if name == "board_return_to_bootrom":
                     if self.w0(name, k) != BROM_BOOT_NEXTSTAGE:
