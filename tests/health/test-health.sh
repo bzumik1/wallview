@@ -956,6 +956,72 @@ for case in "software compositing:running dashboard 1 software:compositing softw
 	teardown
 done
 
+ha_probe() {
+	printf 'time %s\nresult %s\n' "$1" "$2" > "$ROOT/run/wallview/ha-probe"
+}
+
+for result in unreachable certificate; do
+	setup "Chromium A/B trial on an error page while the agent's probe says $result: marked good"
+	ab_slot trial 0
+	chromium_ready
+	kiosk_status running error 1 hardware
+	start_guard
+	for t in 60 90 120; do
+		ha_probe $((t - 34)) "$result"
+		kiosk_at "$t"
+	done
+	expect_no_call "wallview-state mark-good" 120
+	ha_probe 150 "$result"
+	kiosk_at 150
+	expect_call "wallview-state mark-good" 150
+	logged "trial: health passed (error page, Home Assistant probe: $result), marking slot A good" || fail "probe result not named"
+	teardown
+done
+
+for case in "stale probe:-35:unreachable" "probe from the future:31:unreachable" "unknown result:0:answered" "no result:0:"; do
+	name=${case%%:*}
+	rest=${case#*:}
+	offset=${rest%%:*}
+	result=${rest#*:}
+	setup "Chromium A/B trial on an error page with a $name: not marked good"
+	ab_slot trial 0
+	chromium_ready
+	kiosk_status running error 1 hardware
+	start_guard
+	for t in 60 90 120 150 180; do
+		ha_probe $((t + offset)) "$result"
+		kiosk_at "$t"
+	done
+	expect_no_call "wallview-state mark-good" 180
+	logged "trial: waiting for Chromium not ready: page error" || fail "error page passed with a $name"
+	teardown
+done
+
+setup "Chromium A/B trial on an error page with a malformed probe time: not marked good"
+ab_slot trial 0
+chromium_ready
+kiosk_status running error 1 hardware
+start_guard
+for t in 60 90 120 150 180; do
+	ha_probe "1e3" unreachable
+	kiosk_at "$t"
+done
+expect_no_call "wallview-state mark-good" 180
+teardown
+
+setup "Chromium A/B trial: a fresh probe does not excuse a page that is not an error"
+ab_slot trial 0
+chromium_ready
+kiosk_status running other 1 hardware
+start_guard
+for t in 60 90 120 150 180; do
+	ha_probe "$t" unreachable
+	kiosk_at "$t"
+done
+expect_no_call "wallview-state mark-good" 180
+logged "trial: waiting for Chromium not ready: page other" || fail "probe excused a foreign page"
+teardown
+
 setup "Chromium A/B trial with an old kiosk status: not marked good"
 ab_slot trial 0
 chromium_ready
@@ -1086,6 +1152,95 @@ alive_at 90
 alive_at 120
 alive_at 150
 expect_call "wallview-state mark-good" 150
+teardown
+
+webkit_fallback() {
+	ab_slot trial 0
+	trial_ready
+	echo chromium > "$ROOT/data/wallview/browser"
+	echo WALLVIEW_VARIANT=dev > "$ROOT/etc/os-release"
+	printf '%s' "$1" > "$ROOT/run/wallview/kiosk-webkit"
+	start_guard
+}
+
+webkit_trial() {
+	alive_at 60
+	alive_at 90
+	alive_at 120
+	alive_at 150
+}
+
+setup "A/B trial on WebKit for this boot because userdata was not ready: marked good"
+webkit_fallback "userdata
+"
+webkit_trial
+expect_call "wallview-state mark-good" 150
+logged "trial: health passed (WebKit for this boot: userdata), marking slot A good" || fail "accepted reason not named"
+teardown
+
+setup "A/B trial on WebKit because of userdata, userdata-failed: marked good"
+webkit_fallback "userdata
+"
+touch -t 202601010005.00 "$ROOT/run/wallview/kiosk-webkit"
+touch -t 202601010000.00 "$ROOT/run/wallview/userdata-ready"
+echo "mount failed" > "$ROOT/run/wallview/userdata-failed"
+webkit_trial
+expect_call "wallview-state mark-good" 150
+teardown
+
+setup "A/B trial on WebKit because of userdata, userdata ready after the fallback: marked good"
+webkit_fallback "userdata
+"
+touch -t 202601010000.00 "$ROOT/run/wallview/kiosk-webkit"
+touch -t 202601010005.00 "$ROOT/run/wallview/userdata-ready"
+webkit_trial
+expect_call "wallview-state mark-good" 150
+teardown
+
+setup "A/B trial on WebKit because of userdata, userdata ready in the fallback's second: marked good"
+webkit_fallback "userdata
+"
+touch -t 202601010000.00 "$ROOT/run/wallview/kiosk-webkit" "$ROOT/run/wallview/userdata-ready"
+webkit_trial
+expect_call "wallview-state mark-good" 150
+teardown
+
+setup "A/B trial on WebKit because of userdata, userdata ready before the fallback: not marked good"
+webkit_fallback "userdata
+"
+touch -t 202601010000.00 "$ROOT/run/wallview/userdata-ready"
+touch -t 202601010000.01 "$ROOT/run/wallview/kiosk-webkit"
+webkit_trial
+alive_at 180
+expect_no_call "wallview-state mark-good" 180
+logged "trial: waiting for Chromium configured, but WebKit runs for this boot: userdata" || fail "refused userdata reason not reported"
+teardown
+
+setup "A/B trial on WebKit for this boot because of a broken development override: marked good"
+webkit_fallback "override
+"
+webkit_trial
+expect_call "wallview-state mark-good" 150
+logged "trial: health passed (WebKit for this boot: override), marking slot A good" || fail "accepted reason not named"
+teardown
+
+for reason in tree profile display failing other; do
+	setup "A/B trial on WebKit for this boot because of $reason: not marked good"
+	webkit_fallback "$reason
+"
+	webkit_trial
+	alive_at 180
+	expect_no_call "wallview-state mark-good" 180
+	logged "trial: waiting for Chromium configured, but WebKit runs for this boot: $reason" || fail "reason $reason not reported"
+	teardown
+done
+
+setup "A/B trial on WebKit with an empty kiosk-webkit: not marked good"
+webkit_fallback ""
+webkit_trial
+alive_at 180
+expect_no_call "wallview-state mark-good" 180
+logged "trial: waiting for Chromium configured, but WebKit runs$" || fail "empty reason not reported"
 teardown
 
 setup "a stale kiosk.pid of another process falls back to wallview-browser"

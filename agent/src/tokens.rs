@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::command;
 use crate::device::Device;
-use crate::engine::{Command as EngineCommand, Event, Page, PageClass};
+use crate::engine::{Command as EngineCommand, Event, Page, PageClass, Reach};
+use crate::{clock, command};
 use crate::storage;
 use crate::webkit;
 
@@ -30,9 +30,11 @@ const RETRY: Duration = Duration::from_secs(30);
 const PAIRING_WAIT: Duration = Duration::from_secs(600);
 const TICK: Duration = Duration::from_secs(5);
 const HTTP_LIMIT: Duration = Duration::from_secs(20);
+const PROBE_LIMIT: Duration = Duration::from_secs(10);
 const MAX_BODY: &str = "65536";
 const CERTIFICATE_FAILURES: [i32; 7] = [51, 58, 60, 77, 83, 90, 91];
 const NOT_SENT_FAILURES: [i32; 4] = [5, 6, 7, 45];
+const UNREACHABLE_FAILURES: [i32; 3] = [6, 7, 28];
 
 pub const NOT_SIGNED_IN: &str = "Not signed in";
 pub const SIGNED_IN: &str = "Signed in";
@@ -157,10 +159,33 @@ pub fn held_refresh_token() -> Option<String> {
     Held::load(Path::new(TOKENS_FILE)).map(|held| held.refresh_token)
 }
 
-pub fn certificate_refused(origin: &str) -> bool {
+pub fn probe(dashboard_url: &str, error_origin: &str) -> Option<Reach> {
+    if origin(dashboard_url).as_deref() != Some(error_origin) {
+        return None;
+    }
+    Some(trusted_reach(reach(error_origin), clock::system_trusted()))
+}
+
+fn trusted_reach(reach: Reach, time_trusted: bool) -> Reach {
+    match reach {
+        Reach::Certificate if !time_trusted => Reach::Unknown,
+        reach => reach,
+    }
+}
+
+fn reach(origin: &str) -> Reach {
     let url = format!("{origin}/");
-    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
-    matches!(command::exchange("curl", &arguments, b"", HTTP_LIMIT), Some((Some(code), _)) if CERTIFICATE_FAILURES.contains(&code))
+    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-time", "5", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
+    reach_from(command::exchange("curl", &arguments, b"", PROBE_LIMIT).map(|(code, _)| code))
+}
+
+fn reach_from(exit: Option<Option<i32>>) -> Reach {
+    match exit {
+        Some(Some(0)) => Reach::Answered,
+        Some(Some(code)) if CERTIFICATE_FAILURES.contains(&code) => Reach::Certificate,
+        Some(Some(code)) if UNREACHABLE_FAILURES.contains(&code) => Reach::Unreachable,
+        _ => Reach::Unknown,
+    }
 }
 
 pub fn origin(url: &str) -> Option<String> {

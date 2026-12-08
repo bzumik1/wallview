@@ -15,6 +15,10 @@ KIOSK_SUPERVISOR=$RUNDIR/kiosk.pid
 KIOSK_STATUS=$RUNDIR/kiosk-status
 BOOT_COMPLETE=$RUNDIR/boot-complete
 STORAGE_FAILED=$RUNDIR/storage-failed
+USERDATA_READY=$RUNDIR/userdata-ready
+USERDATA_FAILED=$RUNDIR/userdata-failed
+WEBKIT_THIS_BOOT=$RUNDIR/kiosk-webkit
+HA_PROBE=$RUNDIR/ha-probe
 NETWORK_STARTED=$RUNDIR/network-started
 KIOSK_PIDFILE=$ROOT/run/wallview-kiosk-loop.pid
 AGENT_PIDFILE=$ROOT/run/wallview-agent-loop.pid
@@ -52,6 +56,7 @@ NETWORK_GRACE=300
 STALE_HEARTBEAT=60
 FIRST_HEARTBEAT=120
 CHROMIUM_STALE_HEARTBEAT=180
+HA_PROBE_FRESH=35
 KILL_CHECK=30
 KILL_WINDOW=1800
 KILL_LIMIT=3
@@ -631,9 +636,40 @@ chromium_configured() {
 	[ "$engine" = chromium ]
 }
 
+home_assistant_down() {
+	local key value stamp result
+	HA_RESULT=
+	[ -f "$HA_PROBE" ] || return 1
+	stamp=
+	result=
+	while read -r key value; do
+		case $key in
+		time) stamp=$value ;;
+		result) result=$value ;;
+		esac
+	done < "$HA_PROBE"
+	case $result in
+	unreachable | certificate) ;;
+	*) return 1 ;;
+	esac
+	is_number "$stamp" && [ $((NOW - stamp)) -lt "$HA_PROBE_FRESH" ] && [ $((stamp - NOW)) -le "$TICK_SECONDS" ] || return 1
+	HA_RESULT=$result
+}
+
+webkit_accepted() {
+	WEBKIT_REASON=
+	[ -f "$WEBKIT_THIS_BOOT" ] && read -r WEBKIT_REASON < "$WEBKIT_THIS_BOOT"
+	case $WEBKIT_REASON in
+	userdata) [ -e "$USERDATA_FAILED" ] || [ ! -e "$USERDATA_READY" ] || [ ! "$WEBKIT_THIS_BOOT" -nt "$USERDATA_READY" ] ;;
+	override) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 chromium_ready() {
 	local key value engine state page loaded compositing stamp
 	CHROMIUM_WHY=
+	CHROMIUM_NOTE=
 	engine=
 	state=
 	page=
@@ -663,6 +699,13 @@ chromium_ready() {
 	else
 		case $page in
 		dashboard | login | pair) ;;
+		error)
+			if home_assistant_down; then
+				CHROMIUM_NOTE="error page, Home Assistant probe: $HA_RESULT"
+			else
+				CHROMIUM_WHY="page error"
+			fi
+			;;
 		*) CHROMIUM_WHY="page $page" ;;
 		esac
 	fi
@@ -696,6 +739,7 @@ check_browser() {
 			BROWSER_UP=yes
 		elif chromium_ready; then
 			BROWSER_UP=yes
+			BROWSER_NOTE=$CHROMIUM_NOTE
 		else
 			BROWSER_WHY="Chromium not ready: $CHROMIUM_WHY"
 		fi
@@ -793,6 +837,7 @@ check_display() {
 	STALE=no
 	BROWSER_UP=no
 	BROWSER_WHY="browser not up"
+	BROWSER_NOTE=
 	DRM_STUCK=no
 	HUNG=no
 	check_boot_stall
@@ -917,8 +962,12 @@ trial_failing() {
 	esac
 	[ -e "$BOOT_COMPLETE" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }kiosk not started"
 	if [ "$BROWSER_UP" = yes ] && [ "$ENGINE" = webkit ] && chromium_configured; then
-		BROWSER_UP=no
-		BROWSER_WHY="Chromium configured, but WebKit runs"
+		if webkit_accepted; then
+			BROWSER_NOTE="WebKit for this boot: $WEBKIT_REASON"
+		else
+			BROWSER_UP=no
+			BROWSER_WHY="Chromium configured, but WebKit runs${WEBKIT_REASON:+ for this boot: $WEBKIT_REASON}"
+		fi
 	fi
 	[ "$BROWSER_UP" = yes ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }$BROWSER_WHY"
 	[ -z "$DISPLAY_REASON$DISPLAY_PENDING" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display: ${DISPLAY_REASON:-$DISPLAY_PENDING}"
@@ -950,7 +999,7 @@ mark_good() {
 		transition trial "health passed, no wallview-guard running" && announce "trial: health passed, but no wallview-guard runs, not marking good"
 		return
 	fi
-	announce "trial: health passed, marking slot $BOOTED good"
+	announce "trial: health passed${BROWSER_NOTE:+ ($BROWSER_NOTE)}, marking slot $BOOTED good"
 	if [ "$DRY_RUN" = yes ]; then
 		log "dry run: would run wallview-state mark-good and signal wallview-guard$GUARD"
 		put validated 1

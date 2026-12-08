@@ -48,6 +48,30 @@ const HEARTBEAT: &str = "browser.alive";
 const STATUS: &str = "kiosk-status";
 const LADDER: &str = "kiosk-ladder";
 const VALIDATED: &str = "health/validated";
+const WEBKIT_THIS_BOOT: &str = "kiosk-webkit";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fallback {
+    Userdata,
+    Tree,
+    Override,
+    Profile,
+    Display,
+    Failing,
+}
+
+impl Fallback {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Userdata => "userdata",
+            Self::Tree => "tree",
+            Self::Override => "override",
+            Self::Profile => "profile",
+            Self::Display => "display",
+            Self::Failing => "failing",
+        }
+    }
+}
 
 pub struct Paths {
     pub run: PathBuf,
@@ -108,24 +132,24 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
         } else {
             log(format!("userdata not ready within {USERDATA_SECONDS} s, Chromium is not available for this boot"));
         }
-        return Ok(UNAVAILABLE);
+        return Ok(unavailable(&paths.run, Fallback::Userdata));
     }
     let tree = match find_tree(&paths) {
         Ok(Some(tree)) => tree,
         Ok(None) => {
             log("no Chromium tree");
-            return Ok(UNAVAILABLE);
+            return Ok(unavailable(&paths.run, Fallback::Tree));
         }
         Err(error) => {
             log(format!("Chromium tree: {error}"));
-            return Ok(UNAVAILABLE);
+            return Ok(unavailable(&paths.run, Fallback::Override));
         }
     };
     let profile = match prepare_profile(&paths.userdata) {
         Ok(profile) => profile,
         Err(error) => {
             log(format!("profile: {error}"));
-            return Ok(UNAVAILABLE);
+            return Ok(unavailable(&paths.run, Fallback::Profile));
         }
     };
     if let Err(error) = ensure_file(&paths.resolv_conf) {
@@ -136,7 +160,7 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
             Ok(card) => paths.cage.card = Some(card),
             Err(error) => {
                 log(format!("display: {error}; cage is not started"));
-                return Ok(UNAVAILABLE);
+                return Ok(unavailable(&paths.run, Fallback::Display));
             }
         }
         if paths.render_node.is_none() {
@@ -270,7 +294,7 @@ impl Supervisor {
         }
         self.stop();
         if self.fallback {
-            UNAVAILABLE
+            unavailable(&self.paths.run, Fallback::Failing)
         } else {
             0
         }
@@ -1064,6 +1088,13 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     fs::rename(&temporary, path)
 }
 
+fn unavailable(run: &Path, reason: Fallback) -> i32 {
+    if let Err(error) = write_atomic(&run.join(WEBKIT_THIS_BOOT), &format!("{}\n", reason.name())) {
+        log(format!("{WEBKIT_THIS_BOOT}: {error}"));
+    }
+    UNAVAILABLE
+}
+
 fn boot_seconds() -> i64 {
     let mut now: libc::timespec = unsafe { std::mem::zeroed() };
     unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
@@ -1151,7 +1182,10 @@ fn find_tree(paths: &Paths) -> io::Result<Option<PathBuf>> {
         }
         log(format!("development override {} mounted", file.display()));
     }
-    Ok(has_chromium(&target).then_some(target))
+    if !has_chromium(&target) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds no Chromium", file.display())));
+    }
+    Ok(Some(target))
 }
 
 fn mounted(target: &Path) -> io::Result<bool> {
@@ -1213,6 +1247,25 @@ mod tests {
         assert!(!valid_time_zone(":Europe/Prague"));
         assert!(!valid_time_zone("../../etc/x"));
         assert!(!valid_time_zone("Europe/Prague\n"));
+    }
+
+    #[test]
+    fn the_reason_for_webkit_is_written_for_this_boot() {
+        let run = std::env::temp_dir().join(format!("wallview-kiosk-fallback-{}", std::process::id()));
+        fs::create_dir_all(&run).unwrap();
+        for (reason, text) in [
+            (Fallback::Userdata, "userdata\n"),
+            (Fallback::Tree, "tree\n"),
+            (Fallback::Override, "override\n"),
+            (Fallback::Profile, "profile\n"),
+            (Fallback::Display, "display\n"),
+            (Fallback::Failing, "failing\n"),
+        ] {
+            assert_eq!(unavailable(&run, reason), UNAVAILABLE);
+            assert_eq!(fs::read_to_string(run.join(WEBKIT_THIS_BOOT)).unwrap(), text);
+        }
+        assert!(!run.join("kiosk-webkit.tmp").exists());
+        fs::remove_dir_all(&run).unwrap();
     }
 
     #[test]
