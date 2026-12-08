@@ -81,6 +81,7 @@ FIRST_FRAMES_FINGER = ((300, 900, 6.0, 3.0, 150, 1.0),)
 FIRST_FRAMES = (("idle", (), 700, False), ("touch", FIRST_FRAMES_FINGER, 1000, False),
                 ("driver", FIRST_FRAMES_FINGER, 1200, True))
 FIRST_FRAMES_MIN = 20
+FRAMES_EXTRA_MS = 2
 FIRST_FRAMES_WS = (0.0,) + STARTUP_FLASH_WS
 FRAMES_RUNS = {}
 FLASH_CODE_END = 0x1E00
@@ -657,7 +658,7 @@ class FrameEvents:
 
         def pend(n):
             if n == IRQ4_LINE:
-                self.add("irq4 arrival")
+                self.events.setdefault("irq4 arrival", []).append(chip.event_now())
             pend_irq(n)
         chip.pend_irq = pend
 
@@ -704,6 +705,7 @@ def replay_panel(fingers, table):
                                               for t0, t1, row, col, amp, sigma in fingers])
             self.table, self.record = table, not table
             self.frame, self.index, self.misses = None, 0, 0
+            self.until_ns = None
 
         def convert(self, t0_ns, t1_ns, kind, tx_rows, afe, frame_seq):
             if frame_seq != self.frame:
@@ -714,7 +716,7 @@ def replay_panel(fingers, table):
                 self.table[key] = (t0_ns, t1_ns, kind, tuple(tx_rows))
             elif self.table.get(key, (None, None, None, None))[2:] == (kind, tuple(tx_rows)):
                 t0_ns, t1_ns = self.table[key][:2]
-            else:
+            elif self.until_ns is None or t0_ns <= self.until_ns:
                 self.misses += 1
             t_mid = (t0_ns + t1_ns) // 2
             if kind == "row":
@@ -796,19 +798,28 @@ class WaitProfile:
         return out
 
 
-def frames_run(image, publish, scenario, table, flash_fetch_ws):
+def frames_run(image, publish, scenario, table, flash_fetch_ws, extra_ms):
     _, _, _, system = sim_imports()
     from host import mainline_driver
     _, fingers, duration_ms, driver = scenario
     panel = replay_panel(fingers, table)
+    end_ps = duration_ms * MS_PS
+    panel.until_ns = end_ps // 1000
     sim = system.vendor_system(str(image), panel=panel, take_point="instr", flash_fetch_ws=flash_fetch_ws)
     events = FrameEvents(sim, publish)
     profile = WaitProfile(sim, publish)
+    at_end = {}
+
+    def snapshot():
+        at_end["regions"] = profile.regions()
+        at_end["marks"] = {mark: list(values) for mark, values in profile.marks.items()}
+    sim.chip.schedule(end_ps, snapshot)
     if driver:
         sim.host.start("driver", mainline_driver)
-    sim.run_ms(duration_ms)
-    return {"events": events.events, "irq4": events.irq4, "regions": profile.regions(), "marks": profile.marks,
-            "cycle_ps": sim.chip.cycle_ps, "findings": sim.chip.findings, "misses": panel.misses}
+    sim.run_ms(duration_ms + extra_ms)
+    return {"events": {kind: [t for t in times if t <= end_ps] for kind, times in events.events.items()},
+            "events_all": events.events, "irq4": events.irq4, "regions": at_end["regions"], "marks": at_end["marks"],
+            "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "findings": sim.chip.findings, "misses": panel.misses}
 
 
 def wait_scenarios():
@@ -819,8 +830,8 @@ def frames_pair(image_path, symbols, scenario, flash_fetch_ws):
     key = (str(image_path), scenario, flash_fetch_ws)
     if key not in FRAMES_RUNS:
         table = {}
-        vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, flash_fetch_ws)
-        ours = frames_run(image_path, symbols["publish"], scenario, table, flash_fetch_ws)
+        vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, flash_fetch_ws, FRAMES_EXTRA_MS)
+        ours = frames_run(image_path, symbols["publish"], scenario, table, flash_fetch_ws, FRAMES_EXTRA_MS)
         FRAMES_RUNS[key] = (ours, vendor)
     return FRAMES_RUNS[key]
 
@@ -840,12 +851,13 @@ def insn_items(name, ours, vendor, items):
             ours["regions"][region]["insns"] <= vendor["regions"][region]["insns"])
     marks = {}
     for mark in WAIT_MARKS:
-        o, v = ours["marks"][mark], vendor["marks"][mark]
+        o, v_in, v = ours["marks"][mark], vendor["marks"][mark], vendor["marks_all"][mark]
         over = [k for k, (a, b) in enumerate(zip(o, v)) if a > b]
-        marks[mark] = {"count": [len(o), len(v)], "over": len(over), "first_over": over[0] if over else None,
+        marks[mark] = {"count": [len(o), len(v_in)], "over": len(over), "first_over": over[0] if over else None,
                        "margin_range": [min((b - a for a, b in zip(o, v)), default=0),
                                         max((b - a for a, b in zip(o, v)), default=0)]}
-        items[f"{name}: flash instructions up to every {mark} no more than the vendor's"] = len(o) == len(v) and not over
+        items[f"{name}: flash instructions up to every {mark} no more than the vendor's"] = (
+            len(v_in) <= len(o) <= len(v) and not over)
     return marks
 
 
@@ -885,11 +897,13 @@ def frames_rows(ours, vendor, flash_fetch_ws):
     cycle_ps = vendor["cycle_ps"]
     exempt_until = vendor["events"].get("frame_start", [0])[0] if flash_fetch_ws else 0
     rows = {}
-    for kind in sorted(set(vendor["events"]) | set(ours["events"])):
-        o, v = ours["events"].get(kind, []), vendor["events"].get(kind, [])
+    for kind in sorted(set(vendor["events_all"]) | set(ours["events"])):
+        o, v_in = ours["events"].get(kind, []), vendor["events"].get(kind, [])
+        v = vendor["events_all"].get(kind, [])
         pairs = [(k, round((a - b) / cycle_ps)) for k, (a, b) in enumerate(zip(o, v)) if b >= exempt_until]
         pointwise = pairs
-        row = {"count": [len(o), len(v)], "exempt": min(len(o), len(v)) - len(pairs)}
+        row = {"count": [len(o), len(v_in)], "count_ok": len(v_in) <= len(o) <= len(v),
+               "exempt": min(len(o), len(v)) - len(pairs)}
         if kind == f"exception {IRQ4_EXCEPTION}":
             flash = []
             pointwise = []
@@ -925,7 +939,7 @@ def first_frames_check(image_path, symbols):
             items[f"{name}: at least {FIRST_FRAMES_MIN} frames"] = (
                 len(ours["events"].get("frame_start", [])) >= FIRST_FRAMES_MIN)
             items[f"{name}: frame_start, publish, every IRQ entry and arrival, WFI and INT edge as often as the "
-                  f"vendor's"] = all(r["count"][0] == r["count"][1] for r in rows.values())
+                  f"vendor's"] = all(r["count_ok"] for r in rows.values())
             items[f"{name}: none of them later than the vendor's (exc {IRQ4_EXCEPTION} in flash code: the cap)"] = all(
                 r["late"] == 0 for r in rows.values())
             items[f"{name}: exc {IRQ4_EXCEPTION} in flash code no later than the vendor's longest instruction "
@@ -2131,6 +2145,18 @@ def inside(windows, t):
     return next((w for w in windows if w[0] <= t <= w[1]), None)
 
 
+def ack_wait_end(image, start):
+    sys.path.insert(0, str(HERE))
+    import capstone
+    import isa
+    chip = isa.sim_chip()
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
+    for ins in cs.disasm(image[start:FLASH_CODE_END], start):
+        if ins.mnemonic in chip.CONDITIONAL and isa.branch_target(ins) <= ins.address:
+            return ins.address + ins.size
+    raise ValueError(f"ack_wait at {start:#06x}: no loop")
+
+
 class Step5Probe(Step4Probe):
     def __init__(self, sim, symbols, image):
         super().__init__(sim, symbols, image)
@@ -2141,7 +2167,9 @@ class Step5Probe(Step4Probe):
         self.waits = []
         self.delays = []
         self.open_publish = None
-        self.chip.add_call_watch(symbols["ack_wait"], Window(lambda c: c.now(), self.wait_return))
+        self.wait_start = None
+        self.chip.add_call_watch(symbols["ack_wait"], Window(self.wait_entry, None))
+        self.chip.add_call_watch(ack_wait_end(image, symbols["ack_wait"]), Window(self.wait_exit, None))
         self.chip.add_call_watch(rom_veneers(("report_build",))["report_build"],
                                  Window(self.build_entry, self.build_return))
         self.chip.add_call_watch(DELAY_ENTRY, Window(lambda c: self.delays.append((c.now(), c.reg("r0"))) and None,
@@ -2167,8 +2195,13 @@ class Step5Probe(Step4Probe):
         self.publishes.append(record)
         self.open_publish = None
 
-    def wait_return(self, chip, t0):
-        self.waits.append((t0, chip.now(), chip.read_ram(REPORT_RAM, 1)[0]))
+    def wait_entry(self, chip):
+        self.wait_start = chip.now()
+
+    def wait_exit(self, chip):
+        if self.wait_start is not None:
+            self.waits.append((self.wait_start, chip.now(), chip.read_ram(REPORT_RAM, 1)[0]))
+            self.wait_start = None
 
     def build_entry(self, chip):
         diag = [chip.read_ram(a, 1)[0] for a in DIAG_BYTES]
@@ -2489,14 +2522,16 @@ def noack_host(runner, prog):
                        bytes(buf).hex())
 
 
-def ack_loop(image, symbols):
+def ack_loop(image_path):
     sys.path.insert(0, str(HERE))
-    import capstone
     import isa
-    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
-    start = symbols["ack_wait"]
-    ret = next(ins for ins in cs.disasm(image[start:start + 64], start) if ins.mnemonic == "bx")
-    loop, problems = isa.ack_loop(image, start, ret.address + ret.size - start)
+    import link
+    import rom
+    linked = link.link_object(image_path.with_name("app.o").read_bytes(), rom.symbols())
+    address, size = linked.functions[isa.ACK_WAIT]
+    loop, problems = isa.ack_loop(image_path.read_bytes(), address, size)
+    if loop is None:
+        return None, [], 0, problems
     return loop["head"], loop["listing"], loop["cycles"], problems
 
 
@@ -2504,7 +2539,7 @@ def noack_check(image_path, symbols):
     chip, _, _, system = sim_imports()
     from frontend import AffinePanel, Finger
     image = image_path.read_bytes()
-    head, listing, static_cycles, loop_problems = ack_loop(image, symbols)
+    head, listing, static_cycles, loop_problems = ack_loop(image_path)
     label, row, col, _ = TOUCH_PLACES[-1]
     panel = AffinePanel(seed=1, fingers=[Finger(TOUCH_MS[0], TOUCH_MS[1], row, col, TOUCH_AMPLITUDE)])
     sim = system.vendor_system(str(image_path), panel=panel, take_point="instr")

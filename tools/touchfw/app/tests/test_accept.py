@@ -42,9 +42,10 @@ class StaticScan(unittest.TestCase):
         self.assertEqual(accept.memory_access(insns[2], state), ("store", accept.FLAGS_RAM, 4))
 
 
-def frames(events, irq4, thread_max=5, handler_max=4, cycle_ps=1):
+def frames(events, irq4, thread_max=5, handler_max=4, cycle_ps=1, end=10 ** 6):
     regions = {r: {"max": m} for r, m in (("flash thread", thread_max), ("flash handler", handler_max), ("cb_row", 3))}
-    return {"events": events, "irq4": irq4, "regions": regions, "cycle_ps": cycle_ps}
+    return {"events": {kind: [t for t in times if t <= end] for kind, times in events.items()}, "events_all": events,
+            "irq4": irq4, "regions": regions, "cycle_ps": cycle_ps, "end_ps": end}
 
 
 class FramesGate(unittest.TestCase):
@@ -76,6 +77,22 @@ class FramesGate(unittest.TestCase):
         self.assertEqual(accept.frames_rows(ours, vendor, 0.5)["exception 17"]["late"], 0)
         self.assertEqual(accept.frames_rows(ours, vendor, 0.5)["exception 17"]["exempt"], 1)
         self.assertEqual(accept.frames_rows(ours, vendor, 0.0)["exception 17"]["late"], 1)
+
+    def test_an_earlier_run_may_fit_events_the_vendor_has_only_after_the_end(self):
+        vendor = frames({"exception 19": [100, 200, 300]}, [], end=250)
+        ours = frames({"exception 19": [90, 190, 240, 290]}, [], end=250)
+        row = accept.frames_rows(ours, vendor, 0.0)["exception 19"]
+        self.assertEqual((row["count"], row["count_ok"], row["late"]), ([3, 2], True, 0))
+
+    def test_an_event_beyond_the_vendor_extension_fails_the_count(self):
+        vendor = frames({"exception 19": [100, 200]}, [], end=250)
+        ours = frames({"exception 19": [90, 150, 190]}, [], end=250)
+        self.assertFalse(accept.frames_rows(ours, vendor, 0.0)["exception 19"]["count_ok"])
+
+    def test_fewer_events_than_the_vendor_inside_the_run_fails_the_count(self):
+        vendor = frames({"exception 19": [100, 200]}, [], end=250)
+        ours = frames({"exception 19": [100]}, [], end=250)
+        self.assertFalse(accept.frames_rows(ours, vendor, 0.0)["exception 19"]["count_ok"])
 
 
 if __name__ == "__main__":
