@@ -556,15 +556,11 @@ pub fn kiosk_states(device: &Device) -> Vec<Encoded> {
             message_type::SELECT_STATE,
             SelectStateResponse { key: KIOSK_BROWSER, state: kiosk_browser::configured().label().into(), missing_state: false, ..Default::default() },
         ),
-        kiosk_engine_state(device),
+        encode(
+            message_type::TEXT_SENSOR_STATE,
+            TextSensorStateResponse { key: KIOSK_ENGINE, state: device.kiosk_browser.engine(), missing_state: false, ..Default::default() },
+        ),
     ]
-}
-
-pub fn kiosk_engine_state(device: &Device) -> Encoded {
-    encode(
-        message_type::TEXT_SENSOR_STATE,
-        TextSensorStateResponse { key: KIOSK_ENGINE, state: device.kiosk_browser.engine(), missing_state: false, ..Default::default() },
-    )
 }
 
 pub fn update_states(device: &Device) -> Vec<Encoded> {

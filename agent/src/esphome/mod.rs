@@ -572,8 +572,9 @@ fn serve_client(
             for (message_type, data) in entities::sensor_states(device) {
                 sender.send(message_type, &data)?;
             }
-            let (message_type, data) = entities::kiosk_engine_state(device);
-            sender.send(message_type, &data)?;
+            for (message_type, data) in entities::kiosk_states(device) {
+                sender.send(message_type, &data)?;
+            }
         }
     }
 }

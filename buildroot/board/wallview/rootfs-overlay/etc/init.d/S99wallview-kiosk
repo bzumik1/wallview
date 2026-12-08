@@ -22,7 +22,7 @@ RETRY_RESET=600
 take_lock() {
 	local attempt=1
 	mkdir -p "$RUNDIR"
-	exec 9> "$LOCK"
+	command exec 9> "$LOCK" || return 1
 	while ! flock -n 9; do
 		[ "$attempt" -lt "$1" ] || return 1
 		attempt=$((attempt + 1))
@@ -210,7 +210,7 @@ start)
 	;;
 stop)
 	mkdir -p "$RUNDIR"
-	: > "$STOPPED"
+	touch "$STOPPED"
 	take_lock "$STOP_LOCK_TRIES"
 	stop_kiosk
 	;;
@@ -225,5 +225,10 @@ restart)
 		exit 1
 	fi
 	start_kiosk
+	if [ -e "$STOPPED" ]; then
+		stop_kiosk
+		echo "kiosk restart: the kiosk was stopped while it started, stopped it again" >&2
+		exit 1
+	fi
 	;;
 esac

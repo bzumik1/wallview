@@ -19,6 +19,7 @@ const KIOSK_SERVICE: &str = "/etc/init.d/S99wallview-kiosk";
 const CMDLINE: &str = "/proc/cmdline";
 const SWITCH_INTERVAL: Duration = Duration::from_secs(60);
 const NOTICE_SHOWN: Duration = Duration::from_secs(30);
+const SETTLE: Duration = Duration::from_secs(5);
 const REASON_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,17 +77,19 @@ enum Start {
 }
 
 impl State {
-    fn begin(&mut self, target: Browser, configured: Browser, now: Instant) -> Start {
+    fn begin(&mut self, target: Browser, configured: Browser, webkit_this_boot: bool, now: Instant) -> Start {
         if self.in_flight.is_some() {
             return Start::Refused("another switch is running".into());
         }
-        if target == configured && self.owed != Some(target) {
+        let retry = self.owed == Some(target) || (target == Browser::Chromium && webkit_this_boot);
+        if target == configured && !retry {
             return Start::Unchanged;
         }
         if let Some(wait) = self.last_switch.map(|last| SWITCH_INTERVAL.saturating_sub(now.saturating_duration_since(last))).filter(|wait| !wait.is_zero()) {
             return Start::Refused(format!("wait {} s", wait.as_secs_f64().ceil() as u64));
         }
         self.in_flight = Some(target);
+        self.notice = None;
         Start::Begin
     }
 
@@ -123,12 +126,23 @@ fn marker_reason(text: &str) -> String {
     }
 }
 
-fn engine_text(notice: Option<&str>, in_flight: Option<Browser>, running: Running, configured: Browser, marker: Option<&str>) -> String {
+fn runs(running: Running, browser: Browser) -> bool {
+    match running {
+        Running::Chromium(_) => browser == Browser::Chromium,
+        Running::WebKit => browser == Browser::WebKit,
+        Running::Neither => false,
+    }
+}
+
+fn engine_text(notice: Option<&str>, in_flight: Option<Browser>, owed: Option<Browser>, running: Running, configured: Browser, marker: Option<&str>) -> String {
     if let Some(notice) = notice {
         return notice.into();
     }
     if let Some(target) = in_flight {
         return format!("Switching to {}", target.label());
+    }
+    if let Some(target) = owed.filter(|target| !runs(running, *target)) {
+        return format!("Switch to {} not done, choose it again", target.label());
     }
     match running {
         Running::Chromium(_) => Browser::Chromium.label().into(),
@@ -157,23 +171,29 @@ impl KioskBrowser {
     }
 
     pub fn engine(&self) -> String {
-        let (notice, in_flight) = {
+        let (notice, in_flight, owed) = {
             let state = self.state.lock().unwrap();
-            (state.notice(Instant::now()).map(str::to_string), state.in_flight)
+            (state.notice(Instant::now()).map(str::to_string), state.in_flight, state.owed)
         };
         let marker = fs::read_to_string(WEBKIT_THIS_BOOT).ok();
-        engine_text(notice.as_deref(), in_flight, kiosk::running(), configured(), marker.as_deref())
+        engine_text(notice.as_deref(), in_flight, owed, kiosk::running(), configured(), marker.as_deref())
     }
 
     pub fn select(&self, label: &str) {
         if let Some(target) = Browser::from_label(label) {
-            let start = self.state.lock().unwrap().begin(target, configured(), Instant::now());
+            let configured = configured();
+            let webkit_this_boot = Path::new(WEBKIT_THIS_BOOT).exists();
+            let start = self.state.lock().unwrap().begin(target, configured, webkit_this_boot, Instant::now());
             match start {
                 Start::Unchanged => {}
                 Start::Refused(reason) => self.refuse(&reason),
                 Start::Begin => {
                     let browser = self.clone();
-                    thread::spawn(move || browser.switch(target));
+                    if let Err(error) = thread::Builder::new().name("kiosk-browser".into()).spawn(move || browser.switch(target)) {
+                        crate::log_warning!("kiosk browser: cannot start the switch: {error}");
+                        self.state.lock().unwrap().in_flight = None;
+                        self.refuse("cannot start the switch");
+                    }
                 }
             }
         }
@@ -198,7 +218,10 @@ impl KioskBrowser {
             let mut state = self.state.lock().unwrap();
             state.in_flight = None;
             match restarted {
-                Some(true) => state.owed = None,
+                Some(true) => {
+                    state.owed = None;
+                    state.notice = None;
+                }
                 Some(false) => {
                     state.owed = Some(target);
                     state.notice = Some(("switch failed: kiosk restart failed".into(), Instant::now()));
@@ -207,6 +230,10 @@ impl KioskBrowser {
             }
         }
         self.changed();
+        if restarted.is_some() {
+            thread::sleep(SETTLE);
+            self.changed();
+        }
     }
 
     fn store(&self, target: Browser) -> Result<(), String> {
@@ -233,7 +260,7 @@ fn restart_kiosk() -> bool {
         .arg("restart")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .process_group(0)
         .status();
     match status {
@@ -274,26 +301,34 @@ mod tests {
     #[test]
     fn a_switch_needs_a_change_no_switch_in_flight_and_a_minute_since_the_last() {
         let now = Instant::now();
-        let mut state = State::default();
-        assert_eq!(state.begin(Browser::WebKit, Browser::WebKit, now), Start::Unchanged);
-        assert_eq!(state.begin(Browser::Chromium, Browser::WebKit, now), Start::Begin);
+        let mut state = State { notice: Some(("switch refused: panel is still starting".into(), now)), ..State::default() };
+        assert_eq!(state.begin(Browser::WebKit, Browser::WebKit, false, now), Start::Unchanged);
+        assert_eq!(state.begin(Browser::Chromium, Browser::WebKit, false, now), Start::Begin);
         assert_eq!(state.in_flight, Some(Browser::Chromium));
-        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, now), Start::Refused("another switch is running".into()));
+        assert_eq!(state.notice, None);
+        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, now), Start::Refused("another switch is running".into()));
         state.in_flight = None;
         state.last_switch = Some(now);
-        assert_eq!(state.begin(Browser::Chromium, Browser::Chromium, now), Start::Unchanged);
-        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, now + Duration::from_millis(20_500)), Start::Refused("wait 40 s".into()));
+        assert_eq!(state.begin(Browser::Chromium, Browser::Chromium, false, now), Start::Unchanged);
+        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, now + Duration::from_millis(20_500)), Start::Refused("wait 40 s".into()));
         assert_eq!(state.in_flight, None);
-        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, now + SWITCH_INTERVAL), Start::Begin);
+        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, now + SWITCH_INTERVAL), Start::Begin);
+    }
+
+    #[test]
+    fn choosing_chromium_again_retries_it_after_a_webkit_fallback() {
+        let now = Instant::now();
+        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, true, now), Start::Begin);
+        assert_eq!(State::default().begin(Browser::WebKit, Browser::WebKit, true, now), Start::Unchanged);
     }
 
     #[test]
     fn a_failed_restart_lets_the_same_choice_run_again() {
         let now = Instant::now();
         let mut state = State { owed: Some(Browser::Chromium), ..State::default() };
-        assert_eq!(state.begin(Browser::Chromium, Browser::Chromium, now), Start::Begin);
+        assert_eq!(state.begin(Browser::Chromium, Browser::Chromium, false, now), Start::Begin);
         let mut other = State { owed: Some(Browser::Chromium), ..State::default() };
-        assert_eq!(other.begin(Browser::WebKit, Browser::WebKit, now), Start::Unchanged);
+        assert_eq!(other.begin(Browser::WebKit, Browser::WebKit, false, now), Start::Unchanged);
     }
 
     #[test]
@@ -326,7 +361,7 @@ mod tests {
 
     #[test]
     fn the_engine_sensor_names_the_running_engine_and_why() {
-        let text = |notice, in_flight, running, configured, marker| engine_text(notice, in_flight, running, configured, marker);
+        let text = |notice, in_flight, running, configured, marker| engine_text(notice, in_flight, None, running, configured, marker);
         assert_eq!(text(Some("switch refused: update on trial"), Some(Browser::WebKit), Running::Chromium(7), Browser::Chromium, None), "switch refused: update on trial");
         assert_eq!(text(None, Some(Browser::Chromium), Running::WebKit, Browser::Chromium, None), "Switching to Chromium");
         assert_eq!(text(None, None, Running::Chromium(7), Browser::WebKit, None), "Chromium");
@@ -335,6 +370,11 @@ mod tests {
         assert_eq!(text(None, None, Running::WebKit, Browser::Chromium, Some("userdata\n")), "WebKit for this boot: userdata");
         assert_eq!(text(None, None, Running::WebKit, Browser::Chromium, Some("")), "WebKit for this boot: unknown");
         assert_eq!(text(None, None, Running::WebKit, Browser::Chromium, None), "WebKit: Chromium not available");
+        let owed = Some(Browser::Chromium);
+        assert_eq!(engine_text(None, None, owed, Running::WebKit, Browser::Chromium, None), "Switch to Chromium not done, choose it again");
+        assert_eq!(engine_text(None, None, owed, Running::Neither, Browser::Chromium, None), "Switch to Chromium not done, choose it again");
+        assert_eq!(engine_text(None, None, owed, Running::Chromium(7), Browser::Chromium, None), "Chromium");
+        assert_eq!(engine_text(None, Some(Browser::Chromium), owed, Running::WebKit, Browser::Chromium, None), "Switching to Chromium");
     }
 
     #[test]
