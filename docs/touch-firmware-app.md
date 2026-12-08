@@ -805,7 +805,9 @@ the ROM call order and argument, the app region against the image modelled from 
 nothing else written, the INT port writes and the 91 cycles from `rom_clock_afe_init` to `rom_nvic_init`.
 `accept.py` (`STEP0_STARTUP_CHECK`) runs ours and the vendor from power-on and through a reset line, watchdog and
 `SYSRESETREQ` reset under the RAM policies `zero`, `kept`, `random` 1 and 2 and requires every lead <= 0, one lead set
-for all 16 start-ups, and no write to the I²C pins or pads before `rom_i2c_init`. Ours minus vendor, cycles:
+for all 16 start-ups, and no write to the I²C pins or pads before `rom_i2c_init`. The MMIO trace records a store's value
+at its access width (a `strb` from a register that holds more than the byte records the byte only), so the order check
+compares what reaches the register. Ours minus vendor, cycles:
 
 | `flash_fetch_ws` | first `timer_load` | `i2c_init` | `clock_afe_init` | `nvic_init` | first `frame_start` |
 |---|---|---|---|---|---|

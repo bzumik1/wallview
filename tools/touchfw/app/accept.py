@@ -554,7 +554,8 @@ class StartupTrace:
         if seg is None:
             return
         write = access == self.write
-        seg["io"].append((self.cycles(seg), "W" if write else "R", address, size, value if write else None))
+        stored = value & ((1 << 8 * size) - 1) if write else None
+        seg["io"].append((self.cycles(seg), "W" if write else "R", address, size, stored))
         if write and "i2c_init" not in seg["points"] and I2C_PIN_REGISTERS & set(range(address, address + size)):
             seg["i2c_pins_early"].append(hex(address))
 

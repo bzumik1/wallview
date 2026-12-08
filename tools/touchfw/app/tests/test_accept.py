@@ -42,6 +42,41 @@ class StaticScan(unittest.TestCase):
         self.assertEqual(accept.memory_access(insns[2], state), ("store", accept.FLAGS_RAM, 4))
 
 
+class FakeChip:
+    cycle_ps = 1
+
+    def now(self):
+        return 0
+
+
+class StartupMmio(unittest.TestCase):
+    def setUp(self):
+        from unicorn import UC_MEM_READ, UC_MEM_WRITE
+        self.read, self.write = UC_MEM_READ, UC_MEM_WRITE
+        self.trace = object.__new__(accept.StartupTrace)
+        self.trace.chip, self.trace.write = FakeChip(), UC_MEM_WRITE
+        self.trace.segments = [{"app": 0, "io": [], "points": {}, "i2c_pins_early": [], "done": False}]
+        self.address = accept.STARTUP_MMIO[0][0]
+
+    def io(self):
+        return self.trace.segments[0]["io"]
+
+    def test_a_store_records_only_the_bytes_of_its_access_width(self):
+        self.trace.on_io(None, self.write, self.address, 1, 0x20000BF0, None)
+        self.trace.on_io(None, self.write, self.address, 2, 0x2000ABCD, None)
+        self.trace.on_io(None, self.write, self.address, 4, -1, None)
+        self.assertEqual([entry[4] for entry in self.io()], [0xF0, 0xABCD, 0xFFFFFFFF])
+
+    def test_a_byte_store_from_a_wider_register_equals_one_from_an_immediate(self):
+        self.trace.on_io(None, self.write, self.address, 1, 0x20000BF0, None)
+        self.trace.on_io(None, self.write, self.address, 1, 0xF0, None)
+        self.assertEqual(self.io()[0], self.io()[1])
+
+    def test_a_load_records_no_value(self):
+        self.trace.on_io(None, self.read, self.address, 1, 0x1234, None)
+        self.assertEqual(self.io(), [(0, "R", self.address, 1, None)])
+
+
 def frames(events, irq4, thread_max=5, handler_max=4, rom_max=3, cycle_ps=1, end=10 ** 6, blocked=(0, 0)):
     regions = {r: {"max": m} for r, m in (("flash thread", thread_max), ("flash handler", handler_max), ("cb_row", 3),
                                           ("rom thread", rom_max), ("rom handler", rom_max))}
