@@ -115,9 +115,9 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   before it. A conditional branch costs 1 cycle and its 2 refill cycles are added when its target is the next
   instruction; they are added before the take-point check, so a branch completes before an exception is taken at
   its target and a horizon inside the refill stops there instead of running the target (in both take points; before
-  2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host programs work on the scheduled time of their event (`chip.event_now()`), not
-  on the CPU time of the block in which it fired, so the timer re-arms without drift and conversion end times are
-  exact.
+  2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host
+  programs work on the scheduled time of their event (`chip.event_now()`), not on the CPU time of the block in which
+  it fired, so the timer re-arms without drift and conversion end times are exact.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
