@@ -46,14 +46,16 @@ TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map
                     "int_release", "cb_edge", "irq4_i2c", "proximity")
 APP_REGION = (0x20000000, 0x20000070)
 ROM_REGION = (0x20000370, 0x20000AF0)
+CFG_POINTER = 0x20000AE8
+EARLY_IMAGE = 108
 FILL = 0xA5
 AFE_REG_1036 = 0x40001036
 STARTUP_TABLES = ((0x20000A8C, 0x232), (0x20000A90, 0x244), (0x20000A94, 0x320), (0x20000A98, 0x200),
                   (0x20000A9C, 0x220))
 STARTUP_CALLBACKS = ((0x20000AB4, "cb_div"), (0x20000AB8, "cb_mod"), (0x20000ABC, "cb_edge"), (0x20000AC0, "cb_row"),
                      (0x20000AC4, "cb_afe_loader"))
-RESET_HANDLER_CYCLES = 615
-INIT_WINDOW_CYCLES = 82
+RESET_HANDLER_CYCLES = 76
+INIT_WINDOW_CYCLES = 617
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))
 DIV_WRAPPER = {"cb_div": 13, "cb_mod": 14}
@@ -308,7 +310,10 @@ class Target:
         name = self.stubs[address]
         r = [uc.reg_read(getattr(self.arm, f"UC_ARM_REG_R{k}")) for k in range(4)]
         state = {"int_port": self.io(INT_PORT), "feed": self.io(WATCHDOG_FEED, 2), "i2c_base": struct.unpack(
-            "<I", bytes(self.chip.read_ram(I2C_BASE, 4)))[0], "sent": self.u8(0x20000064), "report0": self.u8(REPORT), "t": self.chip.now()}
+            "<I", bytes(self.chip.read_ram(I2C_BASE, 4)))[0], "sent": self.u8(0x20000064), "report0": self.u8(REPORT), "t": self.chip.now(),
+                 "sp": uc.reg_read(self.arm.UC_ARM_REG_SP), "cfg_pointer": struct.unpack(
+                     "<I", bytes(self.chip.read_ram(CFG_POINTER, 4)))[0],
+                 "rom_region": bytes(self.chip.read_ram(ROM_REGION[0], ROM_REGION[1] - ROM_REGION[0]))}
         self.calls.append((name, r, state))
         if name in START_UP_CALLS:
             for reg in ("R0", "R1", "R2", "R3", "R12"):
@@ -621,10 +626,11 @@ class TargetAsm(unittest.TestCase):
         t = self.filled()
         entry = t.reset_entry()
         model = startup_image(t.pristine_cfg, self.symbols)
-        ram = bytes(t.chip.read_ram(*ROM_REGION[:1], ROM_REGION[1] - ROM_REGION[0]))
-        self.assertEqual(ram, region(model, ROM_REGION))
-        self.assertEqual(self.ram_outside(ROM_REGION), set())
-        self.assertEqual((entry["sp"], entry["lr"] & ~1 in self.instructions["reset_handler"]), (STACK_TOP, True))
+        top = ROM_REGION[1] - EARLY_IMAGE
+        ram = bytes(t.chip.read_ram(top, EARLY_IMAGE))
+        self.assertEqual(ram, region(model, (top, ROM_REGION[1])))
+        self.assertEqual(self.ram_outside((top, ROM_REGION[1])), set())
+        self.assertEqual((entry["sp"], entry["lr"] & ~1 in self.instructions["reset_handler"]), (top, True))
         self.assertEqual(t.chip.io_store, {AFE_REG_1036: 0xF0})
         self.assertEqual(entry["cycles"], RESET_HANDLER_CYCLES)
 
@@ -637,6 +643,8 @@ class TargetAsm(unittest.TestCase):
         names = [name for name, _, _ in t.calls]
         self.assertEqual(names, ["rom_timer_load", "rom_i2c_init", "rom_clock_afe_init", "rom_nvic_init"])
         self.assertEqual(t.calls[0][1][0], 60)
+        self.assertEqual(t.calls[1][2]["cfg_pointer"], self.symbols["cfg"])
+        self.assertEqual((t.calls[3][2]["sp"], t.calls[3][2]["rom_region"]), (STACK_TOP, region(model, ROM_REGION)))
         self.assertEqual(bytes(t.chip.read_ram(APP_REGION[0], APP_REGION[1] - APP_REGION[0])), region(model, APP_REGION))
         self.assertEqual(self.ram_outside(APP_REGION, ROM_REGION), set())
         self.assertEqual(t.chip.io_store, {AFE_REG_1036: 0xF0, INT_PORT: mask, INT_PORT + 1: 0, INT_PORT + 2: 0, INT_PORT + 3: mask,

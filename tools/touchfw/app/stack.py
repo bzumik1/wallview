@@ -23,6 +23,7 @@ NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "r
 NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
 TRANSIENT_FRAMES = {"mode_loop": 36, "irq4_i2c": 36}
 CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
+SP_READ = re.compile(r"add r[0-7], sp, #(0x[0-9a-f]+|\d+)")
 SP_IMMEDIATE = re.compile(r"sp,\s*(?:sp,\s*)?#(0x[0-9a-f]+|\d+)$")
 
 
@@ -118,19 +119,23 @@ def relocated_start(image, name, address, end, cs):
         raise StackError(f"{name}: does not start with sp = {RAM_TOP:#x}")
     pc = move.address + move.size
     pushed = 0
-    while pc < end:
+    rom_calls = {a: e for e in rom.ENTRIES for a in (e.address, e.veneer) if a is not None}
+    while pc < end and pushed < RAM_TOP - STACK_TOP:
         ins = next(cs.disasm(bytes(image[pc:pc + 4]), pc, count=1), None)
         if ins is None:
             raise StackError(f"{name}: {pc:#06x} does not decode")
         if ins.mnemonic == "bl":
-            break
-        if ins.mnemonic == "push":
+            callee = rom_calls.get(int(ins.op_str.lstrip("#"), 0))
+            if callee is None or RAM_TOP - pushed - callee.stack < STACK_TOP:
+                raise StackError(f"{name}: bl {ins.op_str} at {pc:#06x} before the stack image is complete")
+        elif ins.mnemonic == "push":
             pushed += 4 * len(registers(ins.op_str))
-        elif branches(ins.mnemonic) or "sp" in ins.op_str or ("pc" in ins.op_str and not literal(image, ins)[0]):
+        elif (branches(ins.mnemonic) or ("sp" in ins.op_str and not SP_READ.fullmatch(f"{ins.mnemonic} {ins.op_str}"))
+              or ("pc" in ins.op_str and not literal(image, ins)[0])):
             raise StackError(f"{name}: {ins.mnemonic} {ins.op_str} at {pc:#06x} before the stack image is complete")
         pc += ins.size
     if pushed != RAM_TOP - STACK_TOP:
-        raise StackError(f"{name}: pushes {pushed} bytes before the first call, {RAM_TOP - STACK_TOP} expected")
+        raise StackError(f"{name}: pushes {pushed} bytes in its stack image, {RAM_TOP - STACK_TOP} expected")
     return pc
 
 
