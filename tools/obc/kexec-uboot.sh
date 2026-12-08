@@ -170,8 +170,8 @@ print(f"Image header image_size {size:#x} -> {padded:#x}, file {len(data):#x}")
 		echo "  $load_cmd"
 		[ "$production" = no ] || echo "  $segment_cmd   (otherwise kexec -u and stop)"
 		[ "$production" = no ] || echo "  $precheck_cmd   (read-only)"
-		echo "  echo on > /sys/bus/platform/devices/ff390000.mmc/power/control"
-		[ "$production" = no ] || echo "  $pin_cmd   (otherwise sh /tmp/wv-freq-restore, kexec -u and stop)"
+		echo "  echo on > /sys/bus/platform/devices/ff390000.mmc/power/control   (otherwise echo auto > /sys/bus/platform/devices/ff390000.mmc/power/control, kexec -u and stop)"
+		[ "$production" = no ] || echo "  $pin_cmd   (otherwise sh /tmp/wv-freq-restore, echo auto > /sys/bus/platform/devices/ff390000.mmc/power/control, kexec -u and stop)"
 		echo "  $kick_cmd"
 		exit 0
 	fi

@@ -6,7 +6,7 @@ HEADER_SIZE = 0x40
 ENTRY = 0x00800000
 VALUE = 0xFFFF0000
 EXPECTED = {0xFF2B0200 + 4 * i for i in range(18)} | {0xFF2BC080, 0xFF2BC084}
-FORBIDDEN = {"x0", "x1", "x2", "x3", "w0", "w1", "w2", "w3", "sp", "wsp", "x29", "x30"}
+FORBIDDEN = {"x0", "x1", "x2", "x3", "w0", "w1", "w2", "w3", "sp", "wsp", "x29", "x30", "w29", "w30"}
 
 
 def fail(message):
@@ -42,17 +42,20 @@ def parse_imm(text):
     return value << int(match.group(2) or 0)
 
 
-def instructions(dis, size):
+def instructions(dis, data):
     found = {}
     for line in dis.splitlines():
         match = re.match(r"^\s*([0-9a-f]+):\t([0-9a-f]{8}) \t(\S+)(?:\t(.*))?$", line)
         if match:
-            found[int(match.group(1), 16)] = (match.group(3), (match.group(4) or "").split("//")[0].strip())
+            found[int(match.group(1), 16)] = (int(match.group(2), 16), match.group(3), (match.group(4) or "").split("//")[0].strip())
     code = []
-    for address in range(HEADER_SIZE, size, 4):
+    for address in range(HEADER_SIZE, len(data), 4):
         if address not in found:
             fail(f"no disassembly at {address:#x}")
-        code.append((address, *found[address]))
+        word, mnemonic, operands = found[address]
+        if word != struct.unpack_from("<I", data, address)[0]:
+            fail(f"{address:#x}: the disassembly word {word:#010x} is not the word in the binary")
+        code.append((address, mnemonic, operands))
     return code
 
 
@@ -108,13 +111,13 @@ def main():
     check_header(data)
     if len(data) % 4:
         fail("size is not a multiple of 4")
-    stores = run(instructions(open(sys.argv[2]).read(), len(data)))
+    stores = run(instructions(open(sys.argv[2]).read(), data))
     addresses = [a for a, _ in stores]
     if sorted(addresses) != sorted(EXPECTED) or len(set(addresses)) != len(addresses):
         fail("the stores are not exactly CRU_CLKGATE_CON0-17 and PMUCRU_CLKGATE_CON0-1, once each")
     if any(v != VALUE for _, v in stores):
         fail("a store does not write 0xffff0000")
-    print(f"shim ok: arm64 Image header, {len(stores)} stores of {VALUE:#x} to the CRU and PMUCRU gates, dsb sy, isb, br to {ENTRY:#010x}, x0-x3, sp, x29 and x30 untouched")
+    print(f"shim ok: arm64 Image header, {len(stores)} stores of {VALUE:#x} to the CRU and PMUCRU gates, dsb sy, isb, br to {ENTRY:#010x}, x0-x3, sp, x29 and x30 untouched, disassembly matches the binary")
 
 
 main()
