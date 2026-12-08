@@ -123,9 +123,11 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   fetches. It is added to every instruction fetched from flash and to every data read from flash (literal loads,
   `ldr`/`ldrh`/`ldrb` and `ldm`/`pop` from flash tables), because the Cortex-M0 has one AHB-Lite master and a data
   read is a flash access like a fetch. One access is one word or narrower read, so an `ldm` of n registers pays n
-  times; each access costs `round(flash_fetch_ws × cycle)` ps. In both modes the stall moves the CPU time, so a
-  horizon or fault stop is reached that much earlier; in `block` mode it also moves the time of every later
-  instruction of the block (MMIO time stamps, `now()`), in `instr` mode it ends the instruction later. Reads of ROM
+  times. A fetch adds `flash_fetch_ws` to the instruction's cycles, rounded once per block in `block` mode and once
+  per instruction in `instr` mode; a data read adds `round(flash_fetch_ws × cycle)` ps at once. In both modes the
+  stall moves the CPU time, so a horizon stop comes that much earlier and a fault's time stamp later; in `block`
+  mode it also moves the time of every later instruction of the block (MMIO time stamps, `now()`), in `instr` mode
+  it ends the instruction later. Reads of ROM
   and RAM addresses, and the vector fetch at exception entry and at a tail-chain (part of the 16 entry and 6
   tail-chain cycles), pay nothing. With 0 no read hook is installed.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
