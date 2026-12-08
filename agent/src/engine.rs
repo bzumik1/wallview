@@ -581,6 +581,10 @@ fn read_events(id: u64, stream: &UnixStream, engine: &Engine) -> io::Result<()> 
         }
         for line in lines.push(&buffer[..count], Instant::now())? {
             match parse_line(&line) {
+                Some(Event::Held) => {
+                    engine.publish_from(id, Event::Held);
+                    crate::browser_grant::ensure();
+                }
                 Some(event) => engine.publish_from(id, event),
                 None => crate::log_notice!("engine: ignored a line it does not know"),
             }
