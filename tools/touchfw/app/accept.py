@@ -1658,7 +1658,7 @@ class Step3Probe(Step2Probe):
 
     def step3_items(self):
         return {
-            "callback slot 0x20000abc = cb_edge (all five slots as app_init stores them)":
+            "callback slot 0x20000abc = cb_edge (all five slots as reset_handler stores them)":
                 list(struct.unpack("<5I", self.chip.read_ram(CALLBACK_SLOTS, 20))) == self.callbacks
                 and self.callbacks[2] != 0,
             "detect called with r0 = rom.DETECT_HOOK (Thumb bit), every frame": self.detect_hooks == {self.hook},

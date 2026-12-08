@@ -4,7 +4,6 @@
 #include <stdint.h>
 
 void reset_handler(void);
-void app_init(void);
 void mode_loop(void);
 void hardfault_handler(void);
 void irq_spin(void);
