@@ -2500,8 +2500,9 @@ def step6_code(image, symbols):
         "deep_sleep": (start, end),
         "wait_loop": loop,
         "wait_wfi": sleep[k].address,
-        "tick_bne": main[wfis[0] - 1].address,
-        "flag_test": branch_target(main[wfis[0] - 1]),
+        "tick_beq": main[wfis[0] + 3].address,
+        "flag_test": main[wfis[0] + 4].address,
+        "flag_read": next(ins.address for ins in main[wfis[0] + 4:] if ins.mnemonic == "ldrb"),
         "halt_wfi": main[wfis[1]].address,
         "sleep_bl": next(ins.address for ins in main if ins.mnemonic == "bl"
                          and branch_target(ins) == symbols["deep_sleep"]),
@@ -3068,7 +3069,7 @@ def d105_sweep_check(image_path, symbols):
 
     def targets():
         path = recorder.path
-        pairs = [(code["tick_bne"], path[0], lambda chip: chip.reg("r0") != 0)]
+        pairs = [(code["tick_beq"], path[0], lambda chip: chip.reg("r0") != 0)]
         return pairs + [(x, y, None) for x, y in zip(path, path[1:])]
 
     sim.host.start("sweep", d105_host, held=held, targets=targets)
@@ -3083,7 +3084,7 @@ def d105_sweep_check(image_path, symbols):
         rows.append({"y": f"{r['y']:#06x} {names.get(r['y'], '')}",
                      "landing": None if r["landing"] is None else f"{r['landing']:#06x}",
                      "frames_to_sleep": sleep["frames"] - frames if sleep else None,
-                     "expected": 0 if r["y"] == code["flag_test"] else 1,
+                     "expected": 0 if code["flag_test"] <= r["y"] <= code["flag_read"] else 1,
                      "woke": sleep is not None and sleep["t_out"] is not None})
     d106 = host_writes(sim, 0xD1, 0x06)
     items = {

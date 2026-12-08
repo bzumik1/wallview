@@ -25,11 +25,29 @@ __attribute__((noinline)) static void deep_sleep(void)
     FLAGS |= FLAG_RECAL;
 }
 
-static void frame_wait(void)
+static void tick_wait(void)
 {
-    PAD_CYCLES(19);
+#ifdef HOST_TEST
     while (TICK == 0)
         wait_for_interrupt();
+#else
+    uint32_t tick;
+    __asm volatile("    b 2f\n"
+                   "1:  wfi\n"
+                   "2:  ldrb %0, [%1]\n"
+                   "    cmp %0, #0\n"
+                   "    beq 1b\n"
+                   : "=&l"(tick)
+                   : "l"(&TICK)
+                   : "cc", "memory");
+#endif
+}
+
+static void frame_wait(void)
+{
+    PAD_CYCLES(11);
+    tick_wait();
+    PAD_NOPS(3);
     if (FLAGS & FLAG_SLEEP)
         deep_sleep();
     uint32_t count = FRAME_COUNTER2 + 1;
@@ -39,7 +57,7 @@ static void frame_wait(void)
         for (;;)
             wait_for_interrupt();
     }
-    PAD_NOPS(9);
+    PAD_NOPS(11);
 }
 
 static int scan_skipped(void)
