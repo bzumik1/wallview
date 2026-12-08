@@ -60,6 +60,7 @@ fn network_block(ssid: &[u8], password: &[u8]) -> String {
 pub fn apply(ssid: &[u8], password: &[u8], timeout: Duration) -> Option<String> {
     let config = format!("ctrl_interface=/run/wpa_supplicant\n{}", network_block(ssid, password));
     storage::write_durably(DATA_CONFIG, config.as_bytes()).ok()?;
+    crate::browser_grant::ensure();
     let _ = Command::new(NETWORK_SCRIPT).arg("restart").status();
     let start = Instant::now();
     while start.elapsed() < timeout {

@@ -2,12 +2,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
 pub const FILE_NAME: &str = "browser-allowed";
 pub const DATA_WIFI: &str = "wpa_supplicant.conf";
 pub const BUILTIN_WIFI: &str = "/etc/wpa_supplicant.conf";
+pub const TEMPORARY_PREFIX: &str = ".browser-allowed.";
+pub const TEMPORARY_SUFFIX: &str = ".tmp";
 
 const FORMAT: &str = "wallview-browser-allowed 1";
 const HASH_DOMAIN: &[u8] = b"wallview network trust v1\0";
@@ -103,15 +106,22 @@ pub fn current_wifi_hash(data: &Path, builtin: &Path) -> String {
 }
 
 pub fn write(data: &Path, grant: &Grant) -> io::Result<()> {
-    let target = data.join(FILE_NAME);
-    let temporary = data.join(format!(".{FILE_NAME}.tmp"));
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary = data.join(format!("{TEMPORARY_PREFIX}{}.{sequence}{TEMPORARY_SUFFIX}", std::process::id()));
     let _ = fs::remove_file(&temporary);
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&temporary)?;
-    file.write_all(grant.render().as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, &target)?;
+    let written = write_new(&temporary, grant).and_then(|()| fs::rename(&temporary, data.join(FILE_NAME)));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written?;
     File::open(data)?.sync_all()
+}
+
+fn write_new(path: &Path, grant: &Grant) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
+    file.write_all(grant.render().as_bytes())?;
+    file.sync_all()
 }
 
 pub fn check(data: &Path, current_wifi: &str, owner: u32) -> Verdict {
@@ -207,6 +217,27 @@ mod tests {
         assert!(matches!(check(&data, &wifi, owner()), Verdict::Refused(_)));
         fs::create_dir(data.join("dir")).unwrap();
         assert!(matches!(check(&data.join("dir"), &wifi, owner()), Verdict::Missing));
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn writers_never_share_a_temporary_file_and_leave_none_behind() {
+        let data = scratch("concurrent");
+        let grant = Grant { url_known: true, network_trusted: true, wifi: wifi_hash(None) };
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                let (data, grant) = (data.clone(), grant.clone());
+                std::thread::spawn(move || (0..20).all(|_| write(&data, &grant).is_ok()))
+            })
+            .collect();
+        assert!(writers.into_iter().all(|writer| writer.join().unwrap()));
+        assert_eq!(check(&data, &grant.wifi, owner()), Verdict::Allowed);
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+        fs::remove_file(data.join(FILE_NAME)).unwrap();
+        fs::create_dir(data.join(FILE_NAME)).unwrap();
+        fs::write(data.join(FILE_NAME).join("child"), "x").unwrap();
+        assert!(write(&data, &grant).is_err());
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
         fs::remove_dir_all(&data).unwrap();
     }
 

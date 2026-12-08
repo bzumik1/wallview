@@ -1,6 +1,8 @@
 mod api;
 mod bluetooth;
 mod brightness;
+mod browser_allowed;
+mod browser_grant;
 mod clock;
 mod command;
 mod config;
@@ -69,6 +71,7 @@ fn main() {
     if storage::ready() {
         storage::remove_leftovers();
     }
+    thread::spawn(browser_grant::run);
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
