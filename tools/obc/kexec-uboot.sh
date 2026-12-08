@@ -2,7 +2,8 @@
 set -u
 
 usage() {
-	echo "usage: $0 [--dry-run] [--production] root@PANEL U_BOOT_BIN SHA256 CNTVCT_BIN CNTVCT_SHA256 'LOCK OWNER TEXT'" >&2
+	echo "usage: $0 [--dry-run] root@PANEL U_BOOT_BIN SHA256 CNTVCT_BIN CNTVCT_SHA256 'LOCK OWNER TEXT'" >&2
+	echo "       $0 [--dry-run] --production root@PANEL U_BOOT_BIN SHA256 CNTVCT_BIN CNTVCT_SHA256 SHIM_BIN SHIM_SHA256 'LOCK OWNER TEXT'" >&2
 	echo "       $0 after-power-cycle root@PANEL 'LOCK OWNER TEXT'" >&2
 	exit 2
 }
@@ -25,6 +26,12 @@ if [ "${1:-}" = after-power-cycle ]; then
 	mode=after-power-cycle
 	shift
 	set -- "$1" - - - - "$2"
+fi
+if [ "$production" = yes ]; then
+	[ $# -eq 8 ] || usage
+	shim_bin=$6
+	shim_sum=$7
+	set -- "$1" "$2" "$3" "$4" "$5" "$8"
 fi
 [ $# -eq 6 ] || usage
 
@@ -123,6 +130,13 @@ if [ "$mode" = trial ]; then
 
 	work=$(mktemp -d)
 	trap 'rm -rf "$work"' EXIT
+	if [ "$production" = yes ]; then
+		have_sum=$(shasum -a 256 "$shim_bin" | cut -d' ' -f1)
+		[ "$have_sum" = "$shim_sum" ] || fail "$shim_bin has sha256 $have_sum, expected $shim_sum"
+		[ "$(dd if="$shim_bin" bs=1 skip=56 count=4 2>/dev/null)" = "ARMd" ] || fail "$shim_bin has no arm64 Image header"
+		cp "$bin" "$work/wv-uboot.bin"
+		echo "u-boot.bin goes unchanged as the initrd segment at 0x00800000 ($(wc -c <"$bin" | tr -d ' ') bytes); the shim is the kernel segment at 0x00600000"
+	else
 	python3 -I -c '
 import struct
 import sys
@@ -134,29 +148,25 @@ struct.pack_into("<Q", data, 16, padded)
 open(sys.argv[2], "wb").write(data)
 print(f"Image header image_size {size:#x} -> {padded:#x}, file {len(data):#x}")
 ' "$bin" "$work/wv-uboot.bin" || fail "cannot pad the Image header"
+	fi
 	kexec_sum=$(shasum -a 256 "$work/wv-uboot.bin" | cut -d' ' -f1)
 
 	if [ "$production" = yes ]; then
-		load_cmd='kexec -d -c -l --mem-min=0x00800000 --mem-max=0x009fffff /tmp/wv-uboot.bin 2>/tmp/wv-kexec-d.log'
-		gates=
-		i=0
-		while [ "$i" -lt 18 ]; do
-			gates="$gates$(printf 'devmem 0x%08x 32 0xffff0000' $((0xff2b0200 + 4 * i))) && "
-			i=$((i + 1))
-		done
-		gates="${gates}devmem 0xff2bc080 32 0xffff0000 && devmem 0xff2bc084 32 0xffff0000 && "
-		exec_cmd="${gates}kexec -e"
+		load_cmd='kexec -d -c -l --mem-min=0x00600000 --mem-max=0x009fffff --initrd=/tmp/wv-uboot.bin /tmp/wv-shim.bin 2>/tmp/wv-kexec-d.log'
+		exec_cmd='kexec -e'
 	else
 		load_cmd='kexec -c -l /tmp/wv-uboot.bin'
 		exec_cmd='kexec -e'
 	fi
-	segment_cmd='grep -E "kernel_segment|^segment\[[0-9]+\]\.mem(sz)? " /tmp/wv-kexec-d.log; grep -q "kernel_segment: 0000000000800000$" /tmp/wv-kexec-d.log && grep -q "^segment\[[0-9]*\]\.mem   = 0x800000$" /tmp/wv-kexec-d.log'
+	usize=$(printf '%x' "$(wc -c <"$bin")")
+	segment_cmd='grep -E "kernel_segment|^initrd: |^dtb: |^segment\[[0-9]+\]\.(mem|memsz|bufsz) " /tmp/wv-kexec-d.log; grep -q "kernel_segment: 0000000000600000$" /tmp/wv-kexec-d.log && grep -q "^initrd: base 800000, size '"$usize"'h " /tmp/wv-kexec-d.log && grep -q "^segment\[0\]\.mem   = 0x600000$" /tmp/wv-kexec-d.log && grep -q "^segment\[1\]\.mem   = 0x800000$" /tmp/wv-kexec-d.log && grep -q "^segment\[1\]\.bufsz = 0x'"$usize"'$" /tmp/wv-kexec-d.log'
 	precheck_cmd='grep -E "^ *(clk_i2c0|pclk_i2c0) " /sys/kernel/debug/clk/clk_summary; echo "CRU_CLKGATE_CON12 $(devmem 0xff2b0230 32) CRU_CLKGATE_CON14 $(devmem 0xff2b0238 32)"; for p in /sys/devices/system/cpu/cpufreq/policy*; do echo "$p $(cat $p/scaling_governor) cur $(cat $p/scaling_cur_freq) min $(cat $p/scaling_min_freq) max $(cat $p/scaling_max_freq)"; done; for d in /sys/class/devfreq/*; do [ -e "$d/cur_freq" ] && echo "$d $(cat $d/governor) cur $(cat $d/cur_freq) min $(cat $d/min_freq) max $(cat $d/max_freq)"; done; true'
 	pin_cmd='r=/tmp/wv-freq-restore; : > $r; for p in /sys/devices/system/cpu/cpufreq/policy*; do f=$(cat $p/scaling_cur_freq) && echo "echo $(cat $p/scaling_max_freq) > $p/scaling_max_freq; echo $(cat $p/scaling_min_freq) > $p/scaling_min_freq" >> $r && echo $f > $p/scaling_min_freq && echo $f > $p/scaling_max_freq && echo "$p pinned at $f" || exit 1; done; for d in /sys/class/devfreq/*; do [ -e "$d/cur_freq" ] || continue; f=$(cat $d/cur_freq) && echo "echo $(cat $d/max_freq) > $d/max_freq; echo $(cat $d/min_freq) > $d/min_freq" >> $r && echo $f > $d/min_freq && echo $f > $d/max_freq && echo "$d pinned at $f" || exit 1; done'
 	kick_cmd="sync; end=\$((\$(date +%s) + 7)); last=\$(devmem 0xff1e0008); while [ \"\$(date +%s)\" -lt \"\$end\" ]; do now=\$(devmem 0xff1e0008); [ \$((now)) -gt \$((last)) ] && break; last=\$now; done; /tmp/wv-cntvct-k; (sleep 1; $exec_cmd) </dev/null >/dev/null 2>&1 &"
 
 	if [ "$dry_run" = yes ]; then
 		echo "DRY RUN: nothing is sent to $panel; the trial runs these commands on the panel, in this order, after the lock, health, reset bit, BUCK4_CMIN, RK809 and watchdog checks:"
+		[ "$production" = no ] || echo "  sha256sum /tmp/wv-uboot.bin /tmp/wv-shim.bin   (must be $want_sum and $shim_sum)"
 		echo "  $load_cmd"
 		[ "$production" = no ] || echo "  $segment_cmd   (otherwise kexec -u and stop)"
 		[ "$production" = no ] || echo "  $precheck_cmd   (read-only)"
@@ -204,15 +214,21 @@ echo "RK809 BUCK4_CMIN before: $(on_panel 'grep ^c6: /sys/kernel/debug/regmap/0-
 echo "CRU_GLB_RST_CON before: $(on_panel 'devmem 0xff2b00c0 32'), CRU_GLB_RST_ST before: $(on_panel 'devmem 0xff2b00b4 32')"
 on_panel 'cat > /tmp/wv-uboot.bin' <"$work/wv-uboot.bin" || fail "copy to the panel failed"
 on_panel "sha256sum /tmp/wv-uboot.bin | grep -q '^$kexec_sum '" || fail "copy on the panel does not match"
+if [ "$production" = yes ]; then
+	[ "$kexec_sum" = "$want_sum" ] || fail "the copy for the panel is not the pinned u-boot.bin"
+	on_panel 'cat > /tmp/wv-shim.bin' <"$shim_bin" || fail "shim copy to the panel failed"
+	on_panel "sha256sum /tmp/wv-shim.bin | grep -q '^$shim_sum '" || fail "shim copy on the panel does not match"
+	echo "on the panel: u-boot.bin $want_sum, shim $shim_sum"
+fi
 on_panel "$load_cmd" || { [ "$production" = no ] || on_panel 'tail -20 /tmp/wv-kexec-d.log'; fail "kexec load failed; nothing changed"; }
 if [ "$production" = yes ]; then
-	on_panel "$segment_cmd" || { on_panel 'kexec -u'; fail "the kernel segment is not at 0x00800000; kexec unloaded"; }
-	echo "kernel segment at 0x00800000"
-	on_panel "$precheck_cmd" | sed 's/^/before the gates: /'
+	on_panel "$segment_cmd" || { on_panel 'kexec -u'; fail "the segment layout is not shim at 0x00600000 and u-boot.bin at 0x00800000; kexec unloaded"; }
+	echo "segments: shim (kernel) at 0x00600000, u-boot.bin (initrd, $usize bytes hex) at 0x00800000; purgatory checks both by sha256, then enters the shim"
+	on_panel "$precheck_cmd" | sed 's/^/before kexec: /'
 	f4=$(printf '%s\n' "$regs" | sed -n "s/^f4: //p")
 	case "$f4" in
-	[0-9a-f][0-9a-f]) if [ $((0x$f4 & 0x18)) = 16 ]; then echo "RK809 f4 $f4: SLPPIN already power-down, so the kexec -e shutdown writes nothing over I2C0 (regmap cache)"; else echo "WARNING: RK809 f4 $f4: the kexec -e shutdown writes f4 over I2C0, which closes the I2C0 gates again; a FAIL 8:0 is then not evidence against U-Boot proper"; fi ;;
-	*) echo "WARNING: RK809 f4 unreadable; the kexec -e shutdown may write it over I2C0" ;;
+	[0-9a-f][0-9a-f]) if [ $((0x$f4 & 0x18)) = 16 ]; then echo "RK809 f4 $f4: SLPPIN already power-down; the kexec -e shutdown still reads f4 over I2C0 and closes the I2C0 gates, which the shim opens again after Linux"; else echo "WARNING: RK809 f4 $f4: the kexec -e shutdown also writes f4 (SLPPIN power-down) over I2C0"; fi ;;
+	*) echo "WARNING: RK809 f4 unreadable" ;;
 	esac
 fi
 t0_start=$(date +%s)
@@ -231,7 +247,7 @@ if [ "$production" = yes ]; then
 fi
 ck=$(on_panel "$kick_cmd")
 if [ "$production" = yes ]; then
-	echo "cntvct at the watchdog ping: ${ck:-none}; then a 1 s wait, the 20 gate writes (one devmem process each) and kexec -e, which runs only if all 20 succeeded"
+	echo "cntvct at the watchdog ping: ${ck:-none}; kexec -e about 1 s later; after Linux and purgatory the shim writes the 20 gates and branches to 0x00800000"
 else
 	echo "cntvct at the watchdog ping, kexec -e about 1 s later: ${ck:-none}"
 fi
@@ -277,11 +293,13 @@ case "$rst:$cmin:$counter" in
 0:96:yes) result=pass ;;
 0:96:no) echo "UNKNOWN: BUCK4_CMIN 0x60 set and no reset bit, but the system counter restarted or could not be read" ;;
 8:96:*) echo "FAIL: U-Boot proper ran, then the watchdog reset through the vendor chain" ;;
-8:0:*) echo "FAIL: the watchdog reset before U-Boot proper probed the RK809"; [ "$production" = no ] || echo "FAIL 8:0 with --production: Linux may have closed the I2C0 gates after the devmem writes (see the f4 and clock lines above); goes to Jakub and a re-review" ;;
+8:0:*) echo "FAIL: the watchdog reset before U-Boot proper probed the RK809"; [ "$production" = no ] || echo "FAIL 8:0 with --production: U-Boot proper did not reach the RK809 probe, or the shim or the segment layout is wrong (see the segment lines above); goes to Jakub and a re-review" ;;
 0:0:no) echo "UNKNOWN: no reset bit, BUCK4_CMIN 0x60 clear, the system counter restarted or could not be read (a PMIC restart?)" ;;
 *) echo "UNKNOWN: CRU_GLB_RST_ST bits 5:0 $rst, BUCK4_CMIN bits 0x60 $cmin" ;;
 esac
 if [ "$result" != pass ]; then
+	echo "RK809 POWER_EN_SAVE after: $(on_panel 'grep -E "^(99|a4):" /sys/kernel/debug/regmap/0-0020/registers' | tr '\n' ' ')"
+	on_panel dmesg | sed 's/^/dmesg: /'
 	[ "$cmin" != 96 ] || echo "BUCK4_CMIN bits 0x60 are set: power-cycle switch.zasuvka (off 15 s, then on again), then run $0 after-power-cycle"
 	exit 1
 fi

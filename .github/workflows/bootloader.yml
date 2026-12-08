@@ -43,13 +43,16 @@ jobs:
           sh -n tools/build-bootloader.sh
           for f in tools/obc/*.sh; do sh -n "$f"; done
           shellcheck -S warning -e SC3043 tools/build-bootloader.sh tools/obc/*.sh
-          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py
+          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py tools/obc/kexec-shim-check.py
 
       - name: Test the boot guard decisions
         run: sh tools/obc/test-spl-guard.sh
 
       - name: Test the rescue script
         run: sh tools/obc/test-obc-rescue.sh
+
+      - name: Build and check the kexec shim
+        run: sh tools/obc/test-kexec-shim.sh
 
       - name: Fetch rkbin
         run: |
