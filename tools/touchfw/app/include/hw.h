@@ -106,12 +106,17 @@ __asm(".macro pad_wait_straight reg, cycles\n"
       ".endif\n"
       ".endm\n");
 
-#define PAD_WAIT(n)                                                                                                   \
+#define PAD_WAIT_MIX(n, loads, nops)                                                                                  \
     do {                                                                                                              \
         uint32_t pad_count;                                                                                           \
         uint32_t pad_load;                                                                                            \
-        __asm volatile("pad_wait %0, %1, %c2, 6, 8" : "=&l"(pad_count), "=&l"(pad_load) : "i"(n) : "cc");           \
+        __asm volatile("pad_wait %0, %1, %c2, %c3, %c4"                                                               \
+                       : "=&l"(pad_count), "=&l"(pad_load)                                                            \
+                       : "i"(n), "i"(loads), "i"(nops)                                                                \
+                       : "cc");                                                                                       \
     } while (0)
+
+#define PAD_WAIT(n) PAD_WAIT_MIX(n, 6, 8)
 
 #define PAD_CYCLES(n)                                                                                               \
     do {                                                                                                              \
@@ -138,6 +143,7 @@ __asm(".macro pad_wait_straight reg, cycles\n"
 #else
 #define PAD_CYCLES(n) ((void)0)
 #define PAD_WAIT(n) ((void)0)
+#define PAD_WAIT_MIX(n, loads, nops) ((void)0)
 #define PAD_NOPS(n) ((void)0)
 #define PAD_PUSH_11() ((void)0)
 #define MOVS_IMM(var, n) ((var) = (n))

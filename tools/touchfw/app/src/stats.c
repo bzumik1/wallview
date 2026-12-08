@@ -109,7 +109,7 @@ void row_spread_stat(void)
     for (uint32_t row = 0; row < MAP_ROWS; row++)
         sum += spread[row] - lowest;
     ROW_SPREAD = (uint8_t)sum;
-    PAD_WAIT(681);
+    PAD_WAIT_MIX(681, 34, 26);
 }
 
 #ifdef HOST_TEST
