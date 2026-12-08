@@ -118,6 +118,19 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host
   programs work on the scheduled time of their event (`chip.event_now()`), not on the CPU time of the block in which
   it fired, so the timer re-arms without drift and conversion end times are exact.
+- **Flash wait states.** `flash_fetch_ws` (cycles, may be fractional, default 0) is the cost of one flash access in
+  `0x0000-0x1DFF` [I]; the option keeps its name, but since 2026-12-08 it applies to every flash access, not only
+  fetches. It is added to every instruction fetched from flash and to every data read from flash (literal loads,
+  `ldr`/`ldrh`/`ldrb` and `ldm`/`pop` from flash tables), because the Cortex-M0 has one AHB-Lite master and a data
+  read is a flash access like a fetch. One access is one word or narrower read, so an `ldm` of n registers pays n
+  times. A fetch adds `flash_fetch_ws` to the instruction's cycles, rounded once per block in `block` mode and once
+  per instruction in `instr` mode; a data read adds `round(flash_fetch_ws × cycle)` ps at once. In both modes the
+  stall moves the CPU time, so a horizon stop comes that much earlier and a fault's time stamp later; in `block`
+  mode it also moves the time of every later instruction of the block (MMIO time stamps, `now()`), in `instr` mode
+  it ends the instruction later. Reads of ROM
+  and RAM addresses, and the vector fetch at exception entry and at a tail-chain (part of the 16 entry and 6
+  tail-chain cycles), pay nothing. With `alignment_check` an unaligned read that traps pays nothing either, since it
+  does not complete. With 0 no read hook is installed.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
@@ -430,7 +443,7 @@ measured 0.66-0.70 ms on `cfg[0x01]` 48-127 images), which stays held out:
 |---|---|---|
 | T1 one clock 24.19 MHz, no wait states | 0.553 / 0.569 ms | 0.592 ms |
 | T2 mode-0 clock 2/3 of mode 1 | 0.829 / 0.853 ms | 0.887 ms (16.13 MHz everywhere) |
-| T3 flash fetch +0.74 cycles per instruction | 0.574 / 0.594 ms | 0.628 ms |
+| T3 flash +0.74 cycles per flash access (fetch and data read) | 0.574 / 0.594 ms (fetches only, before 2026-12-08) | 0.630 ms (0.628 with fetches only) |
 | T4 one RAM wait state, 27.22 MHz | 0.601 / 0.617 ms | not modelled yet |
 
 Calibration targets (idle and post-lift periods, the two timeout loops, q, `D1 0E` reset, bare-frame comb) and
@@ -605,7 +618,7 @@ other):
 | take point | block against `instr` with the scan noise of the affine panel: 168 of 211 report lines differ in content, 642 against 640 frames; with the scan noise off: identical content, INT edges within 29 µs | the difference is the time-keyed noise, not the interrupt model; both arms of a comparison use the same take point; `instr` for own firmware |
 | I²C stretch or deadline | identical, no overrun, also in dump mode | the vendor handler answers within one byte time |
 | `q_listen` 30 / 60 / 120 µs | post-reset pulse 11.88 / 12.11 / 12.60 ms | `q_listen` is fitted on the bare-frame comb (C6) |
-| CPU clock, flash wait states | R → F 0.592 (T1), 0.628 (T3), 0.887 ms (16.13 MHz) | held out (H2) |
+| CPU clock, flash wait states | R → F 0.592 (T1), 0.630 (T3), 0.887 ms (16.13 MHz) | held out (H2) |
 | interrupt lines level or pulse | identical with H-a and restart | constraint on own firmware: it must acknowledge every interrupt it takes |
 | mode-6 conversion duration `0x81` | unknown (0.771 ms fallback): watchdog reset after `D1 20` … `D1 09`; 60 µs: no reset | S5 below |
 | mode 1, then `D1 09` (probe runs 72, 73) | no reset, 100 `ok` reads | matches the chip |

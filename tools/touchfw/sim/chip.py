@@ -123,6 +123,8 @@ class Chip:
         self.flash = bytes(flash)
         self.rom = bytes(rom)
         self.cycle_ps = round(PS / self.config.f_cpu_hz)
+        self.flash_read_ps = round(self.config.flash_fetch_ws * self.cycle_ps)
+        self.flash_read_shifts_block = self.config.take_point == "block"
         self.t = 0
         self.event_t = 0
         self.lines = {}
@@ -184,6 +186,8 @@ class Chip:
         mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._on_ram_guard, begin=RAM_USED_END,
                     end=RAM_BASE + RAM_SIZE - 1)
         mu.hook_add(UC_HOOK_INTR, self._on_intr)
+        if self.config.flash_fetch_ws:
+            mu.hook_add(UC_HOOK_MEM_READ, self._on_flash_read, begin=0, end=FLASH_SIZE - 1)
         if self.config.alignment_check:
             mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._on_align, begin=0, end=RAM_BASE + RAM_SIZE - 1)
         if self.config.take_point == "instr":
@@ -617,6 +621,13 @@ class Chip:
         else:
             self.stop_req = ("fault", uc.reg_read(A.UC_ARM_REG_PC), f"cpu exception {intno}")
         uc.emu_stop()
+
+    def _on_flash_read(self, uc, access, address, size, value, user):
+        if self.config.alignment_check and address % size:
+            return
+        self.t += self.flash_read_ps
+        if self.flash_read_shifts_block:
+            self.cur_t0 += self.flash_read_ps
 
     def _on_align(self, uc, access, address, size, value, user):
         if size > 1 and address % size:

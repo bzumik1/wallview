@@ -12,7 +12,7 @@ sys.path.insert(0, str(SIM))
 sys.path.insert(0, str(HERE))
 
 import fwbuild
-from chip import FLASH_SIZE, MS, ROM_SIZE, US, Chip, Config
+from chip import FLASH_SIZE, MS, RAM_BASE, ROM_BASE, ROM_SIZE, US, Chip, Config
 from frontend import PanelModel
 from host import mainline_driver, write_bytes
 from system import System, boot_residue_spec
@@ -504,6 +504,141 @@ class TakenBranch(unittest.TestCase):
     def test_branch_not_taken_has_no_refill(self):
         for take_point, pend in (("instr", 3), ("block", 3)):
             self.assertEqual(entry_at_branch(take_point, pend, taken=False), (3 + 16, BRANCH_AT + 2), (take_point, pend))
+
+
+FLASH_READ_MMIO = 0x40002F00
+
+
+def flash_read_image():
+    flash = bytearray(FLASH_SIZE)
+    struct.pack_into("<II", flash, 0, STACK_TOP, 0xC0 | 1)
+    struct.pack_into("<9H", flash, 0xC0, 0x490B, 0x480C, 0x6008, 0xA20C, 0xCA78, 0x9F00, 0x681F, 0x6048, 0xE7FE)
+    struct.pack_into("<6I", flash, 0xF0, FLASH_READ_MMIO, 0x1234, 0x8000, 1, 2, 3)
+    return bytes(flash), bytes(ROM_SIZE)
+
+
+def flash_read_stamps(take_point, ws):
+    flash, rom = flash_read_image()
+    chip = Chip(flash, rom, Config(take_point=take_point, flash_fetch_ws=ws))
+    stamps = []
+    chip.mmio_listeners.append(lambda address, size, value: stamps.append(chip.now()))
+    t0 = chip.halted_until
+    chip.run(t0 + 100 * chip.cycle_ps)
+    return [round((t - t0) / chip.cycle_ps) for t in stamps], chip
+
+
+LDR_R0_R1 = 0x6808
+LDRB_R0_R1 = 0x7808
+LDRH_R0_R1 = 0x8808
+STR_R0_R2 = 0x6010
+STR_R4_R2 = 0x6014
+POP_R4_R7_FROM_R1 = (0x466B, 0x468D, 0xBCF0, 0x469D)
+
+
+def literal_load(rd, at, literal):
+    return 0x4800 | rd << 8 | (literal - ((at + 4) & ~3)) // 4
+
+
+def access_ps(take_point, ws, address, body=(LDR_R0_R1,), store=STR_R0_R2, base=0xC0, alignment_check=False):
+    flash, rom = bytearray(FLASH_SIZE), bytearray(ROM_SIZE)
+    struct.pack_into("<II", flash, 0, STACK_TOP, base | 1)
+    code = [literal_load(1, base, base + 0x20), literal_load(2, base + 2, base + 0x24), *body, store, 0xE7FE]
+    mem, offset = (rom, base - ROM_BASE) if base >= ROM_BASE else (flash, base)
+    struct.pack_into(f"<{len(code)}H", mem, offset, *code)
+    struct.pack_into("<2I", mem, offset + 0x20, address, FLASH_READ_MMIO)
+    chip = Chip(bytes(flash), bytes(rom), Config(take_point=take_point, flash_fetch_ws=ws,
+                                                 alignment_check=alignment_check))
+    stamps = []
+    chip.mmio_listeners.append(lambda address, size, value: stamps.append(chip.now()))
+    t0 = chip.halted_until
+    chip.run(t0 + 100 * chip.cycle_ps)
+    faults = [f["t_ps"] - t0 for f in chip.findings if f["kind"] == "fault"]
+    return (stamps[0] - t0 if stamps else faults[0]), chip
+
+
+def loop_count(take_point, ws, horizon_cycles):
+    flash = bytearray(FLASH_SIZE)
+    struct.pack_into("<II", flash, 0, STACK_TOP, 0xC0 | 1)
+    struct.pack_into("<4HI", flash, 0xC0, 0x2000, 0x4901, 0x3001, 0xE7FC, 0x1234)
+    chip = Chip(bytes(flash), bytes(ROM_SIZE), Config(take_point=take_point, flash_fetch_ws=ws))
+    t0 = chip.halted_until
+    chip.run(t0 + horizon_cycles * chip.cycle_ps)
+    return chip.reg("r0"), chip.reg("pc")
+
+
+class FlashDataWaitStates(unittest.TestCase):
+    def test_zero_wait_states_charge_no_data_reads(self):
+        for take_point in ("block", "instr"):
+            self.assertEqual(flash_read_stamps(take_point, 0)[0], [4, 16], take_point)
+
+    def test_each_flash_data_access_pays_the_wait_states(self):
+        for take_point in ("block", "instr"):
+            self.assertEqual(flash_read_stamps(take_point, 1)[0], [4 + 2 + 2, 16 + 7 + 6], take_point)
+            self.assertEqual(flash_read_stamps(take_point, 2)[0], [4 + 4 + 4, 16 + 14 + 12], take_point)
+
+    def test_mmio_after_a_flash_read_in_the_same_block_is_shifted(self):
+        stamps, chip = flash_read_stamps("block", 1)
+        self.assertIn(0xC0, chip.coverage)
+        self.assertNotIn(0xC4, chip.coverage)
+        self.assertNotIn(0xCE, chip.coverage)
+        self.assertEqual(stamps, [8, 29])
+        self.assertEqual(chip.flash_read_ps, chip.cycle_ps)
+
+    def test_a_read_of_the_last_flash_word_pays_and_a_ram_read_does_not(self):
+        for take_point in ("block", "instr"):
+            for ws in (1, 0.74):
+                flash, chip = access_ps(take_point, ws, FLASH_SIZE - 4)
+                ram, _ = access_ps(take_point, ws, RAM_BASE)
+                self.assertEqual(chip.flash_read_ps, round(ws * chip.cycle_ps), (take_point, ws))
+                self.assertEqual(flash - ram, chip.flash_read_ps, (take_point, ws))
+
+    def test_both_ends_of_flash_pay_and_the_bytes_after_it_do_not(self):
+        for take_point in ("block", "instr"):
+            for ws in (1, 0.74):
+                ram, chip = access_ps(take_point, ws, RAM_BASE, (LDRB_R0_R1,))
+                cases = ((0, LDR_R0_R1, 1), (FLASH_SIZE - 1, LDRB_R0_R1, 1), (FLASH_SIZE - 2, LDRH_R0_R1, 1),
+                         (FLASH_SIZE, LDRB_R0_R1, 0), (FLASH_SIZE, LDR_R0_R1, 0), (ROM_BASE - 4, LDR_R0_R1, 0))
+                for address, load, reads in cases:
+                    t, _ = access_ps(take_point, ws, address, (load,))
+                    self.assertEqual(t - ram, reads * chip.flash_read_ps, (take_point, ws, hex(address), hex(load)))
+
+    def test_byte_halfword_and_pop_reads_from_flash_pay_per_access(self):
+        for take_point in ("block", "instr"):
+            for ws in (1, 2):
+                for body, store, reads in (((LDRB_R0_R1,), STR_R0_R2, 1), ((LDRH_R0_R1,), STR_R0_R2, 1),
+                                           (POP_R4_R7_FROM_R1, STR_R4_R2, 4)):
+                    flash, chip = access_ps(take_point, ws, 0x100, body, store)
+                    ram, _ = access_ps(take_point, ws, RAM_BASE, body, store)
+                    self.assertEqual(flash - ram, reads * ws * chip.cycle_ps, (take_point, ws, hex(body[0])))
+
+    def test_rom_code_pays_only_for_its_flash_data_read(self):
+        for take_point in ("block", "instr"):
+            for ws in (1, 0.74):
+                flash, chip = access_ps(take_point, ws, 0x100, base=ROM_BASE)
+                ram, _ = access_ps(take_point, ws, RAM_BASE, base=ROM_BASE)
+                self.assertEqual(ram, 6 * chip.cycle_ps, (take_point, ws))
+                self.assertEqual(flash, ram + chip.flash_read_ps, (take_point, ws))
+
+    def test_horizon_stop_comes_earlier_by_the_data_reads(self):
+        for take_point, stop_at_ws0 in (("block", 0xC2), ("instr", 0xC6)):
+            self.assertEqual(loop_count(take_point, 0, 100), (17, stop_at_ws0), take_point)
+            self.assertEqual(loop_count(take_point, 1, 100), (10, 0xC2), take_point)
+            self.assertEqual(loop_count(take_point, 2, 100), (7, 0xC2), take_point)
+
+    def test_fractional_wait_states_are_not_rounded_to_whole_cycles(self):
+        self.assertEqual(loop_count("block", 0.74, 200), (23, 0xC2))
+        self.assertEqual(loop_count("instr", 0.74, 200), (22, 0xC4))
+
+    def test_an_unaligned_flash_read_that_traps_pays_nothing(self):
+        for take_point in ("block", "instr"):
+            for ws in (1, 0.74):
+                flash, _ = access_ps(take_point, ws, 0x101, alignment_check=True)
+                ram, _ = access_ps(take_point, ws, RAM_BASE + 1, alignment_check=True)
+                self.assertEqual(flash, ram, (take_point, ws))
+                flash, chip = access_ps(take_point, ws, 0x102, (LDRH_R0_R1,), alignment_check=True)
+                ram, _ = access_ps(take_point, ws, RAM_BASE + 2, (LDRH_R0_R1,), alignment_check=True)
+                self.assertEqual(chip.findings, [], (take_point, ws))
+                self.assertEqual(flash - ram, chip.flash_read_ps, (take_point, ws))
 
 
 DIGEST_CODE = """
