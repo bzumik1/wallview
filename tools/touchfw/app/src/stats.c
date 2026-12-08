@@ -109,7 +109,7 @@ void row_spread_stat(void)
     for (uint32_t row = 0; row < MAP_ROWS; row++)
         sum += spread[row] - lowest;
     ROW_SPREAD = (uint8_t)sum;
-    PAD_CYCLES(681);
+    PAD_WAIT(681);
 }
 
 #ifdef HOST_TEST
@@ -161,7 +161,7 @@ __attribute__((naked)) void raised_map_counter(void)
         "    pad_cycles r0, 10\n"
         "    bx lr\n"
         "2:  push {r4, r5, r6, lr}\n"
-        "    pad_cycles r0, 2114\n"
+        "    pad_wait r0, r1, 2114, 6, 8\n"
         "    ldr r0, =0x2000044c\n"
         "    movs r1, #104\n"
         "    adds r1, r1, r0\n"
@@ -501,7 +501,7 @@ __attribute__((naked)) static void common_mode_rows(void)
         "    cmp r1, r7\n"
         "    bne 20b\n"
         "    b 40f\n"
-        "30: pad_cycles r6, 36\n"
+        "30: pad_wait r6, r3, 36, 6, 8\n"
         "31: ldrh r5, [r1]\n"
         "    sxth r5, r5\n"
         "    cmp r5, r2\n"
@@ -564,7 +564,7 @@ static inline void young_limit_one(void)
 void noise_stat_cm(void)
 {
     young_limit_one();
-    PAD_CYCLES(PAD_NOISE_STAT);
+    PAD_WAIT(PAD_NOISE_STAT);
     uint32_t row_spread = ROW_SPREAD;
     struct diff_sums s;
     diff_sums(&s);
@@ -574,7 +574,7 @@ void noise_stat_cm(void)
         return;
     if (raised_image_check(&s))
         return;
-    PAD_CYCLES(PAD_NOISE_TAIL);
+    PAD_WAIT(PAD_NOISE_TAIL);
     palm_holdoff_update(&s);
     common_mode_rows();
     store_statistics(row_spread);

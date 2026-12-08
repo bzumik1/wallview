@@ -68,7 +68,45 @@ __asm(".macro pad_cycles reg, cycles\n"
       ".endif\n"
       ".endm\n");
 
-#define PAD_CYCLES(n)                                                                                                 \
+__asm(".macro pad_wait_straight reg, cycles\n"
+      "    .rept (\\cycles) / 2\n"
+      "    ldr \\reg, [sp]\n"
+      "    .endr\n"
+      "    .rept (\\cycles) % 2\n"
+      "    nop\n"
+      "    .endr\n"
+      ".endm\n"
+      ".macro pad_wait reg, tmp, cycles, loads, nops\n"
+      ".ifc \\reg, \\tmp\n"
+      "    .error \"pad_wait: reg and tmp must differ\"\n"
+      ".endif\n"
+      ".if ((\\cycles) + 1) / (2 * (\\loads) + (\\nops) + 4) > 255\n"
+      "    .error \"pad_wait: too many cycles for one loop\"\n"
+      ".elseif ((\\cycles) + 1) / (2 * (\\loads) + (\\nops) + 4) > 0\n"
+      "    movs \\reg, #(((\\cycles) + 1) / (2 * (\\loads) + (\\nops) + 4))\n"
+      "1002:\n"
+      "    .rept \\loads\n"
+      "    ldr \\tmp, [sp]\n"
+      "    .endr\n"
+      "    .rept \\nops\n"
+      "    nop\n"
+      "    .endr\n"
+      "    subs \\reg, #1\n"
+      "    bne 1002b\n"
+      "    pad_wait_straight \\reg, ((\\cycles) + 1 - (((\\cycles) + 1) / (2 * (\\loads) + (\\nops) + 4)) * (2 * (\\loads) + (\\nops) + 4))\n"
+      ".else\n"
+      "    pad_wait_straight \\reg, (\\cycles)\n"
+      ".endif\n"
+      ".endm\n");
+
+#define PAD_WAIT(n)                                                                                                   \
+    do {                                                                                                              \
+        uint32_t pad_count;                                                                                           \
+        uint32_t pad_load;                                                                                            \
+        __asm volatile("pad_wait %0, %1, %c2, 6, 8" : "=&l"(pad_count), "=&l"(pad_load) : "i"(n) : "cc");           \
+    } while (0)
+
+#define PAD_CYCLES(n)                                                                                               \
     do {                                                                                                              \
         uint32_t pad_count;                                                                                           \
         __asm volatile("pad_cycles %0, %c1" : "=&l"(pad_count) : "i"(n) : "cc");                                     \
@@ -88,6 +126,7 @@ __asm(".macro pad_cycles reg, cycles\n"
 #define PAD_NOPS(n) __asm volatile(PAD_NOP_LINES_##n)
 #else
 #define PAD_CYCLES(n) ((void)0)
+#define PAD_WAIT(n) ((void)0)
 #define PAD_NOPS(n) ((void)0)
 #endif
 
