@@ -112,7 +112,10 @@ unicorn runs the instructions; everything around them is written in Python [C, s
 - **Time.** Integer picoseconds; Cortex-M0 cycle counts per instruction class (loads and stores 2, `push`/`pop` 1 + N,
   `pop {pc}` 4 + N, taken branch 3, `bl` 4, `mrs`/`msr`/barriers 4, `mov pc` 3, exception entry and return 16,
   tail-chain 6 [I]); the time of an MMIO access inside a block is the block start plus the cost of the instructions
-  before it. Peripheral events and host programs work on the scheduled time of their event (`chip.event_now()`), not
+  before it. A conditional branch costs 1 cycle and its 2 refill cycles are added when its target is the next
+  instruction; they are added before the take-point check, so a branch completes before an exception is taken at
+  its target and a horizon inside the refill stops there instead of running the target (in both take points; before
+  2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host programs work on the scheduled time of their event (`chip.event_now()`), not
   on the CPU time of the block in which it fired, so the timer re-arms without drift and conversion end times are
   exact.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a

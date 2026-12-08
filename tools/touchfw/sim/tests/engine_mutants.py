@@ -65,6 +65,54 @@ REVIEW2 = [
      "        best = self._takeable(level)"),
 ]
 MUTANTS = [
+    ("chip.py", "taken-branch penalty dropped when an instruction-mode stop hits the target",
+     "        self._taken_branch(address)\n        if self.stop_req is not None or self.t >= self.horizon or self._takeable() is not None:\n            uc.emu_stop()\n            return\n",
+     "        if self.stop_req is not None or self.t >= self.horizon or self._takeable() is not None:\n            uc.emu_stop()\n            return\n        self._taken_branch(address)\n"),
+    ("chip.py", "taken-branch penalty dropped when a block-mode stop hits the target",
+     ('        self._taken_branch(address)\n'
+      '        if self.stop_req is not None or self.t >= self.horizon or (self.pending & self.enabled\n'
+      '                                                                   and self._takeable() is not None):\n'
+      '            uc.emu_stop()\n'
+      '            return\n'
+      '        if self.boundary_pending:\n'
+      '            self.boundary_pending = False\n'
+      '            self.boundary_hit = True\n'
+      '            uc.emu_stop()\n'
+      '            return\n'
+      '        block = self._decode_block(address, size)\n'
+      '        if block.bad is not None and block.bad.address not in self.bad_hooks:\n'
+      '            bad = block.bad\n'
+      '            if bad.address == address:\n'
+      '                self.stop_req = ("fault", address, f"instruction outside ARMv6-M: {bad.mnemonic} at {address:#06x}")\n'
+      '            else:\n'
+      '                self.bad_hooks.add(bad.address)\n'
+      '                uc.hook_add(UC_HOOK_CODE, self._on_bad, begin=bad.address, end=bad.address)\n'
+      '                uc.ctl_remove_cache(address, address + size)\n'
+      '            uc.emu_stop()\n'
+      '            return\n'
+      '        self.cur_t0 = self.t\n'),
+     ('        if self.stop_req is not None or self.t >= self.horizon or (self.pending & self.enabled\n'
+      '                                                                   and self._takeable() is not None):\n'
+      '            uc.emu_stop()\n'
+      '            return\n'
+      '        if self.boundary_pending:\n'
+      '            self.boundary_pending = False\n'
+      '            self.boundary_hit = True\n'
+      '            uc.emu_stop()\n'
+      '            return\n'
+      '        block = self._decode_block(address, size)\n'
+      '        if block.bad is not None and block.bad.address not in self.bad_hooks:\n'
+      '            bad = block.bad\n'
+      '            if bad.address == address:\n'
+      '                self.stop_req = ("fault", address, f"instruction outside ARMv6-M: {bad.mnemonic} at {address:#06x}")\n'
+      '            else:\n'
+      '                self.bad_hooks.add(bad.address)\n'
+      '                uc.hook_add(UC_HOOK_CODE, self._on_bad, begin=bad.address, end=bad.address)\n'
+      '                uc.ctl_remove_cache(address, address + size)\n'
+      '            uc.emu_stop()\n'
+      '            return\n'
+      '        self._taken_branch(address)\n'
+      '        self.cur_t0 = self.t\n')),
     ("chip.py", "LR on entry always 0xFFFFFFF9",
      "mu.reg_write(A.UC_ARM_REG_LR, 0xFFFFFFF1 if self.active else 0xFFFFFFF9)",
      "mu.reg_write(A.UC_ARM_REG_LR, 0xFFFFFFF9)"),
@@ -91,8 +139,8 @@ MUTANTS = [
     ("chip.py", "flags not restored", "mu.reg_write(A.UC_ARM_REG_XPSR, (frame_xpsr & 0xF0000000) | (1 << 24) | ipsr)",
      "mu.reg_write(A.UC_ARM_REG_XPSR, (1 << 24) | ipsr)"),
     ("chip.py", "no taken-branch penalty",
-     "        if self.prev_cond is not None and address == self.prev_cond:\n            self.t += 2 * self.cycle_ps\n        self.cur_t0 = self.t\n        self.cur_block = block",
-     "        self.cur_t0 = self.t\n        self.cur_block = block"),
+     "            if address == self.prev_cond:\n                self.t += 2 * self.cycle_ps\n",
+     ""),
     ("chip.py", "pending bit kept at entry",
      "        self._enter_exception(IRQ_BASE + best[0], best[1], self.mu.reg_read(A.UC_ARM_REG_PC))\n        self.pending &= ~(1 << best[0])",
      "        self._enter_exception(IRQ_BASE + best[0], best[1], self.mu.reg_read(A.UC_ARM_REG_PC))"),
