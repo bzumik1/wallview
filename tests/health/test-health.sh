@@ -1190,7 +1190,7 @@ webkit_trial
 expect_call "wallview-state mark-good" 150
 teardown
 
-for reason in mountpoint partition mount unknown; do
+for reason in mountpoint partition mount foreign unknown; do
 	setup "A/B trial on WebKit because of userdata, userdata-failed for $reason: not marked good"
 	webkit_fallback "userdata
 "

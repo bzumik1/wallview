@@ -673,7 +673,7 @@ userdata_unavailable() {
 		reason=
 		read -r reason 2>/dev/null < "$USERDATA_FAILED"
 		case $reason in
-		fsck | format | read | foreign | data | flag) return 0 ;;
+		fsck | format | read | data | flag) return 0 ;;
 		*) return 1 ;;
 		esac
 	fi
