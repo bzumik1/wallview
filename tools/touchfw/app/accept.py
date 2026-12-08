@@ -53,6 +53,8 @@ STEP0_STARTUP_CHECK = ("step0 start-up against the vendor image (RAM zero, kept,
                        "watchdog, SYSRESETREQ)")
 STEP0_FRAMES_CHECK = "step0 first frames against the vendor image (idle, touch, driver): nothing later"
 STEP0_INJECT_CHECK = "step0 watchdog reset and HardFault at every reset_handler instruction (take_point instr)"
+STEP0_WAIT_CHECK = ("step0 interrupt wait in flash code against the vendor image (take_point instr; idle, touch, "
+                    "driver, three, palm)")
 STARTUP_POINTS = ("timer_load", "i2c_init", "clock_afe_init", "nvic_init", "frame_start")
 STARTUP_POLICIES = (("zero", 1), ("kept", 1), ("random", 1), ("random", 2))
 STARTUP_RESETS = ("reset line", "watchdog", "SYSRESETREQ")
@@ -78,6 +80,10 @@ FIRST_FRAMES_FINGER = ((300, 900, 6.0, 3.0, 150, 1.0),)
 FIRST_FRAMES = (("idle", (), 700, False), ("touch", FIRST_FRAMES_FINGER, 1000, False),
                 ("driver", FIRST_FRAMES_FINGER, 1200, True))
 FIRST_FRAMES_MIN = 20
+FLASH_CODE_END = 0x1E00
+WAIT_THREE_FINGERS = ((300, 900, 6.0, 3.0, 150, 1.0), (350, 950, 2.0, 1.5, 150, 1.0), (400, 900, 10.0, 5.5, 150, 1.0))
+WAIT_REGIONS = ("flash thread", "flash handler", "cb_row")
+WAIT_MARKS = ("frame_start", "publish", "cb_row return")
 INJECT_POLICIES = (("kept", 1), ("random", 1))
 INJECT_KINDS = ("watchdog", "HardFault")
 INJECT_RESET = {"watchdog": "watchdog", "HardFault": "SYSRESETREQ"}
@@ -300,7 +306,7 @@ def expected_names(step):
     if step == "step0":
         return ([f"{s} ram={p}" for p in RAM_POLICIES for s in ("idle", "i2c")]
                 + ["step0 probe", "record twin reset (info rows)", STEP0_STARTUP_CHECK, STEP0_FRAMES_CHECK,
-                   STEP0_INJECT_CHECK])
+                   STEP0_WAIT_CHECK, STEP0_INJECT_CHECK])
     if step == "step1":
         return ([f"step1 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS]
                 + [f"step1 mode {m['name']}" for m in MODE_RUNS]
@@ -700,6 +706,121 @@ def replay_panel(fingers, table):
     return ReplayPanel()
 
 
+class WaitProfile:
+    def __init__(self, sim, publish):
+        sys.path.insert(0, str(HERE))
+        import rom
+        from unicorn import arm_const
+        self.chip = sim.chip
+        self.lr = arm_const.UC_ARM_REG_LR
+        self.frame_start = rom.BY_SYMBOL["rom_frame_start"].address
+        self.publish = publish
+        self.slot = CALLBACK_SLOTS + 4 * CALLBACK_NAMES.index("cb_row")
+        self.hist = {region: {} for region in WAIT_REGIONS}
+        self.marks = {mark: [] for mark in WAIT_MARKS}
+        self.flash_insns = 0
+        self.last = {}
+        self.cb_entry = self.cb_return = self.cb_depth = None
+        self.chip.insn_listeners.append(self.on_insn)
+
+    def account(self, ins, depth, in_cb, cycles):
+        if ins.address >= FLASH_CODE_END:
+            return
+        for region in ("flash handler" if depth else "flash thread",) + (("cb_row",) if in_cb else ()):
+            self.hist[region][cycles] = self.hist[region].get(cycles, 0) + 1
+
+    def on_insn(self, address):
+        depth = len(self.chip.active)
+        for d in [d for d in self.last if d > depth]:
+            ins, in_cb = self.last.pop(d)
+            self.account(ins, d, in_cb, ins.cycles)
+        if address < FLASH_CODE_END:
+            self.flash_insns += 1
+        if self.cb_entry is None:
+            value = struct.unpack("<I", bytes(self.chip.read_ram(self.slot, 4)))[0]
+            if value & 1 and value < FLASH_CODE_END:
+                self.cb_entry = value & ~1
+        if self.cb_return is None and address == self.cb_entry:
+            self.cb_return = self.chip.mu.reg_read(self.lr) & ~1
+            self.cb_depth = depth
+        elif self.cb_return is not None and depth == self.cb_depth and address == self.cb_return:
+            self.cb_return = None
+            self.marks["cb_row return"].append(self.flash_insns)
+        if address == self.frame_start:
+            self.marks["frame_start"].append(self.flash_insns)
+        elif address == self.publish:
+            self.marks["publish"].append(self.flash_insns)
+        ins = self.chip._decode_insn(address)
+        prev = self.last.get(depth)
+        if prev is not None:
+            self.account(prev[0], depth, prev[1], prev[0].cycles + (2 if prev[0].cond_target == address else 0))
+        self.last[depth] = (ins, self.cb_return is not None and depth == self.cb_depth)
+
+    def regions(self):
+        out = {}
+        for region, hist in self.hist.items():
+            cycles = sum(c * n for c, n in hist.items())
+            out[region] = {"cycles": cycles, "insns": sum(hist.values()),
+                           "wait": sum(c * (c - 1) // 2 * n for c, n in hist.items()),
+                           "tail": sum((c - 2) * n for c, n in hist.items() if c > 2),
+                           "max": max(hist, default=0)}
+        return out
+
+
+def wait_run(image, publish, fingers, duration_ms, driver, table):
+    _, _, _, system = sim_imports()
+    from host import mainline_driver
+    panel = replay_panel(fingers, table)
+    sim = system.vendor_system(str(image), panel=panel, take_point="instr")
+    profile = WaitProfile(sim, publish)
+    if driver:
+        sim.host.start("driver", mainline_driver)
+    sim.run_ms(duration_ms)
+    return profile.regions(), profile.marks, sim.chip.findings, panel.misses
+
+
+def wait_scenarios():
+    return FIRST_FRAMES + (("three", WAIT_THREE_FINGERS, 1000, True), ("palm", PALM_RUN_FINGERS, 1500, True))
+
+
+def wait_scenario(image_path, symbols, scenario):
+    name, fingers, duration_ms, driver = scenario
+    table = {}
+    vendor, vendor_marks, _, _ = wait_run("vendor", VENDOR_PUBLISH, fingers, duration_ms, driver, table)
+    ours, ours_marks, findings, misses = wait_run(image_path, symbols["publish"], fingers, duration_ms, driver, table)
+    items = {f"{name}: every conversion replays the vendor's conversion times and noise": misses == 0}
+    for region in WAIT_REGIONS:
+        o, v = ours[region], vendor[region]
+        items[f"{name}: {region}: mean wait no longer than the vendor's"] = o["wait"] * v["cycles"] <= v["wait"] * o["cycles"]
+        items[f"{name}: {region}: longest instruction no longer than the vendor's"] = o["max"] <= v["max"]
+        items[f"{name}: {region}: cycles waited beyond 1 no more than the vendor's"] = o["tail"] <= v["tail"]
+    for region in ("flash thread", "cb_row"):
+        items[f"{name}: {region}: no more executed instructions than the vendor's"] = (
+            ours[region]["insns"] <= vendor[region]["insns"])
+    marks = {}
+    for mark in WAIT_MARKS:
+        o, v = ours_marks[mark], vendor_marks[mark]
+        over = [k for k, (a, b) in enumerate(zip(o, v)) if a > b]
+        marks[mark] = {"count": [len(o), len(v)], "over": len(over), "first_over": over[0] if over else None,
+                       "margin_range": [min((b - a for a, b in zip(o, v)), default=0),
+                                        max((b - a for a, b in zip(o, v)), default=0)]}
+        items[f"{name}: flash instructions up to every {mark} no more than the vendor's"] = (
+            len(o) == len(v) and not over)
+    info = {"ours": ours, "vendor": vendor, "marks": marks}
+    return items, info, [f["kind"] for f in findings]
+
+
+def wait_check(image_path, symbols):
+    items, info, findings = {}, {}, []
+    for scenario in wait_scenarios():
+        scenario_items, info[scenario[0]], scenario_findings = wait_scenario(image_path, symbols, scenario)
+        items.update(scenario_items)
+        findings += scenario_findings
+    items["no findings"] = not findings
+    return {"name": STEP0_WAIT_CHECK, "pass": all(items.values()), "items": items, "take_point": "instr",
+            "wait": info, "findings": findings[:10]}
+
+
 def first_frames_run(image, publish, fingers, duration_ms, driver, table):
     _, _, _, system = sim_imports()
     from host import mainline_driver
@@ -808,6 +929,7 @@ def step0_checks(image_path):
     symbols, _ = step_inputs(image_path)
     checks.append(startup_check(image_path, symbols))
     checks.append(first_frames_check(image_path, symbols))
+    checks.append(wait_check(image_path, symbols))
     checks.append(inject_check(image_path, symbols))
     return checks
 
