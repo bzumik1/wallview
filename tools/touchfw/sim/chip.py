@@ -124,6 +124,7 @@ class Chip:
         self.rom = bytes(rom)
         self.cycle_ps = round(PS / self.config.f_cpu_hz)
         self.flash_read_ps = round(self.config.flash_fetch_ws * self.cycle_ps)
+        self.flash_read_shifts_block = self.config.take_point == "block"
         self.t = 0
         self.event_t = 0
         self.lines = {}
@@ -623,7 +624,7 @@ class Chip:
 
     def _on_flash_read(self, uc, access, address, size, value, user):
         self.t += self.flash_read_ps
-        if self.config.take_point == "block":
+        if self.flash_read_shifts_block:
             self.cur_t0 += self.flash_read_ps
 
     def _on_align(self, uc, access, address, size, value, user):

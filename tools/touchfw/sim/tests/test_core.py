@@ -12,7 +12,7 @@ sys.path.insert(0, str(SIM))
 sys.path.insert(0, str(HERE))
 
 import fwbuild
-from chip import FLASH_SIZE, MS, ROM_SIZE, US, Chip, Config
+from chip import FLASH_SIZE, MS, RAM_BASE, ROM_SIZE, US, Chip, Config
 from frontend import PanelModel
 from host import mainline_driver, write_bytes
 from system import System, boot_residue_spec
@@ -527,6 +527,19 @@ def flash_read_stamps(take_point, ws):
     return [round((t - t0) / chip.cycle_ps) for t in stamps], chip
 
 
+def edge_read_ps(take_point, ws, address):
+    flash = bytearray(FLASH_SIZE)
+    struct.pack_into("<II", flash, 0, STACK_TOP, 0xC0 | 1)
+    struct.pack_into("<5H", flash, 0xC0, 0x4902, 0x4A03, 0x6808, 0x6010, 0xE7FE)
+    struct.pack_into("<2I", flash, 0xCC, address, FLASH_READ_MMIO)
+    chip = Chip(bytes(flash), bytes(ROM_SIZE), Config(take_point=take_point, flash_fetch_ws=ws))
+    stamps = []
+    chip.mmio_listeners.append(lambda address, size, value: stamps.append(chip.now()))
+    t0 = chip.halted_until
+    chip.run(t0 + 100 * chip.cycle_ps)
+    return stamps[0] - t0, chip
+
+
 class FlashDataWaitStates(unittest.TestCase):
     def test_zero_wait_states_charge_no_data_reads(self):
         for take_point in ("block", "instr"):
@@ -544,6 +557,14 @@ class FlashDataWaitStates(unittest.TestCase):
         self.assertNotIn(0xCE, chip.coverage)
         self.assertEqual(stamps, [8, 29])
         self.assertEqual(chip.flash_read_ps, chip.cycle_ps)
+
+    def test_a_read_of_the_last_flash_word_pays_and_a_ram_read_does_not(self):
+        for take_point in ("block", "instr"):
+            for ws in (1, 0.74):
+                flash, chip = edge_read_ps(take_point, ws, FLASH_SIZE - 4)
+                ram, _ = edge_read_ps(take_point, ws, RAM_BASE)
+                self.assertEqual(chip.flash_read_ps, round(ws * chip.cycle_ps), (take_point, ws))
+                self.assertEqual(flash - ram, chip.flash_read_ps, (take_point, ws))
 
 
 DIGEST_CODE = """
