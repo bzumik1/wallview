@@ -1,0 +1,133 @@
+diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
+index fbd9cb9f..21c21153 100644
+--- a/board/itead/nspanel_pro_86/Makefile
++++ b/board/itead/nspanel_pro_86/Makefile
+@@ -1,5 +1,9 @@
+ # SPDX-License-Identifier: GPL-2.0+
+ 
++ifndef CONFIG_XPL_BUILD
++obj-y	+= boot_key.o
++endif
++
+ obj-y	+= nspanel_pro_86.o
+ obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
+ obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
+diff --git a/board/itead/nspanel_pro_86/boot_key.c b/board/itead/nspanel_pro_86/boot_key.c
+new file mode 100644
+index 00000000..aaab6593
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/boot_key.c
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <adc.h>
++#include <asm/io.h>
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include "boot_key.h"
++#include "boot_regs.h"
++
++static const enum wv_key_level wv_key_steps[] = {
++	WV_KEY_DOWN,
++	WV_KEY_UP,
++	WV_KEY_DOWN,
++	WV_KEY_UP,
++};
++
++int wv_key_start_ok(unsigned int glb_rst_st, unsigned int os_reg7)
++{
++	return !(glb_rst_st & WV_GLB_RST_ST_MASK) && os_reg7 == WV_KEY_FIRST_START;
++}
++
++enum wv_key_level wv_key_level(int ret, unsigned int raw)
++{
++	if (ret)
++		return WV_KEY_FAULT;
++	if (raw <= WV_KEY_DOWN_MAX)
++		return WV_KEY_DOWN;
++	if (raw >= WV_KEY_UP_MIN)
++		return WV_KEY_UP;
++
++	return WV_KEY_BETWEEN;
++}
++
++static enum wv_key_level wv_key_sample(void)
++{
++	unsigned int raw = 0;
++	int ret;
++
++	ret = adc_channel_single_shot(WV_KEY_ADC, WV_KEY_CHANNEL, &raw);
++
++	return wv_key_level(ret, raw);
++}
++
++int wv_key_gesture(void)
++{
++	unsigned int step = 0;
++	unsigned int run = 0;
++	unsigned int ms;
++
++	for (ms = 0; ms <= WV_KEY_WINDOW_MS; ms += WV_KEY_PERIOD_MS) {
++		enum wv_key_level level = wv_key_sample();
++
++		if (level == WV_KEY_FAULT)
++			return 0;
++
++		if (level != wv_key_steps[step]) {
++			if (step == 0)
++				return 0;
++			run = 0;
++		} else if (++run == WV_KEY_DEBOUNCE) {
++			if (++step == ARRAY_SIZE(wv_key_steps))
++				return 1;
++			run = 0;
++		}
++
++		mdelay(WV_KEY_PERIOD_MS);
++	}
++
++	return 0;
++}
++
++int rockchip_dnl_key_pressed(void)
++{
++	if (!wv_key_start_ok(readl(WV_CRU_GLB_RST_ST), readl(WV_OS_REG7)))
++		return 0;
++
++	return wv_key_gesture();
++}
+diff --git a/board/itead/nspanel_pro_86/boot_key.h b/board/itead/nspanel_pro_86/boot_key.h
+new file mode 100644
+index 00000000..5d2b8841
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/boot_key.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __NSPANEL_PRO_86_BOOT_KEY_H
++#define __NSPANEL_PRO_86_BOOT_KEY_H
++
++#define WV_CRU_GLB_RST_ST	0xff2b00b4UL
++#define WV_GLB_RST_ST_MASK	0x3fu
++#define WV_KEY_FIRST_START	0x57565401u
++
++#define WV_KEY_ADC		"saradc@ff288000"
++#define WV_KEY_CHANNEL		2
++#define WV_KEY_DOWN_MAX		30
++#define WV_KEY_UP_MIN		768
++#define WV_KEY_DEBOUNCE		5
++#define WV_KEY_PERIOD_MS	10
++#define WV_KEY_WINDOW_MS	8000
++
++enum wv_key_level {
++	WV_KEY_FAULT,
++	WV_KEY_DOWN,
++	WV_KEY_UP,
++	WV_KEY_BETWEEN,
++};
++
++int wv_key_start_ok(unsigned int glb_rst_st, unsigned int os_reg7);
++enum wv_key_level wv_key_level(int ret, unsigned int raw);
++int wv_key_gesture(void);
++
++#endif

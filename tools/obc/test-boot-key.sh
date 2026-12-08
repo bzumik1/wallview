@@ -1,0 +1,402 @@
+#!/bin/sh
+set -eu
+
+usage() {
+	echo "usage: $0 [UBOOT_TREE]" >&2
+	exit 2
+}
+
+[ $# -le 1 ] || usage
+tree=${1:-}
+if [ -n "$tree" ] && [ ! -f "$tree/arch/arm/mach-rockchip/boot_mode.c" ]; then
+	echo "no arch/arm/mach-rockchip/boot_mode.c in $tree" >&2
+	exit 2
+fi
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+patches=$repo/bootloader/u-boot/patches
+cc=${CC:-cc}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+for p in "$patches"/0003-*.patch "$patches"/0014-*.patch; do
+	(cd "$tmp" && git apply --include='board/itead/nspanel_pro_86/boot_regs.h' \
+		--include='board/itead/nspanel_pro_86/boot_key.*' "$p")
+done
+
+inc=$tmp/include
+mkdir -p "$inc/asm/arch-rockchip" "$inc/linux" "$inc/dm"
+cat >"$inc/asm/io.h" <<'EOF'
+#ifndef FAKE_ASM_IO_H
+#define FAKE_ASM_IO_H
+
+unsigned int fake_readl(unsigned long addr);
+void fake_writel(unsigned int value, unsigned long addr);
+
+#define readl(addr) fake_readl((unsigned long)(addr))
+#define writel(value, addr) fake_writel((value), (unsigned long)(addr))
+
+#endif
+EOF
+cat >"$inc/adc.h" <<'EOF'
+#ifndef FAKE_ADC_H
+#define FAKE_ADC_H
+
+int adc_channel_single_shot(const char *name, int channel, unsigned int *data);
+
+#endif
+EOF
+cat >"$inc/linux/delay.h" <<'EOF'
+#ifndef FAKE_DELAY_H
+#define FAKE_DELAY_H
+
+void mdelay(unsigned long ms);
+
+#endif
+EOF
+cat >"$inc/linux/kernel.h" <<'EOF'
+#ifndef FAKE_KERNEL_H
+#define FAKE_KERNEL_H
+
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+#endif
+EOF
+
+cat >"$tmp/sim.h" <<'EOF'
+#ifndef SIM_H
+#define SIM_H
+
+#define SIM_SEGMENTS 16
+
+struct sim_segment {
+	unsigned long until_ms;
+	unsigned int raw;
+	int ret;
+};
+
+extern unsigned int sim_os_reg0, sim_os_reg7, sim_rst_st;
+extern unsigned long sim_ms, sim_samples, sim_stray, sim_resets;
+extern const char *sim_bad_name;
+extern int sim_bad_channel;
+
+void sim_reset(unsigned int rst_st, unsigned int os_reg7, const struct sim_segment *seg);
+
+#endif
+EOF
+
+cat >"$tmp/sim.c" <<'EOF'
+#include <string.h>
+#include "sim.h"
+
+#define OS_REG0 0xff010200UL
+#define OS_REG7 0xff01021cUL
+#define RST_ST 0xff2b00b4UL
+
+unsigned int sim_os_reg0, sim_os_reg7, sim_rst_st;
+unsigned long sim_ms, sim_samples, sim_stray, sim_resets;
+const char *sim_bad_name;
+int sim_bad_channel;
+static const struct sim_segment *segments;
+
+void sim_reset(unsigned int rst_st, unsigned int os_reg7, const struct sim_segment *seg)
+{
+	sim_rst_st = rst_st;
+	sim_os_reg7 = os_reg7;
+	sim_os_reg0 = 0;
+	sim_ms = 0;
+	sim_samples = 0;
+	sim_stray = 0;
+	sim_resets = 0;
+	sim_bad_name = 0;
+	sim_bad_channel = 0;
+	segments = seg;
+}
+
+unsigned int fake_readl(unsigned long addr)
+{
+	if (addr == OS_REG7)
+		return sim_os_reg7;
+	if (addr == RST_ST)
+		return sim_rst_st;
+	if (addr == OS_REG0)
+		return sim_os_reg0;
+	sim_stray++;
+	return 0;
+}
+
+void fake_writel(unsigned int value, unsigned long addr)
+{
+	if (addr == OS_REG0)
+		sim_os_reg0 = value;
+	else
+		sim_stray++;
+}
+
+void mdelay(unsigned long ms)
+{
+	sim_ms += ms;
+}
+
+int adc_channel_single_shot(const char *name, int channel, unsigned int *data)
+{
+	const struct sim_segment *s = segments;
+
+	sim_samples++;
+	if (strcmp(name, "saradc@ff288000"))
+		sim_bad_name = name;
+	if (channel != 2)
+		sim_bad_channel = channel;
+	while (s && s->until_ms && sim_ms >= s->until_ms)
+		s++;
+	if (!s) {
+		*data = 1021;
+		return 0;
+	}
+	if (s->ret)
+		return s->ret;
+	*data = s->raw;
+	return 0;
+}
+EOF
+
+cat >"$tmp/test.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include "sim.h"
+#include "boot_key.h"
+
+int rockchip_dnl_key_pressed(void);
+
+static int failures;
+static int checks;
+
+#define FIRST 0x57565401u
+#define UP 1021
+#define DOWN 2
+#define END 0
+
+static void check(int ok, const char *name)
+{
+	checks++;
+	if (!ok) {
+		failures++;
+		printf("FAIL %s\n", name);
+	}
+}
+
+static void expect(const char *name, unsigned int rst_st, unsigned int os_reg7,
+		   const struct sim_segment *seg, int pressed,
+		   unsigned long max_samples, unsigned long max_ms)
+{
+	int got;
+
+	sim_reset(rst_st, os_reg7, seg);
+	got = rockchip_dnl_key_pressed();
+	check(got == pressed, name);
+	check(sim_samples <= max_samples, name);
+	check(sim_ms <= max_ms, name);
+	check(sim_stray == 0, name);
+	check(sim_os_reg0 == 0, name);
+	check(sim_bad_name == 0 && sim_bad_channel == 0, name);
+	if (got != pressed || sim_samples > max_samples || sim_ms > max_ms)
+		printf("  %s: pressed %d, %lu samples, %lu ms\n", name, got, sim_samples, sim_ms);
+}
+
+int main(void)
+{
+	const struct sim_segment released[] = { { END, UP, 0 } };
+	const struct sim_segment stuck[] = { { END, DOWN, 0 } };
+	const struct sim_segment zero[] = { { END, 0, 0 } };
+	const struct sim_segment fault[] = { { END, 0, -110 } };
+	const struct sim_segment middle[] = { { END, 570, 0 } };
+	const struct sim_segment gesture[] = {
+		{ 2000, DOWN, 0 }, { 3000, UP, 0 }, { 3300, DOWN, 0 }, { END, UP, 0 },
+	};
+	const struct sim_segment hold_release[] = {
+		{ 3000, DOWN, 0 }, { END, UP, 0 },
+	};
+	const struct sim_segment late_click[] = {
+		{ 2000, DOWN, 0 }, { 7990, UP, 0 }, { 8100, DOWN, 0 }, { END, UP, 0 },
+	};
+	const struct sim_segment last_click[] = {
+		{ 2000, DOWN, 0 }, { 7900, UP, 0 }, { 7950, DOWN, 0 }, { END, UP, 0 },
+	};
+	const struct sim_segment bounce[] = {
+		{ 2000, DOWN, 0 }, { 2020, UP, 0 }, { 2030, DOWN, 0 }, { 3000, UP, 0 },
+		{ 3020, DOWN, 0 }, { 3300, UP, 0 }, { 3600, DOWN, 0 }, { 3620, UP, 0 },
+		{ 3630, DOWN, 0 }, { END, UP, 0 },
+	};
+	const struct sim_segment short_first[] = {
+		{ 30, DOWN, 0 }, { 1000, UP, 0 }, { 1300, DOWN, 0 }, { END, UP, 0 },
+	};
+	const struct sim_segment fault_late[] = {
+		{ 2000, DOWN, 0 }, { 3000, UP, 0 }, { 3300, DOWN, 0 }, { END, 0, -110 },
+	};
+	const struct sim_segment ramp[] = {
+		{ 1000, 0, 0 }, { 2000, 100, 0 }, { 3000, 300, 0 }, { 4000, 600, 0 },
+		{ 5000, 800, 0 }, { END, 1000, 0 },
+	};
+	const struct sim_segment between[] = {
+		{ 2000, DOWN, 0 }, { 3000, 600, 0 }, { 3300, DOWN, 0 }, { END, 700, 0 },
+	};
+	const struct sim_segment first_up[] = {
+		{ 10, UP, 0 }, { 2000, DOWN, 0 }, { 3000, UP, 0 }, { 3300, DOWN, 0 }, { END, UP, 0 },
+	};
+
+	expect("released key: one sample, no delay", 0, FIRST, released, 0, 1, 0);
+	expect("stuck key: normal boot after the window", 0, FIRST, stuck, 0, 802, 8010);
+	expect("ADC reads 0: normal boot after the window", 0, FIRST, zero, 0, 802, 8010);
+	expect("ADC error: normal boot at once", 0, FIRST, fault, 0, 1, 0);
+	expect("ADC mid-scale (floating): normal boot at once", 0, FIRST, middle, 0, 1, 0);
+	expect("gesture: download", 0, FIRST, gesture, 1, 400, 4000);
+	expect("gesture with bounces: download", 0, FIRST, bounce, 1, 400, 4000);
+	expect("gesture completed at the end of the window: download", 0, FIRST, last_click, 1, 802, 8010);
+	expect("gesture completed after the window: normal boot", 0, FIRST, late_click, 0, 802, 8010);
+	expect("hold then release only: normal boot", 0, FIRST, hold_release, 0, 802, 8010);
+	expect("first press shorter than the debounce: normal boot", 0, FIRST, short_first, 0, 4, 40);
+	expect("ADC error during the gesture: normal boot", 0, FIRST, fault_late, 0, 400, 4000);
+	expect("slow drift 0 to 1000: normal boot", 0, FIRST, ramp, 0, 802, 8010);
+	expect("release only to mid-scale: normal boot", 0, FIRST, between, 0, 802, 8010);
+	expect("key released at the first sample: normal boot", 0, FIRST, first_up, 0, 1, 0);
+
+	expect("watchdog reset start: key not read", 0x08, FIRST, gesture, 0, 0, 0);
+	expect("first global soft reset start: key not read", 0x01, FIRST, gesture, 0, 0, 0);
+	expect("second global soft reset start: key not read", 0x02, FIRST, gesture, 0, 0, 0);
+	expect("reset status bit 5: key not read", 0x20, FIRST, gesture, 0, 0, 0);
+	expect("reset status upper bits ignored", 0x00ff0000, FIRST, gesture, 1, 400, 4000);
+	expect("second start: key not read", 0, 0x57565402, gesture, 0, 0, 0);
+	expect("start after the guard: key not read", 0, 0x57564702, gesture, 0, 0, 0);
+	expect("OS_REG7 zero: key not read", 0, 0, gesture, 0, 0, 0);
+
+	check(wv_key_level(0, 30) == WV_KEY_DOWN, "level 30 is down");
+	check(wv_key_level(0, 31) == WV_KEY_BETWEEN, "level 31 is between");
+	check(wv_key_level(0, 767) == WV_KEY_BETWEEN, "level 767 is between");
+	check(wv_key_level(0, 768) == WV_KEY_UP, "level 768 is up");
+	check(wv_key_level(-5, 1021) == WV_KEY_FAULT, "an error is a fault");
+
+	printf("%d of %d checks passed\n", checks - failures, checks);
+	return failures ? 1 : 0;
+}
+EOF
+
+src=$tmp/board/itead/nspanel_pro_86
+"$cc" -std=gnu11 -Wall -Wextra -Werror -I"$inc" -I"$src" -I"$tmp" \
+	-o "$tmp/test" "$tmp/test.c" "$tmp/sim.c" "$src/boot_key.c"
+"$tmp/test"
+
+[ -n "$tree" ] || exit 0
+
+cp "$tree/arch/arm/include/asm/arch-rockchip/boot_mode.h" "$inc/asm/arch-rockchip/"
+for h in command.h env.h log.h linux/printk.h dm/device.h dm/uclass.h; do
+	: >"$inc/$h"
+done
+cat >"$inc/log.h" <<'EOF'
+#ifndef FAKE_LOG_H
+#define FAKE_LOG_H
+
+#include <stdbool.h>
+#include <stdio.h>
+
+#define __weak __attribute__((weak))
+#define CONFIG_IS_ENABLED(x) 0
+#define debug(...) do { } while (0)
+
+struct cmd_tbl;
+int do_reset(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[]);
+int env_set(const char *name, const char *value);
+
+#endif
+EOF
+
+cat >"$tmp/flow.c" <<'EOF'
+#include <setjmp.h>
+#include <stdio.h>
+#include <asm/arch-rockchip/boot_mode.h>
+#include "sim.h"
+
+int setup_boot_mode(void);
+
+static jmp_buf reset_jmp;
+static int failures;
+static int checks;
+static int env_sets;
+
+#define FIRST 0x57565401u
+
+int do_reset(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	(void)cmdtp;
+	(void)flag;
+	(void)argc;
+	(void)argv;
+	sim_resets++;
+	longjmp(reset_jmp, 1);
+}
+
+int env_set(const char *name, const char *value)
+{
+	(void)name;
+	(void)value;
+	env_sets++;
+	return 0;
+}
+
+static void check(int ok, const char *name)
+{
+	checks++;
+	if (!ok) {
+		failures++;
+		printf("FAIL %s (OS_REG0 0x%08x, resets %lu, %lu samples, %lu ms)\n",
+		       name, sim_os_reg0, sim_resets, sim_samples, sim_ms);
+	}
+}
+
+static int boot(unsigned int rst_st, const struct sim_segment *seg)
+{
+	sim_reset(rst_st, FIRST, seg);
+	env_sets = 0;
+	if (setjmp(reset_jmp))
+		return 0;
+	setup_boot_mode();
+	return 1;
+}
+
+int main(void)
+{
+	const struct sim_segment released[] = { { 0, 1021, 0 } };
+	const struct sim_segment stuck[] = { { 0, 2, 0 } };
+	const struct sim_segment gesture[] = {
+		{ 2000, 2, 0 }, { 3000, 1021, 0 }, { 3300, 2, 0 }, { 0, 1021, 0 },
+	};
+	int on;
+
+	on = boot(0, released);
+	check(on && sim_resets == 0 && sim_os_reg0 == BOOT_NORMAL && env_sets == 0,
+	      "released key: boots on, OS_REG0 normal");
+
+	on = boot(0, stuck);
+	check(on && sim_resets == 0 && sim_os_reg0 == BOOT_NORMAL && env_sets == 0,
+	      "stuck key: boots on after the window, OS_REG0 normal");
+
+	on = boot(0x08, stuck);
+	check(on && sim_resets == 0 && sim_samples == 0 && sim_os_reg0 == BOOT_NORMAL,
+	      "stuck key on a watchdog reset start: boots on, key not read");
+
+	on = boot(0, gesture);
+	check(!on && sim_resets == 1 && sim_os_reg0 == BOOT_BROM_DOWNLOAD,
+	      "gesture: OS_REG0 BootROM download, then reset");
+
+	check(sim_stray == 0, "no other register touched");
+
+	printf("%d of %d flow checks passed\n", checks - failures, checks);
+	return failures ? 1 : 0;
+}
+EOF
+
+"$cc" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter \
+	-DCONFIG_ROCKCHIP_BOOT_MODE_REG=0xff010200 \
+	-include "$inc/log.h" -I"$inc" -I"$src" -I"$tmp" \
+	-o "$tmp/flow" "$tmp/flow.c" "$tmp/sim.c" "$src/boot_key.c" \
+	"$tree/arch/arm/mach-rockchip/boot_mode.c"
+"$tmp/flow"
