@@ -17,6 +17,7 @@ BOOT_COMPLETE=$RUNDIR/boot-complete
 STORAGE_FAILED=$RUNDIR/storage-failed
 USERDATA_READY=$RUNDIR/userdata-ready
 USERDATA_FAILED=$RUNDIR/userdata-failed
+USERDATA_PIDFILE=$RUNDIR/userdata.pid
 WEBKIT_THIS_BOOT=$RUNDIR/kiosk-webkit
 HA_PROBE=$RUNDIR/ha-probe
 NETWORK_STARTED=$RUNDIR/network-started
@@ -647,7 +648,7 @@ home_assistant_down() {
 		time) stamp=$value ;;
 		result) result=$value ;;
 		esac
-	done < "$HA_PROBE"
+	done 2>/dev/null < "$HA_PROBE"
 	case $result in
 	unreachable | certificate) ;;
 	*) return 1 ;;
@@ -656,11 +657,38 @@ home_assistant_down() {
 	HA_RESULT=$result
 }
 
+userdata_checking() {
+	local pid comm
+	pid=
+	comm=
+	read -r pid 2>/dev/null < "$USERDATA_PIDFILE"
+	is_number "$pid" && process_info "$pid" || return 1
+	read -r comm 2>/dev/null < "$ROOT/proc/$pid/comm"
+	[ "$comm" = sh ]
+}
+
+userdata_unavailable() {
+	local reason
+	if [ -e "$USERDATA_FAILED" ]; then
+		reason=
+		read -r reason 2>/dev/null < "$USERDATA_FAILED"
+		case $reason in
+		fsck | format | read | foreign | data | flag) return 0 ;;
+		*) return 1 ;;
+		esac
+	fi
+	if [ ! -e "$USERDATA_READY" ]; then
+		userdata_checking
+		return
+	fi
+	[ ! "$WEBKIT_THIS_BOOT" -nt "$USERDATA_READY" ]
+}
+
 webkit_accepted() {
 	WEBKIT_REASON=
 	[ -f "$WEBKIT_THIS_BOOT" ] && read -r WEBKIT_REASON < "$WEBKIT_THIS_BOOT"
 	case $WEBKIT_REASON in
-	userdata) [ -e "$USERDATA_FAILED" ] || [ ! -e "$USERDATA_READY" ] || [ ! "$WEBKIT_THIS_BOOT" -nt "$USERDATA_READY" ] ;;
+	userdata) userdata_unavailable ;;
 	override) return 0 ;;
 	*) return 1 ;;
 	esac

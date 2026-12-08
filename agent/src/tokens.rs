@@ -34,7 +34,9 @@ const PROBE_LIMIT: Duration = Duration::from_secs(10);
 const MAX_BODY: &str = "65536";
 const CERTIFICATE_FAILURES: [i32; 7] = [51, 58, 60, 77, 83, 90, 91];
 const NOT_SENT_FAILURES: [i32; 4] = [5, 6, 7, 45];
-const UNREACHABLE_FAILURES: [i32; 3] = [6, 7, 28];
+const REFUSED_CERTIFICATES: [i32; 5] = [51, 60, 83, 90, 91];
+const UNREACHABLE_FAILURES: [i32; 2] = [6, 7];
+const TIMED_OUT: i32 = 28;
 
 pub const NOT_SIGNED_IN: &str = "Not signed in";
 pub const SIGNED_IN: &str = "Signed in";
@@ -175,15 +177,19 @@ fn trusted_reach(reach: Reach, time_trusted: bool) -> Reach {
 
 fn reach(origin: &str) -> Reach {
     let url = format!("{origin}/");
-    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-time", "5", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
-    reach_from(command::exchange("curl", &arguments, b"", PROBE_LIMIT).map(|(code, _)| code))
+    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-time", "5", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--write-out", "%{num_connects}", "--", &url];
+    match command::exchange("curl", &arguments, b"", PROBE_LIMIT) {
+        Some((code, connects)) => reach_from(code, &connects),
+        None => Reach::Unknown,
+    }
 }
 
-fn reach_from(exit: Option<Option<i32>>) -> Reach {
-    match exit {
-        Some(Some(0)) => Reach::Answered,
-        Some(Some(code)) if CERTIFICATE_FAILURES.contains(&code) => Reach::Certificate,
-        Some(Some(code)) if UNREACHABLE_FAILURES.contains(&code) => Reach::Unreachable,
+fn reach_from(code: Option<i32>, connects: &[u8]) -> Reach {
+    match code {
+        Some(0) => Reach::Answered,
+        Some(code) if REFUSED_CERTIFICATES.contains(&code) => Reach::Certificate,
+        Some(code) if UNREACHABLE_FAILURES.contains(&code) => Reach::Unreachable,
+        Some(TIMED_OUT) if connects == b"0" => Reach::Unreachable,
         _ => Reach::Unknown,
     }
 }

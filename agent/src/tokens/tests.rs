@@ -737,16 +737,24 @@ fn a_refused_dashboard_url_is_reported() {
 
 #[test]
 fn curl_exit_codes_give_the_reach_of_home_assistant() {
-    assert_eq!(reach_from(Some(Some(0))), Reach::Answered);
-    for code in [6, 7, 28] {
-        assert_eq!(reach_from(Some(Some(code))), Reach::Unreachable, "{code}");
+    assert_eq!(reach_from(Some(0), b"1"), Reach::Answered);
+    for code in [6, 7] {
+        assert_eq!(reach_from(Some(code), b"0"), Reach::Unreachable, "{code}");
     }
-    for code in CERTIFICATE_FAILURES {
-        assert_eq!(reach_from(Some(Some(code))), Reach::Certificate, "{code}");
+    for code in [51, 60, 83, 90, 91] {
+        assert_eq!(reach_from(Some(code), b"1"), Reach::Certificate, "{code}");
     }
-    for exit in [Some(Some(35)), Some(Some(52)), Some(Some(56)), Some(Some(63)), Some(None), None] {
-        assert_eq!(reach_from(exit), Reach::Unknown, "{exit:?}");
+    for code in [35, 52, 56, 58, 63, 77] {
+        assert_eq!(reach_from(Some(code), b"1"), Reach::Unknown, "{code}");
     }
+    assert_eq!(reach_from(None, b""), Reach::Unknown);
+}
+
+#[test]
+fn a_timeout_is_unreachable_only_without_a_connection() {
+    assert_eq!(reach_from(Some(28), b"0"), Reach::Unreachable);
+    assert_eq!(reach_from(Some(28), b"1"), Reach::Unknown);
+    assert_eq!(reach_from(Some(28), b""), Reach::Unknown);
 }
 
 #[test]

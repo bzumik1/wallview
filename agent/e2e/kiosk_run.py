@@ -237,6 +237,11 @@ def check_unavailable():
     write(override, "not an image", 0o666)
     environment.unavailable("an override writable by others", "not a root-owned file", "override", tree=None)
 
+    environment = Environment("override-mount")
+    environment.ready()
+    write(os.path.join(environment.userdata, "chromium.erofs"), "not an image")
+    environment.unavailable("an override that does not mount", "Chromium tree: mount ", "tree", tree=None)
+
     environment = Environment("override-release", development=False)
     environment.ready()
     write(os.path.join(environment.userdata, "chromium.erofs"), "not an image")

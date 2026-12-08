@@ -140,9 +140,9 @@ pub fn run(mut paths: Paths) -> Result<i32, String> {
             log("no Chromium tree");
             return Ok(unavailable(&paths.run, Fallback::Tree));
         }
-        Err(error) => {
+        Err((reason, error)) => {
             log(format!("Chromium tree: {error}"));
-            return Ok(unavailable(&paths.run, Fallback::Override));
+            return Ok(unavailable(&paths.run, reason));
         }
     };
     let profile = match prepare_profile(&paths.userdata) {
@@ -1154,7 +1154,7 @@ fn has_chromium(tree: &Path) -> bool {
     tree.join(layout::CHROMIUM.trim_start_matches('/')).is_file()
 }
 
-fn find_tree(paths: &Paths) -> io::Result<Option<PathBuf>> {
+fn find_tree(paths: &Paths) -> Result<Option<PathBuf>, (Fallback, io::Error)> {
     if let Some(tree) = &paths.tree {
         return Ok(has_chromium(tree).then(|| tree.clone()));
     }
@@ -1168,24 +1168,31 @@ fn find_tree(paths: &Paths) -> io::Result<Option<PathBuf>> {
     let status = match fs::symlink_metadata(&file) {
         Ok(status) => status,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+        Err(error) => return Err((Fallback::Tree, error)),
     };
     if !status.file_type().is_file() || status.uid() != 0 || status.mode() & 0o022 != 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a root-owned file writable only by root", file.display())));
+        let error = io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a root-owned file writable only by root", file.display()));
+        return Err((Fallback::Override, error));
     }
     let target = paths.run.join(OVERRIDE_MOUNT);
-    if !mounted(&target)? {
-        fs::create_dir_all(&target)?;
-        let output = Command::new("mount").args(["-t", "erofs", "-o", "ro,nosuid,nodev,loop"]).arg(&file).arg(&target).output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!("mount {}: {}", file.display(), String::from_utf8_lossy(&output.stderr).trim())));
-        }
-        log(format!("development override {} mounted", file.display()));
-    }
+    mount_override(&file, &target).map_err(|error| (Fallback::Tree, error))?;
     if !has_chromium(&target) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds no Chromium", file.display())));
+        return Err((Fallback::Tree, io::Error::new(io::ErrorKind::InvalidData, format!("{} holds no Chromium", file.display()))));
     }
     Ok(Some(target))
+}
+
+fn mount_override(file: &Path, target: &Path) -> io::Result<()> {
+    if mounted(target)? {
+        return Ok(());
+    }
+    fs::create_dir_all(target)?;
+    let output = Command::new("mount").args(["-t", "erofs", "-o", "ro,nosuid,nodev,loop"]).arg(file).arg(target).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("mount {}: {}", file.display(), String::from_utf8_lossy(&output.stderr).trim())));
+    }
+    log(format!("development override {} mounted", file.display()));
+    Ok(())
 }
 
 fn mounted(target: &Path) -> io::Result<bool> {

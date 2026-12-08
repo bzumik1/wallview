@@ -1170,9 +1170,11 @@ webkit_trial() {
 	alive_at 150
 }
 
-setup "A/B trial on WebKit for this boot because userdata was not ready: marked good"
+setup "A/B trial on WebKit for this boot because userdata was not ready, S08 still checking: marked good"
 webkit_fallback "userdata
 "
+echo 4400 > "$ROOT/run/wallview/userdata.pid"
+fake_process 4400 sh 1000
 webkit_trial
 expect_call "wallview-state mark-good" 150
 logged "trial: health passed (WebKit for this boot: userdata), marking slot A good" || fail "accepted reason not named"
@@ -1183,9 +1185,48 @@ webkit_fallback "userdata
 "
 touch -t 202601010005.00 "$ROOT/run/wallview/kiosk-webkit"
 touch -t 202601010000.00 "$ROOT/run/wallview/userdata-ready"
-echo "mount failed" > "$ROOT/run/wallview/userdata-failed"
+echo format > "$ROOT/run/wallview/userdata-failed"
 webkit_trial
 expect_call "wallview-state mark-good" 150
+teardown
+
+for reason in mountpoint partition mount unknown; do
+	setup "A/B trial on WebKit because of userdata, userdata-failed for $reason: not marked good"
+	webkit_fallback "userdata
+"
+	echo "$reason" > "$ROOT/run/wallview/userdata-failed"
+	webkit_trial
+	alive_at 180
+	expect_no_call "wallview-state mark-good" 180
+	logged "trial: waiting for Chromium configured, but WebKit runs for this boot: userdata" || fail "userdata-failed $reason accepted"
+	teardown
+done
+
+setup "A/B trial on WebKit because of userdata, no marker and no S08 check: not marked good"
+webkit_fallback "userdata
+"
+webkit_trial
+alive_at 180
+expect_no_call "wallview-state mark-good" 180
+teardown
+
+setup "A/B trial on WebKit because of userdata, no marker and a stale S08 pidfile: not marked good"
+webkit_fallback "userdata
+"
+echo 4400 > "$ROOT/run/wallview/userdata.pid"
+webkit_trial
+alive_at 180
+expect_no_call "wallview-state mark-good" 180
+teardown
+
+setup "A/B trial on WebKit because of userdata, no marker and the pidfile names another process: not marked good"
+webkit_fallback "userdata
+"
+echo 4400 > "$ROOT/run/wallview/userdata.pid"
+fake_process 4400 wallview-agent 1000
+webkit_trial
+alive_at 180
+expect_no_call "wallview-state mark-good" 180
 teardown
 
 setup "A/B trial on WebKit because of userdata, userdata ready after the fallback: marked good"

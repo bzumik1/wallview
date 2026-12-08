@@ -409,6 +409,9 @@ impl Engine {
             return None;
         }
         let mut health = self.inner.health.lock().unwrap();
+        if reach == Reach::Unknown {
+            return Some(false);
+        }
         let certificate = (reach == Reach::Certificate).then(|| origin.to_string());
         Some(std::mem::replace(&mut health.certificate, certificate.clone()) != certificate)
     }
@@ -1011,6 +1014,8 @@ mod tests {
         assert_eq!(engine.probed(origin, Reach::Answered), Some(true));
         assert!(!engine.certificate_error());
         assert_eq!(engine.probed(origin, Reach::Certificate), Some(true));
+        assert_eq!(engine.probed(origin, Reach::Unknown), Some(false));
+        assert!(engine.certificate_error());
         assert_eq!(engine.probed(origin, Reach::Unreachable), Some(true));
         assert!(!engine.certificate_error());
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some("https://other.local:8123"))));
@@ -1064,7 +1069,7 @@ mod tests {
         reach.set(Some(Reach::Unknown));
         probe_tick(&engine, start + PROBE_INTERVAL * 4, &probe, &mut file, || 160);
         assert!(!path.exists());
-        assert!(!engine.certificate_error());
+        assert!(engine.certificate_error());
         reach.set(Some(Reach::Unreachable));
         probe_tick(&engine, start + PROBE_INTERVAL * 5, &probe, &mut file, || 175);
         assert!(path.exists());
