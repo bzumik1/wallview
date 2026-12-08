@@ -12,7 +12,7 @@ sys.path.insert(0, str(SIM))
 sys.path.insert(0, str(HERE))
 
 import fwbuild
-from chip import MS, US
+from chip import FLASH_SIZE, MS, ROM_SIZE, US, Chip, Config
 from frontend import PanelModel
 from host import mainline_driver, write_bytes
 from system import System, boot_residue_spec
@@ -459,6 +459,47 @@ class Cycles(unittest.TestCase):
             fall = next(t for t, lv in e if lv == 0)
             rise = next(t for t, lv in e if lv == 1 and t > fall)
             self.assertEqual(round((rise - fall) / s.chip.cycle_ps), 402, take_point)
+
+
+BRANCH_AT = 0xC4
+BRANCH_TARGET = 0xC8
+STACK_TOP = 0x20000800
+
+
+def branch_image():
+    flash = bytearray(FLASH_SIZE)
+    struct.pack_into("<II", flash, 0, STACK_TOP, 0xC0 | 1)
+    struct.pack_into("<I", flash, 0x40, 0x100 | 1)
+    struct.pack_into("<6H", flash, 0xC0, 0x2001, 0x2801, 0xD000, 0x2100, 0x2100, 0xE7FE)
+    struct.pack_into("<H", flash, 0x100, 0xE7FE)
+    return bytes(flash), bytes(ROM_SIZE)
+
+
+def entry_at_branch(take_point, pend_cycle):
+    flash, rom = branch_image()
+    chip = Chip(flash, rom, Config(take_point=take_point))
+    chip.enabled = 1
+    entries = []
+    chip.listen(lambda event, t, data: entries.append(t) if event == "exception" else None)
+    t0 = chip.halted_until
+    chip.schedule(t0 + pend_cycle * chip.cycle_ps, chip.pend_irq, 0)
+    chip.run(t0 + 100 * chip.cycle_ps)
+    frame = struct.unpack("<8I", bytes(chip.mu.mem_read(STACK_TOP - 32, 32)))
+    return round((entries[0] - t0) / chip.cycle_ps), frame[6]
+
+
+class TakenBranch(unittest.TestCase):
+    def test_exception_at_the_target_follows_the_refill(self):
+        for take_point, pend in (("instr", 3), ("block", 1), ("block", 3)):
+            self.assertEqual(entry_at_branch(take_point, pend), (5 + 16, BRANCH_TARGET), (take_point, pend))
+
+    def test_horizon_in_the_refill_does_not_run_the_target(self):
+        for take_point in ("instr", "block"):
+            self.assertEqual(entry_at_branch(take_point, 4), (5 + 16, BRANCH_TARGET), take_point)
+
+    def test_exception_after_the_branch_is_unchanged(self):
+        self.assertEqual(entry_at_branch("instr", 5), (5 + 16, BRANCH_TARGET))
+        self.assertEqual(entry_at_branch("instr", 6), (6 + 16, BRANCH_TARGET + 2))
 
 
 DIGEST_CODE = """

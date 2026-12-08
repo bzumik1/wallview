@@ -503,7 +503,14 @@ class Chip:
             self.blocks[key] = block
         return block
 
+    def _taken_branch(self, address):
+        if self.stop_req is None and self.prev_cond is not None:
+            if address == self.prev_cond:
+                self.t += 2 * self.cycle_ps
+            self.prev_cond = None
+
     def _on_block(self, uc, address, size, user):
+        self._taken_branch(address)
         if self.stop_req is not None or self.t >= self.horizon or (self.pending & self.enabled
                                                                    and self._takeable() is not None):
             uc.emu_stop()
@@ -524,8 +531,6 @@ class Chip:
                 uc.ctl_remove_cache(address, address + size)
             uc.emu_stop()
             return
-        if self.prev_cond is not None and address == self.prev_cond:
-            self.t += 2 * self.cycle_ps
         self.cur_t0 = self.t
         self.cur_block = block
         self.cur_block_last = block
@@ -546,6 +551,7 @@ class Chip:
         uc.emu_stop()
 
     def _on_insn(self, uc, address, size, user):
+        self._taken_branch(address)
         if self.stop_req is not None or self.t >= self.horizon or self._takeable() is not None:
             uc.emu_stop()
             return
@@ -560,16 +566,11 @@ class Chip:
             uc.emu_stop()
             return
         if ins.mnemonic == "wfi":
-            if self.prev_cond is not None and address == self.prev_cond:
-                self.t += 2 * self.cycle_ps
             self.t += round(ins.cycles * self.cycle_ps)
-            self.prev_cond = None
             self.coverage.add(address)
             self.stop_req = ("wfi", address)
             uc.emu_stop()
             return
-        if self.prev_cond is not None and address == self.prev_cond:
-            self.t += 2 * self.cycle_ps
         self.cur_t0 = self.t
         self.t += round(ins.cycles * self.cycle_ps)
         self.prev_cond = ins.cond_target
