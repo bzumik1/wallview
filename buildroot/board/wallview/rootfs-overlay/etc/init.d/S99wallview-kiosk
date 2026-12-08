@@ -230,6 +230,7 @@ stop)
 	mkdir -p "$RUNDIR"
 	touch "$STOPPED"
 	take_lock "$STOP_LOCK_TRIES"
+	touch "$STOPPED"
 	stop_kiosk
 	;;
 restart)

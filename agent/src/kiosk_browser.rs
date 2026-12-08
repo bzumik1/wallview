@@ -136,7 +136,7 @@ enum Start {
 
 impl State {
     fn settled(&self, mut seen: Seen) -> Seen {
-        if self.in_flight.is_none() && seen.pending.is_some_and(|pending| runs(seen.running, pending.target)) {
+        if self.in_flight.is_none() && seen.pending.is_some_and(|pending| settles(pending, &seen)) {
             clear_pending();
             seen.pending = None;
         }
@@ -206,6 +206,10 @@ fn runs(running: Running, browser: Browser) -> bool {
         Running::WebKit => browser == Browser::WebKit,
         Running::Neither => false,
     }
+}
+
+fn settles(pending: Pending, seen: &Seen) -> bool {
+    runs(seen.running, pending.target) || pending.target != seen.configured
 }
 
 fn retry_possible(owed: Option<Browser>, seen: &Seen) -> bool {
@@ -453,6 +457,16 @@ mod tests {
         assert!(retry_possible(chromium, &seen(Running::WebKit, Browser::Chromium, None)));
         assert!(!retry_possible(chromium, &seen(Running::WebKit, Browser::WebKit, None)));
         assert!(retry_possible(Some(Browser::WebKit), &seen(Running::Chromium(7), Browser::WebKit, None)));
+    }
+
+    #[test]
+    fn a_pending_switch_settles_once_its_engine_runs_or_another_is_configured() {
+        let chromium = Pending { target: Browser::Chromium, age: None };
+        assert!(!settles(chromium, &seen(Running::WebKit, Browser::Chromium, None)));
+        assert!(!settles(chromium, &seen(Running::Neither, Browser::Chromium, None)));
+        assert!(settles(chromium, &seen(Running::Chromium(7), Browser::Chromium, None)));
+        assert!(settles(chromium, &seen(Running::WebKit, Browser::WebKit, None)));
+        assert!(settles(chromium, &seen(Running::Neither, Browser::WebKit, None)));
     }
 
     #[test]

@@ -250,6 +250,22 @@ async def restarted():
         supervisor.kill()
         supervisor.wait()
         os.remove(SUPERVISOR_PIDFILE)
+
+    write(PENDING, f"chromium {int(uptime())}\n")
+    mark = panel.mark()
+    state = await panel.select(unknown, since=mark, timeout=NOTICE_AND_RESEND)
+    check("a failed switch to Chromium is owed again", state is not None and state.missing_state)
+    write(SETTING, "webkit\n")
+    mark = panel.mark()
+    state = await panel.select(shows("WebKit"), since=mark, timeout=NOTICE_AND_RESEND)
+    check("a manual way back to WebKit shows in the select", state is not None and shows("WebKit")(state))
+    check("a manual way back to WebKit settles the pending switch", read(PENDING) is None)
+    write(SETTING, "chromium\n")
+    await asyncio.sleep(1)
+    mark = panel.mark()
+    text = await panel.engine(lambda text: True, since=mark, timeout=NOTICE_AND_RESEND)
+    state = panel.latest(SELECT)
+    check("a later manual chromium setting does not revive the old switch", text == "Not running" and shows("Chromium")(state))
     await panel.client.disconnect()
 
 

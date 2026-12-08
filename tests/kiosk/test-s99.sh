@@ -203,6 +203,18 @@ grep -q "was stopped" "$WORK/err" || fail "restart did not say why: $(cat "$WORK
 [ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "a loop was started after stop"
 teardown
 
+setup "a start that wins the lock just before stop takes it does not clear the stop flag"
+sed -i 's#^\ttake_lock "\$STOP_LOCK_TRIES"$#\t[ -z "$TEST_START_BEFORE_LOCK" ] || TEST_START_BEFORE_LOCK= sh "$0" start\n&#' "$WORK/S99wallview-kiosk"
+[ "$(grep -c 'TEST_START_BEFORE_LOCK' "$WORK/S99wallview-kiosk")" -eq 1 ] || fail "the test could not inject the start"
+kiosk start
+first=$(loop)
+TEST_START_BEFORE_LOCK=1 kiosk stop
+[ -e "$WALLVIEW_KIOSK_RUN/kiosk-stopped" ] || fail "a start between the flag and the lock left stop without the flag"
+gone "$first" || fail "stop left the loop"
+kiosk restart 2> "$WORK/err" && fail "a restart after that stop started the kiosk"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "a loop was started after stop"
+teardown
+
 setup "a stop just before restart forks the loop keeps the kiosk stopped"
 sed -i '/^start_kiosk() {$/,/^}$/s#^\tstop_supervisor$#&; [ -z "$TEST_STOP_BEFORE_FORK" ] || touch "$STOPPED"#' "$WORK/S99wallview-kiosk"
 grep -q 'TEST_STOP_BEFORE_FORK' "$WORK/S99wallview-kiosk" || fail "the test could not inject the stop"
