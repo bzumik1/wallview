@@ -47,7 +47,7 @@ def frames(events, irq4, thread_max=5, handler_max=4, rom_max=3, cycle_ps=1, end
                                           ("rom thread", rom_max), ("rom handler", rom_max))}
     return {"events": {kind: [t for t in times if t <= end] for kind, times in events.items()}, "events_all": events,
             "irq4": irq4, "regions": regions, "cycle_ps": cycle_ps, "end_ps": end, "entry_cycles": 16,
-            "blocked": {"cycles": blocked[0], "longest": blocked[1]}}
+            "blocked": {"cycles": blocked[0], "longest": blocked[1]}, "rom_frames": [], "rom_frames_all": []}
 
 
 class FramesGate(unittest.TestCase):
@@ -96,17 +96,31 @@ class FramesGate(unittest.TestCase):
         self.assertEqual(self.irq4_row(ours, vendor, 0.0)["flash"]["over_cap"], 1)
 
     def test_rom_regions_and_blocking_are_held_to_the_vendor(self):
-        def run(rom_insns, blocked):
-            out = frames({}, [], blocked=blocked)
-            for region in accept.ROM_REGIONS:
-                out["regions"][region].update(insns=rom_insns, wait=1, w1=1, tail=0, w3=0)
+        def frame(rom_insns, blocked):
+            regions = {region: {"insns": rom_insns, "wait": 1, "w1": 1, "tail": 0, "w3": 0, "max": 3}
+                       for region in accept.ROM_REGIONS}
+            return {"regions": regions, "blocked": {"cycles": blocked[0], "longest": blocked[1]}}
+
+        def run(*rows, extra=()):
+            out = frames({}, [])
+            out["rom_frames"] = [frame(*row) for row in rows]
+            out["rom_frames_all"] = out["rom_frames"] + [frame(*row) for row in extra]
             return out
         items = {}
-        accept.rom_items("idle", run(10, (50, 20)), run(10, (50, 20)), items)
+        accept.rom_items("idle", run((10, (50, 20)), (20, (60, 20))), run((10, (50, 20)), (20, (60, 20))), items)
         self.assertTrue(all(items.values()))
         items = {}
-        accept.rom_items("idle", run(11, (50, 21)), run(10, (50, 20)), items)
+        info = accept.rom_items("idle", run((11, (50, 21)), (20, (60, 21))), run((10, (50, 20)), (20, (60, 20))), items)
         self.assertEqual(sum(1 for ok in items.values() if not ok), 3)
+        self.assertEqual(info["over"]["rom thread: executed instructions no more than the vendor's"],
+                         {"frames": 1, "first": 0, "worst": 1})
+        items = {}
+        accept.rom_items("idle", run((10, (50, 20)), (20, (60, 20)), (99, (99, 99))),
+                         run((10, (50, 20)), extra=[(20, (60, 20))]), items)
+        self.assertTrue(all(items.values()))
+        items = {}
+        accept.rom_items("idle", run(), run((10, (50, 20))), items)
+        self.assertFalse(any(items.values()))
 
     def test_events_before_the_first_vendor_frame_start_are_exempt_only_with_wait_states(self):
         vendor = frames({"frame_start": [50, 150], "exception 17": [10, 120]}, [])

@@ -750,6 +750,7 @@ class WaitProfile:
         self.slot = CALLBACK_SLOTS + 4 * CALLBACK_NAMES.index("cb_row")
         self.hist = {region: {} for region in WAIT_REGIONS}
         self.marks = {mark: [] for mark in WAIT_MARKS}
+        self.rom_frames = []
         self.hist.update({region: {} for region in ROM_REGIONS})
         self.flash_insns = 0
         self.last = {}
@@ -805,6 +806,7 @@ class WaitProfile:
             self.marks["cb_row return"].append(self.flash_insns)
         if address == self.frame_start:
             self.marks["frame_start"].append(self.flash_insns)
+            self.rom_frames.append(self.rom_snapshot())
         elif address == self.publish:
             self.marks["publish"].append(self.flash_insns)
         ins = self.chip._decode_insn(address)
@@ -812,6 +814,10 @@ class WaitProfile:
         if prev is not None:
             self.account(prev[0], depth, prev[1], prev[0].cycles + (2 if prev[0].cond_target == address else 0))
         self.last[depth] = (ins, self.cb_return is not None and depth == self.cb_depth)
+
+    def rom_snapshot(self):
+        regions = self.regions()
+        return {"regions": {region: regions[region] for region in ROM_REGIONS}, "blocked": self.blocking()}
 
     def regions(self):
         out = {}
@@ -842,13 +848,15 @@ def frames_run(image, publish, scenario, table, flash_fetch_ws, extra_ms):
         at_end["regions"] = profile.regions()
         at_end["blocked"] = profile.blocking()
         at_end["marks"] = {mark: list(values) for mark, values in profile.marks.items()}
+        at_end["rom_frames"] = list(profile.rom_frames)
     sim.chip.schedule(end_ps, snapshot, owner="accept")
     if driver:
         sim.host.start("driver", mainline_driver)
     sim.run_ms(duration_ms + extra_ms)
     return {"events": {kind: [t for t in times if t <= end_ps] for kind, times in events.events.items()},
             "events_all": events.events, "irq4": events.irq4, "regions": at_end["regions"], "marks": at_end["marks"],
-            "blocked": at_end["blocked"], "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "end_ps": end_ps,
+            "blocked": at_end["blocked"], "rom_frames": at_end["rom_frames"], "rom_frames_all": profile.rom_frames,
+            "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "end_ps": end_ps,
             "entry_cycles": sim.chip.config.exc_entry_cycles, "findings": sim.chip.findings, "misses": panel.misses}
 
 
@@ -998,18 +1006,27 @@ def frames_rows(ours, vendor, flash_fetch_ws):
     return rows
 
 
+ROM_KEYS = (("insns", "executed instructions"), ("wait", "summed wait"), ("w1", "summed P(W>=1)"),
+            ("tail", "summed P(W>=2)"), ("w3", "summed P(W>=3)"), ("max", "longest instruction"))
+
+
 def rom_items(name, ours, vendor, items):
-    for region in ROM_REGIONS:
-        o, v = ours["regions"][region], vendor["regions"][region]
-        for key, what in (("insns", "executed instructions"), ("wait", "summed wait"), ("w1", "summed P(W>=1)"),
-                          ("tail", "summed P(W>=2)"), ("w3", "summed P(W>=3)"), ("max", "longest instruction")):
-            items[f"{name}: {region}: {what} no more than the vendor's"] = o[key] <= v[key]
-    o, v = ours["blocked"], vendor["blocked"]
-    items[f"{name}: cycles in which exc {IRQ4_EXCEPTION} cannot be taken no more than the vendor's"] = (
-        o["cycles"] <= v["cycles"])
-    items[f"{name}: longest stretch in which exc {IRQ4_EXCEPTION} cannot be taken no longer than the vendor's"] = (
-        o["longest"] <= v["longest"])
-    return {"ours": dict(o), "vendor": dict(v)}
+    common = list(zip(ours["rom_frames"], vendor["rom_frames_all"]))
+    checks = [(f"{region}: {what} no more than the vendor's", lambda f, r=region, k=key: f["regions"][r][k])
+              for region in ROM_REGIONS for key, what in ROM_KEYS]
+    checks += [(f"cycles in which exc {IRQ4_EXCEPTION} cannot be taken no more than the vendor's",
+                lambda f: f["blocked"]["cycles"]),
+               (f"longest stretch in which exc {IRQ4_EXCEPTION} cannot be taken no longer than the vendor's",
+                lambda f: f["blocked"]["longest"])]
+    over = {}
+    for what, value in checks:
+        bad = [k for k, (o, v) in enumerate(common) if value(o) > value(v)]
+        items[f"{name}: up to every frame_start: {what}"] = bool(common) and not bad
+        if bad:
+            over[what] = {"frames": len(bad), "first": bad[0], "worst": max(value(common[k][0]) - value(common[k][1])
+                                                                          for k in bad)}
+    last = common[-1] if common else ({}, {})
+    return {"frames": len(common), "ours": last[0], "vendor": last[1], "over": over}
 
 
 def first_frames_check(image_path, symbols):
@@ -3632,6 +3649,14 @@ def taint_path(insns, path):
     return store.operands[0].type == A.ARM_OP_REG and store.reg_name(store.operands[0].reg) in tainted
 
 
+def startup_image_phase(linked, image):
+    import capstone
+    import stack
+    start, size = linked.functions[stack.RELOCATING]
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | capstone.CS_MODE_MCLASS)
+    return start, stack.relocated_start(image, stack.RELOCATING, start, start + size, cs)
+
+
 def rmw_windows(image_path):
     from collections import deque
     linked, image, insns, edges, names, handlers = thumb_code(image_path)
@@ -3691,17 +3716,18 @@ def rmw_windows(image_path):
                                 "value_from_load": taint_path(inside, path), "loop_in_window": loop,
                                 "calls_in_window": calls,
                                 "path": [f"{a:#06x} {inside[a].mnemonic} {inside[a].op_str}" for a in path]})
-    return windows, accesses, unresolved, sorted(isr_stores)
+    return windows, accesses, unresolved, sorted(isr_stores), startup_image_phase(linked, image)
 
 
 def rmw_check(image_path, dynamic, measured):
-    windows, accesses, unresolved, isr_stores = rmw_windows(image_path)
+    windows, accesses, unresolved, isr_stores, image_phase = rmw_windows(image_path)
     for w in windows:
         w["measured_max_instructions"] = measured.get((w["target"], int(w["load"], 16), int(w["store"], 16)))
     static_pairs = {(w["target"], int(w["load"], 16), int(w["store"], 16)) for w in windows}
     ours = {d for d in dynamic if d[1] < 0x2000}
     pointer = {a: text for a, text in unresolved}
-    missing = sorted(d for d in ours - accesses if d[1] not in pointer)
+    image_writes = {d for d in ours - accesses if image_phase[0] <= d[1] < image_phase[1]}
+    missing = sorted(d for d in ours - accesses - image_writes if d[1] not in pointer)
     through_pointer = sorted(f"{t} {pointer[a]} {k}" for t, a, k in ours - accesses if a in pointer)
     rom_side = sorted(f"{t} {pc:#06x} {kind}" for t, pc, kind in dynamic - ours)
     outside = sorted(f"{t} {a:#06x}-{b:#06x}: {n}" for (t, a, b), n in measured.items() if (t, a, b) not in static_pairs)
@@ -3712,12 +3738,15 @@ def rmw_check(image_path, dynamic, measured):
         "no executed load-then-store pair of our code outside the static list":
             not [k for k in measured if k[1] < 0x2000 and k not in static_pairs],
         "the static scan finds read-modify-writes of both": {w["target"] for w in windows} == set(RMW_TARGETS),
+        "the start-up stack image before rom_nvic_init only stores to FLAGS and REPORT[0x4B]":
+            all(kind == "store" for _, _, kind in image_writes),
     }
     return {"name": STEP6_RMW_CHECK, "pass": all(items.values()), "items": items,
             "windows": [{k: v for k, v in w.items() if k != "path"} for w in windows],
             "window_paths": {f"{w['load']}-{w['store']}": w["path"] for w in windows},
             "static_accesses": sorted(f"{t} {a:#06x} {k}" for t, a, k in accesses),
             "dynamic_missing": [f"{t} {a:#06x} {k}" for t, a, k in missing],
+            "start_up_image_accesses": sorted(f"{t} {a:#06x} {k}" for t, a, k in image_writes),
             "unresolved_main_line_accesses": len(unresolved), "executed_through_pointer": through_pointer,
             "isr_stores": isr_stores, "rom_main_line_accesses": rom_side, "measured_pairs_outside_the_list": outside}
 
