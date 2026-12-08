@@ -678,6 +678,7 @@ change it attests) and does not record a commit.
 | G-SIM-29 | replay fidelity limit |
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
+| G-SIM-32 | flash wait state model: `flash_fetch_ws` charges one uniform cost per instruction and per data beat; a Cortex-M0 fetches 32-bit words, refills after a taken branch and fetches the vector from flash, so the uniform charge is not a bound for the parity gate (#290: word-based model with integer N) |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents
