@@ -10,9 +10,10 @@ CALLBACKS = (rom.SLOT_DIV, rom.SLOT_MOD, rom.SLOT_EDGE, rom.SLOT_ROW, rom.SLOT_A
 PUSH_R4_LR, POP_R4_PC, BX_LR, SUB_SP_8, ADD_SP_8, BEQ_NEXT_BUT_ONE, MOV_SP_R0, NOP = (
     0xB510, 0xBD10, 0x4770, 0xB082, 0xB002, 0xD000, 0x4685, 0xBF00)
 BL_FORWARD_0X100 = (0xF000, 0xF880)
+PUSH_ALL, ADD_SP_36, PUSH_R1_R2, POP_R1_R2 = (0xB5FF, 0xB009, 0xB406, 0xBC06)
 B_BACK_ONE = 0xE7FD
 FUNCS = {name: (0x100 + 4 * k, 4) for k, name in enumerate(
-    ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div") + CALLBACKS)}
+    ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div", "mode_loop") + CALLBACKS)}
 
 
 def analyse(calls, frames=None, handlers=None):
@@ -129,6 +130,31 @@ class Frames(unittest.TestCase):
         self.assertEqual(decode(PUSH_R4_LR, *BL_FORWARD_0X100, NOP, 0xFFFF, 0xFFFF, code_end=8), 8)
         with self.assertRaisesRegex(stack.StackError, "outside the function"):
             decode(PUSH_R4_LR, BEQ_NEXT_BUT_ONE)
+
+    def test_straight_push_excursion_is_transient(self):
+        image = thumb(PUSH_R4_LR, PUSH_ALL, ADD_SP_36, *BL_FORWARD_0X100, POP_R4_PC) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 10, [(0, 10)]), (8, 44))
+        image = thumb(PUSH_R1_R2, NOP, POP_R1_R2, BX_LR) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 8, [(0, 8)]), (0, 8))
+
+    def test_push_excursion_with_a_branch_or_call_is_a_frame(self):
+        image = thumb(PUSH_R1_R2, BEQ_NEXT_BUT_ONE, NOP, POP_R1_R2, BX_LR) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 10, [(0, 10)]), (8, 8))
+        image = thumb(PUSH_R4_LR, PUSH_R1_R2, *BL_FORWARD_0X100, POP_R1_R2, POP_R4_PC) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 12, [(0, 12)]), (16, 16))
+
+    def test_excursion_must_be_declared(self):
+        image = thumb(PUSH_R4_LR, PUSH_ALL, ADD_SP_36, POP_R4_PC)
+        functions = {"f": (0, 8), "mode_loop": (0, 8)}
+        self.assertEqual(stack.frame_problems(image, functions, {"f": 8}, [(0, 8)]),
+                         ["f: straight-line push excursion to 44 bytes, 8 declared in TRANSIENT_FRAMES"])
+        self.assertEqual(stack.frame_problems(image, functions, {"mode_loop": 8}, [(0, 8)]), [])
+
+    def test_declared_transient_is_the_depth_without_deeper_calls(self):
+        with_transient = analyse([("reset", "mode_loop")], {"mode_loop": 8})
+        self.assertEqual(with_transient.phases[1].main[0], 8 + stack.TRANSIENT_FRAMES["mode_loop"])
+        deep = analyse([("reset", "mode_loop"), ("mode_loop", "leaf")], {"mode_loop": 8})
+        self.assertEqual(deep.phases[1].main[0], 8 + 8 + 40)
 
     def test_table_against_the_code(self):
         image = thumb(PUSH_R4_LR, POP_R4_PC)

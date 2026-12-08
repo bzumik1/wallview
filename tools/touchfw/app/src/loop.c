@@ -31,23 +31,25 @@ static void tick_wait(void)
     while (TICK == 0)
         wait_for_interrupt();
 #else
-    uint32_t tick;
+    register uint32_t tick __asm("r0");
+    register volatile uint8_t *ticks __asm("r1") = &TICK;
+    register uint32_t spare __asm("r3");
     __asm volatile("    b 2f\n"
                    "1:  wfi\n"
                    "2:  ldrb %0, [%1]\n"
                    "    cmp %0, #0\n"
                    "    beq 1b\n"
-                   : "=&l"(tick)
-                   : "l"(&TICK)
+                   "    ldm %1, {%1, %2}\n"
+                   : "=&l"(tick), "+l"(ticks), "=l"(spare)
+                   :
                    : "cc", "memory");
 #endif
 }
 
 static void frame_wait(void)
 {
-    PAD_CYCLES(11);
+    PAD_PUSH_11();
     tick_wait();
-    PAD_NOPS(3);
     if (FLAGS & FLAG_SLEEP)
         deep_sleep();
     uint32_t count = FRAME_COUNTER2 + 1;
@@ -57,7 +59,7 @@ static void frame_wait(void)
         for (;;)
             wait_for_interrupt();
     }
-    PAD_NOPS(11);
+    PAD_PUSH_11();
 }
 
 static int scan_skipped(void)

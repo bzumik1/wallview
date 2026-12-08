@@ -557,6 +557,7 @@ class TargetAsm(unittest.TestCase):
         work = Path(cls.tmp.name)
         cls.symbols = symbols_of(work / "app.map")
         image = (work / "app.bin").read_bytes()
+        cls.image = image
         cls.target = Target(image, cls.symbols)
         cls.instructions = function_instructions((work / "app.o").read_bytes(), image, TARGET_FUNCTIONS)
 
@@ -569,6 +570,25 @@ class TargetAsm(unittest.TestCase):
 
     def executed(self):
         return {address for block in self.target.chip.blocks.values() for address in block.offsets}
+
+    def test_frame_wait_pads_and_tick_load(self):
+        from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
+        start = self.symbols["mode_loop"]
+        end = min(a for a in self.symbols.values() if a > start)
+        insns = list(Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS).disasm(self.image[start:end], start))
+        text = [(i.mnemonic, i.op_str) for i in insns]
+        loop = [k for k in range(len(text) - 3) if text[k][0] == "ldrb" and text[k + 1] == ("cmp", "r0, #0")
+                and text[k + 2][0] == "beq" and text[k + 3] == ("ldm", "r1, {r1, r3}")]
+        self.assertEqual(len(loop), 1)
+        k = loop[0]
+        self.assertEqual(text[k], ("ldrb", "r0, [r1]"))
+        base = [i for i in insns[:k] if i.mnemonic == "ldr" and i.op_str.startswith("r1, [pc")][-1]
+        literal = ((base.address + 4) & ~3) + int(base.op_str.split("#")[1].rstrip("]"), 0)
+        tick = struct.unpack_from("<I", self.image, literal)[0]
+        self.assertEqual((tick, tick % 4), (TICK, 0))
+        pads = [k for k in range(len(text) - 1) if text[k] == ("push", "{r0, r1, r2, r3, r4, r5, r6, r7, lr}")
+                and text[k + 1] == ("add", "sp, #0x24")]
+        self.assertEqual(len(pads), 2)
 
     def test_every_target_function_is_present(self):
         self.assertEqual([n for n in TARGET_FUNCTIONS if n not in self.symbols], [])

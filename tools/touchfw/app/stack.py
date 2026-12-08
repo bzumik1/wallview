@@ -21,6 +21,7 @@ class StackError(Exception):
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
 NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "app_init": 8, "int_release": 0, "trk_rule": 20, "irq4_i2c": 20, "cb_edge": 32, "proximity": 20}
 NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
+TRANSIENT_FRAMES = {"mode_loop": 44, "irq4_i2c": 36}
 CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
 SP_IMMEDIATE = re.compile(r"sp,\s*(?:sp,\s*)?#(0x[0-9a-f]+|\d+)$")
 
@@ -118,13 +119,44 @@ def relocated_start(image, name, address, end, cs):
     return pc
 
 
+def excursion(image, pc, end, cs):
+    depth, deepest, inside = 0, 0, []
+    while pc < end:
+        ins = next(cs.disasm(bytes(image[pc:pc + 4]), pc, count=1), None)
+        if ins is None:
+            return None
+        mnemonic, op_str = ins.mnemonic, ins.op_str
+        amount = SP_IMMEDIATE.fullmatch(op_str)
+        if mnemonic == "push":
+            depth += 4 * len(registers(op_str))
+        elif mnemonic == "pop" and "pc" not in registers(op_str):
+            depth -= 4 * len(registers(op_str))
+        elif mnemonic == "add" and op_str.startswith("sp,") and amount:
+            depth -= int(amount.group(1), 0)
+        elif branches(mnemonic) or mnemonic == "bl" or "sp" in op_str or "pc" in op_str:
+            return None
+        if depth < 0:
+            return None
+        inside.append((pc, depth))
+        deepest = max(deepest, depth)
+        pc += ins.size
+        if depth == 0:
+            return pc, deepest, inside
+    return None
+
+
 def decode_frame(image, name, address, size, code):
+    return decode_depths(image, name, address, size, code)[0]
+
+
+def decode_depths(image, name, address, size, code):
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
     end = address + size
     seen = {}
     start = relocated_start(image, name, address, end, cs) if name == RELOCATING else address
     work = [(start, 0, False)]
     deepest = 0
+    transient = 0
     while work:
         pc, depth, after_call = work.pop()
         if after_call and (pc == end or not any(a <= pc < b for a, b in code)):
@@ -140,6 +172,14 @@ def decode_frame(image, name, address, size, code):
         if ins is None:
             raise StackError(f"{name}: {pc:#06x} does not decode")
         mnemonic, op_str, after = ins.mnemonic, ins.op_str, pc + ins.size
+        found = excursion(image, pc, end, cs) if mnemonic == "push" else None
+        if found:
+            after, excursion_depth, inside = found
+            for at, extra in inside[1:]:
+                seen[at] = depth + extra
+            transient = max(transient, depth + excursion_depth)
+            work.append((after, depth, after_call))
+            continue
         if mnemonic == "push":
             depth += 4 * len(registers(op_str))
         elif mnemonic == "pop":
@@ -175,7 +215,7 @@ def decode_frame(image, name, address, size, code):
             work.append((target(op_str), depth, False))
             after_call = False
         work.append((after, depth, after_call))
-    return deepest
+    return deepest, max(deepest, transient)
 
 
 def frame_problems(image, functions, frames, code):
@@ -185,12 +225,16 @@ def frame_problems(image, functions, frames, code):
             continue
         address, size = functions[name]
         try:
-            decoded = decode_frame(image, name, address, size, code)
+            decoded, transient = decode_depths(image, name, address, size, code)
         except StackError as e:
             problems.append(str(e))
             continue
         if decoded != frames[name]:
             problems.append(f"{name}: frame {frames[name]} bytes in the stack table, {decoded} decoded from the code")
+        declared = TRANSIENT_FRAMES.get(name, decoded)
+        if transient != declared:
+            problems.append(f"{name}: straight-line push excursion to {transient} bytes, {declared} declared in "
+                            f"TRANSIENT_FRAMES")
     return problems
 
 
@@ -221,6 +265,8 @@ class Graph:
             for callee in sorted(self.edges.get(name, ())):
                 best = max(best, self.depth(callee, stack + (name,)), key=lambda d: d[0])
             result = (self.frames[name] + best[0], (name,) + best[1])
+            if TRANSIENT_FRAMES.get(name, 0) > result[0]:
+                result = (TRANSIENT_FRAMES[name], (f"{name}[transient {TRANSIENT_FRAMES[name]}]",))
         else:
             raise StackError(f"call to {name!r}, which is neither our code nor a listed ROM entry")
         self.memo[name] = result
