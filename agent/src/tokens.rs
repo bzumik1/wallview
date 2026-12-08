@@ -728,6 +728,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.retry_at = None;
         self.pending = false;
         self.refused = false;
+        self.waiting = None;
         self.tokens.set_status(NOT_SIGNED_IN);
     }
 

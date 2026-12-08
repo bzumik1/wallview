@@ -419,11 +419,13 @@ impl Engine {
             Event::Connected { engine, .. } => Some(engine.clone()),
             _ => None,
         };
+        if hello.is_some() {
+            client.engine.clone_from(&hello);
+        }
         self.publish(event);
         let Some(engine) = hello else {
             return;
         };
-        client.engine = Some(engine.clone());
         let pending = restart.take();
         let Some(command) = restart_on_hello(pending, &engine, kiosk::supervisor()) else {
             if pending.is_some() {
@@ -1119,6 +1121,20 @@ mod tests {
         next(&events);
         assert!(engine.send(&Command::Ping(9)));
         assert_eq!(read_line(&mut reader), "ping 9\n", "nothing else was pending");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_restart_forgotten_for_webkit_is_not_sent_to_a_later_chromium() {
+        let (engine, events, directory) = start("restart-forget", uid());
+        engine.restart_browser(Restart { fresh: true, supervisor: kiosk::supervisor() });
+        engine.forget_restart();
+        let chromium = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        (&chromium).write_all(b"hello chromium\n").unwrap();
+        next(&events);
+        assert!(engine.send(&Command::Ping(5)));
+        let mut reader = BufReader::new(chromium.try_clone().unwrap());
+        assert_eq!(read_line(&mut reader), "ping 5\n");
         fs::remove_dir_all(&directory).unwrap();
     }
 

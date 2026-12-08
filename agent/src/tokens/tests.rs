@@ -353,6 +353,30 @@ fn a_waiting_pairing_that_fails_at_hello_follows_the_engine_that_said_hello() {
 }
 
 #[test]
+fn sign_out_and_sign_in_again_drop_a_waiting_pairing() {
+    for (name, request) in [("sign-out", Request::SignOut(None)), ("sign-in-again", Request::SignInAgain(None))] {
+        let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary(&format!("drop-{name}")));
+        panel.webkit.set(false);
+        panel.connected.set(false);
+        let tokens = Tokens::default();
+        let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+        let start = Instant::now();
+        custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start);
+        assert_eq!(tokens.status(), PAIRING_WAITS, "{name}");
+        custody.handle(request, start + Duration::from_secs(1));
+        assert_eq!(tokens.status(), NOT_SIGNED_IN, "{name}");
+
+        panel.connected.set(true);
+        http.answer(200, issued());
+        custody.handle(Request::Engine(Event::Connected { engine: "chromium".into(), page: None }), start + Duration::from_secs(2));
+        assert!(http.calls.borrow().is_empty(), "{name}: the code is not redeemed after it");
+        assert!(panel.navigations.borrow().is_empty(), "{name}");
+        assert_eq!(tokens.signed_in(), Some(false), "{name}");
+        assert!(!path.exists(), "{name}");
+    }
+}
+
+#[test]
 fn installs_on_the_login_page_with_a_refreshed_token_and_caps_installs() {
     let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("install"));
     Held { origin: ORIGIN.into(), refresh_token: "refresh-1".into() }.store(&path).unwrap();

@@ -89,6 +89,26 @@ fn valid_pairing_secret(secret: &str) -> bool {
     PAIRING_SECRET_LENGTH.contains(&secret.len()) && secret.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+fn browser_restart(running: Running, fresh: bool) -> Option<Restart> {
+    let supervisor = match running {
+        Running::WebKit => return None,
+        Running::Chromium(pid) => Some(pid),
+        Running::Neither => None,
+    };
+    Some(Restart { fresh, supervisor })
+}
+
+fn runs_webkit(engine: Option<&str>, running: impl FnOnce() -> Running) -> bool {
+    match engine {
+        Some(name) => name != kiosk::CHROMIUM,
+        None => running() == Running::WebKit,
+    }
+}
+
+fn sign_in_restarts(invalidated: bool, running: Running) -> bool {
+    invalidated || running != Running::WebKit
+}
+
 fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|text| text.trim().to_string())
 }
@@ -189,22 +209,17 @@ impl Device {
     }
 
     fn restart(&self, running: Running, fresh: bool) {
-        let supervisor = match running {
-            Running::WebKit => {
+        match browser_restart(running, fresh) {
+            Some(restart) => self.engine.restart_browser(restart),
+            None => {
                 self.engine.forget_restart();
-                return webkit::restart();
+                webkit::restart();
             }
-            Running::Chromium(pid) => Some(pid),
-            Running::Neither => None,
-        };
-        self.engine.restart_browser(Restart { fresh, supervisor });
+        }
     }
 
     pub fn kiosk_runs_webkit(&self) -> bool {
-        match self.engine.name() {
-            Some(name) => name != kiosk::CHROMIUM,
-            None => kiosk::running() == Running::WebKit,
-        }
+        runs_webkit(self.engine.name().as_deref(), kiosk::running)
     }
 
     pub fn invalidate_sign_in(&self) -> io::Result<()> {
@@ -218,7 +233,7 @@ impl Device {
     pub fn request_sign_in(&self) {
         let invalidated = self.invalidate_sign_in().is_ok();
         let running = kiosk::running();
-        if invalidated || running != Running::WebKit {
+        if sign_in_restarts(invalidated, running) {
             self.restart(running, true);
         }
         self.count_sign_in_request();
@@ -352,5 +367,32 @@ mod tests {
         assert_eq!(unescape_ssid("Dom\\xc3\\xa1c\\xc3\\xad s\\xc3\\xad\\xc5\\xa5"), "Domácí síť");
         assert_eq!(unescape_ssid("\\x20lead\\x5cslash"), " lead\\slash");
         assert_eq!(unescape_ssid("plain\\xzz"), "plain\\xzz");
+    }
+
+    #[test]
+    fn a_restart_goes_to_webkit_or_to_the_engine_with_the_running_supervisor() {
+        assert_eq!(browser_restart(Running::WebKit, false), None);
+        assert_eq!(browser_restart(Running::WebKit, true), None);
+        assert_eq!(browser_restart(Running::Chromium(812), false), Some(Restart { fresh: false, supervisor: Some(812) }));
+        assert_eq!(browser_restart(Running::Chromium(812), true), Some(Restart { fresh: true, supervisor: Some(812) }));
+        assert_eq!(browser_restart(Running::Neither, true), Some(Restart { fresh: true, supervisor: None }));
+    }
+
+    #[test]
+    fn the_engine_that_said_hello_decides_webkit_before_the_processes() {
+        let unused = || -> Running { panic!("the processes are not looked at") };
+        assert!(!runs_webkit(Some("chromium"), unused));
+        assert!(runs_webkit(Some("webkit"), unused));
+        assert!(runs_webkit(None, || Running::WebKit));
+        assert!(!runs_webkit(None, || Running::Chromium(812)));
+        assert!(!runs_webkit(None, || Running::Neither));
+    }
+
+    #[test]
+    fn a_sign_in_request_restarts_webkit_only_after_invalidating_its_sign_in() {
+        assert!(sign_in_restarts(true, Running::WebKit));
+        assert!(!sign_in_restarts(false, Running::WebKit));
+        assert!(sign_in_restarts(false, Running::Chromium(812)));
+        assert!(sign_in_restarts(false, Running::Neither));
     }
 }
