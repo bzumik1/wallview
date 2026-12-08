@@ -22,7 +22,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 - [WallView OS](wallview-os.md): eMMC layout, boot flow, health supervisor, root file system, logs, `/data` and `userdata`, thermal protection, DRAM rate, crash records, building a slot.
 - [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design of issue #76, implemented; status at the top).
 - [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis; nothing run on a panel).
-- [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research).
+- [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research, and the one-shot trial plan for the closed panel).
 
 ## Updates and migration
 

@@ -1,0 +1,174 @@
+diff --git a/arch/arm/include/asm/arch-rockchip/sdram_px30.h b/arch/arm/include/asm/arch-rockchip/sdram_px30.h
+index bf0cd01e..fdad13e4 100644
+--- a/arch/arm/include/asm/arch-rockchip/sdram_px30.h
++++ b/arch/arm/include/asm/arch-rockchip/sdram_px30.h
+@@ -131,4 +131,6 @@ struct px30_sdram_params {
+ };
+ 
+ int sdram_init(void);
++int px30_sdram_use_666(void);
++
+ #endif
+diff --git a/arch/arm/mach-rockchip/px30-board-tpl.c b/arch/arm/mach-rockchip/px30-board-tpl.c
+index d2c09a10..ed91004b 100644
+--- a/arch/arm/mach-rockchip/px30-board-tpl.c
++++ b/arch/arm/mach-rockchip/px30-board-tpl.c
+@@ -12,6 +12,11 @@ __weak void tpl_board_init(void)
+ {
+ }
+ 
++__weak int tpl_board_dram_check(int ret)
++{
++	return ret;
++}
++
+ __weak void tpl_board_dram_done(int ret)
+ {
+ }
+@@ -40,6 +45,7 @@ void board_init_f(ulong dummy)
+ 	rockchip_stimer_init();
+ 
+ 	ret = sdram_init();
++	ret = tpl_board_dram_check(ret);
+ 	tpl_board_dram_done(ret);
+ 	if (ret) {
+ 		printascii("sdram_init failed\n");
+diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
+index fbd9cb9f..0c60d7f3 100644
+--- a/board/itead/nspanel_pro_86/Makefile
++++ b/board/itead/nspanel_pro_86/Makefile
+@@ -3,4 +3,5 @@
+ obj-y	+= nspanel_pro_86.o
+ obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
+ obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
++obj-$(CONFIG_$(PHASE_)RAM_PX30_DDR3_666)	+= dram_trial.o
+ obj-$(CONFIG_SPL_BUILD)	+= spl_guard.o
+diff --git a/board/itead/nspanel_pro_86/boot_regs.h b/board/itead/nspanel_pro_86/boot_regs.h
+index c013e84a..01d0994a 100644
+--- a/board/itead/nspanel_pro_86/boot_regs.h
++++ b/board/itead/nspanel_pro_86/boot_regs.h
+@@ -5,7 +5,12 @@
+ 
+ #include <asm/io.h>
+ 
++#define WV_OS_REG2		0xff010208UL
++#define WV_OS_REG3		0xff01020cUL
++#define WV_OS_REG4		0xff010210UL
++#define WV_OS_REG5		0xff010214UL
+ #define WV_OS_REG7		0xff01021cUL
++#define WV_CRU_GLB_RST_ST	0xff2b00b4UL
+ #define WV_CRU_GLB_RST_CON	0xff2b00c0UL
+ #define WV_GLB_RST_CON_WDT_SND	0x1
+ 
+diff --git a/board/itead/nspanel_pro_86/dram_trial.c b/board/itead/nspanel_pro_86/dram_trial.c
+new file mode 100644
+index 00000000..646d6b50
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/dram_trial.c
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <asm/io.h>
++#include "boot_guard.h"
++#include "boot_regs.h"
++#include "dram_trial.h"
++
++static int wv_dram_666;
++
++enum wv_dram_status wv_dram_decide(unsigned int request, unsigned int os_reg7,
++				   unsigned int glb_rst_st)
++{
++	if (!request)
++		return WV_DRAM_NONE;
++	if (request != WV_DRAM_REQUEST_666)
++		return WV_DRAM_REFUSED_REQUEST;
++	if (wv_tries(os_reg7) != 1)
++		return WV_DRAM_REFUSED_TRIES;
++	if (!(glb_rst_st & WV_DRAM_WARM_RESET_MASK))
++		return WV_DRAM_REFUSED_COLD;
++
++	return WV_DRAM_ATTEMPT;
++}
++
++enum wv_dram_status wv_dram_after_init(int ret, unsigned int os_reg2,
++				       unsigned int os_reg3)
++{
++	if (ret)
++		return WV_DRAM_INIT_FAILED;
++	if (os_reg2 != WV_DRAM_OS_REG2 || os_reg3 != WV_DRAM_OS_REG3)
++		return WV_DRAM_GEOMETRY;
++
++	return WV_DRAM_TRAINED;
++}
++
++unsigned int wv_dram_result(enum wv_dram_status status)
++{
++	return WV_DRAM_RESULT_MAGIC | ((unsigned int)status & ~WV_DRAM_RESULT_MASK);
++}
++
++int px30_sdram_use_666(void)
++{
++	unsigned int request = readl(WV_OS_REG4);
++	enum wv_dram_status status;
++
++	if (request)
++		writel(0, WV_OS_REG4);
++
++	status = wv_dram_decide(request, readl(WV_OS_REG7),
++				readl(WV_CRU_GLB_RST_ST));
++	if (status != WV_DRAM_NONE)
++		writel(wv_dram_result(status), WV_OS_REG5);
++
++	wv_dram_666 = status == WV_DRAM_ATTEMPT;
++
++	return wv_dram_666;
++}
++
++int tpl_board_dram_check(int ret)
++{
++	enum wv_dram_status status;
++
++	if (!wv_dram_666)
++		return ret;
++
++	status = wv_dram_after_init(ret, readl(WV_OS_REG2), readl(WV_OS_REG3));
++	writel(wv_dram_result(status), WV_OS_REG5);
++
++	return status == WV_DRAM_TRAINED ? 0 : -1;
++}
+diff --git a/board/itead/nspanel_pro_86/dram_trial.h b/board/itead/nspanel_pro_86/dram_trial.h
+new file mode 100644
+index 00000000..be955d92
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/dram_trial.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __NSPANEL_PRO_86_DRAM_TRIAL_H
++#define __NSPANEL_PRO_86_DRAM_TRIAL_H
++
++#define WV_DRAM_REQUEST_666	0x57563636u
++#define WV_DRAM_RESULT_MAGIC	0x57444d00u
++#define WV_DRAM_RESULT_MASK	0xffffff00u
++#define WV_DRAM_WARM_RESET_MASK	0x3fu
++#define WV_DRAM_OS_REG2		0x10006aa1u
++#define WV_DRAM_OS_REG3		0x20000001u
++
++enum wv_dram_status {
++	WV_DRAM_NONE = 0x00,
++	WV_DRAM_ATTEMPT = 0x01,
++	WV_DRAM_TRAINED = 0x02,
++	WV_DRAM_INIT_FAILED = 0x03,
++	WV_DRAM_GEOMETRY = 0x04,
++	WV_DRAM_REFUSED_REQUEST = 0x11,
++	WV_DRAM_REFUSED_TRIES = 0x12,
++	WV_DRAM_REFUSED_COLD = 0x13,
++};
++
++enum wv_dram_status wv_dram_decide(unsigned int request, unsigned int os_reg7,
++				   unsigned int glb_rst_st);
++enum wv_dram_status wv_dram_after_init(int ret, unsigned int os_reg2,
++				       unsigned int os_reg3);
++unsigned int wv_dram_result(enum wv_dram_status status);
++
++#endif

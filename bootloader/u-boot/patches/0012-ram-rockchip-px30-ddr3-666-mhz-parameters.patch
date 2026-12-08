@@ -1,0 +1,268 @@
+diff --git a/drivers/ram/rockchip/Kconfig b/drivers/ram/rockchip/Kconfig
+index d707d09c..62ded246 100644
+--- a/drivers/ram/rockchip/Kconfig
++++ b/drivers/ram/rockchip/Kconfig
+@@ -42,6 +42,16 @@ config RAM_ROCKCHIP_LPDDR3
+ 	  This enables LPDDR3 sdram support instead of the default DDR3 support
+ 	  on Rockchip SoCs.
+ 
++config TPL_RAM_PX30_DDR3_666
++	bool "PX30 DDR3 at 666 MHz in TPL"
++	depends on TPL_RAM && ROCKCHIP_PX30 && !RAM_ROCKCHIP_DDR4 && \
++		   !RAM_ROCKCHIP_LPDDR2 && !RAM_ROCKCHIP_LPDDR3
++	help
++	  Adds DDR3 parameters for 666 MHz to the PX30 TPL. The TPL trains
++	  the DRAM at 666 MHz when px30_sdram_use_666() returns nonzero and
++	  at 333 MHz otherwise. The weak default returns 1. A board can
++	  override it to choose the rate at run time.
++
+ config RAM_ROCKCHIP_LPDDR4
+ 	bool "LPDDR4 support for Rockchip SoCs"
+ 	help
+diff --git a/drivers/ram/rockchip/sdram-px30-ddr3-666-skew.inc b/drivers/ram/rockchip/sdram-px30-ddr3-666-skew.inc
+new file mode 100644
+index 00000000..5a283a81
+--- /dev/null
++++ b/drivers/ram/rockchip/sdram-px30-ddr3-666-skew.inc
+@@ -0,0 +1,121 @@
++	{
++		0x67,
++		0x77,
++		0x77,
++		0x76,
++		0x77,
++		0x77,
++		0x77,
++		0x77,
++		0x77,
++		0x77,
++		0x77,
++		0x77,
++		0x77,
++		0x67,
++		0x67,
++	},
++	{
++		0x77,
++		0x88,
++		0x98,
++		0x88,
++		0x88,
++		0x98,
++		0x98,
++		0x98,
++		0x88,
++		0x69,
++		0x9,
++	},
++	{
++		0x76,
++		0x87,
++		0x97,
++		0x88,
++		0x87,
++		0x88,
++		0x97,
++		0x98,
++		0x97,
++		0x79,
++		0x9,
++	},
++	{
++		0x77,
++		0x99,
++		0x79,
++		0x78,
++		0x79,
++		0x99,
++		0x99,
++		0x89,
++		0x89,
++		0x69,
++		0x9,
++	},
++	{
++		0x77,
++		0x88,
++		0x99,
++		0x98,
++		0x98,
++		0x99,
++		0x99,
++		0x88,
++		0x88,
++		0x79,
++		0x9,
++	},
++	{
++		0x77,
++		0x88,
++		0x98,
++		0x88,
++		0x88,
++		0x88,
++		0x98,
++		0x98,
++		0x88,
++		0x69,
++		0x9,
++	},
++	{
++		0x77,
++		0x88,
++		0x87,
++		0x78,
++		0x88,
++		0x87,
++		0x88,
++		0x88,
++		0x87,
++		0x79,
++		0x9,
++	},
++	{
++		0x78,
++		0x89,
++		0x89,
++		0x78,
++		0x89,
++		0x99,
++		0x99,
++		0x89,
++		0x89,
++		0x69,
++		0x9,
++	},
++	{
++		0x77,
++		0x89,
++		0x99,
++		0x98,
++		0x88,
++		0x99,
++		0x99,
++		0x98,
++		0x88,
++		0x79,
++		0x9,
++	},
+diff --git a/drivers/ram/rockchip/sdram-px30-ddr3-detect-666.inc b/drivers/ram/rockchip/sdram-px30-ddr3-detect-666.inc
+new file mode 100644
+index 00000000..7f4a14cd
+--- /dev/null
++++ b/drivers/ram/rockchip/sdram-px30-ddr3-detect-666.inc
+@@ -0,0 +1,72 @@
++{
++	{
++		{
++			.rank = 0x1,
++			.col = 0xC,
++			.bk = 0x3,
++			.bw = 0x1,
++			.dbw = 0x0,
++			.row_3_4 = 0x0,
++			.cs0_row = 0x10,
++			.cs1_row = 0x10,
++			.cs0_high16bit_row = 0x10,
++			.cs1_high16bit_row = 0x10,
++			.ddrconfig = 0,
++		},
++		{
++			{0x80120e12},
++			{0x11020802},
++			{0x00000002},
++			{0x00001111},
++			{0x0000000c},
++			{0x00000222},
++			0x000000ff
++		}
++	},
++	{
++		.ddr_freq = 666,
++		.dramtype = DDR3,
++		.num_channels = 1,
++		.stride = 0,
++		.odt = 0,
++	},
++	{
++		{
++			{0x00000000, 0x43041001},	/* MSTR */
++			{0x00000064, 0x00510057},	/* RFSHTMG */
++			{0x000000d0, 0x000200a6},	/* INIT0 */
++			{0x000000d4, 0x00020000},	/* INIT1 */
++			{0x000000d8, 0x00000100},	/* INIT2 */
++			{0x000000dc, 0x0b600040},	/* INIT3 */
++			{0x000000e0, 0x00100000},	/* INIT4 */
++			{0x000000e4, 0x00090000},	/* INIT5 */
++			{0x000000f4, 0x000f012f},	/* RANKCTL */
++			{0x00000100, 0x0a11160c},	/* DRAMTMG0 */
++			{0x00000104, 0x00080212},	/* DRAMTMG1 */
++			{0x00000108, 0x04050508},	/* DRAMTMG2 */
++			{0x0000010c, 0x00202006},	/* DRAMTMG3 */
++			{0x00000110, 0x05020306},	/* DRAMTMG4 */
++			{0x00000114, 0x04040302},	/* DRAMTMG5 */
++			{0x00000120, 0x11031104},	/* DRAMTMG8 */
++			{0x00000180, 0x00800020},	/* ZQCTL0 */
++			{0x00000184, 0x00000000},	/* ZQCTL1 */
++			{0x00000190, 0x07030002},	/* DFITMG0 */
++			{0x00000198, 0x07000101},	/* DFILPCFG0 */
++			{0x000001a0, 0xc0400003},	/* DFIUPD0 */
++			{0x00000240, 0x0600060c},	/* ODTCFG */
++			{0x00000244, 0x00000201},	/* ODTMAP */
++			{0x00000250, 0x00001f00},	/* SCHED */
++			{0x00000490, 0x00000001},	/* PCTRL_0 */
++			{0xffffffff, 0xffffffff}
++		}
++	},
++	{
++		{
++			{0x00000004, 0x0000000a},	/* PHYREG01 */
++			{0x00000028, 0x0000000a},	/* PHYREG0A */
++			{0x0000002c, 0x00000000},	/* PHYREG0B */
++			{0x00000030, 0x00000007},	/* PHYREG0C */
++			{0xffffffff, 0xffffffff}
++		}
++	}
++},
+diff --git a/drivers/ram/rockchip/sdram_px30.c b/drivers/ram/rockchip/sdram_px30.c
+index 7e8f94eb..355ee0ca 100644
+--- a/drivers/ram/rockchip/sdram_px30.c
++++ b/drivers/ram/rockchip/sdram_px30.c
+@@ -157,6 +157,16 @@ struct px30_sdram_params sdram_configs[] = {
+ #endif
+ };
+ 
++#if CONFIG_IS_ENABLED(RAM_PX30_DDR3_666)
++struct px30_sdram_params sdram_configs_666[] = {
++#include	"sdram-px30-ddr3-detect-666.inc"
++};
++
++struct ddr_phy_skew skew_666 = {
++#include	"sdram-px30-ddr3-666-skew.inc"
++};
++#endif
++
+ struct ddr_phy_skew skew = {
+ #include	"sdram-px30-ddr_skew.inc"
+ };
+@@ -725,9 +735,20 @@ out:
+ 	return ret;
+ }
+ 
++__weak int px30_sdram_use_666(void)
++{
++	return 1;
++}
++
+ struct px30_sdram_params
+ 		*get_default_sdram_config(void)
+ {
++#if CONFIG_IS_ENABLED(RAM_PX30_DDR3_666)
++	if (px30_sdram_use_666()) {
++		sdram_configs_666[0].skew = &skew_666;
++		return &sdram_configs_666[0];
++	}
++#endif
+ 	sdram_configs[0].skew = &skew;
+ 
+ 	return &sdram_configs[0];
