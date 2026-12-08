@@ -559,7 +559,7 @@ def access_ps(take_point, ws, address, body=(LDR_R0_R1,), store=STR_R0_R2, base=
 def loop_count(take_point, ws, horizon_cycles):
     flash = bytearray(FLASH_SIZE)
     struct.pack_into("<II", flash, 0, STACK_TOP, 0xC0 | 1)
-    struct.pack_into("<4HI", flash, 0xC0, 0x2000, 0x4902, 0x3001, 0xE7FC, 0x1234)
+    struct.pack_into("<4HI", flash, 0xC0, 0x2000, 0x4901, 0x3001, 0xE7FC, 0x1234)
     chip = Chip(bytes(flash), bytes(ROM_SIZE), Config(take_point=take_point, flash_fetch_ws=ws))
     t0 = chip.halted_until
     chip.run(t0 + horizon_cycles * chip.cycle_ps)
@@ -624,6 +624,10 @@ class FlashDataWaitStates(unittest.TestCase):
             self.assertEqual(loop_count(take_point, 0, 100), (17, stop_at_ws0), take_point)
             self.assertEqual(loop_count(take_point, 1, 100), (10, 0xC2), take_point)
             self.assertEqual(loop_count(take_point, 2, 100), (7, 0xC2), take_point)
+
+    def test_fractional_wait_states_are_not_rounded_to_whole_cycles(self):
+        self.assertEqual(loop_count("block", 0.74, 200), (23, 0xC2))
+        self.assertEqual(loop_count("instr", 0.74, 200), (22, 0xC4))
 
     def test_an_unaligned_flash_read_that_traps_pays_nothing(self):
         for take_point in ("block", "instr"):

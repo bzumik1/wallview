@@ -190,6 +190,8 @@ MUTANTS = [
      "    if name != \"checksum\":\n        return ()"),
     ("chip.py", "flash data reads free", "self.flash_read_ps = round(self.config.flash_fetch_ws * self.cycle_ps)",
      "self.flash_read_ps = 0"),
+    ("chip.py", "flash fetch wait states rounded to whole cycles", "                cycles += self.config.flash_fetch_ws",
+     "                cycles += round(self.config.flash_fetch_ws)"),
     ("chip.py", "flash data read wait states rounded to whole cycles",
      "self.flash_read_ps = round(self.config.flash_fetch_ws * self.cycle_ps)",
      "self.flash_read_ps = round(self.config.flash_fetch_ws) * self.cycle_ps"),
