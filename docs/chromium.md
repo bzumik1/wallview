@@ -257,7 +257,7 @@ One problem per PR. PR #51 is merged.
 9. **Default and switching** (D7): select and sensor, ladder, the engine switch sequences, docs (`wallview-os.md`, `plan.md` "Why WPE WebKit and not Chromium"). Needs the panel UI work's steps 4–6 and 10 (`wallview-ui`, `wallview-display`, boot hand-over, hide sequence, launcher removal, WebKit mode); without them a Chromium panel would have no offline or sign-in screens.
 10. **Chromium in the slot image** (with the OTA thread, after OTA steps 5–6): done as D1 "As implemented (PR 10)".
 
-**Release gate:** the first OTA release that carries Chromium as default waits for the 24 h soak in the slot layout (after PR 10), not for PR 9.
+**Release gate:** the first OTA release that carries Chromium as default waits for the 24 h soak in the slot layout (after PR 10), not for PR 9. The soak of 2026-12-07 found no stability problem ("24 h soak" below).
 
 ## Tests and acceptance
 
@@ -282,6 +282,37 @@ One problem per PR. PR #51 is merged.
   - DNS: a DNS-name URL, and still working after a DHCP renewal;
   - 24 h soak in the slot layout (release gate): renderer RSS/PSS trend, crashes, idle CPU and temperature against WebKit; before migration a function soak only;
   - time zone, `cs` UI, camera card.
+
+## 24 h soak
+
+2026-12-07 03:01 to 2026-12-08 03:01 CET on the development panel: 2026.12.1.dev54 from slot A, Chromium from the slot image, the dashboard shown and nobody driving the panel, no panel work by another agent reported in #7. The boot was about 7 h old at the start and 31 h at the end. A sampler on the Mac (not in the repository) read the panel over SSH every 5 minutes: 289 of 289 samples.
+
+Stability:
+
+- no reboot; the 18 sampled processes (Chromium, cage, the WallView daemons) kept their PID and start time, and no other one appeared in a sample;
+- `kiosk-status` was `running`, `dashboard`, `loaded=1`, `compositing=hardware` in every sample, the browser heartbeat never older than 10 s, the supervisor's ladder counters unchanged;
+- no new Crashpad report, and no OOM kill, segfault, hung task or Panfrost fault in `dmesg`;
+- file descriptor and thread counts the same at the start and at the end.
+
+Memory (medians of the first and the last hour, MiB):
+
+| | first hour | last hour |
+|---|---|---|
+| `MemAvailable` (lowest sample 1479) | 1494 | 1487 |
+| PSS of all Chromium processes except Crashpad | 524 | 529 |
+| browser process (first and last sample) | 171 | 171 |
+| GPU process (first and last sample) | 80 | 80 |
+| cage (first and last sample) | 44 | 44 |
+
+The one thing that grows is the dashboard's renderer: its PSS went from 157 to 162 MiB (2 h medians, highest sample 164), all of it anonymous memory, about 0.2 MiB per hour. 24 hours cannot tell a slow leak from a heap still warming up. At this rate it would take months to matter, and the supervisor reloads the page when `MemAvailable` falls below 96 MiB (D6).
+
+CPU and temperature: the four cores were busy 10.4 % of the time (median of the 5-minute averages, 9.4 to 13.7 %), the dashboard's renderer using about 26 % of one core. SoC 48.2 °C median (40.9 to 54.2), GPU 48.6 °C (45.0 to 52.1), no trend.
+
+Against WebKit there is only the 60 s idle sample of dev29 (#60, 2026-12-05): 5.3 % busy for WebKit and 11.2 % for Chromium. The soak agrees: Chromium costs about twice the idle CPU. That sample's `MemAvailable` (1.46 GB WebKit, a minute after boot; 1.59 GB Chromium) is not like for like, and there is no WebKit temperature taken under the same conditions, so memory and temperature are not compared.
+
+An earlier run on dev47 (2026-12-06) was stopped after 5.4 h for other panel work, with a 61-minute hole in its samples. It showed no restart and no crash; the GPU process stepped once from 64 to 78 MiB PSS. In the 24 h run it started at 80 MiB and stayed there, so the step looks like a one-off; its cause was not looked for.
+
+Not covered: touch, scrolling, the camera card, a Home Assistant restart or a network outage during the run, and nobody looked at the screen (the evidence is the supervisor's status and heartbeat).
 
 ## Way back
 
