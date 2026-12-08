@@ -129,7 +129,8 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   mode it also moves the time of every later instruction of the block (MMIO time stamps, `now()`), in `instr` mode
   it ends the instruction later. Reads of ROM
   and RAM addresses, and the vector fetch at exception entry and at a tail-chain (part of the 16 entry and 6
-  tail-chain cycles), pay nothing. With 0 no read hook is installed.
+  tail-chain cycles), pay nothing. With `alignment_check` an unaligned read that traps pays nothing either, since it
+  does not complete. With 0 no read hook is installed.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.

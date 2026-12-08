@@ -623,6 +623,8 @@ class Chip:
         uc.emu_stop()
 
     def _on_flash_read(self, uc, access, address, size, value, user):
+        if self.config.alignment_check and address % size:
+            return
         self.t += self.flash_read_ps
         if self.flash_read_shifts_block:
             self.cur_t0 += self.flash_read_ps
