@@ -400,7 +400,7 @@ impl Engine {
     }
 
     fn on_error_page(&self) -> bool {
-        self.inner.page.lock().unwrap().as_ref().is_some_and(|page| page.class == PageClass::Error)
+        self.inner.page.lock().unwrap().as_ref().is_some_and(|page| page.class == PageClass::Error && page.origin.is_some())
     }
 
     fn probed(&self, origin: &str, reach: Reach) -> Option<bool> {
@@ -1097,6 +1097,12 @@ mod tests {
         assert!(path.exists());
         engine.publish(Event::Disconnected);
         probe_tick(&engine, start + Duration::from_secs(3), &probe, &mut file, || 103);
+        assert!(!path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start + PROBE_INTERVAL, &probe, &mut file, || 115);
+        assert!(path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, None)));
+        probe_tick(&engine, start + PROBE_INTERVAL + Duration::from_secs(1), &probe, &mut file, || 116);
         assert!(!path.exists());
     }
 

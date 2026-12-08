@@ -1059,7 +1059,7 @@ judge_trial() {
 	is_number "$VALUE" && [ $((NOW - VALUE)) -ge "$VALIDATE_SECONDS" ] || return
 	if [ "$MANUAL" = 1 ]; then
 		transition trial "health passed, waiting for manual mark-good" &&
-			announce "trial: health passed, waiting for manual mark-good"
+			announce "trial: health passed${BROWSER_NOTE:+ ($BROWSER_NOTE)}, waiting for manual mark-good"
 		return
 	fi
 	mark_good
