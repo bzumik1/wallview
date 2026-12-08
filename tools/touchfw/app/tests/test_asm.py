@@ -38,9 +38,9 @@ NO_CAND_FRAMES = 0x20000006
 REPORT = 0x20000010
 I2C_BASE = 0x20000AEC
 ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay", "rom_d1xx_dispatch",
-             "rom_timer_load")
+             "rom_timer_load", "rom_i2c_init", "rom_clock_afe_init", "rom_nvic_init")
 TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map_counter", "diff_sums",
-                    "common_mode_rows", "trk_smooth_post", "publish", "reset_handler", "ram_image_app", "trk_rule",
+                    "common_mode_rows", "trk_smooth_post", "publish", "reset_handler", "app_init", "trk_rule",
                     "int_release", "cb_edge", "irq4_i2c", "proximity")
 APP_REGION = (0x20000000, 0x20000070)
 ROM_REGION = (0x20000370, 0x20000AF0)
@@ -51,7 +51,7 @@ STARTUP_TABLES = ((0x20000A8C, 0x232), (0x20000A90, 0x244), (0x20000A94, 0x320),
 STARTUP_CALLBACKS = ((0x20000AB4, "cb_div"), (0x20000AB8, "cb_mod"), (0x20000ABC, "cb_edge"), (0x20000AC0, "cb_row"),
                      (0x20000AC4, "cb_afe_loader"))
 RESET_HANDLER_CYCLES = 609
-RAM_IMAGE_APP_CYCLES = 53
+APP_INIT_WINDOW_CYCLES = 91
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))
 DIV_WRAPPER = {"cb_div": 13, "cb_mod": 14}
@@ -602,18 +602,20 @@ class TargetAsm(unittest.TestCase):
         self.assertEqual(entry["cycles"], RESET_HANDLER_CYCLES)
         self.assertEqual(after["sp"], STACK_TOP)
 
-    def test_ram_image_app_writes_the_app_region_and_keeps_r4_to_r7(self):
+    def test_app_init_calls_the_rom_in_vendor_order_and_writes_the_app_region_and_the_int_pin(self):
         t = self.filled()
-        mu, arm = t.chip.mu, t.arm
-        for k in range(4, 8):
-            mu.reg_write(getattr(arm, f"UC_ARM_REG_R{k}"), 0x1000 + k)
-        got = self.run_function("ram_image_app")
+        self.run_function("app_init")
         model = startup_image(t.pristine_cfg, self.symbols)
+        mask = 1 << t.pristine_cfg[0x26]
+        names = [name for name, _, _ in t.calls]
+        self.assertEqual(names, ["rom_timer_load", "rom_i2c_init", "rom_clock_afe_init", "rom_nvic_init"])
+        self.assertEqual(t.calls[0][1][0], 60)
         self.assertEqual(bytes(t.chip.read_ram(APP_REGION[0], APP_REGION[1] - APP_REGION[0])), region(model, APP_REGION))
-        self.assertEqual(self.ram_outside(APP_REGION), set())
-        self.assertEqual([mu.reg_read(getattr(arm, f"UC_ARM_REG_R{k}")) for k in range(4, 8)],
-                         [0x1000 + k for k in range(4, 8)])
-        self.assertEqual((got["cycles"], t.chip.io_store), (RAM_IMAGE_APP_CYCLES, {}))
+        self.assertEqual(self.ram_outside(APP_REGION, (STACK_TOP - 8, STACK_TOP)), set())
+        self.assertEqual(t.chip.io_store, {INT_PORT: mask, INT_PORT + 1: 0, INT_PORT + 2: 0, INT_PORT + 3: mask,
+                                           INT_PORT + 4: mask, INT_PORT + 5: 0})
+        window = round((t.calls[3][2]["t"] - t.calls[2][2]["t"]) / t.chip.cycle_ps)
+        self.assertEqual(window, APP_INIT_WINDOW_CYCLES)
 
     def test_start_up_image_follows_the_configuration(self):
         model = startup_image(self.target.pristine_cfg, self.symbols)

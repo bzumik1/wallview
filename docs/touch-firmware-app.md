@@ -116,12 +116,11 @@ gives 184 bytes in the scan phase and 668 outside it (main path 536 through `clo
 `mode6_stream` (376) is deeper than the old assumption and is the one to watch in step 6. The emulator high-water
 mark (fill pattern) is a second, measured check.
 
-Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): zero `0x20000000-0x2000006f` and `0x20000370-0x20000aef`,
-then the `app_init` sequence in vendor order, then the frame loop. Nothing touches the I²C pins or their pad
-registers before `i2c_init`, and start-up before the first frame stays as short as the vendor's
-([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code) precondition 2). Open:
-the zeroing alone makes ours 24.6 µs later at the first frame (F1 below: both options and their costs, decision for
-Jakub).
+Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): write `0x20000000-0x2000006f` and `0x20000370-0x20000aef`
+in full (zeros and the start-up image), then the `app_init` sequence in vendor order, then the frame loop. Nothing
+touches the I²C pins or their pad registers before `i2c_init`, and start-up before the first frame is no later than
+the vendor's ([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code)
+precondition 2); the only exception is unknown flash wait states (section 7, F1, start-up).
 
 **ROM fingerprint** (G-BOOT-9 safeguard, step 7). It runs first, before any ROM call and before `nvic_init` enables
 IRQ1, so nothing depends on the ROM it checks and it does not interleave with the watchdog feed (whose state at reset
@@ -794,21 +793,31 @@ without the ROM (the ROM calls they make return at once and are recorded): edge 
 C references of the host tests, every instruction of the ten functions executed, and the divide and `cb_row` cycle
 models above. It runs in CI with the other app tests. The naked functions store registers below SP across a `bl` in
 a few places without keeping SP 8-byte aligned; ARMv6-M does not need that alignment and no callee depends on it.
-Start-up: `zero_ram` (naked asm, `stmia` of six zero registers, 655 cycles for the 2032 bytes of G-BOOT-4) replaced a
-word loop. The first `timer_load` now comes 27.2 µs after the vendor's and the first `frame_start` 24.6 µs after it
-(was 146.8). All of the remainder is the zeroing: without it ours reaches `timer_load` within 5 cycles of the vendor,
-and from there to the first `frame_start` ours is 61 cycles faster. The vendor does not zero these regions as a whole
-(about 1040 bytes of them stay as the boot ROM left them); a full unroll would save only about 39 cycles (1.6 µs) for
-128 more bytes of code. Precondition 2 asks for start-up as short as the vendor's, so the +24.6 µs is open as a
-decision for Jakub; the image keeps full zeroing until he decides:
+Start-up (G-BOOT-4, decided 2026-12-07 and 2026-12-08, `out/coord/decision-gboot4.md`): full zeroing of both
+regions stays and start-up must be no later than the vendor's. `reset_handler` moves SP to the top of the ROM-shared
+RAM and writes it from the top down with `push {r0-r7, lr}`, the non-zero words of the start-up image loaded into the
+register that lands on them, and ends with SP at `STACK_TOP`; `zero_ram`, `rom_slots_init`, `rom_state_reset` and the
+C init routines are gone from the start-up. `app_init` is naked asm: `rom_timer_load(60)`, `rom_i2c_init`,
+`rom_clock_afe_init`, then the INT pin set-up (one read-modify-write per port register, the mask from `cfg[0x26]`) and
+the app region `0x20000000-0x2000006f` as four `stmia` of seven registers, then `rom_nvic_init` and the vendor's
+post-NVIC stores. Nothing runs before `rom_timer_load` that the vendor does not run there. `tests/test_asm.py` checks
+the ROM call order and argument, the app region against the image modelled from touch-firmware.md 12.2 and the cfg,
+nothing else written, the INT port writes and the 91 cycles from `rom_clock_afe_init` to `rom_nvic_init`.
+`accept.py` (`STEP0_STARTUP_CHECK`) runs ours and the vendor from power-on and through a reset line, watchdog and
+`SYSRESETREQ` reset under the RAM policies `zero`, `kept`, `random` 1 and 2 and requires every lead <= 0, one lead set
+for all 16 start-ups, and no write to the I²C pins or pads before `rom_i2c_init`. Ours minus vendor, cycles:
 
-| | A: zero both regions in full (current) | B: zero only what the vendor zeroes, plus what our code needs |
-|---|---|---|
-| what runs | `zero_ram`, 64 bytes of code, 655 cycles for 2032 bytes | no `zero_ram`: the image has no `.data` or `.bss` (every variable sits at its vendor address) and `app_init` already writes, in vendor order, what the vendor writes |
-| start-up | first `timer_load` +27.2 µs, first `frame_start` +24.6 µs after the vendor's | first `timer_load` within 5 cycles (0.2 µs) of the vendor's, first `frame_start` 61 cycles (2.5 µs) before it; a 61-cycle pad after `timer_load` makes it equal |
-| after the first frame | equal | equal |
-| RAM at the first frame | the same after every reset; the emulator's `zero` policy compares both regions in full | the about 1040 bytes the vendor leaves uninitialised keep what the boot ROM or the previous run left, as on the vendor |
-| what it costs | 24.6 µs more from reset to the first frame than the vendor; nothing of ours can read stale RAM | a read of ours before the first write of one of those bytes is caught only by the lockstep under the `random` and `kept` policies (step 6), and only where the scenarios reach it; the deliberate difference of section 5 (zeros in a report read before the first report is built) becomes the vendor's random content; the G-BOOT-4 row of section 9 and the section 6 RAM rows change; the steps 0-6 attestations are run again |
+| `flash_fetch_ws` | first `timer_load` | `i2c_init` | `clock_afe_init` | `nvic_init` | first `frame_start` |
+|---|---|---|---|---|---|
+| 0 (the check) | -25 | -25 | -25 | -17 | -39 |
+| 0.25 | -12 | -12 | -12 | -5 | -28 |
+| 0.5 | 0 | +1 | +1 | +7 | -18 |
+| 1.0 | +27 | +27 | +27 | +31 | +4 |
+
+Ours runs from flash where the vendor runs from ROM, so somewhere between 0.25 and 0.5 flash wait states per fetch `nvic_init`
+starts to come later than the vendor's (MMIO lag at 0: -17 cycles over 55 accesses); this is the only start-up exception (Jakub, 2026-12-08) and G-TIME-3 stays open for
+the step-7 measurement. Before the inlined `app_init` (int pin and app region as C calls, 53 cycles for the region)
+`nvic_init` was -5 and `frame_start` -27 at 0 wait states, +22 and +4 at 0.5, +50 at 1.0.
 Whole-run drift after these changes (quiet panel, frame starts 300-1500 ms, ours minus vendor, against the
 reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on both); idle is +17.7 µs throughout
 (start-up +24.6 µs, then frames 1-4 shorter); at 1500 ms one finger +13.0 µs, four +6.8 µs, six +1.6 µs; largest
@@ -993,7 +1002,7 @@ image when the version is not higher (touch-firmware.md 14.6 item 5) **[C]**.
 
 | Gap | Effect on the application | Plan |
 |---|---|---|
-| G-BOOT-4 | RAM content at entry | zero both RAM regions at start (section 2); open decision for Jakub against zeroing only what the vendor zeroes (section 7, F1) |
+| G-BOOT-4 | RAM content at entry | both RAM regions written in full at start (section 2), start-up no later than the vendor's except through flash wait states (section 7, F1; decided 2026-12-07/08) |
 | G-BOOT-2, G-BOOT-5 | what the boot code checks | keep `0x1dd4-0x1dfb` byte for byte, correct checksum |
 | G-BOOT-9 | ROM of other units | fingerprint check, step 7; only the development panel is targeted |
 | G-MEM-1, G-MEM-2 | RAM size, real stack depth | no RAM above `0x20000aef`; static check and emulator high-water; a measured value needs a flash |

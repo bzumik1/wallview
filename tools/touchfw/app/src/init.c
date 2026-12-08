@@ -95,59 +95,63 @@ __attribute__((naked)) void reset_handler(void)
         "    .ltorg\n");
 }
 
-__attribute__((naked, noinline)) static void ram_image_app(void)
+__attribute__((naked)) void app_init(void)
 {
     __asm volatile(
+        "    push {r7, lr}\n"
+        "    movs r0, #60\n"
+        "    bl rom_timer_load\n"
+        "    bl rom_i2c_init\n"
+        "    bl rom_clock_afe_init\n"
+        "    ldr r1, =cfg + 0x26\n"
+        "    ldrb r1, [r1]\n"
+        "    movs r0, #1\n"
+        "    lsls r0, r1\n"
+        "    ldr r1, =0x40001000\n"
+        "    ldrb r2, [r1, #2]\n"
+        "    bics r2, r0\n"
+        "    strb r2, [r1, #2]\n"
+        "    ldrb r2, [r1, #1]\n"
+        "    bics r2, r0\n"
+        "    strb r2, [r1, #1]\n"
+        "    ldrb r2, [r1]\n"
+        "    orrs r2, r0\n"
+        "    strb r2, [r1]\n"
+        "    ldrb r2, [r1, #4]\n"
+        "    orrs r2, r0\n"
+        "    strb r2, [r1, #4]\n"
+        "    ldrb r2, [r1, #5]\n"
+        "    bics r2, r0\n"
+        "    strb r2, [r1, #5]\n"
+        "    ldrb r2, [r1, #3]\n"
+        "    orrs r2, r0\n"
+        "    strb r2, [r1, #3]\n"
         "    ldr r0, =0x20000000\n"
         "    movs r1, #0\n"
         "    movs r2, #0\n"
         "    movs r3, #125\n"
         "    lsls r3, r3, #3\n"
-        "    stmia r0!, {r1, r2, r3}\n"
+        "    movs r4, #0\n"
+        "    movs r5, #0\n"
+        "    movs r6, #0\n"
+        "    movs r7, #0\n"
+        "    stmia r0!, {r1-r7}\n"
         "    movs r3, #0\n"
-        "    .rept 6\n"
-        "    stmia r0!, {r1, r2, r3}\n"
-        "    .endr\n"
+        "    stmia r0!, {r1-r7}\n"
+        "    stmia r0!, {r1-r7}\n"
         "    ldr r1, =0x00020300\n"
         "    movs r3, #0xa8\n"
-        "    stmia r0!, {r1, r2, r3}\n"
+        "    stmia r0!, {r1-r7}\n"
+        "    bl rom_nvic_init\n"
+        "    ldr r0, =0x2000005b\n"
         "    movs r1, #0\n"
-        "    movs r3, #0\n"
-        "    stmia r0!, {r1, r2, r3}\n"
-        "    stmia r0!, {r1}\n"
-        "    bx lr\n"
+        "    strb r1, [r0, #9]\n"
+        "    strb r1, [r0, #10]\n"
+        "    strb r1, [r0, #11]\n"
+        "    ldr r2, =0x20000068\n"
+        "    str r1, [r2]\n"
+        "    strb r1, [r2, #4]\n"
+        "    strb r1, [r0]\n"
+        "    pop {r7, pc}\n"
         "    .ltorg\n");
-}
-
-static void int_pin_init(void)
-{
-    uint8_t mask = (uint8_t)(1u << cfg_u8(CFG_INT_PIN));
-
-    GPIO_PORT(2) &= (uint8_t)~mask;
-    GPIO_PORT(1) &= (uint8_t)~mask;
-    INT_PORT |= mask;
-    GPIO_PORT(4) |= mask;
-    GPIO_PORT(5) &= (uint8_t)~mask;
-    GPIO_PORT(3) |= mask;
-}
-
-static void i2c_vars_init(void)
-{
-    REPORT_SENT = 0;
-    RECAL_MARK = 0;
-    PROX_HOLD = 0;
-    FRAME_COUNTER2 = 0;
-    HALT_FLAG = 0;
-    REPORT[REPORT_PROXIMITY] = 0;
-}
-
-void app_init(void)
-{
-    rom_timer_load(60);
-    rom_i2c_init();
-    rom_clock_afe_init();
-    int_pin_init();
-    ram_image_app();
-    rom_nvic_init();
-    i2c_vars_init();
 }
