@@ -12,7 +12,7 @@ use crate::api::{
 use crate::brightness::{duty_of_percent, percent_of_duty};
 use crate::device::Device;
 use crate::incidents::{self, Reading, Sensor as IncidentSensor};
-use crate::kiosk_browser::{self, Browser};
+use crate::kiosk_browser::Browser;
 use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
@@ -551,15 +551,10 @@ fn kiosk_entities() -> Vec<Encoded> {
 }
 
 pub fn kiosk_states(device: &Device) -> Vec<Encoded> {
+    let (shown, engine) = device.kiosk_browser.view();
     vec![
-        encode(
-            message_type::SELECT_STATE,
-            SelectStateResponse { key: KIOSK_BROWSER, state: kiosk_browser::configured().label().into(), missing_state: false, ..Default::default() },
-        ),
-        encode(
-            message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key: KIOSK_ENGINE, state: device.kiosk_browser.engine(), missing_state: false, ..Default::default() },
-        ),
+        encode(message_type::SELECT_STATE, SelectStateResponse { key: KIOSK_BROWSER, state: shown.label().into(), missing_state: false, ..Default::default() }),
+        encode(message_type::TEXT_SENSOR_STATE, TextSensorStateResponse { key: KIOSK_ENGINE, state: engine, missing_state: false, ..Default::default() }),
     ]
 }
 

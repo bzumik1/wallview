@@ -175,6 +175,7 @@ stop_browser() {
 }
 
 start_kiosk() {
+	LOOP=
 	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 		return 0
 	fi
@@ -191,7 +192,8 @@ start_kiosk() {
 		exec 9>&-
 		kiosk_loop
 	) </dev/null >/dev/null 2>&1 &
-	echo $! > "$PIDFILE"
+	LOOP=$!
+	echo "$LOOP" > "$PIDFILE"
 }
 
 stop_kiosk() {
@@ -226,6 +228,7 @@ restart)
 	fi
 	start_kiosk
 	if [ -e "$STOPPED" ]; then
+		[ -z "$LOOP" ] || kill "$LOOP" 2>/dev/null
 		stop_kiosk
 		echo "kiosk restart: the kiosk was stopped while it started, stopped it again" >&2
 		exit 1

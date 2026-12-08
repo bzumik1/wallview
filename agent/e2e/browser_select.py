@@ -82,8 +82,8 @@ async def main():
     results.append(("the setting is stored", read(SETTING) == "chromium\n"))
     results.append(("the kiosk was restarted", read(CALLS) == "restart\n"))
     results.append(("the WebKit marker is removed", not os.path.exists(MARKER)))
-    state = await wait_for(select.key, lambda state: state.state == "Chromium")
-    results.append(("the select shows Chromium", state.state == "Chromium"))
+    state = await wait_for(select.key, lambda state: state.state == "WebKit")
+    results.append(("the select shows WebKit while Chromium can be chosen again", state.state == "WebKit" and read(SETTING) == "chromium\n"))
 
     client.select_command(select.key, "Chromium")
     state = await wait_for(engine.key, lambda state: state.state.startswith("switch refused"))

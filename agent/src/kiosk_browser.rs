@@ -48,6 +48,13 @@ impl Browser {
     fn from_label(label: &str) -> Option<Browser> {
         Browser::ALL.into_iter().find(|browser| browser.label() == label)
     }
+
+    fn other(self) -> Browser {
+        match self {
+            Browser::Chromium => Browser::WebKit,
+            Browser::WebKit => Browser::Chromium,
+        }
+    }
 }
 
 fn configured_in(text: Option<&str>) -> Browser {
@@ -57,8 +64,21 @@ fn configured_in(text: Option<&str>) -> Browser {
     }
 }
 
-pub fn configured() -> Browser {
+fn configured() -> Browser {
     configured_in(fs::read_to_string(SETTING_FILE).ok().as_deref())
+}
+
+#[derive(Debug)]
+struct Seen {
+    running: Running,
+    configured: Browser,
+    marker: Option<String>,
+}
+
+impl Seen {
+    fn now() -> Seen {
+        Seen { running: kiosk::running(), configured: configured(), marker: fs::read_to_string(WEBKIT_THIS_BOOT).ok() }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -77,11 +97,16 @@ enum Start {
 }
 
 impl State {
-    fn begin(&mut self, target: Browser, configured: Browser, webkit_this_boot: bool, now: Instant) -> Start {
+    fn settle(&mut self, running: Running) {
+        if self.owed.is_some_and(|owed| runs(running, owed)) {
+            self.owed = None;
+        }
+    }
+
+    fn begin(&mut self, target: Browser, configured: Browser, retry: bool, now: Instant) -> Start {
         if self.in_flight.is_some() {
             return Start::Refused("another switch is running".into());
         }
-        let retry = self.owed == Some(target) || (target == Browser::Chromium && webkit_this_boot);
         if target == configured && !retry {
             return Start::Unchanged;
         }
@@ -134,21 +159,25 @@ fn runs(running: Running, browser: Browser) -> bool {
     }
 }
 
-fn engine_text(notice: Option<&str>, in_flight: Option<Browser>, owed: Option<Browser>, running: Running, configured: Browser, marker: Option<&str>) -> String {
+fn retry_possible(owed: Option<Browser>, seen: &Seen) -> bool {
+    !runs(seen.running, seen.configured) && (owed == Some(seen.configured) || (seen.configured == Browser::Chromium && seen.marker.is_some()))
+}
+
+fn engine_text(notice: Option<&str>, in_flight: Option<Browser>, owed: Option<Browser>, seen: &Seen) -> String {
     if let Some(notice) = notice {
         return notice.into();
     }
     if let Some(target) = in_flight {
         return format!("Switching to {}", target.label());
     }
-    if let Some(target) = owed.filter(|target| !runs(running, *target)) {
-        return format!("Switch to {} not done, choose it again", target.label());
+    if owed == Some(seen.configured) && seen.marker.is_none() && !runs(seen.running, seen.configured) {
+        return format!("Switch to {} not done, choose it again", seen.configured.label());
     }
-    match running {
+    match seen.running {
         Running::Chromium(_) => Browser::Chromium.label().into(),
         Running::Neither => "Not running".into(),
-        Running::WebKit if configured == Browser::WebKit => "WebKit (selected)".into(),
-        Running::WebKit => match marker {
+        Running::WebKit if seen.configured == Browser::WebKit => "WebKit (selected)".into(),
+        Running::WebKit => match seen.marker.as_deref() {
             Some(text) => format!("WebKit for this boot: {}", marker_reason(text)),
             None => "WebKit: Chromium not available".into(),
         },
@@ -170,20 +199,24 @@ impl KioskBrowser {
         self.changes.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub fn engine(&self) -> String {
-        let (notice, in_flight, owed) = {
-            let state = self.state.lock().unwrap();
-            (state.notice(Instant::now()).map(str::to_string), state.in_flight, state.owed)
-        };
-        let marker = fs::read_to_string(WEBKIT_THIS_BOOT).ok();
-        engine_text(notice.as_deref(), in_flight, owed, kiosk::running(), configured(), marker.as_deref())
+    pub fn view(&self) -> (Browser, String) {
+        let seen = Seen::now();
+        let mut state = self.state.lock().unwrap();
+        state.settle(seen.running);
+        let shown = if retry_possible(state.owed, &seen) { seen.configured.other() } else { seen.configured };
+        let text = engine_text(state.notice(Instant::now()), state.in_flight, state.owed, &seen);
+        (shown, text)
     }
 
     pub fn select(&self, label: &str) {
         if let Some(target) = Browser::from_label(label) {
-            let configured = configured();
-            let webkit_this_boot = Path::new(WEBKIT_THIS_BOOT).exists();
-            let start = self.state.lock().unwrap().begin(target, configured, webkit_this_boot, Instant::now());
+            let seen = Seen::now();
+            let start = {
+                let mut state = self.state.lock().unwrap();
+                state.settle(seen.running);
+                let retry = retry_possible(state.owed, &seen);
+                state.begin(target, seen.configured, retry, Instant::now())
+            };
             match start {
                 Start::Unchanged => {}
                 Start::Refused(reason) => self.refuse(&reason),
@@ -315,20 +348,33 @@ mod tests {
         assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, now + SWITCH_INTERVAL), Start::Begin);
     }
 
-    #[test]
-    fn choosing_chromium_again_retries_it_after_a_webkit_fallback() {
-        let now = Instant::now();
-        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, true, now), Start::Begin);
-        assert_eq!(State::default().begin(Browser::WebKit, Browser::WebKit, true, now), Start::Unchanged);
+    fn seen(running: Running, configured: Browser, marker: Option<&str>) -> Seen {
+        Seen { running, configured, marker: marker.map(str::to_string) }
     }
 
     #[test]
-    fn a_failed_restart_lets_the_same_choice_run_again() {
+    fn a_retry_is_possible_while_the_configured_engine_does_not_run_after_a_fallback_or_a_failed_restart() {
+        let chromium = Some(Browser::Chromium);
+        assert!(retry_possible(None, &seen(Running::WebKit, Browser::Chromium, Some("failing\n"))));
+        assert!(retry_possible(None, &seen(Running::Neither, Browser::Chromium, Some("tree\n"))));
+        assert!(!retry_possible(None, &seen(Running::Chromium(7), Browser::Chromium, Some("failing\n"))));
+        assert!(!retry_possible(None, &seen(Running::WebKit, Browser::WebKit, Some("failing\n"))));
+        assert!(!retry_possible(None, &seen(Running::WebKit, Browser::Chromium, None)));
+        assert!(retry_possible(chromium, &seen(Running::WebKit, Browser::Chromium, None)));
+        assert!(!retry_possible(chromium, &seen(Running::WebKit, Browser::WebKit, None)));
+        assert!(retry_possible(Some(Browser::WebKit), &seen(Running::Chromium(7), Browser::WebKit, None)));
+        let mut state = State { owed: chromium, ..State::default() };
+        state.settle(Running::WebKit);
+        assert_eq!(state.owed, chromium);
+        state.settle(Running::Chromium(7));
+        assert_eq!(state.owed, None);
+    }
+
+    #[test]
+    fn a_possible_retry_lets_the_configured_choice_run_again() {
         let now = Instant::now();
-        let mut state = State { owed: Some(Browser::Chromium), ..State::default() };
-        assert_eq!(state.begin(Browser::Chromium, Browser::Chromium, false, now), Start::Begin);
-        let mut other = State { owed: Some(Browser::Chromium), ..State::default() };
-        assert_eq!(other.begin(Browser::WebKit, Browser::WebKit, false, now), Start::Unchanged);
+        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, true, now), Start::Begin);
+        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, false, now), Start::Unchanged);
     }
 
     #[test]
@@ -361,7 +407,7 @@ mod tests {
 
     #[test]
     fn the_engine_sensor_names_the_running_engine_and_why() {
-        let text = |notice, in_flight, running, configured, marker| engine_text(notice, in_flight, None, running, configured, marker);
+        let text = |notice, in_flight, running, configured, marker| engine_text(notice, in_flight, None, &seen(running, configured, marker));
         assert_eq!(text(Some("switch refused: update on trial"), Some(Browser::WebKit), Running::Chromium(7), Browser::Chromium, None), "switch refused: update on trial");
         assert_eq!(text(None, Some(Browser::Chromium), Running::WebKit, Browser::Chromium, None), "Switching to Chromium");
         assert_eq!(text(None, None, Running::Chromium(7), Browser::WebKit, None), "Chromium");
@@ -371,10 +417,12 @@ mod tests {
         assert_eq!(text(None, None, Running::WebKit, Browser::Chromium, Some("")), "WebKit for this boot: unknown");
         assert_eq!(text(None, None, Running::WebKit, Browser::Chromium, None), "WebKit: Chromium not available");
         let owed = Some(Browser::Chromium);
-        assert_eq!(engine_text(None, None, owed, Running::WebKit, Browser::Chromium, None), "Switch to Chromium not done, choose it again");
-        assert_eq!(engine_text(None, None, owed, Running::Neither, Browser::Chromium, None), "Switch to Chromium not done, choose it again");
-        assert_eq!(engine_text(None, None, owed, Running::Chromium(7), Browser::Chromium, None), "Chromium");
-        assert_eq!(engine_text(None, Some(Browser::Chromium), owed, Running::WebKit, Browser::Chromium, None), "Switching to Chromium");
+        assert_eq!(engine_text(None, None, owed, &seen(Running::WebKit, Browser::Chromium, None)), "Switch to Chromium not done, choose it again");
+        assert_eq!(engine_text(None, None, owed, &seen(Running::Neither, Browser::Chromium, None)), "Switch to Chromium not done, choose it again");
+        assert_eq!(engine_text(None, None, owed, &seen(Running::Chromium(7), Browser::Chromium, None)), "Chromium");
+        assert_eq!(engine_text(None, None, owed, &seen(Running::WebKit, Browser::Chromium, Some("display\n"))), "WebKit for this boot: display");
+        assert_eq!(engine_text(None, None, owed, &seen(Running::WebKit, Browser::WebKit, None)), "WebKit (selected)");
+        assert_eq!(engine_text(None, Some(Browser::Chromium), owed, &seen(Running::WebKit, Browser::Chromium, None)), "Switching to Chromium");
     }
 
     #[test]
