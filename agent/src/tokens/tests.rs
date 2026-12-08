@@ -734,3 +734,39 @@ fn a_refused_dashboard_url_is_reported() {
     custody.handle(Request::UrlRefused, Instant::now());
     assert_eq!(tokens.status(), OTHER_ORIGIN);
 }
+
+#[test]
+fn curl_exit_codes_give_the_reach_of_home_assistant() {
+    assert_eq!(reach_from(Some(0), b"1"), Reach::Answered);
+    for code in [6, 7] {
+        assert_eq!(reach_from(Some(code), b"0"), Reach::Unreachable, "{code}");
+    }
+    for code in [51, 60, 83, 90, 91] {
+        assert_eq!(reach_from(Some(code), b"1"), Reach::Certificate, "{code}");
+    }
+    for code in [35, 52, 56, 58, 63, 77] {
+        assert_eq!(reach_from(Some(code), b"1"), Reach::Unknown, "{code}");
+    }
+    assert_eq!(reach_from(None, b""), Reach::Unknown);
+}
+
+#[test]
+fn a_timeout_is_unreachable_only_without_a_connection() {
+    assert_eq!(reach_from(Some(28), b"0"), Reach::Unreachable);
+    assert_eq!(reach_from(Some(28), b"1"), Reach::Unknown);
+    assert_eq!(reach_from(Some(28), b""), Reach::Unknown);
+}
+
+#[test]
+fn a_refused_certificate_counts_only_with_trusted_time() {
+    assert_eq!(trusted_reach(Reach::Certificate, true), Reach::Certificate);
+    assert_eq!(trusted_reach(Reach::Certificate, false), Reach::Unknown);
+    assert_eq!(trusted_reach(Reach::Unreachable, false), Reach::Unreachable);
+    assert_eq!(trusted_reach(Reach::Answered, false), Reach::Answered);
+}
+
+#[test]
+fn only_the_dashboard_origin_is_probed() {
+    assert_eq!(probe(DASHBOARD, "http://other.local:8123"), None);
+    assert_eq!(probe("not a url", ORIGIN), None);
+}

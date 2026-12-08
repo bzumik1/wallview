@@ -1,6 +1,6 @@
-use std::fs::{self, DirBuilder, Permissions};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,6 +24,26 @@ const MAX_ERROR_RELOAD: Duration = Duration::from_secs(300);
 const RELOAD_GUARD: Duration = Duration::from_secs(300);
 const FROZEN_PAUSE: Duration = Duration::from_secs(120);
 const WATCH_TICK: Duration = Duration::from_secs(1);
+const PROBE_INTERVAL: Duration = Duration::from_secs(15);
+const HA_PROBE: &str = "/run/wallview/ha-probe";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Answered,
+    Unreachable,
+    Certificate,
+    Unknown,
+}
+
+impl Reach {
+    fn recorded(self) -> Option<&'static str> {
+        match self {
+            Self::Unreachable => Some("unreachable"),
+            Self::Certificate => Some("certificate"),
+            Self::Answered | Self::Unknown => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageClass {
@@ -158,7 +178,7 @@ struct Health {
     failing: bool,
     error_pages: u32,
     next_reload: Option<Instant>,
-    probed: bool,
+    next_probe: Option<Instant>,
     certificate: Option<String>,
     not_before: Option<Instant>,
 }
@@ -368,21 +388,32 @@ impl Engine {
         self.inner.health.lock().unwrap().reload_due(now)
     }
 
-    fn probe_due(&self) -> Option<String> {
+    fn take_probe(&self, now: Instant) -> Option<String> {
         let page = self.inner.page.lock().unwrap();
-        let origin = page.as_ref().filter(|page| page.class == PageClass::Error)?.origin.as_ref().filter(|origin| origin.starts_with("https://"))?;
-        (!self.inner.health.lock().unwrap().probed).then(|| origin.clone())
+        let origin = page.as_ref().filter(|page| page.class == PageClass::Error)?.origin.as_ref()?;
+        let mut health = self.inner.health.lock().unwrap();
+        if health.next_probe.is_some_and(|at| now < at) {
+            return None;
+        }
+        health.next_probe = Some(now + PROBE_INTERVAL);
+        Some(origin.clone())
     }
 
-    fn probed(&self, origin: &str, refused: bool) -> bool {
+    fn on_error_page(&self) -> bool {
+        self.inner.page.lock().unwrap().as_ref().is_some_and(|page| page.class == PageClass::Error && page.origin.is_some())
+    }
+
+    fn probed(&self, origin: &str, reach: Reach) -> Option<bool> {
         let page = self.inner.page.lock().unwrap();
         if !page.as_ref().is_some_and(|page| page.class == PageClass::Error && page.origin.as_deref() == Some(origin)) {
-            return false;
+            return None;
         }
         let mut health = self.inner.health.lock().unwrap();
-        health.probed = true;
-        let certificate = refused.then(|| origin.to_string());
-        std::mem::replace(&mut health.certificate, certificate.clone()) != certificate
+        if reach == Reach::Unknown {
+            return Some(false);
+        }
+        let certificate = (reach == Reach::Certificate).then(|| origin.to_string());
+        Some(std::mem::replace(&mut health.certificate, certificate.clone()) != certificate)
     }
 
     pub fn subscribe(&self) -> Receiver<Event> {
@@ -486,18 +517,81 @@ pub fn run(engine: Engine) {
     serve(&listener, &engine, 0);
 }
 
-pub fn watch(engine: Engine, probe: impl Fn(&str) -> Option<bool>) {
+pub fn watch(engine: Engine, probe: impl Fn(&str) -> Option<Reach>) {
+    let mut file = ProbeFile::open(PathBuf::from(HA_PROBE));
     loop {
         thread::sleep(WATCH_TICK);
         if engine.reload_due(Instant::now()) {
             crate::log_info!("engine: still on an error page, reloading");
             engine.send(&Command::Reload);
         }
-        if let Some((origin, refused)) = engine.probe_due().and_then(|origin| probe(&origin).map(|refused| (origin, refused))) {
-            if engine.probed(&origin, refused) && refused {
-                crate::log_notice!("engine: the error page comes from a certificate that is not trusted");
-            }
+        probe_tick(&engine, Instant::now(), &probe, &mut file, || crate::clock::uptime() as u64);
+    }
+}
+
+fn probe_tick(engine: &Engine, now: Instant, probe: &impl Fn(&str) -> Option<Reach>, file: &mut ProbeFile, uptime: impl Fn() -> u64) {
+    if let Some(origin) = engine.take_probe(now) {
+        let result = probe(&origin).and_then(|reach| engine.probed(&origin, reach).map(|changed| (reach, changed)));
+        if let Some((Reach::Certificate, true)) = result {
+            crate::log_notice!("engine: the error page comes from a certificate that is not trusted");
         }
+        file.record(result.and_then(|(reach, _)| reach.recorded()), uptime());
+    }
+    if !engine.on_error_page() {
+        file.record(None, 0);
+    }
+}
+
+struct ProbeFile {
+    path: PathBuf,
+    recorded: Option<&'static str>,
+}
+
+impl ProbeFile {
+    fn open(path: PathBuf) -> Self {
+        let file = Self { path, recorded: None };
+        for path in [&file.path, &file.temporary()] {
+            remove(path);
+        }
+        file
+    }
+
+    fn temporary(&self) -> PathBuf {
+        self.path.with_extension("tmp")
+    }
+
+    fn record(&mut self, result: Option<&'static str>, uptime: u64) {
+        let Some(result) = result else {
+            if self.recorded.take().is_some() {
+                remove(&self.path);
+                crate::log_info!("engine: Home Assistant probe cleared");
+            }
+            return;
+        };
+        if let Err(error) = self.write(&format!("time {uptime}\nresult {result}\n")) {
+            crate::log_warning!("engine: {}: {error}", self.path.display());
+            remove(&self.path);
+            self.recorded = None;
+            return;
+        }
+        if self.recorded.replace(result) != Some(result) {
+            crate::log_notice!("engine: Home Assistant probe: {result}");
+        }
+    }
+
+    fn write(&self, text: &str) -> io::Result<()> {
+        let temporary = self.temporary();
+        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        fs::rename(&temporary, &self.path)
+    }
+}
+
+fn remove(path: &Path) {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => crate::log_warning!("engine: {}: {error}", path.display()),
     }
 }
 
@@ -896,36 +990,146 @@ mod tests {
     }
 
     #[test]
-    fn an_https_error_page_is_probed_once_for_its_certificate() {
+    fn an_error_page_is_probed_every_fifteen_seconds() {
         let engine = Engine::default();
         let origin = "https://ha.local:8123";
+        let start = Instant::now();
+        engine.publish(Event::PageLoaded(page(PageClass::Dashboard, Some(origin))));
+        assert_eq!(engine.take_probe(start), None);
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some("http://ha.local:8123"))));
-        assert_eq!(engine.probe_due(), None);
+        assert_eq!(engine.take_probe(start).as_deref(), Some("http://ha.local:8123"));
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
+        assert_eq!(engine.take_probe(start).as_deref(), Some(origin));
+        assert_eq!(engine.take_probe(start + Duration::from_secs(14)), None);
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL).as_deref(), Some(origin));
         assert!(!engine.certificate_error());
-        assert!(!engine.probed("https://other.local:8123", true));
+        assert_eq!(engine.probed("https://other.local:8123", Reach::Certificate), None);
         assert!(!engine.certificate_error());
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
-        assert!(engine.probed(origin, true));
+        assert_eq!(engine.probed(origin, Reach::Certificate), Some(true));
         assert!(engine.certificate_error());
-        assert_eq!(engine.probe_due(), None);
+        assert_eq!(engine.probed(origin, Reach::Certificate), Some(false));
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
         assert!(engine.certificate_error());
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
-        assert!(!engine.probed(origin, true));
-        assert!(engine.probed(origin, false));
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL).as_deref(), Some(origin));
+        assert_eq!(engine.probed(origin, Reach::Answered), Some(true));
         assert!(!engine.certificate_error());
-        assert!(engine.probed(origin, true));
+        assert_eq!(engine.probed(origin, Reach::Certificate), Some(true));
+        assert_eq!(engine.probed(origin, Reach::Unknown), Some(false));
+        assert!(engine.certificate_error());
+        assert_eq!(engine.probed(origin, Reach::Unreachable), Some(true));
+        assert!(!engine.certificate_error());
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some("https://other.local:8123"))));
         assert!(!engine.certificate_error());
         engine.publish(Event::PageLoaded(page(PageClass::CertificateError, Some(origin))));
         assert!(engine.certificate_error());
-        assert_eq!(engine.probe_due(), None);
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL * 4), None);
         engine.publish(Event::BrowserExited);
         assert_eq!(engine.page(), None);
         assert!(!engine.certificate_error());
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL * 4), None);
+    }
+
+    fn probe_file(name: &str) -> (PathBuf, ProbeFile) {
+        let directory = directory(name);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ha-probe");
+        (path.clone(), ProbeFile::open(path))
+    }
+
+    #[test]
+    fn the_probe_file_records_only_an_unreachable_origin_or_a_refused_certificate() {
+        let (path, mut file) = probe_file("probe-file");
+        let engine = Engine::default();
+        let origin = "http://ha.local:8123";
+        let calls = std::cell::Cell::new(0);
+        let reach = std::cell::Cell::new(Some(Reach::Unreachable));
+        let probe = |probed: &str| {
+            assert_eq!(probed, origin);
+            calls.set(calls.get() + 1);
+            reach.get()
+        };
+        let start = Instant::now();
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start, &probe, &mut file, || 100);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 100\nresult unreachable\n");
+        assert!(!path.with_extension("tmp").exists());
+        probe_tick(&engine, start + Duration::from_secs(14), &probe, &mut file, || 114);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 100\nresult unreachable\n");
+        probe_tick(&engine, start + PROBE_INTERVAL, &probe, &mut file, || 115);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 115\nresult unreachable\n");
+        reach.set(Some(Reach::Answered));
+        probe_tick(&engine, start + PROBE_INTERVAL * 2, &probe, &mut file, || 130);
+        assert!(!path.exists());
+        reach.set(Some(Reach::Certificate));
+        probe_tick(&engine, start + PROBE_INTERVAL * 3, &probe, &mut file, || 145);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 145\nresult certificate\n");
+        assert!(engine.certificate_error());
+        reach.set(Some(Reach::Unknown));
+        probe_tick(&engine, start + PROBE_INTERVAL * 4, &probe, &mut file, || 160);
+        assert!(!path.exists());
+        assert!(engine.certificate_error());
+        reach.set(Some(Reach::Unreachable));
+        probe_tick(&engine, start + PROBE_INTERVAL * 5, &probe, &mut file, || 175);
+        assert!(path.exists());
+        reach.set(None);
+        probe_tick(&engine, start + PROBE_INTERVAL * 6, &probe, &mut file, || 190);
+        assert!(!path.exists());
+        assert_eq!(calls.get(), 7);
+    }
+
+    #[test]
+    fn the_probe_file_goes_when_the_page_leaves_the_error() {
+        let (path, mut file) = probe_file("probe-leave");
+        let engine = Engine::default();
+        let origin = "http://ha.local:8123";
+        let probe = |_: &str| Some(Reach::Unreachable);
+        let start = Instant::now();
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start, &probe, &mut file, || 100);
+        assert!(path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Dashboard, Some(origin))));
+        probe_tick(&engine, start + Duration::from_secs(1), &probe, &mut file, || 101);
+        assert!(!path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start + Duration::from_secs(2), &probe, &mut file, || 102);
+        assert!(path.exists());
+        engine.publish(Event::Disconnected);
+        probe_tick(&engine, start + Duration::from_secs(3), &probe, &mut file, || 103);
+        assert!(!path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start + PROBE_INTERVAL, &probe, &mut file, || 115);
+        assert!(path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, None)));
+        probe_tick(&engine, start + PROBE_INTERVAL + Duration::from_secs(1), &probe, &mut file, || 116);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_page_that_leaves_the_error_during_the_probe_is_not_recorded() {
+        let (path, mut file) = probe_file("probe-race");
+        let engine = Engine::default();
+        let origin = "http://ha.local:8123";
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        let probe = |_: &str| {
+            engine.publish(Event::PageLoaded(page(PageClass::Error, Some("http://other.local:8123"))));
+            Some(Reach::Unreachable)
+        };
+        probe_tick(&engine, Instant::now(), &probe, &mut file, || 100);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_probe_file_is_removed_at_start() {
+        let directory = directory("probe-start");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ha-probe");
+        fs::write(&path, "time 1\nresult unreachable\n").unwrap();
+        fs::write(path.with_extension("tmp"), "time").unwrap();
+        let _file = ProbeFile::open(path.clone());
+        assert!(!path.exists());
+        assert!(!path.with_extension("tmp").exists());
     }
 
     #[test]
