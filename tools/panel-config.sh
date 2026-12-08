@@ -23,6 +23,13 @@ write_setting() {
 	panel "mkdir -p /data/wallview && cat > /data/wallview/$1"
 }
 
+restart_kiosk() {
+	if ! panel 'if grep -q "^restart)" /etc/init.d/S99wallview-kiosk; then /etc/init.d/S99wallview-kiosk restart; else killall wallview-browser cog 2>/dev/null; true; fi'; then
+		echo "the setting is stored, but the kiosk did not restart; run /etc/init.d/S99wallview-kiosk restart on the panel" >&2
+		exit 1
+	fi
+}
+
 case "$ACTION" in
 show)
 	panel 'for file in url language cog-args; do printf "%-9s %s\n" "$file" "$(cat /data/wallview/$file 2>/dev/null)"; done; printf "%-9s %s\n" mqtt "$(sed -n "s/^host=//p" /data/wallview/mqtt.conf 2>/dev/null)"'
@@ -30,7 +37,7 @@ show)
 url | language | cog-args)
 	[ $# -ge 3 ] || usage
 	printf '%s\n' "$3" | write_setting "$ACTION"
-	panel 'killall wallview-browser cog 2>/dev/null; true'
+	restart_kiosk
 	;;
 mqtt)
 	[ $# -ge 6 ] || usage

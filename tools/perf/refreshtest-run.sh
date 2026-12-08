@@ -73,7 +73,7 @@ LOOPS=""
 for p in /proc/[0-9]*; do
 	cmd=$(cat "$p/cmdline" 2>/dev/null | tr '\0' ' ')
 	case "$cmd" in
-	*S99wallview-kiosk\ start*) LOOPS="$LOOPS $(basename "$p")" ;;
+	*S99wallview-kiosk\ start* | *S99wallview-kiosk\ restart*) LOOPS="$LOOPS $(basename "$p")" ;;
 	esac
 done
 echo "kiosk loop pids:${LOOPS:- none}"

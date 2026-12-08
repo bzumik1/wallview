@@ -2,9 +2,14 @@
 
 DEFAULT_URL=http://homeassistant.local:8123
 PIDFILE=${WALLVIEW_KIOSK_PIDFILE:-/run/wallview-kiosk-loop.pid}
-BOOT_COMPLETE=/run/wallview/boot-complete
-SUPERVISOR_PIDFILE=/run/wallview/kiosk.pid
-WEBKIT_THIS_BOOT=/run/wallview/kiosk-webkit
+RUNDIR=${WALLVIEW_KIOSK_RUN:-/run/wallview}
+BOOT_COMPLETE=$RUNDIR/boot-complete
+SUPERVISOR_PIDFILE=$RUNDIR/kiosk.pid
+WEBKIT_THIS_BOOT=$RUNDIR/kiosk-webkit
+LOCK=$RUNDIR/kiosk.lock
+STOPPED=$RUNDIR/kiosk-stopped
+RESTART_LOCK_TRIES=${WALLVIEW_KIOSK_RESTART_TRIES:-60}
+STOP_LOCK_TRIES=3
 STOP_POLLS=20
 SUPERVISOR_STOP_POLLS=350
 UNAVAILABLE=3
@@ -13,6 +18,17 @@ RETRY_MAX=60
 RETRY_RESET=600
 
 . /usr/lib/wallview/log-pipe
+
+take_lock() {
+	local attempt=1
+	mkdir -p "$RUNDIR"
+	exec 9> "$LOCK"
+	while ! flock -n 9; do
+		[ "$attempt" -lt "$1" ] || return 1
+		attempt=$((attempt + 1))
+		sleep 1
+	done
+}
 
 chromium_wanted() {
 	[ -x /usr/bin/wallview-kiosk ] || return 1
@@ -120,7 +136,7 @@ stop_loop() {
 	'' | *[!0-9]*) return ;;
 	esac
 	case $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) in
-	*S99wallview-kiosk\ start*) kill "$pid" 2>/dev/null ;;
+	*S99wallview-kiosk\ start* | *S99wallview-kiosk\ restart*) kill "$pid" 2>/dev/null ;;
 	esac
 }
 
@@ -158,12 +174,9 @@ stop_browser() {
 	done
 }
 
-case "$1" in
-start)
-	mkdir -p "${BOOT_COMPLETE%/*}"
-	touch "$BOOT_COMPLETE"
+start_kiosk() {
 	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-		exit 0
+		return 0
 	fi
 	found=
 	for name in wallview-browser cog; do
@@ -174,12 +187,40 @@ start)
 		killall -9 wallview-browser cog 2>/dev/null
 	fi
 	stop_supervisor
-	kiosk_loop </dev/null >/dev/null 2>&1 &
+	kiosk_loop </dev/null >/dev/null 2>&1 9>&- &
 	echo $! > "$PIDFILE"
-	;;
-stop)
+}
+
+stop_kiosk() {
 	stop_loop
 	stop_supervisor
 	stop_browser
+}
+
+case "$1" in
+start)
+	mkdir -p "$RUNDIR"
+	touch "$BOOT_COMPLETE"
+	rm -f "$STOPPED"
+	take_lock 1 || exit 0
+	start_kiosk
+	;;
+stop)
+	mkdir -p "$RUNDIR"
+	: > "$STOPPED"
+	take_lock "$STOP_LOCK_TRIES"
+	stop_kiosk
+	;;
+restart)
+	if ! take_lock "$RESTART_LOCK_TRIES"; then
+		echo "kiosk restart: another start, stop or restart is still running" >&2
+		exit 1
+	fi
+	stop_kiosk
+	if [ -e "$STOPPED" ]; then
+		echo "kiosk restart: the kiosk was stopped, not starting it" >&2
+		exit 1
+	fi
+	start_kiosk
 	;;
 esac
