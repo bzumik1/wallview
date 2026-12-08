@@ -107,7 +107,9 @@ static void frame(void)
 
 static void frame_loop(void)
 {
-    FLAGS |= FLAG_RECAL;
+    uint32_t recal;
+    MOVS_IMM(recal, FLAG_RECAL);
+    FLAGS |= recal;
     do
         frame();
     while (MODE != MODE_STREAM);
@@ -117,9 +119,9 @@ void mode_loop(void)
 {
     for (;;) {
         uint32_t mode = MODE;
-        if (mode == MODE_NORMAL)
-            frame_loop();
-        else if (mode == MODE_STREAM)
+        if (mode == MODE_STREAM)
             rom_mode6_stream();
+        else if (mode == MODE_NORMAL)
+            frame_loop();
     }
 }

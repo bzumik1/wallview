@@ -21,7 +21,7 @@ class StackError(Exception):
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
 NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "int_release": 0, "trk_rule": 20, "irq4_i2c": 20, "cb_edge": 32, "proximity": 20}
 NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
-TRANSIENT_FRAMES = {"mode_loop": 44, "irq4_i2c": 36}
+TRANSIENT_FRAMES = {"mode_loop": 36, "irq4_i2c": 36}
 CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
 SP_IMMEDIATE = re.compile(r"sp,\s*(?:sp,\s*)?#(0x[0-9a-f]+|\d+)$")
 
@@ -96,12 +96,27 @@ def branches(mnemonic):
     return mnemonic in ("b", "bx", "blx") or (mnemonic[:1] == "b" and mnemonic[1:] in CONDITIONS)
 
 
-def relocated_start(image, name, address, end, cs):
-    found = list(cs.disasm(bytes(image[address:address + 4]), address, count=2))
+def loaded_values(image, found):
     register, value = literal(image, found[0]) if found else (None, None)
-    if len(found) < 2 or value != RAM_TOP or (found[1].mnemonic, found[1].op_str) != ("mov", f"sp, {register}"):
+    if register is None:
+        return {}, 1
+    values = {register: value}
+    if len(found) > 1 and found[1].mnemonic == "ldm" and found[1].op_str.startswith(f"{register}!, "):
+        base = value
+        loaded = registers(found[1].op_str.split(", ", 1)[1])
+        values = {r: int.from_bytes(image[base + 4 * i:base + 4 * i + 4], "little") for i, r in enumerate(loaded)}
+        return values, 2
+    return values, 1
+
+
+def relocated_start(image, name, address, end, cs):
+    found = list(cs.disasm(bytes(image[address:address + 6]), address, count=3))
+    values, loads = loaded_values(image, found)
+    move = found[loads] if len(found) > loads else None
+    source = move.op_str.split(", ")[1] if move is not None and move.op_str.startswith("sp, ") else None
+    if move is None or move.mnemonic != "mov" or values.get(source) != RAM_TOP:
         raise StackError(f"{name}: does not start with sp = {RAM_TOP:#x}")
-    pc = found[1].address + found[1].size
+    pc = move.address + move.size
     pushed = 0
     while pc < end:
         ins = next(cs.disasm(bytes(image[pc:pc + 4]), pc, count=1), None)

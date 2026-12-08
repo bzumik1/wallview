@@ -121,6 +121,8 @@ __asm(".macro pad_wait_straight reg, cycles\n"
 
 #define PAD_PUSH_11() __asm volatile("    push {r0-r7, lr}\n    add sp, #36\n" ::: "memory")
 
+#define MOVS_IMM(var, n) __asm volatile("movs %0, %1" : "=l"(var) : "I"(n) : "cc")
+
 #define PAD_NOP_LINES_1 "nop\n"
 #define PAD_NOP_LINES_2 PAD_NOP_LINES_1 "nop\n"
 #define PAD_NOP_LINES_3 PAD_NOP_LINES_2 "nop\n"
@@ -138,6 +140,7 @@ __asm(".macro pad_wait_straight reg, cycles\n"
 #define PAD_WAIT(n) ((void)0)
 #define PAD_NOPS(n) ((void)0)
 #define PAD_PUSH_11() ((void)0)
+#define MOVS_IMM(var, n) ((var) = (n))
 #endif
 
 #endif

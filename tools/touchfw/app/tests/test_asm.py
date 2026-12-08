@@ -52,7 +52,7 @@ STARTUP_TABLES = ((0x20000A8C, 0x232), (0x20000A90, 0x244), (0x20000A94, 0x320),
                   (0x20000A9C, 0x220))
 STARTUP_CALLBACKS = ((0x20000AB4, "cb_div"), (0x20000AB8, "cb_mod"), (0x20000ABC, "cb_edge"), (0x20000AC0, "cb_row"),
                      (0x20000AC4, "cb_afe_loader"))
-RESET_HANDLER_CYCLES = 607
+RESET_HANDLER_CYCLES = 615
 INIT_WINDOW_CYCLES = 82
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))

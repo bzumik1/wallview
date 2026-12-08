@@ -10,7 +10,7 @@ CALLBACKS = (rom.SLOT_DIV, rom.SLOT_MOD, rom.SLOT_EDGE, rom.SLOT_ROW, rom.SLOT_A
 PUSH_R4_LR, POP_R4_PC, BX_LR, SUB_SP_8, ADD_SP_8, BEQ_NEXT_BUT_ONE, MOV_SP_R0, NOP = (
     0xB510, 0xBD10, 0x4770, 0xB082, 0xB002, 0xD000, 0x4685, 0xBF00)
 BL_FORWARD_0X100 = (0xF000, 0xF880)
-PUSH_ALL, ADD_SP_36, PUSH_R1_R2, POP_R1_R2 = (0xB5FF, 0xB009, 0xB406, 0xBC06)
+PUSH_ALL, ADD_SP_36, PUSH_R1_R2, POP_R1_R2, PUSH_R0_R2, LDM_R7_R0 = (0xB5FF, 0xB009, 0xB406, 0xBC06, 0xB407, 0xCF01)
 B_BACK_ONE = 0xE7FD
 FUNCS = {name: (0x100 + 4 * k, 4) for k, name in enumerate(
     ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div", "mode_loop") + CALLBACKS)}
@@ -143,12 +143,31 @@ class Frames(unittest.TestCase):
         image = thumb(PUSH_R4_LR, PUSH_R1_R2, *BL_FORWARD_0X100, POP_R1_R2, POP_R4_PC) + bytes(8)
         self.assertEqual(stack.decode_depths(image, "f", 0, 12, [(0, 12)]), (16, 16))
 
+    def test_reset_handler_sets_sp_from_a_literal_or_an_ldm_table(self):
+        image_pushes = (PUSH_ALL,) * 53 + (PUSH_R0_R2,)
+        cs = stack.Cs(stack.CS_ARCH_ARM, stack.CS_MODE_THUMB | stack.CS_MODE_MCLASS)
+
+        def start(first, top):
+            code = thumb(*first, *image_pushes, *BL_FORWARD_0X100)
+            literal = 4 * ((len(code) + 3) // 4)
+            words = (literal + 4, top) if len(first) == 3 else (top,)
+            image = code + bytes(literal - len(code)) + struct.pack(f"<{len(words)}I", *words)
+            offset = (literal - 4) // 4
+            image = struct.pack("<H", (0x4F if len(first) == 3 else 0x48) << 8 | offset) + image[2:]
+            return stack.relocated_start(image, stack.RELOCATING, 0, len(code), cs), len(code) - 4
+
+        self.assertEqual(*start((0, MOV_SP_R0), stack.RAM_TOP))
+        self.assertEqual(*start((0, LDM_R7_R0, MOV_SP_R0), stack.RAM_TOP))
+        with self.assertRaisesRegex(stack.StackError, "does not start with sp"):
+            start((0, LDM_R7_R0, MOV_SP_R0), stack.RAM_TOP - 4)
+
     def test_excursion_must_be_declared(self):
         image = thumb(PUSH_R4_LR, PUSH_ALL, ADD_SP_36, POP_R4_PC)
         functions = {"f": (0, 8), "mode_loop": (0, 8)}
         self.assertEqual(stack.frame_problems(image, functions, {"f": 8}, [(0, 8)]),
                          ["f: straight-line push excursion to 44 bytes, 8 declared in TRANSIENT_FRAMES"])
-        self.assertEqual(stack.frame_problems(image, functions, {"mode_loop": 8}, [(0, 8)]), [])
+        image = thumb(PUSH_ALL, ADD_SP_36, BX_LR)
+        self.assertEqual(stack.frame_problems(image, {"mode_loop": (0, 6)}, {"mode_loop": 0}, [(0, 6)]), [])
 
     def test_declared_transient_is_the_depth_without_deeper_calls(self):
         with_transient = analyse([("reset", "mode_loop")], {"mode_loop": 8})
