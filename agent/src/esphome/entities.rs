@@ -15,6 +15,7 @@ use crate::incidents::{self, Reading, Sensor as IncidentSensor};
 use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
+use crate::tokens::ApiLink;
 use crate::os_release;
 use crate::voice::{self, MAXIMUM_GAIN, MAXIMUM_VOLUME, MINIMUM_GAIN};
 use crate::update::channel::SOURCE_LIMIT;
@@ -1036,10 +1037,10 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
     }
 }
 
-pub fn handle_service(device: &Device, request: &ExecuteServiceRequest, local: Option<std::net::IpAddr>) {
+pub fn handle_service(device: &Device, request: &ExecuteServiceRequest, link: ApiLink) {
     if request.key == PAIR {
         if let Some(argument) = request.args.first() {
-            device.start_pairing(&argument.string, local);
+            device.start_pairing(&argument.string, link);
         }
     }
 }

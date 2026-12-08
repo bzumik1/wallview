@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::kiosk::{self, Restart};
 use crate::ui;
 
 const DIRECTORY: &str = "/run/wallview/agent";
@@ -92,6 +93,7 @@ pub enum Command {
     Navigate(String),
     Reload,
     Ping(u64),
+    RestartBrowser { fresh: bool },
 }
 
 impl Command {
@@ -100,6 +102,8 @@ impl Command {
             Self::Navigate(url) => navigable(url).then(|| format!("navigate {url}\n")),
             Self::Reload => Some("reload\n".into()),
             Self::Ping(id) => Some(format!("ping {id}\n")),
+            Self::RestartBrowser { fresh: false } => Some("restart-browser\n".into()),
+            Self::RestartBrowser { fresh: true } => Some("restart-browser fresh\n".into()),
         }
     }
 }
@@ -247,9 +251,39 @@ fn reload_delay(error_pages: u32) -> Duration {
     ERROR_RELOAD.saturating_mul(1 << error_pages.saturating_sub(1).min(5)).min(MAX_ERROR_RELOAD)
 }
 
+struct Client {
+    id: u64,
+    stream: UnixStream,
+    engine: Option<String>,
+}
+
+impl Client {
+    fn write(&mut self, command: &Command) -> bool {
+        let Some(line) = command.line() else {
+            return false;
+        };
+        if self.stream.write_all(line.as_bytes()).is_ok() {
+            return true;
+        }
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        false
+    }
+}
+
+#[derive(Default)]
+struct Connection {
+    client: Option<Client>,
+    restart: Option<Restart>,
+}
+
+fn restart_on_hello(restart: Option<Restart>, engine: &str, supervisor: Option<u32>) -> Option<Command> {
+    let restart = restart?;
+    (engine == kiosk::CHROMIUM && restart.due(supervisor)).then_some(Command::RestartBrowser { fresh: restart.fresh })
+}
+
 #[derive(Default)]
 struct Inner {
-    connection: Mutex<Option<(u64, UnixStream)>>,
+    connection: Mutex<Connection>,
     page: Mutex<Option<Page>>,
     health: Mutex<Health>,
     subscriber: Mutex<Option<Sender<Event>>>,
@@ -262,25 +296,44 @@ pub struct Engine {
 
 impl Engine {
     pub fn send(&self, command: &Command) -> bool {
-        let Some(line) = command.line() else {
-            return false;
-        };
         let mut connection = self.inner.connection.lock().unwrap();
-        let Some((_, stream)) = connection.as_mut() else {
+        let Some(client) = connection.client.as_mut() else {
             return false;
         };
-        if stream.write_all(line.as_bytes()).is_ok() {
-            if matches!(command, Command::Navigate(_)) {
-                self.inner.health.lock().unwrap().navigating(Instant::now());
-            }
-            return true;
+        if !client.write(command) {
+            return false;
         }
-        let _ = stream.shutdown(std::net::Shutdown::Both);
-        false
+        if matches!(command, Command::Navigate(_)) {
+            self.inner.health.lock().unwrap().navigating(Instant::now());
+        }
+        true
+    }
+
+    pub fn restart_browser(&self, restart: Restart) {
+        let mut connection = self.inner.connection.lock().unwrap();
+        let restart = connection.restart.take().map_or(restart, |pending| pending.merge(restart));
+        let command = Command::RestartBrowser { fresh: restart.fresh };
+        let chromium = connection.client.as_mut().filter(|client| client.engine.as_deref() == Some(kiosk::CHROMIUM));
+        if chromium.is_some_and(|client| client.write(&command)) {
+            crate::log_info!("engine: {}", command.line().unwrap_or_default().trim_end());
+            return;
+        }
+        connection.restart = Some(restart);
+        crate::log_info!("engine: browser restart{} pending until the kiosk connects", if restart.fresh { " with a fresh profile" } else { "" });
+    }
+
+    pub fn forget_restart(&self) {
+        if self.inner.connection.lock().unwrap().restart.take().is_some() {
+            crate::log_info!("engine: a pending browser restart is dropped, WebKit runs");
+        }
     }
 
     pub fn connected(&self) -> bool {
-        self.inner.connection.lock().unwrap().is_some()
+        self.inner.connection.lock().unwrap().client.is_some()
+    }
+
+    pub fn name(&self) -> Option<String> {
+        self.inner.connection.lock().unwrap().client.as_ref()?.engine.clone()
     }
 
     pub fn page(&self) -> Option<Page> {
@@ -341,25 +394,49 @@ impl Engine {
     fn attach(&self, id: u64, stream: &UnixStream) -> io::Result<()> {
         let handle = stream.try_clone()?;
         handle.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        if let Some((_, previous)) = self.inner.connection.lock().unwrap().replace((id, handle)) {
-            let _ = previous.shutdown(std::net::Shutdown::Both);
+        if let Some(previous) = self.inner.connection.lock().unwrap().client.replace(Client { id, stream: handle, engine: None }) {
+            let _ = previous.stream.shutdown(std::net::Shutdown::Both);
         }
         Ok(())
     }
 
     fn detach(&self, id: u64) {
         let mut connection = self.inner.connection.lock().unwrap();
-        if connection.as_ref().is_some_and(|(current, _)| *current == id) {
-            *connection = None;
+        if connection.client.as_ref().is_some_and(|client| client.id == id) {
+            connection.client = None;
             drop(connection);
             self.publish(Event::Disconnected);
         }
     }
 
     fn publish_from(&self, id: u64, event: Event) {
-        let connection = self.inner.connection.lock().unwrap();
-        if connection.as_ref().is_some_and(|(current, _)| *current == id) {
-            self.publish(event);
+        let mut connection = self.inner.connection.lock().unwrap();
+        let Connection { client, restart } = &mut *connection;
+        let Some(client) = client.as_mut().filter(|client| client.id == id) else {
+            return;
+        };
+        let hello = match &event {
+            Event::Connected { engine, .. } => Some(engine.clone()),
+            _ => None,
+        };
+        if hello.is_some() {
+            client.engine.clone_from(&hello);
+        }
+        self.publish(event);
+        let Some(engine) = hello else {
+            return;
+        };
+        let pending = restart.take();
+        let Some(command) = restart_on_hello(pending, &engine, kiosk::supervisor()) else {
+            if pending.is_some() {
+                crate::log_info!("engine: a pending browser restart is dropped, the {engine} kiosk started after it was asked for");
+            }
+            return;
+        };
+        if client.write(&command) {
+            crate::log_info!("engine: pending {}", command.line().unwrap_or_default().trim_end());
+        } else {
+            *restart = pending;
         }
     }
 
@@ -807,7 +884,7 @@ mod tests {
     fn a_navigation_sent_by_the_agent_pushes_a_due_reload() {
         let engine = Engine::default();
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        *engine.inner.connection.lock().unwrap() = Some((0, ours));
+        engine.inner.connection.lock().unwrap().client = Some(Client { id: 0, stream: ours, engine: None });
         let before = Instant::now();
         engine.inner.health.lock().unwrap().next_reload = Some(before);
         assert!(engine.send(&Command::Navigate("http://ha.local:8123/lovelace/0".into())));
@@ -999,6 +1076,83 @@ mod tests {
         BufReader::new(&second).read_line(&mut line).unwrap();
         assert_eq!(line, "reload\n");
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_pending_restart_goes_only_to_chromium_and_a_plain_one_only_to_the_same_supervisor() {
+        let plain = |supervisor| Some(Restart { fresh: false, supervisor });
+        let fresh = |supervisor| Some(Restart { fresh: true, supervisor });
+        assert_eq!(Command::RestartBrowser { fresh: false }.line().as_deref(), Some("restart-browser\n"));
+        assert_eq!(Command::RestartBrowser { fresh: true }.line().as_deref(), Some("restart-browser fresh\n"));
+        assert_eq!(restart_on_hello(None, "chromium", Some(5)), None);
+        assert_eq!(restart_on_hello(plain(Some(5)), "chromium", Some(5)), Some(Command::RestartBrowser { fresh: false }));
+        assert_eq!(restart_on_hello(plain(Some(5)), "chromium", Some(6)), None);
+        assert_eq!(restart_on_hello(plain(None), "chromium", Some(6)), None);
+        assert_eq!(restart_on_hello(fresh(Some(5)), "chromium", Some(6)), Some(Command::RestartBrowser { fresh: true }));
+        assert_eq!(restart_on_hello(fresh(None), "webkit", None), None);
+        assert_eq!(restart_on_hello(plain(None), "webkit", None), None);
+    }
+
+    fn read_line(reader: &mut BufReader<UnixStream>) -> String {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn a_restart_waits_for_the_hello_of_chromium_and_is_sent_once() {
+        let (engine, events, directory) = start("restart", uid());
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        engine.restart_browser(Restart { fresh: true, supervisor: kiosk::supervisor() });
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        let client = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        wait_until(|| engine.connected());
+        assert_eq!(engine.name(), None);
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        (&client).write_all(b"hello chromium\n").unwrap();
+        next(&events);
+        assert_eq!(engine.name().as_deref(), Some("chromium"));
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        assert_eq!(read_line(&mut reader), "restart-browser fresh\n");
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        assert_eq!(read_line(&mut reader), "restart-browser\n");
+        (&client).write_all(b"hello chromium\n").unwrap();
+        next(&events);
+        assert!(engine.send(&Command::Ping(9)));
+        assert_eq!(read_line(&mut reader), "ping 9\n", "nothing else was pending");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_restart_forgotten_for_webkit_is_not_sent_to_a_later_chromium() {
+        let (engine, events, directory) = start("restart-forget", uid());
+        engine.restart_browser(Restart { fresh: true, supervisor: kiosk::supervisor() });
+        engine.forget_restart();
+        let chromium = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        (&chromium).write_all(b"hello chromium\n").unwrap();
+        next(&events);
+        assert!(engine.send(&Command::Ping(5)));
+        let mut reader = BufReader::new(chromium.try_clone().unwrap());
+        assert_eq!(read_line(&mut reader), "ping 5\n");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn webkit_or_a_new_supervisor_drops_a_pending_plain_restart() {
+        let (engine, events, directory) = start("restart-webkit", uid());
+        engine.restart_browser(Restart { fresh: true, supervisor: None });
+        let webkit = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        (&webkit).write_all(b"hello webkit\n").unwrap();
+        next(&events);
+        assert_eq!(engine.name().as_deref(), Some("webkit"));
+        engine.restart_browser(Restart { fresh: false, supervisor: Some(u32::MAX) });
+        let chromium = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        (&chromium).write_all(b"hello chromium\n").unwrap();
+        assert_eq!(next(&events), Event::Connected { engine: "chromium".into(), page: None });
+        assert!(engine.send(&Command::Ping(4)));
+        let mut reader = BufReader::new(chromium.try_clone().unwrap());
+        assert_eq!(read_line(&mut reader), "ping 4\n");
         fs::remove_dir_all(&directory).unwrap();
     }
 
