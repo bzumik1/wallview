@@ -6,8 +6,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
+use crate::clock;
 use crate::kiosk::{self, Running};
 use crate::storage;
 use crate::update::{self, outcome::Status};
@@ -69,13 +70,33 @@ fn configured() -> Browser {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pending {
     target: Browser,
-    age: Duration,
+    age: Option<Duration>,
+}
+
+fn pending_record(target: Browser, uptime: f64) -> String {
+    format!("{} {}\n", target.setting(), uptime as u64)
+}
+
+fn parse_pending(text: &str, uptime: f64) -> Option<Pending> {
+    let mut words = text.split_whitespace();
+    let target = Browser::from_setting(words.next()?)?;
+    let age = words.next().and_then(|at| at.parse::<u64>().ok()).map(|at| uptime - at as f64).filter(|age| *age >= 0.0).map(Duration::from_secs_f64);
+    Some(Pending { target, age })
 }
 
 fn read_pending() -> Option<Pending> {
-    let target = Browser::from_setting(&fs::read_to_string(PENDING).ok()?)?;
-    let age = fs::metadata(PENDING).and_then(|metadata| metadata.modified()).ok().and_then(|at| SystemTime::now().duration_since(at).ok()).unwrap_or(Duration::ZERO);
-    Some(Pending { target, age })
+    parse_pending(&fs::read_to_string(PENDING).ok()?, clock::uptime())
+}
+
+fn restore_pending(previous: Option<Vec<u8>>) {
+    match previous {
+        Some(record) => {
+            if let Err(error) = storage::write_durably(PENDING, &record) {
+                crate::log_warning!("kiosk browser: cannot restore {PENDING}: {error}");
+            }
+        }
+        None => clear_pending(),
+    }
 }
 
 fn clear_pending() {
@@ -127,7 +148,7 @@ impl State {
     }
 
     fn since_last(&self, pending: Option<Pending>, now: Instant) -> Option<Duration> {
-        self.last_switch.map(|last| now.saturating_duration_since(last)).into_iter().chain(pending.map(|pending| pending.age)).min()
+        self.last_switch.map(|last| now.saturating_duration_since(last)).into_iter().chain(pending.and_then(|pending| pending.age)).min()
     }
 
     fn begin(&mut self, target: Browser, configured: Browser, retry: bool, since_last: Option<Duration>) -> Start {
@@ -308,14 +329,14 @@ impl KioskBrowser {
     fn store(&self, target: Browser) -> Result<(), String> {
         let cmdline = fs::read_to_string(CMDLINE).map_err(|error| crate::log_warning!("kiosk browser: cannot read {CMDLINE}: {error}")).ok();
         gate(Path::new(BOOT_COMPLETE).exists(), storage::ready(), cmdline.as_deref(), update::read_status)?;
-        let setting = format!("{}\n", target.setting());
-        storage::write_durably(PENDING, setting.as_bytes()).map_err(|error| {
+        let previous = fs::read(PENDING).ok();
+        storage::write_durably(PENDING, pending_record(target, clock::uptime()).as_bytes()).map_err(|error| {
             crate::log_warning!("kiosk browser: cannot write {PENDING}: {error}");
             "cannot record the switch".to_string()
         })?;
-        storage::write_durably(SETTING_FILE, setting.as_bytes()).map_err(|error| {
+        storage::write_durably(SETTING_FILE, format!("{}\n", target.setting()).as_bytes()).map_err(|error| {
             crate::log_warning!("kiosk browser: cannot store {SETTING_FILE}: {error}");
-            clear_pending();
+            restore_pending(previous);
             "cannot store the setting".to_string()
         })?;
         self.state.lock().unwrap().last_switch = Some(Instant::now());
@@ -396,13 +417,25 @@ mod tests {
     #[test]
     fn the_last_switch_is_the_later_of_the_remembered_one_and_the_pending_file() {
         let now = Instant::now();
-        let pending = |seconds| Some(Pending { target: Browser::Chromium, age: Duration::from_secs(seconds) });
+        let pending = |seconds| Some(Pending { target: Browser::Chromium, age: Some(Duration::from_secs(seconds)) });
         assert_eq!(State::default().since_last(None, now), None);
         assert_eq!(State::default().since_last(pending(25), now), Some(Duration::from_secs(25)));
         let state = State { last_switch: Some(now), ..State::default() };
         assert_eq!(state.since_last(None, now + Duration::from_secs(10)), Some(Duration::from_secs(10)));
         assert_eq!(state.since_last(pending(25), now + Duration::from_secs(10)), Some(Duration::from_secs(10)));
         assert_eq!(state.since_last(pending(5), now + Duration::from_secs(10)), Some(Duration::from_secs(5)));
+        assert_eq!(state.since_last(Some(Pending { target: Browser::Chromium, age: None }), now + Duration::from_secs(10)), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn the_pending_record_holds_the_engine_and_the_boot_time_of_the_switch() {
+        assert_eq!(pending_record(Browser::Chromium, 1234.75), "chromium 1234\n");
+        assert_eq!(parse_pending(&pending_record(Browser::WebKit, 100.2), 130.5), Some(Pending { target: Browser::WebKit, age: Some(Duration::from_secs_f64(30.5)) }));
+        assert_eq!(parse_pending("chromium 200\n", 100.0), Some(Pending { target: Browser::Chromium, age: None }));
+        assert_eq!(parse_pending("chromium\n", 100.0), Some(Pending { target: Browser::Chromium, age: None }));
+        assert_eq!(parse_pending("chromium soon\n", 100.0), Some(Pending { target: Browser::Chromium, age: None }));
+        assert_eq!(parse_pending("cog 50\n", 100.0), None);
+        assert_eq!(parse_pending("", 100.0), None);
     }
 
     fn seen(running: Running, configured: Browser, marker: Option<&str>) -> Seen {
@@ -424,7 +457,7 @@ mod tests {
 
     #[test]
     fn a_pending_switch_is_owed_unless_a_switch_runs() {
-        let pending = Seen { pending: Some(Pending { target: Browser::Chromium, age: Duration::ZERO }), ..seen(Running::WebKit, Browser::Chromium, None) };
+        let pending = Seen { pending: Some(Pending { target: Browser::Chromium, age: Some(Duration::ZERO) }), ..seen(Running::WebKit, Browser::Chromium, None) };
         assert_eq!(State::default().owed(&pending), Some(Browser::Chromium));
         assert_eq!(State { in_flight: Some(Browser::Chromium), ..State::default() }.owed(&pending), None);
         assert_eq!(State::default().owed(&seen(Running::WebKit, Browser::Chromium, None)), None);

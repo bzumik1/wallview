@@ -43,6 +43,15 @@ def write(path, text):
         file.write(text)
 
 
+def pending_engine():
+    record = read(PENDING)
+    return record.split()[0] if record else None
+
+
+def uptime():
+    return float(read("/proc/uptime").split()[0])
+
+
 def key():
     return read(KEY_FILE).strip()
 
@@ -142,15 +151,16 @@ async def keyed():
     await panel.connect()
     await panel.select(lambda state: True)
 
-    panel.choose("WebKit")
-    await asyncio.sleep(1)
-    check("the configured choice changes nothing", read(SETTING) is None and read(CALLS) is None)
-
     mark = panel.choose("Chromium")
     text = await panel.engine(lambda text: text.startswith("switch refused"), since=mark)
     check("refused while the panel starts", text == "switch refused: panel is still starting" and read(SETTING) is None)
 
     write(BOOT_COMPLETE, "")
+    mark = panel.choose("WebKit")
+    await asyncio.sleep(1)
+    engine_texts = [state.state for state in panel.history[ENGINE][mark[ENGINE]:]]
+    check("the configured choice changes nothing", read(SETTING) is None and read(CALLS) is None and not any(text.startswith("Switching") for text in engine_texts))
+
     write(CMDLINE, "console=ttyS2 root=/dev/mmcblk0p5 rauc.slot=A\n")
     write(AB_STATUS, "booted=A\nrecord=valid\nprimary=A\nslot_a_status=trial\nslot_b_status=good\n")
     mark = panel.choose("Chromium")
@@ -165,7 +175,7 @@ async def keyed():
     text = await panel.engine(lambda text: text == "Switching to Chromium", since=mark)
     check("the switch is shown while it runs", text == "Switching to Chromium")
     await asyncio.sleep(0.5)
-    check("the switch is recorded as pending while it runs", read(PENDING) == "chromium\n" and read(SETTING) == "chromium\n")
+    check("the switch is recorded as pending while it runs", pending_engine() == "chromium" and read(SETTING) == "chromium\n")
     second = panel.choose("WebKit")
     text = await panel.engine(lambda text: text.startswith("switch refused"), since=second)
     check("refused while another switch runs", text == "switch refused: another switch is running")
@@ -197,7 +207,7 @@ async def keyed():
     check("a failed restart is reported", text == "switch failed: kiosk restart failed")
     check("the setting is stored and the kiosk was restarted", read(SETTING) == "chromium\n" and read(CALLS) == "restart\nrestart\nrestart\n")
     check("the WebKit marker is removed", not os.path.exists(MARKER))
-    check("the failed switch stays pending", read(PENDING) == "chromium\n")
+    check("the failed switch stays pending", pending_engine() == "chromium")
     failed = panel.mark()
     state = await panel.select(lambda state: True, since=failed, timeout=20)
     check("the select shows the stored engine while the failure shows", state is not None and shows("Chromium")(state))
@@ -214,7 +224,7 @@ async def keyed():
 
 
 async def restarted():
-    os.utime(PENDING)
+    write(PENDING, f"chromium {int(uptime())}\n")
     panel = Panel(key())
     await panel.connect()
     text = await panel.engine(lambda text: True)
