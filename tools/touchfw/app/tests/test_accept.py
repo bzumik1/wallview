@@ -42,34 +42,71 @@ class StaticScan(unittest.TestCase):
         self.assertEqual(accept.memory_access(insns[2], state), ("store", accept.FLAGS_RAM, 4))
 
 
-def frames(events, irq4, thread_max=5, handler_max=4, cycle_ps=1, end=10 ** 6):
-    regions = {r: {"max": m} for r, m in (("flash thread", thread_max), ("flash handler", handler_max), ("cb_row", 3))}
+def frames(events, irq4, thread_max=5, handler_max=4, rom_max=3, cycle_ps=1, end=10 ** 6, blocked=(0, 0)):
+    regions = {r: {"max": m} for r, m in (("flash thread", thread_max), ("flash handler", handler_max), ("cb_row", 3),
+                                          ("rom thread", rom_max), ("rom handler", rom_max))}
     return {"events": {kind: [t for t in times if t <= end] for kind, times in events.items()}, "events_all": events,
-            "irq4": irq4, "regions": regions, "cycle_ps": cycle_ps, "end_ps": end}
+            "irq4": irq4, "regions": regions, "cycle_ps": cycle_ps, "end_ps": end, "entry_cycles": 16,
+            "blocked": {"cycles": blocked[0], "longest": blocked[1]}}
 
 
 class FramesGate(unittest.TestCase):
     def irq4_row(self, ours, vendor, ws=0.0):
         return accept.frames_rows(ours, vendor, ws)[f"exception {accept.IRQ4_EXCEPTION}"]
 
-    def test_exc20_in_rom_or_wfi_on_both_sides_is_pointwise(self):
-        vendor = frames({"exception 20": [100, 200]}, ["rom", "wfi"])
-        ours = frames({"exception 20": [101, 200]}, ["rom", "wfi"])
+    def test_exc20_class_follows_our_side_alone(self):
+        vendor = frames({"exception 20": [100, 200, 300, 400]}, ["rom", "rom", "rom", "rom"])
+        ours = frames({"exception 20": [100, 200, 300, 400]}, ["flash thread", "rom", "wfi", "chain"])
         row = self.irq4_row(ours, vendor)
-        self.assertEqual((row["late"], row["first_late"], row["flash"]["n"]), (1, 0, 0))
+        self.assertEqual([row[c]["n"] for c in accept.IRQ4_CLASSES], [1, 1, 1, 1])
 
-    def test_exc20_in_flash_code_on_either_side_is_held_to_the_cap(self):
-        vendor = frames({"exception 20": [100, 200, 300]}, ["rom", "flash thread", "flash handler"])
-        ours = frames({"exception 20": [104, 205, 303]}, ["flash thread", "rom", "flash handler"])
+    def test_exc20_with_ours_in_rom_is_judged_on_entry_latency(self):
+        arrivals = {"irq4 arrival": [80, 180, 280]}
+        vendor = frames(dict(arrivals, **{"exception 20": [97, 197, 297]}), ["rom"] * 3)
+        ours = frames(dict(arrivals, **{"exception 20": [98, 196, 299]}), ["rom"] * 3)
         row = self.irq4_row(ours, vendor)
         self.assertEqual(row["late"], 0)
-        self.assertEqual(row["flash"], {"n": 3, "late": 3, "max_late": 5, "over_cap": 1})
+        self.assertEqual((row["rom"]["n"], row["rom"]["late"], row["rom"]["max_late"], row["rom"]["over_cap"]),
+                         (3, 2, 2, 1))
+        self.assertEqual(row["rom"]["latency_ours"], {"mean": 53 / 3, "max": 19})
+        self.assertEqual(self.irq4_row(ours, vendor, 1.0)["rom"]["over_cap"], 0)
+
+    def test_arrivals_while_pending_belong_to_one_entry(self):
+        vendor = frames({"irq4 arrival": [80, 90, 180], "exception 20": [100, 197]}, ["rom", "rom"])
+        self.assertEqual(accept.irq4_latencies(vendor), [20, 17])
+
+    def test_exc20_from_wfi_is_held_to_the_vendors_wfi_latency(self):
+        arrivals = {"irq4 arrival": [80, 180]}
+        vendor = frames(dict(arrivals, **{"exception 20": [96, 196]}), ["wfi", "wfi"])
+        ours = frames(dict(arrivals, **{"exception 20": [96, 197]}), ["wfi", "wfi"])
+        self.assertEqual(self.irq4_row(ours, vendor)["wfi"]["latency_late"], 1)
+
+    def test_exc20_in_flash_code_is_held_to_the_cap(self):
+        vendor = frames({"exception 20": [100, 200]}, ["rom", "flash handler"])
+        ours = frames({"exception 20": [104, 205]}, ["flash thread", "flash handler"])
+        row = self.irq4_row(ours, vendor)
+        self.assertEqual(row["late"], 0)
+        self.assertEqual({k: row["flash"][k] for k in ("n", "late", "max_late", "over_cap")},
+                         {"n": 2, "late": 2, "max_late": 5, "over_cap": 1})
 
     def test_exc20_cap_grows_by_the_flash_wait_states(self):
         vendor = frames({"exception 20": [100]}, ["flash thread"])
         ours = frames({"exception 20": [105]}, ["flash thread"])
         self.assertEqual(self.irq4_row(ours, vendor, 1.0)["flash"]["over_cap"], 0)
         self.assertEqual(self.irq4_row(ours, vendor, 0.0)["flash"]["over_cap"], 1)
+
+    def test_rom_regions_and_blocking_are_held_to_the_vendor(self):
+        def run(rom_insns, blocked):
+            out = frames({}, [], blocked=blocked)
+            for region in accept.ROM_REGIONS:
+                out["regions"][region].update(insns=rom_insns, wait=1, w1=1, tail=0, w3=0)
+            return out
+        items = {}
+        accept.rom_items("idle", run(10, (50, 20)), run(10, (50, 20)), items)
+        self.assertTrue(all(items.values()))
+        items = {}
+        accept.rom_items("idle", run(11, (50, 21)), run(10, (50, 20)), items)
+        self.assertEqual(sum(1 for ok in items.values() if not ok), 3)
 
     def test_events_before_the_first_vendor_frame_start_are_exempt_only_with_wait_states(self):
         vendor = frames({"frame_start": [50, 150], "exception 17": [10, 120]}, [])

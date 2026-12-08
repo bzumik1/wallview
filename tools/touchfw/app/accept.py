@@ -87,6 +87,9 @@ FRAMES_RUNS = {}
 FLASH_CODE_END = 0x1E00
 WAIT_THREE_FINGERS = ((300, 900, 6.0, 3.0, 150, 1.0), (350, 950, 2.0, 1.5, 150, 1.0), (400, 900, 10.0, 5.5, 150, 1.0))
 WAIT_REGIONS = ("flash thread", "flash handler", "cb_row")
+ROM_CODE = 0x8000
+ROM_REGIONS = ("rom thread", "rom handler")
+IRQ4_CLASSES = ("flash", "rom", "wfi", "chain")
 WAIT_MARKS = ("frame_start", "publish", "cb_row return")
 INJECT_POLICIES = (("kept", 1), ("random", 1))
 INJECT_KINDS = ("watchdog", "HardFault")
@@ -747,18 +750,43 @@ class WaitProfile:
         self.slot = CALLBACK_SLOTS + 4 * CALLBACK_NAMES.index("cb_row")
         self.hist = {region: {} for region in WAIT_REGIONS}
         self.marks = {mark: [] for mark in WAIT_MARKS}
+        self.hist.update({region: {} for region in ROM_REGIONS})
         self.flash_insns = 0
         self.last = {}
         self.cb_entry = self.cb_return = self.cb_depth = None
+        self.blocked_ps = self.stretch_ps = self.longest_ps = 0
+        self.blocked = False
+        self.t_last = None
         self.chip.insn_listeners.append(self.on_insn)
 
     def account(self, ins, depth, in_cb, cycles):
-        if ins.address >= FLASH_CODE_END:
+        if ins.address < FLASH_CODE_END:
+            regions = ("flash handler" if depth else "flash thread",) + (("cb_row",) if in_cb else ())
+        elif ins.address >= ROM_CODE:
+            regions = ("rom handler" if depth else "rom thread",)
+        else:
             return
-        for region in ("flash handler" if depth else "flash thread",) + (("cb_row",) if in_cb else ()):
+        for region in regions:
             self.hist[region][cycles] = self.hist[region].get(cycles, 0) + 1
 
+    def track_blocking(self):
+        chip = self.chip
+        now = chip.now()
+        if self.t_last is not None and self.blocked:
+            self.blocked_ps += now - self.t_last
+            self.stretch_ps += now - self.t_last
+            self.longest_ps = max(self.longest_ps, self.stretch_ps)
+        self.t_last = now
+        self.blocked = bool(chip.enabled >> IRQ4_LINE & 1) and chip.execution_priority() <= chip.irq_prio[IRQ4_LINE]
+        if not self.blocked:
+            self.stretch_ps = 0
+
+    def blocking(self):
+        cycle_ps = self.chip.cycle_ps
+        return {"cycles": self.blocked_ps / cycle_ps, "longest": self.longest_ps / cycle_ps}
+
     def on_insn(self, address):
+        self.track_blocking()
         depth = len(self.chip.active)
         for d in [d for d in self.last if d > depth]:
             ins, in_cb = self.last.pop(d)
@@ -812,14 +840,16 @@ def frames_run(image, publish, scenario, table, flash_fetch_ws, extra_ms):
 
     def snapshot():
         at_end["regions"] = profile.regions()
+        at_end["blocked"] = profile.blocking()
         at_end["marks"] = {mark: list(values) for mark, values in profile.marks.items()}
-    sim.chip.schedule(end_ps, snapshot)
+    sim.chip.schedule(end_ps, snapshot, owner="accept")
     if driver:
         sim.host.start("driver", mainline_driver)
     sim.run_ms(duration_ms + extra_ms)
     return {"events": {kind: [t for t in times if t <= end_ps] for kind, times in events.events.items()},
             "events_all": events.events, "irq4": events.irq4, "regions": at_end["regions"], "marks": at_end["marks"],
-            "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "findings": sim.chip.findings, "misses": panel.misses}
+            "blocked": at_end["blocked"], "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "end_ps": end_ps,
+            "entry_cycles": sim.chip.config.exc_entry_cycles, "findings": sim.chip.findings, "misses": panel.misses}
 
 
 def wait_scenarios():
@@ -875,6 +905,7 @@ def wait_scenario(image_path, symbols, scenario):
     info = {side: {region: dict(r, **wait_probabilities(r)) for region, r in run["regions"].items()}
             for side, run in (("ours", ours), ("vendor", vendor))}
     info["marks"] = marks
+    info["blocked"] = rom_items(name, ours, vendor, items)
     return items, info, [f["kind"] for f in ours["findings"]]
 
 
@@ -893,6 +924,58 @@ def irq4_cap(vendor, region, flash_fetch_ws):
     return vendor["regions"][region]["max"] + flash_fetch_ws - 1
 
 
+def rom_insn_max(run):
+    return max(run["regions"][region]["max"] for region in ROM_REGIONS)
+
+
+def irq4_latencies(run):
+    arrivals = run["events_all"].get("irq4 arrival", [])
+    out, i = [], 0
+    for entry in run["events_all"].get(f"exception {IRQ4_EXCEPTION}", []):
+        if i < len(arrivals) and arrivals[i] <= entry:
+            out.append(entry - arrivals[i])
+            while i < len(arrivals) and arrivals[i] <= entry:
+                i += 1
+        else:
+            out.append(None)
+    return out
+
+
+def latency_summary(values):
+    values = [v for v in values if v is not None]
+    return {"mean": sum(values) / len(values) if values else 0, "max": max(values, default=0)}
+
+
+def irq4_rows(ours, vendor, pairs, flash_fetch_ws):
+    cycle_ps = vendor["cycle_ps"]
+    entry = ours.get("entry_cycles", 16)
+    lat_o = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(ours)]
+    lat_v = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(vendor)]
+    wfi_v = [lat_v[k] for k, c in enumerate(vendor["irq4"]) if c == "wfi" and k < len(lat_v)]
+    rom_cap = rom_insn_max(vendor) + flash_fetch_ws - 1 if "rom thread" in vendor["regions"] else None
+    groups = {c: [] for c in IRQ4_CLASSES}
+    for k, d in pairs:
+        oc = ours["irq4"][k]
+        groups["flash" if oc in WAIT_REGIONS else oc].append((k, d))
+    out = {}
+    for cls, events in groups.items():
+        late = [d for _, d in events if d > 0]
+        row = {"n": len(events), "late": len(late), "max_late": max(late, default=0),
+               "latency_ours": latency_summary(lat_o[k] for k, _ in events if k < len(lat_o)),
+               "latency_vendor": latency_summary(lat_v[k] for k, _ in events if k < len(lat_v))}
+        if cls == "flash":
+            row["over_cap"] = sum(1 for k, d in events if d > irq4_cap(vendor, ours["irq4"][k], flash_fetch_ws))
+        elif cls == "rom":
+            row["cap"] = rom_cap
+            row["over_cap"] = sum(1 for k, _ in events if rom_cap is None or lat_o[k] is None
+                                  or lat_o[k] - entry > rom_cap)
+        elif cls == "wfi":
+            row["latency_late"] = sum(1 for k, _ in events if lat_o[k] is None or lat_o[k] > max(
+                wfi_v if wfi_v else [lat_v[k] if k < len(lat_v) and lat_v[k] is not None else entry]))
+        out[cls] = row
+    return out
+
+
 def frames_rows(ours, vendor, flash_fetch_ws):
     cycle_ps = vendor["cycle_ps"]
     exempt_until = vendor["events"].get("frame_start", [0])[0] if flash_fetch_ws else 0
@@ -905,24 +988,28 @@ def frames_rows(ours, vendor, flash_fetch_ws):
         row = {"count": [len(o), len(v_in)], "count_ok": len(v_in) <= len(o) <= len(v),
                "exempt": min(len(o), len(v)) - len(pairs)}
         if kind == f"exception {IRQ4_EXCEPTION}":
-            flash = []
+            row.update(irq4_rows(ours, vendor, pairs, flash_fetch_ws))
             pointwise = []
-            for k, d in pairs:
-                oc, vc = ours["irq4"][k], vendor["irq4"][k]
-                region = oc if oc in WAIT_REGIONS else vc if vc in WAIT_REGIONS else None
-                if region is None:
-                    pointwise.append((k, d))
-                else:
-                    flash.append((k, d, irq4_cap(vendor, region, flash_fetch_ws)))
-            late = [d for _, d, _ in flash if d > 0]
-            row["flash"] = {"n": len(flash), "late": len(late), "max_late": max(late, default=0),
-                            "over_cap": sum(1 for _, d, cap in flash if d > cap)}
         deltas = [d for _, d in pointwise]
         late = [k for k, d in pointwise if d > 0]
         row.update({"lead_range": [min(deltas, default=0), max(deltas, default=0)], "late": len(late),
                     "first_late": late[0] if late else None})
         rows[kind] = row
     return rows
+
+
+def rom_items(name, ours, vendor, items):
+    for region in ROM_REGIONS:
+        o, v = ours["regions"][region], vendor["regions"][region]
+        for key, what in (("insns", "executed instructions"), ("wait", "summed wait"), ("w1", "summed P(W>=1)"),
+                          ("tail", "summed P(W>=2)"), ("w3", "summed P(W>=3)"), ("max", "longest instruction")):
+            items[f"{name}: {region}: {what} no more than the vendor's"] = o[key] <= v[key]
+    o, v = ours["blocked"], vendor["blocked"]
+    items[f"{name}: cycles in which exc {IRQ4_EXCEPTION} cannot be taken no more than the vendor's"] = (
+        o["cycles"] <= v["cycles"])
+    items[f"{name}: longest stretch in which exc {IRQ4_EXCEPTION} cannot be taken no longer than the vendor's"] = (
+        o["longest"] <= v["longest"])
+    return {"ours": dict(o), "vendor": dict(v)}
 
 
 def first_frames_check(image_path, symbols):
@@ -934,8 +1021,10 @@ def first_frames_check(image_path, symbols):
             findings += [f["kind"] for f in ours["findings"]]
             items[f"{name}: every conversion replays the vendor's conversion times and noise"] = ours["misses"] == 0
             rows = frames_rows(ours, vendor, flash_fetch_ws)
-            irq4 = rows.get(f"exception {IRQ4_EXCEPTION}", {}).get("flash", {"over_cap": 0})
+            irq4 = rows.get(f"exception {IRQ4_EXCEPTION}", {})
             info[name] = {"events": rows, "marks": insn_items(name, ours, vendor, items)}
+            if flash_fetch_ws:
+                info[name]["blocked"] = rom_items(name, ours, vendor, items)
             items[f"{name}: at least {FIRST_FRAMES_MIN} frames"] = (
                 len(ours["events"].get("frame_start", [])) >= FIRST_FRAMES_MIN)
             items[f"{name}: frame_start, publish, every IRQ entry and arrival, WFI and INT edge as often as the "
@@ -943,7 +1032,11 @@ def first_frames_check(image_path, symbols):
             items[f"{name}: none of them later than the vendor's (exc {IRQ4_EXCEPTION} in flash code: the cap)"] = all(
                 r["late"] == 0 for r in rows.values())
             items[f"{name}: exc {IRQ4_EXCEPTION} in flash code no later than the vendor's longest instruction "
-                  f"there - 1"] = irq4["over_cap"] == 0
+                  f"there - 1"] = irq4.get("flash", {"over_cap": 0})["over_cap"] == 0
+            items[f"{name}: exc {IRQ4_EXCEPTION} with ours in ROM code: wait no longer than the vendor's longest ROM "
+                  f"instruction - 1"] = irq4.get("rom", {"over_cap": 0})["over_cap"] == 0
+            items[f"{name}: exc {IRQ4_EXCEPTION} from WFI: latency no longer than the vendor's"] = irq4.get(
+                "wfi", {"latency_late": 0})["latency_late"] == 0
     items["no findings"] = not findings
     return {"name": STEP0_FRAMES_CHECK, "pass": all(items.values()), "items": items, "take_point": "instr",
             "first_frames": info, "findings": findings[:10]}
