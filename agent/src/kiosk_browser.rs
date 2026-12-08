@@ -48,13 +48,6 @@ impl Browser {
     fn from_label(label: &str) -> Option<Browser> {
         Browser::ALL.into_iter().find(|browser| browser.label() == label)
     }
-
-    fn other(self) -> Browser {
-        match self {
-            Browser::Chromium => Browser::WebKit,
-            Browser::WebKit => Browser::Chromium,
-        }
-    }
 }
 
 fn configured_in(text: Option<&str>) -> Browser {
@@ -199,11 +192,11 @@ impl KioskBrowser {
         self.changes.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub fn view(&self) -> (Browser, String) {
+    pub fn view(&self) -> (Option<Browser>, String) {
         let seen = Seen::now();
         let mut state = self.state.lock().unwrap();
         state.settle(seen.running);
-        let shown = if retry_possible(state.owed, &seen) { seen.configured.other() } else { seen.configured };
+        let shown = (!retry_possible(state.owed, &seen)).then_some(seen.configured);
         let text = engine_text(state.notice(Instant::now()), state.in_flight, state.owed, &seen);
         (shown, text)
     }

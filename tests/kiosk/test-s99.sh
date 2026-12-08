@@ -171,16 +171,12 @@ gone "$first" || fail "the loop still runs"
 [ -e "$WALLVIEW_KIOSK_PIDFILE" ] && alive "$(loop)" && fail "a loop runs after stop"
 teardown
 
-setup "a stop while restart starts the loop ends the new loop"
-sed -i 's|^\tLOOP=\$!$|\tLOOP=$!; sleep 1|' "$WORK/S99wallview-kiosk"
-grep -q 'LOOP=\$!; sleep 1' "$WORK/S99wallview-kiosk" || fail "the test could not slow the start down"
+setup "a stop that removed the new pidfile while restart started the loop still ends the new loop"
+sed -i 's#^\techo "\$LOOP" > "\$PIDFILE"$#&; [ -z "$TEST_DROP_PIDFILE" ] || { rm -f "$PIDFILE"; touch "$STOPPED"; }#' "$WORK/S99wallview-kiosk"
+grep -q 'TEST_DROP_PIDFILE' "$WORK/S99wallview-kiosk" || fail "the test could not inject the stop"
 kiosk start
 first=$(loop)
-kiosk restart 2> "$WORK/err" &
-restart=$!
-sleep 0.5
-kiosk stop
-wait "$restart" && fail "restart succeeded although stop ran while it started"
+TEST_DROP_PIDFILE=1 kiosk restart 2> "$WORK/err" && fail "restart succeeded although stop ran while it started"
 grep -q "stopped while it started" "$WORK/err" || fail "restart did not say why: $(cat "$WORK/err")"
 gone "$first" || fail "the old loop still runs"
 for cmdline in /proc/[0-9]*/cmdline; do

@@ -553,7 +553,7 @@ fn kiosk_entities() -> Vec<Encoded> {
 pub fn kiosk_states(device: &Device) -> Vec<Encoded> {
     let (shown, engine) = device.kiosk_browser.view();
     vec![
-        encode(message_type::SELECT_STATE, SelectStateResponse { key: KIOSK_BROWSER, state: shown.label().into(), missing_state: false, ..Default::default() }),
+        encode(message_type::SELECT_STATE, SelectStateResponse { key: KIOSK_BROWSER, state: shown.map(Browser::label).unwrap_or_default().into(), missing_state: shown.is_none(), ..Default::default() }),
         encode(message_type::TEXT_SENSOR_STATE, TextSensorStateResponse { key: KIOSK_ENGINE, state: engine, missing_state: false, ..Default::default() }),
     ]
 }
