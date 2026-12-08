@@ -12,7 +12,6 @@ void irq1_tick(void);
 void irq2_gpio(void);
 void irq3_afe(void);
 void irq4_i2c(void);
-void i2c_slave(void);
 
 int32_t cb_div(int32_t a, int32_t b);
 int32_t cb_mod(int32_t a, int32_t b);

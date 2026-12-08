@@ -12,8 +12,9 @@ import build
 import isa
 import link
 import rom
-from test_host import (INT_MAX, INT_MIN, STATS_START, U32, Track, publish_case, publish_waits, random_track, ref_div,
-                       ref_noise, ref_post, ref_prox, ref_publish, ref_raised, ref_row, ref_rule, s16, s32)
+from test_host import (I2C_WINDOW_SIZE, INT_MAX, INT_MIN, STATS_START, U32, I2c, Track, publish_case, publish_waits,
+                       random_track, ref_div, ref_noise, ref_post, ref_prox, ref_publish, ref_raised, ref_row, ref_rule,
+                       s16, s32)
 
 needs_unicorn = unittest.skipUnless(importlib.util.find_spec("unicorn"), "unicorn is not installed")
 
@@ -36,7 +37,8 @@ CANDIDATES = 0x2000091A
 NO_CAND_FRAMES = 0x20000006
 REPORT = 0x20000010
 I2C_BASE = 0x20000AEC
-ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay")
+ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay", "rom_d1xx_dispatch",
+             "rom_timer_load")
 TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map_counter", "diff_sums",
                     "common_mode_rows", "trk_smooth_post", "publish", "reset_handler", "ram_image_app", "trk_rule",
                     "int_release", "cb_edge", "irq4_i2c", "proximity")
@@ -77,7 +79,6 @@ EDGE_BASE = 75
 EDGE_AXIS0 = 4
 EDGE_FAR = 2
 EDGE_RATIO_CLAMPED = -1
-IRQ4_POLLED = 29
 PUBLISH_ACKS = (1, 2, 7, 300, 37500, 37501)
 PROX_IDLE = 27
 PROX_LOOP = {0: 30, 1: 29}
@@ -91,12 +92,23 @@ PROX_HOLD_END, PROX_HOLD_FAR = 10, 6
 PROX_FAR_END = {True: 8, False: 9}
 PROX_QUIET_RETURN = 14
 PROX_PULSE = (13, 20, 34, 46)
-IRQ4_SLAVE_CALL = 22
 EDGE_ARGS = 0x20000370
 EDGE_PEAK = 0x20000600
 EDGE_INNER = 0x20000604
 I2C_CONTROL = 0x40002002
 FLAGS = 0x20000AB0
+I2C_EVENT = 0x40002004
+I2C_DATA = 0x40002006
+I2C_COUNT = 0x20000A25
+I2C_INDEX = 0x20000A28
+FRAME_COUNTER = 0x2000000C
+TICK = 0x20000AA0
+I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
+I2C_REGISTERS = (0xD100, 0xD101, 0xD109, 0xD10B, 0xD10E, 0xD120, 0xD121, 0xD040, 0xD041, 0xD1F0, 0xD213, 0xD214,
+                 0xD220, 0xD240, 0xD241, 0xD000, 0xD001, 0xD050, 0xD051, 0x0000, 0xFF00, 0xD0FF, 0xD1EF, 0xD21F, 0xCFFF)
+I2C_CYCLES = {"polled": 29, "other": 76, "write": 78, "send byte": 86, "send filler": 79, "read byte": 95,
+              "read filler": 88, "first": 91, "store byte": 95, "store filler": 84, "command": 106, "halt": 125,
+              "counter": 140, "d1f0": 115, "d220": 123, "d000": 126, "unknown": 128}
 
 
 def div_cycles(a, b):
@@ -461,6 +473,76 @@ def proximity_setup(t, c):
     t.put(0x20000066, [hold])
     t.put(0x20000A1F, [cands])
     t.put(DIFF, struct.pack("<104h", *diff))
+
+
+def i2c_case(flags=0, status=1, data=0, count=0, index=0, base=REPORT, control=0x80, tick=7,
+             frame_counter=0x01020304):
+    if status & 0xCF == 1 and count >= 2:
+        base = REPORT
+    return dict(flags=flags, status=status, data=data, count=count, index=index, base=base, control=control,
+                tick=tick, frame_counter=frame_counter)
+
+
+def i2c_cases():
+    cases = [i2c_case(flags=f, status=s, control=c) for f in (0x40, 0x41, 0xC0, 0xFF) for s in (0x01, 0x09)
+             for c in (0x0000, 0x0080, 0xFFFF)]
+    cases += [i2c_case(flags=f, status=s, count=n, index=i, data=d, base=b) for f in (0x00, 0x3F)
+              for s in (0x00, 0x01, 0x05, 0x09, 0x31, 0x35, 0x39, 0x02, 0x0D, 0xFF) for n in (0, 1, 2, 255)
+              for i in (0, 1, 0x50, 0xD1, 0x101, 0xFFFF) for d in (0x00, 0x01, 0xD0, 0x1F1) for b in (REPORT, 0x1DE0)]
+    cases += [i2c_case(status=s, count=1, index=reg >> 8, data=reg & 0xFF, frame_counter=0x89ABCDEF, tick=t)
+              for s in (0x01, 0x31) for reg in I2C_REGISTERS for t in (7, 0xFF)]
+    rng = random.Random(5)
+    for _ in range(300):
+        cases.append(i2c_case(flags=rng.choice((0, 0x40, 0x3F)), status=rng.randrange(256),
+                              data=rng.randrange(0x200), count=rng.randrange(5),
+                              index=rng.choice((rng.randrange(0x51), 0xFFFF, rng.randrange(0x100))),
+                              base=rng.choice((REPORT, 0x1DE0, 0x1DC0)), control=rng.choice((0x80, 0x81, 0)),
+                              tick=rng.randrange(256), frame_counter=rng.getrandbits(32)))
+    return cases
+
+
+def i2c_window():
+    return bytes((k * 37 + 11) & 0xFF for k in range(I2C_WINDOW_SIZE))
+
+
+def i2c_setup(t, c):
+    t.reset()
+    t.put(REPORT, i2c_window())
+    t.put(FLAGS, [c["flags"]])
+    t.put(I2C_COUNT, [c["count"]])
+    t.put(I2C_INDEX, struct.pack("<I", c["index"]))
+    t.put(I2C_BASE, struct.pack("<I", c["base"]))
+    t.put(FRAME_COUNTER, struct.pack("<I", c["frame_counter"]))
+    t.put(TICK, [c["tick"]])
+    t.set_io(I2C_EVENT, c["status"], 2)
+    t.set_io(I2C_DATA, c["data"], 2)
+    t.set_io(I2C_CONTROL, c["control"], 2)
+
+
+def i2c_path(c):
+    kind = c["status"] & 0xCF
+    end = "filler" if c["index"] == 0xFFFF else "byte"
+    if c["flags"] & 0x40:
+        return "polled"
+    if kind == 5:
+        return "send " + end
+    if kind == 9:
+        return "read " + end if c["data"] & 1 else "write"
+    if kind != 1:
+        return "other"
+    if c["count"] >= 2:
+        return "store " + end
+    if c["count"] == 0:
+        return "first"
+    reg = ((c["index"] << 8) + c["data"]) & 0xFFFF
+    if 0xD100 <= reg <= 0xD120:
+        return "halt" if reg == 0xD10E else "command"
+    if reg == 0xD040:
+        return "counter"
+    for name, low, high in (("d1f0", 0xD1F0, 0xD213), ("d220", 0xD220, 0xD240), ("d000", 0xD000, 0xD050)):
+        if low <= reg <= high:
+            return name
+    return "unknown"
 
 
 @needs_clang
@@ -864,25 +946,27 @@ class TargetAsm(unittest.TestCase):
             self.assertEqual((got["r0"], got["cycles"]),
                              (edge_reference(cfg, *case), edge_cycles(*case)), case)
 
-    def test_irq4_i2c_paths(self):
+    def test_irq4_i2c(self):
         t = self.target
-        for flags in (0x00, 0x40, 0x41, 0xC0, 0x3F):
-            for control in (0x0000, 0x0080, 0xFFFF):
-                t.reset()
-                t.put(FLAGS, [flags])
-                t.set_io(I2C_CONTROL, control, 2)
-                got = self.run_function("irq4_i2c")
-                state = (t.u8(FLAGS), t.io(I2C_CONTROL, 2))
-                if flags & 0x40:
-                    self.assertEqual(state + (got["cycles"],), (flags | 0x80, control & ~0x80, IRQ4_POLLED),
-                                     (flags, control))
-                    continue
-                t.reset()
-                t.put(FLAGS, [flags])
-                t.set_io(I2C_CONTROL, control, 2)
-                direct = self.run_function("i2c_slave")
-                self.assertEqual(state + (got["cycles"] - direct["cycles"],),
-                                 (t.u8(FLAGS), t.io(I2C_CONTROL, 2), IRQ4_SLAVE_CALL), (flags, control))
+        low, high = I2C_FLASH_WINDOWS
+        flash = dict(zip(range(low, high), bytes(t.chip.mu.mem_read(low, high - low))))
+        for c in i2c_cases():
+            i2c_setup(t, c)
+            got = self.run_function("irq4_i2c")
+            calls = [(name, r[0]) for name, r, _ in t.calls]
+            state = [t.io(I2C_EVENT, 2), t.io(I2C_DATA, 2), struct.unpack("<I", bytes(t.chip.read_ram(I2C_BASE, 4)))[0],
+                     struct.unpack("<I", bytes(t.chip.read_ram(I2C_INDEX, 4)))[0], t.u8(I2C_COUNT), t.u8(FLAGS),
+                     t.io(I2C_CONTROL, 2), t.u8(TICK), bytes(t.chip.read_ram(REPORT, I2C_WINDOW_SIZE)), calls,
+                     got["cycles"]]
+            ref = I2c(flags=c["flags"], base=c["base"], index=c["index"], count=c["count"],
+                      frame_counter=c["frame_counter"], tick=c["tick"], control=c["control"], window=i2c_window())
+            ref.flash = dict(flash)
+            ref.step(c["status"], c["data"])
+            names = {1: "rom_d1xx_dispatch", 2: "rom_timer_load"}
+            want = ref.rows[-1][:5] + ref.rows[-1][5:7] + [ref.tick, bytes(ref.window),
+                                                          [(names[k], v) for k, v, _ in ref.calls],
+                                                          I2C_CYCLES[i2c_path(c)]]
+            self.assertEqual(state, want, (c, i2c_path(c)))
 
     def test_publish(self):
         t = self.target

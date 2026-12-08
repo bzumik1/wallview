@@ -19,7 +19,7 @@ class StackError(Exception):
 
 
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
-NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "ram_image_app": 0, "int_release": 0, "trk_rule": 20, "irq4_i2c": 8, "cb_edge": 32, "proximity": 20}
+NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "ram_image_app": 0, "int_release": 0, "trk_rule": 20, "irq4_i2c": 20, "cb_edge": 32, "proximity": 20}
 NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
 CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
 SP_IMMEDIATE = re.compile(r"sp,\s*(?:sp,\s*)?#(0x[0-9a-f]+|\d+)$")

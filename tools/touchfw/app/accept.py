@@ -37,6 +37,8 @@ SECONDARY_SCAN_MS = 1500
 SECONDARY_MODEL_GAPS = {"afe_duration"}
 STACK_CHECK = "step1 stack high-water (idle and recal, every instruction)"
 SECONDARY_CHECK = "step1 cfg[0x21] = 1: depth below rom_secondary_scan"
+STEP1_I2C_PATHS_CHECK = ("step1 irq4_i2c against the vendor image: every RAM and IO read and write, ROM call with its "
+                         "argument and return at the vendor's cycle, on every path")
 INT_PORT = 0x40001000
 RECAL_MARK = 0x20000065
 MODE_BYTE = 0x20000AB2
@@ -64,9 +66,11 @@ STARTUP_MMIO = ((0x40000000, 0x40003000), (0xE000E000, 0xE000F000))
 I2C_PIN_REGISTERS = {0x40000028} | set(range(0x40001001, 0x40001006))
 VENDOR_PUBLISH = 0x0568
 VENDOR_PROXIMITY = 0x09FC
+VENDOR_IRQ4 = 0x014A
 VENDOR_CFG_POINTER = 0x20000AE8
 PATH_RAM = (0x20000000, 0x20001000)
 PATH_IO = (0x40000000, 0x40010000)
+PATH_ARGUMENT_CALLS = ("rom_timer_load", "rom_d1xx_dispatch", "rom_delay")
 PATH_ACKS = (1, 2, 7)
 PATH_LONG_ACKS = (37499, 37500, 40000)
 PATH_NOT_ACK = 0x22
@@ -299,7 +303,8 @@ def expected_names(step):
                    STEP0_INJECT_CHECK])
     if step == "step1":
         return ([f"step1 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS]
-                + [f"step1 mode {m['name']}" for m in MODE_RUNS] + [STACK_CHECK, SECONDARY_CHECK])
+                + [f"step1 mode {m['name']}" for m in MODE_RUNS]
+                + [STACK_CHECK, SECONDARY_CHECK, STEP1_I2C_PATHS_CHECK])
     if step == "step2":
         return ([f"step2 {s} ram={p}" for p in RAM_POLICIES for s in STEP1_SCENARIOS + STEP2_TOUCH_SCENARIOS]
                 + [STEP2_PROXIMITY_CHECK, STEP2_PROXIMITY_PATHS_CHECK, STEP2_STACK_CHECK])
@@ -1265,7 +1270,9 @@ class PathTrace:
         mu.hook_add(UC_HOOK_MEM_WRITE, lambda uc, a, address, size, value, u: self.access(uc, "w", address, size, value))
         for stub, name in self.target.stubs.items():
             mu.hook_add(UC_HOOK_CODE, lambda uc, address, size, u, name=name: self.events.append(
-                (self.target.chip.now(), "call", name, 0, None)), begin=stub, end=stub)
+                (self.target.chip.now(), "call", name, 0,
+                 uc.reg_read(self.target.arm.UC_ARM_REG_R0) if name in PATH_ARGUMENT_CALLS else None)),
+                begin=stub, end=stub)
 
     def access(self, uc, kind, address, size, value):
         if STACK_BOTTOM <= address < STACK_TOP or VENDOR_CFG_POINTER <= address < VENDOR_CFG_POINTER + 4:
@@ -1315,6 +1322,18 @@ def proximity_paths_check(image_path, symbols):
     items = {f"{len(runs)} proximity runs (host-test cases and random node maps)": len(runs) > 400,
              f"every run equal to the vendor's ({shapes} distinct vendor access sequences)": differing == 0}
     return {"name": STEP2_PROXIMITY_PATHS_CHECK, "pass": all(items.values()), "items": items,
+            "differing_runs": differing, "first_difference": first}
+
+
+def i2c_paths_check(image_path, symbols):
+    harness, _ = asm_harness()
+    image = Path(image_path).read_bytes()
+    runs = [(lambda t, c=c: harness.i2c_setup(t, c), None) for c in harness.i2c_cases()]
+    differing, shapes, first = paths_compare(image, symbols, "irq4_i2c", VENDOR_IRQ4, runs)
+    items = {f"{len(runs)} irq4_i2c runs (polled flag, every event kind, byte counts, indexes, windows and decoded "
+             f"registers)": len(runs) > 4200,
+             f"every run equal to the vendor's ({shapes} distinct vendor access sequences)": differing == 0}
+    return {"name": STEP1_I2C_PATHS_CHECK, "pass": all(items.values()), "items": items,
             "differing_runs": differing, "first_difference": first}
 
 
@@ -3458,6 +3477,7 @@ def step1_checks(image_path):
         checks.append(mode_check(image_path, symbols, run))
     checks.append(stack_check(image_path, budget))
     checks.append(secondary_scan_check(image_path, rom.BY_SYMBOL["rom_secondary_scan"].stack))
+    checks.append(i2c_paths_check(image_path, symbols))
     return checks
 
 
