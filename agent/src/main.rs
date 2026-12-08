@@ -11,6 +11,7 @@ mod engine;
 mod esphome;
 mod improv;
 mod incidents;
+mod kiosk;
 mod log;
 mod mdns;
 mod media;
@@ -26,6 +27,7 @@ mod ui;
 mod update;
 mod versions;
 mod voice;
+mod webkit;
 mod wifi;
 
 use std::path::Path;

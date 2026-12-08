@@ -1,6 +1,5 @@
 use std::fs;
 use std::io;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,19 +8,19 @@ use std::sync::Arc;
 use crate::bluetooth::Bluetooth;
 use crate::command;
 use crate::engine::Engine;
+use crate::kiosk::{self, Restart, Running};
 use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
 use crate::storage::write_durably;
-use crate::tokens::{self, Tokens};
+use crate::tokens::{self, ApiLink, Tokens};
 use crate::update::Update;
 use crate::media::Media;
 use crate::voice::Voice;
+use crate::webkit;
 
 const BACKLIGHT: &str = "/sys/class/backlight/backlight";
 const URL_FILE: &str = "/data/wallview/url";
-const SIGN_IN_FILE: &str = "/data/wallview/sign-in";
-const PAIRING_FILE: &str = "/data/wallview/pairing";
 const PAIRING_SECRET_LENGTH: std::ops::RangeInclusive<usize> = 16..=128;
 const DEFAULT_URL: &str = "http://homeassistant.local:8123";
 const BL_POWER_ON: &str = "0";
@@ -182,12 +181,29 @@ impl Device {
     }
 
     pub fn restart_kiosk(&self) {
-        let _ = Command::new("killall").args(["wallview-browser", "cog"]).status();
+        match kiosk::running() {
+            Running::WebKit => webkit::restart(),
+            running => self.restart_browser(running, false),
+        }
+    }
+
+    fn restart_browser(&self, running: Running, fresh: bool) {
+        let supervisor = match running {
+            Running::Chromium(pid) => Some(pid),
+            Running::WebKit | Running::Neither => None,
+        };
+        self.engine.restart_browser(Restart { fresh, supervisor });
+    }
+
+    pub fn kiosk_runs_webkit(&self) -> bool {
+        match self.engine.name() {
+            Some(name) => name != kiosk::CHROMIUM,
+            None => kiosk::running() == Running::WebKit,
+        }
     }
 
     pub fn invalidate_sign_in(&self) -> io::Result<()> {
-        let generation = read_number(SIGN_IN_FILE).unwrap_or(0.0) as u64 + 1;
-        write_durably(SIGN_IN_FILE, format!("{generation}\n").as_bytes())
+        webkit::invalidate_sign_in()
     }
 
     pub fn sign_in_again(&self) {
@@ -195,8 +211,11 @@ impl Device {
     }
 
     pub fn request_sign_in(&self) {
-        if self.invalidate_sign_in().is_ok() {
-            self.restart_kiosk();
+        let invalidated = self.invalidate_sign_in().is_ok();
+        match kiosk::running() {
+            Running::WebKit if invalidated => webkit::restart(),
+            Running::WebKit => {}
+            running => self.restart_browser(running, true),
         }
         self.count_sign_in_request();
     }
@@ -209,15 +228,15 @@ impl Device {
         self.sign_in_requests.load(Ordering::SeqCst)
     }
 
-    pub fn start_pairing(&self, secret: &str, local: Option<IpAddr>) {
+    pub fn start_pairing(&self, secret: &str, link: ApiLink) {
         if valid_pairing_secret(secret) {
-            self.tokens.pair(secret, local);
+            self.tokens.pair(secret, link);
         }
     }
 
     pub fn start_pairing_in_launcher(&self, secret: &str) {
-        if valid_pairing_secret(secret) && write_durably(PAIRING_FILE, format!("{secret}\n").as_bytes()).is_ok() {
-            self.restart_kiosk();
+        if valid_pairing_secret(secret) {
+            webkit::hand_over_pairing(secret);
         }
     }
 

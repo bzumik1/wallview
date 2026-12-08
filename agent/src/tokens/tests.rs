@@ -43,6 +43,7 @@ struct FakePanel {
     navigations: RefCell<Vec<String>>,
     sign_in_requests: Cell<u32>,
     launcher: RefCell<Vec<String>>,
+    webkit: Cell<bool>,
     restarts: Cell<u32>,
     keyed: Cell<bool>,
     home_assistant: Cell<bool>,
@@ -57,6 +58,7 @@ impl Default for FakePanel {
             navigations: RefCell::default(),
             sign_in_requests: Cell::new(0),
             launcher: RefCell::default(),
+            webkit: Cell::new(true),
             restarts: Cell::new(0),
             keyed: Cell::new(true),
             home_assistant: Cell::new(true),
@@ -90,6 +92,10 @@ impl Panel for &FakePanel {
         self.launcher.borrow_mut().push(secret.into());
     }
 
+    fn kiosk_runs_webkit(&self) -> bool {
+        self.webkit.get()
+    }
+
     fn restart_for_sign_in(&self) {
         self.restarts.set(self.restarts.get() + 1);
     }
@@ -116,6 +122,10 @@ fn issued() -> Value {
 
 fn local() -> Option<IpAddr> {
     Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)))
+}
+
+fn link() -> ApiLink {
+    ApiLink { id: 1, local: local() }
 }
 
 fn decode(text: &str) -> String {
@@ -170,7 +180,7 @@ fn pairs_from_the_esphome_address_stores_and_installs() {
     let tokens = Tokens::default();
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
     assert_eq!(tokens.signed_in(), Some(false));
-    custody.handle(Request::Pair { secret: "s".repeat(20), local: local() }, Instant::now());
+    custody.handle(Request::Pair { secret: "s".repeat(20), link: link() }, Instant::now());
     assert_eq!(tokens.signed_in(), Some(true));
     assert!(path.with_file_name("signed-in").exists());
 
@@ -212,11 +222,103 @@ fn hands_pairing_to_the_launcher_when_the_agent_cannot_redeem() {
             http.answers.borrow_mut().push_back(answer);
         }
         let mut custody = Custody::new(&http, &panel, Tokens::default(), path.clone());
-        custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, Instant::now());
+        custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, Instant::now());
         assert_eq!(*panel.launcher.borrow(), vec!["secret-code-0123456789".to_string()], "{name}");
         assert!(panel.navigations.borrow().is_empty(), "{name}");
         assert!(!path.exists(), "{name}");
     }
+}
+
+#[test]
+fn under_chromium_a_pairing_that_fails_stays_out_of_the_launcher() {
+    for (name, origin, answer, status) in [
+        ("refused", true, Some(Ok(Response { status: 403, body: Value::Null })), PAIRING_REFUSED),
+        ("unreachable", true, Some(Err(Failure::Unreachable)), UNREACHABLE),
+        ("certificate", true, Some(Err(Failure::Certificate)), CERTIFICATE),
+        ("no-origin", false, None, NO_ORIGIN),
+    ] {
+        let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary(&format!("chromium-{name}")));
+        panel.webkit.set(false);
+        if !origin {
+            *panel.url.borrow_mut() = "http://ha local/".into();
+        }
+        if let Some(answer) = answer {
+            http.answers.borrow_mut().push_back(answer);
+        }
+        let tokens = Tokens::default();
+        let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+        custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, Instant::now());
+        assert!(panel.launcher.borrow().is_empty(), "{name}");
+        assert_eq!(tokens.status(), status, "{name}");
+        assert!(!path.exists(), "{name}");
+    }
+}
+
+#[test]
+fn under_chromium_a_pairing_without_the_browser_waits_for_its_hello() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("chromium-wait"));
+    panel.webkit.set(false);
+    panel.connected.set(false);
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    let start = Instant::now();
+    let waiting_link = ApiLink { id: 4, local: Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9))) };
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: waiting_link }, start);
+    assert_eq!(tokens.status(), PAIRING_WAITS);
+    assert!(http.calls.borrow().is_empty());
+    custody.handle(Request::ApiClosed(5), start + Duration::from_secs(1));
+    custody.tick(start + Duration::from_secs(590));
+    assert_eq!(tokens.status(), PAIRING_WAITS);
+
+    panel.connected.set(true);
+    http.answer(200, issued());
+    custody.handle(Request::Engine(Event::Connected { engine: "chromium".into(), page: None }), start + Duration::from_secs(595));
+    let calls = http.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, format!("{ORIGIN}/api/wallview/pair"));
+    assert_eq!(calls[0].2, waiting_link.local);
+    drop(calls);
+    assert_eq!(panel.navigations.borrow().len(), 1);
+    assert_eq!(tokens.status(), SIGNED_IN);
+    assert!(panel.launcher.borrow().is_empty());
+
+    custody.handle(Request::Engine(Event::Connected { engine: "chromium".into(), page: None }), start + Duration::from_secs(600));
+    assert_eq!(http.calls.borrow().len(), 1, "a redeemed code is not kept");
+}
+
+#[test]
+fn a_waiting_pairing_goes_with_its_connection_or_after_ten_minutes() {
+    let (http, panel, path) = (FakeHttp::default(), FakePanel::default(), temporary("chromium-drop"));
+    panel.webkit.set(false);
+    panel.connected.set(false);
+    let tokens = Tokens::default();
+    let mut custody = Custody::new(&http, &panel, tokens.clone(), path.clone());
+    let start = Instant::now();
+    let hello = || Request::Engine(Event::Connected { engine: "chromium".into(), page: None });
+
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start);
+    custody.handle(Request::ApiClosed(link().id), start + Duration::from_secs(5));
+    assert_eq!(tokens.status(), PAIRING_CLOSED);
+    panel.connected.set(true);
+    custody.handle(hello(), start + Duration::from_secs(6));
+    assert!(http.calls.borrow().is_empty());
+
+    panel.connected.set(false);
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start);
+    custody.tick(start + PAIRING_WAIT);
+    assert_eq!(tokens.status(), PAIRING_EXPIRED);
+    panel.connected.set(true);
+    custody.handle(hello(), start + PAIRING_WAIT);
+    assert!(http.calls.borrow().is_empty());
+
+    panel.connected.set(false);
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start);
+    panel.connected.set(true);
+    custody.handle(hello(), start + PAIRING_WAIT + Duration::from_secs(1));
+    assert_eq!(tokens.status(), PAIRING_EXPIRED);
+    assert!(http.calls.borrow().is_empty(), "an expired code is not redeemed at a late hello");
+    assert!(panel.launcher.borrow().is_empty());
+    assert!(!path.exists());
 }
 
 #[test]
@@ -511,7 +613,7 @@ fn a_lost_pairing_answer_asks_for_a_new_pairing_instead_of_the_launcher() {
     http.fail(Failure::Lost);
     let tokens = Tokens::default();
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
-    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, Instant::now());
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, Instant::now());
     assert!(panel.launcher.borrow().is_empty());
     assert_eq!(panel.sign_in_requests.get(), 1);
     assert_eq!(tokens.status(), ANSWER_LOST);
@@ -529,7 +631,7 @@ fn a_refused_token_is_not_checked_again_until_a_new_pairing() {
     custody.tick(start + Duration::from_secs(700));
     assert_eq!(http.calls.borrow().len(), 1);
     http.answer(200, issued());
-    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, start + Duration::from_secs(800));
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start + Duration::from_secs(800));
     assert_eq!(panel.navigations.borrow().len(), 1);
 }
 
@@ -540,7 +642,7 @@ fn repeats_a_fresh_install_while_the_launcher_shows_until_the_pair_page_loads() 
     let tokens = Tokens::default();
     let mut custody = Custody::new(&http, &panel, tokens.clone(), path);
     let start = Instant::now();
-    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), local: local() }, start);
+    custody.handle(Request::Pair { secret: "secret-code-0123456789".into(), link: link() }, start);
     assert_eq!(panel.navigations.borrow().len(), 1);
     assert_eq!(tokens.status(), SIGNED_IN);
     custody.handle(Request::Engine(Event::Connected { engine: "webkit".into(), page: Some(Page { class: PageClass::Local, origin: None }) }), start + Duration::from_secs(2));

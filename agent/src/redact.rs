@@ -50,7 +50,6 @@ const SECOND_LEVEL: [&str; 15] = ["co", "com", "net", "org", "gov", "ac", "edu",
 const NETWORK_CONFIGS: [&str; 2] = ["/data/wallview/wpa_supplicant.conf", "/etc/wpa_supplicant.conf"];
 const URL_FILE: &str = "/data/wallview/url";
 const API_KEY: &str = "/data/wallview/api.key";
-const PAIRING_FILE: &str = "/data/wallview/pairing";
 const MQTT_CONFIG: &str = "/data/wallview/mqtt.conf";
 const CACHE: &str = "/run/wallview/agent/redact-values";
 
@@ -1247,7 +1246,7 @@ pub fn gather_data() -> Values {
         parse_url_host(&url, &mut values);
     }
     values.api_keys.extend(read(API_KEY).filter(|key| !key.is_empty()));
-    values.secrets.extend(read(PAIRING_FILE).filter(|secret| !secret.is_empty()));
+    values.secrets.extend(read(crate::webkit::PAIRING_FILE).filter(|secret| !secret.is_empty()));
     values.secrets.extend(crate::tokens::held_refresh_token());
     if let Some(config) = read(MQTT_CONFIG) {
         parse_mqtt_config(&config, &mut values);
