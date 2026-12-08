@@ -76,6 +76,13 @@ __asm(".macro pad_wait_straight reg, cycles\n"
       "    nop\n"
       "    .endr\n"
       ".endm\n"
+      ".macro pad_free reg, cycles\n"
+      ".if \\cycles < 16\n"
+      "    pad_wait_straight \\reg, (\\cycles)\n"
+      ".else\n"
+      "    pad_cycles \\reg, (\\cycles)\n"
+      ".endif\n"
+      ".endm\n"
       ".macro pad_wait reg, tmp, cycles, loads, nops\n"
       ".ifc \\reg, \\tmp\n"
       "    .error \"pad_wait: reg and tmp must differ\"\n"
@@ -109,7 +116,7 @@ __asm(".macro pad_wait_straight reg, cycles\n"
 #define PAD_CYCLES(n)                                                                                               \
     do {                                                                                                              \
         uint32_t pad_count;                                                                                           \
-        __asm volatile("pad_cycles %0, %c1" : "=&l"(pad_count) : "i"(n) : "cc");                                     \
+        __asm volatile("pad_free %0, %c1" : "=&l"(pad_count) : "i"(n) : "cc");                                         \
     } while (0)
 
 #define PAD_PUSH_11() __asm volatile("    push {r0-r7, lr}\n    add sp, #36\n" ::: "memory")
