@@ -99,7 +99,7 @@ kiosk start
 first=$(loop)
 kiosk restart || fail "restart failed"
 second=$(loop)
-gone "$first" || fail "the old loop still runs"
+alive "$first" && fail "restart did not wait for the old loop to end"
 alive "$second" || fail "no loop after restart"
 [ "$second" != "$first" ] || fail "restart kept the loop"
 holds_lock "$second" && fail "the restarted loop holds the lock file open"
@@ -145,7 +145,7 @@ grep -q "still running" "$WORK/err" || fail "restart did not say why: $(cat "$WO
 kill "$HOLDER"
 teardown
 
-setup "stop waits at most 3 s for the lock, then stops"
+setup "stop waits at most 2 s for the lock, then stops"
 kiosk start
 first=$(loop)
 hold_lock 30
@@ -153,7 +153,7 @@ began=$(seconds)
 kiosk stop
 took=$(($(seconds) - began))
 gone "$first" || fail "stop without the lock left the loop"
-[ "$took" -le 5 ] || fail "stop took $took s"
+[ "$took" -le 4 ] || fail "stop took $took s"
 kill "$HOLDER"
 teardown
 
@@ -169,6 +169,49 @@ kiosk stop
 wait "$restart" && fail "the restart started the kiosk after stop"
 gone "$first" || fail "the loop still runs"
 [ -e "$WALLVIEW_KIOSK_PIDFILE" ] && alive "$(loop)" && fail "a loop runs after stop"
+teardown
+
+setup "stop waits for the loop it killed"
+sed -i 's/^kiosk_loop() { sleep 60; }$/kiosk_loop() { trap "sleep 0.5; exit 0" TERM; sleep 60 \& wait; }/' "$WORK/S99wallview-kiosk"
+grep -q 'trap "sleep 0.5' "$WORK/S99wallview-kiosk" || fail "the test could not slow down the loop"
+kiosk start
+first=$(loop)
+sleep 0.2
+kiosk stop
+alive "$first" && fail "stop returned before the loop it killed ended"
+teardown
+
+setup "a start while stop holds the lock leaves the stop flag"
+sed -i '/^stop_kiosk() {$/a\	[ -z "$TEST_STOP_SLEEP" ] || sleep "$TEST_STOP_SLEEP"' "$WORK/S99wallview-kiosk"
+grep -q 'TEST_STOP_SLEEP' "$WORK/S99wallview-kiosk" || fail "the test could not slow down the stop"
+kiosk start
+first=$(loop)
+TEST_STOP_SLEEP=2 kiosk stop &
+stopper=$!
+polls=0
+while lock_free && [ "$polls" -lt 50 ]; do
+	sleep 0.1
+	polls=$((polls + 1))
+done
+lock_free && fail "stop did not take the lock"
+kiosk start || fail "start failed while stop held the lock"
+[ -e "$WALLVIEW_KIOSK_RUN/kiosk-stopped" ] || fail "start removed the stop flag while stop held the lock"
+wait "$stopper"
+gone "$first" || fail "stop left the loop"
+kiosk restart 2> "$WORK/err" && fail "a restart after that stop started the kiosk"
+grep -q "was stopped" "$WORK/err" || fail "restart did not say why: $(cat "$WORK/err")"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "a loop was started after stop"
+teardown
+
+setup "a stop just before restart forks the loop keeps the kiosk stopped"
+sed -i '/^start_kiosk() {$/,/^}$/s#^\tstop_supervisor$#&; [ -z "$TEST_STOP_BEFORE_FORK" ] || touch "$STOPPED"#' "$WORK/S99wallview-kiosk"
+grep -q 'TEST_STOP_BEFORE_FORK' "$WORK/S99wallview-kiosk" || fail "the test could not inject the stop"
+kiosk start
+first=$(loop)
+TEST_STOP_BEFORE_FORK=1 kiosk restart 2> "$WORK/err" && fail "restart succeeded although stop came before the fork"
+grep -q "kiosk start: the kiosk was stopped" "$WORK/err" || fail "restart did not say why: $(cat "$WORK/err")"
+gone "$first" || fail "the old loop still runs"
+[ -e "$WALLVIEW_KIOSK_PIDFILE" ] && fail "restart started a loop after the stop"
 teardown
 
 setup "a stop that removed the new pidfile while restart started the loop still ends the new loop"

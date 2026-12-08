@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::kiosk::{self, Running};
 use crate::storage;
@@ -14,6 +14,7 @@ use crate::update::{self, outcome::Status};
 
 const SETTING_FILE: &str = "/data/wallview/browser";
 const WEBKIT_THIS_BOOT: &str = "/run/wallview/kiosk-webkit";
+const PENDING: &str = "/run/wallview/kiosk-switch";
 const BOOT_COMPLETE: &str = "/run/wallview/boot-complete";
 const KIOSK_SERVICE: &str = "/etc/init.d/S99wallview-kiosk";
 const CMDLINE: &str = "/proc/cmdline";
@@ -48,6 +49,10 @@ impl Browser {
     fn from_label(label: &str) -> Option<Browser> {
         Browser::ALL.into_iter().find(|browser| browser.label() == label)
     }
+
+    fn from_setting(text: &str) -> Option<Browser> {
+        Browser::ALL.into_iter().find(|browser| browser.setting() == text.trim_end_matches('\n'))
+    }
 }
 
 fn configured_in(text: Option<&str>) -> Browser {
@@ -61,23 +66,42 @@ fn configured() -> Browser {
     configured_in(fs::read_to_string(SETTING_FILE).ok().as_deref())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pending {
+    target: Browser,
+    age: Duration,
+}
+
+fn read_pending() -> Option<Pending> {
+    let target = Browser::from_setting(&fs::read_to_string(PENDING).ok()?)?;
+    let age = fs::metadata(PENDING).and_then(|metadata| metadata.modified()).ok().and_then(|at| SystemTime::now().duration_since(at).ok()).unwrap_or(Duration::ZERO);
+    Some(Pending { target, age })
+}
+
+fn clear_pending() {
+    match fs::remove_file(PENDING) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => crate::log_warning!("kiosk browser: cannot remove {PENDING}: {error}"),
+        _ => {}
+    }
+}
+
 #[derive(Debug)]
 struct Seen {
     running: Running,
     configured: Browser,
     marker: Option<String>,
+    pending: Option<Pending>,
 }
 
 impl Seen {
     fn now() -> Seen {
-        Seen { running: kiosk::running(), configured: configured(), marker: fs::read_to_string(WEBKIT_THIS_BOOT).ok() }
+        Seen { running: kiosk::running(), configured: configured(), marker: fs::read_to_string(WEBKIT_THIS_BOOT).ok(), pending: read_pending() }
     }
 }
 
 #[derive(Debug, Default)]
 struct State {
     in_flight: Option<Browser>,
-    owed: Option<Browser>,
     last_switch: Option<Instant>,
     notice: Option<(String, Instant)>,
 }
@@ -90,20 +114,30 @@ enum Start {
 }
 
 impl State {
-    fn settle(&mut self, running: Running) {
-        if self.owed.is_some_and(|owed| runs(running, owed)) {
-            self.owed = None;
+    fn settled(&self, mut seen: Seen) -> Seen {
+        if self.in_flight.is_none() && seen.pending.is_some_and(|pending| runs(seen.running, pending.target)) {
+            clear_pending();
+            seen.pending = None;
         }
+        seen
     }
 
-    fn begin(&mut self, target: Browser, configured: Browser, retry: bool, now: Instant) -> Start {
+    fn owed(&self, seen: &Seen) -> Option<Browser> {
+        seen.pending.filter(|_| self.in_flight.is_none()).map(|pending| pending.target)
+    }
+
+    fn since_last(&self, pending: Option<Pending>, now: Instant) -> Option<Duration> {
+        self.last_switch.map(|last| now.saturating_duration_since(last)).into_iter().chain(pending.map(|pending| pending.age)).min()
+    }
+
+    fn begin(&mut self, target: Browser, configured: Browser, retry: bool, since_last: Option<Duration>) -> Start {
         if self.in_flight.is_some() {
             return Start::Refused("another switch is running".into());
         }
         if target == configured && !retry {
             return Start::Unchanged;
         }
-        if let Some(wait) = self.last_switch.map(|last| SWITCH_INTERVAL.saturating_sub(now.saturating_duration_since(last))).filter(|wait| !wait.is_zero()) {
+        if let Some(wait) = since_last.map(|since| SWITCH_INTERVAL.saturating_sub(since)).filter(|wait| !wait.is_zero()) {
             return Start::Refused(format!("wait {} s", wait.as_secs_f64().ceil() as u64));
         }
         self.in_flight = Some(target);
@@ -116,13 +150,14 @@ impl State {
     }
 }
 
-fn gate(boot_complete: bool, storage_ready: bool, cmdline: &str, status: impl FnOnce() -> Option<Status>) -> Result<(), &'static str> {
+fn gate(boot_complete: bool, storage_ready: bool, cmdline: Option<&str>, status: impl FnOnce() -> Option<Status>) -> Result<(), &'static str> {
     if !boot_complete {
         return Err("panel is still starting");
     }
     if !storage_ready {
         return Err("settings storage not ready");
     }
+    let cmdline = cmdline.ok_or("A/B state unknown")?;
     if !cmdline.split_whitespace().any(|word| word.starts_with("rauc.slot=")) {
         return Ok(());
     }
@@ -154,6 +189,10 @@ fn runs(running: Running, browser: Browser) -> bool {
 
 fn retry_possible(owed: Option<Browser>, seen: &Seen) -> bool {
     !runs(seen.running, seen.configured) && (owed == Some(seen.configured) || (seen.configured == Browser::Chromium && seen.marker.is_some()))
+}
+
+fn select_state(notice: Option<&str>, owed: Option<Browser>, seen: &Seen) -> Option<Browser> {
+    (notice.is_some() || !retry_possible(owed, seen)).then_some(seen.configured)
 }
 
 fn engine_text(notice: Option<&str>, in_flight: Option<Browser>, owed: Option<Browser>, seen: &Seen) -> String {
@@ -193,37 +232,42 @@ impl KioskBrowser {
     }
 
     pub fn view(&self) -> (Option<Browser>, String) {
-        let seen = Seen::now();
-        let mut state = self.state.lock().unwrap();
-        state.settle(seen.running);
-        let shown = (!retry_possible(state.owed, &seen)).then_some(seen.configured);
-        let text = engine_text(state.notice(Instant::now()), state.in_flight, state.owed, &seen);
-        (shown, text)
+        let state = self.state.lock().unwrap();
+        let seen = state.settled(Seen::now());
+        let owed = state.owed(&seen);
+        let notice = state.notice(Instant::now());
+        (select_state(notice, owed, &seen), engine_text(notice, state.in_flight, owed, &seen))
     }
 
-    pub fn select(&self, label: &str) {
-        if let Some(target) = Browser::from_label(label) {
-            let seen = Seen::now();
-            let start = {
-                let mut state = self.state.lock().unwrap();
-                state.settle(seen.running);
-                let retry = retry_possible(state.owed, &seen);
-                state.begin(target, seen.configured, retry, Instant::now())
-            };
-            match start {
-                Start::Unchanged => {}
-                Start::Refused(reason) => self.refuse(&reason),
-                Start::Begin => {
-                    let browser = self.clone();
-                    if let Err(error) = thread::Builder::new().name("kiosk-browser".into()).spawn(move || browser.switch(target)) {
-                        crate::log_warning!("kiosk browser: cannot start the switch: {error}");
-                        self.state.lock().unwrap().in_flight = None;
-                        self.refuse("cannot start the switch");
-                    }
+    pub fn select(&self, label: &str, keyed: bool) {
+        match Browser::from_label(label) {
+            Some(_) if !keyed => self.refuse("panel not adopted"),
+            Some(target) => self.start(target),
+            None => {}
+        }
+        self.changed();
+    }
+
+    fn start(&self, target: Browser) {
+        let start = {
+            let mut state = self.state.lock().unwrap();
+            let seen = state.settled(Seen::now());
+            let retry = retry_possible(state.owed(&seen), &seen);
+            let since_last = state.since_last(seen.pending, Instant::now());
+            state.begin(target, seen.configured, retry, since_last)
+        };
+        match start {
+            Start::Unchanged => {}
+            Start::Refused(reason) => self.refuse(&reason),
+            Start::Begin => {
+                let browser = self.clone();
+                if let Err(error) = thread::Builder::new().name("kiosk-browser".into()).spawn(move || browser.switch(target)) {
+                    crate::log_warning!("kiosk browser: cannot start the switch: {error}");
+                    self.state.lock().unwrap().in_flight = None;
+                    self.refuse("cannot start the switch");
                 }
             }
         }
-        self.changed();
     }
 
     fn refuse(&self, reason: &str) {
@@ -245,11 +289,10 @@ impl KioskBrowser {
             state.in_flight = None;
             match restarted {
                 Some(true) => {
-                    state.owed = None;
+                    clear_pending();
                     state.notice = None;
                 }
                 Some(false) => {
-                    state.owed = Some(target);
                     state.notice = Some(("switch failed: kiosk restart failed".into(), Instant::now()));
                 }
                 None => {}
@@ -263,10 +306,16 @@ impl KioskBrowser {
     }
 
     fn store(&self, target: Browser) -> Result<(), String> {
-        let cmdline = fs::read_to_string(CMDLINE).unwrap_or_default();
-        gate(Path::new(BOOT_COMPLETE).exists(), storage::ready(), &cmdline, update::read_status)?;
-        storage::write_durably(SETTING_FILE, format!("{}\n", target.setting()).as_bytes()).map_err(|error| {
+        let cmdline = fs::read_to_string(CMDLINE).map_err(|error| crate::log_warning!("kiosk browser: cannot read {CMDLINE}: {error}")).ok();
+        gate(Path::new(BOOT_COMPLETE).exists(), storage::ready(), cmdline.as_deref(), update::read_status)?;
+        let setting = format!("{}\n", target.setting());
+        storage::write_durably(PENDING, setting.as_bytes()).map_err(|error| {
+            crate::log_warning!("kiosk browser: cannot write {PENDING}: {error}");
+            "cannot record the switch".to_string()
+        })?;
+        storage::write_durably(SETTING_FILE, setting.as_bytes()).map_err(|error| {
             crate::log_warning!("kiosk browser: cannot store {SETTING_FILE}: {error}");
+            clear_pending();
             "cannot store the setting".to_string()
         })?;
         self.state.lock().unwrap().last_switch = Some(Instant::now());
@@ -322,27 +371,42 @@ mod tests {
             assert_eq!(configured_in(Some(&format!("{}\n", browser.setting()))), browser);
         }
         assert_eq!(Browser::from_label("chromium"), None);
+        assert_eq!(Browser::from_setting("chromium\n"), Some(Browser::Chromium));
+        assert_eq!(Browser::from_setting("webkit"), Some(Browser::WebKit));
+        assert_eq!(Browser::from_setting("cog\n"), None);
+        assert_eq!(Browser::from_setting(""), None);
     }
 
     #[test]
     fn a_switch_needs_a_change_no_switch_in_flight_and_a_minute_since_the_last() {
         let now = Instant::now();
         let mut state = State { notice: Some(("switch refused: panel is still starting".into(), now)), ..State::default() };
-        assert_eq!(state.begin(Browser::WebKit, Browser::WebKit, false, now), Start::Unchanged);
-        assert_eq!(state.begin(Browser::Chromium, Browser::WebKit, false, now), Start::Begin);
+        assert_eq!(state.begin(Browser::WebKit, Browser::WebKit, false, None), Start::Unchanged);
+        assert_eq!(state.begin(Browser::Chromium, Browser::WebKit, false, None), Start::Begin);
         assert_eq!(state.in_flight, Some(Browser::Chromium));
         assert_eq!(state.notice, None);
-        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, now), Start::Refused("another switch is running".into()));
+        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, None), Start::Refused("another switch is running".into()));
         state.in_flight = None;
-        state.last_switch = Some(now);
-        assert_eq!(state.begin(Browser::Chromium, Browser::Chromium, false, now), Start::Unchanged);
-        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, now + Duration::from_millis(20_500)), Start::Refused("wait 40 s".into()));
+        assert_eq!(state.begin(Browser::Chromium, Browser::Chromium, false, Some(Duration::ZERO)), Start::Unchanged);
+        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, Some(Duration::from_millis(20_500))), Start::Refused("wait 40 s".into()));
         assert_eq!(state.in_flight, None);
-        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, now + SWITCH_INTERVAL), Start::Begin);
+        assert_eq!(state.begin(Browser::WebKit, Browser::Chromium, false, Some(SWITCH_INTERVAL)), Start::Begin);
+    }
+
+    #[test]
+    fn the_last_switch_is_the_later_of_the_remembered_one_and_the_pending_file() {
+        let now = Instant::now();
+        let pending = |seconds| Some(Pending { target: Browser::Chromium, age: Duration::from_secs(seconds) });
+        assert_eq!(State::default().since_last(None, now), None);
+        assert_eq!(State::default().since_last(pending(25), now), Some(Duration::from_secs(25)));
+        let state = State { last_switch: Some(now), ..State::default() };
+        assert_eq!(state.since_last(None, now + Duration::from_secs(10)), Some(Duration::from_secs(10)));
+        assert_eq!(state.since_last(pending(25), now + Duration::from_secs(10)), Some(Duration::from_secs(10)));
+        assert_eq!(state.since_last(pending(5), now + Duration::from_secs(10)), Some(Duration::from_secs(5)));
     }
 
     fn seen(running: Running, configured: Browser, marker: Option<&str>) -> Seen {
-        Seen { running, configured, marker: marker.map(str::to_string) }
+        Seen { running, configured, marker: marker.map(str::to_string), pending: None }
     }
 
     #[test]
@@ -356,18 +420,32 @@ mod tests {
         assert!(retry_possible(chromium, &seen(Running::WebKit, Browser::Chromium, None)));
         assert!(!retry_possible(chromium, &seen(Running::WebKit, Browser::WebKit, None)));
         assert!(retry_possible(Some(Browser::WebKit), &seen(Running::Chromium(7), Browser::WebKit, None)));
-        let mut state = State { owed: chromium, ..State::default() };
-        state.settle(Running::WebKit);
-        assert_eq!(state.owed, chromium);
-        state.settle(Running::Chromium(7));
-        assert_eq!(state.owed, None);
+    }
+
+    #[test]
+    fn a_pending_switch_is_owed_unless_a_switch_runs() {
+        let pending = Seen { pending: Some(Pending { target: Browser::Chromium, age: Duration::ZERO }), ..seen(Running::WebKit, Browser::Chromium, None) };
+        assert_eq!(State::default().owed(&pending), Some(Browser::Chromium));
+        assert_eq!(State { in_flight: Some(Browser::Chromium), ..State::default() }.owed(&pending), None);
+        assert_eq!(State::default().owed(&seen(Running::WebKit, Browser::Chromium, None)), None);
+    }
+
+    #[test]
+    fn the_select_shows_the_stored_engine_unless_a_retry_is_possible_and_no_notice_shows() {
+        let chromium = Some(Browser::Chromium);
+        let fallback = seen(Running::WebKit, Browser::Chromium, Some("failing\n"));
+        assert_eq!(select_state(None, None, &fallback), None);
+        assert_eq!(select_state(Some("switch refused: wait 31 s"), None, &fallback), chromium);
+        assert_eq!(select_state(None, chromium, &seen(Running::WebKit, Browser::Chromium, None)), None);
+        assert_eq!(select_state(Some("switch failed: kiosk restart failed"), chromium, &seen(Running::WebKit, Browser::Chromium, None)), chromium);
+        assert_eq!(select_state(None, None, &seen(Running::WebKit, Browser::WebKit, None)), Some(Browser::WebKit));
+        assert_eq!(select_state(None, chromium, &seen(Running::Chromium(7), Browser::Chromium, None)), chromium);
     }
 
     #[test]
     fn a_possible_retry_lets_the_configured_choice_run_again() {
-        let now = Instant::now();
-        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, true, now), Start::Begin);
-        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, false, now), Start::Unchanged);
+        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, true, None), Start::Begin);
+        assert_eq!(State::default().begin(Browser::Chromium, Browser::Chromium, false, None), Start::Unchanged);
     }
 
     #[test]
@@ -385,10 +463,10 @@ mod tests {
     #[test]
     fn a_switch_is_allowed_on_legacy_panels_and_on_a_good_booted_slot_only() {
         let unused = || -> Option<Status> { panic!("the A/B state is not read") };
-        let ab = "console=ttyS2 root=/dev/mmcblk0p5 rauc.slot=A";
-        assert_eq!(gate(false, true, "root=/dev/mmcblk0p5", unused), Err("panel is still starting"));
-        assert_eq!(gate(true, false, "root=/dev/mmcblk0p5", unused), Err("settings storage not ready"));
-        assert_eq!(gate(true, true, "root=/dev/mmcblk0p5 wallview.slot=primary", unused), Ok(()));
+        let ab = Some("console=ttyS2 root=/dev/mmcblk0p5 rauc.slot=A");
+        assert_eq!(gate(false, true, Some("root=/dev/mmcblk0p5"), unused), Err("panel is still starting"));
+        assert_eq!(gate(true, false, Some("root=/dev/mmcblk0p5"), unused), Err("settings storage not ready"));
+        assert_eq!(gate(true, true, Some("root=/dev/mmcblk0p5 wallview.slot=primary"), unused), Ok(()));
         assert_eq!(gate(true, true, ab, status("booted=A\nrecord=valid\nprimary=A\nslot_a_status=good\nslot_b_status=good\n")), Ok(()));
         assert_eq!(gate(true, true, ab, status("booted=A\nrecord=valid\nprimary=B\nslot_a_status=good\nslot_b_status=good\n")), Ok(()));
         assert_eq!(gate(true, true, ab, status("booted=A\nrecord=valid\nprimary=A\nslot_a_status=trial\n")), Err("update on trial"));
@@ -396,6 +474,7 @@ mod tests {
         assert_eq!(gate(true, true, ab, status("booted=A\nrecord=invalid\nslot_a_status=good\n")), Err("A/B state unknown"));
         assert_eq!(gate(true, true, ab, status("booted=none\nrecord=valid\nslot_a_status=good\n")), Err("A/B state unknown"));
         assert_eq!(gate(true, true, ab, || None), Err("A/B state unknown"));
+        assert_eq!(gate(true, true, None, unused), Err("A/B state unknown"));
     }
 
     #[test]

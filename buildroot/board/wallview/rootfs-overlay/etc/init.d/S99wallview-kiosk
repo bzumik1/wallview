@@ -11,6 +11,7 @@ STOPPED=$RUNDIR/kiosk-stopped
 RESTART_LOCK_TRIES=${WALLVIEW_KIOSK_RESTART_TRIES:-60}
 STOP_LOCK_TRIES=3
 STOP_POLLS=20
+LOOP_STOP_POLLS=10
 SUPERVISOR_STOP_POLLS=350
 UNAVAILABLE=3
 RETRY_MIN=2
@@ -128,8 +129,14 @@ browser_pids() {
 	done
 }
 
+alive() {
+	local state
+	state=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null)
+	[ -n "$state" ] && [ "${state%% *}" != Z ]
+}
+
 stop_loop() {
-	local pid
+	local pid polls=0
 	pid=$(cat "$PIDFILE" 2>/dev/null)
 	rm -f "$PIDFILE"
 	case $pid in
@@ -137,7 +144,12 @@ stop_loop() {
 	esac
 	case $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) in
 	*S99wallview-kiosk\ start* | *S99wallview-kiosk\ restart*) kill "$pid" 2>/dev/null ;;
+	*) return ;;
 	esac
+	while alive "$pid" && [ "$polls" -lt "$LOOP_STOP_POLLS" ]; do
+		sleep 0.1
+		polls=$((polls + 1))
+	done
 }
 
 stop_supervisor() {
@@ -188,6 +200,10 @@ start_kiosk() {
 		killall -9 wallview-browser cog 2>/dev/null
 	fi
 	stop_supervisor
+	if [ -e "$STOPPED" ]; then
+		echo "kiosk start: the kiosk was stopped, not starting it" >&2
+		return 1
+	fi
 	(
 		exec 9>&-
 		kiosk_loop
@@ -206,8 +222,8 @@ case "$1" in
 start)
 	mkdir -p "$RUNDIR"
 	touch "$BOOT_COMPLETE"
-	rm -f "$STOPPED"
 	take_lock 1 || exit 0
+	rm -f "$STOPPED"
 	start_kiosk
 	;;
 stop)
@@ -226,7 +242,7 @@ restart)
 		echo "kiosk restart: the kiosk was stopped, not starting it" >&2
 		exit 1
 	fi
-	start_kiosk
+	start_kiosk || exit 1
 	if [ -e "$STOPPED" ]; then
 		[ -z "$LOOP" ] || kill "$LOOP" 2>/dev/null
 		stop_kiosk

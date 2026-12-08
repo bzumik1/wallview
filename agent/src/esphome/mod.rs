@@ -883,7 +883,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 sender.send(state_type, &state)?;
             }
         }
-        SELECT_COMMAND_REQUEST => entities::handle_select(device, data),
+        SELECT_COMMAND_REQUEST => entities::handle_select(device, data, sender.keyed()),
         NUMBER_COMMAND_REQUEST => {
             if let Some((state_type, state)) = entities::handle_number(device, data) {
                 sender.send(state_type, &state)?;

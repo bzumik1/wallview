@@ -1003,7 +1003,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
     }
 }
 
-pub fn handle_select(device: &Device, data: &[u8]) {
+pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
     let Ok(command) = SelectCommandRequest::decode(data) else {
         return;
     };
@@ -1021,7 +1021,7 @@ pub fn handle_select(device: &Device, data: &[u8]) {
         device.update.set_channel(&command.state);
     }
     if command.key == KIOSK_BROWSER {
-        device.kiosk_browser.select(&command.state);
+        device.kiosk_browser.select(&command.state, keyed);
     }
 }
 
