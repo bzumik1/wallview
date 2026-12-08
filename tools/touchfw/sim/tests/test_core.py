@@ -506,6 +506,46 @@ class TakenBranch(unittest.TestCase):
             self.assertEqual(entry_at_branch(take_point, pend, taken=False), (3 + 16, BRANCH_AT + 2), (take_point, pend))
 
 
+FLASH_READ_MMIO = 0x40002F00
+
+
+def flash_read_image():
+    flash = bytearray(FLASH_SIZE)
+    struct.pack_into("<II", flash, 0, STACK_TOP, 0xC0 | 1)
+    struct.pack_into("<9H", flash, 0xC0, 0x490B, 0x480C, 0x6008, 0xA20C, 0xCA78, 0x9F00, 0x681F, 0x6048, 0xE7FE)
+    struct.pack_into("<6I", flash, 0xF0, FLASH_READ_MMIO, 0x1234, 0x8000, 1, 2, 3)
+    return bytes(flash), bytes(ROM_SIZE)
+
+
+def flash_read_stamps(take_point, ws):
+    flash, rom = flash_read_image()
+    chip = Chip(flash, rom, Config(take_point=take_point, flash_fetch_ws=ws))
+    stamps = []
+    chip.mmio_listeners.append(lambda address, size, value: stamps.append(chip.now()))
+    t0 = chip.halted_until
+    chip.run(t0 + 100 * chip.cycle_ps)
+    return [round((t - t0) / chip.cycle_ps) for t in stamps], chip
+
+
+class FlashDataWaitStates(unittest.TestCase):
+    def test_zero_wait_states_charge_no_data_reads(self):
+        for take_point in ("block", "instr"):
+            self.assertEqual(flash_read_stamps(take_point, 0)[0], [4, 16], take_point)
+
+    def test_each_flash_data_access_pays_the_wait_states(self):
+        for take_point in ("block", "instr"):
+            self.assertEqual(flash_read_stamps(take_point, 1)[0], [4 + 2 + 2, 16 + 7 + 6], take_point)
+            self.assertEqual(flash_read_stamps(take_point, 2)[0], [4 + 4 + 4, 16 + 14 + 12], take_point)
+
+    def test_mmio_after_a_flash_read_in_the_same_block_is_shifted(self):
+        stamps, chip = flash_read_stamps("block", 1)
+        self.assertIn(0xC0, chip.coverage)
+        self.assertNotIn(0xC4, chip.coverage)
+        self.assertNotIn(0xCE, chip.coverage)
+        self.assertEqual(stamps, [8, 29])
+        self.assertEqual(chip.flash_read_ps, chip.cycle_ps)
+
+
 DIGEST_CODE = """
 import sys
 sys.path.insert(0, {sim!r}); sys.path.insert(0, {tests!r})

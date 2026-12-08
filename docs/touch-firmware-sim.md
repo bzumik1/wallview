@@ -118,6 +118,15 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host
   programs work on the scheduled time of their event (`chip.event_now()`), not on the CPU time of the block in which
   it fired, so the timer re-arms without drift and conversion end times are exact.
+- **Flash wait states.** `flash_fetch_ws` (cycles, may be fractional, default 0) is the cost of one flash access in
+  `0x0000-0x1DFF` [I]: it is added to every instruction fetched from flash and, since 2026-12-08, to every data read
+  from flash (literal loads, `ldr`/`ldrh`/`ldrb` and `ldm`/`pop` from flash tables), because the Cortex-M0 has one
+  AHB-Lite master and a data read is a flash access like a fetch. One access is one word or narrower read, so an
+  `ldm` of n registers pays n times; each access costs `round(flash_fetch_ws × cycle)` ps. The stall moves the CPU
+  time and, in `block` mode, the time of every later instruction of the block (MMIO time stamps, `now()`, horizon
+  and fault stops); in `instr` mode it ends the instruction later. ROM and RAM reads, and the vector fetch at
+  exception entry (part of the 16 entry cycles), pay nothing. With 0 no read hook is installed. The T3 figures of
+  the time model below were measured before 2026-12-08, with fetches only.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
