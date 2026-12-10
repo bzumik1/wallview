@@ -147,6 +147,48 @@ class FramesGate(unittest.TestCase):
         row = accept.frames_rows(ours, vendor, 0.0)["wfi"]
         self.assertEqual((row["late"], row["unpaired_ours"], row["unpaired_vendor"]), (0, [], [[1, 0, 1, 0, 2]]))
 
+    def test_wfi_in_another_loop_or_row_does_not_pair(self):
+        vendor = frames({"wfi": [100, 200]}, [], wfi_keys=[(1, 0, 1, 0, 0xC24E, 1), (1, 0, 2, 0, 0xC24E, 2)])
+        ours = frames({"wfi": [90, 190]}, [], wfi_keys=[(1, 0, 1, 0, 0xC24E, 2), (1, 0, 2, 0, 0, 2)])
+        row = accept.frames_rows(ours, vendor, 0.0)["wfi"]
+        self.assertEqual((len(row["unpaired_ours"]), len(row["unpaired_vendor"])), (2, 2))
+
+    def test_wfi_after_an_interrupt_of_another_source_does_not_pair(self):
+        keys = [(1, 1, 0, 0), (1, 2, 0, 0), (1, 3, 0, 0)]
+        vendor = dict(frames({"wfi": [100, 200, 300]}, [], wfi_keys=keys), sources={17: [(1, 1), (1, 2), (2, 1)]})
+        ours = dict(frames({"wfi": [90, 190, 290]}, [], wfi_keys=keys), sources={17: [(1, 1), (2, 1), (2, 2)]})
+        row = accept.frames_rows(ours, vendor, 0.0)["wfi"]
+        self.assertEqual((row["unpaired_ours"], row["first_other_source"]["17"]),
+                         ([[1, 2, 0, 0, 1], [1, 3, 0, 0, 1]], 1))
+        self.assertEqual(len(row["unpaired_vendor"]), 2)
+
+    def test_lost_wake_ups_are_held_to_the_vendor_wait_by_wait(self):
+        vendor = dict(frames({"wfi": [100]}, [], wfi_keys=[(1, 0, 1, 0)]), lost=[(1, 0xC24E, 1), (2, 0xC24E, 1)],
+                      lost_all=[(1, 0xC24E, 1), (2, 0xC24E, 1)])
+        for lost, over in (([(1, 0xC24E, 1)], []), ([(3, 0xC24E, 1)], [[3, 0xC24E, 1]]),
+                           ([(1, 0xC24E, 1)] * 2, [[1, 0xC24E, 1]])):
+            ours = dict(frames({"wfi": [90]}, [], wfi_keys=[(1, 0, 1, 0)]), lost=lost)
+            self.assertEqual(accept.frames_rows(ours, vendor, 0.0)["wfi"]["lost_over"], over)
+
+    def test_segment_slopes_start_again_at_the_last_common_sleep(self):
+        zero, keys = (0, 0, 0, 0, 0), [(1, 0, 1, 0)]
+        vendor = dict(frames({"wfi": [100]}, [], wfi_keys=keys, counts={
+            "wfi": [(120, 0, 0, 0, 0)], "publish": [(130, 0, 0, 0, 0)]}), sleeps={"wfi": [0], "publish": [1]})
+        ours = dict(frames({"wfi": [90]}, [], wfi_keys=keys, counts={
+            "wfi": [(20, 0, 0, 0, 0)], "publish": [(50, 0, 0, 0, 0)]}), sleeps={"wfi": [0], "publish": [1]})
+        name = "flash words, data beats and vectors"
+        self.assertEqual(accept.slope_rows(ours, vendor)[name]["excess"], -80)
+        row = accept.slope_rows(ours, vendor, segments=True)[name]
+        self.assertEqual((row["excess"], row["mark"], row["over"]), (20, "publish", 1))
+
+    def test_stall_hits_are_open_unless_both_proofs_hold(self):
+        hit = {"pc": 0x2E0, "kind": "ram", "insn": "strb", "address": 0x200005BA, "event": "_expire", "same": False,
+               "takeable": False}
+        run = {"stalls": [hit, dict(hit, takeable=True), dict(hit, kind="io", same=True), dict(hit, kind="other")]}
+        row = accept.stall_hits(run)
+        self.assertEqual((row["hits"], row["other"], sum(row["open"].values())), (3, 1, 2))
+        self.assertFalse(any("0x" in key for key in accept.stall_hits(run, names=False)["open"]))
+
     def test_slopes_take_the_worst_mark_of_each_branch_weighting(self):
         vendor = frames({}, [], counts={"publish": [(10, 5, 1, 4, 2), (20, 9, 2, 8, 2)]})
         ours = frames({}, [], counts={"publish": [(11, 5, 1, 2, 3), (19, 9, 2, 8, 2)]})

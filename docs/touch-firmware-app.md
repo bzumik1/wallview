@@ -859,6 +859,51 @@ event at 285.5 ms, 0.6 µs above the ones before it. Content identical in all ex
 601.2 ms). Before these pads `standard` reached 931.8 µs (101 events over the bound) and `targeted` 598 µs, still
 growing; after the IRQ4 pads alone 687.5 and 405.3 µs, the rest from `proximity`.
 
+Flash fetch models (2026-12-10, simulator of #291). `accept.py` runs the five F1 scenarios in 16 corners (`CORNERS`):
+`word` N = 0, N = 1 and 2 with all four refill combinations, `line` 8 and 16 at N = 1 and 2, `uniform` 0.25, 0.5 and
+1.0. What it compares on top of the rules above:
+- `wfi` marks pair by the interrupts of each number taken before them, the same source events, the same loop and the
+  same frame and row (touch-firmware-sim.md, "Pairing `wfi` marks"); unpaired marks fail the check.
+- Lost wake-ups: a `wfi` in the thread whose loop read a RAM value (within 32 bytes of the `wfi`) that an interrupt
+  has changed since. None on a wait where the vendor has none.
+- The four slopes (words + beats + vectors, with and without each branch class) at every mark, from reset and since the
+  last sleep that both images have in common.
+- Events due inside a flash fetch stall (`stall_hits`): a hit is open when the event belongs to the register block
+  that the instruction accesses or can raise an interrupt there.
+- Instruction waits use measured durations (`insn_t0` to the next boundary) instead of static cycles, also in the IRQ4
+  caps. Flash handler instructions are compared up to every `frame_start`; the total at the end of the run counted one
+  interrupt more for the image that is ahead.
+
+Alignment: `diff_sums` loads its base from a literal so that its loop starts on a flash word, `raised_map_counter` and
+two branch targets of `cb_row` have padding behind an unconditional jump or return (never executed, checked in
+`tests/test_asm.py`), and `publish` starts on a 16-byte line so that the `ack_wait` loop stays inside one line
+(`ack_loop` in `isa.py` fails the build otherwise). Every event time at N = 0 is unchanged in `idle`, `three` and
+`palm`. Flash words + beats + vectors in our image fall from 370963 to 352331 (`idle`), 606525 to 592694 (`three`) and
+1039921 to 996738 (`palm`).
+
+Result for image `264cac22` (vendor side by a separate reviewer, numbers only; simulator e2e1c9c1, `wfi` pairs still
+by the number of interrupts alone):
+- `wfi` and `touch` are never late (before: `wfi` up to +1709 cycles at `word` N = 2, `touch` up to +2533640 at `line`
+  16 N = 2).
+- Exception 17 is later by one tick in four runs: `three` at `word` N = 1 b = 1 (p = 0 and 1) and at `line` 8 N = 2,
+  `palm` at `line` 16 N = 2. In one frame of each the vendor runs past the second timer period and takes one tick
+  more, while ours reloads 69 to 370 cycles before that. Paired by frame no tick is late (closest -99). The gate pairs
+  by index and still fails there.
+- The four slopes are at most -17/-25/-20/-28 in every `word` corner except the two `three` runs above, where the extra
+  tick of the vendor shifts the pairs.
+- Lost wake-ups remain, all in ROM `main_scan`. Ours: `word` N = 2 b0 p0 `three` 1; b0 p1 `three` 11, `palm` 13; b1 p0
+  `three` 22, `palm` 26; b1 p1 `driver` 1, `three` 24, `palm` 27; `line` 16 N = 2 `driver` 1, `three` 25, `palm` 25.
+  None in the other corners and none without host traffic. Each one is the same sequence: an I²C byte wakes the core
+  about 205 cycles before the conversion ends, and the conversion interrupt falls between the check of the ROM loop and
+  its `wfi`; the next byte wakes the core about 970 cycles later. The vendor has 1/24/28 at `line` 16 N = 2 and 0 at
+  `word` N = 2 b1 p1 (reviewer of #291). The phase between host and conversion is fixed in the model, so one unlucky
+  phase repeats in most frames. Proposed, not decided: judge them over a host phase sweep.
+- Still over the vendor: the ROM thread sums of `main_scan` in `three` and `palm` (timer wake-ups, a rule is
+  proposed), the IRQ4 cap in ROM at `word` N = 2 b1 (the byte arrives during the return of our IRQ3 handler, 13 to 19
+  cycles), and the IRQ4 blocked time in `driver` at `word` N = 1 b0 p0 and `touch` at `line` 16 N = 2 (not analysed).
+- The stall check and the stricter pairs have only been run on our image so far; open hits are reads and writes of RAM
+  with a takeable timer or I²C event, and reads of `0x40001084`.
+
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
 cleared, `wfi` until flag bit 4 (`D106`), `0x40001038` = 0, flag bit 0 set. Like the vendor it leaves flag bit 3 set;
