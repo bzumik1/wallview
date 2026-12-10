@@ -157,7 +157,9 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   the target. Its cycles belong to the branch, like the two refill cycles at N = 0. The limits of the model:
   - The vector charge assumes that address 0, where the vector table lies, is flash and not a RAM or ROM alias [I].
   - An exception entry pays no refill, and it starts at an instruction boundary: on the chip it can start up to N
-    cycles later, behind a transfer that is still waiting. Both images of a comparison have the same error.
+    cycles later, behind a transfer that is still waiting, in either image of a comparison [I].
+  - The two flash reads of the reset vector (stack pointer and reset handler) are not charged; every image pays them
+    once per reset.
   - ROM fetches cost 0 because the ROM's wait states are unknown (G-TIME-3).
   - A prefetch buffer or a wide flash is not part of it; the `line` model below shows the direction.
 - **Flash wait states, `line` model.** `flash_ws_model` `line` pays N for each new line of `flash_line_bytes` (8 or
@@ -165,16 +167,20 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   exceptions, and only instruction fetches fill it; data reads, vectors and refills are charged as in the `word`
   model. It is informational and is meant for `flash_refill_branch` = `flash_refill_busy` = 0.
 - **Transfer counts.** The `word` and `line` models count in `chip.fetch_counts` the flash words or lines fetched
-  (`fetches`), data reads (`beats`), vectors, and the taken branches per refill class (`branches`, `busy_branches`).
-  The counts are the slope of the time in N: on a fixed path the time at N minus the time at 0 is
-  N × (fetches + beats + vectors + refill × branches), with each class's own refill. Interrupts and timer events
-  arrive at absolute times, so the path, the polling loops and the `wfi` count change with N; every value of N and
-  of the refill options has to be simulated, never interpolated. A pass of a polling loop that did nothing is moved
-  from `fetch_counts` to `poll_counts` (`iterations` counts the passes), so that waiting is not compared as work. A
-  pass counts as idle when a backward branch in flash reaches the same loop head with the same `r0`-`r12`, `sp`,
-  `lr` and flags, without a store outside the stack and without an exception since the last time. A loop with a
-  second backward branch inside, or one that counts its passes, stays in `fetch_counts`, and so does the pass that
-  is still open when the counts are read.
+  (`fetches`), data reads (`beats`), vectors, the taken branches per refill class (`branches`, `busy_branches`) and
+  the executed `wfi`. The counts are the slope of the time in N: on a fixed path the time at N minus the time at 0 is
+  N × (fetches + beats + vectors + refill × branches), with each class's own refill and with the polled passes below
+  added back. Interrupts and timer events arrive at absolute times, so the path, the polling loops and the number of
+  sleeps change with N; every value of N and of the refill options has to be simulated, never interpolated.
+- **Idle polling.** A pass of a polling loop that did nothing is moved from `fetch_counts` to `chip.poll_counts`
+  (`iterations` counts the passes), so that waiting is not compared as work. A pass counts as idle when a `b` or a
+  taken conditional in flash jumps back to the same loop head with the same registers, flags and RAM as the last
+  time, without a store outside the stack and without an exception in between. Calls and returns close no pass, so a
+  loop that polls through a function is seen too. What stays in `fetch_counts`: a loop with a second backward jump
+  inside, a loop that counts its passes (in a register or on the stack), a loop that keeps a changing input such as a
+  timer count in a register, a pass with an interrupt or a `wfi` that an interrupt ends, and the pass that is open
+  when the counts are read. A comparison has to look at these separately: two images that sleep a different number of
+  times differ by one wake-up per `wfi`, and marks are paired by interrupt, not by the index of the `wfi`.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
@@ -535,8 +541,8 @@ tests read). Sets: the listed 34 (the milestone-1 review's 25 and 9 written with
 written before any new test (7 killed by the tests as they were; one is equivalent and is listed with its argument),
 the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
 with that option; after the tests above, 69 of 69 were killed, each by a named test. The later sets came with their
-options: 17 for the taken branch and the data reads (#286, #288) and 77 for the fetch models (`fetch`, #290), one or more per rule of the model,
-of its counts and of its option checks; 163 of 163 are killed. The fresh-set figure (7 of 13
+options: 17 for the taken branch and the data reads (#286, #288) and 103 for the fetch models (`fetch`, #290), one or more per rule of the model,
+of its counts and of its option checks; 189 of 189 are killed. The fresh-set figure (7 of 13
 non-equivalent, 54 %) is the measure of the test
 suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host
@@ -724,7 +730,7 @@ change it attests) and does not record a commit.
 | G-SIM-29 | replay fidelity limit |
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
-| G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; the parity gate therefore simulates the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption: it is needed only if our image makes more flash transfers than the vendor image up to a mark, because then a larger N could turn a pass into a fail. Only timed loops on the chip settle it |
+| G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. Our image making no more flash transfers than the vendor image up to every mark would be evidence for a larger N too, on a fixed path; the image of #275 (d4ddb9cc) does not meet that, so the assumption stands. Only timed loops on the chip settle it |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents

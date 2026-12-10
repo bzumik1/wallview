@@ -49,7 +49,7 @@ ALLOWED_WIDE = frozenset(["bl", "mrs", "msr", "dmb", "dsb", "isb", "udf", "udf.w
 LOADS = frozenset(["ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldm", "ldmia", "ldmfd", "pop"])
 STORES = SINGLE_STORES | frozenset(["stm", "stmia", "stmea"])
 FETCH_MODELS = ("uniform", "word", "line")
-FETCH_KEYS = ("fetches", "beats", "vectors", "branches", "busy_branches")
+FETCH_KEYS = ("fetches", "beats", "vectors", "branches", "busy_branches", "wfi")
 POLL_REGS = tuple(getattr(A, f"UC_ARM_REG_R{n}") for n in range(13)) + (A.UC_ARM_REG_SP, A.UC_ARM_REG_LR)
 SAVED = (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3, A.UC_ARM_REG_R12, A.UC_ARM_REG_LR)
 
@@ -130,7 +130,9 @@ def flow_class(ins):
         return "pop_pc"
     if m in ("bx", "blx") or (m in ("mov", "add") and ins.op_str.startswith("pc")):
         return "indirect"
-    if m in ("b", "bl"):
+    if m == "bl":
+        return "call"
+    if m == "b":
         return "jump"
     return None
 
@@ -651,7 +653,7 @@ class Chip:
         if prev.flow is None and prev.cond_target != address and address == prev.address + prev.size:
             return
         self.fetch_prev = None
-        self.fetch_from = prev.address
+        self.fetch_from = prev.address if prev.flow in (None, "jump") else None
         if self.fetch_forgets:
             self.fetch_word = None
         if prev.address < FLASH_SIZE:
@@ -669,6 +671,8 @@ class Chip:
             self.fetch_from = None
         if ins.data == "store":
             self.poll_stored = True
+        if ins.mnemonic == "wfi":
+            self.fetch_counts["wfi"] += 1
         self.fetch_prev = ins.address
         self.fetch_prev_after_load = after_load
         if ins.address >= FLASH_SIZE:
@@ -683,7 +687,8 @@ class Chip:
     def _poll_head(self, address, source):
         if not address <= source < FLASH_SIZE:
             return
-        state = tuple(self.mu.reg_read(r) for r in POLL_REGS) + (self.mu.reg_read(A.UC_ARM_REG_XPSR) >> 28,)
+        state = tuple(self.mu.reg_read(r) for r in POLL_REGS) + (self.mu.reg_read(A.UC_ARM_REG_XPSR) >> 28,
+                                                                 self.read_ram(RAM_BASE, RAM_SIZE))
         loop = self.poll_loop
         if (loop is not None and loop[0] == address and loop[1] == self.exc_entries and loop[2] == state
                 and not self.poll_stored):

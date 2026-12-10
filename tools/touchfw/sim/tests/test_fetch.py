@@ -18,7 +18,7 @@ STACK_TOP = 0x20000800
 RAM = RAM_BASE + 0x100
 HARDFAULT = -13
 CORNERS = ((0, 0), (0, 1), (1, 0), (1, 1))
-EQ, NE = 0, 1
+EQ, NE, CS, MI, VS = 0, 1, 2, 4, 6
 
 ALU = 0x2400
 SELF = 0xE7FE
@@ -27,8 +27,15 @@ WFI = 0xBF30
 CMP_R0_0 = 0x2800
 CMP_R0_1 = 0x2801
 CMP_R0_R0 = 0x4280
+CMP_R3_R5 = 0x42AB
+CMP_R6_1 = 0x2E01
+MOVS_R0_0 = 0x2000
+SUBS_R0_1 = 0x3801
+CMP_R5_R3 = 0x429D
+CMN_R5_R3 = 0x42DD
 SUBS_R5_1 = 0x3D01
 ADD_R8_R3 = 0x4498
+ADD_R9_R3, ADD_R10_R3, ADD_R11_R3, ADD_R12_R3 = 0x4499, 0x449A, 0x449B, 0x449C
 ADD_LR_R3 = 0x449E
 SUB_SP_4 = 0xB081
 PUSH_LR = 0xB500
@@ -61,7 +68,8 @@ def ldr_literal(rd, at, literal):
     return 0x4800 | rd << 8 | (literal - ((at + 4) & ~3)) // 4
 
 
-def make_chip(code, ws=1, model="word", refill=(0, 0), regs=(), ram=(), start=0xC0, vectors=(), **config):
+def make_chip(code, ws=1, model="word", refill=(0, 0), regs=(), ram=(), start=0xC0, vectors=(),
+              priorities=(), **config):
     flash, rom = bytearray(FLASH_SIZE), bytearray(ROM_SIZE)
     struct.pack_into("<II", flash, 0, STACK_TOP, start | 1)
     for irq, handler in vectors:
@@ -76,6 +84,8 @@ def make_chip(code, ws=1, model="word", refill=(0, 0), regs=(), ram=(), start=0x
 
     def started(event, t, data):
         if event == "app_start":
+            for irq, priority in priorities:
+                chip.irq_prio[irq] = priority
             for name, value in regs:
                 chip.mu.reg_write(getattr(arm_const, f"UC_ARM_REG_{name.upper()}"), value)
 
@@ -202,6 +212,8 @@ class Refill(Snippet):
             self.check({0xC0: (LDR_R0_R1, ALU, *bl(0xC4, 0x100)), 0x100: [BX_R3]}, [1, 0, 1 + branch, 1 + branch],
                        **options)
             self.check({0xC0: [LDR_R0_R1, b(0xC2, 0x100)], 0x100: [BX_R3]}, [1, branch, 1 + branch], **options)
+            self.check({0xC0: [CMP_R0_0, LDR_R0_R1, b_cond(EQ, 0xC4, 0x100)], 0x100: [ALU, SELF]},
+                       [1, 0, 1 + branch, 1], **options)
 
     def test_pop_pc_pays_the_busy_refill_also_to_an_unaligned_return(self):
         for branch, busy in CORNERS:
@@ -241,6 +253,13 @@ class ExceptionFetch(Snippet):
             for branch, busy in CORNERS:
                 self.check({0xC0: [ALU, ALU, ALU, SELF], 0x100: handler}, [2, 1, busy, 1], pend=((0xC0, 0),),
                            vectors=self.HANDLER, refill=(branch, busy))
+
+    def test_a_nested_exception_pays_its_vector_and_its_return(self):
+        code = {0xC0: [ALU, ALU, SELF], 0x100: [ALU, ALU, BX_LR], 0x110: [ALU, BX_LR]}
+        for branch, busy in CORNERS:
+            self.check(code, [2, 2, 1, busy, 1, 1 + busy, 1], pend=((0xC0, 0), (0x100, 1)), refill=(branch, busy),
+                       vectors=((0, 0x100), (1, 0x110)), priorities=((0, 0x40),),
+                       path=[0xC0, 0x100, 0x110, 0x112, 0x102, 0x104, 0xC2])
 
     def test_a_rom_handler_pays_its_vector_and_no_refill(self):
         for refill in CORNERS:
@@ -307,8 +326,9 @@ class LineFetch(Snippet):
                    vectors=((0, ROM_BASE),))
 
     def test_a_flash_handler_replaces_the_line(self):
-        self.check({0xC0: [ALU, ALU, SELF], 0x100: [ALU, BX_LR]}, [2, 1, 0, 1], pend=((0xC0, 0),),
-                   vectors=((0, 0x100),))
+        for branch, busy in CORNERS:
+            self.check({0xC0: [ALU, ALU, SELF], 0x100: [ALU, BX_LR]}, [2, 1, busy, 1], pend=((0xC0, 0),),
+                       vectors=((0, 0x100),), refill=(branch, busy))
 
     def test_a_data_beat_is_paid_inside_the_line(self):
         self.check({0xC0: [ldr_literal(0, 0xC0, 0xC8), ALU, SELF]}, [2, 0])
@@ -336,7 +356,7 @@ class State(unittest.TestCase):
                     waited, chip = trace(LOOP, 40, ws=ws, refill=refill, model=model, **LOOP_OPTIONS)
                     counts = waited[-1][2]
                     self.assertEqual(chip.poll_counts["iterations"], 0)
-                    self.assertTrue(all(counts.values()), counts)
+                    self.assertEqual([k for k, v in counts.items() if not v], ["wfi"])
                     accesses = (waited[-2][2]["fetches"] + counts["beats"] + counts["vectors"]
                                 + refill[0] * counts["branches"] + refill[1] * counts["busy_branches"])
                     self.assertEqual(waited[-1][1] - free[-1][1], ws * accesses, (model, ws, refill))
@@ -354,6 +374,28 @@ class State(unittest.TestCase):
             chip.run(4 * MS + MS // 2)
             self.assertEqual(chip.reset_count, 4, model)
             self.assertEqual((chip.fetch_counts["fetches"], chip.fetch_counts["branches"]), (4, 0), model)
+
+    def test_every_read_width_is_one_beat(self):
+        for load in (LDR_R0_R1, LDRB_R0_R1, LDRH_R0_R1, LDM_R1_R3):
+            steps, _ = trace({0xC0: [load, SELF]}, 1, regs=(("r1", 0x200),))
+            self.assertEqual(steps[-1][2]["beats"], 1, hex(load))
+
+    def test_each_wfi_is_counted(self):
+        for wakes in (2, 6):
+            chip = make_chip({0xC0: [WFI, b(0xC2, 0xC0)], 0x100: [BX_LR]}, vectors=((0, 0x100),))
+            for k in range(wakes):
+                chip.schedule(chip.halted_until + (k + 1) * 100 * chip.cycle_ps, chip.pend_irq, 0)
+            chip.run(chip.halted_until + 1000 * chip.cycle_ps)
+            self.assertEqual((chip.fetch_counts["wfi"], chip.fetch_counts["vectors"]), (wakes + 1, wakes))
+            self.assertEqual(chip.poll_counts["iterations"], 0)
+
+    def test_reset_clears_the_polled_loop(self):
+        chip = make_chip({0xC0: [STR_R0_R1, SELF]}, regs=(("r0", 0), ("r1", RAM)))
+        chip.run(chip.halted_until + 100 * chip.cycle_ps)
+        self.assertIsNotNone(chip.poll_loop)
+        chip.poll_stored, chip.fetch_from = True, 0xC2
+        chip.set_reset_line(True)
+        self.assertEqual((chip.poll_loop, chip.poll_stored, chip.fetch_from), (None, False, None))
 
     def test_a_trapped_unaligned_read_is_no_beat(self):
         chip = make_chip({0xC0: [LDR_R0_R1, SELF], 0x100: [SELF]}, regs=(("r1", 0x201),), alignment_check=True,
@@ -384,9 +426,9 @@ class IdlePolling(unittest.TestCase):
     def test_an_unchanged_backward_loop_counts_as_polling_from_its_second_pass(self):
         chip = self.run_loop([LDR_R0_R1, CMP_R0_1, b_cond(NE, 0xC4, 0xC0)], cycles=11 * 8 + 1)
         self.assertEqual(chip.poll_counts, {"fetches": 20, "beats": 0, "vectors": 0, "branches": 10,
-                                            "busy_branches": 0, "iterations": 10})
+                                            "busy_branches": 0, "wfi": 0, "iterations": 10})
         self.assertEqual(chip.fetch_counts, {"fetches": 3, "beats": 0, "vectors": 0, "branches": 1,
-                                             "busy_branches": 0})
+                                             "busy_branches": 0, "wfi": 0})
 
     def test_beats_and_a_stack_store_inside_the_loop_are_polling(self):
         body = [PUSH_R0, STR_R0_SP, POP_R0, ldr_literal(3, 0xC6, 0xD0), b(0xC8, 0xC0)]
@@ -398,11 +440,34 @@ class IdlePolling(unittest.TestCase):
         self.assertGreater(self.run_loop([SELF]).poll_counts["iterations"], 10)
 
     def test_a_loop_that_changes_a_register_or_a_flag_is_not_polling(self):
-        for body in ([SUBS_R5_1], [ADD_R8_R3], [ADD_LR_R3], [SUB_SP_4]):
+        for body in ([SUBS_R5_1], [ADD_R8_R3], [ADD_R9_R3], [ADD_R10_R3], [ADD_R11_R3], [ADD_R12_R3], [ADD_LR_R3],
+                     [SUB_SP_4]):
             chip = self.run_loop(body + [b(0xC2, 0xC0)])
             self.assertEqual(chip.poll_counts["iterations"], 0, hex(body[0]))
-        flags = [b_cond(EQ, 0xC0, 0xC6), CMP_R0_R0, b(0xC4, 0xC0), CMP_R0_1, b(0xC8, 0xC0)]
-        self.assertEqual(self.run_loop(flags).poll_counts["iterations"], 0)
+
+    def test_a_loop_that_changes_one_flag_is_not_polling(self):
+        regs = (("r5", 5), ("r3", 4), ("r6", 0x80000000))
+        for cond, flag_set, flag_clear in ((EQ, CMP_R0_R0, CMP_R5_R3), (CS, CMP_R5_R3, CMN_R5_R3),
+                                           (MI, CMP_R3_R5, CMN_R5_R3), (VS, CMP_R6_1, CMP_R5_R3)):
+            body = [b_cond(cond, 0xC0, 0xC6), flag_set, b(0xC4, 0xC0), flag_clear, b(0xC8, 0xC0)]
+            chip = self.run_loop(body, regs=regs)
+            self.assertEqual(chip.poll_counts["iterations"], 0, cond)
+            self.assertLessEqual({0xC2, 0xC6}, chip.coverage, cond)
+
+    def test_a_countdown_in_a_stack_slot_is_not_polling(self):
+        in_place = [LDR_R0_SP, SUBS_R0_1, STR_R0_SP, b_cond(EQ, 0xC6, 0xCE), MOVS_R0_0, CMP_R0_1, b(0xCC, 0xC0), WFI]
+        popped = [POP_R0, SUBS_R0_1, PUSH_R0, *in_place[3:]]
+        for body in (in_place, popped):
+            chip = self.run_loop(body, cycles=1000, ram=((STACK_TOP, 50),))
+            self.assertEqual((chip.poll_counts["iterations"], chip.fetch_counts["branches"]), (0, 50))
+
+    def test_a_loop_that_polls_through_a_call_is_polling(self):
+        for at in (0x100, 0x20):
+            loop = (*bl(0xC0, at), CMP_R0_1, b_cond(NE, 0xC6, 0xC0))
+            chip = make_chip({0xC0: loop, at: [LDR_R0_R1, BX_LR]}, regs=(("r1", RAM),))
+            chip.run(chip.halted_until + 400 * chip.cycle_ps)
+            self.assertGreater(chip.poll_counts["iterations"], 10, hex(at))
+            self.assertLessEqual(chip.fetch_counts["branches"] + chip.fetch_counts["busy_branches"], 6, hex(at))
 
     def test_a_loop_that_stores_is_not_polling(self):
         for body in ([STR_R0_R1], [STRB_R0_R1], [STRH_R0_R1], [STM_R7_R0, SUBS_R7_4]):
@@ -434,6 +499,13 @@ class IdlePolling(unittest.TestCase):
         chip = self.run_loop([SELF], at=ROM_BASE)
         self.assertEqual(chip.poll_counts["iterations"], 0)
 
+    def test_a_store_in_rom_code_called_by_the_loop_ends_the_polling(self):
+        for rom, polled in (([LDR_R0_R1, BX_R3], True), ([STR_R0_R1, BX_R3], False)):
+            chip = make_chip({0xC0: [BX_R2, ALU, b(0xC4, 0xC0)], ROM_BASE: rom},
+                             regs=(("r1", RAM), ("r2", ROM_BASE | 1), ("r3", 0xC2 | 1)))
+            chip.run(chip.halted_until + 300 * chip.cycle_ps)
+            self.assertEqual(chip.poll_counts["iterations"] > 5, polled)
+
 
 class Equivalence(unittest.TestCase):
     def test_zero_wait_states_equal_the_uniform_model(self):
@@ -462,9 +534,10 @@ class Options(unittest.TestCase):
         for options in ({"flash_ws_model": "words"}, {"take_point": "block"}, {"flash_fetch_ws": 0.5},
                         {"flash_fetch_ws": -1}, {"flash_refill_branch": 2}, {"flash_refill_busy": 2},
                         {"flash_refill_branch": 0.5}, {"flash_ws_model": "line", "flash_line_bytes": 4}):
-            options = {"flash_ws_model": "word", "take_point": "instr", "flash_fetch_ws": 1, **options}
-            with self.assertRaises(ValueError, msg=options):
-                Chip(bytes(FLASH_SIZE), bytes(ROM_SIZE), Config(**options))
+            for model in ("word", "line"):
+                merged = {"flash_ws_model": model, "take_point": "instr", "flash_fetch_ws": 1, **options}
+                with self.assertRaises(ValueError, msg=merged):
+                    Chip(bytes(FLASH_SIZE), bytes(ROM_SIZE), Config(**merged))
 
     def test_the_line_length_matters_only_to_the_line_model(self):
         Chip(bytes(FLASH_SIZE), bytes(ROM_SIZE), Config(take_point="instr", flash_ws_model="word", flash_line_bytes=4))
@@ -477,9 +550,9 @@ class Options(unittest.TestCase):
                   "flash_line_bytes": 8}
         config = test_core.system(8, take_point="instr", **values).chip.config
         self.assertEqual({k: getattr(config, k) for k in values}, values)
-        defaults = test_core.system(8).chip.config
-        self.assertEqual((defaults.flash_ws_model, defaults.flash_refill_branch, defaults.flash_refill_busy,
-                          defaults.flash_line_bytes), ("uniform", 1, 1, 16))
+        for defaults in (test_core.system(8).chip.config, Config()):
+            self.assertEqual((defaults.flash_ws_model, defaults.flash_refill_branch, defaults.flash_refill_busy,
+                              defaults.flash_line_bytes), ("uniform", 1, 1, 16))
 
 
 if __name__ == "__main__":
