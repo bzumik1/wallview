@@ -58,7 +58,18 @@ cat >"$inc/linux/kernel.h" <<'EOF'
 #ifndef FAKE_KERNEL_H
 #define FAKE_KERNEL_H
 
+#include <stdbool.h>
+
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define min(a, b) ((a) < (b) ? (a) : (b))
+
+#endif
+EOF
+cat >"$inc/time.h" <<'EOF'
+#ifndef FAKE_TIME_H
+#define FAKE_TIME_H
+
+unsigned long get_timer(unsigned long base);
 
 #endif
 EOF
@@ -68,6 +79,7 @@ cat >"$tmp/sim.h" <<'EOF'
 #define SIM_H
 
 #define SIM_UNTOUCHED 0xcafef00du
+#define SIM_FIRST_MS 1234
 
 struct sim_segment {
 	unsigned long until_ms;
@@ -75,8 +87,8 @@ struct sim_segment {
 	int ret;
 };
 
-extern unsigned int sim_os_reg0, sim_os_reg7, sim_os_reg8, sim_rst_st, sim_status_at_read;
-extern unsigned long sim_ms, sim_samples, sim_stray, sim_resets;
+extern unsigned int sim_os_reg0, sim_os_reg7, sim_os_reg8, sim_os_reg9, sim_rst_st, sim_status_at_read;
+extern unsigned long sim_ms, sim_cost_ms, sim_samples, sim_stray, sim_resets;
 extern const char *sim_bad_name;
 extern int sim_bad_channel;
 
@@ -92,10 +104,11 @@ cat >"$tmp/sim.c" <<'EOF'
 #define OS_REG0 0xff010200UL
 #define OS_REG7 0xff01021cUL
 #define OS_REG8 0xff010220UL
+#define OS_REG9 0xff010224UL
 #define RST_ST 0xff2b00b4UL
 
-unsigned int sim_os_reg0, sim_os_reg7, sim_os_reg8, sim_rst_st, sim_status_at_read;
-unsigned long sim_ms, sim_samples, sim_stray, sim_resets;
+unsigned int sim_os_reg0, sim_os_reg7, sim_os_reg8, sim_os_reg9, sim_rst_st, sim_status_at_read;
+unsigned long sim_ms, sim_cost_ms, sim_samples, sim_stray, sim_resets;
 const char *sim_bad_name;
 int sim_bad_channel;
 static const struct sim_segment *segments;
@@ -106,6 +119,7 @@ void sim_reset(unsigned int rst_st, unsigned int os_reg7, const struct sim_segme
 	sim_os_reg7 = os_reg7;
 	sim_os_reg0 = 0;
 	sim_os_reg8 = SIM_UNTOUCHED;
+	sim_os_reg9 = SIM_UNTOUCHED;
 	sim_status_at_read = 0;
 	sim_ms = 0;
 	sim_samples = 0;
@@ -134,6 +148,8 @@ void fake_writel(unsigned int value, unsigned long addr)
 		sim_os_reg0 = value;
 	else if (addr == OS_REG8)
 		sim_os_reg8 = value;
+	else if (addr == OS_REG9)
+		sim_os_reg9 = value;
 	else
 		sim_stray++;
 }
@@ -141,6 +157,11 @@ void fake_writel(unsigned int value, unsigned long addr)
 void mdelay(unsigned long ms)
 {
 	sim_ms += ms;
+}
+
+unsigned long get_timer(unsigned long base)
+{
+	return SIM_FIRST_MS + sim_ms - base;
 }
 
 int adc_channel_single_shot(const char *name, int channel, unsigned int *data)
@@ -155,6 +176,7 @@ int adc_channel_single_shot(const char *name, int channel, unsigned int *data)
 		sim_bad_channel = channel;
 	while (s && s->until_ms && sim_ms >= s->until_ms)
 		s++;
+	sim_ms += sim_cost_ms;
 	if (!s) {
 		*data = 1021;
 		return 0;
@@ -214,13 +236,33 @@ static void expect(const char *name, unsigned int rst_st, unsigned int os_reg7,
 	check(sim_bad_name == 0 && sim_bad_channel == 0, name);
 	check(sim_os_reg8 == status, name);
 	check(sim_samples == 0 || sim_status_at_read == STARTED, name);
+	check(sim_samples ? (sim_os_reg9 & 0xffff) == SIM_FIRST_MS : sim_os_reg9 == SIM_UNTOUCHED, name);
 	if (got != pressed || sim_samples > max_samples || sim_ms > max_ms || sim_os_reg8 != status)
 		printf("  %s: pressed %d, %lu samples, %lu ms, status 0x%08x\n",
 		       name, got, sim_samples, sim_ms, sim_os_reg8);
 }
 
+static void chatter(struct sim_segment *seg, unsigned long half_ms, unsigned long hold_ms)
+{
+	unsigned long at = hold_ms ? hold_ms : half_ms;
+	int i;
+
+	for (i = 0; at < 9000; i++) {
+		seg[i].until_ms = at;
+		seg[i].raw = i % 2 ? UP : DOWN;
+		seg[i].ret = 0;
+		at += half_ms;
+	}
+	seg[i].until_ms = END;
+	seg[i].raw = DOWN;
+	seg[i].ret = 0;
+}
+
 int main(void)
 {
+	static struct sim_segment contact[1000];
+	const unsigned long half_ms[] = { 10, 20, 50, 60, 100, 250, 500, 900, 990 };
+	unsigned int i;
 	const struct sim_segment released[] = { { END, UP, 0 } };
 	const struct sim_segment stuck[] = { { END, DOWN, 0 } };
 	const struct sim_segment zero[] = { { END, 0, 0 } };
@@ -233,10 +275,10 @@ int main(void)
 		{ 3000, DOWN, 0 }, { END, UP, 0 },
 	};
 	const struct sim_segment late_click[] = {
-		{ 2000, DOWN, 0 }, { 7990, UP, 0 }, { 8100, DOWN, 0 }, { END, UP, 0 },
+		{ 2000, DOWN, 0 }, { 6900, UP, 0 }, { 7200, DOWN, 0 }, { END, UP, 0 },
 	};
 	const struct sim_segment last_click[] = {
-		{ 2000, DOWN, 0 }, { 7900, UP, 0 }, { 7950, DOWN, 0 }, { END, UP, 0 },
+		{ 5000, DOWN, 0 }, { 6500, UP, 0 }, { 6900, DOWN, 0 }, { END, UP, 0 },
 	};
 	const struct sim_segment bounce[] = {
 		{ 2000, DOWN, 0 }, { 2020, UP, 0 }, { 2030, DOWN, 0 }, { 3000, UP, 0 },
@@ -244,17 +286,21 @@ int main(void)
 		{ 3630, DOWN, 0 }, { END, UP, 0 },
 	};
 	const struct sim_segment short_first[] = {
-		{ 30, DOWN, 0 }, { 1000, UP, 0 }, { 1300, DOWN, 0 }, { END, UP, 0 },
+		{ 900, DOWN, 0 }, { 1000, UP, 0 }, { 1300, DOWN, 0 }, { END, UP, 0 },
 	};
 	const struct sim_segment fault_late[] = {
 		{ 2000, DOWN, 0 }, { 3000, UP, 0 }, { 3300, DOWN, 0 }, { END, 0, -110 },
 	};
 	const struct sim_segment ramp[] = {
-		{ 1000, 0, 0 }, { 2000, 100, 0 }, { 3000, 300, 0 }, { 4000, 600, 0 },
+		{ 1500, 0, 0 }, { 2000, 100, 0 }, { 3000, 300, 0 }, { 4000, 600, 0 },
 		{ 5000, 800, 0 }, { END, 1000, 0 },
 	};
 	const struct sim_segment between[] = {
 		{ 2000, DOWN, 0 }, { 3000, 600, 0 }, { 3300, DOWN, 0 }, { END, 700, 0 },
+	};
+	const struct sim_segment third_press[] = {
+		{ 2000, DOWN, 0 }, { 3000, UP, 0 }, { 3300, DOWN, 0 }, { 4000, UP, 0 },
+		{ END, DOWN, 0 },
 	};
 	const struct sim_segment first_up[] = {
 		{ 10, UP, 0 }, { 2000, DOWN, 0 }, { 3000, UP, 0 }, { 3300, DOWN, 0 }, { END, UP, 0 },
@@ -265,12 +311,12 @@ int main(void)
 	expect("ADC reads 0: normal boot after the window", 0, FIRST, zero, 0, WINDOW_OVER(0), 802, 8010);
 	expect("ADC error: normal boot at once", 0, FIRST, fault, 0, ADC_ERROR(0), 1, 0);
 	expect("ADC mid-scale (floating): normal boot at once", 0, FIRST, middle, 0, NOT_HELD(570), 1, 0);
-	expect("gesture: download", 0, FIRST, gesture, 1, DOWNLOAD(DOWN), 400, 4000);
-	expect("gesture with bounces: download", 0, FIRST, bounce, 1, DOWNLOAD(DOWN), 400, 4000);
+	expect("gesture: download", 0, FIRST, gesture, 1, DOWNLOAD(DOWN), 450, 4400);
+	expect("gesture with bounces: download", 0, FIRST, bounce, 1, DOWNLOAD(DOWN), 480, 4700);
 	expect("gesture completed at the end of the window: download", 0, FIRST, last_click, 1, DOWNLOAD(DOWN), 802, 8010);
 	expect("gesture completed after the window: normal boot", 0, FIRST, late_click, 0, WINDOW_OVER(DOWN), 802, 8010);
 	expect("hold then release only: normal boot", 0, FIRST, hold_release, 0, WINDOW_OVER(DOWN), 802, 8010);
-	expect("first press shorter than the debounce: normal boot", 0, FIRST, short_first, 0, NOT_HELD(DOWN), 4, 40);
+	expect("first press shorter than the hold: normal boot", 0, FIRST, short_first, 0, NOT_HELD(DOWN), 91, 900);
 	expect("ADC error during the gesture: normal boot", 0, FIRST, fault_late, 0, ADC_ERROR(DOWN), 400, 4000);
 	expect("slow drift 0 to 1000: normal boot", 0, FIRST, ramp, 0, WINDOW_OVER(0), 802, 8010);
 	expect("release only to mid-scale: normal boot", 0, FIRST, between, 0, WINDOW_OVER(DOWN), 802, 8010);
@@ -280,10 +326,32 @@ int main(void)
 	expect("first global soft reset start: key not read", 0x01, FIRST, gesture, 0, SKIPPED, 0, 0);
 	expect("second global soft reset start: key not read", 0x02, FIRST, gesture, 0, SKIPPED, 0, 0);
 	expect("reset status bit 5: key not read", 0x20, FIRST, gesture, 0, SKIPPED, 0, 0);
-	expect("reset status upper bits ignored", 0x00ff0000, FIRST, gesture, 1, DOWNLOAD(DOWN), 400, 4000);
+	expect("reset status upper bits ignored", 0x00ff0000, FIRST, gesture, 1, DOWNLOAD(DOWN), 450, 4400);
 	expect("second start: key not read", 0, 0x57565402, gesture, 0, SKIPPED, 0, 0);
 	expect("start after the guard: key not read", 0, 0x57564702, gesture, 0, SKIPPED, 0, 0);
 	expect("OS_REG7 zero: key not read", 0, 0, gesture, 0, SKIPPED, 0, 0);
+
+	expect("third press during the last rest: normal boot", 0, FIRST, third_press, 0,
+	       WINDOW_OVER(DOWN), 802, 8010);
+	for (i = 0; i < sizeof(half_ms) / sizeof(half_ms[0]); i++) {
+		chatter(contact, half_ms[i], 0);
+		expect("chattering contact, low first: normal boot", 0, FIRST, contact, 0,
+		       NOT_HELD(DOWN), 100, 1000);
+		chatter(contact, half_ms[i], 3000);
+		expect("held, then chattering: normal boot", 0, FIRST, contact, 0,
+		       WINDOW_OVER(DOWN), 802, 8010);
+	}
+
+	sim_cost_ms = 7;
+	expect("stuck key, slow samples: same window", 0, FIRST, stuck, 0, WINDOW_OVER(DOWN), 480, 8020);
+	expect("released key, slow sample: one sample", 0, FIRST, released, 0, NOT_HELD(UP), 1, 7);
+	expect("gesture, slow samples: download", 0, FIRST, gesture, 1, DOWNLOAD(DOWN), 300, 4500);
+	sim_cost_ms = 0;
+
+	expect("trace of an error in the last step", 0, FIRST, fault_late, 0, ADC_ERROR(DOWN), 400, 4000);
+	check(sim_os_reg9 == (110u << 24 | 3u << 16 | SIM_FIRST_MS), "OS_REG9 error, step and time");
+	expect("trace of a stuck key", 0, FIRST, stuck, 0, WINDOW_OVER(DOWN), 802, 8010);
+	check(sim_os_reg9 == (1u << 16 | SIM_FIRST_MS), "OS_REG9 step 1 for a stuck key");
 
 	check(wv_key_level(0, 30) == WV_KEY_DOWN, "level 30 is down");
 	check(wv_key_level(0, 31) == WV_KEY_BETWEEN, "level 31 is between");
@@ -302,6 +370,25 @@ src=$tmp/board/itead/nspanel_pro_86
 "$tmp/test"
 
 [ -n "$tree" ] || exit 0
+
+dtb=$tree/u-boot.dtb
+value() {
+	sed -n "s/^#define $1[[:space:]]*//p" "$src/boot_key.h" | tr -d '"'
+}
+adc=/$(value WV_KEY_ADC)
+full_uv=$(fdtget "$dtb" /adc-keys keyup-threshold-microvolt)
+down_uv=$(($(value WV_KEY_DOWN_MAX) * full_uv / 1024))
+up_uv=$(($(value WV_KEY_UP_MIN) * full_uv / 1024))
+[ "$(fdtget "$dtb" "$adc" status)" = okay ]
+[ -n "$(fdtget "$dtb" "$adc" vref-supply)" ]
+[ "$(fdtget "$dtb" /adc-keys io-channels)" = "$(fdtget "$dtb" "$adc" phandle) $(value WV_KEY_CHANNEL)" ]
+[ "$(fdtget "$dtb" /adc-keys/vol-up-key press-threshold-microvolt)" -lt "$down_uv" ]
+for key in vol-down-key home-key menu-key esc-key; do
+	uv=$(fdtget "$dtb" "/adc-keys/$key" press-threshold-microvolt)
+	[ "$uv" -gt "$down_uv" ]
+	[ "$uv" -lt "$up_uv" ]
+done
+echo "device tree checks passed"
 
 cp "$tree/arch/arm/include/asm/arch-rockchip/boot_mode.h" "$inc/asm/arch-rockchip/"
 for h in command.h env.h log.h linux/printk.h dm/device.h dm/uclass.h; do
