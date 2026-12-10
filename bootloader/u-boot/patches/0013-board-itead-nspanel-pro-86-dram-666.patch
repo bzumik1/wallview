@@ -1,0 +1,310 @@
+diff --git a/arch/arm/include/asm/arch-rockchip/sdram_px30.h b/arch/arm/include/asm/arch-rockchip/sdram_px30.h
+index bf0cd01e..fdad13e4 100644
+--- a/arch/arm/include/asm/arch-rockchip/sdram_px30.h
++++ b/arch/arm/include/asm/arch-rockchip/sdram_px30.h
+@@ -131,4 +131,6 @@ struct px30_sdram_params {
+ };
+ 
+ int sdram_init(void);
++int px30_sdram_use_666(void);
++
+ #endif
+diff --git a/arch/arm/mach-rockchip/px30-board-tpl.c b/arch/arm/mach-rockchip/px30-board-tpl.c
+index d2c09a10..ed91004b 100644
+--- a/arch/arm/mach-rockchip/px30-board-tpl.c
++++ b/arch/arm/mach-rockchip/px30-board-tpl.c
+@@ -12,6 +12,11 @@ __weak void tpl_board_init(void)
+ {
+ }
+ 
++__weak int tpl_board_dram_check(int ret)
++{
++	return ret;
++}
++
+ __weak void tpl_board_dram_done(int ret)
+ {
+ }
+@@ -40,6 +45,7 @@ void board_init_f(ulong dummy)
+ 	rockchip_stimer_init();
+ 
+ 	ret = sdram_init();
++	ret = tpl_board_dram_check(ret);
+ 	tpl_board_dram_done(ret);
+ 	if (ret) {
+ 		printascii("sdram_init failed\n");
+diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
+index fbd9cb9f..cf0e9752 100644
+--- a/board/itead/nspanel_pro_86/Makefile
++++ b/board/itead/nspanel_pro_86/Makefile
+@@ -3,4 +3,5 @@
+ obj-y	+= nspanel_pro_86.o
+ obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
+ obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
++obj-$(CONFIG_$(PHASE_)RAM_PX30_DDR3_666)	+= dram_666.o
+ obj-$(CONFIG_SPL_BUILD)	+= spl_guard.o
+diff --git a/board/itead/nspanel_pro_86/boot_regs.h b/board/itead/nspanel_pro_86/boot_regs.h
+index c013e84a..7783a535 100644
+--- a/board/itead/nspanel_pro_86/boot_regs.h
++++ b/board/itead/nspanel_pro_86/boot_regs.h
+@@ -5,8 +5,15 @@
+ 
+ #include <asm/io.h>
+ 
++#define WV_OS_REG2		0xff010208UL
++#define WV_OS_REG3		0xff01020cUL
++#define WV_OS_REG4		0xff010210UL
++#define WV_OS_REG5		0xff010214UL
++#define WV_OS_REG6		0xff010218UL
+ #define WV_OS_REG7		0xff01021cUL
++#define WV_CRU_GLB_RST_ST	0xff2b00b4UL
+ #define WV_CRU_GLB_RST_CON	0xff2b00c0UL
++#define WV_PHY_GATE		0xff2a03ecUL
+ #define WV_GLB_RST_CON_WDT_SND	0x1
+ 
+ #define WV_WDT_BASE		0xff1e0000UL
+diff --git a/board/itead/nspanel_pro_86/dram_666.c b/board/itead/nspanel_pro_86/dram_666.c
+new file mode 100644
+index 00000000..ac88b3ec
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/dram_666.c
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <asm/io.h>
++#include <asm/arch-rockchip/i2c.h>
++#include <linux/delay.h>
++#include "boot_guard.h"
++#include "boot_regs.h"
++#include "dram_666.h"
++
++static int wv_dram_at_666;
++
++static int wv_dram_wanted(unsigned int os_reg7, unsigned int glb_rst_st)
++{
++	return wv_tries(os_reg7) == 1 && !(glb_rst_st & WV_DRAM_SOC_RESETS);
++}
++
++static void wv_dram_result(enum wv_dram_status status)
++{
++	writel(WV_DRAM_RESULT_MAGIC | status, WV_OS_REG5);
++}
++
++static int wv_i2c_step(unsigned int con, unsigned long reg, unsigned int value,
++		       unsigned int done)
++{
++	unsigned int ipd;
++	int i;
++
++	writel(I2C_IPD_ALL_CLEAN, WV_I2C0_IPD);
++	writel(I2C_CON_EN | con, WV_I2C0_CON);
++	writel(value, reg);
++
++	for (i = 0; i < WV_I2C_POLLS; i++) {
++		ipd = readl(WV_I2C0_IPD);
++		if (ipd & I2C_NAKRCVIPD)
++			break;
++		if (ipd & done)
++			return 0;
++		udelay(WV_I2C_POLL_US);
++	}
++
++	return -1;
++}
++
++static int wv_i2c_xfer(unsigned int con, unsigned long reg, unsigned int count,
++		       unsigned int done)
++{
++	int ret;
++
++	ret = wv_i2c_step(I2C_CON_START, WV_I2C0_IEN, I2C_IPD_ALL_CLEAN,
++			  I2C_STARTIPD);
++	if (!ret)
++		ret = wv_i2c_step(con, reg, count, done);
++	ret |= wv_i2c_step(I2C_CON_STOP, WV_I2C0_IEN, I2C_IPD_ALL_CLEAN,
++			   I2C_STOPIPD);
++	writel(0, WV_I2C0_CON);
++
++	return ret;
++}
++
++static int wv_vdd_log_read(void)
++{
++	writel(I2C_MRXADDR_SET(1, WV_PMIC_ADDR << 1 | 1), WV_I2C0_MRXADDR);
++	writel(I2C_MRXRADDR_SET(1, WV_PMIC_BUCK1_ON_VSEL), WV_I2C0_MRXRADDR);
++	if (wv_i2c_xfer(I2C_CON_MOD(I2C_MODE_TRX) | I2C_CON_LASTACK,
++			WV_I2C0_MRXCNT, 1, I2C_MBRFIPD))
++		return -1;
++
++	return readl(WV_I2C0_RXDATA0) & 0xff;
++}
++
++static int wv_vdd_log_write(unsigned int vsel)
++{
++	writel(WV_PMIC_ADDR << 1 | WV_PMIC_BUCK1_ON_VSEL << 8 | vsel << 16,
++	       WV_I2C0_TXDATA0);
++
++	return wv_i2c_xfer(I2C_CON_MOD(I2C_MODE_TX), WV_I2C0_MTXCNT, 3,
++			   I2C_MBTFIPD);
++}
++
++static int wv_vdd_log_raise(void)
++{
++	unsigned int clksel = readl(WV_CRU_CLKSEL49);
++	int before;
++	int after;
++
++	writel(WV_CLKSEL49_I2C0_24M, WV_CRU_CLKSEL49);
++	writel(WV_GPIO0B_I2C0, WV_PMUGRF_GPIO0B_IOMUX);
++	writel(WV_I2C_100KHZ_FROM_24M, WV_I2C0_CLKDIV);
++
++	before = wv_vdd_log_read();
++	after = before;
++	if (before >= 0 && before < WV_VDD_LOG_TARGET) {
++		after = wv_vdd_log_write(WV_VDD_LOG_TARGET);
++		if (!after)
++			after = wv_vdd_log_read();
++		udelay(WV_VDD_LOG_SETTLE_US);
++	}
++	writel(0, WV_I2C0_IEN);
++	writel(WV_CLKSEL49_I2C0_MASK | (clksel & 0xff), WV_CRU_CLKSEL49);
++	writel(WV_VDD_LOG_MAGIC | (before & 0xff) << 8 | (after & 0xff),
++	       WV_OS_REG4);
++
++	return after >= WV_VDD_LOG_TARGET && after <= WV_VDD_LOG_MAX ? 0 : -1;
++}
++
++static unsigned int wv_dram_pattern(unsigned long addr, unsigned int invert)
++{
++	return ((unsigned int)(addr >> 2) * WV_DRAM_TEST_HASH) ^ invert;
++}
++
++static int wv_dram_test(void)
++{
++	unsigned long addr;
++	unsigned int value;
++	int pass;
++	int bit;
++
++	for (pass = 0; pass < 4; pass++)
++		for (bit = 2; bit <= WV_DRAM_TOP_BIT; bit++)
++			for (addr = 1ul << bit;
++			     addr < (1ul << bit) + WV_DRAM_TEST_SIZE;
++			     addr += 4) {
++				value = wv_dram_pattern(addr, pass & 2 ? ~0u : 0);
++				if (!(pass & 1))
++					writel(value, addr);
++				else if (readl(addr) != value)
++					return -1;
++			}
++
++	return 0;
++}
++
++static unsigned int wv_dram_gate(void)
++{
++	unsigned int gate = 0;
++	int i;
++
++	for (i = 3; i >= 0; i--)
++		gate = gate << 8 | (readl(WV_PHY_GATE + 4 * i) & 0xff);
++
++	return gate;
++}
++
++int px30_sdram_use_666(void)
++{
++	wv_dram_at_666 = 0;
++	if (!wv_dram_wanted(readl(WV_OS_REG7), readl(WV_CRU_GLB_RST_ST)))
++		return 0;
++
++	if (wv_vdd_log_raise()) {
++		wv_dram_result(WV_DRAM_NO_VDD_LOG);
++		return 0;
++	}
++
++	wv_dram_result(WV_DRAM_ATTEMPT);
++	wv_dram_at_666 = 1;
++
++	return 1;
++}
++
++int tpl_board_dram_check(int ret)
++{
++	enum wv_dram_status status = WV_DRAM_TRAINED;
++
++	if (!wv_dram_at_666)
++		return ret;
++
++	writel(wv_dram_gate(), WV_OS_REG6);
++	if (ret)
++		status = WV_DRAM_INIT_FAILED;
++	else if (readl(WV_OS_REG2) != WV_DRAM_OS_REG2 ||
++		 readl(WV_OS_REG3) != WV_DRAM_OS_REG3)
++		status = WV_DRAM_GEOMETRY;
++	else if (wv_dram_test())
++		status = WV_DRAM_DATA;
++	wv_dram_result(status);
++
++	return status == WV_DRAM_TRAINED ? 0 : -1;
++}
+diff --git a/board/itead/nspanel_pro_86/dram_666.h b/board/itead/nspanel_pro_86/dram_666.h
+new file mode 100644
+index 00000000..566a5ed9
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/dram_666.h
+@@ -0,0 +1,54 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __NSPANEL_PRO_86_DRAM_666_H
++#define __NSPANEL_PRO_86_DRAM_666_H
++
++#define WV_DRAM_RESULT_MAGIC	0x57444d00u
++#define WV_DRAM_RESULT_MASK	0xffffff00u
++#define WV_DRAM_SOC_RESETS	0x3fu
++#define WV_DRAM_OS_REG2		0x10006aa1u
++#define WV_DRAM_OS_REG3		0x20000001u
++#define WV_DRAM_TOP_BIT		30
++#define WV_DRAM_TEST_SIZE	0x1000ul
++#define WV_DRAM_TEST_HASH	0x9e3779b1u
++
++#define WV_VDD_LOG_MAGIC	0x57420000u
++#define WV_VDD_LOG_TARGET	0x32
++#define WV_VDD_LOG_MAX		0x44
++#define WV_VDD_LOG_SETTLE_US	500
++
++#define WV_PMIC_ADDR		0x20u
++#define WV_PMIC_BUCK1_ON_VSEL	0xbbu
++
++#define WV_PMUGRF_GPIO0B_IOMUX	0xff010004UL
++#define WV_GPIO0B_I2C0		0x000f0005u
++#define WV_CRU_CLKSEL49		0xff2b01c4UL
++#define WV_CLKSEL49_I2C0_MASK	0x00ff0000u
++#define WV_CLKSEL49_I2C0_24M	0x00ff0080u
++
++#define WV_I2C0_BASE		0xff180000UL
++#define WV_I2C0_CON		(WV_I2C0_BASE + 0x000)
++#define WV_I2C0_CLKDIV		(WV_I2C0_BASE + 0x004)
++#define WV_I2C0_MRXADDR		(WV_I2C0_BASE + 0x008)
++#define WV_I2C0_MRXRADDR	(WV_I2C0_BASE + 0x00c)
++#define WV_I2C0_MTXCNT		(WV_I2C0_BASE + 0x010)
++#define WV_I2C0_MRXCNT		(WV_I2C0_BASE + 0x014)
++#define WV_I2C0_IEN		(WV_I2C0_BASE + 0x018)
++#define WV_I2C0_IPD		(WV_I2C0_BASE + 0x01c)
++#define WV_I2C0_TXDATA0		(WV_I2C0_BASE + 0x100)
++#define WV_I2C0_RXDATA0		(WV_I2C0_BASE + 0x200)
++#define WV_I2C_100KHZ_FROM_24M	0x000e000eu
++#define WV_I2C_POLL_US		10
++#define WV_I2C_POLLS		1000
++
++enum wv_dram_status {
++	WV_DRAM_NONE = 0x00,
++	WV_DRAM_ATTEMPT = 0x01,
++	WV_DRAM_TRAINED = 0x02,
++	WV_DRAM_INIT_FAILED = 0x03,
++	WV_DRAM_GEOMETRY = 0x04,
++	WV_DRAM_DATA = 0x05,
++	WV_DRAM_NO_VDD_LOG = 0x14,
++};
++
++#endif
