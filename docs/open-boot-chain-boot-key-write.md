@@ -125,7 +125,7 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 
 `0016` acts on every start: it takes the RK809 restart handler out of the loader kernel's device tree, so a panic or `reboot -f` of that kernel goes through the PSCI reset of TF-A v2.15. That path has never run on the panel ([why, and what is known](dram-666-every-start.md#the-psci-reset-of-tf-a)). The proven `u-boot.itb` holds the same TF-A, byte for byte, so the test comes first, as a stage with its own panel lock, #7 `Start` and `Done`. It writes nothing but the marker.
 
-**Before it:** the open chain at 333 MHz with `$I` and `$P` and a confirmed start (parked: `arm $B $I $P`, `reboot`, the S3 pass list), from a `reboot` or a plug cycle, so that `CRU_GLB_RST_ST` bits 5:0 read zero before run 1 (later runs may start from `0x01`; a watchdog would add bit 3, the RK809 clears all). The booted slot runs an image with kernel patch `0011` and the matching initramfs, installed by the coordinator from merged `main`, `good`, `tries=0`; the other slot is good as well. `OS_REG7` reads 0.
+**Before it:** the open chain at 333 MHz with `$I` and `$P` and a confirmed start (parked: `arm $B $I $P`, `reboot`, the S3 pass list), from a `reboot` or a plug cycle, so that `CRU_GLB_RST_ST` bits 5:0 read zero before run 1 (later runs may start from `0x01`; a watchdog would add bit 3, the RK809 clears all). The booted slot runs an image with kernel patch `0011` and the matching initramfs, installed by the coordinator from merged `main`, `good`, `tries=0`; the other slot is good as well. The same image writes the field `tries=` into the boot record (since e1a933a6, #87), which [P0](dram-666-every-start.md#p0-the-fallback-of-u-boot-proper-before-write-3) reads, so it stays in the booted slot until P0 has run. `OS_REG7` reads 0.
 
 1. Lock, kit, hashes. `cat /sys/kernel/reboot/mode` reads `warm`. Another word: stop, the image is not the one meant. Before run 1 note the marker: step 11 of section 4 needs that one.
 2. `rearm $B`, then `verify $B $I $P`: sector 64 `idbloader`, marker `TRIL`. Note `boot_id`.
@@ -136,7 +136,16 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 | 1 | `echo b > /proc/sysrq-trigger` | the PSCI call through TF-A v2.15; the eMMC is not shut down, as in a panic |
 | 2 and 3 | `reboot -f` | the BootROM reads an eMMC that Linux has shut down |
 
-- **PASS of a run:** SSH back within 10 min without a plug cycle, a new `boot_id`, `CRU_GLB_RST_ST` bits 5:0 = `0x01` (the software reset alone; the watchdog would set bit 3), one line `boot chain confirmed: OS_REG7 was 0x57565401, now 0`, header `idbloader`, marker `WTRY`, copy 2 `valid`, DPLL 664 MHz (333 MHz DRAM), the slot `good` and `tries=0` within 15 min, no eMMC error in `dmesg`. Note the time to SSH. The stage passes with three of three.
+- **PASS of a run:** SSH back within 10 min without a plug cycle, a new `boot_id`, `CRU_GLB_RST_ST` bits 5:0 = `0x01` (the software reset alone; the watchdog would set bit 3), one line `boot chain confirmed: OS_REG7 was 0x57565401, now 0`, header `idbloader`, marker `WTRY`, copy 2 `valid`, DPLL 664 MHz (333 MHz DRAM), the slot `good` and `tries=0` within 15 min, no eMMC error in `dmesg`. Note the time to SSH, and `R` and `L` as below. The stage passes with three of three.
+- **Times for P0.** Take `T=$(now)` on the Mac right before the restart command is sent. After the start, with `panel` as in P0, repeat the second line until it took 1 s at most:
+
+  ```sh
+  now() { perl -MTime::HiRes=time -e 'printf "%.1f\n", time'; }
+  a=$(now); up=$(panel 'cut -d" " -f1 /proc/uptime'); b=$(now); echo "$a $b $up $T" | awk '{ printf "took %.1f s, R=%.1f\n", $2 - $1, $2 - $3 - $4 }'
+  panel 'm=$(grep -l "^PARTNAME=misc$" /sys/class/block/*/uevent | cut -d/ -f5); dd if=/dev/$m bs=512 skip=2048 count=1 2>/dev/null | head -n 1'
+  ```
+
+  `R` is the time from the reset to the slot's kernel with 333 MHz training. It is too high by the time of the two connections, about 2 s at most. The last line prints `WALLVIEW-LOG stage=loader label=loader-tries-1 uptime=…`; `L` is that uptime, how long the loader kernel ran before it loaded the slot. Note both for each run. The values of run 1 go into [P0's sheet](dram-666-every-start.md#the-expected-time), because `reboot -f` first shuts the devices down. They do not judge this stage.
 - **Any other result is a FAIL of the stage, no repeat:**
 
 | What is seen | What happened | State |

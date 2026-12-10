@@ -186,7 +186,7 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
 
 | Stage | What | Time | Loader writes |
 |---|---|---|---|
-| P0 | the fallback of U-Boot proper, with the trial's TPL that is on the panel | 45 min | none |
+| P0 | the fallback of U-Boot proper, with the trial's TPL that is on the panel | 45 min | marker (`disarm`; `arm` from the parked state; `rearm` if it stays on the open chain), header of copy 1 (`arm` from the parked state; `s1` at the end) |
 | P1 | new TPL at 333 MHz, guard first | 30 min | copy 1, `smatek` (same bytes), marker |
 | P2 | first 666 MHz start from power-on | 2 h | marker, copy 1 header |
 | P3 | 20 power-on starts, 9 forced fallbacks | 3 h and one night | marker |
@@ -210,16 +210,43 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
 - Write 2 has passed both starts and section 5 of [its plan](open-boot-chain-boot-key-write.md) and has released the lock. Nothing else of it is pending.
 - The coordinator's GO, Jakub's sentence for write 2, which names this start, and the smart plug at hand.
 - The open chain at 333 MHz with `$I` = `7952d03a…` and `$N`, the last start confirmed. Parked: `arm $B $I $N`, `reboot`, and section 5 of that plan.
+- The booted slot runs the image that was installed for [the PSCI stage](open-boot-chain-boot-key-write.md#the-psci-reset-before-the-write), built from merged `main`. `judge` reads `tries` from the boot record of the slot image, not from anything in the kit. `wallview-log boot-record` writes the field `tries=` since e1a933a6 (#87, 2026-12-03), and the loader kernel's `/init` counts `tries` before it starts the slot **[S]**. An older image prints nothing there, and P0 would end as a FAIL with nothing wrong on the panel. Block 2 proves the field on the start before the run.
+- The expected time is in the sheet and keeps its distance: [below](#the-expected-time).
 - No reset cause but the watchdog's in `CRU_GLB_RST_ST` (bits 5:0 `0x00` or `0x08`). The causes add up until the RK809 clears them, so an older soft reset would spoil the judgement. `check` refuses then: one planned `reboot` first.
 - `$I`, `$N`, `$B` with their SHA-256 as in that plan. Its conventions apply: detached `--write`, hashes compared, sysrq guard for each planned `reboot`.
 
+#### The expected time
+
+Only the time tells the shortened watchdog from the long one, so the value is computed and written into the sheet before the run, from what run 1 of the PSCI stage has noted: `R`, reset to kernel of a 333 MHz start, and `L`, the uptime of the loader kernel at its log.
+
+| | Seconds after the kill | Made of |
+|---|---|---|
+| Expected, lower end | 21.5 + `R` | the killed guard's watchdog, then the 333 MHz start |
+| Expected, upper end | 21.5 + (`R` - `L`) + `R` | the same, and the way of the 666 MHz start to U-Boot's script. `R` - `L` is too long for it, because it also holds the jump to the loader kernel and the load of the slot |
+| Limit | 55 | fixed in the script |
+| Long watchdog | 43 + `R` | two full watchdog windows, then the 333 MHz start. From the trial alone it is about 56.5: the 35 s of E3 and one window of 21.5 s, without the 333 MHz training |
+
+**Rule:** P0 runs only if the upper end is at most 52 s and the long case at least 58 s, so 3 s on either side of the limit. They also cover the error of `R`, which can be about 2 s too high. Anything else: P0 waits for a decision, and the limit is not moved in the run. The margin is thin: against the bare 56.5 s it is only 1.5 s, and the rule holds only with `R` of at least 15 s and 2 `R` - `L` of at most 30.5 s.
+
+For that decision: a train-only start of E2 ended through the TPL's long watchdog and then trained at 333 MHz, and its kernel started 70 to 71 s after the kill **[P]**. With `R` well under 27 s this means that the window the TPL arms is longer than 21.5 s, so the long case would be later than the table says.
+
 **Blocks**
 
-1. #7 `Start` with the way back, panel lock, kit (`obc-stage.sh`, `dram-666.sh`, `dram-fallback-gate.sh`, `$B`, `$I`, `$N`) to `/tmp/obc`, hashes compared. Then `disarm` if the marker is not zero. It is allowed here because both starts of write 2 have passed.
-2. On the Mac, with `E` as the evidence folder. The output has no `STOP` and reaches the `uptime` line of `read`; `verify` shows sector 64 `idbloader`, the body `idbloader`, the other ranges `backup`, `smatek: u-boot.itb`, the marker `zero`:
+1. #7 `Start` with the way back and the loader writes of this stage (`disarm`, `s1` at the end, `arm` if it started parked), panel lock, kit (`obc-stage.sh`, `dram-666.sh`, `dram-fallback-gate.sh`, `$B`, `$I`, `$N`) to `/tmp/obc`, hashes compared. Nothing is changed yet.
+2. On the Mac, with `E` as the evidence folder. First the boot record of the current start, read-only:
 
    ```sh
    panel() { ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 root@PANEL "$@"; }
+   panel 'id=$(cut -d- -f1 /proc/sys/kernel/random/boot_id); grep "^boot=$id " /data/wallview/log/boots' | tee "$E/record-before.txt"
+   ```
+
+   Expected: exactly one line, with ` tries=1 `, because the loader kernel counted this start from 0 to 1. Anything else (no line, no field, `-`, another number): P0 does not start and nothing is changed. First decide how `tries` of the second start is read, for example from the loader kernel's own log `loader-tries-2` in `misc`.
+
+   Then `disarm` if the marker is not zero. It is allowed here because both starts of write 2 have passed.
+
+   Then the state before the run. The output has no `STOP` and reaches the `uptime` line of `read`; `verify` shows sector 64 `idbloader`, the body `idbloader`, the other ranges `backup`, `smatek: u-boot.itb`, the marker `zero`:
+
+   ```sh
    panel "cd /tmp/obc && sh obc-stage.sh verify $B $I $N && sh dram-fallback-gate.sh check && sh dram-666.sh read" | tee "$E/before.txt"
    panel 'cat /proc/sys/kernel/random/boot_id' | tee "$E/boot-id-before.txt"
    panel 'dd if=/dev/mmcblk0 bs=512 skip=15269855 count=33 iflag=direct 2>/dev/null | sha256sum' | tee "$E/gpt-before.txt"
@@ -255,7 +282,7 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
 | What | Value | Why |
 |---|---|---|
 | SSH | back by itself within 10 min, new `boot_id` | |
-| `judge`: kernel start | at most 55 s after the kill | it tells U-Boot's shortened watchdog from the long one. A full start without a second reset took 34 and 35 s (E4, E3). P0 adds the way from the reset to U-Boot's script, so about 40 to 49 s are expected. If the script hangs instead, the 21.5 s of the long watchdog come on top of that: at least 56 s, more likely 58 to 65 s |
+| `judge`: kernel start | at most 55 s after the kill | it tells U-Boot's shortened watchdog from the long one. A full start without a second reset took 34 and 35 s (E4, E3). P0 adds the way from the reset to U-Boot's script and the 333 MHz training. [The expected value](#the-expected-time) is in the sheet before the run. If the script hangs instead, the long watchdog ends the start: at least about 56.5 s. A value of 50 to 55 s is a PASS; the report says then that it lies near the limit, and how far it is from the expected value and from the long case |
 | `judge`: `OS_REG5`, gates | `0x57444D02`, each byte within 4 of the vendor's | the first start trained at 666 MHz and was the one U-Boot looks for |
 | `judge`: `OS_REG4` | 0 | the TPL took the request |
 | `judge`: `CRU_GLB_RST_ST` | bits 5:0 exactly `0x08` | only watchdog resets since the last RK809 restart; all 11 runs of E2 read that after two of them. Bit 3 alone would prove nothing, because the killed guard sets it. Another bit next to it means that a soft reset ended the 666 MHz start: a U-Boot exception, or a panic of the loader kernel |
