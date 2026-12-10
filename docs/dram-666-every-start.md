@@ -127,7 +127,7 @@ The limit is 20 sectors of `init_size`. `tpl-sram-check.py` reads them from the 
 - The TPL runs from the ID block and cannot read the eMMC, so its policy can change only with a write of `idbloader.img`. One image for both phases would need a flag that the SPL reads and hands back through a reset. That changes the proven SPL and puts I2C, the cold timing and the trial into the one write that can lose the panel.
 - Phase 2 depends on the trial: without E2b there is no proven fallback, without E4 no reason for it. Skipping the trial would save write 1 and put every unknown into write 3.
 - `s2` of write 3 writes the `u-boot.itb` that is already there once more, with the same bytes. Write 1 does the same, so `smatek` is written three times and changes once.
-- `0016` does nothing until write 3: it looks only at starts that the TPL trained at 666 MHz without a request.
+- The fallback of `0016` does not act until write 3: it looks only at starts that the TPL trained at 666 MHz without a request. Its other part works from write 2 on: every start gives the loader kernel a device tree without the RK809 restart handler, so a restart by that kernel goes through PSCI in TF-A v2.15, which has not run on the panel.
 - Write 3 goes last because #295 does not depend on the DRAM rate. If the trial fails, write 3 does not happen.
 - The SPL in write 3 is byte-identical to the one that runs today (`dfa27d85…`). Only the TPL and an unread size field differ.
 
@@ -152,7 +152,7 @@ Dev panel only, closed. Opening it is rescue and no step here. Conventions, file
 **Gates before P1:**
 1. Every condition of section 3, and the `u-boot.itb` write (#295 with `0016`) finished and judged. **Not #295's pinned `a8d8fe02…`**: that image has no fallback.
 2. #293 and #295 merged, this branch updated on top of them, CI green with `PIN OK`, and the Lima VM build with both pinned hashes.
-3. `obc-stage.sh` of that tree takes this `idbloader.img`, and its `s2` also takes #295's `u-boot.itb` (section 6). The run sheet pins the script's SHA-256.
+3. `obc-stage.sh` of that tree takes this `idbloader.img`, and its `s2` takes the `u-boot.itb` of write 2 because `smatek` already holds it (section 6). The run sheet pins the script's SHA-256.
 4. Fable GO on the final head, the coordinator's GO, and Jakub's own sentence.
 5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. For golden, `golden_sha256` in `wallview-state status` equals the SHA-256 of an image built with both (`backup` is larger than the image, so do not hash the partition). Until then no 666 MHz start.
 6. State B4: vendor chain from copy 2, sector 64 zero, `verify` clean against the backup.
@@ -261,7 +261,7 @@ Checked on 2026-12-10 with #295 at 39c3187c: all patches apply in number order (
 
 Both `idbloader.img` hold the same TPL (`d7117295…`) and SPL (`dfa27d85…`) and differ in the two bytes of the unread size field.
 
-**The `u-boot.itb` write waits for both PRs.** `obc-stage.sh` of the merged tree takes `cbc9332a…` in place of #295's `a8d8fe02…`, and `6c9de3f4…` for P1; `s2` must take that `u-boot.itb` too, which #295 refuses for a file it has not started yet. Otherwise P1 would put the older `u-boot.itb` back, without the BOOT key and without the fallback. #295's plan for the write stays as it is, with the new hash; its review has to look at `0016` as well.
+**The `u-boot.itb` write waits for both PRs.** `obc-stage.sh` takes `cbc9332a…` in place of #295's `a8d8fe02…`, and `6c9de3f4…` in place of `f600cb6e…`. `s2` takes that `u-boot.itb` only if `smatek` holds it whole, so P1 cannot bring it in, and does not have to put the proven one back, which has neither the BOOT key nor the fallback. The write itself is [its own plan](open-boot-chain-boot-key-write.md); its review has to look at `0016` as well.
 
 The BOOT key uses `OS_REG0`, `8` and `9`, this PR `OS_REG4`-`6`.
 

@@ -610,9 +610,25 @@ parked_marker=$(sectors 5882879 1)
 ok "smatek writes only u-boot.itb: header, body, copies 2-5 and the marker stay, whatever the marker holds; it reruns and takes the proven file back"
 
 run_stop s2 $B $I $K
-expect_stop "s2 takes only the u-boot.itb $itb_sha; write $key_sha with smatek\$"
+expect_stop "s2 takes the u-boot.itb $key_sha only if smatek holds it already; write it with smatek\$"
 wr_stop s2 $B $I $K
+smatek_is "$work/itb.pad" "$itb_n" "s2 wrote the new u-boot.itb over the proven one"
 guard_area "s2 with the new u-boot.itb"
+wr smatek $B $I $K
+zero $((5850112 + key_n - 1)) 1
+wr_stop s2 $B $I $K
+expect_stop "s2 takes the u-boot.itb $key_sha only if smatek holds it already; write it with smatek\$"
+guard_area "s2 with a damaged new u-boot.itb"
+wr smatek $B $I $K
+wr s2 $B $I $K
+smatek_is "$key" "$key_n" "s2 changed the new u-boot.itb in smatek"
+run_ok verify $B $I $K
+expect_out "smatek: u-boot.itb"
+expect_out "marker (sector 5882879): WTRY"
+wr s1 $B
+wr smatek $B $I $T
+zero $((5850112 + itb_n)) 3
+marker ""
 key_pin=0000
 for c in "smatek $B $I $K" "arm $B $I $K" "verify $B $I $K" "s2 $B $I $K"; do
 	run_stop $c
@@ -625,7 +641,7 @@ wr_stop smatek $B $I $K
 expect_stop "sha256 of $idb is not the pinned idbloader.img 0000"
 idb_pin=$idb_sha
 smatek_is "$work/itb.pad" "$itb_n" "a refused u-boot.itb was written"
-ok "the new u-boot.itb: smatek, arm and verify take it, s2 refuses it, no other image is taken"
+ok "the new u-boot.itb: smatek, arm and verify take it, s2 only when smatek holds it whole, no other image is taken"
 
 zero 1088 1
 wr_stop smatek $B $I $K

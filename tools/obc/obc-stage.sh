@@ -8,7 +8,7 @@ DEVMEM=${OBC_DEVMEM:-devmem}
 BOOT_TOOL=${OBC_BOOT_TOOL:-wallview-boot}
 NO_REBOOT=${OBC_NO_REBOOT:-/run/wallview/no-reboot}
 HOLD_SECONDS=900
-IDB_PINS=${OBC_IDB_PIN:-6c00ce4e850e9de623603bc56028df12aa6b7d31af34d326ab9545fbf2e18b6f 7952d03aeec66387d2a93462e2d7e02d06c01278b6b7a36ad7fc43863984954b f600cb6e0cc99c8d1895e1257a206b19cec3867271f8b70a369bbb3d3cc97b90}
+IDB_PINS=${OBC_IDB_PIN:-6c00ce4e850e9de623603bc56028df12aa6b7d31af34d326ab9545fbf2e18b6f 7952d03aeec66387d2a93462e2d7e02d06c01278b6b7a36ad7fc43863984954b 6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec}
 ITB_PIN=${OBC_ITB_PIN:-7239bcde182e3f456c96467d3b8918bc911a052f42e94a292f4ec858085da904}
 SMATEK_START=5850112
 SMATEK_SECTORS=32768
@@ -17,7 +17,7 @@ HEADER=64
 COPY2=1088
 COPY1_SECTORS=$((COPY2 - HEADER))
 BACKUP_SECTORS=16384
-KEY_ITB_PIN=${OBC_KEY_ITB_PIN:-a8d8fe020c2aeac06aa31eed1682fe2745911d97a0ea80315b417e41cd101108}
+KEY_ITB_PIN=${OBC_KEY_ITB_PIN:-cbc9332a75665ce3411e6841dfdeb1bf11648b356a1b5c0e7f17421a998f9b32}
 IDB_MAGIC=267430485
 OS_REG7=0xff01021c
 OS_REG7_TRIES4=0x57565404
@@ -52,7 +52,7 @@ usage: $0 [--no-sync] [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   copy2 BACKUP SHA256                 needs a valid header in sector $HEADER and the marker zero: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
 IDBLOADER and ITB must be the pinned production images (idbloader.img one of $IDB_PINS, u-boot.itb $ITB_PIN).
 s1, s2, arm, rearm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
-smatek stops on the same copy 2 check. It, arm and verify also take the u-boot.itb with the BOOT key ($KEY_ITB_PIN); s2 does not.
+smatek stops on the same copy 2 check. It, arm and verify also take the u-boot.itb with the BOOT key ($KEY_ITB_PIN); s2 takes that one only if smatek holds it already.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 With --write, reboots by $BOOT_TOOL and the health supervisor are held for at least $HOLD_SECONDS s. The hold is released when the command succeeds,
 unless a hold was already pending before it or the command is disarm. state and verify are read-only and refuse --write.
@@ -221,8 +221,7 @@ check_itb() {
 	n=$(file_sectors "$TMP/itb")
 	[ "$n" -lt "$SMATEK_SECTORS" ] || die "$1 does not fit smatek before the marker"
 	case $2 in
-	"$ITB_PIN") ;;
-	"$KEY_ITB_PIN") [ "$cmd" != s2 ] || die "s2 takes only the u-boot.itb $ITB_PIN; write $2 with smatek" ;;
+	"$ITB_PIN" | "$KEY_ITB_PIN") ;;
 	*) die "sha256 of $1 is not the pinned u-boot.itb $ITB_PIN or $KEY_ITB_PIN" ;;
 	esac
 	ITB_SECTORS=$n
@@ -411,6 +410,8 @@ cmd_s2() {
 	check_itb "$3" "$4"
 	check_copy2
 	need_header_zero
+	[ "$4" = "$ITB_PIN" ] || disk_is "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" ||
+		die "s2 takes the u-boot.itb $4 only if smatek holds it already; write it with smatek"
 	write_disk "$TMP/itb" 0 "$SMATEK_START" "$ITB_SECTORS" "u-boot.itb to smatek"
 	write_word "$MARKER_SECTOR" WTRY "marker WTRY"
 	write_disk "$TMP/idb" 1 $((HEADER + 1)) $((IDB_SECTORS - 1)) "idbloader body"
