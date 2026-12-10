@@ -807,6 +807,24 @@ mutants), and the vendor-run digests it records must be reproduced by anyone who
 shows at the next run. `verify-all` runs on the uncommitted tree by design (the attestation is committed with the
 change it attests) and does not record a commit.
 
+**Effect of the return window fix (2026-12-10, #296).** The golden digest of the open test firmware and every digest
+of the quick tier (null test, vendor and S) are unchanged, so none of these observables shows the old defect. In the
+scenarios of the route A gate (five scenarios, `uniform` N = 0, `word` N = 1 b0 p0 and all four refill
+combinations of `word` N = 2, our image of #275 at fef025f4 and the vendor image) 54 of 60 runs are identical. Six
+have arrivals in the window, and all of these now tail-chain, 26 cycles earlier:
+
+| Run | Arrivals in the window (exception) | Worst latency of exception 20, cycles | Lost wake-ups |
+|---|---|---|---|
+| ours, N = 2 b1 p1, `driver` / `three` / `palm` | 1 / 25 / 27 (20) | 37.2 → 21.0 | 1 / 24 / 27 → 0 / 12 / 13 |
+| ours, N = 2 b1 p0, `three` / `palm` | 12 / 13 (19) | 31.2, unchanged | 22 / 26 → 12 / 13 |
+| vendor, N = 2 b0 p1, `three` | 1 (17) | 28.3, unchanged | 2, unchanged |
+
+The saved cycles add up over the frames, so INT edges of our image move by up to 519 cycles (21.5 µs); the contents
+and the order of the host events do not change. The arrivals of exception 20 in our b1 p1 runs interrupt a handler of
+lower priority, where the chip may preempt instead of tail-chaining (G-SIM-33), so this gain rests on the model. One
+run samples one phase between the host and the frames, so these counts are no rates: with random delays of the host
+both images have about the same number of window arrivals (58 ours, 54 vendor) and of lost wake-ups (30 and 27).
+
 ## Open questions (provisional IDs)
 
 | ID | Question |
