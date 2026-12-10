@@ -916,8 +916,8 @@ above. Preliminary, because that simulator still misses a tail-chain for an inte
   reload. Four vendor ticks have no partner (`three` at `word` N = 1 b1 and `line` 8 N = 2, `palm` at `line` 16 N = 2):
   our reload comes 2999 to 22803 cycles before them. No tick of ours lacks a partner.
 - The slopes since the last common sleep are over the vendor in 32 of 40 `word` pairs at N > 0, up to 142 transfers
-  without the four shifted runs and `three` at N = 2 b0 (589). Not analysed. From reset they hold except in `three` at
-  `word` N = 1 b1.
+  without the four shifted runs and `three` at N = 2 b0 (589). Analysed below. From reset they hold except in `three` at
+  `word` N = 1 b1, where the extra tick shifted the pairs; with the correction below they hold there too.
 - 36 pairs have `wfi` without a partner, all in the conversion wait of ROM `main_scan`.
 - Lost wake-ups, ours against the vendor (`driver`/`three`/`palm`): `word` N = 2 b0 p0 0/1/0 against 0/2/0, b0 p1 0/11/13
   against 0/2/0, b1 p0 0/22/26 and b1 p1 1/24/27 against none, `line` 16 N = 2 1/25/25 against 1/24/28.
@@ -927,6 +927,79 @@ above. Preliminary, because that simulator still misses a tail-chain for an inte
   comes during the `pop` (3.2 cycles, then the 16 of the return), which is the simulator defect; at p = 0 it comes 2.8
   cycles into the return. The longest return span of each handler is not above the vendor's (IRQ1 19 against 21, IRQ3
   and IRQ4 24 against 24 at `word` N = 2 b1 p0).
+
+Slopes since the last common sleep (2026-12-10, reviewer, numbers only; simulator before #296). 1640 marks are over
+the vendor in 32 of the 40 `word` pairs at N > 0. All of them are asynchronous: exceptions 17, 19 and 20 and the
+arrival of an I²C byte. No `wfi`, `frame_start`, `publish`, INT edge or `cb_row` return is over in any pair.
+- Extra work of ours: none. Between two common sleeps no context of ours (`cb_row`, exceptions 17, 19 and 20, the rest
+  of the thread) has more words or beats than the vendor's, for example `cb_row` 161 words against 168, exception 17 9
+  against 10, exception 20 24 against 26. Single contexts have up to two branches or one vector more; the sum over all
+  of them is below the vendor's at every mark.
+- Finishing earlier: 1618 marks. Ours slept earlier, so it is awake longer when the tick, the conversion end or the
+  byte comes, and the mark sees more of the same work. At the next common sleep every one is under the vendor, at
+  worst -8/-15/-9/-15. Examples: `driver` N = 1 b1 p0 at 275.77 ms +122/138/123/139, ours 707 cycles into `cb_row` and
+  the vendor 206, then -9/-18/-10/-19; `three` N = 2 b0 p0 at 407.08 ms +546/588/547/589, because the vendor lost a
+  wake-up and ours has already done the row, then -142/-251/-158/-267. Without host traffic the exception 17 marks
+  stay (`idle` N = 2 b1: three marks at each p, +2 to +9), so the host is not the cause.
+- Measurement error: 22 marks, all exception 17 in `three` at `word` N = 1 b1 (up to +15410), paired by index after
+  the vendor's extra tick. Fixed: the slopes are judged against the vendor run without the extra tick
+  (`without_ticks`: its marks, counts, handler and return). With an extra tick the slope items also fail when any
+  condition of the tick report below fails. The removed cost is the recorded cost of that handler plus one word that
+  the interrupted code may fetch again. Against vendor runs with the tick suppressed this is exact or one word too
+  strict. The vendor's times are not corrected: its marks after the tick stay 71 to 73 cycles later, less than our
+  smallest lead (89 to 106 cycles at ticks, reloads and conversion starts). The two `three` runs had no common sleep
+  after 388 ms before; now they are judged to the end: no slope from reset is over (at worst -17/-25/-20/-28), 166 marks in
+  each are over since the last common sleep (up to +124/142/124/142), and all of them are gone at the next one (at worst
+  -8/-16/-9/-17).
+
+Proposal, not decided, the gate stays red: do not judge the slopes since the last common sleep at asynchronous marks.
+Their time comes from the timer, the ADC or the host and not from the transfers since the sleep, so the path up to
+them is not the same in both images. Judge them at the sources and at the next common sleep instead. The timer reload
+is -4/-4/-5/-5 at worst in 16 short runs and 95 to 137 cycles earlier than the vendor's. The conversion start is at
+most 0 in all of them but `three` N = 2 b0 p0 (the same lost wake-up of the vendor); it is not a condition, because
+every conversion after the first of a pass starts inside the IRQ3 handler, so its source is the end of the conversion
+before. The slopes from reset stay judged at every mark.
+
+Reports (`first_frames` / `reports`). Apart from the corrected slopes above they change no result until their switch
+at the top of `accept.py` is set:
+- `GATE_TICK_PAIRING`: exception 17 paired by frame, reload in the frame and tick after the reload. A vendor tick
+  without a partner is proven by: our next reload before its expiry and the vendor's after it, our two reload writes
+  not later, the same period, no open stall hit on our reload write, the tick did not end a sleep, no polling pass of
+  the vendor left out of the fetch counts since its reload, and `TICK`, the watchdog count and the period at the first
+  `frame_start` after it as the vendor's or as after the vendor's last frame without an extra tick (both are listed).
+  Besides, no tick of ours without a partner, the same reloads and conversion starts, and none of them later. A vendor
+  tick after the end of the run whose next reload our run does not have is listed as undecided and left out of the
+  vendor run like a proven one, which only lowers its counts.
+- `GATE_RETURN_CLASS`: an IRQ4 byte that arrives in the 16 cycles after the returning instruction of another handler,
+  with no instruction in between, is a class of its own. Its cap (the vendor's longest return of that handler and the
+  unstacking, minus 1) can only fail if the vendor's return is shorter than the unstacking, so what holds the class
+  are the other conditions: not later than the vendor, longest and total return cycles, returns per frame and blocked
+  cycles with the returns not above the vendor's.
+- `GATE_CHAIN_BOUND`: tail-chained IRQ4 entries. Proposed bound: behind a handler that blocks IRQ4 (exceptions 17 and
+  20) the length of the vendor's handler of the same index plus the chain, behind exception 19 the vendor's longest
+  returning instruction plus the chain, and none later than the vendor's.
+- `GATE_ASYNC_SLOPES`: the proposal above.
+- `RETURN_VARIANTS`: empty. It takes the simulator option for a higher-priority interrupt during the returning
+  instruction (tail-chain or preempt) as one more corner dimension; the variant runs where either image has such an
+  arrival (`arrivals_in_returns`).
+
+The reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix of
+#296):
+- Ticks: all conditions hold. In the three pairs with an extra vendor tick our reload comes 108 and 69 (`three` at
+  `word` N = 1 b1 p0 and p1) and 370 cycles (`palm` at `line` 16 N = 2) before our own timer would have expired again.
+  `TICK` is 1 for ours and 2 for the vendor at the next `frame_start`, so the proof uses the vendor's state after its
+  last frame without an extra tick (1). The watchdog count is 0 at every `frame_start`, so that part tests nothing.
+- Returns: `palm` at `word` N = 2 b1 p0 has 27 entries with a wait of 13.2 cycles, on both simulators. The waits of
+  19.2 cycles at p1 (`palm` 27, `three` 25) were the simulator defect; with the fix they are tail-chained. Two pairs
+  fail, in neither is a return of ours longer: `palm` at `line` 16 N = 2 has 47888 return cycles of exception 19
+  against 47882 (30 nested bytes against 27, 2 cycles each to fetch the line again), `three` at `word` N = 2 b0 p0
+  51939 against 51402 because 48 returns of the vendor tail-chain against 22 of ours.
+- Tail-chains: 27 and 25 entries of ours at p1 with the fix, none of the vendor's, all behind exception 19, latency
+  11.2 cycles against a bound of 18, none late. No run has a chain behind exception 17 or 20.
+- Arrivals in a returning instruction: the same 27 and 25 of ours, none of the vendor's, and one more of ours in
+  `driver` at `word` N = 2 b1 p1. Of the pairs run so far only these need the second variant of the simulator.
+- Lost wake-ups with the fix, ours against the vendor: `palm` at `word` N = 2 b1 13/0 (p0) and 13/0 (p1), `three` b1
+  p1 12/0; without it 26/0 and 27/0 in `palm`. The fix alone removes about half of them.
 
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4

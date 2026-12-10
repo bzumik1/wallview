@@ -16,6 +16,13 @@ def disassemble(halfwords, literal):
     return image, {ins.address: ins for ins in cs.disasm(image[:2 * len(halfwords)], 0)}
 
 
+def has_rom():
+    import importlib.util
+    if not importlib.util.find_spec("unicorn"):
+        return False
+    return accept.sim_imports()[3].ROM_PATH.exists()
+
+
 class StaticScan(unittest.TestCase):
     def setUp(self):
         self.image, self.insns = disassemble(ZEROING, STRAIGHT_BASE)
@@ -308,6 +315,411 @@ class FramesGate(unittest.TestCase):
         vendor = frames({"exception 19": [100, 200]}, [], end=250)
         ours = frames({"exception 19": [100]}, [], end=250)
         self.assertFalse(accept.frames_rows(ours, vendor, 0.0)["exception 19"]["count_ok"])
+
+
+class ExtraTick(unittest.TestCase):
+    RELOADS = (100, 250, 400, 580)
+    EARLIER = (100, 250, 390, 480)
+    TAKEN = ((210, 0), (360, 1), (450, 2), (510, 2))
+    ONE, TWO = (1, 0, 100), (2, 0, 100)
+
+    def run_of(self, reloads, taken, last_state, slept=(50,) * 5):
+        handlers = [{"exc": 17, "begin": t - 2, "cost": (9, 4, 1, 2, 1)} for t, _ in taken]
+        ticks = [{"t": t, "expiry": t - 16, "key": (reload, 0, 2 if t == 510 else 1), "reload": reload, "woke": False,
+                  "polls": 7, "handler": handler} for (t, reload), handler in zip(taken, handlers)]
+        counts = [(90,) * 5] * len(reloads)
+        log = {"reloads": [{"t": t, "key": (k, 0), "period": 100, "counts": count, "sleeps": 0, "polls": 7,
+                            "ticks": sum(reload == k for _, reload in taken)}
+                           for k, (t, count) in enumerate(zip(reloads, counts))],
+               "ticks": ticks, "handlers": handlers, "rows": [], "starts": [{"t": t} for t in (120, 320)],
+               "returns": [{"handler": handler, "exc": 17, "from": 1, "decided": 2, "end": 18, "to": "rom",
+                            "blocks": True}
+                           for handler in handlers],
+               "states": [(t - 5, state) for t, state in zip(reloads[1:], (self.ONE, self.ONE, last_state))]}
+        events = {"exception 17": [t for t, _ in taken], "publish": [505, 700], "wfi": [600]}
+        return dict(frames(events, [], counts={"exception 17": [(5,) * 5] * len(taken), "publish": [(90,) * 5] * 2,
+                                               "wfi": [slept]},
+                           wfi_keys=[(3, len(taken), 0, 0, 0, 0)]), log=log, stalls=[],
+                    sources={17: list(range(len(taken)))}, sleeps={"exception 17": [0] * len(taken), "publish": [0, 1],
+                                                              "wfi": [0]})
+
+    def setUp(self):
+        self.vendor = self.run_of(self.RELOADS, self.TAKEN, self.TWO)
+        self.ours = self.run_of(self.EARLIER, self.TAKEN[:3], self.ONE, (40, 46, 49, 48, 49))
+
+    def failed(self):
+        row = accept.tick_rows(self.ours, self.vendor)
+        proofs = [name for proof in row["unpaired_vendor"] for name, ok in proof.items() if ok is False]
+        return [name.split(",")[0] for name, ok in row["conditions"].items() if not ok] + proofs
+
+    def test_a_tick_prevented_by_our_earlier_reload_is_proven(self):
+        row = accept.tick_rows(self.ours, self.vendor)
+        self.assertEqual(self.failed(), [])
+        proof = row["unpaired_vendor"][0]
+        self.assertEqual((row["extra"], proof["tick"]), ([3], (2, 0, 2)))
+        self.assertEqual((proof["reload_before_vendor_expiry"], proof["reload_before_our_expiry"]), (14, 4))
+        self.assertEqual(proof["state"], {"frame_start": 2, "ours": self.ONE, "vendor": self.TWO,
+                                          "vendor without the extra tick": self.ONE, "taken from the reload": (1, 0)})
+
+    def test_every_condition_of_the_proof_can_fail(self):
+        def reload(side, k, **values):
+            getattr(self, side)["log"]["reloads"][k].update(values)
+        hit = {"address": accept.TIMER_RELOAD, "same": False, "takeable": False}
+        unproven = "every vendor tick without a partner proven by our earlier reload"
+        late, overrun = "no paired tick", "our next reload precedes the expiry, the vendor's follows the tick"
+        for change, expected in (
+                (lambda: reload("ours", 3, t=495), [overrun]),
+                (lambda: reload("vendor", 3, t=509), [overrun]),
+                (lambda: self.vendor["log"]["ticks"][3].update(woke=True), ["the tick did not end a sleep"]),
+                (lambda: self.vendor["log"]["ticks"][3].update(polls=8),
+                 ["no polling pass left out of the fetch counts between the vendor's reload and the tick"]),
+                (lambda: self.ours["stalls"].append(dict(hit, same=True)),
+                 ["our reload write without an open fetch stall hit"]),
+                (lambda: self.ours["stalls"].append(dict(hit, takeable=True)),
+                 ["our reload write without an open fetch stall hit"])):
+            self.setUp()
+            change()
+            self.assertEqual(self.failed(), [unproven] + expected)
+        self.setUp()
+        reload("ours", 2, t=401)
+        self.assertEqual(self.failed(), [unproven, late, "our two reload writes not later"])
+        self.setUp()
+        reload("ours", 2, period=101)
+        self.assertEqual(self.failed()[:3], ["same reloads in the same frames with the same period", unproven,
+                                             "equal period"])
+
+    def test_the_state_is_taken_after_the_tick(self):
+        self.ours["log"]["states"][2] = (475, (2, 1, 100))
+        self.assertEqual(len(self.failed()), 2)
+        self.setUp()
+        for run, t in ((self.ours, 470), (self.vendor, 500)):
+            run["log"]["states"][2] = (t, self.ONE)
+            run["log"]["states"].append((t + 150, self.ONE if run is self.ours else self.TWO))
+        self.assertEqual(accept.state_after(self.vendor["log"], 510), (3, self.TWO))
+        self.vendor["log"]["states"][2] = (500, self.TWO)
+        self.assertEqual(len(self.failed()), 2)
+
+    def test_the_whole_run_is_held_to_the_vendors(self):
+        def late(kind, k):
+            self.ours["log"][kind][k]["t"] += 11
+        for kind, k in (("ticks", 1), ("starts", 1), ("reloads", 1)):
+            self.setUp()
+            late(kind, k)
+            self.assertEqual(self.failed()[0], "no paired tick")
+        self.setUp()
+        self.ours["log"]["starts"].pop()
+        self.assertEqual(self.failed(), ["reloads and conversion starts as often as the vendor's"])
+        self.setUp()
+        self.ours, self.vendor = self.vendor, self.ours
+        self.assertIn("no tick of ours without a partner", self.failed())
+
+    def test_a_tick_after_the_end_is_proven_too_when_both_reloads_are_known(self):
+        self.ours["end_ps"] = self.vendor["end_ps"] = 500
+        self.assertEqual(accept.tick_rows(self.ours, self.vendor)["extra"], [3])
+        self.ours["log"]["reloads"].pop()
+        row = accept.tick_rows(self.ours, self.vendor)
+        self.assertEqual((row["extra"], row["undecided"]), ([], [3]))
+        self.assertEqual(accept.tick_paired(self.ours, self.vendor)[1]["counts"]["publish"][1], (80, 86, 89, 88, 89))
+
+    def test_the_state_without_the_tick_comes_from_a_reload_with_our_number_of_ticks(self):
+        self.vendor["log"]["reloads"][1]["ticks"] = 2
+        self.assertEqual(len(self.failed()), 2)
+
+    def test_the_run_without_the_tick_loses_its_mark_its_count_and_its_fetches(self):
+        run = accept.without_ticks(self.vendor, [3])
+        self.assertEqual(run["events"]["exception 17"], [210, 360, 450])
+        self.assertEqual(run["counts"]["publish"], [(90,) * 5, (80, 86, 89, 88, 89)])
+        self.assertEqual(run["wfi_keys"], [(3, 3, 0, 0, 0, 0)])
+        self.assertEqual((run["sources"][17], run["sleeps"]["exception 17"]), ([0, 1, 2], [0, 0, 0]))
+        self.assertEqual([reload["counts"] for reload in run["log"]["reloads"]],
+                         [(90,) * 5] * 3 + [(80, 86, 89, 88, 89)])
+        self.assertEqual((len(run["log"]["returns"]), len(run["log"]["handlers"])), (3, 3))
+        self.assertEqual(len(self.vendor["events"]["exception 17"]), 4)
+
+    def gate(self, *on, arm=None):
+        from unittest import mock
+        corner, scenario = "word N=1 b=0 p=0", ("idle", (), 1, False)
+        for run in (self.ours, self.vendor):
+            run.update(findings=[], misses=0, poll_counts={}, lost=[], lost_all=[], lost_ps=[])
+            run["log"].update(entries=[], arrivals=[], chain_cycles=6, return_cycles=16)
+        pair, judged, against = (self.ours, self.vendor, arm), accept.frames_rows, []
+
+        def rows(ours, vendor, ws):
+            against.append(len(vendor["events"]["exception 17"]))
+            return judged(ours, vendor, ws)
+        patches = [mock.patch.object(accept, switch, True) for switch in on] + [
+            mock.patch.object(accept, "gate_pairs", lambda *a: [(scenario, corner, accept.CORNERS[corner], pair)]),
+            mock.patch.object(accept, "insn_items", lambda *a: {}),
+            mock.patch.object(accept, "rom_items", lambda *a: {}), mock.patch.object(accept, "frames_rows", rows)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        items = accept.first_frames_check(None, {})["items"]
+        for patch in patches:
+            patch.stop()
+        return {name.split(": ", 1)[1]: ok for name, ok in items.items() if ": " in name}, against
+
+    def slopes(self, *on):
+        return {ok for name, ok in self.gate(*on)[0].items() if name.startswith("flash words")}
+
+    def test_the_slopes_are_judged_without_the_tick_and_fail_without_its_proof(self):
+        self.ours["counts"]["publish"] = [(90,) * 5, (80, 86, 89, 88, 89)]
+        self.assertEqual(self.slopes(), {True})
+        self.ours["counts"]["publish"] = [(90,) * 5, (90,) * 5]
+        self.assertEqual(self.slopes(), {False})
+        self.ours["counts"]["publish"] = [(0,) * 5] * 2
+        self.assertEqual(self.slopes(), {True})
+        self.vendor["log"]["ticks"][3]["woke"] = True
+        self.assertEqual(self.slopes(), {False})
+
+    def test_the_reload_and_the_reports_gate_nothing_until_their_switch(self):
+        self.ours["counts"]["publish"] = [(0,) * 5] * 2
+        for write in self.ours["log"]["reloads"]:
+            write["counts"] = (99,) * 5
+        self.assertEqual(self.slopes(), {True})
+        switched = self.gate("GATE_ASYNC_SLOPES")[0]
+        self.assertEqual({ok for name, ok in switched.items() if "since the last common sleep up to" in name}, {False})
+        plain, switched = self.gate()[0], self.gate("GATE_TICK_PAIRING")[0]
+        self.assertEqual({name.split(":")[0] for name in set(switched) - set(plain)}, {"ticks"})
+
+    def test_the_marks_are_paired_without_the_tick_only_with_the_switch_and_the_proof(self):
+        arm = self.ours, self.vendor
+        self.assertEqual(self.gate(arm=arm)[1], [4, 4])
+        self.assertEqual(self.gate("GATE_TICK_PAIRING", arm=arm)[1], [3, 3])
+        self.vendor["log"]["ticks"][3]["woke"] = True
+        self.assertEqual(self.gate("GATE_TICK_PAIRING", arm=arm)[1], [4, 4])
+
+
+class Irq4Reports(unittest.TestCase):
+    def run_of(self, arrival, entry, entries, returns=(), handlers=()):
+        log = {"entries": entries, "returns": list(returns), "handlers": list(handlers), "chain_cycles": 6,
+               "return_cycles": 16}
+        return dict(frames({"irq4 arrival": [arrival], "exception 20": [entry], "frame_start": [900]}, ["rom"]),
+                    log=log, rom_frames_all=[{"blocked": {"cycles": 0, "longest": 0}}])
+
+    def behind_return(self, arrival, span=24):
+        back = {"exc": 19, "from": 140 - span, "decided": 124, "end": 140, "to": "rom", "blocks": False}
+        return self.run_of(arrival, 156, [{"after": None, "return": back}], [back])
+
+    def test_only_an_arrival_in_the_unstacking_is_in_the_return_class(self):
+        self.assertEqual([accept.irq4_places(self.behind_return(t))[0] for t in (115, 116, 124, 125, 140, 141)],
+                         [None, "returning instruction", "returning instruction", "return", "return", None])
+
+    def test_the_wait_behind_a_return_has_a_cap_and_no_longer_return(self):
+        vendor = self.behind_return(130)
+        row = accept.return_rows(self.behind_return(126), vendor)
+        self.assertTrue(row["pass"], row)
+        self.assertEqual((row["ours"]["n"], row["ours"]["max"], row["ours"]["by"]), (1, 14, {"exc 19 to rom": 1}))
+        shorter = self.behind_return(130, 14)
+        self.assertEqual(accept.return_rows(self.behind_return(126), shorter)["over_cap"], [[0, 14.0]])
+
+    def test_every_condition_of_the_return_class_can_fail(self):
+        def failed(ours, vendor):
+            return [name.split(" ")[0] for name, ok in accept.return_rows(ours, vendor)["conditions"].items() if not ok]
+        vendor = self.behind_return(130)
+        self.assertEqual(failed(vendor, vendor), [])
+        self.assertEqual(failed(self.behind_return(130, 25), vendor), ["longest", "total"])
+        late = self.behind_return(130)
+        late["events_all"]["exception 20"] = [157]
+        self.assertEqual(failed(late, vendor), ["no"])
+        twice = self.behind_return(130)
+        twice["log"]["returns"] *= 2
+        self.assertEqual(failed(twice, vendor), ["total", "returns", "blocked"])
+        blocked = self.behind_return(130)
+        blocked["rom_frames_all"] = [{"blocked": {"cycles": 1, "longest": 0}}]
+        self.assertEqual(failed(blocked, vendor), ["blocked"])
+
+    def test_the_return_class_takes_the_entry_out_of_rom_only_when_it_gates(self):
+        from unittest import mock
+        run = self.behind_return(130)
+        self.assertEqual(accept.frames_rows(run, run, 0.0)["exception 20"]["rom"]["n"], 1)
+        with mock.patch.object(accept, "GATE_RETURN_CLASS", True):
+            row = accept.frames_rows(run, run, 0.0)["exception 20"]
+        self.assertEqual((row["rom"]["n"], row["return"]["n"]), (0, 1))
+
+    def test_an_entry_after_the_end_is_not_counted(self):
+        run = dict(self.behind_return(130), end_ps=150)
+        self.assertEqual(accept.return_summary(run, 900)["n"], 0)
+
+    def chained(self, entry, *handlers, behind=0):
+        return self.run_of(100, entry, [{"after": handlers[behind]["exc"], "behind": handlers[behind], "return": None}],
+                           handlers=handlers)
+
+    def test_a_tail_chained_entry_is_held_to_the_vendors_handler_and_time(self):
+        def handler(exc, span, last=8):
+            return {"exc": exc, "begin": 10, "end": 10 + span, "last": last, "blocks": exc != 19}
+        vendor = self.chained(116, handler(17, 50), handler(17, 90), handler(19, 50))
+        short = handler(19, 50)
+        self.assertTrue(accept.chain_rows(self.chained(114, short), vendor)["pass"])
+        row = accept.chain_rows(self.chained(115, short), vendor)
+        self.assertEqual((list(row["conditions"].values()), row["entries"][0]["bound"]), ([False, True], 14))
+        late = self.chained(156, handler(17, 50), handler(19, 50))
+        self.assertEqual(list(accept.chain_rows(late, vendor)["conditions"].values()), [True, False])
+        self.assertEqual(list(accept.chain_rows(self.chained(157, handler(17, 50)), vendor)["conditions"].values()),
+                         [False, False])
+        second = self.chained(157, handler(17, 50), handler(17, 90), behind=1)
+        self.assertEqual(accept.chain_rows(second, vendor)["entries"][0]["bound"], 96)
+        self.assertFalse(accept.chain_rows(self.chained(110, handler(20, 50)), vendor)["pass"])
+
+
+class ReturnVariants(unittest.TestCase):
+    def run_of(self, t, prio=0x40):
+        return {"log": {"arrivals": [(t, accept.IRQ4_LINE, prio)],
+                        "handlers": [{"end": 150, "last": 20, "prio": 0xC0}, {"end": 200, "last": 8, "prio": 0x80}]}}
+
+    def test_only_a_higher_priority_inside_the_returning_instruction_counts(self):
+        hits = [t for t in range(180, 210) if accept.arrivals_in_returns(self.run_of(t)["log"])]
+        self.assertEqual((hits[0], hits[-1], len(hits)), (192, 200, 9))
+        self.assertEqual(accept.arrivals_in_returns(self.run_of(195, 0x80)["log"]), [])
+
+    def test_a_variant_runs_where_either_image_has_such_an_arrival(self):
+        from unittest import mock
+        hit, clean = self.run_of(195), self.run_of(185)
+        self.assertEqual(accept.return_corners("word N=0", (hit, clean, None)), [])
+        with mock.patch.object(accept, "RETURN_VARIANTS", {"preempt": {"return_arrival": "preempt"}}):
+            self.assertEqual(accept.return_corners("word N=0", (clean, clean, None)), [])
+            for pair in ((hit, clean, None), (clean, hit, None), (clean, clean, (clean, hit))):
+                self.assertEqual(accept.return_corners("word N=0", pair), ["word N=0 return=preempt"])
+            self.assertEqual(accept.corner_options("word N=0 return=preempt"),
+                             dict(accept.CORNERS["word N=0"], return_arrival="preempt"))
+        self.assertEqual(accept.corner_options("word N=0"), accept.CORNERS["word N=0"])
+
+
+class AsynchronousSlopes(unittest.TestCase):
+    def run_of(self, mark, kind="exception 19", sleep=20):
+        return dict(frames({}, [], wfi_keys=[(0, 0, 0, 0), (0, 0, 1, 0)],
+                           counts={kind: [(mark,) + (0,) * 4], "wfi": [(5, 0, 0, 0, 0), (sleep, 0, 0, 0, 0)]}),
+                    sleeps={kind: [1], "wfi": [0, 1]}, log={"reloads": []})
+
+    def test_an_excess_gone_at_the_next_common_sleep_is_reported_as_settled(self):
+        row = accept.async_slope_rows(self.run_of(18, sleep=19), self.run_of(10))
+        self.assertTrue(row["pass"], row)
+        self.assertEqual(row["marks_over"], {"exception 19": 1})
+        self.assertEqual(set(row["worst_at_next_common_sleep"].values()), {-1})
+
+    def test_an_excess_still_there_at_the_next_common_sleep_fails(self):
+        row = accept.async_slope_rows(self.run_of(18, sleep=21), self.run_of(10))
+        self.assertEqual((row["pass"], len(row["unsettled"])), (False, 1))
+
+    def test_an_excess_after_our_last_common_sleep_fails(self):
+        ours = self.run_of(80, sleep=19)
+        ours["sleeps"]["exception 19"] = [2]
+        row = accept.async_slope_rows(ours, self.run_of(10))
+        self.assertEqual((row["pass"], row["without_next_common_sleep"], row["unsettled"]), (False, 1, []))
+
+    def test_the_timer_reload_counts_in_the_report_and_not_in_the_gate(self):
+        def run(fetches):
+            return dict(self.run_of(10), log={"reloads": [{"counts": (fetches,) + (0,) * 4, "sleeps": 1}]})
+        self.assertFalse(accept.async_slope_rows(run(13), run(12))["pass"])
+        self.assertEqual({row["excess"] for row in accept.slope_rows(run(13), run(12), True).values()}, {0})
+
+    def test_an_excess_at_a_mark_of_the_thread_fails(self):
+        row = accept.async_slope_rows(self.run_of(11, "publish"), self.run_of(10, "publish"))
+        self.assertEqual((row["pass"], row["marks_over"]), (False, {}))
+
+
+class RecordedSources(unittest.TestCase):
+    def test_the_cost_and_span_of_a_handler_leave_out_the_one_nested_in_it(self):
+        from types import SimpleNamespace
+        chip = SimpleNamespace(t=0, insn_t0=0, cycle_ps=1, flash_read_ps=0, fetch_model=True, active=[],
+                               fetch_counts=dict.fromkeys(accept.COUNT_KEYS, 0), irq_prio=[0] * 32,
+                               mu=SimpleNamespace(reg_read=lambda reg: accept.ROM_CODE),
+                               config=SimpleNamespace(exc_entry_cycles=16, exc_return_cycles=16, tail_chain_cycles=6))
+        chip.irq_prio[1], chip.irq_prio[3], chip.irq_prio[4] = 0, 0x80, 0x40
+        log = accept.SourceLog.__new__(accept.SourceLog)
+        log.__dict__.update(chip=chip, pc=0, reloads=[], ticks=[], entries=[], returns=[], handlers=[], open=[],
+                            last=(0,) * 5, expiry=None, events=SimpleNamespace(interrupted=lambda data: "rom"))
+
+        def at(t, fetches, event, insn=None, **data):
+            chip.t, chip.insn_t0 = t, t if insn is None else insn
+            chip.fetch_counts["fetches"] = fetches
+            if event == "exception":
+                chip.fetch_counts["vectors"] += 1
+            log.on_event(event, t, data)
+        at(100, 10, "exception", exc=19)
+        at(150, 13, "exception", exc=20, tail_chain=False)
+        at(200, 20, "exception_return", insn=176, exc=20)
+        at(250, 24, "exception", insn=240, exc=20, tail_chain=True)
+        at(300, 30, "exception_return", insn=280, exc=20)
+        outer, nested, chained = log.handlers
+        self.assertEqual([handler["cost"] for handler in log.handlers],
+                         [(7, 0, 1, 0, 0), (7, 0, 1, 0, 0), (6, 0, 1, 0, 0)])
+        self.assertEqual([(handler["begin"], handler["end"], handler["last"]) for handler in log.handlers],
+                         [(84, 244, 4), (134, 184, 8), (244, 284, 4)])
+        self.assertEqual([handler["blocks"] for handler in log.handlers], [False, True, True])
+        self.assertIsNone(log.entries[0]["return"])
+        self.assertIs(log.entries[1]["behind"], outer)
+        self.assertEqual([(back["from"], back["decided"], back["end"]) for back in log.returns],
+                         [(176, 184, 200), (280, 284, 300)])
+
+
+@unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
+@support.needs_clang
+class InjectedLostWakeUps(unittest.TestCase):
+    def test_a_byte_changed_between_its_load_and_the_wfi_is_one_lost_wake_up(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        injected, waits = {}, {}
+
+        class Injected(accept.FrameEvents):
+            def polled(self, address):
+                return next(((target, value) for target, (at, _, value) in self.loads.items()
+                             if 0 < address - at <= accept.WAIT_LOOP_BYTES), None)
+
+            def on_insn(self, address):
+                super().on_insn(address)
+                if self.chip.active:
+                    return
+                self.before = address, self.polled(address)
+                place = waits.get(self.before)
+                if place is not None and place not in injected:
+                    target, value = self.before[1]
+                    self.chip.write_ram(target, bytes([value[0] ^ 1]) + value[1:])
+                    injected[place] = len(self.wfi_keys)
+
+            def slept(self):
+                super().slept()
+                if self.before[1]:
+                    waits[self.before] = self.wfi_keys[-1][-2] >= accept.ROM_CODE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary, _ = support.build.build("vendor", tmp)
+            publish = accept.map_symbols(Path(tmp) / "app.map")["publish"]
+            with mock.patch.object(accept, "FrameEvents", Injected):
+                run = accept.frames_run(summary["image"], publish, ("idle", (), 320, False), {}, accept.BASE_CORNER, 2)
+        self.assertEqual(set(injected), {False, True})
+        self.assertGreater(len(run["wfi_keys"]), 20)
+        keys = [run["wfi_keys"][sleep] for sleep in injected.values()]
+        self.assertEqual(run["lost_all"], [(key[0],) + key[-2:] for key in keys])
+        self.assertEqual([key[-2] >= accept.ROM_CODE for key in keys], list(injected))
+        clean = dict(run, lost=[], lost_all=[], lost_ps=[])
+        self.assertTrue(accept.frames_rows(run, clean, 0.0)["wfi"]["lost_over"])
+        self.assertFalse(accept.frames_rows(clean, run, 0.0)["wfi"]["lost_over"])
+        self.check_log(run)
+
+    def check_log(self, run):
+        log, cycle = run["log"], run["cycle_ps"]
+        for exc in accept.TAKEN_EXCEPTIONS:
+            times = run["events_all"].get(f"exception {exc}", [])
+            begins = [handler["begin"] for handler in log["handlers"] if handler["exc"] == exc]
+            self.assertEqual(len(begins), len(times))
+            self.assertTrue(all(abs(t - begin - run["entry_cycles"] * cycle) < cycle
+                                for t, begin in zip(times, begins)))
+        self.assertGreater(len(log["ticks"]), 5)
+        for tick in log["ticks"]:
+            reload = log["reloads"][tick["reload"]]
+            self.assertLess(abs(tick["expiry"] - reload["t"] - tick["key"][2] * reload["period"]), cycle)
+            self.assertGreaterEqual(tick["t"], tick["expiry"])
+            before = [(t, kind) for kind, times in run["events_all"].items() for t in times
+                      if t < tick["t"] and (kind == "wfi" or kind.startswith("exception"))]
+            self.assertEqual(tick["woke"], bool(before) and max(before)[1] == "wfi")
+        self.assertEqual({tick["woke"] for tick in log["ticks"]}, {False, True})
+        self.assertEqual([t for t, _ in log["states"]], run["events_all"]["frame_start"])
+        self.assertTrue(all(abs(back["end"] - back["decided"] - 16 * cycle) < 2 for back in log["returns"]))
+        self.assertGreater(len(log["starts"]), 100)
+        self.assertEqual({(handler["exc"], handler["blocks"]) for handler in log["handlers"]},
+                         {(17, True), (19, False)})
 
 
 if __name__ == "__main__":
