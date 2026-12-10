@@ -547,7 +547,8 @@ class ExtraTick(unittest.TestCase):
             against.append(len(vendor["events"]["exception 17"]))
             return judged(ours, vendor, ws)
         patches = [mock.patch.object(accept, switch, switch in on)
-                   for switch in ("GATE_TICK_PAIRING", "GATE_RETURN_CLASS", "GATE_CHAIN_BOUND", "GATE_ASYNC_SLOPES")] + [
+                   for switch in ("GATE_TICK_PAIRING", "GATE_RETURN_CLASS", "GATE_CHAIN_BOUND", "GATE_ASYNC_SLOPES",
+                                  "GATE_MAIN_SCAN")] + [
             mock.patch.object(accept, "gate_pairs", lambda *a: [(scenario, corner, accept.CORNERS[corner], pair)]),
             mock.patch.object(accept, "insn_items", lambda *a: {}),
             mock.patch.object(accept, "loads_of", lambda *a: ([("irq1_tick", 4)], [])),

@@ -1,0 +1,192 @@
+import copy
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+
+import support
+from test_accept import has_rom
+
+import accept
+import mainscan
+
+FIRST, SECOND, TICK = (19, (1, 1), 1), (19, (1, 2), 1), (17, (1, 0, 1), 1)
+BYTE = (20, (1, 5), 1)
+PASS = (18, 9, 9, 0, 0)
+WORK = "no more work, duration or ROM code outside the loop than the vendor's"
+LATE = "no call, conversion or callback later than the vendor's"
+MATCHED = "every sleep is matched to one interrupt of the other image"
+WHOLE = ("the ROM loop differs by whole passes, conversions, callbacks and, without host traffic, interrupts are "
+         "equal")
+
+
+def sleep(t, done, by, end, entered, wfi, again):
+    return {"t": t, "call": 0, "done": done, "entered": entered, "rows": done, "wfi": wfi, "by": by, "end": end,
+            "pass_ps": 31 if again else 20, "sums": PASS if again else (15, 8, 8, 0, 0), "again": again}
+
+
+def hit(t, done, asleep, entered, calls=1, inside=True):
+    return {"t": t, "calls": calls, "inside": inside, "done": done, "asleep": asleep, "entered": entered}
+
+
+def image(sleeps, hits, passes, flash=100, wfi=697):
+    call = {"t0": 0, "t1": 1000, "insns": {"loop": 33 + 18 * passes, "rom": 10, "flash": 50},
+            "ps": {"loop": 43 + 31 * passes, "rom": 10, "flash": flash}, "wfi": wfi, "handlers": 100, "residual": 0,
+            "taken": Counter({19: 2, 17: 1}), "ends": [400, 900], "starts": [50, 410], "cb": [450, 950],
+            "returns": [480, 980]}
+    thread = {"insns": 100 + 18 * passes, "wait": 50 + 9 * passes, "w1": 50 + 9 * passes, "tail": 0, "w3": 0, "max": 3}
+    frames = [{"regions": {"rom thread": dict(thread)}} for _ in range(2)]
+    return {"main_scan": {"calls": [call], "sleeps": sleeps, "hits": hits}, "cycle_ps": 1, "end_ps": 1000, "lost": [],
+            "lost_ps": [], "events_all": {"frame_start": [0, 1100]}, "rom_frames": frames, "rom_frames_all": frames,
+            "log": {"ticks": []}}
+
+
+def ours():
+    return image([sleep(100, 0, TICK, 200, 90, 4, True), sleep(240, 0, FIRST, 400, 90, 5, False),
+                  sleep(500, 1, SECOND, 900, 490, 6, False)],
+                 {TICK: hit(200, 0, True, 90), FIRST: hit(400, 0, True, 90), SECOND: hit(900, 1, True, 490)}, 3)
+
+
+def vendor():
+    return image([sleep(250, 0, FIRST, 400, 230, 4, False), sleep(500, 1, SECOND, 900, 490, 5, False)],
+                 {TICK: hit(200, 0, False, None), FIRST: hit(400, 0, True, 230), SECOND: hit(900, 1, True, 490)}, 2,
+                 flash=200, wfi=600)
+
+
+class TimerWakeUps(unittest.TestCase):
+    def failed(self, mine=None, theirs=None, host=False, prevented=()):
+        row = mainscan.scan_rows(mine or ours(), theirs or vendor(), host, prevented)
+        return sorted(name for name, ok in row["conditions"].items() if not ok)
+
+    def test_a_tick_in_our_sleep_while_the_vendor_still_works_is_one_proven_pass(self):
+        for host in (False, True):
+            row = mainscan.scan_rows(ours(), vendor(), host)
+            self.assertTrue(row["pass"], row)
+            self.assertEqual(row["sleeps"], {"ours": {"extra": 1, "same": 2}, "vendor": {"same": 2}})
+        self.assertEqual(mainscan.settled_wfi(ours(), vendor()), [{4, 5, 6}, {4, 5}])
+
+    def test_the_pass_is_not_proven_when_a_condition_of_the_arrival_fails(self):
+        for where in (hit(200, 1, False, None), hit(200, 0, False, 80), hit(200, 0, False, None, calls=2),
+                      hit(200, None, False, None, inside=False)):
+            theirs = vendor()
+            theirs["main_scan"]["hits"][TICK] = where
+            self.assertEqual(self.failed(theirs=theirs, host=True), [MATCHED], where)
+            self.assertEqual(self.failed(theirs=theirs), sorted([MATCHED, WHOLE]), where)
+        theirs = vendor()
+        del theirs["main_scan"]["hits"][TICK]
+        self.assertEqual(self.failed(theirs=theirs, host=True), [MATCHED])
+
+    def test_a_sleep_a_conversion_ends_is_never_an_extra_pass(self):
+        theirs = vendor()
+        theirs["main_scan"]["hits"][FIRST]["asleep"] = False
+        self.assertEqual(self.failed(theirs=theirs, host=True), [MATCHED])
+
+    def test_a_sleep_of_the_vendor_is_explained_only_when_we_are_not_behind(self):
+        for where, proven in ((hit(200, 1, False, None), True), (hit(200, 0, False, 90), True),
+                              (hit(200, None, False, None, inside=False), True), (hit(200, 0, False, None), False),
+                              (hit(200, 0, False, 120), False)):
+            mine, theirs = vendor(), ours()
+            mine["main_scan"]["hits"][TICK] = where
+            theirs["main_scan"]["hits"][TICK]["entered"] = 110
+            kinds = mainscan.verdicts(mine, theirs)[1]
+            self.assertEqual(kinds[0], "extra" if proven else "unproven", where)
+
+    def test_a_vendor_sleep_ended_by_a_tick_we_prevented_is_explained(self):
+        mine, theirs = vendor(), ours()
+        del mine["main_scan"]["hits"][TICK]
+        self.assertEqual(mainscan.verdicts(mine, theirs)[1][0], "unproven")
+        self.assertEqual(mainscan.verdicts(mine, theirs, {TICK})[1][0], "extra")
+
+    def test_the_same_tick_in_two_sleeps_is_one_to_one_only_with_ours_ahead(self):
+        mine, theirs = ours(), ours()
+        mine["main_scan"]["hits"][TICK] = hit(600, 1, True, 490)
+        self.assertEqual([side[0] for side in mainscan.verdicts(mine, theirs)], ["moved", "moved"])
+        self.assertEqual([side[0] for side in mainscan.verdicts(theirs, mine)], ["unproven", "unproven"])
+        for run in (mine, theirs):
+            run["main_scan"]["hits"][BYTE] = run["main_scan"]["hits"].pop(TICK)
+            run["main_scan"]["sleeps"][0]["by"] = BYTE
+        self.assertEqual([side[0] for side in mainscan.verdicts(theirs, mine)], ["moved", "moved"])
+
+    def test_every_condition_of_the_call_can_fail(self):
+        def change(path, value):
+            def apply(run):
+                target = run["main_scan"]["calls"][0]
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = value
+            return apply
+        for what, host, apply in (
+                (LATE, True, change(("ends", 0), 401)), (LATE, True, change(("starts", 1), 411)),
+                (LATE, True, change(("cb", 1), 951)), (LATE, True, change(("returns", 0), 481)),
+                (LATE, True, change(("t0",), 1)), (WORK, True, change(("insns", "rom"), 11)),
+                (WORK, True, change(("ps", "flash"), 201)), (WORK, False, change(("handlers",), 201)),
+                (WORK, False, change(("starts", 0), 49)), (WORK, False, change(("wfi",), 599)),
+                (WHOLE, True, change(("insns", "loop"), 33 + 18 * 3 + 1)), (WHOLE, False, change(("taken", 17), 2)),
+                (WHOLE, True, change(("ends",), [400])),
+                ("the cycles of every call add up", True, change(("residual",), 1))):
+            mine = ours()
+            apply(mine)
+            self.assertIn(what, self.failed(mine, host=host), (what, host))
+
+    def test_a_lost_wake_up_leaves_its_callback_to_the_phase_sweep_only_with_host_traffic(self):
+        mine = ours()
+        mine["lost"], mine["lost_ps"] = [(1, mainscan.LOOP_WFI, 0)], [240]
+        mine["main_scan"]["calls"][0]["returns"][0] = 481
+        self.assertEqual(self.failed(mine, host=True), [])
+        self.assertEqual(self.failed(mine), sorted([LATE, "no lost wake-up without host traffic"]))
+        mine["main_scan"]["calls"][0]["returns"][1] = 981
+        self.assertEqual(self.failed(mine, host=True), [LATE])
+
+    def test_a_pass_of_another_length_fails(self):
+        mine = ours()
+        mine["main_scan"]["sleeps"][0]["pass_ps"] = 32
+        self.assertEqual(self.failed(mine), ["every pass that sleeps again costs the same"])
+
+    def test_the_rom_sums_lose_exactly_the_proven_passes(self):
+        mine, theirs = ours(), vendor()
+        sides = mainscan.verdicts(mine, theirs)
+        frames = mainscan.without_passes(mine, sides[0])["rom_frames"]
+        self.assertEqual([frame["regions"]["rom thread"]["insns"] for frame in frames], [154, 136])
+        self.assertEqual(frames[1]["regions"]["rom thread"], theirs["rom_frames_all"][1]["regions"]["rom thread"])
+        theirs["main_scan"]["hits"][TICK]["done"] = 1
+        self.assertIs(mainscan.without_passes(mine, mainscan.verdicts(mine, theirs)[0]), mine)
+
+    def test_the_frames_check_takes_only_proven_sleeps_out_of_the_unpaired(self):
+        mine, theirs = ours(), vendor()
+        for run in (mine, theirs):
+            sleeps = run["main_scan"]["sleeps"]
+            for at, entry in enumerate(sleeps):
+                entry["wfi"] = at
+            run.update(events={"wfi": [entry["t"] for entry in sleeps]}, events_all={
+                "frame_start": [0, 1100], "wfi": [entry["t"] for entry in sleeps]}, wfi_keys=[
+                (1, int(entry["end"] > 200), entry["done"], 0, mainscan.LOOP_WFI, entry["done"]) for entry in sleeps])
+        ticks = {"pass": True, "extra": []}
+        for where, left in ((None, 0), (80, 1)):
+            theirs["main_scan"]["hits"][TICK]["entered"] = where
+            row, a, b = accept.scanned(mine, theirs, theirs, ticks, False)
+            self.assertEqual(row["pass"], not left)
+            self.assertEqual(len(accept.wfi_pairs(a, b, 0)[1]["unpaired_ours"]), left)
+
+
+@unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
+@support.needs_clang
+class RecordedScan(unittest.TestCase):
+    def test_the_cycles_of_our_image_add_up_and_the_loop_is_the_pinned_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary, _ = support.build.build("vendor", tmp)
+            publish = accept.map_symbols(Path(tmp) / "app.map")["publish"]
+            run = accept.frames_run(summary["image"], publish, ("three", accept.WAIT_THREE_FINGERS, 380, True), {},
+                                    "word N=2 b=1 p=0", 2)
+        scan = run["main_scan"]
+        self.assertGreater(len(scan["calls"]), 4)
+        self.assertTrue(all(abs(call["residual"]) < run["cycle_ps"] / 2 for call in scan["calls"]))
+        self.assertEqual({sums[0] for (sums, _), _ in mainscan.pass_cost(run)}, {mainscan.PASS_INSNS})
+        self.assertEqual({key[-2] for key in run["wfi_keys"] if key[-2]}, {mainscan.LOOP_WFI})
+        self.assertEqual(len([key for key in run["wfi_keys"] if key[-2]]), len(scan["sleeps"]))
+        self.assertTrue({sleep["by"][0] for sleep in scan["sleeps"] if sleep["by"]} >= {17, 19, 20})
+        row = mainscan.scan_rows(run, copy.copy(run), True)
+        self.assertTrue(row["pass"], row)
+
+
+if __name__ == "__main__":
+    unittest.main()

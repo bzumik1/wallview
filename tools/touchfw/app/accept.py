@@ -12,6 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import mainscan
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SIM = REPO / "tools" / "touchfw" / "sim"
@@ -125,6 +127,7 @@ GATE_TICK_PAIRING = True
 GATE_RETURN_CLASS = True
 GATE_CHAIN_BOUND = False
 GATE_ASYNC_SLOPES = True
+GATE_MAIN_SCAN = True
 CREDIT_WORDS_FETCHED_AGAIN = False
 WAIT_MARKS = ("frame_start", "publish", "cb_row return")
 INJECT_POLICIES = (("kept", 1), ("random", 1))
@@ -1201,6 +1204,7 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
     profile = WaitProfile(sim, publish)
     log = SourceLog(sim, events, str(image) != "vendor")
     log.flash_insns = lambda: profile.flash_insns
+    scan = mainscan.ScanLog(sim, profile, log)
     events.rows = lambda: len(profile.row_counts)
     at_end = {}
 
@@ -1224,13 +1228,19 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
             "lost": [key for t, key in events.lost if t <= end_ps], "lost_all": [key for _, key in events.lost],
             "lost_ps": [t for t, _ in events.lost],
             "stalls": [hit for hit in events.stalls if hit["t"] <= end_ps],
-            "log": log.result(profile.row_times), "poll_counts": dict(sim.chip.poll_counts),
+            "log": log.result(profile.row_times), "main_scan": scan.result(),
+            "poll_counts": dict(sim.chip.poll_counts),
             "return_counts": dict(sim.chip.return_counts),
             "findings": sim.chip.findings, "misses": panel.misses}
 
 
 def wait_scenarios():
     return FIRST_FRAMES + (("three", WAIT_THREE_FINGERS, 1000, True), ("palm", PALM_RUN_FINGERS, 1500, True))
+
+
+def quiet_scenarios():
+    return tuple((f"{name} host-off", fingers, duration_ms, False)
+                 for name, fingers, duration_ms, driver in wait_scenarios() if name in ("three", "palm"))
 
 
 def corner_options(corner):
@@ -1261,7 +1271,7 @@ def frames_prefetch(image_path, symbols):
     with ProcessPoolExecutor(GATE_WORKERS) as pool:
         jobs = {(str(image_path), scenario, corner): pool.submit(frames_both, image_path, symbols["publish"], scenario,
                                                                  corner)
-                for corner in CORNERS for scenario in wait_scenarios()}
+                for corner in CORNERS for scenario in wait_scenarios() + quiet_scenarios()}
         FRAMES_RUNS.update({key: job.result() for key, job in jobs.items()})
         jobs = {(image, scenario, again): pool.submit(frames_both, image_path, symbols["publish"], scenario, again)
                 for image, scenario, corner in jobs
@@ -1307,6 +1317,7 @@ def insn_items(name, ours, vendor, items):
 def wait_scenario(image_path, symbols, scenario):
     name = scenario[0]
     ours, vendor, _ = frames_pair(image_path, symbols, scenario, BASE_CORNER)
+    _, ours, vendor = scanned(ours, vendor, vendor, tick_rows(ours, vendor), scenario[3])
     items = {f"{name}: every conversion replays the vendor's conversion times and noise": ours["misses"] == 0}
     for region in WAIT_REGIONS:
         o, v = ours["regions"][region], vendor["regions"][region]
@@ -1426,6 +1437,19 @@ def wfi_index_pairs(ours, vendor):
             if key in theirs and all(key[n] <= k for n, k in limits.items())]
 
 
+def scanned(ours, vendor, judged, ticks, host):
+    if "main_scan" not in ours:
+        return None, ours, judged
+    prevented = mainscan.prevented_ticks(vendor, ticks["extra"]) if GATE_TICK_PAIRING and ticks["pass"] else ()
+    row = mainscan.scan_rows(ours, judged, host, prevented)
+    if not GATE_MAIN_SCAN:
+        return row, ours, judged
+    settled = mainscan.settled_wfi(ours, judged, prevented)
+    sides = mainscan.verdicts(ours, judged, prevented)
+    return (row, dict(mainscan.without_passes(ours, sides[0]), settled_wfi=settled[0]),
+            dict(mainscan.without_passes(judged, sides[1], "rom_frames_all"), settled_wfi=settled[1]))
+
+
 def wfi_pairs(ours, vendor, exempt_until):
     from collections import Counter
     mine, theirs = ours["events_all"].get("wfi", []), vendor["events_all"].get("wfi", [])
@@ -1436,9 +1460,10 @@ def wfi_pairs(ours, vendor, exempt_until):
              if (i < inside_o or j < inside_v) and theirs[j] >= exempt_until]
     lost_o, lost_v = ours.get("lost", []), Counter(vendor.get("lost_all", []))
     return pairs, {"unpaired_ours": [list(key) for key, i in wfi_marks(ours).items()
-                                     if i < inside_o and key not in paired],
+                                     if i < inside_o and key not in paired and i not in ours.get("settled_wfi", ())],
                    "unpaired_vendor": [list(key) for key, j in wfi_marks(vendor).items()
-                                       if j < inside_v and key not in paired],
+                                       if j < inside_v and key not in paired
+                                       and j not in vendor.get("settled_wfi", ())],
                    "late_wfi": [[list(both[k][0]), d] for k, d in pairs if d > 0],
                    "first_other_source": {str(exc): k for exc, k in zip(TAKEN_EXCEPTIONS,
                                                                         same_sources(ours, vendor).values())},
@@ -1860,7 +1885,8 @@ def async_slope_rows(ours, vendor):
     thread = slope_rows(ours, vendor, segments=True, skip=ASYNC_MARKS, reloads=True)
     paired = {j for _, _, j in both}
     alone = [list(key[:4] + key[5:]) for key, j in wfi_marks(vendor).items()
-             if j not in paired and j < len(vendor["events"].get("wfi", []))]
+             if j not in paired and j < len(vendor["events"].get("wfi", []))
+             and j not in vendor.get("settled_wfi", ())]
     handlers = handler_slope_rows(ours, vendor)
     conditions = {
         "no slope over at any mark of the thread, at a timer reload or a sleep since the last common sleep": all(
@@ -1997,14 +2023,29 @@ def early_holds(rows):
         wfi["unpaired_ours"] or wfi["unpaired_vendor"] or wfi["lost_over"] or wfi["lost"][0] > wfi["lost"][1])
 
 
-def gate_pairs(image_path, symbols):
+def gate_pairs(image_path, symbols, scenarios=wait_scenarios):
     frames_prefetch(image_path, symbols)
     for corner, options in CORNERS.items():
-        for scenario in wait_scenarios():
+        for scenario in scenarios():
             pair = frames_pair(image_path, symbols, scenario, corner)
             yield scenario, corner, options, pair
             for again in return_corners(corner, pair):
                 yield scenario, again, options, frames_pair(image_path, symbols, scenario, again)
+
+
+def quiet_items(image_path, symbols, items, info, findings):
+    for scenario, corner, _, (ours, vendor, early) in gate_pairs(image_path, symbols, quiet_scenarios):
+        name = f"{scenario[0]} {corner}"
+        for arm, pair in (("", (ours, vendor)), ("early events: ", early)):
+            if pair is None:
+                continue
+            findings += [f["kind"] for f in pair[0]["findings"]]
+            ticks, paired = tick_paired(*pair)
+            row = scanned(*pair, paired if GATE_TICK_PAIRING and ticks["pass"] else pair[1], ticks, scenario[3])[0]
+            items[f"{name}: {arm}every conversion replays the vendor's conversion times and noise"] = (
+                pair[0]["misses"] == 0)
+            items.update({f"{name}: {arm}main_scan: {what}": ok for what, ok in row["conditions"].items()})
+            info[f"{name} {arm}".strip()] = {"main_scan": row}
 
 
 def first_frames_check(image_path, symbols):
@@ -2016,12 +2057,16 @@ def first_frames_check(image_path, symbols):
         items[f"{name}: every conversion replays the vendor's conversion times and noise"] = ours["misses"] == 0
         ticks, paired = tick_paired(ours, vendor)
         judged = paired if GATE_TICK_PAIRING and ticks["pass"] else vendor
+        scan, ours, judged = scanned(ours, vendor, judged, ticks, scenario[3])
+        paired = dict(paired, settled_wfi=judged.get("settled_wfi", ()))
         rows = frames_rows(ours, judged, options["flash_fetch_ws"])
         info[name] = {"events": rows, "marks": insn_items(name, ours, judged, items)}
         items[f"{name}: TICK read in our flash code only by the loads the static scan knows"] = all(
             use["by"] in readers for use in ours["log"]["tick_uses"] if not (use["write"] or use["rom"]))
         reports = {"ticks": (GATE_TICK_PAIRING, ticks), "returns": (GATE_RETURN_CLASS, return_rows(ours, paired)),
                    "tail_chains": (GATE_CHAIN_BOUND, chain_rows(ours, paired))}
+        if scan is not None:
+            reports["main_scan"] = (GATE_MAIN_SCAN, scan)
         info[name]["return_counts"] = {"ours": ours["return_counts"], "vendor": vendor["return_counts"]}
         if corner != BASE_CORNER:
             info[name]["blocked"] = rom_items(name, ours, judged, items)
@@ -2036,8 +2081,13 @@ def first_frames_check(image_path, symbols):
             if early:
                 findings += [f["kind"] for f in early[0]["findings"]]
                 again, against = tick_paired(*early)
-                info[name]["stalls"]["early"] = frames_rows(
-                    early[0], against if GATE_TICK_PAIRING and again["pass"] else early[1], options["flash_fetch_ws"])
+                unticked = against if GATE_TICK_PAIRING and again["pass"] else early[1]
+                scan, mine, theirs = scanned(*early, unticked, again, scenario[3])
+                info[name]["stalls"]["early"] = frames_rows(mine, theirs, options["flash_fetch_ws"])
+                if scan is not None and GATE_MAIN_SCAN:
+                    info[name]["stalls"]["early_main_scan"] = scan
+                    items.update({f"{name}: with every event inside a flash fetch stall taken before the instruction: "
+                                  f"{what}": ok for what, ok in scan["conditions"].items()})
                 items[f"{name}: with every event inside a flash fetch stall taken before the instruction: no mark "
                       f"late, no exc {IRQ4_EXCEPTION} over its cap, no WFI unpaired, no lost wake-up over the "
                       f"vendor's"] = early[0]["misses"] == 0 and (
@@ -2069,6 +2119,8 @@ def first_frames_check(image_path, symbols):
         items[f"{name}: none of them nor a paired WFI later than the vendor's (exc {IRQ4_EXCEPTION} in flash code: the cap)"] = all(
             r["late"] == 0 for r in rows.values())
         items.update({f"{name}: {what}": ok for what, ok in irq4_conditions(rows).items()})
+    if GATE_MAIN_SCAN:
+        quiet_items(image_path, symbols, items, info, findings)
     items["no findings"] = not findings
     return {"name": STEP0_FRAMES_CHECK, "pass": all(items.values()), "items": items, "take_point": "instr",
             "first_frames": info, "findings": findings[:10]}
