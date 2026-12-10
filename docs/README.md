@@ -23,6 +23,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 - [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design of issue #76, implemented; status at the top).
 - [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis; nothing run on a panel).
 - [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research, and the one-shot trial plan for the closed panel).
+- [DRAM at 666 MHz on every start](dram-666-every-start.md): the design and run plan of phase 2, with 333 MHz as the fallback (built, not run on a panel).
 
 ## Updates and migration
 

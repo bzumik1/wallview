@@ -389,6 +389,8 @@ The Czech text for Jakub is with the coordinator.
 
 ### Not in this plan: 666 MHz in service (phase 2)
 
+Designed and built in [DRAM at 666 MHz on every start](dram-666-every-start.md), which replaces this trial's scripts (`dram-trial.sh`, `test-dram-trial.sh`) and patch `0013`. The trial runs from the tree of #293.
+
 Every start at 666 MHz needs these, each with its own review after E4:
 - the TPL reads and raises RK809 BUCK1 over I2C0 before training, since after a power-on the voltage is the RK809's OTP default, not Linux's;
 - the power-up value of that register logged once;
