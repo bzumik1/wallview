@@ -2,6 +2,11 @@
 
 Phase 2 of [DRAM at 666 MHz with an open boot chain](dram-666-open.md) (#292). Status 2026-12-10: built and host-tested, nothing of it has run on the panel. It may be written only after the trial of #293 (E0-E4) has passed. This PR merges after that trial too, because it replaces the trial's scripts and changes `obc-stage.sh`.
 
+**Not ready: the Opus review of 0a5be736 is a NO-GO.** Until these are fixed, do not run this plan or write this image:
+- A panic, `sysrq-b`, `reboot -f` or thermal emergency reboot in Linux goes through the RK809 ([logging](logging.md)), so the next start looks like a power-on and trains at 666 MHz again, without limit. The claims in "The fallback" and in section 5 that a panic comes back at 333 MHz are wrong.
+- The TPL's RK809 read sets the read bit together with a register address, which no reference driver does. The image changes, so its hashes do too.
+- P2 borrows E3's failure table, whose plug cycle leads to 666 MHz here; and `s2` followed by `arm` in section 5 stops, because `arm` needs sector 64 zero.
+
 Labels: **[P]** proven on this panel, **[S]** stated by source code or a data sheet, **[A]** assumed.
 
 ## 1. What it does
