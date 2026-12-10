@@ -56,16 +56,16 @@ After any unplanned start first read `state` and `verify` with both `u-boot.itb`
 
 ### A write error in `s1`, `arm` or `rearm`
 
-This is for `write of … failed`, `read-back of … differs` or a log without `EXIT` in steps 4, 5, 9, 11 and section 6. The command keeps its reboot hold (900 s). Any other `STOP` came before its first write: find the cause, nothing has changed.
+This is for steps 4, 5, 9, 11 and section 6, when the log has `write of … failed`, `read-back of … differs`, a `STOP` after a `wrote …` line, or no `EXIT`. The command keeps its reboot hold (900 s). Any other `STOP` came before the first write: find the cause, nothing has changed.
 
-1. No restart, no plug cycle, no further write. Read `state` and `dmesg`.
+1. No restart, no plug cycle, no further write to the boot area. Read `state` and `dmesg`.
 2. Copy 2 not `valid`: the stop procedure "Copy 2 is bad" of the write procedure. It starts with the health supervisor switched to logging only.
 3. An MMC error in `dmesg`: no second try. Stop as below.
 4. Otherwise the first row that fits, and each command is repeated at most once:
 
 | Stopped | `state` shows | Do |
 |---|---|---|
-| `s1` | header `zero` | the zero is written: go on with `smatek` |
+| `s1` | header `zero` | the zero is written: go on with the next command |
 | `s1` | any other header | `s1` again |
 | `arm` | header `zero` | `arm` again, whatever the marker |
 | `arm` | header `idbloader` | the panel is armed: `verify $B $I` with the file that `arm` got must read exactly as in step 6, with the marker `TRIL`; then go on at step 6. Anything else: `s1`, then `state` |
@@ -91,7 +91,7 @@ What stays is a change of `smatek` after `arm` has read it. Nothing else writes 
 3. The DRAM 666 trial has ended: its #7 `Done` after E4, or after the FAIL that ended it, and nothing of it is pending (`OS_REG4`, `0xff010210`, reads 0). Then #295 is merged, after #135, and after #293 if its `idbloader.img` is on the panel; CI green on `main`, and the `u-boot.itb` of a build of merged `main` (Lima VM) has the pinned hash. Another hash: new pin, new review.
 4. On the Mac, with their hashes: the new and the proven `u-boot.itb`, the `idbloader.img` that is on the panel, and the backup.
 5. The `idbloader.img` on the panel is a pinned one that has had a confirmed open start with the proven `u-boot.itb`: `7952d03a…954b` after a PASS of the trial's E1b, or `6c00ce4e…8b6f` (S3). A trial that ended before that leaves an `idbloader.img` this write must not build on: first back to `6c00ce4e…8b6f` with `s2` and an open start, or no write. One of these entry states, read with `state` and `verify` before the lock:
-   - **Parked** (B4, how the trial ends): the vendor chain from copy 2, sector 64 zero, the body of that `idbloader.img` and the proven `u-boot.itb` on disk. `s1` in step 4 then writes the zero again and changes nothing. The marker reads `zero` here because the guard has cleared it, not because the panel was disarmed.
+   - **Parked** (B4, how the trial ends): the vendor chain from copy 2, sector 64 zero, the body of that `idbloader.img` and the proven `u-boot.itb` on disk. `s1` in step 4 then writes the zero again and changes nothing. A marker that reads `zero` here was cleared by the guard; it does not mean that the panel had been disarmed.
    - **Running**: the open chain at 333 MHz with a confirmed start, if the coordinator has brought the panel back to it after the trial.
 6. `obc-stage.sh` is the one of merged `main`, and the run sheet pins its SHA-256 only after CI is green on that commit. With `7952d03a…954b` on the panel it must be the script merged with #293, the only one that takes both `idbloader.img` pins.
 7. On the open chain the last start is confirmed (OS_REG7 0 and its `boot chain confirmed` line); in every case the slot `good`, `tries=0`, no install or other panel work, nobody in need of the panel for about 60 min.
