@@ -158,6 +158,10 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   - The vector charge assumes that address 0, where the vector table lies, is flash and not a RAM or ROM alias [I].
   - An exception entry pays no refill, and it starts at an instruction boundary: on the chip it can start up to N
     cycles later, behind a transfer that is still waiting, in either image of a comparison [I].
+  - A timed event (timer expiry, end of a conversion, I²C event) that falls into the fetch stall of an instruction is
+    applied after that instruction. An access to a peripheral that fetched its own word therefore still sees the state
+    from before the event, although its stamp is up to N cycles after it; on the chip it would see the event. Only an
+    access at the start of a new word is affected, so a comparison has to count these accesses in both images [I].
   - The two flash reads of the reset vector (stack pointer and reset handler) are not charged; every image pays them
     once per reset.
   - ROM fetches cost 0 because the ROM's wait states are unknown (G-TIME-3).
@@ -173,12 +177,14 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   (`fetches`), data reads (`beats`), vectors, the taken branches per refill class (`branches`, `busy_branches`) and
   the executed `wfi`. The counts are the slope of the time in N: on a fixed path the time at N minus the time at 0 is
   N × (fetches + beats + vectors + refill × branches), with each class's own refill and with the polled passes below
-  added back. This holds at every mark: an instruction is stamped (`now()` in a listener, a call watch or a
-  peripheral access) after its own fetch, which `fetches` already contains, so a store has the same stamp offset at
-  `%4 == 0` and at `%4 == 2`. `chip.insn_t0` is the time before that fetch, the instruction boundary at which an
-  interrupt can be taken. Interrupts and timer events arrive at absolute times, so the path, the polling loops and
-  the number of sleeps change with N; every value of N and of the refill options has to be simulated, never
-  interpolated.
+  added back. Without a sleep in between this holds at every mark: an instruction is stamped (`now()` in a listener, a
+  call watch or a peripheral access) after its own fetch, which `fetches` already contains, so a store has the same
+  stamp offset at `%4 == 0` and at `%4 == 2`. A `wfi` that waits for an event at an absolute time absorbs the stalls
+  before it, so the difference starts again at each wake-up. `chip.insn_t0` is the time before the fetch, the
+  instruction boundary at which an interrupt can be taken; it equals the stamp in the `uniform` model with
+  `take_point` `instr`, which stamps before its charge, and is not kept in `block` mode. Interrupts and timer events
+  arrive at absolute times, so the path, the polling loops and the number of sleeps change with N; every value of N
+  and of the refill options has to be simulated, never interpolated.
 - **Idle polling.** A pass of a polling loop that did nothing is moved from `fetch_counts` to `chip.poll_counts`
   (`iterations` counts the passes), so that waiting is not compared as work. A pass counts as idle when a `b` or a
   taken conditional in flash jumps back to the same loop head with the same registers, flags and RAM as the last
@@ -189,13 +195,17 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   open when the counts are read. A masked interrupt that only wakes a `wfi` leaves the pass idle. A comparison has to
   look at these separately.
 - **Pairing `wfi` marks.** Two images can sleep a different number of times, so a comparison pairs the `wfi` marks
-  not by their index but by the interrupts taken before them: the same number of interrupts and the same exception
-  numbers. The count alone is not enough, because one interrupt more on one side shifts every later pair.
+  not by their index but by the interrupts taken before them: the same number of interrupts of every exception
+  number. The total alone is not enough, because one interrupt more on one side shifts every later pair.
   Sleeps with the same interrupts before them (a masked interrupt wakes without being taken) are paired in order, and
   what is left over is unpaired.
-  - A paired mark of ours that is later counts as lateness until that mark has been inspected: the loop, the
-    interrupts before it, which image slept more, and the active cycles of both. A difference in the number of
-    sleeps alone explains nothing.
+  - Equal interrupts do not make a true pair: in #291 one pair joined sleeps of two different rows in `main_scan`.
+    Both sleeps have to be in the same loop and wait for the same thing (frame, row). If not, both are unpaired.
+  - A paired mark of ours that is later counts as lateness until that mark has been inspected (the loop, the
+    interrupts before it, which image slept more, the active cycles of both) and shown to fall under an approved rule.
+    A difference in the number of sleeps alone explains nothing.
+  - A lost wake-up is a `wfi` executed although its exit condition is already true: the interrupt came between the
+    check and the `wfi`. It costs time without any work, so it has to be counted separately for both images.
   - An unpaired mark is never dropped. An unpaired `wfi` of the vendor image is a sleep that our image missed, a
     regression unless it is explained. An unpaired `wfi` of ours needs a one-to-one proof that our image slept where
     the vendor image was still awake, in a wait loop for which such a wake-up has been approved.

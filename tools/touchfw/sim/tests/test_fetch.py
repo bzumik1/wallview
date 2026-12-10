@@ -313,11 +313,11 @@ class ExceptionFetch(Snippet):
 
     def test_wfi_pays_its_fetch_before_the_sleep(self):
         for ws in (0, 1, 2):
-            chip = make_chip({0xC0: [WFI, SELF]}, ws=ws)
+            chip = make_chip({0xC0: [ALU, ALU, WFI, SELF]}, ws=ws)
             t0, sleeps = chip.halted_until, []
-            chip.listen(lambda event, t, data: sleeps.append(t) if event == "sleep" else None)
+            chip.listen(lambda event, t, data: sleeps.extend((chip.insn_t0, t)) if event == "sleep" else None)
             chip.run(t0 + 50 * chip.cycle_ps)
-            self.assertEqual([(t - t0) / chip.cycle_ps for t in sleeps], [2 + ws])
+            self.assertEqual([(t - t0) / chip.cycle_ps for t in sleeps], [2 + ws, 4 + 2 * ws])
 
 
 class LineFetch(Snippet):
@@ -398,9 +398,12 @@ class State(unittest.TestCase):
             marks.append(((chip.now() - chip.halted_until) / chip.cycle_ps, dict(chip.fetch_counts)))
 
         chip.mmio_listeners.append(mark)
+        chip.listen(lambda event, t, data: mark() if event.startswith("exception") else None)
+        if options.get("vectors"):
+            chip.mmio_listeners.append(lambda *_: chip.pend_irq(0) if not chip.exc_entries else None)
         chip.add_call_watch(0x100, SimpleNamespace(on_entry=lambda c: mark() or "token",
                                                    on_return=lambda c, token: mark()))
-        chip.run(chip.halted_until + 60 * chip.cycle_ps)
+        chip.run(chip.halted_until + 120 * chip.cycle_ps)
         return marks
 
     def test_a_store_to_a_peripheral_is_stamped_after_its_own_fetch(self):
@@ -413,15 +416,26 @@ class State(unittest.TestCase):
                 self.assertEqual([t for t, _ in self.marks({0xC2: [ALU, STR_R0_R1, SELF]}, ws, model, start=0xC2)],
                                  [1 + ws * (2 if model == "word" else 1)], (model, ws))
 
-    def test_peripheral_and_call_marks_are_the_zero_wait_state_marks_plus_the_counts(self):
+    def test_an_event_inside_the_fetch_stall_is_applied_after_the_access(self):
+        for code, start, applied in (([STR_R0_R1, SELF], 0xC0, 0), ([ALU, STR_R0_R1, SELF], 0xC0, 1)):
+            chip = make_chip({start: code}, ws=2, regs=(("r1", 0x40002800),))
+            t0, events, seen = chip.halted_until, [], []
+            chip.schedule(t0 + chip.cycle_ps, lambda: events.append(chip.event_now()))
+            chip.mmio_listeners.append(lambda *_: seen.append((chip.now(), len(events))))
+            chip.run(t0 + 30 * chip.cycle_ps)
+            self.assertEqual(seen, [(t0 + (2 + applied) * chip.cycle_ps, applied)])
+            self.assertEqual(events, [t0 + chip.cycle_ps])
+
+    def test_peripheral_call_and_exception_marks_are_the_zero_wait_state_marks_plus_the_counts(self):
         code = {0xC0: (STR_R0_R1, *bl(0xC2, 0x100), STR_R0_R1, STR_R0_R1, SELF),
-                0x100: [STR_R0_R1, STR_R0_R1, ldr_literal(0, 0x104, 0x120), STR_R0_R1, BX_LR]}
+                0x100: [STR_R0_R1, STR_R0_R1, ldr_literal(0, 0x104, 0x120), STR_R0_R1, BX_LR], 0x130: [ALU, BX_LR]}
+        vectors = ((0, 0x130),)
         for model in ("word", "line"):
-            free = self.marks(code, 0, model)
-            self.assertEqual(len(free), 8)
+            free = self.marks(code, 0, model, vectors=vectors)
+            self.assertEqual(len(free), 10)
             for ws in (1, 2):
                 for refill in CORNERS:
-                    marks = self.marks(code, ws, model, refill)
+                    marks = self.marks(code, ws, model, refill, vectors=vectors)
                     self.assertEqual([w[0] - f[0] for w, f in zip(marks, free)],
                                      [stall_cycles(counts, ws, refill) for _, counts in marks], (model, ws, refill))
                     self.assertEqual([counts for _, counts in marks], [counts for _, counts in free])
