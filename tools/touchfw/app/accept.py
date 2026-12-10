@@ -1441,13 +1441,12 @@ def wfi_index_pairs(ours, vendor):
 def scanned(ours, judged, host):
     if "main_scan" not in ours:
         return None, ours, judged
-    both = wfi_index_pairs(ours, judged)
-    paired = {i for _, i, _ in both}, {j for _, _, j in both}
-    row = mainscan.scan_rows(ours, judged, host, paired)
+    pairs = [(i, j) for _, i, j in wfi_index_pairs(ours, judged)]
+    row = mainscan.scan_rows(ours, judged, host, pairs)
     if not GATE_MAIN_SCAN:
         return row, ours, judged
-    settled = mainscan.settled_wfi(ours, judged, paired)
-    mine, theirs = mainscan.verdicts(ours, judged, paired)
+    settled = mainscan.settled_wfi(ours, judged, pairs)
+    mine, theirs = mainscan.verdicts(ours, judged, pairs)
     return (row, dict(mainscan.without_passes(ours, mine), settled_wfi=settled[0]),
             dict(mainscan.without_passes(judged, theirs, False), settled_wfi=settled[1]))
 

@@ -54,16 +54,16 @@ def vendor():
 
 
 class TimerWakeUps(unittest.TestCase):
-    def failed(self, mine=None, theirs=None, host=False, paired=({5, 6}, {4, 5})):
-        row = mainscan.scan_rows(mine or ours(), theirs or vendor(), host, paired)
+    def failed(self, mine=None, theirs=None, host=False, pairs=[(5, 4), (6, 5)]):
+        row = mainscan.scan_rows(mine or ours(), theirs or vendor(), host, pairs)
         return sorted(name for name, ok in row["conditions"].items() if not ok)
 
     def test_a_tick_in_our_sleep_while_the_vendor_still_works_is_one_proven_pass(self):
         for host in (False, True):
-            row = mainscan.scan_rows(ours(), vendor(), host, ({5, 6}, {4, 5}))
+            row = mainscan.scan_rows(ours(), vendor(), host, [(5, 4), (6, 5)])
             self.assertTrue(row["pass"], row)
-            self.assertEqual(row["sleeps"], {"ours": {"extra": 1, "paired": 2}, "vendor": {"paired": 2}})
-        self.assertEqual(mainscan.settled_wfi(ours(), vendor(), ({5, 6}, {4, 5})), [{4}, set()])
+            self.assertEqual(row["sleeps"], {"ours": {"extra": 1, "same": 2}, "vendor": {"same": 2}})
+        self.assertEqual(mainscan.settled_wfi(ours(), vendor(), [(5, 4), (6, 5)]), [{4, 5, 6}, {4, 5}])
 
     def test_the_pass_is_not_proven_when_a_condition_of_the_arrival_fails(self):
         for where in (hit(200, 1, False, None), hit(200, 0, False, 80), hit(200, 0, False, None, calls=2),
@@ -79,8 +79,16 @@ class TimerWakeUps(unittest.TestCase):
     def test_a_sleep_a_conversion_ends_is_never_an_extra_pass(self):
         theirs = vendor()
         theirs["main_scan"]["hits"][FIRST]["asleep"] = False
-        self.assertEqual(self.failed(theirs=theirs, host=True), [])
-        self.assertEqual(self.failed(theirs=theirs, host=True, paired=({6}, {4, 5})), [MATCHED])
+        del theirs["main_scan"]["sleeps"][0]
+        theirs["main_scan"]["calls"][0]["insns"]["loop"] -= 18
+        self.assertEqual(self.failed(theirs=theirs, host=True, pairs=()), [MATCHED])
+        self.assertEqual(mainscan.verdicts(ours(), theirs)[0], ["extra", "unproven", "same"])
+
+    def test_the_interrupt_that_ended_a_sleep_pairs_before_the_key(self):
+        mine, theirs = vendor(), ours()
+        mine["main_scan"]["hits"][TICK] = hit(200, 0, False, 90)
+        sides = mainscan.verdicts(mine, theirs, [(4, 4), (5, 6)])
+        self.assertEqual(sides, [["same", "same"], ["extra", "same", "same"]])
 
     def test_a_sleep_of_the_vendor_is_explained_only_when_we_are_not_behind(self):
         for where, proven in ((hit(200, 1, False, None), True), (hit(200, 0, False, 90), True),
@@ -139,11 +147,11 @@ class TimerWakeUps(unittest.TestCase):
         from unittest import mock
         mine, theirs = ours(), vendor()
         mine["lost_ps"] = theirs["lost_ps"] = [100, 250]
-        self.assertEqual([side[0] for side in mainscan.verdicts(mine, theirs)], ["lost", "lost"])
-        sides = mainscan.verdicts(mine, theirs, ({5, 6}, {5}))
+        self.assertEqual([side[0] for side in mainscan.verdicts(mine, theirs)], ["lost", "same"])
+        sides = mainscan.verdicts(mine, theirs, [(6, 5)])
         for judged in (False, True):
             with mock.patch.object(mainscan, "LOST_JUDGED_BY_SWEEP", judged):
-                self.assertEqual(mainscan.settled_wfi(mine, theirs, ({5, 6}, {5})), [{4} if judged else set(), {4}])
+                self.assertEqual(mainscan.settled_wfi(mine, theirs, [(6, 5)]), [{4, 5, 6} if judged else {5, 6}, {4, 5}])
                 self.assertEqual(mainscan.without_passes(mine, sides[0]) is mine, not judged)
 
     def test_a_pass_of_another_length_fails(self):
@@ -153,7 +161,7 @@ class TimerWakeUps(unittest.TestCase):
 
     def test_the_rom_sums_lose_exactly_the_proven_passes(self):
         mine, theirs = ours(), vendor()
-        sides = mainscan.verdicts(mine, theirs, ({5, 6}, {4, 5}))
+        sides = mainscan.verdicts(mine, theirs, [(5, 4), (6, 5)])
         frames = mainscan.without_passes(mine, sides[0])["rom_frames"]
         self.assertEqual([frame["regions"]["rom thread"]["insns"] for frame in frames], [154, 136])
         self.assertEqual(frames[1]["regions"]["rom thread"], theirs["rom_frames_all"][1]["regions"]["rom thread"])

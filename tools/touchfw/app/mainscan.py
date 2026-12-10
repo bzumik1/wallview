@@ -142,9 +142,7 @@ def not_later(mine, theirs):
     return mine["entered"] is not None and (theirs["entered"] is None or mine["entered"] <= theirs["entered"])
 
 
-def our_sleep(sleep, hit, other, lost):
-    if lost:
-        return "lost"
+def our_sleep(sleep, hit, other):
     if hit is None or other is None:
         return "unproven"
     if other["asleep"]:
@@ -154,9 +152,7 @@ def our_sleep(sleep, hit, other, lost):
     return "unproven"
 
 
-def vendor_sleep(sleep, hit, other, lost):
-    if lost:
-        return "lost"
+def vendor_sleep(sleep, hit, other):
     if hit is None or other is None:
         return "unproven"
     if other["asleep"]:
@@ -171,21 +167,35 @@ def lost_sleeps(run):
     return [bisect_right(lost, sleep["t"]) > bisect_left(lost, sleep["t"]) for sleep in run["main_scan"]["sleeps"]]
 
 
-def verdicts(ours, vendor, paired=((), ())):
-    sides = (ours, vendor, our_sleep), (vendor, ours, vendor_sleep)
-    return [["paired" if sleep["wfi"] in common else
-             judge(sleep, run["main_scan"]["hits"].get(sleep["by"]), other["main_scan"]["hits"].get(sleep["by"]), lost)
-             for sleep, lost in zip(run["main_scan"]["sleeps"], lost_sleeps(run))]
-            for (run, other, judge), common in zip(sides, paired)]
+def verdicts(ours, vendor, pairs=()):
+    runs, lost = (ours["main_scan"], vendor["main_scan"]), (lost_sleeps(ours), lost_sleeps(vendor))
+    out = [["lost" if gone else None for gone in side] for side in lost]
+    ended = {sleep["by"]: j for j, sleep in enumerate(runs[1]["sleeps"]) if sleep["by"]}
+    at = [{sleep["wfi"]: k for k, sleep in enumerate(run["sleeps"])} for run in runs]
+    same = [(i, ended[sleep["by"]]) for i, sleep in enumerate(runs[0]["sleeps"]) if sleep["by"] in ended
+            and same_place(*(run["hits"][sleep["by"]] for run in runs))]
+    keyed = [(at[0][i], at[1][j]) for i, j in pairs if i in at[0] and j in at[1]]
+    taken = set(), set()
+    for kind, found in (("same", same), ("paired", keyed)):
+        for i, j in found:
+            if i not in taken[0] and j not in taken[1]:
+                out[0][i], out[1][j] = "lost partner" if lost[0][i] > lost[1][j] else kind, kind
+                taken[0].add(i)
+                taken[1].add(j)
+    for side, (run, other, judge) in zip(out, ((*runs, our_sleep), (*runs[::-1], vendor_sleep))):
+        for k, sleep in enumerate(run["sleeps"]):
+            if side[k] is None:
+                side[k] = judge(sleep, run["hits"].get(sleep["by"]), other["hits"].get(sleep["by"]))
+    return out
 
 
 def settling(mine):
-    return ("extra", "moved") + (() if mine and not LOST_JUDGED_BY_SWEEP else ("lost",))
+    return ("same", "paired", "extra", "moved") + (() if mine and not LOST_JUDGED_BY_SWEEP else ("lost", "lost partner"))
 
 
-def settled_wfi(ours, vendor, paired=((), ())):
+def settled_wfi(ours, vendor, pairs=()):
     return [{sleep["wfi"] for sleep, verdict in zip(run["main_scan"]["sleeps"], side) if verdict in settling(mine)}
-            for mine, run, side in zip((True, False), (ours, vendor), verdicts(ours, vendor, paired))]
+            for mine, run, side in zip((True, False), (ours, vendor), verdicts(ours, vendor, pairs))]
 
 
 def pass_cost(run):
@@ -196,7 +206,7 @@ def pass_cost(run):
 def without_passes(run, side, mine=True):
     key = "rom_frames" if mine else "rom_frames_all"
     cost = pass_cost(run)
-    gone = [kind for kind in settling(mine) if kind != "moved"]
+    gone = [kind for kind in settling(mine) if kind in ("extra", "lost")]
     extra = [sleep["end"] for sleep, verdict in zip(run["main_scan"]["sleeps"], side) if verdict in gone]
     if not cost or not extra:
         return run
@@ -224,8 +234,8 @@ def lost_waits(run):
     return out
 
 
-def scan_rows(ours, vendor, host, paired=((), ())):
-    sides = verdicts(ours, vendor, paired)
+def scan_rows(ours, vendor, host, pairs=()):
+    sides = verdicts(ours, vendor, pairs)
     cycle_ps = vendor["cycle_ps"]
     mine, theirs = ours["main_scan"]["calls"], vendor["main_scan"]["calls"]
     whole = [call for call in mine if call["t1"] <= ours["end_ps"]]
