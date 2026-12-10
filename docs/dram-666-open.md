@@ -188,7 +188,7 @@ Not compared yet: the DDR GRF (`con1`, `LP_CON`), `soc_noc_con1` and the DPLL's 
   It clears `OS_REG5` and `OS_REG6`, writes the request, reads it back and kills the guard. If the panel has not reset after 150 s, or the script gets HUP, INT or TERM, it clears the request and prints `STOP`. Then `reboot`.
 - `disarm` clears the request.
 - `read` prints the status registers, the meaning of the result, the DPLL rate and `vdd_log`.
-- `dump` reads the 355 registers of the vendor dump and no others. `extra` reads the DPLL's `con0`/`con1` and the DDR GRF's `con1` and `LP_CON`.
+- `dump` reads the 355 registers of the vendor dump and no others. `extra` reads the DPLL's `con0`/`con1`, the DDR GRF's `con1` and `LP_CON`, and `soc_noc_con1`. Compare their low 16 bits: the high 16 are write masks.
 
 If the script is killed with KILL between the request and the reset, the request stays. The next reset is then either the watchdog's, which is the trial itself, or a `reboot` or plug cycle, which clears it.
 
@@ -256,7 +256,15 @@ Files and conventions as in the S2-S5 run sheet (`/tmp/obc` with `obc-stage.sh` 
 **E3.** Only after E2b. `rearm`, `dram-trial.sh arm full`. At the first SSH: `read`, `dump`, and `dram-regs-diff.py MODEL-666 VENDOR 666 DUMP`. Then the kiosk stopped, the 200 MB hash test and memtester 1200 MB for 30 min. Last, always before any restart, the **eMMC check**: `drop_caches`, `obc-stage.sh verify` (it covers the GPT and copy 2) and the hash of the last 33 sectors (the backup GPT), against the values taken before the trigger.
 - PASS: `OS_REG5` `02`, `was 0x57565401`, `dpll` 1332 MHz, marker `WTRY`, `MemTotal` 1994872 kB, the comparison with 0 bad (gate bytes within ±4 of the vendor's), both tests clean.
 - FAIL: any difference or error. Run the eMMC check at once. If it is clean: the plug cycle, not `reboot`, because `reboot` would flush the page cache from suspect DRAM.
-- If the eMMC check is not clean, repeat it once. Still not clean: **do not restart.** The marker is `WTRY`, so the next start would zero copy 1 and rely on copy 2. Follow the advice `obc-stage.sh` prints: `disarm` (the next start is then the open chain at 333 MHz from copy 1), read the marker back, plug cycle, then `copy2` from the backup at 333 MHz.
+- If the eMMC check is not clean, repeat it once. Still not clean: **do not restart** before the matching step below is done. The marker is `WTRY`, so the next start would zero copy 1 and rely on copy 2. `verify` prints only the region states; they decide, first match from the top:
+
+  | `verify` shows | Do |
+  |---|---|
+  | sectors 0-63 and 268-1087 `DIFFERS`, or the backup GPT's hash changed | No restart. Leave the panel running and tell Jakub. |
+  | sectors 1088-16383 `DIFFERS`, and sector 64 or 65-267 is not `idbloader`, or `smatek` is not `u-boot.itb` | No restart. Both ways to start are damaged. Tell Jakub. |
+  | sectors 1088-16383 `DIFFERS`, sector 64 and 65-267 `idbloader`, `smatek` `u-boot.itb` | `disarm`, read the marker back (`zero`), plug cycle: the open chain starts at 333 MHz from copy 1. Then `copy2` from the backup, and `verify` again. What still differs goes to Jakub. |
+  | sector 64 or 65-267 not `idbloader`, sectors 1088-16383 `backup` | `s1` (it checks copy 2 first), read sector 64 back (`zero`), plug cycle: the BootROM takes vendor copy 2. **Never `disarm` here**: the next start would run a damaged TPL or SPL. |
+  | only `smatek` differs | Plug cycle: the marker `WTRY` makes the guard take copy 2. |
 - A hang or panic at 666 MHz gives no chance for this check. Then the guard relies on copy 2 unseen. That residual risk is in Jakub's sentence.
 - End, only with a clean eMMC check: `reboot`. The marker is `WTRY`, so the guard returns to B4 at 333 MHz and then the vendor chain. `verify`: the boot area equals the backup except the parts of this plan. Any other change is a FAIL.
 - Way back: the plug cycle, after the eMMC check. It clears the request and the counter.
@@ -271,7 +279,7 @@ Files and conventions as in the S2-S5 run sheet (`/tmp/obc` with `obc-stage.sh` 
 
 Both change the loader, so they go into one image. The branches are not merged here. To combine them:
 1. Merge #295 and #293 into one branch. Patch numbers do not collide: `0011`-`0013` here, `0014` in #295. All patches apply in number order.
-2. Git merges both branches without a conflict (checked with `git merge-tree`, #295 at a513802c). Check the result in three files: the defconfig must hold `CONFIG_TPL_RAM_PX30_DDR3_666=y` and `CONFIG_BOARD_LATE_INIT=y`, `docs/upstream.md` both rows, and `bootloader.yml` both test steps with #295's symbol check.
+2. Git merges both branches without a conflict (checked with `git merge-tree`, #295 at a513802c; its patches and defconfig are the same at 3073ca24). Check the result in three files: the defconfig must hold `CONFIG_TPL_RAM_PX30_DDR3_666=y` and `CONFIG_BOARD_LATE_INIT=y`, `docs/upstream.md` both rows, and `bootloader.yml` both test steps with #295's symbol check.
 3. `WV_CRU_GLB_RST_ST` is defined in `boot_regs.h` (`0013`) and in `boot_key.h` (`0014`) with the same value. It compiles; drop the second one at the merge.
 4. Build once more and pin the new hashes. The TPL comes only from #293, `u-boot.itb` only from #295.
 

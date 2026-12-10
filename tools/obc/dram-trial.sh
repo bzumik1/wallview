@@ -192,7 +192,7 @@ dump() {
 }
 
 extra() {
-	for a in 0xff2b0020 0xff2b0024 0xff630004 0xff630020; do
+	for a in 0xff2b0020 0xff2b0024 0xff630004 0xff630020 0xff140534; do
 		echo "$a $(get "$a")"
 	done
 }

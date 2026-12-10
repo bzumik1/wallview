@@ -185,7 +185,7 @@ ok [ "$(sort -u "$tmp/out" | wc -l)" -eq 355 ]
 ok said '^pctl 0x490 0x'
 ok said '^phy 0x3fc 0x'
 ok run extra
-ok [ "$(wc -l <"$tmp/out")" -eq 4 ]
+ok [ "$(wc -l <"$tmp/out")" -eq 5 ]
 ok not run
 ok not run arm
 ok not run arm both
