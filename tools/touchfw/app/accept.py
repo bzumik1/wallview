@@ -2005,6 +2005,7 @@ def chain_rows(ours, vendor):
 def async_slope_rows(ours, vendor):
     both = wfi_index_pairs(ours, vendor)
     starts = [i for _, i, _ in both], [j for _, _, j in both]
+    slept_after_the_end = bool(both) and ours["events_all"]["wfi"][starts[0][-1]] > ours["end_ps"]
     marks, unsettled, last, beyond, worst = {}, [], 0, 0, {}
     for kind, k, _, a, b, base, after in slope_marks(ours, vendor, True):
         excess = slope_excess(a, b)
@@ -2012,7 +2013,7 @@ def async_slope_rows(ours, vendor):
             continue
         marks[kind] = marks.get(kind, 0) + 1
         if after == len(both):
-            ended = ours["events_all"][kind][k] > ours["end_ps"]
+            ended = slept_after_the_end and ours["events_all"][kind][k] > ours["end_ps"]
             last, beyond = last + (not ended), beyond + ended
             continue
         ends = [(run["counts"]["wfi"][side[after]], run["counts"]["wfi"][side[base - 1]] if base

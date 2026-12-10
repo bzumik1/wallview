@@ -742,7 +742,7 @@ class Horizon(unittest.TestCase):
 
 class AsynchronousSlopes(unittest.TestCase):
     def run_of(self, mark, kind="exception 19", sleep=20):
-        return dict(frames({kind: [100]}, [], wfi_keys=[(0, 0, 0, 0), (0, 0, 1, 0)],
+        return dict(frames({kind: [100], "wfi": [50, 90]}, [], wfi_keys=[(0, 0, 0, 0), (0, 0, 1, 0)],
                            counts={kind: [(mark,) + (0,) * 4], "wfi": [(5, 0, 0, 0, 0), (sleep, 0, 0, 0, 0)]}),
                     sleeps={kind: [1], "wfi": [0, 1]}, log={"reloads": [], "handlers": []})
 
@@ -762,8 +762,8 @@ class AsynchronousSlopes(unittest.TestCase):
         row = accept.async_slope_rows(ours, self.run_of(10))
         self.assertEqual((row["pass"], row["without_next_common_sleep"], row["unsettled"]), (False, 1, []))
 
-    def test_an_excess_after_the_last_common_sleep_is_only_counted_behind_the_end(self):
-        for end, expected in ((100, (False, 1, 0)), (99, (True, 0, 1))):
+    def test_an_excess_after_the_last_common_sleep_is_only_counted_if_both_are_behind_the_end(self):
+        for end, expected in ((100, (False, 1, 0)), (90, (False, 1, 0)), (89, (True, 0, 1))):
             ours = dict(self.run_of(80, sleep=19), end_ps=end)
             ours["sleeps"]["exception 19"] = [2]
             row = accept.async_slope_rows(ours, self.run_of(10))

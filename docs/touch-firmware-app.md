@@ -964,9 +964,10 @@ of the frames check, one switch each at the top of `accept.py`:
     out the handlers nested in it. Without this rule a handler with one fetch word more and two cycles fewer would pass
     everything else up to N = 2 and start every conversion a cycle later at N = 3.
 
-  No asynchronous mark up to the end of the run may be over after the last common sleep (a mark behind the end is only
-  counted there, because our run can go on longer than the vendor's recording), every handler needs one partner with the
-  same marks, and a vendor sleep without a partner inside a segment fails.
+  No asynchronous mark may be over after the last common sleep. It is only counted if that sleep and the mark are both
+  behind the end of the run, because our run can go on longer than the vendor's recording; what was over before the end
+  shows at that sleep. Every handler needs one partner with the same marks, and a vendor sleep without a partner inside
+  a segment fails.
 - `CREDIT_WORDS_FETCHED_AGAIN`: a handler that an interrupt enters between two instructions of one flash word fetches
   that word again. The word leaves our count in the handler-local slopes only, one per entry (a tail-chained group is
   one entry), never a data beat, vector or branch, and only where the exposure E of our handler is known and not above
