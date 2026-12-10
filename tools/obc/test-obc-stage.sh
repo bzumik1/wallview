@@ -816,13 +816,17 @@ reach() {
 	wr s1 $B
 	wr smatek $B $O $K
 	wr s2 $B $I $K
-	[ "$1" != live ] || return 0
+	if [ "$1" = live ]; then
+		marker "$2"
+		return
+	fi
 	park "$2"
 	case $1 in
 	parked) ;;
 	"no fallback") wr smatek $B $I $T ;;
 	"cut in smatek") put "$work/itb.pad" 0 5850112 "$half" ;;
-	"cut in the body")
+	"cut in the body") put "$older" 1 65 $((idb_n / 2)) ;;
+	"cut in the body, no fallback")
 		wr smatek $B $I $T
 		put "$older" 1 65 $((idb_n / 2))
 		;;
@@ -830,7 +834,7 @@ reach() {
 	expect_state 'next start: vendor chain from copy 2'
 }
 for m in "" TRIL WTRY; do
-	for s in live parked "no fallback" "cut in smatek" "cut in the body"; do
+	for s in live parked "no fallback" "cut in smatek" "cut in the body" "cut in the body, no fallback"; do
 		reach "$s" "$m"
 		[ "$s" != live ] || wr s1 $B
 		wr s2 $B $O $T
@@ -843,6 +847,16 @@ for m in "" TRIL WTRY; do
 		expect_out "marker (sector 5882879): WTRY"
 		wr s1 $B
 		wr arm $B $O $T
+		case $s in
+		live | parked | "cut in the body")
+			reach "$s" "$m"
+			[ "$s" != live ] || wr s1 $B
+			wr s2 $B $O $K
+			expect_state 'next start: open chain from copy 1'
+			wr s1 $B
+			wr arm $B $O $K
+			;;
+		esac
 		reach "$s" "$m"
 		wr way-back $B
 		[ "$(sectors 0 16384)" = "$start" ] || fail "way-back from \"$s\", marker \"$m\""
@@ -855,7 +869,7 @@ wr s1 $B
 wr s2 $B $I $T
 wr way-back $B
 [ "$(sectors 0 16384)" = "$start" ] || fail "way-back after the pairs"
-ok "from every state of the 666 MHz idbloader, also cut off, two ways back: the older pair with s2 and arm, and the vendor chain"
+ok "from every state of the 666 MHz idbloader, also cut off, the ways back: the older idbloader with s2 and arm, over the proven u-boot.itb and over the fallback, and the vendor chain"
 
 run_stop tries4 $B
 wr_stop tries4 $B

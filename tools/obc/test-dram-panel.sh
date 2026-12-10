@@ -228,6 +228,8 @@ EOP
 		awk -v k="$key" '$1 " " $2 == k { $3 = "0x00005A5A" } 1' "$tmp/extra-666" >"$tmp/bad"
 		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/vendor-extra" extra "$tmp/bad" >"$tmp/out"
 	done
+	sed '/^grf 0x534 /d' "$tmp/extra-666" >"$tmp/bad"
+	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/bad" extra "$tmp/bad" >"$tmp/out"
 	sed 1d "$tmp/extra-666" >"$tmp/bad"
 	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/extra-666" extra "$tmp/bad" >"$tmp/out"
 fi

@@ -338,6 +338,8 @@ This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S
 
 ### The BOOT key (#295) is a second, separate write
 
+**Superseded where it differs (2026-12-10):** the second write is the combined `u-boot.itb` `cbc9332a…` with #295 and the fallback of #297, only after the trial has ended, by [its own plan](open-boot-chain-boot-key-write.md). Only the order, `idbloader.img` first and `u-boot.itb` alone later, still comes from here.
+
 Fable and Neon decided this independently on 2026-12-10: **first this PR's `idbloader.img` with the `u-boot.itb` that S2-S5 ran, later #295's `u-boot.itb` alone.** Only the `idbloader.img` write can lose the panel (R2), so it carries one unknown. #295 writes only `smatek`, which the SPL's guard protects, and it is still changing. Each write keeps a way back to a pair that has run.
 
 **When.** After E1b has passed and before E2a, or after the trial has ended (E4, or a FAIL that ended it). Never between E2a and the end of E3 and E4.

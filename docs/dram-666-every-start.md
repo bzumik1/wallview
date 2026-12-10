@@ -137,8 +137,9 @@ Who uses it, and since when:
 
 | Caller | Since | When |
 |---|---|---|
-| loader kernel: panic, or `reboot -f` when no slot loads | write 2 (`0016`) | never in a planned stage |
-| slot or golden with kernel patch `0011` on the open chain: panic, `reboot -f`, `sysrq-b`, thermal emergency, supervisor | the install of such an image, also with the proven `u-boot.itb` | never in a planned stage before P3 |
+| loader kernel: panic, or `reboot -f` when no slot loads | write 2 (`0016`) | only after a failure |
+| slot or golden with kernel patch `0011` on the open chain: panic, `reboot -f`, `sysrq-b`, thermal emergency, supervisor | the install of such an image, also with the proven `u-boot.itb` | only after a failure before P3 |
+| a planned `reboot` that hangs before init's shutdown action has set `cold`: the `sysrq-b` of the sysrq guard or of `wallview-boot reboot` | the same | only then |
 
 Without a test of its own, the first planned run would be P3 step 4, after both writes. The first unplanned one could be any failed start after write 2.
 
@@ -146,7 +147,7 @@ Without a test of its own, the first planned run would be P3 step 4, after both 
 
 **If it hangs.** The watchdog stays on, but its clock comes from GPLL through a divider. With GPLL in slow mode it runs at about 2 MHz instead of 100 MHz, so the reset comes after up to about 18 min instead of 21 s [S, calculated]. If the reset itself works and the BootROM finds no eMMC, the panel waits in Maskrom without a watchdog. One plug cycle ends both.
 
-**It can be tested before write 2, and must be.** The proven `u-boot.itb` and `cbc9332a…` hold byte-identical TF-A images (compared with `dumpimage`), so the reset that runs today is the one the write relies on. The test needs only a slot image with kernel patch `0011`, which the way to P1 needs anyway, and it writes nothing but the marker. Steps, pass value and way out are in [section 3 of the write's plan](open-boot-chain-boot-key-write.md#the-psci-reset-before-the-write). Not covered: the call by the loader kernel itself. It uses the same PSCI node and the same kernel code [S], and only a failure of the loader kernel would run it.
+**It can be tested before write 2, and must be.** The proven `u-boot.itb` and `cbc9332a…` hold byte-identical TF-A images (compared with `dumpimage`), so the reset that runs today is the one the write relies on. The test needs only a slot image with kernel patch `0011`, which the way to P1 needs anyway, and it writes nothing but the marker. Three runs, first without and then with the eMMC shut down. Steps, pass value and way out are in [section 3 of the write's plan](open-boot-chain-boot-key-write.md#the-psci-reset-before-the-write). Not covered: the call by the loader kernel itself. It uses the same PSCI node and the same kernel code [S], and only a failure of the loader kernel would run it.
 
 If the test fails, write 2 does not happen with this file, and neither does write 3: every unplanned restart would need a person at the plug.
 
@@ -176,7 +177,7 @@ Dev panel only, closed. Opening it is rescue and no step here. Conventions, file
 5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. For golden, `golden_sha256` in `wallview-state status` equals the SHA-256 of an image built with both (`backup` is larger than the image, so do not hash the partition). Until then no 666 MHz start.
 6. State B4: vendor chain from copy 2, sector 64 zero, `verify` clean against the backup.
 
-Images (`$N`): the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec` (section 6), with the `u-boot.itb` on the panel (`$T`). `$B` is the backup. Each file is followed by its full SHA-256.
+Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key-write.md#the-two-files-together-and-the-way-back-from-each-state): `$F` is the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec` (section 6), `$N` the `u-boot.itb` with the fallback, `cbc9332a…`, which is on the panel since write 2, and `$B` the backup. Each file is followed by its full SHA-256.
 
 | Stage | What | Time | Loader writes |
 |---|---|---|---|
@@ -187,7 +188,7 @@ Images (`$N`): the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d1
 
 ### P1: the new TPL at 333 MHz
 
-`s2 $B $N $T`, `verify $B $N $T`, `sync`, then **kill the guard** (`kill -KILL "$(pidof wallview-guard)"`) instead of `reboot`. The watchdog reset makes the new TPL take its 333 MHz path, the one that has run before, and the marker `WTRY` makes the SPL's guard return to copy 2. So the first run of the new TPL has no I2C, no new timing and no 666 MHz in it.
+`s2 $B $F $N`, `verify $B $F $N`, `sync`, then **kill the guard** (`kill -KILL "$(pidof wallview-guard)"`) instead of `reboot`. The watchdog reset makes the new TPL take its 333 MHz path, the one that has run before, and the marker `WTRY` makes the SPL's guard return to copy 2. So the first run of the new TPL has no I2C, no new timing and no 666 MHz in it.
 
 - PASS: SSH back within 6 min on the vendor chain, header `zero`, copy 2 `valid`, marker `zero`, `OS_REG7` `0x57564702`, `OS_REG4`-`6` `0`, `CRU_GLB_RST_ST` bit 3 set.
 - No SSH after 10 min: one plug cycle. The new TPL then starts from power-on, so it trains at 666 MHz; with `WTRY` the SPL's guard takes vendor copy 2 before U-Boot. Still no SSH after another 10 min: stop, no further cycle, tell Jakub (R2).
@@ -197,7 +198,7 @@ Images (`$N`): the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d1
 
 ### P2: the first 666 MHz start from power-on
 
-P1 leaves the panel on the vendor chain, which runs at 666 MHz from the vendor's own training. Note the hash of the last 33 sectors (backup GPT) there, and check that `wallview-state tries` prints 0: with an open try U-Boot would reset, and the marker would send that start to the vendor chain. Then `arm $B $N $T`, `sync`, `reboot`. After SSH is back and `confirm_chain` has cleared `OS_REG7`: lock, kit, hashes.
+P1 leaves the panel on the vendor chain, which runs at 666 MHz from the vendor's own training. Note the hash of the last 33 sectors (backup GPT) there, and check that `wallview-state tries` prints 0: with an open try U-Boot would reset, and the marker would send that start to the vendor chain. Then `arm $B $F $N`, `sync`, `reboot`. After SSH is back and `confirm_chain` has cleared `OS_REG7`: lock, kit, hashes.
 
 1. `dram-666.sh read 666`, and write down `OS_REG4`: its third byte is the RK809's OTP value, or shows that `reboot` keeps Linux's.
 2. `dump` and `extra`, compared on the Mac with `dram-regs-diff.py MODEL-666 VENDOR 666 DUMP` and `dram-regs-diff.py MODEL-666 VENDOR_EXTRA extra EXTRA`. The models come from `dram-regs.sh` on the tree of this PR. The rule is that of [E3 and E4](dram-666-open.md#register-comparison-with-the-vendor-2026-12-10), now built into the tool:
@@ -228,7 +229,7 @@ Before each restart `sync`; after each start wait for `confirm_chain`, then `rea
 
 1. **Armed, 10 starts** (`rearm $B` before each): 5 `reboot` and 5 plug cycles with 15 s, 15 s, 1 min, 10 min and 30 min off.
 2. **Fallback by a hang, twice:** `rearm $B`, `sync`, kill the guard. `read 333` passes, `OS_REG5` still `02`. Then `rearm $B`, `reboot`, and `read 666` passes again.
-3. `verify $B $N $T` clean, then `disarm`. From here no start writes the loader area.
+3. `verify $B $F $N` clean, then `disarm`. From here no start writes the loader area.
 4. **Fallback with the marker zero**, each from a confirmed 666 MHz start, after `sync`, with the smart plug at hand. `reboot -f` goes first: it is the PSCI reset after the kernel has shut the eMMC down, which so far has run only at 333 MHz ([the test before write 2](#the-psci-reset-of-tf-a)). After each: `read 333` passes, `CRU_GLB_RST_ST` and the time to SSH noted, then `reboot` and `read 666`.
    - `reboot -f`;
    - a supervisor restart: `wallview-boot reboot --force --health 0 test`;
@@ -322,7 +323,7 @@ Every command of the `u-boot.itb` write and of P1 to P4 was checked against the 
 - `kill -KILL "$(pidof wallview-guard)"`, the watchdog reset after it and the wait for `confirm_chain` ran in E0 and E2 [P].
 - `wallview-state tries --admin 1`, `golden_sha256` in `wallview-state status` and `wallview-boot reboot --force --health 0 test` match the sources [S]; they have not run on the panel in this form.
 
-Only the panel can answer the rest. This block is read-only and needs no lock. It runs once, on the open chain at 333 MHz after the trial, before the run sheet is written:
+Only the panel can answer the rest. This block is read-only and needs no lock. It runs once after the trial, before the run sheet is written, on the open chain at 333 MHz. The trial ends parked, so it belongs to the first open start after that, for example the one before the PSCI test:
 
 ```sh
 uname -r
@@ -333,7 +334,7 @@ cat /sys/kernel/reboot/mode
 readlink -f "$(command -v reboot)"
 cat /sys/block/mmcblk0/queue/write_cache
 pidof wallview-guard
-wallview-state status | grep -E 'tries|version|state|golden'
+wallview-state status | grep -E 'tries|version|status|booted|golden'
 for r in 0xff010210 0xff010214 0xff010218 0xff01021c 0xff010220 0xff010224 0xff2b00b4 0xff1e0000 0xff1e0004; do echo "$r $(devmem "$r" 32)"; done
 grep -wE 'gpll|cpll|dpll|aclk_bus_src|pclk_bus_pre|pclk_wdt_ns' /sys/kernel/debug/clk/clk_summary
 ```
@@ -348,4 +349,4 @@ grep -wE 'gpll|cpll|dpll|aclk_bus_src|pclk_bus_pre|pclk_wdt_ns' /sys/kernel/debu
 | `wallview-guard` | exactly one PID | the kill of P1 to P3 needs each one |
 | `golden_sha256` | present | gate 5 needs another way to know golden's image |
 | `OS_REG4`-`9`, `CRU_GLB_RST_ST` | 0 in `OS_REG4`-`7`, bits 5:0 zero after a `reboot` | find out who writes them |
-| `0xff1e0000`, `0xff1e0004`, `gpll`, `pclk_wdt_ns` | the watchdog on, its timeout code, 1200 MHz and 100 MHz | the 18 min are calculated again |
+| `0xff1e0000`, `0xff1e0004`, `gpll`, `pclk_wdt_ns` | `0x9` (on, reset mode), low four bits `0xf` (the longest timeout), 1200 MHz and 100 MHz | the 18 min are calculated again |

@@ -60,11 +60,13 @@ This table also covers the time after the later write of the 666 MHz `idbloader.
 | `$F` | part of `$N` or `$P` | a cut in `smatek` under that body | nothing | `s2 $I $P` | `way-back` |
 | `$F` | `$P` | only `smatek $F $P`, which no plan names | **nothing**: without the fallback `$F` is refused | `smatek $F $N` and `arm $F $N` back to 666 MHz, or `s2 $I $P` | `way-back` |
 | part of `$I` | `$P` or `$N` | a cut in `s2 $I …` | nothing | the same `s2` again | `way-back` |
+| the vendor's, whole or part | any | `way-back`, also cut off | nothing, `smatek` refuses too | `s2 $I $P` | `way-back` (again) |
 
-- `s2`, `smatek` and `arm` need sector 64 zero; `way-back` zeroes it itself. From a live header `s1` goes first; it depends on neither file. In every row with sector 64 zero the next start is vendor copy 2, so each row can wait.
+- `s2`, `smatek` and `arm` need sector 64 zero, `way-back` zeroes it itself. **From a live header first `s1` and `reboot`, then the row from the vendor chain**, so that nothing is written from a Linux whose DRAM rate may be the fault. `s1` depends on neither file. After a failed test at 666 MHz the FAIL rules of [P2](dram-666-every-start.md#p2-the-first-666-mhz-start-from-power-on) go first.
+- In every row with sector 64 zero the next start is vendor copy 2, so each row can wait.
 - `s2` ends with the marker `WTRY`: the next start runs the guard and returns to vendor copy 2, and `arm` with the same pair then starts the open chain.
 - `s2 $I $P` is the row that works from everywhere, because it writes both files whole. `s2 $I $N` needs `smatek` to hold `$N` whole.
-- `test-obc-stage.sh` runs both ways back from the five states of `$F` (live, parked, without the fallback, `smatek` cut, body cut), each with the marker zero, `TRIL` and `WTRY`.
+- `test-obc-stage.sh` runs `s2 $I $P` with `arm` and `way-back` from six states of `$F`: live, parked, without the fallback, `smatek` cut, body cut over `$N` and over `$P`, each with the marker zero, `TRIL` and `WTRY`. Where `smatek` holds `$N` it runs `s2 $I $N` with `arm` as well.
 
 ### A write error in the middle
 
@@ -125,14 +127,27 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 
 **Before it:** the open chain at 333 MHz with `$I` and `$P` and a confirmed start (parked: `arm $B $I $P`, `reboot`, the S3 pass list), from a `reboot` or a plug cycle, so that `CRU_GLB_RST_ST` bits 5:0 read zero. The booted slot runs an image with kernel patch `0011` and the matching initramfs, installed by the coordinator from merged `main`, `good`, `tries=0`; the other slot is good as well. `OS_REG7` reads 0.
 
-1. Lock, kit, hashes. `cat /sys/kernel/reboot/mode` reads `warm`. Another word: stop, the image is not the one meant.
+1. Lock, kit, hashes. `cat /sys/kernel/reboot/mode` reads `warm`. Another word: stop, the image is not the one meant. Note the marker: step 11 of section 4 needs the one from before this test.
 2. `rearm $B`, then `verify $B $I $P`: sector 64 `idbloader`, marker `TRIL`. Note `boot_id`.
-3. `sync`, then `reboot -f`.
+3. `sync`, then the restart of the run. Judge it, and go back to step 1 for the next run.
 
-- **PASS:** SSH back within 10 min without a plug cycle, a new `boot_id`, `CRU_GLB_RST_ST` bits 5:0 = `0x01` (first software reset; bit 3 would be the watchdog), one line `boot chain confirmed: OS_REG7 was 0x57565401, now 0`, header `idbloader`, marker `WTRY`, copy 2 `valid`, DPLL 664 MHz (333 MHz DRAM), the slot `good` and `tries=0` within 15 min, no eMMC error in `dmesg`. Note the time to SSH.
-- **The panel comes back by itself, but the line shows something else**, for example bit 3: FAIL, the watchdog ended a hang. Zero in bits 5:0 means the RK809 restarted: the test did not run, find out why before a second try.
-- **No SSH after 10 min:** FAIL. One plug cycle (off 15 s), no waiting for the watchdog, which may need about 18 min here. The marker decides what starts: still `TRIL`, so the reset never got to the SPL: the open chain; `WTRY`: the guard and vendor copy 2. Both are known starts. No SSH 10 min after that: stop, no further cycle, tell Jakub. The panel is not opened.
-- **After a FAIL** this write does not run with `cbc9332a…`. The panel stays as it is; the images with `0011` stay usable on the vendor chain, where they restart through the RK809 as before. On the open chain an unplanned restart then needs a person at the plug, so park the panel (`s1 $B`, `reboot`) until it is decided.
+| Run | Restart | New in it |
+|---|---|---|
+| 1 | `echo b > /proc/sysrq-trigger` | the PSCI call through TF-A v2.15; the eMMC is not shut down, as in a panic |
+| 2 and 3 | `reboot -f` | the BootROM reads an eMMC that Linux has shut down |
+
+- **PASS of a run:** SSH back within 10 min without a plug cycle, a new `boot_id`, `CRU_GLB_RST_ST` bits 5:0 = `0x01` (the software reset alone; the watchdog would set bit 3), one line `boot chain confirmed: OS_REG7 was 0x57565401, now 0`, header `idbloader`, marker `WTRY`, copy 2 `valid`, DPLL 664 MHz (333 MHz DRAM), the slot `good` and `tries=0` within 15 min, no eMMC error in `dmesg`. Note the time to SSH. The stage passes with three of three.
+- **Any other result is a FAIL of the stage, no repeat:**
+
+| What is seen | What happened | State |
+|---|---|---|
+| back by itself on the open chain, bit 3 set, `was 0x57565401` | PSCI hung before the SPL, the watchdog ended it | open chain, marker `WTRY` |
+| back by itself on the vendor chain, header and marker zero, `OS_REG7` `0x575647rr` | the reset reached the SPL, so PSCI worked; the open start after it hung, the watchdog and the guard ended it | already parked, no `s1` |
+| back by itself, bits 5:0 zero | the RK809 restarted, the PSCI path did not run | open chain, marker `WTRY` |
+| no SSH after 10 min | a hang, or Maskrom | one plug cycle (off 15 s), no waiting for the watchdog, which may need about 18 min here |
+
+- **What the plug cycle starts:** marker still `TRIL`, so the reset never got to the SPL: the open chain. `WTRY`: the guard and vendor copy 2. Header already zero: vendor copy 2. All three are known starts. No SSH 10 min after that: stop, no further cycle, tell Jakub. The panel is not opened.
+- **After a FAIL** this write does not run with `cbc9332a…`. The images with `0011` stay usable on the vendor chain, where they restart through the RK809 as before. On the open chain an unplanned restart may then need a person at the plug, so park the panel (`s1 $B`, `reboot`; nothing to do if it is parked already) until it is decided.
 - **End:** go on with step 1 of section 4, or `rearm $B`, or park, whichever the run GO names.
 
 Not covered: the same call by the loader kernel, after `0016` has changed its device tree [S].
@@ -168,6 +183,8 @@ All of:
 - The slot `good`, `tries=0` within 15 min, no new error in `dmesg` from the eMMC.
 
 The reset bits and the `0x57565401` also show that the fallback of `0016` did not end the start: it would leave bit 3 set and the counter at 2. It looks at OS_REG5, which the RK809 restart of step 7 and the plug cycle of step 10 clear [P, M1].
+
+Exception: `CRU_GLB_RST_ST` bits 5:0 not zero after step 7. Then the planned restart did not go through the RK809 (a shutdown that hung and was ended by the sysrq guard or the watchdog), and the key is not read on such a start. That says nothing about the key: find the cause of the hang, then `rearm $B` and steps 6 and 7 once more.
 
 Any other result, also a raw value below 768, outcome 0, 2, 3, 4 or 5, or an unwritten OS_REG8, means that the key does not work as built: section 6, no second try.
 

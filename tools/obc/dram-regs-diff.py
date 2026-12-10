@@ -115,7 +115,7 @@ def against_open(model, vendor, opened, same_rate):
 
 
 def against_open_extra(model, vendor, opened):
-    if not opened or set(opened) != set(vendor) or any(k[0] not in EXTRA_BLOCKS for k in opened):
+    if STANDBY not in opened or set(opened) != set(vendor) or any(k[0] not in EXTRA_BLOCKS for k in opened):
         print("BAD  the two extra read-outs do not cover the same registers")
         return 1
     bad = 0
