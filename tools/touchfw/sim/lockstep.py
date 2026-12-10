@@ -163,6 +163,7 @@ def transfer_state(src, dst, skip=frozenset()):
         for name in CHIP_ONLY:
             setattr(b, name, getattr(a, name))
         b.poll_loop = None
+        b.poll_stored = False
     if "nvic" not in skip:
         b.enabled, b.pending, b.svc_prio = a.enabled, a.pending, a.svc_prio
         b.irq_prio = list(a.irq_prio)

@@ -212,6 +212,8 @@ class Refill(Snippet):
                 for step in (None, 1):
                     self.check({0xC0: [LDR_R3_R1, jump], 0x100: [ALU, SELF]}, [1, busy, 1], refill=(branch, busy),
                                step=step, **options)
+            self.check({0xC0: [LDR_R3_R1, ADD_PC_R3], 0x100: [ALU, SELF]}, [1, busy, 1], refill=(branch, busy),
+                       regs=(("r1", RAM),), ram=((RAM, 0x100 - 0xC6),), path=[0xC0, 0xC2, 0x100])
 
     def test_other_branches_near_a_load_pay_the_branch_refill(self):
         options = dict(regs=(("r1", RAM), ("r3", 0x101)), ram=((RAM, 0x101),))
@@ -353,6 +355,15 @@ class LineFetch(Snippet):
     def test_a_data_beat_is_paid_inside_the_line(self):
         self.check({0xC0: [ldr_literal(0, 0xC0, 0xC8), ALU, SELF]}, [2, 0])
 
+    def test_data_reads_and_vectors_of_another_line_keep_the_line(self):
+        for size in (8, 16):
+            self.check({0xC0: [ldr_literal(0, 0xC0, 0xE0), ALU, ldr_literal(0, 0xC4, 0xE8), ALU, SELF]}, [2, 0, 1, 0],
+                       flash_line_bytes=size)
+            self.check({0xC0: [BX_R2], ROM_BASE: [LDR_R0_R1, BX_R3], 0xC4: [ALU, SELF]}, [1, 1, 0, 0],
+                       regs=(("r1", 0x200), ("r2", ROM_BASE | 1), ("r3", 0xC5)), flash_line_bytes=size)
+            self.check({0xC0: [CMP_R0_0, ALU, ALU, SELF], ROM_BASE: [BX_LR]}, [2, 0, 0, 0], pend=((0xC0, 0),),
+                       vectors=((0, ROM_BASE),), path=[0xC0, ROM_BASE, 0xC2, 0xC4], flash_line_bytes=size)
+
 
 LOOP = {0xC0: (SUBS_R5_1, *bl(0xC2, 0x102), ldr_literal(0, 0xC6, 0xE0), b_cond(NE, 0xC8, 0xCC), ALU, LDR_R0_SP,
                b(0xCE, 0xC0)), 0x102: [PUSH_LR, LDR_R0_SP, POP_PC], 0x110: [ALU, BX_LR]}
@@ -474,11 +485,11 @@ class State(unittest.TestCase):
         for s in (a, b_):
             s.run_ms(35)
         a.chip.fetch_word, a.chip.fetch_prev, a.chip.fetch_prev_after_load, a.chip.fetch_from = 0xC4, 0xC6, True, 0xC8
-        b_.chip.poll_loop = (0, 0, (), {})
+        b_.chip.poll_loop, b_.chip.poll_stored = (0, 0, (), {}), True
         lockstep.transfer_state(a, b_)
         c = b_.chip
         self.assertEqual((c.fetch_word, c.fetch_prev, c.fetch_prev_after_load, c.fetch_from), (0xC4, 0xC6, True, 0xC8))
-        self.assertIsNone(c.poll_loop)
+        self.assertEqual((c.poll_loop, c.poll_stored), (None, False))
         self.assertEqual(lockstep.state_digest(a), lockstep.state_digest(b_))
 
 
@@ -599,7 +610,8 @@ class Options(unittest.TestCase):
     def test_wrong_configurations_are_refused(self):
         for options in ({"flash_ws_model": "words"}, {"take_point": "block"}, {"flash_fetch_ws": 0.5},
                         {"flash_fetch_ws": -1}, {"flash_refill_branch": 2}, {"flash_refill_busy": 2},
-                        {"flash_refill_branch": 0.5}, {"flash_ws_model": "line", "flash_line_bytes": 4}):
+                        {"flash_refill_branch": 0.5}, {"flash_ws_model": "line", "flash_line_bytes": 4},
+                        {"flash_fetch_ws": True}, {"flash_refill_branch": True}, {"flash_refill_busy": False}):
             for model in ("word", "line"):
                 merged = {"flash_ws_model": model, "take_point": "instr", "flash_fetch_ws": 1, **options}
                 with self.assertRaises(ValueError, msg=merged):

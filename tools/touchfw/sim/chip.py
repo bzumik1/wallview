@@ -153,6 +153,8 @@ def check_fetch_config(config):
         return
     if config.take_point != "instr":
         raise ValueError(f"flash_ws_model {model} needs take_point instr")
+    if any(isinstance(v, bool) for v in (config.flash_fetch_ws, config.flash_refill_branch, config.flash_refill_busy)):
+        raise ValueError(f"flash_ws_model {model} needs numbers, not booleans")
     if config.flash_fetch_ws < 0 or config.flash_fetch_ws != int(config.flash_fetch_ws):
         raise ValueError(f"flash_ws_model {model} needs an integer flash_fetch_ws")
     if config.flash_refill_branch not in (0, 1) or config.flash_refill_busy not in (0, 1):
