@@ -24,6 +24,7 @@ ALU = 0x2400
 SELF = 0xE7FE
 UNDEFINED = 0xDE00
 WFI = 0xBF30
+CPSID_I = 0xB672
 CMP_R0_0 = 0x2800
 CMP_R0_1 = 0x2801
 CMP_R0_R0 = 0x4280
@@ -251,6 +252,15 @@ class ExceptionFetch(Snippet):
     def test_the_handler_does_not_reuse_the_interrupted_word(self):
         self.check({0xC0: [ALU, SELF, ALU, SELF]}, [2, 1], pend=((0xC0, 0),), vectors=((0, 0xC2),), path=[0xC0, 0xC2])
 
+    def test_the_return_does_not_reuse_the_word_of_the_handler(self):
+        for branch, busy in CORNERS:
+            self.check({0xD0: [b(0xD0, 0xC6)], 0xC4: [BX_LR, ALU, ALU, SELF]}, [2 + branch, 1 + busy, 1, 1], start=0xD0,
+                       pend=((0xD0, 0),), vectors=((0, 0xC4),), refill=(branch, busy), path=[0xD0, 0xC4, 0xC6, 0xC8])
+
+    def test_a_wake_without_an_exception_keeps_the_word(self):
+        self.check({0xC0: [CPSID_I, ALU, WFI, ALU, ALU, SELF]}, [1, 1, 0, 1], pend=((0xC2, 0),),
+                   vectors=((0, 0x100),), path=[0xC0, 0xC2, 0xC6, 0xC8])
+
     def test_return_by_pop_and_by_bx_after_a_load_is_one_busy_refill(self):
         for handler in ([PUSH_LR, POP_PC], [LDR_R0_SP, BX_LR]):
             for branch, busy in CORNERS:
@@ -391,6 +401,18 @@ class State(unittest.TestCase):
             chip.run(chip.halted_until + 1000 * chip.cycle_ps)
             self.assertEqual((chip.fetch_counts["wfi"], chip.fetch_counts["vectors"]), (wakes + 1, wakes))
             self.assertEqual(chip.poll_counts["iterations"], 0)
+
+    def test_a_wfi_in_rom_code_is_counted(self):
+        chip = make_chip({0xC0: [BX_R2], ROM_BASE: [WFI, SELF]}, regs=(("r2", ROM_BASE | 1),))
+        chip.run(chip.halted_until + 100 * chip.cycle_ps)
+        self.assertEqual(chip.fetch_counts["wfi"], 1)
+
+    def test_a_wfi_in_an_idle_pass_is_counted_as_polling(self):
+        chip = make_chip({0xC0: [CPSID_I, WFI, b(0xC4, 0xC2)]}, vectors=((0, 0x100),))
+        chip.schedule(chip.halted_until + chip.cycle_ps, chip.pend_irq, 0)
+        chip.run(chip.halted_until + 100 * chip.cycle_ps)
+        self.assertGreater(chip.poll_counts["iterations"], 5)
+        self.assertEqual(chip.poll_counts["wfi"], chip.poll_counts["iterations"])
 
     def test_reset_clears_the_polled_loop(self):
         chip = make_chip({0xC0: [STR_R0_R1, SELF]}, regs=(("r0", 0), ("r1", RAM)))

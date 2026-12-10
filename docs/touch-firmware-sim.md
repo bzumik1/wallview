@@ -541,8 +541,8 @@ tests read). Sets: the listed 34 (the milestone-1 review's 25 and 9 written with
 written before any new test (7 killed by the tests as they were; one is equivalent and is listed with its argument),
 the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
 with that option; after the tests above, 69 of 69 were killed, each by a named test. The later sets came with their
-options: 17 for the taken branch and the data reads (#286, #288) and 103 for the fetch models (`fetch`, #290), one or
-more per rule of the model, of its counts and of its option checks; 189 of 189 are killed. The fresh-set figure (7 of 13
+options: 17 for the taken branch and the data reads (#286, #288) and 107 for the fetch models (`fetch`, #290), one or
+more per rule of the model, of its counts and of its option checks; 193 of 193 are killed. The fresh-set figure (7 of 13
 non-equivalent, 54 %) is the measure of the test
 suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host
@@ -730,7 +730,7 @@ change it attests) and does not record a commit.
 | G-SIM-29 | replay fidelity limit |
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
-| G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. Our image making no more flash transfers than the vendor image up to every mark would be evidence for a larger N too, on a fixed path; the image of #275 (d4ddb9cc) does not meet that, so the assumption stands. Only timed loops on the chip settle it |
+| G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. Our image making no more flash transfers than the vendor image up to every mark would be evidence for a larger N too, on a fixed path; the image of #275 at d4ddb9cc does not meet that (gate run in #291), so the assumption stands. Only timed loops on the chip settle it |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents

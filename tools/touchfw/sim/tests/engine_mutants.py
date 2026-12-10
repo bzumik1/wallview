@@ -479,6 +479,18 @@ FETCH = [
     ("chip.py", "fetch: busy refill 0 by default",
      "    flash_refill_busy: int = 1",
      "    flash_refill_busy: int = 0"),
+    ("chip.py", "fetch: wfi in ROM code not counted", "        if ins.mnemonic == \"wfi\":\n            self.fetch_counts",
+     "        if ins.mnemonic == \"wfi\" and ins.address < FLASH_SIZE:\n            self.fetch_counts"),
+    ("chip.py", "fetch: the word is forgotten at a wfi", "            self.fetch_counts[\"wfi\"] += 1\n",
+     "            self.fetch_counts[\"wfi\"] += 1\n            self.fetch_forget_next = True\n"
+     "        elif getattr(self, \"fetch_forget_next\", False):\n"
+     "            self.fetch_word, self.fetch_forget_next = None, False\n"),
+    ("chip.py", "fetch: polling: wfi stays in the main counts", "            for key in FETCH_KEYS:",
+     "            for key in FETCH_KEYS[:-1]:"),
+    ("chip.py", "fetch: an exception return keeps the word",
+     "            source = self.fetch_prev\n            self._forget_fetch()",
+     "            source, word = self.fetch_prev, self.fetch_word\n            self._forget_fetch()\n"
+     "            self.fetch_word = word"),
 ]
 
 def apply(root, fname, old, new):
