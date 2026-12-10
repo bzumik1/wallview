@@ -65,20 +65,20 @@ This is for steps 4, 5, 9, 11 and section 6, when the log has `write of … fail
 
 | Stopped | `state` shows | Do |
 |---|---|---|
-| `s1` | header `zero` | the zero is written: go on with the next command |
+| `s1` | header `zero` | `verify` must show sector 64 `zero` and sectors 1088-16383 `backup` (`state` reads only the first sector of copy 2, and the next command may be `reboot`); then go on with the next command. Anything else: stop as below |
 | `s1` | any other header | `s1` again |
 | `arm` | header `zero` | `arm` again, whatever the marker |
 | `arm` | header `idbloader` | the panel is armed: `verify $B $I` with the file that `arm` got must read exactly as in step 6, with the marker `TRIL`; then go on at step 6. Anything else: `s1`, then `state` |
 | `arm` | header `invalid` or `other-valid` | `s1`, then `state`; with header `zero`, `arm` again |
-| `rearm` | marker `TRIL` | `verify $B $I $N` as in step 9, then go on there |
-| `rearm` | marker `WTRY`, `zero` or `other` | `rearm` again. No `reboot` and no plug cycle before `verify` shows `TRIL`: with `WTRY` the next start takes the guard, and the SPL treats `zero` and `other` as not armed, so only the try counter would protect that start |
+| `rearm` | marker `TRIL` | `verify $B $I` with the file that is in `smatek` must read as in step 9; then go on where the command stood |
+| `rearm` | marker `WTRY`, `zero` or `other` | `rearm` again. No `reboot` and no plug cycle before `verify` shows `TRIL`: with `WTRY` the next start takes the guard, with `zero` only the try counter would protect it, and `other` can be either of these or `TRIL` for the SPL, which reads only the first word |
 
 **Stop** (an MMC error, a second error, or a state that no row names): no restart. With the header `zero` the next start is vendor copy 2, so the panel may wait as it is. With any other header switch the supervisor to logging only before the 900 s end, because the hold expires by itself: step 1 of "Copy 2 is bad" in the write procedure (`touch /data/wallview/health-off /run/wallview/health-off-persistent`, the check a minute later, and how to undo it). This matters most while the header reads `invalid`: what the BootROM does with it has never been tried **[A]**. Then report; what follows is the coordinator's decision, with Jakub if the header is `invalid`.
 
 ### Can the header be armed over a file that was not checked?
 
 A header gets to sector 64 only through `arm`, `s2` or `way-back`.
-- `arm` copies the files it was given into its private directory, hashes the copies and compares them with the pins, then reads `smatek` with `O_DIRECT` after a flush and compares every sector with that copy, and writes the marker and the header only if both match. It does this in its own process, whatever `smatek` reported. The host test damages the first, a middle and the last sector and cuts the write at four points; `arm` refuses each, with the new and with the proven file. It also changes each input file right after its hash, and cuts a copy short: the first changes nothing on disk, the second stops the command.
+- `arm` copies the files it was given into its private directory, hashes the copies and compares them with the pins, then reads `smatek` with `O_DIRECT` after a flush and compares every sector with that copy, and writes the marker and the header only if both match. It does this in its own process, whatever `smatek` reported. The host test damages the first, a middle and the last sector and cuts the write at four points; `arm` refuses each, with the new and with the proven file. It also changes the backup, the `idbloader.img` and the `u-boot.itb` right after their hash, which changes nothing on disk, and cuts each copy short, which stops `arm` and `smatek`.
 - `s2` writes and reads back the proven file itself before the header. `way-back` writes the vendor's body before the vendor's header.
 - `smatek` ends with `fsync`, which flushes the eMMC's volatile cache when the kernel reports one (step 1 reads it).
 
@@ -134,7 +134,7 @@ Any other result, also a raw value below 768, outcome 0, 2, 3, 4 or 5, or an unw
 
 ## 6. Way back
 
-- **To the proven `u-boot.itb`:** `s1 $B`, `smatek $B $I $P`, `verify $B $I $P`, `arm $B $I $P`, `reboot`, and the S3 pass list of the write procedure (OS_REG8 stays as it was written, the old file does not touch it). That start leaves the marker `WTRY`, and without another command the next start takes the guard. The end state is that of step 11: `disarm` only if at step 1 the panel ran the open chain with the marker `zero`; otherwise `rearm $B` or park (`s1 $B`, `reboot`). A panel that entered parked is never disarmed here, although its marker read `zero` as well. If the panel came back on vendor copy 2, sector 64 is already zero: start with `smatek`. A panel that entered parked and is to stay parked needs only `smatek $B $I $P` and `verify $B $I $P`, no `arm` and no start.
+- **To the proven `u-boot.itb`:** `s1 $B`, `smatek $B $I $P`, `verify $B $I $P`, `arm $B $I $P`, `reboot`, and the S3 pass list of the write procedure (OS_REG8 stays as it was written, the old file does not touch it). That start leaves the marker `WTRY`, and without another command the next start takes the guard. The end state is that of step 11: `disarm` only if at step 1 the panel ran the open chain with the marker `zero`; otherwise `rearm $B` or park (`s1 $B`, `reboot`). A panel that entered parked is never disarmed here, although its marker read `zero` as well. If the panel came back on vendor copy 2, sector 64 is already zero: start with `smatek`. A panel that entered parked and is to stay parked needs no `arm`: with sector 64 zero `smatek $B $I $P` and `verify $B $I $P`; if it came back on the open chain, `s1 $B` before them and `reboot` after them.
 - **To the vendor chain:** `way-back $B`, as in the write procedure. From the open chain first `s1 $B` and `reboot`.
 
 ## 7. What this write does not prove

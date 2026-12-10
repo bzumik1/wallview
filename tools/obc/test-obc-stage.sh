@@ -754,6 +754,13 @@ race_end() {
 }
 
 rm -f "$work/holds" "$work/no-reboot"
+for k in 64 65; do
+	race "$work/backup" "$k"
+	run_ok verify "$raced" $backup_sha $I $T
+	race_end "sector $k of the backup of verify on the vendor layout"
+	expect_out "sector 64: backup"
+	expect_out "sectors 65-$((63 + idb_n)): backup"
+done
 wr s1 $B
 race "$itb" $((itb_n - 1))
 wr s2 $B $I "$raced" $itb_sha
@@ -770,10 +777,19 @@ race "$idb" 0
 run_ok state "$raced" $idb_sha
 race_end "the idbloader of state"
 expect_out 'header (sector 64): idbloader'
-race "$idb" $((idb_n - 1))
-run_ok verify $B "$raced" $idb_sha $T
-race_end "the idbloader of verify"
-expect_out "sectors 65-$((63 + idb_n)): idbloader"
+cp "$work/backup" "$work/other-header"
+head -c 8 /dev/urandom > "$work/word"
+for k in 64 1088; do
+	dd if="$work/word" of="$work/other-header" bs=1 seek=$((k * 512 + 100)) conv=notrunc 2>/dev/null
+done
+oh_sha=$(sha256sum "$work/other-header" | cut -d' ' -f1)
+for k in 0 $((idb_n - 1)); do
+	race "$idb" "$k"
+	run_ok verify "$work/other-header" $oh_sha "$raced" $idb_sha $T
+	race_end "sector $k of the idbloader of verify"
+	expect_out "sector 64: idbloader"
+	expect_out "sectors 65-$((63 + idb_n)): idbloader"
+done
 for k in 0 64 $((64 + idb_n)) 3000; do
 	race "$work/backup" "$k"
 	run_ok verify "$raced" $backup_sha $I $T
@@ -794,6 +810,10 @@ done
 race "$key" $((key_n - 1))
 wr arm $B $I "$raced" $key_sha
 race_end "the u-boot.itb of arm"
+wr s1 $B
+race "$work/backup" 500
+wr arm "$raced" $backup_sha $I $K
+race_end "the backup of arm"
 for k in 0 1; do
 	wr s1 $B
 	race "$idb" "$k"
@@ -829,14 +849,16 @@ for f in "$work/backup" "$idb" "$key"; do
 	"$idb") set -- $B "$raced" $sha $K ;;
 	*) set -- $B $I "$raced" $sha ;;
 	esac
-	run_stop smatek "$@"
-	expect_stop "sha256 of $raced is not $sha\$"
-	wr_stop smatek "$@"
-	expect_stop "sha256 of $raced is not $sha\$"
+	for c in smatek arm; do
+		run_stop $c "$@"
+		expect_stop "sha256 of $raced is not $sha\$"
+		wr_stop $c "$@"
+		expect_stop "sha256 of $raced is not $sha\$"
+	done
 done
 stage=$production
 guard_area "a copy cut short"
-smatek_is "$work/itb.pad" "$itb_n" "smatek wrote with a copy cut short"
+smatek_is "$work/itb.pad" "$itb_n" "a command wrote smatek with a copy cut short"
 wr way-back $B
 [ "$(sectors 0 16384)" = "$start" ] || fail "way-back after the copies cut short"
 ok "a copy that is not the whole file stops the command: the hash is the copy's"
