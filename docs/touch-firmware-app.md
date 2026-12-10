@@ -892,16 +892,18 @@ Exposure of the handlers (2026-12-10, the cycles in which an interruption costs 
 
 - `irq3_afe` starts on the second halfword of a flash word, behind two bytes that are never executed, and loads the
   mask before the address. Its call of the ROM is one aligned word, which has no successor in its own word. The section
-  is aligned to 8 bytes so that the `line` corners have the same lines as before. It is written in asm outside a C
+  is aligned to 8 bytes so that both handlers take as many lines as before in the `line` corners. It is written in asm outside a C
   function, because a C function cannot start on that halfword; `stack.py` takes its frame from `NAKED_FRAMES` and
   checks it against the code.
 - `irq1_tick` waits its four cycles after the acknowledge in one 32-bit `mrs` (4 cycles on the Cortex-M0, aligned, so
   it has no successor in its own word either) instead of two loads from the stack.
-- Fetch words, flash reads, vectors, taken branches, duration and return span of both are as before on every path and
-  in every flash model; exception 17 has one instruction and two stack reads fewer. The order of all RAM and I/O
-  accesses is the same. Two of them move inside their handler: the tick is stored one cycle later, and at N > 0 the
-  acknowledge of the conversion comes N cycles later, in both cases before anything waits for them.
-- An interrupt that comes during the `mrs` waits for its end, up to 4 cycles instead of 2 for one load.
+- Fetch words, flash reads, vectors, taken branches and return span of both are as before on every path and in every
+  flash model, and so is the duration, except that exception 17 is up to 1 cycle shorter in the `uniform` corners. It
+  has one instruction and two stack reads fewer. The order, width and value of all RAM and I/O accesses are the same.
+  Three of them move inside their handler: the tick is stored one cycle later, the AFE status is read N + 1 cycles
+  later and acknowledged N cycles later, before the call of the ROM that everything else follows.
+- The length of the `mrs` delays no interrupt: exception 17 has the highest priority, so nothing preempts it, and its E
+  can cost a word only if that changes.
 
 Alignment: `diff_sums` loads its base from a literal so that its loop starts on a flash word, `raised_map_counter` and
 two branch targets of `cb_row` have padding behind an unconditional jump or return (never executed, checked in
@@ -995,7 +997,7 @@ of the frames check, one switch each at the top of `accept.py`:
   E of its partner in the vendor's run. E is the cycles of those own instructions of the handler whose successor
   follows without a taken branch and starts in the word just fetched, as if nothing interrupted them: an arrival in
   them costs the word, at every phase and from every source. `test_accept.Exposure` pins E of exceptions 17, 19 and 20
-  against the vendor's (table in "Exposure of the handlers" below), a nested entry does not change it. The word of a returning instruction that an arrival preempts (#296) counts as
+  against the vendor's (table in "Exposure of the handlers" above), a nested entry does not change it. The word of a returning instruction that an arrival preempts (#296) counts as
   fetched again too. E is defined for the `word` model only: in the `line` models a held line survives the ROM code, so
   the whole time in ROM is exposed as well; there E is unknown and nothing is credited.
 - `GATE_TICK_PAIRING`: exception 17 is paired by frame, reload in the frame and tick after the reload. No tick of ours
@@ -1036,7 +1038,8 @@ of the frames check, one switch each at the top of `accept.py`:
   - the one exception is the stall of a returning instruction whose word a nested entry threw away. If only ours had to
     fetch it again, that stall is allowed to its length; if only the vendor's, its stall is no margin for ours. It is
     subtracted only as far as the vendor's return is longer than its shortest one of that exception without such a
-    stall: a word the returning instruction fetches in every run is not a repeated one;
+    stall: a word the returning instruction fetches in every run is not a repeated one. The log has no address of the
+    returning instruction, so this holds for an exception with one of them, or with each of them seen undisturbed;
   - the totals differ by exactly these changes of kind and our shorter returns;
   - every return of another kind belongs to one class below, else it fails. Times are taken inside the handler of one
     run, never between the runs: `body` is the time from the first instruction to the end of the returning one, the

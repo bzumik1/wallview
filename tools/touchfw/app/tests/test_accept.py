@@ -979,6 +979,10 @@ class ReturnSplit(unittest.TestCase):
                                      (8, 10, 1), (None, 9, 1), (None, 8, 0)):
             row = accept.return_split(ours(last), vendor(normal))
             self.assertEqual((len(row["longer"]), row["residual"] > 0), (longer, bool(longer)), (normal, last))
+        for order in ((8, 10), (10, 8)):
+            both = vendor(None)
+            both["log"]["handlers"] += [handler(19, k, 500, 570, last=last) for k, last in enumerate(order, 2)]
+            self.assertEqual([len(accept.return_split(ours(last), both)["longer"]) for last in (8, 9)], [0, 1], order)
 
     def test_a_chain_only_in_ours_needs_the_arrival_inside_the_vendors_handler_and_no_late_entry(self):
         for arrival, at, unmatched in ((159, 300, 0), (160, 300, 1), (159, 169, 1), (159, 170, 0)):
