@@ -389,7 +389,7 @@ class HigherPriority(unittest.TestCase):
                 self.assertEqual(run.log[-1][2], resumed, (variant, at))
                 self.assertEqual(run.chip.fetch_counts["busy_branches"], 2, (variant, at))
 
-    def test_an_equal_or_lower_priority_always_tail_chains_and_is_not_counted(self):
+    def test_an_equal_or_lower_priority_always_tail_chains_and_is_counted_on_its_own(self):
         for options, handler, address, start, execute, executed, end in self.spans():
             for variant in self.VARIANTS:
                 for priority in (0x80, 0xC0):
@@ -397,7 +397,43 @@ class HigherPriority(unittest.TestCase):
                         run = self.run_one(handler, address, (at,), priorities=((0, 0x80), (1, priority)), tail=[SELF],
                                            return_arrival=variant, cycles=70, **options)
                         self.assertEqual(run.log[1:], [("tail", SECOND, end + 8)], (options, variant, priority, at))
-                        self.assertEqual(self.counts(run), {})
+                        self.assertEqual(self.counts(run), {"tail": 1} if at > start else {})
+
+    def test_only_the_arrival_that_tail_chains_is_counted(self):
+        body = {0xC0: MAIN, 0x10C: BX, TAIL: BX, OUTER: BX}
+        vectors = ((0, 0x10C), (1, TAIL), (2, OUTER))
+        options = dict(ws=0, model="uniform", cycles=80)
+        for pends, counted in ((((0, 0), (1, 18), (2, 20)), {}), (((0, 0), (2, 18), (1, 20)), {"tail": 1}),
+                               (((0, 0), (1, 20), (2, 20)), {"tail": 1}), (((0, 0), (0, 20)), {"tail": 1}),
+                               (((0, 0), (1, 18), (1, 20)), {}), (((0, 0), (1, 20), (1, 30), (2, 30)), {"tail": 2})):
+            run = Run(body, vectors, pends=pends, **options)
+            self.assertEqual(self.counts(run), counted, pends)
+        level = [1]
+        run = self.run_one(BX, 0x10C, (), events=((30, lambda run: level.clear()),), **options,
+                           prepare=lambda run: run.chip.irq_line(0, lambda: bool(level)))
+        self.assertEqual((run.log[1], self.counts(run)), (("tail", FIRST, 27), {}))
+
+    def test_block_mode_counts_an_arrival_after_the_start_of_the_returning_instruction(self):
+        for at in range(17, 28):
+            run = self.run_one([ALU] * 8 + [BX_LR], 0x10C, (at,), priorities=(), ws=0, model="uniform",
+                               take_point="block")
+            self.assertEqual((run.log[1], self.counts(run)), (("tail", SECOND, 33), {"tail": 1} if at > 24 else {}), at)
+
+    def test_arrivals_in_a_stacking_or_a_tail_chain_are_counted(self):
+        body = {0xC0: MAIN, 0x10C: BX, TAIL: BX, OUTER: BX}
+        vectors = ((0, 0x10C), (1, TAIL), (2, OUTER))
+        options = dict(ws=2, model="word", refill=(1, 1), cycles=160)
+        for at, entered, n in ((0, None, 0), (1, 36, 1), (18, 36, 1), (19, 39, 0)):
+            for priority in (0x40, 0x80):
+                run = Run(body, vectors, priorities=((0, 0x80), (2, priority)), pends=((0, 0), (2, at)), **options)
+                if priority == 0x40 and at:
+                    self.assertEqual(run.log[1], ("entry", THIRD, entered), at)
+                self.assertEqual(run.chip.return_counts["stacking"], n if priority == 0x40 else 0, (at, priority))
+        for at, entered, n in ((30, 55, 1), (37, 55, 1), (38, 58, 0)):
+            run = Run(body, vectors, priorities=((0, 0x80), (1, 0x80), (2, 0x40)), pends=((0, 0), (1, 23), (2, at)),
+                      **options)
+            self.assertEqual((run.log[:3], run.chip.return_counts["stacking"]),
+                             ([("entry", FIRST, 18), ("tail", SECOND, 37), ("entry", THIRD, entered)], n), at)
 
     def test_a_restarted_return_can_be_preempted_again(self):
         run = self.run_one(POP, 0x10C, (20, 49), tail=[ALU, BX_LR], ws=0, model="uniform")

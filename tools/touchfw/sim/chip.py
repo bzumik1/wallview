@@ -51,7 +51,7 @@ STORES = SINGLE_STORES | frozenset(["stm", "stmia", "stmea"])
 FETCH_MODELS = ("uniform", "word", "line")
 FETCH_KEYS = ("fetches", "beats", "vectors", "branches", "busy_branches", "wfi")
 RETURN_ARRIVALS = ("preempt", "tail_chain")
-RETURN_KEYS = ("stall", "pop", "branch", "end", "unstacking")
+RETURN_KEYS = ("stall", "pop", "branch", "end", "tail", "unstacking", "stacking")
 POLL_REGS = tuple(getattr(A, f"UC_ARM_REG_R{n}") for n in range(13)) + (A.UC_ARM_REG_SP, A.UC_ARM_REG_LR)
 SAVED = (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3, A.UC_ARM_REG_R12, A.UC_ARM_REG_LR)
 
@@ -272,6 +272,8 @@ class Chip:
         self.insn_t0 = 0
         self.insn_address = None
         self.unstacked_at = None
+        self.entered_at = None
+        self.waiting = 0
         self.watch_return = {}
         self.watch_exc = []
         self.cur_block = None
@@ -933,6 +935,8 @@ class Chip:
             return False
         if self.t == self.unstacked_at:
             self.return_counts["unstacking"] += 1
+        elif self.t == self.entered_at:
+            self.return_counts["stacking"] += 1
         if self.sleeping:
             self.sleeping = False
             self._sleep_changed(False)
@@ -960,6 +964,7 @@ class Chip:
         mu.reg_write(A.UC_ARM_REG_LR, 0xFFFFFFF1 if self.active else 0xFFFFFFF9)
         self._activate(exc, prio)
         self.t += self.config.exc_entry_cycles * self.cycle_ps
+        self.entered_at = self.t
         self.exc_entries += 1
         self.notify("exception", exc=exc)
 
@@ -1000,12 +1005,15 @@ class Chip:
         self._forget_fetch()
         if refilled:
             self._refill(True)
+        self.waiting = self.pending
         arrival = start
         while self._takeable() is None:
             arrival = self.next_event_time()
             if arrival is None or arrival > self.t:
                 return False
             self._fire_due(arrival)
+            if arrival <= start:
+                self.waiting = self.pending
         popped = bin(self.image[ins.address] << 1 | 1).count("1") if ins.flow == "pop_pc" else 0
         if arrival <= start:
             taken = start
@@ -1050,6 +1058,7 @@ class Chip:
             d, watcher, token = self.watch_exc.pop()
             if d == depth:
                 watcher.on_return(self, token)
+        arrived = self.pending & ~self.waiting
         returning = self.active.pop()
         self.sample_lines()
         level = THREAD_PRIORITY
@@ -1059,10 +1068,13 @@ class Chip:
             level = min(level, 0)
         best = self._takeable(level)
         if best is not None and not self.stopped:
+            if arrived >> best[0] & 1 and best[1] >= returning[1]:
+                self.return_counts["tail"] += 1
             mu.reg_write(A.UC_ARM_REG_LR, value)
             self.pending &= ~(1 << best[0])
             self._activate(IRQ_BASE + best[0], best[1])
             self.t += self.config.tail_chain_cycles * self.cycle_ps
+            self.entered_at = self.t
             self.exc_entries += 1
             self.notify("exception", exc=IRQ_BASE + best[0], tail_chain=True)
             return

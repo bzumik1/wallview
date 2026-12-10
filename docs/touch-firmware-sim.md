@@ -126,7 +126,12 @@ unicorn runs the instructions; everything around them is written in Python [C, s
     unstacked and there is no `exception_return` notification. The reset has the time E. A reset drops all open call
     watches, so a handler or function that it ends never reports a return. An interrupt that an event of another owner
     than `chip` pends after the reset but not later than E stays pending after the boot; the peripherals do not do this.
-  - When one of these events sets `chip.stopped`, the return is completed, but nothing tail-chains.
+  - When one of these events sets `chip.stopped`, nothing tail-chains: the return is completed, or in `preempt` the run
+    stops before the repeated returning instruction when a higher-priority interrupt arrived as well. Both states can
+    go on.
+  - `chip.t` in a callback of these events, and so the time of a `notify` there, is E; `event_now()` is the time of the
+    event. A level line that rises there without `pend_irq` is sampled only at E, so it tail-chains in both variants
+    and no counter below sees it.
   - The events up to E are applied also when the limit of `run()` lies inside the returning instruction, so `run()` can
     return with an event applied that lies up to E, after its limit. An event scheduled afterwards is not applied
     before that one.
@@ -166,7 +171,9 @@ unicorn runs the instructions; everything around them is written in Python [C, s
       pop {r4, pc}` and an interrupting handler of 24 cycles, the thread continues 28 cycles too early for an arrival
       in the stall and 29 to 34 cycles too early for one in the `pop`. The same holds for all that the thread does next
       (`cb_row`, `publish`, the INT edge), and the errors of several arrivals add up. When the chip tail-chains and the
-      run uses `preempt`, the model is late by the same amounts.
+      run uses `preempt`, the model is late by the same amounts. These figures are an example, not a bound: the thread
+      error is 26 cycles plus the time from the start of the returning instruction to the preemption, so a wider `pop`
+      gives more.
     - In the `uniform` model the charge N at the start of the instruction counts as the stall.
     - In `block` mode a higher-priority arrival in the last block, but not after the start of the returning
       instruction, is taken at that start, in both variants. It can so be late by the length of the block, as everywhere
@@ -176,13 +183,20 @@ unicorn runs the instructions; everything around them is written in Python [C, s
       higher-priority interrupt became takeable in the returning instruction, by the place of the first such arrival.
       A restarted return counts again. The counters need no fetch stall, so they also see a returning instruction
       whose word was already fetched, and one in ROM.
+    - `tail`: tail-chains into an interrupt of equal or lower priority than the returning handler that arrived after the
+      start of the returning instruction, up to E.
     - `unstacking`: exceptions taken right after an unstacking because they arrived in it.
-  - **Gate rule.** Every comparison reads these counters for both images.
-    - When `stall`, `pop`, `branch` or `end` is not 0 in either image, the corner has to pass in both variants.
-      Neither variant is conservative for both images. `branch` and `end` are the same in both variants, so there the
-      second variant shows nothing new and the arrival itself has to be judged.
-    - When `unstacking` is not 0 in the vendor image, the lateness that the vendor gets there (up to about 26 cycles
-      for each arrival) is no margin for ours. In our image it can only make ours look later.
+    - `stacking`: exceptions of higher priority taken right after a stacking or a tail-chain because they arrived in it.
+  - **Gate rule.** Every comparison reads these counters for both images. An error for each arrival adds up over a run
+    (a saved or lost cycle also moves everything after it), so a count times the error is a bound only within one frame.
+
+    | Counter | Error of the model | Our image | Vendor image |
+    |---|---|---|---|
+    | `stall`, `pop` | the two variants, above | the corner has to pass in both variants | the same |
+    | `branch`, `end` | equal in both variants. If the chip preempts there, the model is early: the handler up to 10 cycles, the thread 26 cycles plus the time from the start of the returning instruction to the arrival | no pass by the variants alone: the margin has to cover that error at each such arrival, or the arrival is judged by hand | safe, no action |
+    | `tail` | none if the chip decides at E. If it decides earlier, the model is 26 cycles early (handler and thread) | reported, no second variant: equal and lower priority always tail-chain (coordinator's decision, 2026-12-10). The remaining risk is G-SIM-33 | safe, no action |
+    | `unstacking` | if the chip abandons the unstacking, the model is up to about 26 cycles late | safe, no action | up to 26 cycles for each arrival are no margin for ours |
+    | `stacking` | if the chip takes a late arrival, the model is late: the handler up to 16 + N cycles, the thread 26 | safe, no action | that amount for each arrival is no margin for ours |
 - **Time.** Integer picoseconds; Cortex-M0 cycle counts per instruction class (loads and stores 2, `push`/`pop` 1 + N,
   `pop {pc}` 4 + N, taken branch 3, `bl` 4, `mrs`/`msr`/barriers 4, `mov pc` 3, exception entry and return 16,
   tail-chain 6 [I]); the time of an MMIO access inside a block is the block start plus the cost of the instructions
@@ -676,8 +690,8 @@ written before any new test (7 killed by the tests as they were; one is equivale
 the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
 with that option; after the tests above, 69 of 69 were killed, each by a named test. The later sets came with their
 options: 17 for the taken branch and the data reads (#286, #288), 119 for the fetch models (`fetch`, #290), one or
-more per rule of the model, of its counts and of its option checks, and 58 for arrivals around an exception return
-(`return`, #296); 263 of 263 are killed. The fresh-set figure (7 of 13
+more per rule of the model, of its counts and of its option checks, and 69 for arrivals around an exception return
+(`return`, #296); 274 of 274 are killed. The fresh-set figure (7 of 13
 non-equivalent, 54 %) is the measure of the test
 suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host

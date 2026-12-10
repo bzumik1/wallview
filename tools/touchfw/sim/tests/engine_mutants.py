@@ -534,7 +534,7 @@ FETCH = [
 RETURN_EVENTS = "        if self._preempt_return():\n            return\n        self._fire_due()\n"
 RETURN_NEXT = "            if arrival is None or arrival > self.t:\n"
 RETURN_REST = "            return\n        self._fire_due()\n        if not self.app_running:\n            return\n"
-RETURN_POP = "        returning = self.active.pop()\n"
+RETURN_POP = "        arrived = self.pending & ~self.waiting\n        returning = self.active.pop()\n"
 RETURN_WATCH = ("        depth = len(self.active)\n        while self.watch_exc and self.watch_exc[-1][0] >= depth:\n"
                 "            d, watcher, token = self.watch_exc.pop()\n            if d == depth:\n"
                 "                watcher.on_return(self, token)\n")
@@ -663,6 +663,25 @@ RETURN = [("chip.py", f"return: {name}", old, new) for name, old, new in (
     ("arrivals in the unstacking not counted", "        self.unstacked_at = self.t\n", ""),
     ("every exception counts as one in the unstacking",
      "        if self.t == self.unstacked_at:\n", "        if True:\n"),
+    ("arrivals of equal or lower priority not counted", "                self.return_counts[\"tail\"] += 1\n",
+     "                pass\n"),
+    ("a tail-chain into an earlier arrival counted", "            if arrived >> best[0] & 1 and best", "            if best"),
+    ("a higher priority counted again at the tail-chain", " and best[1] >= returning[1]:", ":"),
+    ("only a lower priority counted at the tail-chain", "best[1] >= returning[1]", "best[1] > returning[1]"),
+    ("interrupts pending before the returning instruction counted", "        self.waiting = self.pending\n        arrival",
+     "        self.waiting = 0\n        arrival"),
+    ("block mode counts an arrival before the returning instruction",
+     "            if arrival <= start:\n                self.waiting = self.pending\n", ""),
+    ("arrivals are never after the start", "            if arrival <= start:\n                self", "            if True:\n                self"),
+    ("a line that stays high counted as an arrival", RETURN_POP + "        self.sample_lines()\n",
+     "        returning = self.active.pop()\n        self.sample_lines()\n        arrived = self.pending & ~self.waiting\n"),
+    ("arrivals in the stacking not counted",
+     "        self.t += self.config.exc_entry_cycles * self.cycle_ps\n        self.entered_at = self.t\n",
+     "        self.t += self.config.exc_entry_cycles * self.cycle_ps\n"),
+    ("arrivals in the tail-chain not counted",
+     "            self.t += self.config.tail_chain_cycles * self.cycle_ps\n            self.entered_at = self.t\n",
+     "            self.t += self.config.tail_chain_cycles * self.cycle_ps\n"),
+    ("every exception counts as one in the stacking", "        elif self.t == self.entered_at:\n", "        else:\n"),
 )] + [("system.py", "return: the system ignores the option",
        "                     return_arrival=opts[\"return_arrival\"],\n", "")]
 
