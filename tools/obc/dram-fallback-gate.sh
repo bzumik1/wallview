@@ -136,6 +136,7 @@ take_back() {
 
 interrupted() {
 	trap - EXIT INT TERM HUP
+	trap '' PIPE
 	take_back
 	echo "STOP: the gate ended before a reset; the guard may be gone: reboot" >&2
 	exit 1
@@ -147,7 +148,7 @@ run() {
 		put "$r" 0x00000000 || fail "$r did not clear"
 	done
 
-	trap interrupted EXIT INT TERM HUP
+	trap interrupted EXIT INT TERM HUP PIPE
 	"$state" tries --admin 1
 	[ "$("$state" tries)" = 1 ] || fail "tries did not read back 1"
 	sync
@@ -161,6 +162,7 @@ run() {
 		waited=$((waited + 1))
 	done
 	trap - EXIT INT TERM HUP
+	trap '' PIPE
 	take_back
 	fail "no reset within $limit s of the kill: reboot"
 }
@@ -199,13 +201,13 @@ judge() {
 	trained=$(get "$gates")
 	want "gates $trained within $gate_tolerance of the vendor" "$(gate_verdict "$trained")" yes
 	causes=$(get "$reset_status")
-	want "watchdog bit in $causes" "$((causes >> 3 & 1))" 1
+	want "reset causes in $causes" "$((causes & 0x3f))" 8
 	want "try counter (OS_REG7)" "$(get "$counter")" 0x00000000
 	want "confirmed start" "$(sed -n 's/.*boot chain confirmed: OS_REG7 was \(0x[0-9A-Fa-f]*\), now 0.*/\1/p' "$root/run/wallview/health.log" | tr '\n' ' ')" "0x57565402 "
 	want dpll "$(awk '$1 == "dpll" { print $5 }' "$root/sys/kernel/debug/clk/clk_summary")" 664000000
 
 	id=$(cut -d- -f1 "$root/proc/sys/kernel/random/boot_id")
-	want "tries in the record of boot $id" "$(sed -n "s/^boot=$id .* tries=\([^ ]*\) .*/\1/p" "$root/data/wallview/log/boots")" 2
+	want "tries in the record of boot $id" "$(awk -v id="boot=$id" '$1 == id { for (i = 2; i <= NF; i++) if ($i ~ /^tries=/) { print substr($i, 7); next } }' "$root/data/wallview/log/boots")" 2
 
 	st=$("$state" status 2>/dev/null)
 	booted=$(printf '%s\n' "$st" | sed -n 's/^booted=//p' | tr AB ab)

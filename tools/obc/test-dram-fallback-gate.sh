@@ -207,11 +207,11 @@ ok alive
 ok tries 0
 reap
 
-for sig in HUP INT TERM; do
+for sig in HUP INT TERM PIPE; do
 	armable
 	TEST_REGS=$regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$r OBC_DD=$tmp/dd OBC_DISK=$tmp/disk \
 		OBC_IDB_PIN=$idb_pin OBC_ITB_PIN=$itb_pin OBC_LIMIT=30 \
-		perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT TERM); exec @ARGV' "$sh_bin" "$script" run >"$tmp/out" 2>&1 &
+		perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT TERM PIPE); exec @ARGV' "$sh_bin" "$script" run >"$tmp/out" 2>&1 &
 	job=$!
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
 		! said "^armed" || break
@@ -226,6 +226,16 @@ for sig in HUP INT TERM; do
 	ok said "^STOP: the gate ended before a reset"
 	reap
 done
+
+armable
+TEST_REGS=$regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$r OBC_DD=$tmp/dd OBC_DISK=$tmp/disk \
+	OBC_IDB_PIN=$idb_pin OBC_ITB_PIN=$itb_pin OBC_LIMIT=1 \
+	perl -e '$SIG{PIPE} = "DEFAULT"; exec @ARGV' "$sh_bin" "$script" run 2>"$tmp/out" | head -1 >"$tmp/first"
+ok said "^STOP: "
+ok tries 0
+ok reg 0xff010210 0x00000000
+ok grep -q '^0xff010210 0x57563636' "$regs/log"
+reap
 
 back() {
 	setup
@@ -244,6 +254,9 @@ for s in 1 40 55; do
 	ok not said BAD
 done
 ok unwritten
+sed 's/ detail=none$/ detail=last line wallview-alive: id=99990000 seq=7 tries=0 up=300 utc=-/' "$r/data/wallview/log/boots" >"$tmp/boots"
+cp "$tmp/boots" "$r/data/wallview/log/boots"
+ok run judge 45
 
 wrong() {
 	ok not run judge 45
@@ -264,8 +277,9 @@ done
 back; echo 0x57563636 >"$regs/0xff010210"; wrong "request"
 back; echo 0x34343438 >"$regs/0xff010218"; wrong "gates 0x34343438"
 back; rm "$regs/0xff010218"; wrong "gates 0x00000000"
-back; echo 0x00330000 >"$regs/0xff2b00b4"; wrong "watchdog bit"
-back; echo 0x00330001 >"$regs/0xff2b00b4"; wrong "watchdog bit"
+for v in 0x00330000 0x00330001 0x00330009 0x00330018 0x00080000; do
+	back; echo "$v" >"$regs/0xff2b00b4"; wrong "reset causes in $v"
+done
 back; echo 0x57565402 >"$regs/0xff01021c"; wrong "try counter"
 for v in 0x57565401 0x57565403 0x57564702; do
 	back; echo "61 boot chain confirmed: OS_REG7 was $v, now 0" >"$r/run/wallview/health.log"; wrong "confirmed start"

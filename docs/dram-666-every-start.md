@@ -221,7 +221,10 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
    panel() { ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 root@PANEL "$@"; }
    panel "cd /tmp/obc && sh obc-stage.sh verify $B $I $N && sh dram-fallback-gate.sh check && sh dram-666.sh read" | tee "$E/before.txt"
    panel 'cat /proc/sys/kernel/random/boot_id' | tee "$E/boot-id-before.txt"
+   panel 'dd if=/dev/mmcblk0 bs=512 skip=15269855 count=33 iflag=direct 2>/dev/null | sha256sum' | tee "$E/gpt-before.txt"
    ```
+
+   The last line is the hash of the backup GPT. Only the ending at 1332 MHz needs it, and then it is too late to take it. It must equal the trial's.
 3. The start:
 
    ```sh
@@ -229,7 +232,7 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
    KILL=$(sed -n 's/^\([0-9]*\) armed: .*/\1/p' "$E/run.txt")
    ```
 
-   A `STOP` without an `armed` line: nothing was started, find the cause. That is not a run.
+   A `STOP` without an `armed` line: nothing was started, find the cause. That is not a run. Neither `STOP` nor `armed`, because the connection broke: see the endings.
 4. Wait for SSH with another `boot_id`, for 10 min at most. Before anything else:
 
    ```sh
@@ -238,7 +241,7 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
 
    `dpll` 1332 MHz: go to the table of endings, no `sync`.
 5. Wait for the line `boot chain confirmed` in `/run/wallview/health.log` (about 60 s after the kernel start, at most 15 min). Then panel lock, kit and hashes again, because `/tmp` is empty.
-6. The judgement. The kernel start is computed from the Mac's clock, as in the trial; repeat the first line until it took 3 s at most, so the value is at most 4 s too high and never too low:
+6. The judgement. The kernel start is computed from the Mac's clock, as in the trial; repeat the first line until it took 3 s at most, so the value is at most 4 s too high. It can be too low only by the time the `armed` line took to the Mac, well under 1 s on a working connection:
 
    ```sh
    a=$(date +%s); up=$(panel 'cut -d. -f1 /proc/uptime'); b=$(date +%s); echo "$((b - a)) s"
@@ -251,10 +254,10 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
 | What | Value | Why |
 |---|---|---|
 | SSH | back by itself within 10 min, new `boot_id` | |
-| `judge`: kernel start | at most 55 s after the kill | U-Boot's own reset. The trial measured 34 and 35 s for a full start without a second reset (E3, E4) and 70 to 71 s when a start had to wait for the 21 s watchdog (E2). Expected about 40 to 49 s |
+| `judge`: kernel start | at most 55 s after the kill | it tells U-Boot's shortened watchdog from the long one. A full start without a second reset took 34 and 35 s (E4, E3). P0 adds the way from the reset to U-Boot's script, so about 40 to 49 s are expected. If the script hangs instead, the 21.5 s of the long watchdog come on top of that: at least 56 s, more likely 58 to 65 s |
 | `judge`: `OS_REG5`, gates | `0x57444D02`, each byte within 4 of the vendor's | the first start trained at 666 MHz and was the one U-Boot looks for |
 | `judge`: `OS_REG4` | 0 | the TPL took the request |
-| `judge`: `CRU_GLB_RST_ST` | bit 3 set | the last reset was a watchdog |
+| `judge`: `CRU_GLB_RST_ST` | bits 5:0 exactly `0x08` | only watchdog resets since the last RK809 restart; all 11 runs of E2 read that after two of them. Bit 3 alone would prove nothing, because the killed guard sets it. Another bit next to it means that a soft reset ended the 666 MHz start: a U-Boot exception, or a panic of the loader kernel |
 | `judge`: confirmed start | exactly `OS_REG7 was 0x57565402, now 0` | one further start, and the SPL's guard did not run |
 | `judge`: `tries` in the boot record | 2 | the loader kernel counted once, so the 666 MHz start ended before it |
 | `judge`: now | `tries` 0, the slot `good`, DPLL 664 MHz, copy 1 `7952d03a…`, `smatek` `cbc9332a…`, marker zero | the state before the run |
@@ -271,20 +274,23 @@ A PASS of `judge` is valid only for this one start. P0 is not repeated to get a 
 |---|---|---|
 | all pass values | U-Boot's fallback works on hardware | end, below |
 | kernel start above 55 s, the rest as a PASS | the long watchdog ended the start: U-Boot or the script hung, or the short timeout did not act | **FAIL.** The panel runs the open chain at 333 MHz: park |
-| `dpll` 1332 MHz, `was 0x57565401` | U-Boot did not end the start | **FAIL.** This runs at 666 MHz: no `sync`, no write. E3's [eMMC check](dram-666-open.md#stages) with `--no-sync`. Clean: one plug cycle (15 s off), which starts the open chain at 333 MHz, then park. Not clean: E3's table |
+| `CRU_GLB_RST_ST` bits 5:0 other than `0x08`, the rest as a PASS | a soft reset ended the 666 MHz start, not the fallback | **FAIL**, park |
+| `dpll` 1332 MHz, `was 0x57565401` | U-Boot did not end the start | **FAIL.** This runs at 666 MHz: no `sync`, no write. E3's [eMMC check](dram-666-open.md#stages) with `--no-sync`; the backup GPT must equal block 2's hash and the marker must read `zero` here, not `WTRY`. Clean: one plug cycle (15 s off), which starts the open chain at 333 MHz, then park. Not clean: E3's table, where a step `disarm` is done already and needs no write; a damaged `smatek` is the row for "any other marker" |
 | `OS_REG5` `0x57444D11` to `13` | the TPL refused the request, no 666 MHz start | not a run of the fallback. Find the cause, then start again at block 1 |
+| open chain at 333 MHz, `OS_REG5` 0 | a power-on or an RK809 restart came instead of the watchdog | not a run. Start again at block 1 |
 | `OS_REG5` `01`, `03`, `04` or `05` | training at 666 MHz failed, against E2b to E4 | **FAIL** of the trial's result: stop, park, no write 3 |
 | `was 0x57565403` | one more start failed in between | **FAIL**, park |
 | golden or the rescue system | `tries` reached 3 | **FAIL.** Golden repairs and restarts through the RK809, at 333 MHz: wait for it, then park |
 | vendor chain, header zero, `OS_REG7` `0x57564701` | the SPL's guard by count after three starts | **FAIL**, already parked |
 | `STOP: no reset within 150 s` | the watchdog did not fire | the script has taken the request and `tries` back: `reboot`, 333 MHz. **FAIL**, find the cause |
 | `STOP: the gate ended before a reset` after `armed` | a signal or a lost connection; the guard is dead | the watchdog starts the panel at 333 MHz within about 30 s, or `reboot`. Not a run, start again at block 1 |
+| neither `STOP` nor `armed` in `run.txt` | the connection broke during `run` | the script takes the request and `tries` back when it notices; if it was cut off before that, they are still set. If SSH answers on the old boot: one planned `reboot`, which clears the request, and the confirmed start clears `tries`. If the panel has restarted: `KILL` is missing, so nothing can be judged. Not a run in either case, start again at block 1 |
 | no SSH after 10 min | the reset out of U-Boot did not come back, or a later start hangs | one plug cycle (15 s off). It clears the request, `OS_REG5` and the counter, so the TPL takes 333 MHz and U-Boot does not act; `tries` goes to 2 or 3 and the slot or golden starts. **FAIL**, park |
 | no SSH 10 min after that | unknown | stop, no further cycle, tell Jakub |
 
 After any FAIL write 3 does not happen until the cause is known and reviewed. `$N` may stay: its fallback acts only after a 666 MHz start, and without a request there is none. "Park" is `s1 $B`, `reboot`.
 
-**A power cut at every step.** Every cut clears `OS_REG4` to `9`, so every next start trains at 333 MHz. No step writes copy 1, copy 2 or `smatek`.
+**A power cut at every step.** Every cut clears `OS_REG4` to `9`, so every next start trains at 333 MHz. No step before the end writes copy 1, and none writes copy 2 or `smatek`.
 
 | Cut | `tries` and marker on the eMMC | Next start | Then |
 |---|---|---|---|
