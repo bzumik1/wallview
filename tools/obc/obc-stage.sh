@@ -8,7 +8,7 @@ DEVMEM=${OBC_DEVMEM:-devmem}
 BOOT_TOOL=${OBC_BOOT_TOOL:-wallview-boot}
 NO_REBOOT=${OBC_NO_REBOOT:-/run/wallview/no-reboot}
 HOLD_SECONDS=900
-IDB_PIN=${OBC_IDB_PIN:-6c00ce4e850e9de623603bc56028df12aa6b7d31af34d326ab9545fbf2e18b6f}
+IDB_PINS=${OBC_IDB_PIN:-6c00ce4e850e9de623603bc56028df12aa6b7d31af34d326ab9545fbf2e18b6f 7952d03aeec66387d2a93462e2d7e02d06c01278b6b7a36ad7fc43863984954b}
 ITB_PIN=${OBC_ITB_PIN:-7239bcde182e3f456c96467d3b8918bc911a052f42e94a292f4ec858085da904}
 SMATEK_START=5850112
 SMATEK_SECTORS=32768
@@ -25,6 +25,7 @@ CRU_GLB_RST_ST=0xff2b00b4
 RK809_REGISTERS=/sys/kernel/debug/regmap/0-0020/registers
 
 WRITE=no
+SYNC=yes
 OWNER=
 HELD=no
 PRIOR_HOLD=no
@@ -32,7 +33,7 @@ COPY2_ADVICE="Do not reboot. If the marker is not zero, run disarm; if sector $H
 
 usage() {
 	cat >&2 <<EOF
-usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
+usage: $0 [--no-sync] [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   state [IDBLOADER SHA256]            read-only report of the boot areas
   verify BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
                                       read-only comparison of sectors 0-$((BACKUP_SECTORS - 1)) with the backup and of smatek with u-boot.itb
@@ -46,11 +47,12 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   tries4 BACKUP SHA256                OS_REG7 = $OS_REG7_TRIES4 (volatile)
   way-back BACKUP SHA256              sector $HEADER zero, marker zero, sectors $((HEADER + 1))-$((COPY2 - 1)), then sector $HEADER from the backup
   copy2 BACKUP SHA256                 needs a valid header in sector $HEADER and the marker zero: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
-IDBLOADER and ITB must be the pinned production images (idbloader.img $IDB_PIN, u-boot.itb $ITB_PIN).
+IDBLOADER and ITB must be the pinned production images (idbloader.img one of $IDB_PINS, u-boot.itb $ITB_PIN).
 s1, s2, arm, rearm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 With --write, reboots by $BOOT_TOOL and the health supervisor are held for at least $HOLD_SECONDS s. The hold is released when the command succeeds,
 unless a hold was already pending before it or the command is disarm. state and verify are read-only and refuse --write.
+--no-sync is for DRAM that cannot be trusted: state, verify, s1 and disarm then never flush the mounted file systems.
 EOF
 	exit 2
 }
@@ -79,6 +81,7 @@ file_sectors() {
 }
 
 drop_caches() {
+	[ "$SYNC" = yes ] || return 0
 	sync
 	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 }
@@ -194,7 +197,10 @@ check_idb() {
 	[ "$offset" -eq 4 ] || die "header0 init_offset is $offset, not 4"
 	[ "$init" -gt 0 ] && [ "$init" -lt "$boot" ] || die "header0 init_size $init and init_boot_size $boot are inconsistent"
 	[ $((offset + boot)) -eq "$n" ] || die "header0 init_offset $offset + init_boot_size $boot is not the file's $n sectors"
-	[ "$sha" = "$IDB_PIN" ] || die "sha256 of $file is not the pinned idbloader.img $IDB_PIN"
+	case " $IDB_PINS " in
+	*" $sha "*) ;;
+	*) die "sha256 of $file is not the pinned idbloader.img $IDB_PINS" ;;
+	esac
 	IDB_SECTORS=$n
 }
 
@@ -490,6 +496,7 @@ check_hooks() {
 while [ $# -gt 0 ]; do
 	case $1 in
 	--write) WRITE=yes; shift ;;
+	--no-sync) SYNC=no; shift ;;
 	--lock) [ $# -ge 2 ] || usage; OWNER=$2; shift 2 ;;
 	*) break ;;
 	esac
@@ -503,6 +510,10 @@ verify | s2 | arm) [ $# -eq 6 ] || usage ;;
 s1 | rearm | tries4 | way-back | copy2) [ $# -eq 2 ] || usage ;;
 disarm) [ $# -eq 0 ] || usage ;;
 *) usage ;;
+esac
+case $cmd in
+state | verify | s1 | disarm) ;;
+*) [ "$SYNC" = yes ] || die "$cmd does not take --no-sync" ;;
 esac
 case $cmd in
 state | verify) [ "$WRITE" = no ] || die "$cmd is read-only; run it without --write" ;;

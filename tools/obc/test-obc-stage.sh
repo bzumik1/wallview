@@ -188,6 +188,40 @@ boot_tool=$work/boot-tool
 unchanged "a write without a hold"
 ok "writes hold reboots and release them, disarm keeps its hold; no hold, no write"
 
+awk -v log_file="$work/syncs" '$0 == "\tsync" { print "\techo sync >> " log_file; n++ } { print } END { exit n != 1 }' "$stage" > "$work/stage-logs-sync" ||
+	fail "obc-stage.sh does not have exactly one sync line"
+production=$stage
+stage=$work/stage-logs-sync
+for c in "state" "verify $B $I $T" "--write --lock test-owner s1 $B" "--write --lock test-owner disarm"; do
+	[ "${c#--write}" = "$c" ] || echo "test-owner" > "$work/lock/owner"
+	run_ok --no-sync $c
+	[ ! -e "$work/syncs" ] || fail "--no-sync $c called sync"
+done
+echo "test owner" > "$work/lock/owner"
+expect_state 'header (sector 64): zero'
+[ -e "$work/syncs" ] || fail "state did not call sync"
+stage=$production
+rm -f "$work/no-reboot"
+wr way-back $B
+for c in "s2 $B $I $T" "arm $B $I $T" "rearm $B" "tries4 $B" "way-back $B" "copy2 $B"; do
+	run_stop --no-sync $c
+	expect_stop "${c%% *} does not take --no-sync"
+done
+rm -f "$work/holds" "$work/no-reboot"
+unchanged "--no-sync"
+ok "--no-sync: state, verify, s1 and disarm never call sync, the other commands refuse it"
+
+other_pin=$(printf other | sha256sum | cut -d' ' -f1)
+for idb_pin in "$idb_sha $other_pin" "$other_pin $idb_sha"; do
+	run_ok s2 $B $I $T
+done
+idb_pin=$other_pin
+run_stop s2 $B $I $T
+expect_stop "sha256 of $idb is not the pinned idbloader.img"
+idb_pin=$idb_sha
+unchanged "the pin list"
+ok "either pinned idbloader.img is taken, another is refused"
+
 uptime_now() {
 	read -r up rest < /proc/uptime
 	echo "${up%%.*}"

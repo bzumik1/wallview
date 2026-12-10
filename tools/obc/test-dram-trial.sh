@@ -35,7 +35,9 @@ cat >"$tmp/test.c" <<'EOF'
 #include "dram_trial.h"
 #include "dram_trial.c"
 
-#define PAGES 16
+#define PAGES 32
+#define DRAM_TOP 0xff000000ul
+#define WALKED 30
 #define WORDS (WV_DRAM_TEST_SIZE / 4)
 
 static int failures;
@@ -48,13 +50,18 @@ static unsigned long page_hi[PAGES];
 static unsigned int *page_mem[PAGES];
 static int pages;
 
-static unsigned long alias_clear;
+static unsigned long alias_clear, alias_set;
 static unsigned int stuck_mask, stuck_value;
 static long stuck_addr;
 static long flip_addr;
 static unsigned int flip_mask;
 
 static const unsigned int gate_raw[4] = { 0xabcd0033, 0x00000134, 0xffffff35, 0x12345636 };
+
+static int walked(unsigned long addr)
+{
+	return addr < DRAM_TOP && !(addr & 3) && !(addr & (addr - 1));
+}
 
 static int in_window(unsigned long addr)
 {
@@ -64,12 +71,12 @@ static int in_window(unsigned long addr)
 		if (addr >= wv_dram_window(w) &&
 		    addr < wv_dram_window(w) + WV_DRAM_TEST_SIZE)
 			return 1;
-	return 0;
+	return walked(addr);
 }
 
 static unsigned int *cell(unsigned long addr)
 {
-	unsigned long phys = addr & ~alias_clear;
+	unsigned long phys = (addr & ~alias_clear) | alias_set;
 	unsigned long hi = phys / WV_DRAM_TEST_SIZE;
 	int i;
 
@@ -94,7 +101,7 @@ static void reset_mem(void)
 	for (i = 0; i < pages; i++)
 		free(page_mem[i]);
 	pages = 0;
-	alias_clear = 0;
+	alias_clear = alias_set = 0;
 	stuck_mask = stuck_value = 0;
 	stuck_addr = -1;
 	flip_addr = -1;
@@ -202,7 +209,7 @@ static unsigned int expect_status(unsigned int req, unsigned int os_reg7, unsign
 		return WV_DRAM_REFUSED_REQUEST;
 	if ((os_reg7 & WV_OS_REG7_MAGIC_MASK) != WV_OS_REG7_TRIES || (os_reg7 & 0xff) != 1)
 		return WV_DRAM_REFUSED_TRIES;
-	if (!(st & 0x3f))
+	if (!(st & 0x8))
 		return WV_DRAM_REFUSED_COLD;
 	return req == WV_DRAM_REQUEST_TRAIN ? WV_DRAM_ATTEMPT_TRAIN : WV_DRAM_ATTEMPT;
 }
@@ -277,8 +284,8 @@ static void geometry(unsigned int req, unsigned int a, unsigned int b, int ok)
 	check("geometry stray", stray, 0, a ^ b);
 	check("geometry dram tested only when ok", mem_reads != 0, ok, a ^ b);
 	if (ok) {
-		check("data test writes", (unsigned int)mem_writes, 2 * WV_DRAM_TEST_WINDOWS * WORDS, req);
-		check("data test reads", (unsigned int)mem_reads, 2 * WV_DRAM_TEST_WINDOWS * WORDS, req);
+		check("data test writes", (unsigned int)mem_writes, 2 * WV_DRAM_TEST_WINDOWS * WORDS + WALKED, req);
+		check("data test reads", (unsigned int)mem_reads, 2 * WV_DRAM_TEST_WINDOWS * WORDS + WALKED, req);
 	}
 }
 
@@ -316,7 +323,9 @@ static void data_faults(unsigned int req)
 	reset_mem();
 	for (bit = 2; bit <= 30; bit++) {
 		alias_clear = 1ul << bit;
-		data_fault("address bit alias", req, bit <= 19 || bit == 30, bit);
+		data_fault("address bit stuck at 0", req, 1, bit);
+		alias_set = 1ul << bit;
+		data_fault("address bit stuck at 1", req, 1, bit);
 	}
 	for (bit = 0; bit < 32; bit++) {
 		stuck_mask = 1u << bit;
@@ -367,10 +376,19 @@ int main(void)
 	check("window 1", wv_dram_window(1), 0x3ff00000, 0);
 	check("window 2", wv_dram_window(2), 0x40000000, 0);
 	check("window 3", wv_dram_window(3), 0x7ff00000, 0);
-	check("window size", WV_DRAM_TEST_SIZE, 0x100000, 0);
+	check("window size", WV_DRAM_TEST_SIZE, 0x40000, 0);
 	for (i = 0; i < WV_DRAM_TEST_WINDOWS; i++)
 		check("windows avoid ramoops", wv_dram_window(i) + WV_DRAM_TEST_SIZE <= 0x110000 ||
 		      wv_dram_window(i) >= 0x110000 + 0x100000, 1, i);
+	for (i = 2; i <= WV_DRAM_TOP_BIT; i++)
+		check("walk avoids ramoops", (1ul << i) < 0x110000 || (1ul << i) >= 0x110000 + 0xf0000, 1, i);
+	check("walk reaches the top address bit", WV_DRAM_TOP_BIT, 30, 0);
+	for (i = j = 0, n = ~0u; i < WORDS; i++) {
+		j |= wv_dram_pattern(i * 4, 0);
+		n &= wv_dram_pattern(i * 4, 0);
+	}
+	check("every data bit is 1 within a pass", j, ~0u, 0);
+	check("every data bit is 0 within a pass", n, 0, 0);
 	check("pattern distinct", wv_dram_pattern(0x40, 0) != wv_dram_pattern(0x44, 0), 1, 0);
 	check("pattern inverts", wv_dram_pattern(0x40, ~0u), ~wv_dram_pattern(0x40, 0), 0);
 

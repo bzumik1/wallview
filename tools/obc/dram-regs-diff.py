@@ -19,6 +19,13 @@ EXPLAINED = {
     ("pctl", 0x0F4): (0x000F012F, 0x0000012F, "RANKCTL: bits 19:16, written by mainline at every rate; the gaps in bits 11:0 are equal"),
 }
 
+EXTRA_BLOCKS = ("cru", "ddrgrf", "grf")
+EXTRA_BITS = {
+    ("cru", 0x024): 0xFBFF,
+    ("cru", 0x0A0): 0x0030,
+    ("cru", 0x108): 0x0087,
+}
+
 
 def load(path, columns):
     table = {}
@@ -95,9 +102,32 @@ def against_open(model, vendor, opened, same_rate):
     return bad
 
 
+def against_open_extra(model, vendor, opened):
+    if not opened or set(opened) != set(vendor) or any(k[0] not in EXTRA_BLOCKS for k in opened):
+        print("BAD  the two extra read-outs do not cover the same registers")
+        return 1
+    bad = 0
+    for key in sorted(opened):
+        value, theirs = opened[key][0], vendor[key][0]
+        ours, known = model.get(key, (0, 0))
+        written = ours >> 16 & known & 0xFFFF
+        bits = EXTRA_BITS.get(key, 0xFFFF)
+        if (ours ^ value) & written & bits:
+            bad += 1
+            print(f"BAD  {name(key)}: 0x{value & 0xFFFF:04X} on the panel, the TPL writes 0x{ours & 0xFFFF:04X} in bits 0x{written:04X}")
+        if (value ^ theirs) & ~written & bits:
+            bad += 1
+            print(f"BAD  {name(key)}: 0x{value & 0xFFFF:04X} in bits 0x{~written & bits:04X} the TPL leaves alone, vendor 0x{theirs & 0xFFFF:04X}")
+    print(f"extra read-out: {len(opened)} registers, {bad} bad")
+    return bad
+
+
 def main():
+    if len(sys.argv) == 5 and sys.argv[3] == "extra":
+        sys.exit(1 if against_open_extra(load(sys.argv[1], 4), load(sys.argv[2], 3), load(sys.argv[4], 3)) else 0)
     if len(sys.argv) not in (3, 5) or (len(sys.argv) == 5 and sys.argv[3] not in ("333", "666")):
-        sys.exit(f"usage: {sys.argv[0]} MODEL VENDOR_DUMP [333|666 OPEN_DUMP]")
+        sys.exit(f"usage: {sys.argv[0]} MODEL VENDOR_DUMP [333|666 OPEN_DUMP]\n"
+                 f"       {sys.argv[0]} MODEL VENDOR_EXTRA extra OPEN_EXTRA")
     model = load(sys.argv[1], 4)
     vendor = load(sys.argv[2], 3)
     if len(sys.argv) == 3:

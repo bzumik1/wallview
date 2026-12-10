@@ -43,7 +43,7 @@ jobs:
           sh -n tools/build-bootloader.sh
           for f in tools/obc/*.sh; do sh -n "$f"; done
           shellcheck -S warning -e SC3043 tools/build-bootloader.sh tools/obc/*.sh
-          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py tools/obc/kexec-shim-check.py tools/obc/check-dram-666.py tools/obc/dram-regs-diff.py
+          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py tools/obc/kexec-shim-check.py tools/obc/check-dram-666.py tools/obc/dram-regs-diff.py tools/obc/tpl-sram-check.py tools/obc/idb-pin-check.py
 
       - name: Test the boot guard decisions
         run: sh tools/obc/test-spl-guard.sh
@@ -113,6 +113,8 @@ jobs:
           if grep -E ' (px30_sdram_use_666|tpl_board_dram_check|wv_dram_[a-z_]*)$' "$syms/spl" "$syms/u-boot"; then exit 1; fi
           test "$(stat -c %s "$ub/tpl/u-boot-tpl.bin")" -le 10240
           sh tools/obc/test-dram-panel.sh "$ub"
+          python3 -I tools/obc/tpl-sram-check.py "$ub"
+          python3 -I tools/obc/idb-pin-check.py "$HOME/out/a/idbloader.img" "$ub/tpl/u-boot-tpl.bin" "$ub/spl/u-boot-spl.bin" "$syms/spl" "$(aarch64-linux-gnu-gcc --version | head -1)"
           grep -q ' T board_spl_boot_failed$' "$syms/spl"
           grep -q ' T spl_board_init$' "$syms/spl"
           grep -q ' T wv_guard_write_failed_dnl$' "$syms/spl"

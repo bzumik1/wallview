@@ -96,6 +96,7 @@ reap() {
 }
 reg() { [ "$(cat "$tmp/regs/$1" 2>/dev/null || echo 0x00000000)" = "$2" ]; }
 said() { grep -q "$1" "$tmp/out"; }
+governor_restored() { [ "$(cat "$r/sys/class/devfreq/ff400000.gpu/governor")" = simple_ondemand ]; }
 wrote() { grep -qx "$1" "$tmp/regs/log" 2>/dev/null; }
 
 for mode in "train 0x57563654" "full 0x57563636"; do
@@ -109,7 +110,7 @@ for mode in "train 0x57563654" "full 0x57563636"; do
 	ok reg 0xff010214 0x00000000
 	ok reg 0xff010218 0x00000000
 	ok said "STOP: no reset within"
-	ok [ "$(cat "$tmp/root/sys/class/devfreq/ff400000.gpu/governor")" = performance ]
+	ok governor_restored
 	wait "$guard" 2>/dev/null || true
 	ok not alive
 done
@@ -120,6 +121,7 @@ refuse() {
 	ok alive
 	ok not wrote "0xff010210 0x57563654"
 	ok not said "armed"
+	[ ! -e "$r/sys/class/devfreq/ff400000.gpu" ] || ok governor_restored
 	reap
 }
 
@@ -129,7 +131,6 @@ setup; sed -i.bak 's/ 664000000 / 1332000000 /' "$tmp/root/sys/kernel/debug/clk/
 setup; echo other >"$tmp/disk.idb"; refuse "copy 1 is not the image"
 setup; printf 'WTRY' >"$tmp/disk.marker"; refuse "the marker is not TRIL"
 setup; printf '\000\000\000\000' >"$tmp/disk.marker"; refuse "the marker is not TRIL"
-setup; pin_kept=$pin; pin=; refuse "OBC_IDB_PIN is not set"; pin=$pin_kept
 setup; echo "119.99 1" >"$tmp/root/proc/uptime"; refuse "uptime 119"
 setup; printf 'booted=B\ntries=0\nslot_a_status=good\nslot_b_status=bad\n' >"$tmp/regs/state"; refuse "slot b is not good"
 setup; printf 'booted=A\ntries=1\nslot_a_status=good\n' >"$tmp/regs/state"; refuse "tries is not 0"
@@ -150,13 +151,14 @@ setup
 : >"$tmp/regs/0xff010210.stuck"
 ok not run arm train
 ok said "did not read back"
+ok governor_restored
 ok alive
 reap
 
 for sig in HUP INT TERM; do
 	setup
 	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_DD=$tmp/dd OBC_DISK=$tmp/disk OBC_IDB_PIN=$pin OBC_LIMIT=30 \
-		perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$sh_bin" "$script" arm full >"$tmp/out" 2>&1 &
+		perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT TERM); exec @ARGV' "$sh_bin" "$script" arm full >"$tmp/out" 2>&1 &
 	job=$!
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
 		! said "armed full" || break
@@ -167,6 +169,7 @@ for sig in HUP INT TERM; do
 	ok not wait "$job"
 	ok reg 0xff010210 0x00000000
 	ok said "STOP: the trial ended before a reset"
+	ok governor_restored
 	reap
 done
 
@@ -179,13 +182,25 @@ for v in "0x00000000 no trial ran" "0x57444D02 full: trained" "0x57444D05 the da
 	ok run read
 	ok said "result: ${v#* }"
 done
+for v in "0x34343433 within 4 of the vendor" "0x38383037 within 4 of the vendor" "0x30303030 within 4 of the vendor" "0x34343438 NOT" "0x3434392F NOT" "0x2F343433 NOT" "0x00000001 NOT" "0x00000000 none"; do
+	echo "${v%% *}" >"$tmp/regs/0xff010218"
+	ok run read
+	ok said "^gates: ${v#* }"
+done
+for c in "arm train" disarm read dump extra; do
+	ok not env OBC_IDB_PIN="$pin" OBC_DEVMEM="$tmp/devmem" TEST_REGS="$tmp/regs" "$sh_bin" "$script" $c >"$tmp/out" 2>&1
+	ok said "STOP: OBC_IDB_PIN is set with the eMMC"
+done
 ok run dump
 ok [ "$(wc -l <"$tmp/out")" -eq 355 ]
 ok [ "$(sort -u "$tmp/out" | wc -l)" -eq 355 ]
 ok said '^pctl 0x490 0x'
 ok said '^phy 0x3fc 0x'
 ok run extra
-ok [ "$(wc -l <"$tmp/out")" -eq 5 ]
+ok [ "$(wc -l <"$tmp/out")" -eq 11 ]
+ok [ "$(sort -u "$tmp/out" | wc -l)" -eq 11 ]
+ok said '^cru 0x20 0x'
+ok said '^grf 0x534 0x'
 ok not run
 ok not run arm
 ok not run arm both
@@ -225,5 +240,23 @@ EOP
 	done
 	sed '/^phy 0x24 /d' "$tmp/open-666" >"$tmp/bad"
 	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
+
+	for rate in 333 666; do
+		python3 -I - "$tmp/model/model-$rate.txt" >"$tmp/extra-$rate" <<'EOP'
+import sys
+keys = [("cru", o) for o in (0x20, 0x24, 0x28, 0x2C, 0x30, 0xA0, 0x108)] + [("ddrgrf", o) for o in (0, 4, 0x20)] + [("grf", 0x534)]
+model = {(b, int(o, 16)): int(v, 16) for b, o, v, _ in (l.split() for l in open(sys.argv[1]))}
+for k in keys:
+    print(f"{k[0]} 0x{k[1]:x} 0x{model.get(k, 0) & 0xFFFF:08X}")
+EOP
+		ok $diff_py "$tmp/model/model-$rate.txt" "$tmp/extra-$rate" extra "$tmp/extra-$rate" >"$tmp/out"
+	done
+	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/extra-666" extra "$tmp/extra-333" >"$tmp/out"
+	for key in "cru 0x20" "ddrgrf 0x4" "grf 0x534" "ddrgrf 0x20"; do
+		awk -v k="$key" '$1 " " $2 == k { $3 = "0x0000A5A5" } 1' "$tmp/extra-666" >"$tmp/bad"
+		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/extra-666" extra "$tmp/bad" >"$tmp/out"
+	done
+	sed 1d "$tmp/extra-666" >"$tmp/bad"
+	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/extra-666" extra "$tmp/bad" >"$tmp/out"
 fi
 echo "$n checks passed"

@@ -42,7 +42,7 @@ for name, val in VENDOR_666.items():
     check("%s equals the vendor 666 read-out" % name, regs.get(name) == val)
 for name, val in MAINLINE_333_KEPT.items():
     check("%s kept from the 333 table" % name, regs.get(name) == val)
-check("NoC timings: vendor a0/b0/c0/devtodev, mainline ddrmode/ddr4timing/agingx0", noc == NOC)
+check("NoC timings: the vendor's a0/b0/c0/devtodev/ddrmode/ddr4timing/agingx0", noc == NOC)
 check("no unexpected registers", set(regs) == set(VENDOR_666) | set(MAINLINE_333_KEPT) | {"INIT0"})
 
 dfi_mhz = 666 / 2

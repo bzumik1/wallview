@@ -8,7 +8,7 @@ root=${OBC_ROOT:-}
 limit=${OBC_LIMIT:-150}
 dd=${OBC_DD:-dd}
 disk=${OBC_DISK:-/dev/mmcblk0}
-idb_pin=${OBC_IDB_PIN:-}
+idb_pin=${OBC_IDB_PIN:-7952d03aeec66387d2a93462e2d7e02d06c01278b6b7a36ad7fc43863984954b}
 idb_start=64
 idb_sectors=204
 marker_sector=5882879
@@ -23,15 +23,29 @@ pctl="0 4 10 14 18 20 24 30 34 38 50 54 60 64 d0 d4 d8 dc e0 e4 e8 ec f0 f4 100 
 110 114 118 11c 120 124 128 12c 130 134 138 13c 180 184 188 18c 190 194 198 19c 1a0 1a4
 1a8 1b0 1b4 1b8 1bc 200 204 208 20c 210 214 218 21c 220 224 240 244 250 254 25c 264 26c
 300 304 308 30c 310 320 324 3fc 400 404 408 490"
+extra="cru:0xff2b0000:20 cru:0xff2b0000:24 cru:0xff2b0000:28 cru:0xff2b0000:2c cru:0xff2b0000:30 cru:0xff2b0000:a0 cru:0xff2b0000:108
+ddrgrf:0xff630000:0 ddrgrf:0xff630000:4 ddrgrf:0xff630000:20 grf:0xff140000:534"
+vendor_gates="0x33 0x34 0x34 0x34"
+gate_tolerance=4
 msch="0 4 8 c 10 14 18 1c 110 114 1000 1040 1044 1048 104c"
 
 usage() {
-	echo "usage: OBC_IDB_PIN=SHA256 $0 arm train|full" >&2
+	echo "usage: $0 arm train|full" >&2
 	echo "       $0 disarm | read | dump | extra" >&2
 	exit 2
 }
 
+gpu=
+governor=
+
+restore_governor() {
+	[ -n "$governor" ] || return 0
+	echo "$governor" >"$gpu/governor"
+	governor=
+}
+
 fail() {
+	restore_governor
 	echo "STOP: $*" >&2
 	exit 1
 }
@@ -55,6 +69,7 @@ disarm() {
 
 interrupted() {
 	trap - EXIT INT TERM HUP
+	restore_governor
 	disarm
 	echo "STOP: the trial ended before a reset; the guard may be gone: reboot" >&2
 	exit 1
@@ -74,7 +89,6 @@ checks() {
 	grep -q 'dpll .* 664000000 ' "$root/sys/kernel/debug/clk/clk_summary" ||
 		fail "dpll is not 664 MHz: not the open chain at 333 MHz"
 
-	[ -n "$idb_pin" ] || fail "OBC_IDB_PIN is not set"
 	sum=$("$dd" if="$disk" bs=512 skip="$idb_start" count="$idb_sectors" iflag=direct 2>/dev/null | sha256sum | cut -d' ' -f1)
 	[ "$sum" = "$idb_pin" ] || fail "copy 1 is not the image of this trial"
 	mark=$("$dd" if="$disk" bs=512 skip="$marker_sector" count=1 iflag=direct 2>/dev/null | head -c 4 | tr -d '\000')
@@ -94,13 +108,22 @@ checks() {
 	'' | *[!0-9]*) fail "not exactly one wallview-guard: '$guard'" ;;
 	esac
 
-	gpu=
+	hot=0
+	for t in "$root"/sys/class/thermal/thermal_zone*/temp; do
+		v=$(cat "$t" 2>/dev/null) || continue
+		[ "$v" -le "$hot" ] || hot=$v
+	done
+	[ "$hot" -gt 0 ] || fail "no temperature"
+	[ "$hot" -lt 70000 ] || fail "the SoC is at $hot m°C: the GPU rate may be throttled"
+
 	for g in "$root"/sys/class/devfreq/*gpu*; do
 		[ -e "$g/governor" ] || continue
 		[ -z "$gpu" ] || fail "more than one GPU devfreq"
 		gpu=$g
 	done
 	[ -n "$gpu" ] || fail "no GPU devfreq"
+	governor=$(cat "$gpu/governor")
+	[ -n "$governor" ] || fail "cannot read the GPU governor"
 	echo performance >"$gpu/governor"
 	sleep 1
 	[ "$(cat "$gpu/governor")" = performance ] || fail "the GPU governor is not performance"
@@ -113,13 +136,6 @@ checks() {
 	[ -n "$sel" ] || fail "cannot read RK809 0xbb"
 	[ $((0x$sel & 0x7f)) -ge $((0x30)) ] || fail "RK809 0xbb is 0x$sel, under 0x30"
 
-	hot=0
-	for t in "$root"/sys/class/thermal/thermal_zone*/temp; do
-		v=$(cat "$t" 2>/dev/null) || continue
-		[ "$v" -le "$hot" ] || hot=$v
-	done
-	[ "$hot" -gt 0 ] || fail "no temperature"
-	[ "$hot" -lt 70000 ] || fail "the SoC is at $hot m°C: the GPU rate may be throttled"
 	echo "checks: slot $booted good, uptime $up s, vdd_log $uv uV, RK809 0xbb 0x$sel, $hot m°C"
 }
 
@@ -166,11 +182,24 @@ explain() {
 	esac
 }
 
+gate_verdict() {
+	[ "$1" != 0x00000000 ] || { echo "none"; return; }
+	verdict="within $gate_tolerance of the vendor"
+	i=0
+	for want in $vendor_gates; do
+		d=$((($1 >> (8 * i) & 0xff) - want))
+		[ "$d" -le "$gate_tolerance" ] && [ "$d" -ge "-$gate_tolerance" ] || verdict="NOT within $gate_tolerance of the vendor"
+		i=$((i + 1))
+	done
+	echo "$verdict"
+}
+
 show() {
 	for a in 0xff010208 0xff01020c "$request" "$result" "$gates" "$counter" "$reset_status"; do
 		echo "$a $(get "$a")"
 	done
 	echo "result: $(explain "$(get "$result")")"
+	echo "gates: $(gate_verdict "$(get "$gates")")"
 	grep 'dpll ' "$root/sys/kernel/debug/clk/clk_summary"
 	echo "vdd_log $(vdd_log)"
 	echo "uptime $(cut -d' ' -f1 "$root/proc/uptime")"
@@ -192,8 +221,9 @@ dump() {
 }
 
 extra() {
-	for a in 0xff2b0020 0xff2b0024 0xff630004 0xff630020 0xff140534; do
-		echo "$a $(get "$a")"
+	for e in $extra; do
+		rest=${e#*:}
+		dump_one "${e%%:*}" "${rest%:*}" "0x${rest#*:}" || exit 1
 	done
 }
 
@@ -205,6 +235,9 @@ arm) [ $# -eq 1 ] || usage ;;
 disarm | read | dump | extra) [ $# -eq 0 ] || usage ;;
 *) usage ;;
 esac
+if [ -n "${OBC_IDB_PIN+x}" ] && [ "$disk" = /dev/mmcblk0 ]; then
+	fail "OBC_IDB_PIN is set with the eMMC: it is for tests only"
+fi
 case "$cmd" in
 arm) arm "$1" ;;
 disarm) disarm ;;
