@@ -248,6 +248,7 @@ IRQ4_EXCEPTION = 20
 IRQ4_LINE = IRQ4_EXCEPTION - 16
 TAKEN_EXCEPTIONS = (17, 19, IRQ4_EXCEPTION)
 WAIT_LOOP_BYTES = 32
+WFI_CYCLES = 2
 EVENT_LINES = {"_expire": 1, "_complete": 3, "_next_event": IRQ4_LINE}
 HOST_REGIONS = ((INT_PORT, INT_PORT + 0x10), (0x40002000, 0x40002050))
 MASKING = ("cpsid", "msr")
@@ -745,6 +746,7 @@ class FrameEvents:
             if n == IRQ4_LINE:
                 self.events.setdefault("irq4 arrival", []).append(chip.event_now())
                 self.counts.setdefault("irq4 arrival", []).append(fetch_total(chip))
+                self.sleeps.setdefault("irq4 arrival", []).append(len(self.wfi_keys))
             pend_irq(n)
         chip.pend_irq = pend
 
@@ -917,7 +919,7 @@ class WaitProfile:
             self.prev = None
         self.sleeps += event == "sleep"
         if event == "sleep":
-            self.track_blocking()
+            self.track_blocking(chip.now() - round(WFI_CYCLES * chip.cycle_ps))
         if self.prev is None:
             return
         if event == "exception":
@@ -948,9 +950,9 @@ class WaitProfile:
         for region in regions:
             self.hist[region][cycles] = self.hist[region].get(cycles, 0) + 1
 
-    def track_blocking(self):
+    def track_blocking(self, now=None):
         chip = self.chip
-        now = chip.now()
+        now = chip.now() if now is None else now
         if self.t_last is not None and self.blocked:
             self.blocked_ps += now - self.t_last
             self.stretch_ps += now - self.t_last
@@ -1223,7 +1225,7 @@ def wfi_pairs(ours, vendor, exempt_until):
     both = wfi_index_pairs(ours, vendor)
     paired = {key for key, _, _ in both}
     pairs = [(k, round((mine[i] - theirs[j]) / vendor["cycle_ps"])) for k, (_, i, j) in enumerate(both)
-             if i < inside_o and theirs[j] >= exempt_until]
+             if (i < inside_o or j < inside_v) and theirs[j] >= exempt_until]
     lost_o, lost_v = ours.get("lost", []), Counter(vendor.get("lost_all", []))
     return pairs, {"unpaired_ours": [list(key) for key, i in wfi_marks(ours).items()
                                      if i < inside_o and key not in paired],
@@ -1328,9 +1330,21 @@ def rom_items(name, ours, vendor, items):
     return {"frames": len(common), "ours": last[0], "vendor": last[1], "over": over}
 
 
+def irq4_conditions(rows):
+    irq4 = rows.get(f"exception {IRQ4_EXCEPTION}", {})
+    return {
+        f"exc {IRQ4_EXCEPTION} in flash code no later than the vendor's longest instruction there - 1":
+            irq4.get("flash", {"over_cap": 0})["over_cap"] == 0,
+        f"exc {IRQ4_EXCEPTION} with ours in ROM code: wait no longer than the vendor's longest ROM instruction - 1":
+            irq4.get("rom", {"over_cap": 0})["over_cap"] == 0,
+        f"exc {IRQ4_EXCEPTION} from WFI: latency no longer than the vendor's":
+            irq4.get("wfi", {"latency_late": 0})["latency_late"] == 0}
+
+
 def early_holds(rows):
     wfi = rows["wfi"]
-    return all(row["count_ok"] and not row["late"] for row in rows.values()) and not (
+    return all(row["count_ok"] and not row["late"] for row in rows.values()) and all(
+        irq4_conditions(rows).values()) and not (
         wfi["unpaired_ours"] or wfi["unpaired_vendor"] or wfi["lost_over"] or wfi["lost"][0] > wfi["lost"][1])
 
 
@@ -1344,7 +1358,6 @@ def first_frames_check(image_path, symbols):
             findings += [f["kind"] for f in ours["findings"]]
             items[f"{name}: every conversion replays the vendor's conversion times and noise"] = ours["misses"] == 0
             rows = frames_rows(ours, vendor, options["flash_fetch_ws"])
-            irq4 = rows.get(f"exception {IRQ4_EXCEPTION}", {})
             info[name] = {"events": rows, "marks": insn_items(name, ours, vendor, items)}
             if corner != BASE_CORNER:
                 info[name]["blocked"] = rom_items(name, ours, vendor, items)
@@ -1356,7 +1369,8 @@ def first_frames_check(image_path, symbols):
                     findings += [f["kind"] for f in early[0]["findings"]]
                     info[name]["stalls"]["early"] = frames_rows(*early, options["flash_fetch_ws"])
                     items[f"{name}: with every event inside a flash fetch stall taken before the instruction: no mark "
-                          f"late, no WFI unpaired, no lost wake-up over the vendor's"] = early[0]["misses"] == 0 and (
+                          f"late, no exc {IRQ4_EXCEPTION} over its cap, no WFI unpaired, no lost wake-up over the "
+                          f"vendor's"] = early[0]["misses"] == 0 and (
                         early_holds(info[name]["stalls"]["early"]))
                 info[name]["polling"] = {"ours": ours["poll_counts"], "vendor": vendor["poll_counts"]}
             if options["flash_ws_model"] == "word":
@@ -1375,12 +1389,7 @@ def first_frames_check(image_path, symbols):
                 rows["wfi"]["lost"][0] <= rows["wfi"]["lost"][1])
             items[f"{name}: none of them nor a paired WFI later than the vendor's (exc {IRQ4_EXCEPTION} in flash code: the cap)"] = all(
                 r["late"] == 0 for r in rows.values())
-            items[f"{name}: exc {IRQ4_EXCEPTION} in flash code no later than the vendor's longest instruction "
-                  f"there - 1"] = irq4.get("flash", {"over_cap": 0})["over_cap"] == 0
-            items[f"{name}: exc {IRQ4_EXCEPTION} with ours in ROM code: wait no longer than the vendor's longest ROM "
-                  f"instruction - 1"] = irq4.get("rom", {"over_cap": 0})["over_cap"] == 0
-            items[f"{name}: exc {IRQ4_EXCEPTION} from WFI: latency no longer than the vendor's"] = irq4.get(
-                "wfi", {"latency_late": 0})["latency_late"] == 0
+            items.update({f"{name}: {what}": ok for what, ok in irq4_conditions(rows).items()})
     items["no findings"] = not findings
     return {"name": STEP0_FRAMES_CHECK, "pass": all(items.values()), "items": items, "take_point": "instr",
             "first_frames": info, "findings": findings[:10]}
@@ -1932,7 +1941,7 @@ class PathTrace:
             self.reads0 += 1
             if self.reads0 == self.ack:
                 uc.mem_write(REPORT_RAM, bytes([ACK]))
-        self.events.append((self.target.chip.now(), kind, address, size, value))
+        self.events.append((self.target.chip.now(), kind, address, size, value & (1 << 8 * size) - 1))
 
     def run(self, name, setup, ack=None):
         t = self.target

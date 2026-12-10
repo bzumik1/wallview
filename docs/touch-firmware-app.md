@@ -872,11 +872,12 @@ Flash fetch models (2026-12-10, simulator of #291). `accept.py` runs the five F1
   that the instruction accesses or can raise an interrupt there.
   Second proof: if either image has an open hit, both run again with every such event taken before its instruction
   (`take_events_in_stalls`: the fetch completes, then the event and its interrupt come, then the instruction). In that
-  run no mark may be late, no `wfi` unpaired and no lost wake-up may be over the vendor's. The fetched word counts
+  run no mark may be late, no IRQ4 entry over its cap, no `wfi` unpaired and no lost wake-up may be over the vendor's. The fetched word counts
   twice there, so the slopes are not judged on it.
 - IRQ4 blocked time ends at the next instruction or at a sleep. Before, a `wfi` as the first instruction after a handler
-  return was not seen and the whole sleep (up to 16366 cycles) counted as blocked. That made the "blocked time" rows of
-  `driver` at `word` N = 1 b0 p0 and `touch` at `line` 16 N = 2 fail; a tick handler of ours blocks 52 to 54 cycles there.
+  return was not seen and the whole sleep (up to 16366 cycles) counted as blocked. In `driver` at `word` N = 1 b0 p0 our
+  tick handler blocks 52 to 54 cycles without that error. Whether the failing "blocked time" rows there and in `touch`
+  at `line` 16 N = 2 pass against the vendor is not confirmed yet.
 - Instruction waits use measured durations (`insn_t0` to the next boundary) instead of static cycles, also in the IRQ4
   caps. Flash handler instructions are compared up to every `frame_start`; the total at the end of the run counted one
   interrupt more for the image that is ahead.

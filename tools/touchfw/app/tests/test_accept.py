@@ -208,9 +208,34 @@ class FramesGate(unittest.TestCase):
         def run(wfi, lost=()):
             return dict(frames({"wfi": wfi}, [], wfi_keys=[(1, 0, 1, 0)]), lost=list(lost), lost_all=list(lost))
         key = (1, 0xC24E, 1)
+        late_irq4 = {"irq4 arrival": [80], "wfi": [90]}
+        self.assertFalse(accept.early_holds(accept.frames_rows(
+            frames(dict(late_irq4, **{"exception 20": [5000]}), ["rom"], wfi_keys=[(1, 0, 1, 0)]),
+            frames(dict(late_irq4, **{"exception 20": [97]}), ["rom"], wfi_keys=[(1, 0, 1, 0)]), 0.0)))
         for ours, vendor, holds in ((run([90]), run([100]), True), (run([110]), run([100]), False),
                                     (run([90], [key]), run([100]), False), (run([90], [key]), run([100], [key]), True)):
             self.assertIs(accept.early_holds(accept.frames_rows(ours, vendor, 0.0)), holds)
+
+    def test_a_wfi_pair_across_the_end_of_the_run_is_judged(self):
+        keys = [(1, 0, 1, 0)]
+        row = accept.frames_rows(frames({"wfi": [105]}, [], end=100, wfi_keys=keys),
+                                 frames({"wfi": [95]}, [], end=100, wfi_keys=keys), 0.0)["wfi"]
+        self.assertEqual((row["late"], row["lead_range"]), (1, [10, 10]))
+
+    def test_every_counted_mark_has_its_sleeps(self):
+        from types import SimpleNamespace
+        pended = []
+        chip = SimpleNamespace(insn_listeners=[], add_call_watch=lambda *a: None, listen=lambda fn: None,
+                               pend_irq=pended.append, event_now=lambda: 70, now=lambda: 80,
+                               fetch_counts=dict.fromkeys(accept.COUNT_KEYS, 0))
+        events = accept.FrameEvents(SimpleNamespace(chip=chip), 0x100)
+        events.wfi_keys += [(1, 0, 0, 0)] * 3
+        chip.pend_irq(accept.IRQ4_LINE)
+        chip.pend_irq(1)
+        events.add("publish")
+        self.assertEqual(pended, [accept.IRQ4_LINE, 1])
+        self.assertEqual(events.sleeps, {"irq4 arrival": [3], "publish": [3]})
+        self.assertEqual(set(events.sleeps), set(events.counts))
 
     def test_a_sleep_right_after_a_handler_is_not_blocked_time(self):
         from types import SimpleNamespace
@@ -220,7 +245,7 @@ class FramesGate(unittest.TestCase):
         profile.__dict__.update(chip=chip, prev=None, sleeps=0, t_last=None, blocked=False, blocked_ps=0, stretch_ps=0,
                                 longest_ps=0)
         profile.track_blocking()
-        chip.t, chip.priority = 30, 4
+        chip.t, chip.priority = 32, 4
         profile.on_event("sleep", chip.t, {})
         chip.t = 5000
         profile.track_blocking()
