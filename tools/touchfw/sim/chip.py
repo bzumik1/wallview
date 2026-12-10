@@ -46,6 +46,11 @@ MULTI = frozenset(["push", "pop", "ldm", "stm", "ldmia", "stmia", "ldmfd", "stme
 CONDITIONAL = frozenset(["beq", "bne", "bhs", "bcs", "blo", "bcc", "bmi", "bpl", "bvs", "bvc", "bhi", "bls", "bge",
                          "blt", "bgt", "ble"])
 ALLOWED_WIDE = frozenset(["bl", "mrs", "msr", "dmb", "dsb", "isb", "udf", "udf.w"])
+LOADS = frozenset(["ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldm", "ldmia", "ldmfd", "pop"])
+STORES = SINGLE_STORES | frozenset(["stm", "stmia", "stmea"])
+FETCH_MODELS = ("uniform", "word", "line")
+FETCH_KEYS = ("fetches", "beats", "vectors", "branches", "busy_branches", "wfi")
+POLL_REGS = tuple(getattr(A, f"UC_ARM_REG_R{n}") for n in range(13)) + (A.UC_ARM_REG_SP, A.UC_ARM_REG_LR)
 SAVED = (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3, A.UC_ARM_REG_R12, A.UC_ARM_REG_LR)
 
 
@@ -63,14 +68,18 @@ class Config:
     exc_return_cycles: int = 16
     tail_chain_cycles: int = 6
     flash_fetch_ws: float = 0.0
+    flash_ws_model: str = "uniform"
+    flash_refill_branch: int = 1
+    flash_refill_busy: int = 1
+    flash_line_bytes: int = 16
 
 
 class Insn:
-    __slots__ = ("address", "size", "cycles", "mnemonic", "cond_target", "bad")
+    __slots__ = ("address", "size", "cycles", "mnemonic", "cond_target", "bad", "flow", "data")
 
-    def __init__(self, address, size, cycles, mnemonic, cond_target, bad):
+    def __init__(self, address, size, cycles, mnemonic, cond_target, bad, flow=None, data=None):
         self.address, self.size, self.cycles, self.mnemonic = address, size, cycles, mnemonic
-        self.cond_target, self.bad = cond_target, bad
+        self.cond_target, self.bad, self.flow, self.data = cond_target, bad, flow, data
 
 
 class Block:
@@ -115,6 +124,45 @@ def insn_cycles(ins):
     return 1
 
 
+def flow_class(ins):
+    m = ins.mnemonic
+    if m == "pop" and "pc" in ins.op_str:
+        return "pop_pc"
+    if m in ("bx", "blx") or (m in ("mov", "add") and ins.op_str.startswith("pc")):
+        return "indirect"
+    if m == "bl":
+        return "call"
+    if m == "b":
+        return "jump"
+    return None
+
+
+def data_class(ins):
+    if ins.mnemonic in LOADS:
+        return "load"
+    if ins.mnemonic in STORES and "[sp" not in ins.op_str:
+        return "store"
+    return None
+
+
+def check_fetch_config(config):
+    model = config.flash_ws_model
+    if model not in FETCH_MODELS:
+        raise ValueError(f"flash_ws_model is one of {', '.join(FETCH_MODELS)}")
+    if model == "uniform":
+        return
+    if config.take_point != "instr":
+        raise ValueError(f"flash_ws_model {model} needs take_point instr")
+    if any(isinstance(v, bool) for v in (config.flash_fetch_ws, config.flash_refill_branch, config.flash_refill_busy)):
+        raise ValueError(f"flash_ws_model {model} needs numbers, not booleans")
+    if config.flash_fetch_ws < 0 or config.flash_fetch_ws != int(config.flash_fetch_ws):
+        raise ValueError(f"flash_ws_model {model} needs an integer flash_fetch_ws")
+    if config.flash_refill_branch not in (0, 1) or config.flash_refill_busy not in (0, 1):
+        raise ValueError("flash_refill_branch and flash_refill_busy are 0 or 1")
+    if model == "line" and config.flash_line_bytes not in (8, 16):
+        raise ValueError("flash_line_bytes is 8 or 16")
+
+
 class Chip:
     def __init__(self, flash, rom, config=None):
         self.config = config or Config()
@@ -123,8 +171,15 @@ class Chip:
         self.flash = bytes(flash)
         self.rom = bytes(rom)
         self.cycle_ps = round(PS / self.config.f_cpu_hz)
+        check_fetch_config(self.config)
         self.flash_read_ps = round(self.config.flash_fetch_ws * self.cycle_ps)
         self.flash_read_shifts_block = self.config.take_point == "block"
+        self.fetch_model = self.config.flash_ws_model != "uniform"
+        self.fetch_forgets = self.config.flash_ws_model == "word"
+        self.fetch_mask = ~3 if self.fetch_forgets else ~(self.config.flash_line_bytes - 1)
+        self.uniform_fetch_ws = 0 if self.fetch_model else self.config.flash_fetch_ws
+        self.fetch_counts = dict.fromkeys(FETCH_KEYS, 0)
+        self.poll_counts = dict.fromkeys(FETCH_KEYS + ("iterations",), 0)
         self.t = 0
         self.event_t = 0
         self.lines = {}
@@ -186,7 +241,7 @@ class Chip:
         mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._on_ram_guard, begin=RAM_USED_END,
                     end=RAM_BASE + RAM_SIZE - 1)
         mu.hook_add(UC_HOOK_INTR, self._on_intr)
-        if self.config.flash_fetch_ws:
+        if self.config.flash_fetch_ws or self.fetch_model:
             mu.hook_add(UC_HOOK_MEM_READ, self._on_flash_read, begin=0, end=FLASH_SIZE - 1)
         if self.config.alignment_check:
             mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._on_align, begin=0, end=RAM_BASE + RAM_SIZE - 1)
@@ -210,8 +265,15 @@ class Chip:
         self.horizon = 0
         self.in_emulation = False
         self.cur_t0 = 0
+        self.insn_t0 = 0
         self.cur_block = None
         self.cur_block_last = None
+        self.fetch_word = None
+        self.fetch_prev = None
+        self.fetch_prev_after_load = False
+        self.fetch_from = None
+        self.poll_loop = None
+        self.poll_stored = False
 
     def attach(self, peripheral):
         self.peripherals.append(peripheral)
@@ -487,9 +549,9 @@ class Chip:
             if m in CONDITIONAL:
                 target = int(decoded.op_str.lstrip("#"), 0)
             cycles = insn_cycles(decoded)
-            if address < FLASH_SIZE and self.config.flash_fetch_ws:
-                cycles += self.config.flash_fetch_ws
-            ins = Insn(address, decoded.size, cycles, m, target, bad)
+            if address < FLASH_SIZE and self.uniform_fetch_ws:
+                cycles += self.uniform_fetch_ws
+            ins = Insn(address, decoded.size, cycles, m, target, bad, flow_class(decoded), data_class(decoded))
         self.insns[address] = ins
         return ins
 
@@ -555,6 +617,8 @@ class Chip:
         uc.emu_stop()
 
     def _on_insn(self, uc, address, size, user):
+        if self.fetch_model:
+            self._fetch_flow(address)
         self._taken_branch(address)
         if self.stop_req is not None or self.t >= self.horizon or self._takeable() is not None:
             uc.emu_stop()
@@ -569,6 +633,9 @@ class Chip:
             self.stop_req = ("fault", address, f"instruction outside ARMv6-M: {ins.mnemonic} at {address:#06x}")
             uc.emu_stop()
             return
+        self.insn_t0 = self.t
+        if self.fetch_model:
+            self.t += self._fetch(ins)
         if ins.mnemonic == "wfi":
             self.t += round(ins.cycles * self.cycle_ps)
             self.coverage.add(address)
@@ -583,6 +650,66 @@ class Chip:
             self._watch(address)
         for fn in self.insn_listeners:
             fn(address)
+
+    def _fetch_flow(self, address):
+        if self.fetch_prev is None:
+            return
+        prev = self._decode_insn(self.fetch_prev)
+        if prev.flow is None and prev.cond_target != address and address == prev.address + prev.size:
+            return
+        self.fetch_prev = None
+        self.fetch_from = prev.address if prev.flow in (None, "jump") else None
+        if self.fetch_forgets:
+            self.fetch_word = None
+        if prev.address < FLASH_SIZE:
+            self._refill(prev.flow == "pop_pc" or (prev.flow == "indirect" and self.fetch_prev_after_load))
+
+    def _refill(self, busy):
+        self.fetch_counts["busy_branches" if busy else "branches"] += 1
+        words = self.config.flash_refill_busy if busy else self.config.flash_refill_branch
+        self.t += words * self.flash_read_ps
+
+    def _fetch(self, ins):
+        after_load = self.fetch_prev is not None and self._decode_insn(self.fetch_prev).data == "load"
+        if self.fetch_from is not None:
+            self._poll_head(ins.address, self.fetch_from)
+            self.fetch_from = None
+        if ins.data == "store":
+            self.poll_stored = True
+        if ins.mnemonic == "wfi":
+            self.fetch_counts["wfi"] += 1
+        self.fetch_prev = ins.address
+        self.fetch_prev_after_load = after_load
+        if ins.address >= FLASH_SIZE:
+            return 0
+        first = ins.address & self.fetch_mask
+        last = (ins.address + ins.size - 1) & self.fetch_mask
+        n = (first != self.fetch_word) + (last != first)
+        self.fetch_word = last
+        self.fetch_counts["fetches"] += n
+        return n * self.flash_read_ps
+
+    def _poll_head(self, address, source):
+        if not address <= source < FLASH_SIZE:
+            return
+        state = tuple(self.mu.reg_read(r) for r in POLL_REGS) + (self.mu.reg_read(A.UC_ARM_REG_XPSR) >> 28,
+                                                                 self.read_ram(RAM_BASE, RAM_SIZE))
+        loop = self.poll_loop
+        if (loop is not None and loop[0] == address and loop[1] == self.exc_entries and loop[2] == state
+                and not self.poll_stored):
+            for key in FETCH_KEYS:
+                delta = self.fetch_counts[key] - loop[3][key]
+                self.fetch_counts[key] -= delta
+                self.poll_counts[key] += delta
+            self.poll_counts["iterations"] += 1
+        self.poll_loop = (address, self.exc_entries, state, dict(self.fetch_counts))
+        self.poll_stored = False
+
+    def _forget_fetch(self):
+        self.fetch_prev = None
+        self.fetch_from = None
+        if self.fetch_forgets:
+            self.fetch_word = None
 
     def add_call_watch(self, entry, watcher):
         self.watch_entry.setdefault(entry, []).append(watcher)
@@ -628,6 +755,8 @@ class Chip:
         self.t += self.flash_read_ps
         if self.flash_read_shifts_block:
             self.cur_t0 += self.flash_read_ps
+        if self.fetch_model:
+            self.fetch_counts["beats"] += 1
 
     def _on_align(self, uc, access, address, size, value, user):
         if size > 1 and address % size:
@@ -824,6 +953,10 @@ class Chip:
 
     def _activate(self, exc, prio):
         vector = self._vector(exc)
+        if self.fetch_model:
+            self._forget_fetch()
+            self.fetch_counts["vectors"] += 1
+            self.t += self.flash_read_ps
         self.active.append((exc, prio))
         self.mu.reg_write(A.UC_ARM_REG_IPSR, exc)
         self.prev_cond = None
@@ -850,6 +983,11 @@ class Chip:
         if (value == 0xFFFFFFF9) != (len(self.active) == 1):
             self._fault(pc_value, f"EXC_RETURN {value:#010x} does not match the active exception stack")
             return
+        if self.fetch_model:
+            source = self.fetch_prev
+            self._forget_fetch()
+            if source is not None and source < FLASH_SIZE:
+                self._refill(True)
         depth = len(self.active)
         while self.watch_exc and self.watch_exc[-1][0] >= depth:
             d, watcher, token = self.watch_exc.pop()

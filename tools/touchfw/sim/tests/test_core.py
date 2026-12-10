@@ -660,14 +660,14 @@ def digest_run():
 GOLDEN = "53db801be9643179"
 
 
-def golden_observables():
+def golden_observables(take_points=("block", "instr"), **options):
     out = []
     for mode, ms, host in ((1, 40, None), (2, 60, None), (3, 80, None), (4, 90, None), (7, 40, None), (9, 35, None),
                            (11, 60, None), (13, 40, None), (14, 40, None), (15, 40, None),
                            (8, 60, [("until", 40 * MS), write_bytes(0x02, 0xAA, 0xBB), ("xfer", [("w", [0x02]), ("r", 2)]),
                                     write_bytes(0x00, 0x55)])):
-        for take_point in ("block", "instr"):
-            s = system(mode, take_point=take_point)
+        for take_point in take_points:
+            s = system(mode, take_point=take_point, **options)
             prog = s.host.start("bus", program(host)) if host else None
             s.run_ms(ms)
             res = words(s, RES, 16)
@@ -714,7 +714,7 @@ class Determinism(unittest.TestCase):
 ENGINE = ["chip.py", "periph.py", "host.py", "frontend.py", "core_scenarios.py", "matrix.py", "recording.py",
           "lockstep.py", "mutate.py", "sweep.py"]
 OWN_TESTS = ["tests/fwbuild.py", "tests/fw/testfw.c", "tests/engine_mutants.py", "tests/qemu_cross.py",
-             "tests/test_lockstep.py"]
+             "tests/test_lockstep.py", "tests/test_fetch.py"]
 SIGNAL = ["stimulus.py", "scenarios.py", "replay.py", "simmetrics.py", "params-default.json",
           "tests/test_stimulus.py", "tests/test_scenarios.py", "tests/test_replay.py", "tests/test_simmetrics.py"]
 FORBIDDEN = "|".join(["re" + "[/.]sim", "touchfw" + "[/.]re", "touch-firmware" + r"\.md", "in" + "situ",

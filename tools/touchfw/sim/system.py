@@ -31,6 +31,10 @@ DEFAULTS = {
     "alignment_check": False,
     "f_cpu_hz": 24_190_000,
     "flash_fetch_ws": 0.0,
+    "flash_ws_model": "uniform",
+    "flash_refill_branch": 1,
+    "flash_refill_busy": 1,
+    "flash_line_bytes": 16,
     "q_listen_us": 60,
     "timer_unit_us": 993,
     "timer_fixed_us": 150,
@@ -103,6 +107,8 @@ class System:
         cfg = Config(f_cpu_hz=opts["f_cpu_hz"], take_point=opts["take_point"],
                      alignment_check=opts["alignment_check"], ram_policy=opts["ram_policy"],
                      ram_seed=opts["ram_seed"], flash_fetch_ws=opts["flash_fetch_ws"],
+                     flash_ws_model=opts["flash_ws_model"], flash_refill_branch=opts["flash_refill_branch"],
+                     flash_refill_busy=opts["flash_refill_busy"], flash_line_bytes=opts["flash_line_bytes"],
                      boot_residue=boot_residue_spec(opts["boot_residue"]))
         self.chip = chip = Chip(flash, rom, cfg)
         self.panel = panel or AffinePanel()
