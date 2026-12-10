@@ -948,13 +948,37 @@ class ReturnSplit(unittest.TestCase):
             self.assertEqual(self.causes(ours(159), vendor(nested)).count("nested only in ours"), 0)
             self.assertEqual(self.causes(ours(160), vendor(nested)).count("nested only in ours"), 1)
 
-    def test_flash_against_rom_is_one_kind_only_at_equal_cost(self):
+    def test_flash_against_rom_is_one_kind_and_passes_when_ours_is_not_longer(self):
         def flash(last=8):
             return handled(handler(19, 1, 100, 170, "flash", last), handler(20, 1, 300, 320))
-        self.assertEqual(self.causes(flash(), self.apart()), [])
-        self.assertEqual(self.causes(flash(7), self.apart()), ["back to flash against ROM code"])
-        self.assertEqual([what for _, what, _, _ in accept.return_split(flash(9), self.apart())["unmatched"]],
-                         ["back to flash against ROM code"])
+        for last, shorter in ((8, 0), (7, -1), (6, -2)):
+            row = accept.return_split(flash(last), self.apart())
+            self.assertEqual((row["unmatched"], row["longer"], row["shorter"], row["expected"], row["residual"]),
+                             ([], [], shorter, 0, 0))
+        row = accept.return_split(flash(9), self.apart())
+        self.assertEqual([what for _, what, _, _ in row["unmatched"]], ["back to flash against ROM code"])
+        self.assertEqual((len(row["longer"]), row["residual"]), (1, 1))
+
+    def test_a_shorter_return_of_another_kind_is_no_margin_for_a_longer_one(self):
+        ours = handled(handler(19, 1, 100, 170, "flash", 6), handler(20, 1, 300, 320, last=9))
+        row = accept.return_split(ours, self.apart())
+        self.assertEqual((row["unmatched"], row["difference"], row["shorter"], row["residual"]), ([], -1, -2, 1))
+        self.assertEqual(row["longer"], [["(20, 1, 1)", "rom against rom", 25, 24]])
+
+    def test_a_stall_the_vendors_return_has_without_an_interruption_is_not_subtracted_as_repeated(self):
+        def vendor(normal, span=10):
+            run = self.nested(span=span)
+            run["log"]["handlers"][0]["again"] = 2
+            run["log"]["handlers"] += [handler(19, 2, 500, 570, last=normal)] * (normal is not None)
+            return run
+
+        def ours(last):
+            return handled(handler(19, 1, 100, 170, last=last), handler(20, 1, 300, 320),
+                           handler(19, 2, 500, 570, last=1))
+        for normal, last, longer in ((10, 10, 0), (10, 11, 1), (9, 9, 0), (9, 10, 1), (8, 8, 0), (8, 9, 1),
+                                     (8, 10, 1), (None, 9, 1), (None, 8, 0)):
+            row = accept.return_split(ours(last), vendor(normal))
+            self.assertEqual((len(row["longer"]), row["residual"] > 0), (longer, bool(longer)), (normal, last))
 
     def test_a_chain_only_in_ours_needs_the_arrival_inside_the_vendors_handler_and_no_late_entry(self):
         for arrival, at, unmatched in ((159, 300, 0), (160, 300, 1), (159, 169, 1), (159, 170, 0)):
@@ -966,6 +990,11 @@ class ReturnSplit(unittest.TestCase):
             return handled(handler(19, 1, begin, end), handler(20, 1, 120, 140))
         for begin, end, unmatched in ((50, 104, 0), (50, 105, 1), (101, 103, 1)):
             self.assertEqual(len(self.causes(ours(begin, end), self.nested())), unmatched, (begin, end))
+        for last, unmatched in ((7, 0), (6, 0), (9, 1)):
+            mine = handled(handler(19, 1, 50, 100), handler(20, 1, 120, 140, last=last))
+            row = accept.return_split(mine, self.nested())
+            self.assertEqual((len(row["unmatched"]), len(row["longer"]), row["shorter"]),
+                             (unmatched, unmatched, min(last - 8, 0) - 2), last)
 
     def other_order(self, body=60, offset=59, nested=False):
         outer = handler(20, 1, 80, 200) if nested else None

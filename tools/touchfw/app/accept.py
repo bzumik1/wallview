@@ -1854,8 +1854,16 @@ def return_split(ours, vendor):
         unstacking = 0 if (kind or handler)["to"] == "chain" else runs[side]["log"]["return_cycles"]
         return round(handler["last"] / runs[side]["cycle_ps"] + unstacking, 2)
 
+    undisturbed = {}
+    for handler in every_handler(vendor):
+        if handler["to"] and not handler["again"]:
+            undisturbed[handler["exc"]] = min(handler["last"], undisturbed.get(handler["exc"], handler["last"]))
+
+    def repeated(b):
+        return min(b["again"], max(b["last"] - undisturbed.get(b["exc"], 0), 0))
+
     def allowed(a, b):
-        again = 0 if a["again"] and b["again"] else (a["again"] if exposed_no_more(a, b) else 0) - b["again"]
+        again = 0 if a["again"] and b["again"] else (a["again"] if exposed_no_more(a, b) else 0) - repeated(b)
         return round(span_of(1, b, a) + again / vendor["cycle_ps"], 2)
 
     def body(side, handler):
@@ -1882,7 +1890,7 @@ def return_split(ours, vendor):
     def nested_in_vendor(a, b):
         mine = partner[1].get(id(b["outer"]))
         return not_later(mine, b["outer"]) and mine.get("resumed") is not None and mine["resumed"] <= a["begin"] and (
-            a["to"] == "chain" or span_of(0, a) == allowed(a, b))
+            a["to"] == "chain" or span_of(0, a) <= allowed(a, b))
 
     def chained_in_vendor(a, b):
         theirs = behind[1][id(b)]
@@ -1933,7 +1941,7 @@ def return_split(ours, vendor):
         if b["again"] and not a["again"]:
             causes.append(("fetched again only of the vendor", True))
         if {a["to"], b["to"]} == {"rom", "flash"}:
-            causes.append(("back to flash against ROM code", mine == theirs))
+            causes.append(("back to flash against ROM code", mine <= theirs))
         if a["to"] == "chain" != b["to"]:
             causes.append(("chain only in ours", chained_in_ours(a, b)))
         if b["to"] == "handler" != a["to"]:
