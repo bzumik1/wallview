@@ -66,13 +66,14 @@ ok() {
 }
 
 regs=no
+fallback_idb=none
 run() {
 	disk_dev=$loop
 	run_on_disk "$@"
 }
 run_on_disk() {
 	udevadm settle 2>/dev/null || true
-	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" OBC_KEY_ITB_PIN="$key_pin" OBC_BOOT_TOOL="$boot_tool" OBC_NO_REBOOT="$work/no-reboot" "$work/bin/sh" "$stage" "$@"
+	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" OBC_KEY_ITB_PIN="$key_pin" OBC_FALLBACK_IDB="$fallback_idb" OBC_BOOT_TOOL="$boot_tool" OBC_NO_REBOOT="$work/no-reboot" "$work/bin/sh" "$stage" "$@"
 }
 run_ok() {
 	run "$@" > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "$* exited non-zero"; }
@@ -755,6 +756,107 @@ wr way-back $B
 [ "$(sectors 0 16384)" = "$start" ] || fail "way-back after smatek"
 ok "ways back after smatek: the proven u-boot.itb, and the vendor chain"
 
+older=$work/older.img
+cp "$idb" "$older"
+dd if=/dev/urandom of="$older" bs=512 seek=1 count=$((idb_n - 1)) conv=notrunc 2>/dev/null
+older_sha=$(sha256sum "$older" | cut -d' ' -f1)
+O="$older $older_sha"
+idb_pin="$older_sha $idb_sha"
+fallback_idb=$idb_sha
+lacks="the idbloader.img $idb_sha trains at 666 MHz on every start and needs the fallback in the u-boot.itb $key_sha; $itb_sha lacks it"
+pair_refused() {
+	run_stop $1 $B $I $T
+	expect_stop "$lacks\$"
+	wr_stop $1 $B $I $T
+	expect_stop "$lacks\$"
+	guard_area "a refused $1 $2"
+}
+park() {
+	wr s1 $B
+	marker "$1"
+	parked=$(sectors 0 16384)
+	parked_marker=$(sectors 5882879 1)
+}
+park ""
+pair_refused s2 "on the vendor layout"
+smatek_is "$work/itb.pad" "$itb_n" "a refused s2 wrote smatek"
+wr_stop s2 $B $I $K
+expect_stop "s2 takes the u-boot.itb $key_sha only if smatek holds it already; write it with smatek\$"
+wr s2 $B $O $T
+park WTRY
+pair_refused s2 "over the older idbloader and the proven u-boot.itb"
+wr smatek $B $O $K
+pair_refused s2 "while smatek holds the fallback"
+smatek_is "$key" "$key_n" "a refused s2 wrote smatek"
+wr arm $B $O $K
+expect_state 'next start: open chain from copy 1'
+ok "s2 takes the 666 MHz idbloader only with the fallback, whatever smatek holds; the older one arms with both"
+
+wr s1 $B
+wr s2 $B $I $K
+expect_state 'next start: open chain from copy 1'
+park TRIL
+pair_refused arm "while smatek holds the fallback"
+wr smatek $B $I $T
+guard_area "smatek of the proven u-boot.itb under the 666 MHz idbloader"
+pair_refused arm "without the fallback in smatek"
+wr_stop arm $B $I $K
+expect_stop "u-boot.itb in smatek on disk differs; run smatek with the file that is meant, or way-back\$"
+guard_area "arm of the fallback that smatek does not hold"
+expect_state 'next start: vendor chain from copy 2'
+wr smatek $B $I $K
+wr arm $B $I $K
+expect_state 'next start: open chain from copy 1'
+ok "arm takes the 666 MHz idbloader only with the fallback, given and in smatek"
+
+reach() {
+	wr way-back $B
+	wr s1 $B
+	wr s2 $B $O $T
+	wr s1 $B
+	wr smatek $B $O $K
+	wr s2 $B $I $K
+	[ "$1" != live ] || return 0
+	park "$2"
+	case $1 in
+	parked) ;;
+	"no fallback") wr smatek $B $I $T ;;
+	"cut in smatek") put "$work/itb.pad" 0 5850112 "$half" ;;
+	"cut in the body")
+		wr smatek $B $I $T
+		put "$older" 1 65 $((idb_n / 2))
+		;;
+	esac
+	expect_state 'next start: vendor chain from copy 2'
+}
+for m in "" TRIL WTRY; do
+	for s in live parked "no fallback" "cut in smatek" "cut in the body"; do
+		reach "$s" "$m"
+		[ "$s" != live ] || wr s1 $B
+		wr s2 $B $O $T
+		expect_state 'next start: open chain from copy 1'
+		run_ok verify $B $O $T
+		expect_out "sectors 65-$((63 + idb_n)): idbloader"
+		expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+		expect_out "sectors 1088-16383: backup"
+		expect_out "smatek: u-boot.itb"
+		expect_out "marker (sector 5882879): WTRY"
+		wr s1 $B
+		wr arm $B $O $T
+		reach "$s" "$m"
+		wr way-back $B
+		[ "$(sectors 0 16384)" = "$start" ] || fail "way-back from \"$s\", marker \"$m\""
+		expect_state 'marker (sector 5882879): zero'
+	done
+done
+idb_pin=$idb_sha
+fallback_idb=none
+wr s1 $B
+wr s2 $B $I $T
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back after the pairs"
+ok "from every state of the 666 MHz idbloader, also cut off, two ways back: the older pair with s2 and arm, and the vendor chain"
+
 run_stop tries4 $B
 wr_stop tries4 $B
 regs=yes
@@ -939,10 +1041,10 @@ for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
 	disk_dev=$d
 	for c in "--write --lock test-owner disarm" "state" "verify $B $I $T"; do
 		run_on_disk $c > "$work/out" 2>&1 && fail "$c on $d with test hooks"
-		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_KEY_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $d, the eMMC; they are for tests only"
+		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_KEY_ITB_PIN, OBC_FALLBACK_IDB, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $d, the eMMC; they are for tests only"
 	done
 done
-for hook in OBC_LOCK_DIR OBC_REGS OBC_DEVMEM OBC_IDB_PIN OBC_ITB_PIN OBC_KEY_ITB_PIN OBC_BOOT_TOOL OBC_NO_REBOOT; do
+for hook in OBC_LOCK_DIR OBC_REGS OBC_DEVMEM OBC_IDB_PIN OBC_ITB_PIN OBC_KEY_ITB_PIN OBC_FALLBACK_IDB OBC_BOOT_TOOL OBC_NO_REBOOT; do
 	env -i PATH="$work/bin" OBC_DISK="$work/emmc" "$hook=x" "$work/bin/sh" "$stage" state > "$work/out" 2>&1 && fail "state on the eMMC with $hook"
 	grep -q '^STOP: OBC_LOCK_DIR, .* they are for tests only$' "$work/out" || { cat "$work/out" >&2; fail "$hook alone is not refused on the eMMC"; }
 done

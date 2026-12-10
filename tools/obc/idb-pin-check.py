@@ -15,9 +15,9 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def script_pins(name, variable):
+def script_pins(name, variable, hook):
     text = open(os.path.join(HERE, name)).read()
-    return re.search(rf"^{variable}=\$\{{OBC_IDB_PIN:-([0-9a-f ]+)\}}$", text, re.M).group(1).split()
+    return re.search(rf"^{variable}=\$\{{{hook}:-([0-9a-f ]+)\}}$", text, re.M).group(1).split()
 
 
 def main():
@@ -27,8 +27,10 @@ def main():
     symbols = {p[2]: int(p[0], 16) for p in (l.split() for l in open(sys.argv[4])) if len(p) == 3}
 
     errors = []
-    if IMAGE_PIN not in script_pins("obc-stage.sh", "IDB_PINS"):
+    if IMAGE_PIN not in script_pins("obc-stage.sh", "IDB_PINS", "OBC_IDB_PIN"):
         sys.exit("idb-pin-check: obc-stage.sh does not pin this image")
+    if [IMAGE_PIN] != script_pins("obc-stage.sh", "FALLBACK_IDB", "OBC_FALLBACK_IDB"):
+        sys.exit("idb-pin-check: obc-stage.sh does not ask for the fallback with this image")
     if sha(tpl) != TPL_PIN:
         errors.append(f"the TPL is {sha(tpl)}, not the pin")
     code = spl[:symbols["__binman_sym_start"] - symbols["_start"]]

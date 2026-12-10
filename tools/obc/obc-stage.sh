@@ -18,6 +18,7 @@ COPY2=1088
 COPY1_SECTORS=$((COPY2 - HEADER))
 BACKUP_SECTORS=16384
 KEY_ITB_PIN=${OBC_KEY_ITB_PIN:-cbc9332a75665ce3411e6841dfdeb1bf11648b356a1b5c0e7f17421a998f9b32}
+FALLBACK_IDB=${OBC_FALLBACK_IDB:-6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec}
 IDB_MAGIC=267430485
 OS_REG7=0xff01021c
 OS_REG7_TRIES4=0x57565404
@@ -53,6 +54,7 @@ usage: $0 [--no-sync] [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
 IDBLOADER and ITB must be the pinned production images (idbloader.img one of $IDB_PINS, u-boot.itb $ITB_PIN).
 s1, s2, arm, rearm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
 smatek stops on the same copy 2 check. It, arm and verify also take the u-boot.itb with the BOOT key ($KEY_ITB_PIN); s2 takes that one only if smatek holds it already.
+s2 and arm take the idbloader.img $FALLBACK_IDB, which trains at 666 MHz on every start, only with that u-boot.itb: the other one lacks the fallback to 333 MHz.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 With --write, reboots by $BOOT_TOOL and the health supervisor are held for at least $HOLD_SECONDS s. The hold is released when the command succeeds,
 unless a hold was already pending before it or the command is disarm. state and verify are read-only and refuse --write.
@@ -225,6 +227,11 @@ check_itb() {
 	*) die "sha256 of $1 is not the pinned u-boot.itb $ITB_PIN or $KEY_ITB_PIN" ;;
 	esac
 	ITB_SECTORS=$n
+}
+
+check_pair() {
+	[ "$1" != "$FALLBACK_IDB" ] || [ "$2" = "$KEY_ITB_PIN" ] ||
+		die "the idbloader.img $1 trains at 666 MHz on every start and needs the fallback in the u-boot.itb $KEY_ITB_PIN; $2 lacks it"
 }
 
 check_backup() {
@@ -408,6 +415,7 @@ cmd_s2() {
 	shift 2
 	check_idb "$1" "$2"
 	check_itb "$3" "$4"
+	check_pair "$2" "$4"
 	check_copy2
 	need_header_zero
 	[ "$4" = "$ITB_PIN" ] || disk_is "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" ||
@@ -429,6 +437,7 @@ cmd_arm() {
 	shift 2
 	check_idb "$1" "$2"
 	check_itb "$3" "$4"
+	check_pair "$2" "$4"
 	check_copy2
 	need_header_zero
 	slice "$TMP/idb" 1 $((IDB_SECTORS - 1)) "$TMP/body"
@@ -518,8 +527,8 @@ is_emmc() {
 }
 
 check_hooks() {
-	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}${OBC_KEY_ITB_PIN+x}${OBC_BOOT_TOOL+x}${OBC_NO_REBOOT+x}" ] || return 0
-	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_KEY_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $DISK, the eMMC; they are for tests only"
+	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}${OBC_KEY_ITB_PIN+x}${OBC_FALLBACK_IDB+x}${OBC_BOOT_TOOL+x}${OBC_NO_REBOOT+x}" ] || return 0
+	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_KEY_ITB_PIN, OBC_FALLBACK_IDB, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $DISK, the eMMC; they are for tests only"
 }
 
 while [ $# -gt 0 ]; do
