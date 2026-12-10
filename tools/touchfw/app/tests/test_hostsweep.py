@@ -23,13 +23,16 @@ def lost(conversion=1, frame=0, by=mainscan.BYTE, left=5, slept=900, last_row=Fa
 
 
 def record(host, rows=(), **changes):
-    kind = {"n": 3, "entry": 54, "body": 300, "return": 48, "longest": 140, "wait": 6, "longest_wait": 3,
+    kind = {"n": 3, "entry": 54, "body": 300, "return": 48, "longest": 140, "longest_entry": 18, "wait": 6,
+            "longest_wait": 3,
             "refetched": 0, "again": 0, "exposure": 4, "to": {"rom": 3}}
     mark = {"n": 2, "at": [5000, 2600], "in_frame": [400, 210]}
     out = {"host": host, "whole": True, "from": 0, "to": 9000, "frames": PAIR, "publish": mark, "int_low": mark,
            "calls": {"main_scan": PAIR, "noise_listen": PAIR}, "exceptions": {"20": kind}, "chains": {}, "nested": {},
            "exception_cycles": 402, "conversions": 26, "overlapped": 4, "transfers": 2, "lost": list(rows),
            "lost_elsewhere": [], "fetch": {"fetches": 10}, "blocked": [5, 2], "instructions": {"rom thread": 7},
+           "by_frame": {"start": [0, 4500, 9000], "publish": [[190], [210]], "int_low": [[200], [215]]},
+           "flash_and_handlers": [60, 35], "return_hits": {"stall": 0, "pop": 0}, "open_stalls": 0,
            "findings": 0, "misses": 0, "cpu_s": 1}
     return copy.deepcopy({**out, **changes})
 
@@ -53,11 +56,34 @@ class Judging(unittest.TestCase):
         vendor = [record(0), record(1, [lost(), lost(7)]), record(2), record(3, [lost()])]
         self.assertEqual(failed(ours, vendor), ["no wider collision window"])
 
+    def test_a_lead_at_the_start_of_the_window_hides_no_later_mark_in_a_frame(self):
+        late = {"start": [0, 4500, 9000], "publish": [[190], [211]], "int_low": [[200], [215]]}
+        result = hostsweep.judge([record(0, **{"from": -7000}, by_frame=late)], [record(0)])
+        self.assertEqual(result["later_marks"], ["publish 1 0 in frame"])
+
+    def test_a_sweep_with_holes_fails(self):
+        side = [record(0), record(2)]
+        wanted = {hostsweep.point_key({"host": host}) for host in range(3)}
+        result = hostsweep.judge(side, side, True, wanted)
+        self.assertFalse(result["conditions"]["every point that was asked for is there"])
+
+    def test_an_edge_sweep_without_a_hit_in_the_last_row_fails(self):
+        what = "the edges reach a lost wake-up in the last row of a pass on both images"
+        hit, none = [record(0, [lost(last_row=True)], edges={})], [record(0, edges={})]
+        self.assertNotIn(what, failed(hit, hit))
+        self.assertIn(what, failed(hit, none))
+        self.assertIn(what, failed(none, none))
+
+    def test_a_return_hit_asks_for_the_other_model(self):
+        result = hostsweep.judge([record(0)], [record(0, return_hits={"stall": 0, "pop": 13})])
+        self.assertEqual(result["also_run"], {"return=tail_chain": ["vendor"], "stalls": []})
+
     def test_one_worse_number_fails_its_own_condition(self):
         base = [record(0), record(1, [lost()])]
         for what, ours in (
                 ("no more points with a lost wake-up", [record(0, [lost()]), record(1, [])]),
-                ("cb_row entry after a lost conversion no later (sum, max)", [record(0), record(1, [lost(entry=1901)])]),
+                ("cb_row entry after a lost conversion no later (sum, max)",
+                 [record(0), record(1, [lost(entry=1901)])]),
                 ("a lost sleep inside a pass that a byte ends delays nothing after its row",
                  [record(0), record(1, [lost(carried=True)])]),
                 ("lost sleeps in the last row of a pass: no more, no longer",
@@ -67,11 +93,15 @@ class Judging(unittest.TestCase):
                 ("no lost wake-up in our flash loops", [record(0, lost_elsewhere=[[0, 0, 3]]), base[1]]),
                 ("no lost wake-up in another ROM loop where the vendor has none",
                  [record(0, lost_elsewhere=[[0, 0xC000, 3]]), base[1]]),
-                ("the window ends no later (sum, max)", [record(0, to=9001), base[1]]),
                 ("main_scan: active cycles no more (mean, max)",
                  [record(0, calls={"main_scan": {**PAIR, "active": [150, 81]}, "noise_listen": PAIR}), base[1]]),
-                ("publish: as often and no later (mean, max)",
-                 [record(0, publish={"n": 2, "at": [5001, 2600], "in_frame": [400, 210]}), base[1]])):
+                ("frame start, publish and INT edge of every frame no later (mean, max)",
+                 [record(0, by_frame={**base[0]["by_frame"], "publish": [[191], [210]]}), base[1]]),
+                ("every window holds the same frames, calls, reports and ticks",
+                 [record(0, calls={"main_scan": {**PAIR, "n": 5}, "noise_listen": PAIR}), base[1]]),
+                ("no panel data missed and no finding of the simulator", [record(0, misses=1), base[1]]),
+                ("no panel data missed and no finding of the simulator", [record(0, findings=1), base[1]]),
+                ("every collision window is measured in steps of one cycle", [record(0), record(5, [lost()])])):
             vendor = [record(0, [lost()]), base[1]] if what.startswith("no more points") else base
             if what.startswith("no more points"):
                 ours, vendor = vendor, base
@@ -89,33 +119,72 @@ class Judging(unittest.TestCase):
         self.assertEqual(failed(side, side, host=False), ["no lost wake-up without host traffic"])
 
     def test_a_moved_tick_is_judged_point_by_point(self):
-        call = {"starts": [1, 20], "ends": [10, 30], "cb": [12, 32], "returns": [15, 35], "from": 0, "to": 40}
-        vendor = [record(0, tick=5, call=call)]
-        self.assertEqual(failed(vendor, vendor), [])
-        late = [record(0, tick=5, call={**call, "cb": [12, 33]})]
-        self.assertEqual(failed(late, vendor), ["no conversion, callback or return later with a moved tick"])
+        call = {"starts": [101, 120], "ends": [110, 130], "cb": [112, 132], "returns": [115, 135], "from": 100,
+                "to": 140}
+
+        def side(rows=(), offset=-5, **changes):
+            return [record(0, rows, frame=1, row=1, offset=offset, **{"call": call, **changes}),
+                    record(0, frame=1, row=1, offset=offset + 1, call=call)]
+        self.assertEqual(failed(side(), side()), [])
+        self.assertEqual(failed(side([lost(7)]), side()), ["no wider collision window"])
+        ahead = {what: value - 90 if isinstance(value, int) else [t - 90 for t in value]
+                 for what, value in call.items()}
+        for what, changes in (
+                ("no conversion, callback or return later in its call", {"call": {**ahead, "cb": [22, 43]}}),
+                ("exception 20 blocked no more, no longer", {"blocked": [6, 2]}),
+                ("no more flash and handler cycles", {"flash_and_handlers": [61, 35]}),
+                ("no lost wake-up in the row of the tick that the vendor has not", {"rows": [lost(1)]})):
+            self.assertIn(f"moved tick, every step: {what}", failed(side(**changes), side()), what)
+        both = [side([lost(1)])[0], side()[1]], [side()[0], record(0, [lost(1)], frame=1, row=1, offset=-4, call=call)]
+        self.assertEqual(failed(*both), [f"moved tick, every step: no lost wake-up in the row of the tick that the "
+                                         f"vendor has not"])
 
 
 class Points(unittest.TestCase):
     CALL = {"from": 1000, "to": 5000, "starts": [1000, 1200, 1400, 1600, 1900, 2100, 2300],
             "ends": [1190, 1390, 1590, 1790, 2090, 2290, 2490], "cb": [1200, 1400, 1600, 1800, 2100, 2300, 2500],
             "returns": [1250, 1450, 1650, 1850, 2150, 2350, 2550]}
-    REF = {"host": 0, "geometry": {"calls": [CALL, CALL], "transfers": [[900, 1300, 31], [1330, 1400, 4]], "ticks": [],
-                                   "tick_handler": 60, "byte_handler": 100}}
+    REF = {"host": 70000, "geometry": {"calls": [CALL, CALL], "transfers": [[900, 1300, 31], [1330, 1400, 4]],
+                                       "ticks": [], "tick_handler": 60, "byte_handler": 100}}
 
     def test_the_rows(self):
         self.assertEqual(hostsweep.conversions_of(self.CALL), {"last": 3, "middle": 2})
 
-    def test_the_edges_reach_from_before_the_handler_to_after_the_conversion(self):
-        spans = hostsweep.edge_points(self.REF, 100)
-        self.assertEqual(spans["report last event, last row"], [1790 - 1300 - 164, 1790 - 1300 + 16])
-        self.assertEqual(len(spans), 8)
+    def test_the_edges_are_aimed_with_probes_because_the_conversion_moves_with_the_host(self):
+        names = hostsweep.edge_targets(self.REF)
+        self.assertEqual(len(names), 8)
+        self.assertEqual(names["report last event, last row"], {"transfer": 0, "side": 1, "row": 3, "host": 70490})
 
-    def test_the_ticks_cover_the_row_work_and_the_conversion_end_of_both_images(self):
+        def probe(host):
+            late = host - 70000 - 900
+            return {"host": host, "whole": True, "edges": {"transfers": [[900 + late, 1300 + late], [1330 + late,
+                    1400 + late]], "ends": self.CALL["ends"]}}
+        probes = [probe(point["host"]) for point in hostsweep.probe_points(self.REF)]
+        spans = hostsweep.edge_spans(self.REF, probes, 100)
+        low, high = spans["report last event, last row"]
+        self.assertLessEqual(low, 70490 + 900 - 164)
+        self.assertGreaterEqual(high, 70490 + 900 + 16)
+        self.assertLess(high - low, 180 + 3 * hostsweep.PROBE_STEP)
+        with self.assertRaises(SystemExit):
+            hostsweep.edge_spans(self.REF, [probe(70490)], 100)
+
+    def test_the_ticks_are_placed_by_the_conversions_of_each_image(self):
         other = copy.deepcopy(self.REF)
-        other["geometry"]["calls"][1]["returns"][2] = 1700
-        ticks = {point["tick"] for point in hostsweep.tick_points([self.REF, other], 1, "last")}
-        self.assertLessEqual(set(range(1590, 1717)) | set(range(1790 - 60 - 64, 1790 + 17)), ticks)
+        for what in ("starts", "ends", "cb", "returns"):
+            other["geometry"]["calls"][1][what] = [t + 5000 for t in self.CALL[what]]
+        points = hostsweep.tick_points([self.REF, other], 1, "last")
+        self.assertEqual({point["host"] for point in points}, {70000})
+        offsets = {point["offset"] for point in points}
+        self.assertLessEqual(set(range(-140 - 60, -140 + 17)) | set(range(-60 - 64, 17)), offsets)
+        self.assertLess(len(offsets), 400)
+        self.assertEqual(hostsweep.anchored(other, points[0]) - hostsweep.anchored(self.REF, points[0]), 5000)
+        with self.assertRaises(SystemExit):
+            hostsweep.tick_points([self.REF, other], 1, "last", read=True)
+        pinned = {"image": "a", "host": 70000, "scenario": "three", "corner": "c", "first": 1, "table": []}
+        self.assertIsNone(hostsweep.own_reference(None, pinned, "b", [{"host": 3}]))
+        self.assertEqual(hostsweep.own_reference(None, pinned, "a", points), pinned)
+        with self.assertRaises(SystemExit):
+            hostsweep.own_reference(None, pinned, "b", points)
 
     def test_the_refined_points_surround_every_hit(self):
         hosts = [point["host"] for point in hostsweep.refined([record(50, [lost()]), record(90)], 12)]
@@ -131,7 +200,7 @@ class Points(unittest.TestCase):
             hostsweep.append(path, record(4))
             with open(path, "a") as out:
                 out.write('{"host": 5, "who')
-            self.assertEqual(hostsweep.existing(path, {"image": "a"}), {(4, 0, None)})
+            self.assertEqual(hostsweep.existing(path, {"image": "a"}), {(4, 0, None, None, None)})
             hostsweep.append(path, record(5))
             self.assertEqual(len(hostsweep.load(path)[1]), 2)
             with self.assertRaises(SystemExit):
