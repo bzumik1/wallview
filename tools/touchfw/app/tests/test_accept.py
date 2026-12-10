@@ -189,6 +189,29 @@ class FramesGate(unittest.TestCase):
         self.assertEqual((row["hits"], row["other"], sum(row["open"].values())), (3, 1, 2))
         self.assertFalse(any("0x" in key for key in accept.stall_hits(run, names=False)["open"]))
 
+    def test_an_event_inside_a_stall_is_due_before_the_instruction_in_the_second_run(self):
+        from types import SimpleNamespace
+        for address, word, due, t, fetched in ((0x100, 0xFC, 1020, 1080, 1), (0x100, 0xFC, 1081, 1000, 0),
+                                               (0x102, 0x100, 1020, 1000, 0), (0xC000, 0xFC, 1020, 1000, 0)):
+            branches = []
+            chip = SimpleNamespace(
+                _taken_branch=branches.append, stop_req=None, boundary_pending=False, t=1000, horizon=due,
+                _takeable=lambda: None, next_event_time=lambda: due, fetch_mask=~3, fetch_word=word,
+                flash_read_ps=80, fetch_counts={"fetches": 0}, _decode_insn=lambda a: SimpleNamespace(size=2, bad=False))
+            accept.take_events_in_stalls(chip)
+            chip._taken_branch(address)
+            self.assertEqual((chip.t, chip.fetch_counts["fetches"], branches), (t, fetched, [address]))
+            chip._taken_branch(address)
+            self.assertEqual((chip.t, chip.fetch_counts["fetches"]), (t, fetched))
+
+    def test_the_second_run_fails_on_a_lost_wake_up_or_a_late_mark(self):
+        def run(wfi, lost=()):
+            return dict(frames({"wfi": wfi}, [], wfi_keys=[(1, 0, 1, 0)]), lost=list(lost), lost_all=list(lost))
+        key = (1, 0xC24E, 1)
+        for ours, vendor, holds in ((run([90]), run([100]), True), (run([110]), run([100]), False),
+                                    (run([90], [key]), run([100]), False), (run([90], [key]), run([100], [key]), True)):
+            self.assertIs(accept.early_holds(accept.frames_rows(ours, vendor, 0.0)), holds)
+
     def test_slopes_take_the_worst_mark_of_each_branch_weighting(self):
         vendor = frames({}, [], counts={"publish": [(10, 5, 1, 4, 2), (20, 9, 2, 8, 2)]})
         ours = frames({}, [], counts={"publish": [(11, 5, 1, 2, 3), (19, 9, 2, 8, 2)]})

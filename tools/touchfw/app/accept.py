@@ -701,6 +701,26 @@ def data_access(chip, address):
     return None, 0
 
 
+def take_events_in_stalls(chip):
+    taken_branch = chip._taken_branch
+
+    def before(address):
+        taken_branch(address)
+        if (address >= FLASH_CODE_END or chip.stop_req is not None or chip.boundary_pending
+                or chip.t >= chip.horizon or chip._takeable() is not None):
+            return
+        due = chip.next_event_time()
+        ins = chip._decode_insn(address)
+        first, last = address & chip.fetch_mask, address + ins.size - 1 & chip.fetch_mask
+        words = (first != chip.fetch_word) + (last != first)
+        if due is None or ins.bad or not words or due > chip.t + words * chip.flash_read_ps:
+            return
+        chip.fetch_counts["fetches"] += words
+        chip.fetch_word = last
+        chip.t += words * chip.flash_read_ps
+    chip._taken_branch = before
+
+
 class FrameEvents:
     def __init__(self, sim, publish):
         sys.path.insert(0, str(HERE))
@@ -988,7 +1008,7 @@ class WaitProfile:
         return out
 
 
-def frames_run(image, publish, scenario, table, corner, extra_ms):
+def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
     _, _, _, system = sim_imports()
     from host import mainline_driver
     _, fingers, duration_ms, driver = scenario
@@ -996,6 +1016,8 @@ def frames_run(image, publish, scenario, table, corner, extra_ms):
     end_ps = duration_ms * MS_PS
     panel.until_ns = end_ps // 1000
     sim = system.vendor_system(str(image), panel=panel, take_point="instr", **CORNERS[corner])
+    if early:
+        take_events_in_stalls(sim.chip)
     events = FrameEvents(sim, publish)
     profile = WaitProfile(sim, publish)
     events.rows = lambda: len(profile.row_counts)
@@ -1028,10 +1050,16 @@ def wait_scenarios():
     return FIRST_FRAMES + (("three", WAIT_THREE_FINGERS, 1000, True), ("palm", PALM_RUN_FINGERS, 1500, True))
 
 
-def frames_both(image_path, publish, scenario, corner):
+def frames_arm(image_path, publish, scenario, corner, early):
     table = {}
-    vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, corner, FRAMES_VENDOR_EXTRA_MS)
-    return frames_run(image_path, publish, scenario, table, corner, FRAMES_EXTRA_MS), vendor
+    vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, corner, FRAMES_VENDOR_EXTRA_MS, early)
+    return frames_run(image_path, publish, scenario, table, corner, FRAMES_EXTRA_MS, early), vendor
+
+
+def frames_both(image_path, publish, scenario, corner):
+    ours, vendor = frames_arm(image_path, publish, scenario, corner, False)
+    early = any(stall_hits(run)["open"] for run in (ours, vendor))
+    return ours, vendor, frames_arm(image_path, publish, scenario, corner, True) if early else None
 
 
 def frames_prefetch(image_path, symbols):
@@ -1080,7 +1108,7 @@ def insn_items(name, ours, vendor, items):
 
 def wait_scenario(image_path, symbols, scenario):
     name = scenario[0]
-    ours, vendor = frames_pair(image_path, symbols, scenario, BASE_CORNER)
+    ours, vendor, _ = frames_pair(image_path, symbols, scenario, BASE_CORNER)
     items = {f"{name}: every conversion replays the vendor's conversion times and noise": ours["misses"] == 0}
     for region in WAIT_REGIONS:
         o, v = ours["regions"][region], vendor["regions"][region]
@@ -1298,13 +1326,19 @@ def rom_items(name, ours, vendor, items):
     return {"frames": len(common), "ours": last[0], "vendor": last[1], "over": over}
 
 
+def early_holds(rows):
+    wfi = rows["wfi"]
+    return all(row["count_ok"] and not row["late"] for row in rows.values()) and not (
+        wfi["unpaired_ours"] or wfi["unpaired_vendor"] or wfi["lost_over"] or wfi["lost"][0] > wfi["lost"][1])
+
+
 def first_frames_check(image_path, symbols):
     items, info, findings = {}, {}, []
     frames_prefetch(image_path, symbols)
     for corner, options in CORNERS.items():
         for scenario in wait_scenarios():
             name = f"{scenario[0]} {corner}"
-            ours, vendor = frames_pair(image_path, symbols, scenario, corner)
+            ours, vendor, early = frames_pair(image_path, symbols, scenario, corner)
             findings += [f["kind"] for f in ours["findings"]]
             items[f"{name}: every conversion replays the vendor's conversion times and noise"] = ours["misses"] == 0
             rows = frames_rows(ours, vendor, options["flash_fetch_ws"])
@@ -1316,8 +1350,12 @@ def first_frames_check(image_path, symbols):
                 info[name]["slope"] = slope_rows(ours, vendor)
                 info[name]["slope_segments"] = slope_rows(ours, vendor, segments=True)
                 info[name]["stalls"] = {"ours": stall_hits(ours), "vendor": stall_hits(vendor, names=False)}
-                items[f"{name}: no event inside a flash fetch stall that its instruction could hide"] = not (
-                    info[name]["stalls"]["ours"]["open"])
+                if early:
+                    findings += [f["kind"] for f in early[0]["findings"]]
+                    info[name]["stalls"]["early"] = frames_rows(*early, options["flash_fetch_ws"])
+                    items[f"{name}: with every event inside a flash fetch stall taken before the instruction: no mark "
+                          f"late, no WFI unpaired, no lost wake-up over the vendor's"] = early[0]["misses"] == 0 and (
+                        early_holds(info[name]["stalls"]["early"]))
                 info[name]["polling"] = {"ours": ours["poll_counts"], "vendor": vendor["poll_counts"]}
             if options["flash_ws_model"] == "word":
                 items.update({f"{name}: {what} up to every mark no more than the vendor's": row["excess"] <= 0
@@ -1331,6 +1369,8 @@ def first_frames_check(image_path, symbols):
             items[f"{name}: every WFI pairs with one of the vendor's after the same interrupts"] = not (
                 rows["wfi"]["unpaired_ours"] or rows["wfi"]["unpaired_vendor"])
             items[f"{name}: no lost wake-up in a wait where the vendor has none"] = not rows["wfi"]["lost_over"]
+            items[f"{name}: no more lost wake-ups than the vendor's"] = (
+                rows["wfi"]["lost"][0] <= rows["wfi"]["lost"][1])
             items[f"{name}: none of them nor a paired WFI later than the vendor's (exc {IRQ4_EXCEPTION} in flash code: the cap)"] = all(
                 r["late"] == 0 for r in rows.values())
             items[f"{name}: exc {IRQ4_EXCEPTION} in flash code no later than the vendor's longest instruction "

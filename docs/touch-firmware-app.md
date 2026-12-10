@@ -870,6 +870,10 @@ Flash fetch models (2026-12-10, simulator of #291). `accept.py` runs the five F1
   last sleep that both images have in common.
 - Events due inside a flash fetch stall (`stall_hits`): a hit is open when the event belongs to the register block
   that the instruction accesses or can raise an interrupt there.
+  Second proof: if either image has an open hit, both run again with every such event taken before its instruction
+  (`take_events_in_stalls`: the fetch completes, then the event and its interrupt come, then the instruction). In that
+  run no mark may be late, no `wfi` unpaired and no lost wake-up may be over the vendor's. The fetched word counts
+  twice there, so the slopes are not judged on it.
 - Instruction waits use measured durations (`insn_t0` to the next boundary) instead of static cycles, also in the IRQ4
   caps. Flash handler instructions are compared up to every `frame_start`; the total at the end of the run counted one
   interrupt more for the image that is ahead.
