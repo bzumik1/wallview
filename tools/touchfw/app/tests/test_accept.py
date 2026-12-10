@@ -91,7 +91,8 @@ def frames(events, irq4, thread_max=5, handler_max=4, rom_max=3, cycle_ps=1, end
     return {"events": {kind: [t for t in times if t <= end] for kind, times in events.items()}, "events_all": events,
             "irq4": irq4, "regions": regions, "cycle_ps": cycle_ps, "end_ps": end, "entry_cycles": 16,
             "blocked": {"cycles": blocked[0], "longest": blocked[1]}, "rom_frames": [], "rom_frames_all": [],
-            "wfi_keys": wfi_keys, "counts": counts or {}}
+            "marks_all": {},
+            "wfi_keys": wfi_keys, "counts": counts or {}, "log": {"entries": []}}
 
 
 class FramesGate(unittest.TestCase):
@@ -324,7 +325,10 @@ class ExtraTick(unittest.TestCase):
     ONE, TWO = (1, 0, 100), (2, 0, 100)
 
     def run_of(self, reloads, taken, last_state, slept=(50,) * 5):
-        handlers = [{"exc": 17, "begin": t - 2, "cost": (9, 4, 1, 2, 1)} for t, _ in taken]
+        handlers = [{"exc": 17, "source": k, "blocks": True, "prio": 0, "begin": t - 2, "end": t + 2,
+                     "last": 1, "cost": (9, 4, 1, 2, 1), "to": "rom", "outer": None, "behind": None,
+                     "arrival": t - 16, "refetched": 0, "marks": [("return", (9, 4, 1, 2, 1), 0)], "again": 0,
+                     "resumed": t + 18, "insns": 12, "nth_refetch": 1} for k, (t, _) in enumerate(taken)]
         ticks = [{"t": t, "expiry": t - 16, "key": (reload, 0, 2 if t == 510 else 1), "reload": reload, "woke": False,
                   "polls": 7, "handler": handler} for (t, reload), handler in zip(taken, handlers)]
         counts = [(90,) * 5] * len(reloads)
@@ -335,6 +339,13 @@ class ExtraTick(unittest.TestCase):
                "returns": [{"handler": handler, "exc": 17, "from": 1, "decided": 2, "end": 18, "to": "rom",
                             "blocks": True}
                            for handler in handlers],
+               "tick_uses": sorted([{"t": t + write, "write": bool(write), "rom": False, "by": 4, "value": n + write}
+                                    for k, (t, reload) in enumerate(taken) for write in (0, 1)
+                                    for n in [sum(other == reload for _, other in taken[:k])]]
+                                   + [{"t": t - 4, "write": True, "rom": True, "by": None, "value": 0}
+                                      for t in reloads[1:]],
+                                   key=lambda use: use["t"]),
+               "feeds": sorted([t + 1 for t, _ in taken] + [t - 3 for t in reloads[1:]]),
                "states": [(t - 5, state) for t, state in zip(reloads[1:], (self.ONE, self.ONE, last_state))]}
         events = {"exception 17": [t for t, _ in taken], "publish": [505, 700], "wfi": [600]}
         return dict(frames(events, [], counts={"exception 17": [(5,) * 5] * len(taken), "publish": [(90,) * 5] * 2,
@@ -358,8 +369,11 @@ class ExtraTick(unittest.TestCase):
         proof = row["unpaired_vendor"][0]
         self.assertEqual((row["extra"], proof["tick"]), ([3], (2, 0, 2)))
         self.assertEqual((proof["reload_before_vendor_expiry"], proof["reload_before_our_expiry"]), (14, 4))
-        self.assertEqual(proof["state"], {"frame_start": 2, "ours": self.ONE, "vendor": self.TWO,
-                                          "vendor without the extra tick": self.ONE, "taken from the reload": (1, 0)})
+        self.assertEqual(proof["window"], {
+            "ours": {"held": 1, "state": self.ONE, "after": [0], "rom_reads": 0, "values": [1], "longest": 26,
+                     "feeds": 6},
+            "vendor": {"held": 2, "state": self.TWO, "after": [0], "rom_reads": 0, "values": [1, 2], "longest": 66,
+                       "feeds": 7}})
 
     def test_every_condition_of_the_proof_can_fail(self):
         def reload(side, k, **values):
@@ -367,9 +381,12 @@ class ExtraTick(unittest.TestCase):
         hit = {"address": accept.TIMER_RELOAD, "same": False, "takeable": False}
         unproven = "every vendor tick without a partner proven by our earlier reload"
         late, overrun = "no paired tick", "our next reload precedes the expiry, the vendor's follows the tick"
+        cleared = [name for name in accept.tick_rows(self.ours, self.vendor)["unpaired_vendor"][0]
+                   if "TICK" in name or "watchdog" in name]
+        self.assertEqual(len(cleared), 6)
         for change, expected in (
                 (lambda: reload("ours", 3, t=495), [overrun]),
-                (lambda: reload("vendor", 3, t=509), [overrun]),
+                (lambda: reload("vendor", 3, t=509), [overrun] + cleared),
                 (lambda: self.vendor["log"]["ticks"][3].update(woke=True), ["the tick did not end a sleep"]),
                 (lambda: self.vendor["log"]["ticks"][3].update(polls=8),
                  ["no polling pass left out of the fetch counts between the vendor's reload and the tick"]),
@@ -388,16 +405,46 @@ class ExtraTick(unittest.TestCase):
         self.assertEqual(self.failed()[:3], ["same reloads in the same frames with the same period", unproven,
                                              "equal period"])
 
-    def test_the_state_is_taken_after_the_tick(self):
-        self.ours["log"]["states"][2] = (475, (2, 1, 100))
-        self.assertEqual(len(self.failed()), 2)
-        self.setUp()
-        for run, t in ((self.ours, 470), (self.vendor, 500)):
-            run["log"]["states"][2] = (t, self.ONE)
-            run["log"]["states"].append((t + 150, self.ONE if run is self.ours else self.TWO))
-        self.assertEqual(accept.state_after(self.vendor["log"], 510), (3, self.TWO))
-        self.vendor["log"]["states"][2] = (500, self.TWO)
-        self.assertEqual(len(self.failed()), 2)
+    def test_the_tick_byte_has_to_look_the_same_to_every_reader(self):
+        def state(side, value):
+            getattr(self, side)["log"]["states"][2] = (getattr(self, side)["log"]["states"][2][0], value)
+        unproven = "every vendor tick without a partner proven by our earlier reload"
+        same = "TICK == 0, < 24 and != 0xff the same at every read until ROM code clears it"
+        held = ("our TICK not above the vendor's and cleared once by ROM code before the next timer reload in both")
+        others = "watchdog count and period at the last frame_start before the next reload as the vendor's"
+        feeds = "our watchdog feeds up to the next timer reload fewer by exactly the unpaired ticks"
+        interval = "longest interval between watchdog feeds up to the next timer reload no longer than the vendor's"
+        unread = "no read of TICK by ROM code up to the next timer reload"
+
+        def left(side, value):
+            getattr(self, side)["log"]["tick_uses"][-2]["value"] = value
+        read = {"t": 474, "write": False, "rom": False, "value": 1}
+        for change, expected in (
+                (lambda: left("ours", 3), [held]),
+                (lambda: left("ours", 0), [same]),
+                (lambda: left("vendor", 24), [same]),
+                (lambda: left("vendor", 255), [same]),
+                (lambda: state("ours", (1, 1, 100)), [others]),
+                (lambda: state("ours", (1, 0, 99)), [others]),
+                (lambda: self.ours["log"]["tick_uses"].insert(-1, dict(read, value=0)), [same]),
+                (lambda: self.ours["log"]["tick_uses"].insert(-1, dict(read, rom=True)),
+                 [unread]),
+                (lambda: self.vendor["log"]["tick_uses"].append(dict(read, t=579, rom=True, value=0)), [unread]),
+                (lambda: self.ours["log"]["tick_uses"].append(dict(read, t=478, write=True)), [held]),
+                (lambda: self.ours["log"]["tick_uses"][-1].update(t=482),
+                 [others, same, unread, held, interval, feeds]),
+                (lambda: self.ours["log"]["tick_uses"][-1].update(value=1), [held]),
+                (lambda: self.ours["log"]["feeds"].insert(0, 5), [feeds]),
+                (lambda: self.ours["log"]["feeds"].__setitem__(-2, 400), [interval])):
+            self.setUp()
+            change()
+            self.assertEqual(self.failed(), [unproven] + expected)
+        self.assertEqual(accept.tick_predicates(0), (True, True, True))
+        self.assertEqual(accept.tick_predicates(23), accept.tick_predicates(1))
+
+    def test_a_tick_between_the_entry_of_frame_start_and_its_clear_is_proven(self):
+        self.vendor["log"]["states"][2] = (505, self.ONE)
+        self.assertEqual(self.failed(), [])
 
     def test_the_whole_run_is_held_to_the_vendors(self):
         def late(kind, k):
@@ -421,9 +468,22 @@ class ExtraTick(unittest.TestCase):
         self.assertEqual((row["extra"], row["undecided"]), ([], [3]))
         self.assertEqual(accept.tick_paired(self.ours, self.vendor)[1]["counts"]["publish"][1], (80, 86, 89, 88, 89))
 
-    def test_the_state_without_the_tick_comes_from_a_reload_with_our_number_of_ticks(self):
-        self.vendor["log"]["reloads"][1]["ticks"] = 2
-        self.assertEqual(len(self.failed()), 2)
+    def test_the_run_without_the_tick_loses_its_blocked_cycles_and_instructions(self):
+        def frame(cycles, insns):
+            return {"blocked": {"cycles": cycles, "longest": 60}, "flash handler": insns}
+        self.vendor.update(rom_frames_all=[frame(500, 90), frame(500, 90)], marks_all={"publish": [70, 70]})
+        self.vendor["events_all"]["frame_start"] = [500, 575]
+        run = accept.without_ticks(self.vendor, [3])
+        self.assertEqual(run["rom_frames_all"], [frame(500, 90), frame(496, 78)])
+        self.assertEqual(run["marks_all"], {"publish": [70, 58]})
+        outer = handler(19, 1, 490, 560, blocks=True, marks=[
+            ("conversion start", (5, 0, 1, 0, 0), 0), ("INT edge", (8, 0, 1, 0, 0), 2), ("return", (9, 0, 1, 0, 0), 3)])
+        self.vendor["log"]["ticks"][3]["handler"]["outer"] = outer
+        run = accept.without_ticks(self.vendor, [3])
+        self.assertEqual(run["rom_frames_all"][1], frame(480, 78))
+        self.assertEqual(list(accept.handler_marks(run, outer).values()),
+                         [[(5, 0, 1, 0, 0), 0], [(7, 0, 1, 0, 0), 1], [(8, 0, 1, 0, 0), 2]])
+        self.assertEqual(accept.handler_marks(self.vendor, outer)["return", 1], [(9, 0, 1, 0, 0), 3])
 
     def test_the_run_without_the_tick_loses_its_mark_its_count_and_its_fetches(self):
         run = accept.without_ticks(self.vendor, [3])
@@ -436,20 +496,60 @@ class ExtraTick(unittest.TestCase):
         self.assertEqual((len(run["log"]["returns"]), len(run["log"]["handlers"])), (3, 3))
         self.assertEqual(len(self.vendor["events"]["exception 17"]), 4)
 
+    def test_every_ruled_gate_is_on_and_fails_for_its_own_violation(self):
+        from copy import deepcopy
+        switches = ("GATE_TICK_PAIRING", "GATE_RETURN_CLASS", "GATE_ASYNC_SLOPES")
+        self.assertEqual([getattr(accept, switch) for switch in switches + ("GATE_CHAIN_BOUND",)], [True] * 3 + [False])
+        self.assertFalse(accept.CREDIT_WORDS_FETCHED_AGAIN)
+        judged = ("ticks:", "returns:", "asynchronous_slopes:", "with every event", "flash words", "TICK read",
+                  "no WFI", "none of them")
+
+        def failed(change=lambda run: None, early=lambda run: None):
+            self.setUp()
+            self.ours = deepcopy(self.vendor)
+            arm = deepcopy(self.vendor), deepcopy(self.vendor)
+            change(self.ours)
+            early(arm[0])
+            items = self.gate(*switches, arm=arm)[0]
+            self.assertTrue(all(any(name.startswith(rule) for name in items) for rule in judged[:6]))
+            return {name.split(": ")[0] for name, ok in items.items() if not ok and name.startswith(judged)}
+
+        def longer(run):
+            run["log"]["handlers"][1]["last"] += 1
+
+        def dearer(run):
+            run["log"]["handlers"][1]["marks"] = [("return", (10, 4, 1, 2, 1), 0)]
+
+        def unknown(run):
+            run["log"]["tick_uses"][0]["by"] = 6
+
+        def moved(run):
+            run["log"]["reloads"][1]["period"] += 1
+        stalled = "with every event inside a flash fetch stall taken before the instruction"
+        self.assertEqual(failed(), set())
+        self.assertEqual(failed(longer), {"returns"})
+        self.assertEqual(failed(early=longer), {stalled})
+        self.assertEqual(failed(dearer), {"asynchronous_slopes"})
+        self.assertEqual(failed(moved), {"ticks"})
+        self.assertEqual(failed(unknown), {"TICK read in our flash code only by the loads the static scan knows"})
+
     def gate(self, *on, arm=None):
         from unittest import mock
         corner, scenario = "word N=1 b=0 p=0", ("idle", (), 1, False)
-        for run in (self.ours, self.vendor):
+        for run in (self.ours, self.vendor) + (arm or ()):
             run.update(findings=[], misses=0, poll_counts={}, lost=[], lost_all=[], lost_ps=[])
             run["log"].update(entries=[], arrivals=[], chain_cycles=6, return_cycles=16)
+            run["rom_frames_all"] = []
         pair, judged, against = (self.ours, self.vendor, arm), accept.frames_rows, []
 
         def rows(ours, vendor, ws):
             against.append(len(vendor["events"]["exception 17"]))
             return judged(ours, vendor, ws)
-        patches = [mock.patch.object(accept, switch, True) for switch in on] + [
+        patches = [mock.patch.object(accept, switch, switch in on)
+                   for switch in ("GATE_TICK_PAIRING", "GATE_RETURN_CLASS", "GATE_CHAIN_BOUND", "GATE_ASYNC_SLOPES")] + [
             mock.patch.object(accept, "gate_pairs", lambda *a: [(scenario, corner, accept.CORNERS[corner], pair)]),
             mock.patch.object(accept, "insn_items", lambda *a: {}),
+            mock.patch.object(accept, "loads_of", lambda *a: ([("irq1_tick", 4)], [])),
             mock.patch.object(accept, "rom_items", lambda *a: {}), mock.patch.object(accept, "frames_rows", rows)]
         for patch in patches:
             patch.start()
@@ -518,13 +618,13 @@ class Irq4Reports(unittest.TestCase):
             return [name.split(" ")[0] for name, ok in accept.return_rows(ours, vendor)["conditions"].items() if not ok]
         vendor = self.behind_return(130)
         self.assertEqual(failed(vendor, vendor), [])
-        self.assertEqual(failed(self.behind_return(130, 25), vendor), ["longest", "total"])
+        self.assertEqual(failed(self.behind_return(130, 25), vendor), ["longest"])
         late = self.behind_return(130)
         late["events_all"]["exception 20"] = [157]
         self.assertEqual(failed(late, vendor), ["no"])
         twice = self.behind_return(130)
         twice["log"]["returns"] *= 2
-        self.assertEqual(failed(twice, vendor), ["total", "returns", "blocked"])
+        self.assertEqual(failed(twice, vendor), ["blocked"])
         blocked = self.behind_return(130)
         blocked["rom_frames_all"] = [{"blocked": {"cycles": 1, "longest": 0}}]
         self.assertEqual(failed(blocked, vendor), ["blocked"])
@@ -532,9 +632,9 @@ class Irq4Reports(unittest.TestCase):
     def test_the_return_class_takes_the_entry_out_of_rom_only_when_it_gates(self):
         from unittest import mock
         run = self.behind_return(130)
-        self.assertEqual(accept.frames_rows(run, run, 0.0)["exception 20"]["rom"]["n"], 1)
-        with mock.patch.object(accept, "GATE_RETURN_CLASS", True):
-            row = accept.frames_rows(run, run, 0.0)["exception 20"]
+        with mock.patch.object(accept, "GATE_RETURN_CLASS", False):
+            self.assertEqual(accept.frames_rows(run, run, 0.0)["exception 20"]["rom"]["n"], 1)
+        row = accept.frames_rows(run, run, 0.0)["exception 20"]
         self.assertEqual((row["rom"]["n"], row["return"]["n"]), (0, 1))
 
     def test_an_entry_after_the_end_is_not_counted(self):
@@ -589,7 +689,7 @@ class AsynchronousSlopes(unittest.TestCase):
     def run_of(self, mark, kind="exception 19", sleep=20):
         return dict(frames({}, [], wfi_keys=[(0, 0, 0, 0), (0, 0, 1, 0)],
                            counts={kind: [(mark,) + (0,) * 4], "wfi": [(5, 0, 0, 0, 0), (sleep, 0, 0, 0, 0)]}),
-                    sleeps={kind: [1], "wfi": [0, 1]}, log={"reloads": []})
+                    sleeps={kind: [1], "wfi": [0, 1]}, log={"reloads": [], "handlers": []})
 
     def test_an_excess_gone_at_the_next_common_sleep_is_reported_as_settled(self):
         row = accept.async_slope_rows(self.run_of(18, sleep=19), self.run_of(10))
@@ -609,13 +709,171 @@ class AsynchronousSlopes(unittest.TestCase):
 
     def test_the_timer_reload_counts_in_the_report_and_not_in_the_gate(self):
         def run(fetches):
-            return dict(self.run_of(10), log={"reloads": [{"counts": (fetches,) + (0,) * 4, "sleeps": 1}]})
+            return dict(self.run_of(10), log={"handlers": [], "reloads": [
+                {"counts": (fetches,) + (0,) * 4, "sleeps": 1}]})
         self.assertFalse(accept.async_slope_rows(run(13), run(12))["pass"])
         self.assertEqual({row["excess"] for row in accept.slope_rows(run(13), run(12), True).values()}, {0})
 
     def test_an_excess_at_a_mark_of_the_thread_fails(self):
         row = accept.async_slope_rows(self.run_of(11, "publish"), self.run_of(10, "publish"))
         self.assertEqual((row["pass"], row["marks_over"]), (False, {}))
+
+    def test_a_sleep_of_the_vendor_without_a_partner_fails_the_segment(self):
+        ours, vendor = self.run_of(10), self.run_of(10)
+        vendor["events"], vendor["wfi_keys"] = {"wfi": [1, 2]}, [(0, 0, 0, 0, 0xD000, 1), (0, 1, 1, 0, 0xD000, 1)]
+        ours["wfi_keys"] = vendor["wfi_keys"][:1] + [(0, 0, 1, 0, 0xD000, 1)]
+        row = accept.async_slope_rows(ours, vendor)
+        self.assertEqual((row["pass"], row["vendor_sleeps_alone"]), (False, [[0, 1, 1, 0, 1, 1]]))
+
+
+def handler(exc, source, begin, end, to="rom", last=8, arrival=None, outer=None, behind=None, **more):
+    return dict({"exc": exc, "source": source, "begin": begin, "end": end, "last": last, "to": to, "outer": outer,
+                 "arrival": begin if arrival is None else arrival, "behind": behind, "refetched": 0, "again": 0,
+                 "marks": [("return", (0,) * 5, 0)]}, **more)
+
+
+def handled(*handlers, end=10 ** 6):
+    return {"log": {"handlers": list(handlers), "return_cycles": 16}, "cycle_ps": 1, "end_ps": end}
+
+
+class HandlerSlopes(unittest.TestCase):
+    WORDS = (6, 3, 1, 1, 1)
+
+    def run_of(self, start, back=WORDS, cycles=60, again=0, marks=("conversion start",), source=(1, 7)):
+        return handled(handler(19, source, 100, 100 + cycles, marks=[(kind, start, again) for kind in marks]
+                               + [("return", back, again)]))
+
+    def failed(self, ours, vendor):
+        row = accept.handler_slope_rows(ours, vendor)
+        return [name.split(" ")[0] for name, ok in row["conditions"].items() if not ok], row
+
+    def test_one_fetch_word_more_fails_though_the_handler_is_two_cycles_shorter(self):
+        more, vendor = (7, 3, 1, 1, 1), self.run_of(self.WORDS)
+        self.assertEqual(self.failed(self.run_of(self.WORDS, cycles=58), vendor)[0], [])
+        failed, row = self.failed(self.run_of(more, more, cycles=58), vendor)
+        self.assertEqual((failed, len(row["over"])), (["no"], 2))
+        self.assertEqual(self.failed(self.run_of(more, cycles=58), vendor)[1]["over"],
+                         [{"handler": "(19, (1, 7), 1)", "mark": "conversion start", "excess": [1] * 4,
+                           "fetched_again": [0, 0]}])
+
+    def test_a_word_paid_for_by_a_branch_fails_on_the_slope_without_branches(self):
+        row = self.failed(self.run_of((7, 3, 1, 0, 1)), self.run_of(self.WORDS))[1]
+        self.assertEqual(row["over"][0]["excess"], [1, 0, 1, 0])
+
+    def test_the_marks_and_the_partner_have_to_be_the_same(self):
+        vendor = self.run_of(self.WORDS)
+        self.assertEqual(self.failed(self.run_of(self.WORDS, marks=()), vendor)[0], ["the"])
+        self.assertEqual(self.failed(self.run_of(self.WORDS, marks=("INT edge",)), vendor)[0], ["the"])
+        self.assertEqual(self.failed(self.run_of(self.WORDS, source=(1, 8)), vendor)[0], ["every"])
+        unfinished = self.run_of(self.WORDS)
+        unfinished["log"]["handlers"][0]["marks"].pop()
+        self.assertEqual(self.failed(unfinished, unfinished)[0], ["the"])
+
+    def test_a_word_fetched_again_after_a_nested_entry_counts_until_its_switch(self):
+        from unittest import mock
+        more, vendor = (7, 3, 1, 1, 1), self.run_of(self.WORDS)
+        nested = self.run_of(more, more, again=1)
+        failed, row = self.failed(nested, vendor)
+        self.assertEqual((failed, row["over_without_words_fetched_again"]), (["no"], 0))
+        with mock.patch.object(accept, "CREDIT_WORDS_FETCHED_AGAIN", True):
+            self.assertEqual(self.failed(nested, vendor)[0], [])
+            self.assertEqual(self.failed(nested, self.run_of(self.WORDS, again=1))[0], ["no"])
+            self.assertEqual(self.failed(self.run_of((8, 3, 1, 1, 1), again=1), vendor)[0], ["no"])
+
+
+class ReturnSplit(unittest.TestCase):
+    def nested(self, at=120, length=60, span=10):
+        outer = handler(19, 1, 100, 100 + length, last=span)
+        return handled(outer, handler(20, 1, at, at + 20, "handler", outer=outer))
+
+    def apart(self, length=70):
+        return handled(handler(19, 1, 100, 100 + length), handler(20, 1, 300, 320))
+
+    def test_the_same_returns_have_no_difference(self):
+        row = accept.return_split(self.apart(), self.apart())
+        self.assertEqual((row["difference"], row["residual"], row["changed"], row["longer"]), (0, 0, {}, []))
+
+    def test_a_longer_return_of_the_same_kind_is_listed_and_leaves_a_residual(self):
+        ours = handled(handler(19, 1, 100, 160, last=10), handler(20, 1, 300, 320))
+        row = accept.return_split(ours, self.apart())
+        self.assertEqual((row["longer"], row["residual"]), ([["(19, 1, 1)", "rom against rom", 26, 24]], 2))
+        row = accept.return_split(self.apart(), ours)
+        self.assertEqual((row["longer"], row["shorter"], row["residual"]), ([], -2, 0))
+
+    def test_a_nested_entry_is_matched_below_the_length_of_the_vendors_handler(self):
+        row = accept.return_split(self.nested(span=8), self.apart())
+        self.assertEqual((row["unmatched"], row["residual"], sum(row["changed"].values())), ([], 0, 1))
+        self.assertEqual(len(accept.return_split(self.nested(span=8), self.apart(20))["unmatched"]), 1)
+        self.assertEqual(accept.return_split(self.nested(), self.apart())["residual"], 2)
+
+    def test_the_stall_of_a_returning_instruction_fetched_again_is_allowed_to_its_length(self):
+        def again(stall, span=10):
+            run = self.nested(span=span)
+            run["log"]["handlers"][0]["again"] = stall
+            return run
+        row = accept.return_split(again(2), self.apart())
+        self.assertEqual((row["longer"], row["unmatched"], row["expected"], row["residual"]), ([], [], 2, 0))
+        self.assertEqual(sorted(row["changed"]), ["exception 19: fetched again only in ours",
+                                                  "exception 20: nested only in ours"])
+        self.assertEqual(accept.return_split(again(2, 11), self.apart())["residual"], 1)
+        self.assertEqual(len(accept.return_split(again(2), self.apart(20))["unmatched"]), 2)
+        self.assertEqual(accept.return_split(again(2), again(2))["changed"], {})
+        self.assertEqual(accept.return_split(self.nested(span=10), again(2))["residual"], 2)
+
+    def test_every_condition_of_the_split_can_fail_in_the_class(self):
+        def failed(ours):
+            for run in (ours, vendor):
+                run.update({key: value for key, value in frames({}, []).items() if key not in ("log", "end_ps")})
+                run["log"].update(entries=[], returns=[], chain_cycles=6)
+            return [name.split(" the")[0] for name, ok in accept.return_rows(ours, vendor)["conditions"].items()
+                    if not ok]
+        vendor = self.apart()
+        self.assertEqual(failed(self.apart()), [])
+        self.assertEqual(failed(self.nested(at=170, length=80, span=8)),
+                         ["every return of another kind matched to one arrival"])
+        self.assertEqual(failed(self.nested(span=9)),
+                         ["every return no longer than", "total return cycles differ exactly by"])
+        self.assertEqual(failed(handled(handler(19, 1, 100, 160))), ["every return no longer than"])
+
+    def chained(self, arrival=165, length=70):
+        first = handler(19, 1, 100, 100 + length, "chain")
+        return handled(first, handler(20, 1, 100 + length, 200, arrival=arrival, behind=first))
+
+    def test_a_chain_of_the_vendor_is_matched_between_both_ends(self):
+        def ours(arrival):
+            return handled(handler(19, 1, 100, 160), handler(20, 1, 176, 200, arrival=arrival))
+        row = accept.return_split(ours(165), self.chained())
+        self.assertEqual((row["unmatched"], row["difference"], row["expected"], row["residual"]), ([], 16, 16, 0))
+        for arrival in (159, 170):
+            self.assertEqual(len(accept.return_split(ours(arrival), self.chained())["unmatched"]), 1)
+
+    def test_a_change_the_rule_does_not_name_is_unmatched(self):
+        flash = handled(handler(19, 1, 100, 170, "flash"), handler(20, 1, 300, 320))
+        self.assertEqual(accept.return_split(flash, self.apart())["unmatched"],
+                         [["(19, 1, 1)", "back to flash against ROM code", 24, 24]])
+        causes = [row[1] for row in accept.return_split(self.apart(), self.nested())["unmatched"]]
+        self.assertEqual(causes, ["nested only of the vendor"])
+        self.assertEqual([row[1] for row in accept.return_split(self.chained(), self.apart())["unmatched"]],
+                         ["chain only in ours"])
+
+
+@support.needs_clang
+class TickReaders(unittest.TestCase):
+    def test_only_the_tick_handler_and_the_wait_load_the_tick(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            for cfg in ("vendor", "S"):
+                summary, _ = support.build.build(cfg, tmp)
+                readers, unresolved = accept.loads_of(Path(summary["image"]), accept.TICK_RAM)
+                _, _, insns, _, _, _ = accept.thumb_code(Path(summary["image"]))
+                self.assertEqual([insns[at].mnemonic for name, at in readers if name == "irq1_tick"], ["ldrb"],
+                                 unresolved)
+                waits = [(name, at) for name, at in readers if name != "irq1_tick"]
+                self.assertEqual([insns[at].mnemonic for _, at in waits], ["ldrb", "ldm"], unresolved)
+                self.assertEqual(len({name for name, _ in waits}), 1)
+                self.assertEqual([insns[at].mnemonic for at in range(waits[0][1] - 2, waits[1][1] + 2, 2)],
+                                 ["wfi", "ldrb", "cmp", "beq", "ldm"])
 
 
 class RecordedSources(unittest.TestCase):
@@ -624,14 +882,18 @@ class RecordedSources(unittest.TestCase):
         chip = SimpleNamespace(t=0, insn_t0=0, cycle_ps=1, flash_read_ps=0, fetch_model=True, active=[],
                                fetch_counts=dict.fromkeys(accept.COUNT_KEYS, 0), irq_prio=[0] * 32,
                                mu=SimpleNamespace(reg_read=lambda reg: accept.ROM_CODE),
+                               fetch_word=None, fetch_mask=~3, cur_t0=0,
                                config=SimpleNamespace(exc_entry_cycles=16, exc_return_cycles=16, tail_chain_cycles=6))
         chip.irq_prio[1], chip.irq_prio[3], chip.irq_prio[4] = 0, 0x80, 0x40
         log = accept.SourceLog.__new__(accept.SourceLog)
         log.__dict__.update(chip=chip, pc=0, reloads=[], ticks=[], entries=[], returns=[], handlers=[], open=[],
-                            last=(0,) * 5, expiry=None, events=SimpleNamespace(interrupted=lambda data: "rom"))
+                            last=(0,) * 5, expiry=None, pended={}, held=(0x40, 0x40), returning=0x40,
+                            flash_insns=lambda: chip.fetch_counts["fetches"] * 2,
+                            events=SimpleNamespace(interrupted=lambda data: "rom", sources={}))
 
         def at(t, fetches, event, insn=None, **data):
             chip.t, chip.insn_t0 = t, t if insn is None else insn
+            chip.cur_t0 = chip.insn_t0 + 2 * (event == "exception" and t == 250)
             chip.fetch_counts["fetches"] = fetches
             if event == "exception":
                 chip.fetch_counts["vectors"] += 1
@@ -639,14 +901,23 @@ class RecordedSources(unittest.TestCase):
         at(100, 10, "exception", exc=19)
         at(150, 13, "exception", exc=20, tail_chain=False)
         at(200, 20, "exception_return", insn=176, exc=20)
+        at(220, 21, "int", level=0)
         at(250, 24, "exception", insn=240, exc=20, tail_chain=True)
         at(300, 30, "exception_return", insn=280, exc=20)
         outer, nested, chained = log.handlers
+        self.assertEqual([handler["marks"] for handler in log.handlers],
+                         [[("INT edge", (4, 0, 1, 0, 0), 1), ("return", (7, 0, 1, 0, 0), 1)],
+                          [("return", (7, 0, 1, 0, 0), 0)], [("return", (6, 0, 1, 0, 0), 0)]])
+        self.assertEqual([handler["to"] for handler in log.handlers], ["chain", "rom", "rom"])
+        self.assertEqual((nested["outer"], chained["outer"], chained["behind"]), (outer, None, outer))
         self.assertEqual([handler["cost"] for handler in log.handlers],
                          [(7, 0, 1, 0, 0), (7, 0, 1, 0, 0), (6, 0, 1, 0, 0)])
         self.assertEqual([(handler["begin"], handler["end"], handler["last"]) for handler in log.handlers],
                          [(84, 244, 4), (134, 184, 8), (244, 284, 4)])
         self.assertEqual([handler["blocks"] for handler in log.handlers], [False, True, True])
+        self.assertEqual([handler["again"] for handler in log.handlers], [2, 0, 0])
+        self.assertEqual([handler["insns"] for handler in log.handlers], [28, 14, 12])
+        self.assertEqual([handler["resumed"] for handler in log.handlers], [244, 200, 300])
         self.assertIsNone(log.entries[0]["return"])
         self.assertIs(log.entries[1]["behind"], outer)
         self.assertEqual([(back["from"], back["decided"], back["end"]) for back in log.returns],
@@ -683,10 +954,19 @@ class InjectedLostWakeUps(unittest.TestCase):
                 if self.before[1]:
                     waits[self.before] = self.wfi_keys[-1][-2] >= accept.ROM_CODE
 
+        readers = set()
+
+        class Read(accept.SourceLog):
+            def on_tick_use(self, uc, access, *rest):
+                super().on_tick_use(uc, access, *rest)
+                if not self.tick_uses[-1]["write"]:
+                    readers.add(uc.reg_read(self.pc))
+
         with tempfile.TemporaryDirectory() as tmp:
             summary, _ = support.build.build("vendor", tmp)
+            known = accept.loads_of(Path(summary["image"]), accept.TICK_RAM)[0]
             publish = accept.map_symbols(Path(tmp) / "app.map")["publish"]
-            with mock.patch.object(accept, "FrameEvents", Injected):
+            with mock.patch.object(accept, "FrameEvents", Injected), mock.patch.object(accept, "SourceLog", Read):
                 run = accept.frames_run(summary["image"], publish, ("idle", (), 320, False), {}, accept.BASE_CORNER, 2)
         self.assertEqual(set(injected), {False, True})
         self.assertGreater(len(run["wfi_keys"]), 20)
@@ -696,6 +976,7 @@ class InjectedLostWakeUps(unittest.TestCase):
         clean = dict(run, lost=[], lost_all=[], lost_ps=[])
         self.assertTrue(accept.frames_rows(run, clean, 0.0)["wfi"]["lost_over"])
         self.assertFalse(accept.frames_rows(clean, run, 0.0)["wfi"]["lost_over"])
+        self.assertEqual(readers, {address for _, address in known})
         self.check_log(run)
 
     def check_log(self, run):
@@ -718,6 +999,19 @@ class InjectedLostWakeUps(unittest.TestCase):
         self.assertEqual([t for t, _ in log["states"]], run["events_all"]["frame_start"])
         self.assertTrue(all(abs(back["end"] - back["decided"] - 16 * cycle) < 2 for back in log["returns"]))
         self.assertGreater(len(log["starts"]), 100)
+        marks = [kind for handler in log["handlers"] if handler["exc"] == 19 for kind, *_ in handler["marks"]]
+        self.assertEqual(set(marks), {"conversion start", "return"})
+        self.assertEqual(marks.count("return"), sum(handler["exc"] == 19 for handler in log["handlers"]))
+        self.assertTrue(0 < marks.count("conversion start") < len(log["starts"]))
+        uses = log["tick_uses"]
+        self.assertFalse([use for use in uses if use["rom"] and not use["write"]])
+        self.assertEqual({use["value"] for use in uses if use["rom"]}, {0, 1})
+        self.assertEqual(sum(use["write"] and not use["rom"] and use["t"] > log["states"][0][0] for use in uses),
+                         sum(tick["t"] > log["states"][0][0] for tick in log["ticks"]))
+        for handler in (tick["handler"] for tick in log["ticks"]):
+            self.assertEqual(sum(handler["begin"] < t < handler["end"] for t in log["feeds"]), 1)
+        self.assertTrue(accept.async_slope_rows(run, run)["pass"])
+        self.assertTrue(accept.return_rows(run, run)["pass"])
         self.assertEqual({(handler["exc"], handler["blocks"]) for handler in log["handlers"]},
                          {(17, True), (19, False)})
 

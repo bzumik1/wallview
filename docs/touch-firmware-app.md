@@ -952,39 +952,99 @@ arrival of an I²C byte. No `wfi`, `frame_start`, `publish`, INT edge or `cb_row
   each are over since the last common sleep (up to +124/142/124/142), and all of them are gone at the next one (at worst
   -8/-16/-9/-17).
 
-Proposal, not decided, the gate stays red: do not judge the slopes since the last common sleep at asynchronous marks.
-Their time comes from the timer, the ADC or the host and not from the transfers since the sleep, so the path up to
-them is not the same in both images. Judge them at the sources and at the next common sleep instead. The timer reload
-is -4/-4/-5/-5 at worst in 16 short runs and 95 to 137 cycles earlier than the vendor's. The conversion start is at
-most 0 in all of them but `three` N = 2 b0 p0 (the same lost wake-up of the vendor); it is not a condition, because
-every conversion after the first of a pass starts inside the IRQ3 handler, so its source is the end of the conversion
-before. The slopes from reset stay judged at every mark.
+Rules in force since 2026-12-10 (Fable's ruling; Jakub decided the tick pairing and the return class). They are items
+of the frames check, one switch each at the top of `accept.py`:
+- `GATE_ASYNC_SLOPES`, in the `word` corners. The slopes since the last common sleep are not judged at exceptions 17,
+  19 and 20 and at a byte arrival: their time comes from the timer, the ADC or the host, so a mark there says how long
+  an image has been awake. Instead all four slopes must hold
+  - at every mark of the thread, timer reload and sleep since the last common sleep;
+  - from reset at every mark, the asynchronous ones and the timer reload included;
+  - inside every handler, from its entry to every conversion start, reload write, INT edge, I²C data write and its
+    return, against the vendor's handler of the same source event (`handler_slope_rows`). The cost of a handler leaves
+    out the handlers nested in it. Without this rule a handler with one fetch word more and two cycles fewer would pass
+    everything else up to N = 2 and start every conversion a cycle later at N = 3.
 
-Reports (`first_frames` / `reports`). Apart from the corrected slopes above they change no result until their switch
-at the top of `accept.py` is set:
-- `GATE_TICK_PAIRING`: exception 17 paired by frame, reload in the frame and tick after the reload. A vendor tick
-  without a partner is proven by: our next reload before its expiry and the vendor's after it, our two reload writes
-  not later, the same period, no open stall hit on our reload write, the tick did not end a sleep, no polling pass of
-  the vendor left out of the fetch counts since its reload, and `TICK`, the watchdog count and the period at the first
-  `frame_start` after it as the vendor's or as after the vendor's last frame without an extra tick (both are listed).
-  Besides, no tick of ours without a partner, the same reloads and conversion starts, and none of them later. A vendor
-  tick after the end of the run whose next reload our run does not have is listed as undecided and left out of the
-  vendor run like a proven one, which only lowers its counts.
+  No asynchronous mark may be over after the last common sleep, every handler needs one partner with the same marks,
+  and a vendor sleep without a partner inside a segment fails.
+- `CREDIT_WORDS_FETCHED_AGAIN`, off, not decided: a handler that a byte interrupts between two instructions of one
+  flash word fetches that word again. The literal rule counts it as extra work of the handler.
+- `GATE_TICK_PAIRING`: exception 17 is paired by frame, reload in the frame and tick after the reload. No tick of ours
+  may lack a partner, and reloads and conversion starts are the same and none later. A vendor tick without a partner is
+  proven by: our next reload before its expiry and the vendor's after it, our two reload writes not later, the same
+  period, no open stall hit on our reload write, the tick did not end a sleep, no polling pass of the vendor left out
+  of the fetch counts since its reload, the same watchdog count and period at the last `frame_start` before the next
+  reload, and for `TICK` between the tick and that reload (`tick_window`):
+  - ROM code clears it exactly once in both images and never reads it. A tick between the entry of `frame_start` and
+    the clear is covered too;
+  - until the clear the results of `== 0`, `< 24` and `!= 0xff` are the same in both images at every read. The check
+    is stricter than that: it takes every value read, written or held there;
+  - ours is not above the vendor's just before the clear, and both stay 0 after it;
+  - the longest interval between watchdog feeds is not above the vendor's, and we have fewer feeds by exactly the
+    unpaired ticks. Feeds of the ROM outside the tick handler and `frame_start` count too.
+
+  With the proof the vendor run is compared without the tick: its fetch words, executed instructions and blocked
+  cycles go from every later count, and a word the tick made the interrupted handler fetch again goes from the marks of
+  that handler. The longest blocked stretch cannot be taken back and keeps the tick.
+
+  `test_accept.TickReaders` pins the instructions of our image that load `0x20000aa0`: one in `irq1_tick` and the two
+  of `tick_wait`, which the compiler puts into `mode_loop`. The static scan cannot resolve loads with an index, so a
+  simulator test also compares it with the instructions that really read the byte, and the frames check fails when
+  any other instruction of ours reads it in a run. The factory ROM has no instruction
+  that reads `TICK` and six that write it (`frame_start`, `state_reset`, `frame_period`, `sec_helper_a`,
+  `mode6_stream`, `m6_transmit`), from a static scan by the reviewer; in 68 runs none of 21444 reads came from the ROM.
+  A vendor tick after the end of the run whose next reload our run does not have is listed as undecided and left out
+  of the vendor run like a proven one, which only lowers its counts.
 - `GATE_RETURN_CLASS`: an IRQ4 byte that arrives in the 16 cycles after the returning instruction of another handler,
-  with no instruction in between, is a class of its own. Its cap (the vendor's longest return of that handler and the
-  unstacking, minus 1) can only fail if the vendor's return is shorter than the unstacking, so what holds the class
-  are the other conditions: not later than the vendor, longest and total return cycles, returns per frame and blocked
-  cycles with the returns not above the vendor's.
-- `GATE_CHAIN_BOUND`: tail-chained IRQ4 entries. Proposed bound: behind a handler that blocks IRQ4 (exceptions 17 and
-  20) the length of the vendor's handler of the same index plus the chain, behind exception 19 the vendor's longest
-  returning instruction plus the chain, and none later than the vendor's.
-- `GATE_ASYNC_SLOPES`: the proposal above.
-- `RETURN_VARIANTS`: empty. It takes the simulator option for a higher-priority interrupt during the returning
-  instruction (tail-chain or preempt) as one more corner dimension; the variant runs where either image has such an
-  arrival (`arrivals_in_returns`).
+  with no instruction in between, is a class of its own: its wait is below the unstacking and the vendor's longest
+  return of that handler, and it is not later than the vendor's. The longest return and the blocked cycles with the
+  returns are not above the vendor's. The total of the return cycles is not judged but split exactly (`return_split`):
+  - a pair of returns of the same event is compared instruction by instruction: the returning instruction of ours is no
+    longer than the vendor's, and the unstacking is that of our kind (16 cycles, none before a tail-chain). Kinds are
+    to ROM, to flash, into a handler and tail-chained;
+  - the one exception is the stall of a returning instruction whose word a nested entry threw away. If only ours had to
+    fetch it again, that stall is allowed to its length; if only the vendor's, its stall is no margin for ours;
+  - the totals differ by exactly these changes of kind and our shorter returns;
+  - every return of another kind is matched to one arrival: a nested entry of ours, also one behind a word fetched
+    again, lies below the length of the vendor's handler, and a chain only of the vendor has its arrival between the
+    end of our handler and the end of the vendor's. Any other change of the kind fails, also when it costs nothing.
 
-The reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix of
-#296):
+  The class holds in the second run with every event taken before the stalled instruction as well.
+- `GATE_CHAIN_BOUND`, off: tail-chained IRQ4 entries. Proposed bound: behind a handler that blocks IRQ4 (exceptions 17
+  and 20) the length of the vendor's handler of the same index plus the chain, behind exception 19 the vendor's longest
+  returning instruction plus the chain, and none later than the vendor's.
+- `RETURN_VARIANTS`: the simulator option for a higher-priority interrupt during the returning instruction as one more
+  corner dimension; a variant runs where either image has such an arrival (`arrivals_in_returns`).
+
+Not built yet: the rule for the timer wake-ups of `main_scan` and the host phase sweep for its lost wake-ups, both in
+force. Until then every sleep without a partner and every lost wake-up fails as before.
+
+Vendor rerun of 34 pairs on these rules (2026-12-10, reviewer, numbers only; every `word` corner in `driver`, `palm`
+and `three`, eight in `touch` and `idle`, `three` at `line` 8 and `palm` at `line` 16 N = 2; 29 of them with the second
+run with early events; simulator before #296, our image `264cac22...`, firmware unchanged):
+- Ticks: 34 of 34 pass, 29 of 29 in the second run. Four vendor ticks have no partner (`three` at `word` N = 1 b1 p0
+  and p1 and at `line` 8, `palm` at `line` 16), all proven. `TICK` holds 1 against 2, the longest interval between
+  feeds is 219632/219817 cycles at most (ours/vendor, 549 ms against 549 ms), the feeds are 62/63 and 368/369, and our
+  reload comes 69 to 370 cycles before our own timer would have expired. No unknown instruction of ours reads `TICK`.
+- Asynchronous slopes: 15 of 34 pass. Thread marks at most 0, from reset at most -10, at the next common sleep at most
+  -8, none over after the last one. Two rules fail:
+  - handler slopes in 6 `word` pairs (58 marks; `driver` b0 p1, `palm` b0 p0 and p1, `three` b0 p0 and p1 and b1 p1,
+    all N = 2): always exception 19 by exactly one fetch word, with a byte nested only in our handler. It is the word
+    fetched again, so no work of the handler is over and the firmware was left alone: the only change would move the
+    handler away from the byte, which is ruled out. With `CREDIT_WORDS_FETCHED_AGAIN` all `word` pairs pass.
+    `palm` at `line` 16 has 3 more, which do not gate;
+  - a vendor sleep without a partner in 16 pairs, 392 in all. They are waits of `main_scan` the timer wakes, so they
+    wait for that rule.
+- Returns: 2 of 34 pass (`touch` at b0). No return is longer than the vendor's instruction allows, none is unpaired,
+  the residual is 0, and the waits, the longest return and the blocked cycles hold everywhere, in the second run too.
+  The total of the return cycles differs by -2169 to +1108, all of it changes of kind. What fails is only the matching
+  of changes the ruling does not name: back to flash against ROM code (530, no cost), a chain only in ours (266), a
+  nested entry only of the vendor (148), and a chain only of the vendor (237), where the two events come in the other
+  order in our run (ours nests the byte into exception 19, the vendor finishes 19 first), so the arrival of ours is
+  never after the end of our handler. The next ruling has to say how these are judged.
+- The sums of the ROM thread are over in 12 pairs, as before: the timer wake-ups of `main_scan`.
+
+The first reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix
+of #296; before the rules above):
 - Ticks: all conditions hold. In the three pairs with an extra vendor tick our reload comes 108 and 69 (`three` at
   `word` N = 1 b1 p0 and p1) and 370 cycles (`palm` at `line` 16 N = 2) before our own timer would have expired again.
   `TICK` is 1 for ours and 2 for the vendor at the next `frame_start`, so the proof uses the vendor's state after its
