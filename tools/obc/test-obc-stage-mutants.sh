@@ -50,3 +50,5 @@ mutant "arm checks only the first sector of u-boot.itb" cmd_arm 's/on_disk_or_st
 mutant "arm writes the header before the marker" cmd_arm 's/^@	write_word .*/@	write_disk "$1" 0 "$HEADER" 1 "idbloader header"; write_word "$MARKER_SECTOR" TRIL "marker TRIL"/' "$before"
 mutant "a failed write goes on" write_disk 's/die "write of $what failed, read the state before anything else"/:/' "$before"
 mutant "no read-back" write_disk 's/^@	\[ "$(disk_sha .*/@	:/' "$before"
+mutant "no flush" write_disk 's/conv=fsync,notrunc/conv=notrunc/' "$before"
+mutant "a hook for the new pin on the eMMC" check_hooks 's/${OBC_KEY_ITB_PIN+x}//' "bad disk"

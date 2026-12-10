@@ -516,7 +516,7 @@ smatek_is() {
 }
 arm_refuses() {
 	wr_stop arm $B $I $K
-	expect_stop "u-boot.itb in smatek on disk differs; run smatek or way-back\$"
+	expect_stop "u-boot.itb in smatek on disk differs; run smatek with the file that is meant, or way-back\$"
 	guard_area "arm $1"
 	expect_state 'next start: vendor chain from copy 2'
 }
@@ -664,7 +664,12 @@ wr s1 $B
 marker ""
 ok "a write error or a bad read-back in the middle: STOP, the hold stays, the new file does not arm, the proven one goes back and arms"
 
+fault 5850112 "echo \"\$*\" > $work/write-args; exec $work/bin/dd \"\$@\""
 wr smatek $B $I $K
+stage=$production
+grep -q ' conv=fsync,notrunc$' "$work/write-args" || fail "the smatek write is not flushed: $(cat "$work/write-args")"
+ok "the smatek write ends with a flush"
+
 fault 5882879 "exit 1"
 wr_stop arm $B $I $K
 expect_stop "write of marker TRIL failed"
@@ -751,9 +756,13 @@ for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
 		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_KEY_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $d, the eMMC; they are for tests only"
 	done
 done
+for hook in OBC_LOCK_DIR OBC_REGS OBC_DEVMEM OBC_IDB_PIN OBC_ITB_PIN OBC_KEY_ITB_PIN OBC_BOOT_TOOL OBC_NO_REBOOT; do
+	env -i PATH="$work/bin" OBC_DISK="$work/emmc" "$hook=x" "$work/bin/sh" "$stage" state > "$work/out" 2>&1 && fail "state on the eMMC with $hook"
+	grep -q '^STOP: OBC_LOCK_DIR, .* they are for tests only$' "$work/out" || { cat "$work/out" >&2; fail "$hook alone is not refused on the eMMC"; }
+done
 rm "$work/emmc" "$work/link-name" "$work/link-node"
 disk_dev=$loop
 run_on_disk state > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "the hook check stopped a loop device"; }
-ok "the test hooks are refused on the eMMC: its name, 179:0, and symlinks to either"
+ok "the test hooks, also one alone, are refused on the eMMC: its name, 179:0, and symlinks to either"
 
 echo "all $pass passed"

@@ -423,7 +423,7 @@ cmd_arm() {
 	need_header_zero
 	slice "$1" 1 $((IDB_SECTORS - 1)) "$TMP/body"
 	on_disk_or_stop $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body" "the idbloader body" s2
-	on_disk_or_stop "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" "u-boot.itb in smatek" smatek
+	on_disk_or_stop "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" "u-boot.itb in smatek" "smatek with the file that is meant,"
 	write_word "$MARKER_SECTOR" TRIL "marker TRIL"
 	write_disk "$1" 0 "$HEADER" 1 "idbloader header"
 }
