@@ -526,7 +526,7 @@ FETCH = [
      "            self.fetch_word = word"),
 ]
 
-RETURN_FIRE = ("        self._fire_due()\n        if self.stopped or not self.app_running:\n            return\n"
+RETURN_FIRE = ("        self._fire_due()\n        if not self.app_running:\n            return\n"
                "        returning = self.active.pop()\n")
 RETURN = [("chip.py", f"return: {name}", RETURN_FIRE, new) for name, new in (
     ("events of the returning instruction applied after the tail-chain decision",
@@ -534,15 +534,15 @@ RETURN = [("chip.py", f"return: {name}", RETURN_FIRE, new) for name, new in (
     ("a reset in the returning instruction does not end the return",
      "        self._fire_due()\n        returning = self.active.pop()\n"),
     ("a reset in a nested return does not end the return",
-     "        self._fire_due()\n        if self.stopped or (not self.app_running and depth == 1):\n            return\n"
+     "        self._fire_due()\n        if not self.app_running and depth == 1:\n            return\n"
      "        if not self.active:\n            self.active = [(16, 0)]\n        returning = self.active.pop()\n"),
-    ("the end of the run does not end the return",
-     "        self._fire_due()\n        if not self.app_running:\n            return\n"
-     "        returning = self.active.pop()\n"),
-    ("only the end of the run ends the return",
-     "        self._fire_due()\n        if self.stopped:\n            return\n        returning = self.active.pop()\n"),
+    ("the end of the run ends the return",
+     RETURN_FIRE.replace("if not self.app_running:", "if self.stopped or not self.app_running:")),
+    ("lines sampled before and after the events",
+     RETURN_FIRE.replace("        self._fire_due()", "        own = self.active.pop()\n        self.sample_lines()\n"
+                                                    "        self.active.append(own)\n        self._fire_due()")),
     ("only the reset line ends the return",
-     "        self._fire_due()\n        if self.stopped or self.reset_held:\n            return\n"
+     "        self._fire_due()\n        if self.reset_held:\n            return\n"
      "        returning = self.active.pop()\n"),
     ("events of a nested returning instruction missed",
      RETURN_FIRE.replace("        self._fire_due()", "        if depth == 1:\n            self._fire_due()")),
@@ -597,7 +597,7 @@ RETURN = [("chip.py", f"return: {name}", RETURN_FIRE, new) for name, new in (
      "        self.t -= refill\n        self._fire_due()\n        self.t += refill\n"),
     ("chip.py", "return: the events come before the call watch of the handler",
      "        depth = len(self.active)\n        while self.watch_exc",
-     "        self._fire_due()\n        if self.stopped or not self.app_running:\n            return\n"
+     "        self._fire_due()\n        if not self.app_running:\n            return\n"
      "        depth = len(self.active)\n        while self.watch_exc"),
 ]
 

@@ -114,25 +114,33 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   the returning instruction (`bx lr`, `pop {..., pc}`), with its fetch stall and its refill; in `block` mode at the
   end of the block that it closes. Let E be that moment:
   - Every event due up to and including E is applied first, at its own time. A pending interrupt above the target
-    priority then tail-chains: its handler starts at E + 6 (+ N for the vector in the `word` and `line` models).
-    Before 2026-12-10 an event of the returning instruction was applied after the unstacking, and its interrupt
-    started at E + 32, 26 cycles later.
+    priority then tail-chains: its handler starts at E + 6 (+ N for the vector in the `word` and `line` models). A
+    level line that such an event releases is not entered again. Before 2026-12-10 these events were applied after
+    the unstacking: the interrupt started at E + 32, 26 cycles later, and a released line was entered once too often.
   - An event in the unstacking, after E and up to E + 16, is applied at E + 16. The unstacking is never abandoned, and
-    the interrupt then pays a full entry, so its handler starts at E + 32 (+ N) [I].
-  - When one of the events due up to E resets the chip (watchdog, reset line) or ends the run, the return ends there:
-    nothing is unstacked and there is no `exception_return` notification. The reset has the time E. A call watch of
-    the handler closes before these events.
+    the interrupt then pays a full entry, so its handler starts at E + 32 (+ N) [I]. In the same way an event in the
+    6 cycles of a tail-chain is applied after them, and an interrupt of higher priority then pays a full entry; a late
+    arrival into a tail-chain or a stacking is not modelled [I].
+  - When one of the events due up to E resets the chip (watchdog, reset line), the return ends there: nothing is
+    unstacked and there is no `exception_return` notification. The reset has the time E. A call watch of the handler
+    closes before these events.
+  - The events up to E are applied also when the limit of `run()` lies inside the returning instruction, so `run()` can
+    return with an event applied that lies up to E, after its limit. An event scheduled afterwards is not applied
+    before that one.
   - Source: the ARMv6-M ARM (DDI 0419E, B1.5.12) makes it IMPLEMENTATION DEFINED how far into an exception return
     sequence tail-chaining can be performed, allows it even after some loads of the unstacking without requiring it,
     and does not specify the point at which an arriving asynchronous exception is recognised. The Cortex-M0 TRM
     (DDI 0432C, 3.6.1) says that the processor implements tail-chaining and late arrival, but gives no point. E as
-    the last moment is therefore inference [I] (G-SIM-33). If the chip can still tail-chain in the unstacking, the
-    model is late for an arrival there, in either image of a comparison, never early.
-  - An interrupt above the priority of the returning handler can preempt it. In the model it does so up to the start
-    of the returning instruction (including that moment) and tail-chains after it. The TRM says that the processor
-    abandons a load-multiple to take a pending interrupt and restarts it later; if that holds for a returning
-    `pop {..., pc}` [I], the chip makes a nested entry there and the model starts the handler some cycles too early.
-    No other `ldm`, `stm`, `push` or `pop` is abandoned in the model either.
+    the last moment is therefore inference [I] (G-SIM-33). If the chip can still tail-chain later, the model is late
+    for an arrival in the unstacking. If the chip decides earlier, the model is up to 26 cycles early for an arrival
+    between that point and E, which can hide lateness. Both apply to either image of a comparison.
+  - An interrupt above the priority of the returning handler can preempt it. In the model it does so up to and
+    including the start of the returning instruction (in `block` mode the start of the block that it closes), and
+    tail-chains after it. The ARMv6-M ARM (B1.5.10) leaves it to the implementation whether `ldm`, `stm`, `push` and
+    `pop` are abandoned for an interrupt, and the TRM (3.6.1) says that the Cortex-M0 abandons any load-multiple or
+    store-multiple and restarts it later. A returning `pop {..., pc}` is then probably abandoned too [I]: the chip
+    makes a nested entry there, and the model starts the handler up to 10 cycles too early. No other `ldm`, `stm`,
+    `push` or `pop` is abandoned in the model either.
 - **Time.** Integer picoseconds; Cortex-M0 cycle counts per instruction class (loads and stores 2, `push`/`pop` 1 + N,
   `pop {pc}` 4 + N, taken branch 3, `bl` 4, `mrs`/`msr`/barriers 4, `mov pc` 3, exception entry and return 16,
   tail-chain 6 [I]); the time of an MMIO access inside a block is the block start plus the cost of the instructions
@@ -196,9 +204,10 @@ unicorn runs the instructions; everything around them is written in Python [C, s
       the instruction, so its handler starts up to 7 cycles too early (`bx lr`, no refill).
   - **Check for these events.** A comparison checks, in both images, every flash instruction that paid a fetch stall:
     at least every read and write of a peripheral or of the SCS (NVIC, SCR), every `wfi`, every `cpsid i` and
-    `msr primask`, every instruction that returns from an exception, and every access to RAM shared with an interrupt handler. It is a hit when any queued event that is
-    not cancelled is due after `chip.insn_t0` and not later than `chip.insn_t0` plus the stall. Each hit needs both
-    proofs, otherwise the marks after it are not valid in that corner [I]:
+    `msr primask`, every instruction that returns from an exception, and every access to RAM shared with an interrupt
+    handler. It is a hit when any queued event that is not cancelled is due after `chip.insn_t0` and not later than
+    `chip.insn_t0` plus the stall. Each hit needs both proofs, otherwise the marks after it are not valid in that
+    corner [I]:
     - the event changes nothing that the instruction reads, clears or overwrites (this includes cancelling the event);
     - the event cannot raise an interrupt that can be taken there (not enabled, masked by PRIMASK, or its priority is
       not above the running one), or taking it before the instruction makes no mark late and turns no `wfi` into a
@@ -815,7 +824,7 @@ change it attests) and does not record a commit.
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
 | G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. It may be dropped only when, on a fixed path and at every mark, our image is not above the vendor image in any of the four slopes fetches + beats + vectors + b × branches + p × busy_branches with b, p ∈ {0, 1}, counted since the last wake-up (before the first one since reset). The totals since reset are not enough: a sleep absorbs the stalls before it, so fewer transfers before a wake-up do not make up for more after it. The two slopes with b = p do not cover the mixed ones: fewer plain branches can hide more busy branches. The image of #275 at d4ddb9cc already fails at b = p = 0 (gate run in #291), so the assumption stands. Only timed loops on the chip settle it |
-| G-SIM-33 | the last moment of an exception return at which an arriving interrupt still tail-chains, and whether a returning `pop {..., pc}` is abandoned for an interrupt of higher priority; the manuals leave both open |
+| G-SIM-33 | the last moment of an exception return at which an arriving interrupt still tail-chains: the manuals leave it open, the model takes the end of the returning instruction, and the chip can be earlier or later. Also the cycle at which a returning `pop {..., pc}` is abandoned for an interrupt of higher priority, which the model does not do |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents

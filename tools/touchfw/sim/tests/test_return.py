@@ -163,6 +163,15 @@ class WhichInterrupt(unittest.TestCase):
                     **self.OPTIONS)
         self.assertEqual(run.log, [("entry", FIRST, 16), ("tail", SECOND, 27)])
 
+    def test_a_level_line_that_falls_in_the_returning_instruction_does_not_re_enter(self):
+        entered, returned = ("entry", FIRST, 16), ("return", FIRST, 37)
+        again = [entered, ("tail", FIRST, 27), ("return", FIRST, 48)]
+        for at, log in ((19, [entered, returned]), (21, [entered, returned]), (22, again)):
+            level = [1]
+            run = plain(("bx", "flash"), events=((at, lambda run: level.clear()),), cycles=40, **self.OPTIONS,
+                        prepare=lambda run: run.chip.irq_line(0, lambda: bool(level)), pends=((0, 0),))
+            self.assertEqual(run.log, log, at)
+
     def test_a_priority_not_above_the_interrupted_handler_does_not_tail_chain_into_the_nested_return(self):
         for priority in (0x40, 0x80):
             run = nested(("bx", "flash"), priorities=((0, 0x40), (2, priority)), pends=((0, 0), (1, INNER), (2, 38)),
@@ -179,6 +188,12 @@ class WhichInterrupt(unittest.TestCase):
     def test_a_higher_priority_preempts_before_the_returning_instruction_and_tail_chains_inside_it(self):
         for at, then in ((18, ("entry", SECOND, 34)), (19, ("tail", SECOND, 27)), (21, ("tail", SECOND, 27))):
             run = plain(("bx", "flash"), priorities=((0, 0x40),), pends=((0, 0), (1, at)), **self.OPTIONS)
+            self.assertEqual(run.log[:2], [("entry", FIRST, 16), then], at)
+
+    def test_block_mode_preempts_only_up_to_the_start_of_the_last_block(self):
+        for at, then in ((16, ("entry", SECOND, 32)), (17, ("tail", SECOND, 27)), (18, ("tail", SECOND, 27))):
+            run = plain(("bx", "flash"), priorities=((0, 0x40),), pends=((0, 0), (1, at)), take_point="block",
+                        **self.OPTIONS)
             self.assertEqual(run.log[:2], [("entry", FIRST, 16), then], at)
 
     def test_a_higher_priority_in_the_fetch_stall_waits_for_the_returning_instruction(self):
@@ -261,11 +276,14 @@ class ResetInTheReturn(unittest.TestCase):
                             (100, lambda run: run.chip.set_reset_line(False))), **self.OPTIONS[0])
         self.check(run, 100, [("entry", FIRST)], cause="reset line")
 
-    def test_an_event_that_ends_the_run_leaves_the_return_undone(self):
-        run = plain(("bx", "flash"), pends=((0, 0), (1, 19)), **self.OPTIONS[0],
-                    events=((20, lambda run: setattr(run.chip, "stopped", True)),))
-        self.assertEqual((run.log, run.cycles(run.chip.t)), ([("entry", FIRST, 16)], 21))
-        self.assertEqual(run.chip.active, [(FIRST, 0)])
+    def test_a_run_ended_in_the_returning_instruction_completes_the_return_and_can_go_on(self):
+        stop = ((20, lambda run: setattr(run.chip, "stopped", True)),)
+        run = plain(("bx", "flash"), pends=((0, 0),), events=stop, **self.OPTIONS[0])
+        self.assertEqual(run.log, [("entry", FIRST, 16), ("return", FIRST, 37)])
+        self.assertEqual((run.cycles(run.chip.t), run.chip.active, run.chip.reg("pc")), (37, [], 0xC0))
+        run.chip.stopped = False
+        run.chip.run(run.t0 + 60 * CYCLE)
+        self.assertEqual((run.chip.reg("pc"), run.chip.findings), (0xD0, []))
 
     def test_a_call_watch_of_the_handler_closes_before_the_reset(self):
         calls = []

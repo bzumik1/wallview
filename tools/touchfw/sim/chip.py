@@ -994,7 +994,7 @@ class Chip:
             if d == depth:
                 watcher.on_return(self, token)
         self._fire_due()
-        if self.stopped or not self.app_running:
+        if not self.app_running:
             return
         returning = self.active.pop()
         self.sample_lines()
