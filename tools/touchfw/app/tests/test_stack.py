@@ -168,10 +168,12 @@ class Frames(unittest.TestCase):
                          ["f: straight-line push excursion to 44 bytes, 8 declared in TRANSIENT_FRAMES"])
         image = thumb(PUSH_ALL, ADD_SP_36, BX_LR)
         self.assertEqual(stack.frame_problems(image, {"mode_loop": (0, 6)}, {"mode_loop": 0}, [(0, 6)]), [])
+        image = thumb(PUSH_R4_LR, PUSH_ALL, ADD_SP_36, POP_R4_PC)
+        self.assertEqual(stack.frame_problems(image, {"mode_loop": (0, 8)}, {"mode_loop": 8}, [(0, 8)]), [])
 
     def test_declared_transient_is_the_depth_without_deeper_calls(self):
         with_transient = analyse([("reset", "mode_loop")], {"mode_loop": 8})
-        self.assertEqual(with_transient.phases[1].main[0], 8 + stack.TRANSIENT_FRAMES["mode_loop"])
+        self.assertEqual(with_transient.phases[1].main[0], 8 + 8 + stack.TRANSIENT_FRAMES["mode_loop"])
         deep = analyse([("reset", "mode_loop"), ("mode_loop", "leaf")], {"mode_loop": 8})
         self.assertEqual(deep.phases[1].main[0], 8 + 8 + 40)
 

@@ -21,7 +21,7 @@ class StackError(Exception):
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
 NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "int_release": 0, "trk_rule": 20, "irq4_i2c": 20, "cb_edge": 32, "proximity": 20}
 NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
-TRANSIENT_FRAMES = {"mode_loop": 36, "irq4_i2c": 36}
+TRANSIENT_FRAMES = {"mode_loop": 36, "irq4_i2c": 16}
 CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
 SP_READ = re.compile(r"add r[0-7], sp, #(0x[0-9a-f]+|\d+)")
 SP_IMMEDIATE = re.compile(r"sp,\s*(?:sp,\s*)?#(0x[0-9a-f]+|\d+)$")
@@ -251,7 +251,7 @@ def frame_problems(image, functions, frames, code):
             continue
         if decoded != frames[name]:
             problems.append(f"{name}: frame {frames[name]} bytes in the stack table, {decoded} decoded from the code")
-        declared = TRANSIENT_FRAMES.get(name, decoded)
+        declared = decoded + TRANSIENT_FRAMES.get(name, 0)
         if transient != declared:
             problems.append(f"{name}: straight-line push excursion to {transient} bytes, {declared} declared in "
                             f"TRANSIENT_FRAMES")
@@ -285,8 +285,9 @@ class Graph:
             for callee in sorted(self.edges.get(name, ())):
                 best = max(best, self.depth(callee, stack + (name,)), key=lambda d: d[0])
             result = (self.frames[name] + best[0], (name,) + best[1])
-            if TRANSIENT_FRAMES.get(name, 0) > result[0]:
-                result = (TRANSIENT_FRAMES[name], (f"{name}[transient {TRANSIENT_FRAMES[name]}]",))
+            transient = self.frames[name] + TRANSIENT_FRAMES.get(name, 0)
+            if transient > result[0]:
+                result = (transient, (f"{name}[transient {transient}]",))
         else:
             raise StackError(f"call to {name!r}, which is neither our code nor a listed ROM entry")
         self.memo[name] = result
