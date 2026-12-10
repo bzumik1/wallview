@@ -780,13 +780,29 @@ operands are not modelled (the results are tested, not the cycles). In this roun
 the a ≥ 0 > b path 2 cycles slower than the model; it is fixed. `cb_row`: the keep path 492 cycles + 1 when the pass
 marker equals the row; the first frame after a reset (copy) +243; each hit 51, 12 less in the first and in the last
 row; a rescan 920 + the divide of each three-sample sum by 3; a rescan with a filter other than 1 or 2 costs 499. The
-median filter (`cfg[0x98]` = 2) is not modelled; the vendor configurations do not select it. On recorded vendor calls
+median filter (`cfg[0x98]` = 1) is not modelled; the vendor configurations select the average (2). On recorded vendor calls
 on the keep path the vendor itself takes 491 to 493 cycles where the model gives 492 or 493. `row_spread_stat` and
 `cb_edge` are C with one constant pad each (`PAD_CYCLES` in `stats.c` and `edge.c`): over the whole runs below
 `row_spread_stat` is within 0.5 cycles per call of the vendor and `cb_edge` equal (it was +3 per call; its pad is now
 10, was 13). `cb_row` writes only the low 32 bits of the 64-bit row marks, which is enough for up to 32 rows; the
 build fails when the configured row count (`cfg[0x06]`) exceeds the 13 rows of the map (`cfg_problems` in
 `build.py`).
+Fetch cost of `cb_row`. Cycle parity at 0 wait states hides a difference in flash fetches. The last row of a pass is
+processed before `main_scan` starts the next conversion, so any extra fetch there lengthens that conversion interval
+at 1 and more wait states; in the other rows WFI absorbs it. The rescan path with the average filter divided each
+three-sample sum with `cb_div`: at equal cycles it executed up to 28 instructions more per call than the vendor's (34
+in row 0) and fetched 9 to 50 more words. It now multiplies sums of 48 to 767 by 683 / 2048 with shifts and adds
+(exact for every sum up to 2047; no `muls`, whose cycle count on this chip is not documented) and spends the rest of
+the divide's cycles in two-cycle load pads and `nop`s. Other sums still go through `__aeabi_idivmod` at the same
+cycles. The column loop and the pad loops of the copy and the average path are now word-aligned: a loop that starts
+on an odd halfword can cost one more fetch word per pass. `test_cb_row_instruction_and_fetch_counts` holds the most
+instructions and fetch words of one call with eight equal samples (levels 16 to 255, three rows) at 953 and 481 on
+the average path (before: 1059 and 581; the vendor's lowest instruction count there is 961), 321 and 165 on the keep
+path (322 and 179), 469 and 246 on the copy path (470 and 260). Reviewer's count over all conversion intervals of the
+idle, touch, driver, three and palm scenarios at 0 wait states (3746 intervals, image `6f941c5a`): none fetches more
+words, executes more instructions or takes more cycles than the vendor's; before, 3025 fetched more words (up to
++50) and 457 executed more instructions (up to +34). Taken branches alone are still higher in some `cb_row` calls;
+words, data beats and branches together never are.
 `tests/test_asm.py` runs the nine asm functions above (`__aeabi_idivmod`, `cb_div`, `cb_mod`, `cb_row`,
 `raised_map_counter`, `noise_stat_cm` with both asm loops, `trk_smooth_post`, `publish`) and `zero_ram` in Unicorn
 without the ROM (the ROM calls they make return at once and are recorded): edge vectors, random vectors against the
@@ -828,7 +844,7 @@ at three, which includes three `trk_rule` calls at +1.9 each (`trk_rule` is C wi
 the near test and `PAD_CYCLES(19)` on the near return; +0.8 to +1.9 per call when touched); `irq3_afe` and
 `gesture_post` -1; `publish`, `trk_smooth_post`, `cb_edge`, `detect`, `cb_row` and the divide equal; `noise_listen`
 +8 (ROM code, not padded: its length follows the app code around it). `main_scan` takes 21 more cycles of main-line
-time per touched scan. `cb_row` runs inside IRQ3 (from `rom_irq3_line_done`), and the exceptions inside one scan take
+time per touched scan. `cb_row` runs in the thread, called by `main_scan` after each conversion, and the exceptions inside one scan take
 16 fewer cycles on ours (`irq3_afe` -1 per call), so the scan's wall time differs by -8 to +5 cycles: the AFE-paced
 waits absorb the difference. With one more cycle in `irq3_afe` it is equal, `main_scan` stays +21 and the drift at
 1500 ms grows to +51 µs, so `irq3_afe` stays as it is. The +260 to +326 cycles per touched scan before this round

@@ -67,6 +67,7 @@ DIV_EDGES = ((7, 0), (-7, 0), (0, 0), (INT_MIN, 0), (INT_MAX, 0), (INT_MIN, -1),
 ROW_FIRST_COPY = 243
 ROW_KEEP = 492
 ROW_RESCAN_AVERAGE = 920
+ROW_COUNTS = {"average": (0xFF, 9, 953, 481), "keep": (0, 9, 321, 165), "copy": (0, 1, 469, 246)}
 ROW_RESCAN_UNFILTERED = 7
 ROW_HIT = 51
 ROW_HIT_FIRST = 12
@@ -705,6 +706,8 @@ class TargetAsm(unittest.TestCase):
                  dict(marker=7, row=3, samples=touch), dict(marker=3, row=3, samples=[1, 2, 3, 4, 5, 6, 7, 8]),
                  dict(marker=0xFF, row=12, samples=[300, 1000, 65535, 0, 256, 255, 32768, 32767]),
                  dict(marker=0xFF, filt=1, row=12, samples=[300, 1000, 65535, 0, 256, 255, 32768, 32767]),
+                 *[dict(marker=0xFF, row=3, samples=[first + i - 2 * h for i in range(8)], h1=[h] * 8, h2=[h] * 8)
+                   for first, h in ((44, 14), (764, 250), (780, 250))],
                  dict(row=6, samples=[100] * 7 + [65535]), dict(row=6, samples=[100] * 7 + [32868]), dict(mark=0, row=6),
                  dict(mark=255, neg=0x7FFF, row=6), dict(row=12, rows=13, samples=[0] * 8)]
         keys = ("mark", "neg", "filt", "rows", "fsr", "marker", "row", "samples", "ref", "h1", "h2", "marks")
@@ -742,6 +745,38 @@ class TargetAsm(unittest.TestCase):
             want = row_cycles(*case)
             if want is not None:
                 self.assertEqual(got["cycles"], want, case)
+
+    def test_cb_row_instruction_and_fetch_counts(self):
+        from unicorn import UC_HOOK_CODE
+        t = Target(self.image, self.symbols)
+        seen = {"insns": 0, "words": 0, "word": None}
+
+        def fetch(_mu, address, size, _data):
+            seen["insns"] += 1
+            for half in range(address, address + size, 2):
+                word = half & ~3
+                if word != seen["word"] or (half == address and address != seen["next"]):
+                    seen["words"] += 1
+                seen["word"] = word
+            seen["next"] = address + size
+
+        t.chip.mu.hook_add(UC_HOOK_CODE, fetch)
+        for path, (marker, fsr, insns, words) in ROW_COUNTS.items():
+            most = [0, 0]
+            for row in (0, 5, 12):
+                for level in range(16, 256):
+                    t.reset({0x01: 12, 0x06: 13, 0x98: 2, 0xB2: 0xF4, 0xB3: 0xFF})
+                    t.put(RAM_BASE, [marker])
+                    t.put(0x20000A1B, [fsr])
+                    t.put(SAMPLES, struct.pack("<8H", *[level] * 8))
+                    for at in (REF_MAP, HIST1, HIST2):
+                        t.put(at + 8 * row, [level] * 8)
+                    seen.update(insns=0, words=0, word=None, next=None)
+                    t.call("cb_row", SAMPLES, row, MARKS)
+                    most = [max(most[0], seen["insns"]), max(most[1], seen["words"])]
+            self.assertGreater(most[0], 8 * 8, path)
+            self.assertLessEqual(most[0], insns, path)
+            self.assertLessEqual(most[1], words, path)
 
     def test_raised_map_counter(self):
         t = self.target
