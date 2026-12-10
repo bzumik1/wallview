@@ -1161,7 +1161,8 @@ class InjectedLostWakeUps(unittest.TestCase):
 @unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
 @support.needs_clang
 class Exposure(unittest.TestCase):
-    CYCLES = {0: 7, 1: 11, 2: 15}
+    OURS = {17: {0: 11, 1: 19, 2: 27}, 19: {0: 5, 1: 8, 2: 11}, 20: {0: 29, 1: 48, 2: 67}}
+    LIMITS = {17: {0: 11, 1: 19, 2: 27}, 19: {0: 5, 1: 9, 2: 13}, 20: {0: 30, 1: 49, 2: 68}}
 
     def runs(self, scenario, corners):
         import tempfile
@@ -1171,15 +1172,20 @@ class Exposure(unittest.TestCase):
             publish = accept.map_symbols(image.with_suffix(".map"))["publish"]
             return {corner: accept.frames_run(image, publish, scenario, {}, corner, 2) for corner in corners}
 
-    def test_the_exposure_of_the_conversion_handler_is_pinned_and_no_nested_entry_changes_it(self):
-        corners = {f"word N={n} b=1 p=1" if n else accept.BASE_CORNER: cycles for n, cycles in self.CYCLES.items()}
+    def test_the_exposure_of_the_three_handlers_is_pinned_within_the_limits_and_no_nested_entry_changes_it(self):
+        corners = {f"word N={n} b=1 p=1" if n else accept.BASE_CORNER: n for n in (0, 1, 2)}
         nested = 0
         for corner, run in self.runs(("driver", (), 500, True), corners).items():
-            handlers = [handler for handler in run["log"]["handlers"] if handler["exc"] == 19 and handler["to"]]
-            outer = {id(handler["outer"]) for handler in run["log"]["handlers"] if handler["outer"]}
-            nested += sum(id(handler) in outer for handler in handlers)
-            found = {round(handler["exposure"], 2) for handler in handlers}
-            self.assertEqual(found, {corners[corner]}, corner)
+            log, n = run["log"]["handlers"], corners[corner]
+            outer = {id(handler["outer"]) for handler in log if handler["outer"]}
+            for exc, pick in ((17, max), (19, max), (20, min)):
+                handlers = [handler for handler in log if handler["exc"] == exc and handler["to"]]
+                nested += exc == 19 and sum(id(handler) in outer for handler in handlers)
+                found = {round(handler["exposure"], 2) for handler in handlers}
+                self.assertEqual(pick(found), self.OURS[exc][n], (corner, exc, found))
+                self.assertLessEqual(pick(found), self.LIMITS[exc][n], (corner, exc))
+                if exc != 20:
+                    self.assertEqual(len(found), 1, (corner, exc, found))
         self.assertGreater(nested, 0)
 
     def test_without_the_word_model_no_exposure_is_known_and_no_word_is_credited(self):
