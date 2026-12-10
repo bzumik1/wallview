@@ -1,8 +1,10 @@
 import copy
 import json
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
-from collections import Counter
 from pathlib import Path
 
 import support
@@ -134,3 +136,89 @@ class Points(unittest.TestCase):
             self.assertEqual(len(hostsweep.load(path)[1]), 2)
             with self.assertRaises(SystemExit):
                 hostsweep.existing(path, {"image": "b"})
+
+
+PLANTED = """    uint32_t seen = I2C_INDEX;
+    if (seen > 1 && seen < 26)
+        wait_for_interrupt();
+"""
+
+
+def planted_image(folder):
+    tree = Path(folder) / "tools" / "touchfw"
+    for part in ("app", "sim", "cstimg.py"):
+        source = support.APP.parent / part
+        if source.is_dir():
+            shutil.copytree(source, tree / part, ignore=shutil.ignore_patterns("__pycache__", "tests", "attestation"))
+        else:
+            shutil.copy(source, tree / part)
+    loop = tree / "app" / "src" / "loop.c"
+    text = loop.read_text()
+    before, call, after = text.partition("    rom_noise_listen();\n")
+    if not call:
+        raise AssertionError("loop.c has no noise_listen call to plant the defect after")
+    loop.write_text(before + call + PLANTED + after)
+    built = subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import build; "
+                            "print(build.build('vendor', sys.argv[2])[0]['image'])", str(tree / "app"),
+                            str(Path(folder) / "out")], capture_output=True, text=True)
+    if built.returncode:
+        raise AssertionError(built.stderr)
+    return built.stdout.strip()
+
+
+@unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
+@support.needs_clang
+class Swept(unittest.TestCase):
+    CORNER = "word N=2 b=1 p=1"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.folder = Path(cls.tmp.name)
+        cls.clean, cls.publish = hostsweep.image_of("build", cls.folder / "clean")
+        cls.pinned = hostsweep.reference(cls.clean, cls.publish, "driver", cls.CORNER)
+
+    def run_points(self, name, points, image=None, pinned=None, **window):
+        image, publish = (image, hostsweep.image_of(image, None)[1]) if image else (self.clean, self.publish)
+        path = self.folder / f"{name}.jsonl"
+        self.assertEqual(hostsweep.sweep(image, publish, pinned or self.pinned, points, path, **window), 0)
+        return {(record["host"], record.get("periods", 0)): record for record in hostsweep.load(path)[1]}
+
+    def test_a_fork_gives_the_result_of_a_run_of_its_own(self):
+        record = self.run_points("fork", [{"host": 0}, {"host": 700}])[0, 0]
+        for key, value in self.pinned["record"].items():
+            self.assertEqual(json.loads(json.dumps(value)), record[key], key)
+
+    def test_a_planted_lost_wake_up_that_only_a_narrow_phase_window_shows_is_found(self):
+        planted = planted_image(self.folder / "planted")
+        pinned = hostsweep.reference(planted, hostsweep.image_of(planted, None)[1], "driver", self.CORNER)
+
+        def hits_of(points):
+            runs.update(self.run_points("planted", points, planted, pinned, **short))
+            return sorted(host for (host, _), record in runs.items() if any(
+                not loop for _, loop, _ in record["lost_elsewhere"]))
+        runs, short = {}, {"frames": 1}
+        rough = hits_of([{"host": host} for host in range(0, hostsweep.PERIOD_CYCLES, 8)])
+        self.assertTrue(rough)
+        hits = hits_of([{"host": host} for host in range(rough[0] - 12, rough[-1] + 13)])
+        self.assertTrue(0 < len(hits) <= 16, hits)
+        clean = self.run_points("clean", [{"host": host} for host in hits[:2]], **short)
+        self.assertFalse(any(record["lost_elsewhere"] for record in clean.values()))
+        result = hostsweep.judge([runs[host, 0] for host in hits[:2]], [clean[host, 0] for host in hits[:2]])
+        self.assertFalse(result["conditions"]["no lost wake-up in our flash loops"])
+
+    def test_a_full_period_moves_every_byte_by_one_and_loses_the_same_wake_ups(self):
+        hosts = (57044, 57238, 58014, 58111)
+        runs = self.run_points("period", [{"host": host, "periods": n} for host in hosts for n in (0, 1)])
+        found = 0
+        for host in hosts:
+            one, two = runs[host, 0], runs[host, 1]
+            self.assertEqual([(row["conversion"], row["left"] + 1, row["slept"]) for row in one["lost"]],
+                             [(row["conversion"], row["left"], row["slept"]) for row in two["lost"]])
+            found += len(one["lost"])
+        self.assertGreater(found, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

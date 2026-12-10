@@ -19,13 +19,14 @@ EARLIEST_CYCLES = -1200
 BYTE_PS = 90 * 10 ** 6
 PERIOD_CYCLES = 2177
 TAIL_MS = 1
+SPARE_MS = 12
 TICK_LEAD_PS = 10 ** 9
 EDGE_BEFORE, EDGE_AFTER = 64, 16
 BURST_LEAD = 30000
 REFINE_MARGIN = 10
 FINGERS = accept.WAIT_THREE_FINGERS
 SCENARIOS = {
-    "driver": {"fingers": accept.FIRST_FRAMES_FINGER, "after_ms": 0, "frames": 3, "end_ms": 345, "host": True},
+    "driver": {"fingers": accept.FIRST_FRAMES_FINGER, "after_ms": 0, "frames": 3, "end_ms": 350, "host": True},
     "three": {"fingers": FINGERS, "after_ms": 299, "frames": 12, "end_ms": 718, "host": True},
     "palm": {"fingers": accept.PALM_RUN_FINGERS, "after_ms": 999, "frames": 12, "end_ms": 1275, "host": True},
     "idle host-off": {"fingers": (), "after_ms": 299, "frames": 12, "end_ms": 480, "host": False},
@@ -141,7 +142,7 @@ class Forks:
         raise Swept
 
 
-def image_of(name, folder):
+def image_of(name, folder=None):
     if name == "vendor":
         return "vendor", accept.VENDOR_PUBLISH
     if name == "build":
@@ -158,9 +159,9 @@ def image_digest(image):
     return hashlib.sha256(system.load_image(image)[0]).hexdigest()
 
 
-def run_point(image, publish, name, corner, table, forks):
+def run_point(image, publish, name, corner, table, forks, end_ms=None):
     spec = SCENARIOS[name]
-    scenario = (name, spec["fingers"], spec["end_ms"], spec["host"])
+    scenario = (name, spec["fingers"], end_ms or spec["end_ms"], spec["host"])
     return accept.frames_run(image, publish, scenario, table, corner, TAIL_MS, irq_latency_ps=forks,
                              attach=forks.attach)
 
@@ -294,7 +295,7 @@ def transfers(run):
     return [(times[0], times[-1], totals[key] + 1) for key, times in sorted(out.items())]
 
 
-def geometry(run, first, frames):
+def geometry(run, calls, first, frames):
     cycle_ps, starts, handlers = run["cycle_ps"], run["events_all"]["frame_start"], run["log"]["handlers"]
     low, high = starts[first], starts[first + frames]
 
@@ -308,6 +309,7 @@ def geometry(run, first, frames):
                        **{what: cycles(call[what]) for what in ("starts", "ends", "cb", "returns")}}
                       for call in run["main_scan"]["calls"] if low <= call["t0"] < high],
             "transfers": [[*cycles((t0, t1)), n] for t0, t1, n in transfers(run) if low <= t0 < high],
+            "listens": cycles([t1 for t0, t1 in calls.calls["noise_listen"] if low <= t0 < high]),
             "ticks": cycles([h["begin"] for h in handlers if h["exc"] == mainscan.TICK and low <= h["begin"] < high]),
             "tick_handler": longest(mainscan.TICK), "byte_handler": longest(mainscan.BYTE)}
 
@@ -323,7 +325,9 @@ def reference(image, publish, name, corner, pinned=None, host=0):
     if not record["whole"]:
         raise SystemExit(f"{name}, {corner}: {record['frame_starts']} frame starts, {first + spec['frames'] + 1} needed")
     return {"scenario": name, "corner": corner, "image": image_digest(image), "host": host, "first": first,
-            "frames": spec["frames"], "cycle_ps": run["cycle_ps"], "geometry": geometry(run, first, spec["frames"]),
+            "frames": spec["frames"], "cycle_ps": run["cycle_ps"],
+            "frame_starts": [round(t / run["cycle_ps"], 2) for t in
+                             run["events_all"]["frame_start"][first:first + spec["frames"] + 1]], "geometry": geometry(run, forks.calls, first, spec["frames"]),
             "record": record, "table": [[key, *value] for key, value in table.items()]}
 
 
@@ -353,12 +357,19 @@ def append(path, record):
     os.close(fd)
 
 
-def sweep(image, publish, pinned, points, path, jobs=MAX_JOBS, frames=None):
+def window_end(pinned, frames):
+    last = min(frames, len(pinned["frame_starts"]) - 1)
+    return round(pinned["frame_starts"][last] * pinned["cycle_ps"] / accept.MS_PS) + SPARE_MS
+
+
+def sweep(image, publish, pinned, points, path, jobs=MAX_JOBS, frames=None, end_ms=None):
     name, corner = pinned["scenario"], pinned["corner"]
     spec, frames = SCENARIOS[name], frames or pinned["frames"]
+    at = max((frame_at(pinned, point["tick"]) for point in points if point.get("tick") is not None), default=0)
+    end_ms = end_ms or window_end(pinned, at + frames)
     table = {tuple(key): (t0, t1, kind, tuple(rows)) for key, t0, t1, kind, rows in pinned["table"]}
     content = {key: pinned[key] for key in ("scenario", "corner", "first", "table")}
-    header = {"scenario": name, "corner": corner, "frames": frames, "image": image_digest(image),
+    header = {"scenario": name, "corner": corner, "frames": frames, "end_ms": end_ms, "image": image_digest(image),
               "source": source_digest(), "reference": hashlib.sha256(json.dumps(content).encode()).hexdigest()}
     done = existing(Path(path), header)
     groups, failed = {}, 0
@@ -374,13 +385,13 @@ def sweep(image, publish, pinned, points, path, jobs=MAX_JOBS, frames=None):
         forks.point = {"host": host or 0}
         parent = os.getpid()
         try:
-            run = run_point(image, publish, name, corner, table, forks)
+            run = run_point(image, publish, name, corner, table, forks, end_ms)
             first = pinned["first"]
             if host is not None:
                 first += frame_at(pinned, group[0]["tick"])
             record = summarise(run, forks.calls, first, frames)
             if host is not None and record["whole"]:
-                record["call"] = geometry(run, first, frames)["calls"][0]
+                record["call"] = geometry(run, forks.calls, first, frames)["calls"][0]
             append(path, {**forks.point, **record, "cpu_s": round(time.process_time() - forks.started, 2)})
         except Swept:
             failed += forks.failed
@@ -649,6 +660,7 @@ def main():
     run.add_argument("--reference", required=True)
     run.add_argument("--points", default=f"0:{PERIOD_CYCLES + 1}")
     run.add_argument("--frames", type=int)
+    run.add_argument("--end-ms", type=int)
     run.add_argument("--jobs", type=int, default=MAX_JOBS)
     run.add_argument("--out", required=True)
     edges = sub.add_parser("edges")
@@ -682,7 +694,8 @@ def main():
                 write(args.out, reference(image, publish, args.scenario, args.corner, pinned, args.host))
                 return 0
             pinned = json.loads(Path(args.reference).read_text())
-            return int(bool(sweep(image, publish, pinned, points_from(args.points), args.out, args.jobs, args.frames)))
+            return int(bool(sweep(image, publish, pinned, points_from(args.points), args.out, args.jobs, args.frames,
+                                  args.end_ms)))
     if args.command == "edges":
         refs = [json.loads(Path(path).read_text()) for path in args.references]
         handler = max([args.handler] + [one["geometry"]["byte_handler"] for one in refs])
