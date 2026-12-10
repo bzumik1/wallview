@@ -50,6 +50,8 @@ LOADS = frozenset(["ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldm", "ldmia", "ldm
 STORES = SINGLE_STORES | frozenset(["stm", "stmia", "stmea"])
 FETCH_MODELS = ("uniform", "word", "line")
 FETCH_KEYS = ("fetches", "beats", "vectors", "branches", "busy_branches", "wfi")
+RETURN_ARRIVALS = ("preempt", "tail_chain")
+RETURN_KEYS = ("stall", "pop", "branch", "end", "unstacking")
 POLL_REGS = tuple(getattr(A, f"UC_ARM_REG_R{n}") for n in range(13)) + (A.UC_ARM_REG_SP, A.UC_ARM_REG_LR)
 SAVED = (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3, A.UC_ARM_REG_R12, A.UC_ARM_REG_LR)
 
@@ -72,6 +74,7 @@ class Config:
     flash_refill_branch: int = 1
     flash_refill_busy: int = 1
     flash_line_bytes: int = 16
+    return_arrival: str = "preempt"
 
 
 class Insn:
@@ -172,6 +175,8 @@ class Chip:
         self.rom = bytes(rom)
         self.cycle_ps = round(PS / self.config.f_cpu_hz)
         check_fetch_config(self.config)
+        if self.config.return_arrival not in RETURN_ARRIVALS:
+            raise ValueError(f"return_arrival is one of {', '.join(RETURN_ARRIVALS)}")
         self.flash_read_ps = round(self.config.flash_fetch_ws * self.cycle_ps)
         self.flash_read_shifts_block = self.config.take_point == "block"
         self.fetch_model = self.config.flash_ws_model != "uniform"
@@ -180,6 +185,7 @@ class Chip:
         self.uniform_fetch_ws = 0 if self.fetch_model else self.config.flash_fetch_ws
         self.fetch_counts = dict.fromkeys(FETCH_KEYS, 0)
         self.poll_counts = dict.fromkeys(FETCH_KEYS + ("iterations",), 0)
+        self.return_counts = dict.fromkeys(RETURN_KEYS, 0)
         self.t = 0
         self.event_t = 0
         self.lines = {}
@@ -203,8 +209,6 @@ class Chip:
         self.blocks = {}
         self.insns = {}
         self.watch_entry = {}
-        self.watch_return = {}
-        self.watch_exc = []
         self.io_trace = None
         self.exc_entries = 0
         self.guard_seen = set()
@@ -266,6 +270,10 @@ class Chip:
         self.in_emulation = False
         self.cur_t0 = 0
         self.insn_t0 = 0
+        self.insn_address = None
+        self.unstacked_at = None
+        self.watch_return = {}
+        self.watch_exc = []
         self.cur_block = None
         self.cur_block_last = None
         self.fetch_word = None
@@ -327,10 +335,11 @@ class Chip:
             self.cancelled.discard(heapq.heappop(self.events)[1])
         return self.events[0][0] if self.events else None
 
-    def _fire_due(self):
+    def _fire_due(self, until=None):
+        until = self.t if until is None else until
         while True:
             nxt = self.next_event_time()
-            if nxt is None or nxt > self.t:
+            if nxt is None or nxt > until:
                 return
             t, seq, owner, fn, args = heapq.heappop(self.events)
             self.event_t = t
@@ -634,6 +643,7 @@ class Chip:
             uc.emu_stop()
             return
         self.insn_t0 = self.t
+        self.insn_address = address
         if self.fetch_model:
             self.t += self._fetch(ins)
         if ins.mnemonic == "wfi":
@@ -921,6 +931,8 @@ class Chip:
         best = self._takeable()
         if best is None:
             return False
+        if self.t == self.unstacked_at:
+            self.return_counts["unstacking"] += 1
         if self.sleeping:
             self.sleeping = False
             self._sleep_changed(False)
@@ -970,6 +982,51 @@ class Chip:
             return
         self.mu.reg_write(A.UC_ARM_REG_PC, vector & ~1)
 
+    def _returning_instruction(self):
+        if self.config.take_point == "instr":
+            ins = self._decode_insn(self.insn_address)
+            start, execute = self.insn_t0, self.cur_t0
+        else:
+            ins = self.cur_block_last.insns[-1]
+            start = execute = self.cur_t0 + round(self.cur_block_last.offsets[ins.address] * self.cycle_ps)
+        if ins.address < FLASH_SIZE:
+            execute += round(self.uniform_fetch_ws * self.cycle_ps)
+        return ins, start, execute
+
+    def _preempt_return(self):
+        ins, start, execute = self._returning_instruction()
+        executed = self.t
+        refilled = self.fetch_model and ins.address < FLASH_SIZE
+        self._forget_fetch()
+        if refilled:
+            self._refill(True)
+        arrival = start
+        while self._takeable() is None:
+            arrival = self.next_event_time()
+            if arrival is None or arrival > self.t:
+                return False
+            self._fire_due(arrival)
+        popped = bin(self.image[ins.address] << 1 | 1).count("1") if ins.flow == "pop_pc" else 0
+        if arrival <= start:
+            taken = start
+        elif arrival <= execute:
+            self.return_counts["stall"] += 1
+            taken = execute
+        elif arrival < executed:
+            self.return_counts["pop" if popped else "branch"] += 1
+            taken = execute - (execute - arrival) // self.cycle_ps * self.cycle_ps if popped else None
+        else:
+            self.return_counts["end"] += 1
+            taken = None
+        if taken is None or (taken > start and self.config.return_arrival == "tail_chain"):
+            return False
+        if refilled:
+            self.fetch_counts["busy_branches"] -= 1
+        self.mu.reg_write(A.UC_ARM_REG_SP, self.mu.reg_read(A.UC_ARM_REG_SP) - 4 * popped)
+        self.mu.reg_write(A.UC_ARM_REG_PC, ins.address)
+        self.t = taken
+        return True
+
     def _exception_return(self, pc_value):
         mu = self.mu
         value = (pc_value | 1) & 0xFFFFFFFF
@@ -983,19 +1040,16 @@ class Chip:
         if (value == 0xFFFFFFF9) != (len(self.active) == 1):
             self._fault(pc_value, f"EXC_RETURN {value:#010x} does not match the active exception stack")
             return
-        if self.fetch_model:
-            source = self.fetch_prev
-            self._forget_fetch()
-            if source is not None and source < FLASH_SIZE:
-                self._refill(True)
+        if self._preempt_return():
+            return
+        self._fire_due()
+        if not self.app_running:
+            return
         depth = len(self.active)
         while self.watch_exc and self.watch_exc[-1][0] >= depth:
             d, watcher, token = self.watch_exc.pop()
             if d == depth:
                 watcher.on_return(self, token)
-        self._fire_due()
-        if not self.app_running:
-            return
         returning = self.active.pop()
         self.sample_lines()
         level = THREAD_PRIORITY
@@ -1004,7 +1058,7 @@ class Chip:
         if mu.reg_read(A.UC_ARM_REG_PRIMASK) & 1:
             level = min(level, 0)
         best = self._takeable(level)
-        if best is not None:
+        if best is not None and not self.stopped:
             mu.reg_write(A.UC_ARM_REG_LR, value)
             self.pending &= ~(1 << best[0])
             self._activate(IRQ_BASE + best[0], best[1])
@@ -1023,6 +1077,7 @@ class Chip:
         mu.reg_write(A.UC_ARM_REG_IPSR, ipsr)
         mu.reg_write(A.UC_ARM_REG_PC, vals[6] & ~1)
         self.t += self.config.exc_return_cycles * self.cycle_ps
+        self.unstacked_at = self.t
         self.prev_cond = None
         self.notify("exception_return", exc=returning[0])
 

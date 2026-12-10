@@ -639,12 +639,12 @@ class Options(unittest.TestCase):
 
     def test_the_system_passes_every_option(self):
         values = {"flash_ws_model": "line", "flash_fetch_ws": 2, "flash_refill_branch": 0, "flash_refill_busy": 0,
-                  "flash_line_bytes": 8}
+                  "flash_line_bytes": 8, "return_arrival": "tail_chain"}
         config = test_core.system(8, take_point="instr", **values).chip.config
         self.assertEqual({k: getattr(config, k) for k in values}, values)
         for defaults in (test_core.system(8).chip.config, Config()):
             self.assertEqual((defaults.flash_ws_model, defaults.flash_refill_branch, defaults.flash_refill_busy,
-                              defaults.flash_line_bytes), ("uniform", 1, 1, 16))
+                              defaults.flash_line_bytes, defaults.return_arrival), ("uniform", 1, 1, 16, "preempt"))
 
 
 if __name__ == "__main__":

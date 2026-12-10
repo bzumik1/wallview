@@ -69,7 +69,7 @@ Model options (`--opt`): `trigger` (`H-a`, `H-b`, `H-c`, `H-d`), `busy` (`restar
 `reload_restarts`, `stop_event`, `i2c_timing` (`stretch`, `deadline`), `ram_policy` (`zero`, `kept`, `random`),
 `ram_seed`, `boot_residue` (`none`, `checksum`), `take_point` (`block`, `instr`), `alignment_check`, `f_cpu_hz`,
 `flash_fetch_ws`, `flash_ws_model` (`uniform`, `word`, `line`), `flash_refill_branch` and `flash_refill_busy` (0, 1),
-`flash_line_bytes` (8, 16), `q_listen_us`, `timer_unit_us`, `timer_fixed_us`, `host_latency_us`, `bus_timeout_ms` (1000),
+`flash_line_bytes` (8, 16), `return_arrival` (`preempt`, `tail_chain`), `q_listen_us`, `timer_unit_us`, `timer_fixed_us`, `host_latency_us`, `bus_timeout_ms` (1000),
 `irq_lines` (`level`, `pulse`), `wake_nack`, `d81_us` (duration of the `0x40001086` = `0x81` conversion; 0 = unknown,
 0.771 ms with a finding), `timer_after_wake` (`reload`, `resume`).
 
@@ -113,7 +113,8 @@ unicorn runs the instructions; everything around them is written in Python [C, s
 - **Arrivals around an exception return.** The decision between a tail-chain and the unstacking falls at the end of
   the returning instruction (`bx lr`, `pop {..., pc}`), with its fetch stall and its refill; in `block` mode at the
   end of the block that it closes. Let E be that moment:
-  - Every event due up to and including E is applied first, at its own time. A pending interrupt above the target
+  - Every event due up to and including E is applied first, at its own time, unless one of them preempts the returning
+    instruction (`return_arrival`, below). A pending interrupt above the target
     priority then tail-chains: its handler starts at E + 6 (+ N for the vector in the `word` and `line` models). A
     level line that such an event releases is not entered again. Before 2026-12-10 these events were applied after
     the unstacking: the interrupt started at E + 32, 26 cycles later, and a released line was entered once too often.
@@ -122,8 +123,10 @@ unicorn runs the instructions; everything around them is written in Python [C, s
     6 cycles of a tail-chain is applied after them, and an interrupt of higher priority then pays a full entry; a late
     arrival into a tail-chain or a stacking is not modelled [I].
   - When one of the events due up to E resets the chip (watchdog, reset line), the return ends there: nothing is
-    unstacked and there is no `exception_return` notification. The reset has the time E. A call watch of the handler
-    closes before these events.
+    unstacked and there is no `exception_return` notification. The reset has the time E. A reset drops all open call
+    watches, so a handler or function that it ends never reports a return. An interrupt that an event of another owner
+    than `chip` pends after the reset but not later than E stays pending after the boot; the peripherals do not do this.
+  - When one of these events sets `chip.stopped`, the return is completed, but nothing tail-chains.
   - The events up to E are applied also when the limit of `run()` lies inside the returning instruction, so `run()` can
     return with an event applied that lies up to E, after its limit. An event scheduled afterwards is not applied
     before that one.
@@ -131,16 +134,55 @@ unicorn runs the instructions; everything around them is written in Python [C, s
     sequence tail-chaining can be performed, allows it even after some loads of the unstacking without requiring it,
     and does not specify the point at which an arriving asynchronous exception is recognised. The Cortex-M0 TRM
     (DDI 0432C, 3.6.1) says that the processor implements tail-chaining and late arrival, but gives no point. E as
-    the last moment is therefore inference [I] (G-SIM-33). If the chip can still tail-chain later, the model is late
-    for an arrival in the unstacking. If the chip decides earlier, the model is up to 26 cycles early for an arrival
-    between that point and E, which can hide lateness. Both apply to either image of a comparison.
-  - An interrupt above the priority of the returning handler can preempt it. In the model it does so up to and
-    including the start of the returning instruction (in `block` mode the start of the block that it closes), and
-    tail-chains after it. The ARMv6-M ARM (B1.5.10) leaves it to the implementation whether `ldm`, `stm`, `push` and
-    `pop` are abandoned for an interrupt, and the TRM (3.6.1) says that the Cortex-M0 abandons any load-multiple or
-    store-multiple and restarts it later. A returning `pop {..., pc}` is then probably abandoned too [I]: the chip
-    makes a nested entry there, and the model starts the handler up to 10 cycles too early. No other `ldm`, `stm`,
-    `push` or `pop` is abandoned in the model either.
+    the last moment is therefore inference [I] (G-SIM-33).
+    The model can be wrong in both directions, and in a comparison both directions can hide that our image is late:
+    - The chip still tail-chains after E: the model is late for an arrival in the unstacking, by up to about 26
+      cycles. On our image that is safe. On the vendor image it makes the vendor look late and gives ours a margin
+      that does not exist.
+    - The chip decides before E: the model is up to 26 cycles early for an arrival between that point and E. Here the
+      two images change places.
+  - **Higher priority: option `return_arrival`.** An interrupt above the priority of the running handler that arrives
+    up to the start of the returning instruction is taken before it. After that the option decides. An interrupt of
+    equal or lower priority cannot preempt and always tail-chains.
+
+    | Arrival | `preempt` (default) | `tail_chain` |
+    |---|---|---|
+    | in the fetch stall, its end included | taken at the end of the stall, before the instruction | tail-chain at E |
+    | in the execution of `pop {..., pc}`, before its last moment | taken at the next full cycle; SP is restored and the whole `pop` runs again after the nested return | tail-chain at E |
+    | in the execution of `bx lr` (or another branch) | tail-chain at E | tail-chain at E |
+    | at the end of the execution or in the refill | tail-chain at E | tail-chain at E |
+
+    - Why `preempt` is the default: the manuals support it best. The TRM (DDI 0432C, 3.6.1) says that the processor
+      abandons any load-multiple or store-multiple to take any pending interrupt and restarts it from the beginning;
+      the ARMv6-M ARM (B1.5.10) counts `pop` among these instructions and describes how the base register and a PC that
+      is already loaded are restored. An instruction in its fetch stall has not started. No manual names a returning
+      `pop` in this rule, so this is inference [I].
+    - `bx lr` is no load-multiple, so it completes. From the end of the execution nothing is left to abandon. Both rows
+      are inference [I] and equal in both variants.
+    - No other `ldm`, `stm`, `push` or `pop` is abandoned in the model, in either variant.
+    - The error for each arrival when the chip preempts and the run uses `tail_chain`: the handler starts up to 10
+      cycles too early, and everything after the return comes far earlier, because the nested return, the second run of
+      the returning instruction and the own unstacking are missing. In `word` N = 2 b1 p1 with `push {r4, lr}; alu;
+      pop {r4, pc}` and an interrupting handler of 24 cycles, the thread continues 28 cycles too early for an arrival
+      in the stall and 29 to 34 cycles too early for one in the `pop`. The same holds for all that the thread does next
+      (`cb_row`, `publish`, the INT edge), and the errors of several arrivals add up. When the chip tail-chains and the
+      run uses `preempt`, the model is late by the same amounts.
+    - In the `uniform` model the charge N at the start of the instruction counts as the stall.
+    - In `block` mode a higher-priority arrival in the last block, but not after the start of the returning
+      instruction, is taken at that start, in both variants. It can so be late by the length of the block, as everywhere
+      in this mode; `block` stays out of the gate.
+  - **Counters.** `chip.return_counts` counts over a run, across resets, in both variants and take points:
+    - `stall`, `pop`, `branch` (execution of `bx lr`) and `end` (end of the execution and refill): returns in which a
+      higher-priority interrupt became takeable in the returning instruction, by the place of the first such arrival.
+      A restarted return counts again. The counters need no fetch stall, so they also see a returning instruction
+      whose word was already fetched, and one in ROM.
+    - `unstacking`: exceptions taken right after an unstacking because they arrived in it.
+  - **Gate rule.** Every comparison reads these counters for both images.
+    - When `stall`, `pop`, `branch` or `end` is not 0 in either image, the corner has to pass in both variants.
+      Neither variant is conservative for both images. `branch` and `end` are the same in both variants, so there the
+      second variant shows nothing new and the arrival itself has to be judged.
+    - When `unstacking` is not 0 in the vendor image, the lateness that the vendor gets there (up to about 26 cycles
+      for each arrival) is no margin for ours. In our image it can only make ours look later.
 - **Time.** Integer picoseconds; Cortex-M0 cycle counts per instruction class (loads and stores 2, `push`/`pop` 1 + N,
   `pop {pc}` 4 + N, taken branch 3, `bl` 4, `mrs`/`msr`/barriers 4, `mov pc` 3, exception entry and return 16,
   tail-chain 6 [I]); the time of an MMIO access inside a block is the block start plus the cost of the instructions
@@ -200,12 +242,12 @@ unicorn runs the instructions; everything around them is written in Python [C, s
     - A write to the timer's reload register cancels an expiry that is already due.
     - The returning instruction of a handler: the event is applied after the instruction, but before the tail-chain
       decision. That is the order of the chip for an interrupt that cannot preempt the handler. One of higher
-      priority is taken before the instruction on the chip, with a full entry; the model tail-chains it after
-      the instruction, so its handler starts up to 7 cycles too early (`bx lr`, no refill).
+      priority is taken before the instruction on the chip, with a full entry. The default variant `preempt` of
+      `return_arrival` does the same; `tail_chain` does not.
   - **Check for these events.** A comparison checks, in both images, every flash instruction that paid a fetch stall:
     at least every read and write of a peripheral or of the SCS (NVIC, SCR), every `wfi`, every `cpsid i` and
-    `msr primask`, every instruction that returns from an exception, and every access to RAM shared with an interrupt
-    handler. It is a hit when any queued event that is not cancelled is due after `chip.insn_t0` and not later than
+    `msr primask`, and every access to RAM shared with an interrupt
+    handler. Returning instructions are covered by `chip.return_counts`, also without a stall. It is a hit when any queued event that is not cancelled is due after `chip.insn_t0` and not later than
     `chip.insn_t0` plus the stall. Each hit needs both proofs, otherwise the marks after it are not valid in that
     corner [I]:
     - the event changes nothing that the instruction reads, clears or overwrites (this includes cancelling the event);
@@ -634,8 +676,8 @@ written before any new test (7 killed by the tests as they were; one is equivale
 the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
 with that option; after the tests above, 69 of 69 were killed, each by a named test. The later sets came with their
 options: 17 for the taken branch and the data reads (#286, #288), 119 for the fetch models (`fetch`, #290), one or
-more per rule of the model, of its counts and of its option checks, and 21 for arrivals around an exception return
-(`return`, #296); 226 of 226 are killed. The fresh-set figure (7 of 13
+more per rule of the model, of its counts and of its option checks, and 58 for arrivals around an exception return
+(`return`, #296); 263 of 263 are killed. The fresh-set figure (7 of 13
 non-equivalent, 54 %) is the measure of the test
 suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host
@@ -807,7 +849,8 @@ mutants), and the vendor-run digests it records must be reproduced by anyone who
 shows at the next run. `verify-all` runs on the uncommitted tree by design (the attestation is committed with the
 change it attests) and does not record a commit.
 
-**Effect of the return window fix (2026-12-10, #296).** The golden digest of the open test firmware and every digest
+**Effect of the return window fix (2026-12-10, #296).** These numbers are from e683d9a8, where every arrival up to E
+tail-chained (now `return_arrival` `tail_chain`); the numbers with `preempt` are still to be measured. The golden digest of the open test firmware and every digest
 of the quick tier (null test, vendor and S) are unchanged, so none of these observables shows the old defect. In the
 scenarios of the route A gate (five scenarios, `uniform` N = 0, `word` N = 1 b0 p0 and all four refill
 combinations of `word` N = 2, our image of #275 at fef025f4 and the vendor image) 54 of 60 runs are identical. Six
@@ -842,7 +885,7 @@ both images have about the same number of window arrivals (58 ours, 54 vendor) a
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
 | G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. It may be dropped only when, on a fixed path and at every mark, our image is not above the vendor image in any of the four slopes fetches + beats + vectors + b × branches + p × busy_branches with b, p ∈ {0, 1}, counted since the last wake-up (before the first one since reset). The totals since reset are not enough: a sleep absorbs the stalls before it, so fewer transfers before a wake-up do not make up for more after it. The two slopes with b = p do not cover the mixed ones: fewer plain branches can hide more busy branches. The image of #275 at d4ddb9cc already fails at b = p = 0 (gate run in #291), so the assumption stands. Only timed loops on the chip settle it |
-| G-SIM-33 | the last moment of an exception return at which an arriving interrupt still tail-chains: the manuals leave it open, the model takes the end of the returning instruction, and the chip can be earlier or later. Also the cycle at which a returning `pop {..., pc}` is abandoned for an interrupt of higher priority, which the model does not do |
+| G-SIM-33 | the last moment of an exception return at which an arriving interrupt still tail-chains: the manuals leave it open, the model takes the end of the returning instruction, and the chip can be earlier or later. Also whether and up to which cycle an interrupt of higher priority preempts the returning instruction (`return_arrival`): its fetch stall, `pop {..., pc}`, `bx lr`, the refill |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents

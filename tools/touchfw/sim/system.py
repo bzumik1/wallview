@@ -35,6 +35,7 @@ DEFAULTS = {
     "flash_refill_branch": 1,
     "flash_refill_busy": 1,
     "flash_line_bytes": 16,
+    "return_arrival": "preempt",
     "q_listen_us": 60,
     "timer_unit_us": 993,
     "timer_fixed_us": 150,
@@ -109,6 +110,7 @@ class System:
                      ram_seed=opts["ram_seed"], flash_fetch_ws=opts["flash_fetch_ws"],
                      flash_ws_model=opts["flash_ws_model"], flash_refill_branch=opts["flash_refill_branch"],
                      flash_refill_busy=opts["flash_refill_busy"], flash_line_bytes=opts["flash_line_bytes"],
+                     return_arrival=opts["return_arrival"],
                      boot_residue=boot_residue_spec(opts["boot_residue"]))
         self.chip = chip = Chip(flash, rom, cfg)
         self.panel = panel or AffinePanel()
