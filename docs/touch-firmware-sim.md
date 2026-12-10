@@ -159,12 +159,30 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   - An exception entry pays no refill, and it starts at an instruction boundary: on the chip it can start up to N
     cycles later, behind a transfer that is still waiting, in either image of a comparison [I].
   - A timed event (timer expiry, end of a conversion, I²C event) that falls into the fetch stall of an instruction is
-    applied after that instruction. An access to a peripheral that fetched its own word therefore still sees the state
-    from before the event, although its stamp is up to N cycles after it; on the chip it would see the event. An
-    access is affected when an event is due at or before its stamp (`next_event_time() <= now()`). A comparison has to
-    count these accesses in both images and show for each that the event does not change what the access reads, clears
-    or overwrites; otherwise the marks after it are not valid in that corner [I]. The image of #275 at d4ddb9cc has at
-    most 28 of them in a run, all with an event of another peripheral, and the vendor image has none.
+    applied after that instruction. On the chip it comes before the instruction executes, and so does the interrupt
+    it raises [I]. The model can therefore hide lateness or a lost wake-up. Seen with test code at `word` N = 2:
+    - A `wfi` in flash: the interrupt is taken before it and makes the exit condition true, so the chip sleeps until
+      the next interrupt. The model enters the `wfi` first and the same interrupt ends it at once.
+    - A store to a peripheral: the interrupt is taken before it and its whole handler delays the store, also when the
+      event belongs to another peripheral. The model stamps the store first.
+    - `cpsid i` or `msr primask`: the interrupt is taken before the masked section, in the model after it.
+    - A write to the timer's reload register cancels an expiry that is already due.
+  - **Check for these events.** A comparison checks, in both images, every flash instruction that paid a fetch stall:
+    at least every read and write of a peripheral or of the SCS (NVIC, SCR), every `wfi`, every `cpsid i` and
+    `msr primask`, and every access to RAM shared with an interrupt handler. It is a hit when any queued event that is
+    not cancelled is due after `chip.insn_t0` and not later than `chip.insn_t0` plus the stall. Each hit needs both
+    proofs, otherwise the marks after it are not valid in that corner [I]:
+    - the event changes nothing that the instruction reads, clears or overwrites (this includes cancelling the event);
+    - the event cannot raise an interrupt that can be taken there (not enabled, masked by PRIMASK, or its priority is
+      not above the running one), or taking it before the instruction makes no mark late and turns no `wfi` into a
+      lost wake-up.
+  - Hooks for the check: `chip.next_event_time()` gives only the first event, so all of `chip.events` without
+    `chip.cancelled` have to be looked at. `chip.mmio_listeners` sees only peripheral writes, not reads and not SCS
+    accesses. `chip.insn_listeners` runs before the access, where `chip.cur_t0` is the end of the stall, but it does
+    not run for a `wfi`. For a `wfi` the end of the stall is the time of the `sleep` notification minus the 2 cycles
+    of the instruction; with SCR.SLEEPDEEP the timer has already cancelled its event by then.
+  - The counts in #291 for the image of #275 at d4ddb9cc (at most 28 hits in a run) and for the vendor image (none)
+    cover only accesses to peripherals and do not have the second proof. Both images have to be checked again.
   - The two flash reads of the reset vector (stack pointer and reset handler) are not charged; every image pays them
     once per reset.
   - ROM fetches cost 0 because the ROM's wait states are unknown (G-TIME-3).
@@ -204,19 +222,20 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   what is left over is unpaired.
   - The k-th interrupt of each number has to come from the same source event in both images (timer expiry, conversion,
     byte of an I²C transfer). From the first one that does not, or if the numbers differ at the end of the run, later
-    marks are unpaired until the difference is explained: one interrupt more on one side shifts every later pair and
-    can hide lateness.
+    marks are unpaired until the difference falls under an approved rule: one interrupt more on one side shifts every
+    later pair and can hide lateness.
   - Equal interrupts do not make a true pair: in #291 one pair joined sleeps of two different rows in `main_scan`.
     Both sleeps have to be in the same loop and wait for the same thing (frame, row). If not, both are unpaired.
   - A paired mark of ours that is later counts as lateness until that mark has been inspected (the loop, the
     interrupts before it, which image slept more, the active cycles of both) and shown to fall under an approved rule.
     A difference in the number of sleeps alone explains nothing.
   - A lost wake-up is a `wfi` executed although its exit condition is already true: the interrupt came between the
-    check and the `wfi`. It costs time without any work, so it is counted separately for both images. Our
-    image must not have more of them than the vendor image in any run, and none where the vendor image has none.
+    check and the `wfi`. It costs time without any work, so it is counted separately for both images, per wait (frame
+    and row) and per run. Our image must have none on a wait where the vendor image has none, and not more than the
+    vendor image in any run. A lost wake-up of the vendor image on one wait does not allow one of ours on another.
   - An unpaired mark is never dropped. An unpaired `wfi` of the vendor image is a sleep that our image missed, a
-    regression unless it is explained. An unpaired `wfi` of ours needs a one-to-one proof that our image slept where
-    the vendor image was still awake, in a wait loop for which such a wake-up has been approved.
+    regression unless it falls under an approved rule. An unpaired `wfi` of ours needs a one-to-one proof that our
+    image slept where the vendor image was still awake, in a wait loop for which such a wake-up has been approved.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
@@ -766,7 +785,7 @@ change it attests) and does not record a commit.
 | G-SIM-29 | replay fidelity limit |
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
-| G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. It may be dropped only when, on a fixed path and up to every mark, our image is not above the vendor image in any of the four slopes fetches + beats + vectors + b × branches + p × busy_branches with b, p ∈ {0, 1}. The two slopes with b = p do not cover the mixed ones: fewer plain branches can hide more busy branches. The image of #275 at d4ddb9cc already fails at b = p = 0 (gate run in #291), so the assumption stands. Only timed loops on the chip settle it |
+| G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. It may be dropped only when, on a fixed path and at every mark, our image is not above the vendor image in any of the four slopes fetches + beats + vectors + b × branches + p × busy_branches with b, p ∈ {0, 1}, counted since the last wake-up (before the first one since reset). The totals since reset are not enough: a sleep absorbs the stalls before it, so fewer transfers before a wake-up do not make up for more after it. The two slopes with b = p do not cover the mixed ones: fewer plain branches can hide more busy branches. The image of #275 at d4ddb9cc already fails at b = p = 0 (gate run in #291), so the assumption stands. Only timed loops on the chip settle it |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents
