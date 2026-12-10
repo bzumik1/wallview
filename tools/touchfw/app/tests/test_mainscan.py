@@ -40,7 +40,7 @@ def image(sleeps, hits, passes, flash=100, wfi=697):
     frames = [{"regions": {"rom thread": dict(thread)}} for _ in range(2)]
     return {"main_scan": {"calls": [call], "sleeps": sleeps, "hits": hits, "open": None}, "cycle_ps": 1, "end_ps": 1000,
             "lost": [], "lost_ps": [], "events_all": {"frame_start": [0, 1100]}, "rom_frames": frames,
-            "rom_frames_all": frames, "log": {"ticks": []}}
+            "rom_frames_all": frames, "log": {"ticks": [], "handlers": [], "read_cycles": 2}}
 
 
 def ours():
@@ -162,12 +162,48 @@ class TimerWakeUps(unittest.TestCase):
         mine["lost"], mine["lost_ps"] = [(1, mainscan.LOOP_WFI, 0)], [240]
         returns = mine["main_scan"]["calls"][0]["returns"]
         returns[0] = 480 + 210
-        self.assertEqual(self.failed(mine, host=True), [])
-        self.assertEqual(self.failed(mine), sorted([LATE, "no lost wake-up without host traffic"]))
-        returns[0] += 1
         self.assertEqual(self.failed(mine, host=True), [LATE])
-        returns[:] = [480, 981]
-        self.assertEqual(self.failed(mine, host=True), [LATE])
+        with mock.patch.object(mainscan, "LOST_JUDGED_BY_SWEEP", True):
+            self.assertEqual(self.failed(mine, host=True), [])
+            self.assertEqual(self.failed(mine), sorted([LATE, "no lost wake-up without host traffic"]))
+            returns[0] += 1
+            self.assertEqual(self.failed(mine, host=True), [LATE])
+            returns[:] = [480, 981]
+            self.assertEqual(self.failed(mine, host=True), [LATE])
+
+    def test_the_vendors_own_lost_wait_leaves_the_allowance(self):
+        mine, theirs = ours(), vendor()
+        mine["lost_ps"], theirs["lost_ps"] = [240], [250]
+        mine["main_scan"]["calls"][0]["returns"][0] = 480 + 10
+        with mock.patch.object(mainscan, "LOST_JUDGED_BY_SWEEP", True):
+            self.assertEqual(self.failed(mine, theirs, host=True), [])
+            mine["main_scan"]["calls"][0]["returns"][0] += 1
+            self.assertEqual(self.failed(mine, theirs, host=True), [LATE])
+
+    def test_one_tick_more_of_the_vendor_in_a_call_is_no_margin(self):
+        mine, theirs = vendor(), vendor()
+        call = theirs["main_scan"]["calls"][0]
+        call["taken"][17], call["handlers"] = 2, 160
+        for spans, read, limit in ((), 0, 260), ((58,), 2, 200), ((40, 58), 2, 200):
+            theirs["log"].update(read_cycles=read, handlers=[
+                {"exc": exc, "begin": 10, "resumed": 10 + span, "to": "rom"} for span in spans for exc in (17, 19)])
+            for flash, failed in ((limit, []), (limit + 1, [WORK])):
+                mine["main_scan"]["calls"][0]["ps"]["flash"] = flash
+                self.assertEqual(self.failed(mine, theirs, host=True, pairs=()), failed, (spans, flash))
+
+    def test_a_call_the_vendor_began_before_the_end_and_we_after_it_fails(self):
+        partner = "every call has its partner"
+        mine, theirs = ours(), vendor()
+        for run in (mine, theirs):
+            run["main_scan"]["calls"].append(dict(run["main_scan"]["calls"][0], t0=2001, t1=2500))
+            run["end_ps"] = 2000
+        self.assertEqual(self.failed(mine, theirs), [])
+        theirs["main_scan"]["calls"][1]["t0"] = 2000
+        for host in (False, True):
+            self.assertEqual(self.failed(mine, theirs, host=host), [partner])
+        del theirs["main_scan"]["calls"][1]
+        theirs["main_scan"]["open"] = 2000
+        self.assertEqual(self.failed(mine, theirs), [partner])
 
     def test_a_lost_sleep_of_ours_is_settled_only_by_the_sweep(self):
         mine, theirs = ours(), vendor()

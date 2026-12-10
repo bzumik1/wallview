@@ -944,7 +944,7 @@ class SourceLog:
         handler = self.open[-1]
         if handler["before"]:
             follows, cycles = handler["before"]
-            if follows == address and address & ~self.chip.fetch_mask:
+            if follows == address and address & ~self.chip.fetch_mask and handler["exposure"] is not None:
                 handler["exposure"] += cycles
         handler["before"] = None
 
@@ -1026,7 +1026,8 @@ class SourceLog:
         handler = {"exc": exc, "begin": begin, "cost": tuple(vector * (key == "vectors") for key in COUNT_KEYS),
                    "prio": chip.irq_prio[exc - 16], "blocks": chip.irq_prio[exc - 16] <= chip.irq_prio[IRQ4_LINE],
                    "source": seen[-1] if seen else None, "marks": [], "refetched": 0, "to": None, "lost": [],
-                   "entry": cycles + vector * chip.flash_read_ps / chip.cycle_ps, "exposure": 0, "charged": 0,
+                   "entry": cycles + vector * chip.flash_read_ps / chip.cycle_ps, "charged": 0,
+                   "exposure": 0 if chip.config.flash_ws_model == "word" else None,
                    "before": None, "insns": self.flash_insns(),
                    "nth_refetch": self.open[-1]["refetched"] if self.open else 0,
                    "arrival": self.pended.pop(exc - 16, None), "outer": self.open[-1] if self.open else None,
@@ -1357,12 +1358,13 @@ def insn_items(name, ours, vendor, items):
     marks = {}
     for mark in WAIT_MARKS:
         o, v_in, v = ours["marks"][mark], vendor["marks"][mark], vendor["marks_all"][mark]
+        times = vendor["log"]["rows"] if mark == "cb_row return" else vendor["events_all"].get(mark, [])
         over = [k for k, (a, b) in enumerate(zip(o, v)) if a > b]
         marks[mark] = {"count": [len(o), len(v_in)], "over": len(over), "first_over": over[0] if over else None,
                        "margin_range": [min((b - a for a, b in zip(o, v)), default=0),
                                         max((b - a for a, b in zip(o, v)), default=0)]}
         items[f"{name}: flash instructions up to every {mark} no more than the vendor's"] = (
-            len(v_in) <= len(o) <= len(v) and not over)
+            len(v_in) <= len(o) <= len(recorded(vendor, times)) and not over)
     return marks
 
 
@@ -1656,14 +1658,21 @@ def without_ticks(run, extra):
               for frame, t in zip(run["rom_frames_all"], run["events_all"].get("frame_start", []))]
     marks = {kind: [without(value, t, lambda handler: handler["insns"]) for value, t in zip(values, times[kind])]
              for kind, values in run["marks_all"].items()}
-    spared = {id(handler["outer"]): [(kind, tuple(n - (key == "fetches") * (again > handler["nth_refetch"]) for n, key
-                                                  in zip(cost, COUNT_KEYS)), again - (again > handler["nth_refetch"]))
-                                     for kind, cost, again in handler["outer"]["marks"]]
-              for handler in gone if handler["outer"] is not None}
+    every = log.get("every_handler", log["handlers"])
+    refetches, spared = {}, {}
+    for handler in every:
+        if handler["outer"] is not None:
+            known = refetches.setdefault(id(handler["outer"]), [])
+            known.append(handler["nth_refetch"])
+            if id(handler) in dropped and handler["nth_refetch"] > max(known[:-1], default=0):
+                spared.setdefault(id(handler["outer"]), (handler["outer"], []))[1].append(handler["nth_refetch"])
+    spared = {at: [(kind, tuple(n - (key == "fetches") * sum(again >= nth for nth in words)
+                                for n, key in zip(cost, COUNT_KEYS)), again - sum(again >= nth for nth in words))
+                   for kind, cost, again in outer["marks"]] for at, (outer, words) in spared.items()}
     log = dict(log, ticks=kept(log["ticks"]),
                reloads=[dict(reload, counts=lowered(reload["counts"], reload["t"])) for reload in log["reloads"]],
                returns=[back for back in log["returns"] if id(back["handler"]) not in dropped],
-               handlers=[handler for handler in log["handlers"] if id(handler) not in dropped])
+               handlers=[handler for handler in log["handlers"] if id(handler) not in dropped], every_handler=every)
     log["marks_without_ticks"] = spared
     return dict(run, log=log, rom_frames_all=frames, marks_all=marks,
                 events=dict(run["events"], **{kind17: kept(run["events"][kind17])}),
@@ -1807,9 +1816,13 @@ def handler_slope_rows(ours, vendor):
             "other_marks": other, "marks": worst, "over": over}
 
 
+def every_handler(run):
+    return run["log"].get("every_handler", run["log"]["handlers"])
+
+
 def nested_handlers(run):
     out = {}
-    for handler in run["log"]["handlers"]:
+    for handler in every_handler(run):
         if handler["outer"]:
             out.setdefault(id(handler["outer"]), []).append(handler)
     return out
@@ -1831,7 +1844,7 @@ def return_split(ours, vendor):
     both = [pair for pair in both if pair[1]["to"] and pair[2]["to"]]
     runs, inner = (ours, vendor), [nested_handlers(run) for run in (ours, vendor)]
     partner = {id(a): b for _, a, b in both}, {id(b): a for _, a, b in both}
-    behind = [{id(handler["behind"]): handler for handler in run["log"]["handlers"] if handler["behind"]}
+    behind = [{id(handler["behind"]): handler for handler in every_handler(run) if handler["behind"]}
               for run in runs]
 
     def kind_of(handler):
@@ -2167,8 +2180,7 @@ def quiet_items(image_path, symbols, items, info, findings):
             findings += [f["kind"] for f in pair[0]["findings"]]
             ticks, paired = tick_paired(*pair)
             row = scanned(pair[0], paired if GATE_TICK_PAIRING and ticks["pass"] else pair[1], scenario[3])[0]
-            items[f"{name}: {arm}every tick of the vendor without a partner is proven"] = (
-                ticks["pass"] or not ticks["extra"])
+            items.update({f"{name}: {arm}ticks: {what}": ok for what, ok in ticks["conditions"].items()})
             items[f"{name}: {arm}every conversion replays the vendor's conversion times and noise"] = (
                 pair[0]["misses"] == 0)
             items.update({f"{name}: {arm}main_scan: {what}": ok for what, ok in row["conditions"].items()})
@@ -2209,6 +2221,9 @@ def first_frames_check(image_path, symbols):
                 findings += [f["kind"] for f in early[0]["findings"]]
                 again, against = tick_paired(*early)
                 unticked = against if GATE_TICK_PAIRING and again["pass"] else early[1]
+                if GATE_TICK_PAIRING:
+                    items.update({f"{name}: with every event inside a flash fetch stall taken before the instruction: "
+                                  f"ticks: {what}": ok for what, ok in again["conditions"].items()})
                 scan, mine, theirs = scanned(early[0], unticked, scenario[3])
                 info[name]["stalls"]["early"] = frames_rows(mine, theirs, options["flash_fetch_ws"])
                 if scan is not None and GATE_MAIN_SCAN:

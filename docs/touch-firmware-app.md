@@ -972,8 +972,10 @@ of the frames check, one switch each at the top of `accept.py`:
   E of its partner in the vendor's run. E is the cycles of those own instructions of the handler whose successor
   follows without a taken branch and starts in the word just fetched, as if nothing interrupted them: an arrival in
   them costs the word, at every phase and from every source. `irq3_afe` has 7, 11 and 15 cycles at N = 0, 1 and 2
-  (pinned by `test_accept.Exposure`), a nested entry does not change it. E of the vendor is not measured yet. The word
-  of a returning instruction that an arrival preempts (#296) counts as fetched again too.
+  (pinned by `test_accept.Exposure`), a nested entry does not change it. The vendor's has 5, 9 and 13 (below), so the
+  credit never applies to exception 19. The word of a returning instruction that an arrival preempts (#296) counts as
+  fetched again too. E is defined for the `word` model only: in the `line` models a held line survives the ROM code, so
+  the whole time in ROM is exposed as well; there E is unknown and nothing is credited.
 - `GATE_TICK_PAIRING`: exception 17 is paired by frame, reload in the frame and tick after the reload. No tick of ours
   may lack a partner, and reloads and conversion starts are the same and none later. A vendor tick without a partner is
   proven by: our next reload before its expiry and the vendor's after it, our two reload writes not later, the same
@@ -990,7 +992,9 @@ of the frames check, one switch each at the top of `accept.py`:
 
   With the proof the vendor run is compared without the tick: its fetch words, executed instructions and blocked
   cycles go from every later count, and a word the tick made the interrupted handler fetch again goes from the marks of
-  that handler. The longest blocked stretch cannot be taken back and keeps the tick.
+  that handler. The handler around it does not get longer: its nested time still leaves the tick out. The longest
+  blocked stretch cannot be taken back and keeps the tick. The conditions on ticks gate in the second run with early
+  events and in the runs without a host as well.
 
   `test_accept.TickReaders` pins the instructions of our image that load `0x20000aa0`: one in `irq1_tick` and the two
   of `tick_wait`, which the compiler puts into `mode_loop`. The static scan cannot resolve loads with an index, so a
@@ -1056,15 +1060,18 @@ of the frames check, one switch each at the top of `accept.py`:
   to 0, the loop differs by whole passes, conversions and callbacks are as many and none later, no more ROM instructions
   outside the loop, no more flash and handler cycles where the byte count is equal; duration and active cycles not above
   the vendor's without host traffic and in every call with an extra pass of ours. Without host traffic also every
-  conversion interval, equal interrupt counts and no lost wake-up. A callback behind a lost wake-up of ours may be later
-  by the length of that sleep and its handler. `three` and `palm` run without a host in every corner as well.
+  conversion interval, equal interrupt counts and no lost wake-up. A tick more of the vendor in a call is no margin: its
+  longest tick handler and one fetch leave the vendor's cycles for each. Once the sweep judges the lost wake-ups
+  (`LOST_JUDGED_BY_SWEEP`), a callback behind one of ours may be later by the length of that sleep and its handler, less
+  the vendor's own lost sleep there; until then it may not. `three` and `palm` run without a host in every corner as
+  well.
 
   A call the end of the run cuts off is judged whole: both runs go on until it has returned, ours also until the
   vendor's partner of that call has (`finish_scan`, 100 ms at most). So every call of ours that began before the end
-  is compared, and every sleep in it, also after the end. A call that does not return fails, there is no proof that
-  replaces the return. What the vendor does after its old limit, 8 ms behind the end, is no permission: it raises
-  neither the number of events allowed nor the lost wake-ups nor the longest latency from `wfi`. A lost wake-up after
-  the end counts when its call began before the end, in both images.
+  is compared, and every sleep in it, also after the end. We have begun as many calls by the end as the vendor. A call
+  that does not return fails, there is no proof that replaces the return. What the vendor does after its old limit, 8
+  ms behind the end, is no permission: it raises neither the number of events allowed nor the lost wake-ups nor the
+  longest latency from `wfi`. A lost wake-up after the end counts when its call began before the end, in both images.
 
 Not built yet: the host phase sweep for the lost wake-ups of `main_scan`, and the tick sweep in steps of one cycle around
 the end of the row work. Until then every lost wake-up fails as before.
