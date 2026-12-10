@@ -60,7 +60,7 @@ This table also covers the time after the later write of the 666 MHz `idbloader.
 | `$F` | part of `$N` or `$P` | a cut in `smatek` under that body | nothing | `s2 $I $P` | `way-back` |
 | `$F` | `$P` | only `smatek $F $P`, which no plan names | **nothing**: without the fallback `$F` is refused | `smatek $F $N` and `arm $F $N` back to 666 MHz, or `s2 $I $P` | `way-back` |
 | part of `$I` | `$P` or `$N` | a cut in `s2 $I …` | nothing | the same `s2` again | `way-back` |
-| the vendor's, whole or part | any | `way-back`, also cut off | nothing, `smatek` refuses too | `s2 $I $P` | `way-back` (again) |
+| the vendor's, whole or part | any | `way-back`, also cut off | nothing, `smatek` refuses too | `s2 $I $P`; if copy 1 is the whole vendor image, its header is live: `s1` first | `way-back` (again) |
 
 - `s2`, `smatek` and `arm` need sector 64 zero, `way-back` zeroes it itself. **From a live header of `$F` first `s1` and `reboot`, then the row from the vendor chain**, so that nothing is written from a Linux whose DRAM rate may be the fault. From a live `$I`, at 333 MHz, `s1` alone is enough. `s1` depends on neither file. After a failed test at 666 MHz the FAIL rules of [P2](dram-666-every-start.md#p2-the-first-666-mhz-start-from-power-on) go first.
 - In every row with sector 64 zero the next start is vendor copy 2, so each row can wait.
@@ -108,9 +108,9 @@ What stays is a change of `smatek` after `arm` has read it. Nothing else writes 
 
 ## 3. Conditions before the write
 
-1. Jakub's own sentence for this write, which names the file `cbc9332a…9b32` with both changes, the BOOT key and `0016`, and accepts the residual fault of the BOOT key ([section 3](open-boot-chain-boot-key.md#3-design)): a contact that imitates the gesture leaves the panel in Maskrom until a power cycle.
+1. Jakub's own sentence for this write, which names the file `cbc9332a…9b32` with both changes, the BOOT key and `0016`, and accepts the residual fault of the BOOT key ([section 3](open-boot-chain-boot-key.md#3-design)): a contact that imitates the gesture leaves the panel in Maskrom until a power cycle. The same sentence names [P0](dram-666-every-start.md#p0-the-fallback-of-u-boot-proper-before-write-3), the one start at 666 MHz after this write that is meant to fail and to fall back.
 2. Fable 5.2 GO and the Neon review of this plan, both also for `0016` and for the changed `s2` and pins of `obc-stage.sh`, and the coordinator's run GO.
-3. The DRAM 666 trial has ended: its #7 `Done` after E4, or after the FAIL that ended it, and nothing of it is pending (`OS_REG4`, `0xff010210`, reads 0). Then #135, #293, #295 and #297 are merged; CI green on `main`, and the `u-boot.itb` of a build of merged `main` (Lima VM) has the pinned hash. Another hash: new pin, new review.
+3. The DRAM 666 trial has ended: its #7 `Done` after E4, or after the FAIL that ended it, and nothing of it is pending (`OS_REG4`, `0xff010210`, reads 0). Then #135, #293, #295 and #297 are merged and the tree of `main` is the reviewed one ([gate 2](dram-666-every-start.md#4-run-plan) has the rule and the two checks); CI green on `main`, and the `u-boot.itb` of a build of merged `main` (Lima VM) has the pinned hash. Another hash: new pin, new review.
 4. On the Mac, with their hashes: the new and the proven `u-boot.itb`, the `idbloader.img` that is on the panel, and the backup.
    The [PSCI reset](#the-psci-reset-before-the-write) has passed: from this write on every restart by the loader kernel depends on it.
 5. The `idbloader.img` on the panel is a pinned one that has had a confirmed open start with the proven `u-boot.itb`: `7952d03a…954b` after a PASS of the trial's E1b, or `6c00ce4e…8b6f` (S3). A trial that ended before that leaves an `idbloader.img` this write must not build on: first back to `6c00ce4e…8b6f` with `s2` and an open start, or no write. One of these entry states, read with `state` and `verify` before the lock:
@@ -169,7 +169,7 @@ Not covered: the same call by the loader kernel, after `0016` has changed its de
 | 8 | lock, kit, hashes again; judge by section 5 | every line of section 5 |
 | 9 | `rearm $B`; `verify $B $I $N`; OS_REG8 and OS_REG9 to 0 and read back | marker `TRIL`; both `0x00000000` |
 | 10 | `sync`, plug off for at least 15 s, plug on; then as step 8 | every line of section 5, and `RK809 BUCK4_CMIN` `64` |
-| 11 | End state: `disarm` only if at step 1, or before run 1 of the PSCI stage if that came first, the panel ran the open chain with the marker `zero`. Otherwise, so always after a parked entry, `rearm $B` or park (`s1 $B`, `reboot`), whichever the run GO names. `verify`, lock released, #7 `Done` | marker as chosen |
+| 11 | End state: `disarm` only if at step 1, or before run 1 of the PSCI stage if that came first, the panel ran the open chain with the marker `zero`. Otherwise, so always after a parked entry, `rearm $B` or park (`s1 $B`, `reboot`), whichever the run GO names. `verify`, lock released, #7 `Done`. Next is [P0](dram-666-every-start.md#p0-the-fallback-of-u-boot-proper-before-write-3), the one 666 MHz start that the new file has to end; it is a stage of its own | marker as chosen |
 
 Never `disarm` before both starts have passed. While the marker is armed, a false gesture or a hang costs one power cycle and ends in vendor copy 2. With the marker zero, a fault that imitates the gesture on every power-on would stop in Maskrom every time.
 
@@ -202,9 +202,9 @@ The whole list is in [section 7 of the design](open-boot-chain-boot-key.md#7-tes
 - **Only a press would show:** the level of a pressed key, the gesture on the real button, the 8 s delay of a stuck key on a real start, Maskrom after the gesture and a USB download from it.
 - **The soft reset of the gesture:** whether it stops the running watchdog, and if not, whether `zero64` fits into the about 10 s that are then left.
 - **The second try:** whether 15 s without power clear an OS_REG7 that is not 0. Before the plug cycle of step 10 it already reads 0.
-- **The starts that skip the key:** steps 7 and 10 are both first starts. Nothing here starts the new file by a watchdog reset and reads OS_REG8 and 9 after it.
+- **The starts that skip the key:** steps 7 and 10 are both first starts. Nothing here starts the new file by a watchdog reset and reads OS_REG8 and 9 after it. [P0](dram-666-every-start.md#p0-the-fallback-of-u-boot-proper-before-write-3) does, right after this write.
 - **The vendor chain after the new file:** whether it ignores what the new `u-boot.itb` leaves in OS_REG0, 8 and 9 when the guard takes copy 2 without a power cycle. No step runs that on purpose.
-- **The fallback of `0016`:** it ends only a 666 MHz start after an unconfirmed one, and none happens here. The stages P2 and P3 of [DRAM at 666 MHz on every start](dram-666-every-start.md#4-run-plan) run it.
+- **The fallback of `0016`:** it ends only a 666 MHz start after an unconfirmed one, and none happens here. [P0](dram-666-every-start.md#p0-the-fallback-of-u-boot-proper-before-write-3) runs it on the panel as the next stage, with one trial request and an open try, while a plug cycle still leads to 333 MHz; P3 repeats it after a power-on. **Result of P0: open.** After a PASS this line says so, with the date and the kernel start.
 - **A restart by the loader kernel:** on every start `0016` also takes the RK809 restart handler out of the loader's device tree. A panic or `reboot` of that kernel then goes through PSCI in TF-A v2.15. [The test before the write](#the-psci-reset-before-the-write) runs that reset from a slot, not from the loader kernel. If it hangs, the watchdog ends it, after up to about 18 min [S], or a plug cycle does.
 - **Other panels and other power:** one unit, on its mains supply. A rescue would run it from micro-USB.
 

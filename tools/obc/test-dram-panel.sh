@@ -152,9 +152,35 @@ ok not run read 666 x
 ok not run dump x
 ok [ ! -e "$regs/written" ]
 
+diff_py="python3 -I $repo/tools/obc/dram-regs-diff.py"
+
+dll_rule() {
+	for v in "0x3e4 0x00000004" "0x3e4 0x00000005" "0x3e8 0x00000060"; do
+		sed "s/^phy ${v% *} .*/phy $v/" "$3" >"$tmp/dll"
+		ok $diff_py "$1" "$2" 666 "$tmp/dll" >"$tmp/out"
+		ok said "^allowed  phy ${v% *}: ${v#* }, vendor "
+		ok not said '^BAD'
+	done
+	for v in "0x3e4 0x00000000" "0x3e4 0x00000001" "0x3e4 0x00000006" "0x3e4 0x00000007" "0x3e4 0x00000060" "0x3e4 0x00000105" \
+		"0x3e8 0x00000000" "0x3e8 0x00000040" "0x3e8 0x00000005" "0x3e8 0x00000061" "0x3e8 0x00000160"; do
+		sed "s/^phy ${v% *} .*/phy $v/" "$3" >"$tmp/dll"
+		ok not $diff_py "$1" "$2" 666 "$tmp/dll" >"$tmp/out"
+		ok said "^BAD  phy ${v% *}: ${v#* }, vendor "
+		ok [ "$(grep -c '^BAD' "$tmp/out")" -eq 1 ]
+	done
+}
+
+echo "pctl 0x100 0x00000001 0xFFFFFFFF" >"$tmp/small-model"
+printf 'pctl 0x100 0x00000001\nphy 0x3e4 0x00000005\nphy 0x3e8 0x00000060\n' >"$tmp/small-vendor"
+dll_rule "$tmp/small-model" "$tmp/small-vendor" "$tmp/small-vendor"
+printf 'pctl 0x100 0x00000001\nphy 0x3e4 0x00000000\nphy 0x3e8 0x00000040\n' >"$tmp/small-open"
+ok $diff_py "$tmp/small-model" "$tmp/small-vendor" 333 "$tmp/small-open" >"$tmp/out"
+ok said '^reported  phy 0x3e4: 0x00000000, vendor 0x00000005: DLL status, not counted at 333 MHz$'
+ok said '^reported  phy 0x3e8: 0x00000040, vendor 0x00000060: DLL status, not counted at 333 MHz$'
+ok not $diff_py "$tmp/small-model" "$tmp/small-vendor" 666 "$tmp/small-open" >"$tmp/out"
+
 if [ $# -eq 1 ]; then
 	sh "$repo/tools/obc/dram-regs.sh" "$1" "$tmp/model"
-	diff_py="python3 -I $repo/tools/obc/dram-regs-diff.py"
 	run dump
 	python3 -I - "$tmp/out" "$tmp/model/model-666.txt" "$tmp/model/model-333.txt" "$tmp" <<'EOP'
 import sys
@@ -169,7 +195,7 @@ for rate, path in (("666", sys.argv[2]), ("333", sys.argv[3])):
         for k in keys:
             v = model.get(k, 0)
             if rate == "666":
-                v = {("pctl", 0xD0): 0x00020053, ("pctl", 0xD4): 0x00020000, ("pctl", 0xF4): 0x12F}.get(k, v)
+                v = {("pctl", 0xD0): 0x00020053, ("pctl", 0xD4): 0x00020000, ("pctl", 0xF4): 0x12F, ("phy", 0x3E4): 0x5, ("phy", 0x3E8): 0x60}.get(k, v)
             f.write(f"{k[0]} 0x{k[1]:x} 0x{v:08X}\n")
 EOP
 	ok $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" >"$tmp/out"
@@ -185,14 +211,11 @@ EOP
 		sed "s/^$key .*/$key 0x000000A5/" "$tmp/open-666" >"$tmp/bad"
 		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
 	done
+	dll_rule "$tmp/model/model-666.txt" "$tmp/dump-666" "$tmp/open-666"
 	for key in "phy 0x3e4" "phy 0x3e8"; do
-		for rate in 333 666; do
-			open=$tmp/dump-333
-			[ "$rate" = 333 ] || open=$tmp/open-666
-			sed "s/^$key .*/$key 0x000000A5/" "$open" >"$tmp/reported"
-			ok $diff_py "$tmp/model/model-$rate.txt" "$tmp/dump-666" "$rate" "$tmp/reported" >"$tmp/out"
-			ok said "^reported  $key: 0x000000A5, vendor 0x00000000: DLL status, not counted$"
-		done
+		sed "s/^$key .*/$key 0x000000A5/" "$tmp/dump-333" >"$tmp/reported"
+		ok $diff_py "$tmp/model/model-333.txt" "$tmp/dump-666" 333 "$tmp/reported" >"$tmp/out"
+		ok said "^reported  $key: 0x000000A5, vendor 0x000000[06][05]: DLL status, not counted at 333 MHz$"
 	done
 	sed 's/^msch 0x1000 .*/msch 0x1000 0x000000FF/' "$tmp/open-666" >"$tmp/bad"
 	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"

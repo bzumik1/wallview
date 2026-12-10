@@ -52,6 +52,7 @@ jobs:
         run: |
           sh tools/obc/test-dram-666.sh
           TEST_SH=dash sh tools/obc/test-dram-panel.sh
+          TEST_SH=dash sh tools/obc/test-dram-fallback-gate.sh
           python3 -I tools/obc/test-tpl-sram-check.py
 
       - name: Test the rescue script

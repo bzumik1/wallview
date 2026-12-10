@@ -20,9 +20,9 @@ EXPLAINED = {
     ("pctl", 0x0F4): (0x000F012F, 0x0000012F, "RANKCTL: bits 19:16, written by mainline at every rate; the gaps in bits 11:0 are equal"),
 }
 
-REPORTED = {
-    ("phy", 0x3E4): "DLL status",
-    ("phy", 0x3E8): "DLL status",
+DLL_STATUS = {
+    ("phy", 0x3E4): (0x4, 0x5),
+    ("phy", 0x3E8): (0x60,),
 }
 STANDBY = ("grf", 0x534)
 STANDBY_BITS = 0x3FFF
@@ -90,9 +90,15 @@ def against_open(model, vendor, opened, same_rate):
         value, theirs = opened[key][0], vendor[key][0]
         if key in VOLATILE:
             continue
-        if key in REPORTED:
-            if value != theirs:
-                print(f"reported  {name(key)}: 0x{value:08X}, vendor 0x{theirs:08X}: {REPORTED[key]}, not counted")
+        if key in DLL_STATUS:
+            if same_rate:
+                expected = " or ".join(f"0x{v:X}" for v in DLL_STATUS[key])
+                good = value in DLL_STATUS[key]
+                bad += not good
+                print(f"{'allowed' if good else 'BAD'}  {name(key)}: 0x{value:08X}, vendor 0x{theirs:08X}: "
+                      f"DLL status, {expected} at 666 MHz")
+            elif value != theirs:
+                print(f"reported  {name(key)}: 0x{value:08X}, vendor 0x{theirs:08X}: DLL status, not counted at 333 MHz")
             continue
         if key in GATES:
             if same_rate and abs(value - theirs) > GATE_TOLERANCE:

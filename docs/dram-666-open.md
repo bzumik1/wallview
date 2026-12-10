@@ -4,7 +4,7 @@ Research for #133 (2026-12-04); the closed-panel plan and build of 2026-12-08 ar
 
 ## Short answer
 
-Probably yes, with no closed code left, but nothing has been tested yet. The open TPL could train the DRAM directly at 666 MHz:
+Yes, with no closed code left: the open TPL has trained the DRAM at 666 MHz on this panel 13 times, and Linux has run on it ([results](#results-2026-12-10), the soak is not finished). The assessment of 2026-12-04, before any test, was:
 - Mainline U-Boot's PX30 DRAM driver shares its controller and PHY code with the RK3328 (`sdram_pctl_px30.c`, `sdram_phy_px30.c`), and the RK3328 TPL already trains at 800 MHz in mainline.
 - What the PX30 lacks is a timing table above 333 MHz. That table can be built from the controller registers that the vendor BL31 programmed on this panel, read back while it runs at 666 MHz. The exception is the power-up timing `INIT0`, which the vendor only ever used at 333 MHz and which is too short at 666 MHz; `INIT1` and `INIT5` were checked and hold at 666 MHz, `INIT1` only for a warm reset.
 
@@ -92,6 +92,8 @@ The PHY drive strengths and ODT that mainline already uses for DDR3 are the vend
 - RV1126's 664 MHz DDR3 table cross-checks the controller timings.
 
 ## Plan for option A on the closed panel (2026-12-08)
+
+**Results: [E0 to E3 passed on 2026-12-10, E4 is running](#results-2026-12-10).**
 
 There is no desk unit ([incident](incident-2026-11-11-recovery-boot.md)) and the development panel stays closed, so there is no USB, Maskrom or UART ([no USB](open-boot-chain-no-usb.md)). The desk-unit plan of 2026-12-04 (RAM boot, 50 cold boots, a 1.05 V margin probe) is dropped. This plan replaces it with a **one-shot trial**: the open TPL trains at 666 MHz only on the one start that Linux asked for, and every other start trains at 333 MHz exactly as the S2-S5 chain does. A failed trial falls back by a reset into the 333 MHz path that S2-S5 proved, never by a second DRAM init within the same start.
 
@@ -193,13 +195,13 @@ Not compared yet: the CRU (DPLL `con0`-`con4`, the mode register and `clksel_con
 
 **Rule for E3 and E4**, set after E1b and before any 666 MHz start. "0 bad" in both comparisons with the 666 MHz model means:
 - `grf 0x534` bits 13:0 = `0x0000` (vendor `0x3FFF`) is allowed, the only exception. The vendor's BL31 writes these bits for DDR standby after training (`trust.img` 0x8224). Our TF-A never does, and 0 is the conservative state. Any other value there is a FAIL.
-- `phy 0x3e4` and `phy 0x3e8` are reported, not counted. They are DLL status registers that nobody writes; at 333 MHz the DLL is bypassed.
+- `phy 0x3e4` and `phy 0x3e8` were reported, not counted, in E3 and E4. They are DLL status registers that nobody writes; at 333 MHz the DLL is bypassed. That reason does not cover 666 MHz, where the DLL runs, and E4 read `0x3e4` once as `0x4` (vendor `0x5`). **Since 2026-12-10 the rule at 666 MHz is: `phy 0x3e4` is `0x4` or `0x5` and `phy 0x3e8` is `0x60`, anything else is a FAIL**; only at 333 MHz they stay reported. E3 and E4 pass it as well. Whether the vendor chain shows the `0x4` too is [measured before P1](dram-666-every-start.md#the-vendors-dll-status).
 - `msch 0x1000`, which E1b showed at 333 MHz, must not appear: the field has 3 bits, the 333 MHz table writes `0xff` and the 666 MHz model `7`.
 - Every other `BAD` line is a FAIL.
 
 ### The trial tools
 
-`tools/obc/dram-trial.sh` runs on the panel:
+`tools/obc/dram-trial.sh` runs on the panel. It, `test-dram-trial.sh` and patch `0013` belong to the trial's tree (#293 at e4ce6e86); the tree with [phase 2](dram-666-every-start.md) replaces them with `dram-666.sh`, `test-dram-666.sh` and its own `0013`.
 - `arm train` or `arm full` is the trigger. It refuses unless all of this holds:
   - the start is confirmed (`OS_REG7` 0), no request is set, and the DPLL is at 664 MHz (the open chain at 333 MHz);
   - copy 1 on the eMMC is the pinned image of this trial (built into the script) and the marker is `TRIL`, so the SPL does not run its guard from the trial's DRAM;
@@ -336,44 +338,46 @@ This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S
 
 **Stopping points:** B4 after E0, E1a, E3 and E4 (E4 ends with `reboot` into B4). After E1b, E2a and E2b park first (`s1`, `reboot`), or leave the open chain at 333 MHz armed with `rearm`.
 
+### Results (2026-12-10)
+
+Development panel, closed, with the `idbloader.img` `7952d03a…` and the proven `u-boot.itb`. Times are counted from the trigger: the kill of the guard or the `reboot`. `dram-trial.sh` changed once, before E2a (its GPU check); E2 to E4 run `d00ccc0c…` of e4ce6e86, as in the table above. `obc-stage.sh` and both images stayed the same.
+
+| Stage | Result | What was measured |
+|---|---|---|
+| E0 | **PASS** | `OS_REG4`-`6` unchanged over the watchdog reset (SSH after 62 s, `CRU_GLB_RST_ST` `0x00DD0008`), all three 0 after `reboot` |
+| E1a | **PASS** | vendor copy 2 after 61 s, `OS_REG7` `0x57564702`, `CRU_GLB_RST_ST` `0x00330008`, `BUCK4_CMIN` `04`, 332 → 666 MHz, `OS_REG4`-`6` 0. Deviation: the plug cycle before it was only about 1 s long |
+| E1b | **PASS** | open chain after 39 s, DPLL 664 MHz, `OS_REG2` `0x10006AA1`, `OS_REG3` `0x20000001`, `MemTotal` 1994872 kB. Four `BAD` lines: `msch 0x1000`, `phy 0x3e4` = 0, `phy 0x3e8` = `0x40`, `grf 0x534` = 0; classified and confirmed by the Fable reviewer, the rule above comes from them. `memtester 1200M 1`: one full loop in 41 min, no error. RK809 `0xbb` `0x32` |
+| E2a | **PASS** | refused once before the trigger, because the kernel has no `performance` governor (fixed in e4ce6e86). Then SSH after 76 s, `OS_REG5` `06` |
+| E2b | **PASS**, 10 of 10 | gate bytes `0x33 0x34 0x34 0x34`, the vendor's values, in all 11 runs with E2a. SSH after 76-99 s, kernel start after 70-71 s. Runs 5-7 triggered at 69.2, 65.0 and 65.8 °C after 77-83 °C under load. Two refusals for temperature before run 6, which are not runs |
+| E3 | **PASS** | SSH after 53 s, kernel start after 35 s, `OS_REG5` `02`, 1332 MHz, the vendor's gate bytes. 355 registers with 0 `BAD`; in the extra 11 only the allowed `grf 0x534`. 21 of 21 hashes equal (200 MiB), `memtester 1200M 1` clean in about 35 min, eMMC check clean, back on B4 after 62 s |
+| E4 | **open** | still running; the table of its parts is below |
+
+What E2 and E3 show for phase 2: the way back from 666 MHz (a failed or ended start, the watchdog, training at 333 MHz) worked in 11 of 11 runs, and the margin of the gates did not move with the temperature.
+
+E4 so far (it started on 2026-12-10, its verdict follows after the soak):
+
+| Part | State |
+|---|---|
+| second full start | passed, kernel start after 34 s; `phy 0x3e4` read `0x4` in the dump, then `0x5` in 195 and `0x4` in 5 of 200 further reads, `phy 0x3e8` always `0x60` |
+| hash test, `memtester 1200M 1`, eMMC check | clean |
+| 2 h of combined load | clean: 11 of 11 loops of `memtester 400M`, 70-82 °C, mean 75.1 °C, 63 min of it at 65-75 °C |
+| 12 h soak | since 22:16 CET, to be closed from 2026-12-11 10:20 CET |
+| **Verdict** | **open** |
+
 ### The BOOT key (#295) is a second, separate write
 
-**Superseded where it differs (2026-12-10):** the second write is the combined `u-boot.itb` `cbc9332a…` with #295 and the fallback of #297, only after the trial has ended, by [its own plan](open-boot-chain-boot-key-write.md). Only the order, `idbloader.img` first and `u-boot.itb` alone later, still comes from here.
+**Superseded (2026-12-10) by [its own plan](open-boot-chain-boot-key-write.md):** the second write is the combined `u-boot.itb` `cbc9332a…` with #295 and the fallback of #297, after the trial has ended. Its gates, its first starts and the merge rule are there and in [phase 2](dram-666-every-start.md#4-run-plan). #295's own image `a8d8fe02…` is not written, and the window between E1b and E2a was not used.
 
-Fable and Neon decided this independently on 2026-12-10: **first this PR's `idbloader.img` with the `u-boot.itb` that S2-S5 ran, later #295's `u-boot.itb` alone.** Only the `idbloader.img` write can lose the panel (R2), so it carries one unknown. #295 writes only `smatek`, which the SPL's guard protects, and it is still changing. Each write keeps a way back to a pair that has run.
+What still holds from the decision of Fable and Neon (2026-12-10): **first this PR's `idbloader.img` with the `u-boot.itb` that S2-S5 ran, later the new `u-boot.itb` alone.** Only the `idbloader.img` write can lose the panel (R2), so it carries one unknown. The other writes only `smatek`, which the SPL's guard protects. Each write keeps a way back to a pair that has run.
 
-**When.** After E1b has passed and before E2a, or after the trial has ended (E4, or a FAIL that ended it). Never between E2a and the end of E3 and E4.
-
-**Before #295's write:**
-- E1b PASS with every `BAD` line classified; no trial request pending (`OS_REG4` 0).
-- State B4, copy 2 equal to the backup, the body on disk equal to this PR's pin.
-- #295 frozen: the pinned `u-boot.itb` is the one built from the tree with both PRs.
-- A reviewed and host-tested `obc-stage.sh` command that writes only `smatek`. It needs sector 64 zero and the body equal to the pin, and it touches neither the marker nor the header. Then `arm`. The command belongs to #295. It changes the SHA-256 of `obc-stage.sh` and its `u-boot.itb` pin, so if this write comes before E2a, the table above needs the new hashes and this plan a delta review before E2a.
-- `OS_REG8` and `OS_REG9` written 0 and read back, the plug reachable, Jakub's own sentence for this write, a Fable GO.
-
-**Its first start.** A kexec trial of #295's `u-boot.bin` is optional and proves less than the real start. The gate for its first real start is: marker `TRIL`, copy 2 verified, `OS_REG8`/`9` zeroed, the plug reachable. It passes on outcome 1, raw ≥ 768, on a `reboot` start and a plug-cycle start, with `rearm` between them and before any `disarm`. With the marker zero, a false gesture on every start would mean Maskrom on every power-on (R5).
-
-**The pair on the panel** is then this PR's `idbloader.img` and #295's `u-boot.itb`. That is intended. It differs from the `idbloader.img` of a combined build only in two bytes of the unread size field.
-
-**Merging the sources** (both PRs end up in one tree, whichever merges first):
-1. Patch numbers do not collide: `0011`-`0013` here, `0014` in #295. All patches apply in number order.
-2. Git merges both branches without a conflict (checked with `git merge-tree`, #295 at a513802c; its patches and defconfig are the same at 3073ca24). Check the result in three files: the defconfig must hold `CONFIG_TPL_RAM_PX30_DDR3_666=y` and `CONFIG_BOARD_LATE_INIT=y`, `docs/upstream.md` both rows, and `bootloader.yml` both test steps with #295's symbol check.
-3. `WV_CRU_GLB_RST_ST` is defined in `boot_regs.h` (`0013`) and in `boot_key.h` (`0014`) with the same value. It compiles; leave both, so neither patch changes after its review.
-4. The TPL comes only from #293, `u-boot.itb` only from #295. With #295 in the tree `SIZE_PIN` does not change, because the pin stays this PR's VM build.
-
-A combined build of 2026-12-10 (Lima VM, the #293 of that morning, #295 at a513802c) gave the same TPL and SPL, 2 other bytes in sector 185 of `idbloader.img`, and a `u-boot.itb` of 644608 bytes (1259 of the 32767 sectors before the marker). #295's test passed in it.
-
-They do not disturb each other at run time. The gesture is read only after a power-on (`CRU_GLB_RST_ST` bits 5:0 zero), a trial runs only after a watchdog reset. The gesture uses `OS_REG0`, `8` and `9`, the trial `OS_REG4`-`6`.
+The two changes do not disturb each other at run time. The gesture is read only after a power-on (`CRU_GLB_RST_ST` bits 5:0 zero), a trial runs only after a watchdog reset. The gesture uses `OS_REG0`, `8` and `9`, the trial `OS_REG4`-`6`.
 
 ### What stays unproven without opening the panel
 
-- That the new TPL reaches the SPL at 333 MHz (R2). E1a is the first proof, and the only one.
+Answered by the trial ([results](#results-2026-12-10)): the new TPL reaches the SPL at 333 MHz (E1a); BootROM download mode keeps the watchdog running after it, and it trains at 333 MHz after a reset out of 666 MHz (E2, 11 of 11); its data test fits the watchdog window. Still open:
 - That the BootROM loads all 20 sectors of `init_size`, the zero padding included, on cold and warm starts. `.bss` depends on it. It is inferred from S2-S5, whose `.bss` lay in the same 20th sector, not read from the BootROM's code.
-- That BootROM download mode keeps the watchdog running after our TPL. E2a is the first proof; a plug cycle recovers if not.
-- That the open TPL can train at 333 MHz after a reset out of 666 MHz. E2a is the first proof; a plug cycle recovers if not.
 - That copy 2 is intact when a 666 MHz start hangs or panics. The guard then zeroes copy 1 before anyone can check.
-- That the data test in the TPL fits the watchdog window. Its speed without caches was never measured; a test that is too slow shows as `07` in E2a.
-- That the watchdog reset keeps `vdd_log`. No register of BUCK1 has been read before Linux sets it again.
+- That the watchdog reset keeps `vdd_log`. No register of BUCK1 has been read before Linux sets it again; 13 good trainings only suggest it.
 - The margin. The TPL trains only the read gate, there is no write or read eye, no 1.05 V probe and no oscilloscope. Passing tests show that it works, not by how much.
 - The gate training of rank 0. `OS_REG6` holds only the rank trained last, rank 1.
 - The temperature of the DRAM chips. Only the SoC has a sensor. `tREFI` 7.78 µs and the normal refresh mode are right up to 85 °C at the chip.
