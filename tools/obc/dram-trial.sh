@@ -122,11 +122,25 @@ checks() {
 		gpu=$g
 	done
 	[ -n "$gpu" ] || fail "no GPU devfreq"
-	governor=$(cat "$gpu/governor")
-	[ -n "$governor" ] || fail "cannot read the GPU governor"
-	echo performance >"$gpu/governor"
-	sleep 1
-	[ "$(cat "$gpu/governor")" = performance ] || fail "the GPU governor is not performance"
+	offered=$(cat "$gpu/available_governors")
+	[ -n "$offered" ] || fail "cannot read the GPU governors"
+	case " $offered " in
+	*" performance "*)
+		governor=$(cat "$gpu/governor")
+		[ -n "$governor" ] || fail "cannot read the GPU governor"
+		echo performance >"$gpu/governor"
+		sleep 1
+		[ "$(cat "$gpu/governor")" = performance ] || fail "the GPU governor is not performance"
+		;;
+	*)
+		rates=$(cat "$gpu/available_frequencies")
+		set -- $rates
+		[ $# -eq 1 ] || fail "no performance governor and $# GPU rates"
+		for f in min_freq max_freq cur_freq; do
+			[ "$(cat "$gpu/$f")" = "$1" ] || fail "no performance governor and the GPU's $f is not its only rate $1"
+		done
+		;;
+	esac
 	[ "$(cat "$gpu/cur_freq")" = "$(tr ' ' '\n' <"$gpu/available_frequencies" | sort -n | tail -1)" ] ||
 		fail "the GPU is not at its highest rate"
 

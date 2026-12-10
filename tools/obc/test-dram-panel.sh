@@ -64,14 +64,30 @@ setup() {
 	printf 'ba: 00\nbb: 32\nbc: 00\n' >"$r/sys/kernel/debug/regmap/0-0020/registers"
 	echo vdd_log >"$r/sys/class/regulator/regulator.3/name"
 	echo 1125000 >"$r/sys/class/regulator/regulator.3/microvolts"
-	echo simple_ondemand >"$r/sys/class/devfreq/ff400000.gpu/governor"
-	echo "200000000 300000000 480000000" >"$r/sys/class/devfreq/ff400000.gpu/available_frequencies"
-	echo 480000000 >"$r/sys/class/devfreq/ff400000.gpu/cur_freq"
+	gpu=$r/sys/class/devfreq/ff400000.gpu
+	echo simple_ondemand >"$gpu/governor"
+	echo "userspace simple_ondemand" >"$gpu/available_governors"
+	for f in available_frequencies min_freq max_freq cur_freq; do
+		echo 480000000 >"$gpu/$f"
+	done
+	chmod a-w "$gpu/governor"
+	[ ! -w "$gpu/governor" ] || {
+		echo "run this test as a normal user: root can write the fake governor" >&2
+		exit 1
+	}
 	echo 48000 >"$r/sys/class/thermal/thermal_zone0/temp"
 	printf 'booted=A\ntries=0\nslot_a_status=good\nslot_b_status=bad\n' >"$tmp/regs/state"
 	sleep 60 &
 	guard=$!
 	echo "$guard" >"$tmp/regs/guard"
+}
+
+performance() {
+	setup
+	chmod u+w "$gpu/governor"
+	echo "userspace performance simple_ondemand" >"$gpu/available_governors"
+	echo "200000000 300000000 480000000" >"$gpu/available_frequencies"
+	echo 200000000 >"$gpu/min_freq"
 }
 
 run() {
@@ -97,10 +113,13 @@ reap() {
 reg() { [ "$(cat "$tmp/regs/$1" 2>/dev/null || echo 0x00000000)" = "$2" ]; }
 said() { grep -q "$1" "$tmp/out"; }
 governor_restored() { [ "$(cat "$r/sys/class/devfreq/ff400000.gpu/governor")" = simple_ondemand ]; }
+governor_unwritten() { [ ! -w "$gpu/governor" ] && ! grep -qi "governor: .*denied\|create .*governor" "$tmp/out"; }
 wrote() { grep -qx "$1" "$tmp/regs/log" 2>/dev/null; }
 
-for mode in "train 0x57563654" "full 0x57563636"; do
-	setup
+for mode in "setup train 0x57563654" "setup full 0x57563636" "performance train 0x57563654" "performance full 0x57563636"; do
+	${mode%% *}
+	fake=${mode%% *}
+	mode=${mode#* }
 	echo 0x57444D06 >"$tmp/regs/0xff010214"
 	echo 0x34343433 >"$tmp/regs/0xff010218"
 
@@ -111,6 +130,7 @@ for mode in "train 0x57563654" "full 0x57563636"; do
 	ok reg 0xff010218 0x00000000
 	ok said "STOP: no reset within"
 	ok governor_restored
+	[ "$fake" = performance ] || ok governor_unwritten
 	wait "$guard" 2>/dev/null || true
 	ok not alive
 done
@@ -137,11 +157,23 @@ setup; printf 'booted=A\ntries=1\nslot_a_status=good\n' >"$tmp/regs/state"; refu
 setup; : >"$tmp/regs/state"; refuse "no booted slot"
 setup; echo "$guard 4242" >"$tmp/regs/guard"; refuse "not exactly one wallview-guard"
 setup; : >"$tmp/regs/guard"; refuse "not exactly one wallview-guard"
-setup; echo 300000000 >"$tmp/root/sys/class/devfreq/ff400000.gpu/cur_freq"; refuse "the GPU is not at its highest rate"
+performance; echo 300000000 >"$gpu/cur_freq"; refuse "the GPU is not at its highest rate"
+performance; chmod a-w "$gpu/governor"; refuse "the GPU governor is not performance"
+setup; echo "200000000 300000000 480000000" >"$gpu/available_frequencies"; refuse "no performance governor and 3 GPU rates"
+setup; echo "300000000 480000000" >"$gpu/available_frequencies"; refuse "no performance governor and 2 GPU rates"
+setup; : >"$gpu/available_frequencies"; refuse "no performance governor and 0 GPU rates"
+for k in min_freq max_freq cur_freq; do
+	setup; echo 300000000 >"$gpu/$k"; refuse "no performance governor and the GPU's $k is not its only rate"
+	setup; rm "$gpu/$k"; refuse "no performance governor and the GPU's $k is not its only rate"
+done
+setup; rm "$gpu/available_governors"; refuse "cannot read the GPU governors"
+setup; : >"$gpu/available_governors"; refuse "cannot read the GPU governors"
 setup; rm -r "$tmp/root/sys/class/devfreq/ff400000.gpu"; refuse "no GPU devfreq"
 setup; echo 1087500 >"$tmp/root/sys/class/regulator/regulator.3/microvolts"; refuse "vdd_log is 1087500"
+performance; echo 1087500 >"$tmp/root/sys/class/regulator/regulator.3/microvolts"; refuse "vdd_log is 1087500"
 setup; echo other >"$tmp/root/sys/class/regulator/regulator.3/name"; refuse "no vdd_log"
 setup; echo "bb: 2f" >"$tmp/root/sys/kernel/debug/regmap/0-0020/registers"; refuse "RK809 0xbb is 0x2f"
+performance; echo "bb: 2f" >"$tmp/root/sys/kernel/debug/regmap/0-0020/registers"; refuse "RK809 0xbb is 0x2f"
 setup; echo "bc: 32" >"$tmp/root/sys/kernel/debug/regmap/0-0020/registers"; refuse "cannot read RK809"
 setup; echo 70000 >"$tmp/root/sys/class/thermal/thermal_zone0/temp"; refuse "the SoC is at 70000"
 setup; rm "$tmp/root/sys/class/thermal/thermal_zone0/temp"; refuse "no temperature"
@@ -156,7 +188,7 @@ ok alive
 reap
 
 for sig in HUP INT TERM; do
-	setup
+	performance
 	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_DD=$tmp/dd OBC_DISK=$tmp/disk OBC_IDB_PIN=$pin OBC_LIMIT=30 \
 		perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT TERM); exec @ARGV' "$sh_bin" "$script" arm full >"$tmp/out" 2>&1 &
 	job=$!
