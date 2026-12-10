@@ -55,7 +55,9 @@ jobs:
         run: sh tools/obc/test-kexec-shim.sh
 
       - name: Test the BOOT key gesture
-        run: sh tools/obc/test-boot-key.sh
+        run: |
+          sh tools/obc/test-boot-key.sh
+          sh tools/obc/test-boot-key-mutants.sh
 
       - name: Fetch rkbin
         run: |
