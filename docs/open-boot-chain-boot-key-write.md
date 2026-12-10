@@ -62,7 +62,7 @@ This table also covers the time after the later write of the 666 MHz `idbloader.
 | part of `$I` | `$P` or `$N` | a cut in `s2 $I …` | nothing | the same `s2` again | `way-back` |
 | the vendor's, whole or part | any | `way-back`, also cut off | nothing, `smatek` refuses too | `s2 $I $P` | `way-back` (again) |
 
-- `s2`, `smatek` and `arm` need sector 64 zero, `way-back` zeroes it itself. **From a live header first `s1` and `reboot`, then the row from the vendor chain**, so that nothing is written from a Linux whose DRAM rate may be the fault. `s1` depends on neither file. After a failed test at 666 MHz the FAIL rules of [P2](dram-666-every-start.md#p2-the-first-666-mhz-start-from-power-on) go first.
+- `s2`, `smatek` and `arm` need sector 64 zero, `way-back` zeroes it itself. **From a live header of `$F` first `s1` and `reboot`, then the row from the vendor chain**, so that nothing is written from a Linux whose DRAM rate may be the fault. From a live `$I`, at 333 MHz, `s1` alone is enough. `s1` depends on neither file. After a failed test at 666 MHz the FAIL rules of [P2](dram-666-every-start.md#p2-the-first-666-mhz-start-from-power-on) go first.
 - In every row with sector 64 zero the next start is vendor copy 2, so each row can wait.
 - `s2` ends with the marker `WTRY`: the next start runs the guard and returns to vendor copy 2, and `arm` with the same pair then starts the open chain.
 - `s2 $I $P` is the row that works from everywhere, because it writes both files whole. `s2 $I $N` needs `smatek` to hold `$N` whole.
@@ -125,9 +125,9 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 
 `0016` acts on every start: it takes the RK809 restart handler out of the loader kernel's device tree, so a panic or `reboot -f` of that kernel goes through the PSCI reset of TF-A v2.15. That path has never run on the panel ([why, and what is known](dram-666-every-start.md#the-psci-reset-of-tf-a)). The proven `u-boot.itb` holds the same TF-A, byte for byte, so the test comes first, as a stage with its own panel lock, #7 `Start` and `Done`. It writes nothing but the marker.
 
-**Before it:** the open chain at 333 MHz with `$I` and `$P` and a confirmed start (parked: `arm $B $I $P`, `reboot`, the S3 pass list), from a `reboot` or a plug cycle, so that `CRU_GLB_RST_ST` bits 5:0 read zero. The booted slot runs an image with kernel patch `0011` and the matching initramfs, installed by the coordinator from merged `main`, `good`, `tries=0`; the other slot is good as well. `OS_REG7` reads 0.
+**Before it:** the open chain at 333 MHz with `$I` and `$P` and a confirmed start (parked: `arm $B $I $P`, `reboot`, the S3 pass list), from a `reboot` or a plug cycle, so that `CRU_GLB_RST_ST` bits 5:0 read zero before run 1 (later runs may start from `0x01`; a watchdog would add bit 3, the RK809 clears all). The booted slot runs an image with kernel patch `0011` and the matching initramfs, installed by the coordinator from merged `main`, `good`, `tries=0`; the other slot is good as well. `OS_REG7` reads 0.
 
-1. Lock, kit, hashes. `cat /sys/kernel/reboot/mode` reads `warm`. Another word: stop, the image is not the one meant. Note the marker: step 11 of section 4 needs the one from before this test.
+1. Lock, kit, hashes. `cat /sys/kernel/reboot/mode` reads `warm`. Another word: stop, the image is not the one meant. Before run 1 note the marker: step 11 of section 4 needs that one.
 2. `rearm $B`, then `verify $B $I $P`: sector 64 `idbloader`, marker `TRIL`. Note `boot_id`.
 3. `sync`, then the restart of the run. Judge it, and go back to step 1 for the next run.
 
@@ -142,6 +142,7 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 | What is seen | What happened | State |
 |---|---|---|
 | back by itself on the open chain, bit 3 set, `was 0x57565401` | PSCI hung before the SPL, the watchdog ended it | open chain, marker `WTRY` |
+| back by itself on the open chain, bit 3 set, `was 0x57565402` | the reset worked, the start after it hung before the SPL wrote the marker | open chain, marker `WTRY` |
 | back by itself on the vendor chain, header and marker zero, `OS_REG7` `0x575647rr` | the reset reached the SPL, so PSCI worked; the open start after it hung, the watchdog and the guard ended it | already parked, no `s1` |
 | back by itself, bits 5:0 zero | the RK809 restarted, the PSCI path did not run | open chain, marker `WTRY` |
 | no SSH after 10 min | a hang, or Maskrom | one plug cycle (off 15 s), no waiting for the watchdog, which may need about 18 min here |
@@ -168,7 +169,7 @@ Not covered: the same call by the loader kernel, after `0016` has changed its de
 | 8 | lock, kit, hashes again; judge by section 5 | every line of section 5 |
 | 9 | `rearm $B`; `verify $B $I $N`; OS_REG8 and OS_REG9 to 0 and read back | marker `TRIL`; both `0x00000000` |
 | 10 | `sync`, plug off for at least 15 s, plug on; then as step 8 | every line of section 5, and `RK809 BUCK4_CMIN` `64` |
-| 11 | End state: `disarm` only if at step 1 the panel ran the open chain with the marker `zero`. Otherwise, so always after a parked entry, `rearm $B` or park (`s1 $B`, `reboot`), whichever the run GO names. `verify`, lock released, #7 `Done` | marker as chosen |
+| 11 | End state: `disarm` only if at step 1, or before run 1 of the PSCI stage if that came first, the panel ran the open chain with the marker `zero`. Otherwise, so always after a parked entry, `rearm $B` or park (`s1 $B`, `reboot`), whichever the run GO names. `verify`, lock released, #7 `Done` | marker as chosen |
 
 Never `disarm` before both starts have passed. While the marker is armed, a false gesture or a hang costs one power cycle and ends in vendor copy 2. With the marker zero, a fault that imitates the gesture on every power-on would stop in Maskrom every time.
 
@@ -184,7 +185,7 @@ All of:
 
 The reset bits and the `0x57565401` also show that the fallback of `0016` did not end the start: it would leave bit 3 set and the counter at 2. It looks at OS_REG5, which the RK809 restart of step 7 and the plug cycle of step 10 clear [P, M1].
 
-Exception: `CRU_GLB_RST_ST` bits 5:0 not zero after step 7. Then the planned restart did not go through the RK809 (a shutdown that hung and was ended by the sysrq guard or the watchdog), and the key is not read on such a start. That says nothing about the key: find the cause of the hang, then `rearm $B` and steps 6 and 7 once more.
+One exception, after step 7 only, and only if **all** of this holds: the open chain, header `idbloader`, marker `WTRY`, `CRU_GLB_RST_ST` bits 5:0 not zero, the line `OS_REG7 was 0x57565401`, and `OS_REG8` still `0x00000000` as step 6 wrote it. Then the planned restart did not go through the RK809 (a shutdown that hung and was ended by the sysrq guard or the watchdog), and the new file skipped the key, as it must after such a reset. That says nothing about the key: find the cause of the hang, then `rearm $B` and steps 6 and 7 once more. `OS_REG8` `0x574b0nnn`, a counter above 1 or vendor copy 2 means that the new file itself hung: section 6.
 
 Any other result, also a raw value below 768, outcome 0, 2, 3, 4 or 5, or an unwritten OS_REG8, means that the key does not work as built: section 6, no second try.
 
@@ -192,7 +193,7 @@ Any other result, also a raw value below 768, outcome 0, 2, 3, 4 or 5, or an unw
 
 ## 6. Way back
 
-- **To the proven `u-boot.itb`:** `s1 $B`, `smatek $B $I $P`, `verify $B $I $P`, `arm $B $I $P`, `reboot`, and the S3 pass list of the write procedure (OS_REG8 stays as it was written, the old file does not touch it). That start leaves the marker `WTRY`, and without another command the next start takes the guard. The end state is that of step 11: `disarm` only if at step 1 the panel ran the open chain with the marker `zero`; otherwise `rearm $B` or park (`s1 $B`, `reboot`). A panel that entered parked is never disarmed here, although its marker read `zero` as well. If the panel came back on vendor copy 2, sector 64 is already zero: start with `smatek`. A panel that entered parked and is to stay parked needs no `arm`: with sector 64 zero `smatek $B $I $P` and `verify $B $I $P`; if it came back on the open chain, `s1 $B` before them and `reboot` after them.
+- **To the proven `u-boot.itb`:** `s1 $B`, `smatek $B $I $P`, `verify $B $I $P`, `arm $B $I $P`, `reboot`, and the S3 pass list of the write procedure (OS_REG8 stays as it was written, the old file does not touch it). That start leaves the marker `WTRY`, and without another command the next start takes the guard. The end state is that of step 11: `disarm` only under the condition given there; otherwise `rearm $B` or park (`s1 $B`, `reboot`). A panel that entered parked is never disarmed here, although its marker read `zero` as well. If the panel came back on vendor copy 2, sector 64 is already zero: start with `smatek`. A panel that entered parked and is to stay parked needs no `arm`: with sector 64 zero `smatek $B $I $P` and `verify $B $I $P`; if it came back on the open chain, `s1 $B` before them and `reboot` after them.
 - **To the vendor chain:** `way-back $B`, as in the write procedure. From the open chain first `s1 $B` and `reboot`.
 
 ## 7. What this write does not prove
