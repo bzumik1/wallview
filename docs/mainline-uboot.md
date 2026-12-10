@@ -1,6 +1,6 @@
 # Mainline U-Boot: analysis and plan without USB
 
-Status 2026-12-01: analysis. Nothing in this document has been run on a panel.
+Status 2026-12-01: analysis; nothing in this document had been run on a panel then. Since then an open chain has started on the dev panel (2026-12-08, [open boot chain](open-boot-chain-write.md#5-staged-first-write)).
 
 Sources:
 - Facts about the vendor firmware come from disassembling panel 2's vendor U-Boot (`uboot` copy 1, build of 2024-12-09). Addresses below are its load addresses.
