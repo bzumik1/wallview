@@ -1018,8 +1018,44 @@ of the frames check, one switch each at the top of `accept.py`:
   are in the report. Not built: the rule for `branch` and `end` in our image, whose margin has to cover the error of
   the model or is judged by hand. Until it is, a run with one of them needs a look at the report.
 
-Not built yet: the rule for the timer wake-ups of `main_scan` and the host phase sweep for its lost wake-ups, both in
-force. Until then every sleep without a partner and every lost wake-up fails as before.
+- `GATE_MAIN_SCAN` (`mainscan.py`): the `wfi` wait loop of ROM `main_scan`, pinned from runs of our own image to
+  `0xc24e-0xc272`, 18 instructions and 31 cycles per pass. Every sleep there gets one verdict:
+  - `same`: a sleep of the other image ended by the same interrupt, in the same call after the same number of
+    conversions;
+  - `paired`: a sleep after the same interrupts in the same frame and row (the approved key), when another one ended it;
+  - `extra` of ours: the tick or the byte that ended it finds the vendor awake in the same call and conversion, and the
+    vendor did not enter the wait before us. `extra` of the vendor: ours is ahead, or entered that wait no later;
+  - `moved`: ended by the same interrupt in both, ours being ahead. No real run has one;
+  - `lost`: the exit condition was already true. Ours is not settled and stays in the ROM sums until the host phase
+    sweep exists and passes (`LOST_JUDGED_BY_SWEEP`, off);
+  - `unproven`: anything else, also every sleep only a conversion ended. It fails.
+
+  Settled sleeps are no longer unpaired `wfi` marks or vendor sleeps alone. Extra passes of both images, and lost ones of
+  the vendor, leave the ROM thread sums, so the vendor's extra passes are no margin for ours. Per call: the cycles add up
+  to 0, the loop differs by whole passes, conversions and callbacks are as many and none later, no more ROM instructions
+  outside the loop, no more flash and handler cycles where the byte count is equal; duration and active cycles not above
+  the vendor's without host traffic and in every call with an extra pass of ours. Without host traffic also every
+  conversion interval, equal interrupt counts and no lost wake-up. A callback behind a lost wake-up of ours may be later
+  by the length of that sleep and its handler. `three` and `palm` run without a host in every corner as well.
+
+Not built yet: the host phase sweep for the lost wake-ups of `main_scan`, and the tick sweep in steps of one cycle around
+the end of the row work. Until then every lost wake-up fails as before.
+
+First vendor runs of `GATE_MAIN_SCAN` (2026-12-10, reviewer, numbers only; 38 pairs: every `word` corner at N > 0 in
+`three`, `palm` and `driver`, `three` at N = 0 and `line` 8, `palm` at `line` 16, three of `touch` and `idle`, eight
+without a host; image `264cac22...`; without the second run with early events and the `tail_chain` variant):
+- 30 of 38 pass, all eight without a host. Nothing of ours is late in any pair, every call adds up, the sleeps differ by
+  whole passes. Without a host no call, no active time and no interval is longer than the vendor's.
+- Sleeps of ours: 41696 `same`, 126 `paired`, 203 `extra`, 101 `lost`, 4 `unproven`. Vendor sleeps alone: 3 left, all in
+  `palm` at `line` 16, which does not gate.
+- Six pairs fail on the duration of one call (`three`, `palm`, `driver` at `word` N = 1 b1, +147 and +148 cycles). The same
+  byte is taken inside our conversion handler and before the conversion in the vendor's run. Ours has 251 and 277 active
+  cycles less in that call (seen in `three`) and ends 1096 and 786 cycles earlier. Cause: the rule compares one host phase.
+- `three` at `word` N = 2 b0 p1 has one `unproven` sleep in the call the end of the run cuts off, `palm` at `line` 16
+  three: ours slept 18 to 62 cycles until the conversion, the vendor was awake in the loop.
+- The sums of the ROM thread that are still over are not timer wake-ups. They are the passes after our lost wake-ups
+  (18 instructions each) and `noise_listen`, whose polling loop runs 7 to 13 times more in frames with host bytes because
+  our handlers are shorter. `noise_listen` outside of host traffic has no excess. Its phase rule is not in force.
 
 Vendor rerun of 34 pairs on these rules (2026-12-10, reviewer, numbers only; every `word` corner in `driver`, `palm`
 and `three`, eight in `touch` and `idle`, `three` at `line` 8 and `palm` at `line` 16 N = 2; 29 of them with the second
@@ -1035,8 +1071,8 @@ run with early events; simulator before #296, our image `264cac22...`, firmware 
     fetched again, so no work of the handler is over and the firmware was left alone: the only change would move the
     handler away from the byte, which is ruled out. With `CREDIT_WORDS_FETCHED_AGAIN` all `word` pairs pass.
     `palm` at `line` 16 has 3 more, which do not gate;
-  - a vendor sleep without a partner in 16 pairs, 392 in all. They are waits of `main_scan` the timer wakes, so they
-    wait for that rule.
+  - a vendor sleep without a partner in 16 pairs, 392 in all. They are waits of `main_scan`, settled by
+    `GATE_MAIN_SCAN` above.
 - Returns: 2 of 34 pass (`touch` at b0). No return is longer than the vendor's instruction allows, none is unpaired,
   the residual is 0, and the waits, the longest return and the blocked cycles hold everywhere, in the second run too.
   The total of the return cycles differs by -2169 to +1108, all of it changes of kind. What fails is only the matching
@@ -1044,7 +1080,8 @@ run with early events; simulator before #296, our image `264cac22...`, firmware 
   nested entry only of the vendor (148), and a chain only of the vendor (237), where the two events come in the other
   order in our run (ours nests the byte into exception 19, the vendor finishes 19 first), so the arrival of ours is
   never after the end of our handler. The next ruling has to say how these are judged.
-- The sums of the ROM thread are over in 12 pairs, as before: the timer wake-ups of `main_scan`.
+- The sums of the ROM thread are over in 12 pairs, as before. The cause given here first, the timer wake-ups of
+  `main_scan`, was wrong: see the first vendor runs of `GATE_MAIN_SCAN`.
 
 The first reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix
 of #296; before the rules above):
