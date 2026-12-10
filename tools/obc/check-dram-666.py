@@ -10,7 +10,7 @@ VENDOR_666 = {
     "ODTMAP": 0x00000201, "PHYREG0A": 0x0A, "PHYREG0C": 0x07,
 }
 MAINLINE_333_KEPT = {
-    "MSTR": 0x43041001, "INIT1": 0x00020000, "INIT2": 0x00000100, "INIT5": 0x00090000,
+    "MSTR": 0x43041001, "INIT2": 0x00000100, "INIT5": 0x00090000,
     "RANKCTL": 0x000F012F, "ZQCTL0": 0x00800020, "ZQCTL1": 0x0, "DFILPCFG0": 0x07000101,
     "DFIUPD0": 0xC0400003, "SCHED": 0x00001F00, "PCTRL_0": 0x1, "PHYREG01": 0x0A, "PHYREG0B": 0x0,
 }
@@ -43,7 +43,7 @@ for name, val in VENDOR_666.items():
 for name, val in MAINLINE_333_KEPT.items():
     check("%s kept from the 333 table" % name, regs.get(name) == val)
 check("NoC timings: the vendor's a0/b0/c0/devtodev/ddrmode/ddr4timing/agingx0", noc == NOC)
-check("no unexpected registers", set(regs) == set(VENDOR_666) | set(MAINLINE_333_KEPT) | {"INIT0"})
+check("no unexpected registers", set(regs) == set(VENDOR_666) | set(MAINLINE_333_KEPT) | {"INIT0", "INIT1"})
 
 dfi_mhz = 666 / 2
 tck = 1000 / 666
@@ -54,7 +54,13 @@ check("INIT0 pre_cke %.1f us >= 500 us" % pre_cke_us, pre_cke_us >= 500)
 check("INIT0 pre_cke %.1f us <= 520 us" % pre_cke_us, pre_cke_us <= 520)
 check("INIT0 post_cke %.2f us >= tXPR 270 ns" % post_cke_us, post_cke_us >= 0.27)
 check("INIT0 skip_dram_init clear", init0 >> 30 == 0)
-check("INIT5 dev_zqinit >= 512 nCK", ((regs["INIT5"] >> 16) & 0xFF) * 32 * 2 >= 512)
+init1 = regs["INIT1"]
+rstn_us = ((init1 >> 16) & 0x1FF) * 1024 / dfi_mhz
+check("INIT1 dram_rstn %.1f us >= 200 us" % rstn_us, rstn_us >= 200)
+check("INIT1 dram_rstn %.1f us <= 220 us" % rstn_us, rstn_us <= 220)
+check("INIT1 sets only dram_rstn", init1 & ~0x01FF0000 == 0)
+zqinit_nck = ((regs["INIT5"] >> 16) & 0xFF) * 32 * 2
+check("INIT5 dev_zqinit %d nCK >= 512 nCK and 640 ns" % zqinit_nck, zqinit_nck >= max(512, math.ceil(640 / tck)))
 
 mr0 = regs["INIT3"] >> 16
 mr1 = regs["INIT3"] & 0xFFFF

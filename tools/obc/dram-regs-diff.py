@@ -16,6 +16,7 @@ GATE_TOLERANCE = 4
 RANKCTL = ("pctl", 0x0F4)
 EXPLAINED = {
     ("pctl", 0x0D0): (0x000200A6, 0x00020053, "INIT0: power-up delay recomputed for 666 MHz, used once before the first command"),
+    ("pctl", 0x0D4): (0x00440000, 0x00020000, "INIT1: RESET# held 209 us for a power-up, used once before the first command"),
     ("pctl", 0x0F4): (0x000F012F, 0x0000012F, "RANKCTL: bits 19:16, written by mainline at every rate; the gaps in bits 11:0 are equal"),
 }
 

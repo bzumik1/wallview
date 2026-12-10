@@ -134,7 +134,8 @@ def main():
     depth, path = deepest(table, "_main")
     before, before_path = deepest(table, "tpl_board_init")
     before += table["board_init_f"][0]
-    before = max(before, deepest(table, "board_init_f_init_reserve")[0], deepest(table, "debug_uart_init")[0])
+    early = ["board_init_f_init_reserve"] + (["debug_uart_init"] if "debug_uart_init" in table else [])
+    before = max(before, *(deepest(table, name)[0] for name in early))
 
     print(f"image 0x{base:x}-0x{bss_start:x}, .bss 0x{bss_start:x}-0x{bss_end:x}")
     print(f"init_size {len(payload)} bytes, TPL {len(tpl)} bytes, .bss at bytes {bss_start - base}-{bss_end - base}")

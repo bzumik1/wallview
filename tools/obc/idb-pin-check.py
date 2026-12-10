@@ -3,7 +3,8 @@ import os
 import re
 import sys
 
-TPL_PIN = "090e85994f3142571e96dcb8ef6b803fe09544db809df8d02b55469aaaed1be3"
+IMAGE_PIN = "c914f84672b631f4d852c02ea1dbdbf0e9d3807172402c4bd15c959a14f0921e"
+TPL_PIN = "23e4e48898336cab5c2c36530e4c429176d11b037125acb7b7d49c4bad8cfac3"
 GCC_PIN = "(Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
 SIZE_SYMBOL = "_binman_u_boot_any_prop_size"
 SIZE_PIN = 0x76DF0
@@ -26,9 +27,8 @@ def main():
     symbols = {p[2]: int(p[0], 16) for p in (l.split() for l in open(sys.argv[4])) if len(p) == 3}
 
     errors = []
-    trial = script_pins("dram-trial.sh", "idb_pin")
-    if len(trial) != 1 or trial[0] not in script_pins("obc-stage.sh", "IDB_PINS"):
-        sys.exit("idb-pin-check: dram-trial.sh and obc-stage.sh do not pin the same image")
+    if IMAGE_PIN not in script_pins("obc-stage.sh", "IDB_PINS"):
+        sys.exit("idb-pin-check: obc-stage.sh does not pin this image")
     if sha(tpl) != TPL_PIN:
         errors.append(f"the TPL is {sha(tpl)}, not the pin")
     code = spl[:symbols["__binman_sym_start"] - symbols["_start"]]
@@ -38,17 +38,17 @@ def main():
     field = at + symbols[SIZE_SYMBOL] - symbols["_start"]
     here = int.from_bytes(image[field:field + 8], "little")
     pinned = image[:field] + SIZE_PIN.to_bytes(8, "little") + image[field + 8:]
-    if sha(pinned) != trial[0]:
+    if sha(pinned) != IMAGE_PIN:
         errors.append(f"with the pinned size the image is {sha(pinned)}, not the pin")
 
     if not errors:
-        print(f"PIN OK: this build is the pinned {trial[0]} except {SIZE_SYMBOL} at 0x{field:x}: 0x{here:x} here, 0x{SIZE_PIN:x} in the pin")
+        print(f"PIN OK: this build is the pinned {IMAGE_PIN} except {SIZE_SYMBOL} at 0x{field:x}: 0x{here:x} here, 0x{SIZE_PIN:x} in the pin")
         return
     for error in errors:
         print(f"PIN DIFFERS: {error}")
     if sys.argv[5].endswith(GCC_PIN):
         sys.exit(1)
-    print(f"::warning::another compiler ({sys.argv[5]}), the DRAM trial image cannot be compared: do not start the trial from this run")
+    print(f"::warning::another compiler ({sys.argv[5]}), the image cannot be compared: do not write an image from this run")
 
 
 main()

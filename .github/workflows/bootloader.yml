@@ -48,9 +48,9 @@ jobs:
       - name: Test the boot guard decisions
         run: sh tools/obc/test-spl-guard.sh
 
-      - name: Test the DRAM 666 MHz trial and table
+      - name: Test the DRAM 666 MHz start and table
         run: |
-          sh tools/obc/test-dram-trial.sh
+          sh tools/obc/test-dram-666.sh
           TEST_SH=dash sh tools/obc/test-dram-panel.sh
           python3 -I tools/obc/test-tpl-sram-check.py
 
@@ -111,8 +111,13 @@ jobs:
           grep -q ' T px30_sdram_use_666$' "$syms/tpl"
           grep -q ' T tpl_board_dram_check$' "$syms/tpl"
           grep -q ' D sdram_configs_666$' "$syms/tpl"
-          if grep -E ' (px30_sdram_use_666|tpl_board_dram_check|wv_dram_[a-z_]*)$' "$syms/spl" "$syms/u-boot"; then exit 1; fi
+          if grep -E ' (px30_sdram_use_666|tpl_board_dram_check|wv_dram_[a-z0-9_]*|wv_i2c_[a-z_]*|wv_vdd_log_[a-z_]*)$' "$syms/spl" "$syms/u-boot"; then exit 1; fi
+          grep -qx '# CONFIG_TPL_SERIAL is not set' "$HOME/out/a/u-boot.config"
+          grep -qx 'CONFIG_SPL_SERIAL=y' "$HOME/out/a/u-boot.config"
+          if grep -E ' (printascii|printch|printhex8|_debug_uart_[a-z]*)$' "$syms/tpl"; then exit 1; fi
+          grep -q ' T printascii$' "$syms/spl"
           test "$(stat -c %s "$ub/tpl/u-boot-tpl.bin")" -le 10240
+          sh tools/obc/test-dram-666.sh "$ub"
           sh tools/obc/test-dram-panel.sh "$ub"
           python3 -I tools/obc/tpl-sram-check.py "$ub" "$HOME/out/a/idbloader.img"
           python3 -I tools/obc/test-tpl-sram-check.py "$ub" "$HOME/out/a/idbloader.img"

@@ -2,7 +2,7 @@
 set -eu
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-script=$repo/tools/obc/dram-trial.sh
+script=$repo/tools/obc/dram-666.sh
 sh_bin=${TEST_SH:-sh}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -11,72 +11,48 @@ n=0
 cat >"$tmp/devmem" <<'EOS'
 #!/bin/sh
 f=$TEST_REGS/$1
-if [ $# -eq 3 ]; then
-	echo "$1 $3" >>"$TEST_REGS/log"
-	[ -e "$f.stuck" ] || printf '0x%08X\n' "$3" >"$f"
-elif [ -e "$f" ]; then
+[ $# -eq 2 ] || { echo "$*" >>"$TEST_REGS/written"; exit 1; }
+if [ -e "$f" ]; then
 	cat "$f"
 else
 	echo 0x00000000
 fi
 EOS
-cat >"$tmp/pidof" <<'EOS'
-#!/bin/sh
-cat "$TEST_REGS/guard"
-EOS
-cat >"$tmp/state" <<'EOS'
-#!/bin/sh
-cat "$TEST_REGS/state"
-EOS
-chmod +x "$tmp/devmem" "$tmp/pidof" "$tmp/state"
+chmod +x "$tmp/devmem"
+r=$tmp/root
+regs=$tmp/regs
 
-cat >"$tmp/dd" <<'EOS'
-#!/bin/sh
-skip=0
-for a in "$@"; do
-	case "$a" in
-	if=*) f=${a#if=} ;;
-	skip=64) skip=idb ;;
-	skip=5882879) skip=marker ;;
-	count=204 | count=1 | bs=512 | iflag=direct) ;;
-	*) exit 2 ;;
-	esac
-done
-cat "$f.$skip"
-EOS
-chmod +x "$tmp/dd"
-PATH=$tmp:$PATH
-command -v sha256sum >/dev/null || {
-	printf '#!/bin/sh\nshasum -a 256 "$@"\n' >"$tmp/sha256sum"
-	chmod +x "$tmp/sha256sum"
+rate() {
+	echo "       dpll                          0       0        0        $1  0          0     50000      Y" >"$r/sys/kernel/debug/clk/clk_summary"
 }
-pin=$(printf 'image' | sha256sum | cut -d' ' -f1)
 
 setup() {
-	printf 'image' >"$tmp/disk.idb"
-	printf 'TRIL\000\000' >"$tmp/disk.marker"
-	rm -rf "$tmp/regs" "$tmp/root"
-	mkdir -p "$tmp/regs" "$tmp/root/proc" "$tmp/root/sys/kernel/debug/clk" "$tmp/root/sys/kernel/debug/regmap/0-0020" \
-		"$tmp/root/sys/class/regulator/regulator.3" "$tmp/root/sys/class/devfreq/ff400000.gpu" "$tmp/root/sys/class/thermal/thermal_zone0"
-	r=$tmp/root
+	rm -rf "$regs" "$r"
+	mkdir -p "$regs" "$r/proc" "$r/sys/kernel/debug/clk" "$r/sys/class/regulator/regulator.3"
 	echo "300.10 900.00" >"$r/proc/uptime"
-	echo "       dpll                          0       0        0        664000000  0          0     50000      Y" >"$r/sys/kernel/debug/clk/clk_summary"
-	printf 'ba: 00\nbb: 32\nbc: 00\n' >"$r/sys/kernel/debug/regmap/0-0020/registers"
 	echo vdd_log >"$r/sys/class/regulator/regulator.3/name"
 	echo 1125000 >"$r/sys/class/regulator/regulator.3/microvolts"
-	echo simple_ondemand >"$r/sys/class/devfreq/ff400000.gpu/governor"
-	echo "200000000 300000000 480000000" >"$r/sys/class/devfreq/ff400000.gpu/available_frequencies"
-	echo 480000000 >"$r/sys/class/devfreq/ff400000.gpu/cur_freq"
-	echo 48000 >"$r/sys/class/thermal/thermal_zone0/temp"
-	printf 'booted=A\ntries=0\nslot_a_status=good\nslot_b_status=bad\n' >"$tmp/regs/state"
-	sleep 60 &
-	guard=$!
-	echo "$guard" >"$tmp/regs/guard"
+	echo 0x10006AA1 >"$regs/0xff010208"
+	echo 0x20000001 >"$regs/0xff01020c"
+}
+
+start_666() {
+	setup
+	rate 1332000000
+	echo 0x57422832 >"$regs/0xff010210"
+	echo 0x57444D02 >"$regs/0xff010214"
+	echo 0x34343433 >"$regs/0xff010218"
+	echo 0x00550000 >"$regs/0xff2b00b4"
+}
+
+start_333() {
+	setup
+	rate 664000000
+	echo 0x00000008 >"$regs/0xff2b00b4"
 }
 
 run() {
-	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_DD=$tmp/dd OBC_DISK=$tmp/disk OBC_IDB_PIN=$pin OBC_LIMIT=${TEST_LIMIT:-1} \
-		"$sh_bin" "$script" "$@" >"$tmp/out" 2>&1
+	TEST_REGS=$regs OBC_DEVMEM=$tmp/devmem OBC_ROOT=$r "$sh_bin" "$script" "$@" >"$tmp/out" 2>&1
 }
 
 ok() {
@@ -89,107 +65,75 @@ ok() {
 }
 
 not() { ! "$@"; }
-alive() { kill -0 "$guard" 2>/dev/null; }
-reap() {
-	kill -KILL "$guard" 2>/dev/null || true
-	wait "$guard" 2>/dev/null || true
-}
-reg() { [ "$(cat "$tmp/regs/$1" 2>/dev/null || echo 0x00000000)" = "$2" ]; }
-said() { grep -q "$1" "$tmp/out"; }
-governor_restored() { [ "$(cat "$r/sys/class/devfreq/ff400000.gpu/governor")" = simple_ondemand ]; }
-wrote() { grep -qx "$1" "$tmp/regs/log" 2>/dev/null; }
+said() { grep -q -- "$1" "$tmp/out"; }
 
-for mode in "train 0x57563654" "full 0x57563636"; do
-	setup
-	echo 0x57444D06 >"$tmp/regs/0xff010214"
-	echo 0x34343433 >"$tmp/regs/0xff010218"
+start_666
+ok run read
+ok said '^start: power-on class$'
+ok said '^vdd_log in the TPL: before 1000000 uV, after 1125000 uV$'
+ok said '^dpll 1332000000$'
+ok run read 666
+ok said '^PASS: a 666 MHz start$'
+ok not run read 333
+ok said '^BAD  a power-on start at 333 MHz$'
+ok said '^BAD  dpll'
 
-	ok not run arm ${mode% *}
-	ok wrote "0xff010210 ${mode#* }"
-	ok reg 0xff010210 0x00000000
-	ok reg 0xff010214 0x00000000
-	ok reg 0xff010218 0x00000000
-	ok said "STOP: no reset within"
-	ok governor_restored
-	wait "$guard" 2>/dev/null || true
-	ok not alive
-done
-
-refuse() {
-	ok not run arm train
-	ok said "STOP: $1"
-	ok alive
-	ok not wrote "0xff010210 0x57563654"
-	ok not said "armed"
-	[ ! -e "$r/sys/class/devfreq/ff400000.gpu" ] || ok governor_restored
-	reap
-}
-
-setup; echo 0x57565401 >"$tmp/regs/0xff01021c"; refuse "the start is not confirmed"
-setup; echo 0x57563654 >"$tmp/regs/0xff010210"; refuse "0xff010210 is not 0"
-setup; sed -i.bak 's/ 664000000 / 1332000000 /' "$tmp/root/sys/kernel/debug/clk/clk_summary"; refuse "dpll is not 664"
-setup; echo other >"$tmp/disk.idb"; refuse "copy 1 is not the image"
-setup; printf 'WTRY' >"$tmp/disk.marker"; refuse "the marker is not TRIL"
-setup; printf '\000\000\000\000' >"$tmp/disk.marker"; refuse "the marker is not TRIL"
-setup; echo "119.99 1" >"$tmp/root/proc/uptime"; refuse "uptime 119"
-setup; printf 'booted=B\ntries=0\nslot_a_status=good\nslot_b_status=bad\n' >"$tmp/regs/state"; refuse "slot b is not good"
-setup; printf 'booted=A\ntries=1\nslot_a_status=good\n' >"$tmp/regs/state"; refuse "tries is not 0"
-setup; : >"$tmp/regs/state"; refuse "no booted slot"
-setup; echo "$guard 4242" >"$tmp/regs/guard"; refuse "not exactly one wallview-guard"
-setup; : >"$tmp/regs/guard"; refuse "not exactly one wallview-guard"
-setup; echo 300000000 >"$tmp/root/sys/class/devfreq/ff400000.gpu/cur_freq"; refuse "the GPU is not at its highest rate"
-setup; rm -r "$tmp/root/sys/class/devfreq/ff400000.gpu"; refuse "no GPU devfreq"
-setup; echo 1087500 >"$tmp/root/sys/class/regulator/regulator.3/microvolts"; refuse "vdd_log is 1087500"
-setup; echo other >"$tmp/root/sys/class/regulator/regulator.3/name"; refuse "no vdd_log"
-setup; echo "bb: 2f" >"$tmp/root/sys/kernel/debug/regmap/0-0020/registers"; refuse "RK809 0xbb is 0x2f"
-setup; echo "bc: 32" >"$tmp/root/sys/kernel/debug/regmap/0-0020/registers"; refuse "cannot read RK809"
-setup; echo 70000 >"$tmp/root/sys/class/thermal/thermal_zone0/temp"; refuse "the SoC is at 70000"
-setup; rm "$tmp/root/sys/class/thermal/thermal_zone0/temp"; refuse "no temperature"
-setup; echo 0x57444D06 >"$tmp/regs/0xff010214"; : >"$tmp/regs/0xff010214.stuck"; refuse "0xff010214 did not clear"
-
-setup
-: >"$tmp/regs/0xff010210.stuck"
-ok not run arm train
-ok said "did not read back"
-ok governor_restored
-ok alive
-reap
-
-for sig in HUP INT TERM; do
-	setup
-	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_DD=$tmp/dd OBC_DISK=$tmp/disk OBC_IDB_PIN=$pin OBC_LIMIT=30 \
-		perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT TERM); exec @ARGV' "$sh_bin" "$script" arm full >"$tmp/out" 2>&1 &
-	job=$!
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		! said "armed full" || break
-		sleep 1
-	done
-	ok reg 0xff010210 0x57563636
-	kill -"$sig" "$job"
-	ok not wait "$job"
-	ok reg 0xff010210 0x00000000
-	ok said "STOP: the trial ended before a reset"
-	ok governor_restored
-	reap
-done
-
-setup
-echo 0x57563654 >"$tmp/regs/0xff010210"
-ok run disarm
-ok reg 0xff010210 0x00000000
-for v in "0x00000000 no trial ran" "0x57444D02 full: trained" "0x57444D05 the data test failed" "0x57444D06 train: trained" "0x57444D07 train: the start stopped" "0x57444DFF unknown"; do
-	echo "${v%% *}" >"$tmp/regs/0xff010214"
+refuse_666() {
 	ok run read
-	ok said "result: ${v#* }"
+	ok not run read 666
+	ok said "^BAD  $1"
+	ok not said PASS
+}
+
+start_666; echo 0x00000008 >"$regs/0xff2b00b4"; refuse_666 "reset causes"
+start_666; echo 0x57565401 >"$regs/0xff01021c"; refuse_666 "try counter"
+start_666; echo 0x57444D01 >"$regs/0xff010214"; refuse_666 "result"
+start_666; rm "$regs/0xff010214"; refuse_666 "result"
+start_666; echo 0x34343439 >"$regs/0xff010218"; refuse_666 "gates"
+start_666; rm "$regs/0xff010218"; refuse_666 "gates"
+start_666; rate 664000000; refuse_666 "dpll"
+start_666; : >"$r/sys/kernel/debug/clk/clk_summary"; refuse_666 "dpll"
+start_666; echo 0x20000003 >"$regs/0xff01020c"; refuse_666 "geometry"
+start_666; echo 0x00006AA1 >"$regs/0xff010208"; refuse_666 "geometry"
+for v in 0x57422831 0x57422845 0x574228FF 0x00000032 0x57440032 0x00000000; do
+	start_666
+	echo "$v" >"$regs/0xff010210"
+	refuse_666 "vdd_log in the TPL"
+done
+for v in 0x57423232 0x57424444; do
+	start_666
+	echo "$v" >"$regs/0xff010210"
+	ok run read 666
+done
+
+start_333
+ok run read 333
+ok said '^start: SoC reset 8$'
+ok said '^PASS: a 333 MHz start$'
+echo 0x57444D02 >"$regs/0xff010214"
+ok run read 333
+ok said '^result: trained at 666 MHz'
+ok not run read 666
+rate 1332000000
+ok not run read 333
+start_333; echo 0x57565402 >"$regs/0xff01021c"; ok not run read 333
+
+setup
+rate 664000000
+for v in "0x00000000 no 666 MHz start" "0x57444D01 the 666 MHz start stopped" "0x57444D02 trained at 666" "0x57444D03 sdram_init failed" "0x57444D04 another geometry" "0x57444D05 the data test failed" "0x57444D14 vdd_log not read" "0x57444DFF unknown"; do
+	echo "${v%% *}" >"$regs/0xff010214"
+	ok run read
+	ok said "^result: ${v#* }"
+done
+for v in "0x00000000 none" "0x5742FFFF before not read, after not read" "0x574228FF before 1000000 uV, after not read" "0x57422828 before 1000000 uV, after 1000000 uV" "0xA5A5A5A5 unknown"; do
+	echo "${v%% *}" >"$regs/0xff010210"
+	ok run read
+	ok said "^vdd_log in the TPL: ${v#* }$"
 done
 for v in "0x34343433 within 4 of the vendor" "0x38383037 within 4 of the vendor" "0x30303030 within 4 of the vendor" "0x34343438 NOT" "0x3434392F NOT" "0x2F343433 NOT" "0x00000001 NOT" "0x00000000 none"; do
-	echo "${v%% *}" >"$tmp/regs/0xff010218"
+	echo "${v%% *}" >"$regs/0xff010218"
 	ok run read
 	ok said "^gates: ${v#* }"
-done
-for c in "arm train" disarm read dump extra; do
-	ok not env OBC_IDB_PIN="$pin" OBC_DEVMEM="$tmp/devmem" TEST_REGS="$tmp/regs" "$sh_bin" "$script" $c >"$tmp/out" 2>&1
-	ok said "STOP: OBC_IDB_PIN is set with the eMMC"
 done
 ok run dump
 ok [ "$(wc -l <"$tmp/out")" -eq 355 ]
@@ -202,10 +146,11 @@ ok [ "$(sort -u "$tmp/out" | wc -l)" -eq 11 ]
 ok said '^cru 0x20 0x'
 ok said '^grf 0x534 0x'
 ok not run
-ok not run arm
-ok not run arm both
+ok not run arm full
+ok not run read 800
+ok not run read 666 x
 ok not run dump x
-reap
+ok [ ! -e "$regs/written" ]
 
 if [ $# -eq 1 ]; then
 	sh "$repo/tools/obc/dram-regs.sh" "$1" "$tmp/model"
@@ -224,16 +169,18 @@ for rate, path in (("666", sys.argv[2]), ("333", sys.argv[3])):
         for k in keys:
             v = model.get(k, 0)
             if rate == "666":
-                v = {("pctl", 0xD0): 0x00020053, ("pctl", 0xF4): 0x12F}.get(k, v)
+                v = {("pctl", 0xD0): 0x00020053, ("pctl", 0xD4): 0x00020000, ("pctl", 0xF4): 0x12F}.get(k, v)
             f.write(f"{k[0]} 0x{k[1]:x} 0x{v:08X}\n")
 EOP
 	ok $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" >"$tmp/out"
 	ok not $diff_py "$tmp/model/model-333.txt" "$tmp/dump-666" >"$tmp/out"
 	ok $diff_py "$tmp/model/model-333.txt" "$tmp/dump-666" 333 "$tmp/dump-333" >"$tmp/out"
-	sed 's/^pctl 0xd0 .*/pctl 0xd0 0x000200A6/' "$tmp/dump-666" >"$tmp/open-666"
+	sed 's/^pctl 0xd0 .*/pctl 0xd0 0x000200A6/; s/^pctl 0xd4 .*/pctl 0xd4 0x00440000/' "$tmp/dump-666" >"$tmp/open-666"
 	ok $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/open-666" >"$tmp/out"
-	sed 's/^pctl 0xd0 .*/pctl 0xd0 0x00020053/' "$tmp/open-666" >"$tmp/bad"
-	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
+	for v in "0xd0 0x00020053" "0xd4 0x00020000"; do
+		sed "s/^pctl ${v% *} .*/pctl $v/" "$tmp/open-666" >"$tmp/bad"
+		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
+	done
 	for key in "pctl 0x100" "pctl 0x194" "msch 0x110" "phy 0x1c0" "phy 0x3ec" "phy 0x24"; do
 		sed "s/^$key .*/$key 0x000000A5/" "$tmp/open-666" >"$tmp/bad"
 		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
