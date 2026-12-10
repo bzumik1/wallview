@@ -964,8 +964,9 @@ of the frames check, one switch each at the top of `accept.py`:
     out the handlers nested in it. Without this rule a handler with one fetch word more and two cycles fewer would pass
     everything else up to N = 2 and start every conversion a cycle later at N = 3.
 
-  No asynchronous mark may be over after the last common sleep, every handler needs one partner with the same marks,
-  and a vendor sleep without a partner inside a segment fails.
+  No asynchronous mark up to the end of the run may be over after the last common sleep (a mark behind the end is only
+  counted there, because our run can go on longer than the vendor's recording), every handler needs one partner with the
+  same marks, and a vendor sleep without a partner inside a segment fails.
 - `CREDIT_WORDS_FETCHED_AGAIN`: a handler that an interrupt enters between two instructions of one flash word fetches
   that word again. The word leaves our count in the handler-local slopes only, one per entry (a tail-chained group is
   one entry), never a data beat, vector or branch, and only where the exposure E of our handler is known and not above
@@ -1119,6 +1120,30 @@ run with early events; simulator before #296, our image `264cac22...`, firmware 
   settle the first three on these recordings; the last one is the other order and fails.
 - The sums of the ROM thread are over in 12 pairs, as before. The cause given here first, the timer wake-ups of
   `main_scan`, was wrong: see the first vendor runs of `GATE_MAIN_SCAN`.
+
+Vendor run of the 43 priority pairs on head `48d3296e` (2026-12-10, reviewer, numbers only; the 34 pairs above and the
+38 of `GATE_MAIN_SCAN`, with early events and the `tail_chain` variant, simulator with #296, image `264cac22...`):
+- 13 of 43 pass every rule (4 of the 34, 9 of the 38); `GATE_MAIN_SCAN` alone passes in 30 of the 38, as before. No
+  miss, no finding, every call returned and has its partner, all conditions on ticks hold.
+- E of exceptions 17, 19 and 20, ours against the vendor's (20: the shortest path): 14/11, 7/5 and 29/30 cycles at
+  N = 0, 23/19, 11/9 and 48/49 at N = 1, 32/27, 15/13 and 67/68 at N = 2. Exception 19 is 2 cycles above the vendor's
+  in all 5202 pairs of `driver`, so no word is credited. Its flash cycles are equal (22, 31, 40).
+- Handler slopes: 81 invocations over, all exception 19, each by one word fetched again. 53 come from a preempted
+  returning instruction, which E leaves out and whose window is equal in both images; 28 from an ordinary nested byte,
+  where the 2 cycles of E are a real difference of the firmware.
+- Returns: 464 without a class. 237 are the other order; 132 of exception 17 to flash against ROM code and 39 nested
+  only of the vendor are 1 or 2 cycles shorter in ours and fail only on the demand for equal cost; 56 are fetched
+  again only in ours. The exception cycles of ours are above the vendor's in no run.
+- Lost wake-ups at N = 2, ours against the vendor's (b0 p0, b0 p1, b1 p0, b1 p1): `three` 1/2, 11/2, 12/0, 24/0;
+  `palm` 0/0, 13/0, 13/0, 27/0; `driver` 1/0 at b1 p1. None makes a call later. One host phase cannot judge them.
+- The ROM thread sums add up from 18 instructions per lost wake-up, the polling of `noise_listen` in frames with host
+  bytes, `recal` (-90 to +90 in one frame) and -318 before the first frame.
+- The `unproven` sleep of `three` at `word` N = 2 b0 p1 was not caused by the cut: the call now runs to its return, 214
+  cycles shorter than the vendor's, and a sleep only a conversion ended still has no rule.
+- The six pairs with a call longer by 147 and 148 cycles are the same as before.
+- Not gated: at N = 2 b0 one call each of `three`, `palm` and `driver` is 14 to 40 cycles longer without an extra pass
+  (`longer_calls_without_an_extra_pass`).
+- No run has an arrival in `branch` or `end`; the four variants all started because of `pop`.
 
 The first reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix
 of #296; before the rules above):

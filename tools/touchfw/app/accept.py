@@ -2005,14 +2005,15 @@ def chain_rows(ours, vendor):
 def async_slope_rows(ours, vendor):
     both = wfi_index_pairs(ours, vendor)
     starts = [i for _, i, _ in both], [j for _, _, j in both]
-    marks, unsettled, last, worst = {}, [], 0, {}
+    marks, unsettled, last, beyond, worst = {}, [], 0, 0, {}
     for kind, k, _, a, b, base, after in slope_marks(ours, vendor, True):
         excess = slope_excess(a, b)
         if kind not in ASYNC_MARKS or max(excess.values()) <= 0:
             continue
         marks[kind] = marks.get(kind, 0) + 1
         if after == len(both):
-            last += 1
+            ended = ours["events_all"][kind][k] > ours["end_ps"]
+            last, beyond = last + (not ended), beyond + ended
             continue
         ends = [(run["counts"]["wfi"][side[after]], run["counts"]["wfi"][side[base - 1]] if base
                  else (0,) * len(COUNT_KEYS)) for run, side in zip((ours, vendor), starts)]
@@ -2034,6 +2035,7 @@ def async_slope_rows(ours, vendor):
         "no sleep of the vendor without a partner inside a segment": not alone, **handlers["conditions"]}
     return {"pass": all(conditions.values()), "conditions": conditions, "marks_over": marks,
             "worst_at_next_common_sleep": worst, "unsettled": unsettled, "without_next_common_sleep": last,
+            "without_next_common_sleep_after_the_end": beyond,
             "thread_marks": {name: row["excess"] for name, row in thread.items()}, "vendor_sleeps_alone": alone,
             "handlers": handlers}
 
