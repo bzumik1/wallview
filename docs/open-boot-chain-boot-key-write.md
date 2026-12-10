@@ -16,7 +16,7 @@ Labels: **[P]** proven on this panel, **[S]** stated by source code, **[A]** ass
 
 The proven `u-boot.itb` is `7239bcde182e3f456c96467d3b8918bc911a052f42e94a292f4ec858085da904` (1256 sectors). The idbloader body (sectors 65 and up) and ID block copies 2-5 are not written. After a return to the proven file the last 4 sectors of the new one stay behind it; the FIT's own size ends before them, so nothing reads them.
 
-`obc-stage.sh smatek BACKUP SHA IDB SHA ITB SHA` writes `u-boot.itb` and nothing else. It stops before the write unless the file has one of the two pinned hashes, copy 2 equals the backup, sector 64 is zero and the body on disk is that of a pinned `idbloader.img`. Like every command it first copies its input files into its own private directory, hashes the copies and from then on uses only them, so a file that changes or is cut short in `/tmp` while the command runs cannot reach the eMMC. It says whether `smatek` held this file before, so a write that was cut off is reported and can be run again. `arm` and `verify` take both files. `s2` takes the new one only if `smatek` already holds it whole, so a guard-first start of a new `idbloader.img` never also brings a new `u-boot.itb`.
+`obc-stage.sh smatek BACKUP SHA IDB SHA ITB SHA` writes `u-boot.itb` and nothing else. It stops before the write unless the file has one of the two pinned hashes, copy 2 equals the backup, sector 64 is zero and the body on disk is that of a pinned `idbloader.img`. Like every command it first copies its input files into its own private directory, hashes the copies and from then on uses only them, so a file that changes or is cut short in `/tmp` while the command runs cannot reach the eMMC. It says whether `smatek` held this file before, so a write that was cut off is reported and can be run again. `arm` and `verify` take both files. `s2` takes the new one only if `smatek` already holds it whole, so a guard-first start of a new `idbloader.img` never also brings a new `u-boot.itb`. `s2` and `arm` refuse the `idbloader.img` that trains at 666 MHz on every start (`6c9de3f4…`) with the proven `u-boot.itb`, which lacks the fallback of `0016`. That file is written only after this plan; here the rule changes nothing.
 
 ## 2. The order, and why
 
@@ -45,6 +45,26 @@ The body and copies 2-5 are the same in every row: body whole, copies intact, so
 | after `rearm` | header | `TRIL` | new | open chain with the new file | section 5 |
 
 After any unplanned start first read `state` and `verify` with both `u-boot.itb` files, then go on from the row that fits. The later steps run the same way from Linux on the vendor chain. `/tmp` is empty then, so copy the kit again and compare its hashes.
+
+### The two files together, and the way back from each state
+
+This table also covers the time after the later write of the 666 MHz `idbloader.img` (P1 of [DRAM at 666 MHz on every start](dram-666-every-start.md#4-run-plan)). Names: `$I` the older `idbloader.img` that trains at 333 MHz (`7952d03a…` or `6c00ce4e…`), `$F` the 666 MHz one, `$N` the `u-boot.itb` with the fallback, `$P` the proven one.
+
+| Body on disk | `smatek` | How it gets there | `arm` takes | To the open chain at 333 MHz | To the vendor chain |
+|---|---|---|---|---|---|
+| `$I` | `$P` | today, after the trial | `$I $P` | it is that chain | `way-back` |
+| `$I` | part of `$N` or `$P` | a cut in `smatek` | nothing | `smatek $I` with either file, `arm` | `way-back` |
+| `$I` | `$N` | this write | `$I $N` | it is that chain; or `smatek $I $P`, `arm` | `way-back` |
+| part of `$F` | `$N` | a cut in `s2 $F $N` | nothing | `s2 $I $N` or `s2 $I $P` | `way-back` |
+| `$F` | `$N` | P1 and later | `$F $N` | `s2 $I $N` or `s2 $I $P` | `way-back` |
+| `$F` | part of `$N` or `$P` | a cut in `smatek` under that body | nothing | `s2 $I $P` | `way-back` |
+| `$F` | `$P` | only `smatek $F $P`, which no plan names | **nothing**: without the fallback `$F` is refused | `smatek $F $N` and `arm $F $N` back to 666 MHz, or `s2 $I $P` | `way-back` |
+| part of `$I` | `$P` or `$N` | a cut in `s2 $I …` | nothing | the same `s2` again | `way-back` |
+
+- `s2`, `smatek` and `arm` need sector 64 zero; `way-back` zeroes it itself. From a live header `s1` goes first; it depends on neither file. In every row with sector 64 zero the next start is vendor copy 2, so each row can wait.
+- `s2` ends with the marker `WTRY`: the next start runs the guard and returns to vendor copy 2, and `arm` with the same pair then starts the open chain.
+- `s2 $I $P` is the row that works from everywhere, because it writes both files whole. `s2 $I $N` needs `smatek` to hold `$N` whole.
+- `test-obc-stage.sh` runs both ways back from the five states of `$F` (live, parked, without the fallback, `smatek` cut, body cut), each with the marker zero, `TRIL` and `WTRY`.
 
 ### A write error in the middle
 
@@ -90,6 +110,7 @@ What stays is a change of `smatek` after `arm` has read it. Nothing else writes 
 2. Fable 5.2 GO and the Neon review of this plan, both also for `0016` and for the changed `s2` and pins of `obc-stage.sh`, and the coordinator's run GO.
 3. The DRAM 666 trial has ended: its #7 `Done` after E4, or after the FAIL that ended it, and nothing of it is pending (`OS_REG4`, `0xff010210`, reads 0). Then #135, #293, #295 and #297 are merged; CI green on `main`, and the `u-boot.itb` of a build of merged `main` (Lima VM) has the pinned hash. Another hash: new pin, new review.
 4. On the Mac, with their hashes: the new and the proven `u-boot.itb`, the `idbloader.img` that is on the panel, and the backup.
+   The [PSCI reset](#the-psci-reset-before-the-write) has passed: from this write on every restart by the loader kernel depends on it.
 5. The `idbloader.img` on the panel is a pinned one that has had a confirmed open start with the proven `u-boot.itb`: `7952d03a…954b` after a PASS of the trial's E1b, or `6c00ce4e…8b6f` (S3). A trial that ended before that leaves an `idbloader.img` this write must not build on: first back to `6c00ce4e…8b6f` with `s2` and an open start, or no write. One of these entry states, read with `state` and `verify` before the lock:
    - **Parked** (B4, how the trial ends): the vendor chain from copy 2, sector 64 zero, the body of that `idbloader.img` and the proven `u-boot.itb` on disk. `s1` in step 4 then writes the zero again and changes nothing. A marker that reads `zero` here was cleared by the guard; it does not mean that the panel had been disarmed.
    - **Running**: the open chain at 333 MHz with a confirmed start, if the coordinator has brought the panel back to it after the trial.
@@ -97,6 +118,24 @@ What stays is a change of `smatek` after `arm` has read it. Nothing else writes 
 7. On the open chain the last start is confirmed (OS_REG7 0 and its `boot chain confirmed` line); in every case the slot `good`, `tries=0`, no install or other panel work, nobody in need of the panel for about 60 min.
 
 Nothing here presses the button or opens the panel. The BOOT gesture is not a tested way back and must not be planned as one.
+
+### The PSCI reset before the write
+
+`0016` acts on every start: it takes the RK809 restart handler out of the loader kernel's device tree, so a panic or `reboot -f` of that kernel goes through the PSCI reset of TF-A v2.15. That path has never run on the panel ([why, and what is known](dram-666-every-start.md#the-psci-reset-of-tf-a)). The proven `u-boot.itb` holds the same TF-A, byte for byte, so the test comes first, as a stage with its own panel lock, #7 `Start` and `Done`. It writes nothing but the marker.
+
+**Before it:** the open chain at 333 MHz with `$I` and `$P` and a confirmed start (parked: `arm $B $I $P`, `reboot`, the S3 pass list), from a `reboot` or a plug cycle, so that `CRU_GLB_RST_ST` bits 5:0 read zero. The booted slot runs an image with kernel patch `0011` and the matching initramfs, installed by the coordinator from merged `main`, `good`, `tries=0`; the other slot is good as well. `OS_REG7` reads 0.
+
+1. Lock, kit, hashes. `cat /sys/kernel/reboot/mode` reads `warm`. Another word: stop, the image is not the one meant.
+2. `rearm $B`, then `verify $B $I $P`: sector 64 `idbloader`, marker `TRIL`. Note `boot_id`.
+3. `sync`, then `reboot -f`.
+
+- **PASS:** SSH back within 10 min without a plug cycle, a new `boot_id`, `CRU_GLB_RST_ST` bits 5:0 = `0x01` (first software reset; bit 3 would be the watchdog), one line `boot chain confirmed: OS_REG7 was 0x57565401, now 0`, header `idbloader`, marker `WTRY`, copy 2 `valid`, DPLL 664 MHz (333 MHz DRAM), the slot `good` and `tries=0` within 15 min, no eMMC error in `dmesg`. Note the time to SSH.
+- **The panel comes back by itself, but the line shows something else**, for example bit 3: FAIL, the watchdog ended a hang. Zero in bits 5:0 means the RK809 restarted: the test did not run, find out why before a second try.
+- **No SSH after 10 min:** FAIL. One plug cycle (off 15 s), no waiting for the watchdog, which may need about 18 min here. The marker decides what starts: still `TRIL`, so the reset never got to the SPL: the open chain; `WTRY`: the guard and vendor copy 2. Both are known starts. No SSH 10 min after that: stop, no further cycle, tell Jakub. The panel is not opened.
+- **After a FAIL** this write does not run with `cbc9332a…`. The panel stays as it is; the images with `0011` stay usable on the vendor chain, where they restart through the RK809 as before. On the open chain an unplanned restart then needs a person at the plug, so park the panel (`s1 $B`, `reboot`) until it is decided.
+- **End:** go on with step 1 of section 4, or `rearm $B`, or park, whichever the run GO names.
+
+Not covered: the same call by the loader kernel, after `0016` has changed its device tree [S].
 
 ## 4. Steps
 
@@ -148,7 +187,7 @@ The whole list is in [section 7 of the design](open-boot-chain-boot-key.md#7-tes
 - **The starts that skip the key:** steps 7 and 10 are both first starts. Nothing here starts the new file by a watchdog reset and reads OS_REG8 and 9 after it.
 - **The vendor chain after the new file:** whether it ignores what the new `u-boot.itb` leaves in OS_REG0, 8 and 9 when the guard takes copy 2 without a power cycle. No step runs that on purpose.
 - **The fallback of `0016`:** it ends only a 666 MHz start after an unconfirmed one, and none happens here. The stages P2 and P3 of [DRAM at 666 MHz on every start](dram-666-every-start.md#4-run-plan) run it.
-- **A restart by the loader kernel:** on every start `0016` also takes the RK809 restart handler out of the loader's device tree. A panic or `reboot` of that kernel then goes through PSCI in TF-A v2.15, which has never run on the panel. If it hangs, the watchdog ends it [S].
+- **A restart by the loader kernel:** on every start `0016` also takes the RK809 restart handler out of the loader's device tree. A panic or `reboot` of that kernel then goes through PSCI in TF-A v2.15. [The test before the write](#the-psci-reset-before-the-write) runs that reset from a slot, not from the loader kernel. If it hangs, the watchdog ends it, after up to about 18 min [S], or a plug cycle does.
 - **Other panels and other power:** one unit, on its mains supply. A rescue would run it from micro-USB.
 
 Two starts show that the key reads released; they say nothing about how often a contact fault could imitate the gesture over the years.
