@@ -427,6 +427,7 @@ int main(void)
 	       NOT_HELD(DOWN), 60, 1500);
 	expect("slow first read, then the whole gesture: download", 0, FIRST, long_after_probe, 1,
 	       DOWNLOAD(DOWN), 400, 4400);
+	expect("slow first read, stuck key: same window", 0, FIRST, stuck, 0, WINDOW_OVER(DOWN), 700, 8000);
 	sim_probe_ms = 0;
 
 	for (i = 0; i < sizeof(first_ms) / sizeof(first_ms[0]); i++) {
