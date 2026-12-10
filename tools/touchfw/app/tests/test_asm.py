@@ -1033,7 +1033,7 @@ class TargetAsm(unittest.TestCase):
         t, seen = self.target, []
 
         def on_access(uc, access, address, size, value, user):
-            if not STACK_TOP - 64 <= address < STACK_TOP:
+            if not STACK_TOP - 64 <= address <= STACK_TOP:
                 seen.append(("write" if access == UC_MEM_WRITE else "read", address, size))
         handles = [t.chip.mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_access, begin=begin, end=end)
                    for begin, end in ((RAM_BASE, RAM_BASE + RAM_SIZE - 1), (0x40000000, 0x40002FFF))]

@@ -896,18 +896,20 @@ Exposure of the handlers (2026-12-10, the cycles in which an interruption costs 
   is aligned to 8 bytes so that both handlers take as many lines as before in the `line` corners. It is written in asm outside a C
   function, because a C function cannot start on that halfword; `stack.py` takes its frame from `NAKED_FRAMES` and
   checks it against the code.
-- `irq1_tick` has the same instruction lengths, only in another order: short instructions stand in the first halfword
-  of each flash word, long ones in the second. The two stack loads that fill the four cycles moved from behind the
-  acknowledge to both sides of the last branch, and the saturation is tested on the new tick value, so one compare
-  with `0xff` follows the addition.
+- `irq1_tick` has the same instruction lengths, only in another order: both literal loads stand in the second halfword
+  of a flash word, because in the first one their flash read adds N to E, and five of the eight first halfwords take
+  one-cycle instructions. The two stack loads that fill the four cycles moved from behind the acknowledge to both
+  sides of the last branch, and the saturation is tested on the new tick value, so one compare with `0xff` follows the
+  addition.
 - Instructions, fetch words, flash reads, vectors, taken branches, duration and return span of both are as before in
   every flash model on the path that feeds the watchdog. With the watchdog stopped exception 17 is 1 cycle shorter, at
-  a full tick counter 2 cycles; their words, reads and instructions are as before.
-- The order, width and value of all RAM and I/O accesses are the same. Moved inside their handler: the timer is
-  acknowledged 3 + 2N cycles later, the tick is read and stored 3 + N cycles earlier, the watchdog is fed at the same
-  cycle; the AFE status is read N + 1 cycles later and acknowledged N cycles later, before the call of the ROM that
-  everything else follows. No order of these sixteen instructions reaches 11 / 19 / 27 with an
-  earlier timer acknowledge.
+  a full tick counter 2 cycles; their words, flash reads and instructions are as before.
+- The order, width and value of all RAM and I/O accesses are the same, apart from the two stack loads, whose value is
+  not used: they come after the tick store, and the stopped path has one fewer, the full path two fewer. Moved inside
+  their handler: the timer status is read N + 1 cycles later and acknowledged 3 + 2N cycles later, the tick is read
+  and stored 3 + N cycles earlier, the watchdog is fed at the same cycle; the AFE status is read N + 1 cycles later
+  and acknowledged N cycles later, before the call of the ROM that everything else follows. No order of these sixteen
+  instructions reaches 11 / 19 / 27 with an earlier timer acknowledge.
 - A single 4-cycle `mrs` instead of the two stack loads also reaches the limit, but fails the step-0 gate "interrupt
   wait in flash code" at N = 0: a longer instruction in the handler raises its mean wait and P(W>=2) over the vendor's.
 
