@@ -486,6 +486,34 @@ class ExtraTick(unittest.TestCase):
                          [[(5, 0, 1, 0, 0), 0], [(7, 0, 1, 0, 0), 1], [(8, 0, 1, 0, 0), 2]])
         self.assertEqual(accept.handler_marks(self.vendor, outer)["return", 1], [(9, 0, 1, 0, 0), 3])
 
+    def test_only_the_word_the_tick_itself_made_the_handler_fetch_again_goes(self):
+        for first, tick, left in ((0, 1, (8, 0)), (1, 2, (8, 1)), (1, 1, (9, 1)), (0, 0, (9, 0))):
+            outer = handler(19, 1, 440, 560, marks=[("return", (9, 0, 1, 0, 0), max(first, tick))])
+            dropped = self.vendor["log"]["ticks"][3]["handler"]
+            dropped.update(outer=outer, nth_refetch=tick)
+            byte = handler(20, 1, 450, 460, outer=outer, nth_refetch=first)
+            run = accept.without_ticks(dict(self.vendor, marks_all={}, rom_frames_all=[], log=dict(
+                self.vendor["log"], handlers=[outer, byte, dropped])), [3])
+            fetches, again = left
+            self.assertEqual(accept.handler_marks(run, outer)["return", 1], [(fetches, 0, 1, 0, 0), again])
+
+    def test_the_handler_around_a_dropped_tick_gets_no_longer(self):
+        outer = handler(19, 1, 440, 560)
+        self.vendor["log"]["ticks"][3]["handler"]["outer"] = outer
+        self.vendor["log"]["handlers"].append(outer)
+        self.vendor.update(marks_all={}, rom_frames_all=[])
+        run = accept.without_ticks(accept.without_ticks(self.vendor, [3]), [0])
+        self.assertEqual([accept.own_time(outer, accept.nested_handlers(side), 560) for side in (self.vendor, run)],
+                         [100, 100])
+
+    def test_a_chain_into_a_dropped_tick_fails_without_an_error(self):
+        first = handler(19, 1, 100, 160, "chain")
+        tick = handler(17, 9, 160, 170, behind=first)
+        vendor = handled(first)
+        vendor["log"]["every_handler"] = [first, tick]
+        self.assertEqual(accept.return_split(handled(handler(19, 1, 100, 160)), vendor)["unmatched"],
+                         [["(19, 1, 1)", "chain only of the vendor", 24, 8]])
+
     def test_the_run_without_the_tick_loses_its_mark_its_count_and_its_fetches(self):
         run = accept.without_ticks(self.vendor, [3])
         self.assertEqual(run["events"]["exception 17"], [210, 360, 450])
@@ -672,14 +700,44 @@ class ReturnVariants(unittest.TestCase):
                                                     0), **counts)}
 
     def test_a_variant_runs_where_either_image_has_an_arrival_the_model_has_two_answers_for(self):
-        clean = self.run_of(branch=1, end=1, tail=1, unstacking=1, stacking=1)
+        clean = self.run_of(tail=1, unstacking=1, stacking=1)
         self.assertEqual(accept.return_corners("word N=0", (clean, clean, None)), [])
-        for hit in (self.run_of(stall=1), self.run_of(pop=1)):
+        for hit in (self.run_of(**{place: 1}) for place in ("stall", "pop", "branch", "end")):
             for pair in ((hit, clean, None), (clean, hit, None), (clean, clean, (clean, hit))):
                 self.assertEqual(accept.return_corners("word N=0", pair), ["word N=0 return=tail_chain"])
         self.assertEqual(accept.corner_options("word N=0 return=tail_chain"),
                          dict(accept.CORNERS["word N=0"], return_arrival="tail_chain"))
         self.assertEqual(accept.corner_options("word N=0"), accept.CORNERS["word N=0"])
+
+
+class Horizon(unittest.TestCase):
+    def test_a_longer_vendor_run_is_no_permission_for_more_events_of_ours(self):
+        vendor = dict(frames({"publish": [10, 20, 1005, 1500]}, [], end=1000), horizon_ps=1010)
+        for times, ok in (([10, 20, 900], True), ([10, 20, 900, 950], False)):
+            row = accept.frames_rows(frames({"publish": times}, [], end=1000), vendor, 0.0)["publish"]
+            self.assertEqual((row["count_ok"], row["late"]), (ok, 0))
+
+    def test_a_callback_of_the_vendor_after_the_horizon_is_no_permission(self):
+        region = {"insns": 1}
+        base = {"rom_frames": [{"flash handler": 1}], "rom_frames_all": [{"flash handler": 1}],
+                "regions": dict.fromkeys(accept.WAIT_REGIONS, region)}
+
+        def run(rows, inside):
+            marks = {"frame_start": [], "publish": []}
+            return dict(base, marks=dict(marks, **{"cb_row return": inside}), log={"rows": rows}, events_all={},
+                        marks_all=dict(marks, **{"cb_row return": [7] * len(rows)}), horizon_ps=30)
+        for rows, ok in (([10, 20, 30], True), ([10, 20, 31], False)):
+            items = {}
+            accept.insn_items("x", run([1, 2, 3], [7, 7, 7]), run(rows, [7, 7]), items)
+            self.assertEqual(items["x: flash instructions up to every cb_row return no more than the vendor's"], ok)
+
+    def test_a_wake_up_after_the_horizon_does_not_raise_the_vendors_longest_latency(self):
+        def run(entry, horizon):
+            times = {"irq4 arrival": [100, 2000], "exception 20": [entry, 2090]}
+            return dict(frames(times, ["wfi", "wfi"], end=1000), horizon_ps=horizon)
+        for horizon, late in ((3000, 0), (1010, 1)):
+            row = accept.irq4_rows(run(130, 1010), run(120, horizon), [(0, 10)])
+            self.assertEqual(row["wfi"]["latency_late"], late)
 
 
 class AsynchronousSlopes(unittest.TestCase):
@@ -957,7 +1015,8 @@ class RecordedSources(unittest.TestCase):
                                fetch_counts=dict.fromkeys(accept.COUNT_KEYS, 0), irq_prio=[0] * 32,
                                mu=SimpleNamespace(reg_read=lambda reg: accept.ROM_CODE),
                                fetch_word=None, fetch_mask=~3, cur_t0=0,
-                               config=SimpleNamespace(exc_entry_cycles=16, exc_return_cycles=16, tail_chain_cycles=6))
+                               config=SimpleNamespace(flash_ws_model="word", exc_entry_cycles=16, exc_return_cycles=16,
+                                                      tail_chain_cycles=6))
         chip.irq_prio[1], chip.irq_prio[3], chip.irq_prio[4] = 0, 0x80, 0x40
         log = accept.SourceLog.__new__(accept.SourceLog)
         log.__dict__.update(chip=chip, pc=0, reloads=[], ticks=[], entries=[], returns=[], handlers=[], open=[],
@@ -1114,6 +1173,11 @@ class Exposure(unittest.TestCase):
             found = {round(handler["exposure"], 2) for handler in handlers}
             self.assertEqual(found, {corners[corner]}, corner)
         self.assertGreater(nested, 0)
+
+    def test_without_the_word_model_no_exposure_is_known_and_no_word_is_credited(self):
+        for run in self.runs(("driver", (), 130, True), ("line 8 N=2", "uniform ws=0.5")).values():
+            self.assertEqual({handler["exposure"] for handler in run["log"]["handlers"]}, {None})
+            self.assertFalse(accept.exposed_no_more(*run["log"]["handlers"][:2]))
 
     def test_the_word_of_a_preempted_returning_instruction_is_recorded_as_fetched_again(self):
         corner = "word N=2 b=1 p=1"

@@ -86,6 +86,7 @@ CORNERS = {BASE_CORNER: word_corner(0, 0, 0), **WORD_CORNERS,
            **{f"line {size} N={n}": line_corner(n, size) for size in (8, 16) for n in (1, 2)},
            **{f"uniform ws={ws}": uniform_corner(ws) for ws in STARTUP_FLASH_WS}}
 RETURN_VARIANTS = {"tail_chain": {"return_arrival": "tail_chain"}}
+RETURN_PLACES = ("stall", "pop", "branch", "end")
 RETURN_CORNER = " return="
 SLOPE_BASE = ("fetches", "beats", "vectors")
 SLOPES = {"flash words, data beats and vectors": SLOPE_BASE,
@@ -114,6 +115,7 @@ FIRST_FRAMES = (("idle", (), 700, False), ("touch", FIRST_FRAMES_FINGER, 1000, F
 FIRST_FRAMES_MIN = 20
 FRAMES_EXTRA_MS = 2
 FRAMES_VENDOR_EXTRA_MS = 8
+SCAN_RETURN_LIMIT_MS = 100
 FRAMES_RUNS = {}
 GATE_WORKERS = max(1, (os.cpu_count() or 2) * 3 // 5)
 FLASH_CODE_END = 0x1E00
@@ -942,7 +944,7 @@ class SourceLog:
         handler = self.open[-1]
         if handler["before"]:
             follows, cycles = handler["before"]
-            if follows == address and address & ~self.chip.fetch_mask:
+            if follows == address and address & ~self.chip.fetch_mask and handler["exposure"] is not None:
                 handler["exposure"] += cycles
         handler["before"] = None
 
@@ -1024,7 +1026,8 @@ class SourceLog:
         handler = {"exc": exc, "begin": begin, "cost": tuple(vector * (key == "vectors") for key in COUNT_KEYS),
                    "prio": chip.irq_prio[exc - 16], "blocks": chip.irq_prio[exc - 16] <= chip.irq_prio[IRQ4_LINE],
                    "source": seen[-1] if seen else None, "marks": [], "refetched": 0, "to": None, "lost": [],
-                   "entry": cycles + vector * chip.flash_read_ps / chip.cycle_ps, "exposure": 0, "charged": 0,
+                   "entry": cycles + vector * chip.flash_read_ps / chip.cycle_ps, "charged": 0,
+                   "exposure": 0 if chip.config.flash_ws_model == "word" else None,
                    "before": None, "insns": self.flash_insns(),
                    "nth_refetch": self.open[-1]["refetched"] if self.open else 0,
                    "arrival": self.pended.pop(exc - 16, None), "outer": self.open[-1] if self.open else None,
@@ -1064,7 +1067,7 @@ def replay_panel(fingers, table):
                                               for t0, t1, row, col, amp, sigma in fingers])
             self.table, self.record = table, not table
             self.frame, self.index, self.misses = None, 0, 0
-            self.until_ns = None
+            self.judged = None
 
         def convert(self, t0_ns, t1_ns, kind, tx_rows, afe, frame_seq):
             if frame_seq != self.frame:
@@ -1075,7 +1078,7 @@ def replay_panel(fingers, table):
                 self.table[key] = (t0_ns, t1_ns, kind, tuple(tx_rows))
             elif self.table.get(key, (None, None, None, None))[2:] == (kind, tuple(tx_rows)):
                 t0_ns, t1_ns = self.table[key][:2]
-            elif self.until_ns is None or t0_ns <= self.until_ns:
+            elif self.judged is None or self.judged(t0_ns):
                 self.misses += 1
             t_mid = (t0_ns + t1_ns) // 2
             if kind == "row":
@@ -1220,13 +1223,22 @@ class WaitProfile:
         return out
 
 
-def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, irq_latency_ps=None, attach=None):
+def finish_scan(sim, scan, begun_ps, extra_ms, partners):
+    for until in range(sim.chip.t, sim.chip.t + SCAN_RETURN_LIMIT_MS * MS_PS, MS_PS):
+        calls = [call for call in scan.calls if call["t0"] <= begun_ps]
+        last = partners[len(calls) - 1]["t1"] + extra_ms * MS_PS if calls and len(calls) <= len(partners) else 0
+        if all(call["t1"] is not None for call in calls) and sim.chip.t >= last:
+            return
+        sim.chip.run(until + MS_PS)
+
+
+def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, partners=None,
+               irq_latency_ps=None, attach=None):
     _, _, _, system = sim_imports()
     from host import mainline_driver
     _, fingers, duration_ms, driver = scenario
     panel = replay_panel(fingers, table)
     end_ps = duration_ms * MS_PS
-    panel.until_ns = end_ps // 1000
     sim = system.vendor_system(str(image), panel=panel, take_point="instr", **corner_options(corner))
     if early:
         take_events_in_stalls(sim.chip)
@@ -1236,6 +1248,7 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, i
     log.flash_insns = lambda: profile.flash_insns
     profile.settled = log.settled
     scan = mainscan.ScanLog(sim, profile, log)
+    panel.judged = lambda t0_ns: t0_ns <= end_ps // 1000 or scan.call is not None and scan.call["t0"] <= end_ps
     events.rows = lambda: len(profile.row_counts)
     if attach:
         attach(sim, events, profile, log)
@@ -1251,15 +1264,19 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, i
         sim.host.start("driver", mainline_driver,
                        **({} if irq_latency_ps is None else {"irq_latency_ps": irq_latency_ps}))
     sim.run_ms(duration_ms + extra_ms)
+    horizon_ps = end_ps + extra_ms * MS_PS
+    finish_scan(sim, scan, horizon_ps if partners is None else end_ps, extra_ms, partners or ())
+    lost = [(t, key, mainscan.within(scan.calls, end_ps, t)) for t, key in events.lost]
     return {"events": {kind: [t for t in times if t <= end_ps] for kind, times in events.events.items()},
             "events_all": events.events, "irq4": events.irq4, "regions": at_end["regions"], "marks": at_end["marks"],
             "blocked": at_end["blocked"], "rom_frames": at_end["rom_frames"], "rom_frames_all": profile.rom_frames,
             "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "end_ps": end_ps,
-            "entry_cycles": sim.chip.config.exc_entry_cycles + (
+            "horizon_ps": horizon_ps, "entry_cycles": sim.chip.config.exc_entry_cycles + (
                 sim.chip.config.flash_fetch_ws if sim.chip.fetch_model else 0),
             "counts": dict(events.counts, **{"cb_row return": profile.row_counts}), "wfi_keys": events.wfi_keys,
             "sleeps": dict(events.sleeps, **{"cb_row return": profile.row_sleeps}), "sources": events.sources,
-            "lost": [key for t, key in events.lost if t <= end_ps], "lost_all": [key for _, key in events.lost],
+            "lost": [key for _, key, judged in lost if judged],
+            "lost_all": [key for t, key, judged in lost if judged or t <= horizon_ps],
             "lost_ps": [t for t, _ in events.lost],
             "stalls": [hit for hit in events.stalls if hit["t"] <= end_ps],
             "log": log.result(profile.row_times), "main_scan": scan.result(),
@@ -1284,14 +1301,19 @@ def corner_options(corner):
 
 def return_corners(corner, pair):
     ours, vendor, early = pair
-    hit = any(run["return_counts"][place] for run in (ours, vendor) + (early or ()) for place in ("stall", "pop"))
+    hit = any(run["return_counts"][place] for run in (ours, vendor) + (early or ()) for place in RETURN_PLACES)
     return [f"{corner}{RETURN_CORNER}{variant}" for variant in RETURN_VARIANTS] if hit else []
 
 
 def frames_arm(image_path, publish, scenario, corner, early):
     table = {}
     vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, corner, FRAMES_VENDOR_EXTRA_MS, early)
-    return frames_run(image_path, publish, scenario, table, corner, FRAMES_EXTRA_MS, early), vendor
+    return frames_run(image_path, publish, scenario, table, corner, FRAMES_EXTRA_MS, early,
+                      partners=vendor["main_scan"]["calls"]), vendor
+
+
+def recorded(run, times):
+    return [t for t in times if t <= run.get("horizon_ps", t)]
 
 
 def frames_both(image_path, publish, scenario, corner):
@@ -1340,12 +1362,13 @@ def insn_items(name, ours, vendor, items):
     marks = {}
     for mark in WAIT_MARKS:
         o, v_in, v = ours["marks"][mark], vendor["marks"][mark], vendor["marks_all"][mark]
+        times = vendor["log"]["rows"] if mark == "cb_row return" else vendor["events_all"].get(mark, [])
         over = [k for k, (a, b) in enumerate(zip(o, v)) if a > b]
         marks[mark] = {"count": [len(o), len(v_in)], "over": len(over), "first_over": over[0] if over else None,
                        "margin_range": [min((b - a for a, b in zip(o, v)), default=0),
                                         max((b - a for a, b in zip(o, v)), default=0)]}
         items[f"{name}: flash instructions up to every {mark} no more than the vendor's"] = (
-            len(v_in) <= len(o) <= len(v) and not over)
+            len(v_in) <= len(o) <= len(recorded(vendor, times)) and not over)
     return marks
 
 
@@ -1423,7 +1446,8 @@ def irq4_rows(ours, vendor, pairs):
     entry = ours.get("entry_cycles", 16)
     lat_o = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(ours)]
     lat_v = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(vendor)]
-    wfi_v = [lat_v[k] for k, c in enumerate(vendor["irq4"]) if c == "wfi" and k < len(lat_v)]
+    known = len(recorded(vendor, vendor["events_all"].get(f"exception {IRQ4_EXCEPTION}", [])))
+    wfi_v = [lat_v[k] for k, c in enumerate(vendor["irq4"][:known]) if c == "wfi" and k < len(lat_v)]
     rom_cap = rom_insn_max(vendor) - 1 if "rom thread" in vendor["regions"] else None
     places = irq4_places(ours) if GATE_RETURN_CLASS else []
     groups = {c: [] for c in IRQ4_CLASSES + ("return",) * GATE_RETURN_CLASS}
@@ -1595,7 +1619,8 @@ def tick_rows(ours, vendor):
         "same reloads in the same frames with the same period": all(
             (a["key"], a["period"]) == (b["key"], b["period"]) for a, b in zip(o["reloads"], v["reloads"])),
         "reloads and conversion starts as often as the vendor's": all(
-            len(inside(vendor, v[kind])) <= len(times[kind][0]) <= len(v[kind]) for kind in times),
+            len(inside(vendor, v[kind])) <= len(times[kind][0]) <= len(recorded(vendor, times[kind][1]))
+            for kind in times),
         "no tick of ours without a partner": not unpaired,
         "every vendor tick without a partner proven by our earlier reload": all(ok for _, ok in proofs),
         "no paired tick, reload write or conversion start later": all(worst <= 0 for worst in later.values())}
@@ -1637,14 +1662,21 @@ def without_ticks(run, extra):
               for frame, t in zip(run["rom_frames_all"], run["events_all"].get("frame_start", []))]
     marks = {kind: [without(value, t, lambda handler: handler["insns"]) for value, t in zip(values, times[kind])]
              for kind, values in run["marks_all"].items()}
-    spared = {id(handler["outer"]): [(kind, tuple(n - (key == "fetches") * (again > handler["nth_refetch"]) for n, key
-                                                  in zip(cost, COUNT_KEYS)), again - (again > handler["nth_refetch"]))
-                                     for kind, cost, again in handler["outer"]["marks"]]
-              for handler in gone if handler["outer"] is not None}
+    every = log.get("every_handler", log["handlers"])
+    refetches, spared = {}, {}
+    for handler in every:
+        if handler["outer"] is not None:
+            known = refetches.setdefault(id(handler["outer"]), [])
+            known.append(handler["nth_refetch"])
+            if id(handler) in dropped and handler["nth_refetch"] > max(known[:-1], default=0):
+                spared.setdefault(id(handler["outer"]), (handler["outer"], []))[1].append(handler["nth_refetch"])
+    spared = {at: [(kind, tuple(n - (key == "fetches") * sum(again >= nth for nth in words)
+                                for n, key in zip(cost, COUNT_KEYS)), again - sum(again >= nth for nth in words))
+                   for kind, cost, again in outer["marks"]] for at, (outer, words) in spared.items()}
     log = dict(log, ticks=kept(log["ticks"]),
                reloads=[dict(reload, counts=lowered(reload["counts"], reload["t"])) for reload in log["reloads"]],
                returns=[back for back in log["returns"] if id(back["handler"]) not in dropped],
-               handlers=[handler for handler in log["handlers"] if id(handler) not in dropped])
+               handlers=[handler for handler in log["handlers"] if id(handler) not in dropped], every_handler=every)
     log["marks_without_ticks"] = spared
     return dict(run, log=log, rom_frames_all=frames, marks_all=marks,
                 events=dict(run["events"], **{kind17: kept(run["events"][kind17])}),
@@ -1788,9 +1820,13 @@ def handler_slope_rows(ours, vendor):
             "other_marks": other, "marks": worst, "over": over}
 
 
+def every_handler(run):
+    return run["log"].get("every_handler", run["log"]["handlers"])
+
+
 def nested_handlers(run):
     out = {}
-    for handler in run["log"]["handlers"]:
+    for handler in every_handler(run):
         if handler["outer"]:
             out.setdefault(id(handler["outer"]), []).append(handler)
     return out
@@ -1812,7 +1848,7 @@ def return_split(ours, vendor):
     both = [pair for pair in both if pair[1]["to"] and pair[2]["to"]]
     runs, inner = (ours, vendor), [nested_handlers(run) for run in (ours, vendor)]
     partner = {id(a): b for _, a, b in both}, {id(b): a for _, a, b in both}
-    behind = [{id(handler["behind"]): handler for handler in run["log"]["handlers"] if handler["behind"]}
+    behind = [{id(handler["behind"]): handler for handler in every_handler(run) if handler["behind"]}
               for run in runs]
 
     def kind_of(handler):
@@ -2072,7 +2108,7 @@ def frames_rows(ours, vendor, wait_states):
         v = vendor["events_all"].get(kind, [])
         pairs = [(k, round((a - b) / cycle_ps)) for k, (a, b) in enumerate(zip(o, v)) if b >= exempt_until]
         pointwise = pairs
-        row = {"count": [len(o), len(v_in)], "count_ok": len(v_in) <= len(o) <= len(v),
+        row = {"count": [len(o), len(v_in)], "count_ok": len(v_in) <= len(o) <= len(recorded(vendor, v)),
                "exempt": min(len(o), len(v)) - len(pairs)}
         if kind == f"exception {IRQ4_EXCEPTION}":
             row.update(irq4_rows(ours, vendor, pairs))
@@ -2148,8 +2184,7 @@ def quiet_items(image_path, symbols, items, info, findings):
             findings += [f["kind"] for f in pair[0]["findings"]]
             ticks, paired = tick_paired(*pair)
             row = scanned(pair[0], paired if GATE_TICK_PAIRING and ticks["pass"] else pair[1], scenario[3])[0]
-            items[f"{name}: {arm}every tick of the vendor without a partner is proven"] = (
-                ticks["pass"] or not ticks["extra"])
+            items.update({f"{name}: {arm}ticks: {what}": ok for what, ok in ticks["conditions"].items()})
             items[f"{name}: {arm}every conversion replays the vendor's conversion times and noise"] = (
                 pair[0]["misses"] == 0)
             items.update({f"{name}: {arm}main_scan: {what}": ok for what, ok in row["conditions"].items()})
@@ -2190,6 +2225,9 @@ def first_frames_check(image_path, symbols):
                 findings += [f["kind"] for f in early[0]["findings"]]
                 again, against = tick_paired(*early)
                 unticked = against if GATE_TICK_PAIRING and again["pass"] else early[1]
+                if GATE_TICK_PAIRING:
+                    items.update({f"{name}: with every event inside a flash fetch stall taken before the instruction: "
+                                  f"ticks: {what}": ok for what, ok in again["conditions"].items()})
                 scan, mine, theirs = scanned(early[0], unticked, scenario[3])
                 info[name]["stalls"]["early"] = frames_rows(mine, theirs, options["flash_fetch_ws"])
                 if scan is not None and GATE_MAIN_SCAN:
