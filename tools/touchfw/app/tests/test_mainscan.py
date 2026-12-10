@@ -22,7 +22,7 @@ WHOLE = ("the ROM loop differs by whole passes, conversions, callbacks and, with
 
 def sleep(t, done, by, end, entered, wfi, again):
     return {"t": t, "call": 0, "done": done, "entered": entered, "rows": done, "wfi": wfi, "by": by, "end": end,
-            "pass_ps": 31 if again else 20, "sums": PASS if again else (15, 8, 8, 0, 0), "again": again}
+            "pass_ps": 31 if again else 20, "resumed": end + 50, "sums": PASS if again else (15, 8, 8, 0, 0), "again": again}
 
 
 def hit(t, done, asleep, entered, calls=1, inside=True):
@@ -54,16 +54,16 @@ def vendor():
 
 
 class TimerWakeUps(unittest.TestCase):
-    def failed(self, mine=None, theirs=None, host=False, prevented=()):
-        row = mainscan.scan_rows(mine or ours(), theirs or vendor(), host, prevented)
+    def failed(self, mine=None, theirs=None, host=False, paired=({5, 6}, {4, 5})):
+        row = mainscan.scan_rows(mine or ours(), theirs or vendor(), host, paired)
         return sorted(name for name, ok in row["conditions"].items() if not ok)
 
     def test_a_tick_in_our_sleep_while_the_vendor_still_works_is_one_proven_pass(self):
         for host in (False, True):
-            row = mainscan.scan_rows(ours(), vendor(), host)
+            row = mainscan.scan_rows(ours(), vendor(), host, ({5, 6}, {4, 5}))
             self.assertTrue(row["pass"], row)
-            self.assertEqual(row["sleeps"], {"ours": {"extra": 1, "same": 2}, "vendor": {"same": 2}})
-        self.assertEqual(mainscan.settled_wfi(ours(), vendor()), [{4, 5, 6}, {4, 5}])
+            self.assertEqual(row["sleeps"], {"ours": {"extra": 1, "paired": 2}, "vendor": {"paired": 2}})
+        self.assertEqual(mainscan.settled_wfi(ours(), vendor(), ({5, 6}, {4, 5})), [{4}, set()])
 
     def test_the_pass_is_not_proven_when_a_condition_of_the_arrival_fails(self):
         for where in (hit(200, 1, False, None), hit(200, 0, False, 80), hit(200, 0, False, None, calls=2),
@@ -79,7 +79,8 @@ class TimerWakeUps(unittest.TestCase):
     def test_a_sleep_a_conversion_ends_is_never_an_extra_pass(self):
         theirs = vendor()
         theirs["main_scan"]["hits"][FIRST]["asleep"] = False
-        self.assertEqual(self.failed(theirs=theirs, host=True), [MATCHED])
+        self.assertEqual(self.failed(theirs=theirs, host=True), [])
+        self.assertEqual(self.failed(theirs=theirs, host=True, paired=({6}, {4, 5})), [MATCHED])
 
     def test_a_sleep_of_the_vendor_is_explained_only_when_we_are_not_behind(self):
         for where, proven in ((hit(200, 1, False, None), True), (hit(200, 0, False, 90), True),
@@ -91,12 +92,6 @@ class TimerWakeUps(unittest.TestCase):
             kinds = mainscan.verdicts(mine, theirs)[1]
             self.assertEqual(kinds[0], "extra" if proven else "unproven", where)
 
-    def test_a_vendor_sleep_ended_by_a_tick_we_prevented_is_explained(self):
-        mine, theirs = vendor(), ours()
-        del mine["main_scan"]["hits"][TICK]
-        self.assertEqual(mainscan.verdicts(mine, theirs)[1][0], "unproven")
-        self.assertEqual(mainscan.verdicts(mine, theirs, {TICK})[1][0], "extra")
-
     def test_the_same_tick_in_two_sleeps_is_one_to_one_only_with_ours_ahead(self):
         mine, theirs = ours(), ours()
         mine["main_scan"]["hits"][TICK] = hit(600, 1, True, 490)
@@ -105,7 +100,7 @@ class TimerWakeUps(unittest.TestCase):
         for run in (mine, theirs):
             run["main_scan"]["hits"][BYTE] = run["main_scan"]["hits"].pop(TICK)
             run["main_scan"]["sleeps"][0]["by"] = BYTE
-        self.assertEqual([side[0] for side in mainscan.verdicts(theirs, mine)], ["moved", "moved"])
+        self.assertEqual([side[0] for side in mainscan.verdicts(theirs, mine)], ["unproven", "unproven"])
 
     def test_every_condition_of_the_call_can_fail(self):
         def change(path, value):
@@ -128,14 +123,28 @@ class TimerWakeUps(unittest.TestCase):
             apply(mine)
             self.assertIn(what, self.failed(mine, host=host), (what, host))
 
-    def test_a_lost_wake_up_leaves_its_callback_to_the_phase_sweep_only_with_host_traffic(self):
+    def test_a_lost_wake_up_excuses_its_callback_to_the_length_of_its_sleep_with_host_traffic(self):
         mine = ours()
         mine["lost"], mine["lost_ps"] = [(1, mainscan.LOOP_WFI, 0)], [240]
-        mine["main_scan"]["calls"][0]["returns"][0] = 481
+        returns = mine["main_scan"]["calls"][0]["returns"]
+        returns[0] = 480 + 210
         self.assertEqual(self.failed(mine, host=True), [])
         self.assertEqual(self.failed(mine), sorted([LATE, "no lost wake-up without host traffic"]))
-        mine["main_scan"]["calls"][0]["returns"][1] = 981
+        returns[0] += 1
         self.assertEqual(self.failed(mine, host=True), [LATE])
+        returns[:] = [480, 981]
+        self.assertEqual(self.failed(mine, host=True), [LATE])
+
+    def test_a_lost_sleep_of_ours_is_settled_only_by_the_sweep(self):
+        from unittest import mock
+        mine, theirs = ours(), vendor()
+        mine["lost_ps"] = theirs["lost_ps"] = [100, 250]
+        self.assertEqual([side[0] for side in mainscan.verdicts(mine, theirs)], ["lost", "lost"])
+        sides = mainscan.verdicts(mine, theirs, ({5, 6}, {5}))
+        for judged in (False, True):
+            with mock.patch.object(mainscan, "LOST_JUDGED_BY_SWEEP", judged):
+                self.assertEqual(mainscan.settled_wfi(mine, theirs, ({5, 6}, {5})), [{4} if judged else set(), {4}])
+                self.assertEqual(mainscan.without_passes(mine, sides[0]) is mine, not judged)
 
     def test_a_pass_of_another_length_fails(self):
         mine = ours()
@@ -144,7 +153,7 @@ class TimerWakeUps(unittest.TestCase):
 
     def test_the_rom_sums_lose_exactly_the_proven_passes(self):
         mine, theirs = ours(), vendor()
-        sides = mainscan.verdicts(mine, theirs)
+        sides = mainscan.verdicts(mine, theirs, ({5, 6}, {4, 5}))
         frames = mainscan.without_passes(mine, sides[0])["rom_frames"]
         self.assertEqual([frame["regions"]["rom thread"]["insns"] for frame in frames], [154, 136])
         self.assertEqual(frames[1]["regions"]["rom thread"], theirs["rom_frames_all"][1]["regions"]["rom thread"])
@@ -160,10 +169,9 @@ class TimerWakeUps(unittest.TestCase):
             run.update(events={"wfi": [entry["t"] for entry in sleeps]}, events_all={
                 "frame_start": [0, 1100], "wfi": [entry["t"] for entry in sleeps]}, wfi_keys=[
                 (1, int(entry["end"] > 200), entry["done"], 0, mainscan.LOOP_WFI, entry["done"]) for entry in sleeps])
-        ticks = {"pass": True, "extra": []}
         for where, left in ((None, 0), (80, 1)):
             theirs["main_scan"]["hits"][TICK]["entered"] = where
-            row, a, b = accept.scanned(mine, theirs, theirs, ticks, False)
+            row, a, b = accept.scanned(mine, theirs, False)
             self.assertEqual(row["pass"], not left)
             self.assertEqual(len(accept.wfi_pairs(a, b, 0)[1]["unpaired_ours"]), left)
 
@@ -184,7 +192,7 @@ class RecordedScan(unittest.TestCase):
         self.assertEqual({key[-2] for key in run["wfi_keys"] if key[-2]}, {mainscan.LOOP_WFI})
         self.assertEqual(len([key for key in run["wfi_keys"] if key[-2]]), len(scan["sleeps"]))
         self.assertTrue({sleep["by"][0] for sleep in scan["sleeps"] if sleep["by"]} >= {17, 19, 20})
-        row = mainscan.scan_rows(run, copy.copy(run), True)
+        row = accept.scanned(run, copy.copy(run), True)[0]
         self.assertTrue(row["pass"], row)
 
 

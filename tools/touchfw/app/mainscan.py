@@ -10,6 +10,7 @@ ROM_CODE = 0x8000
 TICK, CONVERSION, BYTE = 17, 19, 20
 SUMS = ("insns", "wait", "w1", "tail", "w3")
 PLACES = ("loop", "rom", "flash")
+LOST_JUDGED_BY_SWEEP = False
 
 
 def instruction_sums(cycles):
@@ -46,6 +47,8 @@ class ScanLog:
             if call["entered"] is None:
                 call["entered"] = start
             if self.passing is not None:
+                if self.passing["resumed"] is None:
+                    self.passing["resumed"] = start
                 self.passing["pass_ps"] += end - start
                 self.passing["sums"] = added(self.passing["sums"],
                                              instruction_sums(round((end - start) / self.chip.cycle_ps)))
@@ -85,7 +88,7 @@ class ScanLog:
                 self.asleep = {"t": self.chip.now(), "call": len(self.calls) - 1, "done": self.call["done"],
                                "entered": self.call["entered"], "rows": len(self.profile.row_times)
                                - self.call["rows"], "wfi": len(self.log.events.wfi_keys) - 1, "by": None,
-                               "end": None, "pass_ps": 0, "sums": (0,) * len(SUMS), "again": False}
+                               "end": None, "resumed": None, "pass_ps": 0, "sums": (0,) * len(SUMS), "again": False}
                 self.sleeps.append(self.asleep)
         elif event == "exception" and data["exc"] in (TICK, CONVERSION, BYTE):
             handler = self.log.handlers[-1]
@@ -139,53 +142,50 @@ def not_later(mine, theirs):
     return mine["entered"] is not None and (theirs["entered"] is None or mine["entered"] <= theirs["entered"])
 
 
-def our_sleep(sleep, hit, other):
+def our_sleep(sleep, hit, other, lost):
+    if lost:
+        return "lost"
     if hit is None or other is None:
         return "unproven"
     if other["asleep"]:
-        if same_place(hit, other):
-            return "same"
-        return "moved" if sleep["by"][0] == BYTE or ahead(hit, other) else "unproven"
+        return "moved" if ahead(hit, other) else "unproven"
     if sleep["by"][0] in (TICK, BYTE) and same_place(hit, other) and not_later(hit, other):
         return "extra"
     return "unproven"
 
 
-def vendor_sleep(sleep, hit, other, prevented):
-    if sleep["by"] in prevented:
-        return "extra"
+def vendor_sleep(sleep, hit, other, lost):
+    if lost:
+        return "lost"
     if hit is None or other is None:
         return "unproven"
     if other["asleep"]:
-        return our_sleep(sleep, other, hit)
+        return "moved" if ahead(other, hit) else "unproven"
     if ahead(other, hit) or same_place(hit, other) and not_later(other, hit):
         return "extra"
     return "unproven"
 
 
-def verdicts(ours, vendor, prevented=()):
-    mine, theirs = ours["main_scan"], vendor["main_scan"]
-    out = []
-    for run, image, other, judge in ((ours, mine, theirs, our_sleep),
-                                     (vendor, theirs, mine, lambda *args: vendor_sleep(*args, prevented))):
-        out.append([judge(sleep, image["hits"].get(sleep["by"]), other["hits"].get(sleep["by"]))
-                    if sleep["t"] <= run["end_ps"] else None for sleep in image["sleeps"]])
-    return out
+def lost_sleeps(run):
+    lost = run["lost_ps"]
+    return [bisect_right(lost, sleep["t"]) > bisect_left(lost, sleep["t"]) for sleep in run["main_scan"]["sleeps"]]
 
 
-def prevented_ticks(vendor, extra):
-    seen, out = Counter(), set()
-    for k, tick in enumerate(vendor["log"]["ticks"]):
-        key = TICK, tick["handler"]["source"]
-        seen[key] += 1
-        if k in extra:
-            out.add(key + (seen[key],))
-    return out
+def verdicts(ours, vendor, paired=((), ())):
+    sides = (ours, vendor, our_sleep), (vendor, ours, vendor_sleep)
+    return [["paired" if sleep["wfi"] in common else
+             judge(sleep, run["main_scan"]["hits"].get(sleep["by"]), other["main_scan"]["hits"].get(sleep["by"]), lost)
+             for sleep, lost in zip(run["main_scan"]["sleeps"], lost_sleeps(run))]
+            for (run, other, judge), common in zip(sides, paired)]
 
 
-def settled_wfi(ours, vendor, prevented=()):
-    return [{sleep["wfi"] for sleep, verdict in zip(run["main_scan"]["sleeps"], side) if verdict not in (None, "unproven")}
-            for run, side in zip((ours, vendor), verdicts(ours, vendor, prevented))]
+def settling(mine):
+    return ("extra", "moved") + (() if mine and not LOST_JUDGED_BY_SWEEP else ("lost",))
+
+
+def settled_wfi(ours, vendor, paired=((), ())):
+    return [{sleep["wfi"] for sleep, verdict in zip(run["main_scan"]["sleeps"], side) if verdict in settling(mine)}
+            for mine, run, side in zip((True, False), (ours, vendor), verdicts(ours, vendor, paired))]
 
 
 def pass_cost(run):
@@ -193,9 +193,11 @@ def pass_cost(run):
     return passes.most_common()
 
 
-def without_passes(run, side, key="rom_frames"):
+def without_passes(run, side, mine=True):
+    key = "rom_frames" if mine else "rom_frames_all"
     cost = pass_cost(run)
-    extra = [sleep["end"] for sleep, verdict in zip(run["main_scan"]["sleeps"], side) if verdict == "extra"]
+    gone = [kind for kind in settling(mine) if kind != "moved"]
+    extra = [sleep["end"] for sleep, verdict in zip(run["main_scan"]["sleeps"], side) if verdict in gone]
     if not cost or not extra:
         return run
     frames = []
@@ -214,13 +216,16 @@ def call_sleeps(run, side, wanted=None):
 
 
 def lost_waits(run):
-    lost = run["lost_ps"]
-    return {(sleep["call"], sleep["rows"]) for sleep in run["main_scan"]["sleeps"]
-            if bisect_right(lost, sleep["t"]) > bisect_left(lost, sleep["t"])}
+    out = {}
+    for sleep, lost in zip(run["main_scan"]["sleeps"], lost_sleeps(run)):
+        if lost and sleep["resumed"] is not None:
+            key = sleep["call"], sleep["rows"]
+            out[key] = out.get(key, 0) + sleep["resumed"] - sleep["t"]
+    return out
 
 
-def scan_rows(ours, vendor, host, prevented=()):
-    sides = verdicts(ours, vendor, prevented)
+def scan_rows(ours, vendor, host, paired=((), ())):
+    sides = verdicts(ours, vendor, paired)
     cycle_ps = vendor["cycle_ps"]
     mine, theirs = ours["main_scan"]["calls"], vendor["main_scan"]["calls"]
     whole = [call for call in mine if call["t1"] <= ours["end_ps"]]
@@ -228,12 +233,12 @@ def scan_rows(ours, vendor, host, prevented=()):
     costs = pass_cost(ours), pass_cost(vendor)
     sleeps = [call_sleeps(run, side) for run, side in zip((ours, vendor), sides)]
     extras = call_sleeps(ours, sides[0], "extra")
-    skipped = lost_waits(ours) if host else set()
-    late, over, uneven, phase = [], [], [], 0
+    skipped = lost_waits(ours) if host else {}
+    late, over, uneven, longer, phase = [], [], [], [], 0
 
-    def compare(k, what, a, b, skip=()):
+    def compare(k, what, a, b, skip={}):
         for n, (x, y) in enumerate(zip(a, b)):
-            if x > y and (k, n) not in skip:
+            if x - skip.get((k, n), 0) > y:
                 late.append([k, what, n, round((x - y) / cycle_ps)])
 
     def more(k, what, a, b):
@@ -243,9 +248,9 @@ def scan_rows(ours, vendor, host, prevented=()):
         for what in ("ends", "starts", "cb", "returns"):
             if len(a[what]) != len(b[what]):
                 uneven.append([k, what, len(a[what]), len(b[what])])
-            compare(k, what, a[what], b[what], skipped if what in ("cb", "returns") else ())
+            compare(k, what, a[what], b[what], skipped if what in ("cb", "returns") else {})
         compare(k, "call", [a["t0"], a["t1"]], [b["t0"], b["t1"]],
-                {(k, 1)} if (k, len(a["returns"]) - 1) in skipped else ())
+                {(k, 1): skipped.get((k, len(a["returns"]) - 1), 0)})
         if a["insns"]["loop"] - b["insns"]["loop"] != PASS_INSNS * (sleeps[0][k] - sleeps[1][k]):
             uneven.append([k, "passes", a["insns"]["loop"] - b["insns"]["loop"], sleeps[0][k] - sleeps[1][k]])
         more(k, "other ROM instructions", a["insns"]["rom"], b["insns"]["rom"])
@@ -254,6 +259,8 @@ def scan_rows(ours, vendor, host, prevented=()):
             phase += 1
             continue
         more(k, "flash and handler cycles", a["ps"]["flash"] + a["handlers"], b["ps"]["flash"] + b["handlers"])
+        if host and not extras[k] and a["t1"] - a["t0"] > b["t1"] - b["t0"]:
+            longer.append([k, round((a["t1"] - a["t0"] - b["t1"] + b["t0"]) / cycle_ps)])
         if not host or extras[k]:
             more(k, "duration cycles", a["t1"] - a["t0"], b["t1"] - b["t0"])
             more(k, "active cycles", *work)
@@ -269,7 +276,8 @@ def scan_rows(ours, vendor, host, prevented=()):
     residual = max((abs(call["residual"]) for call in whole + theirs), default=cycle_ps) / cycle_ps
     unproven = [[side, list(sleep["by"] or ()), sleep["call"], sleep["done"]]
                 for side, run, judged in zip(("ours", "vendor"), (ours, vendor), sides)
-                for sleep, verdict in zip(run["main_scan"]["sleeps"], judged) if verdict == "unproven"]
+                for sleep, verdict in zip(run["main_scan"]["sleeps"], judged)
+                if verdict == "unproven" and sleep["t"] <= run["end_ps"]]
     conditions = {
         "every call has its partner": bool(whole) and len(whole) <= len(theirs),
         "the cycles of every call add up": residual < 0.5,
@@ -282,9 +290,10 @@ def scan_rows(ours, vendor, host, prevented=()):
         "no more work, duration or ROM code outside the loop than the vendor's": not over}
     if not host:
         conditions["no lost wake-up without host traffic"] = not ours["lost"]
-    kinds = [Counter(verdict for verdict in side if verdict) for side in sides]
+    kinds = [Counter(side) for side in sides]
     return {"pass": all(conditions.values()), "conditions": conditions, "calls": len(pairs),
             "sleeps": {"ours": dict(kinds[0]), "vendor": dict(kinds[1])}, "unproven": unproven, "late": late,
             "over": over, "uneven": uneven, "residual": residual, "calls_with_other_byte_count": phase,
+            "longer_calls_without_an_extra_pass": longer,
             "waits_with_a_lost_wake_up": len(skipped),
             "pass_cost": [[list(sums), ps, n] for cost in costs for (sums, ps), n in cost]}

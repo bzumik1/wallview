@@ -1271,7 +1271,8 @@ def frames_prefetch(image_path, symbols):
     with ProcessPoolExecutor(GATE_WORKERS) as pool:
         jobs = {(str(image_path), scenario, corner): pool.submit(frames_both, image_path, symbols["publish"], scenario,
                                                                  corner)
-                for corner in CORNERS for scenario in wait_scenarios() + quiet_scenarios()}
+                for corner in CORNERS for scenario in wait_scenarios() + quiet_scenarios()
+                if (str(image_path), scenario, corner) not in FRAMES_RUNS}
         FRAMES_RUNS.update({key: job.result() for key, job in jobs.items()})
         jobs = {(image, scenario, again): pool.submit(frames_both, image_path, symbols["publish"], scenario, again)
                 for image, scenario, corner in jobs
@@ -1317,7 +1318,7 @@ def insn_items(name, ours, vendor, items):
 def wait_scenario(image_path, symbols, scenario):
     name = scenario[0]
     ours, vendor, _ = frames_pair(image_path, symbols, scenario, BASE_CORNER)
-    _, ours, vendor = scanned(ours, vendor, vendor, tick_rows(ours, vendor), scenario[3])
+    _, ours, vendor = scanned(ours, vendor, scenario[3])
     items = {f"{name}: every conversion replays the vendor's conversion times and noise": ours["misses"] == 0}
     for region in WAIT_REGIONS:
         o, v = ours["regions"][region], vendor["regions"][region]
@@ -1437,17 +1438,18 @@ def wfi_index_pairs(ours, vendor):
             if key in theirs and all(key[n] <= k for n, k in limits.items())]
 
 
-def scanned(ours, vendor, judged, ticks, host):
+def scanned(ours, judged, host):
     if "main_scan" not in ours:
         return None, ours, judged
-    prevented = mainscan.prevented_ticks(vendor, ticks["extra"]) if GATE_TICK_PAIRING and ticks["pass"] else ()
-    row = mainscan.scan_rows(ours, judged, host, prevented)
+    both = wfi_index_pairs(ours, judged)
+    paired = {i for _, i, _ in both}, {j for _, _, j in both}
+    row = mainscan.scan_rows(ours, judged, host, paired)
     if not GATE_MAIN_SCAN:
         return row, ours, judged
-    settled = mainscan.settled_wfi(ours, judged, prevented)
-    sides = mainscan.verdicts(ours, judged, prevented)
-    return (row, dict(mainscan.without_passes(ours, sides[0]), settled_wfi=settled[0]),
-            dict(mainscan.without_passes(judged, sides[1], "rom_frames_all"), settled_wfi=settled[1]))
+    settled = mainscan.settled_wfi(ours, judged, paired)
+    mine, theirs = mainscan.verdicts(ours, judged, paired)
+    return (row, dict(mainscan.without_passes(ours, mine), settled_wfi=settled[0]),
+            dict(mainscan.without_passes(judged, theirs, False), settled_wfi=settled[1]))
 
 
 def wfi_pairs(ours, vendor, exempt_until):
@@ -2041,7 +2043,9 @@ def quiet_items(image_path, symbols, items, info, findings):
                 continue
             findings += [f["kind"] for f in pair[0]["findings"]]
             ticks, paired = tick_paired(*pair)
-            row = scanned(*pair, paired if GATE_TICK_PAIRING and ticks["pass"] else pair[1], ticks, scenario[3])[0]
+            row = scanned(pair[0], paired if GATE_TICK_PAIRING and ticks["pass"] else pair[1], scenario[3])[0]
+            items[f"{name}: {arm}every tick of the vendor without a partner is proven"] = (
+                ticks["pass"] or not ticks["extra"])
             items[f"{name}: {arm}every conversion replays the vendor's conversion times and noise"] = (
                 pair[0]["misses"] == 0)
             items.update({f"{name}: {arm}main_scan: {what}": ok for what, ok in row["conditions"].items()})
@@ -2057,7 +2061,7 @@ def first_frames_check(image_path, symbols):
         items[f"{name}: every conversion replays the vendor's conversion times and noise"] = ours["misses"] == 0
         ticks, paired = tick_paired(ours, vendor)
         judged = paired if GATE_TICK_PAIRING and ticks["pass"] else vendor
-        scan, ours, judged = scanned(ours, vendor, judged, ticks, scenario[3])
+        scan, ours, judged = scanned(ours, judged, scenario[3])
         paired = dict(paired, settled_wfi=judged.get("settled_wfi", ()))
         rows = frames_rows(ours, judged, options["flash_fetch_ws"])
         info[name] = {"events": rows, "marks": insn_items(name, ours, judged, items)}
@@ -2082,7 +2086,7 @@ def first_frames_check(image_path, symbols):
                 findings += [f["kind"] for f in early[0]["findings"]]
                 again, against = tick_paired(*early)
                 unticked = against if GATE_TICK_PAIRING and again["pass"] else early[1]
-                scan, mine, theirs = scanned(*early, unticked, again, scenario[3])
+                scan, mine, theirs = scanned(early[0], unticked, scenario[3])
                 info[name]["stalls"]["early"] = frames_rows(mine, theirs, options["flash_fetch_ws"])
                 if scan is not None and GATE_MAIN_SCAN:
                     info[name]["stalls"]["early_main_scan"] = scan
