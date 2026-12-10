@@ -154,7 +154,7 @@ Dev panel only, closed. Opening it is rescue and no step here. Conventions, file
 2. #293 and #295 merged, this branch updated on top of them, CI green with `PIN OK`, and the Lima VM build with both pinned hashes.
 3. `obc-stage.sh` of that tree takes this `idbloader.img`, and its `s2` also takes #295's `u-boot.itb` (section 6). The run sheet pins the script's SHA-256.
 4. Fable GO on the final head, the coordinator's GO, and Jakub's own sentence.
-5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. For golden, the SHA-256 of the image in `backup` equals that of a build with both. Until then no 666 MHz start.
+5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. For golden, `golden_sha256` in `wallview-state status` equals the SHA-256 of an image built with both (`backup` is larger than the image, so do not hash the partition). Until then no 666 MHz start.
 6. State B4: vendor chain from copy 2, sector 64 zero, `verify` clean against the backup.
 
 Images (`$N`): the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec` (section 6), with the `u-boot.itb` on the panel (`$T`). `$B` is the backup. Each file is followed by its full SHA-256.
