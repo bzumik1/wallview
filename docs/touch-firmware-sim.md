@@ -170,8 +170,12 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   (`fetches`), data reads (`beats`), vectors, the taken branches per refill class (`branches`, `busy_branches`) and
   the executed `wfi`. The counts are the slope of the time in N: on a fixed path the time at N minus the time at 0 is
   N × (fetches + beats + vectors + refill × branches), with each class's own refill and with the polled passes below
-  added back. Interrupts and timer events arrive at absolute times, so the path, the polling loops and the number of
-  sleeps change with N; every value of N and of the refill options has to be simulated, never interpolated.
+  added back. This holds at every mark: an instruction is stamped (`now()` in a listener, a call watch or a
+  peripheral access) after its own fetch, which `fetches` already contains, so a store has the same stamp offset at
+  `%4 == 0` and at `%4 == 2`. `chip.insn_t0` is the time before that fetch, the instruction boundary at which an
+  interrupt can be taken. Interrupts and timer events arrive at absolute times, so the path, the polling loops and
+  the number of sleeps change with N; every value of N and of the refill options has to be simulated, never
+  interpolated.
 - **Idle polling.** A pass of a polling loop that did nothing is moved from `fetch_counts` to `chip.poll_counts`
   (`iterations` counts the passes), so that waiting is not compared as work. A pass counts as idle when a `b` or a
   taken conditional in flash jumps back to the same loop head with the same registers, flags and RAM as the last

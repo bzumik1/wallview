@@ -263,6 +263,7 @@ class Chip:
         self.horizon = 0
         self.in_emulation = False
         self.cur_t0 = 0
+        self.insn_t0 = 0
         self.cur_block = None
         self.cur_block_last = None
         self.fetch_word = None
@@ -630,15 +631,17 @@ class Chip:
             self.stop_req = ("fault", address, f"instruction outside ARMv6-M: {ins.mnemonic} at {address:#06x}")
             uc.emu_stop()
             return
-        stall_ps = self._fetch(ins) if self.fetch_model else 0
+        self.insn_t0 = self.t
+        if self.fetch_model:
+            self.t += self._fetch(ins)
         if ins.mnemonic == "wfi":
-            self.t += round(ins.cycles * self.cycle_ps) + stall_ps
+            self.t += round(ins.cycles * self.cycle_ps)
             self.coverage.add(address)
             self.stop_req = ("wfi", address)
             uc.emu_stop()
             return
         self.cur_t0 = self.t
-        self.t += round(ins.cycles * self.cycle_ps) + stall_ps
+        self.t += round(ins.cycles * self.cycle_ps)
         self.prev_cond = ins.cond_target
         self.coverage.add(address)
         if address in self.watch_entry or address in self.watch_return:
