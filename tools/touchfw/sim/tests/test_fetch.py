@@ -2,6 +2,7 @@ import struct
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from unicorn import arm_const
 
@@ -101,7 +102,7 @@ def trace(code, n, pend=(), step=None, **options):
     steps = []
 
     def record(address):
-        steps.append((address, chip.cur_t0, dict(chip.fetch_counts)))
+        steps.append((address, chip.insn_t0, dict(chip.fetch_counts), chip.now()))
         for item in [item for item in waiting if item[0] == address]:
             waiting.remove(item)
             chip.pend_irq(item[1])
@@ -115,7 +116,13 @@ def trace(code, n, pend=(), step=None, **options):
         chip.run(end if step is None else max(chip.t, t0) + step * chip.cycle_ps)
     if len(steps) <= n:
         raise AssertionError(f"only {len(steps)} instructions ran: {chip.findings}")
-    return [(address, (t - t0) / chip.cycle_ps, counts) for address, t, counts in steps[:n + 1]], chip
+    return [(address, (t - t0) / chip.cycle_ps, counts, (mark - t0) / chip.cycle_ps)
+            for address, t, counts, mark in steps[:n + 1]], chip
+
+
+def stall_cycles(counts, ws, refill):
+    return ws * (counts["fetches"] + counts["beats"] + counts["vectors"] + refill[0] * counts["branches"]
+                 + refill[1] * counts["busy_branches"])
 
 
 def stalls(code, n, ws=1, **options):
@@ -361,18 +368,52 @@ class State(unittest.TestCase):
                     parts, _ = trace(LOOP, 40, ws=2, refill=refill, model=model, step=step, **LOOP_OPTIONS)
                     self.assertEqual(parts, whole, (model, refill, step))
 
-    def test_time_is_the_zero_wait_state_time_plus_the_counts(self):
+    def test_every_mark_is_the_zero_wait_state_mark_plus_the_counts(self):
         for model in ("word", "line"):
             free, _ = trace(LOOP, 40, ws=0, model=model, **LOOP_OPTIONS)
             for ws in (1, 2, 3):
                 for refill in CORNERS:
                     waited, chip = trace(LOOP, 40, ws=ws, refill=refill, model=model, **LOOP_OPTIONS)
-                    counts = waited[-1][2]
                     self.assertEqual(chip.poll_counts["iterations"], 0)
-                    self.assertEqual([k for k, v in counts.items() if not v], ["wfi"])
-                    accesses = (waited[-2][2]["fetches"] + counts["beats"] + counts["vectors"]
-                                + refill[0] * counts["branches"] + refill[1] * counts["busy_branches"])
-                    self.assertEqual(waited[-1][1] - free[-1][1], ws * accesses, (model, ws, refill))
+                    self.assertEqual([k for k, v in waited[-1][2].items() if not v], ["wfi"])
+                    self.assertEqual([w[3] - f[3] for w, f in zip(waited, free)],
+                                     [stall_cycles(w[2], ws, refill) for w in waited], (model, ws, refill))
+
+    def marks(self, code, ws, model, refill=(0, 0), **options):
+        chip = make_chip(code, ws=ws, model=model, refill=refill, regs=(("r1", 0x40002800),), **options)
+        marks = []
+
+        def mark(*_):
+            marks.append(((chip.now() - chip.halted_until) / chip.cycle_ps, dict(chip.fetch_counts)))
+
+        chip.mmio_listeners.append(mark)
+        chip.add_call_watch(0x100, SimpleNamespace(on_entry=lambda c: mark() or "token",
+                                                   on_return=lambda c, token: mark()))
+        chip.run(chip.halted_until + 60 * chip.cycle_ps)
+        return marks
+
+    def test_a_store_to_a_peripheral_is_stamped_after_its_own_fetch(self):
+        for model in ("word", "line"):
+            for ws in (0, 1, 2):
+                for code, at in (([STR_R0_R1, SELF], 0), ([ALU, STR_R0_R1, SELF], 1)):
+                    marks = self.marks({0xC0: code}, ws, model)
+                    self.assertEqual([t for t, _ in marks], [at + ws], (model, ws))
+                    self.assertEqual(marks[0][1]["fetches"], 1)
+                self.assertEqual([t for t, _ in self.marks({0xC2: [ALU, STR_R0_R1, SELF]}, ws, model, start=0xC2)],
+                                 [1 + ws * (2 if model == "word" else 1)], (model, ws))
+
+    def test_peripheral_and_call_marks_are_the_zero_wait_state_marks_plus_the_counts(self):
+        code = {0xC0: (STR_R0_R1, *bl(0xC2, 0x100), STR_R0_R1, STR_R0_R1, SELF),
+                0x100: [STR_R0_R1, STR_R0_R1, ldr_literal(0, 0x104, 0x120), STR_R0_R1, BX_LR]}
+        for model in ("word", "line"):
+            free = self.marks(code, 0, model)
+            self.assertEqual(len(free), 8)
+            for ws in (1, 2):
+                for refill in CORNERS:
+                    marks = self.marks(code, ws, model, refill)
+                    self.assertEqual([w[0] - f[0] for w, f in zip(marks, free)],
+                                     [stall_cycles(counts, ws, refill) for _, counts in marks], (model, ws, refill))
+                    self.assertEqual([counts for _, counts in marks], [counts for _, counts in free])
 
     def test_the_counts_do_not_depend_on_the_wait_states(self):
         counts = [trace(LOOP, 40, ws=ws, refill=refill, **LOOP_OPTIONS)[0][-1][2]

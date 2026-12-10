@@ -335,10 +335,21 @@ FETCH = [
      "self.uniform_fetch_ws = 0 if self.fetch_model else self.config.flash_fetch_ws",
      "self.uniform_fetch_ws = self.config.flash_fetch_ws"),
     ("chip.py", "fetch: wfi fetches for free",
-     "            self.t += round(ins.cycles * self.cycle_ps) + stall_ps\n            self.coverage.add(address)\n"
-     "            self.stop_req = (\"wfi\"",
-     "            self.t += round(ins.cycles * self.cycle_ps)\n            self.coverage.add(address)\n"
-     "            self.stop_req = (\"wfi\""),
+     "        if self.fetch_model:\n            self.t += self._fetch(ins)\n",
+     "        if self.fetch_model:\n            stall_ps = self._fetch(ins)\n"
+     "            self.t += 0 if ins.mnemonic == \"wfi\" else stall_ps\n"),
+    ("chip.py", "fetch: an instruction starts after its own fetch",
+     "        self.insn_t0 = self.t\n        if self.fetch_model:\n            self.t += self._fetch(ins)\n",
+     "        if self.fetch_model:\n            self.t += self._fetch(ins)\n        self.insn_t0 = self.t\n"),
+    ("chip.py", "fetch: an instruction is stamped before its own fetch",
+     "        if self.fetch_model:\n            self.t += self._fetch(ins)\n"
+     "        if ins.mnemonic == \"wfi\":\n            self.t += round(ins.cycles * self.cycle_ps)\n"
+     "            self.coverage.add(address)\n            self.stop_req = (\"wfi\", address)\n"
+     "            uc.emu_stop()\n            return\n        self.cur_t0 = self.t\n",
+     "        if self.fetch_model:\n            self.t += self._fetch(ins)\n"
+     "        if ins.mnemonic == \"wfi\":\n            self.t += round(ins.cycles * self.cycle_ps)\n"
+     "            self.coverage.add(address)\n            self.stop_req = (\"wfi\", address)\n"
+     "            uc.emu_stop()\n            return\n        self.cur_t0 = self.insn_t0\n"),
     ("chip.py", "fetch: the word survives a reset",
      "        self.fetch_word = None\n        self.fetch_prev = None\n        self.fetch_prev_after_load = False\n",
      "        self.fetch_word = getattr(self, \"fetch_word\", None)\n        self.fetch_prev = None\n"
