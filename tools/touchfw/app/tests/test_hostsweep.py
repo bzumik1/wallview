@@ -67,16 +67,26 @@ class Judging(unittest.TestCase):
         result = hostsweep.judge(side, side, True, wanted)
         self.assertFalse(result["conditions"]["every point that was asked for is there"])
 
-    def test_an_edge_sweep_without_a_hit_in_the_last_row_fails(self):
-        what = "the edges reach a lost wake-up in the last row of a pass on both images"
-        hit, none = [record(0, [lost(last_row=True)], edges={})], [record(0, edges={})]
-        self.assertNotIn(what, failed(hit, hit))
-        self.assertIn(what, failed(hit, none))
-        self.assertIn(what, failed(none, none))
+    def test_every_edge_needs_a_hit_of_its_own_in_the_last_row(self):
+        points = [{"host": 1, "edges": ["report last event, last row", "report last event, middle row"]},
+                  {"host": 2, "edges": ["acknowledge last event, last row"]}]
+        hit = [record(1, [lost(last_row=True)]), record(2, [lost(last_row=True)])]
+        half = [record(1, [lost(last_row=True)]), record(2, [lost()])]
+        self.assertEqual(hostsweep.unreached(points, hit, hit), [])
+        self.assertEqual(hostsweep.unreached(points, hit, half), ["acknowledge last event, last row"])
 
-    def test_a_return_hit_asks_for_the_other_model(self):
-        result = hostsweep.judge([record(0)], [record(0, return_hits={"stall": 0, "pop": 13})])
-        self.assertEqual(result["also_run"], {"return=tail_chain": ["vendor"], "stalls": []})
+    def test_a_window_is_measured_only_with_both_neighbours_of_a_hit(self):
+        def coarse(hosts, **changes):
+            return hostsweep.clusters([record(host, [lost()] if host == 5 else [], **changes) for host in hosts])[1]
+        self.assertEqual([coarse(hosts) for hosts in ((4, 5, 6), (3, 4, 5, 7), (3, 4, 5), (3, 5))], [0, 1, 0, 1])
+        self.assertEqual(coarse((3, 4, 5, 7), edges={}), 0)
+
+    def test_a_hit_of_the_model_asks_for_the_other_variant_once(self):
+        a = hostsweep.summary([record(0)])
+        b = hostsweep.summary([record(0, return_hits={"stall": 0, "pop": 13}, open_stalls=2)])
+        self.assertEqual(hostsweep.variants(a, a, {"corner": "c", "early": False}), [])
+        self.assertEqual(hostsweep.variants(a, b, {"corner": "c", "early": False}), ["c return=tail_chain", "--early"])
+        self.assertEqual(hostsweep.variants(a, b, {"corner": "c return=tail_chain", "early": True}), [])
 
     def test_one_worse_number_fails_its_own_condition(self):
         base = [record(0), record(1, [lost()])]
@@ -180,7 +190,8 @@ class Points(unittest.TestCase):
         self.assertEqual(hostsweep.anchored(other, points[0]) - hostsweep.anchored(self.REF, points[0]), 5000)
         with self.assertRaises(SystemExit):
             hostsweep.tick_points([self.REF, other], 1, "last", read=True)
-        pinned = {"image": "a", "host": 70000, "scenario": "three", "corner": "c", "first": 1, "table": []}
+        pinned = {"image": "a", "host": 70000, "scenario": "three", "corner": "c", "early": False, "first": 1,
+                  "table": []}
         self.assertIsNone(hostsweep.own_reference(None, pinned, "b", [{"host": 3}]))
         self.assertEqual(hostsweep.own_reference(None, pinned, "a", points), pinned)
         with self.assertRaises(SystemExit):

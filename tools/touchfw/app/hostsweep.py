@@ -29,10 +29,10 @@ FINGERS = accept.WAIT_THREE_FINGERS
 SCENARIOS = {
     "driver": {"fingers": accept.FIRST_FRAMES_FINGER, "after_ms": 0, "frames": 3, "end_ms": 350, "host": True},
     "three": {"fingers": FINGERS, "after_ms": 299, "frames": 12, "end_ms": 718, "host": True},
-    "palm": {"fingers": accept.PALM_RUN_FINGERS, "after_ms": 999, "frames": 12, "end_ms": 1275, "host": True},
+    "palm": {"fingers": accept.PALM_RUN_FINGERS, "after_ms": 1699, "frames": 12, "end_ms": 2150, "host": True},
     "idle host-off": {"fingers": (), "after_ms": 299, "frames": 12, "end_ms": 480, "host": False},
     "three host-off": {"fingers": FINGERS, "after_ms": 299, "frames": 12, "end_ms": 1050, "host": False},
-    "palm host-off": {"fingers": accept.PALM_RUN_FINGERS, "after_ms": 999, "frames": 12, "end_ms": 1800,
+    "palm host-off": {"fingers": accept.PALM_RUN_FINGERS, "after_ms": 1699, "frames": 12, "end_ms": 2450,
                       "host": False}}
 SOURCES = ("hostsweep.py", "mainscan.py", "accept.py", "rom.py", "../sim/chip.py", "../sim/periph.py",
            "../sim/host.py", "../sim/system.py", "../sim/frontend.py")
@@ -95,7 +95,7 @@ class CallLog:
 class Forks:
     def __init__(self, points, after_ps, host, jobs, last_frame=None):
         self.points, self.after_ps, self.host, self.jobs = points, after_ps, host, jobs
-        self.last_frame, self.hits = last_frame, {}
+        self.last_frame, self.hits, self.counted = last_frame, {}, {}
         self.point, self.at, self.failed, self.started = {}, None, 0, None
 
     def attach(self, sim, events, profile, log):
@@ -106,8 +106,13 @@ class Forks:
                                         for name in ("main_scan", "noise_listen")})
         if self.last_frame is not None:
             sim.panel.judged = lambda t0_ns: self.frames() <= self.last_frame
+        sim.chip.listen(self.count)
         if not self.host or any(point.get("tick") is not None for point in self.points):
             sim.chip.schedule(self.after_ps, self.split, owner="accept")
+
+    def count(self, event, t, data):
+        if event == "exception" and (self.last_frame is None or self.frames() <= self.last_frame):
+            self.counted = dict(self.sim.chip.return_counts)
 
     def __sub__(self, other):
         if self.at is None and self.sim.chip.event_now() >= self.after_ps:
@@ -168,10 +173,10 @@ def image_digest(image):
     return hashlib.sha256(system.load_image(image)[0]).hexdigest()
 
 
-def run_point(image, publish, name, corner, table, forks, end_ms=None):
+def run_point(image, publish, name, corner, table, forks, end_ms=None, early=False):
     spec = SCENARIOS[name]
     scenario = (name, spec["fingers"], end_ms or spec["end_ms"], spec["host"])
-    return accept.frames_run(image, publish, scenario, table, corner, TAIL_MS, partners=(),
+    return accept.frames_run(image, publish, scenario, table, corner, TAIL_MS, early, (),
                              irq_latency_ps=forks, attach=forks.attach)
 
 
@@ -293,7 +298,7 @@ def summarise(run, forks, first, frames):
         "calls": {name: spans([pair for pair in pairs if low <= pair[0] < high])
                   for name, pairs in forks.calls.calls.items()},
         "flash_and_handlers": both([(call["ps"]["flash"] + call["handlers"]) / cycle_ps for call in scans]),
-        "return_hits": {place: run["return_counts"][place] - forks.hits.get(place, 0)
+        "return_hits": {place: forks.counted.get(place, 0) - forks.hits.get(place, 0)
                         for place in accept.RETURN_PLACES},
         "open_stalls": sum(stalls["open"].values()),
         **exception_rows(run, low, high), "conversions": len(ends),
@@ -335,19 +340,20 @@ def geometry(run, forks, first, frames):
             "tick_handler": longest(mainscan.TICK), "byte_handler": longest(mainscan.BYTE)}
 
 
-def reference(image, publish, name, corner, pinned=None, host=0, end_ms=None):
+def reference(image, publish, name, corner, pinned=None, host=0, end_ms=None, early=False):
     spec = SCENARIOS[name]
     table = {tuple(key): (t0, t1, kind, tuple(rows)) for key, t0, t1, kind, rows in pinned["table"]} if pinned else {}
     forks = Forks((), spec["after_ms"] * accept.MS_PS, spec["host"], 1,
                   pinned["first"] + spec["frames"] if pinned else None)
     forks.point = {"host": host}
-    run = run_point(image, publish, name, corner, table, forks, end_ms)
+    run = run_point(image, publish, name, corner, table, forks, end_ms, early)
     first = pinned["first"] if pinned else max(forks.at[1] - 1, 0)
     record = summarise(run, forks, first, spec["frames"])
     if not record["whole"]:
         raise SystemExit(f"{name}, {corner}: {record['frame_starts']} frame starts, "
                          f"{first + spec['frames'] + 1} needed")
-    return {"scenario": name, "corner": corner, "image": image_digest(image), "host": host, "first": first,
+    return {"scenario": name, "corner": corner, "image": image_digest(image), "host": host,
+            "early": early, "first": first,
             "frames": spec["frames"], "cycle_ps": run["cycle_ps"],
             "frame_starts": [round(t / run["cycle_ps"], 2) for t in
                              run["events_all"]["frame_start"][first:first + spec["frames"] + 1]],
@@ -394,7 +400,8 @@ def own_reference(own, pinned, image, points):
     if not any(point.get("offset") is not None for point in points):
         return None
     own = own or pinned
-    if own["image"] != image or any(own[key] != pinned[key] for key in ("scenario", "corner", "first", "table")):
+    if own["image"] != image or any(
+            own[key] != pinned[key] for key in ("scenario", "corner", "early", "first", "table")):
         raise SystemExit("a moved tick is placed by the conversions of the image itself: give its own reference, "
                          "taken with --pinned")
     if any(point.get("host", 0) != own["host"] for point in points):
@@ -404,14 +411,14 @@ def own_reference(own, pinned, image, points):
 
 def sweep(image, publish, pinned, points, path, jobs=MAX_JOBS, frames=None, end_ms=None, own=None, edges=False):
     name, corner, digest = pinned["scenario"], pinned["corner"], image_digest(image)
-    spec, frames = SCENARIOS[name], frames or pinned["frames"]
+    spec, frames, early = SCENARIOS[name], frames or pinned["frames"], pinned["early"]
     own = own_reference(own, pinned, digest, points)
     at = max((point["frame"] for point in points if point.get("offset") is not None), default=0)
     end_ms = end_ms or window_end(pinned, at + frames)
     table = {tuple(key): (t0, t1, kind, tuple(rows)) for key, t0, t1, kind, rows in pinned["table"]}
     content = {key: pinned[key] for key in ("scenario", "corner", "first", "table")}
     header = {"scenario": name, "corner": corner, "frames": frames, "end_ms": end_ms, "image": digest,
-              "edges": edges, "source": source_digest(),
+              "edges": edges, "early": early, "source": source_digest(),
               "reference": hashlib.sha256(json.dumps(content).encode()).hexdigest(),
               "own": own and hashlib.sha256(json.dumps(own["geometry"]).encode()).hexdigest()}
     done = existing(Path(path), header)
@@ -432,7 +439,7 @@ def sweep(image, publish, pinned, points, path, jobs=MAX_JOBS, frames=None, end_
         forks.point = {"host": 0 if tick is None else group[0].get("host", 0)}
         parent = os.getpid()
         try:
-            run = run_point(image, publish, name, corner, table, forks, end_ms)
+            run = run_point(image, publish, name, corner, table, forks, end_ms, early)
             record = summarise(run, forks, first, frames)
             if record["whole"] and (edges or tick is not None):
                 shape = geometry(run, forks, first, frames)
@@ -576,13 +583,15 @@ def clusters(records):
         run.setdefault(group, set()).add(value)
         for row in record["lost"]:
             seen.setdefault((group, row["frame"], row["conversion"]), set()).add(value)
-    widths, coarse = {}, 0
+    widths, coarse, edges = {}, 0, any("edges" in record for record in records)
     for key, values in seen.items():
         widest = width = 0
         for value in sorted(values):
             width = width + 1 if value - 1 in values else 1
             widest = max(widest, width)
-            coarse += value - 1 not in run[key[0]] and value + 1 not in run[key[0]]
+            beside = [value + step in run[key[0]] for step in (-1, 1)]
+            cut = edges or value in (min(run[key[0]]), max(run[key[0]]))
+            coarse += not any(beside) if cut else not all(beside)
         widths[key] = widest
     return widths, coarse
 
@@ -777,9 +786,6 @@ def judge(ours, vendor, host=True, wanted=None):
         conditions.update(host_conditions(a, b, no_more))
     else:
         conditions["no lost wake-up without host traffic"] = not a["lost"]["n"]
-    if any("edges" in record for record in ours):
-        conditions["the edges reach a lost wake-up in the last row of a pass on both images"] = bool(
-            a["last_row"]["n"] and b["last_row"]["n"])
     for what in ("frames", "main_scan", "noise_listen"):
         path = (what,) if what == "frames" else ("calls", what)
         for part, words in (("cycles", "duration"), ("active", "active cycles")):
@@ -787,10 +793,28 @@ def judge(ours, vendor, host=True, wanted=None):
     marks = sorted(key for key in a["by_frame"] if key not in b["by_frame"] or any(
         a["by_frame"][key][part] > b["by_frame"][key][part] for part in spread))
     conditions["frame start, publish and INT edge of every frame no later (mean, max)"] = not marks
-    again = [side for side, one in (("ours", a), ("vendor", b)) if any(one["return_hits"].values())]
     return {"pass": all(conditions.values()), "conditions": conditions, "over": found, "later_marks": marks,
-            "also_run": {"return=tail_chain": again, "stalls": [side for side, one in (("ours", a), ("vendor", b))
-                                                                if one["open_stalls"]]}, "ours": a, "vendor": b}
+            "ours": a, "vendor": b}
+
+
+def variants(a, b, header):
+    out = []
+    if accept.RETURN_CORNER not in header["corner"] and any(any(side["return_hits"].values()) for side in (a, b)):
+        out += [f"{header['corner']}{accept.RETURN_CORNER}{variant}" for variant in accept.RETURN_VARIANTS]
+    if not header["early"] and (a["open_stalls"] or b["open_stalls"]):
+        out.append("--early")
+    return out
+
+
+def unreached(points, ours, vendor):
+    rows = [{record["host"] for record in side if record["whole"] and any(row.get("last_row") for row in
+                                                                        record["lost"])} for side in (ours, vendor)]
+    spans = {}
+    for point in points:
+        for name in point.get("edges", ()):
+            spans.setdefault(name, set()).add(point["host"])
+    return sorted(name for name, hosts in spans.items() if name.endswith("last row")
+                  and not all(hosts & hit for hit in rows))
 
 
 def points_from(text):
@@ -817,6 +841,7 @@ def main():
     ref.add_argument("--pinned")
     ref.add_argument("--host", type=int, default=0)
     ref.add_argument("--end-ms", type=int)
+    ref.add_argument("--early", action="store_true")
     ref.add_argument("--out", required=True)
     run = sub.add_parser("sweep")
     run.add_argument("--image", default="build")
@@ -864,7 +889,7 @@ def main():
             if args.command == "reference":
                 pinned = json.loads(Path(args.pinned).read_text()) if args.pinned else None
                 write(args.out, reference(image, publish, args.scenario, args.corner, pinned, args.host,
-                                          args.end_ms))
+                                          args.end_ms, args.early))
                 return 0
             pinned = json.loads(Path(args.reference).read_text())
             own = json.loads(Path(args.own).read_text()) if args.own else None
@@ -877,8 +902,12 @@ def main():
         handler = max(args.handler, ref["geometry"]["byte_handler"])
         spans = [edge_spans(ref, load(path)[1], handler) for path in args.probes]
         print(json.dumps(spans, indent=1))
-        write(args.out, [{"host": host} for host in sorted({
-            host for one in spans for low, high in one.values() for host in range(low, high + 1)})])
+        named = {}
+        for one in spans:
+            for name, (low, high) in one.items():
+                for host in range(low, high + 1):
+                    named.setdefault(host, set()).add(name)
+        write(args.out, [{"host": host, "edges": sorted(names)} for host, names in sorted(named.items())])
     elif args.command == "ticks":
         refs = [json.loads(Path(path).read_text()) for path in args.references]
         write(args.out, tick_points(refs, args.frame, args.row, args.read))
@@ -892,13 +921,20 @@ def main():
     else:
         (mine, ours), (theirs, vendor) = load(args.ours), load(args.vendor)
         same = all(mine[key] == theirs[key] for key in mine if key not in ("image", "own"))
-        wanted = {point_key(point) for point in points_from(args.points)}
-        result = judge(ours, vendor, SCENARIOS[mine["scenario"]]["host"], wanted)
-        result["conditions"]["one reference, corner and version of the tool"] = same
-        result["conditions"]["two different images"] = mine["image"] != theirs["image"]
-        result["pass"] = all(result["conditions"].values())
+        points = points_from(args.points)
+        spec = SCENARIOS[mine["scenario"]]
+        result = judge(ours, vendor, spec["host"], {point_key(point) for point in points})
+        missed = unreached(points, ours, vendor)
+        moved = any(point.get("edges") or point.get("offset") is not None for point in points)
+        result["conditions"].update({
+            "one reference, corner and version of the tool": same,
+            "two different images": mine["image"] != theirs["image"],
+            "as many frames as the scenario asks for": moved or mine["frames"] >= spec["frames"],
+            "every edge reaches a lost wake-up in the last row of a pass on both images": not missed})
+        result.update({"pass": all(result["conditions"].values()), "edges_without_a_hit": missed,
+                       "also_run": variants(result["ours"], result["vendor"], mine)})
         print(json.dumps(result, indent=1))
-        return int(not result["pass"])
+        return 1 if not result["pass"] else 2 if result["also_run"] else 0
     return 0
 
 

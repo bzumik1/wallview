@@ -63,10 +63,10 @@ data beats, blocked cycles, and each lost wake-up with its row, what ended it, i
 
 ## What is judged
 
-Zero tolerance, on the same points for both images. The run itself must be sound: two different images, every point that
-was asked for (a full period unless `--points` says otherwise, so a sample never passes), whole windows with the same
-number of frames, calls and reports, no panel data missed, no finding of the simulator, and collision windows measured
-in 1-cycle steps.
+Zero tolerance, on the same points for both images. The run itself must be sound: two different images, every point
+that was asked for (a full period unless `--points` says otherwise, so a sample never passes), whole windows with the
+same number of frames (a period sweep: all of the scenario), calls and reports, no panel data missed, no finding of the
+simulator, and collision windows measured in 1-cycle steps.
 
 - None lost in our flash loops, none without host traffic, none in another ROM loop where the vendor has none.
 - In ROM `main_scan` with host traffic, ours not above the vendor's in: points with a lost wake-up, number, number per
@@ -75,13 +75,14 @@ in 1-cycle steps.
 - Frame, `main_scan` and `noise_listen` duration and active cycles: mean and maximum not above the vendor's. Frame
   start, `publish` and INT edge per frame index, absolute and from the start of the frame, so the lead of our start-up
   hides nothing.
-- An edge sweep must show a lost wake-up in the last row of a pass on both images; without one it proves nothing.
+- Every edge must reach a lost wake-up in the last row of a pass on both images; without one it proves nothing.
 - A tick sweep is judged at every step instead: no lost wake-up in the row of the tick (without host traffic: in any
   row) that the vendor has not, no conversion, callback or return later in its call, blocked cycles, longest blocked
   stretch, flash and handler cycles and exception entry not above the vendor's.
 
-`also_run` names the simulator variants that a hit makes necessary, as in `accept.py`: `return=tail_chain` (append it to
-the corner) and open stall hits.
+`also_run` names the simulator variants that a hit makes necessary, as in `accept.py`: the corner with
+`return=tail_chain` appended, and `--early` (give it to `reference`) for open stall hits. The exit status is 0 only
+when none is left to run, 2 when this run passes and a variant is missing, and 1 when a condition fails.
 
 ## A phase is not a point on a circle
 
@@ -97,3 +98,5 @@ holes in it.
 So the step is one cycle. The core takes an exception on its own cycle grid, and single-cycle windows were seen; a
 sample at half cycles (240 phases over the window edges of `three`) showed no loss that both whole-cycle neighbours
 lack.
+
+The `palm` window starts at 1700 ms, when the palm lands; the run of the acceptance script ends before that.
