@@ -133,8 +133,8 @@ MUTANTS = [
     ("chip.py", "wfi wake blocked by PRIMASK",
      "        level = THREAD_PRIORITY\n        for exc, p in self.active:\n            level = min(level, p)\n        return best[1] < level",
      "        return best[1] < self.execution_priority()"),
-    ("chip.py", "no tail-chaining", "        best = self._takeable(level)\n        if best is not None:",
-     "        best = None\n        if best is not None:"),
+    ("chip.py", "no tail-chaining", "        best = self._takeable(level)\n        if best is not None and",
+     "        best = None\n        if best is not None and"),
     ("chip.py", "flags not stacked", "frame_xpsr = (xpsr & 0xF0000000) | (1 << 24)", "frame_xpsr = (1 << 24)"),
     ("chip.py", "flags not restored", "mu.reg_write(A.UC_ARM_REG_XPSR, (frame_xpsr & 0xF0000000) | (1 << 24) | ipsr)",
      "mu.reg_write(A.UC_ARM_REG_XPSR, (1 << 24) | ipsr)"),
@@ -285,11 +285,11 @@ FETCH = [
     ("chip.py", "fetch: refill of branches out of ROM",
      "        if prev.address < FLASH_SIZE:\n            self._refill(", "        if True:\n            self._refill("),
     ("chip.py", "fetch: refill of exception returns out of ROM",
-     "            if source is not None and source < FLASH_SIZE:", "            if source is not None:"),
-    ("chip.py", "fetch: no refill at an exception return", "                self._refill(True)",
-     "                pass"),
-    ("chip.py", "fetch: exception return pays the branch refill", "                self._refill(True)",
-     "                self._refill(False)"),
+     "        refilled = self.fetch_model and ins.address < FLASH_SIZE", "        refilled = self.fetch_model"),
+    ("chip.py", "fetch: no refill at an exception return", "            self._refill(True)\n",
+     "            pass\n"),
+    ("chip.py", "fetch: exception return pays the branch refill", "            self._refill(True)\n",
+     "            self._refill(False)\n"),
     ("chip.py", "fetch: refill ignored", "        self.t += words * self.flash_read_ps\n", "        pass\n"),
     ("chip.py", "fetch: refill classes swapped",
      "words = self.config.flash_refill_busy if busy else self.config.flash_refill_branch",
@@ -350,10 +350,15 @@ FETCH = [
      "        if self.fetch_model:\n            stall_ps = self._fetch(ins)\n"
      "            self.t += 0 if ins.mnemonic == \"wfi\" else stall_ps\n"),
     ("chip.py", "fetch: an instruction starts after its own fetch",
-     "        self.insn_t0 = self.t\n        if self.fetch_model:\n            self.t += self._fetch(ins)\n",
-     "        if self.fetch_model:\n            self.t += self._fetch(ins)\n        self.insn_t0 = self.t\n"),
-    ("chip.py", "fetch: a wfi has no start", "        self.insn_t0 = self.t\n        if self.fetch_model:",
-     "        if ins.mnemonic != \"wfi\":\n            self.insn_t0 = self.t\n        if self.fetch_model:"),
+     "        self.insn_t0 = self.t\n        self.insn_address = address\n        if self.fetch_model:\n"
+     "            self.t += self._fetch(ins)\n",
+     "        if self.fetch_model:\n            self.t += self._fetch(ins)\n        self.insn_t0 = self.t\n"
+     "        self.insn_address = address\n"),
+    ("chip.py", "fetch: a wfi has no start",
+     "        self.insn_t0 = self.t\n        self.insn_address = address\n"
+     "        if self.fetch_model:",
+     "        if ins.mnemonic != \"wfi\":\n            self.insn_t0 = self.t\n        self.insn_address = address\n"
+     "        if self.fetch_model:"),
     ("chip.py", "fetch: an instruction is stamped before its own fetch",
      "        if self.fetch_model:\n            self.t += self._fetch(ins)\n"
      "        if ins.mnemonic == \"wfi\":\n            self.t += round(ins.cycles * self.cycle_ps)\n"
@@ -403,7 +408,7 @@ FETCH = [
     ("system.py", "fetch: busy refill option ignored", "flash_refill_busy=opts[\"flash_refill_busy\"], ", ""),
     ("system.py", "fetch: line length option ignored", "flash_line_bytes=opts[\"flash_line_bytes\"],", ""),
     ("lockstep.py", "fetch: re-sync omits the fetch state",
-     ", \"fetch_word\", \"fetch_prev\", \"fetch_prev_after_load\", \"fetch_from\")", ")"),
+     ", \"fetch_word\", \"fetch_prev\", \"fetch_prev_after_load\", \"fetch_from\", \"unstacked_at\")", ")"),
     ("lockstep.py", "fetch: re-sync keeps the polled loop", "        b.poll_loop = None\n", ""),
     ("lockstep.py", "fetch: re-sync keeps the store of the polled loop", "        b.poll_stored = False\n", ""),
     ("chip.py", "fetch: polling: register changes ignored", "and loop[2] == state\n",
@@ -436,8 +441,8 @@ FETCH = [
      "        if self.fetch_model:\n            self.fetch_counts[\"beats\"] += 1",
      "        if self.fetch_model and size == 4:\n            self.fetch_counts[\"beats\"] += 1"),
     ("chip.py", "fetch: no refill at a nested exception return",
-     "            if source is not None and source < FLASH_SIZE:",
-     "            if source is not None and source < FLASH_SIZE and len(self.active) == 1:"),
+     "        refilled = self.fetch_model and ins.address < FLASH_SIZE",
+     "        refilled = self.fetch_model and ins.address < FLASH_SIZE and len(self.active) == 1"),
     ("chip.py", "fetch: no vector fetch of a nested exception",
      "            self.fetch_counts[\"vectors\"] += 1\n            self.t += self.flash_read_ps",
      "            self.fetch_counts[\"vectors\"] += 1\n            self.t += 0 if self.active else self.flash_read_ps"),
@@ -445,8 +450,8 @@ FETCH = [
      "(prev.flow == \"indirect\" and self.fetch_prev_after_load)",
      "(prev.flow in (None, \"indirect\") and self.fetch_prev_after_load)"),
     ("chip.py", "fetch: no refill at an exception return in the line model",
-     "            if source is not None and source < FLASH_SIZE:",
-     "            if source is not None and source < FLASH_SIZE and self.fetch_forgets:"),
+     "        refilled = self.fetch_model and ins.address < FLASH_SIZE",
+     "        refilled = self.fetch_model and ins.address < FLASH_SIZE and self.fetch_forgets"),
     ("chip.py", "fetch: wfi not counted",
      "            self.fetch_counts[\"wfi\"] += 1",
      "            pass"),
@@ -521,10 +526,165 @@ FETCH = [
     ("chip.py", "fetch: polling: wfi stays in the main counts", "            for key in FETCH_KEYS:",
      "            for key in FETCH_KEYS[:-1]:"),
     ("chip.py", "fetch: an exception return keeps the word",
-     "            source = self.fetch_prev\n            self._forget_fetch()",
-     "            source, word = self.fetch_prev, self.fetch_word\n            self._forget_fetch()\n"
-     "            self.fetch_word = word"),
+     "        self._forget_fetch()\n        if refilled:",
+     "        word = self.fetch_word\n        self._forget_fetch()\n        self.fetch_word = word\n"
+     "        if refilled:"),
 ]
+
+RETURN_EVENTS = "        if self._preempt_return():\n            return\n        self._fire_due()\n"
+RETURN_NEXT = "            if arrival is None or arrival > self.t:\n"
+RETURN_REST = "            return\n        self._fire_due()\n        if not self.app_running:\n            return\n"
+RETURN_POP = "        arrived = self.pending & ~self.waiting\n        returning = self.active.pop()\n"
+RETURN_WATCH = ("        depth = len(self.active)\n        while self.watch_exc and self.watch_exc[-1][0] >= depth:\n"
+                "            d, watcher, token = self.watch_exc.pop()\n            if d == depth:\n"
+                "                watcher.on_return(self, token)\n")
+RETURN_TAKEN = "            taken = execute - (execute - arrival) // self.cycle_ps * self.cycle_ps if popped else None\n"
+
+
+def unpreempted(condition):
+    return RETURN_NEXT.replace("arrival is None", f"arrival is None or ({condition})")
+
+
+def missed(condition):
+    return (f"        held = self.events if {condition} else []\n        self.events = [] if held else self.events\n"
+            "        preempted = self._preempt_return()\n        self._fire_due()\n        self.events += held\n"
+            "        heapq.heapify(self.events)\n        if preempted:\n            return\n")
+
+
+RETURN = [("chip.py", f"return: {name}", old, new) for name, old, new in (
+    ("events of the returning instruction applied after the tail-chain decision", RETURN_EVENTS, missed("True")),
+    ("a reset in the returning instruction does not end the return", RETURN_REST + RETURN_WATCH + RETURN_POP,
+     "            return\n        self._fire_due()\n        if not self.active:\n            self.active = [(16, 0)]\n"
+     + RETURN_WATCH + RETURN_POP),
+    ("a reset in a nested return does not end the return",
+     "        if self._preempt_return():\n" + RETURN_REST + RETURN_WATCH + RETURN_POP,
+     "        nested = len(self.active) > 1\n        if self._preempt_return():\n            return\n"
+     "        if not self.app_running and not nested:\n            return\n"
+     "        if not self.active:\n            self.active = [(16, 0)]\n" + RETURN_WATCH + RETURN_POP),
+    ("the end of the run ends the return", RETURN_REST,
+     RETURN_REST.replace("if not self.app_running:", "if self.stopped or not self.app_running:")),
+    ("a stopped run tail-chains",
+     "        if best is not None and not self.stopped:\n", "        if best is not None:\n"),
+    ("only the reset line ends the return", RETURN_REST + RETURN_WATCH + RETURN_POP,
+     "            return\n        self._fire_due()\n        if self.reset_held:\n            return\n"
+     "        if not self.active:\n            self.active = [(16, 0)]\n" + RETURN_WATCH + RETURN_POP),
+    ("lines sampled before and after the events", "        if self._preempt_return():\n",
+     "        own = self.active.pop()\n        self.sample_lines()\n        self.active.append(own)\n"
+     "        if self._preempt_return():\n"),
+    ("lines not sampled", RETURN_POP + "        self.sample_lines()\n", RETURN_POP),
+    ("events of a nested returning instruction missed", RETURN_EVENTS,
+     missed("len(self.active) > 1")),
+    ("no preemption of a nested returning instruction", RETURN_NEXT,
+     unpreempted("len(self.active) > 1")),
+    ("events of a plain returning instruction missed", RETURN_EVENTS,
+     missed("len(self.active) == 1")),
+    ("no preemption of a plain returning instruction", RETURN_NEXT,
+     unpreempted("len(self.active) == 1")),
+    ("events of the returning instruction in block mode missed", RETURN_EVENTS,
+     missed("self.config.take_point == \"block\"")),
+    ("no preemption of the returning instruction in block mode", RETURN_NEXT,
+     unpreempted("self.config.take_point == \"block\"")),
+    ("events of the returning instruction in instr mode missed", RETURN_EVENTS,
+     missed("self.config.take_point == \"instr\" and not self.fetch_model")),
+    ("no preemption of the returning instruction in instr mode", RETURN_NEXT,
+     unpreempted("self.config.take_point == \"instr\" and not self.fetch_model")),
+    ("events of the returning instruction in the fetch models missed", RETURN_EVENTS,
+     missed("self.fetch_model")),
+    ("no preemption of the returning instruction in the fetch models", RETURN_NEXT,
+     unpreempted("self.fetch_model")),
+    ("events of the returning instruction in the line model missed", RETURN_EVENTS,
+     missed("self.fetch_model and not self.fetch_forgets")),
+    ("no preemption of the returning instruction in the line model", RETURN_NEXT,
+     unpreempted("self.fetch_model and not self.fetch_forgets")),
+    ("events of a returning instruction in ROM missed", RETURN_EVENTS,
+     missed("self._vector(self.active[-1][0]) >= ROM_BASE")),
+    ("no preemption of a returning instruction in ROM", RETURN_NEXT,
+     unpreempted("self._vector(self.active[-1][0]) >= ROM_BASE")),
+    ("events of a returning instruction in flash missed", RETURN_EVENTS,
+     missed("self._vector(self.active[-1][0]) < ROM_BASE")),
+    ("no preemption of a returning instruction in flash", RETURN_NEXT,
+     unpreempted("self._vector(self.active[-1][0]) < ROM_BASE")),
+    ("the events of the refill come too late for the decision", RETURN_EVENTS,
+     "        refill = (self.config.flash_refill_busy * self.flash_read_ps\n"
+     "                  if self.fetch_model and self._vector(self.active[-1][0]) < ROM_BASE else 0)\n"
+     "        held = [e for e in self.events if self.t < e[0] <= self.t + refill]\n"
+     "        self.events = [e for e in self.events if e not in held]\n        heapq.heapify(self.events)\n"
+     "        preempted = self._preempt_return()\n        self._fire_due()\n        self.events += held\n"
+     "        heapq.heapify(self.events)\n        if preempted:\n            return\n"),
+    ("an arrival in the first cycle of the unstacking tail-chains", RETURN_NEXT,
+     RETURN_NEXT.replace("> self.t", "> self.t + self.cycle_ps")),
+    ("the unstacking is abandoned for an arrival", RETURN_NEXT,
+     RETURN_NEXT.replace("> self.t", "> self.t + 16 * self.cycle_ps")),
+    ("an arrival in the last cycle of the returning instruction misses the tail-chain", RETURN_NEXT,
+     RETURN_NEXT.replace("> self.t", "> self.t - self.cycle_ps")),
+    ("an arrival at the end misses the tail-chain", RETURN_NEXT, RETURN_NEXT.replace("> self.t", ">= self.t")),
+    ("an event is stamped with the end of the returning instruction", "        arrival = start\n        while",
+     "        arrival = start\n        self.events = [(max(e[0], self.t) if e[0] <= self.t else e[0], *e[1:])\n"
+     "                       for e in self.events]\n        heapq.heapify(self.events)\n        while"),
+    ("events after a tail-chaining arrival left for later", RETURN_REST,
+     "            return\n        if not self.app_running:\n            return\n"),
+    ("the call watch closes before the events", "        if self._preempt_return():\n",
+     RETURN_WATCH.replace("depth", "level_") + "        if self._preempt_return():\n"),
+    ("a reset keeps the call watches of a handler", "        self.watch_exc = []\n",
+     "        self.watch_exc = getattr(self, \"watch_exc\", [])\n"),
+    ("a reset keeps the call watches of a function", "        self.watch_return = {}\n",
+     "        self.watch_return = getattr(self, \"watch_return\", {})\n"),
+    ("the other default", "    return_arrival: str = \"preempt\"\n", "    return_arrival: str = \"tail_chain\"\n"),
+    ("the option ignored", "self.config.return_arrival == \"tail_chain\"", "False"),
+    ("a higher priority always tail-chains", "        if taken is None or (", "        if True or ("),
+    ("block mode tail-chains an arrival before the returning instruction", "(taken > start and self.config",
+     "(self.config"),
+    ("block mode takes an arrival before the returning instruction when it arrives",
+     "        if arrival <= start:\n            taken = start\n",
+     "        if arrival <= start:\n            taken = arrival\n"),
+    ("an arrival in the stall taken at the start", "            taken = execute\n", "            taken = start\n"),
+    ("an arrival in the stall tail-chains", "            taken = execute\n", "            taken = None\n"),
+    ("the end of the stall belongs to the execution", "        elif arrival <= execute:\n",
+     "        elif arrival < execute:\n"),
+    ("the end of the execution is abandoned",
+     "        elif arrival < executed:\n", "        elif arrival <= executed:\n"),
+    ("bx lr is abandoned", RETURN_TAKEN, RETURN_TAKEN.replace(" if popped else None", "")),
+    ("pop is not abandoned", RETURN_TAKEN, "            taken = None\n"),
+    ("an abandoned pop completes first", RETURN_TAKEN, "            taken = executed if popped else None\n"),
+    ("an abandoned pop is left inside a cycle", RETURN_TAKEN, "            taken = arrival if popped else None\n"),
+    ("the stack pointer of an abandoned pop not restored",
+     "        self.mu.reg_write(A.UC_ARM_REG_SP, self.mu.reg_read(A.UC_ARM_REG_SP) - 4 * popped)\n", ""),
+    ("an abandoned pop counts one register", "bin(self.image[ins.address] << 1 | 1).count(\"1\")", "1"),
+    ("the abandoned pop is not restarted", "        self.mu.reg_write(A.UC_ARM_REG_PC, ins.address)\n",
+     "        self.mu.reg_write(A.UC_ARM_REG_PC, ins.address + ins.size)\n"),
+    ("the refill of an abandoned return is counted", "            self.fetch_counts[\"busy_branches\"] -= 1\n",
+     "            pass\n"),
+    ("the uniform charge is not a stall", "            execute += round(self.uniform_fetch_ws * self.cycle_ps)\n",
+     "            pass\n"),
+    ("arrivals in the stall not counted", "            self.return_counts[\"stall\"] += 1\n", ""),
+    ("arrivals in a pop counted as a branch", "self.return_counts[\"pop\" if popped else \"branch\"]",
+     "self.return_counts[\"branch\"]"),
+    ("arrivals at the end not counted", "            self.return_counts[\"end\"] += 1\n", ""),
+    ("arrivals in the unstacking not counted", "        self.unstacked_at = self.t\n", ""),
+    ("every exception counts as one in the unstacking",
+     "        if self.t == self.unstacked_at:\n", "        if True:\n"),
+    ("arrivals of equal or lower priority not counted", "                self.return_counts[\"tail\"] += 1\n",
+     "                pass\n"),
+    ("a tail-chain into an earlier arrival counted", "            if arrived >> best[0] & 1 and best", "            if best"),
+    ("a higher priority counted again at the tail-chain", " and best[1] >= returning[1]:", ":"),
+    ("only a lower priority counted at the tail-chain", "best[1] >= returning[1]", "best[1] > returning[1]"),
+    ("interrupts pending before the returning instruction counted", "        self.waiting = self.pending\n        arrival",
+     "        self.waiting = 0\n        arrival"),
+    ("block mode counts an arrival before the returning instruction",
+     "            if arrival <= start:\n                self.waiting = self.pending\n", ""),
+    ("arrivals are never after the start", "            if arrival <= start:\n                self", "            if True:\n                self"),
+    ("a line that stays high counted as an arrival", RETURN_POP + "        self.sample_lines()\n",
+     "        returning = self.active.pop()\n        self.sample_lines()\n        arrived = self.pending & ~self.waiting\n"),
+    ("arrivals in the stacking not counted",
+     "        self.t += self.config.exc_entry_cycles * self.cycle_ps\n        self.entered_at = self.t\n",
+     "        self.t += self.config.exc_entry_cycles * self.cycle_ps\n"),
+    ("arrivals in the tail-chain not counted",
+     "            self.t += self.config.tail_chain_cycles * self.cycle_ps\n            self.entered_at = self.t\n",
+     "            self.t += self.config.tail_chain_cycles * self.cycle_ps\n"),
+    ("every exception counts as one in the stacking", "        elif self.t == self.entered_at:\n", "        else:\n"),
+)] + [("system.py", "return: the system ignores the option",
+       "                     return_arrival=opts[\"return_arrival\"],\n", "")]
+
 
 def apply(root, fname, old, new):
     path = root / "tools" / "touchfw" / "sim" / fname
@@ -548,7 +708,7 @@ def run_one(index, mutant, base):
         tests = root / "tools" / "touchfw" / "sim" / "tests"
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         failed, code = [], 0
-        for pattern in ("test_core.py", "test_fetch.py", "test_lockstep.py"):
+        for pattern in ("test_core.py", "test_fetch.py", "test_return.py", "test_lockstep.py"):
             r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(tests), "-t", str(tests),
                                 "-p", pattern], capture_output=True, text=True, env=env, timeout=600)
             failed += [line.split()[1] for line in r.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
@@ -561,7 +721,7 @@ def run_one(index, mutant, base):
 def main():
     p = argparse.ArgumentParser(description="engine mutants against the core self-tests (V1)")
     p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
-    p.add_argument("--set", default="all", choices=["listed", "fresh", "review2", "resync", "fetch", "all"])
+    p.add_argument("--set", default="all", choices=["listed", "fresh", "review2", "resync", "fetch", "return", "all"])
     args = p.parse_args()
     base = SIM.parents[2] / "out" / "touchfw-sim" / "engine-mutants"
     base.mkdir(parents=True, exist_ok=True)
@@ -572,7 +732,7 @@ def main():
         print("engine mutants: the unmutated copy or the no-op control fails the tests; no verdict")
         return 1
     chosen = {"listed": MUTANTS, "fresh": FRESH, "review2": REVIEW2, "resync": RESYNC, "fetch": FETCH,
-              "all": MUTANTS + FRESH + REVIEW2 + RESYNC + FETCH}[args.set]
+              "return": RETURN, "all": MUTANTS + FRESH + REVIEW2 + RESYNC + FETCH + RETURN}[args.set]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = sorted(pool.map(lambda im: run_one(im[0], im[1], base), enumerate(chosen)))
     killed = 0

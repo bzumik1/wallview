@@ -83,7 +83,7 @@ WORD_CORNERS = {f"word N={n} b={b} p={p}": word_corner(n, b, p) for n in (1, 2) 
 CORNERS = {BASE_CORNER: word_corner(0, 0, 0), **WORD_CORNERS,
            **{f"line {size} N={n}": line_corner(n, size) for size in (8, 16) for n in (1, 2)},
            **{f"uniform ws={ws}": uniform_corner(ws) for ws in STARTUP_FLASH_WS}}
-RETURN_VARIANTS = {}
+RETURN_VARIANTS = {"tail_chain": {"return_arrival": "tail_chain"}}
 RETURN_CORNER = " return="
 SLOPE_BASE = ("fetches", "beats", "vectors")
 SLOPES = {"flash words, data beats and vectors": SLOPE_BASE,
@@ -1225,6 +1225,7 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
             "lost_ps": [t for t, _ in events.lost],
             "stalls": [hit for hit in events.stalls if hit["t"] <= end_ps],
             "log": log.result(profile.row_times), "poll_counts": dict(sim.chip.poll_counts),
+            "return_counts": dict(sim.chip.return_counts),
             "findings": sim.chip.findings, "misses": panel.misses}
 
 
@@ -1237,21 +1238,9 @@ def corner_options(corner):
     return {**CORNERS[base], **(RETURN_VARIANTS[variant] if variant else {})}
 
 
-def arrivals_in_returns(log):
-    from bisect import bisect_right
-    ends = sorted((handler["end"], handler["end"] - handler["last"], handler["prio"]) for handler in log["handlers"]
-                  if "end" in handler)
-    out = []
-    for t, line, prio in log["arrivals"]:
-        k = bisect_right(ends, (t,))
-        if k < len(ends) and ends[k][1] <= t and prio < ends[k][2]:
-            out.append([line, t])
-    return out
-
-
 def return_corners(corner, pair):
     ours, vendor, early = pair
-    hit = any(arrivals_in_returns(run["log"]) for run in (ours, vendor) + (early or ()))
+    hit = any(run["return_counts"][place] for run in (ours, vendor) + (early or ()) for place in ("stall", "pop"))
     return [f"{corner}{RETURN_CORNER}{variant}" for variant in RETURN_VARIANTS] if hit else []
 
 
@@ -2033,8 +2022,7 @@ def first_frames_check(image_path, symbols):
             use["by"] in readers for use in ours["log"]["tick_uses"] if not (use["write"] or use["rom"]))
         reports = {"ticks": (GATE_TICK_PAIRING, ticks), "returns": (GATE_RETURN_CLASS, return_rows(ours, paired)),
                    "tail_chains": (GATE_CHAIN_BOUND, chain_rows(ours, paired))}
-        info[name]["arrivals_in_returns"] = {side: len(arrivals_in_returns(run["log"]))
-                                             for side, run in (("ours", ours), ("vendor", vendor))}
+        info[name]["return_counts"] = {"ours": ours["return_counts"], "vendor": vendor["return_counts"]}
         if corner != BASE_CORNER:
             info[name]["blocked"] = rom_items(name, ours, judged, items)
         if options["flash_ws_model"] != "uniform":

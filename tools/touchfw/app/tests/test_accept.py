@@ -537,7 +537,8 @@ class ExtraTick(unittest.TestCase):
         from unittest import mock
         corner, scenario = "word N=1 b=0 p=0", ("idle", (), 1, False)
         for run in (self.ours, self.vendor) + (arm or ()):
-            run.update(findings=[], misses=0, poll_counts={}, lost=[], lost_all=[], lost_ps=[])
+            run.update(findings=[], misses=0, poll_counts={}, return_counts={},
+                       lost=[], lost_all=[], lost_ps=[])
             run["log"].update(entries=[], arrivals=[], chain_cycles=6, return_cycles=16)
             run["rom_frames_all"] = []
         pair, judged, against = (self.ours, self.vendor, arm), accept.frames_rows, []
@@ -663,25 +664,18 @@ class Irq4Reports(unittest.TestCase):
 
 
 class ReturnVariants(unittest.TestCase):
-    def run_of(self, t, prio=0x40):
-        return {"log": {"arrivals": [(t, accept.IRQ4_LINE, prio)],
-                        "handlers": [{"end": 150, "last": 20, "prio": 0xC0}, {"end": 200, "last": 8, "prio": 0x80}]}}
+    def run_of(self, **counts):
+        return {"return_counts": dict(dict.fromkeys(("stall", "pop", "branch", "end", "tail", "unstacking", "stacking"),
+                                                    0), **counts)}
 
-    def test_only_a_higher_priority_inside_the_returning_instruction_counts(self):
-        hits = [t for t in range(180, 210) if accept.arrivals_in_returns(self.run_of(t)["log"])]
-        self.assertEqual((hits[0], hits[-1], len(hits)), (192, 200, 9))
-        self.assertEqual(accept.arrivals_in_returns(self.run_of(195, 0x80)["log"]), [])
-
-    def test_a_variant_runs_where_either_image_has_such_an_arrival(self):
-        from unittest import mock
-        hit, clean = self.run_of(195), self.run_of(185)
-        self.assertEqual(accept.return_corners("word N=0", (hit, clean, None)), [])
-        with mock.patch.object(accept, "RETURN_VARIANTS", {"preempt": {"return_arrival": "preempt"}}):
-            self.assertEqual(accept.return_corners("word N=0", (clean, clean, None)), [])
+    def test_a_variant_runs_where_either_image_has_an_arrival_the_model_has_two_answers_for(self):
+        clean = self.run_of(branch=1, end=1, tail=1, unstacking=1, stacking=1)
+        self.assertEqual(accept.return_corners("word N=0", (clean, clean, None)), [])
+        for hit in (self.run_of(stall=1), self.run_of(pop=1)):
             for pair in ((hit, clean, None), (clean, hit, None), (clean, clean, (clean, hit))):
-                self.assertEqual(accept.return_corners("word N=0", pair), ["word N=0 return=preempt"])
-            self.assertEqual(accept.corner_options("word N=0 return=preempt"),
-                             dict(accept.CORNERS["word N=0"], return_arrival="preempt"))
+                self.assertEqual(accept.return_corners("word N=0", pair), ["word N=0 return=tail_chain"])
+        self.assertEqual(accept.corner_options("word N=0 return=tail_chain"),
+                         dict(accept.CORNERS["word N=0"], return_arrival="tail_chain"))
         self.assertEqual(accept.corner_options("word N=0"), accept.CORNERS["word N=0"])
 
 
@@ -988,6 +982,7 @@ class InjectedLostWakeUps(unittest.TestCase):
             self.assertTrue(all(abs(t - begin - run["entry_cycles"] * cycle) < cycle
                                 for t, begin in zip(times, begins)))
         self.assertGreater(len(log["ticks"]), 5)
+        self.assertEqual(len(run["return_counts"]), 7)
         for tick in log["ticks"]:
             reload = log["reloads"][tick["reload"]]
             self.assertLess(abs(tick["expiry"] - reload["t"] - tick["key"][2] * reload["period"]), cycle)

@@ -1012,8 +1012,11 @@ of the frames check, one switch each at the top of `accept.py`:
 - `GATE_CHAIN_BOUND`, off: tail-chained IRQ4 entries. Proposed bound: behind a handler that blocks IRQ4 (exceptions 17
   and 20) the length of the vendor's handler of the same index plus the chain, behind exception 19 the vendor's longest
   returning instruction plus the chain, and none later than the vendor's.
-- `RETURN_VARIANTS`: the simulator option for a higher-priority interrupt during the returning instruction as one more
-  corner dimension; a variant runs where either image has such an arrival (`arrivals_in_returns`).
+- `RETURN_VARIANTS`: the simulator option `return_arrival` of #296 (`preempt` by default, `tail_chain`) as one more
+  corner dimension. The variant runs where either image, in either run, has a higher-priority arrival in the fetch
+  stall or the pop of a returning instruction (`stall` and `pop` of `chip.return_counts`). The counts of both images
+  are in the report. Not built: the rule for `branch` and `end` in our image, whose margin has to cover the error of
+  the model or is judged by hand. Until it is, a run with one of them needs a look at the report.
 
 Not built yet: the rule for the timer wake-ups of `main_scan` and the host phase sweep for its lost wake-ups, both in
 force. Until then every sleep without a partner and every lost wake-up fails as before.
@@ -1023,7 +1026,7 @@ and `three`, eight in `touch` and `idle`, `three` at `line` 8 and `palm` at `lin
 run with early events; simulator before #296, our image `264cac22...`, firmware unchanged):
 - Ticks: 34 of 34 pass, 29 of 29 in the second run. Four vendor ticks have no partner (`three` at `word` N = 1 b1 p0
   and p1 and at `line` 8, `palm` at `line` 16), all proven. `TICK` holds 1 against 2, the longest interval between
-  feeds is 219632/219817 cycles at most (ours/vendor, 549 ms against 549 ms), the feeds are 62/63 and 368/369, and our
+  feeds is 219672/219818 cycles at most (ours/vendor), the feeds are 62/63 and 368/369, and our
   reload comes 69 to 370 cycles before our own timer would have expired. No unknown instruction of ours reads `TICK`.
 - Asynchronous slopes: 15 of 34 pass. Thread marks at most 0, from reset at most -10, at the next common sleep at most
   -8, none over after the last one. Two rules fail:

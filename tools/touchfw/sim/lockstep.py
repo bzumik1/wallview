@@ -148,7 +148,7 @@ def check_quiescent(src, dst):
 
 COMPONENTS = ("chip", "events", "nvic", "exceptions", "registers", "ram", "mmio", "peripherals", "host")
 CHIP_ONLY = ("t", "event_t", "seq", "scr", "sleeping", "deep", "prev_cond", "halted_until", "app_running",
-             "reset_held", "fetch_word", "fetch_prev", "fetch_prev_after_load", "fetch_from")
+             "reset_held", "fetch_word", "fetch_prev", "fetch_prev_after_load", "fetch_from", "unstacked_at")
 
 
 def transfer_state(src, dst, skip=frozenset()):

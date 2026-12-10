@@ -71,7 +71,7 @@ def ldr_literal(rd, at, literal):
 
 
 def make_chip(code, ws=1, model="word", refill=(0, 0), regs=(), ram=(), start=0xC0, vectors=(),
-              priorities=(), **config):
+              priorities=(), take_point="instr", **config):
     flash, rom = bytearray(FLASH_SIZE), bytearray(ROM_SIZE)
     struct.pack_into("<II", flash, 0, STACK_TOP, start | 1)
     for irq, handler in vectors:
@@ -79,7 +79,7 @@ def make_chip(code, ws=1, model="word", refill=(0, 0), regs=(), ram=(), start=0x
     for at, halfwords in code.items():
         mem, offset = (rom, at - ROM_BASE) if at >= ROM_BASE else (flash, at)
         struct.pack_into(f"<{len(halfwords)}H", mem, offset, *halfwords)
-    chip = Chip(bytes(flash), bytes(rom), Config(take_point="instr", flash_fetch_ws=ws, flash_ws_model=model,
+    chip = Chip(bytes(flash), bytes(rom), Config(take_point=take_point, flash_fetch_ws=ws, flash_ws_model=model,
                                                  flash_refill_branch=refill[0], flash_refill_busy=refill[1], **config))
     for at, value in ram:
         chip.write_ram(at, struct.pack("<I", value))
@@ -639,12 +639,12 @@ class Options(unittest.TestCase):
 
     def test_the_system_passes_every_option(self):
         values = {"flash_ws_model": "line", "flash_fetch_ws": 2, "flash_refill_branch": 0, "flash_refill_busy": 0,
-                  "flash_line_bytes": 8}
+                  "flash_line_bytes": 8, "return_arrival": "tail_chain"}
         config = test_core.system(8, take_point="instr", **values).chip.config
         self.assertEqual({k: getattr(config, k) for k in values}, values)
         for defaults in (test_core.system(8).chip.config, Config()):
             self.assertEqual((defaults.flash_ws_model, defaults.flash_refill_branch, defaults.flash_refill_busy,
-                              defaults.flash_line_bytes), ("uniform", 1, 1, 16))
+                              defaults.flash_line_bytes, defaults.return_arrival), ("uniform", 1, 1, 16, "preempt"))
 
 
 if __name__ == "__main__":
