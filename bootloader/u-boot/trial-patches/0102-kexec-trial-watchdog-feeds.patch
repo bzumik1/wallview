@@ -1,0 +1,117 @@
+diff --git a/arch/arm/lib/bootm.c b/arch/arm/lib/bootm.c
+index 28c7b273..a0a15974 100644
+--- a/arch/arm/lib/bootm.c
++++ b/arch/arm/lib/bootm.c
+@@ -272,6 +272,7 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
+ 	wv_progress(0xd, 0x23);
+ 	cleanup_before_linux();
+ 	wv_progress(9, 0);
++	wv_feed();
+ 
+ 	if (!(flag & BOOTM_STATE_OS_FAKE_GO)) {
+ #ifdef CONFIG_ARMV8_PSCI
+diff --git a/arch/arm/mach-rockchip/px30/px30.c b/arch/arm/mach-rockchip/px30/px30.c
+index e7164814..b56b37b4 100644
+--- a/arch/arm/mach-rockchip/px30/px30.c
++++ b/arch/arm/mach-rockchip/px30/px30.c
+@@ -18,6 +18,7 @@
+ #include <asm/arch-rockchip/uart.h>
+ #include <asm/arch-rockchip/clock.h>
+ #include <asm/arch-rockchip/cru_px30.h>
++#include <wv_progress.h>
+ #include <dt-bindings/clock/px30-cru.h>
+ #include <linux/bitfield.h>
+ 
+@@ -244,6 +245,16 @@ enum {
+ };
+ 
+ #ifndef CONFIG_XPL_BUILD
++static int wv_feeds_left = WV_FEEDS;
++
++void wv_feed(void)
++{
++	if (wv_feeds_left <= 0)
++		return;
++	wv_feeds_left--;
++	writel(WV_WDT_RESTART, (void *)WV_WDT_CRR);
++}
++
+ static void open_clock_gates(void)
+ {
+ 	struct px30_cru * const cru = (void *)CRU_BASE;
+diff --git a/boot/bootm.c b/boot/bootm.c
+index 612b9ff7..3e2061a5 100644
+--- a/boot/bootm.c
++++ b/boot/bootm.c
+@@ -1035,8 +1035,10 @@ int bootm_run_states(struct bootm_info *bmi, int states)
+ 	 * any error.
+ 	 */
+ 	wv_progress(0xd, 1);
+-	if (states & BOOTM_STATE_START)
++	if (states & BOOTM_STATE_START) {
++		wv_feed();
+ 		ret = bootm_start();
++	}
+ 
+ 	if (!ret && (states & BOOTM_STATE_PRE_LOAD))
+ 		ret = bootm_pre_load(bmi->addr_img);
+diff --git a/cmd/read.c b/cmd/read.c
+index efc255ce..c0a618e7 100644
+--- a/cmd/read.c
++++ b/cmd/read.c
+@@ -11,6 +11,7 @@
+ #include <command.h>
+ #include <mapmem.h>
+ #include <part.h>
++#include <wv_progress.h>
+ #include <vsprintf.h>
+ 
+ static int
+@@ -63,6 +64,7 @@ do_rw(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+ 		return 1;
+ 	}
+ 
++	wv_feed();
+ 	return 0;
+ }
+ 
+diff --git a/common/board_f.c b/common/board_f.c
+index d54a95d8..7cf82b40 100644
+--- a/common/board_f.c
++++ b/common/board_f.c
+@@ -1080,6 +1080,7 @@ void board_init_f(ulong boot_flags)
+ 	gd->boardf = &boardf;
+ 
+ 	wv_progress(1, 0);
++	wv_feed();
+ 	initcall_run_f();
+ 
+ #if !defined(CONFIG_ARM) && !defined(CONFIG_SANDBOX) && \
+diff --git a/include/wv_progress.h b/include/wv_progress.h
+index d25c01e9..0305eb4c 100644
+--- a/include/wv_progress.h
++++ b/include/wv_progress.h
+@@ -5,6 +5,9 @@
+ #include <asm/io.h>
+ 
+ #define WV_PROGRESS_REG 0xff01021cUL
++#define WV_WDT_CRR 0xff1e000cUL
++#define WV_WDT_RESTART 0x76
++#define WV_FEEDS 5
+ 
+ #if defined(CONFIG_XPL_BUILD)
+ static inline void wv_progress(unsigned int tag, unsigned long code)
+@@ -23,7 +26,13 @@ static inline void wv_progress_fail(unsigned int tag)
+ static inline void wv_progress_hang(void)
+ {
+ }
++
++static inline void wv_feed(void)
++{
++}
+ #else
++void wv_feed(void);
++
+ static inline void wv_progress(unsigned int tag, unsigned long code)
+ {
+ 	unsigned long cnt, frq;

@@ -1,0 +1,206 @@
+diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
+index 2046ed14..fbd9cb9f 100644
+--- a/board/itead/nspanel_pro_86/Makefile
++++ b/board/itead/nspanel_pro_86/Makefile
+@@ -3,3 +3,4 @@
+ obj-y	+= nspanel_pro_86.o
+ obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
+ obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
++obj-$(CONFIG_SPL_BUILD)	+= spl_guard.o
+diff --git a/board/itead/nspanel_pro_86/boot_guard.c b/board/itead/nspanel_pro_86/boot_guard.c
+index 46a51d61..04a5fa7b 100644
+--- a/board/itead/nspanel_pro_86/boot_guard.c
++++ b/board/itead/nspanel_pro_86/boot_guard.c
+@@ -19,3 +19,37 @@ unsigned int wv_tries_next(unsigned int os_reg7)
+ 
+ 	return WV_OS_REG7_TRIES | tries;
+ }
++
++enum wv_action wv_guard_decide(unsigned int os_reg7, unsigned int marker,
++			       int marker_ok, enum wv_reason *reason)
++{
++	*reason = WV_REASON_NONE;
++
++	if (wv_tries(os_reg7) > WV_TRIES_MAX) {
++		*reason = WV_REASON_TRIES;
++		return WV_GUARD;
++	}
++
++	if (!marker_ok)
++		return WV_CONTINUE;
++
++	if (marker == WV_MARKER_TRY) {
++		*reason = WV_REASON_MARKER;
++		return WV_GUARD;
++	}
++
++	if (marker == WV_MARKER_TRIAL)
++		return WV_MARK_TRY;
++
++	return WV_CONTINUE;
++}
++
++int wv_marker_is_set(unsigned int marker, int marker_ok)
++{
++	return marker_ok && (marker == WV_MARKER_TRIAL || marker == WV_MARKER_TRY);
++}
++
++unsigned int wv_guard_os_reg7(enum wv_reason reason)
++{
++	return WV_OS_REG7_GUARD | ((unsigned int)reason & WV_OS_REG7_VALUE_MASK);
++}
+diff --git a/board/itead/nspanel_pro_86/boot_guard.h b/board/itead/nspanel_pro_86/boot_guard.h
+index a29b46c0..ab4fa1a3 100644
+--- a/board/itead/nspanel_pro_86/boot_guard.h
++++ b/board/itead/nspanel_pro_86/boot_guard.h
+@@ -6,8 +6,30 @@
+ #define WV_OS_REG7_MAGIC_MASK	0xffffff00u
+ #define WV_OS_REG7_VALUE_MASK	0x000000ffu
+ #define WV_OS_REG7_TRIES	0x57565400u
++#define WV_OS_REG7_GUARD	0x57564700u
++#define WV_TRIES_MAX		3
++
++#define WV_MARKER_TRIAL		0x4c495254u
++#define WV_MARKER_TRY		0x59525457u
++
++enum wv_action {
++	WV_CONTINUE,
++	WV_MARK_TRY,
++	WV_GUARD,
++};
++
++enum wv_reason {
++	WV_REASON_NONE,
++	WV_REASON_TRIES,
++	WV_REASON_MARKER,
++	WV_REASON_LOAD,
++};
+ 
+ unsigned int wv_tries(unsigned int os_reg7);
+ unsigned int wv_tries_next(unsigned int os_reg7);
++enum wv_action wv_guard_decide(unsigned int os_reg7, unsigned int marker,
++			       int marker_ok, enum wv_reason *reason);
++int wv_marker_is_set(unsigned int marker, int marker_ok);
++unsigned int wv_guard_os_reg7(enum wv_reason reason);
+ 
+ #endif
+diff --git a/board/itead/nspanel_pro_86/spl_guard.c b/board/itead/nspanel_pro_86/spl_guard.c
+new file mode 100644
+index 00000000..a108fe17
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/spl_guard.c
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <blk.h>
++#include <memalign.h>
++#include <mmc.h>
++#include <spl.h>
++#include <asm/byteorder.h>
++#include <asm/io.h>
++#include <linux/errno.h>
++#include <linux/string.h>
++#include "boot_guard.h"
++#include "boot_regs.h"
++
++#define WV_MMC_DEV		0
++#define WV_SECTOR_SIZE		512
++#define WV_ID_BLOCK_SECTOR	64
++#define WV_MARKER_SECTOR	0x59c3ff
++
++static struct blk_desc *wv_emmc(void)
++{
++	struct blk_desc *desc;
++	struct mmc *mmc;
++
++	if (mmc_init_device(WV_MMC_DEV))
++		return NULL;
++
++	mmc = find_mmc_device(WV_MMC_DEV);
++	if (!mmc || mmc_init(mmc))
++		return NULL;
++
++	desc = mmc_get_blk_desc(mmc);
++	if (!desc || desc->blksz != WV_SECTOR_SIZE ||
++	    blk_dselect_hwpart(desc, 0))
++		return NULL;
++
++	return desc;
++}
++
++static int wv_marker_read(struct blk_desc *desc, unsigned int *marker)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(u8, buf, WV_SECTOR_SIZE);
++
++	if (!desc || blk_dread(desc, WV_MARKER_SECTOR, 1, buf) != 1)
++		return 0;
++
++	*marker = le32_to_cpup((__le32 *)buf);
++
++	return 1;
++}
++
++static int wv_sector_write(struct blk_desc *desc, lbaint_t sector,
++			   unsigned int word)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(u8, buf, WV_SECTOR_SIZE);
++
++	memset(buf, 0, WV_SECTOR_SIZE);
++	*(__le32 *)buf = cpu_to_le32(word);
++
++	return blk_dwrite(desc, sector, 1, buf) == 1 ? 0 : -EIO;
++}
++
++static void wv_guard(struct blk_desc *desc, enum wv_reason reason)
++{
++	unsigned int marker = 0;
++	int marker_ok;
++
++	if (!desc)
++		return;
++
++	marker_ok = wv_marker_read(desc, &marker);
++
++	if (wv_sector_write(desc, WV_ID_BLOCK_SECTOR, 0))
++		return;
++
++	if (wv_marker_is_set(marker, marker_ok))
++		wv_sector_write(desc, WV_MARKER_SECTOR, 0);
++
++	writel(wv_guard_os_reg7(reason), WV_OS_REG7);
++
++	for (;;)
++		;
++}
++
++void spl_board_init(void)
++{
++	struct blk_desc *desc;
++	enum wv_reason reason;
++	unsigned int marker = 0;
++	int marker_ok;
++
++	wv_wdt_restart();
++	writel(WV_GLB_RST_CON_WDT_SND, WV_CRU_GLB_RST_CON);
++
++	desc = wv_emmc();
++	marker_ok = wv_marker_read(desc, &marker);
++
++	switch (wv_guard_decide(readl(WV_OS_REG7), marker, marker_ok, &reason)) {
++	case WV_GUARD:
++		wv_guard(desc, reason);
++		break;
++	case WV_MARK_TRY:
++		wv_sector_write(desc, WV_MARKER_SECTOR, WV_MARKER_TRY);
++		break;
++	case WV_CONTINUE:
++		break;
++	}
++
++	wv_wdt_restart();
++}
++
++void board_spl_boot_failed(void)
++{
++	wv_guard(wv_emmc(), WV_REASON_LOAD);
++}

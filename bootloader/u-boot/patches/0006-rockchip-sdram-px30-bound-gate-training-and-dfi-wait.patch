@@ -1,0 +1,70 @@
+diff --git a/drivers/ram/rockchip/sdram_px30.c b/drivers/ram/rockchip/sdram_px30.c
+index 37e62120..df73468c 100644
+--- a/drivers/ram/rockchip/sdram_px30.c
++++ b/drivers/ram/rockchip/sdram_px30.c
+@@ -311,6 +311,9 @@ int read_mr(struct dram_info *dram, u32 rank, u32 mr_num)
+ 	return (readl(ddr_grf_base + DDR_GRF_STATUS(0)) & 0xff);
+ }
+ 
++#define GATE_TRAINING_RETRIES	1000
++#define DFI_INIT_TIMEOUT_US	100000
++
+ #define MIN(a, b)	(((a) > (b)) ? (b) : (a))
+ #define MAX(a, b)	(((a) > (b)) ? (a) : (b))
+ static u32 check_rd_gate(struct dram_info *dram)
+@@ -486,6 +489,8 @@ static int sdram_init_(struct dram_info *dram,
+ {
+ 	struct sdram_cap_info *cap_info = &sdram_params->ch.cap_info;
+ 	void __iomem *pctl_base = dram->pctl;
++	u32 timeout;
++	u32 retries;
+ 
+ 	rkclk_ddr_reset(dram, 1, 1, 1, 1);
+ 	udelay(10);
+@@ -514,13 +519,18 @@ static int sdram_init_(struct dram_info *dram,
+ 
+ 	rkclk_ddr_reset(dram, 0, 0, 0, 0);
+ 	/* wait for dfi_init_done and dram init complete */
+-	while ((readl(pctl_base + DDR_PCTL2_STAT) & 0x7) == 0)
+-		continue;
++	for (timeout = DFI_INIT_TIMEOUT_US;
++	     (readl(pctl_base + DDR_PCTL2_STAT) & 0x7) == 0; timeout--) {
++		if (!timeout)
++			return -1;
++		udelay(1);
++	}
+ 
+ 	if (sdram_params->base.dramtype == LPDDR3)
+ 		pctl_write_mr(dram->pctl, 3, 11, 3, LPDDR3);
+ 
+ 	/* do ddr gate training */
++	retries = 0;
+ redo_cs0_training:
+ 	if (data_training(dram, 0, sdram_params->base.dramtype) != 0) {
+ 		if (pre_init != 0)
+@@ -529,6 +539,8 @@ redo_cs0_training:
+ 	}
+ 	if (check_rd_gate(dram)) {
+ 		printascii("re training cs0");
++		if (++retries > GATE_TRAINING_RETRIES)
++			return -1;
+ 		goto redo_cs0_training;
+ 	}
+ 
+@@ -541,6 +553,7 @@ redo_cs0_training:
+ 	}
+ 	/* for px30: when 2cs, both 2 cs should be training */
+ 	if (pre_init != 0 && cap_info->rank == 2) {
++		retries = 0;
+ redo_cs1_training:
+ 		if (data_training(dram, 1, sdram_params->base.dramtype) != 0) {
+ 			printascii("DTT cs1 error\n");
+@@ -548,6 +561,8 @@ redo_cs1_training:
+ 		}
+ 		if (check_rd_gate(dram)) {
+ 			printascii("re training cs1");
++			if (++retries > GATE_TRAINING_RETRIES)
++				return -1;
+ 			goto redo_cs1_training;
+ 		}
+ 	}

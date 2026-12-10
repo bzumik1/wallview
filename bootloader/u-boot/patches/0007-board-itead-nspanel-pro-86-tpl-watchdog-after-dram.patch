@@ -1,0 +1,87 @@
+diff --git a/arch/arm/mach-rockchip/px30-board-tpl.c b/arch/arm/mach-rockchip/px30-board-tpl.c
+index f60aeac7..d2c09a10 100644
+--- a/arch/arm/mach-rockchip/px30-board-tpl.c
++++ b/arch/arm/mach-rockchip/px30-board-tpl.c
+@@ -12,6 +12,10 @@ __weak void tpl_board_init(void)
+ {
+ }
+ 
++__weak void tpl_board_dram_done(int ret)
++{
++}
++
+ void board_init_f(ulong dummy)
+ {
+ 	int ret;
+@@ -36,6 +40,7 @@ void board_init_f(ulong dummy)
+ 	rockchip_stimer_init();
+ 
+ 	ret = sdram_init();
++	tpl_board_dram_done(ret);
+ 	if (ret) {
+ 		printascii("sdram_init failed\n");
+ 		back_to_bootrom(BROM_BOOT_ENTER_DNL);
+diff --git a/board/itead/nspanel_pro_86/boot_guard.c b/board/itead/nspanel_pro_86/boot_guard.c
+index 04a5fa7b..6e588841 100644
+--- a/board/itead/nspanel_pro_86/boot_guard.c
++++ b/board/itead/nspanel_pro_86/boot_guard.c
+@@ -20,6 +20,11 @@ unsigned int wv_tries_next(unsigned int os_reg7)
+ 	return WV_OS_REG7_TRIES | tries;
+ }
+ 
++int wv_tpl_wdt_before_dram(unsigned int os_reg7)
++{
++	return wv_tries(os_reg7) <= WV_TRIES_MAX;
++}
++
+ enum wv_action wv_guard_decide(unsigned int os_reg7, unsigned int marker,
+ 			       int marker_ok, enum wv_reason *reason)
+ {
+diff --git a/board/itead/nspanel_pro_86/boot_guard.h b/board/itead/nspanel_pro_86/boot_guard.h
+index ab4fa1a3..1f121fea 100644
+--- a/board/itead/nspanel_pro_86/boot_guard.h
++++ b/board/itead/nspanel_pro_86/boot_guard.h
+@@ -27,6 +27,7 @@ enum wv_reason {
+ 
+ unsigned int wv_tries(unsigned int os_reg7);
+ unsigned int wv_tries_next(unsigned int os_reg7);
++int wv_tpl_wdt_before_dram(unsigned int os_reg7);
+ enum wv_action wv_guard_decide(unsigned int os_reg7, unsigned int marker,
+ 			       int marker_ok, enum wv_reason *reason);
+ int wv_marker_is_set(unsigned int marker, int marker_ok);
+diff --git a/board/itead/nspanel_pro_86/tpl_watchdog.c b/board/itead/nspanel_pro_86/tpl_watchdog.c
+index 1c597a02..5d30ed75 100644
+--- a/board/itead/nspanel_pro_86/tpl_watchdog.c
++++ b/board/itead/nspanel_pro_86/tpl_watchdog.c
+@@ -4,12 +4,27 @@
+ #include "boot_guard.h"
+ #include "boot_regs.h"
+ 
+-void tpl_board_init(void)
++static void wv_wdt_arm(void)
+ {
+-	writel(WV_GLB_RST_CON_WDT_SND, WV_CRU_GLB_RST_CON);
+-	writel(wv_tries_next(readl(WV_OS_REG7)), WV_OS_REG7);
+-
+ 	writel(WV_WDT_TORR_LONGEST, WV_WDT_TORR);
+ 	writel(WV_WDT_CR_RESET_MODE, WV_WDT_CR);
+ 	wv_wdt_restart();
+ }
++
++void tpl_board_init(void)
++{
++	unsigned int os_reg7;
++
++	writel(WV_GLB_RST_CON_WDT_SND, WV_CRU_GLB_RST_CON);
++	os_reg7 = wv_tries_next(readl(WV_OS_REG7));
++	writel(os_reg7, WV_OS_REG7);
++
++	if (wv_tpl_wdt_before_dram(os_reg7))
++		wv_wdt_arm();
++}
++
++void tpl_board_dram_done(int ret)
++{
++	if (!ret)
++		wv_wdt_arm();
++}

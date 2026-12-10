@@ -1,0 +1,20 @@
+diff --git a/board/itead/nspanel_pro_86/spl_guard.c b/board/itead/nspanel_pro_86/spl_guard.c
+index 07bdcc08..a5b24681 100644
+--- a/board/itead/nspanel_pro_86/spl_guard.c
++++ b/board/itead/nspanel_pro_86/spl_guard.c
+@@ -65,6 +65,7 @@ static void wv_guard_failed(enum wv_reason reason)
+ 	if (!wv_guard_write_failed_dnl(reason))
+ 		return;
+ 
++	wv_wdt_restart();
+ 	spl_board_prepare_for_boot();
+ 	back_to_bootrom(BROM_BOOT_ENTER_DNL);
+ }
+@@ -124,5 +125,7 @@ void spl_board_init(void)
+ 
+ void board_spl_boot_failed(void)
+ {
++	wv_wdt_restart();
+ 	wv_guard(wv_emmc(), WV_REASON_LOAD);
++	wv_wdt_restart();
+ }
