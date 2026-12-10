@@ -178,9 +178,10 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   time, without a store outside the stack and without an exception in between. Calls and returns close no pass, so a
   loop that polls through a function is seen too. What stays in `fetch_counts`: a loop with a second backward jump
   inside, a loop that counts its passes (in a register or on the stack), a loop that keeps a changing input such as a
-  timer count in a register, a pass with an interrupt or a `wfi` that an interrupt ends, and the pass that is open
-  when the counts are read. A comparison has to look at these separately: two images that sleep a different number of
-  times differ by one wake-up per `wfi`, and marks are paired by interrupt, not by the index of the `wfi`.
+  timer count in a register, a pass in which an interrupt is taken (also one that ends a `wfi`), and the pass that is
+  open when the counts are read. A masked interrupt that only wakes a `wfi` leaves the pass idle. A comparison has to
+  look at these separately: two images that sleep a different number of times differ by one wake-up per `wfi`, and
+  marks are paired by interrupt, not by the index of the `wfi`.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
