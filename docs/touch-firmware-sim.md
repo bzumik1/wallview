@@ -541,8 +541,8 @@ tests read). Sets: the listed 34 (the milestone-1 review's 25 and 9 written with
 written before any new test (7 killed by the tests as they were; one is equivalent and is listed with its argument),
 the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
 with that option; after the tests above, 69 of 69 were killed, each by a named test. The later sets came with their
-options: 17 for the taken branch and the data reads (#286, #288) and 103 for the fetch models (`fetch`, #290), one or more per rule of the model,
-of its counts and of its option checks; 189 of 189 are killed. The fresh-set figure (7 of 13
+options: 17 for the taken branch and the data reads (#286, #288) and 103 for the fetch models (`fetch`, #290), one or
+more per rule of the model, of its counts and of its option checks; 189 of 189 are killed. The fresh-set figure (7 of 13
 non-equivalent, 54 %) is the measure of the test
 suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host

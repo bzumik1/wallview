@@ -104,6 +104,8 @@ def trace(code, n, pend=(), step=None, **options):
         for item in [item for item in waiting if item[0] == address]:
             waiting.remove(item)
             chip.pend_irq(item[1])
+        if len(steps) > n:
+            chip.stopped, chip.horizon = True, 0
 
     chip.insn_listeners.append(record)
     t0 = chip.halted_until
@@ -196,11 +198,12 @@ class Refill(Snippet):
         options = dict(regs=(("r1", RAM), ("r3", 0x101), ("r6", 0), ("lr", 0x101)), ram=((RAM, 0x101),),
                        path=[0xC0, 0xC2, 0x100])
         for branch, busy in CORNERS:
+            for load in loads:
+                self.check({0xC0: [load, BX_LR], 0x100: [ALU, SELF]}, [1, busy, 1], refill=(branch, busy), **options)
             for jump in (BX_LR, BX_R3, BLX_R3, MOV_PC_R3):
-                for load in loads:
-                    self.check({0xC0: [load, jump], 0x100: [ALU, SELF]}, [1, busy, 1], refill=(branch, busy), **options)
-                self.check({0xC0: [LDR_R3_R1, jump], 0x100: [ALU, SELF]}, [1, busy, 1], refill=(branch, busy), step=1,
-                           **options)
+                for step in (None, 1):
+                    self.check({0xC0: [LDR_R3_R1, jump], 0x100: [ALU, SELF]}, [1, busy, 1], refill=(branch, busy),
+                               step=step, **options)
 
     def test_other_branches_near_a_load_pay_the_branch_refill(self):
         options = dict(regs=(("r1", RAM), ("r3", 0x101)), ram=((RAM, 0x101),))

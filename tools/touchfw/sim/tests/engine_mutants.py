@@ -506,6 +506,8 @@ def run_one(index, mutant, base):
                                 "-p", pattern], capture_output=True, text=True, env=env, timeout=600)
             failed += [line.split()[1] for line in r.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
             code |= r.returncode
+            if code:
+                break
         return index, name, "killed" if code else "SURVIVED", ", ".join(failed[:3])
 
 
