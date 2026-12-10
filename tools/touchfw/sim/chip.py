@@ -49,7 +49,7 @@ ALLOWED_WIDE = frozenset(["bl", "mrs", "msr", "dmb", "dsb", "isb", "udf", "udf.w
 LOADS = frozenset(["ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldm", "ldmia", "ldmfd", "pop"])
 STORES = SINGLE_STORES | frozenset(["stm", "stmia", "stmea"])
 FETCH_MODELS = ("uniform", "word", "line")
-FETCH_KEYS = ("fetches", "beats", "vectors", "branches")
+FETCH_KEYS = ("fetches", "beats", "vectors", "branches", "busy_branches")
 POLL_REGS = tuple(getattr(A, f"UC_ARM_REG_R{n}") for n in range(13)) + (A.UC_ARM_REG_SP, A.UC_ARM_REG_LR)
 SAVED = (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3, A.UC_ARM_REG_R12, A.UC_ARM_REG_LR)
 
@@ -138,7 +138,7 @@ def flow_class(ins):
 def data_class(ins):
     if ins.mnemonic in LOADS:
         return "load"
-    if ins.mnemonic in STORES and "[sp" not in ins.op_str and not ins.op_str.startswith("sp"):
+    if ins.mnemonic in STORES and "[sp" not in ins.op_str:
         return "store"
     return None
 
@@ -612,9 +612,9 @@ class Chip:
         uc.emu_stop()
 
     def _on_insn(self, uc, address, size, user):
-        self._taken_branch(address)
         if self.fetch_model:
             self._fetch_flow(address)
+        self._taken_branch(address)
         if self.stop_req is not None or self.t >= self.horizon or self._takeable() is not None:
             uc.emu_stop()
             return
@@ -645,8 +645,10 @@ class Chip:
             fn(address)
 
     def _fetch_flow(self, address):
-        prev = self.fetch_prev
-        if prev is None or (prev.flow is None and prev.cond_target != address and address == prev.address + prev.size):
+        if self.fetch_prev is None:
+            return
+        prev = self._decode_insn(self.fetch_prev)
+        if prev.flow is None and prev.cond_target != address and address == prev.address + prev.size:
             return
         self.fetch_prev = None
         self.fetch_from = prev.address
@@ -656,22 +658,20 @@ class Chip:
             self._refill(prev.flow == "pop_pc" or (prev.flow == "indirect" and self.fetch_prev_after_load))
 
     def _refill(self, busy):
-        self.fetch_counts["branches"] += 1
+        self.fetch_counts["busy_branches" if busy else "branches"] += 1
         words = self.config.flash_refill_busy if busy else self.config.flash_refill_branch
         self.t += words * self.flash_read_ps
 
     def _fetch(self, ins):
-        after_load = self.fetch_prev is not None and self.fetch_prev.data == "load"
+        after_load = self.fetch_prev is not None and self._decode_insn(self.fetch_prev).data == "load"
         if self.fetch_from is not None:
             self._poll_head(ins.address, self.fetch_from)
             self.fetch_from = None
         if ins.data == "store":
             self.poll_stored = True
-        self.fetch_prev = ins
+        self.fetch_prev = ins.address
         self.fetch_prev_after_load = after_load
         if ins.address >= FLASH_SIZE:
-            if self.fetch_forgets:
-                self.fetch_word = None
             return 0
         first = ins.address & self.fetch_mask
         last = (ins.address + ins.size - 1) & self.fetch_mask
@@ -742,11 +742,11 @@ class Chip:
     def _on_flash_read(self, uc, access, address, size, value, user):
         if self.config.alignment_check and address % size:
             return
-        if self.fetch_model:
-            self.fetch_counts["beats"] += 1
         self.t += self.flash_read_ps
         if self.flash_read_shifts_block:
             self.cur_t0 += self.flash_read_ps
+        if self.fetch_model:
+            self.fetch_counts["beats"] += 1
 
     def _on_align(self, uc, access, address, size, value, user):
         if size > 1 and address % size:
@@ -976,7 +976,7 @@ class Chip:
         if self.fetch_model:
             source = self.fetch_prev
             self._forget_fetch()
-            if source is not None and source.address < FLASH_SIZE:
+            if source is not None and source < FLASH_SIZE:
                 self._refill(True)
         depth = len(self.active)
         while self.watch_exc and self.watch_exc[-1][0] >= depth:

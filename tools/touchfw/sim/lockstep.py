@@ -148,7 +148,7 @@ def check_quiescent(src, dst):
 
 COMPONENTS = ("chip", "events", "nvic", "exceptions", "registers", "ram", "mmio", "peripherals", "host")
 CHIP_ONLY = ("t", "event_t", "seq", "scr", "sleeping", "deep", "prev_cond", "halted_until", "app_running",
-             "reset_held")
+             "reset_held", "fetch_word", "fetch_prev", "fetch_prev_after_load", "fetch_from")
 
 
 def transfer_state(src, dst, skip=frozenset()):
@@ -162,6 +162,7 @@ def transfer_state(src, dst, skip=frozenset()):
     if "chip" not in skip:
         for name in CHIP_ONLY:
             setattr(b, name, getattr(a, name))
+        b.poll_loop = None
     if "nvic" not in skip:
         b.enabled, b.pending, b.svc_prio = a.enabled, a.pending, a.svc_prio
         b.irq_prio = list(a.irq_prio)

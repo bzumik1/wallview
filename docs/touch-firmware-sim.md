@@ -35,7 +35,7 @@ The ROM dump has no public source. It was read from the chip with the project's 
 | `tools/touchfw/sim/attest.py`, `tools/touchfw/sim/attestation/` | source hash of `tools/touchfw/sim/` and `tools/touchfw/re/`, the attestation files written by `verify-all` and the CI check | our own |
 | `tools/touchfw/sim/frontend.py` | `PanelModel` interface, a constant model and an affine fallback with test fingers | our own |
 | `tools/touchfw/sim/system.py`, `core_scenarios.py`, `matrix.py`, `cstsim.py` | system assembly, the engine's scenarios, the fault-injection matrix, the command line | our own |
-| `tools/touchfw/sim/tests/` | self-tests (`test_core.py`, `test_lockstep.py`), the engine mutant list (`engine_mutants.py`), the QEMU cross-check (`qemu_cross.py`), the open test firmware `fw/testfw.c` and its builder `fwbuild.py` (clang, output in `out/touchfw-sim/tests/`) | our own; the test program was written by a session listed in the exposure register and is not a starting point for the firmware |
+| `tools/touchfw/sim/tests/` | self-tests (`test_core.py`, `test_fetch.py` for the flash fetch models, `test_lockstep.py`), the engine mutant list (`engine_mutants.py`), the QEMU cross-check (`qemu_cross.py`), the open test firmware `fw/testfw.c` and its builder `fwbuild.py` (clang, output in `out/touchfw-sim/tests/`) | our own; the test program was written by a session listed in the exposure register and is not a starting point for the firmware |
 | `tools/touchfw/sim/requirements.txt` | `unicorn==2.1.4`, `capstone==5.0.7` with all wheel hashes | |
 | `tools/touchfw/sim/stimulus.py`, `scenarios.py`, `replay.py`, `simmetrics.py`, `params-default.json` | frame source, scenario catalogue, replay, metrics (signal-processing expert, section below) | our own |
 | `tools/touchfw/re/sim/vendor_params.json` | panel wiring and interface constants (TX/RX pin tables, channel registers, INT bit, I²C address; addresses as hex strings) | describes the vendor firmware ([touch-firmware-config.md](touch-firmware-config.md) §2-3) |
@@ -53,7 +53,7 @@ named by `TOUCHFW_LOCAL`. All outputs go to `out/touchfw-sim/` (git-ignored).
 | Command | What it does |
 |---|---|
 | `tools/touchfw/sim/cstsim.py selftest` | V1: core tests on the open test firmware (no vendor files; needs clang with the ARM target) |
-| `tools/touchfw/sim/tests/engine_mutants.py [--set listed\|fresh\|review2\|resync\|all]` | V1: engine mutants; the unmutated copy must pass, a no-op control must survive, each mutant must fail a core or lockstep test |
+| `tools/touchfw/sim/tests/engine_mutants.py [--set listed\|fresh\|review2\|resync\|fetch\|all]` | V1: engine mutants; the unmutated copy must pass, a no-op control must survive, each mutant must fail a core or lockstep test |
 | `tools/touchfw/sim/tests/qemu_cross.py` | V1: the open test programs on `qemu-system-arm -M microbit` against the simulator, with a negative control (development tool) |
 | `tools/touchfw/sim/cstsim.py run --image S --scenario standard [--opt key=value ...]` | one run; writes `capture.txt` (touchprobe format plus the 28 report bytes), `mmio.txt` and `summary.json` |
 | `tools/touchfw/sim/cstsim.py check --images vendor S [--scenarios standard targeted] [--fault]` | V2: the per-function models inside whole runs; `--fault` plants each adapter's error and exits 0 only if all are caught |
@@ -68,7 +68,8 @@ named by `TOUCHFW_LOCAL`. All outputs go to `out/touchfw-sim/` (git-ignored).
 Model options (`--opt`): `trigger` (`H-a`, `H-b`, `H-c`, `H-d`), `busy` (`restart`, `ignore`, `queue`), `watchdog_k`,
 `reload_restarts`, `stop_event`, `i2c_timing` (`stretch`, `deadline`), `ram_policy` (`zero`, `kept`, `random`),
 `ram_seed`, `boot_residue` (`none`, `checksum`), `take_point` (`block`, `instr`), `alignment_check`, `f_cpu_hz`,
-`flash_fetch_ws`, `q_listen_us`, `timer_unit_us`, `timer_fixed_us`, `host_latency_us`, `bus_timeout_ms` (1000),
+`flash_fetch_ws`, `flash_ws_model` (`uniform`, `word`, `line`), `flash_refill_branch` and `flash_refill_busy` (0, 1),
+`flash_line_bytes` (8, 16), `q_listen_us`, `timer_unit_us`, `timer_fixed_us`, `host_latency_us`, `bus_timeout_ms` (1000),
 `irq_lines` (`level`, `pulse`), `wake_nack`, `d81_us` (duration of the `0x40001086` = `0x81` conversion; 0 = unknown,
 0.771 ms with a finding), `timer_after_wake` (`reload`, `resume`).
 
@@ -118,7 +119,8 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   2026-12-08 the refill was lost at an exception and the target ran past such a horizon). Peripheral events and host
   programs work on the scheduled time of their event (`chip.event_now()`), not on the CPU time of the block in which
   it fired, so the timer re-arms without drift and conversion end times are exact.
-- **Flash wait states.** `flash_fetch_ws` (cycles, may be fractional, default 0) is the cost of one flash access in
+- **Flash wait states, `uniform` model** (default). `flash_fetch_ws` (cycles, may be fractional, default 0) is the
+  cost of one flash access in
   `0x0000-0x1DFF` [I]; the option keeps its name, but since 2026-12-08 it applies to every flash access, not only
   fetches. It is added to every instruction fetched from flash and to every data read from flash (literal loads,
   `ldr`/`ldrh`/`ldrb` and `ldm`/`pop` from flash tables), because the Cortex-M0 has one AHB-Lite master and a data
@@ -130,7 +132,49 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   it ends the instruction later. Reads of ROM
   and RAM addresses, and the vector fetch at exception entry and at a tail-chain (part of the 16 entry and 6
   tail-chain cycles), pay nothing. With `alignment_check` an unaligned read that traps pays nothing either, since it
-  does not complete. With 0 no read hook is installed.
+  does not complete. With 0 no read hook is installed. This model is kept for continuity; it charges twice for a
+  pair of 16-bit instructions and nothing for a branch refill or a vector, so it bounds nothing (G-SIM-32).
+- **Flash wait states, `word` model** (#290). `flash_ws_model` `word` follows the bus of a Cortex-M0, which fetches
+  32 bits at a time over one AHB-Lite master. `flash_fetch_ws` is then an integer N, the wait states of one flash
+  transfer, and the model needs `take_point` `instr`. No ARM document gives the fetch timing with wait states, so
+  the rules below are inference [I]; the cycle counts at N = 0 are those of the `uniform` model at 0.
+
+  | Transfer | Charge |
+  |---|---|
+  | instruction in a flash word other than the last one fetched | N |
+  | 32-bit instruction (`bl`, `msr`, barriers) that runs into the next word | N more |
+  | data read from flash | N per word or narrower read |
+  | vector of an exception entry or a tail-chain | N |
+  | refill after a taken branch out of flash: `b`, `bl`, a taken conditional, `bx`/`blx`/`mov pc`/`add pc` | N × `flash_refill_branch` |
+  | refill after a change out of flash that had the bus busy: `pop {pc}`, `bx`/`blx`/`mov pc`/`add pc` right after a load, exception return | N × `flash_refill_busy` |
+  | ROM and RAM | 0 |
+
+  The last word is forgotten at every non-sequential change of the program counter, also when the target lies in the
+  same word, at exception entry and return, and at a reset. The refill is the one sequential word the core may have
+  requested and then throws away; it is never two, and whether it is zero or one is unknown, so it is an option per
+  class (both default to 1) and a comparison has to run all four combinations. A `b`, `bl` or taken conditional right
+  after a load is in the first class. A refill is complete before an exception is taken at
+  the target. Its cycles belong to the branch, like the two refill cycles at N = 0. The limits of the model:
+  - The vector charge assumes that address 0, where the vector table lies, is flash and not a RAM or ROM alias [I].
+  - An exception entry pays no refill, and it starts at an instruction boundary: on the chip it can start up to N
+    cycles later, behind a transfer that is still waiting. Both images of a comparison have the same error.
+  - ROM fetches cost 0 because the ROM's wait states are unknown (G-TIME-3).
+  - A prefetch buffer or a wide flash is not part of it; the `line` model below shows the direction.
+- **Flash wait states, `line` model.** `flash_ws_model` `line` pays N for each new line of `flash_line_bytes` (8 or
+  16) and nothing for other instructions of that line. The line buffer is kept across branches, ROM code and
+  exceptions, and only instruction fetches fill it; data reads, vectors and refills are charged as in the `word`
+  model. It is informational and is meant for `flash_refill_branch` = `flash_refill_busy` = 0.
+- **Transfer counts.** The `word` and `line` models count in `chip.fetch_counts` the flash words or lines fetched
+  (`fetches`), data reads (`beats`), vectors, and the taken branches per refill class (`branches`, `busy_branches`).
+  The counts are the slope of the time in N: on a fixed path the time at N minus the time at 0 is
+  N × (fetches + beats + vectors + refill × branches), with each class's own refill. Interrupts and timer events
+  arrive at absolute times, so the path, the polling loops and the `wfi` count change with N; every value of N and
+  of the refill options has to be simulated, never interpolated. A pass of a polling loop that did nothing is moved
+  from `fetch_counts` to `poll_counts` (`iterations` counts the passes), so that waiting is not compared as work. A
+  pass counts as idle when a backward branch in flash reaches the same loop head with the same `r0`-`r12`, `sp`,
+  `lr` and flags, without a store outside the stack and without an exception since the last time. A loop with a
+  second backward branch inside, or one that counts its passes, stays in `fetch_counts`, and so does the pass that
+  is still open when the counts are read.
 - **Code memory** is mapped read-only; a store to it is a `code_write` finding and a HardFault. The HardFault is a
   model choice: what the chip does with a store to a flash address is [U] (G-I2C-6), and the vendor image can make
   one through the trailer windows.
@@ -490,7 +534,9 @@ otherwise there is no verdict (the first version could not report a survivor: it
 tests read). Sets: the listed 34 (the milestone-1 review's 25 and 9 written with the fixes), a fresh set of 14
 written before any new test (7 killed by the tests as they were; one is equivalent and is listed with its argument),
 the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
-with that option; after the tests above, 69 of 69 are killed, each by a named test. The fresh-set figure (7 of 13
+with that option; after the tests above, 69 of 69 were killed, each by a named test. The later sets came with their
+options: 17 for the taken branch and the data reads (#286, #288) and 77 for the fetch models (`fetch`, #290), one or more per rule of the model,
+of its counts and of its option checks; 163 of 163 are killed. The fresh-set figure (7 of 13
 non-equivalent, 54 %) is the measure of the test
 suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host
@@ -678,7 +724,7 @@ change it attests) and does not record a commit.
 | G-SIM-29 | replay fidelity limit |
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
-| G-SIM-32 | flash wait state model: `flash_fetch_ws` charges one uniform cost per instruction and per data beat; a Cortex-M0 fetches 32-bit words, refills after a taken branch and fetches the vector from flash, so the uniform charge is not a bound for the parity gate (#290: word-based model with integer N) |
+| G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; the parity gate therefore simulates the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption: it is needed only if our image makes more flash transfers than the vendor image up to a mark, because then a larger N could turn a pass into a fail. Only timed loops on the chip settle it |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents
