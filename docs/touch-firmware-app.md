@@ -966,8 +966,14 @@ of the frames check, one switch each at the top of `accept.py`:
 
   No asynchronous mark may be over after the last common sleep, every handler needs one partner with the same marks,
   and a vendor sleep without a partner inside a segment fails.
-- `CREDIT_WORDS_FETCHED_AGAIN`, off, not decided: a handler that a byte interrupts between two instructions of one
-  flash word fetches that word again. The literal rule counts it as extra work of the handler.
+- `CREDIT_WORDS_FETCHED_AGAIN`: a handler that an interrupt enters between two instructions of one flash word fetches
+  that word again. The word leaves our count in the handler-local slopes only, one per entry (a tail-chained group is
+  one entry), never a data beat, vector or branch, and only where the exposure E of our handler is known and not above
+  E of its partner in the vendor's run. E is the cycles of those own instructions of the handler whose successor
+  follows without a taken branch and starts in the word just fetched, as if nothing interrupted them: an arrival in
+  them costs the word, at every phase and from every source. `irq3_afe` has 7, 11 and 15 cycles at N = 0, 1 and 2
+  (pinned by `test_accept.Exposure`), a nested entry does not change it. E of the vendor is not measured yet. The word
+  of a returning instruction that an arrival preempts (#296) counts as fetched again too.
 - `GATE_TICK_PAIRING`: exception 17 is paired by frame, reload in the frame and tick after the reload. No tick of ours
   may lack a partner, and reloads and conversion starts are the same and none later. A vendor tick without a partner is
   proven by: our next reload before its expiry and the vendor's after it, our two reload writes not later, the same
@@ -1004,9 +1010,23 @@ of the frames check, one switch each at the top of `accept.py`:
   - the one exception is the stall of a returning instruction whose word a nested entry threw away. If only ours had to
     fetch it again, that stall is allowed to its length; if only the vendor's, its stall is no margin for ours;
   - the totals differ by exactly these changes of kind and our shorter returns;
-  - every return of another kind is matched to one arrival: a nested entry of ours, also one behind a word fetched
-    again, lies below the length of the vendor's handler, and a chain only of the vendor has its arrival between the
-    end of our handler and the end of the vendor's. Any other change of the kind fails, also when it costs nothing.
+  - every return of another kind belongs to one class below, else it fails. Times are taken inside the handler of one
+    run, never between the runs: `body` is the time from the first instruction to the end of the returning one, the
+    offset of an arrival is its distance from the first instruction, both without the handlers nested before:
+    - nested only in ours, also behind a word fetched again: the offset in our handler is below the vendor's body;
+    - flash against ROM: one kind, "thread", allowed only at exactly equal cost;
+    - a chain X to Y only in ours: the offset of Y in our X is below the vendor's body of X, and our Y enters no later;
+    - X nested in Y only in the vendor's: our Y has returned before our X enters and entered no later, cost exactly 0;
+    - a chain X to Y only of the vendor, shorter handler: the offset of Y in our X is between our body and the vendor's;
+    - the same with our Y arriving before our X ("other order"): a new relaxation, off (`ALLOW_OTHER_ORDER`), fails
+      until Jakub decides. Its conditions are built: the vendor's offset is below our body, a nested X meets the nested
+      rule, no body of ours is longer than its partner's except by credited words, and the exception cycles of the paired
+      handlers (entry, body, return) are not above the vendor's in the run. The sum over the host phase sweep is open;
+  - the report has the count, return cycles and entry cycles of every class, and the return cycles add up to the
+    expected difference. The stall of a returning instruction fetched again is allowed only with the exposure proof.
+
+  The residual of the split is 0 whenever no return is longer than allowed. It is bookkeeping and proves nothing about
+  the matching; only the conditions of the classes do.
 
   The class holds in the second run with every event taken before the stalled instruction as well.
 - `GATE_CHAIN_BOUND`, off: tail-chained IRQ4 entries. Proposed bound: behind a handler that blocks IRQ4 (exceptions 17
@@ -1074,12 +1094,14 @@ run with early events; simulator before #296, our image `264cac22...`, firmware 
   - a vendor sleep without a partner in 16 pairs, 392 in all. They are waits of `main_scan`, settled by
     `GATE_MAIN_SCAN` above.
 - Returns: 2 of 34 pass (`touch` at b0). No return is longer than the vendor's instruction allows, none is unpaired,
-  the residual is 0, and the waits, the longest return and the blocked cycles hold everywhere, in the second run too.
+  the residual is 0 (which follows from the first and is no proof), and the waits, the longest return and the blocked
+  cycles hold everywhere, in the second run too.
   The total of the return cycles differs by -2169 to +1108, all of it changes of kind. What fails is only the matching
   of changes the ruling does not name: back to flash against ROM code (530, no cost), a chain only in ours (266), a
   nested entry only of the vendor (148), and a chain only of the vendor (237), where the two events come in the other
-  order in our run (ours nests the byte into exception 19, the vendor finishes 19 first), so the arrival of ours is
-  never after the end of our handler. The next ruling has to say how these are judged.
+  order: the vendor runs exception 20 first and chains into 19. In 212 cases the byte nests into our 19, in 25
+  (`three` at `line` 8) our 19 has already finished. None comes from a shorter handler of ours. The classes above
+  settle the first three on these recordings; the last one is the other order and fails.
 - The sums of the ROM thread are over in 12 pairs, as before. The cause given here first, the timer wake-ups of
   `main_scan`, was wrong: see the first vendor runs of `GATE_MAIN_SCAN`.
 

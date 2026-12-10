@@ -128,7 +128,8 @@ GATE_RETURN_CLASS = True
 GATE_CHAIN_BOUND = False
 GATE_ASYNC_SLOPES = True
 GATE_MAIN_SCAN = True
-CREDIT_WORDS_FETCHED_AGAIN = False
+CREDIT_WORDS_FETCHED_AGAIN = True
+ALLOW_OTHER_ORDER = False
 WAIT_MARKS = ("frame_start", "publish", "cb_row return")
 INJECT_POLICIES = (("kept", 1), ("random", 1))
 INJECT_KINDS = ("watchdog", "HardFault")
@@ -877,9 +878,10 @@ class SourceLog:
         self.entries, self.returns, self.handlers = [], [], []
         self.open, self.last, self.expiry, self.arrivals = [], fetch_total(sim.chip), None, []
         self.pended, self.held, self.tick_uses, self.feeds, self.own = {}, (None, None), [], [], own
-        self.returning, self.flash_insns = None, lambda: 0
+        self.returning, self.repeated, self.flash_insns = None, None, lambda: 0
         chip, afe = sim.chip, sim.afe
         chip.boundary_listeners.append(self.on_reload)
+        chip.insn_listeners.append(self.on_insn)
         chip.add_call_watch(rom.BY_SYMBOL["rom_frame_start"].address, self)
         chip.listen(self.on_event)
         pend_irq, start, enter = chip.pend_irq, afe._start, chip._enter_exception
@@ -901,10 +903,13 @@ class SourceLog:
                 self.mark("conversion start")
 
         def entering(exc, prio, return_pc):
-            self.held = chip.fetch_word, return_pc & chip.fetch_mask
+            again = self.repeated is not None and self.repeated == return_pc
+            self.held = return_pc & chip.fetch_mask if again else chip.fetch_word, return_pc & chip.fetch_mask
+            self.repeated = None
             enter(exc, prio, return_pc)
 
         def leaving(pc_value):
+            self.repeated = chip.fetch_prev if chip.fetch_model else None
             self.returning = None if chip.fetch_prev is None else chip.fetch_prev & chip.fetch_mask
             leave(pc_value)
 
@@ -929,6 +934,26 @@ class SourceLog:
         pc = uc.reg_read(self.pc)
         self.tick_uses.append({"t": self.chip.now(), "write": write, "rom": pc >= ROM_CODE, "by": pc if self.own else None,
                                "value": value & 0xFF if write else self.chip.read_ram(TICK_RAM, 1)[0]})
+
+    def on_insn(self, address):
+        self.repeated = None
+        if not self.open:
+            return
+        handler = self.open[-1]
+        if handler["before"]:
+            follows, cycles = handler["before"]
+            if follows == address and address & ~self.chip.fetch_mask:
+                handler["exposure"] += cycles
+        handler["before"] = None
+
+    def settled(self, ins, start, end):
+        if not self.open or not self.chip.fetch_model or ins.address >= FLASH_CODE_END:
+            return
+        handler = self.open[-1]
+        again = handler["refetched"] - handler["charged"]
+        handler["charged"] = handler["refetched"]
+        cycles = (end - start - again * self.chip.flash_read_ps) / self.chip.cycle_ps
+        handler["before"] = ins.address + ins.size, cycles
 
     def spent(self):
         return tuple(c + a - b for c, a, b in zip(self.open[-1]["cost"], fetch_total(self.chip), self.last))
@@ -999,7 +1024,9 @@ class SourceLog:
         handler = {"exc": exc, "begin": begin, "cost": tuple(vector * (key == "vectors") for key in COUNT_KEYS),
                    "prio": chip.irq_prio[exc - 16], "blocks": chip.irq_prio[exc - 16] <= chip.irq_prio[IRQ4_LINE],
                    "source": seen[-1] if seen else None, "marks": [], "refetched": 0, "to": None, "lost": [],
-                   "insns": self.flash_insns(), "nth_refetch": self.open[-1]["refetched"] if self.open else 0,
+                   "entry": cycles + vector * chip.flash_read_ps / chip.cycle_ps, "exposure": 0, "charged": 0,
+                   "before": None, "insns": self.flash_insns(),
+                   "nth_refetch": self.open[-1]["refetched"] if self.open else 0,
                    "arrival": self.pended.pop(exc - 16, None), "outer": self.open[-1] if self.open else None,
                    "behind": behind}
         self.open.append(handler)
@@ -1024,7 +1051,8 @@ class SourceLog:
                 "handlers": self.handlers, "rows": row_times, "tick_uses": self.tick_uses, "feeds": self.feeds,
                 "chain_cycles": self.chip.config.tail_chain_cycles + (
                     self.chip.config.flash_fetch_ws if self.chip.fetch_model else 0),
-                "return_cycles": self.chip.config.exc_return_cycles}
+                "return_cycles": self.chip.config.exc_return_cycles,
+                "read_cycles": self.chip.flash_read_ps / self.chip.cycle_ps if self.chip.fetch_model else 0}
 
 
 def replay_panel(fingers, table):
@@ -1081,6 +1109,7 @@ class WaitProfile:
         self.rom_frames, self.row_counts, self.row_sleeps, self.row_times, self.sleeps = [], [], [], [], 0
         self.hist.update({region: {} for region in ROM_REGIONS})
         self.flash_insns = 0
+        self.settled = lambda ins, start, end: None
         self.prev = None
         self.prev_entries = 0
         self.cb_entry = self.cb_return = self.cb_depth = None
@@ -1114,6 +1143,7 @@ class WaitProfile:
 
     def settle(self, end):
         ins, depth, in_cb, start = self.prev
+        self.settled(ins, start, end)
         cycles = round((end - start) / self.chip.cycle_ps, 2)
         self.account(ins, depth, in_cb, int(cycles) if cycles == int(cycles) else cycles)
 
@@ -1204,6 +1234,7 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
     profile = WaitProfile(sim, publish)
     log = SourceLog(sim, events, str(image) != "vendor")
     log.flash_insns = lambda: profile.flash_insns
+    profile.settled = log.settled
     scan = mainscan.ScanLog(sim, profile, log)
     events.rows = lambda: len(profile.row_counts)
     at_end = {}
@@ -1686,6 +1717,7 @@ def return_rows(ours, vendor):
             split["longer"] or split["unpaired"]),
         "total return cycles differ exactly by the returns of another kind and our shorter ones":
             split["residual"] == 0,
+        "the return cycles of the classes add up to the expected difference": split["outside_the_classes"] == 0,
         "every return of another kind matched to one arrival": not split["unmatched"],
         "blocked cycles with the returns, and their longest stretch, up to every frame_start no more": not (
             frames_over["blocked"] or frames_over["longest"])}
@@ -1722,9 +1754,13 @@ def handler_marks(run, handler):
 
 def handler_slope_rows(ours, vendor):
     both, alone = handler_pairs(ours, vendor)
-    other, over, worst = [], [], {}
+    other, over, worst, larger = [], [], {}, {}
     unexplained = 0
     for key, *pair in both:
+        if not exposed_no_more(*pair):
+            values = larger.setdefault(f"exception {key[0]}", [0, 0, 0])
+            mine, theirs = (side.get("exposure") for side in pair)
+            values[:] = values[0] + 1, max(values[1], mine or 0), max(values[2], theirs or 0)
         marks = [handler_marks(*side) for side in zip((ours, vendor), pair)]
         if list(marks[0]) != list(marks[1]) or ("return", 1) not in marks[0]:
             other.append([str(key), [" ".join(kind for kind, _ in side) for side in marks]])
@@ -1738,31 +1774,45 @@ def handler_slope_rows(ours, vendor):
             if max(excess.values()) > 0:
                 over.append({"handler": str(key), "mark": mark[0], "excess": list(excess.values()),
                              "fetched_again": [again_o, again_v]})
-                unexplained += max(excess.values()) > again_o - again_v
+                unexplained += max(excess.values()) > max(again_o - again_v, 0) or not exposed_no_more(*pair)
     conditions = {
         "every handler invocation has one partner of the same source event": not any(alone),
         "the same conversion starts, reload writes, INT edges and data writes in every pair of handlers": not other,
         "no slope over from the entry of a handler to any of them or to its return":
             not (unexplained if CREDIT_WORDS_FETCHED_AGAIN else over)}
     return {"pass": all(conditions.values()), "conditions": conditions, "pairs": len(both), "alone": alone,
-            "over_without_words_fetched_again": unexplained,
+            "over_without_words_fetched_again": unexplained, "exposure_larger": larger,
             "other_marks": other, "marks": worst, "over": over}
+
+
+def nested_handlers(run):
+    out = {}
+    for handler in run["log"]["handlers"]:
+        if handler["outer"]:
+            out.setdefault(id(handler["outer"]), []).append(handler)
+    return out
+
+
+def own_time(handler, inner, until):
+    nested = sum(max(min(other.get("resumed", until), until) - other["begin"], 0)
+                 for other in inner.get(id(handler), ()) if other["begin"] < until)
+    return until - handler["begin"] - nested
+
+
+def exposed_no_more(ours, vendor):
+    return None not in (ours.get("exposure"), vendor.get("exposure")) and ours["exposure"] <= vendor["exposure"]
 
 
 def return_split(ours, vendor):
     from collections import Counter
     both, alone = handler_pairs(ours, vendor)
     both = [pair for pair in both if pair[1]["to"] and pair[2]["to"]]
-    runs, partner = (ours, vendor), {id(a): b for _, a, b in both}
-    inner, behind = ({}, {}), {}
-    for run, out in zip(runs, inner):
-        for handler in run["log"]["handlers"]:
-            if handler["outer"]:
-                out.setdefault(id(handler["outer"]), []).append(handler)
-    behind = {id(handler["behind"]): handler for handler in vendor["log"]["handlers"] if handler["behind"]}
-    matches = {id(b): a for _, a, b in both}
+    runs, inner = (ours, vendor), [nested_handlers(run) for run in (ours, vendor)]
+    partner = {id(a): b for _, a, b in both}, {id(b): a for _, a, b in both}
+    behind = [{id(handler["behind"]): handler for handler in run["log"]["handlers"] if handler["behind"]}
+              for run in runs]
 
-    def kind_of(side, handler):
+    def kind_of(handler):
         return handler["to"] + " fetched again" * bool(handler["again"])
 
     def span_of(side, handler, kind=None):
@@ -1770,48 +1820,98 @@ def return_split(ours, vendor):
         return round(handler["last"] / runs[side]["cycle_ps"] + unstacking, 2)
 
     def allowed(a, b):
-        again = 0 if a["again"] and b["again"] else a["again"] - b["again"]
+        again = 0 if a["again"] and b["again"] else (a["again"] if exposed_no_more(a, b) else 0) - b["again"]
         return round(span_of(1, b, a) + again / vendor["cycle_ps"], 2)
+
+    def body(side, handler):
+        return round(own_time(handler, inner[side], handler["end"]) / runs[side]["cycle_ps"] - handler["entry"], 2)
+
+    def offset(side, other, handler):
+        return round(own_time(handler, inner[side], other["arrival"]) / runs[side]["cycle_ps"] - handler["entry"], 2)
+
+    def not_later(a, b):
+        return a is not None and b is not None and a["begin"] <= b["begin"]
+
+    def nested_matched(a):
+        outer = a["outer"] and partner[0].get(id(a["outer"]))
+        return bool(outer) and a["arrival"] is not None and offset(0, a, a["outer"]) < body(1, outer)
+
+    def refetch_matched(a, b):
+        return exposed_no_more(a, b) and nested_matched(inner[0][id(a)][-1])
+
+    def chained_in_ours(a, b):
+        mine = behind[0][id(a)]
+        return mine["arrival"] is not None and offset(0, mine, a) < body(1, b) and not_later(
+            mine, partner[0].get(id(mine)))
+
+    def nested_in_vendor(a, b):
+        mine = partner[1].get(id(b["outer"]))
+        return not_later(mine, b["outer"]) and mine.get("resumed") is not None and mine["resumed"] <= a["begin"] and (
+            a["to"] == "chain" or span_of(0, a) == allowed(a, b))
+
+    def chained_in_vendor(a, b):
+        theirs = behind[1][id(b)]
+        mine = partner[1].get(id(theirs))
+        if mine is None or None in (a["arrival"], mine["arrival"], theirs["arrival"]):
+            return "chain only of the vendor", False
+        if mine["arrival"] < a["arrival"]:
+            return "chain only of the vendor, other order", (
+                ALLOW_OTHER_ORDER and offset(1, theirs, b) < body(0, a) and (a["outer"] is None or nested_matched(a))
+                and not longer_body and spent[0] <= spent[1])
+        return "chain only of the vendor", body(0, a) <= offset(0, mine, a) < body(1, b)
+
+    def entry_cycles(a, b):
+        chains = [behind[side].get(id(handler)) for side, handler in enumerate((a, b))]
+        if chains[0] is None and chains[1] is None:
+            return 0
+        mine, theirs = (chains[0], partner[0].get(id(chains[0]))) if chains[0] else (
+            partner[1].get(id(chains[1])), chains[1])
+        return 0 if None in (mine, theirs) else mine["entry"] - theirs["entry"]
+    longer_body, spent = [], [round(sum(own_time(pair[side + 1], inner[side], pair[side + 1]["resumed"])
+                                        for pair in both) / runs[side]["cycle_ps"], 2) for side in (0, 1)]
+    for key, a, b in both:
+        again = max(a["refetched"] - b["refetched"], 0) if exposed_no_more(a, b) else 0
+        over = body(0, a) - body(1, b) - again * ours["log"].get("read_cycles", 0)
+        if over > 0.005:
+            longer_body.append([str(key), round(over, 2)])
     counts, spans = (Counter(), Counter()), {}
     for _, *pair in both:
         for side, handler in enumerate(pair):
-            kind = handler["exc"], kind_of(side, handler)
+            kind = handler["exc"], kind_of(handler)
             counts[side][kind] += 1
             spans.setdefault(kind, (set(), set()))[side].add(span_of(side, handler))
-
-    def nested_matched(handler):
-        outer = handler["outer"] and partner.get(id(handler["outer"]))
-        return bool(outer) and handler["arrival"] is not None and (
-            handler["arrival"] - handler["outer"]["begin"] < outer["end"] - outer["begin"])
-
-    def chain_matched(a, b):
-        theirs = behind.get(id(b))
-        mine = theirs and matches.get(id(theirs))
-        return bool(mine) and None not in (mine["arrival"], theirs["arrival"]) and (
-            a["end"] <= mine["arrival"] < b["end"] and theirs["arrival"] < b["end"])
-    longer, changed, unmatched, shorter, total, expected = [], Counter(), [], 0, 0, 0
+    longer, changed, unmatched, classes, shorter, total, expected = [], Counter(), [], {}, 0, 0, 0
     for key, a, b in both:
-        kinds, mine, theirs = (kind_of(0, a), kind_of(1, b)), span_of(0, a), span_of(1, b)
+        kinds, mine, theirs = (kind_of(a), kind_of(b)), span_of(0, a), span_of(1, b)
         total += mine - theirs
         expected += allowed(a, b) - theirs
         shorter += min(mine - allowed(a, b), 0)
         if mine > allowed(a, b):
             longer.append([str(key), f"{kinds[0]} against {kinds[1]}", mine, allowed(a, b)])
-        if a["to"] == b["to"] and not (a["again"] and not b["again"]):
-            continue
         causes = []
         if b["to"] == "chain" != a["to"]:
-            causes.append(("chain only of the vendor", chain_matched(a, b)))
+            causes.append(chained_in_vendor(a, b))
         if a["to"] == "handler" != b["to"]:
             causes.append(("nested only in ours", nested_matched(a)))
         if a["again"] and not b["again"]:
-            causes.append(("fetched again only in ours", nested_matched(inner[0][id(a)][-1])))
+            causes.append(("fetched again only in ours", refetch_matched(a, b)))
+        if b["again"] and not a["again"]:
+            causes.append(("fetched again only of the vendor", True))
         if {a["to"], b["to"]} == {"rom", "flash"}:
-            causes.append(("back to flash against ROM code", False))
+            causes.append(("back to flash against ROM code", mine == theirs))
         if a["to"] == "chain" != b["to"]:
-            causes.append(("chain only in ours", False))
+            causes.append(("chain only in ours", chained_in_ours(a, b)))
         if b["to"] == "handler" != a["to"]:
-            causes.append(("nested only of the vendor", False))
+            causes.append(("nested only of the vendor", nested_in_vendor(a, b)))
+        if a["to"] != b["to"] and not causes:
+            causes.append((f"{kinds[0]} against {kinds[1]}", False))
+        if not causes:
+            continue
+        row = classes.setdefault(f"exception {key[0]}: " + " and ".join(cause for cause, _ in causes),
+                                 {"n": 0, "return_cycles": 0, "entry_cycles": 0})
+        row["n"] += 1
+        row["return_cycles"] = round(row["return_cycles"] + allowed(a, b) - theirs, 2)
+        row["entry_cycles"] = round(row["entry_cycles"] + entry_cycles(a, b), 2)
         for cause, ok in causes:
             changed[f"exception {key[0]}: {cause}"] += 1
             if not ok:
@@ -1819,7 +1919,9 @@ def return_split(ours, vendor):
     return {"pairs": len(both), "unpaired": sum(map(len, alone)), "difference": round(total, 2),
             "shorter": round(shorter, 2), "expected": round(expected, 2),
             "residual": round(total - shorter - expected, 2), "longer": longer, "changed": dict(changed),
-            "unmatched": unmatched,
+            "classes": classes, "outside_the_classes": round(
+                expected - sum(row["return_cycles"] for row in classes.values()), 2),
+            "unmatched": unmatched, "longer_bodies": longer_body, "exception_cycles": spent,
             "kinds": {f"exception {exc} {kind}": {"n": [side[exc, kind] for side in counts],
                                                   "spans": [sorted(values) for values in spans[exc, kind]]}
                       for exc, kind in sorted(spans)}}

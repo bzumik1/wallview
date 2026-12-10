@@ -328,6 +328,7 @@ class ExtraTick(unittest.TestCase):
         handlers = [{"exc": 17, "source": k, "blocks": True, "prio": 0, "begin": t - 2, "end": t + 2,
                      "last": 1, "cost": (9, 4, 1, 2, 1), "to": "rom", "outer": None, "behind": None,
                      "arrival": t - 16, "refetched": 0, "marks": [("return", (9, 4, 1, 2, 1), 0)], "again": 0,
+                     "entry": 0, "exposure": 0,
                      "resumed": t + 18, "insns": 12, "nth_refetch": 1} for k, (t, _) in enumerate(taken)]
         ticks = [{"t": t, "expiry": t - 16, "key": (reload, 0, 2 if t == 510 else 1), "reload": reload, "woke": False,
                   "polls": 7, "handler": handler} for (t, reload), handler in zip(taken, handlers)]
@@ -500,7 +501,8 @@ class ExtraTick(unittest.TestCase):
         from copy import deepcopy
         switches = ("GATE_TICK_PAIRING", "GATE_RETURN_CLASS", "GATE_ASYNC_SLOPES")
         self.assertEqual([getattr(accept, switch) for switch in switches + ("GATE_CHAIN_BOUND",)], [True] * 3 + [False])
-        self.assertFalse(accept.CREDIT_WORDS_FETCHED_AGAIN)
+        self.assertTrue(accept.CREDIT_WORDS_FETCHED_AGAIN)
+        self.assertFalse(accept.ALLOW_OTHER_ORDER)
         judged = ("ticks:", "returns:", "asynchronous_slopes:", "with every event", "flash words", "TICK read",
                   "no WFI", "none of them")
 
@@ -724,6 +726,7 @@ class AsynchronousSlopes(unittest.TestCase):
 def handler(exc, source, begin, end, to="rom", last=8, arrival=None, outer=None, behind=None, **more):
     return dict({"exc": exc, "source": source, "begin": begin, "end": end, "last": last, "to": to, "outer": outer,
                  "arrival": begin if arrival is None else arrival, "behind": behind, "refetched": 0, "again": 0,
+                 "entry": 0, "exposure": 0, "resumed": end + 16 * (to != "chain"),
                  "marks": [("return", (0,) * 5, 0)]}, **more)
 
 
@@ -764,16 +767,26 @@ class HandlerSlopes(unittest.TestCase):
         unfinished["log"]["handlers"][0]["marks"].pop()
         self.assertEqual(self.failed(unfinished, unfinished)[0], ["the"])
 
-    def test_a_word_fetched_again_after_a_nested_entry_counts_until_its_switch(self):
+    def test_one_word_fetched_again_after_a_nested_entry_is_credited_with_its_switch(self):
         from unittest import mock
         more, vendor = (7, 3, 1, 1, 1), self.run_of(self.WORDS)
         nested = self.run_of(more, more, again=1)
         failed, row = self.failed(nested, vendor)
-        self.assertEqual((failed, row["over_without_words_fetched_again"]), (["no"], 0))
-        with mock.patch.object(accept, "CREDIT_WORDS_FETCHED_AGAIN", True):
-            self.assertEqual(self.failed(nested, vendor)[0], [])
-            self.assertEqual(self.failed(nested, self.run_of(self.WORDS, again=1))[0], ["no"])
-            self.assertEqual(self.failed(self.run_of((8, 3, 1, 1, 1), again=1), vendor)[0], ["no"])
+        self.assertEqual((failed, row["over_without_words_fetched_again"], row["exposure_larger"]), ([], 0, {}))
+        self.assertEqual(self.failed(nested, self.run_of(self.WORDS, again=1))[0], ["no"])
+        for words in ((8, 3, 1, 1, 1), (7, 4, 1, 1, 1)):
+            self.assertEqual(self.failed(self.run_of(words, again=1), vendor)[0], ["no"])
+        with mock.patch.object(accept, "CREDIT_WORDS_FETCHED_AGAIN", False):
+            self.assertEqual(self.failed(nested, vendor)[0], ["no"])
+
+
+    def test_a_word_fetched_again_counts_unless_our_exposure_is_proven_no_larger(self):
+        more, vendor = (7, 3, 1, 1, 1), self.run_of(self.WORDS)
+        for mine, theirs, failed in ((7, 7, []), (7, 8, []), (8, 7, ["no"]), (7, None, ["no"]), (None, 7, ["no"])):
+            nested = self.run_of(more, more, again=1)
+            nested["log"]["handlers"][0]["exposure"], vendor["log"]["handlers"][0]["exposure"] = mine, theirs
+            self.assertEqual(self.failed(nested, vendor)[0], failed)
+        self.assertEqual(self.failed(nested, vendor)[1]["exposure_larger"], {"exception 19": [1, 0, 7]})
 
 
 class ReturnSplit(unittest.TestCase):
@@ -811,6 +824,10 @@ class ReturnSplit(unittest.TestCase):
         self.assertEqual(sorted(row["changed"]), ["exception 19: fetched again only in ours",
                                                   "exception 20: nested only in ours"])
         self.assertEqual(accept.return_split(again(2, 11), self.apart())["residual"], 1)
+        larger = again(2)
+        larger["log"]["handlers"][0]["exposure"] = 1
+        row = accept.return_split(larger, self.apart())
+        self.assertEqual((len(row["longer"]), len(row["unmatched"])), (1, 1))
         self.assertEqual(len(accept.return_split(again(2), self.apart(20))["unmatched"]), 2)
         self.assertEqual(accept.return_split(again(2), again(2))["changed"], {})
         self.assertEqual(accept.return_split(self.nested(span=10), again(2))["residual"], 2)
@@ -834,22 +851,84 @@ class ReturnSplit(unittest.TestCase):
         first = handler(19, 1, 100, 100 + length, "chain")
         return handled(first, handler(20, 1, 100 + length, 200, arrival=arrival, behind=first))
 
-    def test_a_chain_of_the_vendor_is_matched_between_both_ends(self):
-        def ours(arrival):
-            return handled(handler(19, 1, 100, 160), handler(20, 1, 176, 200, arrival=arrival))
-        row = accept.return_split(ours(165), self.chained())
-        self.assertEqual((row["unmatched"], row["difference"], row["expected"], row["residual"]), ([], 16, 16, 0))
-        for arrival in (159, 170):
-            self.assertEqual(len(accept.return_split(ours(arrival), self.chained())["unmatched"]), 1)
+    def causes(self, ours, vendor):
+        row = accept.return_split(ours, vendor)
+        self.assertEqual((row["residual"], row["outside_the_classes"]), (0, 0))
+        return [cause for _, cause, _, _ in row["unmatched"]]
 
-    def test_a_change_the_rule_does_not_name_is_unmatched(self):
-        flash = handled(handler(19, 1, 100, 170, "flash"), handler(20, 1, 300, 320))
-        self.assertEqual(accept.return_split(flash, self.apart())["unmatched"],
-                         [["(19, 1, 1)", "back to flash against ROM code", 24, 24]])
-        causes = [row[1] for row in accept.return_split(self.apart(), self.nested())["unmatched"]]
-        self.assertEqual(causes, ["nested only of the vendor"])
-        self.assertEqual([row[1] for row in accept.return_split(self.chained(), self.apart())["unmatched"]],
-                         ["chain only in ours"])
+    def test_a_chain_of_the_vendor_is_matched_by_the_offset_in_our_handler_whatever_the_lead(self):
+        def ours(offset, lead):
+            return handled(handler(19, 1, 20100 - lead, 20160 - lead),
+                           handler(20, 1, 20176 - lead, 20200 - lead, arrival=20100 - lead + offset))
+        first = handler(19, 1, 20100, 20170, "chain")
+        vendor = handled(first, handler(20, 1, 20170, 20200, arrival=20165, behind=first))
+        for lead in (0, 20000):
+            for offset, unmatched in ((59, 1), (60, 0), (69, 0), (70, 1), (19900, 1)):
+                self.assertEqual(len(self.causes(ours(offset, lead), vendor)), unmatched, (offset, lead))
+        row = accept.return_split(ours(60, 0), vendor)
+        self.assertEqual((row["difference"], row["expected"], row["classes"]), (
+            16, 16, {"exception 19: chain only of the vendor": {"n": 1, "return_cycles": 16, "entry_cycles": 0}}))
+
+    def test_a_nested_entry_is_held_to_the_vendors_handler_without_those_nested_in_it(self):
+        def vendor(nested):
+            outer = handler(19, 1, 100, 160 + 26 * nested)
+            return handled(outer, handler(20, 1, 400, 420), *[
+                handler(17, 1, 120, 130, "handler", outer=outer, resumed=146)] * nested)
+
+        def ours(at):
+            outer = handler(19, 1, 100, 200)
+            return handled(outer, handler(17, 1, 600, 610), handler(20, 1, at, at + 10, "handler", outer=outer))
+        for nested in (False, True):
+            self.assertEqual(self.causes(ours(159), vendor(nested)).count("nested only in ours"), 0)
+            self.assertEqual(self.causes(ours(160), vendor(nested)).count("nested only in ours"), 1)
+
+    def test_flash_against_rom_is_one_kind_only_at_equal_cost(self):
+        def flash(last=8):
+            return handled(handler(19, 1, 100, 170, "flash", last), handler(20, 1, 300, 320))
+        self.assertEqual(self.causes(flash(), self.apart()), [])
+        self.assertEqual(self.causes(flash(7), self.apart()), ["back to flash against ROM code"])
+        self.assertEqual([what for _, what, _, _ in accept.return_split(flash(9), self.apart())["unmatched"]],
+                         ["back to flash against ROM code"])
+
+    def test_a_chain_only_in_ours_needs_the_arrival_inside_the_vendors_handler_and_no_late_entry(self):
+        for arrival, at, unmatched in ((159, 300, 0), (160, 300, 1), (159, 169, 1), (159, 170, 0)):
+            vendor = handled(handler(19, 1, 100, 160), handler(20, 1, at, at + 20))
+            self.assertEqual(len(self.causes(self.chained(arrival), vendor)), unmatched, (arrival, at))
+
+    def test_a_handler_nested_only_in_the_vendors_needs_ours_closed_and_not_late(self):
+        def ours(begin, end):
+            return handled(handler(19, 1, begin, end), handler(20, 1, 120, 140))
+        for begin, end, unmatched in ((50, 104, 0), (50, 105, 1), (101, 103, 1)):
+            self.assertEqual(len(self.causes(ours(begin, end), self.nested())), unmatched, (begin, end))
+
+    def other_order(self, body=60, offset=59, nested=False):
+        outer = handler(20, 1, 80, 200) if nested else None
+        mine = handler(19, 1, 100, 100 + body, "handler" if nested else "rom", outer=outer)
+        first = handler(19, 1, 100, 160, "chain")
+        return (handled(outer or handler(20, 1, 70, 84), mine),
+                handled(first, handler(20, 1, 160, 300, arrival=100 + offset, behind=first)))
+
+    def test_a_chain_in_the_other_order_fails_until_its_switch_and_by_every_condition(self):
+        from unittest import mock
+        what = ["chain only of the vendor, other order"]
+        self.assertEqual(self.causes(*self.other_order()), what)
+        with mock.patch.object(accept, "ALLOW_OTHER_ORDER", True):
+            self.assertEqual(self.causes(*self.other_order()), [])
+            self.assertEqual(self.causes(*self.other_order(offset=60)), what)
+            self.assertEqual(self.causes(*self.other_order(body=61)), what)
+            self.assertEqual(self.causes(*self.other_order(nested=True)), [])
+            ours, vendor = self.other_order()
+            spent = accept.return_split(ours, vendor)["exception_cycles"]
+            ours["log"]["handlers"][0]["begin"] -= spent[1] - spent[0]
+            vendor["log"]["handlers"][1]["end"] += 100
+            self.assertEqual(self.causes(ours, vendor), [])
+            ours["log"]["handlers"][0]["begin"] -= 1
+            self.assertEqual(self.causes(ours, vendor), what)
+
+    def test_a_change_between_two_kinds_no_class_names_is_unmatched(self):
+        ours = handled(handler(19, 1, 100, 170, "elsewhere"), handler(20, 1, 300, 320))
+        row = accept.return_split(ours, self.apart())
+        self.assertEqual(row["unmatched"], [["(19, 1, 1)", "elsewhere against rom", 24, 24]])
 
 
 @support.needs_clang
@@ -1010,6 +1089,42 @@ class InjectedLostWakeUps(unittest.TestCase):
         self.assertTrue(accept.return_rows(run, run)["pass"])
         self.assertEqual({(handler["exc"], handler["blocks"]) for handler in log["handlers"]},
                          {(17, True), (19, False)})
+
+
+@unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
+@support.needs_clang
+class Exposure(unittest.TestCase):
+    CYCLES = {0: 7, 1: 11, 2: 15}
+
+    def runs(self, scenario, corners):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(support.build.build("vendor", tmp)[0]["image"])
+            publish = accept.map_symbols(image.with_suffix(".map"))["publish"]
+            return {corner: accept.frames_run(image, publish, scenario, {}, corner, 2) for corner in corners}
+
+    def test_the_exposure_of_the_conversion_handler_is_pinned_and_no_nested_entry_changes_it(self):
+        corners = {f"word N={n} b=1 p=1" if n else accept.BASE_CORNER: cycles for n, cycles in self.CYCLES.items()}
+        nested = 0
+        for corner, run in self.runs(("driver", (), 500, True), corners).items():
+            handlers = [handler for handler in run["log"]["handlers"] if handler["exc"] == 19 and handler["to"]]
+            outer = {id(handler["outer"]) for handler in run["log"]["handlers"] if handler["outer"]}
+            nested += sum(id(handler) in outer for handler in handlers)
+            found = {round(handler["exposure"], 2) for handler in handlers}
+            self.assertEqual(found, {corners[corner]}, corner)
+        self.assertGreater(nested, 0)
+
+    def test_the_word_of_a_preempted_returning_instruction_is_recorded_as_fetched_again(self):
+        corner = "word N=2 b=1 p=1"
+        corners = corner, corner + accept.RETURN_CORNER + "tail_chain"
+        fingers = accept.WAIT_THREE_FINGERS
+        preempted, chained = self.runs(("three", fingers, 600, True), corners).values()
+        for run, again in ((preempted, True), (chained, False)):
+            self.assertGreater(run["return_counts"]["pop"], 0)
+            handlers = [handler for handler in run["log"]["handlers"] if handler["again"]]
+            self.assertEqual(len(handlers), run["return_counts"]["pop"] * again)
+            self.assertEqual({handler["refetched"] for handler in handlers}, {1} if again else set())
 
 
 if __name__ == "__main__":
