@@ -1180,6 +1180,32 @@ Vendor run of the 43 priority pairs on head `48d3296e` (2026-12-10, reviewer, nu
   (`longer_calls_without_an_extra_pass`).
 - No run has an arrival in `branch` or `end`; the four variants all started because of `pop`.
 
+The same 43 pairs with the lower exposure and the return rules above (2026-12-10, reviewer, numbers only; image
+`0a6fbdec...`; vendor side identical in every run that can be compared):
+- 20 of 43 pass every rule, the same 20 as image `264cac22...` under the new rules (13 under the old ones);
+  `GATE_MAIN_SCAN` alone passes in 35. No miss, no finding, every call returned.
+- Handler slopes fail in no pair (before: 8). 83 invocations are over, all exception 19, all by one word fetched
+  again, and all are credited. E of ours is larger than the vendor's in no pair of invocations.
+- Returns without a class: 242 (464 before; 293 with the new rules alone). 237 are the other order, 5 in `palm` at
+  `line` 16 are fetched again only in ours, 24 cycles against 22 allowed.
+- Pairs that still fail, per rule: ROM thread instructions, wait and P(W>=1) 13 each, P(W>=2) 11; returns of another
+  kind 8; `wfi` pairs 8; lost wake-ups 7; `main_scan` no more work 6, sleep matched 2; return no longer and total
+  return cycles 1 each.
+- The step-0 gate "interrupt wait in flash code" passes in all five scenarios, with the values of `264cac22...`.
+- Three conditions fail in two runs with early events which `264cac22...` did not start (`palm` and `driver` at `word`
+  N = 2 b0 p1); the main runs of these pairs fail them with both images.
+
+Image `0a6fbdec...` against `264cac22...`, both ours, all 7 scenarios in all 16 corners (112 runs):
+- In 97 runs no event is later and no count is higher.
+- In seven runs with host bytes events are later. `three` and `palm` at `word` N = 2 b0 p1: up to 44 and 39 cycles, with
+  8 and 13 more words fetched at the end. At most 3 cycles and one word: `three` at N = 1 b1 p1, N = 2 b0 p0 and N = 2
+  b1 p1, `palm` at N = 2 b0 p0, `driver` at N = 2 b0 p1. The handlers themselves cost the same; a host byte meets
+  exception 19 at another place and the interrupted word is fetched again. One host phase cannot judge that.
+- In the other eight, all at `line` 16, the image is faster, so a tick interrupts another place of a loop: up to 11
+  more taken branches and one more flash read counted up to a tick, 514 to 1508 words fewer up to the last
+  `frame_start`. In `palm` at N = 2 this moves one tick behind the next `frame_start` and leaves one out (123 against
+  124), so the pairs by index shift; paired by frame no event is later there.
+
 The first reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix
 of #296; before the rules above):
 - Ticks: all conditions hold. In the three pairs with an extra vendor tick our reload comes 108 and 69 (`three` at
