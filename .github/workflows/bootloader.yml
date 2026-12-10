@@ -136,6 +136,8 @@ jobs:
           done
 
       - name: Run the boot script in U-Boot's sandbox
+        env:
+          CROSS_COMPILE: ""
         run: |
           cp -a "$HOME/out/a/work/u-boot" "$HOME/out/sandbox"
           make -C "$HOME/out/sandbox" mrproper

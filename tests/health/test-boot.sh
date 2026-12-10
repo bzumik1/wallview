@@ -233,9 +233,9 @@ expect_status 0
 mode warm
 teardown
 
-setup "init plans the restart before it arms the watchdog"
-awk '/^arm_at_shutdown\(\)/,/^}/' "$ROOT/bin/wallview-boot" | grep -A 1 -x "	plan_restart" | grep -qx "	arm_watchdog shutdown" ||
-	fail "the shutdown action does not plan the restart"
+setup "init arms the watchdog before it plans the restart"
+awk '/^arm_at_shutdown\(\)/,/^}/' "$ROOT/bin/wallview-boot" | grep -A 1 -x "	arm_watchdog shutdown" | grep -qx "	plan_restart" ||
+	fail "the shutdown action does not arm first and then plan the restart"
 teardown
 
 setup "a refused reboot leaves neither a requester line nor a marker"

@@ -58,6 +58,12 @@ ab_restart_mode() {
 	esac
 }
 
+ab_confirm_chain() {
+	case $(devmem "$AB_OS_REG7" 32 2>/dev/null) in
+	0x575654??) devmem "$AB_OS_REG7" 32 0 && ab_log "open boot chain confirmed by the rescue system" ;;
+	esac
+}
+
 ab_read_cmdline() {
 	ab_tokens=$(tr -s ' \t\n' '\n\n\n' < "$AB_CMDLINE")
 	ab_present=""
@@ -304,6 +310,7 @@ ab_golden() {
 		fi
 		ab_wait_log
 		ab_log "rebooting after the golden repair"
+		ab_confirm_chain
 		save_log basic golden-repair 3
 		sync
 		reboot -f

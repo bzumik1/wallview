@@ -55,7 +55,7 @@ A start after an SoC reset writes none of them, so they still tell how the 666 M
 
 **Decision: one failed 666 MHz start is enough. The next start trains at 333 MHz and the panel stays there until the next planned `reboot`, OTA or plug cycle.** The TPL's rule stays: 333 MHz after any SoC reset. What was missing is that a failure in Linux restarted the RK809, which the TPL cannot tell from a power-on. Two parts close that, and neither needs a write of its own:
 
-1. **U-Boot proper judges the start before** (`0016`). The loader kernel adds 1 to `WALLVIEW-TRIES` (`misc` sector 2046) on every start, and Linux writes 0 once the start is confirmed. If this start trained at 666 MHz (`OS_REG5` `0x57444d02`, `OS_REG7` `0x57565401`) and the sector is not exactly `WALLVIEW-TRIES=0`, the last start was not confirmed, or cannot be read. U-Boot then sets the watchdog to its shortest time, and the TPL trains at 333 MHz. It writes nothing to the eMMC. After that reset the counter in `OS_REG7` is 2, so it cannot fire twice.
+1. **U-Boot proper judges the start before** (`0016`). The loader kernel adds 1 to `WALLVIEW-TRIES` (`misc` sector 2046) on every start, and Linux writes 0 once the start is confirmed. If this start trained at 666 MHz (`OS_REG5` `0x57444d02`, `OS_REG7` `0x57565401`) and the sector is not exactly `WALLVIEW-TRIES=0`, the last start was not confirmed, or cannot be read. U-Boot then sets the watchdog to its shortest time, and the TPL trains at 333 MHz. It writes nothing to the eMMC. `OS_REG5` keeps its value over SoC resets and Linux clears `OS_REG7`, so a 333 MHz start after a confirmed 666 MHz one matches as well; with an open try it costs one more reset and one count. After that reset the counter in `OS_REG7` is 2, so it cannot fire twice.
 2. **Linux keeps the RK809 for planned restarts.** With `reboot_mode` at `warm`, the RK809 restart handler stands back (kernel patch `0011`) and PSCI resets the SoC. `/init` sets `warm` as its first step when `OS_REG7` says the open chain started it; under the vendor chain nothing changes. Only init's shutdown action and a manual `wallview-boot reboot` in the rescue system set `cold`, and not when the health supervisor asked or the kernel logged `HARDWARE PROTECTION`. Whatever ends without a plan is therefore an SoC reset by default.
 
 U-Boot also removes `rockchip,system-power-controller` from the device tree it gives the loader kernel. That kernel comes from `recovery`, which no update writes, and a panic there before it counts the start would otherwise loop at 666 MHz.
@@ -76,10 +76,12 @@ Inside the TPL nothing changed: if training or the data test fails, it stores th
 
 **What each option covers**
 
+The SoC resets keep `OS_REG7`, where an RK809 restart cleared it. So a failed OTA trial (two starts) and golden's repair restart would reach the SPL guard's fourth start and drop the open chain. The rescue system therefore clears the counter itself once it has run for about 60 s, and before its repair restart: an open chain that got that far is not what failed.
+
 | | a. Linux ends in an SoC reset | b. U-Boot proper reads the try counter | c. a flag in the RK809 or PMU |
 |---|---|---|---|
-| Not covered | starts that die before `/init`; slots with an older image | a failure after the start was confirmed | nothing, if the flag survives |
-| New way to lose the panel | none: if PSCI hangs, the watchdog or a plug cycle ends it | none: a fault in the script leaves U-Boot at its prompt, the watchdog resets it and the SPL's guard takes vendor copy 2 after three | the flag's write runs in the TPL |
+| Not covered | starts that die before `/init`; slots or golden with an older image | a failure after the start was confirmed | nothing, if the flag survives |
+| New way to lose the panel | a reset that leaves the panel in Maskrom until a plug cycle is possible, not a permanent loss: after `reboot -f` or a supervisor restart the eMMC was shut down but stays powered (section 8). If PSCI hangs, the watchdog ends it | none: a fault in the script leaves U-Boot at its prompt, the watchdog resets it and the SPL's guard takes vendor copy 2 after three | the flag's write runs in the TPL |
 | Writes | slot images by OTA | `u-boot.itb`, in the same write as #295 | `idbloader.img`, plus Linux |
 | Verdict | **built** | **built** | not built |
 
@@ -90,10 +92,11 @@ The vendor chain has no fallback at all: its TPL trains the same way on every st
 **Not covered:**
 - Errors that never end in a reset: a crashed program, wrong data on the eMMC. Nothing judges them; E3, E4 and P4 look for them.
 - A slot image older than this change that panics after its start was confirmed: it loops at 666 MHz, one confirmed start at a time. Both slots must carry the change before P2, and a later install of an older image opens the gap again.
+- An older golden image: its repair restart goes through the RK809, so one 333 MHz session may return to 666 MHz unplanned.
 - A panel that fails only after every planned restart falls back every time, but each planned restart costs one failed start.
 - A panic during the last seconds of a planned `reboot`, after init's shutdown action: the next start tries 666 MHz once more, as planned.
 
-**Costs.** A power cut in the first 60 s, and `wallview-boot rescue` (tries 90), make the next start run at 333 MHz. A planned `reboot` or plug cycle after a confirmed start brings 666 MHz back. A failed start costs one of the three tries before the SPL's guard.
+**Costs.** A power cut in the first 60 s, and `wallview-boot rescue` (tries 99), make the next start run at 333 MHz. A planned `reboot` or plug cycle after a confirmed start brings 666 MHz back. A failed start costs one of the three tries before the SPL's guard.
 
 ### Room in the TPL
 
@@ -151,7 +154,7 @@ Dev panel only, closed. Opening it is rescue and no step here. Conventions, file
 2. #293 and #295 merged, this branch updated on top of them, CI green with `PIN OK`, and the Lima VM build with both pinned hashes.
 3. `obc-stage.sh` of that tree takes this `idbloader.img`, and its `s2` also takes #295's `u-boot.itb` (section 6). The run sheet pins the script's SHA-256.
 4. Fable GO on the final head, the coordinator's GO, and Jakub's own sentence.
-5. **Both slots run an image with kernel patch `0011`** and the matching initramfs: after a start of each on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. Until then no 666 MHz start.
+5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. Until then no 666 MHz start.
 6. State B4: vendor chain from copy 2, sector 64 zero, `verify` clean against the backup.
 
 Images (`$N`): the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec` (section 6), with the `u-boot.itb` on the panel (`$T`). `$B` is the backup. Each file is followed by its full SHA-256.
@@ -160,7 +163,7 @@ Images (`$N`): the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d1
 |---|---|---|---|
 | P1 | new TPL at 333 MHz, guard first | 30 min | copy 1, `smatek` (same bytes), marker |
 | P2 | first 666 MHz start from power-on | 2 h | marker, copy 1 header |
-| P3 | 20 power-on starts, 7 forced fallbacks | 3 h and one night | marker |
+| P3 | 20 power-on starts, 9 forced fallbacks | 3 h and one night | marker |
 | P4 | soak in normal use | 24 h | none |
 
 ### P1: the new TPL at 333 MHz
@@ -184,22 +187,18 @@ P1 leaves the panel on the vendor chain, which runs at 666 MHz from the vendor's
 - PASS: `PASS: a 666 MHz start`, 0 `BAD` lines in both comparisons, both tests clean, the eMMC check clean.
 - `read 666` fails, but SSH is back: the panel is on 333 MHz or on the vendor chain, and `OS_REG5` tells why. Stop and analyse, no second try. `14` means I2C or the voltage, `03`-`05` training; both need a new build.
 - Way back after a clean eMMC check: `s1 $B`, `reboot` (vendor chain).
-- A failed test or eMMC check, or no SSH: the table below, **not E3's**. In E3 a plug cycle leads to 333 MHz; here a plug cycle and `reboot` both lead back to 666 MHz. The way to 333 MHz is a watchdog reset: `sync`, then `kill -KILL "$(pidof wallview-guard)"`.
+- A failed test or eMMC check: the FAIL rules, the table and the supervisor steps 1-4 of [E3](dram-666-open.md#stages), with every `obc-stage.sh` command under `--no-sync`, and **one change: wherever E3 says plug cycle, kill the guard instead** (`kill -KILL "$(pidof wallview-guard)"`, no `sync` before it, reset within about 30 s). In E3 a plug cycle leads to 333 MHz; here a plug cycle and `reboot` both train at 666 MHz again. A watchdog reset gives 333 MHz and, like the plug cycle, does not flush the page cache.
 
 | What is seen | Next step | What starts |
 |---|---|---|
-| no SSH after 10 min | one plug cycle | `WTRY`: 666 MHz in the TPL, then the SPL's guard and vendor copy 2. Marker still `TRIL`: the same 666 MHz start again, which ends in a fallback if it fails |
+| eMMC check clean | kill the guard | 333 MHz, the SPL's guard (`WTRY`), vendor copy 2 |
+| a row of E3's table that allows a restart | its write and its check after the write, then kill the guard | what E3's row says, at 333 MHz |
+| a row of E3's table without a restart | E3's supervisor steps, tell Jakub | nothing |
+| the panel has not reset 150 s after the kill | nothing more, tell Jakub | nothing; a plug cycle would train at 666 MHz again |
+| no SSH after 10 min | one plug cycle | `WTRY`: 666 MHz in the TPL, then the SPL's guard zeroes sector 64 at 666 MHz and vendor copy 2 starts. Marker still `TRIL`: the same 666 MHz start again |
 | no SSH 10 min after that | stop, tell Jakub | nothing |
-| a test failed, `verify` clean | kill the guard | 333 MHz, the SPL's guard (`WTRY`), vendor copy 2 |
-| `verify` stops twice | read the area out to the Mac, pick a row from that | nothing until then |
-| sectors 0-63, 268-1087 or the backup GPT differ | stop, Jakub decides | nothing |
-| copy 2 differs, and copy 1 or `smatek` too | stop, Jakub decides | nothing |
-| only copy 2 differs | `disarm`, `verify` again, kill the guard | the open chain at 333 MHz from copy 1 |
-| copy 1 differs | `s1 $B`, a full check, kill the guard | vendor copy 2, straight from the BootROM |
-| only `smatek` differs | marker `WTRY`: kill the guard. Other marker: `s1 $B`, a full check, kill the guard | vendor copy 2 |
-| only the marker differs | kill the guard | the open chain at 333 MHz from copy 1 |
 
-On the open chain, `dram-666.sh read 333` must pass before any further write. On the vendor chain, `state` must show the header `zero` and copy 2 `valid`. Repairs run only then.
+After the restart, and before any further write: on the open chain `dram-666.sh read 333` must pass; on the vendor chain `state` must show the header `zero` and copy 2 `valid`.
 
 ### P3: many power-on starts
 
@@ -208,17 +207,20 @@ Before each restart `sync`; after each start wait for `confirm_chain`, then `rea
 1. **Armed, 10 starts** (`rearm $B` before each): 5 `reboot` and 5 plug cycles with 15 s, 15 s, 1 min, 10 min and 30 min off.
 2. **Fallback by a hang, twice:** `rearm $B`, `sync`, kill the guard. `read 333` passes, `OS_REG5` still `02`. Then `rearm $B`, `reboot`, and `read 666` passes again.
 3. `verify $B $N $T` clean, then `disarm`. From here no start writes the loader area.
-4. **Fallback with the marker zero**, each from a confirmed 666 MHz start, after `sync` and with the file systems as quiet as they get. After each: `read 333` passes, `CRU_GLB_RST_ST` and the time to SSH noted, then `reboot` and `read 666`.
+4. **Fallback with the marker zero**, each from a confirmed 666 MHz start, after `sync`, with the smart plug at hand. `reboot -f` goes first, because it is the first SoC reset after the kernel has shut the eMMC down (section 8). After each: `read 333` passes, `CRU_GLB_RST_ST` and the time to SSH noted, then `reboot` and `read 666`.
+   - `reboot -f`;
+   - a supervisor restart: `wallview-boot reboot --force --health 0 test`;
    - a panic: `echo c > /proc/sysrq-trigger`;
    - `echo b > /proc/sysrq-trigger`;
-   - `reboot -f`;
    - an open try: `wallview-state tries --admin 1`, then `reboot`. U-Boot proper has to end this start;
    - the same with a plug cycle instead of `reboot`.
+   - a failed OTA trial: install an image that cannot pass its health check, and let golden repair it. `OS_REG7` never reads above `0x57565403`, sector 64 stays `idbloader`, and the good slot comes back.
+
    A start that comes back at 666 MHz instead is a FAIL of the fallback: way back, no repeat.
 5. **As in service, 10 starts** with the marker zero: 5 `reboot`, one of them right after 20 min of load, and 5 plug cycles, the last after a night off.
 6. The eMMC check.
 
-- PASS: 20 of 20 `read 666`, 7 of 7 `read 333`, each gate byte within ±2 of its median, `OS_REG4` the same after every plug cycle and the same after every `reboot`, eMMC check clean.
+- PASS: 20 of 20 `read 666`, 9 of 9 `read 333`, each gate byte within ±2 of its median, `OS_REG4` the same after every plug cycle and the same after every `reboot`, eMMC check clean.
 - FAIL: one start that does not pass. The panel has already fallen back; stop and analyse, no repeat.
 - Way back: as P2. With the marker zero, a killed guard starts the open chain at 333 MHz, not vendor copy 2.
 
@@ -276,6 +278,7 @@ The BOOT key uses `OS_REG0`, `8` and `9`, this PR `OS_REG4`-`6`.
 
 ## 8. Open
 
+- The BootROM reading an eMMC that Linux has shut down (power-off notification or sleep) while its supply stays on. M3 and `sysrq b` never shut it down, an RK809 restart cuts the supply. If it fails, the panel waits in Maskrom for a plug cycle. P3 runs it first.
 - Not run anywhere yet: PSCI reset under TF-A v2.15 (P3), the shortened watchdog from U-Boot proper (P3), and whether the PSCI reset keeps the crash records in DRAM.
 - The RK809's OTP value for `vdd_log` (P2 reads it) and whether `reboot` restores it.
 - Nothing reports a panel that stays at 333 MHz after an SoC reset. `dram-666.sh read` shows it; an entity or a log line would be a separate issue.

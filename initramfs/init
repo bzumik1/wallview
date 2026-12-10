@@ -399,7 +399,7 @@ start_wifi &
 if [ "$stage" = reboot-test-second-boot ]; then
 	(sleep 20 && save_log full t20 3; : > /run/wallview-log3) &
 else
-	(sleep 15 && save_log full t15 2; sleep 40 && save_log full t60 3; : > /run/wallview-log3) &
+	(sleep 15 && save_log full t15 2; sleep 40 && save_log full t60 3; ab_confirm_chain; : > /run/wallview-log3) &
 fi
 
 while true; do

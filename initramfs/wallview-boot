@@ -172,11 +172,11 @@ reboot_panel() {
 	fi
 	exec </dev/null >/dev/null 2>&1
 	kmsg "wallview-reboot: by=$by reason=$reason"
+	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
 	if [ "$by" = wallview-health ]; then
 		mkdir -p "${UNPLANNED%/*}"
 		: > "$UNPLANNED"
 	fi
-	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
 	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
 	misc=$(find_partition misc | head -n 1)
 	if [ -n "$misc" ]; then
@@ -209,8 +209,8 @@ arm_at_shutdown() {
 		exit 2
 	fi
 	exec </dev/null >/dev/null 2>&1
-	plan_restart
 	arm_watchdog shutdown
+	plan_restart
 	exit 0
 }
 
