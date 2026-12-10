@@ -14,10 +14,10 @@ index fbd9cb9f..21c21153 100644
  obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
 diff --git a/board/itead/nspanel_pro_86/boot_key.c b/board/itead/nspanel_pro_86/boot_key.c
 new file mode 100644
-index 0000000..06a9a53
+index 0000000..82214ee5
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/boot_key.c
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,112 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +
 +#include <adc.h>
@@ -60,12 +60,13 @@ index 0000000..06a9a53
 +	unsigned long start = get_timer(0);
 +	unsigned long since = start;
 +	bool matching = false;
++	bool released = false;
 +	bool first = true;
 +
-+	while (get_timer(start) <= WV_KEY_WINDOW_MS) {
-+		unsigned long now = get_timer(0);
++	while (get_timer(start) < WV_KEY_WINDOW_MS) {
 +		enum wv_key_level level;
 +		unsigned int raw = 0;
++		unsigned long now;
 +		int ret;
 +
 +		ret = adc_channel_single_shot(WV_KEY_ADC, WV_KEY_CHANNEL, &raw);
@@ -78,10 +79,13 @@ index 0000000..06a9a53
 +			trace->error = -ret;
 +			return WV_KEY_ADC_ERROR;
 +		}
++		now = get_timer(0);
 +
 +		if (level != wv_key_steps[trace->step].level) {
 +			if (trace->step == 0)
 +				return WV_KEY_NOT_HELD;
++			if (released && level == WV_KEY_DOWN)
++				return WV_KEY_PRESSED_AGAIN;
 +			matching = false;
 +		} else if (!matching) {
 +			matching = true;
@@ -90,6 +94,9 @@ index 0000000..06a9a53
 +			if (++trace->step == ARRAY_SIZE(wv_key_steps))
 +				return WV_KEY_DOWNLOAD;
 +			matching = false;
++		} else if (trace->step == ARRAY_SIZE(wv_key_steps) - 1 &&
++			   now - since >= WV_KEY_DEBOUNCE_MS) {
++			released = true;
 +		}
 +
 +		mdelay(WV_KEY_PERIOD_MS);
@@ -125,10 +132,10 @@ index 0000000..06a9a53
 +}
 diff --git a/board/itead/nspanel_pro_86/boot_key.h b/board/itead/nspanel_pro_86/boot_key.h
 new file mode 100644
-index 0000000..9683010
+index 0000000..78f23e35
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/boot_key.h
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,49 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +
 +#ifndef __NSPANEL_PRO_86_BOOT_KEY_H
@@ -164,6 +171,7 @@ index 0000000..9683010
 +	WV_KEY_ADC_ERROR,
 +	WV_KEY_WINDOW_OVER,
 +	WV_KEY_DOWNLOAD,
++	WV_KEY_PRESSED_AGAIN,
 +};
 +
 +struct wv_key_trace {
