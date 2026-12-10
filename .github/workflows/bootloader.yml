@@ -43,13 +43,15 @@ jobs:
           sh -n tools/build-bootloader.sh
           for f in tools/obc/*.sh; do sh -n "$f"; done
           shellcheck -S warning -e SC3043 tools/build-bootloader.sh tools/obc/*.sh
-          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py tools/obc/kexec-shim-check.py tools/obc/check-dram-666.py
+          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py tools/obc/kexec-shim-check.py tools/obc/check-dram-666.py tools/obc/dram-regs-diff.py
 
       - name: Test the boot guard decisions
         run: sh tools/obc/test-spl-guard.sh
 
       - name: Test the DRAM 666 MHz trial and table
-        run: sh tools/obc/test-dram-trial.sh
+        run: |
+          sh tools/obc/test-dram-trial.sh
+          TEST_SH=dash sh tools/obc/test-dram-panel.sh
 
       - name: Test the rescue script
         run: sh tools/obc/test-obc-rescue.sh
@@ -110,6 +112,7 @@ jobs:
           grep -q ' D sdram_configs_666$' "$syms/tpl"
           if grep -E ' (px30_sdram_use_666|tpl_board_dram_check|wv_dram_[a-z_]*)$' "$syms/spl" "$syms/u-boot"; then exit 1; fi
           test "$(stat -c %s "$ub/tpl/u-boot-tpl.bin")" -le 10240
+          sh tools/obc/test-dram-panel.sh "$ub"
           grep -q ' T board_spl_boot_failed$' "$syms/spl"
           grep -q ' T spl_board_init$' "$syms/spl"
           grep -q ' T wv_guard_write_failed_dnl$' "$syms/spl"

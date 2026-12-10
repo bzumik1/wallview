@@ -148,7 +148,7 @@ index 00000000..5a283a81
 +	},
 diff --git a/drivers/ram/rockchip/sdram-px30-ddr3-detect-666.inc b/drivers/ram/rockchip/sdram-px30-ddr3-detect-666.inc
 new file mode 100644
-index 00000000..7f4a14cd
+index 00000000..6115cf34
 --- /dev/null
 +++ b/drivers/ram/rockchip/sdram-px30-ddr3-detect-666.inc
 @@ -0,0 +1,72 @@
@@ -172,9 +172,9 @@ index 00000000..7f4a14cd
 +			{0x11020802},
 +			{0x00000002},
 +			{0x00001111},
-+			{0x0000000c},
-+			{0x00000222},
-+			0x000000ff
++			{0x0000004c},
++			{0x00000000},
++			0x00000007
 +		}
 +	},
 +	{
@@ -225,7 +225,7 @@ index 00000000..7f4a14cd
 +	}
 +},
 diff --git a/drivers/ram/rockchip/sdram_px30.c b/drivers/ram/rockchip/sdram_px30.c
-index 7e8f94eb..cfa17640 100644
+index 7e8f94eb..4e85b1d0 100644
 --- a/drivers/ram/rockchip/sdram_px30.c
 +++ b/drivers/ram/rockchip/sdram_px30.c
 @@ -157,6 +157,16 @@ struct px30_sdram_params sdram_configs[] = {
@@ -245,6 +245,30 @@ index 7e8f94eb..cfa17640 100644
  struct ddr_phy_skew skew = {
  #include	"sdram-px30-ddr_skew.inc"
  };
+@@ -433,10 +443,10 @@ static void sdram_msch_config(struct msch_regs *msch,
+ 	writel(noc_timings->ddr4timing.d32,
+ 	       &msch->ddr4timing);
+ 	writel(noc_timings->agingx0, &msch->agingx0);
+-	writel(noc_timings->agingx0, &msch->aging0);
+-	writel(noc_timings->agingx0, &msch->aging1);
+-	writel(noc_timings->agingx0, &msch->aging2);
+-	writel(noc_timings->agingx0, &msch->aging3);
++	writel(0xff, &msch->aging0);
++	writel(0xff, &msch->aging1);
++	writel(0xff, &msch->aging2);
++	writel(0xff, &msch->aging3);
+ }
+ 
+ static void dram_all_config(struct dram_info *dram,
+@@ -493,7 +503,7 @@ static void enable_low_power(struct dram_info *dram,
+ 		clrbits_le32(pctl_base + DDR_PCTL2_PWRCTL, (1 << 1));
+ 	else
+ 		setbits_le32(pctl_base + DDR_PCTL2_PWRCTL, (1 << 1));
+-	if (SR_IDLE == 0)
++	if (SR_IDLE == 0 || sdram_params->base.ddr_freq > 400)
+ 		clrbits_le32(pctl_base + DDR_PCTL2_PWRCTL, 1);
+ 	else
+ 		setbits_le32(pctl_base + DDR_PCTL2_PWRCTL, 1);
 @@ -725,9 +735,20 @@ out:
  	return ret;
  }
