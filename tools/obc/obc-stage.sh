@@ -17,6 +17,7 @@ HEADER=64
 COPY2=1088
 COPY1_SECTORS=$((COPY2 - HEADER))
 BACKUP_SECTORS=16384
+KEY_ITB_PIN=${OBC_KEY_ITB_PIN:-a8d8fe020c2aeac06aa31eed1682fe2745911d97a0ea80315b417e41cd101108}
 IDB_MAGIC=267430485
 OS_REG7=0xff01021c
 OS_REG7_TRIES4=0x57565404
@@ -41,6 +42,8 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
                                       needs sector $HEADER zero: u-boot.itb to smatek, marker WTRY, idbloader body, then its header
   arm BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
                                       needs the body and u-boot.itb on disk: marker TRIL, then the idbloader header to sector $HEADER
+  smatek BACKUP SHA256 IDBLOADER SHA256 ITB SHA256
+                                      needs sector $HEADER zero and the body on disk: u-boot.itb to smatek, nothing else; arm follows
   rearm BACKUP SHA256                 marker TRIL
   disarm                              marker zero
   tries4 BACKUP SHA256                OS_REG7 = $OS_REG7_TRIES4 (volatile)
@@ -48,6 +51,7 @@ usage: $0 [--write --lock 'LOCK OWNER TEXT'] COMMAND [ARGS]
   copy2 BACKUP SHA256                 needs a valid header in sector $HEADER and the marker zero: sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1)) from copy 1 of the backup
 IDBLOADER and ITB must be the pinned production images (idbloader.img $IDB_PIN, u-boot.itb $ITB_PIN).
 s1, s2, arm, rearm, tries4 and way-back stop unless ID block copy 2 (sectors $COPY2-$((COPY2 + COPY1_SECTORS - 1))) has a valid header and equals copy 1 of the backup.
+smatek stops on the same copy 2 check. It, arm and verify also take the u-boot.itb with the BOOT key ($KEY_ITB_PIN); s2 does not.
 BACKUP is sectors 0-$((BACKUP_SECTORS - 1)) of the eMMC. Without --write every command only checks and prints what it would write.
 With --write, reboots by $BOOT_TOOL and the health supervisor are held for at least $HOLD_SECONDS s. The hold is released when the command succeeds,
 unless a hold was already pending before it or the command is disarm. state and verify are read-only and refuse --write.
@@ -206,7 +210,11 @@ check_itb() {
 	dd if="$1" of="$TMP/itb" bs=512 conv=sync 2>/dev/null || die "cannot read $1"
 	n=$(file_sectors "$TMP/itb")
 	[ "$n" -lt "$SMATEK_SECTORS" ] || die "$1 does not fit smatek before the marker"
-	[ "$2" = "$ITB_PIN" ] || die "sha256 of $1 is not the pinned u-boot.itb $ITB_PIN"
+	case $2 in
+	"$ITB_PIN") ;;
+	"$KEY_ITB_PIN") [ "$cmd" != s2 ] || die "s2 takes only the u-boot.itb $ITB_PIN; write $2 with smatek" ;;
+	*) die "sha256 of $1 is not the pinned u-boot.itb $ITB_PIN or $KEY_ITB_PIN" ;;
+	esac
 	ITB_SECTORS=$n
 }
 
@@ -403,7 +411,7 @@ cmd_s2() {
 on_disk_or_stop() {
 	disk_is "$1" "$2" "$3" && return
 	[ "$WRITE" = yes ] || { say "dry run: $4 on disk differs; with --write this stops here"; return; }
-	die "$4 on disk differs; run s2 or way-back"
+	die "$4 on disk differs; run $5 or way-back"
 }
 
 cmd_arm() {
@@ -414,10 +422,27 @@ cmd_arm() {
 	check_copy2
 	need_header_zero
 	slice "$1" 1 $((IDB_SECTORS - 1)) "$TMP/body"
-	on_disk_or_stop $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body" "the idbloader body"
-	on_disk_or_stop "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" "u-boot.itb in smatek"
+	on_disk_or_stop $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body" "the idbloader body" s2
+	on_disk_or_stop "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb" "u-boot.itb in smatek" smatek
 	write_word "$MARKER_SECTOR" TRIL "marker TRIL"
 	write_disk "$1" 0 "$HEADER" 1 "idbloader header"
+}
+
+cmd_smatek() {
+	check_backup "$1" "$2"
+	shift 2
+	check_idb "$1" "$2"
+	check_itb "$3" "$4"
+	check_copy2
+	need_header_zero
+	slice "$1" 1 $((IDB_SECTORS - 1)) "$TMP/body"
+	on_disk_or_stop $((HEADER + 1)) $((IDB_SECTORS - 1)) "$TMP/body" "the idbloader body" s2
+	if disk_is "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb"; then
+		say "smatek before: this u-boot.itb"
+	else
+		say "smatek before: NOT this u-boot.itb (another one or a write cut off)"
+	fi
+	write_disk "$TMP/itb" 0 "$SMATEK_START" "$ITB_SECTORS" "u-boot.itb to smatek"
 }
 
 cmd_tries4() {
@@ -483,8 +508,8 @@ is_emmc() {
 }
 
 check_hooks() {
-	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}${OBC_BOOT_TOOL+x}${OBC_NO_REBOOT+x}" ] || return 0
-	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $DISK, the eMMC; they are for tests only"
+	[ -n "${OBC_LOCK_DIR+x}${OBC_REGS+x}${OBC_DEVMEM+x}${OBC_IDB_PIN+x}${OBC_ITB_PIN+x}${OBC_KEY_ITB_PIN+x}${OBC_BOOT_TOOL+x}${OBC_NO_REBOOT+x}" ] || return 0
+	! is_emmc "$DISK" || die "OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_KEY_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $DISK, the eMMC; they are for tests only"
 }
 
 while [ $# -gt 0 ]; do
@@ -499,7 +524,7 @@ cmd=$1
 shift
 case $cmd in
 state) [ $# -eq 0 ] || [ $# -eq 2 ] || usage ;;
-verify | s2 | arm) [ $# -eq 6 ] || usage ;;
+verify | s2 | arm | smatek) [ $# -eq 6 ] || usage ;;
 s1 | rearm | tries4 | way-back | copy2) [ $# -eq 2 ] || usage ;;
 disarm) [ $# -eq 0 ] || usage ;;
 *) usage ;;
@@ -521,6 +546,7 @@ verify) cmd_verify "$@" ;;
 s1) cmd_s1 "$@" ;;
 s2) cmd_s2 "$@" ;;
 arm) cmd_arm "$@" ;;
+smatek) cmd_smatek "$@" ;;
 rearm) cmd_rearm "$@" ;;
 disarm) write_word "$MARKER_SECTOR" "" "zero to the marker" ;;
 tries4) cmd_tries4 "$@" ;;

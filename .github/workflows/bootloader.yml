@@ -130,6 +130,9 @@ jobs:
       - name: Test obc-stage.sh on loop disks
         run: sudo sh tools/obc/test-obc-stage.sh "$HOME/out/a/idbloader.img" "$HOME/out/a/u-boot.itb"
 
+      - name: Test that test-obc-stage.sh catches mutants
+        run: sudo sh tools/obc/test-obc-stage-mutants.sh "$HOME/out/a/idbloader.img" "$HOME/out/a/u-boot.itb"
+
       - name: Upload images
         uses: actions/upload-artifact@v4
         with:

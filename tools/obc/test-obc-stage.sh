@@ -72,7 +72,7 @@ run() {
 }
 run_on_disk() {
 	udevadm settle 2>/dev/null || true
-	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" OBC_BOOT_TOOL="$boot_tool" OBC_NO_REBOOT="$work/no-reboot" "$work/bin/sh" "$stage" "$@"
+	env -i PATH="$work/bin" OBC_DISK="$disk_dev" OBC_LOCK_DIR="$work/lock" OBC_REGS="$regs" OBC_DEVMEM="$work/devmem" OBC_IDB_PIN="$idb_pin" OBC_ITB_PIN="$itb_pin" OBC_KEY_ITB_PIN="$key_pin" OBC_BOOT_TOOL="$boot_tool" OBC_NO_REBOOT="$work/no-reboot" "$work/bin/sh" "$stage" "$@"
 }
 run_ok() {
 	run "$@" > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "$* exited non-zero"; }
@@ -146,12 +146,18 @@ idb_pin=$idb_sha
 itb_pin=$itb_sha
 idb_n=$(($(wc -c < "$idb") / 512))
 itb_n=$((($(wc -c < "$itb") + 511) / 512))
+dd if="$itb" of="$work/itb.pad" bs=512 conv=sync 2>/dev/null
+key=$work/key.itb
+{ printf '\320\015\376\355'; head -c $((itb_n * 512 + 3 * 512 - 4)) /dev/urandom; } > "$key"
+key_sha=$(sha256sum "$key" | cut -d' ' -f1)
+key_pin=$key_sha
 start=$(sectors 0 16384)
 smatek_start=$(sectors 5850112 32768)
 B="$work/backup $backup_sha"
 I="$idb $idb_sha"
 T="$itb $itb_sha"
-dd if="$itb" of="$work/itb.pad" bs=512 conv=sync 2>/dev/null
+K="$key $key_sha"
+key_n=$((itb_n + 3))
 dd if="$disk" of="$work/c2h" bs=512 skip=1088 count=1 2>/dev/null
 
 run_ok state
@@ -160,7 +166,7 @@ expect_out 'copy 2 header (sector 1088): valid'
 expect_out 'marker (sector 5882879): zero'
 ok "state of the vendor layout${real:+ from the local backup}"
 
-for c in "s1 $B" "s2 $B $I $T" "arm $B $I $T" "rearm $B" "disarm" "way-back $B" "verify $B $I $T" "copy2 $B"; do
+for c in "s1 $B" "s2 $B $I $T" "arm $B $I $T" "rearm $B" "disarm" "way-back $B" "verify $B $I $T" "copy2 $B" "smatek $B $I $T" "smatek $B $I $K"; do
 	run_ok $c
 	unchanged "dry run $c wrote"
 done
@@ -232,7 +238,7 @@ rm -f "$work/holds" "$work/no-reboot"
 unchanged "disarm with a bad copy 2 wrote more than the marker"
 ok "disarm keeps the hold while copy 2 has no valid header; a stop keeps it too"
 
-for c in "disarm x" "s1" "rearm $work/backup" "s2 $B" "arm $B $I" "way-back $B x" "nosuch"; do
+for c in "disarm x" "s1" "rearm $work/backup" "s2 $B" "arm $B $I" "smatek $B $I" "smatek $B $I $K x" "way-back $B x" "nosuch"; do
 	if run --write --lock "test owner" $c > "$work/out" 2>&1; then
 		cat "$work/out" >&2
 		fail "--write $c ran"
@@ -273,7 +279,7 @@ head -c $((itb_n * 512)) /dev/urandom > "$work/notfit"
 nf_sha=$(sha256sum "$work/notfit" | cut -d' ' -f1)
 { printf '\320\015\376\355'; head -c $((32768 * 512)) /dev/zero; } > "$work/bigfit"
 bf_sha=$(sha256sum "$work/bigfit" | cut -d' ' -f1)
-for c in "s2 $B $I $itb 0000" "s2 $B $I $work/notfit $nf_sha" "s2 $B $I $work/bigfit $bf_sha" "arm $B $I $itb 0000" "arm $B $I $work/notfit $nf_sha"; do
+for c in "s2 $B $I $itb 0000" "s2 $B $I $work/notfit $nf_sha" "s2 $B $I $work/bigfit $bf_sha" "arm $B $I $itb 0000" "arm $B $I $work/notfit $nf_sha" "smatek $B $I $key 0000" "smatek $B $I $work/notfit $nf_sha" "smatek $B $I $work/bigfit $bf_sha"; do
 	run_stop $c
 	wr_stop $c
 done
@@ -501,6 +507,199 @@ wr way-back $B
 [ "$(sectors 0 16384)" = "$start" ] || fail "way-back after copy2"
 ok "bad copy 2 under the armed chain: way-back stops, disarm, copy2, way-back restores"
 
+production=$stage
+guard_area() {
+	[ "$(sectors 0 16384)" = "$parked" ] && [ "$(sectors 5882879 1)" = "$parked_marker" ] || fail "$1 touched sectors 0-16383 or the marker"
+}
+smatek_is() {
+	[ "$(sectors 5850112 "$2")" = "$(file_sectors "$1" 0 "$2")" ] || fail "$3"
+}
+arm_refuses() {
+	wr_stop arm $B $I $K
+	expect_stop "u-boot.itb in smatek on disk differs; run smatek or way-back\$"
+	guard_area "arm $1"
+	expect_state 'next start: vendor chain from copy 2'
+}
+fault() {
+	cat > "$work/faulty-dd" <<END
+#!$work/bin/sh
+for a in "\$@"; do
+	[ "\$a" != "seek=$1" ] || hit=yes
+	case \$a in if=*) src=\${a#if=} ;; esac
+done
+[ "\${hit:-no}" = yes ] || exec $work/bin/dd "\$@"
+$2
+END
+	chmod +x "$work/faulty-dd"
+	awk -v dd="$work/faulty-dd" 'index($0, "\tdd if=\"$TMP/part\" of=\"$DISK\" ") == 1 { sub(/dd/, dd); n++ } { print } END { exit n != 1 }' "$production" > "$work/stage-faulty" ||
+		fail "obc-stage.sh does not have exactly one disk write"
+	stage=$work/stage-faulty
+}
+
+idb_pin=$idb_sha
+itb_pin=$itb_sha
+rm -f "$work/holds" "$work/no-reboot"
+wr s1 $B
+wr s2 $B $I $T
+wr_stop smatek $B $I $K
+expect_stop "sector 64 is other-valid, not zero; run s1 first"
+run_ok smatek $B $I $K
+expect_out "dry run: sector 64 is other-valid, not zero; with --write this stops here (run s1 first)"
+smatek_is "$work/itb.pad" "$itb_n" "smatek wrote under a live header"
+expect_state 'header (sector 64): idbloader'
+ok "smatek stops while sector 64 holds a header"
+
+wr s1 $B
+for m in "" TRIL WTRY other; do
+	marker "$m"
+	parked=$(sectors 0 16384)
+	parked_marker=$(sectors 5882879 1)
+	rm -f "$work/holds" "$work/no-reboot"
+	wr smatek $B $I $K
+	[ "$(order)" = "wrote u-boot.itb to smatek|" ] || fail "smatek order: $(order)"
+	[ "$(cat "$work/holds")" = "$(printf 'hold 900\nrelease')" ] || fail "smatek did not hold and release reboots: $(cat "$work/holds")"
+	expect_out "smatek before: NOT this u-boot.itb (another one or a write cut off)"
+	smatek_is "$key" "$key_n" "the new u-boot.itb is not in smatek"
+	[ "$(sectors $((5850112 + key_n)) $((32767 - key_n)))" = "$(zero_sha $((32767 - key_n)))" ] || fail "smatek wrote past u-boot.itb"
+	guard_area "smatek with the marker \"$m\""
+	expect_state 'next start: vendor chain from copy 2'
+	wr smatek $B $I $K
+	expect_out "smatek before: this u-boot.itb"
+	guard_area "a second smatek"
+	wr smatek $B $I $T
+	smatek_is "$work/itb.pad" "$itb_n" "the proven u-boot.itb is not back in smatek"
+	guard_area "smatek back"
+	zero $((5850112 + itb_n)) 3
+done
+marker ""
+parked_marker=$(sectors 5882879 1)
+ok "smatek writes only u-boot.itb: header, body, copies 2-5 and the marker stay, whatever the marker holds; it reruns and takes the proven file back"
+
+run_stop s2 $B $I $K
+expect_stop "s2 takes only the u-boot.itb $itb_sha; write $key_sha with smatek\$"
+wr_stop s2 $B $I $K
+guard_area "s2 with the new u-boot.itb"
+key_pin=0000
+for c in "smatek $B $I $K" "arm $B $I $K" "verify $B $I $K" "s2 $B $I $K"; do
+	run_stop $c
+	expect_stop "sha256 of $key is not the pinned u-boot.itb $itb_sha or 0000\$"
+done
+wr_stop smatek $B $I $K
+key_pin=$key_sha
+idb_pin=0000
+wr_stop smatek $B $I $K
+expect_stop "sha256 of $idb is not the pinned idbloader.img 0000"
+idb_pin=$idb_sha
+smatek_is "$work/itb.pad" "$itb_n" "a refused u-boot.itb was written"
+ok "the new u-boot.itb: smatek, arm and verify take it, s2 refuses it, no other image is taken"
+
+zero 1088 1
+wr_stop smatek $B $I $K
+expect_stop "ID block copy 2 on disk has no valid header; nothing written. $advice\$"
+put "$work/c2h" 0 1088 1
+dd if=/dev/urandom of="$loop" bs=512 seek=2000 count=1 conv=notrunc,fsync 2>/dev/null
+wr_stop smatek $B $I $K
+expect_stop "ID block copy 2 on disk differs from copy 1 of the backup; nothing written. $advice\$"
+put "$work/backup" 2000 2000 1
+wr_stop smatek "$work/bad-backup" $bb_sha $I $K
+wr_stop smatek "$work/backup" 0000 $I $K
+put "$work/backup" $((62 + idb_n)) $((62 + idb_n)) 1
+run_ok smatek $B $I $K
+expect_out "dry run: the idbloader body on disk differs; with --write this stops here"
+wr_stop smatek $B $I $K
+expect_stop "the idbloader body on disk differs; run s2 or way-back\$"
+put "$idb" $((idb_n - 2)) $((62 + idb_n)) 1
+smatek_is "$work/itb.pad" "$itb_n" "smatek wrote with a bad copy 2, backup or body"
+guard_area "a refused smatek"
+run_stop --write smatek $B $I $K
+run_stop --write --lock "other owner" smatek $B $I $K
+boot_tool=$work/boot-tool-fails
+rm -f "$work/holds" "$work/no-reboot"
+wr_stop smatek $B $I $K
+expect_stop "$work/boot-tool-fails hold 900 failed; nothing written"
+boot_tool=$work/boot-tool
+smatek_is "$work/itb.pad" "$itb_n" "smatek wrote without the lock or a hold"
+ok "smatek stops on a bad copy 2, backup or body, without the lock and without a hold"
+
+for k in 1 2 $((key_n / 2)) $((key_n - 1)); do
+	put "$work/itb.pad" 0 5850112 "$itb_n"
+	zero $((5850112 + itb_n)) 3
+	put "$key" 0 5850112 "$k"
+	guard_area "the test's cut"
+	arm_refuses "after a cut after $k sectors"
+	wr_stop arm $B $I $T
+	guard_area "arm of the old file after a cut after $k sectors"
+	wr smatek $B $I $K
+	expect_out "smatek before: NOT this u-boot.itb (another one or a write cut off)"
+	smatek_is "$key" "$key_n" "smatek did not finish a write cut off after $k sectors"
+done
+for k in 0 1 $((key_n / 2)) $((key_n - 1)); do
+	dd if=/dev/urandom of="$loop" bs=512 seek=$((5850112 + k)) count=1 conv=notrunc,fsync 2>/dev/null
+	arm_refuses "with sector $k of smatek damaged"
+	run_ok verify $B $I $K
+	expect_out "smatek: NOT u-boot.itb"
+	put "$key" "$k" $((5850112 + k)) 1
+done
+ok "a power cut at any point of the smatek write: vendor chain next, neither file arms, smatek reruns; any damaged sector stops arm"
+
+half=$((key_n / 2))
+put "$work/itb.pad" 0 5850112 "$itb_n"
+fault 5850112 "$work/bin/dd if=\$src of=$loop bs=512 seek=5850112 count=$half conv=fsync,notrunc 2>/dev/null; exit 1"
+rm -f "$work/holds" "$work/no-reboot"
+wr_stop smatek $B $I $K
+expect_stop "write of u-boot.itb to smatek failed, read the state before anything else\$"
+[ "$(cat "$work/holds")" = "hold 900" ] || fail "a failed write released its hold: $(cat "$work/holds")"
+stage=$production
+smatek_is "$key" "$half" "the write error left no half-written file, so the test shows nothing"
+arm_refuses "after a write error"
+fault 5850112 "$work/bin/dd \"\$@\" || exit 1; $work/bin/dd if=/dev/urandom of=$loop bs=512 count=1 seek=$((5850112 + half)) conv=notrunc,fsync 2>/dev/null"
+wr_stop smatek $B $I $K
+expect_stop "read-back of u-boot.itb to smatek differs, read the state before anything else\$"
+stage=$production
+arm_refuses "after a bad read-back"
+wr smatek $B $I $T
+wr arm $B $I $T
+expect_state 'next start: open chain from copy 1'
+wr s1 $B
+marker ""
+ok "a write error or a bad read-back in the middle: STOP, the hold stays, the new file does not arm, the proven one goes back and arms"
+
+wr smatek $B $I $K
+fault 5882879 "exit 1"
+wr_stop arm $B $I $K
+expect_stop "write of marker TRIL failed"
+stage=$production
+guard_area "arm with a failed marker write"
+fault 64 "exit 1"
+wr_stop arm $B $I $K
+expect_stop "write of idbloader header failed"
+stage=$production
+expect_state 'marker (sector 5882879): TRIL'
+expect_state 'next start: vendor chain from copy 2'
+wr arm $B $I $K
+[ "$(order)" = "wrote marker TRIL|wrote idbloader header|" ] || fail "arm order: $(order)"
+expect_state 'marker (sector 5882879): TRIL'
+expect_state 'next start: open chain from copy 1'
+run_ok verify $B $I $K
+expect_out "smatek: u-boot.itb"
+run_ok verify $B $I $T
+expect_out "smatek: NOT u-boot.itb"
+ok "arm of the new u-boot.itb: the header is written last, a cut before it leaves the vendor chain, arm reruns"
+
+if grep -q -- '--no-sync' "$stage"; then
+	run_stop --no-sync smatek $B $I $K
+	expect_stop "smatek does not take --no-sync"
+	ok "smatek refuses --no-sync"
+fi
+
+wr s1 $B
+wr smatek $B $I $T
+wr arm $B $I $T
+expect_state 'next start: open chain from copy 1'
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back after smatek"
+ok "ways back after smatek: the proven u-boot.itb, and the vendor chain"
+
 run_stop tries4 $B
 wr_stop tries4 $B
 regs=yes
@@ -549,7 +748,7 @@ for d in /dev/mmcblk0 "$work/emmc" "$work/link-name" "$work/link-node"; do
 	disk_dev=$d
 	for c in "--write --lock test-owner disarm" "state" "verify $B $I $T"; do
 		run_on_disk $c > "$work/out" 2>&1 && fail "$c on $d with test hooks"
-		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $d, the eMMC; they are for tests only"
+		expect_out "STOP: OBC_LOCK_DIR, OBC_REGS, OBC_DEVMEM, OBC_IDB_PIN, OBC_ITB_PIN, OBC_KEY_ITB_PIN, OBC_BOOT_TOOL or OBC_NO_REBOOT set with $d, the eMMC; they are for tests only"
 	done
 done
 rm "$work/emmc" "$work/link-name" "$work/link-node"
