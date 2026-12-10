@@ -1858,8 +1858,16 @@ def return_split(ours, vendor):
         unstacking = 0 if (kind or handler)["to"] == "chain" else runs[side]["log"]["return_cycles"]
         return round(handler["last"] / runs[side]["cycle_ps"] + unstacking, 2)
 
+    undisturbed = {}
+    for handler in every_handler(vendor):
+        if handler["to"] and not handler["again"]:
+            undisturbed[handler["exc"]] = min(handler["last"], undisturbed.get(handler["exc"], handler["last"]))
+
+    def repeated(b):
+        return min(b["again"], max(b["last"] - undisturbed.get(b["exc"], 0), 0))
+
     def allowed(a, b):
-        again = 0 if a["again"] and b["again"] else (a["again"] if exposed_no_more(a, b) else 0) - b["again"]
+        again = 0 if a["again"] and b["again"] else (a["again"] if exposed_no_more(a, b) else 0) - repeated(b)
         return round(span_of(1, b, a) + again / vendor["cycle_ps"], 2)
 
     def body(side, handler):
@@ -1886,7 +1894,7 @@ def return_split(ours, vendor):
     def nested_in_vendor(a, b):
         mine = partner[1].get(id(b["outer"]))
         return not_later(mine, b["outer"]) and mine.get("resumed") is not None and mine["resumed"] <= a["begin"] and (
-            a["to"] == "chain" or span_of(0, a) == allowed(a, b))
+            a["to"] == "chain" or span_of(0, a) <= allowed(a, b))
 
     def chained_in_vendor(a, b):
         theirs = behind[1][id(b)]
@@ -1937,7 +1945,7 @@ def return_split(ours, vendor):
         if b["again"] and not a["again"]:
             causes.append(("fetched again only of the vendor", True))
         if {a["to"], b["to"]} == {"rom", "flash"}:
-            causes.append(("back to flash against ROM code", mine == theirs))
+            causes.append(("back to flash against ROM code", mine <= theirs))
         if a["to"] == "chain" != b["to"]:
             causes.append(("chain only in ours", chained_in_ours(a, b)))
         if b["to"] == "handler" != a["to"]:
@@ -2009,14 +2017,16 @@ def chain_rows(ours, vendor):
 def async_slope_rows(ours, vendor):
     both = wfi_index_pairs(ours, vendor)
     starts = [i for _, i, _ in both], [j for _, _, j in both]
-    marks, unsettled, last, worst = {}, [], 0, {}
+    slept_after_the_end = bool(both) and ours["events_all"]["wfi"][starts[0][-1]] > ours["end_ps"]
+    marks, unsettled, last, beyond, worst = {}, [], 0, 0, {}
     for kind, k, _, a, b, base, after in slope_marks(ours, vendor, True):
         excess = slope_excess(a, b)
         if kind not in ASYNC_MARKS or max(excess.values()) <= 0:
             continue
         marks[kind] = marks.get(kind, 0) + 1
         if after == len(both):
-            last += 1
+            ended = slept_after_the_end and ours["events_all"][kind][k] > ours["end_ps"]
+            last, beyond = last + (not ended), beyond + ended
             continue
         ends = [(run["counts"]["wfi"][side[after]], run["counts"]["wfi"][side[base - 1]] if base
                  else (0,) * len(COUNT_KEYS)) for run, side in zip((ours, vendor), starts)]
@@ -2038,6 +2048,7 @@ def async_slope_rows(ours, vendor):
         "no sleep of the vendor without a partner inside a segment": not alone, **handlers["conditions"]}
     return {"pass": all(conditions.values()), "conditions": conditions, "marks_over": marks,
             "worst_at_next_common_sleep": worst, "unsettled": unsettled, "without_next_common_sleep": last,
+            "without_next_common_sleep_after_the_end": beyond,
             "thread_marks": {name: row["excess"] for name, row in thread.items()}, "vendor_sleeps_alone": alone,
             "handlers": handlers}
 

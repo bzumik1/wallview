@@ -753,9 +753,10 @@ mean is -0.04 cycles, so it does not build up over a run.
 `trk_smooth_post` is naked asm (the C version stays for the host tests) with its own pad on each leaf path: free slot, matched, the three miss kinds (extrapolated, single, multi) with the dead-band restore or keep, young or old, count-down live, zero or dead, and in the report pass each slot, valid id, valid age, and each axis in range, above the maximum or negative (`PAD_SP_*` in `track.c`). The extrapolation is inlined; as a C call it alone was 15 cycles slower than the vendor. The pads were fitted on single-call timings of 438 RAM states (151 snapshots from simulator runs with one to six fingers, taps and lifts, quiet and noisy, plus synthetic slot states), with the image's own pointer words (cfg, tables, callbacks) written into each state for each image. Output RAM is identical to the C reference on all 438. Residual against the vendor: snapshots 145 of 151 exact, the rest ±1; realistic synthetic states 242 of 265 exact, the rest within ±3 (mean -0.004); states with an id at or above the slot count or an age with bit 7 set, which the tracker does not produce, within ±4. Bound: ±1 cycle per call on states seen in runs, ±4 on any state.
 `tracker` stays C with pads (`PAD_TRK_*` in `track.c`) on the mode-off return, each slot of the head loop and its freed or held branch, the no-candidate, unmatched-birth, single and multi-match paths, each assigned or unassigned candidate, the no-candidate counter (counted or capped), and the live-report search (per slot, found, or reset). Before, it was 12 cycles fast on the mode-off return, 33 when idle and about 60 to 120 with one to six candidates. Fitted the same way on 249 RAM states (209 snapshots, 40 variants of mode, counter and holds); output RAM identical to the C reference on all. Residual, inclusive of `trk_smooth_post` and `trk_rule` called inside: 149 of 249 exact, all within ±3; snapshots mean -0.23 cycles (116 of 209 exact, 50 at -1). Where the ±1 at one finger comes from is not isolated; `trk_rule` and `trk_smooth_post` run inside and have residuals of ±1 to 2 cycles of their own. Bound: ±3 cycles per call on these states; in the whole runs below the mean is -1 at one touch and +3.9 at three, almost all of it from the three `trk_rule` calls inside (+1.9 each).
 `publish` is naked asm (the C version and its helpers stay for the host tests; `ack_wait` stays C) with a pad on each leaf path: mode hook return or continue, touch count, key event (pressed, released, count below `cfg[0x28]`), gesture, report wanted, palm hold or palm in a hook mode, report, palm report, recalibration, release quiet or not, not sent, and INT high or low (`PAD_PUB_*` in `report.c`). The release stores sit twice, once after the quiet check and once after the recalibration check, so neither path takes an extra branch. Fitted on 228 RAM states (68 snapshots, 160 synthetic states over mode, key, gesture, palm, recalibration and release bytes); output RAM identical to the C reference on all. Residual against the vendor: snapshots 64 of 68 exact, the rest +1 (release after a key count below the threshold); synthetic states 152 of 228 exact overall, 9 at -2, 10 at -1, 26 at +1 or +2 (a palm report differs by -2 to +1 depending on the palm byte), and 31 at +3 to +8, the paths of a mode other than 0 whose hook continues, or a pressed key event: our branch layout makes them slower than the vendor and pads cannot take cycles off. None of the snapshots has a mode other than 0 or a pressed key event, but the `D108` (mode 2) and `D101` (mode 7) runs do reach the mode paths, once per frame. Bound: +1 cycle per call in mode 0 without key events; -2 to +8 on any state, so at most 8 cycles (0.33 µs) per frame in the mode runs.
-Timer restart: `irq1_tick` pads 4 cycles after the acknowledge and `frame_wait` 11 cycles after its halt check, so
+Timer restart: `irq1_tick` waits 4 cycles before the watchdog feed and `frame_wait` 11 cycles after its halt check, so
 on timer-paced frames the acknowledge, the `0x40000204` write, the handler return and the ROM `frame_start` entry
-come 4, 22, 27 and 109 cycles after the handler entry, as on the vendor (before: 4, 18, 23 and 94). The pad is a
+come 7, 22, 27 and 109 cycles after the handler entry (vendor: 4, 22, 27 and 109; before: 4, 18, 23 and 94; the
+acknowledge moved from 4 to 7 with the exposure change below). The pad is a
 straight run of nine nops (`PAD_NOPS(9)`, 11 cycles with the layout around it in mode 0; the mode 6 path reaches its dispatch one cycle earlier than with the loop), not a count-down loop, so that the
 `D105` sweep finds one instruction per PC. The 11 cycles first sat right after the wait loop, which moved the flag-bit-3 load 11 cycles later and failed the step-6 `D105`
 sweep (the probe takes the first instruction after the wait loop as the flag test). Measured after the handler
@@ -882,6 +883,36 @@ Flash fetch models (2026-12-10, simulator of #291). `accept.py` runs the five F1
   caps. Flash handler instructions are compared up to every `frame_start`; the total at the end of the run counted one
   interrupt more for the image that is ahead.
 
+Exposure of the handlers (2026-12-10, the cycles in which an interruption costs a word, E, at N = 0, 1 and 2):
+
+| Exception | vendor | ours before | ours |
+|---|---|---|---|
+| 17 | 11 / 19 / 27 | 14 / 23 / 32 | 11 / 19 / 27 |
+| 19 | 5 / 9 / 13 | 7 / 11 / 15 | 5 / 8 / 11 |
+| 20, shortest path | 30 / 49 / 68 | 29 / 48 / 67 | unchanged |
+
+- `irq3_afe` starts on the second halfword of a flash word, behind two bytes that are never executed, and loads the
+  mask before the address. Its call of the ROM is one aligned word, which has no successor in its own word. The section
+  is aligned to 8 bytes so that both handlers take as many lines as before in the `line` corners. It is written in asm outside a C
+  function, because a C function cannot start on that halfword; `stack.py` takes its frame from `NAKED_FRAMES` and
+  checks it against the code.
+- `irq1_tick` has the same instruction lengths, only in another order: both literal loads stand in the second halfword
+  of a flash word, because in the first one their flash read adds N to E, and five of the eight first halfwords take
+  one-cycle instructions. The two stack loads that fill the four cycles moved from behind the acknowledge to both
+  sides of the last branch, and the saturation is tested on the new tick value, so one compare with `0xff` follows the
+  addition.
+- Instructions, fetch words, flash reads, vectors, taken branches, duration and return span of both are as before in
+  every flash model on the path that feeds the watchdog. With the watchdog stopped exception 17 is 1 cycle shorter, at
+  a full tick counter 2 cycles; their words, flash reads and instructions are as before.
+- The order, width and value of all RAM and I/O accesses are the same, apart from the two stack loads, whose value is
+  not used: they come after the tick store, and the stopped path has one fewer, the full path two fewer. Moved inside
+  their handler: the timer status is read N + 1 cycles later and acknowledged 3 + 2N cycles later, the tick is read
+  and stored 3 + N cycles earlier, the watchdog is fed at the same cycle; the AFE status is read N + 1 cycles later
+  and acknowledged N cycles later, before the call of the ROM that everything else follows. No order of these sixteen
+  instructions reaches 11 / 19 / 27 with an earlier timer acknowledge.
+- A single 4-cycle `mrs` instead of the two stack loads also reaches the limit, but fails the step-0 gate "interrupt
+  wait in flash code" at N = 0: a longer instruction in the handler raises its mean wait and P(W>=2) over the vendor's.
+
 Alignment: `diff_sums` loads its base from a literal so that its loop starts on a flash word, `raised_map_counter` and
 two branch targets of `cb_row` have padding behind an unconditional jump or return (never executed, checked in
 `tests/test_asm.py`), and `publish` starts on a 16-byte line so that the `ack_wait` loop stays inside one line
@@ -964,16 +995,17 @@ of the frames check, one switch each at the top of `accept.py`:
     out the handlers nested in it. Without this rule a handler with one fetch word more and two cycles fewer would pass
     everything else up to N = 2 and start every conversion a cycle later at N = 3.
 
-  No asynchronous mark may be over after the last common sleep, every handler needs one partner with the same marks,
-  and a vendor sleep without a partner inside a segment fails.
+  No asynchronous mark may be over after the last common sleep. It is only counted if that sleep and the mark are both
+  behind the end of the run, because our run can go on longer than the vendor's recording; what was over before the end
+  shows at that sleep. Every handler needs one partner with the same marks, and a vendor sleep without a partner inside
+  a segment fails.
 - `CREDIT_WORDS_FETCHED_AGAIN`: a handler that an interrupt enters between two instructions of one flash word fetches
   that word again. The word leaves our count in the handler-local slopes only, one per entry (a tail-chained group is
   one entry), never a data beat, vector or branch, and only where the exposure E of our handler is known and not above
   E of its partner in the vendor's run. E is the cycles of those own instructions of the handler whose successor
   follows without a taken branch and starts in the word just fetched, as if nothing interrupted them: an arrival in
-  them costs the word, at every phase and from every source. `irq3_afe` has 7, 11 and 15 cycles at N = 0, 1 and 2
-  (pinned by `test_accept.Exposure`), a nested entry does not change it. The vendor's has 5, 9 and 13 (below), so the
-  credit never applies to exception 19. The word of a returning instruction that an arrival preempts (#296) counts as
+  them costs the word, at every phase and from every source. `test_accept.Exposure` pins E of exceptions 17, 19 and 20
+  against the vendor's (table in "Exposure of the handlers" above), a nested entry does not change it. The word of a returning instruction that an arrival preempts (#296) counts as
   fetched again too. E is defined for the `word` model only: in the `line` models a held line survives the ROM code, so
   the whole time in ROM is exposed as well; there E is unknown and nothing is credited.
 - `GATE_TICK_PAIRING`: exception 17 is paired by frame, reload in the frame and tick after the reload. No tick of ours
@@ -1012,15 +1044,19 @@ of the frames check, one switch each at the top of `accept.py`:
     longer than the vendor's, and the unstacking is that of our kind (16 cycles, none before a tail-chain). Kinds are
     to ROM, to flash, into a handler and tail-chained;
   - the one exception is the stall of a returning instruction whose word a nested entry threw away. If only ours had to
-    fetch it again, that stall is allowed to its length; if only the vendor's, its stall is no margin for ours;
+    fetch it again, that stall is allowed to its length; if only the vendor's, its stall is no margin for ours. It is
+    subtracted only as far as the vendor's return is longer than its shortest one of that exception without such a
+    stall: a word the returning instruction fetches in every run is not a repeated one. The log has no address of the
+    returning instruction, so this holds for an exception with one of them, or with each of them seen undisturbed;
   - the totals differ by exactly these changes of kind and our shorter returns;
   - every return of another kind belongs to one class below, else it fails. Times are taken inside the handler of one
     run, never between the runs: `body` is the time from the first instruction to the end of the returning one, the
     offset of an arrival is its distance from the first instruction, both without the handlers nested before:
     - nested only in ours, also behind a word fetched again: the offset in our handler is below the vendor's body;
-    - flash against ROM: one kind, "thread", allowed only at exactly equal cost;
+    - flash against ROM: one kind, "thread", allowed when ours is not longer (coordinator, 2026-12-10). A shorter return
+    of ours is booked as `shorter` and never enters the expected difference, so it pays for no longer one;
     - a chain X to Y only in ours: the offset of Y in our X is below the vendor's body of X, and our Y enters no later;
-    - X nested in Y only in the vendor's: our Y has returned before our X enters and entered no later, cost exactly 0;
+    - X nested in Y only in the vendor's: our Y has returned before our X enters and entered no later, ours not longer;
     - a chain X to Y only of the vendor, shorter handler: the offset of Y in our X is between our body and the vendor's;
     - the same with our Y arriving before our X ("other order"): a new relaxation, off (`ALLOW_OTHER_ORDER`), fails
       until Jakub decides. Its conditions are built: the vendor's offset is below our body, a nested X meets the nested
@@ -1119,6 +1155,56 @@ run with early events; simulator before #296, our image `264cac22...`, firmware 
   settle the first three on these recordings; the last one is the other order and fails.
 - The sums of the ROM thread are over in 12 pairs, as before. The cause given here first, the timer wake-ups of
   `main_scan`, was wrong: see the first vendor runs of `GATE_MAIN_SCAN`.
+
+Vendor run of the 43 priority pairs on head `48d3296e` (2026-12-10, reviewer, numbers only; the 34 pairs above and the
+38 of `GATE_MAIN_SCAN`, with early events and the `tail_chain` variant, simulator with #296, image `264cac22...`):
+- 13 of 43 pass every rule (4 of the 34, 9 of the 38); `GATE_MAIN_SCAN` alone passes in 30 of the 38, as before. No
+  miss, no finding, every call returned and has its partner, all conditions on ticks hold.
+- E of exceptions 17, 19 and 20, ours against the vendor's (20: the shortest path): 14/11, 7/5 and 29/30 cycles at
+  N = 0, 23/19, 11/9 and 48/49 at N = 1, 32/27, 15/13 and 67/68 at N = 2. Exception 19 is 2 cycles above the vendor's
+  in all 5202 pairs of `driver`, so no word is credited. Its flash cycles are equal (22, 31, 40).
+- Handler slopes: 81 invocations over, all exception 19, each by one word fetched again. 53 come from a preempted
+  returning instruction, which E leaves out and whose window is equal in both images; 28 from an ordinary nested byte,
+  where the 2 cycles of E are a real difference of the firmware.
+- Returns: 464 without a class. 237 are the other order; 132 of exception 17 to flash against ROM code and 39 nested
+  only of the vendor are 1 or 2 cycles shorter in ours and fail only on the demand for equal cost; 56 are fetched
+  again only in ours. The exception cycles of ours are above the vendor's in no run.
+- Lost wake-ups at N = 2, ours against the vendor's (b0 p0, b0 p1, b1 p0, b1 p1): `three` 1/2, 11/2, 12/0, 24/0;
+  `palm` 0/0, 13/0, 13/0, 27/0; `driver` 1/0 at b1 p1. None makes a call later. One host phase cannot judge them.
+- The ROM thread sums add up from 18 instructions per lost wake-up, the polling of `noise_listen` in frames with host
+  bytes, `recal` (-90 to +90 in one frame) and -318 before the first frame.
+- The `unproven` sleep of `three` at `word` N = 2 b0 p1 was not caused by the cut: the call now runs to its return, 214
+  cycles shorter than the vendor's, and a sleep only a conversion ended still has no rule.
+- The six pairs with a call longer by 147 and 148 cycles are the same as before.
+- Not gated: at N = 2 b0 one call each of `three`, `palm` and `driver` is 14 to 40 cycles longer without an extra pass
+  (`longer_calls_without_an_extra_pass`).
+- No run has an arrival in `branch` or `end`; the four variants all started because of `pop`.
+
+The same 43 pairs with the lower exposure and the return rules above (2026-12-10, reviewer, numbers only; image
+`0a6fbdec...`; vendor side identical in every run that can be compared):
+- 20 of 43 pass every rule, the same 20 as image `264cac22...` under the new rules (13 under the old ones);
+  `GATE_MAIN_SCAN` alone passes in 35. No miss, no finding, every call returned.
+- Handler slopes fail in no pair (before: 8). 83 invocations are over, all exception 19, all by one word fetched
+  again, and all are credited. E of ours is larger than the vendor's in no pair of invocations.
+- Returns without a class: 242 (464 before; 293 with the new rules alone). 237 are the other order, 5 in `palm` at
+  `line` 16 are fetched again only in ours, 24 cycles against 22 allowed.
+- Pairs that still fail, per rule: ROM thread instructions, wait and P(W>=1) 13 each, P(W>=2) 11; returns of another
+  kind 8; `wfi` pairs 8; lost wake-ups 7; `main_scan` no more work 6, sleep matched 2; return no longer and total
+  return cycles 1 each.
+- The step-0 gate "interrupt wait in flash code" passes in all five scenarios, with the values of `264cac22...`.
+- Three conditions fail in two runs with early events which `264cac22...` did not start (`palm` and `driver` at `word`
+  N = 2 b0 p1); the main runs of these pairs fail them with both images.
+
+Image `0a6fbdec...` against `264cac22...`, both ours, all 7 scenarios in all 16 corners (112 runs):
+- In 97 runs no event is later and no count is higher.
+- In seven runs with host bytes events are later. `three` and `palm` at `word` N = 2 b0 p1: up to 44 and 39 cycles, with
+  8 and 13 more words fetched at the end. At most 3 cycles and one word: `three` at N = 1 b1 p1, N = 2 b0 p0 and N = 2
+  b1 p1, `palm` at N = 2 b0 p0, `driver` at N = 2 b0 p1. The handlers themselves cost the same; a host byte meets
+  exception 19 at another place and the interrupted word is fetched again. One host phase cannot judge that.
+- In the other eight, all at `line` 16, the image is faster, so a tick interrupts another place of a loop: up to 11
+  more taken branches and one more flash read counted up to a tick, 514 to 1508 words fewer up to the last
+  `frame_start`. In `palm` at N = 2 this moves one tick behind the next `frame_start` and leaves one out (123 against
+  124), so the pairs by index shift; paired by frame no event is later there.
 
 The first reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix
 of #296; before the rules above):

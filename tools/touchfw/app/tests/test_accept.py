@@ -742,7 +742,7 @@ class Horizon(unittest.TestCase):
 
 class AsynchronousSlopes(unittest.TestCase):
     def run_of(self, mark, kind="exception 19", sleep=20):
-        return dict(frames({}, [], wfi_keys=[(0, 0, 0, 0), (0, 0, 1, 0)],
+        return dict(frames({kind: [100], "wfi": [50, 90]}, [], wfi_keys=[(0, 0, 0, 0), (0, 0, 1, 0)],
                            counts={kind: [(mark,) + (0,) * 4], "wfi": [(5, 0, 0, 0, 0), (sleep, 0, 0, 0, 0)]}),
                     sleeps={kind: [1], "wfi": [0, 1]}, log={"reloads": [], "handlers": []})
 
@@ -761,6 +761,14 @@ class AsynchronousSlopes(unittest.TestCase):
         ours["sleeps"]["exception 19"] = [2]
         row = accept.async_slope_rows(ours, self.run_of(10))
         self.assertEqual((row["pass"], row["without_next_common_sleep"], row["unsettled"]), (False, 1, []))
+
+    def test_an_excess_after_the_last_common_sleep_is_only_counted_if_both_are_behind_the_end(self):
+        for end, expected in ((100, (False, 1, 0)), (90, (False, 1, 0)), (89, (True, 0, 1))):
+            ours = dict(self.run_of(80, sleep=19), end_ps=end)
+            ours["sleeps"]["exception 19"] = [2]
+            row = accept.async_slope_rows(ours, self.run_of(10))
+            self.assertEqual((row["pass"], row["without_next_common_sleep"],
+                              row["without_next_common_sleep_after_the_end"]), expected)
 
     def test_the_timer_reload_counts_in_the_report_and_not_in_the_gate(self):
         def run(fetches):
@@ -940,13 +948,41 @@ class ReturnSplit(unittest.TestCase):
             self.assertEqual(self.causes(ours(159), vendor(nested)).count("nested only in ours"), 0)
             self.assertEqual(self.causes(ours(160), vendor(nested)).count("nested only in ours"), 1)
 
-    def test_flash_against_rom_is_one_kind_only_at_equal_cost(self):
+    def test_flash_against_rom_is_one_kind_and_passes_when_ours_is_not_longer(self):
         def flash(last=8):
             return handled(handler(19, 1, 100, 170, "flash", last), handler(20, 1, 300, 320))
-        self.assertEqual(self.causes(flash(), self.apart()), [])
-        self.assertEqual(self.causes(flash(7), self.apart()), ["back to flash against ROM code"])
-        self.assertEqual([what for _, what, _, _ in accept.return_split(flash(9), self.apart())["unmatched"]],
-                         ["back to flash against ROM code"])
+        for last, shorter in ((8, 0), (7, -1), (6, -2)):
+            row = accept.return_split(flash(last), self.apart())
+            self.assertEqual((row["unmatched"], row["longer"], row["shorter"], row["expected"], row["residual"]),
+                             ([], [], shorter, 0, 0))
+        row = accept.return_split(flash(9), self.apart())
+        self.assertEqual([what for _, what, _, _ in row["unmatched"]], ["back to flash against ROM code"])
+        self.assertEqual((len(row["longer"]), row["residual"]), (1, 1))
+
+    def test_a_shorter_return_of_another_kind_is_no_margin_for_a_longer_one(self):
+        ours = handled(handler(19, 1, 100, 170, "flash", 6), handler(20, 1, 300, 320, last=9))
+        row = accept.return_split(ours, self.apart())
+        self.assertEqual((row["unmatched"], row["difference"], row["shorter"], row["residual"]), ([], -1, -2, 1))
+        self.assertEqual(row["longer"], [["(20, 1, 1)", "rom against rom", 25, 24]])
+
+    def test_a_stall_the_vendors_return_has_without_an_interruption_is_not_subtracted_as_repeated(self):
+        def vendor(normal, span=10):
+            run = self.nested(span=span)
+            run["log"]["handlers"][0]["again"] = 2
+            run["log"]["handlers"] += [handler(19, 2, 500, 570, last=normal)] * (normal is not None)
+            return run
+
+        def ours(last):
+            return handled(handler(19, 1, 100, 170, last=last), handler(20, 1, 300, 320),
+                           handler(19, 2, 500, 570, last=1))
+        for normal, last, longer in ((10, 10, 0), (10, 11, 1), (9, 9, 0), (9, 10, 1), (8, 8, 0), (8, 9, 1),
+                                     (8, 10, 1), (None, 9, 1), (None, 8, 0)):
+            row = accept.return_split(ours(last), vendor(normal))
+            self.assertEqual((len(row["longer"]), row["residual"] > 0), (longer, bool(longer)), (normal, last))
+        for order in ((8, 10), (10, 8)):
+            both = vendor(None)
+            both["log"]["handlers"] += [handler(19, k, 500, 570, last=last) for k, last in enumerate(order, 2)]
+            self.assertEqual([len(accept.return_split(ours(last), both)["longer"]) for last in (8, 9)], [0, 1], order)
 
     def test_a_chain_only_in_ours_needs_the_arrival_inside_the_vendors_handler_and_no_late_entry(self):
         for arrival, at, unmatched in ((159, 300, 0), (160, 300, 1), (159, 169, 1), (159, 170, 0)):
@@ -958,6 +994,11 @@ class ReturnSplit(unittest.TestCase):
             return handled(handler(19, 1, begin, end), handler(20, 1, 120, 140))
         for begin, end, unmatched in ((50, 104, 0), (50, 105, 1), (101, 103, 1)):
             self.assertEqual(len(self.causes(ours(begin, end), self.nested())), unmatched, (begin, end))
+        for last, unmatched in ((7, 0), (6, 0), (9, 1)):
+            mine = handled(handler(19, 1, 50, 100), handler(20, 1, 120, 140, last=last))
+            row = accept.return_split(mine, self.nested())
+            self.assertEqual((len(row["unmatched"]), len(row["longer"]), row["shorter"]),
+                             (unmatched, unmatched, min(last - 8, 0) - 2), last)
 
     def other_order(self, body=60, offset=59, nested=False):
         outer = handler(20, 1, 80, 200) if nested else None
@@ -1153,7 +1194,8 @@ class InjectedLostWakeUps(unittest.TestCase):
 @unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
 @support.needs_clang
 class Exposure(unittest.TestCase):
-    CYCLES = {0: 7, 1: 11, 2: 15}
+    OURS = {17: {0: 11, 1: 19, 2: 27}, 19: {0: 5, 1: 8, 2: 11}, 20: {0: 29, 1: 48, 2: 67}}
+    LIMITS = {17: {0: 11, 1: 19, 2: 27}, 19: {0: 5, 1: 9, 2: 13}, 20: {0: 30, 1: 49, 2: 68}}
 
     def runs(self, scenario, corners):
         import tempfile
@@ -1163,15 +1205,20 @@ class Exposure(unittest.TestCase):
             publish = accept.map_symbols(image.with_suffix(".map"))["publish"]
             return {corner: accept.frames_run(image, publish, scenario, {}, corner, 2) for corner in corners}
 
-    def test_the_exposure_of_the_conversion_handler_is_pinned_and_no_nested_entry_changes_it(self):
-        corners = {f"word N={n} b=1 p=1" if n else accept.BASE_CORNER: cycles for n, cycles in self.CYCLES.items()}
+    def test_the_exposure_of_the_three_handlers_is_pinned_within_the_limits_and_no_nested_entry_changes_it(self):
+        corners = {f"word N={n} b=1 p=1" if n else accept.BASE_CORNER: n for n in (0, 1, 2)}
         nested = 0
         for corner, run in self.runs(("driver", (), 500, True), corners).items():
-            handlers = [handler for handler in run["log"]["handlers"] if handler["exc"] == 19 and handler["to"]]
-            outer = {id(handler["outer"]) for handler in run["log"]["handlers"] if handler["outer"]}
-            nested += sum(id(handler) in outer for handler in handlers)
-            found = {round(handler["exposure"], 2) for handler in handlers}
-            self.assertEqual(found, {corners[corner]}, corner)
+            log, n = run["log"]["handlers"], corners[corner]
+            outer = {id(handler["outer"]) for handler in log if handler["outer"]}
+            for exc, pick in ((17, max), (19, max), (20, min)):
+                handlers = [handler for handler in log if handler["exc"] == exc and handler["to"]]
+                nested += exc == 19 and sum(id(handler) in outer for handler in handlers)
+                found = {round(handler["exposure"], 2) for handler in handlers}
+                self.assertEqual(pick(found), self.OURS[exc][n], (corner, exc, found))
+                self.assertLessEqual(pick(found), self.LIMITS[exc][n], (corner, exc))
+                if exc != 20:
+                    self.assertEqual(len(found), 1, (corner, exc, found))
         self.assertGreater(nested, 0)
 
     def test_without_the_word_model_no_exposure_is_known_and_no_word_is_credited(self):

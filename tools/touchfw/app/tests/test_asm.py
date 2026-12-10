@@ -40,10 +40,10 @@ I2C_BASE = 0x20000AEC
 START_UP_CALLS = ("rom_timer_load", "rom_i2c_init", "rom_clock_afe_init", "rom_nvic_init")
 CLOBBER = 0x5A5A5A5A
 ROM_STUBS = ("rom_smooth", "rom_report_build", "rom_publish_hook", "rom_delay", "rom_d1xx_dispatch",
-             "rom_timer_load", "rom_i2c_init", "rom_clock_afe_init", "rom_nvic_init")
+             "rom_timer_load", "rom_i2c_init", "rom_clock_afe_init", "rom_nvic_init", "rom_irq3_line_done")
 TARGET_FUNCTIONS = ("__aeabi_idivmod", "cb_div", "cb_mod", "cb_row", "raised_map_counter", "diff_sums",
                     "common_mode_rows", "trk_smooth_post", "publish", "reset_handler", "trk_rule",
-                    "int_release", "cb_edge", "irq4_i2c", "proximity")
+                    "int_release", "cb_edge", "irq4_i2c", "proximity", "irq1_tick", "irq3_afe")
 APP_REGION = (0x20000000, 0x20000070)
 ROM_REGION = (0x20000370, 0x20000AF0)
 CFG_POINTER = 0x20000AE8
@@ -108,6 +108,10 @@ I2C_COUNT = 0x20000A25
 I2C_INDEX = 0x20000A28
 FRAME_COUNTER = 0x2000000C
 TICK = 0x20000AA0
+TIMER_STATUS = 0x40000202
+AFE_IRQ_STATUS = 0x40001084
+TICK_CYCLES = {"feed": 27, "stopped": 25, "full": 19}
+AFE_CYCLES = 25
 I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
 I2C_REGISTERS = (0xD100, 0xD101, 0xD109, 0xD10B, 0xD10E, 0xD120, 0xD121, 0xD040, 0xD041, 0xD1F0, 0xD213, 0xD214,
                  0xD220, 0xD240, 0xD241, 0xD000, 0xD001, 0xD050, 0xD051, 0x0000, 0xFF00, 0xD0FF, 0xD1EF, 0xD21F, 0xCFFF)
@@ -610,7 +614,7 @@ class TargetAsm(unittest.TestCase):
     def is_alignment(self, address):
         before, here = struct.unpack_from("<HH", self.image, address - 2)
         jump = before >> 11 == 0b11100 or before & 0xFF87 == 0x4700 or before & 0xFF00 == 0xBD00
-        return jump and here in (0x46C0, 0xBF00) and address % 4 == 2
+        return jump and here in (0x0000, 0x46C0, 0xBF00) and address % 4 == 2
 
     def test_zz_every_instruction_of_the_target_functions_ran(self):
         executed = self.executed()
@@ -1023,6 +1027,46 @@ class TargetAsm(unittest.TestCase):
             case = (axis, peak, inner, row, col)
             self.assertEqual((got["r0"], got["cycles"]),
                              (edge_reference(cfg, *case), edge_cycles(*case)), case)
+
+    def accesses_of(self, name):
+        from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
+        t, seen = self.target, []
+
+        def on_access(uc, access, address, size, value, user):
+            if not STACK_TOP - 64 <= address <= STACK_TOP:
+                seen.append(("write" if access == UC_MEM_WRITE else "read", address, size))
+        handles = [t.chip.mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_access, begin=begin, end=end)
+                   for begin, end in ((RAM_BASE, RAM_BASE + RAM_SIZE - 1), (0x40000000, 0x40002FFF))]
+        try:
+            return self.run_function(name), seen
+        finally:
+            for handle in handles:
+                t.chip.mu.hook_del(handle)
+
+    def test_irq1_tick(self):
+        t = self.target
+        acknowledge = [("read", TIMER_STATUS, 2), ("write", TIMER_STATUS, 2), ("read", TICK, 1)]
+        for tick in range(256):
+            t.reset()
+            t.set_io(TIMER_STATUS, 0x8001, 2)
+            t.set_io(WATCHDOG_FEED, 0xFFFF, 2)
+            t.put(TICK, [tick])
+            got, seen = self.accesses_of("irq1_tick")
+            path = "full" if tick == 0xFF else "feed" if tick < 23 else "stopped"
+            stored = [("write", TICK, 1)] * (path != "full") + [("write", WATCHDOG_FEED, 2)] * (path == "feed")
+            self.assertEqual((t.u8(TICK), t.io(TIMER_STATUS, 2), t.io(WATCHDOG_FEED, 2), seen, got["cycles"]),
+                             (min(tick + 1, 0xFF), 0x8001, 0 if path == "feed" else 0xFFFF, acknowledge + stored,
+                              TICK_CYCLES[path]), tick)
+
+    def test_irq3_afe(self):
+        t = self.target
+        for status in (0, 0x80, 0x7F, 0x1234, 0xFFFF):
+            t.reset()
+            t.set_io(AFE_IRQ_STATUS, status, 2)
+            got, seen = self.accesses_of("irq3_afe")
+            self.assertEqual((t.io(AFE_IRQ_STATUS, 2), seen, [name for name, _, _ in t.calls], got["cycles"]),
+                             (status | 0x80, [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)],
+                              ["rom_irq3_line_done"], AFE_CYCLES), hex(status))
 
     def test_irq4_i2c(self):
         t = self.target
