@@ -67,7 +67,7 @@ cat >"$tmp/sim.h" <<'EOF'
 #ifndef SIM_H
 #define SIM_H
 
-#define SIM_SEGMENTS 16
+#define SIM_UNTOUCHED 0xcafef00du
 
 struct sim_segment {
 	unsigned long until_ms;
@@ -75,7 +75,7 @@ struct sim_segment {
 	int ret;
 };
 
-extern unsigned int sim_os_reg0, sim_os_reg7, sim_rst_st;
+extern unsigned int sim_os_reg0, sim_os_reg7, sim_os_reg8, sim_rst_st, sim_status_at_read;
 extern unsigned long sim_ms, sim_samples, sim_stray, sim_resets;
 extern const char *sim_bad_name;
 extern int sim_bad_channel;
@@ -91,9 +91,10 @@ cat >"$tmp/sim.c" <<'EOF'
 
 #define OS_REG0 0xff010200UL
 #define OS_REG7 0xff01021cUL
+#define OS_REG8 0xff010220UL
 #define RST_ST 0xff2b00b4UL
 
-unsigned int sim_os_reg0, sim_os_reg7, sim_rst_st;
+unsigned int sim_os_reg0, sim_os_reg7, sim_os_reg8, sim_rst_st, sim_status_at_read;
 unsigned long sim_ms, sim_samples, sim_stray, sim_resets;
 const char *sim_bad_name;
 int sim_bad_channel;
@@ -104,6 +105,8 @@ void sim_reset(unsigned int rst_st, unsigned int os_reg7, const struct sim_segme
 	sim_rst_st = rst_st;
 	sim_os_reg7 = os_reg7;
 	sim_os_reg0 = 0;
+	sim_os_reg8 = SIM_UNTOUCHED;
+	sim_status_at_read = 0;
 	sim_ms = 0;
 	sim_samples = 0;
 	sim_stray = 0;
@@ -129,6 +132,8 @@ void fake_writel(unsigned int value, unsigned long addr)
 {
 	if (addr == OS_REG0)
 		sim_os_reg0 = value;
+	else if (addr == OS_REG8)
+		sim_os_reg8 = value;
 	else
 		sim_stray++;
 }
@@ -143,6 +148,7 @@ int adc_channel_single_shot(const char *name, int channel, unsigned int *data)
 	const struct sim_segment *s = segments;
 
 	sim_samples++;
+	sim_status_at_read = sim_os_reg8;
 	if (strcmp(name, "saradc@ff288000"))
 		sim_bad_name = name;
 	if (channel != 2)
@@ -176,6 +182,13 @@ static int checks;
 #define DOWN 2
 #define END 0
 
+#define STARTED 0x574b0000u
+#define NOT_HELD(raw) (0x574b1000u | (raw))
+#define ADC_ERROR(raw) (0x574b2000u | (raw))
+#define WINDOW_OVER(raw) (0x574b3000u | (raw))
+#define DOWNLOAD(raw) (0x574b4000u | (raw))
+#define SKIPPED SIM_UNTOUCHED
+
 static void check(int ok, const char *name)
 {
 	checks++;
@@ -186,7 +199,7 @@ static void check(int ok, const char *name)
 }
 
 static void expect(const char *name, unsigned int rst_st, unsigned int os_reg7,
-		   const struct sim_segment *seg, int pressed,
+		   const struct sim_segment *seg, int pressed, unsigned int status,
 		   unsigned long max_samples, unsigned long max_ms)
 {
 	int got;
@@ -199,8 +212,11 @@ static void expect(const char *name, unsigned int rst_st, unsigned int os_reg7,
 	check(sim_stray == 0, name);
 	check(sim_os_reg0 == 0, name);
 	check(sim_bad_name == 0 && sim_bad_channel == 0, name);
-	if (got != pressed || sim_samples > max_samples || sim_ms > max_ms)
-		printf("  %s: pressed %d, %lu samples, %lu ms\n", name, got, sim_samples, sim_ms);
+	check(sim_os_reg8 == status, name);
+	check(sim_samples == 0 || sim_status_at_read == STARTED, name);
+	if (got != pressed || sim_samples > max_samples || sim_ms > max_ms || sim_os_reg8 != status)
+		printf("  %s: pressed %d, %lu samples, %lu ms, status 0x%08x\n",
+		       name, got, sim_samples, sim_ms, sim_os_reg8);
 }
 
 int main(void)
@@ -244,30 +260,30 @@ int main(void)
 		{ 10, UP, 0 }, { 2000, DOWN, 0 }, { 3000, UP, 0 }, { 3300, DOWN, 0 }, { END, UP, 0 },
 	};
 
-	expect("released key: one sample, no delay", 0, FIRST, released, 0, 1, 0);
-	expect("stuck key: normal boot after the window", 0, FIRST, stuck, 0, 802, 8010);
-	expect("ADC reads 0: normal boot after the window", 0, FIRST, zero, 0, 802, 8010);
-	expect("ADC error: normal boot at once", 0, FIRST, fault, 0, 1, 0);
-	expect("ADC mid-scale (floating): normal boot at once", 0, FIRST, middle, 0, 1, 0);
-	expect("gesture: download", 0, FIRST, gesture, 1, 400, 4000);
-	expect("gesture with bounces: download", 0, FIRST, bounce, 1, 400, 4000);
-	expect("gesture completed at the end of the window: download", 0, FIRST, last_click, 1, 802, 8010);
-	expect("gesture completed after the window: normal boot", 0, FIRST, late_click, 0, 802, 8010);
-	expect("hold then release only: normal boot", 0, FIRST, hold_release, 0, 802, 8010);
-	expect("first press shorter than the debounce: normal boot", 0, FIRST, short_first, 0, 4, 40);
-	expect("ADC error during the gesture: normal boot", 0, FIRST, fault_late, 0, 400, 4000);
-	expect("slow drift 0 to 1000: normal boot", 0, FIRST, ramp, 0, 802, 8010);
-	expect("release only to mid-scale: normal boot", 0, FIRST, between, 0, 802, 8010);
-	expect("key released at the first sample: normal boot", 0, FIRST, first_up, 0, 1, 0);
+	expect("released key: one sample, no delay", 0, FIRST, released, 0, NOT_HELD(UP), 1, 0);
+	expect("stuck key: normal boot after the window", 0, FIRST, stuck, 0, WINDOW_OVER(DOWN), 802, 8010);
+	expect("ADC reads 0: normal boot after the window", 0, FIRST, zero, 0, WINDOW_OVER(0), 802, 8010);
+	expect("ADC error: normal boot at once", 0, FIRST, fault, 0, ADC_ERROR(0), 1, 0);
+	expect("ADC mid-scale (floating): normal boot at once", 0, FIRST, middle, 0, NOT_HELD(570), 1, 0);
+	expect("gesture: download", 0, FIRST, gesture, 1, DOWNLOAD(DOWN), 400, 4000);
+	expect("gesture with bounces: download", 0, FIRST, bounce, 1, DOWNLOAD(DOWN), 400, 4000);
+	expect("gesture completed at the end of the window: download", 0, FIRST, last_click, 1, DOWNLOAD(DOWN), 802, 8010);
+	expect("gesture completed after the window: normal boot", 0, FIRST, late_click, 0, WINDOW_OVER(DOWN), 802, 8010);
+	expect("hold then release only: normal boot", 0, FIRST, hold_release, 0, WINDOW_OVER(DOWN), 802, 8010);
+	expect("first press shorter than the debounce: normal boot", 0, FIRST, short_first, 0, NOT_HELD(DOWN), 4, 40);
+	expect("ADC error during the gesture: normal boot", 0, FIRST, fault_late, 0, ADC_ERROR(DOWN), 400, 4000);
+	expect("slow drift 0 to 1000: normal boot", 0, FIRST, ramp, 0, WINDOW_OVER(0), 802, 8010);
+	expect("release only to mid-scale: normal boot", 0, FIRST, between, 0, WINDOW_OVER(DOWN), 802, 8010);
+	expect("key released at the first sample: normal boot", 0, FIRST, first_up, 0, NOT_HELD(UP), 1, 0);
 
-	expect("watchdog reset start: key not read", 0x08, FIRST, gesture, 0, 0, 0);
-	expect("first global soft reset start: key not read", 0x01, FIRST, gesture, 0, 0, 0);
-	expect("second global soft reset start: key not read", 0x02, FIRST, gesture, 0, 0, 0);
-	expect("reset status bit 5: key not read", 0x20, FIRST, gesture, 0, 0, 0);
-	expect("reset status upper bits ignored", 0x00ff0000, FIRST, gesture, 1, 400, 4000);
-	expect("second start: key not read", 0, 0x57565402, gesture, 0, 0, 0);
-	expect("start after the guard: key not read", 0, 0x57564702, gesture, 0, 0, 0);
-	expect("OS_REG7 zero: key not read", 0, 0, gesture, 0, 0, 0);
+	expect("watchdog reset start: key not read", 0x08, FIRST, gesture, 0, SKIPPED, 0, 0);
+	expect("first global soft reset start: key not read", 0x01, FIRST, gesture, 0, SKIPPED, 0, 0);
+	expect("second global soft reset start: key not read", 0x02, FIRST, gesture, 0, SKIPPED, 0, 0);
+	expect("reset status bit 5: key not read", 0x20, FIRST, gesture, 0, SKIPPED, 0, 0);
+	expect("reset status upper bits ignored", 0x00ff0000, FIRST, gesture, 1, DOWNLOAD(DOWN), 400, 4000);
+	expect("second start: key not read", 0, 0x57565402, gesture, 0, SKIPPED, 0, 0);
+	expect("start after the guard: key not read", 0, 0x57564702, gesture, 0, SKIPPED, 0, 0);
+	expect("OS_REG7 zero: key not read", 0, 0, gesture, 0, SKIPPED, 0, 0);
 
 	check(wv_key_level(0, 30) == WV_KEY_DOWN, "level 30 is down");
 	check(wv_key_level(0, 31) == WV_KEY_BETWEEN, "level 31 is between");
