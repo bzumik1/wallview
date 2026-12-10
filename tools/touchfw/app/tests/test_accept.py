@@ -212,6 +212,20 @@ class FramesGate(unittest.TestCase):
                                     (run([90], [key]), run([100]), False), (run([90], [key]), run([100], [key]), True)):
             self.assertIs(accept.early_holds(accept.frames_rows(ours, vendor, 0.0)), holds)
 
+    def test_a_sleep_right_after_a_handler_is_not_blocked_time(self):
+        from types import SimpleNamespace
+        chip = SimpleNamespace(t=0, now=lambda: chip.t, enabled=1 << accept.IRQ4_LINE, irq_prio={accept.IRQ4_LINE: 1},
+                               priority=1, execution_priority=lambda: chip.priority, cycle_ps=1)
+        profile = accept.WaitProfile.__new__(accept.WaitProfile)
+        profile.__dict__.update(chip=chip, prev=None, sleeps=0, t_last=None, blocked=False, blocked_ps=0, stretch_ps=0,
+                                longest_ps=0)
+        profile.track_blocking()
+        chip.t, chip.priority = 30, 4
+        profile.on_event("sleep", chip.t, {})
+        chip.t = 5000
+        profile.track_blocking()
+        self.assertEqual(profile.blocking(), {"cycles": 30, "longest": 30})
+
     def test_slopes_take_the_worst_mark_of_each_branch_weighting(self):
         vendor = frames({}, [], counts={"publish": [(10, 5, 1, 4, 2), (20, 9, 2, 8, 2)]})
         ours = frames({}, [], counts={"publish": [(11, 5, 1, 2, 3), (19, 9, 2, 8, 2)]})

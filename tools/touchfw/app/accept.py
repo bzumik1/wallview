@@ -916,6 +916,8 @@ class WaitProfile:
         if event in ("reset", "app_start"):
             self.prev = None
         self.sleeps += event == "sleep"
+        if event == "sleep":
+            self.track_blocking()
         if self.prev is None:
             return
         if event == "exception":
