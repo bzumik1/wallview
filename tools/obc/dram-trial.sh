@@ -6,6 +6,12 @@ pidof=${OBC_PIDOF:-pidof}
 state=${OBC_STATE:-wallview-state}
 root=${OBC_ROOT:-}
 limit=${OBC_LIMIT:-150}
+dd=${OBC_DD:-dd}
+disk=${OBC_DISK:-/dev/mmcblk0}
+idb_pin=${OBC_IDB_PIN:-}
+idb_start=64
+idb_sectors=204
+marker_sector=5882879
 
 request=0xff010210
 result=0xff010214
@@ -20,7 +26,8 @@ pctl="0 4 10 14 18 20 24 30 34 38 50 54 60 64 d0 d4 d8 dc e0 e4 e8 ec f0 f4 100 
 msch="0 4 8 c 10 14 18 1c 110 114 1000 1040 1044 1048 104c"
 
 usage() {
-	echo "usage: $0 arm train|full | disarm | read | dump" >&2
+	echo "usage: OBC_IDB_PIN=SHA256 $0 arm train|full" >&2
+	echo "       $0 disarm | read | dump | extra" >&2
 	exit 2
 }
 
@@ -49,7 +56,7 @@ disarm() {
 interrupted() {
 	trap - EXIT INT TERM HUP
 	disarm
-	echo "STOP: interrupted; the guard may be gone: reboot" >&2
+	echo "STOP: the trial ended before a reset; the guard may be gone: reboot" >&2
 	exit 1
 }
 
@@ -66,6 +73,12 @@ checks() {
 
 	grep -q 'dpll .* 664000000 ' "$root/sys/kernel/debug/clk/clk_summary" ||
 		fail "dpll is not 664 MHz: not the open chain at 333 MHz"
+
+	[ -n "$idb_pin" ] || fail "OBC_IDB_PIN is not set"
+	sum=$("$dd" if="$disk" bs=512 skip="$idb_start" count="$idb_sectors" iflag=direct 2>/dev/null | sha256sum | cut -d' ' -f1)
+	[ "$sum" = "$idb_pin" ] || fail "copy 1 is not the image of this trial"
+	mark=$("$dd" if="$disk" bs=512 skip="$marker_sector" count=1 iflag=direct 2>/dev/null | head -c 4 | tr -d '\000')
+	[ "$mark" = TRIL ] || fail "the marker is not TRIL: run rearm"
 
 	st=$("$state" status 2>/dev/null)
 	booted=$(printf '%s\n' "$st" | sed -n 's/^booted=//p' | tr AB ab)
@@ -178,12 +191,18 @@ dump() {
 	done
 }
 
+extra() {
+	for a in 0xff2b0020 0xff2b0024 0xff630004 0xff630020; do
+		echo "$a $(get "$a")"
+	done
+}
+
 [ $# -ge 1 ] || usage
 cmd=$1
 shift
 case "$cmd" in
 arm) [ $# -eq 1 ] || usage ;;
-disarm | read | dump) [ $# -eq 0 ] || usage ;;
+disarm | read | dump | extra) [ $# -eq 0 ] || usage ;;
 *) usage ;;
 esac
 case "$cmd" in
@@ -191,4 +210,5 @@ arm) arm "$1" ;;
 disarm) disarm ;;
 read) show ;;
 dump) dump ;;
+extra) extra ;;
 esac

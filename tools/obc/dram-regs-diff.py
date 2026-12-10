@@ -13,6 +13,7 @@ VOLATILE = {
 }
 GATES = {("phy", 0x3EC + 4 * i) for i in range(4)}
 GATE_TOLERANCE = 4
+RANKCTL = ("pctl", 0x0F4)
 EXPLAINED = {
     ("pctl", 0x0D0): (0x000200A6, 0x00020053, "INIT0: power-up delay recomputed for 666 MHz, used once before the first command"),
     ("pctl", 0x0F4): (0x000F012F, 0x0000012F, "RANKCTL: bits 19:16, written by mainline at every rate; the gaps in bits 11:0 are equal"),
@@ -81,7 +82,7 @@ def against_open(model, vendor, opened, same_rate):
             continue
         if key in model:
             ours, known = model[key]
-            if (ours ^ value) & known and not (key in EXPLAINED and value == EXPLAINED[key][1]):
+            if (ours ^ value) & known and not (key == RANKCTL and value == EXPLAINED[key][1]):
                 bad += 1
                 print(f"BAD  {name(key)}: 0x{value:08X} on the panel, the TPL writes 0x{ours:08X} in bits 0x{known:08X}")
             untouched = known ^ 0xFFFFFFFF

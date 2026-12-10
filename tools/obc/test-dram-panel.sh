@@ -30,7 +30,31 @@ cat "$TEST_REGS/state"
 EOS
 chmod +x "$tmp/devmem" "$tmp/pidof" "$tmp/state"
 
+cat >"$tmp/dd" <<'EOS'
+#!/bin/sh
+skip=0
+for a in "$@"; do
+	case "$a" in
+	if=*) f=${a#if=} ;;
+	skip=64) skip=idb ;;
+	skip=5882879) skip=marker ;;
+	count=204 | count=1 | bs=512 | iflag=direct) ;;
+	*) exit 2 ;;
+	esac
+done
+cat "$f.$skip"
+EOS
+chmod +x "$tmp/dd"
+PATH=$tmp:$PATH
+command -v sha256sum >/dev/null || {
+	printf '#!/bin/sh\nshasum -a 256 "$@"\n' >"$tmp/sha256sum"
+	chmod +x "$tmp/sha256sum"
+}
+pin=$(printf 'image' | sha256sum | cut -d' ' -f1)
+
 setup() {
+	printf 'image' >"$tmp/disk.idb"
+	printf 'TRIL\000\000' >"$tmp/disk.marker"
 	rm -rf "$tmp/regs" "$tmp/root"
 	mkdir -p "$tmp/regs" "$tmp/root/proc" "$tmp/root/sys/kernel/debug/clk" "$tmp/root/sys/kernel/debug/regmap/0-0020" \
 		"$tmp/root/sys/class/regulator/regulator.3" "$tmp/root/sys/class/devfreq/ff400000.gpu" "$tmp/root/sys/class/thermal/thermal_zone0"
@@ -51,7 +75,7 @@ setup() {
 }
 
 run() {
-	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_LIMIT=${TEST_LIMIT:-1} \
+	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_DD=$tmp/dd OBC_DISK=$tmp/disk OBC_IDB_PIN=$pin OBC_LIMIT=${TEST_LIMIT:-1} \
 		"$sh_bin" "$script" "$@" >"$tmp/out" 2>&1
 }
 
@@ -102,6 +126,10 @@ refuse() {
 setup; echo 0x57565401 >"$tmp/regs/0xff01021c"; refuse "the start is not confirmed"
 setup; echo 0x57563654 >"$tmp/regs/0xff010210"; refuse "0xff010210 is not 0"
 setup; sed -i.bak 's/ 664000000 / 1332000000 /' "$tmp/root/sys/kernel/debug/clk/clk_summary"; refuse "dpll is not 664"
+setup; echo other >"$tmp/disk.idb"; refuse "copy 1 is not the image"
+setup; printf 'WTRY' >"$tmp/disk.marker"; refuse "the marker is not TRIL"
+setup; printf '\000\000\000\000' >"$tmp/disk.marker"; refuse "the marker is not TRIL"
+setup; pin_kept=$pin; pin=; refuse "OBC_IDB_PIN is not set"; pin=$pin_kept
 setup; echo "119.99 1" >"$tmp/root/proc/uptime"; refuse "uptime 119"
 setup; printf 'booted=B\ntries=0\nslot_a_status=good\nslot_b_status=bad\n' >"$tmp/regs/state"; refuse "slot b is not good"
 setup; printf 'booted=A\ntries=1\nslot_a_status=good\n' >"$tmp/regs/state"; refuse "tries is not 0"
@@ -127,7 +155,7 @@ reap
 
 for sig in HUP INT TERM; do
 	setup
-	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_LIMIT=30 \
+	TEST_REGS=$tmp/regs OBC_DEVMEM=$tmp/devmem OBC_PIDOF=$tmp/pidof OBC_STATE=$tmp/state OBC_ROOT=$tmp/root OBC_DD=$tmp/dd OBC_DISK=$tmp/disk OBC_IDB_PIN=$pin OBC_LIMIT=30 \
 		perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$sh_bin" "$script" arm full >"$tmp/out" 2>&1 &
 	job=$!
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -138,7 +166,7 @@ for sig in HUP INT TERM; do
 	kill -"$sig" "$job"
 	ok not wait "$job"
 	ok reg 0xff010210 0x00000000
-	ok said "STOP: interrupted"
+	ok said "STOP: the trial ended before a reset"
 	reap
 done
 
@@ -156,6 +184,8 @@ ok [ "$(wc -l <"$tmp/out")" -eq 355 ]
 ok [ "$(sort -u "$tmp/out" | wc -l)" -eq 355 ]
 ok said '^pctl 0x490 0x'
 ok said '^phy 0x3fc 0x'
+ok run extra
+ok [ "$(wc -l <"$tmp/out")" -eq 4 ]
 ok not run
 ok not run arm
 ok not run arm both
@@ -187,6 +217,8 @@ EOP
 	ok $diff_py "$tmp/model/model-333.txt" "$tmp/dump-666" 333 "$tmp/dump-333" >"$tmp/out"
 	sed 's/^pctl 0xd0 .*/pctl 0xd0 0x000200A6/' "$tmp/dump-666" >"$tmp/open-666"
 	ok $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/open-666" >"$tmp/out"
+	sed 's/^pctl 0xd0 .*/pctl 0xd0 0x00020053/' "$tmp/open-666" >"$tmp/bad"
+	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
 	for key in "pctl 0x100" "pctl 0x194" "msch 0x110" "phy 0x1c0" "phy 0x3ec" "phy 0x24"; do
 		sed "s/^$key .*/$key 0x000000A5/" "$tmp/open-666" >"$tmp/bad"
 		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
