@@ -86,7 +86,7 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 |---|---|---|
 | 1 | Read-only, no lock: `state $I`, `verify $B $I $P`, `cat /sys/block/mmcblk0/queue/write_cache`, OS_REG4, OS_REG7, both slots, the plug | header `idbloader`, copy 2 `valid`, body `idbloader`, the other ranges `backup`, `smatek: u-boot.itb`; `write back`; both registers 0 (parked: header `zero`, and OS_REG7 may hold guard evidence `0x575647rr`); the marker is noted (it decides step 11) |
 | 2 | #7 `Start`, panel lock, kit to the panel, hashes compared | every hash as on the Mac |
-| 3 | dry runs of `s1 $B` and `smatek $B $I $N` | no `STOP`; `smatek` says sector 64 is not zero yet, and 1259 sectors to 5850112-5851370 |
+| 3 | dry runs of `s1 $B` and `smatek $B $I $N` | no `STOP`; `smatek` says sector 64 is not zero yet (parked: no such line), and 1259 sectors to 5850112-5851370 |
 | 4 | `s1 $B`, then `smatek $B $I $N` | `wrote zero to sector 64 … read back`; `smatek before: NOT this u-boot.itb`; `wrote u-boot.itb to smatek: 1259 sectors … read back` |
 | 5 | `verify $B $I $N`, then `arm $B $I $N` dry and with `--write` | sector 64 `zero`, body `idbloader`, other ranges `backup`, `smatek: u-boot.itb`; then `wrote marker TRIL`, `wrote idbloader header` |
 | 6 | `verify $B $I $N`; write 0 to OS_REG8 (`0xff010220`) and OS_REG9 (`0xff010224`) and read them back | sector 64 `idbloader`, marker `TRIL`; both registers `0x00000000` |
