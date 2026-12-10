@@ -35,7 +35,7 @@ The ROM dump has no public source. It was read from the chip with the project's 
 | `tools/touchfw/sim/attest.py`, `tools/touchfw/sim/attestation/` | source hash of `tools/touchfw/sim/` and `tools/touchfw/re/`, the attestation files written by `verify-all` and the CI check | our own |
 | `tools/touchfw/sim/frontend.py` | `PanelModel` interface, a constant model and an affine fallback with test fingers | our own |
 | `tools/touchfw/sim/system.py`, `core_scenarios.py`, `matrix.py`, `cstsim.py` | system assembly, the engine's scenarios, the fault-injection matrix, the command line | our own |
-| `tools/touchfw/sim/tests/` | self-tests (`test_core.py`, `test_fetch.py` for the flash fetch models, `test_lockstep.py`), the engine mutant list (`engine_mutants.py`), the QEMU cross-check (`qemu_cross.py`), the open test firmware `fw/testfw.c` and its builder `fwbuild.py` (clang, output in `out/touchfw-sim/tests/`) | our own; the test program was written by a session listed in the exposure register and is not a starting point for the firmware |
+| `tools/touchfw/sim/tests/` | self-tests (`test_core.py`, `test_fetch.py` for the flash fetch models, `test_return.py` for arrivals around an exception return, `test_lockstep.py`), the engine mutant list (`engine_mutants.py`), the QEMU cross-check (`qemu_cross.py`), the open test firmware `fw/testfw.c` and its builder `fwbuild.py` (clang, output in `out/touchfw-sim/tests/`) | our own; the test program was written by a session listed in the exposure register and is not a starting point for the firmware |
 | `tools/touchfw/sim/requirements.txt` | `unicorn==2.1.4`, `capstone==5.0.7` with all wheel hashes | |
 | `tools/touchfw/sim/stimulus.py`, `scenarios.py`, `replay.py`, `simmetrics.py`, `params-default.json` | frame source, scenario catalogue, replay, metrics (signal-processing expert, section below) | our own |
 | `tools/touchfw/re/sim/vendor_params.json` | panel wiring and interface constants (TX/RX pin tables, channel registers, INT bit, I²C address; addresses as hex strings) | describes the vendor firmware ([touch-firmware-config.md](touch-firmware-config.md) §2-3) |
@@ -53,7 +53,7 @@ named by `TOUCHFW_LOCAL`. All outputs go to `out/touchfw-sim/` (git-ignored).
 | Command | What it does |
 |---|---|
 | `tools/touchfw/sim/cstsim.py selftest` | V1: core tests on the open test firmware (no vendor files; needs clang with the ARM target) |
-| `tools/touchfw/sim/tests/engine_mutants.py [--set listed\|fresh\|review2\|resync\|fetch\|all]` | V1: engine mutants; the unmutated copy must pass, a no-op control must survive, each mutant must fail a core or lockstep test |
+| `tools/touchfw/sim/tests/engine_mutants.py [--set listed\|fresh\|review2\|resync\|fetch\|return\|all]` | V1: engine mutants; the unmutated copy must pass, a no-op control must survive, each mutant must fail a core or lockstep test |
 | `tools/touchfw/sim/tests/qemu_cross.py` | V1: the open test programs on `qemu-system-arm -M microbit` against the simulator, with a negative control (development tool) |
 | `tools/touchfw/sim/cstsim.py run --image S --scenario standard [--opt key=value ...]` | one run; writes `capture.txt` (touchprobe format plus the 28 report bytes), `mmio.txt` and `summary.json` |
 | `tools/touchfw/sim/cstsim.py check --images vendor S [--scenarios standard targeted] [--fault]` | V2: the per-function models inside whole runs; `--fault` plants each adapter's error and exits 0 only if all are caught |
@@ -110,6 +110,29 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   store, any other instruction (loads, `stm`, `push`) falls back to the next block boundary. `instr`: a
   per-instruction hook takes every interrupt at the first instruction boundary at which it is takeable, also after
   `cpsie`. Two arms of any comparison must use the same take point (V8).
+- **Arrivals around an exception return.** The decision between a tail-chain and the unstacking falls at the end of
+  the returning instruction (`bx lr`, `pop {..., pc}`), with its fetch stall and its refill; in `block` mode at the
+  end of the block that it closes. Let E be that moment:
+  - Every event due up to and including E is applied first, at its own time. A pending interrupt above the target
+    priority then tail-chains: its handler starts at E + 6 (+ N for the vector in the `word` and `line` models).
+    Before 2026-12-10 an event of the returning instruction was applied after the unstacking, and its interrupt
+    started at E + 32, 26 cycles later.
+  - An event in the unstacking, after E and up to E + 16, is applied at E + 16. The unstacking is never abandoned, and
+    the interrupt then pays a full entry, so its handler starts at E + 32 (+ N) [I].
+  - When one of the events due up to E resets the chip (watchdog, reset line) or ends the run, the return ends there:
+    nothing is unstacked and there is no `exception_return` notification. The reset has the time E. A call watch of
+    the handler closes before these events.
+  - Source: the ARMv6-M ARM (DDI 0419E, B1.5.12) makes it IMPLEMENTATION DEFINED how far into an exception return
+    sequence tail-chaining can be performed, allows it even after some loads of the unstacking without requiring it,
+    and does not specify the point at which an arriving asynchronous exception is recognised. The Cortex-M0 TRM
+    (DDI 0432C, 3.6.1) says that the processor implements tail-chaining and late arrival, but gives no point. E as
+    the last moment is therefore inference [I] (G-SIM-33). If the chip can still tail-chain in the unstacking, the
+    model is late for an arrival there, in either image of a comparison, never early.
+  - An interrupt above the priority of the returning handler can preempt it. In the model it does so up to the start
+    of the returning instruction (including that moment) and tail-chains after it. The TRM says that the processor
+    abandons a load-multiple to take a pending interrupt and restarts it later; if that holds for a returning
+    `pop {..., pc}` [I], the chip makes a nested entry there and the model starts the handler some cycles too early.
+    No other `ldm`, `stm`, `push` or `pop` is abandoned in the model either.
 - **Time.** Integer picoseconds; Cortex-M0 cycle counts per instruction class (loads and stores 2, `push`/`pop` 1 + N,
   `pop {pc}` 4 + N, taken branch 3, `bl` 4, `mrs`/`msr`/barriers 4, `mov pc` 3, exception entry and return 16,
   tail-chain 6 [I]); the time of an MMIO access inside a block is the block start plus the cost of the instructions
@@ -167,9 +190,13 @@ unicorn runs the instructions; everything around them is written in Python [C, s
       event belongs to another peripheral. The model stamps the store first.
     - `cpsid i` or `msr primask`: the interrupt is taken before the masked section, in the model after it.
     - A write to the timer's reload register cancels an expiry that is already due.
+    - The returning instruction of a handler: the event is applied after the instruction, but before the tail-chain
+      decision. That is the order of the chip for an interrupt that cannot preempt the handler. One of higher
+      priority is taken before the instruction on the chip, with a full entry; the model tail-chains it after
+      the instruction, so its handler starts up to 7 cycles too early (`bx lr`, no refill).
   - **Check for these events.** A comparison checks, in both images, every flash instruction that paid a fetch stall:
     at least every read and write of a peripheral or of the SCS (NVIC, SCR), every `wfi`, every `cpsid i` and
-    `msr primask`, and every access to RAM shared with an interrupt handler. It is a hit when any queued event that is
+    `msr primask`, every instruction that returns from an exception, and every access to RAM shared with an interrupt handler. It is a hit when any queued event that is
     not cancelled is due after `chip.insn_t0` and not later than `chip.insn_t0` plus the stall. Each hit needs both
     proofs, otherwise the marks after it are not valid in that corner [I]:
     - the event changes nothing that the instruction reads, clears or overwrites (this includes cancelling the event);
@@ -571,7 +598,8 @@ inside a handler (SP realigned from an odd-word thread stack, stacked xPSR with 
 EXC_RETURN), and LR, flags and SP after the return; equal-priority order (lowest number first, no preemption),
 PRIMASK holding a pending IRQ, `wfi` waking under PRIMASK; one cycle count per instruction class and for exception
 entry, return and tail-chain, `ldm`, `stm` and `wfi` (15 loops, exact); IPSR after a nested return, ICPR clearing a
-pending interrupt, no tail-chain while the returning handler set PRIMASK, a nested handler returning with the thread
+pending interrupt, no tail-chain while the returning handler set PRIMASK (arrivals around a return are in
+`test_return.py`: `bx lr` and `pop {pc}`, flash and ROM, plain and nested, all models and both take points, resets), a nested handler returning with the thread
 value faulting, SYSRESETREQ only with the key; level against pulse lines (an unacknowledged timer IRQ is entered
 three times or once; a line enabled by a peripheral write pends at once); timer period, write-one-to-clear status and `wfi`; a fed watchdog never resetting; the reload-restart option; INT
 pulled up until the first write; an active handler not re-pending its own line; a start without enable converting
@@ -596,8 +624,9 @@ tests read). Sets: the listed 34 (the milestone-1 review's 25 and 9 written with
 written before any new test (7 killed by the tests as they were; one is equivalent and is listed with its argument),
 the milestone-2 review's 9 (1 killed before the new tests), 9 re-sync omissions and 4 boot-residue mutants written
 with that option; after the tests above, 69 of 69 were killed, each by a named test. The later sets came with their
-options: 17 for the taken branch and the data reads (#286, #288) and 107 for the fetch models (`fetch`, #290), one or
-more per rule of the model, of its counts and of its option checks; 193 of 193 are killed. The fresh-set figure (7 of 13
+options: 17 for the taken branch and the data reads (#286, #288), 119 for the fetch models (`fetch`, #290), one or
+more per rule of the model, of its counts and of its option checks, and 21 for arrivals around an exception return
+(`return`, #296); 226 of 226 are killed. The fresh-set figure (7 of 13
 non-equivalent, 54 %) is the measure of the test
 suite against errors it was not written for; the 69 of 69 is a regression list. **Lockstep tests** (open
 test firmware): A against A re-synchronised at every frame boundary gives the stream of A alone, also with a host
@@ -786,6 +815,7 @@ change it attests) and does not record a commit.
 | G-SIM-30 | duration of the mode-6 conversion code `0x40001086` = `0x81` (decides the watchdog reset after a mode-6 stay) |
 | G-SIM-31 | the timer after a deep-sleep wake: stopped until the next reload (fits probe runs 100-102) or another gate, for example bit 3 of `0x40000000`, which the sleep path sets and only a mode entry clears |
 | G-SIM-32 | flash wait states on the chip: their number N, the refill after a taken branch (zero or one word, per class), a prefetch buffer or a line wider than 32 bits, and whether address 0 is flash. The `uniform` model is not a bound; a parity gate has to simulate the `word` model at N = 0, 1 and 2 with every combination of the two refill options (#290). N ≤ 2 is an assumption [I]. It may be dropped only when, on a fixed path and at every mark, our image is not above the vendor image in any of the four slopes fetches + beats + vectors + b × branches + p × busy_branches with b, p ∈ {0, 1}, counted since the last wake-up (before the first one since reset). The totals since reset are not enough: a sleep absorbs the stalls before it, so fewer transfers before a wake-up do not make up for more after it. The two slopes with b = p do not cover the mixed ones: fewer plain branches can hide more busy branches. The image of #275 at d4ddb9cc already fails at b = p = 0 (gate run in #291), so the assumption stands. Only timed loops on the chip settle it |
+| G-SIM-33 | the last moment of an exception return at which an arriving interrupt still tail-chains, and whether a returning `pop {..., pc}` is abandoned for an interrupt of higher priority; the manuals leave both open |
 | G-SIM-1, G-SIM-3, G-SIM-4 | transfer function, scan noise, listen conversion (signal-processing expert) |
 
 ## Related documents

@@ -526,6 +526,81 @@ FETCH = [
      "            self.fetch_word = word"),
 ]
 
+RETURN_FIRE = ("        self._fire_due()\n        if self.stopped or not self.app_running:\n            return\n"
+               "        returning = self.active.pop()\n")
+RETURN = [("chip.py", f"return: {name}", RETURN_FIRE, new) for name, new in (
+    ("events of the returning instruction applied after the tail-chain decision",
+     "        returning = self.active.pop()\n"),
+    ("a reset in the returning instruction does not end the return",
+     "        self._fire_due()\n        returning = self.active.pop()\n"),
+    ("a reset in a nested return does not end the return",
+     "        self._fire_due()\n        if self.stopped or (not self.app_running and depth == 1):\n            return\n"
+     "        if not self.active:\n            self.active = [(16, 0)]\n        returning = self.active.pop()\n"),
+    ("the end of the run does not end the return",
+     "        self._fire_due()\n        if not self.app_running:\n            return\n"
+     "        returning = self.active.pop()\n"),
+    ("only the end of the run ends the return",
+     "        self._fire_due()\n        if self.stopped:\n            return\n        returning = self.active.pop()\n"),
+    ("only the reset line ends the return",
+     "        self._fire_due()\n        if self.stopped or self.reset_held:\n            return\n"
+     "        returning = self.active.pop()\n"),
+    ("events of a nested returning instruction missed",
+     RETURN_FIRE.replace("        self._fire_due()", "        if depth == 1:\n            self._fire_due()")),
+    ("events of a plain returning instruction missed",
+     RETURN_FIRE.replace("        self._fire_due()", "        if depth > 1:\n            self._fire_due()")),
+    ("events of the returning instruction missed in block mode",
+     RETURN_FIRE.replace("        self._fire_due()",
+                         "        if self.config.take_point == \"instr\":\n            self._fire_due()")),
+    ("events of the returning instruction missed in instr mode",
+     RETURN_FIRE.replace("        self._fire_due()",
+                         "        if self.config.take_point == \"block\" or self.fetch_model:\n"
+                         "            self._fire_due()")),
+    ("events of the returning instruction missed in the fetch models",
+     RETURN_FIRE.replace("        self._fire_due()", "        if not self.fetch_model:\n            self._fire_due()")),
+    ("events of the returning instruction missed in the line model",
+     RETURN_FIRE.replace("        self._fire_due()",
+                         "        if self.fetch_forgets or not self.fetch_model:\n            self._fire_due()")),
+    ("events of a returning instruction in ROM missed",
+     RETURN_FIRE.replace("        self._fire_due()",
+                         "        if self._vector(self.active[-1][0]) < ROM_BASE:\n            self._fire_due()")),
+    ("events of a returning instruction in flash missed",
+     RETURN_FIRE.replace("        self._fire_due()",
+                         "        if self._vector(self.active[-1][0]) >= ROM_BASE:\n            self._fire_due()")),
+    ("an arrival in the first cycle of the unstacking tail-chains",
+     RETURN_FIRE.replace("        self._fire_due()", "        self.t += self.cycle_ps\n        self._fire_due()\n"
+                                                    "        self.t -= self.cycle_ps")),
+    ("the unstacking is abandoned for an arrival",
+     RETURN_FIRE.replace("        self._fire_due()", "        self.t += 16 * self.cycle_ps\n        self._fire_due()\n"
+                                                    "        self.t -= 16 * self.cycle_ps")),
+    ("an arrival in the last cycle of the returning instruction misses the tail-chain",
+     RETURN_FIRE.replace("        self._fire_due()", "        self.t -= self.cycle_ps\n        self._fire_due()\n"
+                                                    "        self.t += self.cycle_ps")),
+    ("an event is stamped with the end of the returning instruction",
+     RETURN_FIRE.replace("        self._fire_due()",
+                         "        self.events = [(max(e[0], self.t) if e[0] <= self.t else e[0], *e[1:]) "
+                         "for e in self.events]\n        self._fire_due()")),
+    ("lines not sampled after the events", RETURN_FIRE.replace("        self._fire_due()",
+                                                              "        self.sample_lines = lambda: None\n"
+                                                              "        self._fire_due()")),
+)] + [
+    ("chip.py", "return: events of the refill missed",
+     "                self._refill(True)\n        depth = len(self.active)\n"
+     "        while self.watch_exc and self.watch_exc[-1][0] >= depth:\n"
+     "            d, watcher, token = self.watch_exc.pop()\n            if d == depth:\n"
+     "                watcher.on_return(self, token)\n        self._fire_due()\n",
+     "                self._refill(True)\n        depth = len(self.active)\n"
+     "        while self.watch_exc and self.watch_exc[-1][0] >= depth:\n"
+     "            d, watcher, token = self.watch_exc.pop()\n            if d == depth:\n"
+     "                watcher.on_return(self, token)\n"
+     "        refill = (self.config.flash_refill_busy * self.flash_read_ps\n"
+     "                  if self.fetch_model and self._vector(self.active[-1][0]) < ROM_BASE else 0)\n"
+     "        self.t -= refill\n        self._fire_due()\n        self.t += refill\n"),
+    ("chip.py", "return: the events come before the call watch of the handler",
+     "        depth = len(self.active)\n        while self.watch_exc",
+     "        self._fire_due()\n        if self.stopped or not self.app_running:\n            return\n"
+     "        depth = len(self.active)\n        while self.watch_exc"),
+]
+
 def apply(root, fname, old, new):
     path = root / "tools" / "touchfw" / "sim" / fname
     text = path.read_text()
@@ -546,7 +621,7 @@ def run_one(index, mutant, base):
         tests = root / "tools" / "touchfw" / "sim" / "tests"
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         failed, code = [], 0
-        for pattern in ("test_core.py", "test_fetch.py", "test_lockstep.py"):
+        for pattern in ("test_core.py", "test_fetch.py", "test_return.py", "test_lockstep.py"):
             r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(tests), "-t", str(tests),
                                 "-p", pattern], capture_output=True, text=True, env=env, timeout=600)
             failed += [line.split()[1] for line in r.stderr.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
@@ -559,7 +634,7 @@ def run_one(index, mutant, base):
 def main():
     p = argparse.ArgumentParser(description="engine mutants against the core self-tests (V1)")
     p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
-    p.add_argument("--set", default="all", choices=["listed", "fresh", "review2", "resync", "fetch", "all"])
+    p.add_argument("--set", default="all", choices=["listed", "fresh", "review2", "resync", "fetch", "return", "all"])
     args = p.parse_args()
     base = SIM.parents[2] / "out" / "touchfw-sim" / "engine-mutants"
     base.mkdir(parents=True, exist_ok=True)
@@ -570,7 +645,7 @@ def main():
         print("engine mutants: the unmutated copy or the no-op control fails the tests; no verdict")
         return 1
     chosen = {"listed": MUTANTS, "fresh": FRESH, "review2": REVIEW2, "resync": RESYNC, "fetch": FETCH,
-              "all": MUTANTS + FRESH + REVIEW2 + RESYNC + FETCH}[args.set]
+              "return": RETURN, "all": MUTANTS + FRESH + REVIEW2 + RESYNC + FETCH + RETURN}[args.set]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = sorted(pool.map(lambda im: run_one(im[0], im[1], base), enumerate(chosen)))
     killed = 0
