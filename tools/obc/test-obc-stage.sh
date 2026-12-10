@@ -727,6 +727,120 @@ expect_out "OS_REG7: 0x57565404"
 regs=no
 ok "tries4: needs the registers, the backup and copy 2 checks, dry run, write and read back"
 
+raced=$work/raced
+hook() {
+	cat > "$work/hook"
+	chmod +x "$work/hook"
+	awk -v name="$1" -v args="$2" -v path="$work/hook" '{ i = index($0, name args) } i { $0 = substr($0, 1, i - 1) path substr($0, i + length(name)); n++ } { print } END { exit n != 1 }' "$production" > "$work/stage-hooked" ||
+		fail "obc-stage.sh does not have exactly one $1$2"
+	stage=$work/stage-hooked
+}
+race() {
+	cp "$1" "$raced"
+	cp "$1" "$work/changed"
+	dd if=/dev/urandom of="$work/changed" bs=512 seek="$2" count=1 conv=notrunc 2>/dev/null
+	hook sha256sum ' "$1" | cut' <<END
+#!$work/bin/sh
+sum=\$($work/bin/sha256sum "\$@") || exit 1
+echo "\$sum"
+case \$sum in
+"$(sha256sum "$1" | cut -d' ' -f1) "*) $work/bin/cat "$work/changed" > "$raced" ;;
+esac
+END
+}
+race_end() {
+	stage=$production
+	cmp -s "$raced" "$work/changed" || fail "$1 did not change under the command, so the test shows nothing"
+}
+
+rm -f "$work/holds" "$work/no-reboot"
+wr s1 $B
+race "$itb" $((itb_n - 1))
+wr s2 $B $I "$raced" $itb_sha
+race_end "the u-boot.itb of s2"
+smatek_is "$work/itb.pad" "$itb_n" "s2 wrote a u-boot.itb that changed after its hash"
+for k in 0 1 $((idb_n - 1)); do
+	wr s1 $B
+	race "$idb" "$k"
+	wr s2 $B "$raced" $idb_sha $T
+	race_end "sector $k of the idbloader of s2"
+	[ "$(sectors 64 "$idb_n")" = "$(file_sectors "$idb" 0 "$idb_n")" ] || fail "s2 wrote sector $k of an idbloader that changed after its hash"
+done
+race "$idb" 0
+run_ok state "$raced" $idb_sha
+race_end "the idbloader of state"
+expect_out 'header (sector 64): idbloader'
+race "$idb" $((idb_n - 1))
+run_ok verify $B "$raced" $idb_sha $T
+race_end "the idbloader of verify"
+expect_out "sectors 65-$((63 + idb_n)): idbloader"
+for k in 0 64 $((64 + idb_n)) 3000; do
+	race "$work/backup" "$k"
+	run_ok verify "$raced" $backup_sha $I $T
+	race_end "sector $k of the backup of verify"
+	expect_out "sectors 0-63 and $((64 + idb_n))-1087: backup"
+	expect_out "sectors 1088-16383: backup"
+done
+wr s1 $B
+race "$key" $((key_n - 1))
+wr smatek $B $I "$raced" $key_sha
+race_end "the u-boot.itb of smatek"
+smatek_is "$key" "$key_n" "smatek wrote a u-boot.itb that changed after its hash"
+for k in 0 1; do
+	race "$idb" "$k"
+	wr smatek $B "$raced" $idb_sha $K
+	race_end "sector $k of the idbloader of smatek"
+done
+race "$key" $((key_n - 1))
+wr arm $B $I "$raced" $key_sha
+race_end "the u-boot.itb of arm"
+for k in 0 1; do
+	wr s1 $B
+	race "$idb" "$k"
+	wr arm $B "$raced" $idb_sha $K
+	race_end "sector $k of the idbloader of arm"
+	[ "$(sectors 64 "$idb_n")" = "$(file_sectors "$idb" 0 "$idb_n")" ] || fail "arm wrote sector $k of an idbloader that changed after its hash"
+done
+for k in 64 500; do
+	race "$work/backup" "$k"
+	wr way-back "$raced" $backup_sha
+	race_end "sector $k of the backup of way-back"
+	[ "$(sectors 0 16384)" = "$start" ] || fail "way-back wrote sector $k of a backup that changed after its hash"
+done
+ok "a file that changes after its hash changes nothing: every command uses the copy it hashed"
+
+wr s1 $B
+wr s2 $B $I $T
+wr s1 $B
+parked=$(sectors 0 16384)
+parked_marker=$(sectors 5882879 1)
+rm -f "$work/holds" "$work/no-reboot"
+hook cat ' "$1" > "$TMP/$3"' <<END
+#!$work/bin/sh
+[ "\$1" = "$raced" ] || exec $work/bin/cat "\$@"
+exec $work/bin/dd if="\$1" bs=512 count=700 2>/dev/null
+END
+for f in "$work/backup" "$idb" "$key"; do
+	cp "$f" "$raced"
+	truncate -s $((701 * 512)) "$raced"
+	sha=$(sha256sum "$raced" | cut -d' ' -f1)
+	case $f in
+	"$work/backup") set -- "$raced" $sha $I $K ;;
+	"$idb") set -- $B "$raced" $sha $K ;;
+	*) set -- $B $I "$raced" $sha ;;
+	esac
+	run_stop smatek "$@"
+	expect_stop "sha256 of $raced is not $sha\$"
+	wr_stop smatek "$@"
+	expect_stop "sha256 of $raced is not $sha\$"
+done
+stage=$production
+guard_area "a copy cut short"
+smatek_is "$work/itb.pad" "$itb_n" "smatek wrote with a copy cut short"
+wr way-back $B
+[ "$(sectors 0 16384)" = "$start" ] || fail "way-back after the copies cut short"
+ok "a copy that is not the whole file stops the command: the hash is the copy's"
+
 truncate -s $((15269888 * 512)) "$work/disk2.img"
 sgdisk -a 1 -n 16:5850112:5882879 -c 16:other "$work/disk2.img" > /dev/null
 loop2=$(losetup -P --show -f "$work/disk2.img")

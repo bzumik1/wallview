@@ -93,7 +93,15 @@ The hold must cover the first sample and 1 s after it, and everything must end w
 - the level of a held key in U-Boot proper (vendor device tree: below 17 mV);
 - the gesture on the real button, its bounce and its timing after power-on (the part before TF-A is not measured at all);
 - the delay of a stuck key on a real start, shown only in the simulation;
-- the soft reset into Maskrom and a USB download from it.
+- the soft reset into Maskrom and a USB download from it;
+- whether that soft reset (`0xfdb9`) also stops a running `dw_wdt` (section 4). If not, `obc-rescue.sh zero64` has about 10 s for `db`, the write and the read-back, and how long these take is not measured;
+- whether 15 s without power clear an OS_REG7 that is not 0, which a second try of the gesture after an unconfirmed start needs (section 6). In S4 the register was already 0 before the plug cycle, and so it is in the planned write.
+
+These need no press, but the planned starts do not show them either:
+
+- the starts that skip the key: the deployment starts the new file twice, both times as a first start. That a watchdog reset, a soft reset or a later start takes no sample is shown in the host test only. It could be read from Linux, by a watchdog reset with OS_REG8 and OS_REG9 at 0 before it;
+- the vendor chain after a start of the new `u-boot.itb` without a power cycle between them, as after a guard run. OS_REG8 and OS_REG9 then hold this code's words, and that the vendor chain ignores them is not shown (section 3, 4.). OS_REG0 holds `BOOT_NORMAL` (`0x5242C300`), which the vendor U-Boot reads as a normal boot and writes there itself ([mainline U-Boot](mainline-uboot.md)); the `u-boot.itb` that S2-S5 ran has no `setup_boot_mode`, so its guard runs did not test it with a value from the open chain;
+- any other panel, and a start of this chain from micro-USB power, which is how a rescue would use the key. All runs are one unit on its mains supply.
 
 If the gesture does not work on the hardware, nothing is worse than in the chain without a key: the panel boots on, and the recovery is the automatic one of the write procedure (watchdog, try counter, marker, vendor copy 2, where the vendor U-Boot reads BOOT itself).
 

@@ -2,6 +2,8 @@
 
 Status 2026-12-10: the command is built and host-tested (PR #295), nothing is written. This is the plan for one write alone: the `u-boot.itb` with the [BOOT key](open-boot-chain-boot-key.md) to `smatek`. The marker, the header of copy 1 and the way back are those of the [write procedure](open-boot-chain-write.md), whose conventions apply (detached `--write`, pinned hashes, panel lock, sysrq guard for planned reboots, plug `switch.zasuvka` always back on). Dev panel only.
 
+**When: after the DRAM 666 trial ([#293](https://github.com/bzumik1/wallview/pull/293)) has ended, and #295 merges only then** (coordinator, 2026-12-10). The trial runs #293's `obc-stage.sh` with its SHA-256 pinned and compares `smatek` with the proven `u-boot.itb` in every `arm` and `verify`; #295 changes the script, and this write changes the file. So the earlier windows, before the trial or between its stages E1b and E2a, are not used, also where the trial's plan still names one.
+
 Labels: **[P]** proven on this panel, **[S]** stated by source code, **[A]** assumed.
 
 ## 1. What gets written
@@ -14,11 +16,11 @@ Labels: **[P]** proven on this panel, **[S]** stated by source code, **[A]** ass
 
 The proven `u-boot.itb` is `7239bcde182e3f456c96467d3b8918bc911a052f42e94a292f4ec858085da904` (1256 sectors). The idbloader body (sectors 65 and up) and ID block copies 2-5 are not written. After a return to the proven file the last 3 sectors of the new one stay behind it; the FIT's own size ends before them, so nothing reads them.
 
-`obc-stage.sh smatek BACKUP SHA IDB SHA ITB SHA` writes `u-boot.itb` and nothing else. It stops before the write unless the file has one of the two pinned hashes, copy 2 equals the backup, sector 64 is zero and the body on disk is that of a pinned `idbloader.img`. It says whether `smatek` held this file before, so a write that was cut off is reported and can be run again. `arm` and `verify` take both files. `s2` takes only the proven one, so a guard-first start of a new `idbloader.img` never also brings a new `u-boot.itb`.
+`obc-stage.sh smatek BACKUP SHA IDB SHA ITB SHA` writes `u-boot.itb` and nothing else. It stops before the write unless the file has one of the two pinned hashes, copy 2 equals the backup, sector 64 is zero and the body on disk is that of a pinned `idbloader.img`. Like every command it first copies its input files into its own private directory, hashes the copies and from then on uses only them, so a file that changes or is cut short in `/tmp` while the command runs cannot reach the eMMC. It says whether `smatek` held this file before, so a write that was cut off is reported and can be run again. `arm` and `verify` take both files. `s2` takes only the proven one, so a guard-first start of a new `idbloader.img` never also brings a new `u-boot.itb`.
 
 ## 2. The order, and why
 
-From the running, confirmed open chain: **`s1`, `smatek`, `verify`, `arm`, then the first restart.** No planned restart in between.
+From either entry state (section 3): **`s1`, `smatek`, `verify`, `arm`, then the first restart.** No planned restart in between.
 
 With sector 64 zero the BootROM boots vendor copy 2 [P, S1, S2 and S5], and the vendor chain reads neither `smatek` nor the marker. So during the whole write of `smatek` no start can load it. The other order, writing `smatek` under a live header, would need the SPL to find the damage and its guard to act for reason 3 (a FIT that does not load), a path that has never run on the panel. Both orders end in copy 2, so this one only removes a step that could fail.
 
@@ -30,7 +32,7 @@ The body and copies 2-5 are the same in every row: body whole, copies intact, so
 
 | Cut | Sector 64 (copy 1) | Marker | `smatek` | Next start | Then |
 |---|---|---|---|---|---|
-| before `s1` | header | `zero`, `TRIL` or `WTRY` | proven | open chain with the proven file; with `WTRY` the guard and vendor copy 2 | from the start |
+| before `s1` | header (parked: zero) | `zero`, `TRIL` or `WTRY` | proven | open chain with the proven file; with `WTRY` the guard and vendor copy 2 (parked: vendor copy 2) | from the start |
 | during the write of sector 64 in `s1` | old or zero; a sector torn in itself is not expected from an eMMC **[A]** | as before | proven | as the row above or below | `state` |
 | after `s1` | zero | as before | proven | vendor copy 2 | go on with `smatek` |
 | during `smatek` | zero | as before | part new, part old | vendor copy 2, which does not read it | `smatek` again |
@@ -52,12 +54,31 @@ After any unplanned start first read `state` and `verify` with both `u-boot.itb`
 3. A second error, or an MMC error in `dmesg`: stop, do not `arm`. The panel is in a state that starts (vendor copy 2). Report; the choice between the proven file and the vendor chain (section 6) is the coordinator's.
 4. Copy 2 not valid: the stop procedure "Copy 2 is bad" of the write procedure. No restart.
 
-An error in `s1` or `arm`: `state` first. Header `zero`: go on or `arm` again. Header `invalid`: `s1` again, then `state`; no restart while it reads `invalid`. Header `idbloader` after `arm` stopped, or a log without `EXIT`: the panel is armed. `verify $B $I $N` must read exactly as in step 6 (sector 64 and the body `idbloader`, the other ranges `backup`, `smatek: u-boot.itb`, marker `TRIL`); then go on at step 6. Anything else: `s1`, then `state`.
+### A write error in `s1`, `arm` or `rearm`
+
+This is for `write of … failed`, `read-back of … differs` or a log without `EXIT` in steps 4, 5, 9, 11 and section 6. The command keeps its reboot hold (900 s). Any other `STOP` came before its first write: find the cause, nothing has changed.
+
+1. No restart, no plug cycle, no further write. Read `state` and `dmesg`.
+2. Copy 2 not `valid`: the stop procedure "Copy 2 is bad" of the write procedure. It starts with the health supervisor switched to logging only.
+3. An MMC error in `dmesg`: no second try. Stop as below.
+4. Otherwise the first row that fits, and each command is repeated at most once:
+
+| Stopped | `state` shows | Do |
+|---|---|---|
+| `s1` | header `zero` | the zero is written: go on with `smatek` |
+| `s1` | any other header | `s1` again |
+| `arm` | header `zero` | `arm` again, whatever the marker |
+| `arm` | header `idbloader` | the panel is armed: `verify $B $I` with the file that `arm` got must read exactly as in step 6, with the marker `TRIL`; then go on at step 6. Anything else: `s1`, then `state` |
+| `arm` | header `invalid` or `other-valid` | `s1`, then `state`; with header `zero`, `arm` again |
+| `rearm` | marker `TRIL` | `verify $B $I $N` as in step 9, then go on there |
+| `rearm` | marker `WTRY`, `zero` or `other` | `rearm` again. No `reboot` and no plug cycle before `verify` shows `TRIL`: with `WTRY` the next start takes the guard, and the SPL treats `zero` and `other` as not armed, so only the try counter would protect that start |
+
+**Stop** (an MMC error, a second error, or a state that no row names): no restart. With the header `zero` the next start is vendor copy 2, so the panel may wait as it is. With any other header switch the supervisor to logging only before the 900 s end, because the hold expires by itself: step 1 of "Copy 2 is bad" in the write procedure (`touch /data/wallview/health-off /run/wallview/health-off-persistent`, the check a minute later, and how to undo it). This matters most while the header reads `invalid`: what the BootROM does with it has never been tried **[A]**. Then report; what follows is the coordinator's decision, with Jakub if the header is `invalid`.
 
 ### Can the header be armed over a file that was not checked?
 
 A header gets to sector 64 only through `arm`, `s2` or `way-back`.
-- `arm` hashes the file it was given and compares it with the pins, then reads `smatek` with `O_DIRECT` after a flush and compares every sector with that file, and writes the marker and the header only if both match. It does this in its own process, whatever `smatek` reported. The host test damages the first, a middle and the last sector and cuts the write at four points; `arm` refuses each, with the new and with the proven file.
+- `arm` copies the files it was given into its private directory, hashes the copies and compares them with the pins, then reads `smatek` with `O_DIRECT` after a flush and compares every sector with that copy, and writes the marker and the header only if both match. It does this in its own process, whatever `smatek` reported. The host test damages the first, a middle and the last sector and cuts the write at four points; `arm` refuses each, with the new and with the proven file. It also changes each input file right after its hash, and cuts a copy short: the first changes nothing on disk, the second stops the command.
 - `s2` writes and reads back the proven file itself before the header. `way-back` writes the vendor's body before the vendor's header.
 - `smatek` ends with `fsync`, which flushes the eMMC's volatile cache when the kernel reports one (step 1 reads it).
 
@@ -67,13 +88,12 @@ What stays is a change of `smatek` after `arm` has read it. Nothing else writes 
 
 1. Jakub's own sentence for this write, which accepts the residual fault of the BOOT key ([section 3](open-boot-chain-boot-key.md#3-design)): a contact that imitates the gesture leaves the panel in Maskrom until a power cycle.
 2. Fable 5.2 GO and the Neon review of this plan, and the coordinator's run GO.
-3. #135 and #295 merged, CI green on `main`, and the `u-boot.itb` of a build of merged `main` (Lima VM) has the pinned hash. Another hash: new pin, new review.
-4. The proven `u-boot.itb`, the `idbloader.img` that is on the panel and the backup, with their hashes, on the Mac.
-5. One of these entry states, read with `state` and `verify` before the lock. In both the panel runs the open chain with a confirmed start, or it is parked after one: vendor chain from copy 2, sector 64 zero, the body and the proven `u-boot.itb` on disk (B4 of the S2-S5 run). Parked, `s1` in step 4 writes the zero again and changes nothing.
-   - **A**, before the DRAM 666 trial: the open chain at 333 MHz with `idbloader.img` `6c00ce4e…8b6f`. The trial's E1a then writes the proven `u-boot.itb` back with `s2`, so the BOOT key is gone until `smatek` runs again after the trial.
-   - **B**, after E1b has passed with every `BAD` line classified and before E2a, or after the trial has ended: `idbloader.img` `7952d03a…954b` ([DRAM 666](https://github.com/bzumik1/wallview/pull/293)). From then on every `arm` and `verify` of the trial takes the new `u-boot.itb`; with the proven one they stop, and `smatek` with the proven one would remove the key. Before E2a the trial's plan needs that change and the new hash of `obc-stage.sh`, with a delta review.
-   - Never between E2a and the end of E4, and never with a trial request pending: `OS_REG4` (`0xff010210`) reads 0.
-6. `obc-stage.sh` is the one of merged `main`, and the run sheet pins its SHA-256 only after CI is green on that commit. State B needs the script merged with #293, the only one that takes both `idbloader.img` pins.
+3. The DRAM 666 trial has ended: its #7 `Done` after E4, or after the FAIL that ended it, and nothing of it is pending (`OS_REG4`, `0xff010210`, reads 0). Then #295 is merged, after #135, and after #293 if its `idbloader.img` is on the panel; CI green on `main`, and the `u-boot.itb` of a build of merged `main` (Lima VM) has the pinned hash. Another hash: new pin, new review.
+4. On the Mac, with their hashes: the new and the proven `u-boot.itb`, the `idbloader.img` that is on the panel, and the backup.
+5. The `idbloader.img` on the panel is a pinned one that has had a confirmed open start with the proven `u-boot.itb`: `7952d03a…954b` after a PASS of the trial's E1b, or `6c00ce4e…8b6f` (S3). A trial that ended before that leaves an `idbloader.img` this write must not build on: first back to `6c00ce4e…8b6f` with `s2` and an open start, or no write. One of these entry states, read with `state` and `verify` before the lock:
+   - **Parked** (B4, how the trial ends): the vendor chain from copy 2, sector 64 zero, the body of that `idbloader.img` and the proven `u-boot.itb` on disk. `s1` in step 4 then writes the zero again and changes nothing. The marker reads `zero` here because the guard has cleared it, not because the panel was disarmed.
+   - **Running**: the open chain at 333 MHz with a confirmed start, if the coordinator has brought the panel back to it after the trial.
+6. `obc-stage.sh` is the one of merged `main`, and the run sheet pins its SHA-256 only after CI is green on that commit. With `7952d03a…954b` on the panel it must be the script merged with #293, the only one that takes both `idbloader.img` pins.
 7. On the open chain the last start is confirmed (OS_REG7 0 and its `boot chain confirmed` line); in every case the slot `good`, `tries=0`, no install or other panel work, nobody in need of the panel for about 60 min.
 
 Nothing here presses the button or opens the panel. The BOOT gesture is not a tested way back and must not be planned as one.
@@ -84,8 +104,8 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 
 | # | Do | Must show |
 |---|---|---|
-| 1 | Read-only, no lock: `state $I`, `verify $B $I $P`, `cat /sys/block/mmcblk0/queue/write_cache`, OS_REG4, OS_REG7, both slots, the plug | header `idbloader`, copy 2 `valid`, body `idbloader`, the other ranges `backup`, `smatek: u-boot.itb`; `write back`; both registers 0 (parked: header `zero`, and OS_REG7 may hold guard evidence `0x575647rr`); the marker is noted (it decides step 11) |
-| 2 | #7 `Start`, panel lock, kit to the panel, hashes compared | every hash as on the Mac |
+| 1 | Read-only, no lock, with `obc-stage.sh`, `$B`, `$I` and `$P` copied to `/tmp` for it and their hashes compared: `state $I`, `verify $B $I $P`, `cat /sys/block/mmcblk0/queue/write_cache`, OS_REG4, OS_REG7, both slots, the plug | header `idbloader`, copy 2 `valid`, body `idbloader`, the other ranges `backup`, `smatek: u-boot.itb`; `write back`; both registers 0 (parked: header `zero`, and OS_REG7 may hold guard evidence `0x575647rr`); the entry state and the marker are noted (both decide step 11 and the way back) |
+| 2 | #7 `Start`, panel lock, the whole kit to the panel, all hashes compared, also of the files of step 1 | every hash as on the Mac |
 | 3 | dry runs of `s1 $B` and `smatek $B $I $N` | no `STOP`; `smatek` says sector 64 is not zero yet (parked: no such line), and 1259 sectors to 5850112-5851370 |
 | 4 | `s1 $B`, then `smatek $B $I $N` | `wrote zero to sector 64 … read back`; `smatek before: NOT this u-boot.itb`; `wrote u-boot.itb to smatek: 1259 sectors … read back` |
 | 5 | `verify $B $I $N`, then `arm $B $I $N` dry and with `--write` | sector 64 `zero`, body `idbloader`, other ranges `backup`, `smatek: u-boot.itb`; then `wrote marker TRIL`, `wrote idbloader header` |
@@ -94,7 +114,7 @@ Nothing here presses the button or opens the panel. The BOOT gesture is not a te
 | 8 | lock, kit, hashes again; judge by section 5 | every line of section 5 |
 | 9 | `rearm $B`; `verify $B $I $N`; OS_REG8 and OS_REG9 to 0 and read back | marker `TRIL`; both `0x00000000` |
 | 10 | `sync`, plug off for at least 15 s, plug on; then as step 8 | every line of section 5, and `RK809 BUCK4_CMIN` `64` |
-| 11 | End state: on an open chain that ran with the marker `zero` at step 1, `disarm`; otherwise `rearm $B`, or park (`s1 $B`, `reboot`) where the trial's plan wants it. `verify`, lock released, #7 `Done` | marker as chosen |
+| 11 | End state: `disarm` only if at step 1 the panel ran the open chain with the marker `zero`. Otherwise, so always after a parked entry, `rearm $B` or park (`s1 $B`, `reboot`), whichever the run GO names. `verify`, lock released, #7 `Done` | marker as chosen |
 
 Never `disarm` before both starts have passed. While the marker is armed, a false gesture or a hang costs one power cycle and ends in vendor copy 2. With the marker zero, a fault that imitates the gesture on every power-on would stop in Maskrom every time.
 
@@ -102,7 +122,7 @@ Never `disarm` before both starts have passed. While the marker is armed, a fals
 
 All of:
 - SSH back within 10 min without a plug cycle that the step does not name; a new `boot_id`.
-- `OS_REG8` is `0x574b1nnn` with `nnn` at least `0x300` (raw 768): the key code ran, outcome 1, and read the key as released. Expected about `0x574b13fd`.
+- `OS_REG8` is `0x574b1nnn` with `nnn` from `0x300` to `0x3ff` (raw 768 to 1023, the most a 10-bit converter gives): the key code ran, outcome 1, and read the key as released. Expected about `0x574b13fd`.
 - `OS_REG9` bits 31:24 (error) and 23:16 (step) are 0; bits 15:0, the time from TF-A in ms, are noted.
 - Header `idbloader`, marker `WTRY`, copy 2 `valid`, `smatek: u-boot.itb` with `$N`.
 - `CRU_GLB_RST_ST` bits 5:0 zero, and one line `boot chain confirmed: OS_REG7 was 0x57565401, now 0`.
@@ -114,9 +134,17 @@ Any other result, also a raw value below 768, outcome 0, 2, 3, 4 or 5, or an unw
 
 ## 6. Way back
 
-- **To the proven `u-boot.itb`:** `s1 $B`, `smatek $B $I $P`, `verify $B $I $P`, `arm $B $I $P`, `reboot`, and the S3 pass list of the write procedure (OS_REG8 stays as it was written, the old file does not touch it). That start leaves the marker `WTRY`, so `rearm $B`, or `disarm` if the marker was `zero` at step 1; without it the next start takes the guard. If the panel came back on vendor copy 2, sector 64 is already zero: start with `smatek`.
+- **To the proven `u-boot.itb`:** `s1 $B`, `smatek $B $I $P`, `verify $B $I $P`, `arm $B $I $P`, `reboot`, and the S3 pass list of the write procedure (OS_REG8 stays as it was written, the old file does not touch it). That start leaves the marker `WTRY`, and without another command the next start takes the guard. The end state is that of step 11: `disarm` only if at step 1 the panel ran the open chain with the marker `zero`; otherwise `rearm $B` or park (`s1 $B`, `reboot`). A panel that entered parked is never disarmed here, although its marker read `zero` as well. If the panel came back on vendor copy 2, sector 64 is already zero: start with `smatek`. A panel that entered parked and is to stay parked needs only `smatek $B $I $P` and `verify $B $I $P`, no `arm` and no start.
 - **To the vendor chain:** `way-back $B`, as in the write procedure. From the open chain first `s1 $B` and `reboot`.
 
 ## 7. What this write does not prove
 
-The level of a pressed key, the gesture on the real button, the 8 s delay of a stuck key on a real start, Maskrom after the gesture and a USB download from it ([section 7](open-boot-chain-boot-key.md#7-tests)). Two starts show that the key reads released; they say nothing about how often a contact fault could imitate the gesture over the years.
+The whole list is in [section 7 of the design](open-boot-chain-boot-key.md#7-tests). In short:
+- **Only a press would show:** the level of a pressed key, the gesture on the real button, the 8 s delay of a stuck key on a real start, Maskrom after the gesture and a USB download from it.
+- **The soft reset of the gesture:** whether it stops the running watchdog, and if not, whether `zero64` fits into the about 10 s that are then left.
+- **The second try:** whether 15 s without power clear an OS_REG7 that is not 0. Before the plug cycle of step 10 it already reads 0.
+- **The starts that skip the key:** steps 7 and 10 are both first starts. Nothing here starts the new file by a watchdog reset and reads OS_REG8 and 9 after it.
+- **The vendor chain after the new file:** whether it ignores what the new `u-boot.itb` leaves in OS_REG0, 8 and 9 when the guard takes copy 2 without a power cycle. No step runs that on purpose.
+- **Other panels and other power:** one unit, on its mains supply. A rescue would run it from micro-USB.
+
+Two starts show that the key reads released; they say nothing about how often a contact fault could imitate the gesture over the years.
