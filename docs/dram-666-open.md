@@ -300,7 +300,7 @@ This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S
 
   | `verify` shows | Do |
   |---|---|
-  | a `STOP` and no region states, twice | The kit in `/tmp` lies in the same DRAM and may itself be damaged. No restart. Copy it again, compare its SHA-256, run `verify` again. If it still stops, read sectors 0-16383, `smatek` with the marker and the last 33 sectors with `dd … iflag=direct` straight to the Mac over SSH, compare them there, and go on with the rows below. |
+  | a `STOP` and no region states, twice | The kit in `/tmp` lies in the same DRAM and may itself be damaged. No restart. Copy it again, compare its SHA-256, run `verify` again. If it still stops, read sectors 0-16383, `smatek` with the marker and the last 33 sectors with `dd … iflag=direct` straight to the Mac over SSH, compare them there, and go on with the rows below. If `s1` or `disarm` stops too: no restart, tell Jakub. Never write a sector by hand with `dd`. |
   | sectors 0-63 and 268-1087 `DIFFERS`, or the backup GPT's hash changed | No restart. Leave the panel running and tell Jakub. |
   | sectors 1088-16383 `DIFFERS`, and sector 64 or 65-267 is not `idbloader`, or `smatek` is not `u-boot.itb` | No restart. Both ways to start are damaged. Tell Jakub. |
   | sectors 1088-16383 `DIFFERS`, sector 64 and 65-267 `idbloader`, `smatek` `u-boot.itb` | `disarm`, then `verify` again before the plug cycle: the marker `zero`, sector 64 and 65-267 still `idbloader`, `smatek` still `u-boot.itb`. If one of them is not, the write went wrong: no restart, tell Jakub. If all are, plug cycle: the open chain starts at 333 MHz from copy 1. There, without `--no-sync`, `copy2` from the backup, and `verify` again. What still differs goes to Jakub. |
