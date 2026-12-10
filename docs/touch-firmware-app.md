@@ -876,8 +876,8 @@ Flash fetch models (2026-12-10, simulator of #291). `accept.py` runs the five F1
   twice there, so the slopes are not judged on it.
 - IRQ4 blocked time ends at the next instruction or at a sleep. Before, a `wfi` as the first instruction after a handler
   return was not seen and the whole sleep (up to 16366 cycles) counted as blocked. In `driver` at `word` N = 1 b0 p0 our
-  tick handler blocks 52 to 54 cycles without that error. Whether the failing "blocked time" rows there and in `touch`
-  at `line` 16 N = 2 pass against the vendor is not confirmed yet.
+  tick handler blocks 52 to 54 cycles without that error. The failing "blocked time" rows there and in `touch` at
+  `line` 16 N = 2 came from it: without it no frame of any corner is over the vendor (reviewer, 2026-12-10).
 - Instruction waits use measured durations (`insn_t0` to the next boundary) instead of static cycles, also in the IRQ4
   caps. Flash handler instructions are compared up to every `frame_start`; the total at the end of the run counted one
   interrupt more for the image that is ahead.
@@ -907,10 +907,26 @@ by the number of interrupts alone):
   `word` N = 2 b1 p1 (reviewer of #291). The phase between host and conversion is fixed in the model, so one unlucky
   phase repeats in most frames. Proposed, not decided: judge them over a host phase sweep.
 - Still over the vendor: the ROM thread sums of `main_scan` in `three` and `palm` (timer wake-ups, a rule is
-  proposed), the IRQ4 cap in ROM at `word` N = 2 b1 (the byte arrives during the return of our IRQ3 handler, 13 to 19
-  cycles), and the IRQ4 blocked time in `driver` at `word` N = 1 b0 p0 and `touch` at `line` 16 N = 2 (not analysed).
-- The stall check and the stricter pairs have only been run on our image so far; open hits are reads and writes of RAM
-  with a takeable timer or I²C event, and reads of `0x40001084`.
+  proposed) and the IRQ4 cap in ROM at `word` N = 2 b1 (next paragraph).
+
+Second vendor run (2026-12-10, reviewer, numbers only): same image, 80 pairs on the simulator of 992a2b47 with the rules
+above. Preliminary, because that simulator still misses a tail-chain for an interrupt due during `bx lr` or
+`pop {..., pc}` (#290).
+- No mark of ours is later than the vendor's in any corner when exception 17 is paired by frame, reload and tick after the
+  reload. Four vendor ticks have no partner (`three` at `word` N = 1 b1 and `line` 8 N = 2, `palm` at `line` 16 N = 2):
+  our reload comes 2999 to 22803 cycles before them. No tick of ours lacks a partner.
+- The slopes since the last common sleep are over the vendor in 32 of 40 `word` pairs at N > 0, up to 142 transfers
+  without the four shifted runs and `three` at N = 2 b0 (589). Not analysed. From reset they hold except in `three` at
+  `word` N = 1 b1.
+- 36 pairs have `wfi` without a partner, all in the conversion wait of ROM `main_scan`.
+- Lost wake-ups, ours against the vendor (`driver`/`three`/`palm`): `word` N = 2 b0 p0 0/1/0 against 0/2/0, b0 p1 0/11/13
+  against 0/2/0, b1 p0 0/22/26 and b1 p1 1/24/27 against none, `line` 16 N = 2 1/25/25 against 1/24/28.
+- Stall hits: 39 pairs have an open hit in one of the images. The second run with the events taken first adds no failure
+  that the first run does not have.
+- The IRQ4 waits over the ROM cap are 13 cycles at p = 0 and 19 at p = 1, all behind a return of IRQ3. At p = 1 the byte
+  comes during the `pop` (3.2 cycles, then the 16 of the return), which is the simulator defect; at p = 0 it comes 2.8
+  cycles into the return. The longest return span of each handler is not above the vendor's (IRQ1 19 against 21, IRQ3
+  and IRQ4 24 against 24 at `word` N = 2 b1 p0).
 
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
