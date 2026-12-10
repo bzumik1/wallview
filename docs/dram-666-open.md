@@ -265,6 +265,9 @@ Files and conventions as in the S2-S5 run sheet (`/tmp/obc` with `obc-stage.sh` 
   | sectors 1088-16383 `DIFFERS`, sector 64 and 65-267 `idbloader`, `smatek` `u-boot.itb` | `disarm`, read the marker back (`zero`), plug cycle: the open chain starts at 333 MHz from copy 1. Then `copy2` from the backup, and `verify` again. What still differs goes to Jakub. |
   | sector 64 or 65-267 not `idbloader`, sectors 1088-16383 `backup` | `s1` (it checks copy 2 first), read sector 64 back (`zero`), plug cycle: the BootROM takes vendor copy 2. **Never `disarm` here**: the next start would run a damaged TPL or SPL. |
   | only `smatek` differs | Plug cycle: the marker `WTRY` makes the guard take copy 2. |
+
+  In the two "No restart" rows the panel keeps running at 666 MHz, so while waiting for Jakub stop the kiosk and remount `/data` and `/userdata` read only (`mount -o remount,ro`). A marker other than `WTRY` is itself a FAIL, but it changes no row: the next start is then the open chain at 333 MHz, and if it cannot load `u-boot.itb` it zeroes sector 64 and takes copy 2.
+
 - A hang or panic at 666 MHz gives no chance for this check. Then the guard relies on copy 2 unseen. That residual risk is in Jakub's sentence.
 - End, only with a clean eMMC check: `reboot`. The marker is `WTRY`, so the guard returns to B4 at 333 MHz and then the vendor chain. `verify`: the boot area equals the backup except the parts of this plan. Any other change is a FAIL.
 - Way back: the plug cycle, after the eMMC check. It clears the request and the counter.
