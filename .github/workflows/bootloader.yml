@@ -135,6 +135,16 @@ jobs:
             if awk '{ print $NF }' "$syms/$s" | grep -i -E 'board_brom_dnl_key_pressed|adc'; then exit 1; fi
           done
 
+      - name: Run the boot script in U-Boot's sandbox
+        run: |
+          cp -a "$HOME/out/a/work/u-boot" "$HOME/out/sandbox"
+          make -C "$HOME/out/sandbox" mrproper
+          make -C "$HOME/out/sandbox" sandbox_defconfig
+          for o in EFI_LOADER UNIT_TEST CMD_UPL UPL; do echo "# CONFIG_$o is not set"; done >> "$HOME/out/sandbox/.config"
+          make -C "$HOME/out/sandbox" olddefconfig
+          make -C "$HOME/out/sandbox" NO_SDL=1 -j"$(nproc)" u-boot > "$HOME/out/sandbox.log" 2>&1 || { tail -40 "$HOME/out/sandbox.log"; exit 1; }
+          sh tools/obc/test-dram-fallback.sh "$HOME/out/a/work/u-boot" "$HOME/out/sandbox/u-boot"
+
       - name: Test obc-stage.sh on loop disks
         run: sudo sh tools/obc/test-obc-stage.sh "$HOME/out/a/idbloader.img" "$HOME/out/a/u-boot.itb"
 

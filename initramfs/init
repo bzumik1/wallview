@@ -12,6 +12,7 @@ start_watchdog() {
 }
 
 exec </dev/console >/dev/console 2>&1
+ab_restart_mode
 ab_read_cmdline
 ab_start_feeder
 mkdir -p /dev/pts

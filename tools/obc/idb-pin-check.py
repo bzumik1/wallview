@@ -3,11 +3,11 @@ import os
 import re
 import sys
 
-IMAGE_PIN = "c914f84672b631f4d852c02ea1dbdbf0e9d3807172402c4bd15c959a14f0921e"
-TPL_PIN = "23e4e48898336cab5c2c36530e4c429176d11b037125acb7b7d49c4bad8cfac3"
+IMAGE_PIN = "f600cb6e0cc99c8d1895e1257a206b19cec3867271f8b70a369bbb3d3cc97b90"
+TPL_PIN = "d7117295cb5ad392362fb74e7a96aa412949f3070ed108562320a160d2b1e1a8"
 GCC_PIN = "(Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
 SIZE_SYMBOL = "_binman_u_boot_any_prop_size"
-SIZE_PIN = 0x76DF0
+SIZE_PIN = 0x77038
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

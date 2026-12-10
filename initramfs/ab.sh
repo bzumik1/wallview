@@ -23,6 +23,8 @@ AB_DATA_MOUNT=/run/wallview-data
 AB_DATA_OFFSET=$((320 * 1048576))
 AB_DATA_OPTIONS=ro,noload,nodev,nosuid,noexec,errors=remount-ro
 AB_DATA_LIMIT=65536
+AB_OS_REG7=0xff01021c
+AB_REBOOT_MODE=/sys/kernel/reboot/mode
 
 ab_present=""
 ab_slot=""
@@ -42,6 +44,18 @@ ab_access_problem=""
 
 ab_log() {
 	echo "<14>wallview-init: $*" 2>/dev/null >> "$AB_KMSG"
+}
+
+ab_restart_mode() {
+	case $(devmem "$AB_OS_REG7" 32 2>/dev/null) in
+	0x575654??)
+		if echo warm 2>/dev/null > "$AB_REBOOT_MODE"; then
+			ab_log "open boot chain: only a planned restart goes through the RK809"
+		else
+			ab_log "open boot chain: $AB_REBOOT_MODE cannot be written"
+		fi
+		;;
+	esac
 }
 
 ab_read_cmdline() {

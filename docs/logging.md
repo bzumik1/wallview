@@ -37,7 +37,7 @@ The state this design started from, checked in `main` (`df4d104`) and read-only 
 - No RTC: until NTP the clock starts at 1970 (`Jan  1 01:00:03` in the log).
 - A line written to `/dev/kmsg` without a priority prefix gets `user.warn` (the default message log level 4), so at that time every supervisor announcement reached `syslogd` as a warning. The kernel runs with `ignore_loglevel`, so every printk level reaches the console record.
 - How a restart happens:
-  - Mainline registers the RK809 restart handler at priority 192, above PSCI (129) and `dw_wdt` (128), and the PX30 I²C driver can transfer atomically. So `reboot`, `reboot -f`, `sysrq-b`, a panic reboot and the thermal emergency reboot all reset through the PMIC (`DEV_RST`).
+  - Mainline registers the RK809 restart handler at priority 192, above PSCI (129) and `dw_wdt` (128), and the PX30 I²C driver can transfer atomically. So `reboot`, `reboot -f`, `sysrq-b`, a panic reboot and the thermal emergency reboot all reset through the PMIC (`DEV_RST`). Under the open boot chain only planned restarts do; everything else resets the SoC ([DRAM at 666 MHz on every start](dram-666-every-start.md#the-fallback)).
   - A hardware watchdog timeout is a CRU global reset that does not touch the PMIC (unless the board routes the reset output to it, which the vendor BL31 may configure in the secure GRF).
   - A power cut is a cold start of the PMIC.
   - BusyBox init runs `rcK` before it kills any process. With a plain `reboot` the watchdog feeder keeps running, so a stop script that hangs keeps the panel hanging until the power is cut. PR #51's `wallview-boot reboot` kills the feeder first, so there the hardware watchdog resets within 30 s.

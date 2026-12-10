@@ -68,7 +68,7 @@ new file mode 100644
 index 00000000..ac88b3ec
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/dram_666.c
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,178 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +
 +#include <asm/io.h>
@@ -113,12 +113,13 @@ index 00000000..ac88b3ec
 +}
 +
 +static int wv_i2c_xfer(unsigned int con, unsigned long reg, unsigned int count,
-+		       unsigned int done)
++		       unsigned int done, unsigned int data)
 +{
 +	int ret;
 +
 +	ret = wv_i2c_step(I2C_CON_START, WV_I2C0_IEN, I2C_IPD_ALL_CLEAN,
 +			  I2C_STARTIPD);
++	writel(data, WV_I2C0_TXDATA0);
 +	if (!ret)
 +		ret = wv_i2c_step(con, reg, count, done);
 +	ret |= wv_i2c_step(I2C_CON_STOP, WV_I2C0_IEN, I2C_IPD_ALL_CLEAN,
@@ -130,10 +131,10 @@ index 00000000..ac88b3ec
 +
 +static int wv_vdd_log_read(void)
 +{
-+	writel(I2C_MRXADDR_SET(1, WV_PMIC_ADDR << 1 | 1), WV_I2C0_MRXADDR);
++	writel(I2C_MRXADDR_SET(1, WV_PMIC_ADDR << 1), WV_I2C0_MRXADDR);
 +	writel(I2C_MRXRADDR_SET(1, WV_PMIC_BUCK1_ON_VSEL), WV_I2C0_MRXRADDR);
 +	if (wv_i2c_xfer(I2C_CON_MOD(I2C_MODE_TRX) | I2C_CON_LASTACK,
-+			WV_I2C0_MRXCNT, 1, I2C_MBRFIPD))
++			WV_I2C0_MRXCNT, 1, I2C_MBRFIPD, 0))
 +		return -1;
 +
 +	return readl(WV_I2C0_RXDATA0) & 0xff;
@@ -141,11 +142,9 @@ index 00000000..ac88b3ec
 +
 +static int wv_vdd_log_write(unsigned int vsel)
 +{
-+	writel(WV_PMIC_ADDR << 1 | WV_PMIC_BUCK1_ON_VSEL << 8 | vsel << 16,
-+	       WV_I2C0_TXDATA0);
-+
 +	return wv_i2c_xfer(I2C_CON_MOD(I2C_MODE_TX), WV_I2C0_MTXCNT, 3,
-+			   I2C_MBTFIPD);
++			   I2C_MBTFIPD, WV_PMIC_ADDR << 1 |
++			   WV_PMIC_BUCK1_ON_VSEL << 8 | vsel << 16);
 +}
 +
 +static int wv_vdd_log_raise(void)

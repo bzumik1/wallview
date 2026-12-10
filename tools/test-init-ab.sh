@@ -427,6 +427,19 @@ EOF
 	*) expect "two rauc.slot= values: the first counts, as in wallview-state" has_event "present=yes slot=B name=system failure= partition=${D}p11 metadata=${D}p12" ;;
 	esac
 done
+for restart in 0x57565401:warm 0x575654ff:warm 0x57564702:cold 0x00000000:cold none:cold; do
+	run_case "restart-mode-${restart%:*}" - "$CMDLINE_A" <<EOF
+devmem() {
+	[ "\$*" = "0xff01021c 32" ] && [ "${restart%:*}" != none ] && echo "${restart%:*}"
+}
+AB_REBOOT_MODE=\$CASE/reboot-mode
+echo cold > "\$AB_REBOOT_MODE"
+ab_restart_mode
+EOF
+	expect "OS_REG7 ${restart%:*}: an unplanned restart is ${restart#*:}" \
+		all '[ "$(cat "$case_dir/reboot-mode")" = "${restart#*:}" ]'
+done
+
 run_case slot-none - "$CMDLINE_LEGACY" <<'EOF'
 ab_read_cmdline
 echo "present=$ab_present slot=$ab_slot" >> "$EVENTS"

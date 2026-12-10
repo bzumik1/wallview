@@ -49,7 +49,7 @@ if [ $# -eq 1 ]; then
 	real=$1/arch/arm/include/asm/arch-rockchip/i2c.h
 	printf '#include <stdio.h>\n#include HEADER\nint main(void)\n{\n' >"$tmp/const.c"
 	for e in I2C_CON_EN 'I2C_CON_MOD(I2C_MODE_TX)' 'I2C_CON_MOD(I2C_MODE_TRX)' I2C_CON_START I2C_CON_STOP \
-		I2C_CON_LASTACK 'I2C_MRXADDR_SET(1,0x41)' 'I2C_MRXRADDR_SET(1,0xbb)' I2C_MBTFIPD I2C_MBRFIPD \
+		I2C_CON_LASTACK 'I2C_MRXADDR_SET(1,0x40)' 'I2C_MRXRADDR_SET(1,0xbb)' I2C_MBTFIPD I2C_MBRFIPD \
 		I2C_STARTIPD I2C_STOPIPD I2C_NAKRCVIPD I2C_IPD_ALL_CLEAN; do
 		printf 'printf("%%x\\n", (unsigned int)(%s));\n' "$e" >>"$tmp/const.c"
 	done
@@ -76,6 +76,7 @@ cat >"$tmp/test.c" <<'EOF'
 #define WORDS (WV_DRAM_TEST_SIZE / 4)
 #define CLKSEL_BEFORE 0x0b25u
 #define GATE 0x36353433u
+#define RK809_WRITE (0x20u << 1)
 
 enum bus {
 	BUS_OK, BUS_NAK, BUS_DEAD, BUS_NAK_WRITE, BUS_IGNORE_WRITE, BUS_WRONG_WRITE,
@@ -175,7 +176,7 @@ static void i2c_trigger(int rx, unsigned int count)
 	}
 	if (rx) {
 		if (mode != I2C_MODE_TRX || count != 1 || !(con & I2C_CON_LASTACK) ||
-		    mrxaddr != (1u << 24 | 0x41) || mrxraddr != (1u << 24 | 0xbb))
+		    mrxaddr != (1u << 24 | RK809_WRITE) || mrxraddr != (1u << 24 | 0xbb))
 			pmic_bad++;
 		if (bus == BUS_READ_BACK_NAK && pmic_writes) {
 			raw |= I2C_NAKRCVIPD;
@@ -186,7 +187,7 @@ static void i2c_trigger(int rx, unsigned int count)
 		raw |= I2C_MBRFIPD;
 		return;
 	}
-	if (mode != I2C_MODE_TX || count != 3 || (txdata & 0xffff) != 0xbb40)
+	if (mode != I2C_MODE_TX || count != 3 || (txdata & 0xffff) != (0xbb00 | RK809_WRITE))
 		pmic_bad++;
 	if (bus == BUS_NAK_WRITE) {
 		raw |= I2C_NAKRCVIPD | I2C_MBTFIPD;
@@ -277,6 +278,7 @@ void fake_writel(unsigned int value, unsigned long addr)
 		if (value & I2C_CON_START) {
 			i2c_clock_check();
 			started = 1;
+			txdata = 0;
 			raw |= I2C_STARTIPD;
 		}
 		if (value & I2C_CON_STOP) {
