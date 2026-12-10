@@ -1,5 +1,5 @@
 diff --git a/drivers/ram/rockchip/Kconfig b/drivers/ram/rockchip/Kconfig
-index d707d09c..62ded246 100644
+index d707d09c..771ce064 100644
 --- a/drivers/ram/rockchip/Kconfig
 +++ b/drivers/ram/rockchip/Kconfig
 @@ -42,6 +42,16 @@ config RAM_ROCKCHIP_LPDDR3
@@ -13,8 +13,8 @@ index d707d09c..62ded246 100644
 +	help
 +	  Adds DDR3 parameters for 666 MHz to the PX30 TPL. The TPL trains
 +	  the DRAM at 666 MHz when px30_sdram_use_666() returns nonzero and
-+	  at 333 MHz otherwise. The weak default returns 1. A board can
-+	  override it to choose the rate at run time.
++	  at 333 MHz otherwise. The weak default returns 0. A board
++	  overrides it to choose the rate at run time.
 +
  config RAM_ROCKCHIP_LPDDR4
  	bool "LPDDR4 support for Rockchip SoCs"
@@ -225,7 +225,7 @@ index 00000000..7f4a14cd
 +	}
 +},
 diff --git a/drivers/ram/rockchip/sdram_px30.c b/drivers/ram/rockchip/sdram_px30.c
-index 7e8f94eb..355ee0ca 100644
+index 7e8f94eb..cfa17640 100644
 --- a/drivers/ram/rockchip/sdram_px30.c
 +++ b/drivers/ram/rockchip/sdram_px30.c
 @@ -157,6 +157,16 @@ struct px30_sdram_params sdram_configs[] = {
@@ -251,7 +251,7 @@ index 7e8f94eb..355ee0ca 100644
  
 +__weak int px30_sdram_use_666(void)
 +{
-+	return 1;
++	return 0;
 +}
 +
  struct px30_sdram_params

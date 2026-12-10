@@ -44,10 +44,10 @@ index fbd9cb9f..0c60d7f3 100644
 +obj-$(CONFIG_$(PHASE_)RAM_PX30_DDR3_666)	+= dram_trial.o
  obj-$(CONFIG_SPL_BUILD)	+= spl_guard.o
 diff --git a/board/itead/nspanel_pro_86/boot_regs.h b/board/itead/nspanel_pro_86/boot_regs.h
-index c013e84a..01d0994a 100644
+index c013e84a..7783a535 100644
 --- a/board/itead/nspanel_pro_86/boot_regs.h
 +++ b/board/itead/nspanel_pro_86/boot_regs.h
-@@ -5,7 +5,12 @@
+@@ -5,8 +5,15 @@
  
  #include <asm/io.h>
  
@@ -55,17 +55,20 @@ index c013e84a..01d0994a 100644
 +#define WV_OS_REG3		0xff01020cUL
 +#define WV_OS_REG4		0xff010210UL
 +#define WV_OS_REG5		0xff010214UL
++#define WV_OS_REG6		0xff010218UL
  #define WV_OS_REG7		0xff01021cUL
 +#define WV_CRU_GLB_RST_ST	0xff2b00b4UL
  #define WV_CRU_GLB_RST_CON	0xff2b00c0UL
++#define WV_PHY_GATE		0xff2a03ecUL
  #define WV_GLB_RST_CON_WDT_SND	0x1
  
+ #define WV_WDT_BASE		0xff1e0000UL
 diff --git a/board/itead/nspanel_pro_86/dram_trial.c b/board/itead/nspanel_pro_86/dram_trial.c
 new file mode 100644
-index 00000000..646d6b50
+index 00000000..1c124dca
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/dram_trial.c
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,122 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +
 +#include <asm/io.h>
@@ -73,25 +76,27 @@ index 00000000..646d6b50
 +#include "boot_regs.h"
 +#include "dram_trial.h"
 +
-+static int wv_dram_666;
++static enum wv_dram_status wv_dram_mode;
 +
-+enum wv_dram_status wv_dram_decide(unsigned int request, unsigned int os_reg7,
-+				   unsigned int glb_rst_st)
++static enum wv_dram_status wv_dram_decide(unsigned int request,
++					  unsigned int os_reg7,
++					  unsigned int glb_rst_st)
 +{
 +	if (!request)
 +		return WV_DRAM_NONE;
-+	if (request != WV_DRAM_REQUEST_666)
++	if (request != WV_DRAM_REQUEST_666 && request != WV_DRAM_REQUEST_TRAIN)
 +		return WV_DRAM_REFUSED_REQUEST;
 +	if (wv_tries(os_reg7) != 1)
 +		return WV_DRAM_REFUSED_TRIES;
 +	if (!(glb_rst_st & WV_DRAM_WARM_RESET_MASK))
 +		return WV_DRAM_REFUSED_COLD;
 +
-+	return WV_DRAM_ATTEMPT;
++	return request == WV_DRAM_REQUEST_TRAIN ? WV_DRAM_ATTEMPT_TRAIN :
++						  WV_DRAM_ATTEMPT;
 +}
 +
-+enum wv_dram_status wv_dram_after_init(int ret, unsigned int os_reg2,
-+				       unsigned int os_reg3)
++static enum wv_dram_status wv_dram_after_init(int ret, unsigned int os_reg2,
++					      unsigned int os_reg3)
 +{
 +	if (ret)
 +		return WV_DRAM_INIT_FAILED;
@@ -101,9 +106,52 @@ index 00000000..646d6b50
 +	return WV_DRAM_TRAINED;
 +}
 +
-+unsigned int wv_dram_result(enum wv_dram_status status)
++static unsigned int wv_dram_result(enum wv_dram_status status)
 +{
 +	return WV_DRAM_RESULT_MAGIC | ((unsigned int)status & ~WV_DRAM_RESULT_MASK);
++}
++
++static unsigned int wv_dram_pattern(unsigned long addr, unsigned int invert)
++{
++	return ((unsigned int)addr * WV_DRAM_TEST_HASH) ^ invert;
++}
++
++static unsigned long wv_dram_window(int w)
++{
++	return (w & 2 ? 0x40000000ul : 0) + (w & 1 ? 0x3ff00000ul : 0);
++}
++
++static int wv_dram_test(void)
++{
++	unsigned long addr;
++	unsigned int value;
++	int pass;
++	int w;
++
++	for (pass = 0; pass < 4; pass++)
++		for (w = 0; w < WV_DRAM_TEST_WINDOWS; w++)
++			for (addr = wv_dram_window(w);
++			     addr < wv_dram_window(w) + WV_DRAM_TEST_SIZE;
++			     addr += 4) {
++				value = wv_dram_pattern(addr, pass & 2 ? ~0u : 0);
++				if (!(pass & 1))
++					writel(value, addr);
++				else if (readl(addr) != value)
++					return -1;
++			}
++
++	return 0;
++}
++
++static unsigned int wv_dram_gate(void)
++{
++	unsigned int gate = 0;
++	int i;
++
++	for (i = 3; i >= 0; i--)
++		gate = gate << 8 | (readl(WV_PHY_GATE + 4 * i) & 0xff);
++
++	return gate;
 +}
 +
 +int px30_sdram_use_666(void)
@@ -119,40 +167,51 @@ index 00000000..646d6b50
 +	if (status != WV_DRAM_NONE)
 +		writel(wv_dram_result(status), WV_OS_REG5);
 +
-+	wv_dram_666 = status == WV_DRAM_ATTEMPT;
++	if (status != WV_DRAM_ATTEMPT && status != WV_DRAM_ATTEMPT_TRAIN)
++		status = WV_DRAM_NONE;
++	wv_dram_mode = status;
 +
-+	return wv_dram_666;
++	return status != WV_DRAM_NONE;
 +}
 +
 +int tpl_board_dram_check(int ret)
 +{
 +	enum wv_dram_status status;
 +
-+	if (!wv_dram_666)
++	if (wv_dram_mode == WV_DRAM_NONE)
 +		return ret;
 +
++	writel(wv_dram_gate(), WV_OS_REG6);
 +	status = wv_dram_after_init(ret, readl(WV_OS_REG2), readl(WV_OS_REG3));
++	if (status == WV_DRAM_TRAINED && wv_dram_test())
++		status = WV_DRAM_DATA;
++	if (status == WV_DRAM_TRAINED && wv_dram_mode == WV_DRAM_ATTEMPT_TRAIN)
++		status = WV_DRAM_TRAIN_PASSED;
 +	writel(wv_dram_result(status), WV_OS_REG5);
 +
 +	return status == WV_DRAM_TRAINED ? 0 : -1;
 +}
 diff --git a/board/itead/nspanel_pro_86/dram_trial.h b/board/itead/nspanel_pro_86/dram_trial.h
 new file mode 100644
-index 00000000..be955d92
+index 00000000..fd9102a0
 --- /dev/null
 +++ b/board/itead/nspanel_pro_86/dram_trial.h
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,31 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +
 +#ifndef __NSPANEL_PRO_86_DRAM_TRIAL_H
 +#define __NSPANEL_PRO_86_DRAM_TRIAL_H
 +
 +#define WV_DRAM_REQUEST_666	0x57563636u
++#define WV_DRAM_REQUEST_TRAIN	0x57563654u
 +#define WV_DRAM_RESULT_MAGIC	0x57444d00u
 +#define WV_DRAM_RESULT_MASK	0xffffff00u
 +#define WV_DRAM_WARM_RESET_MASK	0x3fu
 +#define WV_DRAM_OS_REG2		0x10006aa1u
 +#define WV_DRAM_OS_REG3		0x20000001u
++#define WV_DRAM_TEST_SIZE	0x100000ul
++#define WV_DRAM_TEST_HASH	0x9e3779b1u
++#define WV_DRAM_TEST_WINDOWS	4
 +
 +enum wv_dram_status {
 +	WV_DRAM_NONE = 0x00,
@@ -160,15 +219,12 @@ index 00000000..be955d92
 +	WV_DRAM_TRAINED = 0x02,
 +	WV_DRAM_INIT_FAILED = 0x03,
 +	WV_DRAM_GEOMETRY = 0x04,
++	WV_DRAM_DATA = 0x05,
++	WV_DRAM_TRAIN_PASSED = 0x06,
++	WV_DRAM_ATTEMPT_TRAIN = 0x07,
 +	WV_DRAM_REFUSED_REQUEST = 0x11,
 +	WV_DRAM_REFUSED_TRIES = 0x12,
 +	WV_DRAM_REFUSED_COLD = 0x13,
 +};
-+
-+enum wv_dram_status wv_dram_decide(unsigned int request, unsigned int os_reg7,
-+				   unsigned int glb_rst_st);
-+enum wv_dram_status wv_dram_after_init(int ret, unsigned int os_reg2,
-+				       unsigned int os_reg3);
-+unsigned int wv_dram_result(enum wv_dram_status status);
 +
 +#endif
