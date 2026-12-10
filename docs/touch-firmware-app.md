@@ -1033,10 +1033,11 @@ of the frames check, one switch each at the top of `accept.py`:
   and 20) the length of the vendor's handler of the same index plus the chain, behind exception 19 the vendor's longest
   returning instruction plus the chain, and none later than the vendor's.
 - `RETURN_VARIANTS`: the simulator option `return_arrival` of #296 (`preempt` by default, `tail_chain`) as one more
-  corner dimension. The variant runs where either image, in either run, has a higher-priority arrival in the fetch
-  stall or the pop of a returning instruction (`stall` and `pop` of `chip.return_counts`). The counts of both images
-  are in the report. Not built: the rule for `branch` and `end` in our image, whose margin has to cover the error of
-  the model or is judged by hand. Until it is, a run with one of them needs a look at the report.
+  corner dimension. The variant runs where either image, in either run, has a higher-priority arrival in a returning
+  instruction (`stall`, `pop`, `branch` and `end` of `chip.return_counts`), and both variants gate. The counts of both
+  images are in the report. For `branch` and `end` the model does the same in both variants, so the second run adds no
+  proof there: the margin of ours has to cover the error of the model (touch-firmware-sim.md 2) or the arrival is judged
+  by hand. That rule is not built, so a run where ours has one of them needs a look at the report.
 
 - `GATE_MAIN_SCAN` (`mainscan.py`): the `wfi` wait loop of ROM `main_scan`, pinned from runs of our own image to
   `0xc24e-0xc272`, 18 instructions and 31 cycles per pass. Every sleep there gets one verdict:
@@ -1057,6 +1058,13 @@ of the frames check, one switch each at the top of `accept.py`:
   the vendor's without host traffic and in every call with an extra pass of ours. Without host traffic also every
   conversion interval, equal interrupt counts and no lost wake-up. A callback behind a lost wake-up of ours may be later
   by the length of that sleep and its handler. `three` and `palm` run without a host in every corner as well.
+
+  A call the end of the run cuts off is judged whole: both runs go on until it has returned, ours also until the
+  vendor's partner of that call has (`finish_scan`, 100 ms at most). So every call of ours that began before the end
+  is compared, and every sleep in it, also after the end. A call that does not return fails, there is no proof that
+  replaces the return. What the vendor does after its old limit, 8 ms behind the end, is no permission: it raises
+  neither the number of events allowed nor the lost wake-ups nor the longest latency from `wfi`. A lost wake-up after
+  the end counts when its call began before the end, in both images.
 
 Not built yet: the host phase sweep for the lost wake-ups of `main_scan`, and the tick sweep in steps of one cycle around
 the end of the row work. Until then every lost wake-up fails as before.

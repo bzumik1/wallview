@@ -126,7 +126,11 @@ class ScanLog:
                           "ends": [h["begin"] for h in inside if h["exc"] == CONVERSION],
                           "starts": [s["t"] for s in starts[slice(*call["starts"])]],
                           "cb": call["cb"], "returns": rows[slice(*call["rows"])]})
-        return {"calls": calls, "sleeps": self.sleeps, "hits": self.hits}
+        return {"calls": calls, "sleeps": self.sleeps, "hits": self.hits, "open": self.call and self.call["t0"]}
+
+
+def within(calls, end_ps, t):
+    return t <= end_ps or any(call["t0"] <= end_ps and (call["t1"] is None or t <= call["t1"]) for call in calls)
 
 
 def ahead(mine, theirs):
@@ -238,7 +242,8 @@ def scan_rows(ours, vendor, host, pairs=()):
     sides = verdicts(ours, vendor, pairs)
     cycle_ps = vendor["cycle_ps"]
     mine, theirs = ours["main_scan"]["calls"], vendor["main_scan"]["calls"]
-    whole = [call for call in mine if call["t1"] <= ours["end_ps"]]
+    whole = [call for call in mine if call["t0"] <= ours["end_ps"]]
+    cut = ours["main_scan"]["open"]
     pairs = list(zip(whole, theirs))
     costs = pass_cost(ours), pass_cost(vendor)
     sleeps = [call_sleeps(run, side) for run, side in zip((ours, vendor), sides)]
@@ -284,11 +289,14 @@ def scan_rows(ours, vendor, host, pairs=()):
             if not 0 <= sleeps[0][k] - sleeps[1][k] <= extras[k]:
                 uneven.append([k, "sleeps beyond the extra passes", sleeps[0][k] - sleeps[1][k], extras[k]])
     residual = max((abs(call["residual"]) for call in whole + theirs), default=cycle_ps) / cycle_ps
+    judged = [[sleep["call"] < len(whole) or sleep["t"] <= run["end_ps"] for sleep in run["main_scan"]["sleeps"]]
+              for run in (ours, vendor)]
     unproven = [[side, list(sleep["by"] or ()), sleep["call"], sleep["done"]]
-                for side, run, judged in zip(("ours", "vendor"), (ours, vendor), sides)
-                for sleep, verdict in zip(run["main_scan"]["sleeps"], judged)
-                if verdict == "unproven" and sleep["t"] <= run["end_ps"]]
+                for side, run, verdict, inside in zip(("ours", "vendor"), (ours, vendor), sides, judged)
+                for sleep, kind, known in zip(run["main_scan"]["sleeps"], verdict, inside)
+                if known and kind == "unproven"]
     conditions = {
+        "every call of ours that began before the end of the run returned": cut is None or cut > ours["end_ps"],
         "every call has its partner": bool(whole) and len(whole) <= len(theirs),
         "the cycles of every call add up": residual < 0.5,
         "every sleep is matched to one interrupt of the other image": not unproven,

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import support
 from test_accept import has_rom
@@ -14,6 +15,7 @@ FIRST, SECOND, TICK = (19, (1, 1), 1), (19, (1, 2), 1), (17, (1, 0, 1), 1)
 BYTE = (20, (1, 5), 1)
 PASS = (18, 9, 9, 0, 0)
 WORK = "no more work, duration or ROM code outside the loop than the vendor's"
+RETURNED = "every call of ours that began before the end of the run returned"
 LATE = "no call, conversion or callback later than the vendor's"
 MATCHED = "every sleep is matched to one interrupt of the other image"
 WHOLE = ("the ROM loop differs by whole passes, conversions, callbacks and, without host traffic, interrupts are "
@@ -36,9 +38,9 @@ def image(sleeps, hits, passes, flash=100, wfi=697):
             "returns": [480, 980]}
     thread = {"insns": 100 + 18 * passes, "wait": 50 + 9 * passes, "w1": 50 + 9 * passes, "tail": 0, "w3": 0, "max": 3}
     frames = [{"regions": {"rom thread": dict(thread)}} for _ in range(2)]
-    return {"main_scan": {"calls": [call], "sleeps": sleeps, "hits": hits}, "cycle_ps": 1, "end_ps": 1000, "lost": [],
-            "lost_ps": [], "events_all": {"frame_start": [0, 1100]}, "rom_frames": frames, "rom_frames_all": frames,
-            "log": {"ticks": []}}
+    return {"main_scan": {"calls": [call], "sleeps": sleeps, "hits": hits, "open": None}, "cycle_ps": 1, "end_ps": 1000,
+            "lost": [], "lost_ps": [], "events_all": {"frame_start": [0, 1100]}, "rom_frames": frames,
+            "rom_frames_all": frames, "log": {"ticks": []}}
 
 
 def ours():
@@ -110,6 +112,30 @@ class TimerWakeUps(unittest.TestCase):
             run["main_scan"]["sleeps"][0]["by"] = BYTE
         self.assertEqual([side[0] for side in mainscan.verdicts(theirs, mine)], ["unproven", "unproven"])
 
+    def test_a_call_the_end_of_the_run_cuts_off_fails_until_it_returns(self):
+        mine = ours()
+        mine["main_scan"]["open"] = 1000
+        self.assertEqual(self.failed(mine, host=True), [RETURNED])
+        mine["main_scan"]["open"] = 1001
+        self.assertEqual(self.failed(mine, host=True), [])
+
+    def test_the_call_that_runs_over_the_end_is_judged_to_its_return(self):
+        mine, theirs = ours(), vendor()
+        for run in (mine, theirs):
+            run["end_ps"] = 80
+        self.assertEqual(self.failed(mine, theirs), [])
+        mine["main_scan"]["calls"][0]["cb"][1] += 1
+        self.assertEqual(self.failed(mine, theirs), [LATE])
+        theirs["main_scan"]["hits"][TICK] = hit(200, 0, False, 80)
+        self.assertIn(MATCHED, self.failed(ours(), theirs, host=True))
+
+    def test_a_lost_wake_up_after_the_end_counts_inside_a_call_that_began_before_it(self):
+        calls = [{"t0": 0, "t1": 100}, {"t0": 200, "t1": 500}, {"t0": 600, "t1": None}]
+        for end, inside, outside in ((300, (0, 300, 301, 500), (501, 700)), (150, (150,), (151, 200, 300)),
+                                     (600, (600, 900), ())):
+            self.assertEqual([mainscan.within(calls, end, t) for t in inside + outside],
+                             [True] * len(inside) + [False] * len(outside), end)
+
     def test_every_condition_of_the_call_can_fail(self):
         def change(path, value):
             def apply(run):
@@ -144,7 +170,6 @@ class TimerWakeUps(unittest.TestCase):
         self.assertEqual(self.failed(mine, host=True), [LATE])
 
     def test_a_lost_sleep_of_ours_is_settled_only_by_the_sweep(self):
-        from unittest import mock
         mine, theirs = ours(), vendor()
         mine["lost_ps"] = theirs["lost_ps"] = [100, 250]
         self.assertEqual([side[0] for side in mainscan.verdicts(mine, theirs)], ["lost", "same"])
@@ -187,6 +212,35 @@ class TimerWakeUps(unittest.TestCase):
 @unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
 @support.needs_clang
 class RecordedScan(unittest.TestCase):
+    def test_a_run_goes_on_until_the_cut_call_and_its_partner_returned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary, _ = support.build.build("vendor", tmp)
+            publish = accept.map_symbols(Path(tmp) / "app.map")["publish"]
+
+            def run(duration, extra, table, **options):
+                scenario = "touch", accept.FIRST_FRAMES_FINGER, duration, False
+                return accept.frames_run(summary["image"], publish, scenario, table, "word N=1 b=0 p=0", extra,
+                                         **options)
+            whole = run(380, 2, {})["main_scan"]
+            call = next(call for call in whole["calls"][4:] if call["t1"] - call["t0"] > 6 * accept.MS_PS)
+            end = call["t0"] // accept.MS_PS + 2
+            judged = [known for known in whole["calls"] if known["t0"] <= call["t0"]]
+            table = {}
+            vendor = run(end, 1, table)
+            self.assertEqual((vendor["main_scan"]["calls"], vendor["main_scan"]["open"]), (judged, None))
+            self.assertLess(vendor["horizon_ps"], call["t1"])
+            mine = run(end, 1, table, partners=vendor["main_scan"]["calls"])
+            self.assertEqual(mine["main_scan"]["calls"], judged)
+            self.assertEqual(mine["misses"], 0)
+            self.assertTrue(mainscan.scan_rows(mine, vendor, False)["pass"])
+            later = [dict(known, t1=known["t1"] + 3 * accept.MS_PS) for known in judged]
+            longer = run(end, 1, table, partners=later)
+            self.assertGreaterEqual(longer["events_all"]["wfi"][-1], later[-1]["t1"] - accept.MS_PS)
+            with mock.patch.object(accept, "SCAN_RETURN_LIMIT_MS", 0):
+                cut = run(end, 1, table, partners=vendor["main_scan"]["calls"])
+            self.assertEqual(cut["main_scan"]["open"], call["t0"])
+            self.assertFalse(mainscan.scan_rows(cut, vendor, False)["conditions"][RETURNED])
+
     def test_the_cycles_of_our_image_add_up_and_the_loop_is_the_pinned_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             summary, _ = support.build.build("vendor", tmp)

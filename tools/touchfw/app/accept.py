@@ -86,6 +86,7 @@ CORNERS = {BASE_CORNER: word_corner(0, 0, 0), **WORD_CORNERS,
            **{f"line {size} N={n}": line_corner(n, size) for size in (8, 16) for n in (1, 2)},
            **{f"uniform ws={ws}": uniform_corner(ws) for ws in STARTUP_FLASH_WS}}
 RETURN_VARIANTS = {"tail_chain": {"return_arrival": "tail_chain"}}
+RETURN_PLACES = ("stall", "pop", "branch", "end")
 RETURN_CORNER = " return="
 SLOPE_BASE = ("fetches", "beats", "vectors")
 SLOPES = {"flash words, data beats and vectors": SLOPE_BASE,
@@ -114,6 +115,7 @@ FIRST_FRAMES = (("idle", (), 700, False), ("touch", FIRST_FRAMES_FINGER, 1000, F
 FIRST_FRAMES_MIN = 20
 FRAMES_EXTRA_MS = 2
 FRAMES_VENDOR_EXTRA_MS = 8
+SCAN_RETURN_LIMIT_MS = 100
 FRAMES_RUNS = {}
 GATE_WORKERS = max(1, (os.cpu_count() or 2) * 3 // 5)
 FLASH_CODE_END = 0x1E00
@@ -1064,7 +1066,7 @@ def replay_panel(fingers, table):
                                               for t0, t1, row, col, amp, sigma in fingers])
             self.table, self.record = table, not table
             self.frame, self.index, self.misses = None, 0, 0
-            self.until_ns = None
+            self.judged = None
 
         def convert(self, t0_ns, t1_ns, kind, tx_rows, afe, frame_seq):
             if frame_seq != self.frame:
@@ -1075,7 +1077,7 @@ def replay_panel(fingers, table):
                 self.table[key] = (t0_ns, t1_ns, kind, tuple(tx_rows))
             elif self.table.get(key, (None, None, None, None))[2:] == (kind, tuple(tx_rows)):
                 t0_ns, t1_ns = self.table[key][:2]
-            elif self.until_ns is None or t0_ns <= self.until_ns:
+            elif self.judged is None or self.judged(t0_ns):
                 self.misses += 1
             t_mid = (t0_ns + t1_ns) // 2
             if kind == "row":
@@ -1220,13 +1222,21 @@ class WaitProfile:
         return out
 
 
-def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
+def finish_scan(sim, scan, begun_ps, extra_ms, partners):
+    for until in range(sim.chip.t, sim.chip.t + SCAN_RETURN_LIMIT_MS * MS_PS, MS_PS):
+        calls = [call for call in scan.calls if call["t0"] <= begun_ps]
+        last = partners[len(calls) - 1]["t1"] + extra_ms * MS_PS if calls and len(calls) <= len(partners) else 0
+        if all(call["t1"] is not None for call in calls) and sim.chip.t >= last:
+            return
+        sim.chip.run(until + MS_PS)
+
+
+def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, partners=None):
     _, _, _, system = sim_imports()
     from host import mainline_driver
     _, fingers, duration_ms, driver = scenario
     panel = replay_panel(fingers, table)
     end_ps = duration_ms * MS_PS
-    panel.until_ns = end_ps // 1000
     sim = system.vendor_system(str(image), panel=panel, take_point="instr", **corner_options(corner))
     if early:
         take_events_in_stalls(sim.chip)
@@ -1236,6 +1246,7 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
     log.flash_insns = lambda: profile.flash_insns
     profile.settled = log.settled
     scan = mainscan.ScanLog(sim, profile, log)
+    panel.judged = lambda t0_ns: t0_ns <= end_ps // 1000 or scan.call is not None and scan.call["t0"] <= end_ps
     events.rows = lambda: len(profile.row_counts)
     at_end = {}
 
@@ -1248,15 +1259,19 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
     if driver:
         sim.host.start("driver", mainline_driver)
     sim.run_ms(duration_ms + extra_ms)
+    horizon_ps = end_ps + extra_ms * MS_PS
+    finish_scan(sim, scan, horizon_ps if partners is None else end_ps, extra_ms, partners or ())
+    lost = [(t, key, mainscan.within(scan.calls, end_ps, t)) for t, key in events.lost]
     return {"events": {kind: [t for t in times if t <= end_ps] for kind, times in events.events.items()},
             "events_all": events.events, "irq4": events.irq4, "regions": at_end["regions"], "marks": at_end["marks"],
             "blocked": at_end["blocked"], "rom_frames": at_end["rom_frames"], "rom_frames_all": profile.rom_frames,
             "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "end_ps": end_ps,
-            "entry_cycles": sim.chip.config.exc_entry_cycles + (
+            "horizon_ps": horizon_ps, "entry_cycles": sim.chip.config.exc_entry_cycles + (
                 sim.chip.config.flash_fetch_ws if sim.chip.fetch_model else 0),
             "counts": dict(events.counts, **{"cb_row return": profile.row_counts}), "wfi_keys": events.wfi_keys,
             "sleeps": dict(events.sleeps, **{"cb_row return": profile.row_sleeps}), "sources": events.sources,
-            "lost": [key for t, key in events.lost if t <= end_ps], "lost_all": [key for _, key in events.lost],
+            "lost": [key for _, key, judged in lost if judged],
+            "lost_all": [key for t, key, judged in lost if judged or t <= horizon_ps],
             "lost_ps": [t for t, _ in events.lost],
             "stalls": [hit for hit in events.stalls if hit["t"] <= end_ps],
             "log": log.result(profile.row_times), "main_scan": scan.result(),
@@ -1281,14 +1296,19 @@ def corner_options(corner):
 
 def return_corners(corner, pair):
     ours, vendor, early = pair
-    hit = any(run["return_counts"][place] for run in (ours, vendor) + (early or ()) for place in ("stall", "pop"))
+    hit = any(run["return_counts"][place] for run in (ours, vendor) + (early or ()) for place in RETURN_PLACES)
     return [f"{corner}{RETURN_CORNER}{variant}" for variant in RETURN_VARIANTS] if hit else []
 
 
 def frames_arm(image_path, publish, scenario, corner, early):
     table = {}
     vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, corner, FRAMES_VENDOR_EXTRA_MS, early)
-    return frames_run(image_path, publish, scenario, table, corner, FRAMES_EXTRA_MS, early), vendor
+    return frames_run(image_path, publish, scenario, table, corner, FRAMES_EXTRA_MS, early,
+                      partners=vendor["main_scan"]["calls"]), vendor
+
+
+def recorded(run, times):
+    return [t for t in times if t <= run.get("horizon_ps", t)]
 
 
 def frames_both(image_path, publish, scenario, corner):
@@ -1420,7 +1440,8 @@ def irq4_rows(ours, vendor, pairs):
     entry = ours.get("entry_cycles", 16)
     lat_o = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(ours)]
     lat_v = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(vendor)]
-    wfi_v = [lat_v[k] for k, c in enumerate(vendor["irq4"]) if c == "wfi" and k < len(lat_v)]
+    known = len(recorded(vendor, vendor["events_all"].get(f"exception {IRQ4_EXCEPTION}", [])))
+    wfi_v = [lat_v[k] for k, c in enumerate(vendor["irq4"][:known]) if c == "wfi" and k < len(lat_v)]
     rom_cap = rom_insn_max(vendor) - 1 if "rom thread" in vendor["regions"] else None
     places = irq4_places(ours) if GATE_RETURN_CLASS else []
     groups = {c: [] for c in IRQ4_CLASSES + ("return",) * GATE_RETURN_CLASS}
@@ -1592,7 +1613,8 @@ def tick_rows(ours, vendor):
         "same reloads in the same frames with the same period": all(
             (a["key"], a["period"]) == (b["key"], b["period"]) for a, b in zip(o["reloads"], v["reloads"])),
         "reloads and conversion starts as often as the vendor's": all(
-            len(inside(vendor, v[kind])) <= len(times[kind][0]) <= len(v[kind]) for kind in times),
+            len(inside(vendor, v[kind])) <= len(times[kind][0]) <= len(recorded(vendor, times[kind][1]))
+            for kind in times),
         "no tick of ours without a partner": not unpaired,
         "every vendor tick without a partner proven by our earlier reload": all(ok for _, ok in proofs),
         "no paired tick, reload write or conversion start later": all(worst <= 0 for worst in later.values())}
@@ -2069,7 +2091,7 @@ def frames_rows(ours, vendor, wait_states):
         v = vendor["events_all"].get(kind, [])
         pairs = [(k, round((a - b) / cycle_ps)) for k, (a, b) in enumerate(zip(o, v)) if b >= exempt_until]
         pointwise = pairs
-        row = {"count": [len(o), len(v_in)], "count_ok": len(v_in) <= len(o) <= len(v),
+        row = {"count": [len(o), len(v_in)], "count_ok": len(v_in) <= len(o) <= len(recorded(vendor, v)),
                "exempt": min(len(o), len(v)) - len(pairs)}
         if kind == f"exception {IRQ4_EXCEPTION}":
             row.update(irq4_rows(ours, vendor, pairs))

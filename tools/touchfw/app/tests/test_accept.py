@@ -672,14 +672,30 @@ class ReturnVariants(unittest.TestCase):
                                                     0), **counts)}
 
     def test_a_variant_runs_where_either_image_has_an_arrival_the_model_has_two_answers_for(self):
-        clean = self.run_of(branch=1, end=1, tail=1, unstacking=1, stacking=1)
+        clean = self.run_of(tail=1, unstacking=1, stacking=1)
         self.assertEqual(accept.return_corners("word N=0", (clean, clean, None)), [])
-        for hit in (self.run_of(stall=1), self.run_of(pop=1)):
+        for hit in (self.run_of(**{place: 1}) for place in ("stall", "pop", "branch", "end")):
             for pair in ((hit, clean, None), (clean, hit, None), (clean, clean, (clean, hit))):
                 self.assertEqual(accept.return_corners("word N=0", pair), ["word N=0 return=tail_chain"])
         self.assertEqual(accept.corner_options("word N=0 return=tail_chain"),
                          dict(accept.CORNERS["word N=0"], return_arrival="tail_chain"))
         self.assertEqual(accept.corner_options("word N=0"), accept.CORNERS["word N=0"])
+
+
+class Horizon(unittest.TestCase):
+    def test_a_longer_vendor_run_is_no_permission_for_more_events_of_ours(self):
+        vendor = dict(frames({"publish": [10, 20, 1005, 1500]}, [], end=1000), horizon_ps=1010)
+        for times, ok in (([10, 20, 900], True), ([10, 20, 900, 950], False)):
+            row = accept.frames_rows(frames({"publish": times}, [], end=1000), vendor, 0.0)["publish"]
+            self.assertEqual((row["count_ok"], row["late"]), (ok, 0))
+
+    def test_a_wake_up_after_the_horizon_does_not_raise_the_vendors_longest_latency(self):
+        def run(entry, horizon):
+            times = {"irq4 arrival": [100, 2000], "exception 20": [entry, 2090]}
+            return dict(frames(times, ["wfi", "wfi"], end=1000), horizon_ps=horizon)
+        for horizon, late in ((3000, 0), (1010, 1)):
+            row = accept.irq4_rows(run(130, 1010), run(120, horizon), [(0, 10)])
+            self.assertEqual(row["wfi"]["latency_late"], late)
 
 
 class AsynchronousSlopes(unittest.TestCase):
