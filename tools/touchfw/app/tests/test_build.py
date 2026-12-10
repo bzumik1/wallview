@@ -138,6 +138,13 @@ class AckWait(unittest.TestCase):
                 problems = isa.ack_wait_check(self.image, self.functions)[1]
             self.assertEqual(problems, [f"ack_wait: the loop spans {isa.ACK_FETCH_WORDS} fetch words, expected {words}"])
 
+    def test_loop_across_a_flash_line_fails(self):
+        self.assertEqual(self.loop["head"] // isa.ACK_LINE_BYTES, (self.loop["end"] - 1) // isa.ACK_LINE_BYTES)
+        with mock.patch.object(isa, "ACK_LINE_BYTES", 8):
+            problems = isa.ack_wait_check(self.image, self.functions)[1]
+        self.assertEqual(len(problems), 1)
+        self.assertIn("crosses a 8-byte flash line", problems[0])
+
     def test_missing_function_fails(self):
         functions = {k: v for k, v in self.functions.items() if k != isa.ACK_WAIT}
         self.assertEqual(isa.ack_wait_check(self.image, functions)[1], ["ack_wait: not a function of the image"])

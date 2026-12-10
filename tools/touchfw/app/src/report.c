@@ -137,6 +137,7 @@ void publish(void)
 __attribute__((naked)) void publish(void)
 {
     __asm volatile(
+        "    .balign 16\n"
         "    push {r4, r5, r6, r7, lr}\n"
         "    ldr r4, =0x20000ab0\n"
         "    nop\n"

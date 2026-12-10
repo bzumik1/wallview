@@ -607,9 +607,15 @@ class TargetAsm(unittest.TestCase):
         self.assertEqual([n for n in TARGET_FUNCTIONS if n not in self.symbols], [])
         self.assertTrue(all(self.instructions[n] for n in TARGET_FUNCTIONS))
 
+    def is_alignment(self, address):
+        before, here = struct.unpack_from("<HH", self.image, address - 2)
+        jump = before >> 11 == 0b11100 or before & 0xFF87 == 0x4700 or before & 0xFF00 == 0xBD00
+        return jump and here in (0x46C0, 0xBF00) and address % 4 == 2
+
     def test_zz_every_instruction_of_the_target_functions_ran(self):
         executed = self.executed()
-        missed = {n: sorted(f"{a:#06x}" for a in self.instructions[n] - executed) for n in TARGET_FUNCTIONS}
+        missed = {n: sorted(f"{a:#06x}" for a in self.instructions[n] - executed if not self.is_alignment(a))
+                  for n in TARGET_FUNCTIONS}
         self.assertEqual({n: m for n, m in missed.items() if m}, {})
 
     def filled(self):

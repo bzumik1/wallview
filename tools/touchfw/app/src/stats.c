@@ -160,6 +160,7 @@ __attribute__((naked)) void raised_map_counter(void)
         "    bhi 2f\n"
         "    pad_cycles r0, 10\n"
         "    bx lr\n"
+        "    .balign 4\n"
         "2:  push {r4, r5, r6, lr}\n"
         "    pad_wait r0, r1, 2114, 6, 8\n"
         "    ldr r0, =0x2000044c\n"
@@ -238,8 +239,7 @@ __attribute__((naked)) static void diff_sums(struct diff_sums *s)
     __asm volatile(
         "    push {r4, r5, r6, r7, lr}\n"
         "    ldr r1, =0x20000668\n"
-        "    movs r2, #208\n"
-        "    adds r2, r2, r1\n"
+        "    ldr r2, =0x20000738\n"
         "    movs r3, #0\n"
         "    movs r4, #0\n"
         "    movs r5, #0\n"

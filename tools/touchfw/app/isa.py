@@ -70,6 +70,7 @@ ACK_VALUE = 0xAB
 ACK_PASSES = 37500
 ACK_PASS_CYCLES = 10
 ACK_FETCH_WORDS = 4
+ACK_LINE_BYTES = 16
 ACK_OTHER = 0xAA
 ACK_NEAR = 0xAC
 ACK_RUNS = (
@@ -119,6 +120,8 @@ def ack_loop(image, address, size):
     cycles = sum(chip.insn_cycles(ins) for ins in body) + TAKEN_BRANCH_EXTRA
     end = back[0].address + back[0].size
     words = (end - 1) // 4 - head // 4 + 1
+    if (end - 1) // ACK_LINE_BYTES != head // ACK_LINE_BYTES:
+        problems.append(f"{ACK_WAIT}: the loop {head:#06x}-{end - 1:#06x} crosses a {ACK_LINE_BYTES}-byte flash line")
     if cycles != ACK_PASS_CYCLES:
         problems.append(f"{ACK_WAIT}: {cycles} cycles per pass under the simulator's cycle table, "
                         f"expected {ACK_PASS_CYCLES}")

@@ -859,7 +859,7 @@ class WaitProfile:
         self.track_blocking()
         depth = len(self.chip.active)
         if self.prev is not None and self.prev[1] == depth:
-            self.settle(self.chip.cur_t0)
+            self.settle(self.chip.insn_t0)
         if address < FLASH_CODE_END:
             self.flash_insns += 1
         if self.cb_entry is None:
@@ -879,7 +879,7 @@ class WaitProfile:
         elif address == self.publish:
             self.marks["publish"].append(self.flash_insns)
         ins = self.chip._decode_insn(address)
-        self.prev = (ins, depth, self.cb_return is not None and depth == self.cb_depth, self.chip.cur_t0)
+        self.prev = (ins, depth, self.cb_return is not None and depth == self.cb_depth, self.chip.insn_t0)
         self.prev_entries = self.chip.exc_entries
 
     def rom_snapshot(self):
