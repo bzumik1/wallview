@@ -121,6 +121,7 @@ said() { grep -q -- "$1" "$tmp/out"; }
 unwritten() { [ ! -e "$regs/log" ]; }
 
 armable
+echo 0x00330008 >"$regs/0xff2b00b4"
 ok run check
 ok said '^checks: slot a good, uptime 300 s'
 ok unwritten
@@ -158,6 +159,9 @@ refuse() {
 
 armable; echo 0x57565401 >"$regs/0xff01021c"; refuse "the start is not confirmed"
 armable; echo 0x57563636 >"$regs/0xff010210"; refuse "0xff010210 is not 0"
+for v in 0x00330001 0x00330009 0x00330010; do
+	armable; echo "$v" >"$regs/0xff2b00b4"; refuse "0xff2b00b4 is $v, a soft reset is still recorded"
+done
 armable; rate 1332000000; refuse "dpll is not 664 MHz"
 armable; echo other >"$tmp/disk.64.204"; refuse "copy 1 is not"
 armable; echo other >"$tmp/disk.5850112.1260"; refuse "smatek is not"

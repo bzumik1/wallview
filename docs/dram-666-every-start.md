@@ -210,6 +210,7 @@ Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key
 - Write 2 has passed both starts and section 5 of [its plan](open-boot-chain-boot-key-write.md) and has released the lock. Nothing else of it is pending.
 - The coordinator's GO, Jakub's sentence for write 2, which names this start, and the smart plug at hand.
 - The open chain at 333 MHz with `$I` = `7952d03a…` and `$N`, the last start confirmed. Parked: `arm $B $I $N`, `reboot`, and section 5 of that plan.
+- No reset cause but the watchdog's in `CRU_GLB_RST_ST` (bits 5:0 `0x00` or `0x08`). The causes add up until the RK809 clears them, so an older soft reset would spoil the judgement. `check` refuses then: one planned `reboot` first.
 - `$I`, `$N`, `$B` with their SHA-256 as in that plan. Its conventions apply: detached `--write`, hashes compared, sysrq guard for each planned `reboot`.
 
 **Blocks**

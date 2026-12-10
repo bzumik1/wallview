@@ -67,6 +67,8 @@ vdd_log() {
 checks() {
 	[ "$(get "$counter")" = 0x00000000 ] || fail "the start is not confirmed: $counter is not 0"
 	[ "$(get "$request")" = 0x00000000 ] || fail "$request is not 0 before the trigger"
+	causes=$(get "$reset_status")
+	[ $((causes & 0x37)) -eq 0 ] || fail "$reset_status is $causes, a soft reset is still recorded: one planned reboot first"
 	grep -q 'dpll .* 664000000 ' "$root/sys/kernel/debug/clk/clk_summary" ||
 		fail "dpll is not 664 MHz: not the open chain at 333 MHz"
 
