@@ -1,7 +1,7 @@
 {
  "tier": "quick",
- "date": "2026-12-06",
- "source_sha256": "a1d23eaee9672f76e18204d0736dfea73da9634d2d63fd0706805c147f4d549d",
+ "date": "2026-12-10",
+ "source_sha256": "7d901a883c4cce775a18bcbf4059e96ad92d08e3d3585bce9ed8c9219a1fe2f4",
  "images": {
   "vendor": "0496946b4abe9cf9ad1760011570614d2612c88614cd72fdc75b92b5ac4cbbf1",
   "S": "d2ddc8840897da5a1360681c99a0ec9f74a983dffa41be745bbcdecf8ee1ded7",
@@ -18,12 +18,12 @@
   {
    "name": "V1 self-tests and frame-source tests",
    "pass": true,
-   "wall_s": 15.2
+   "wall_s": 19.2
   },
   {
    "name": "V1 engine mutants",
    "pass": true,
-   "wall_s": 77.2
+   "wall_s": 354.2
   },
   {
    "name": "vendor parameters against the images",
@@ -33,61 +33,61 @@
   {
    "name": "V2 in-situ checks",
    "pass": true,
-   "wall_s": 53.9
+   "wall_s": 56.6
   },
   {
    "name": "V2 planted faults",
    "pass": true,
-   "wall_s": 58.2
+   "wall_s": 55.7
   },
   {
    "name": "V3 null test S against S, re-synchronised",
    "pass": true,
-   "wall_s": 26.6
+   "wall_s": 28.8
   },
   {
    "name": "V3 vendor against S",
    "pass": true,
-   "wall_s": 25.2
+   "wall_s": 28.5
   },
   {
    "name": "V8 matrix (quick rows)",
    "pass": true,
-   "wall_s": 45.9
+   "wall_s": 55.0
   },
   {
    "name": "V4 calibration mutants",
    "pass": true,
-   "wall_s": 102.9
+   "wall_s": 119.6
   },
   {
    "name": "study h3 (S, S6, S7, two fault images)",
    "pass": true,
-   "wall_s": 155.5
+   "wall_s": 158.2
   },
   {
    "name": "study gaps (S, S7, two repetitions)",
    "pass": true,
-   "wall_s": 318.1
+   "wall_s": 335.5
   },
   {
    "name": "study w5b (S, S7, one repetition)",
    "pass": true,
-   "wall_s": 35.4
+   "wall_s": 35.6
   }
  ],
  "outputs": {
   "v2_calls": {
-   "vendor": 79094,
-   "S": 81534
+   "vendor": 78994,
+   "S": 81477
   },
   "v2_mismatches": 0,
-  "null_test_digest": "05f2018be9377eab",
-  "null_test_syncs": 617,
+  "null_test_digest": "1e66290293b27349",
+  "null_test_syncs": 614,
   "vendor_S_verdict": "host",
   "vendor_S_digests": [
-   "ffbcfd1de0133fb8",
-   "05f2018be9377eab"
+   "bced3f229cfc31d9",
+   "1e66290293b27349"
   ],
   "V4 calibration mutants": {
    "counts": {

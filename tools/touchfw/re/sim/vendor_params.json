@@ -1,10 +1,11 @@
 {
- "provenance": "Describes the vendor firmware's panel wiring and interface constants as documented in docs/touch-firmware-config.md (sections 2 and 3: TX pin pointers 0x16cc with masks cfg[0x32+i], RX pin pointers 0x172c with masks cfg[0x4a+i], RX channel registers 0x1754, INT bit cfg[0x26], I2C address cfg[0x96]), which were written from the disassembly of the vendor image. Values only, no vendor bytes.",
+ "provenance": "Describes the vendor firmware's panel wiring and interface constants as documented in docs/touch-firmware-config.md (sections 2 and 3: TX pin pointers 0x16cc with masks cfg[0x32+i], RX pin pointers 0x172c with masks cfg[0x4a+i], RX channel registers 0x1754, INT bit cfg[0x26], I2C address cfg[0x96]), which were written from the disassembly of the vendor image. boot_residue [I]: the boot loader, which the simulator does not run and whose code is not in the dump, is inferred to leave the image's trailer checksum word (flash 0x1dfc, the 0xD20C info row, docs/touch-firmware.md) in RAM at report_buf 0x20000010 (the 0xD000 report window). Evidence: batch F post-reset report bytes 1-3 = 8f 09 42 (image S, checksum 0x42098f28) and byte 4 kept from the last report, after resets with RAM kept only; the power-on case and a second image are untested. The application's unused Keil scatter table (0x1950) would copy 0x1dfc to 0x20000000, not 0x20000010, so it does not explain the bytes (docs/touch-firmware-gaps.md G-BOOT-4). Values only, no vendor bytes.",
  "wiring": {
   "tx": [["0x40001011", 2], ["0x40001011", 4], ["0x40001011", 8], ["0x40001015", 1], ["0x40001015", 2], ["0x40001015", 4], ["0x40001015", 8], ["0x40001019", 1], ["0x40001025", 4], ["0x40001025", 8], ["0x40001029", 1], ["0x40001029", 2], ["0x40001029", 4]],
   "rx": [["0x40001019", 2], ["0x40001019", 4], ["0x40001019", 8], ["0x4000101d", 1], ["0x4000101d", 2], ["0x4000101d", 4], ["0x4000101d", 8], ["0x40001021", 1]],
   "channels": ["0x40001064", "0x40001040", "0x40001044", "0x40001048", "0x4000104c", "0x40001050", "0x40001054", "0x40001058"],
   "int_bit": 2,
   "i2c_address": "0x5a"
- }
+ },
+ "boot_residue": {"ram": "0x20000010", "flash": "0x1dfc", "length": 4}
 }

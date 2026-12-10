@@ -1,3 +1,4 @@
+import struct
 import unittest
 
 import support
@@ -6,8 +7,13 @@ import rom
 import stack
 
 CALLBACKS = (rom.SLOT_DIV, rom.SLOT_MOD, rom.SLOT_EDGE, rom.SLOT_ROW, rom.SLOT_AFE, rom.DETECT_HOOK)
+PUSH_R4_LR, POP_R4_PC, BX_LR, SUB_SP_8, ADD_SP_8, BEQ_NEXT_BUT_ONE, MOV_SP_R0, NOP = (
+    0xB510, 0xBD10, 0x4770, 0xB082, 0xB002, 0xD000, 0x4685, 0xBF00)
+BL_FORWARD_0X100 = (0xF000, 0xF880)
+PUSH_ALL, ADD_SP_36, PUSH_R1_R2, POP_R1_R2, PUSH_R0_R2, LDM_R7_R0 = (0xB5FF, 0xB009, 0xB406, 0xBC06, 0xB407, 0xCF01)
+B_BACK_ONE = 0xE7FD
 FUNCS = {name: (0x100 + 4 * k, 4) for k, name in enumerate(
-    ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div") + CALLBACKS)}
+    ("reset", "loop", "leaf", "tick", "i2c", "spin", "fault", "div", "mode_loop") + CALLBACKS)}
 
 
 def analyse(calls, frames=None, handlers=None):
@@ -87,6 +93,113 @@ class Stack(unittest.TestCase):
 
     def test_parse_su(self):
         self.assertEqual(stack.parse_su("src/app.c:12:6:frame_loop\t24\tstatic\n\n"), {"frame_loop": 24})
+
+
+def thumb(*halfwords):
+    return struct.pack(f"<{len(halfwords)}H", *halfwords)
+
+
+def decode(*halfwords, code_end=None):
+    image = thumb(*halfwords) + bytes(8)
+    size = 2 * len(halfwords)
+    return stack.decode_frame(image, "f", 0, size, [(0, size if code_end is None else code_end)])
+
+
+class Frames(unittest.TestCase):
+    def test_balanced_paths(self):
+        self.assertEqual(decode(BX_LR), 0)
+        self.assertEqual(decode(PUSH_R4_LR, SUB_SP_8, ADD_SP_8, POP_R4_PC), 16)
+        self.assertEqual(decode(PUSH_R4_LR, BEQ_NEXT_BUT_ONE, NOP, POP_R4_PC), 8)
+
+    def test_unbalanced_return(self):
+        with self.assertRaisesRegex(stack.StackError, "8 bytes left"):
+            decode(PUSH_R4_LR, SUB_SP_8, POP_R4_PC)
+        with self.assertRaisesRegex(stack.StackError, "bytes left"):
+            decode(PUSH_R4_LR, BX_LR)
+
+    def test_paths_that_meet_with_different_depths(self):
+        with self.assertRaisesRegex(stack.StackError, "reached with"):
+            decode(PUSH_R4_LR, BEQ_NEXT_BUT_ONE, SUB_SP_8, NOP, B_BACK_ONE)
+
+    def test_unknown_sp_write(self):
+        with self.assertRaisesRegex(stack.StackError, "writes sp"):
+            decode(MOV_SP_R0, BX_LR)
+
+    def test_call_that_does_not_return(self):
+        self.assertEqual(decode(PUSH_R4_LR, *BL_FORWARD_0X100), 8)
+        self.assertEqual(decode(PUSH_R4_LR, *BL_FORWARD_0X100, NOP, 0xFFFF, 0xFFFF, code_end=8), 8)
+        with self.assertRaisesRegex(stack.StackError, "outside the function"):
+            decode(PUSH_R4_LR, BEQ_NEXT_BUT_ONE)
+
+    def test_straight_push_excursion_is_transient(self):
+        image = thumb(PUSH_R4_LR, PUSH_ALL, ADD_SP_36, *BL_FORWARD_0X100, POP_R4_PC) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 10, [(0, 10)]), (8, 44))
+        image = thumb(PUSH_R1_R2, NOP, POP_R1_R2, BX_LR) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 8, [(0, 8)]), (0, 8))
+
+    def test_push_excursion_with_a_branch_or_call_is_a_frame(self):
+        image = thumb(PUSH_R1_R2, BEQ_NEXT_BUT_ONE, NOP, POP_R1_R2, BX_LR) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 10, [(0, 10)]), (8, 8))
+        image = thumb(PUSH_R4_LR, PUSH_R1_R2, *BL_FORWARD_0X100, POP_R1_R2, POP_R4_PC) + bytes(8)
+        self.assertEqual(stack.decode_depths(image, "f", 0, 12, [(0, 12)]), (16, 16))
+
+    def test_reset_handler_sets_sp_from_a_literal_or_an_ldm_table(self):
+        image_pushes = (PUSH_ALL,) * 53 + (PUSH_R0_R2,)
+        cs = stack.Cs(stack.CS_ARCH_ARM, stack.CS_MODE_THUMB | stack.CS_MODE_MCLASS)
+
+        def start(first, top):
+            code = thumb(*first, *image_pushes, *BL_FORWARD_0X100)
+            literal = 4 * ((len(code) + 3) // 4)
+            words = (literal + 4, top) if len(first) == 3 else (top,)
+            image = code + bytes(literal - len(code)) + struct.pack(f"<{len(words)}I", *words)
+            offset = (literal - 4) // 4
+            image = struct.pack("<H", (0x4F if len(first) == 3 else 0x48) << 8 | offset) + image[2:]
+            return stack.relocated_start(image, stack.RELOCATING, 0, len(code), cs), len(code) - 4
+
+        self.assertEqual(*start((0, MOV_SP_R0), stack.RAM_TOP))
+        self.assertEqual(*start((0, LDM_R7_R0, MOV_SP_R0), stack.RAM_TOP))
+        with self.assertRaisesRegex(stack.StackError, "does not start with sp"):
+            start((0, LDM_R7_R0, MOV_SP_R0), stack.RAM_TOP - 4)
+
+    def test_excursion_must_be_declared(self):
+        image = thumb(PUSH_R4_LR, PUSH_ALL, ADD_SP_36, POP_R4_PC)
+        functions = {"f": (0, 8), "mode_loop": (0, 8)}
+        self.assertEqual(stack.frame_problems(image, functions, {"f": 8}, [(0, 8)]),
+                         ["f: straight-line push excursion to 44 bytes, 8 declared in TRANSIENT_FRAMES"])
+        image = thumb(PUSH_ALL, ADD_SP_36, BX_LR)
+        self.assertEqual(stack.frame_problems(image, {"mode_loop": (0, 6)}, {"mode_loop": 0}, [(0, 6)]), [])
+        image = thumb(PUSH_R4_LR, PUSH_ALL, ADD_SP_36, POP_R4_PC)
+        self.assertEqual(stack.frame_problems(image, {"mode_loop": (0, 8)}, {"mode_loop": 8}, [(0, 8)]), [])
+
+    def test_declared_transient_is_the_depth_without_deeper_calls(self):
+        with_transient = analyse([("reset", "mode_loop")], {"mode_loop": 8})
+        self.assertEqual(with_transient.phases[1].main[0], 8 + 8 + stack.TRANSIENT_FRAMES["mode_loop"])
+        deep = analyse([("reset", "mode_loop"), ("mode_loop", "leaf")], {"mode_loop": 8})
+        self.assertEqual(deep.phases[1].main[0], 8 + 8 + 40)
+
+    def test_table_against_the_code(self):
+        image = thumb(PUSH_R4_LR, POP_R4_PC)
+        functions = {"f": (0, 4), "g": (8, 2)}
+        self.assertEqual(stack.frame_problems(image, functions, {"f": 8}, [(0, 4)]), [])
+        self.assertEqual(stack.frame_problems(image, functions, {"f": 4}, [(0, 4)]),
+                         ["f: frame 4 bytes in the stack table, 8 decoded from the code"])
+
+    def test_naked_declarations_found(self):
+        sources = ["__attribute__((naked)) void a(void)",
+                   "__attribute__((naked, noinline)) static uint8_t *b(int x)",
+                   "__attribute__ ((noinline, naked))\nstatic\nuint64_t\nc (void)",
+                   "__attribute__((noinline)) void d(void)"]
+        self.assertEqual([stack.NAKED.findall(s) for s in sources], [["a"], ["b"], ["c"], []])
+        with self.assertRaisesRegex(stack.StackError, "without a declared frame: b"):
+            stack.naked_frames({"b": 0}, sources[1:2])
+
+    def test_a_function_written_in_its_own_asm_section_takes_its_frame_from_the_table(self):
+        source = '__asm(".pushsection .text.irq3_afe, \\"ax\\", %progbits\\n");'
+        self.assertEqual(stack.naked_frames({"a": 4}, [source]), {"a": 4, "irq3_afe": 8})
+        with self.assertRaisesRegex(stack.StackError, "without a declared frame: unknown"):
+            stack.naked_frames({}, [source.replace("irq3_afe", "unknown")])
+        with self.assertRaisesRegex(stack.StackError, "written in asm"):
+            stack.naked_frames({"irq3_afe": 8}, [source])
 
 
 class Isa(unittest.TestCase):

@@ -25,10 +25,31 @@ __attribute__((noinline)) static void deep_sleep(void)
     FLAGS |= FLAG_RECAL;
 }
 
-static void frame_wait(void)
+static void tick_wait(void)
 {
+#ifdef HOST_TEST
     while (TICK == 0)
         wait_for_interrupt();
+#else
+    register uint32_t tick __asm("r0");
+    register volatile uint8_t *ticks __asm("r1") = &TICK;
+    register uint32_t spare __asm("r3");
+    __asm volatile("    b 2f\n"
+                   "1:  wfi\n"
+                   "2:  ldrb %0, [%1]\n"
+                   "    cmp %0, #0\n"
+                   "    beq 1b\n"
+                   "    ldm %1, {%1, %2}\n"
+                   : "=&l"(tick), "+l"(ticks), "=l"(spare)
+                   :
+                   : "cc", "memory");
+#endif
+}
+
+static void frame_wait(void)
+{
+    PAD_PUSH_11();
+    tick_wait();
     if (FLAGS & FLAG_SLEEP)
         deep_sleep();
     uint32_t count = FRAME_COUNTER2 + 1;
@@ -38,6 +59,7 @@ static void frame_wait(void)
         for (;;)
             wait_for_interrupt();
     }
+    PAD_PUSH_11();
 }
 
 static int scan_skipped(void)
@@ -47,14 +69,14 @@ static int scan_skipped(void)
 
 static void scan(void)
 {
+    PAD_NOPS(1);
     rom_noise_listen();
     PASS_MARKER = 0;
     rom_main_scan();
     raised_map_counter();
     rom_ref_minus_raw();
     noise_stat_cm();
-    YOUNG_LIMIT = 1;
-    int_release();
+    int_release(MODE);
     proximity();
     rom_baseline_drift();
     rom_key_handler();
@@ -85,7 +107,9 @@ static void frame(void)
 
 static void frame_loop(void)
 {
-    FLAGS |= FLAG_RECAL;
+    uint32_t recal;
+    MOVS_IMM(recal, FLAG_RECAL);
+    FLAGS |= recal;
     do
         frame();
     while (MODE != MODE_STREAM);
@@ -95,9 +119,9 @@ void mode_loop(void)
 {
     for (;;) {
         uint32_t mode = MODE;
-        if (mode == MODE_NORMAL)
-            frame_loop();
-        else if (mode == MODE_STREAM)
+        if (mode == MODE_STREAM)
             rom_mode6_stream();
+        else if (mode == MODE_NORMAL)
+            frame_loop();
     }
 }

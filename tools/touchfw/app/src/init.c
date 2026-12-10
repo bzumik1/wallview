@@ -2,6 +2,7 @@
 #include "cfg.h"
 #include "ram.h"
 #include "rom.h"
+#include "startup.h"
 
 typedef void (*handler_t)(void);
 
@@ -16,95 +17,95 @@ __attribute__((section(".vectors"), used)) const handler_t vectors[21] = {
     [20] = irq4_i2c,
 };
 
-static void zero_words(uint32_t start, uint32_t end)
+__attribute__((naked)) void reset_handler(void)
 {
-    for (uint32_t address = start; address < end; address += 4)
-        MEM32(address) = 0;
-}
-
-static void set_table_pointers(void)
-{
-    CFG_PTR = (uint32_t)cfg;
-    TAB_GESTURE_DIRS = (uint32_t)&cfg[CFG_GESTURE_DIRS];
-    TAB_GESTURE_TEMPLATES = (uint32_t)&cfg[CFG_GESTURE_TEMPLATES];
-    TAB_GESTURE_CLASSES = (uint32_t)&cfg[CFG_GESTURE_CLASSES];
-    TAB_LINEARITY_Y = (uint32_t)&cfg[CFG_LINEARITY_Y];
-    TAB_LINEARITY_X = (uint32_t)&cfg[CFG_LINEARITY_X];
-    I2C_BASE = REPORT_ADDRESS;
-}
-
-static void set_callbacks(void)
-{
-    CB_DIV = (uint32_t)cb_div;
-    CB_MOD = (uint32_t)cb_mod;
-    CB_EDGE = (uint32_t)cb_edge;
-    CB_ROW = (uint32_t)cb_row;
-    CB_AFE = (uint32_t)cb_afe_loader;
-}
-
-static void init_app_variables(void)
-{
-    ROW_SPREAD = 0;
-    PALM_HOLDOFF = 0;
-    NOISE_FLAG3 = 0;
-    UNUSED4 = 0;
-    RAISED_FRAMES = 0;
-    NO_CAND_FRAMES = 0;
-    FRAME_COUNTER = 0;
-    NEG_PEAK = 1000;
-}
-
-static void init_status_bytes(void)
-{
-    REPORT[REPORT_CHIP_TYPE] = 0xa8;
-    REPORT[REPORT_PROXIMITY] = 0;
-    REPORT[REPORT_STATUS_D046] = 2;
-    REPORT[REPORT_CHECK_LO] = 3;
-}
-
-static void int_pin_init(void)
-{
-    uint8_t mask = (uint8_t)(1u << cfg_u8(CFG_INT_PIN));
-
-    GPIO_PORT(2) &= (uint8_t)~mask;
-    GPIO_PORT(1) &= (uint8_t)~mask;
-    INT_PORT |= mask;
-    GPIO_PORT(4) |= mask;
-    GPIO_PORT(5) &= (uint8_t)~mask;
-    GPIO_PORT(3) |= mask;
-}
-
-static void i2c_vars_init(void)
-{
-    REPORT_SENT = 0;
-    RECAL_MARK = 0;
-    PROX_HOLD = 0;
-    FRAME_COUNTER2 = 0;
-    HALT_FLAG = 0;
-    REPORT[REPORT_PROXIMITY] = 0;
-}
-
-void app_init(void)
-{
-    set_table_pointers();
-    set_callbacks();
-    init_app_variables();
-    AFE_REG_1036 = 0xf0;
-    init_status_bytes();
-    rom_slots_init();
-    rom_state_reset();
-    rom_timer_load(60);
-    rom_i2c_init();
-    rom_clock_afe_init();
-    int_pin_init();
-    rom_nvic_init();
-    i2c_vars_init();
-}
-
-void reset_handler(void)
-{
-    zero_words(APP_RAM_START, APP_RAM_END);
-    zero_words(ROM_RAM_START, ROM_RAM_END);
-    app_init();
-    mode_loop();
+    __asm volatile(
+        "    ldr r7, =.Lstartup_top\n"
+        "    ldm r7!, {r0, r1}\n"
+        "    mov sp, r0\n"
+        "    strb r0, [r1]\n"
+        "    ldm r7, {r0-r7}\n"
+        "    push {r0-r3, r5-r7}\n"
+        "    movs r0, #60\n"
+        "    bl rom_timer_load\n"
+        "    bl rom_i2c_init\n"
+        "    bl rom_clock_afe_init\n"
+        "    movs r0, #1 << " STARTUP_STR(STARTUP_INT_PIN) "\n"
+        "    ldrb r2, [r4, #2]\n"
+        "    bics r2, r0\n"
+        "    strb r2, [r4, #2]\n"
+        "    ldrb r2, [r4, #1]\n"
+        "    bics r2, r0\n"
+        "    strb r2, [r4, #1]\n"
+        "    ldrb r2, [r4]\n"
+        "    orrs r2, r0\n"
+        "    strb r2, [r4]\n"
+        "    ldrb r2, [r4, #4]\n"
+        "    orrs r2, r0\n"
+        "    strb r2, [r4, #4]\n"
+        "    ldrb r2, [r4, #5]\n"
+        "    bics r2, r0\n"
+        "    strb r2, [r4, #5]\n"
+        "    ldrb r2, [r4, #3]\n"
+        "    orrs r2, r0\n"
+        "    strb r2, [r4, #3]\n"
+        "    mov lr, r5\n"
+        "    ldr r7, =.Lstartup_callbacks\n"
+        "    ldm r7, {r0-r7}\n"
+        "    push {r0-r7, lr}\n"
+        "    ldr r0, =.Lstartup_tables\n"
+        "    ldm r0, {r0-r6}\n"
+        "    push {r0-r7, lr}\n"
+        "    add r0, sp, #64\n"
+        "    ldm r0, {r0-r5}\n"
+        "    push {r0-r7}\n"
+        "    push {r0-r7, lr}\n"
+        "    push {r0-r7, lr}\n"
+        "    ldr r7, =.Lstartup_detect\n"
+        "    ldm r7, {r4, r6, r7}\n"
+        "    push {r0-r3, r5-r7, lr}\n"
+        "    movs r6, #0\n"
+        "    movs r7, #0\n"
+        "    .rept " STARTUP_STR(STARTUP_SLOTS) "\n"
+        "    push {r0-r7, lr}\n"
+        "    .endr\n"
+        "    ldr r1, =.Lstartup_candidates\n"
+        "    ldm r1, {r1-r4}\n"
+        "    push {r0-r7, lr}\n"
+        "    add r1, sp, #20\n"
+        "    ldm r1, {r1-r4}\n"
+        "    .rept 39\n"
+        "    push {r0-r7, lr}\n"
+        "    .endr\n"
+        "    push {r0-r6}\n"
+        "    ldr r0, =0x20000000\n"
+        "    ldr r3, =1000\n"
+        "    stmia r0!, {r1-r7}\n"
+        "    movs r3, #0\n"
+        "    stmia r0!, {r1-r7}\n"
+        "    stmia r0!, {r1-r7}\n"
+        "    ldr r1, =0x00020300\n"
+        "    movs r3, #0xa8\n"
+        "    stmia r0!, {r1-r7}\n"
+        "    bl rom_nvic_init\n"
+        "    ldr r0, =0x20000058\n"
+        "    strb r4, [r0, #12]\n"
+        "    strb r4, [r0, #13]\n"
+        "    strb r4, [r0, #14]\n"
+        "    str r4, [r0, #16]\n"
+        "    strb r4, [r0, #20]\n"
+        "    strb r4, [r0, #3]\n"
+        "    bl mode_loop\n"
+        "    .ltorg\n"
+        "    .p2align 2\n"
+        ".Lstartup_top:\n"
+        "    .word 0x20000af0, 0x40001036, 0, 0, 0, 0, 0x40001000, 0, cfg, 0x20000010\n"
+        ".Lstartup_tables:\n"
+        "    .word cfg + 0x232, cfg + 0x244, cfg + 0x320, cfg + 0x200, cfg + 0x220, 1\n"
+        ".Lstartup_callbacks:\n"
+        "    .word 0, cb_div, cb_mod, cb_edge, cb_row, cb_afe_loader, 1, 0\n"
+        ".Lstartup_detect:\n"
+        "    .word 0x000f0000, 0x01000000 + (" STARTUP_STR(STARTUP_DETECT_THR) " << 16), " STARTUP_STR(STARTUP_TICK_PERIOD) " << 16\n"
+        ".Lstartup_candidates:\n"
+        "    .word 0xffff0000, 0xffffffff, 0xffffffff, 0x0000ffff\n");
 }

@@ -19,6 +19,7 @@
 #define GESTURE_CODES 32u
 #define GESTURE_PERIOD_HOLD 2u
 
+#ifdef HOST_TEST
 static uint32_t near_nodes(void)
 {
     uint32_t limit = cfg_u8(CFG_ALT_CHANNELS) != 0 ? PROX_NODES_WITH_KEYS : PROX_NODES;
@@ -44,7 +45,8 @@ void proximity(void)
         return;
     uint32_t count = near_nodes();
     int pulse = 0;
-    if (count >= PROX_NEAR_NODES || (count >= PROX_KEEP_NODES && (state & PROX_KEEP_MASK) != 0) || CAND_COUNT > 1) {
+    int near = count >= PROX_NEAR_NODES || (count >= PROX_KEEP_NODES && (state & PROX_KEEP_MASK) != 0);
+    if (near || CAND_COUNT > 1) {
         pulse = state == PROX_FAR;
         REPORT[REPORT_PROXIMITY] = PROX_NEAR;
         PROX_HOLD = PROX_HOLD_FRAMES;
@@ -57,6 +59,98 @@ void proximity(void)
     if (pulse)
         int_pulse();
 }
+#else
+__attribute__((naked)) void proximity(void)
+{
+    __asm volatile(
+        "    push {r4, r5, r6, r7, lr}\n"
+        "    ldr r4, =0x2000005b\n"
+        "    ldr r2, =0x20000668\n"
+        "    nop\n"
+        "    ldrb r0, [r4]\n"
+        "    cmp r0, #0\n"
+        "    beq 9f\n"
+        "    movs r1, #0\n"
+        "    movs r5, #0\n"
+        "    movs r6, #34\n"
+        "    ldr r3, =cfg + 0x07\n"
+        "    ldrb r0, [r3]\n"
+        "    pad_cycles r7, 4\n"
+        "    cmp r0, #0\n"
+        "    beq 1f\n"
+        "    movs r6, #26\n"
+        "1:  pad_cycles r7, 8\n"
+        "2:  nop\n"
+        "    ldrh r7, [r2]\n"
+        "    sxth r7, r7\n"
+        "    cmp r7, #10\n"
+        "    blt 3f\n"
+        "    adds r1, #1\n"
+        "    nop\n"
+        "3:  adds r2, #2\n"
+        "    subs r6, #1\n"
+        "    nop\n"
+        "    bne 2b\n"
+        "    ldr r3, =0x20000066\n"
+        "    cmp r1, #10\n"
+        "    bhs 5f\n"
+        "    cmp r1, #6\n"
+        "    blo 4f\n"
+        "    ldrb r0, [r4]\n"
+        "    lsls r0, r0, #25\n"
+        "    bne 5f\n"
+        "4:  ldr r0, =0x20000a1f\n"
+        "    nop\n"
+        "    ldrb r0, [r0]\n"
+        "    cmp r0, #1\n"
+        "    bls 7f\n"
+        "5:  ldrb r0, [r4]\n"
+        "    cmp r0, #0x80\n"
+        "    bne 6f\n"
+        "    movs r5, #1\n"
+        "6:  movs r0, #0x81\n"
+        "    strb r0, [r4]\n"
+        "    movs r0, #20\n"
+        "    strb r0, [r3]\n"
+        "    b 10f\n"
+        "7:  ldrb r0, [r3]\n"
+        "    cmp r0, #0\n"
+        "    beq 8f\n"
+        "    subs r0, #1\n"
+        "    strb r0, [r3]\n"
+        "    b 10f\n"
+        "8:  ldrb r0, [r4]\n"
+        "    cmp r0, #0x81\n"
+        "    bne 11f\n"
+        "    movs r5, #1\n"
+        "11: movs r0, #0x80\n"
+        "    strb r0, [r4]\n"
+        "10: cmp r5, #0\n"
+        "    beq 9f\n"
+        "    ldr r6, =0x40001000\n"
+        "    ldrb r0, [r6]\n"
+        "    ldr r2, =cfg + 0x26\n"
+        "    ldrb r2, [r2]\n"
+        "    movs r1, #1\n"
+        "    lsls r1, r2\n"
+        "    bics r0, r1\n"
+        "    strb r0, [r6]\n"
+        "    movs r0, #40\n"
+        "    bl rom_delay\n"
+        "    ldrb r0, [r6]\n"
+        "    ldr r2, =cfg + 0x26\n"
+        "    ldrb r2, [r2]\n"
+        "    movs r1, #1\n"
+        "    lsls r1, r2\n"
+        "    orrs r0, r1\n"
+        "    nop\n"
+        "    nop\n"
+        "    strb r0, [r6]\n"
+        "9:  nop\n"
+        "    pop {r4, r5, r6, r7, pc}\n"
+        "    .ltorg\n");
+}
+#endif
 
 static void gesture_wake(void)
 {
@@ -74,8 +168,10 @@ static int gesture_enabled(uint32_t mask, uint32_t code)
 
 void gesture_post(void)
 {
-    if (GESTURE_STATE == 0)
+    if (GESTURE_STATE == 0) {
+        PAD_NOPS(1);
         return;
+    }
     uint32_t mask = cfg_u32(CFG_GESTURE_MASK);
     if (mask == 0)
         return;

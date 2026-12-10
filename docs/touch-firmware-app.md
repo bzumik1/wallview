@@ -15,7 +15,7 @@ The application is written from our documentation only (coordinator's decision f
 | Who | May read and run | Must not |
 |---|---|---|
 | architect and developers of the application | read `docs/` (all touch documents), `tools/touchfw/sim/**` including `tests/fwbuild.py`, `tools/touchfw/cstimg.py`, `tools/touchfw/cstfw.c`; run the simulator on **our own image only** (with the local ROM), in the `host` profile and single-image commands; execute `tools/touchfw/re/cstre.py check-docs` / `check-symbols` | read `tools/touchfw/re/**`, `local/` or any `*.bin`; open disassembly or decompiled vendor code; run a disassembler on vendor files; run the vendor image in the simulator, the `deep` profile or any comparison against the vendor image |
-| separate reviewer (own subagent, not a developer) | all of the above, plus the vendor image in the simulator: lockstep (`host` and `deep`), `tools/touchfw/re/emu/check_i2c.py` gates, coverage and mutation runs on the vendor image | report to the developers anything but behavioural differences: host event streams, values at documented RAM addresses, the order of MMIO writes; never code, listings or vendor instruction addresses |
+| separate reviewer (own subagent, not a developer) | all of the above, plus the vendor image in the simulator: lockstep (`host` and `deep`), `tools/touchfw/re/emu/check_i2c.py` gates, coverage and mutation runs on the vendor image | report to the developers anything but behavioural differences: host event streams, values at documented RAM addresses, the order of MMIO writes, and aggregate counts of the vendor image (cycles, instructions, flash fetch words, data beats, taken branches) per call, interval, path or scenario, as the gates need them (coordinator's decision, 2026-12-10); never code, listings, instruction sequences or vendor instruction addresses |
 
 Honest limits. The exposure register on #66 counts `docs/touch-firmware.md` section 14.5 and all of
 `docs/touch-firmware-algorithms.md` as vendor-derived, and it named the phase-2 firmware architect as "not to be
@@ -56,7 +56,7 @@ Calling the same entries (veneer where the vendor uses a veneer) keeps the ROM's
 | `post` | `proximity` `0x09fc`, `gesture_post` `0x096c` (its gated path never runs in this configuration) | algorithms 15 |
 | `report` | `publish` `0x0568` with the acknowledge wait, release and palm empty reports, INT levels | algorithms 16; touch-firmware.md 5.2, 8.5 |
 | `loop` | frame loop in vendor order, `frame_wait` `0x0470` (sleep, `D10E` halt), mode dispatch of `main` | touch-firmware.md 4, 5, 5.1 |
-| `i2c` | `irq4_i2c` wrapper (polled-mode branch) and `i2c_slave` per event | touch-firmware.md 8.2 table |
+| `i2c` | `irq4_i2c`, one naked asm handler for the polled-mode branch and each event (the C model stays for the host tests) | touch-firmware.md 8.2 table |
 | `irq` | IRQ1 tick and watchdog feed, IRQ2 wake, IRQ3 wrapper, HardFault (`SYSRESETREQ`), IRQ0 spin | touch-firmware.md 6 |
 
 Interrupt rules **[C]** (touch-firmware.md 8.2, G-I2C-9 conditions for route A): IRQ4 keeps the vendor priority
@@ -94,8 +94,12 @@ table of names and addresses (`R_ARM_THM_CALL` relocations, range-checked), neve
 the 14.5 `ROMFN` kind, which are indirect calls. For the same reason `build.py` compiles with `-fno-jump-tables`:
 at `-Os` clang may turn a `switch` into a Thumb-1 jump table that branches with `mov pc, rN`, an indirect jump that
 the graph cannot follow and that `isa.py` rejects (the flag did not change the current images).
+`-fstack-usage` reports 0 for naked functions, so `stack.py` takes their frames from a table (`NAKED_FRAMES`), and the
+build decodes every function's frame from the linked code (`decode_frame`: push, pop, `sub`/`add sp`, both edges of
+every conditional branch, a `bl` to a noreturn function ends the path) and fails when one differs from the table or
+from `-fstack-usage`, when two paths meet at different depths, or when a return leaves the stack unbalanced.
 The worst path that must fit is the vendor's shape: `main` → frame loop → `detect` → `centroid` `0xa344` → `cb_edge` →
-`cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `i2c_slave` → `d1xx_dispatch`) and IRQ1
+`cb_div` → the divide helper on its zero-divisor path, plus IRQ4 (`irq4_i2c` → `d1xx_dispatch`) and IRQ1
 nested on top, each with its 32-byte exception frame (vendor total 676 bytes **[I]**, G-MEM-2). Any other indirect call
 fails the check. The check has the two phases of 12.5: IRQ3 occurs only while conversions run, so it is counted on top
 of a main path that enters only the ROM entries marked `scan` in `rom.py` (`prescan_setup`, `recal`,
@@ -112,10 +116,11 @@ gives 184 bytes in the scan phase and 668 outside it (main path 536 through `clo
 `mode6_stream` (376) is deeper than the old assumption and is the one to watch in step 6. The emulator high-water
 mark (fill pattern) is a second, measured check.
 
-Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): zero `0x20000000-0x2000006f` and `0x20000370-0x20000aef`,
-then the `app_init` sequence in vendor order, then the frame loop. Nothing touches the I²C pins or their pad
-registers before `i2c_init`, and start-up before the first frame stays as short as the vendor's
-([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code) precondition 2).
+Start-up order **[I]** (touch-firmware.md 14.3, G-BOOT-4): write `0x20000000-0x2000006f` and `0x20000370-0x20000aef`
+in full (zeros and the start-up image), then the `app_init` sequence in vendor order, then the frame loop. Nothing
+touches the I²C pins or their pad registers before `i2c_init`, and start-up before the first frame is no later than
+the vendor's ([touch-controller.md](touch-controller.md#flashing-an-application-that-is-not-vendor-code)
+precondition 2); the only exception is unknown flash wait states (section 7, F1, start-up).
 
 **ROM fingerprint** (G-BOOT-9 safeguard, step 7). It runs first, before any ROM call and before `nvic_init` enables
 IRQ1, so nothing depends on the ROM it checks and it does not interleave with the watchdog feed (whose state at reset
@@ -523,7 +528,7 @@ tests in `test_pack.py`, `test_link.py` and `test_stack.py`. The images did not 
 also runs the simulator's `targeted` scenario (several fingers) with each RAM policy: `touch_count` up to 3, up to
 4 live slots, `trk_assign` 42 calls, every one with 3 live slots (the scenario has at most three fingers down at
 once; 4-6 live slots are covered by the reviewer's probes, reviewer results round 2), 3 releases checked and none stuck. The `i2c` event
-function now has the host tests that section 6 lists: `i2c_slave` and the IRQ4 wrapper `irq4_i2c` against a model
+function now has the host tests that section 6 lists: the C model of `irq4_i2c` against a model
 of touch-firmware.md 8.2 (each event, the masked status, the `0xD1xx` commands with `D10E`, `0xD040`, the
 trailer windows, `0xD000-0xD050`, the sentinel and the cap, the 8-bit count wrap, the polled-mode branch) and
 2000 random transaction sequences.
@@ -729,6 +734,496 @@ review; `check-docs` rc 0, `check-symbols` 0 problems, `check_i2c.py` 0/1000 in 
 because nothing it hashes changed. The open nit, a failing unit test for the 4-fetch-word rule of the loop check, is
 closed in step 6 (`test_fetch_word_count_fails`).
 
+**F1 timing parity (#67, PR #275).** Per-function single-call timing on synthetic RAM states, ours against the
+vendor. Only a separate reviewer subagent runs the vendor image, and it reports cycle counts only; the thread that
+writes the code never runs or reads it. `raised_map_counter`: exact on all 385 inputs. `noise_stat_cm`: both node
+loops are naked asm (`diff_sums`, `common_mode_rows`) whose per-node and per-row costs follow the vendor model by
+construction, relative to a node with average <= 0 at or below the average: a node < -40 in the sum pass -1; a strict
+running-maximum update from 0 and a strict running-minimum update from the row's first node -1 each; average > 0 rows
+cost +8 for a node at or above the average and < 60, +1 for one >= 60, +2 for a positive node below the average, -2
+for a node <= 0 below it; average <= 0 rows cost +2 for a negative node above the average; a row whose maximum is
+> 60 costs +3; a strict update of the running minimum of the row minima -1; an average > 0 row whose maximum
+exceeds that of the earlier average > 0 rows +1. The branches of the negative-image, peak and palm checks carry
+their own pads (`PAD_*` in `stats.c`), fitted so that each path constant is within 0.5 cycles of the vendor. Output
+RAM is identical to the C reference (kept for the host tests) on all 675 inputs. Residual against the vendor: on 480
+random maps 268 exact, the rest within ±3 cycles (86 at +1, 86 at -1, 20 at -2, 14 at +2, 4 at -3, 2 at +3; mean
+-0.04, rms 0.75); on the 195 targeted probes 174 exact, the rest +1 or -2. The residual depends on the map content in
+ways the model does not capture (a few row-maximum and single-large-node cases); the bound is ±3 cycles per call, and the
+mean is -0.04 cycles, so it does not build up over a run.
+`trk_smooth_post` is naked asm (the C version stays for the host tests) with its own pad on each leaf path: free slot, matched, the three miss kinds (extrapolated, single, multi) with the dead-band restore or keep, young or old, count-down live, zero or dead, and in the report pass each slot, valid id, valid age, and each axis in range, above the maximum or negative (`PAD_SP_*` in `track.c`). The extrapolation is inlined; as a C call it alone was 15 cycles slower than the vendor. The pads were fitted on single-call timings of 438 RAM states (151 snapshots from simulator runs with one to six fingers, taps and lifts, quiet and noisy, plus synthetic slot states), with the image's own pointer words (cfg, tables, callbacks) written into each state for each image. Output RAM is identical to the C reference on all 438. Residual against the vendor: snapshots 145 of 151 exact, the rest ±1; realistic synthetic states 242 of 265 exact, the rest within ±3 (mean -0.004); states with an id at or above the slot count or an age with bit 7 set, which the tracker does not produce, within ±4. Bound: ±1 cycle per call on states seen in runs, ±4 on any state.
+`tracker` stays C with pads (`PAD_TRK_*` in `track.c`) on the mode-off return, each slot of the head loop and its freed or held branch, the no-candidate, unmatched-birth, single and multi-match paths, each assigned or unassigned candidate, the no-candidate counter (counted or capped), and the live-report search (per slot, found, or reset). Before, it was 12 cycles fast on the mode-off return, 33 when idle and about 60 to 120 with one to six candidates. Fitted the same way on 249 RAM states (209 snapshots, 40 variants of mode, counter and holds); output RAM identical to the C reference on all. Residual, inclusive of `trk_smooth_post` and `trk_rule` called inside: 149 of 249 exact, all within ±3; snapshots mean -0.23 cycles (116 of 209 exact, 50 at -1). Where the ±1 at one finger comes from is not isolated; `trk_rule` and `trk_smooth_post` run inside and have residuals of ±1 to 2 cycles of their own. Bound: ±3 cycles per call on these states; in the whole runs below the mean is -1 at one touch and +3.9 at three, almost all of it from the three `trk_rule` calls inside (+1.9 each).
+`publish` is naked asm (the C version and its helpers stay for the host tests; `ack_wait` stays C) with a pad on each leaf path: mode hook return or continue, touch count, key event (pressed, released, count below `cfg[0x28]`), gesture, report wanted, palm hold or palm in a hook mode, report, palm report, recalibration, release quiet or not, not sent, and INT high or low (`PAD_PUB_*` in `report.c`). The release stores sit twice, once after the quiet check and once after the recalibration check, so neither path takes an extra branch. Fitted on 228 RAM states (68 snapshots, 160 synthetic states over mode, key, gesture, palm, recalibration and release bytes); output RAM identical to the C reference on all. Residual against the vendor: snapshots 64 of 68 exact, the rest +1 (release after a key count below the threshold); synthetic states 152 of 228 exact overall, 9 at -2, 10 at -1, 26 at +1 or +2 (a palm report differs by -2 to +1 depending on the palm byte), and 31 at +3 to +8, the paths of a mode other than 0 whose hook continues, or a pressed key event: our branch layout makes them slower than the vendor and pads cannot take cycles off. None of the snapshots has a mode other than 0 or a pressed key event, but the `D108` (mode 2) and `D101` (mode 7) runs do reach the mode paths, once per frame. Bound: +1 cycle per call in mode 0 without key events; -2 to +8 on any state, so at most 8 cycles (0.33 µs) per frame in the mode runs.
+Timer restart: `irq1_tick` waits 4 cycles before the watchdog feed and `frame_wait` 11 cycles after its halt check, so
+on timer-paced frames the acknowledge, the `0x40000204` write, the handler return and the ROM `frame_start` entry
+come 7, 22, 27 and 109 cycles after the handler entry (vendor: 4, 22, 27 and 109; before: 4, 18, 23 and 94; the
+acknowledge moved from 4 to 7 with the exposure change below). The pad is a
+straight run of nine nops (`PAD_NOPS(9)`, 11 cycles with the layout around it in mode 0; the mode 6 path reaches its dispatch one cycle earlier than with the loop), not a count-down loop, so that the
+`D105` sweep finds one instruction per PC. The 11 cycles first sat right after the wait loop, which moved the flag-bit-3 load 11 cycles later and failed the step-6 `D105`
+sweep (the probe takes the first instruction after the wait loop as the flag test). Measured after the handler
+return (reviewer on the vendor image, counts only): the vendor reads the tick at 16, flag byte 23, second counter 31
+(store 34), halt flag 49, `frame_start` 82; ours with the pad after the halt check 19, 25, 31 (34), 49, 82.
+IRQ4: `irq4_i2c` is one naked asm handler (the C model in `i2c.c` stays for the host tests) laid out on the vendor's cycles: on every path the RAM and I/O reads and writes, the `rom_d1xx_dispatch` and `rom_timer_load` calls with their argument, and the return come at the vendor's cycle. Cycles from entry to return with the ROM calls stubbed, equal on both: polled 29, other event 76, write 78, send byte 86 (filler 79), address-match read 95 (filler 88), first byte 91, data byte 95 (filler 84), command 106, `D10E` 125, `D040` 140, `D1F0` 115, `D220` 123, `D000` 126, unknown register 128. `accept.py` checks this (`STEP1_I2C_PATHS_CHECK`, 4264 runs over each event, status bit, index, count, window and register, every access compared against the vendor image) and `tests/test_asm.py` (`test_irq4_i2c`) checks the result against the host model and the cycle table. Before, the C handler with pads was 1-2 cycles slower on the first byte, `D1F0` and the commands.
+`proximity`: once the host has written `D04B` (the lockstep scenarios do at 400 ms), the vendor's node loop costs the
+same for every node and the whole call was 119 to 163 cycles longer than ours, the 4.5 µs per frame that the lockstep
+runs lost between `ref_minus_raw` and `baseline_drift` (paired calls in aligned `standard` and `targeted`: every other
+call in that segment within a few cycles). Ours now costs the same for a near node (`PAD_NOPS(1)`), tests the node
+count before the keep bits as the vendor does, and pads each path (`PAD_PROX_*` in `post.c`: entry, near by count,
+keep, six to nine nodes without keep bits, near by candidates, hold count-down, far, and the INT pulse). On 91
+single-call states (proximity byte, near-node count and position, hold, candidate count, random maps) 90 are exact and
+the output RAM is identical; a far transition with an INT pulse is +1, and the first INT write of a near pulse +1.
+Divide and row callback. `__aeabi_idivmod`, `cb_div` and `cb_mod` (`div.c`) and `cb_row` (`row.c`) are naked
+Thumb-1 asm timed to the vendor's cycle model, measured by the reviewer on single calls. Divide: by the bit length of
+the quotient, (≤ 1, 17), (≤ 4, 38), (≤ 8, 65), (≤ 14, 124), (≤ 20, 168), (≤ 26, 212), (≤ 32, 256) cycles for two
+non-negative operands and (≤ 4, 54), (≤ 8, 81), (≤ 14, 127), (≤ 20, 171), (≤ 26, 215), (≤ 32, 259) when a sign is
+negative; +1 for a ≥ 0 > b, -1 for both negative, +1 for an odd quotient; `cb_div` and `cb_mod` cost the divide plus
+13 and 14. A quotient of 0 or 1 with a ≥ 0 takes its own short path, 10 and 11 cycles. Division by 0 and `INT_MIN`
+operands are not modelled (the results are tested, not the cycles). In this round the reviewer's per-call timing found
+the a ≥ 0 > b path 2 cycles slower than the model; it is fixed. `cb_row`: the keep path 492 cycles + 1 when the pass
+marker equals the row; the first frame after a reset (copy) +243; each hit 51, 12 less in the first and in the last
+row; a rescan 920 + the divide of each three-sample sum by 3; a rescan with a filter other than 1 or 2 costs 499. The
+median filter (`cfg[0x98]` = 1) is not modelled; the vendor configurations select the average (2). On recorded vendor calls
+on the keep path the vendor itself takes 491 to 493 cycles where the model gives 492 or 493. `row_spread_stat` and
+`cb_edge` are C with one constant pad each (`PAD_CYCLES` in `stats.c` and `edge.c`): over the whole runs below
+`row_spread_stat` is within 0.5 cycles per call of the vendor and `cb_edge` equal (it was +3 per call; its pad is now
+10, was 13). `cb_row` writes only the low 32 bits of the 64-bit row marks, which is enough for up to 32 rows; the
+build fails when the configured row count (`cfg[0x06]`) exceeds the 13 rows of the map (`cfg_problems` in
+`build.py`).
+Fetch cost of `cb_row`. Cycle parity at 0 wait states hides a difference in flash fetches. The last row of a pass is
+processed before `main_scan` starts the next conversion, so any extra fetch there lengthens that conversion interval
+at 1 and more wait states; in the other rows WFI absorbs it. The rescan path with the average filter divided each
+three-sample sum with `cb_div`: at equal cycles it executed up to 28 instructions more per call than the vendor's (34
+in row 0) and fetched 9 to 50 more words. It now multiplies sums of 48 to 767 by 683 / 2048 with shifts and adds
+(exact for every sum up to 2047; no `muls`, whose cycle count on this chip is not documented) and spends the rest of
+the divide's cycles in two-cycle load pads and `nop`s. Other sums still go through `__aeabi_idivmod` at the same
+cycles. The column loop and the pad loops of the copy and the average path are now word-aligned: a loop that starts
+on an odd halfword can cost one more fetch word per pass. `test_cb_row_instruction_and_fetch_counts` holds the most
+instructions and fetch words of one call with eight equal samples (levels 16 to 255, three rows) at 953 and 481 on
+the average path (before: 1059 and 581; the vendor's lowest instruction count there is 961), 321 and 165 on the keep
+path (322 and 179), 469 and 246 on the copy path (470 and 260). Reviewer's count over all conversion intervals of the
+idle, touch, driver, three and palm scenarios at 0 wait states (3746 intervals, image `6f941c5a`): none fetches more
+words, executes more instructions or takes more cycles than the vendor's; before, 3025 fetched more words (up to
++50) and 457 executed more instructions (up to +34). Taken branches alone are still higher in some `cb_row` calls;
+words, data beats and branches together never are.
+`tests/test_asm.py` runs the nine asm functions above (`__aeabi_idivmod`, `cb_div`, `cb_mod`, `cb_row`,
+`raised_map_counter`, `noise_stat_cm` with both asm loops, `trk_smooth_post`, `publish`) and `zero_ram` in Unicorn
+without the ROM (the ROM calls they make return at once and are recorded): edge vectors, random vectors against the
+C references of the host tests, every instruction of the ten functions executed, and the divide and `cb_row` cycle
+models above. It runs in CI with the other app tests. The naked functions store registers below SP across a `bl` in
+a few places without keeping SP 8-byte aligned; ARMv6-M does not need that alignment and no callee depends on it.
+Start-up (G-BOOT-4, decided 2026-12-07 and 2026-12-08, `out/coord/decision-gboot4.md`): full zeroing of both
+regions stays and start-up must be no later than the vendor's. `reset_handler` moves SP to the top of the ROM-shared
+RAM and writes it from the top down with `push {r0-r7, lr}`, the non-zero words of the start-up image loaded into the
+register that lands on them, and ends with SP at `STACK_TOP`; `zero_ram`, `rom_slots_init`, `rom_state_reset` and the
+C init routines are gone from the start-up. `app_init` is naked asm: `rom_timer_load(60)`, `rom_i2c_init`,
+`rom_clock_afe_init`, then the INT pin set-up (one read-modify-write per port register, the mask from `cfg[0x26]`) and
+the app region `0x20000000-0x2000006f` as four `stmia` of seven registers, then `rom_nvic_init` and the vendor's
+post-NVIC stores. Nothing runs before `rom_timer_load` that the vendor does not run there. `tests/test_asm.py` checks
+the ROM call order and argument, the app region against the image modelled from touch-firmware.md 12.2 and the cfg,
+nothing else written, the INT port writes and the 91 cycles from `rom_clock_afe_init` to `rom_nvic_init`.
+`accept.py` (`STEP0_STARTUP_CHECK`) runs ours and the vendor from power-on and through a reset line, watchdog and
+`SYSRESETREQ` reset under the RAM policies `zero`, `kept`, `random` 1 and 2 and requires every lead <= 0, one lead set
+for all 16 start-ups, and no write to the I²C pins or pads before `rom_i2c_init`. The MMIO trace records a store's value
+at its access width (a `strb` from a register that holds more than the byte records the byte only), so the order check
+compares what reaches the register. Ours minus vendor, cycles:
+
+| `flash_fetch_ws` | first `timer_load` | `i2c_init` | `clock_afe_init` | `nvic_init` | first `frame_start` |
+|---|---|---|---|---|---|
+| 0 (the check) | -25 | -25 | -25 | -17 | -39 |
+| 0.25 | -12 | -12 | -12 | -5 | -28 |
+| 0.5 | 0 | +1 | +1 | +7 | -18 |
+| 1.0 | +27 | +27 | +27 | +31 | +4 |
+
+Ours runs from flash where the vendor runs from ROM, so somewhere between 0.25 and 0.5 flash wait states per fetch `nvic_init`
+starts to come later than the vendor's (MMIO lag at 0: -17 cycles over 55 accesses); this is the only start-up exception (Jakub, 2026-12-08) and G-TIME-3 stays open for
+the step-7 measurement. Before the inlined `app_init` (int pin and app region as C calls, 53 cycles for the region)
+`nvic_init` was -5 and `frame_start` -27 at 0 wait states, +22 and +4 at 0.5, +50 at 1.0.
+Whole-run drift after these changes (quiet panel, frame starts 300-1500 ms, ours minus vendor, against the
+reviewer's recorded vendor runs): the timer-paced period is equal (9093.5 µs on both); idle is +17.7 µs throughout
+(start-up +24.6 µs, then frames 1-4 shorter); at 1500 ms one finger +13.0 µs, four +6.8 µs, six +1.6 µs; largest
+|drift| 17.8 µs. Per call still differing (mean over the run, ours minus vendor): `tracker` -1.0 at one touch and +3.9
+at three, which includes three `trk_rule` calls at +1.9 each (`trk_rule` is C with two pads, `PAD_CYCLES(3)` before
+the near test and `PAD_CYCLES(19)` on the near return; +0.8 to +1.9 per call when touched); `irq3_afe` and
+`gesture_post` -1; `publish`, `trk_smooth_post`, `cb_edge`, `detect`, `cb_row` and the divide equal; `noise_listen`
++8 (ROM code, not padded: its length follows the app code around it). `main_scan` takes 21 more cycles of main-line
+time per touched scan. `cb_row` runs in the thread, called by `main_scan` after each conversion, and the exceptions inside one scan take
+16 fewer cycles on ours (`irq3_afe` -1 per call), so the scan's wall time differs by -8 to +5 cycles: the AFE-paced
+waits absorb the difference. With one more cycle in `irq3_afe` it is equal, `main_scan` stays +21 and the drift at
+1500 ms grows to +51 µs, so `irq3_afe` stays as it is. The +260 to +326 cycles per touched scan before this round
+were the divide: on the image before the fix the same run gives +269.7, after it +21.
+Lockstep after the IRQ4 and `proximity` pads (behaviour reviewer, aligned input, the 10 scenarios, image of
+9af9a4f1 with the `frame_wait` nops): every host event within the 0.77 ms bound, largest shift per scenario
+`standard` 139.2 µs, `multi6` 159.4, `targeted` 139.2, `recal` 148.5, `multi4` 166.5, `idle` 139.2, `palm` 139.2,
+`mid63` 139.2, `noack` 135.8, `palmrun` 148.6 (most of it the start-up +150 µs tolerance above; the image of
+79676ad2, with the count-down loop, gave the same within 0.1 µs); in no scenario except `idle` is the last tenth of
+the run above the largest shift before it, so nothing grows. `idle` has 8 host events and its last is the start-up
+event at 285.5 ms, 0.6 µs above the ones before it. Content identical in all except `standard`, one `0xD040` read one count apart (the known F1 timing read, at
+601.2 ms). Before these pads `standard` reached 931.8 µs (101 events over the bound) and `targeted` 598 µs, still
+growing; after the IRQ4 pads alone 687.5 and 405.3 µs, the rest from `proximity`.
+
+Flash fetch models (2026-12-10, simulator of #291). `accept.py` runs the five F1 scenarios in 16 corners (`CORNERS`):
+`word` N = 0, N = 1 and 2 with all four refill combinations, `line` 8 and 16 at N = 1 and 2, `uniform` 0.25, 0.5 and
+1.0. What it compares on top of the rules above:
+- `wfi` marks pair by the interrupts of each number taken before them, the same source events, the same loop and the
+  same frame and row (touch-firmware-sim.md, "Pairing `wfi` marks"); unpaired marks fail the check.
+- Lost wake-ups: a `wfi` in the thread whose loop read a RAM value (within 32 bytes of the `wfi`) that an interrupt
+  has changed since. None on a wait where the vendor has none.
+- The four slopes (words + beats + vectors, with and without each branch class) at every mark, from reset and since the
+  last sleep that both images have in common.
+- Events due inside a flash fetch stall (`stall_hits`): a hit is open when the event belongs to the register block
+  that the instruction accesses or can raise an interrupt there.
+  Second proof: if either image has an open hit, both run again with every such event taken before its instruction
+  (`take_events_in_stalls`: the fetch completes, then the event and its interrupt come, then the instruction). In that
+  run no mark may be late, no IRQ4 entry over its cap, no `wfi` unpaired and no lost wake-up may be over the vendor's. The fetched word counts
+  twice there, so the slopes are not judged on it.
+- IRQ4 blocked time ends at the next instruction or at a sleep. Before, a `wfi` as the first instruction after a handler
+  return was not seen and the whole sleep (up to 16366 cycles) counted as blocked. In `driver` at `word` N = 1 b0 p0 our
+  tick handler blocks 52 to 54 cycles without that error. The failing "blocked time" rows there and in `touch` at
+  `line` 16 N = 2 came from it: without it no frame of any corner is over the vendor (reviewer, 2026-12-10).
+- Instruction waits use measured durations (`insn_t0` to the next boundary) instead of static cycles, also in the IRQ4
+  caps. Flash handler instructions are compared up to every `frame_start`; the total at the end of the run counted one
+  interrupt more for the image that is ahead.
+
+Exposure of the handlers (2026-12-10, the cycles in which an interruption costs a word, E, at N = 0, 1 and 2):
+
+| Exception | vendor | ours before | ours |
+|---|---|---|---|
+| 17 | 11 / 19 / 27 | 14 / 23 / 32 | 11 / 19 / 27 |
+| 19 | 5 / 9 / 13 | 7 / 11 / 15 | 5 / 8 / 11 |
+| 20, shortest path | 30 / 49 / 68 | 29 / 48 / 67 | unchanged |
+
+- `irq3_afe` starts on the second halfword of a flash word, behind two bytes that are never executed, and loads the
+  mask before the address. Its call of the ROM is one aligned word, which has no successor in its own word. The section
+  is aligned to 8 bytes so that both handlers take as many lines as before in the `line` corners. It is written in asm outside a C
+  function, because a C function cannot start on that halfword; `stack.py` takes its frame from `NAKED_FRAMES` and
+  checks it against the code.
+- `irq1_tick` has the same instruction lengths, only in another order: both literal loads stand in the second halfword
+  of a flash word, because in the first one their flash read adds N to E, and five of the eight first halfwords take
+  one-cycle instructions. The two stack loads that fill the four cycles moved from behind the acknowledge to both
+  sides of the last branch, and the saturation is tested on the new tick value, so one compare with `0xff` follows the
+  addition.
+- Instructions, fetch words, flash reads, vectors, taken branches, duration and return span of both are as before in
+  every flash model on the path that feeds the watchdog. With the watchdog stopped exception 17 is 1 cycle shorter, at
+  a full tick counter 2 cycles; their words, flash reads and instructions are as before.
+- The order, width and value of all RAM and I/O accesses are the same, apart from the two stack loads, whose value is
+  not used: they come after the tick store, and the stopped path has one fewer, the full path two fewer. Moved inside
+  their handler: the timer status is read N + 1 cycles later and acknowledged 3 + 2N cycles later, the tick is read
+  and stored 3 + N cycles earlier, the watchdog is fed at the same cycle; the AFE status is read N + 1 cycles later
+  and acknowledged N cycles later, before the call of the ROM that everything else follows. No order of these sixteen
+  instructions reaches 11 / 19 / 27 with an earlier timer acknowledge.
+- A single 4-cycle `mrs` instead of the two stack loads also reaches the limit, but fails the step-0 gate "interrupt
+  wait in flash code" at N = 0: a longer instruction in the handler raises its mean wait and P(W>=2) over the vendor's.
+
+Alignment: `diff_sums` loads its base from a literal so that its loop starts on a flash word, `raised_map_counter` and
+two branch targets of `cb_row` have padding behind an unconditional jump or return (never executed, checked in
+`tests/test_asm.py`), and `publish` starts on a 16-byte line so that the `ack_wait` loop stays inside one line
+(`ack_loop` in `isa.py` fails the build otherwise). Every event time at N = 0 is unchanged in `idle`, `three` and
+`palm`. Flash words + beats + vectors in our image fall from 370963 to 352331 (`idle`), 606525 to 592694 (`three`) and
+1039921 to 996738 (`palm`).
+
+Result for image `264cac22` (vendor side by a separate reviewer, numbers only; simulator e2e1c9c1, `wfi` pairs still
+by the number of interrupts alone):
+- `wfi` and `touch` are never late (before: `wfi` up to +1709 cycles at `word` N = 2, `touch` up to +2533640 at `line`
+  16 N = 2).
+- Exception 17 is later by one tick in four runs: `three` at `word` N = 1 b = 1 (p = 0 and 1) and at `line` 8 N = 2,
+  `palm` at `line` 16 N = 2. In one frame of each the vendor runs past the second timer period and takes one tick
+  more, while ours reloads 69 to 370 cycles before that. Paired by frame no tick is late (closest -99). The gate pairs
+  by index and still fails there.
+- The four slopes are at most -17/-25/-20/-28 in every `word` corner except the two `three` runs above, where the extra
+  tick of the vendor shifts the pairs.
+- Lost wake-ups remain, all in ROM `main_scan`. Ours: `word` N = 2 b0 p0 `three` 1; b0 p1 `three` 11, `palm` 13; b1 p0
+  `three` 22, `palm` 26; b1 p1 `driver` 1, `three` 24, `palm` 27; `line` 16 N = 2 `driver` 1, `three` 25, `palm` 25.
+  None in the other corners and none without host traffic. Each one is the same sequence: an I²C byte wakes the core
+  about 205 cycles before the conversion ends, and the conversion interrupt falls between the check of the ROM loop and
+  its `wfi`; the next byte wakes the core about 970 cycles later. The vendor has 1/24/28 at `line` 16 N = 2 and 0 at
+  `word` N = 2 b1 p1 (reviewer of #291). The phase between host and conversion is fixed in the model, so one unlucky
+  phase repeats in most frames. Proposed, not decided: judge them over a host phase sweep.
+- Still over the vendor: the ROM thread sums of `main_scan` in `three` and `palm` (timer wake-ups, a rule is
+  proposed) and the IRQ4 cap in ROM at `word` N = 2 b1 (next paragraph).
+
+Second vendor run (2026-12-10, reviewer, numbers only): same image, 80 pairs on the simulator of 992a2b47 with the rules
+above. Preliminary, because that simulator still misses a tail-chain for an interrupt due during `bx lr` or
+`pop {..., pc}` (#290).
+- No mark of ours is later than the vendor's in any corner when exception 17 is paired by frame, reload and tick after the
+  reload. Four vendor ticks have no partner (`three` at `word` N = 1 b1 and `line` 8 N = 2, `palm` at `line` 16 N = 2):
+  our reload comes 2999 to 22803 cycles before them. No tick of ours lacks a partner.
+- The slopes since the last common sleep are over the vendor in 32 of 40 `word` pairs at N > 0, up to 142 transfers
+  without the four shifted runs and `three` at N = 2 b0 (589). Analysed below. From reset they hold except in `three` at
+  `word` N = 1 b1, where the extra tick shifted the pairs; with the correction below they hold there too.
+- 36 pairs have `wfi` without a partner, all in the conversion wait of ROM `main_scan`.
+- Lost wake-ups, ours against the vendor (`driver`/`three`/`palm`): `word` N = 2 b0 p0 0/1/0 against 0/2/0, b0 p1 0/11/13
+  against 0/2/0, b1 p0 0/22/26 and b1 p1 1/24/27 against none, `line` 16 N = 2 1/25/25 against 1/24/28.
+- Stall hits: 39 pairs have an open hit in one of the images. The second run with the events taken first adds no failure
+  that the first run does not have.
+- The IRQ4 waits over the ROM cap are 13 cycles at p = 0 and 19 at p = 1, all behind a return of IRQ3. At p = 1 the byte
+  comes during the `pop` (3.2 cycles, then the 16 of the return), which is the simulator defect; at p = 0 it comes 2.8
+  cycles into the return. The longest return span of each handler is not above the vendor's (IRQ1 19 against 21, IRQ3
+  and IRQ4 24 against 24 at `word` N = 2 b1 p0).
+
+Slopes since the last common sleep (2026-12-10, reviewer, numbers only; simulator before #296). 1640 marks are over
+the vendor in 32 of the 40 `word` pairs at N > 0. All of them are asynchronous: exceptions 17, 19 and 20 and the
+arrival of an I²C byte. No `wfi`, `frame_start`, `publish`, INT edge or `cb_row` return is over in any pair.
+- Extra work of ours: none. Between two common sleeps no context of ours (`cb_row`, exceptions 17, 19 and 20, the rest
+  of the thread) has more words or beats than the vendor's, for example `cb_row` 161 words against 168, exception 17 9
+  against 10, exception 20 24 against 26. Single contexts have up to two branches or one vector more; the sum over all
+  of them is below the vendor's at every mark.
+- Finishing earlier: 1618 marks. Ours slept earlier, so it is awake longer when the tick, the conversion end or the
+  byte comes, and the mark sees more of the same work. At the next common sleep every one is under the vendor, at
+  worst -8/-15/-9/-15. Examples: `driver` N = 1 b1 p0 at 275.77 ms +122/138/123/139, ours 707 cycles into `cb_row` and
+  the vendor 206, then -9/-18/-10/-19; `three` N = 2 b0 p0 at 407.08 ms +546/588/547/589, because the vendor lost a
+  wake-up and ours has already done the row, then -142/-251/-158/-267. Without host traffic the exception 17 marks
+  stay (`idle` N = 2 b1: three marks at each p, +2 to +9), so the host is not the cause.
+- Measurement error: 22 marks, all exception 17 in `three` at `word` N = 1 b1 (up to +15410), paired by index after
+  the vendor's extra tick. Fixed: the slopes are judged against the vendor run without the extra tick
+  (`without_ticks`: its marks, counts, handler and return). With an extra tick the slope items also fail when any
+  condition of the tick report below fails. The removed cost is the recorded cost of that handler plus one word that
+  the interrupted code may fetch again. Against vendor runs with the tick suppressed this is exact or one word too
+  strict. The vendor's times are not corrected: its marks after the tick stay 71 to 73 cycles later, less than our
+  smallest lead (89 to 106 cycles at ticks, reloads and conversion starts). The two `three` runs had no common sleep
+  after 388 ms before; now they are judged to the end: no slope from reset is over (at worst -17/-25/-20/-28), 166 marks in
+  each are over since the last common sleep (up to +124/142/124/142), and all of them are gone at the next one (at worst
+  -8/-16/-9/-17).
+
+Rules in force since 2026-12-10 (Fable's ruling; Jakub decided the tick pairing and the return class). They are items
+of the frames check, one switch each at the top of `accept.py`:
+- `GATE_ASYNC_SLOPES`, in the `word` corners. The slopes since the last common sleep are not judged at exceptions 17,
+  19 and 20 and at a byte arrival: their time comes from the timer, the ADC or the host, so a mark there says how long
+  an image has been awake. Instead all four slopes must hold
+  - at every mark of the thread, timer reload and sleep since the last common sleep;
+  - from reset at every mark, the asynchronous ones and the timer reload included;
+  - inside every handler, from its entry to every conversion start, reload write, INT edge, I²C data write and its
+    return, against the vendor's handler of the same source event (`handler_slope_rows`). The cost of a handler leaves
+    out the handlers nested in it. Without this rule a handler with one fetch word more and two cycles fewer would pass
+    everything else up to N = 2 and start every conversion a cycle later at N = 3.
+
+  No asynchronous mark may be over after the last common sleep. It is only counted if that sleep and the mark are both
+  behind the end of the run, because our run can go on longer than the vendor's recording; what was over before the end
+  shows at that sleep. Every handler needs one partner with the same marks, and a vendor sleep without a partner inside
+  a segment fails.
+- `CREDIT_WORDS_FETCHED_AGAIN`: a handler that an interrupt enters between two instructions of one flash word fetches
+  that word again. The word leaves our count in the handler-local slopes only, one per entry (a tail-chained group is
+  one entry), never a data beat, vector or branch, and only where the exposure E of our handler is known and not above
+  E of its partner in the vendor's run. E is the cycles of those own instructions of the handler whose successor
+  follows without a taken branch and starts in the word just fetched, as if nothing interrupted them: an arrival in
+  them costs the word, at every phase and from every source. `test_accept.Exposure` pins E of exceptions 17, 19 and 20
+  against the vendor's (table in "Exposure of the handlers" above), a nested entry does not change it. The word of a returning instruction that an arrival preempts (#296) counts as
+  fetched again too. E is defined for the `word` model only: in the `line` models a held line survives the ROM code, so
+  the whole time in ROM is exposed as well; there E is unknown and nothing is credited.
+- `GATE_TICK_PAIRING`: exception 17 is paired by frame, reload in the frame and tick after the reload. No tick of ours
+  may lack a partner, and reloads and conversion starts are the same and none later. A vendor tick without a partner is
+  proven by: our next reload before its expiry and the vendor's after it, our two reload writes not later, the same
+  period, no open stall hit on our reload write, the tick did not end a sleep, no polling pass of the vendor left out
+  of the fetch counts since its reload, the same watchdog count and period at the last `frame_start` before the next
+  reload, and for `TICK` between the tick and that reload (`tick_window`):
+  - ROM code clears it exactly once in both images and never reads it. A tick between the entry of `frame_start` and
+    the clear is covered too;
+  - until the clear the results of `== 0`, `< 24` and `!= 0xff` are the same in both images at every read. The check
+    is stricter than that: it takes every value read, written or held there;
+  - ours is not above the vendor's just before the clear, and both stay 0 after it;
+  - the longest interval between watchdog feeds is not above the vendor's, and we have fewer feeds by exactly the
+    unpaired ticks. Feeds of the ROM outside the tick handler and `frame_start` count too.
+
+  With the proof the vendor run is compared without the tick: its fetch words, executed instructions and blocked
+  cycles go from every later count, and a word the tick made the interrupted handler fetch again goes from the marks of
+  that handler. The handler around it does not get longer: its nested time still leaves the tick out. The longest
+  blocked stretch cannot be taken back and keeps the tick. The conditions on ticks gate in the second run with early
+  events and in the runs without a host as well.
+
+  `test_accept.TickReaders` pins the instructions of our image that load `0x20000aa0`: one in `irq1_tick` and the two
+  of `tick_wait`, which the compiler puts into `mode_loop`. The static scan cannot resolve loads with an index, so a
+  simulator test also compares it with the instructions that really read the byte, and the frames check fails when
+  any other instruction of ours reads it in a run. The factory ROM has no instruction
+  that reads `TICK` and six that write it (`frame_start`, `state_reset`, `frame_period`, `sec_helper_a`,
+  `mode6_stream`, `m6_transmit`), from a static scan by the reviewer; in 68 runs none of 21444 reads came from the ROM.
+  A vendor tick after the end of the run whose next reload our run does not have is listed as undecided and left out
+  of the vendor run like a proven one, which only lowers its counts.
+- `GATE_RETURN_CLASS`: an IRQ4 byte that arrives in the 16 cycles after the returning instruction of another handler,
+  with no instruction in between, is a class of its own: its wait is below the unstacking and the vendor's longest
+  return of that handler, and it is not later than the vendor's. The longest return and the blocked cycles with the
+  returns are not above the vendor's. The total of the return cycles is not judged but split exactly (`return_split`):
+  - a pair of returns of the same event is compared instruction by instruction: the returning instruction of ours is no
+    longer than the vendor's, and the unstacking is that of our kind (16 cycles, none before a tail-chain). Kinds are
+    to ROM, to flash, into a handler and tail-chained;
+  - the one exception is the stall of a returning instruction whose word a nested entry threw away. If only ours had to
+    fetch it again, that stall is allowed to its length; if only the vendor's, its stall is no margin for ours. It is
+    subtracted only as far as the vendor's return is longer than its shortest one of that exception without such a
+    stall: a word the returning instruction fetches in every run is not a repeated one. The log has no address of the
+    returning instruction, so this holds for an exception with one of them, or with each of them seen undisturbed;
+  - the totals differ by exactly these changes of kind and our shorter returns;
+  - every return of another kind belongs to one class below, else it fails. Times are taken inside the handler of one
+    run, never between the runs: `body` is the time from the first instruction to the end of the returning one, the
+    offset of an arrival is its distance from the first instruction, both without the handlers nested before:
+    - nested only in ours, also behind a word fetched again: the offset in our handler is below the vendor's body;
+    - flash against ROM: one kind, "thread", allowed when ours is not longer (coordinator, 2026-12-10). A shorter return
+    of ours is booked as `shorter` and never enters the expected difference, so it pays for no longer one;
+    - a chain X to Y only in ours: the offset of Y in our X is below the vendor's body of X, and our Y enters no later;
+    - X nested in Y only in the vendor's: our Y has returned before our X enters and entered no later, ours not longer;
+    - a chain X to Y only of the vendor, shorter handler: the offset of Y in our X is between our body and the vendor's;
+    - the same with our Y arriving before our X ("other order"): a new relaxation, off (`ALLOW_OTHER_ORDER`), fails
+      until Jakub decides. Its conditions are built: the vendor's offset is below our body, a nested X meets the nested
+      rule, no body of ours is longer than its partner's except by credited words, and the exception cycles of the paired
+      handlers (entry, body, return) are not above the vendor's in the run. The sum over the host phase sweep is open;
+  - the report has the count, return cycles and entry cycles of every class, and the return cycles add up to the
+    expected difference. The stall of a returning instruction fetched again is allowed only with the exposure proof.
+
+  The residual of the split is 0 whenever no return is longer than allowed. It is bookkeeping and proves nothing about
+  the matching; only the conditions of the classes do.
+
+  The class holds in the second run with every event taken before the stalled instruction as well.
+- `GATE_CHAIN_BOUND`, off: tail-chained IRQ4 entries. Proposed bound: behind a handler that blocks IRQ4 (exceptions 17
+  and 20) the length of the vendor's handler of the same index plus the chain, behind exception 19 the vendor's longest
+  returning instruction plus the chain, and none later than the vendor's.
+- `RETURN_VARIANTS`: the simulator option `return_arrival` of #296 (`preempt` by default, `tail_chain`) as one more
+  corner dimension. The variant runs where either image, in either run, has a higher-priority arrival in a returning
+  instruction (`stall`, `pop`, `branch` and `end` of `chip.return_counts`), and both variants gate. The counts of both
+  images are in the report. For `branch` and `end` the model does the same in both variants, so the second run adds no
+  proof there: the margin of ours has to cover the error of the model (touch-firmware-sim.md 2) or the arrival is judged
+  by hand. That rule is not built, so a run where ours has one of them needs a look at the report.
+
+- `GATE_MAIN_SCAN` (`mainscan.py`): the `wfi` wait loop of ROM `main_scan`, pinned from runs of our own image to
+  `0xc24e-0xc272`, 18 instructions and 31 cycles per pass. Every sleep there gets one verdict:
+  - `same`: a sleep of the other image ended by the same interrupt, in the same call after the same number of
+    conversions;
+  - `paired`: a sleep after the same interrupts in the same frame and row (the approved key), when another one ended it;
+  - `extra` of ours: the tick or the byte that ended it finds the vendor awake in the same call and conversion, and the
+    vendor did not enter the wait before us. `extra` of the vendor: ours is ahead, or entered that wait no later;
+  - `moved`: ended by the same interrupt in both, ours being ahead. No real run has one;
+  - `lost`: the exit condition was already true. Ours is not settled and stays in the ROM sums until the host phase
+    sweep exists and passes (`LOST_JUDGED_BY_SWEEP`, off);
+  - `unproven`: anything else, also every sleep only a conversion ended. It fails.
+
+  Settled sleeps are no longer unpaired `wfi` marks or vendor sleeps alone. Extra passes of both images, and lost ones of
+  the vendor, leave the ROM thread sums, so the vendor's extra passes are no margin for ours. Per call: the cycles add up
+  to 0, the loop differs by whole passes, conversions and callbacks are as many and none later, no more ROM instructions
+  outside the loop, no more flash and handler cycles where the byte count is equal; duration and active cycles not above
+  the vendor's without host traffic and in every call with an extra pass of ours. Without host traffic also every
+  conversion interval, equal interrupt counts and no lost wake-up. A tick more of the vendor in a call is no margin: its
+  longest tick handler and one fetch leave the vendor's cycles for each. Once the sweep judges the lost wake-ups
+  (`LOST_JUDGED_BY_SWEEP`), a callback behind one of ours may be later by the length of that sleep and its handler, less
+  the vendor's own lost sleep there; until then it may not. `three` and `palm` run without a host in every corner as
+  well.
+
+  A call the end of the run cuts off is judged whole: both runs go on until it has returned, ours also until the
+  vendor's partner of that call has (`finish_scan`, 100 ms at most). So every call of ours that began before the end
+  is compared, and every sleep in it, also after the end. We have begun as many calls by the end as the vendor. A call
+  that does not return fails, there is no proof that replaces the return. What the vendor does after its old limit, 8
+  ms behind the end, is no permission: it raises neither the number of events allowed nor the lost wake-ups nor the
+  longest latency from `wfi`. A lost wake-up after the end counts when its call began before the end, in both images.
+
+Not built yet: the host phase sweep for the lost wake-ups of `main_scan`, and the tick sweep in steps of one cycle around
+the end of the row work. Until then every lost wake-up fails as before.
+
+First vendor runs of `GATE_MAIN_SCAN` (2026-12-10, reviewer, numbers only; 38 pairs: every `word` corner at N > 0 in
+`three`, `palm` and `driver`, `three` at N = 0 and `line` 8, `palm` at `line` 16, three of `touch` and `idle`, eight
+without a host; image `264cac22...`; without the second run with early events and the `tail_chain` variant):
+- 30 of 38 pass, all eight without a host. Nothing of ours is late in any pair, every call adds up, the sleeps differ by
+  whole passes. Without a host no call, no active time and no interval is longer than the vendor's.
+- Sleeps of ours: 41696 `same`, 126 `paired`, 203 `extra`, 101 `lost`, 4 `unproven`. Vendor sleeps alone: 3 left, all in
+  `palm` at `line` 16, which does not gate.
+- Six pairs fail on the duration of one call (`three`, `palm`, `driver` at `word` N = 1 b1, +147 and +148 cycles). The same
+  byte is taken inside our conversion handler and before the conversion in the vendor's run. Ours has 251 and 277 active
+  cycles less in that call (seen in `three`) and ends 1096 and 786 cycles earlier. Cause: the rule compares one host phase.
+- `three` at `word` N = 2 b0 p1 has one `unproven` sleep in the call the end of the run cuts off, `palm` at `line` 16
+  three: ours slept 18 to 62 cycles until the conversion, the vendor was awake in the loop.
+- The sums of the ROM thread that are still over are not timer wake-ups. They are the passes after our lost wake-ups
+  (18 instructions each) and `noise_listen`, whose polling loop runs 7 to 13 times more in frames with host bytes because
+  our handlers are shorter. `noise_listen` outside of host traffic has no excess. Its phase rule is not in force.
+
+Vendor rerun of 34 pairs on these rules (2026-12-10, reviewer, numbers only; every `word` corner in `driver`, `palm`
+and `three`, eight in `touch` and `idle`, `three` at `line` 8 and `palm` at `line` 16 N = 2; 29 of them with the second
+run with early events; simulator before #296, our image `264cac22...`, firmware unchanged):
+- Ticks: 34 of 34 pass, 29 of 29 in the second run. Four vendor ticks have no partner (`three` at `word` N = 1 b1 p0
+  and p1 and at `line` 8, `palm` at `line` 16), all proven. `TICK` holds 1 against 2, the longest interval between
+  feeds is 219672/219818 cycles at most (ours/vendor), the feeds are 62/63 and 368/369, and our
+  reload comes 69 to 370 cycles before our own timer would have expired. No unknown instruction of ours reads `TICK`.
+- Asynchronous slopes: 15 of 34 pass. Thread marks at most 0, from reset at most -10, at the next common sleep at most
+  -8, none over after the last one. Two rules fail:
+  - handler slopes in 6 `word` pairs (58 marks; `driver` b0 p1, `palm` b0 p0 and p1, `three` b0 p0 and p1 and b1 p1,
+    all N = 2): always exception 19 by exactly one fetch word, with a byte nested only in our handler. It is the word
+    fetched again, so no work of the handler is over and the firmware was left alone: the only change would move the
+    handler away from the byte, which is ruled out. With `CREDIT_WORDS_FETCHED_AGAIN` all `word` pairs pass.
+    `palm` at `line` 16 has 3 more, which do not gate;
+  - a vendor sleep without a partner in 16 pairs, 392 in all. They are waits of `main_scan`, settled by
+    `GATE_MAIN_SCAN` above.
+- Returns: 2 of 34 pass (`touch` at b0). No return is longer than the vendor's instruction allows, none is unpaired,
+  the residual is 0 (which follows from the first and is no proof), and the waits, the longest return and the blocked
+  cycles hold everywhere, in the second run too.
+  The total of the return cycles differs by -2169 to +1108, all of it changes of kind. What fails is only the matching
+  of changes the ruling does not name: back to flash against ROM code (530, no cost), a chain only in ours (266), a
+  nested entry only of the vendor (148), and a chain only of the vendor (237), where the two events come in the other
+  order: the vendor runs exception 20 first and chains into 19. In 212 cases the byte nests into our 19, in 25
+  (`three` at `line` 8) our 19 has already finished. None comes from a shorter handler of ours. The classes above
+  settle the first three on these recordings; the last one is the other order and fails.
+- The sums of the ROM thread are over in 12 pairs, as before. The cause given here first, the timer wake-ups of
+  `main_scan`, was wrong: see the first vendor runs of `GATE_MAIN_SCAN`.
+
+Vendor run of the 43 priority pairs on head `48d3296e` (2026-12-10, reviewer, numbers only; the 34 pairs above and the
+38 of `GATE_MAIN_SCAN`, with early events and the `tail_chain` variant, simulator with #296, image `264cac22...`):
+- 13 of 43 pass every rule (4 of the 34, 9 of the 38); `GATE_MAIN_SCAN` alone passes in 30 of the 38, as before. No
+  miss, no finding, every call returned and has its partner, all conditions on ticks hold.
+- E of exceptions 17, 19 and 20, ours against the vendor's (20: the shortest path): 14/11, 7/5 and 29/30 cycles at
+  N = 0, 23/19, 11/9 and 48/49 at N = 1, 32/27, 15/13 and 67/68 at N = 2. Exception 19 is 2 cycles above the vendor's
+  in all 5202 pairs of `driver`, so no word is credited. Its flash cycles are equal (22, 31, 40).
+- Handler slopes: 81 invocations over, all exception 19, each by one word fetched again. 53 come from a preempted
+  returning instruction, which E leaves out and whose window is equal in both images; 28 from an ordinary nested byte,
+  where the 2 cycles of E are a real difference of the firmware.
+- Returns: 464 without a class. 237 are the other order; 132 of exception 17 to flash against ROM code and 39 nested
+  only of the vendor are 1 or 2 cycles shorter in ours and fail only on the demand for equal cost; 56 are fetched
+  again only in ours. The exception cycles of ours are above the vendor's in no run.
+- Lost wake-ups at N = 2, ours against the vendor's (b0 p0, b0 p1, b1 p0, b1 p1): `three` 1/2, 11/2, 12/0, 24/0;
+  `palm` 0/0, 13/0, 13/0, 27/0; `driver` 1/0 at b1 p1. None makes a call later. One host phase cannot judge them.
+- The ROM thread sums add up from 18 instructions per lost wake-up, the polling of `noise_listen` in frames with host
+  bytes, `recal` (-90 to +90 in one frame) and -318 before the first frame.
+- The `unproven` sleep of `three` at `word` N = 2 b0 p1 was not caused by the cut: the call now runs to its return, 214
+  cycles shorter than the vendor's, and a sleep only a conversion ended still has no rule.
+- The six pairs with a call longer by 147 and 148 cycles are the same as before.
+- Not gated: at N = 2 b0 one call each of `three`, `palm` and `driver` is 14 to 40 cycles longer without an extra pass
+  (`longer_calls_without_an_extra_pass`).
+- No run has an arrival in `branch` or `end`; the four variants all started because of `pop`.
+
+The same 43 pairs with the lower exposure and the return rules above (2026-12-10, reviewer, numbers only; image
+`0a6fbdec...`; vendor side identical in every run that can be compared):
+- 20 of 43 pass every rule, the same 20 as image `264cac22...` under the new rules (13 under the old ones);
+  `GATE_MAIN_SCAN` alone passes in 35. No miss, no finding, every call returned.
+- Handler slopes fail in no pair (before: 8). 83 invocations are over, all exception 19, all by one word fetched
+  again, and all are credited. E of ours is larger than the vendor's in no pair of invocations.
+- Returns without a class: 242 (464 before; 293 with the new rules alone). 237 are the other order, 5 in `palm` at
+  `line` 16 are fetched again only in ours, 24 cycles against 22 allowed.
+- Pairs that still fail, per rule: ROM thread instructions, wait and P(W>=1) 13 each, P(W>=2) 11; returns of another
+  kind 8; `wfi` pairs 8; lost wake-ups 7; `main_scan` no more work 6, sleep matched 2; return no longer and total
+  return cycles 1 each.
+- The step-0 gate "interrupt wait in flash code" passes in all five scenarios, with the values of `264cac22...`.
+- Three conditions fail in two runs with early events which `264cac22...` did not start (`palm` and `driver` at `word`
+  N = 2 b0 p1); the main runs of these pairs fail them with both images.
+
+Image `0a6fbdec...` against `264cac22...`, both ours, all 7 scenarios in all 16 corners (112 runs):
+- In 97 runs no event is later and no count is higher.
+- In seven runs with host bytes events are later. `three` and `palm` at `word` N = 2 b0 p1: up to 44 and 39 cycles, with
+  8 and 13 more words fetched at the end. At most 3 cycles and one word: `three` at N = 1 b1 p1, N = 2 b0 p0 and N = 2
+  b1 p1, `palm` at N = 2 b0 p0, `driver` at N = 2 b0 p1. The handlers themselves cost the same; a host byte meets
+  exception 19 at another place and the interrupted word is fetched again. One host phase cannot judge that.
+- In the other eight, all at `line` 16, the image is faster, so a tick interrupts another place of a loop: up to 11
+  more taken branches and one more flash read counted up to a tick, 514 to 1508 words fewer up to the last
+  `frame_start`. In `palm` at N = 2 this moves one tick behind the next `frame_start` and leaves one out (123 against
+  124), so the pairs by index shift; paired by frame no event is later there.
+
+The first reports on nine vendor pairs (2026-12-10, reviewer, numbers only; six on this simulator, three with the fix
+of #296; before the rules above):
+- Ticks: all conditions hold. In the three pairs with an extra vendor tick our reload comes 108 and 69 (`three` at
+  `word` N = 1 b1 p0 and p1) and 370 cycles (`palm` at `line` 16 N = 2) before our own timer would have expired again.
+  `TICK` is 1 for ours and 2 for the vendor at the next `frame_start`, so the proof uses the vendor's state after its
+  last frame without an extra tick (1). The watchdog count is 0 at every `frame_start`, so that part tests nothing.
+- Returns: `palm` at `word` N = 2 b1 p0 has 27 entries with a wait of 13.2 cycles, on both simulators. The waits of
+  19.2 cycles at p1 (`palm` 27, `three` 25) were the simulator defect; with the fix they are tail-chained. Two pairs
+  fail, in neither is a return of ours longer: `palm` at `line` 16 N = 2 has 47888 return cycles of exception 19
+  against 47882 (30 nested bytes against 27, 2 cycles each to fetch the line again), `three` at `word` N = 2 b0 p0
+  51939 against 51402 because 48 returns of the vendor tail-chain against 22 of ours.
+- Tail-chains: 27 and 25 entries of ours at p1 with the fix, none of the vendor's, all behind exception 19, latency
+  11.2 cycles against a bound of 18, none late. No run has a chain behind exception 17 or 20.
+- Arrivals in a returning instruction: the same 27 and 25 of ours, none of the vendor's, and one more of ours in
+  `driver` at `word` N = 2 b1 p1. Of the pairs run so far only these need the second variant of the simulator.
+- Lost wake-ups with the fix, ours against the vendor: `palm` at `word` N = 2 b1 13/0 (p0) and 13/0 (p1), `three` b1
+  p1 12/0; without it 26/0 and 27/0 in `palm`. The fix alone removes about half of them.
+
 **Step 6 status (2026-12-07).** Built: `frame_wait` runs the `D105` path of touch-firmware.md 5.1 step 2 in a
 `noinline` `deep_sleep`: `0x40001038` = 1 (8-bit), `0x40000000 |= 8`, `rom_deep_sleep(0)`, then INT high, flag bit 4
 cleared, `wfi` until flag bit 4 (`D106`), `0x40001038` = 0, flag bit 0 set. Like the vendor it leaves flag bit 3 set;
@@ -739,7 +1234,8 @@ G-PWR-1: `cfg[9]` = 2 is not the documented wake bit, reproduced as it is). The 
 mode 0 runs the frame loop, which sets flag bit 0 at each entry and returns once a frame ends in mode 6; mode 6 calls
 `rom_mode6_stream` (no arguments, veneer `0xdf28`); any other mode byte is re-read until it changes. A first version
 with a returning frame loop had to save callee-saved registers and gave a stack margin of 52; the noreturn loop keeps
-the static peak at 700 of 768, margin 68. The alternate channel tables `cfg+0x188..0x1f7` are now the 4 + 28 entries of
+the static peak at 700 of 768, margin 68 (716, margin 52, after F1: outside the scan `rom_detect` 512 →
+`noise_stat_cm` → `common_mode_rows` 584 + IRQ4 96 + IRQ0 36; every frame decoded from the code). The alternate channel tables `cfg+0x188..0x1f7` are now the 4 + 28 entries of
 touch-firmware-config.md 3.4 (mode-6 types `0xCD`/`0xEF` read channel entries 4-16; a zero entry would make the ROM
 store to flash `0x0000`); the S configuration has the same bytes there. Images: vendor configuration sha256
 `853afd5b...effed`, S `f2218f0e...ecbfcd`. 96 host tests.
@@ -889,7 +1385,7 @@ image when the version is not higher (touch-firmware.md 14.6 item 5) **[C]**.
 
 | Gap | Effect on the application | Plan |
 |---|---|---|
-| G-BOOT-4 | RAM content at entry | zero both RAM regions at start (section 2) |
+| G-BOOT-4 | RAM content at entry | both RAM regions written in full at start (section 2), start-up no later than the vendor's except through flash wait states (section 7, F1; decided 2026-12-07/08) |
 | G-BOOT-2, G-BOOT-5 | what the boot code checks | keep `0x1dd4-0x1dfb` byte for byte, correct checksum |
 | G-BOOT-9 | ROM of other units | fingerprint check, step 7; only the development panel is targeted |
 | G-MEM-1, G-MEM-2 | RAM size, real stack depth | no RAM above `0x20000aef`; static check and emulator high-water; a measured value needs a flash |
