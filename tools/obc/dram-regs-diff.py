@@ -20,6 +20,13 @@ EXPLAINED = {
     ("pctl", 0x0F4): (0x000F012F, 0x0000012F, "RANKCTL: bits 19:16, written by mainline at every rate; the gaps in bits 11:0 are equal"),
 }
 
+REPORTED = {
+    ("phy", 0x3E4): "DLL status",
+    ("phy", 0x3E8): "DLL status",
+}
+STANDBY = ("grf", 0x534)
+STANDBY_BITS = 0x3FFF
+
 EXTRA_BLOCKS = ("cru", "ddrgrf", "grf")
 EXTRA_BITS = {
     ("cru", 0x024): 0xFBFF,
@@ -83,6 +90,10 @@ def against_open(model, vendor, opened, same_rate):
         value, theirs = opened[key][0], vendor[key][0]
         if key in VOLATILE:
             continue
+        if key in REPORTED:
+            if value != theirs:
+                print(f"reported  {name(key)}: 0x{value:08X}, vendor 0x{theirs:08X}: {REPORTED[key]}, not counted")
+            continue
         if key in GATES:
             if same_rate and abs(value - theirs) > GATE_TOLERANCE:
                 bad += 1
@@ -113,6 +124,15 @@ def against_open_extra(model, vendor, opened):
         ours, known = model.get(key, (0, 0))
         written = ours >> 16 & known & 0xFFFF
         bits = EXTRA_BITS.get(key, 0xFFFF)
+        if key == STANDBY:
+            bits &= ~STANDBY_BITS
+            standby = value & STANDBY_BITS
+            verdict = "the vendor's BL31 sets them for DDR standby, 0 is allowed"
+            if standby:
+                bad += 1
+                verdict = "only 0 is allowed"
+            print(f"{'BAD' if standby else 'allowed'}  {name(key)}: 0x{standby:04X} in bits 0x{STANDBY_BITS:04X}, "
+                  f"vendor 0x{theirs & STANDBY_BITS:04X}: {verdict}")
         if (ours ^ value) & written & bits:
             bad += 1
             print(f"BAD  {name(key)}: 0x{value & 0xFFFF:04X} on the panel, the TPL writes 0x{ours & 0xFFFF:04X} in bits 0x{written:04X}")

@@ -185,6 +185,18 @@ EOP
 		sed "s/^$key .*/$key 0x000000A5/" "$tmp/open-666" >"$tmp/bad"
 		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
 	done
+	for key in "phy 0x3e4" "phy 0x3e8"; do
+		for rate in 333 666; do
+			open=$tmp/dump-333
+			[ "$rate" = 333 ] || open=$tmp/open-666
+			sed "s/^$key .*/$key 0x000000A5/" "$open" >"$tmp/reported"
+			ok $diff_py "$tmp/model/model-$rate.txt" "$tmp/dump-666" "$rate" "$tmp/reported" >"$tmp/out"
+			ok said "^reported  $key: 0x000000A5, vendor 0x00000000: DLL status, not counted$"
+		done
+	done
+	sed 's/^msch 0x1000 .*/msch 0x1000 0x000000FF/' "$tmp/open-666" >"$tmp/bad"
+	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
+	ok said '^BAD  msch 0x1000: '
 	sed '/^phy 0x24 /d' "$tmp/open-666" >"$tmp/bad"
 	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/dump-666" 666 "$tmp/bad" >"$tmp/out"
 
@@ -202,6 +214,19 @@ EOP
 	for key in "cru 0x20" "ddrgrf 0x4" "grf 0x534" "ddrgrf 0x20"; do
 		awk -v k="$key" '$1 " " $2 == k { $3 = "0x0000A5A5" } 1' "$tmp/extra-666" >"$tmp/bad"
 		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/extra-666" extra "$tmp/bad" >"$tmp/out"
+	done
+	sed 's/^grf 0x534 .*/grf 0x534 0x00003FFF/' "$tmp/extra-666" >"$tmp/vendor-extra"
+	ok $diff_py "$tmp/model/model-666.txt" "$tmp/vendor-extra" extra "$tmp/extra-666" >"$tmp/out"
+	ok said "^allowed  grf 0x534: 0x0000 in bits 0x3FFF, vendor 0x3FFF: "
+	ok said '^extra read-out: 11 registers, 0 bad$'
+	for v in 0x3FFF 0x0001 0x2000 0x4000 0x8000; do
+		sed "s/^grf 0x534 .*/grf 0x534 0x0000${v#0x}/" "$tmp/extra-666" >"$tmp/bad"
+		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/vendor-extra" extra "$tmp/bad" >"$tmp/out"
+		ok said '^BAD  grf 0x534: '
+	done
+	for key in "cru 0x2c" "cru 0x30" "ddrgrf 0x0"; do
+		awk -v k="$key" '$1 " " $2 == k { $3 = "0x00005A5A" } 1' "$tmp/extra-666" >"$tmp/bad"
+		ok not $diff_py "$tmp/model/model-666.txt" "$tmp/vendor-extra" extra "$tmp/bad" >"$tmp/out"
 	done
 	sed 1d "$tmp/extra-666" >"$tmp/bad"
 	ok not $diff_py "$tmp/model/model-666.txt" "$tmp/extra-666" extra "$tmp/bad" >"$tmp/out"
