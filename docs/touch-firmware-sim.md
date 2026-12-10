@@ -863,24 +863,47 @@ mutants), and the vendor-run digests it records must be reproduced by anyone who
 shows at the next run. `verify-all` runs on the uncommitted tree by design (the attestation is committed with the
 change it attests) and does not record a commit.
 
-**Effect of the return window fix (2026-12-10, #296).** These numbers are from e683d9a8, where every arrival up to E
-tail-chained (now `return_arrival` `tail_chain`); the numbers with `preempt` are still to be measured. The golden digest of the open test firmware and every digest
-of the quick tier (null test, vendor and S) are unchanged, so none of these observables shows the old defect. In the
-scenarios of the route A gate (five scenarios, `uniform` N = 0, `word` N = 1 b0 p0 and all four refill
-combinations of `word` N = 2, our image of #275 at fef025f4 and the vendor image) 54 of 60 runs are identical. Six
-have arrivals in the window, and all of these now tail-chain, 26 cycles earlier:
+**Effect of the return window fix (2026-12-10, #296).** The golden digest of the open test firmware and every digest and
+call count of the quick tier (null test, vendor and S) are the same before the fix, with `tail_chain` and with the
+default `preempt`, so none of these observables shows the old defect or the option.
 
-| Run | Arrivals in the window (exception) | Worst latency of exception 20, cycles | Lost wake-ups |
-|---|---|---|---|
-| ours, N = 2 b1 p1, `driver` / `three` / `palm` | 1 / 25 / 27 (20) | 37.2 → 21.0 | 1 / 24 / 27 → 0 / 12 / 13 |
-| ours, N = 2 b1 p0, `three` / `palm` | 12 / 13 (19) | 31.2, unchanged | 22 / 26 → 12 / 13 |
-| vendor, N = 2 b0 p1, `three` | 1 (17) | 28.3, unchanged | 2, unchanged |
+Gate scenarios: five scenarios, N = 0, `word` N = 1 b0 p0 and the four refill combinations of `word` N = 2, our image of
+#275 (sha256 `264cac22...`, built by fef025f4) and the vendor image, 60 runs (separate reviewer, numbers only).
+`stall`, `branch` and `end` are 0 in all of them, and every counter is 0 at N = 0 and N = 1 and in `idle` and `touch`.
+The other runs, all at N = 2, with the default `preempt`; the numbers in brackets are exceptions:
 
-The saved cycles add up over the frames, so INT edges of our image move by up to 519 cycles (21.5 µs); the contents
-and the order of the host events do not change. The arrivals of exception 20 in our b1 p1 runs interrupt a handler of
-lower priority, where the chip may preempt instead of tail-chaining (G-SIM-33), so this gain rests on the model. One
-run samples one phase between the host and the frames, so these counts are no rates: with random delays of the host
-both images have about the same number of window arrivals (58 ours, 54 vendor) and of lost wake-ups (30 and 27).
+| Corner | Scenario | Ours: `pop` | `tail` | `unstacking` | `stacking` | Vendor: `pop` | `unstacking` |
+|---|---|---|---|---|---|---|---|
+| b0 p0 | `driver` / `three` / `palm` | 0 | 0 | 0 / 11 / 13 | 0 | 0 | 2 / 58 / 56 (19, 20) |
+| b0 p1 | `driver` / `three` / `palm` | 0 | 0 | 1 / 13 / 14 | 0 / 12 / 13 (20) | 0 / 1 (17) / 0 | 2 / 58 / 56 (19, 20) |
+| b1 p0 | `driver` / `three` / `palm` | 0 | 0 / 12 / 13 (19) | 2 / 37 / 41 (19, 20) | 0 | 0 | 0 / 9 / 0 (17) |
+| b1 p1 | `driver` / `three` / `palm` | 1 / 25 / 27 (20) | 0 | 1 / 15 / 14 (17, 19) | 0 | 0 | 1 / 1 / 1 (17) |
+
+`tail` and `stacking` are 0 in the vendor image. Four scenarios and corners have a higher-priority arrival in a returning
+instruction of either image, so there both variants count for the gate (`preempt` / `tail_chain`):
+
+| Run | Image | Worst latency of exception 20, cycles | Lost wake-ups | INT edges of `preempt` against `tail_chain`, worst |
+|---|---|---|---|---|
+| b1 p1, `driver` | ours | 21.1 / 21.0 | 1 / 0 | 25 cycles (1.0 µs) later |
+| | vendor | 26.6 / 26.6 | 0 / 0 | none |
+| b1 p1, `three` | ours | 21.5 / 21.0 | 24 / 12 | 559 cycles (23.1 µs) later |
+| | vendor | 26.6 / 26.6 | 0 / 0 | none |
+| b1 p1, `palm` | ours | 21.5 / 21.0 | 27 / 13 | 610 cycles (25.2 µs) later |
+| | vendor | 26.6 / 26.6 | 0 / 0 | none |
+| b0 p1, `three` | ours | 34.6 / 34.6 | 11 / 11 | none |
+| | vendor | 28.3 / 28.3 | 2 / 2 | none |
+
+- INT edges, ours minus vendor, worst case in both variants: 1057 cycles (43.7 µs) earlier at b1 p1 and 779 cycles
+  (32.2 µs) earlier at b0 p1 `three`. No edge of our image is later than the vendor's in any run. The contents and the
+  order of the host events do not depend on the variant.
+- Each of the 25 arrivals of our b1 p1 `three` run starts exception 20 7 cycles later with `preempt` and resumes the
+  thread 33 cycles later (26 + 7).
+- At e683d9a8, where every arrival up to E tail-chained, the lost wake-ups of our b1 p1 runs fell from 1 / 24 / 27 to
+  0 / 12 / 13. With `preempt` that gain is gone, so it rests on the variant.
+- In our b1 p0 runs `three` / `palm` the fix lowers the lost wake-ups from 22 / 26 to 12 / 13 in both variants (worst
+  latency 31.2 cycles). These are the `tail` arrivals of exception 19: if the chip decides before E, the gain is gone
+  (G-SIM-33).
+- One run samples one phase between the host and the frames, so these counts are no rates.
 
 ## Open questions (provisional IDs)
 
