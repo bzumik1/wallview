@@ -160,8 +160,11 @@ unicorn runs the instructions; everything around them is written in Python [C, s
     cycles later, behind a transfer that is still waiting, in either image of a comparison [I].
   - A timed event (timer expiry, end of a conversion, I²C event) that falls into the fetch stall of an instruction is
     applied after that instruction. An access to a peripheral that fetched its own word therefore still sees the state
-    from before the event, although its stamp is up to N cycles after it; on the chip it would see the event. Only an
-    access at the start of a new word is affected, so a comparison has to count these accesses in both images [I].
+    from before the event, although its stamp is up to N cycles after it; on the chip it would see the event. An
+    access is affected when an event is due at or before its stamp (`next_event_time() <= now()`). A comparison has to
+    count these accesses in both images and show for each that the event does not change what the access reads, clears
+    or overwrites; otherwise the marks after it are not valid in that corner [I]. The image of #275 at d4ddb9cc has at
+    most 28 of them in a run, all with an event of another peripheral, and the vendor image has none.
   - The two flash reads of the reset vector (stack pointer and reset handler) are not charged; every image pays them
     once per reset.
   - ROM fetches cost 0 because the ROM's wait states are unknown (G-TIME-3).
@@ -196,16 +199,21 @@ unicorn runs the instructions; everything around them is written in Python [C, s
   look at these separately.
 - **Pairing `wfi` marks.** Two images can sleep a different number of times, so a comparison pairs the `wfi` marks
   not by their index but by the interrupts taken before them: the same number of interrupts of every exception
-  number. The total alone is not enough, because one interrupt more on one side shifts every later pair.
+  number. The total alone is not enough, because interrupts of different numbers can swap their order.
   Sleeps with the same interrupts before them (a masked interrupt wakes without being taken) are paired in order, and
   what is left over is unpaired.
+  - The k-th interrupt of each number has to come from the same source event in both images (timer expiry, conversion,
+    byte of an I²C transfer). From the first one that does not, or if the numbers differ at the end of the run, later
+    marks are unpaired until the difference is explained: one interrupt more on one side shifts every later pair and
+    can hide lateness.
   - Equal interrupts do not make a true pair: in #291 one pair joined sleeps of two different rows in `main_scan`.
     Both sleeps have to be in the same loop and wait for the same thing (frame, row). If not, both are unpaired.
   - A paired mark of ours that is later counts as lateness until that mark has been inspected (the loop, the
     interrupts before it, which image slept more, the active cycles of both) and shown to fall under an approved rule.
     A difference in the number of sleeps alone explains nothing.
   - A lost wake-up is a `wfi` executed although its exit condition is already true: the interrupt came between the
-    check and the `wfi`. It costs time without any work, so it has to be counted separately for both images.
+    check and the `wfi`. It costs time without any work, so it is counted separately for both images. Our
+    image must not have more of them than the vendor image in any run, and none where the vendor image has none.
   - An unpaired mark is never dropped. An unpaired `wfi` of the vendor image is a sleep that our image missed, a
     regression unless it is explained. An unpaired `wfi` of ours needs a one-to-one proof that our image slept where
     the vendor image was still awake, in a wait loop for which such a wake-up has been approved.
