@@ -77,12 +77,14 @@ class StartupMmio(unittest.TestCase):
         self.assertEqual(self.io(), [(0, "R", self.address, 1, None)])
 
 
-def frames(events, irq4, thread_max=5, handler_max=4, rom_max=3, cycle_ps=1, end=10 ** 6, blocked=(0, 0)):
+def frames(events, irq4, thread_max=5, handler_max=4, rom_max=3, cycle_ps=1, end=10 ** 6, blocked=(0, 0),
+           wfi_keys=(), counts=None):
     regions = {r: {"max": m} for r, m in (("flash thread", thread_max), ("flash handler", handler_max), ("cb_row", 3),
                                           ("rom thread", rom_max), ("rom handler", rom_max))}
     return {"events": {kind: [t for t in times if t <= end] for kind, times in events.items()}, "events_all": events,
             "irq4": irq4, "regions": regions, "cycle_ps": cycle_ps, "end_ps": end, "entry_cycles": 16,
-            "blocked": {"cycles": blocked[0], "longest": blocked[1]}, "rom_frames": [], "rom_frames_all": []}
+            "blocked": {"cycles": blocked[0], "longest": blocked[1]}, "rom_frames": [], "rom_frames_all": [],
+            "wfi_keys": wfi_keys, "counts": counts or {}}
 
 
 class FramesGate(unittest.TestCase):
@@ -104,7 +106,8 @@ class FramesGate(unittest.TestCase):
         self.assertEqual((row["rom"]["n"], row["rom"]["late"], row["rom"]["max_late"], row["rom"]["over_cap"]),
                          (3, 2, 2, 1))
         self.assertEqual(row["rom"]["latency_ours"], {"mean": 53 / 3, "max": 19})
-        self.assertEqual(self.irq4_row(ours, vendor, 1.0)["rom"]["over_cap"], 0)
+        slower = dict(vendor, regions=dict(vendor["regions"], **{"rom thread": {"max": 4}}))
+        self.assertEqual(self.irq4_row(ours, slower, 1.0)["rom"]["over_cap"], 0)
 
     def test_arrivals_while_pending_belong_to_one_entry(self):
         vendor = frames({"irq4 arrival": [80, 90, 180], "exception 20": [100, 197]}, ["rom", "rom"])
@@ -124,11 +127,33 @@ class FramesGate(unittest.TestCase):
         self.assertEqual({k: row["flash"][k] for k in ("n", "late", "max_late", "over_cap")},
                          {"n": 2, "late": 2, "max_late": 5, "over_cap": 1})
 
-    def test_exc20_cap_grows_by_the_flash_wait_states(self):
+    def test_exc20_cap_is_the_longest_measured_duration_alone(self):
         vendor = frames({"exception 20": [100]}, ["flash thread"])
+        stalled = frames({"exception 20": [100]}, ["flash thread"], thread_max=6)
         ours = frames({"exception 20": [105]}, ["flash thread"])
-        self.assertEqual(self.irq4_row(ours, vendor, 1.0)["flash"]["over_cap"], 0)
-        self.assertEqual(self.irq4_row(ours, vendor, 0.0)["flash"]["over_cap"], 1)
+        self.assertEqual(self.irq4_row(ours, vendor, 1.0)["flash"]["over_cap"], 1)
+        self.assertEqual(self.irq4_row(ours, stalled, 1.0)["flash"]["over_cap"], 0)
+
+    def test_wfi_pairs_by_the_interrupts_taken_and_keeps_unpaired_marks(self):
+        vendor = frames({"wfi": [100, 200, 300]}, [], wfi_keys=[(1, 0, 1, 0), (1, 0, 2, 0), (1, 1, 2, 0)])
+        ours = frames({"wfi": [90, 150, 310]}, [], wfi_keys=[(1, 0, 1, 0), (1, 1, 1, 0), (1, 1, 2, 0)])
+        row = accept.frames_rows(ours, vendor, 0.0)["wfi"]
+        self.assertEqual((row["late"], row["late_wfi"]), (1, [[[1, 1, 2, 0, 1], 10]]))
+        self.assertEqual((row["unpaired_ours"], row["unpaired_vendor"]), ([[1, 1, 1, 0, 1]], [[1, 0, 2, 0, 1]]))
+
+    def test_repeated_wfi_after_the_same_interrupts_pair_in_order(self):
+        vendor = frames({"wfi": [100, 110]}, [], wfi_keys=[(1, 0, 1, 0)] * 2)
+        ours = frames({"wfi": [100]}, [], wfi_keys=[(1, 0, 1, 0)])
+        row = accept.frames_rows(ours, vendor, 0.0)["wfi"]
+        self.assertEqual((row["late"], row["unpaired_ours"], row["unpaired_vendor"]), (0, [], [[1, 0, 1, 0, 2]]))
+
+    def test_slopes_take_the_worst_mark_of_each_branch_weighting(self):
+        vendor = frames({}, [], counts={"publish": [(10, 5, 1, 4, 2), (20, 9, 2, 8, 2)]})
+        ours = frames({}, [], counts={"publish": [(11, 5, 1, 2, 3), (19, 9, 2, 8, 2)]})
+        rows = accept.slope_rows(ours, vendor)
+        self.assertEqual([row["excess"] for row in rows.values()], [1, -1, 2, 0])
+        self.assertEqual(rows["flash words, data beats and vectors"]["over"], 1)
+        self.assertEqual(rows["flash words, data beats and vectors"]["index"], 0)
 
     def test_rom_regions_and_blocking_are_held_to_the_vendor(self):
         def frame(rom_insns, blocked):

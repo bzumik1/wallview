@@ -4,6 +4,7 @@ import bisect
 import datetime
 import hashlib
 import json
+import os
 import platform
 import re
 import struct
@@ -52,7 +53,7 @@ STEP0_COUNTER_START_MS = 410
 STEP0_STARTUP_CHECK = ("step0 start-up against the vendor image (RAM zero, kept, random 1 and 2; power-on, reset line, "
                        "watchdog, SYSRESETREQ)")
 STEP0_FRAMES_CHECK = ("step0 frames against the vendor image (take_point instr; idle, touch, driver, three, palm; "
-                      "flash_fetch_ws 0, 0.25, 0.5, 1.0): nothing later, exc 20 in flash code within the cap")
+                      "every corner of the flash fetch model): nothing later, exc 20 in flash code within the cap")
 STEP0_INJECT_CHECK = "step0 watchdog reset and HardFault at every reset_handler instruction (take_point instr)"
 STEP0_WAIT_CHECK = ("step0 interrupt wait in flash code against the vendor image (take_point instr; idle, touch, "
                     "driver, three, palm)")
@@ -62,6 +63,32 @@ STARTUP_RESETS = ("reset line", "watchdog", "SYSRESETREQ")
 STARTUP_SEGMENT_MS = 120.37
 STARTUP_RESET_HOLD_MS = 5
 STARTUP_FLASH_WS = (0.25, 0.5, 1.0)
+
+
+def uniform_corner(ws):
+    return {"flash_ws_model": "uniform", "flash_fetch_ws": ws}
+
+
+def word_corner(ws, branch, busy):
+    return {"flash_ws_model": "word", "flash_fetch_ws": ws, "flash_refill_branch": branch, "flash_refill_busy": busy}
+
+
+def line_corner(ws, size):
+    return {"flash_ws_model": "line", "flash_fetch_ws": ws, "flash_refill_branch": 0, "flash_refill_busy": 0,
+            "flash_line_bytes": size}
+
+
+BASE_CORNER = "word N=0"
+WORD_CORNERS = {f"word N={n} b={b} p={p}": word_corner(n, b, p) for n in (1, 2) for b in (0, 1) for p in (0, 1)}
+CORNERS = {BASE_CORNER: word_corner(0, 0, 0), **WORD_CORNERS,
+           **{f"line {size} N={n}": line_corner(n, size) for size in (8, 16) for n in (1, 2)},
+           **{f"uniform ws={ws}": uniform_corner(ws) for ws in STARTUP_FLASH_WS}}
+SLOPE_BASE = ("fetches", "beats", "vectors")
+SLOPES = {"flash words, data beats and vectors": SLOPE_BASE,
+          "flash words, data beats, vectors and plain branches": SLOPE_BASE + ("branches",),
+          "flash words, data beats, vectors and busy branches": SLOPE_BASE + ("busy_branches",),
+          "flash words, data beats, vectors and all branches": SLOPE_BASE + ("branches", "busy_branches")}
+COUNT_KEYS = ("fetches", "beats", "vectors", "branches", "busy_branches")
 STARTUP_RAM = (0x20000000, 0x20001000)
 STARTUP_APP_RAM = (0x20000000, 0x20000070)
 STARTUP_ROM_RAM = (0x20000370, 0x20000AF0)
@@ -82,8 +109,8 @@ FIRST_FRAMES = (("idle", (), 700, False), ("touch", FIRST_FRAMES_FINGER, 1000, F
                 ("driver", FIRST_FRAMES_FINGER, 1200, True))
 FIRST_FRAMES_MIN = 20
 FRAMES_EXTRA_MS = 2
-FIRST_FRAMES_WS = (0.0,) + STARTUP_FLASH_WS
 FRAMES_RUNS = {}
+GATE_WORKERS = max(1, (os.cpu_count() or 2) * 3 // 5)
 FLASH_CODE_END = 0x1E00
 WAIT_THREE_FINGERS = ((300, 900, 6.0, 3.0, 150, 1.0), (350, 950, 2.0, 1.5, 150, 1.0), (400, 900, 10.0, 5.5, 150, 1.0))
 WAIT_REGIONS = ("flash thread", "flash handler", "cb_row")
@@ -218,6 +245,7 @@ FLAG_WAKE = 0x10
 IRQ2_EXCEPTION = 18
 IRQ4_EXCEPTION = 20
 IRQ4_LINE = IRQ4_EXCEPTION - 16
+TAKEN_EXCEPTIONS = (17, 19, IRQ4_EXCEPTION)
 D040_READ = [("w", [0xD0, 0x40]), ("r", 6)]
 SLEEP_FREEZE_FRAMES = 3
 WATCHDOG_RESET_MS = (1.3, 2.5)
@@ -560,9 +588,10 @@ class StartupTrace:
             seg["i2c_pins_early"].append(hex(address))
 
 
-def startup_run(image, policy, seed, flash_fetch_ws=0.0, resets=STARTUP_RESETS):
+def startup_run(image, policy, seed, corner=uniform_corner(0.0), resets=STARTUP_RESETS):
     _, _, _, system = sim_imports()
-    sim = system.vendor_system(str(image), ram_policy=policy, ram_seed=seed, flash_fetch_ws=flash_fetch_ws)
+    take_point = "block" if corner["flash_ws_model"] == "uniform" else "instr"
+    sim = system.vendor_system(str(image), ram_policy=policy, ram_seed=seed, take_point=take_point, **corner)
     trace = StartupTrace(sim)
     t = STARTUP_SEGMENT_MS
     sim.run_ms(t)
@@ -623,10 +652,10 @@ def startup_check(image_path, symbols):
     def none(key):
         return not any(key in problems for problems in bad.values())
 
-    for ws in STARTUP_FLASH_WS:
-        vendor, _ = startup_run("vendor", "zero", 1, ws, ())
-        ours, _ = startup_run(image_path, "zero", 1, ws, ())
-        sensitivity[str(ws)] = startup_leads(ours[0], vendor[0])
+    for corner, options in CORNERS.items():
+        vendor, _ = startup_run("vendor", "zero", 1, options, ())
+        ours, _ = startup_run(image_path, "zero", 1, options, ())
+        sensitivity[corner] = startup_leads(ours[0], vendor[0])
     items = {
         f"{len(leads)} start-ups traced (4 RAM policies x power-on and 3 reset kinds)": not short and len(leads) == len(
             STARTUP_POLICIES) * len(kinds),
@@ -634,6 +663,8 @@ def startup_check(image_path, symbols):
         "no MMIO access later than the vendor's": none("mmio later"),
         "first timer_load, i2c_init, clock_afe_init, nvic_init and frame_start no later than the vendor's": none(
             "point later"),
+        "none of them later in any word corner of the flash fetch model": all(
+            d <= 0 for corner in WORD_CORNERS for d in sensitivity[corner].values()),
         "no RAM read before a write before the first frame_start": none("read before write"),
         "RAM at the first nvic_init equals the vendor's power-on image on zeroed RAM (callback words: ours)": none(
             "image"),
@@ -646,6 +677,10 @@ def startup_check(image_path, symbols):
             "flash_fetch_ws_sensitivity": sensitivity, "findings": findings[:10]}
 
 
+def fetch_total(chip):
+    return tuple(chip.fetch_counts[key] for key in COUNT_KEYS)
+
+
 class FrameEvents:
     def __init__(self, sim, publish):
         sys.path.insert(0, str(HERE))
@@ -653,7 +688,9 @@ class FrameEvents:
         from unicorn import arm_const
         self.chip = chip = sim.chip
         self.sp = arm_const.UC_ARM_REG_SP
-        self.events = {}
+        self.events, self.counts = {}, {}
+        self.taken = dict.fromkeys(TAKEN_EXCEPTIONS, 0)
+        self.wfi_keys = []
         chip.add_call_watch(rom.BY_SYMBOL["rom_frame_start"].address, self.watch("frame_start"))
         chip.add_call_watch(publish, self.watch("publish"))
         chip.listen(self.on_event)
@@ -663,11 +700,13 @@ class FrameEvents:
         def pend(n):
             if n == IRQ4_LINE:
                 self.events.setdefault("irq4 arrival", []).append(chip.event_now())
+                self.counts.setdefault("irq4 arrival", []).append(fetch_total(chip))
             pend_irq(n)
         chip.pend_irq = pend
 
     def add(self, kind):
         self.events.setdefault(kind, []).append(self.chip.now())
+        self.counts.setdefault(kind, []).append(fetch_total(self.chip))
 
     def interrupted(self, data):
         if data.get("tail_chain"):
@@ -692,10 +731,13 @@ class FrameEvents:
     def on_event(self, event, t, data):
         if event == "exception":
             self.add(f"exception {data['exc']}")
+            self.taken[data["exc"]] = self.taken.get(data["exc"], 0) + 1
             if data["exc"] == IRQ4_EXCEPTION:
                 self.irq4.append(self.interrupted(data))
         elif event == "sleep":
             self.add("wfi")
+            self.wfi_keys.append((len(self.events.get("frame_start", [])),) + tuple(
+                self.taken[exc] for exc in TAKEN_EXCEPTIONS))
         elif event == "int":
             self.add(f"int {data['level']}")
 
@@ -751,15 +793,41 @@ class WaitProfile:
         self.slot = CALLBACK_SLOTS + 4 * CALLBACK_NAMES.index("cb_row")
         self.hist = {region: {} for region in WAIT_REGIONS}
         self.marks = {mark: [] for mark in WAIT_MARKS}
-        self.rom_frames = []
+        self.rom_frames, self.row_counts = [], []
         self.hist.update({region: {} for region in ROM_REGIONS})
         self.flash_insns = 0
-        self.last = {}
+        self.prev = None
+        self.prev_entries = 0
         self.cb_entry = self.cb_return = self.cb_depth = None
         self.blocked_ps = self.stretch_ps = self.longest_ps = 0
         self.blocked = False
         self.t_last = None
         self.chip.insn_listeners.append(self.on_insn)
+        self.chip.listen(self.on_event)
+
+    def on_event(self, event, t, data):
+        chip = self.chip
+        if event in ("reset", "app_start"):
+            self.prev = None
+        if self.prev is None:
+            return
+        if event == "exception":
+            tail = data.get("tail_chain")
+            if not tail and self.prev_entries == chip.exc_entries - 1:
+                self.settle(chip.t - chip.config.exc_entry_cycles * chip.cycle_ps
+                            - (chip.flash_read_ps if chip.fetch_model else 0))
+            self.prev = None
+        elif event == "sleep":
+            self.settle(self.prev[3] + round(self.prev[0].cycles * chip.cycle_ps))
+            self.prev = None
+        elif event == "exception_return":
+            self.settle(chip.t - chip.config.exc_return_cycles * chip.cycle_ps)
+            self.prev = None
+
+    def settle(self, end):
+        ins, depth, in_cb, start = self.prev
+        cycles = round((end - start) / self.chip.cycle_ps, 2)
+        self.account(ins, depth, in_cb, int(cycles) if cycles == int(cycles) else cycles)
 
     def account(self, ins, depth, in_cb, cycles):
         if ins.address < FLASH_CODE_END:
@@ -790,9 +858,8 @@ class WaitProfile:
     def on_insn(self, address):
         self.track_blocking()
         depth = len(self.chip.active)
-        for d in [d for d in self.last if d > depth]:
-            ins, in_cb = self.last.pop(d)
-            self.account(ins, d, in_cb, ins.cycles)
+        if self.prev is not None and self.prev[1] == depth:
+            self.settle(self.chip.cur_t0)
         if address < FLASH_CODE_END:
             self.flash_insns += 1
         if self.cb_entry is None:
@@ -805,16 +872,15 @@ class WaitProfile:
         elif self.cb_return is not None and depth == self.cb_depth and address == self.cb_return:
             self.cb_return = None
             self.marks["cb_row return"].append(self.flash_insns)
+            self.row_counts.append(fetch_total(self.chip))
         if address == self.frame_start:
             self.marks["frame_start"].append(self.flash_insns)
             self.rom_frames.append(self.rom_snapshot())
         elif address == self.publish:
             self.marks["publish"].append(self.flash_insns)
         ins = self.chip._decode_insn(address)
-        prev = self.last.get(depth)
-        if prev is not None:
-            self.account(prev[0], depth, prev[1], prev[0].cycles + (2 if prev[0].cond_target == address else 0))
-        self.last[depth] = (ins, self.cb_return is not None and depth == self.cb_depth)
+        self.prev = (ins, depth, self.cb_return is not None and depth == self.cb_depth, self.chip.cur_t0)
+        self.prev_entries = self.chip.exc_entries
 
     def rom_snapshot(self):
         regions = self.regions()
@@ -833,14 +899,14 @@ class WaitProfile:
         return out
 
 
-def frames_run(image, publish, scenario, table, flash_fetch_ws, extra_ms):
+def frames_run(image, publish, scenario, table, corner, extra_ms):
     _, _, _, system = sim_imports()
     from host import mainline_driver
     _, fingers, duration_ms, driver = scenario
     panel = replay_panel(fingers, table)
     end_ps = duration_ms * MS_PS
     panel.until_ns = end_ps // 1000
-    sim = system.vendor_system(str(image), panel=panel, take_point="instr", flash_fetch_ws=flash_fetch_ws)
+    sim = system.vendor_system(str(image), panel=panel, take_point="instr", **CORNERS[corner])
     events = FrameEvents(sim, publish)
     profile = WaitProfile(sim, publish)
     at_end = {}
@@ -858,20 +924,35 @@ def frames_run(image, publish, scenario, table, flash_fetch_ws, extra_ms):
             "events_all": events.events, "irq4": events.irq4, "regions": at_end["regions"], "marks": at_end["marks"],
             "blocked": at_end["blocked"], "rom_frames": at_end["rom_frames"], "rom_frames_all": profile.rom_frames,
             "marks_all": profile.marks, "cycle_ps": sim.chip.cycle_ps, "end_ps": end_ps,
-            "entry_cycles": sim.chip.config.exc_entry_cycles, "findings": sim.chip.findings, "misses": panel.misses}
+            "entry_cycles": sim.chip.config.exc_entry_cycles + (
+                sim.chip.config.flash_fetch_ws if sim.chip.fetch_model else 0),
+            "counts": dict(events.counts, **{"cb_row return": profile.row_counts}), "wfi_keys": events.wfi_keys,
+            "poll_counts": dict(sim.chip.poll_counts), "findings": sim.chip.findings, "misses": panel.misses}
 
 
 def wait_scenarios():
     return FIRST_FRAMES + (("three", WAIT_THREE_FINGERS, 1000, True), ("palm", PALM_RUN_FINGERS, 1500, True))
 
 
-def frames_pair(image_path, symbols, scenario, flash_fetch_ws):
-    key = (str(image_path), scenario, flash_fetch_ws)
+def frames_both(image_path, publish, scenario, corner):
+    table = {}
+    vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, corner, FRAMES_EXTRA_MS)
+    return frames_run(image_path, publish, scenario, table, corner, FRAMES_EXTRA_MS), vendor
+
+
+def frames_prefetch(image_path, symbols):
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(GATE_WORKERS) as pool:
+        jobs = {(str(image_path), scenario, corner): pool.submit(frames_both, image_path, symbols["publish"], scenario,
+                                                                 corner)
+                for corner in CORNERS for scenario in wait_scenarios()}
+        FRAMES_RUNS.update({key: job.result() for key, job in jobs.items()})
+
+
+def frames_pair(image_path, symbols, scenario, corner):
+    key = (str(image_path), scenario, corner)
     if key not in FRAMES_RUNS:
-        table = {}
-        vendor = frames_run("vendor", VENDOR_PUBLISH, scenario, table, flash_fetch_ws, FRAMES_EXTRA_MS)
-        ours = frames_run(image_path, symbols["publish"], scenario, table, flash_fetch_ws, FRAMES_EXTRA_MS)
-        FRAMES_RUNS[key] = (ours, vendor)
+        FRAMES_RUNS[key] = frames_both(image_path, symbols["publish"], scenario, corner)
     return FRAMES_RUNS[key]
 
 
@@ -902,7 +983,7 @@ def insn_items(name, ours, vendor, items):
 
 def wait_scenario(image_path, symbols, scenario):
     name = scenario[0]
-    ours, vendor = frames_pair(image_path, symbols, scenario, 0.0)
+    ours, vendor = frames_pair(image_path, symbols, scenario, BASE_CORNER)
     items = {f"{name}: every conversion replays the vendor's conversion times and noise": ours["misses"] == 0}
     for region in WAIT_REGIONS:
         o, v = ours["regions"][region], vendor["regions"][region]
@@ -929,8 +1010,8 @@ def wait_check(image_path, symbols):
             "wait": info, "findings": findings[:10]}
 
 
-def irq4_cap(vendor, region, flash_fetch_ws):
-    return vendor["regions"][region]["max"] + flash_fetch_ws - 1
+def irq4_cap(vendor, region):
+    return vendor["regions"][region]["max"] - 1
 
 
 def rom_insn_max(run):
@@ -955,13 +1036,13 @@ def latency_summary(values):
     return {"mean": sum(values) / len(values) if values else 0, "max": max(values, default=0)}
 
 
-def irq4_rows(ours, vendor, pairs, flash_fetch_ws):
+def irq4_rows(ours, vendor, pairs):
     cycle_ps = vendor["cycle_ps"]
     entry = ours.get("entry_cycles", 16)
     lat_o = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(ours)]
     lat_v = [None if v is None else round(v / cycle_ps) for v in irq4_latencies(vendor)]
     wfi_v = [lat_v[k] for k, c in enumerate(vendor["irq4"]) if c == "wfi" and k < len(lat_v)]
-    rom_cap = rom_insn_max(vendor) + flash_fetch_ws - 1 if "rom thread" in vendor["regions"] else None
+    rom_cap = rom_insn_max(vendor) - 1 if "rom thread" in vendor["regions"] else None
     groups = {c: [] for c in IRQ4_CLASSES}
     for k, d in pairs:
         oc = ours["irq4"][k]
@@ -973,7 +1054,7 @@ def irq4_rows(ours, vendor, pairs, flash_fetch_ws):
                "latency_ours": latency_summary(lat_o[k] for k, _ in events if k < len(lat_o)),
                "latency_vendor": latency_summary(lat_v[k] for k, _ in events if k < len(lat_v))}
         if cls == "flash":
-            row["over_cap"] = sum(1 for k, d in events if d > irq4_cap(vendor, ours["irq4"][k], flash_fetch_ws))
+            row["over_cap"] = sum(1 for k, d in events if d > irq4_cap(vendor, ours["irq4"][k]))
         elif cls == "rom":
             row["cap"] = rom_cap
             row["over_cap"] = sum(1 for k, _ in events if rom_cap is None or lat_o[k] is None
@@ -985,9 +1066,53 @@ def irq4_rows(ours, vendor, pairs, flash_fetch_ws):
     return out
 
 
-def frames_rows(ours, vendor, flash_fetch_ws):
+def wfi_marks(run, values):
+    seen, out = {}, {}
+    for key, value in zip(run["wfi_keys"], values):
+        seen[key] = seen.get(key, 0) + 1
+        out[key + (seen[key],)] = value
+    return out
+
+
+def wfi_pairs(ours, vendor, exempt_until):
+    theirs = wfi_marks(vendor, vendor["events_all"].get("wfi", []))
+    inside = wfi_marks(vendor, vendor["events"].get("wfi", []))
+    mine = wfi_marks(ours, ours["events"].get("wfi", []))
+    all_mine = wfi_marks(ours, ours["events_all"].get("wfi", []))
+    both = [key for key in mine if key in theirs]
+    pairs = [(k, round((mine[key] - theirs[key]) / vendor["cycle_ps"])) for k, key in enumerate(both)
+             if theirs[key] >= exempt_until]
+    return pairs, {"unpaired_ours": [list(key) for key in mine if key not in theirs],
+                   "unpaired_vendor": [list(key) for key in inside if key not in all_mine],
+                   "late_wfi": [[list(both[k]), d] for k, d in pairs if d > 0]}
+
+
+def slope_rows(ours, vendor):
+    out = {}
+    for name, keys in SLOPES.items():
+        index = [COUNT_KEYS.index(key) for key in keys]
+        worst = None
+        over = 0
+        for kind in sorted(set(ours["counts"]) & set(vendor["counts"])):
+            mine, theirs = ours["counts"][kind], vendor["counts"][kind]
+            if kind == "wfi":
+                at = wfi_marks(vendor, theirs)
+                pairs = [(a, at[key]) for key, a in wfi_marks(ours, mine).items() if key in at]
+            else:
+                pairs = list(zip(mine, theirs))
+            for k, (a, b) in enumerate(pairs):
+                excess = sum(a[i] - b[i] for i in index)
+                over += excess > 0
+                if worst is None or excess > worst["excess"]:
+                    worst = {"excess": excess, "mark": kind, "index": k, "ours": dict(zip(COUNT_KEYS, a)),
+                             "vendor": dict(zip(COUNT_KEYS, b))}
+        out[name] = dict(worst or {"excess": 1}, over=over)
+    return out
+
+
+def frames_rows(ours, vendor, wait_states):
     cycle_ps = vendor["cycle_ps"]
-    exempt_until = vendor["events"].get("frame_start", [0])[0] if flash_fetch_ws else 0
+    exempt_until = vendor["events"].get("frame_start", [0])[0] if wait_states else 0
     rows = {}
     for kind in sorted(set(vendor["events_all"]) | set(ours["events"])):
         o, v_in = ours["events"].get(kind, []), vendor["events"].get(kind, [])
@@ -997,8 +1122,11 @@ def frames_rows(ours, vendor, flash_fetch_ws):
         row = {"count": [len(o), len(v_in)], "count_ok": len(v_in) <= len(o) <= len(v),
                "exempt": min(len(o), len(v)) - len(pairs)}
         if kind == f"exception {IRQ4_EXCEPTION}":
-            row.update(irq4_rows(ours, vendor, pairs, flash_fetch_ws))
+            row.update(irq4_rows(ours, vendor, pairs))
             pointwise = []
+        elif kind == "wfi":
+            pointwise, unpaired = wfi_pairs(ours, vendor, exempt_until)
+            row.update(unpaired, count_ok=True)
         deltas = [d for _, d in pointwise]
         late = [k for k, d in pointwise if d > 0]
         row.update({"lead_range": [min(deltas, default=0), max(deltas, default=0)], "late": len(late),
@@ -1032,22 +1160,31 @@ def rom_items(name, ours, vendor, items):
 
 def first_frames_check(image_path, symbols):
     items, info, findings = {}, {}, []
-    for flash_fetch_ws in FIRST_FRAMES_WS:
+    frames_prefetch(image_path, symbols)
+    for corner, options in CORNERS.items():
         for scenario in wait_scenarios():
-            name = f"{scenario[0]} ws={flash_fetch_ws}"
-            ours, vendor = frames_pair(image_path, symbols, scenario, flash_fetch_ws)
+            name = f"{scenario[0]} {corner}"
+            ours, vendor = frames_pair(image_path, symbols, scenario, corner)
             findings += [f["kind"] for f in ours["findings"]]
             items[f"{name}: every conversion replays the vendor's conversion times and noise"] = ours["misses"] == 0
-            rows = frames_rows(ours, vendor, flash_fetch_ws)
+            rows = frames_rows(ours, vendor, options["flash_fetch_ws"])
             irq4 = rows.get(f"exception {IRQ4_EXCEPTION}", {})
             info[name] = {"events": rows, "marks": insn_items(name, ours, vendor, items)}
-            if flash_fetch_ws:
+            if corner != BASE_CORNER:
                 info[name]["blocked"] = rom_items(name, ours, vendor, items)
+            if options["flash_ws_model"] != "uniform":
+                info[name]["slope"] = slope_rows(ours, vendor)
+                info[name]["polling"] = {"ours": ours["poll_counts"], "vendor": vendor["poll_counts"]}
+            if options["flash_ws_model"] == "word":
+                items.update({f"{name}: {what} up to every mark no more than the vendor's": row["excess"] <= 0
+                              for what, row in info[name]["slope"].items()})
             items[f"{name}: at least {FIRST_FRAMES_MIN} frames"] = (
                 len(ours["events"].get("frame_start", [])) >= FIRST_FRAMES_MIN)
-            items[f"{name}: frame_start, publish, every IRQ entry and arrival, WFI and INT edge as often as the "
+            items[f"{name}: frame_start, publish, every IRQ entry and arrival and INT edge as often as the "
                   f"vendor's"] = all(r["count_ok"] for r in rows.values())
-            items[f"{name}: none of them later than the vendor's (exc {IRQ4_EXCEPTION} in flash code: the cap)"] = all(
+            items[f"{name}: every WFI pairs with one of the vendor's after the same interrupts"] = not (
+                rows["wfi"]["unpaired_ours"] or rows["wfi"]["unpaired_vendor"])
+            items[f"{name}: none of them nor a paired WFI later than the vendor's (exc {IRQ4_EXCEPTION} in flash code: the cap)"] = all(
                 r["late"] == 0 for r in rows.values())
             items[f"{name}: exc {IRQ4_EXCEPTION} in flash code no later than the vendor's longest instruction "
                   f"there - 1"] = irq4.get("flash", {"over_cap": 0})["over_cap"] == 0
