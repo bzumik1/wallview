@@ -753,9 +753,10 @@ mean is -0.04 cycles, so it does not build up over a run.
 `trk_smooth_post` is naked asm (the C version stays for the host tests) with its own pad on each leaf path: free slot, matched, the three miss kinds (extrapolated, single, multi) with the dead-band restore or keep, young or old, count-down live, zero or dead, and in the report pass each slot, valid id, valid age, and each axis in range, above the maximum or negative (`PAD_SP_*` in `track.c`). The extrapolation is inlined; as a C call it alone was 15 cycles slower than the vendor. The pads were fitted on single-call timings of 438 RAM states (151 snapshots from simulator runs with one to six fingers, taps and lifts, quiet and noisy, plus synthetic slot states), with the image's own pointer words (cfg, tables, callbacks) written into each state for each image. Output RAM is identical to the C reference on all 438. Residual against the vendor: snapshots 145 of 151 exact, the rest ±1; realistic synthetic states 242 of 265 exact, the rest within ±3 (mean -0.004); states with an id at or above the slot count or an age with bit 7 set, which the tracker does not produce, within ±4. Bound: ±1 cycle per call on states seen in runs, ±4 on any state.
 `tracker` stays C with pads (`PAD_TRK_*` in `track.c`) on the mode-off return, each slot of the head loop and its freed or held branch, the no-candidate, unmatched-birth, single and multi-match paths, each assigned or unassigned candidate, the no-candidate counter (counted or capped), and the live-report search (per slot, found, or reset). Before, it was 12 cycles fast on the mode-off return, 33 when idle and about 60 to 120 with one to six candidates. Fitted the same way on 249 RAM states (209 snapshots, 40 variants of mode, counter and holds); output RAM identical to the C reference on all. Residual, inclusive of `trk_smooth_post` and `trk_rule` called inside: 149 of 249 exact, all within ±3; snapshots mean -0.23 cycles (116 of 209 exact, 50 at -1). Where the ±1 at one finger comes from is not isolated; `trk_rule` and `trk_smooth_post` run inside and have residuals of ±1 to 2 cycles of their own. Bound: ±3 cycles per call on these states; in the whole runs below the mean is -1 at one touch and +3.9 at three, almost all of it from the three `trk_rule` calls inside (+1.9 each).
 `publish` is naked asm (the C version and its helpers stay for the host tests; `ack_wait` stays C) with a pad on each leaf path: mode hook return or continue, touch count, key event (pressed, released, count below `cfg[0x28]`), gesture, report wanted, palm hold or palm in a hook mode, report, palm report, recalibration, release quiet or not, not sent, and INT high or low (`PAD_PUB_*` in `report.c`). The release stores sit twice, once after the quiet check and once after the recalibration check, so neither path takes an extra branch. Fitted on 228 RAM states (68 snapshots, 160 synthetic states over mode, key, gesture, palm, recalibration and release bytes); output RAM identical to the C reference on all. Residual against the vendor: snapshots 64 of 68 exact, the rest +1 (release after a key count below the threshold); synthetic states 152 of 228 exact overall, 9 at -2, 10 at -1, 26 at +1 or +2 (a palm report differs by -2 to +1 depending on the palm byte), and 31 at +3 to +8, the paths of a mode other than 0 whose hook continues, or a pressed key event: our branch layout makes them slower than the vendor and pads cannot take cycles off. None of the snapshots has a mode other than 0 or a pressed key event, but the `D108` (mode 2) and `D101` (mode 7) runs do reach the mode paths, once per frame. Bound: +1 cycle per call in mode 0 without key events; -2 to +8 on any state, so at most 8 cycles (0.33 µs) per frame in the mode runs.
-Timer restart: `irq1_tick` waits 4 cycles after the acknowledge and `frame_wait` 11 cycles after its halt check, so
+Timer restart: `irq1_tick` waits 4 cycles before the watchdog feed and `frame_wait` 11 cycles after its halt check, so
 on timer-paced frames the acknowledge, the `0x40000204` write, the handler return and the ROM `frame_start` entry
-come 4, 22, 27 and 109 cycles after the handler entry, as on the vendor (before: 4, 18, 23 and 94). The pad is a
+come 7, 22, 27 and 109 cycles after the handler entry (vendor: 4, 22, 27 and 109; before: 4, 18, 23 and 94; the
+acknowledge moved from 4 to 7 with the exposure change below). The pad is a
 straight run of nine nops (`PAD_NOPS(9)`, 11 cycles with the layout around it in mode 0; the mode 6 path reaches its dispatch one cycle earlier than with the loop), not a count-down loop, so that the
 `D105` sweep finds one instruction per PC. The 11 cycles first sat right after the wait loop, which moved the flag-bit-3 load 11 cycles later and failed the step-6 `D105`
 sweep (the probe takes the first instruction after the wait loop as the flag test). Measured after the handler
@@ -895,15 +896,20 @@ Exposure of the handlers (2026-12-10, the cycles in which an interruption costs 
   is aligned to 8 bytes so that both handlers take as many lines as before in the `line` corners. It is written in asm outside a C
   function, because a C function cannot start on that halfword; `stack.py` takes its frame from `NAKED_FRAMES` and
   checks it against the code.
-- `irq1_tick` waits its four cycles after the acknowledge in one 32-bit `mrs` (4 cycles on the Cortex-M0, aligned, so
-  it has no successor in its own word either) instead of two loads from the stack.
-- Fetch words, flash reads, vectors, taken branches and return span of both are as before on every path and in every
-  flash model, and so is the duration, except that exception 17 is up to 1 cycle shorter in the `uniform` corners. It
-  has one instruction and two stack reads fewer. The order, width and value of all RAM and I/O accesses are the same.
-  Three of them move inside their handler: the tick is stored one cycle later, the AFE status is read N + 1 cycles
-  later and acknowledged N cycles later, before the call of the ROM that everything else follows.
-- The length of the `mrs` delays no interrupt: exception 17 has the highest priority, so nothing preempts it, and its E
-  can cost a word only if that changes.
+- `irq1_tick` has the same instruction lengths, only in another order: short instructions stand in the first halfword
+  of each flash word, long ones in the second. The two stack loads that fill the four cycles moved from behind the
+  acknowledge to both sides of the last branch, and the saturation is tested on the new tick value, so one compare
+  with `0xff` follows the addition.
+- Instructions, fetch words, flash reads, vectors, taken branches, duration and return span of both are as before in
+  every flash model on the path that feeds the watchdog. With the watchdog stopped exception 17 is 1 cycle shorter, at
+  a full tick counter 2 cycles; their words, reads and instructions are as before.
+- The order, width and value of all RAM and I/O accesses are the same. Moved inside their handler: the timer is
+  acknowledged 3 + 2N cycles later, the tick is read and stored 3 + N cycles earlier, the watchdog is fed at the same
+  cycle; the AFE status is read N + 1 cycles later and acknowledged N cycles later, before the call of the ROM that
+  everything else follows. No order of these sixteen instructions reaches 11 / 19 / 27 with an
+  earlier timer acknowledge.
+- A single 4-cycle `mrs` instead of the two stack loads also reaches the limit, but fails the step-0 gate "interrupt
+  wait in flash code" at N = 0: a longer instruction in the handler raises its mean wait and P(W>=2) over the vendor's.
 
 Alignment: `diff_sums` loads its base from a literal so that its loop starts on a flash word, `raised_map_counter` and
 two branch targets of `cb_row` have padding behind an unconditional jump or return (never executed, checked in
