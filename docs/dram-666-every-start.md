@@ -154,7 +154,7 @@ Dev panel only, closed. Opening it is rescue and no step here. Conventions, file
 2. #293 and #295 merged, this branch updated on top of them, CI green with `PIN OK`, and the Lima VM build with both pinned hashes.
 3. `obc-stage.sh` of that tree takes this `idbloader.img`, and its `s2` also takes #295's `u-boot.itb` (section 6). The run sheet pins the script's SHA-256.
 4. Fable GO on the final head, the coordinator's GO, and Jakub's own sentence.
-5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. Until then no 666 MHz start.
+5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. For golden, the SHA-256 of the image in `backup` equals that of a build with both. Until then no 666 MHz start.
 6. State B4: vendor chain from copy 2, sector 64 zero, `verify` clean against the backup.
 
 Images (`$N`): the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec` (section 6), with the `u-boot.itb` on the panel (`$T`). `$B` is the backup. Each file is followed by its full SHA-256.
@@ -214,7 +214,7 @@ Before each restart `sync`; after each start wait for `confirm_chain`, then `rea
    - `echo b > /proc/sysrq-trigger`;
    - an open try: `wallview-state tries --admin 1`, then `reboot`. U-Boot proper has to end this start;
    - the same with a plug cycle instead of `reboot`.
-   - a failed OTA trial: install an image that cannot pass its health check, and let golden repair it. `OS_REG7` never reads above `0x57565403`, sector 64 stays `idbloader`, and the good slot comes back.
+   - a failed OTA trial, with both installs done by the coordinator. Nothing is installed at 666 MHz before P4, so install from the 333 MHz session of the case before, without its `reboot`. The image carries kernel patch `0011` and the matching initramfs but cannot pass its health check; the planned restart of the OTA starts it at 666 MHz. `OS_REG7` never reads above `0x57565403`, golden repairs, the good slot comes back at 333 MHz and sector 64 stays `idbloader`. Golden has marked the trial slot bad, so reinstall a good image into it from that same 333 MHz session and let it pass its trial: gate 5 must hold again before step 5.
 
    A start that comes back at 666 MHz instead is a FAIL of the fallback: way back, no repeat.
 5. **As in service, 10 starts** with the marker zero: 5 `reboot`, one of them right after 20 min of load, and 5 plug cycles, the last after a night off.

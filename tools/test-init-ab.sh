@@ -470,7 +470,8 @@ expect "a failed trial and its repair stay below the guard's fourth start" \
 	all 'has_event "start golden counter 3"' 'has_event "start good counter 1"' 'has_event "guard 0x57564702"' \
 	'[ "$(grep -c "counter cleared" "$case_dir/events")" = 1 ]'
 expect "the rescue system confirms the chain before the golden repair may reboot" \
-	all 'grep -q "save_log full t60 3; ab_confirm_chain; : > /run/wallview-log3" "$WALLVIEW/initramfs/init"'
+	all 'grep -q "save_log full t60 3; ab_confirm_chain; : > /run/wallview-log3" "$WALLVIEW/initramfs/init"' \
+	'grep -B 1 "save_log basic golden-repair 3" "$WALLVIEW/initramfs/ab.sh" | grep -qx "[[:space:]]*ab_confirm_chain"'
 run_case slot-none - "$CMDLINE_LEGACY" <<'EOF'
 ab_read_cmdline
 echo "present=$ab_present slot=$ab_slot" >> "$EVENTS"
