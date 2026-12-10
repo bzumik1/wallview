@@ -107,7 +107,7 @@ It runs after S2-S5 ([open boot chain write](open-boot-chain-write.md), S2-S5 PA
 
 `INIT0` at 666 MHz: `pre_cke_x1024` = `0xa6` (166 × 1024 cycles of the 333 MHz DFI clock = 510 µs, DDR3 needs 500 µs), `post_cke_x1024` = 2 (6.15 µs, more than tXPR). `INIT1` and `INIT5` keep their values (checked above). Everything else rate-dependent is the vendor's read-out taken verbatim; uMCTL2 in 1:2 mode does not round up, so no field is re-derived.
 
-**The trial.** The TPL's counter (`OS_REG7`, patch `0003`) has already counted the start when `get_default_sdram_config()` asks the hook. The hook reads PMUGRF `OS_REG4` (`0xff010210`), clears it if it is not zero, and attempts 666 MHz only if all three hold: `OS_REG4` was `0x57563636` (`WV66`, a full start) or `0x57563654` (`WV6T`, train-only), the counter reads 1 (the previous start was confirmed or not ours), and `CRU_GLB_RST_ST` bit 3 (`0x8`) shows that the watchdog reset the SoC. A soft reset, a thermal reset, an RK809 restart and a power-on do not set it, so they never start a trial. It records the outcome in `OS_REG5` (`0xff010214`) as `0x57444Dss`:
+**The trial.** The TPL's counter (`OS_REG7`, patch `0003`) has already counted the start when `get_default_sdram_config()` asks the hook. The hook reads PMUGRF `OS_REG4` (`0xff010210`), clears it if it is not zero, and attempts 666 MHz only if all three hold: `OS_REG4` was `0x57563636` (`WV66`, a full start) or `0x57563654` (`WV6T`, train-only), the counter reads 1 (the previous start was confirmed or not ours), and `CRU_GLB_RST_ST` bit 3 (`0x8`) shows that the watchdog reset the SoC. A soft reset, a thermal reset, an RK809 restart and a power-on do not set it. Whether a soft reset clears an older bit 3 was not measured; a trial after one would be harmless, since it keeps `vdd_log` as a watchdog reset does. It records the outcome in `OS_REG5` (`0xff010214`) as `0x57444Dss`:
 
 | `ss` | Meaning | What the TPL does next |
 |---|---|---|
@@ -289,9 +289,9 @@ This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S
 **E3.** Only after E2b. Before the trigger, at 333 MHz: the hash of the last 33 sectors (the backup GPT), kept on the Mac. Then `rearm`, `dram-trial.sh arm full`. After the first SSH, in this order:
 1. Wait for `confirm_chain`, then take the panel lock and only then copy the kit (the list above).
 2. `read`, `dump`, `extra`, and on the Mac `dram-regs-diff.py MODEL-666 VENDOR 666 DUMP` and `dram-regs-diff.py MODEL-666 VENDOR_EXTRA extra EXTRA`.
-3. Stop the kiosk. The **hash test**: 200 MB from `/dev/urandom` into a file in `/tmp` (tmpfs, so it stays in DRAM), its SHA-256, then ten times copy it to a second file, hash both and delete the copy. All 21 hashes are equal.
+3. Stop the kiosk. The **hash test**: 200 MB from `/dev/urandom` into a file in `/tmp` (tmpfs, so it stays in DRAM), its SHA-256, then ten times copy it to a second file, hash both and delete the copy. All 21 hashes are equal. Delete both files, or `memtester` in step 4 leaves too little memory and an OOM kill looks like a DRAM fault.
 4. `memtester 1200M 1`: one full loop, however long it takes. Do not cut it: the last tests (bit flip, walking ones and zeroes, 8- and 16-bit writes) stress the data eye and the byte masks most.
-5. Always before any restart, the **eMMC check**: `obc-stage.sh --no-sync verify` (it covers the GPT and copy 2) and the hash of the last 33 sectors read with `dd … iflag=direct`, against the value from before the trigger. No `sync` and no `drop_caches`: they would write the page cache from suspect DRAM to `/data` and `/userdata`. All reads are direct, so they show the eMMC, not the cache.
+5. Always before any restart, the **eMMC check**: `obc-stage.sh --no-sync verify` (it covers the GPT and copy 2) and the hash of the last 33 sectors read with `dd … iflag=direct`, against the value from before the trigger. No `sync` and no `drop_caches`: they would force the page cache from suspect DRAM out to `/data` and `/userdata`. This does not protect them: the kernel writes dirty pages back by itself within about 30 s. All reads are direct, so they show the eMMC, not the cache.
 
 - PASS: `OS_REG5` `02`, `was 0x57565401`, `dpll` 1332 MHz, marker `WTRY`, `MemTotal` 1994872 kB, the comparison with 0 bad (gate bytes within ±4 of the vendor's), both tests clean.
 - FAIL: any difference or error. Run the eMMC check at once. If it is clean: the plug cycle, not `reboot`, because `reboot` would flush the page cache from suspect DRAM.
@@ -300,6 +300,7 @@ This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S
 
   | `verify` shows | Do |
   |---|---|
+  | a `STOP` and no region states, twice | The kit in `/tmp` lies in the same DRAM and may itself be damaged. No restart. Copy it again, compare its SHA-256, run `verify` again. If it still stops, read sectors 0-16383, `smatek` with the marker and the last 33 sectors with `dd … iflag=direct` straight to the Mac over SSH, compare them there, and go on with the rows below. |
   | sectors 0-63 and 268-1087 `DIFFERS`, or the backup GPT's hash changed | No restart. Leave the panel running and tell Jakub. |
   | sectors 1088-16383 `DIFFERS`, and sector 64 or 65-267 is not `idbloader`, or `smatek` is not `u-boot.itb` | No restart. Both ways to start are damaged. Tell Jakub. |
   | sectors 1088-16383 `DIFFERS`, sector 64 and 65-267 `idbloader`, `smatek` `u-boot.itb` | `disarm`, then `verify` again before the plug cycle: the marker `zero`, sector 64 and 65-267 still `idbloader`, `smatek` still `u-boot.itb`. If one of them is not, the write went wrong: no restart, tell Jakub. If all are, plug cycle: the open chain starts at 333 MHz from copy 1. There, without `--no-sync`, `copy2` from the backup, and `verify` again. What still differs goes to Jakub. |
@@ -314,13 +315,14 @@ This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S
 
   A marker other than `WTRY` is itself a FAIL, but it changes no row: the next start is then the open chain at 333 MHz, and if it cannot load `u-boot.itb` it zeroes sector 64 and takes copy 2.
 
+- **SSH is not back.** Wait 10 min. Every branch that recovers by itself needs at most about 6 (two watchdog windows and a boot). Then one plug cycle: the marker `WTRY` makes the guard take copy 2 at 333 MHz. If `WTRY` was not written yet, the open chain starts at 333 MHz. The plug cycle clears `OS_REG5` and `6`, so the evidence is lost. The trial ends there; no second full start without a new review.
 - A hang or panic at 666 MHz gives no chance for this check. Then the guard relies on copy 2 unseen. That residual risk is in Jakub's sentence.
 - End, only with a clean eMMC check: `reboot`. The marker is `WTRY`, so the guard returns to B4 at 333 MHz and then the vendor chain. `verify`: the boot area equals the backup except the parts of this plan. Any other change is a FAIL.
 - Way back: the plug cycle, after the eMMC check. It clears the request and the counter.
 
 **E4.** From B4: `arm`, `reboot`, then E3 from `rearm` on. Then:
 - 2 h of combined load: the kiosk in use, `memtester 400M` in a loop and two busy loops, temperature logged every minute, 65-75 °C for at least 1 h. More busy loops if it stays colder, fewer above 75 °C.
-- 12 h of normal use without the panel lock, but with a #7 `Reservation` so that nobody installs, promotes or restarts, then the hash test again.
+- 12 h of normal use without the panel lock, but with a #7 `Reservation` so that nobody installs, promotes or restarts, then the hash test again with a new file.
 - PASS: the same `boot_id`, `OS_REG5` still `02`, memtester without an error, `dmesg` without an oops, I/O, MMC or file system error, no restart of the kiosk or of a service that nobody asked for, and after the end `verify` as in E3.
 - FAIL and way back: as E3.
 
@@ -336,7 +338,7 @@ Fable and Neon decided this independently on 2026-12-10: **first this PR's `idbl
 - E1b PASS with every `BAD` line classified; no trial request pending (`OS_REG4` 0).
 - State B4, copy 2 equal to the backup, the body on disk equal to this PR's pin.
 - #295 frozen: the pinned `u-boot.itb` is the one built from the tree with both PRs.
-- A reviewed and host-tested `obc-stage.sh` command that writes only `smatek`. It needs sector 64 zero and the body equal to the pin, and it touches neither the marker nor the header. Then `arm`. The command belongs to #295; the two SHA-256 above change with it.
+- A reviewed and host-tested `obc-stage.sh` command that writes only `smatek`. It needs sector 64 zero and the body equal to the pin, and it touches neither the marker nor the header. Then `arm`. The command belongs to #295. It changes the SHA-256 of `obc-stage.sh` and its `u-boot.itb` pin, so if this write comes before E2a, the table above needs the new hashes and this plan a delta review before E2a.
 - `OS_REG8` and `OS_REG9` written 0 and read back, the plug reachable, Jakub's own sentence for this write, a Fable GO.
 
 **Its first start.** A kexec trial of #295's `u-boot.bin` is optional and proves less than the real start. The gate for its first real start is: marker `TRIL`, copy 2 verified, `OS_REG8`/`9` zeroed, the plug reachable. It passes on outcome 1, raw ≥ 768, on a `reboot` start and a plug-cycle start, with `rearm` between them and before any `disarm`. With the marker zero, a false gesture on every start would mean Maskrom on every power-on (R5).
@@ -375,7 +377,7 @@ They do not disturb each other at run time. The gesture is read only after a pow
 
 The sentence has to accept, per stage:
 - **E1a:** R2 for the new TPL code, as in S2.
-- **E1b-E4:** the repeated `arm`, `rearm` and guard writes, each as in S2-S5, and two assumptions that only the runs can prove: the watchdog runs on in download mode, and `vdd_log` survives the watchdog reset.
+- **E1b-E4:** the repeated `arm`, `rearm` and guard writes, each as in S2-S5, and three assumptions that only the runs can prove: the watchdog runs on in download mode, `vdd_log` survives the watchdog reset, and the open TPL trains at 333 MHz after a reset out of 666 MHz.
 - **E2a, E2b:** eleven extra starts, with `rearm` writes from Linux at 333 MHz. No write from 666 MHz DRAM.
 - **E3, E4:** the SPL writes the marker, and Linux runs, from DRAM at 666 MHz that the TPL trained. A wrong bit can corrupt `/data` and `/userdata`, and in the worst case send a block write anywhere on the eMMC: to vendor copy 2, the partition table or a slot. Damage on `/data` and `/userdata` can stay unnoticed. If copy 2 is hit and the start then hangs, the guard zeroes copy 1 and the panel is lost until it is opened.
 
@@ -389,7 +391,7 @@ Every start at 666 MHz needs these, each with its own review after E4:
 - the TPL reads and raises RK809 BUCK1 over I2C0 before training, since after a power-on the voltage is the RK809's OTP default, not Linux's;
 - the power-up value of that register logged once;
 - a fallback within the same start, or the reset fallback above made the policy for every start;
-- room in the TPL: 153 of 10240 bytes are free, so I2C0 and the RK809 write fit only once the trial harness or the 333 MHz table is gone, or the size limit is proven to be larger.
+- room in the TPL: 72 bytes are free (`.bss` ends 10168 bytes into the 10240 the BootROM loads), so I2C0 and the RK809 write fit only once the trial harness or the 333 MHz table is gone, or the size limit is proven to be larger.
 
 Until then the open chain runs at 333 MHz, and only trial starts run at 666 MHz.
 
